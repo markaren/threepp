@@ -102,7 +102,8 @@ void main() {
             const vec4  prev = textureLod(fogHalfPrevTex, paneHalfToPhys(fogHalfPrevTex, pUv), 0.0);
             const float tol  = 0.08 * leg + pc.camDelta + 0.25;
             if (prev.a > 0.0 && abs(prev.a - leg) < tol && all(lessThan(abs(prev.rgb), vec3(6.0e4))))
-                fog = mix(prev.rgb, fog, kFogHistoryAlpha);
+                // A moving environment shortens the history (ShadePush::historyCap).
+                fog = mix(prev.rgb, fog, pc.historyCap > 0.0 ? max(kFogHistoryAlpha, 1.0 / pc.historyCap) : kFogHistoryAlpha);
         }
     }
     imageStore(fogHalfImage, hp, vec4(fog, leg));

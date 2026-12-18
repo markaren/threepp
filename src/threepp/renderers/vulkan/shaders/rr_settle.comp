@@ -53,6 +53,7 @@ layout(push_constant) uniform Pc {
     uvec2 renderSize;
     float floorLum;// added to the level a difference is measured against (scene units)
     uint  restart; // 1: there is no history to keep
+    float historyCap;// > 0: no more frames than this (the environment is on the move)
 } pc;
 
 const float kStillFrames = 64.0;
@@ -167,6 +168,9 @@ void main() {
                         // another surface (an edge gone by) and would trail.
                         h = clamp(h, mn, mx);
                     }
+                    // A moving environment: its change per frame is under what the
+                    // difference test sees, and the average would trail it.
+                    if (pc.historyCap > 0.0) cap = min(cap, max(pc.historyCap, 1.0));
                     const vec3  kLum = vec3(0.2126, 0.7152, 0.0722);
                     const vec3  diff = abs(cur.rgb - h);
                     const float d    = max(diff.r, max(diff.g, diff.b))

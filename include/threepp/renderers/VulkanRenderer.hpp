@@ -1182,9 +1182,11 @@ namespace threepp {
             uint64_t structuralRebuilds = 0;
             // Temporal history wipes, per view: the denoiser and reflection
             // histories, the fog and cloud
-            // accumulators start over (a new environment, a resize,
-            // resetTemporalHistory, the first scene build). An entry added or
-            // removed is not one: surviving entries keep their history.
+            // accumulators start over (a new environment, or a jump in its
+            // intensity, rotation or background colour in one frame; a resize,
+            // resetTemporalHistory, the first scene build). A fade or a turning
+            // sky is not one. An entry added or removed is not one either:
+            // surviving entries keep their history.
             uint64_t historyResets = 0;
             // Content changes taken as slot edits instead: meshes added or
             // removed, an InstancedMesh count changed, a mesh shown for the

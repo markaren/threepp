@@ -1832,6 +1832,7 @@ namespace threepp::vulkan {
         push.oceanFoamTileSize  = p.oceanFoamTileSize;
         push.oceanWindTheta     = p.oceanWindTheta;
         push.oceanPlume         = p.oceanPlume;
+        push.historyCap         = p.historyCap;
         push.volDensity         = p.volDensity;
         push.volAniso           = p.volAniso;
         push.starIntensity      = p.starIntensity;
@@ -1912,7 +1913,8 @@ namespace threepp::vulkan {
     void DeferredShade::recordCloudMarch(VkCommandBuffer cb, uint32_t frame,
                                          uint32_t width, uint32_t height, uint32_t envMipCount,
                                          uint32_t frameCounter,
-                                         float camDeltaLen, float camRotAngle, bool historyStale) {
+                                         float camDeltaLen, float camRotAngle, bool historyStale,
+                                         float historyCap) {
         // Shared ShadePush block — the cloud march consumes envMipCount
         // (ambient LOD), the FULL render extent (it derives half res + the
         // primary rays), frame (blue-noise jitter) and the camera-motion gates
@@ -1925,6 +1927,7 @@ namespace threepp::vulkan {
         push.camDelta    = camDeltaLen;
         push.camRot      = camRotAngle;
         push.flags       = historyStale ? 8192u : 0u;// bit 13, as the shade's
+        push.historyCap  = historyCap;
 
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cloudMarchPipe_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,

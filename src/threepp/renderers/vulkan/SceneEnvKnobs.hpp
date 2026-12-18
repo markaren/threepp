@@ -20,13 +20,53 @@
 #ifndef THREEPP_VULKAN_SCENE_ENV_KNOBS_HPP
 #define THREEPP_VULKAN_SCENE_ENV_KNOBS_HPP
 
+#include "threepp/math/Color.hpp"
 #include "threepp/math/Euler.hpp"
+#include "threepp/math/MathUtils.hpp"
 #include "threepp/math/Matrix4.hpp"
 #include "threepp/scenes/Scene.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace threepp::vulkan {
+
+    // How far a change of the environment must go in one frame for the temporal
+    // histories to restart. Under it (a fade, a turning sky) they are kept, but
+    // short (envHistoryCap).
+    inline constexpr float kEnvJumpShare = 0.25f;// of the larger of the two values
+    inline constexpr float kEnvJumpFloor = 0.05f;// and no smaller than this
+
+    inline bool envValueJumped(float a, float b) {
+        const float top = std::max(std::abs(a), std::abs(b));
+        return std::abs(a - b) > std::max(kEnvJumpShare * top, kEnvJumpFloor);
+    }
+
+    // A background colour that lights the scene: some channel moved that far,
+    // measured against the brightest one.
+    inline bool envColourJumped(const Color& a, const Color& b) {
+        const float top  = std::max({a.r, a.g, a.b, b.r, b.g, b.b});
+        const float step = std::max({std::abs(a.r - b.r), std::abs(a.g - b.g), std::abs(a.b - b.b)});
+        return step > std::max(kEnvJumpShare * top, kEnvJumpFloor);
+    }
+
+    // The share of an intensity, or of the brightest channel of a colour, that
+    // one frame moved it.
+    inline float envValueRate(float a, float b) {
+        return std::abs(a - b) / std::max({std::abs(a), std::abs(b), kEnvJumpFloor});
+    }
+    inline float envColourRate(const Color& a, const Color& b) {
+        const float top = std::max({a.r, a.g, a.b, b.r, b.g, b.b, kEnvJumpFloor});
+        return std::max({std::abs(a.r - b.r), std::abs(a.g - b.g), std::abs(a.b - b.b)}) / top;
+    }
+
+    // The longest history (frames) the accumulators keep while the environment
+    // moves `rate` a frame, so that what they show lags it by under 2 %. Faster
+    // than 2 % a frame it is 1: a restart without its drain. A slow change keeps
+    // a long, steady history. 0: it did not move, no cap.
+    inline float envHistoryCap(float rate) {
+        return rate > 0.f ? std::max(1.f, 0.02f / rate) : 0.f;
+    }
 
     struct SceneEnvKnobs {
         // Env -> world rotation, column-major 3x3 (the Euler's own rotation).
@@ -56,6 +96,32 @@ namespace threepp::vulkan {
                    bgRotActive == o.bgRotActive && bgIntensity == o.bgIntensity && bgBlurriness == o.bgBlurriness;
         }
         bool operator!=(const SceneEnvKnobs& o) const { return !(*this == o); }
+
+        // A change since `prev`, one frame before, too large to follow: an
+        // intensity jump, a turn of more than 10 degrees or a quarter of the
+        // blur range.
+        [[nodiscard]] bool jumpedFrom(const SceneEnvKnobs& prev) const {
+            constexpr float kTurn = math::PI / 18.f;
+            return envValueJumped(envIntensity, prev.envIntensity) || envValueJumped(bgIntensity, prev.bgIntensity) ||
+                   std::abs(bgBlurriness - prev.bgBlurriness) > 0.25f ||
+                   turn(envToWorld, prev.envToWorld) > kTurn || turn(bgToWorld, prev.bgToWorld) > kTurn;
+        }
+
+        // How far the light moved since `prev` (envHistoryCap's rate): the
+        // environment's intensity and its turn, 60 degrees counting as a whole.
+        // The background knobs change only what is drawn behind the scene.
+        [[nodiscard]] float lightingRateFrom(const SceneEnvKnobs& prev) const {
+            return std::max(envValueRate(envIntensity, prev.envIntensity),
+                            turn(envToWorld, prev.envToWorld) / (math::PI / 3.f));
+        }
+
+        // The angle between two rotations: |A - B| = 2 sqrt(2) sin(angle / 2),
+        // which holds its precision at the small turns of one frame.
+        static float turn(const float a[9], const float b[9]) {
+            float d2 = 0.f;
+            for (int i = 0; i < 9; ++i) d2 += (a[i] - b[i]) * (a[i] - b[i]);
+            return 2.f * std::asin(std::min(1.f, std::sqrt(d2 / 8.f)));
+        }
 
         static SceneEnvKnobs fromScene(const Object3D& scene) {
             SceneEnvKnobs k;

@@ -22,6 +22,12 @@ namespace threepp::vulkan::impl {
         bool envIsDefault  = true;
         bool envIsBgColor  = false;
         Color envBgColor{0.f, 0.f, 0.f};
+        // envBgColor moved a step and envImage does not hold it yet: written at
+        // the top of the frame's command buffer.
+        bool envColourPending_ = false;
+        // This frame's ShadePush::historyCap (envHistoryCap): 0 unless the
+        // environment moved a step.
+        float envHistoryCap_ = 0.f;
         // The frame's background is a COLOUR (scene.background a Color, or none: the clear
         // colour), whatever lights the scene: three.js draws it as that exact colour, and an
         // environment texture set beside it lights and is reflected but is not drawn behind
@@ -55,8 +61,9 @@ namespace threepp::vulkan::impl {
         // updateLightsUbo last packed them. envSun_ above stays in ENV space;
         // the lights UBO and envSunDirection()/envSunColor() turn and scale it
         // by these. envKnobsSeen_ is the frame loop's own copy for change
-        // detection (a change wipes temporal history like a new env does);
-        // invalid until the first frame, so the first read is not a change.
+        // detection (a jump wipes temporal history like a new env does, see
+        // SceneEnvKnobs::jumpedFrom); invalid until the first frame, so the
+        // first read is not a change.
         vulkan::SceneEnvKnobs envKnobs_{};
         vulkan::SceneEnvKnobs envKnobsSeen_{};
         bool envKnobsSeenValid_ = false;

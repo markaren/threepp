@@ -167,7 +167,9 @@ void main() {
                     // the camera's step over the distance. A drone's 3 m per frame is
                     // nothing to a cloud 2 km off, and a lot to one it flies through.
                     const float parallax = pc.camDelta / max(meanDepth, 1.0);
-                    const float cap      = mix(24.0, 4.0, smoothstep(0.002, 0.03, parallax));
+                    float       cap      = mix(24.0, 4.0, smoothstep(0.002, 0.03, parallax));
+                    // The deck is lit by the environment: a moving one shortens it.
+                    if (pc.historyCap > 0.0) cap = min(cap, pc.historyCap);
                     hist = min(prevA.g + 1.0, cap);
                     const float k = 1.0 / hist;
                     outScat = mix(prevC.rgb, cur.rgb, k);

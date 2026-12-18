@@ -601,8 +601,9 @@ namespace threepp::vulkan {
         float lodTolPx;            // pixels the raster surface of a virtualized mesh may sit off the traced one; 0 = none
         float oceanWindTheta;      // DisplacedMesh::Params::windTheta: the whitecaps' foam is drawn out along it
         float oceanPlume;          // the share of the deep water a fresh breaker's bubbles hide
+        float historyCap;          // temporal histories no longer than this (frames) while the environment moves; 0 = no cap
     };
-    static_assert(sizeof(ShadePush) == 92,
+    static_assert(sizeof(ShadePush) == 96,
                   "ShadePush size changed - update the GLSL mirror in this file "
                   "(the push range in DeferredShade::createPipeline is its size).");
 }
@@ -633,6 +634,7 @@ struct ShadePush {
     float lodTolPx;
     float oceanWindTheta;
     float oceanPlume;
+    float historyCap;
 };
 // Every consumer declares:
 //   layout(push_constant) uniform Pc { ShadePush pc; };

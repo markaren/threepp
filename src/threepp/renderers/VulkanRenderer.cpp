@@ -330,7 +330,7 @@ namespace threepp {
                 view().deferredShade_->recordCloudMarch(c, f, region().renderExt.width, region().renderExt.height,
                                                         envImage.mipLevels, sampleIndex,
                                                         view().deferredCamDeltaLen_, prepOut().deferredCamRotAngle,
-                                                        historyStale);
+                                                        historyStale, envHistoryCap_);
             });
             shade.declare(g, pass, Stage::CloudMarch, f);
             // The layer as reflections and windows see it.
@@ -404,6 +404,7 @@ namespace threepp {
         shadeParams.clusterLightCount  = clusterLightCountThisFrame_;
         shadeParams.froxelsActive      = froxelsActive;
         shadeParams.historyStale       = view().shadeHistoryStale;
+        shadeParams.historyCap         = envHistoryCap_;
         shadeParams.cutoutRayCap       = cutoutRayCap_;
         shadeParams.cutoutRayCapFrom   = cutoutRayCapFrom_;
         shadeParams.lodTolerancePx     = view().secondary ? 0.f : vgeoRayLiftPx_;

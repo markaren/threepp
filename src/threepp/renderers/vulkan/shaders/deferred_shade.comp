@@ -1672,6 +1672,9 @@ void shadeMain() {
         // flag.
         const bool giRelease = valid && prevT.a <= 3.5 && abs(sdev) > 0.5;
         if (gGiMovFrac > 0.1 || giRelease) capTr = min(capTr, 3.0);
+        // A moving environment: the gathered light moves with it, and 1-spp
+        // noise hides the trend that would otherwise say so.
+        if (pc.historyCap > 0.0) capTr = min(capTr, pc.historyCap);
         // Skip frames carry the history UNCHANGED (no new sample → no histLen
         // increment, no blend); trace frames accumulate as before.
         const float histLen = giSkip ? max(prevT.a, 1.0)
@@ -1797,6 +1800,8 @@ void shadeMain() {
                 const bool sRelease   = sTopUp && sValid && sPrev.z <= 2.5 && abs(visEst - sPrev.x) > 0.1;
                 if (sOccMoved || sRelease)
                     sCap = min(sCap, sTopUp ? 1.0 : 2.0);
+                // A turning environment moves its sun: the same cap as the GI.
+                if (pc.historyCap > 0.0) sCap = min(sCap, pc.historyCap);
                 const float sHist    = sValid ? min(sPrev.z + 1.0, sCap) : 1.0;
                 const float sAcc     = sValid ? mix(sPrev.x, visEst, 1.0 / sHist) : visEst;
                 const float sSq      = sValid ? mix(sPrev.y, visEst * visEst, 1.0 / sHist) : visEst * visEst;

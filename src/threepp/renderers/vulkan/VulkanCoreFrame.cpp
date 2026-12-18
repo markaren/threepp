@@ -1274,6 +1274,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
             // The env branch drains the device and clears the G-buffer, so a
             // single occurrence is one enormous outlier — that is exactly what a
             // windowed mean is for.
+            envHistoryCap_ = 0.f;// set below when the environment moves a step
             if (refreshEnvTextureFromScene(scene)) {
                 THREEPP_CPUPROF("frame.2c_descRefresh");
                 // Env is a primary radiance source — can't reproject, so this
@@ -1303,15 +1304,23 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                                                envImage.mipLevels);
             } else if (envKnobsSeenValid_ && vulkan::SceneEnvKnobs::fromScene(scene) != envKnobsSeen_) {
                 // scene.environmentRotation / environmentIntensity / the
-                // background knobs changed: to every temporal accumulator that
-                // is the same event as a new environment (a primary radiance
-                // source moved), so it gets the same drain + history wipe on
-                // every view, and the probe grid takes the fast blend a light
-                // step gets. (The lights are packed from the scene below, so this
-                // compares against its own copy of the knobs.)
-                THREEPP_CPUPROF("frame.2c_descRefresh");
-                vkDeviceWaitIdle(ctx->device());
-                forEachLiveView([&] { clearGbufImages(); });
+                // background knobs changed. A jump is to every temporal
+                // accumulator the same event as a new environment (a primary
+                // radiance source moved), so it gets the same drain + history
+                // wipe on every view. A step (a fade, a turning sky) keeps them
+                // and shortens them instead (envHistoryCap): wiping would stall
+                // the device and leave every frame of the animation on one
+                // sample. The probe grid takes the fast blend a light step gets
+                // either way. (The lights are packed from the scene below, so
+                // this compares against its own copy of the knobs.)
+                const auto knobs = vulkan::SceneEnvKnobs::fromScene(scene);
+                if (knobs.jumpedFrom(envKnobsSeen_)) {
+                    THREEPP_CPUPROF("frame.2c_descRefresh");
+                    vkDeviceWaitIdle(ctx->device());
+                    forEachLiveView([&] { clearGbufImages(); });
+                } else {
+                    envHistoryCap_ = vulkan::envHistoryCap(knobs.lightingRateFrom(envKnobsSeen_));
+                }
                 probeFastBlendFrames_ = kProbeFastBlendFrames;
             }
             envKnobsSeen_      = vulkan::SceneEnvKnobs::fromScene(scene);
@@ -1383,6 +1392,11 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                     THREEPP_CPUPROF("frame.3b_skyBake");
                     skyBake_->record(cmdBuffers[currentFrame], skyBaked_, envSunExtractionWanted());
                     skyBakePending_ = false;
+                }
+                // A background colour that faded a step, likewise in place.
+                if (envColourPending_) {
+                    recordEnvColour(cmdBuffers[currentFrame]);
+                    envColourPending_ = false;
                 }
                 // (2026-09-06: a global ALL_COMMANDS barrier here, ordering
                 // each frame after everything the queue held, was tried against

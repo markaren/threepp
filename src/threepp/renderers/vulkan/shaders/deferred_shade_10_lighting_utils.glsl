@@ -136,6 +136,8 @@ bool histReadShadow(SurfHistory h, out vec4 prev) {
 // for rough, down to 1 (reset) as roughness → mirror. Thresholds use a
 // view-dependence factor (1 - smoothstep(0.05, 0.30, roughness)).
 float reflHistCap(float motion, float rough, float viewDist) {
+    // A moving environment (ShadePush::historyCap) caps every answer below.
+    const float envCap = pc.historyCap > 0.0 ? pc.historyCap : 1e4;
     // Motion = screen-space surface motion OR camera WORLD motion. The latter
     // catches the CHASE-CAM case: a surface tracked by the camera (car sunroof,
     // followed boat) is screen-stationary — motion ≈ 0 — while every meter of
@@ -151,10 +153,10 @@ float reflHistCap(float motion, float rough, float viewDist) {
     // per-frame seed, so a held-still view keeps integrating fresh stochastic
     // samples; a 32-frame mean leaves sigma/sqrt(32) residual boil that reads
     // as "steel never settles" on high-contrast (sun/env) reflections.
-    if (!(mvLen > 0.004)) return 512.0;// within the jitter
+    if (!(mvLen > 0.004)) return min(512.0, envCap);// within the jitter
     const float viewDepT  = 1.0 - smoothstep(0.05, 0.30, rough);// 1 = mirror-like
     const float motionCap = mix(24.0, 6.0, smoothstep(0.004, 0.03, mvLen));
-    return mix(motionCap, 1.0, viewDepT);// near-mirror: a hard reset (view-dependent)
+    return min(mix(motionCap, 1.0, viewDepT), envCap);// near-mirror: a hard reset (view-dependent)
 }
 // hitT: first-bounce reflected-content distance for THIS frame's sample —
 // > 0 = geometry hit at that distance, 0 = env miss (radiance already

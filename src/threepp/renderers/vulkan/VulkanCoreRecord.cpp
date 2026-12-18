@@ -2033,6 +2033,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     settle.floorLum     = 0.05f * preExp / std::max(currentExposure(), 1e-3f);
                     settle.skyReproj    = view().taaSkyReproj_;
                     settle.restart      = din.reset || settleHistory.restart;
+                    settle.historyCap   = envHistoryCap_;
                     vulkan::TaaResolve* taa = view().taa_.get();
                     auto average = g.addPass("rr.settle", [taa, settle, f](VkCommandBuffer c) {
                         taa->recordSettle(c, f, settle);

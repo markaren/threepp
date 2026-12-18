@@ -23,8 +23,9 @@ namespace threepp::vulkan {
             uint32_t              renderSize[2];
             float                 floorLum;
             uint32_t              restart;
+            float                 historyCap;
         };
-        static_assert(sizeof(SettlePush) == 88);
+        static_assert(sizeof(SettlePush) == 92);
 
         // rr_settle.comp's bindings, in order.
         constexpr VkDescriptorType kSettleTypes[6] = {
@@ -485,7 +486,8 @@ namespace threepp::vulkan {
                             {in.outWidth, in.outHeight},
                             {in.renderWidth, in.renderHeight},
                             in.floorLum,
-                            in.restart ? 1u : 0u};
+                            in.restart ? 1u : 0u,
+                            in.historyCap};
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, settlePipe_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, settlePipeLayout_, 0, 1,
                                 &settleSets_[frame], 0, nullptr);

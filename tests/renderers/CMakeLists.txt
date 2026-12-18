@@ -144,6 +144,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # exit-code shape and skip code as the golden test.
     add_vulkan_test(VulkanEnvKnobs_test)
 
+    # An environment that changes a little each frame keeps the temporal
+    # histories; a jump restarts them once.
+    add_vulkan_test(VulkanEnvAnimation_test)
+
     # An OrthographicCamera declared a 3D view takes the deferred path: the
     # nearest standard-material surface wins and the background shows, as
     # under a PerspectiveCamera. Same shape and skip code.

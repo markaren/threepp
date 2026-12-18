@@ -224,6 +224,7 @@ namespace threepp::vulkan {
             float       floorLum = 0.f;// see rr_settle.comp
             std::array<float, 16> skyReproj{};// prevVP * inverse(currVP), unjittered
             bool        restart = false;
+            float       historyCap = 0.f;// ShadePush::historyCap: set while the environment moves
         };
         void recordSettle(VkCommandBuffer cb, uint32_t frame, const SettleInputs& in);
 

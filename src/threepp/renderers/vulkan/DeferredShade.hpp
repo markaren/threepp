@@ -321,6 +321,8 @@ namespace threepp::vulkan {
             // so the previous G-buffer slot must not be reprojected against
             // (flags bit 13): every temporal path starts fresh this frame.
             bool historyStale = false;
+            // ShadePush::historyCap: set while the environment moves.
+            float historyCap = 0.f;
             // setUnlitFogScatter (flags bit 28): the unlit branch adds the
             // same per-pixel volumetric terms the lit and water branches do
             // (cloud layer, froxel glow, spot beams, sun shafts). Off, an
@@ -463,7 +465,7 @@ namespace threepp::vulkan {
         void recordCloudMarch(VkCommandBuffer cb, uint32_t frame,
                               uint32_t width, uint32_t height, uint32_t envMipCount,
                               uint32_t frameCounter,
-                              float camDeltaLen, float camRotAngle, bool historyStale);
+                              float camDeltaLen, float camRotAngle, bool historyStale, float historyCap);
 
         // Cloud shadow map (cloud_shadow.comp): a 512² top-down cloud
         // transmittance field regenerated each frame. Record BEFORE the froxel

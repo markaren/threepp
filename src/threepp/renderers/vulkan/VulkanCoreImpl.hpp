@@ -471,6 +471,7 @@ namespace threepp {
         // Let go of envImage: retired when this Impl owns it, forgotten when it
         // is the sky bake's, which keeps its image for the renderer's life.
         void dropEnvImage() {
+            envColourPending_ = false;// meant for the image let go of here
             if (envIsSky) {
                 envImage = {};
                 envIsSky = false;
@@ -3727,6 +3728,8 @@ namespace threepp {
         // scene.background.texture()) and upload it if it differs from the
         // currently bound one. Returns true when descriptors must be rewritten.
         bool refreshEnvTextureFromScene(Object3D& scene);
+        // envBgColor into the 1x1 envImage, for envColourPending_.
+        void recordEnvColour(VkCommandBuffer cb);
 
         // Populate `infos` with the current bindless material-texture array,
         // padding any unused tail slots — and any slots reclaimed by prune —
