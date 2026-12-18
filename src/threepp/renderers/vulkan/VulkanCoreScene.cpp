@@ -320,7 +320,12 @@ bool VulkanRenderer::Impl::displacementChanged(Mesh& m) {
             DisplacementSpec spec;
             const bool has = displacementSpecOf(m, isMorphedMesh(m), spec);
             const uint64_t now = has ? spec.signature : 0u;
-            if (now == displacementSignatureOf(g)) return false;
+            // Against what the record was built with: geomDisplacement_ may
+            // already hold this frame's spec, noted by a walk that recorded
+            // the mesh anew.
+            const auto rit = blasCache.find(g);
+            const uint64_t built = rit != blasCache.end() ? rit->second->dispSig : displacementSignatureOf(g);
+            if (now == built) return false;
             if (has) {
                 spec.owner = &m;
                 spec.ownerId = m.id;
