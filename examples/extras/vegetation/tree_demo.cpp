@@ -409,7 +409,7 @@ int main(int argc, char** argv) {
         markCustom(ImGui::SliderFloat("Bare inner", &params.bareInner, 0.f, 0.9f, "%.2f"));
 
         ImGui::SeparatorText("Leaves");
-        if (ImGui::Combo("Leaf style", &leafStyleIdx, "Quad\0Cluster\0CrossQuad\0Blob\0Frond\0Blade\0Tuft\0")) {
+        if (ImGui::Combo("Leaf style", &leafStyleIdx, "Quad\0Cluster\0CrossQuad\0Blob\0Frond\0Blade\0Tuft\0Needle\0")) {
             params.leafStyle = static_cast<LeafStyle>(leafStyleIdx);
             preset = kTreePresetCount;
             scanned = false;// a scan is laid out for its species' own style

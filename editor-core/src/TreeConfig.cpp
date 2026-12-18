@@ -79,7 +79,8 @@ namespace {
             {"blob", static_cast<int>(LeafStyle::Blob)},
             {"frond", static_cast<int>(LeafStyle::Frond)},
             {"blade", static_cast<int>(LeafStyle::Blade)},
-            {"tuft", static_cast<int>(LeafStyle::Tuft)}};
+            {"tuft", static_cast<int>(LeafStyle::Tuft)},
+            {"needle", static_cast<int>(LeafStyle::Needle)}};
 
     constexpr Token kLeafShapes[]{
             {"ovate", static_cast<int>(LeafShape::Ovate)},
@@ -220,6 +221,15 @@ std::string TreeConfig::encode() const {
     addF("sideTwigDensity", p.sideTwigDensity);
     addF("branchLength", p.branchLength);
     addF("bareInner", p.bareInner);
+    addF("twigSpacing", p.twigSpacing);
+    addF("twigHang", p.twigHang);
+    addF("shootSpacing", p.shootSpacing);
+    addF("shootLength", p.shootLength);
+    addF("needledLength", p.needledLength);
+    addF("needleWidth", p.needleWidth);
+    addF("needleDensity", p.needleDensity);
+    addF("needleCore", p.needleCore);
+    addF("needleParting", p.needleParting);
 
     addF("trunkLean", p.trunkLean);
     addF("trunkBend", p.trunkBend);
@@ -332,6 +342,24 @@ std::optional<TreeConfig> TreeConfig::decode(const std::string& text) {
             p.branchLength = toFloat(value, p.branchLength);
         } else if (key == "bareInner") {
             p.bareInner = toFloat(value, p.bareInner);
+        } else if (key == "twigSpacing") {
+            p.twigSpacing = toFloat(value, p.twigSpacing);
+        } else if (key == "twigHang") {
+            p.twigHang = toFloat(value, p.twigHang);
+        } else if (key == "shootSpacing") {
+            p.shootSpacing = toFloat(value, p.shootSpacing);
+        } else if (key == "shootLength") {
+            p.shootLength = toFloat(value, p.shootLength);
+        } else if (key == "needledLength") {
+            p.needledLength = toFloat(value, p.needledLength);
+        } else if (key == "needleWidth") {
+            p.needleWidth = toFloat(value, p.needleWidth);
+        } else if (key == "needleDensity") {
+            p.needleDensity = toFloat(value, p.needleDensity);
+        } else if (key == "needleCore") {
+            p.needleCore = toFloat(value, p.needleCore);
+        } else if (key == "needleParting") {
+            p.needleParting = toFloat(value, p.needleParting);
         } else if (key == "trunkLean") {
             p.trunkLean = toFloat(value, p.trunkLean);
         } else if (key == "trunkBend") {

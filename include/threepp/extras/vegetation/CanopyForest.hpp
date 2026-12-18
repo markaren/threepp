@@ -475,6 +475,9 @@ namespace threepp::vegetation {
         std::shared_ptr<BufferGeometry> leafGeo;
         std::shared_ptr<MeshStandardMaterial> barkMat;
         std::shared_ptr<MeshStandardMaterial> leafMat;
+        // For a tree of needles, the meshes drawn close by: the two above are its
+        // stand form, plates. Empty for every other tree.
+        std::shared_ptr<BufferGeometry> closeTrunkGeo, closeLeafGeo;
         // Prototype height in metres, measured from the geometry — the divisor
         // that turns a measured canopy height into an instance scale.
         float height = 10.f;
@@ -500,12 +503,11 @@ namespace threepp::vegetation {
         applyPreset(sp == TreeSpecies::Spruce ? 1 : 2, tp);// 1 = Norway spruce, 2 = birch
         tp.seed = seed;
         if (sp == TreeSpecies::Spruce) {
-            // A slim forest-grown tree: about 12.8 m high and 3.8 m wide.
+            // A forest-grown tree, slimmer than one in the open: about 12.8 m high and 5 m wide.
             tp.trunkHeight = 1.8f;
             tp.trunkRadius = 0.18f;
-            tp.crownRadiusX = tp.crownRadiusZ = 1.9f;
+            tp.crownRadiusX = tp.crownRadiusZ = 2.4f;
             tp.crownHeight = 11.f;
-            tp.leafColor = {0.13f, 0.24f, 0.09f};
         } else {
             tp.barkColor = {0.72f, 0.71f, 0.67f};// mute the preset's pure white
         }
@@ -546,8 +548,12 @@ namespace threepp::vegetation {
         leaf->side = Side::Double;
         v.leafMat = leaf;
 
-        const auto trunk = gen.makeTrunkGeometry(tp, far ? TreeDetail{} : lod.reduced);
-        const auto foliage = gen.makeLeafGeometry(tp, far ? TreeDetail{} : lod.reduced);
+        // The far picture of a tree of needles is drawn from its reduced mesh,
+        // whose wider strips survive the picture's texels (buildTreeLevels).
+        const TreeDetail nearDetail = standDetail(tp, lod);
+        const TreeDetail farSource = tp.leafStyle == LeafStyle::Needle ? lod.reduced : TreeDetail{};
+        const auto trunk = gen.makeTrunkGeometry(tp, far ? farSource : nearDetail);
+        const auto foliage = gen.makeLeafGeometry(tp, far ? farSource : nearDetail);
         v.height = std::max(1.f, std::max(detail::geometryTopY(trunk), detail::geometryTopY(foliage)));
         if (far) {
             const auto impostor = bakeTreeImpostor(*trunk, *foliage, skin, lod.farClusters, lod.farCellSize, tp.trunkRadius, seed);
@@ -564,9 +570,23 @@ namespace threepp::vegetation {
             v.leafMat->map = skin.leaf;
             v.leafMat->alphaTest = foliageAlphaTest(tp);// no impostor until hundreds of metres out
             v.leafMat->vertexColors = true;
+            if (tp.leafStyle == LeafStyle::Needle) {
+                v.closeTrunkGeo = gen.makeTrunkGeometry(tp, closeDetail(tp, lod));
+                v.closeLeafGeo = gen.makeLeafGeometry(tp, closeDetail(tp, lod));
+            }
         }
         return v;
     }
+
+    namespace detail {
+        inline TreeLevel standForm(const TreeVariant& v) { return {v.trunkGeo, v.leafGeo, v.barkMat, v.leafMat, kStandFormFrom}; }
+        inline TreeLevel closeForm(const TreeVariant& v) { return {v.closeTrunkGeo, v.closeLeafGeo, v.barkMat, v.leafMat, 0.f}; }
+        inline int meshesIn(Object3D& object) {
+            int n = 0;
+            object.traverseType<InstancedMesh>([&](InstancedMesh&) { ++n; });
+            return n;
+        }
+    }// namespace detail
 
     // ── Builder ─────────────────────────────────────────────────────────────
 
@@ -680,6 +700,12 @@ namespace threepp::vegetation {
                 for (size_t vi = 0; vi < buckets[s][t].size(); ++vi) {
                     const auto& xf = buckets[s][t][vi];
                     if (xf.empty()) continue;
+                    if (vars[vi].closeLeafGeo) {// needles: by distance
+                        auto stand = makeStand({detail::closeForm(vars[vi]), detail::standForm(vars[vi])}, xf);
+                        st.meshes += detail::meshesIn(*stand);
+                        parent.add(stand);
+                        continue;
+                    }
                     auto trunks = InstancedMesh::create(vars[vi].trunkGeo, vars[vi].barkMat, xf.size());
                     auto leaves = InstancedMesh::create(vars[vi].leafGeo, vars[vi].leafMat, xf.size());
                     for (size_t i = 0; i < xf.size(); ++i) {
@@ -1160,7 +1186,6 @@ namespace threepp::vegetation {
         };
         if (!species[2].far.empty()) st.l1ProtoTris = triCount(species[2].far.front());
 
-        Matrix4 local;
         for (auto& [k, cell] : cells) {
             const Vector3 origin(cell.sum.x / static_cast<float>(cell.n),
                                  cell.sum.y / static_cast<float>(cell.n),
@@ -1189,8 +1214,7 @@ namespace threepp::vegetation {
                                                : (xf.size() + static_cast<size_t>(keep) - 1) /
                                                          static_cast<size_t>(keep);
                     if (n == 0) continue;
-                    auto trunks = InstancedMesh::create(vars[vi].trunkGeo, vars[vi].barkMat, n);
-                    auto leaves = InstancedMesh::create(vars[vi].leafGeo, vars[vi].leafMat, n);
+                    std::vector<Matrix4> placed(n);
                     for (size_t oi = 0, i = 0; oi < n; ++oi, i += static_cast<size_t>(std::max(1, keep))) {
                         // Re-derive the instance from the stored (position, yaw,
                         // canopy height) so each level divides by ITS prototype's
@@ -1202,16 +1226,21 @@ namespace threepp::vegetation {
                         xf[i].decompose(p, rq, sc);
                         const float scale = boost * std::clamp(sc.x / vars[vi].height,
                                                                o.minScale, o.maxScale);
-                        local.compose(Vector3(p.x - origin.x, p.y - origin.y, p.z - origin.z), rq,
-                                      Vector3(scale, scale, scale));
-                        trunks->setMatrixAt(oi, local);
-                        leaves->setMatrixAt(oi, local);
+                        placed[oi].compose(Vector3(p.x - origin.x, p.y - origin.y, p.z - origin.z), rq,
+                                           Vector3(scale, scale, scale));
                     }
-                    trunks->instanceMatrix()->needsUpdate();
-                    leaves->instanceMatrix()->needsUpdate();
-                    g->add(trunks);
-                    g->add(leaves);
-                    meshes += 2;
+                    std::shared_ptr<Object3D> trees = detail::instanceLevel(detail::standForm(vars[vi]), placed);
+                    if (vars[vi].closeLeafGeo) {
+                        // Needles. Cells this wide are too coarse to switch by,
+                        // so a cell the camera is near is cut into a finer stand;
+                        // further off it stays one pair of meshes.
+                        auto byDistance = LOD::create();
+                        byDistance->addLevel(makeStand({detail::closeForm(vars[vi]), detail::standForm(vars[vi])}, placed), 0.f);
+                        byDistance->addLevel(trees, 0.75f * cell.cs + kStandFormFrom);
+                        trees = byDistance;
+                    }
+                    meshes += detail::meshesIn(*trees);
+                    g->add(trees);
                 }
                 return std::pair{g, meshes};
             };

@@ -40,3 +40,35 @@ TEST_CASE("detectTreeSites finds one site per planted canopy peak", "[vegetation
 
     REQUIRE(static_cast<int>(sites.size()) == planted);
 }
+
+// The prototypes the terrain forest instances. A tree of needles has no map near
+// and its colour in the vertices; far it is a picture like any other.
+TEST_CASE("the forest's tree prototypes have sound meshes and their own colour", "[vegetation]") {
+    for (const auto species : {vegetation::TreeSpecies::Spruce, vegetation::TreeSpecies::Birch}) {
+        for (const bool far : {false, true}) {
+            const auto variant = vegetation::makeForestTreeVariant(species, 20260905u, far);
+            CAPTURE(static_cast<int>(species), far, variant.height);
+            REQUIRE(variant.height > 5.f);
+            for (const auto& geometry : {variant.trunkGeo, variant.leafGeo}) {
+                REQUIRE(geometry);
+                const auto* position = geometry->getAttribute<float>("position");
+                REQUIRE(position);
+                REQUIRE(position->count() > 0);
+                bool finite = true;
+                for (const float v : position->array()) finite = finite && std::isfinite(v);
+                REQUIRE(finite);
+            }
+            // a tree of needles also has the mesh that is drawn close by
+            if (species == vegetation::TreeSpecies::Spruce && !far) {
+                REQUIRE(variant.closeLeafGeo);
+                REQUIRE(variant.closeLeafGeo->getIndex()->count() > 2 * variant.leafGeo->getIndex()->count());
+                REQUIRE(!variant.leafMat->map);
+                REQUIRE(variant.leafMat->vertexColors);
+                REQUIRE(variant.leafGeo->hasAttribute("color"));
+            } else {
+                REQUIRE(!variant.closeLeafGeo);
+                REQUIRE(variant.leafMat->map);
+            }
+        }
+    }
+}

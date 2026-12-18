@@ -32,6 +32,7 @@
 #include "threepp/loaders/TextureLoader.hpp"
 #include "threepp/materials/MeshPhysicalMaterial.hpp"
 #include "threepp/objects/Group.hpp"
+#include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/objects/LOD.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/textures/DataTexture.hpp"
@@ -42,6 +43,7 @@
 #include <filesystem>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
@@ -81,6 +83,15 @@ namespace threepp::vegetation {
             skin.alphaTest = skin.alphaTest > 0.f ? (brushes ? 0.27f : 0.34f) : 0.f;
         }
         if (params.leafStyle == LeafStyle::Frond) skin.specular = 0.2f;
+        if (params.leafStyle == LeafStyle::Needle) {
+            // Needles are drawn one by one and carry their colour themselves:
+            // no map. Dense, so little light comes through; matched to
+            // pine-forest's scanned spruce.
+            skin.roughness = 0.7f;
+            skin.specular = 0.15f;
+            skin.translucency = 0.3f;
+            skin.translucencyColor.setRGB(0.60f, 0.75f, 0.45f);
+        }
         return skin;
     }
 
@@ -106,6 +117,7 @@ namespace threepp::vegetation {
                 t->repeat.set(kBarkRepeatU, kBarkRepeatV);
             }
         }
+        if (params.leafStyle == LeafStyle::Needle) return skin;// its needles have no map
         if (auto leaf = load("_leaf.png", ColorSpace::sRGB)) {
             skin.leaf = leaf;
             skin.leafNormal = load("_leaf_n.png", ColorSpace::Linear);
@@ -140,11 +152,25 @@ namespace threepp::vegetation {
         unsigned int farCellSize = 24;
     };
 
+    // The detail of a tree that a whole stand is instanced from, drawn at every
+    // distance: the reduced mesh, or for a tree of needles the light one, every
+    // twig a plate (its reduced mesh is still some eighty thousand triangles).
+    inline TreeDetail standDetail(const TreeParams& params, const TreeLodOptions& options = {}) {
+        return params.leafStyle == LeafStyle::Needle ? TreeDetail{0.018f, 0.125f, 0.35f, 0.5f} : options.reduced;
+    }
+
+    // The detail of the mesh a stand draws close by: a tree of needles keeps less
+    // of the wood its foliage hides than a broadleaf does.
+    inline TreeDetail closeDetail(const TreeParams& params, const TreeLodOptions& options = {}) {
+        return params.leafStyle == LeafStyle::Needle ? TreeDetail{0.01f, 0.6f, 0.45f, 0.3f} : options.reduced;
+    }
+
     namespace detail {
 
         // Linear colour and coverage of a texture at a uv, nearest texel.
         struct TexelReader {
             const unsigned char* data = nullptr;
+            std::array<float, 4> missing{0.5f, 0.5f, 0.5f, 1.f};// what a mesh without a map reads
             int width = 0, height = 0, channels = 4;
             std::array<float, 256> linear{};// of a stored byte
 
@@ -166,7 +192,7 @@ namespace threepp::vegetation {
             }
 
             [[nodiscard]] std::array<float, 4> at(float u, float v) const {
-                if (!data) return {0.5f, 0.5f, 0.5f, 1.f};
+                if (!data) return missing;
                 const int x = std::min(width - 1, static_cast<int>(noise::wrap01(u) * static_cast<float>(width)));
                 const int y = std::min(height - 1, static_cast<int>(noise::wrap01(v) * static_cast<float>(height)));
                 const unsigned char* p = data + (static_cast<size_t>(y) * static_cast<size_t>(width) + static_cast<size_t>(x)) *
@@ -211,9 +237,14 @@ namespace threepp::vegetation {
             bool bark;
         };
         auto source = [](const BufferGeometry& g, const std::shared_ptr<Texture>& map, bool bark) {
-            auto array = [&](const char* name) { return &g.getAttribute<float>(name)->array(); };
-            return Source{array("position"), array("normal"), array("uv"), array("color"), &g.getIndex()->array(),
-                          detail::TexelReader(map), bark};
+            auto array = [&](const char* name) -> const std::vector<float>* {
+                return g.hasAttribute(name) ? &g.getAttribute<float>(name)->array() : nullptr;
+            };
+            Source s{array("position"), array("normal"), array("uv"), array("color"), &g.getIndex()->array(),
+                     detail::TexelReader(map), bark};
+            // Foliage without a map (needles) has its whole colour in the vertices.
+            if (!bark && !map) s.map.missing = {1.f, 1.f, 1.f, 1.f};
+            return s;
         };
         if (!foliage.getIndex() || foliage.getIndex()->count() < 3 || !wood.getIndex()) return {};
         const std::array<Source, 2> sources{source(foliage, skin.leaf, false), source(wood, skin.bark, true)};
@@ -364,14 +395,14 @@ namespace threepp::vegetation {
             for (const unsigned int t : list) {
                 const auto& src = sources[owner[t]];
                 std::array<Vector3, 3> P, N, C;
-                std::array<std::array<float, 2>, 3> T;
+                std::array<std::array<float, 2>, 3> T{};
                 for (size_t k = 0; k < 3; ++k) {
                     const unsigned int i = triangle[t][k];
                     const Vector3 p = corner(*src.position, i);
                     P[k].set((p.dot(card.right) - x0) / (2.f * card.halfW) * static_cast<float>(res),
                              (p.dot(card.up) - y0) / (2.f * card.halfH) * static_cast<float>(res), p.dot(card.facing));
                     N[k] = corner(*src.normal, i);
-                    T[k] = {(*src.uv)[static_cast<size_t>(i) * 2], (*src.uv)[static_cast<size_t>(i) * 2 + 1]};
+                    if (src.uv) T[k] = {(*src.uv)[static_cast<size_t>(i) * 2], (*src.uv)[static_cast<size_t>(i) * 2 + 1]};
                     C[k] = corner(*src.colour, i);
                 }
                 const float area = (P[1].x - P[0].x) * (P[2].y - P[0].y) - (P[2].x - P[0].x) * (P[1].y - P[0].y);
@@ -553,7 +584,7 @@ namespace threepp::vegetation {
         const bool brushes = params.leafStyle == LeafStyle::Frond && params.sprayWidth < 0.6f;
         auto leafFarther = leafMaterial(skin.leaf, skin.leafNormal, skin.alphaTest * (brushes ? 0.74f : 0.80f));
         leafFarther->vertexColors = true;
-        TreeDetail reduced = options.reduced;
+        TreeDetail reduced = closeDetail(params, options);
         TreeParams farther = params;
         if (brushes) {
             // A pine's shoots close up as their needles blur together: fewer do,
@@ -575,9 +606,22 @@ namespace threepp::vegetation {
         const float height = std::max(levels[0].foliage->boundingBox->max().y, 1.f);
         const std::array<std::pair<int, unsigned int>, 2> pictures{std::pair{options.clusters, options.cellSize},
                                                                    std::pair{options.farClusters, options.farCellSize}};
-        for (size_t i = 0; i < pictures.size(); ++i) {
-            const auto impostor = bakeTreeImpostor(*levels[0].trunk, *levels[0].foliage, skin, pictures[i].first,
-                                                   pictures[i].second, params.trunkRadius, params.seed);
+        // A tree of needles stays geometry one level longer: every twig one
+        // plate. Its fine tips are what a picture loses first, and they are
+        // its outline. Its one picture is drawn from the reduced mesh, whose
+        // wider strips survive the picture's texels.
+        const bool needles = params.leafStyle == LeafStyle::Needle;
+        if (needles) {
+            levels[2].trunk = generator.makeTrunkGeometry(params, standDetail(params, options));
+            levels[2].trunkMaterial = bark;
+            levels[2].foliage = generator.makeLeafGeometry(params, standDetail(params, options));
+            levels[2].foliageMaterial = leafFarther;
+        }
+        for (size_t i = needles ? 1 : 0; i < pictures.size(); ++i) {
+            const auto& from = levels[needles ? 1 : 0];
+            const auto& picture = pictures[needles ? 0 : i];
+            const auto impostor = bakeTreeImpostor(*from.trunk, *from.foliage, skin, picture.first,
+                                                   picture.second, params.trunkRadius, params.seed);
             auto& level = levels[2 + i];
             level.trunk = generator.makeTrunkGeometry(params, TreeDetail{params.trunkRadius * 0.45f, 1.f, i == 0 ? 0.45f : 0.2f, 0.35f});
             level.trunkMaterial = bark;
@@ -592,6 +636,60 @@ namespace threepp::vegetation {
         levels[2].distance = height * options.impostorFrom;
         levels[3].distance = height * options.farFrom;
         return levels;
+    }
+
+    // ── A stand by distance ──────────────────────────────────────────────
+    // From how far off a tree of needles may be drawn as its stand form, every
+    // twig one plate (m). Nearer, the plates show as plates.
+    inline constexpr float kStandFormFrom = 50.f;
+
+    namespace detail {
+        // One level's meshes at these places, each moved by -origin.
+        inline std::shared_ptr<Group> instanceLevel(const TreeLevel& level, const std::vector<Matrix4>& places,
+                                                    const Vector3& origin = {}) {
+            auto group = Group::create();
+            for (const auto& [geometry, material] : {std::pair{level.trunk, level.trunkMaterial},
+                                                     std::pair{level.foliage, level.foliageMaterial}}) {
+                if (!geometry || !material) continue;
+                auto mesh = InstancedMesh::create(geometry, material, places.size());
+                Vector3 p;
+                for (size_t i = 0; i < places.size(); ++i) {
+                    Matrix4 local = places[i];
+                    p.setFromMatrixPosition(places[i]);
+                    local.setPosition(p.sub(origin));
+                    mesh->setMatrixAt(i, local);
+                }
+                mesh->instanceMatrix()->needsUpdate();
+                group->add(mesh);
+            }
+            return group;
+        }
+    }// namespace detail
+
+    // Many trees of one kind, each drawn by how far off it is. The places (Y up)
+    // are binned on a grid and every cell is a LOD node whose levels instance the
+    // same places, so a tree is one level or another and never two. A cell
+    // switches as a whole, by the camera's distance to it: a tree is off the
+    // level's distance by at most half the cell's diagonal.
+    inline std::shared_ptr<Group> makeStand(const std::vector<TreeLevel>& levels, const std::vector<Matrix4>& places,
+                                            float cellSize = 20.f) {
+        std::map<std::pair<int, int>, std::vector<Matrix4>> cells;
+        Vector3 p;
+        for (const auto& place : places) {
+            p.setFromMatrixPosition(place);
+            cells[{static_cast<int>(std::floor(p.x / cellSize)), static_cast<int>(std::floor(p.z / cellSize))}].push_back(place);
+        }
+        auto stand = Group::create();
+        for (const auto& [key, members] : cells) {
+            Vector3 origin;
+            for (const auto& place : members) origin.add(p.setFromMatrixPosition(place));
+            origin.divideScalar(static_cast<float>(members.size()));
+            auto cell = LOD::create();
+            cell->position.copy(origin);
+            for (const auto& level : levels) cell->addLevel(detail::instanceLevel(level, members, origin), level.distance);
+            stand->add(cell);
+        }
+        return stand;
     }
 
     // One tree: a LOD node over the levels' meshes. Trees of the same kind share

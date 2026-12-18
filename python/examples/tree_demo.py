@@ -187,7 +187,7 @@ def main():
 
     ui = tp.ImguiContext(canvas, renderer) if tp.HAS_IMGUI else None
     CROWN_NAMES  = ["Sphere", "Ellipsoid", "Cone", "Hemisphere", "Cylinder", "Ovoid"]
-    LEAF_NAMES   = ["Quad", "Cluster", "CrossQuad", "Blob", "Frond", "Blade", "Tuft"]
+    LEAF_NAMES   = ["Quad", "Cluster", "CrossQuad", "Blob", "Frond", "Blade", "Tuft", "Needle"]
 
     def draw_ui():
         tp.imgui.set_next_window_pos(12, 12)

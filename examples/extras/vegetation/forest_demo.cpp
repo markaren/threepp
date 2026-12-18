@@ -59,6 +59,9 @@ namespace {
         std::shared_ptr<BufferGeometry> leafGeo;
         std::shared_ptr<MeshStandardMaterial> barkMat;
         std::shared_ptr<MeshStandardMaterial> leafMat;
+        // For a tree of needles, the meshes drawn close by: the two above are
+        // then its stand form (vegetation::makeStand).
+        std::shared_ptr<BufferGeometry> closeTrunkGeo, closeLeafGeo;
     };
 
     // ── Grass ────────────────────────────────────────────────────────────
@@ -126,9 +129,14 @@ namespace {
         TreeVariant v;
         // Every tree of the stand is drawn from one of these, so they are the
         // reduced form and not the full one (see TreeLod.hpp).
-        const auto detail = vegetation::TreeLodOptions{}.reduced;
+        const auto detail = vegetation::standDetail(tp);
         v.trunkGeo = gen.makeTrunkGeometry(tp, detail);
         v.leafGeo = gen.makeLeafGeometry(tp, detail);
+        if (tp.leafStyle == vegetation::LeafStyle::Needle) {
+            const auto close = vegetation::closeDetail(tp);
+            v.closeTrunkGeo = gen.makeTrunkGeometry(tp, close);
+            v.closeLeafGeo = gen.makeLeafGeometry(tp, close);
+        }
 
         auto bark = vegetation::makeBarkTextures(256, seed, tp.barkColor, tp.barkStyle);
         bark.first->repeat.set(3.f, 0.5f);
@@ -413,13 +421,15 @@ int main(int argc, char** argv) {
     std::vector<TreeVariant> variants;
     variants.push_back(makeVariant(0, 101u, -0.25f, 0.02f));// Oak, sunlit yellow-green
     variants.push_back(makeVariant(0, 202u, 0.30f));        // Oak, deep blue-green
-    variants.push_back(makeVariant(1, 303u, 0.35f));        // Pine, dark
-    variants.push_back(makeVariant(1, 505u, 0.05f));        // Pine, lighter
+    // A spruce's needles carry their whole colour, already a dark blue-green:
+    // the shift an oak takes turns them teal.
+    variants.push_back(makeVariant(1, 303u, 0.08f, -0.012f));// Spruce, dark
+    variants.push_back(makeVariant(1, 505u, -0.06f));        // Spruce, lighter
     variants.push_back(makeVariant(2, 404u, -0.35f, 0.03f));// Birch (accent — 1 in 5)
 
     // ── Scatter trees onto the terrain (jittered grid + slope rejection) ──
     int treeCount = 0;
-    std::vector<std::shared_ptr<InstancedMesh>> forest;
+    std::vector<std::shared_ptr<Object3D>> forest;
 
     auto buildForest = [&](unsigned int scatterSeed, float spacing, float fillProb) {
         for (auto& m : forest) scene.remove(*m);
@@ -467,6 +477,17 @@ int main(int argc, char** argv) {
             const auto& xf = xforms[vi];
             if (xf.empty()) continue;
             treeCount += static_cast<int>(xf.size());
+
+            const auto& v = variants[vi];
+            if (v.closeLeafGeo) {
+                auto stand = vegetation::makeStand({{v.closeTrunkGeo, v.closeLeafGeo, v.barkMat, v.leafMat, 0.f},
+                                                    {v.trunkGeo, v.leafGeo, v.barkMat, v.leafMat, vegetation::kStandFormFrom}},
+                                                   xf);
+                stand->traverseType<InstancedMesh>([](InstancedMesh& m) { m.castShadow = m.receiveShadow = true; });
+                scene.add(stand);
+                forest.push_back(stand);
+                continue;
+            }
 
             auto trunks = InstancedMesh::create(variants[vi].trunkGeo, variants[vi].barkMat, xf.size());
             auto leaves = InstancedMesh::create(variants[vi].leafGeo, variants[vi].leafMat, xf.size());

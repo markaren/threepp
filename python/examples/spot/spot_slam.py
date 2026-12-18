@@ -182,8 +182,12 @@ def build_tree_variants(seed):
                 tpar.max_iterations = 140
             tgen.reseed(vseed)
             tgen.build_skeleton(tpar)
-            trunk_geo = tgen.make_trunk_geometry(tpar)
-            leaf_geo  = tgen.make_leaf_geometry(tpar)
+            # A spruce's needles are geometry, several hundred thousand triangles at full detail.
+            # The map is small enough for every placement to share the middle level, its shoots as
+            # strips: about a tenth of that.
+            needles = tpar.leaf_style == tp.LeafStyle.Needle
+            trunk_geo = tgen.make_trunk_geometry(tpar, min_radius=0.01 if needles else 0.0, roundness=0.45 if needles else 1.0)
+            leaf_geo  = tgen.make_leaf_geometry(tpar, foliage=0.35 if needles else 1.0)
 
             bark_alb, bark_nrm = tp.make_bark_textures(192, vseed, tpar.bark_color, tpar.bark_style)
             for bark in (bark_alb, bark_nrm):

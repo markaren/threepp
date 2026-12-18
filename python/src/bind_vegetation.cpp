@@ -32,6 +32,7 @@ namespace threepp_py {
                 .value("Frond",     LeafStyle::Frond)
                 .value("Blade",     LeafStyle::Blade)
                 .value("Tuft",      LeafStyle::Tuft)
+                .value("Needle",    LeafStyle::Needle)
                 .export_values();
 
         py::enum_<LeafShape>(m, "LeafShape")
@@ -104,6 +105,15 @@ namespace threepp_py {
                 .def_readwrite("side_twig_density",      &TreeParams::sideTwigDensity)
                 .def_readwrite("branch_length",          &TreeParams::branchLength)
                 .def_readwrite("bare_inner",             &TreeParams::bareInner)
+                .def_readwrite("twig_spacing",           &TreeParams::twigSpacing)
+                .def_readwrite("twig_hang",              &TreeParams::twigHang)
+                .def_readwrite("shoot_spacing",          &TreeParams::shootSpacing)
+                .def_readwrite("shoot_length",           &TreeParams::shootLength)
+                .def_readwrite("needled_length",         &TreeParams::needledLength)
+                .def_readwrite("needle_width",           &TreeParams::needleWidth)
+                .def_readwrite("needle_density",         &TreeParams::needleDensity)
+                .def_readwrite("needle_core",            &TreeParams::needleCore)
+                .def_readwrite("needle_parting",         &TreeParams::needleParting)
                 .def_readwrite("trunk_lean",             &TreeParams::trunkLean)
                 .def_readwrite("trunk_bend",             &TreeParams::trunkBend)
                 .def_readwrite("trunk_twist",            &TreeParams::trunkTwist)
@@ -151,14 +161,25 @@ namespace threepp_py {
                          py::gil_scoped_release release;
                          self.buildSkeleton(tp);
                      }, py::arg("params"))
-                .def("make_trunk_geometry", [](TreeGenerator& self, const TreeParams& tp) {
+                .def("make_trunk_geometry", [](TreeGenerator& self, const TreeParams& tp, float minRadius, float roundness) {
                          py::gil_scoped_release release;
-                         return self.makeTrunkGeometry(tp);
-                     }, py::arg("params"))
-                .def("make_leaf_geometry", [](TreeGenerator& self, const TreeParams& tp) {
+                         TreeDetail detail;
+                         detail.minRadius = minRadius;
+                         detail.roundness = roundness;
+                         return self.makeTrunkGeometry(tp, detail);
+                     }, py::arg("params"), py::arg("min_radius") = 0.f, py::arg("roundness") = 1.f,
+                     "The wood. min_radius leaves out branches thinner than that (m), roundness scales the sides "
+                     "round a limb: a thinner copy of the same tree for a tree drawn many times or far away.")
+                .def("make_leaf_geometry", [](TreeGenerator& self, const TreeParams& tp, float foliage) {
                          py::gil_scoped_release release;
-                         return self.makeLeafGeometry(tp);
-                     }, py::arg("params"))
+                         TreeDetail detail;
+                         detail.foliage = foliage;
+                         return self.makeLeafGeometry(tp, detail);
+                     }, py::arg("params"), py::arg("foliage") = 1.f,
+                     "The foliage. foliage is the share of it that is kept, the kept leaves growing to cover for "
+                     "the rest. A spruce (LeafStyle.Needle) is several hundred thousand triangles at 1. Below 1 it has "
+                     "no needles: its twigs are strips (about a twentieth of the triangles), and at 0.25 or less plates. "
+                     "A forest draws 0.35 close by and 0.125 beyond some 50 m.")
                 // Convenience: build skeleton then return trunk geometry in one call.
                 .def("create_trunk_geometry", [](TreeGenerator& self, const TreeParams& tp) {
                          py::gil_scoped_release release;
@@ -188,9 +209,10 @@ namespace threepp_py {
                   for (const auto& l : levels) {
                       py::dict d;
                       d["trunk"] = l.trunk;
-                      d["trunk_material"] = std::static_pointer_cast<Material>(l.trunkMaterial);
+                      // Through material_to_py, never as a bare shared_ptr<Material> (see bind_loaders.cpp).
+                      d["trunk_material"] = material_to_py(l.trunkMaterial);
                       d["foliage"] = l.foliage;
-                      d["foliage_material"] = std::static_pointer_cast<Material>(l.foliageMaterial);
+                      d["foliage_material"] = material_to_py(l.foliageMaterial);
                       d["distance"] = l.distance;
                       d["triangles"] = l.triangles();
                       out.append(d);
@@ -211,7 +233,8 @@ namespace threepp_py {
               },
               py::arg("params"), py::arg("size") = 256u,
               "The leaf map that matches params.leaf_style, shape, colour and atlas cells. Use it with "
-              "mat.alpha_test = foliage_alpha_test(params).");
+              "mat.alpha_test = foliage_alpha_test(params). None for LeafStyle.Needle, whose needles are geometry "
+              "with their colour in the vertices.");
         m.def("foliage_alpha_test", &foliageAlphaTest, py::arg("params"));
 
         // ── Procedural textures ──────────────────────────────────────────
