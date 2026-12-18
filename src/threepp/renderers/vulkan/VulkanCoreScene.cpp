@@ -4543,6 +4543,17 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                 tracedGeoms.insert(e0.mesh->geometry().get());
             }
 
+            // Every mesh's displacement as it is now, noted before any record
+            // is compared with it: a frame can get here with the walk having
+            // recorded only some meshes anew, and the compare stops at its
+            // first structural difference.
+            for (size_t i = 0; i < entries.size(); ++i) {
+                const MeshEntry& e0 = entries[i];
+                if (e0.isOverlay || !e0.mesh) continue;
+                if (i > 0 && entries[i - 1].mesh == e0.mesh) continue;
+                noteDisplacement(*e0.mesh);
+            }
+
             for (size_t i = 0; i < entries.size(); ++i) {
                 beginOneShotBatch();// (re)arm; idempotent if a batch is already open
                 const MeshEntry& en = entries[i];
