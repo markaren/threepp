@@ -220,7 +220,8 @@ TEST_CASE("a stand draws every tree once, at the level its distance asks for", "
         const float distance = cell->position.distanceTo(camera.position);
         for (size_t i = 0; i < 2; ++i) {
             auto* group = cell->getLevels()[i].object;
-            REQUIRE(group->visible == (i == (distance >= 50.f ? 1u : 0u)));
+            // a node's first update already holds its far level, see LOD::update
+            REQUIRE(group->visible == (i == (distance >= 50.f * (1.f - kLodHysteresis) ? 1u : 0u)));
             auto* trunk = group->children.front()->as<InstancedMesh>();
             REQUIRE(trunk != nullptr);
             if (i == 0) trees += trunk->count();
@@ -242,6 +243,27 @@ TEST_CASE("a stand draws every tree once, at the level its distance asks for", "
     REQUIRE(trees == places.size());
     REQUIRE(near > 0);
     REQUIRE(near < places.size());
+}
+
+TEST_CASE("a tree does not flip back and forth on a switching distance", "[vegetation]") {
+    const auto material = MeshStandardMaterial::create();
+    const auto box = BoxGeometry::create(1.f, 1.f, 1.f);
+    const auto tree = makeTree({{box, box, material, material, 0.f}, {box, box, material, material, 50.f}});
+    tree->updateMatrixWorld(true);
+
+    PerspectiveCamera camera;
+    const auto levelAt = [&](float distance) {
+        camera.position.set(distance, 0.f, 0.f);
+        camera.updateMatrixWorld();
+        tree->update(camera);
+        return tree->getCurrentLevel();
+    };
+    REQUIRE(levelAt(10.f) == 0);
+    REQUIRE(levelAt(49.f) == 0);
+    REQUIRE(levelAt(51.f) == 1);
+    REQUIRE(levelAt(48.f) == 1);// the far form holds down to 47.5 m
+    REQUIRE(levelAt(47.f) == 0);
+    REQUIRE(levelAt(49.f) == 0);
 }
 
 TEST_CASE("the editor saves every tree parameter", "[vegetation][editor]") {

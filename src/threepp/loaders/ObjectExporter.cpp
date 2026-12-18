@@ -2301,7 +2301,7 @@ namespace {
             json levels = json::array();
             for (const auto& level : lod->getLevels()) {
                 if (!level.object) continue;
-                levels.push_back(json{{"object", meta.nodeId(*level.object)}, {"distance", level.distance}});
+                levels.push_back(json{{"object", meta.nodeId(*level.object)}, {"distance", level.distance}, {"hysteresis", level.hysteresis}});
             }
             data["levels"] = levels;
         }

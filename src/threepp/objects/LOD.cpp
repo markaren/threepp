@@ -30,7 +30,7 @@ std::shared_ptr<LOD> LOD::create() {
     return std::make_shared<LOD>();
 }
 
-LOD& LOD::addLevel(Object3D& object, float distance) {
+LOD& LOD::addLevel(Object3D& object, float distance, float hysteresis) {
 
     distance = std::abs(distance);
 
@@ -44,14 +44,14 @@ LOD& LOD::addLevel(Object3D& object, float distance) {
         }
     }
 
-    levels.insert(levels.begin() + l, {distance, &object});
+    levels.insert(levels.begin() + l, {distance, &object, hysteresis});
 
     this->addRef(object);
 
     return *this;
 }
 
-LOD& LOD::addLevel(const std::shared_ptr<Object3D>& object, float distance) {
+LOD& LOD::addLevel(const std::shared_ptr<Object3D>& object, float distance, float hysteresis) {
 
     distance = std::abs(distance);
 
@@ -65,7 +65,7 @@ LOD& LOD::addLevel(const std::shared_ptr<Object3D>& object, float distance) {
         }
     }
 
-    levels.insert(levels.begin() + l, {distance, object.get()});
+    levels.insert(levels.begin() + l, {distance, object.get(), hysteresis});
 
     this->add(object);
 
@@ -123,7 +123,13 @@ void LOD::update(Camera& camera) {
 
         for (i = 1, l = levels.size(); i < l; i++) {
 
-            if (distance >= levels[i].distance) {
+            // Still visible from the last update: hold it a little nearer than it came in.
+            float levelDistance = levels[i].distance;
+            if (levels[i].object->visible) {
+                levelDistance -= levelDistance * levels[i].hysteresis;
+            }
+
+            if (distance >= levelDistance) {
 
                 levels[i - 1].object->visible = false;
                 levels[i].object->visible = true;
@@ -152,7 +158,7 @@ void LOD::copy(const Object3D& source, bool /*recursive*/) {
 
             if (!isChild(*l, level.object)) continue;
 
-            this->addLevel(level.object->clone(), level.distance);
+            this->addLevel(level.object->clone(), level.distance, level.hysteresis);
         }
 
         this->autoUpdate = l->autoUpdate;

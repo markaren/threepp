@@ -1162,7 +1162,7 @@ namespace {
                 const auto uuid = value<std::string>(level, "object", "");
                 for (size_t i = 0; i < children.size(); ++i) {
                     if (consumed[i] || children[i]->uuid != uuid) continue;
-                    lod->addLevel(children[i], value(level, "distance", 0.f));
+                    lod->addLevel(children[i], value(level, "distance", 0.f), value(level, "hysteresis", 0.f));
                     consumed[i] = true;
                     break;
                 }

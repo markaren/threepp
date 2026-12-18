@@ -167,7 +167,7 @@ namespace {
                     }
                 }
                 if (level && lodCopy) {
-                    lodCopy->addLevel(childCopy, level->distance);
+                    lodCopy->addLevel(childCopy, level->distance, level->hysteresis);
                 } else {
                     copy->add(childCopy);
                 }

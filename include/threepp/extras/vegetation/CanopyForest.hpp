@@ -1236,7 +1236,7 @@ namespace threepp::vegetation {
                         // further off it stays one pair of meshes.
                         auto byDistance = LOD::create();
                         byDistance->addLevel(makeStand({detail::closeForm(vars[vi]), detail::standForm(vars[vi])}, placed), 0.f);
-                        byDistance->addLevel(trees, 0.75f * cell.cs + kStandFormFrom);
+                        byDistance->addLevel(trees, 0.75f * cell.cs + kStandFormFrom, kLodHysteresis);
                         trees = byDistance;
                     }
                     meshes += detail::meshesIn(*trees);
@@ -1257,7 +1257,7 @@ namespace threepp::vegetation {
             st.l0Meshes += m0;
             st.l1Meshes += m1;
             lod->addLevel(g0, 0.f);
-            lod->addLevel(g1, o.l0Distance);
+            lod->addLevel(g1, o.l0Distance, kLodHysteresis);
 
             if (o.farImpostors) {
                 std::vector<FarTree> far;
@@ -1283,13 +1283,13 @@ namespace threepp::vegetation {
                     }
                 }
                 if (auto obj = far.empty() ? nullptr : o.farImpostors(far)) {
-                    lod->addLevel(obj, o.l1Distance);
+                    lod->addLevel(obj, o.l1Distance, kLodHysteresis);
                     ++st.l2Meshes;
                 }
             } else if (!o.buildCanopyMesh && o.l2Keep > 1) {
                 auto [g2, m2] = levelGroup(false, o.l2Keep, o.l2ScaleBoost);
                 st.l2Meshes += m2;
-                lod->addLevel(g2, o.l1Distance);
+                lod->addLevel(g2, o.l1Distance, kLodHysteresis);
             }
             if (o.buildCanopyMesh && canopyMat) {
                 std::array<Color, 3> sc{};
@@ -1314,7 +1314,7 @@ namespace threepp::vegetation {
                     const float canopyDist = o.canopyDistance > 0.f
                                                      ? o.canopyDistance
                                                      : (o.farImpostors ? 2.f * o.l1Distance : o.l1Distance);
-                    lod->addLevel(m, canopyDist);
+                    lod->addLevel(m, canopyDist, kLodHysteresis);
                     ++st.l2Meshes;
                 }
             }
@@ -1520,7 +1520,7 @@ namespace threepp::vegetation {
             lod->addLevel(g, 0.f);
             // An EMPTY group past the cull distance: LOD hides the other levels,
             // so nothing is drawn, no TLAS instance, no BLAS residency.
-            lod->addLevel(Group::create(), o.cullDistance);
+            lod->addLevel(Group::create(), o.cullDistance, kLodHysteresis);
             parent.add(lod);
         }
         return st;

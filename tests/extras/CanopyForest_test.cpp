@@ -2,11 +2,78 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "threepp/extras/vegetation/CanopyForest.hpp"
+#include "threepp/geometries/BoxGeometry.hpp"
 
 #include <cmath>
 #include <vector>
 
 using namespace threepp;
+
+namespace {
+
+    // Checks every switch of every LOD node under `root`, and counts them.
+    int checkHysteresis(Object3D& root) {
+        int switches = 0;
+        root.traverse([&](Object3D& object) {
+            if (auto* lod = object.as<LOD>()) {
+                const auto& levels = lod->getLevels();
+                for (size_t i = 1; i < levels.size(); ++i, ++switches) {
+                    CAPTURE(object.name, i, levels[i].distance);
+                    CHECK(levels[i].hysteresis == vegetation::kLodHysteresis);
+                }
+            }
+        });
+        return switches;
+    }
+
+}// namespace
+
+TEST_CASE("every switch of the forest and its bushes has hysteresis", "[vegetation]") {
+    const auto box = BoxGeometry::create(1.f, 1.f, 1.f);
+    const auto material = MeshStandardMaterial::create();
+    const vegetation::TreeVariant plain{box, box, material, material, {}, {}, 10.f};
+    // A tree of needles also has close meshes, which adds the nested switches.
+    const vegetation::TreeVariant needles{box, box, material, material, box, box, 10.f};
+    std::array<vegetation::SpeciesVariants, 3> species;
+    for (auto& s : species) s = {{needles}, {plain}};
+
+    std::vector<vegetation::TreeSite> sites;
+    for (int i = 0; i < 20; ++i) sites.push_back({5.f * static_cast<float>(i), 5.f * static_cast<float>(i), 12.f, 12.f});
+
+    constexpr int dim = 100;
+    const terrain::HeightGrid canopy(std::vector<float>(dim * dim, 10.f), dim, 400.f);
+    const terrain::HeightGrid dem(std::vector<float>(dim * dim, 50.f), dim, 400.f);
+    const auto ground = [](float, float) { return 50.f; };
+
+    // A thinned far level.
+    {
+        const auto forest = Group::create();
+        const auto st = vegetation::buildCanopyForestLod(*forest, sites, species, nullptr, canopy, dem, ground, {});
+        REQUIRE(st.l2Meshes > 0);
+        REQUIRE(st.cells == 1);
+        // near, far and thinned
+        REQUIRE(forest->children.front()->as<LOD>()->getLevels().size() == 3);
+        REQUIRE(checkHysteresis(*forest) > 2);// more than the cell's own: the needles' nested ones
+    }
+    // Impostors, and the canopy surface past them.
+    {
+        vegetation::ForestLodOptions options;
+        options.farImpostors = [](const std::vector<vegetation::FarTree>&) { return Group::create(); };
+        options.buildCanopyMesh = true;
+        const auto forest = Group::create();
+        const auto st = vegetation::buildCanopyForestLod(*forest, sites, species, material, canopy, dem, ground, options);
+        REQUIRE(st.canopyTris > 0);
+        // near, far, impostors and the surface
+        REQUIRE(forest->children.front()->as<LOD>()->getLevels().size() == 4);
+        REQUIRE(checkHysteresis(*forest) > 3);
+    }
+    {
+        const auto bushes = Group::create();
+        const auto st = vegetation::buildBushField(*bushes, sites, {plain}, ground, {});
+        REQUIRE(st.cells > 0);
+        REQUIRE(checkHysteresis(*bushes) == st.cells);
+    }
+}
 
 // The detector's whole contract: one site per crown. A synthetic canopy height
 // model with N well-separated Gaussian bumps must yield exactly N sites — not

@@ -14,9 +14,10 @@ namespace threepp {
 
         float distance;
         Object3D* object;
+        float hysteresis;
 
-        Level(float distance, Object3D* object)
-            : distance(distance), object(object) {}
+        Level(float distance, Object3D* object, float hysteresis = 0)
+            : distance(distance), object(object), hysteresis(hysteresis) {}
     };
 
     class LOD: public Object3D {
@@ -26,9 +27,12 @@ namespace threepp {
 
         [[nodiscard]] const std::string& type() const override;
 
-        LOD& addLevel(Object3D& object, float distance = 0);
+        // Shows `object` from `distance` on. `hysteresis`, a fraction of that distance,
+        // keeps the level while it is showing until the camera is that much nearer
+        // than where it came in, so it does not flicker on the boundary.
+        LOD& addLevel(Object3D& object, float distance = 0, float hysteresis = 0);
 
-        LOD& addLevel(const std::shared_ptr<Object3D>& object, float distance = 0);
+        LOD& addLevel(const std::shared_ptr<Object3D>& object, float distance = 0, float hysteresis = 0);
 
         // Removes the level at `distance` and its object. False when there is none.
         bool removeLevel(float distance);

@@ -142,7 +142,7 @@ namespace {
             auto far = Mesh::create(box, MeshStandardMaterial::create());
             far->name = "far";
             lod->addLevel(near, 0);
-            lod->addLevel(far, 20);
+            lod->addLevel(far, 20, 0.2f);
             scene->add(lod);
 
             auto aim = Object3D::create();

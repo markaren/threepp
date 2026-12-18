@@ -226,7 +226,7 @@ TEST_CASE("Object JSON round-trip preserves a mixed scene") {
     auto lodNear = Mesh::create(BoxGeometry::create(), MeshStandardMaterial::create());
     auto lodFar = Mesh::create(BoxGeometry::create(), MeshStandardMaterial::create());
     lod->addLevel(lodNear, 0.f);
-    lod->addLevel(lodFar, 25.f);
+    lod->addLevel(lodFar, 25.f, 0.1f);
     scene->add(lod);
 
     auto camera = PerspectiveCamera::create(42.5f, 1.75f, 0.25f, 900.f);
@@ -449,6 +449,8 @@ TEST_CASE("Object JSON round-trip preserves a mixed scene") {
         CHECK_THAT(parsedLod->getLevels()[0].distance, WithinAbs(0.f, 1e-6));
         CHECK(parsedLod->getLevels()[1].object->uuid == lodFarUuid);
         CHECK_THAT(parsedLod->getLevels()[1].distance, WithinAbs(25.f, 1e-6));
+        CHECK_THAT(parsedLod->getLevels()[0].hysteresis, WithinAbs(0.f, 1e-6));
+        CHECK_THAT(parsedLod->getLevels()[1].hysteresis, WithinAbs(0.1f, 1e-6));
         CHECK(parsedLod->children.size() == 2);
     }
 
@@ -2127,4 +2129,32 @@ TEST_CASE("A parsed skeleton keeps its bones alive") {
     CHECK_FALSE(firstBone.expired());
     CHECK_FALSE(secondBone.expired());
     if (const auto bone = firstBone.lock()) CHECK(bone->name == "boneA");
+}
+
+TEST_CASE("a LOD written by three.js keeps its hysteresis") {
+
+    // The shape of three.js's Object3D.toJSON() for a LOD with two levels.
+    const std::string text = R"({
+        "metadata": {"version": 4.6, "type": "Object"},
+        "object": {
+            "uuid": "11111111-1111-1111-1111-111111111111", "type": "LOD", "autoUpdate": true,
+            "levels": [
+                {"object": "22222222-2222-2222-2222-222222222222", "distance": 0, "hysteresis": 0},
+                {"object": "33333333-3333-3333-3333-333333333333", "distance": 25, "hysteresis": 0.1}
+            ],
+            "children": [
+                {"uuid": "22222222-2222-2222-2222-222222222222", "type": "Group"},
+                {"uuid": "33333333-3333-3333-3333-333333333333", "type": "Group"}
+            ]
+        }
+    })";
+
+    ObjectLoader loader;
+    const auto parsed = loader.parse(text);
+    REQUIRE(parsed != nullptr);
+    const auto* lod = parsed->as<LOD>();
+    REQUIRE(lod != nullptr);
+    REQUIRE(lod->getLevels().size() == 2);
+    CHECK_THAT(lod->getLevels()[1].distance, WithinAbs(25.f, 1e-6));
+    CHECK_THAT(lod->getLevels()[1].hysteresis, WithinAbs(0.1f, 1e-6));
 }

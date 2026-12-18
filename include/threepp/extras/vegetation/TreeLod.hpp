@@ -642,6 +642,10 @@ namespace threepp::vegetation {
     // From how far off a tree of needles may be drawn as its stand form, every
     // twig one plate (m). Nearer, the plates show as plates.
     inline constexpr float kStandFormFrom = 50.f;
+    // The hysteresis of every LOD node here and in the forest built on this (see
+    // LOD::addLevel), so a camera lingering on a switching distance does not flip
+    // the trees back and forth.
+    inline constexpr float kLodHysteresis = 0.05f;
 
     namespace detail {
         // One level's meshes at these places, each moved by -origin.
@@ -686,7 +690,7 @@ namespace threepp::vegetation {
             origin.divideScalar(static_cast<float>(members.size()));
             auto cell = LOD::create();
             cell->position.copy(origin);
-            for (const auto& level : levels) cell->addLevel(detail::instanceLevel(level, members, origin), level.distance);
+            for (const auto& level : levels) cell->addLevel(detail::instanceLevel(level, members, origin), level.distance, kLodHysteresis);
             stand->add(cell);
         }
         return stand;
@@ -706,7 +710,7 @@ namespace threepp::vegetation {
                 mesh->receiveShadow = true;
                 node->add(mesh);
             }
-            tree->addLevel(node, level.distance);
+            tree->addLevel(node, level.distance, kLodHysteresis);
         }
         return tree;
     }
