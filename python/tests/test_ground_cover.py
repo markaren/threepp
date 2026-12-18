@@ -134,6 +134,48 @@ def test_prepare_on_a_thread_and_commit_make_an_update():
     halves.commit()                         # with nothing prepared, nothing to do
 
 
+def test_rows_that_hold_no_plant_wait_among_the_plants():
+    """Not far below the scene: the probe grid and the ray structure's boxes reach to every row, drawn or not."""
+    cover, M = make()
+    feet = M[:, :3, 3]
+    low, high = feet.min(axis=0) - 1e-3, feet.max(axis=0) + 1e-3
+    for eye in [(0.0, 1.6, 0.0), (47.0, 1.6, -31.0), (-95.0, 1.6, 95.0)]:
+        cover.update(eye)
+        for p in cover.populations:
+            free = np.nonzero(p.row_item < 0)[0]
+            assert len(free)
+            for row in free[:: max(1, len(free) // 50)]:
+                e = p.mesh.get_matrix_at(int(row)).elements()
+                assert np.all(low <= e[12:15]) and np.all(e[12:15] <= high), (p.name, row, e[12:15])
+                assert p.mesh.get_fade_at(int(row)) == 0.0
+
+
+def test_the_bounds_hold_every_plant():
+    cover, M = make()
+    for p in cover.populations:
+        centre, radius = p.mesh.bounding_sphere
+        far = np.linalg.norm(M[:, :3, 3] - [centre.x, centre.y, centre.z], axis=1).max()
+        assert far < radius < far + 1.0
+
+
+def test_a_walk_does_not_leave_the_bounds_on_gl(renderer):
+    """GLRenderer culls the mesh whole, by a sphere it works out once: the plants must not vanish on the way."""
+    M = field()
+    cover = GroundCover()
+    cover.add(tp.BoxGeometry(0.3, 2.0, 0.3), tp.MeshBasicMaterial(), M, fade_out=(10.0, 14.0))
+    scene = tp.Scene()
+    cover.build(scene)
+    camera = tp.PerspectiveCamera(60, 200 / 150, 0.1, 100)
+    for x in (-90.0, 0.0, 80.0):
+        camera.position.set(x, 1.0, 0.0)
+        camera.look_at(x + 10.0, 0.5, 0.0)
+        camera.update_matrix_world()
+        cover.update(camera)
+        renderer.render(scene, camera)
+        lit = (np.asarray(renderer.read_pixels())[..., 0] > 200).mean()
+        assert lit > 0.05, (x, lit)
+
+
 def test_bad_bands_are_refused():
     cover = GroundCover()
     with pytest.raises(ValueError):

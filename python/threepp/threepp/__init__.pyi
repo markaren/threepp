@@ -5509,6 +5509,14 @@ class InstancedMesh(Mesh):
     def set_matrix_at(self, index: typing.SupportsInt | typing.SupportsIndex, matrix: Matrix4) -> None:
         ...
     @property
+    def bounding_sphere(self) -> typing.Any:
+        """
+        (centre, radius) of a sphere round all the instances, in the mesh's frame, or None. GLRenderer culls the whole mesh by it. None: it is worked out at the next render, from where the instances are then, and kept. Set it, or set None again, when instances move out of it.
+        """
+    @bounding_sphere.setter
+    def bounding_sphere(self, arg1: tuple[Vector3, typing.SupportsFloat | typing.SupportsIndex] | None) -> None:
+        ...
+    @property
     def count(self) -> int:
         ...
     @property
@@ -15877,7 +15885,7 @@ class VulkanRenderer:
     @property
     def cutout_ray_distance(self) -> float:
         """
-        Beyond this distance from the camera an alpha-cutout surface (a leaf card) is opaque to shadow rays: the first card a ray meets blocks it, with no alpha test. 0 (the default) is off.
+        Beyond this distance from the camera an alpha-cutout surface (a leaf card) is opaque to the rays that test cutouts (shadows, bounce light, ambient occlusion, probes, reflections): the first card a ray meets stops it, with no alpha test. What the camera sees of the surface itself keeps its holes. 0 (the default) is off.
         """
     @cutout_ray_distance.setter
     def cutout_ray_distance(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:

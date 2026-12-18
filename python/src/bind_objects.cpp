@@ -312,6 +312,19 @@ namespace threepp_py {
                               [](InstancedMesh& im, const std::optional<InstanceSway>& s) { im.sway = s; },
                               py::return_value_policy::reference_internal,
                               "An InstanceSway to make the instances lean with scene.wind, or None (the default).")
+                .def_property("bounding_sphere",
+                              [](const InstancedMesh& im) -> py::object {
+                                  if (!im.boundingSphere) return py::none();
+                                  return py::make_tuple(im.boundingSphere->center, im.boundingSphere->radius);
+                              },
+                              [](InstancedMesh& im, const std::optional<std::pair<Vector3, float>>& s) {
+                                  if (s) im.boundingSphere = Sphere(s->first, s->second);
+                                  else im.boundingSphere.reset();
+                              },
+                              "(centre, radius) of a sphere round all the instances, in the mesh's frame, or None. "
+                              "GLRenderer culls the whole mesh by it. None: it is worked out at the next render, from "
+                              "where the instances are then, and kept. Set it, or set None again, when instances move "
+                              "out of it.")
                 .def_property_readonly("count", &InstancedMesh::count)
                 .def("set_count", [](InstancedMesh& im, size_t count) {
                     const size_t capacity = im.instanceMatrix()->array().size() / 16;

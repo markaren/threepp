@@ -39,7 +39,7 @@ _STEPS = 32                     # fades in 32nds: a still viewpoint uploads noth
 _MARGIN = 6.0                   # metres a viewpoint goes before a row's distance is worked out again, at the latest
 _PARTS = 12                     # the rows are gone through in so many parts, each in its turn
 _BINS = 24                      # colours a pooled population's rows carry
-_SPECK = np.array([[1e-4, 0, 0, 0], [0, 1e-4, 0, -2.0e4], [0, 0, 1e-4, 0], [0, 0, 0, 1]], np.float32)
+_SPECK = 1e-4                   # the size of a row that holds no plant
 
 
 def placements(x, y, z, yaw, scale, height=None) -> np.ndarray:
@@ -135,6 +135,14 @@ class _Population:
         self.fade_in, self.fade_out = fade_in, fade_out
         self.shadows, self.sway, self.name = shadows, sway, name
         self.reach = math.inf if fade_out is None else float(fade_out[1])
+        # A row that holds no plant waits here, faded out: in the middle of the plants, at the lowest of their feet. It
+        # must not wait far off, because what is fitted round the scene (the probe grid) and the ray structure's boxes
+        # reach to every row, drawn or not.
+        feet = self.M[:, :3, 3]
+        self.low, self.high = feet.min(axis=0), feet.max(axis=0)
+        self.free_row = np.diag(np.array([_SPECK, _SPECK, _SPECK, 1.0], np.float32))
+        self.free_row[:3, 3] = 0.5 * (self.low + self.high)
+        self.free_row[1, 3] = self.low[1]
         self.dropped = 0
 
     # ---- building
@@ -180,7 +188,8 @@ class _Population:
             self.row_pos = self.M[:, :3, 3].copy()
         else:
             self.item_row = np.full(n, -1, np.int64)
-            mesh.set_matrices(np.repeat(_SPECK[None], cap, axis=0))
+            mesh.set_matrices(np.repeat(self.free_row[None], cap, axis=0))
+            mesh.bounding_sphere = self._bounds()
             self.row_pos = np.zeros((cap, 3), np.float32)
             if self.colours is not None:
                 # colours are written once: the renderer redoes a whole mesh for any colour edit, so the rows
@@ -198,6 +207,15 @@ class _Population:
         mesh.set_fades(np.zeros(cap, np.float32))
         self.shown[:] = 0
         parent.add(mesh)
+
+    def _bounds(self):
+        """A sphere round every plant, (centre, radius). GLRenderer culls the mesh by one sphere that it works out once, from
+        the rows of that moment; the rows move on with the viewpoint."""
+        centre = 0.5 * (self.low + self.high)
+        points = np.asarray(self.geometry.get_attribute("position"), np.float32).reshape(-1, 3)
+        size = np.linalg.norm(points, axis=1).max() * np.linalg.norm(self.M[:, :3, :3], axis=1).max(axis=1)
+        radius = (np.linalg.norm(self.M[:, :3, 3] - centre, axis=1) + size).max()
+        return tp.Vector3(*map(float, centre)), float(radius)
 
     # ---- the rows
     def _items_of(self, bins: np.ndarray) -> np.ndarray:
@@ -246,7 +264,7 @@ class _Population:
         a, b = int(changed[0]), int(changed[-1]) + 1
         item = self.row_item[a:b]
         M = self.M[np.maximum(item, 0)]
-        M[item < 0] = _SPECK
+        M[item < 0] = self.free_row
         self.rows_to_send = (M, a)
         return changed
 

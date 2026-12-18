@@ -2307,8 +2307,10 @@ namespace threepp_py {
                               [](PyVulkanRenderer& r) { return r.native().cutoutRayDistance(); },
                               [](PyVulkanRenderer& r, float v) { r.native().setCutoutRayDistance(v); },
                               "Beyond this distance from the camera an alpha-cutout surface (a leaf "
-                              "card) is opaque to shadow rays: the first card a ray meets blocks it, "
-                              "with no alpha test. 0 (the default) is off.")
+                              "card) is opaque to the rays that test cutouts (shadows, bounce light, ambient "
+                              "occlusion, probes, reflections): the first card a ray meets stops it, with no "
+                              "alpha test. What the camera sees of the surface itself keeps its holes. "
+                              "0 (the default) is off.")
                 .def_property("cutout_ray_cap",
                               [](PyVulkanRenderer& r) { return r.native().cutoutRayCap(); },
                               [](PyVulkanRenderer& r, unsigned int v) {
