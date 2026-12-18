@@ -156,9 +156,9 @@ namespace {
     // the half extents of its object-space box (null: it has none). The
     // expansion and the record reuse both build a node through here. With
     // `deferRows` only an InstancedMesh's first row is pushed; the slot path
-    // derives the rest.
-    vulkan::impl::EntrySpan emitMeshSpan(std::vector<vulkan::impl::MeshEntry>& built,
-                                         vulkan::impl::MeshEntry proto, InstancedMesh* inst,
+    // derives the rest. `proto` is scratch: its row fields are overwritten.
+    inline vulkan::impl::EntrySpan emitMeshSpan(std::vector<vulkan::impl::MeshEntry>& built,
+                                         vulkan::impl::MeshEntry& proto, InstancedMesh* inst,
                                          const Vector3* localHalf, bool boundsValid, bool deferRows) {
         Mesh* m = proto.mesh;
         const Matrix4& meshWorld = *m->matrixWorld;
