@@ -151,6 +151,74 @@ namespace {
         return sm.skeleton && !sm.skeleton->bones.empty();
     }
 
+    // One mesh node's span and its entries, appended to `built`: `proto` holds
+    // what every row shares (the mesh, its class and its caches), `localHalf`
+    // the half extents of its object-space box (null: it has none). The
+    // expansion and the record reuse both build a node through here. With
+    // `deferRows` only an InstancedMesh's first row is pushed; the slot path
+    // derives the rest.
+    vulkan::impl::EntrySpan emitMeshSpan(std::vector<vulkan::impl::MeshEntry>& built,
+                                         vulkan::impl::MeshEntry proto, InstancedMesh* inst,
+                                         const Vector3* localHalf, bool boundsValid, bool deferRows) {
+        Mesh* m = proto.mesh;
+        const Matrix4& meshWorld = *m->matrixWorld;
+        vulkan::impl::EntrySpan sp{};
+        sp.mesh = m;
+        sp.first = static_cast<uint32_t>(built.size());
+        sp.meshId = m->id;
+        sp.hidden = proto.hidden;
+        // Expansion frames hand every span fresh matrices; leaving the flag set
+        // keeps the motion-matrix build computing real deltas (vs the remapped
+        // prev worlds) on rebuild frames — a spawn burst must not blank the
+        // movers' motion vectors for a frame.
+        sp.movedThisFrame = true;
+        sp.meshWorld = {};
+        std::memcpy(sp.meshWorld.data(), meshWorld.elements.data(), 64);
+        sp.localRadius = proto.boundsRadius;
+        if (localHalf) {
+            sp.localCenter[0] = proto.boundsCenter[0];
+            sp.localCenter[1] = proto.boundsCenter[1];
+            sp.localCenter[2] = proto.boundsCenter[2];
+            sp.localHalf[0]   = localHalf->x;
+            sp.localHalf[1]   = localHalf->y;
+            sp.localHalf[2]   = localHalf->z;
+            sp.localBoundsValid = boundsValid;
+        }
+        if (inst && inst->count() > 0) {
+            sp.inst           = inst;
+            sp.instMatVersion = inst->instanceMatrix()->version;
+            // so that the first edit already goes by the rows it recorded
+            sp.rowsCount      = static_cast<uint32_t>(inst->count());
+            // Read the instance matrices straight off the attribute rather than
+            // through getMatrixAt. The loop stops at count(), and setCount()
+            // clamps count() to the buffer capacity that getMatrixAt
+            // range-checks against, so that check can only ever pass here; the
+            // assert keeps it in debug builds in case the invariant is ever
+            // broken upstream.
+            const auto& instArr = inst->instanceMatrix()->array();
+            THREEPP_ASSERT(instArr.size() >= inst->count() * 16u);
+            proto.isInstanced = true;
+            Matrix4 instMat;
+            Matrix4 world;
+            const size_t jEnd = deferRows ? size_t(1) : inst->count();
+            for (size_t j = 0; j < jEnd; ++j) {
+                std::memcpy(instMat.elements.data(), instArr.data() + j * 16u, 64);
+                world.multiplyMatrices(meshWorld, instMat);
+                proto.instanceIndex = static_cast<uint32_t>(j);
+                std::memcpy(proto.worldMatrix.data(), world.elements.data(), 64);
+                built.push_back(proto);
+            }
+            sp.count = static_cast<uint32_t>(inst->count());
+            sp.rowsDeferred = deferRows;
+        } else {
+            proto.instanceIndex = 0u;
+            std::memcpy(proto.worldMatrix.data(), meshWorld.elements.data(), 64);
+            built.push_back(proto);
+            sp.count = 1u;
+        }
+        return sp;
+    }
+
 }// namespace
 
 // The displacement a plain static mesh's material asks for, or nothing:
@@ -608,113 +676,38 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                     break;
                 }
             }
-            auto setEntryCaches = [&](MeshEntry& e) {
-                e.emissiveMat       = emissiveMat;
-                e.geomKey           = geom.get();
-                e.boundsCenter[0]   = boundsCenter.x;
-                e.boundsCenter[1]   = boundsCenter.y;
-                e.boundsCenter[2]   = boundsCenter.z;
-                e.boundsRadius      = boundsRadius;
-            };
-            // Per-mesh span over the entries pushed below. Caches the
-            // matrix-change-detection inputs and the object-space bounds
-            // so the per-frame loops can gate whole spans (see EntrySpan).
-            EntrySpan sp{};
-            sp.mesh  = m;
-            sp.first = static_cast<uint32_t>(w.built.size());
-            sp.meshId = m->id;
-            sp.hidden = hidden;
-            // Expansion frames hand every span fresh matrices; leaving the
-            // flag set keeps the motion-matrix build computing real deltas
-            // (vs the remapped prev worlds) on rebuild frames — a spawn
-            // burst must not blank the movers' motion vectors for a frame.
-            sp.movedThisFrame = true;
-            sp.meshWorld = {};
-            std::memcpy(sp.meshWorld.data(), m->matrixWorld->elements.data(), 64);
-            sp.localRadius = boundsRadius;
+            MeshEntry proto{};
+            proto.mesh            = m;
+            proto.isOverlay       = isOverlay;
+            proto.isParticle      = isParticle;
+            proto.isSkinned       = isSkinned;
+            proto.isDisplaced     = isDisplaced;
+            proto.isGrass         = isGrass;
+            proto.isMorphed       = isMorphed;
+            proto.isTet           = isTet;
+            proto.isVertexInterop = isVertexInterop;
+            proto.isDisplacementMapped = disp != nullptr;
+            proto.isParticleField = isParticleField;
+            proto.camAttached     = camAttached;
+            proto.sensorOnly      = sensorOnly;
+            proto.hidden          = hidden;
+            proto.emissiveMat     = emissiveMat;
+            proto.geomKey         = geom.get();
+            proto.boundsCenter[0] = boundsCenter.x;
+            proto.boundsCenter[1] = boundsCenter.y;
+            proto.boundsCenter[2] = boundsCenter.z;
+            proto.boundsRadius    = boundsRadius;
+            Vector3 half;
             if (geom->boundingBox) {
-                const Vector3 half = (dispExact ? dispBox.getSize() : geom->boundingBox->getSize()) * 0.5f;
-                sp.localCenter[0] = boundsCenter.x;
-                sp.localCenter[1] = boundsCenter.y;
-                sp.localCenter[2] = boundsCenter.z;
-                sp.localHalf[0]   = half.x + dispReach;
-                sp.localHalf[1]   = half.y + dispReach;
-                sp.localHalf[2]   = half.z + dispReach;
-                // A displacementMap record not built yet: the reach-grown box
-                // stands in, and the next cull re-derives the exact one.
-                sp.localBoundsValid = !disp || dispExact;
+                half = (dispExact ? dispBox.getSize() : geom->boundingBox->getSize()) * 0.5f;
+                half.addScalar(dispReach);
             }
-            bool deferRows = false;
-            if (inst && inst->count() > 0) {
-                sp.inst           = inst;
-                sp.instMatVersion = inst->instanceMatrix()->version;
-                // so that the first edit already goes by the rows it recorded
-                sp.rowsCount      = static_cast<uint32_t>(inst->count());
-                deferRows = w.lazyRows && hadEntriesBefore(w, *m);
-                // Read the instance matrices straight off the attribute
-                // rather than through getMatrixAt. The loop stops at
-                // count(), and setCount() clamps count() to the buffer
-                // capacity that getMatrixAt range-checks against, so that
-                // check can only ever pass here; the assert keeps it in
-                // debug builds in case the invariant is ever broken
-                // upstream. Hoisting *m->matrixWorld likewise pulls a
-                // shared_ptr dereference out of the per-instance loop.
-                const auto& instArr = inst->instanceMatrix()->array();
-                THREEPP_ASSERT(instArr.size() >= inst->count() * 16u);
-                const Matrix4& meshWorld = *m->matrixWorld;
-                Matrix4 instMat;
-                Matrix4 world;
-                const size_t jEnd = deferRows ? size_t(1) : inst->count();
-                for (size_t j = 0; j < jEnd; ++j) {
-                    std::memcpy(instMat.elements.data(), instArr.data() + j * 16u, 64);
-                    world.multiplyMatrices(meshWorld, instMat);
-                    MeshEntry e{};
-                    e.mesh = m;
-                    e.instanceIndex = static_cast<uint32_t>(j);
-                    e.isOverlay    = isOverlay;
-                    e.isParticle   = isParticle;
-                    e.isSkinned    = isSkinned;
-                    e.isDisplaced  = isDisplaced;
-                    e.isGrass      = isGrass;
-                    e.isMorphed    = isMorphed;
-                    e.isTet        = isTet;
-                    e.isVertexInterop = isVertexInterop;
-                    e.isDisplacementMapped = disp != nullptr;
-                    e.isInstanced  = true;
-                    e.camAttached  = camAttached;
-                    e.sensorOnly   = sensorOnly;
-                    e.hidden       = hidden;
-                    setEntryCaches(e);
-                    std::memcpy(e.worldMatrix.data(), world.elements.data(), 64);
-                    w.built.push_back(e);
-                }
-            } else {
-                MeshEntry e{};
-                e.mesh = m;
-                e.instanceIndex = 0u;
-                e.isOverlay    = isOverlay;
-                e.isParticle   = isParticle;
-                e.isSkinned    = isSkinned;
-                e.isDisplaced  = isDisplaced;
-                e.isGrass      = isGrass;
-                e.isMorphed    = isMorphed;
-                e.isTet        = isTet;
-                e.isVertexInterop = isVertexInterop;
-                e.isDisplacementMapped = disp != nullptr;
-                e.isParticleField = isParticleField;
-                e.camAttached  = camAttached;
-                e.sensorOnly   = sensorOnly;
-                e.hidden       = hidden;
-                setEntryCaches(e);
-                std::memcpy(e.worldMatrix.data(), m->matrixWorld->elements.data(), 64);
-                w.built.push_back(e);
-            }
-            sp.count = static_cast<uint32_t>(w.built.size()) - sp.first;
-            if (deferRows) {
-                sp.count = static_cast<uint32_t>(inst->count());
-                sp.rowsDeferred = true;
-                w.anyRowsDeferred = true;
-            }
+            const bool deferRows = inst && inst->count() > 0 && w.lazyRows && hadEntriesBefore(w, *m);
+            // A displacementMap record not built yet: the reach-grown box
+            // stands in, and the next cull re-derives the exact one.
+            EntrySpan sp = emitMeshSpan(w.built, proto, inst, geom->boundingBox ? &half : nullptr,
+                                        !disp || dispExact, deferRows);
+            if (deferRows) w.anyRowsDeferred = true;
             if (isParticleField) {
                 // The placeholder geometry's bounds describe a point at the
                 // field's origin and say nothing about where the particles
@@ -2149,70 +2142,33 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                 sceneSnapshot_.push_back(nsn);
 
                 const Vector3 boundsCenter = geom->boundingBox->getCenter();
-                const float boundsRadius = geom->boundingBox->getSize().length() * 0.5f;
                 bool isVertexInterop = false;
                 if (!oe.isSkinned && !oe.isDisplaced && !oe.isGrass && !oe.isMorphed && !oe.isTet) {
                     auto ic = blasCache.find(geom.get());
                     isVertexInterop = (ic != blasCache.end() && ic->second->interop);
                 }
-                EntrySpan sp{};
-                sp.mesh = m;
-                sp.first = static_cast<uint32_t>(built.size());
-                sp.meshId = m->id;
-                sp.hidden = hidden;
-                sp.movedThisFrame = true;
-                sp.meshWorld = {};
-                std::memcpy(sp.meshWorld.data(), m->matrixWorld->elements.data(), 64);
-                sp.localRadius = boundsRadius;
-                {
-                    const Vector3 half = geom->boundingBox->getSize() * 0.5f;
-                    sp.localCenter[0] = boundsCenter.x;
-                    sp.localCenter[1] = boundsCenter.y;
-                    sp.localCenter[2] = boundsCenter.z;
-                    sp.localHalf[0]   = half.x;
-                    sp.localHalf[1]   = half.y;
-                    sp.localHalf[2]   = half.z;
-                    sp.localBoundsValid = true;
-                }
-                MeshEntry e{};
-                e.mesh = m;
-                e.instanceIndex = 0u;
-                e.isOverlay    = oe.isOverlay;
-                e.isParticle   = oe.isParticle;
-                e.isSkinned    = oe.isSkinned;
-                e.isDisplaced  = oe.isDisplaced;
-                e.isGrass      = oe.isGrass;
-                e.isMorphed    = oe.isMorphed;
-                e.isTet        = oe.isTet;
-                e.isVertexInterop = isVertexInterop;
-                e.isInstanced  = inst != nullptr;
-                e.camAttached  = oe.camAttached;
-                e.sensorOnly   = oe.sensorOnly;
-                e.hidden       = hidden;
-                e.emissiveMat  = oe.emissiveMat;
-                e.geomKey      = geom.get();
-                e.boundsCenter[0] = boundsCenter.x;
-                e.boundsCenter[1] = boundsCenter.y;
-                e.boundsCenter[2] = boundsCenter.z;
-                e.boundsRadius    = boundsRadius;
-                if (inst) {
-                    sp.inst           = inst;
-                    sp.instMatVersion = inst->instanceMatrix()->version;
-                    sp.rowsCount      = static_cast<uint32_t>(inst->count());
-                    Matrix4 instMat;
-                    Matrix4 world;
-                    std::memcpy(instMat.elements.data(), inst->instanceMatrix()->array().data(), 64);
-                    world.multiplyMatrices(*m->matrixWorld, instMat);
-                    std::memcpy(e.worldMatrix.data(), world.elements.data(), 64);
-                    built.push_back(e);
-                    sp.count = static_cast<uint32_t>(inst->count());
-                    sp.rowsDeferred = true;
-                    anyRowsDeferred = true;
-                } else {
-                    std::memcpy(e.worldMatrix.data(), m->matrixWorld->elements.data(), 64);
-                    built.push_back(e);
-                    sp.count = 1u;
-                }
+                MeshEntry proto{};
+                proto.mesh            = m;
+                proto.isOverlay       = oe.isOverlay;
+                proto.isParticle      = oe.isParticle;
+                proto.isSkinned       = oe.isSkinned;
+                proto.isDisplaced     = oe.isDisplaced;
+                proto.isGrass         = oe.isGrass;
+                proto.isMorphed       = oe.isMorphed;
+                proto.isTet           = oe.isTet;
+                proto.isVertexInterop = isVertexInterop;
+                proto.camAttached     = oe.camAttached;
+                proto.sensorOnly      = oe.sensorOnly;
+                proto.hidden          = hidden;
+                proto.emissiveMat     = oe.emissiveMat;
+                proto.geomKey         = geom.get();
+                proto.boundsCenter[0] = boundsCenter.x;
+                proto.boundsCenter[1] = boundsCenter.y;
+                proto.boundsCenter[2] = boundsCenter.z;
+                proto.boundsRadius    = geom->boundingBox->getSize().length() * 0.5f;
+                const Vector3 half = geom->boundingBox->getSize() * 0.5f;
+                const EntrySpan sp = emitMeshSpan(built, proto, inst, &half, true, inst != nullptr);
+                if (inst) anyRowsDeferred = true;
                 builtSpans.push_back(sp);
                 return true;
             };
