@@ -141,6 +141,11 @@ namespace threepp::vulkan::impl {
         // What each emissive map leaves of its meshes (the walk's pieces). A map
         // edited since the walk invalidates the cache.
         vulkan::EmitterPieceCache emitterPieces_;
+        // The instances behind the records of cachedEmissiveData_, and its
+        // mapped ones: what the next walk can take over unchanged.
+        std::vector<vulkan::EmitterBlock>     emitterBlocks_;
+        std::vector<vulkan::EmitterMappedTri> emitterMapped_;
+        std::vector<float>                    emitterScratch_;// the walk's next buffer
         // Material textures re-uploaded this frame (refreshDirtyMaterialTextures),
         // and the frame each was last re-uploaded in (markRepaintedEmissiveMaps).
         std::vector<const Texture*> repaintedMaps_;

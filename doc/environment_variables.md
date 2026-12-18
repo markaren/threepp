@@ -209,6 +209,7 @@ cancelled: a renderer destroyed while one runs leaves it to process exit, or wit
 | `THREEPP_VULKAN_NO_DELTA` | flag | off | Turns off the scene delta path (in-place add and remove of subtrees). | once | A/B hatch |
 | `THREEPP_VULKAN_SYNC_ADMIT` | flag | off | Admits hidden meshes synchronously and encodes a slot edit's textures one after another on the render thread. | once | A/B hatch |
 | `THREEPP_VULKAN_WALK_CHECK` | flag | off | After a delta or a reusing expansion, also walks the scene in full and compares node for node; mismatches are `vulkan.scene` warnings. | once | diagnostic |
+| `THREEPP_VULKAN_EMITTER_CHECK` | flag | off | Every walk of the emissive triangles is made a second time keeping nothing from the last one and compared word for word; differences count in `tlasStats().emitterCheckMismatches`. | once | diagnostic |
 | `THREEPP_VK_SPAN_DRAW_CACHE` | flag | on | `0` sends every instanced span through the per-entry draw record loop instead of the per-span draw cache. | once | A/B hatch |
 | `THREEPP_VK_SPAN_RECORDS` | flag | on | `0` rebuilds every cached span's draw records each frame instead of keeping them between frames. | once | A/B hatch |
 | `THREEPP_VK_SPAN_RECORDS_CHECK` | flag | off | Checks every kept span record against what the entries say each frame; a stale one ends the process. | once | diagnostic |

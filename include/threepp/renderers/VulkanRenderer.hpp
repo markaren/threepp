@@ -1240,6 +1240,14 @@ namespace threepp {
             // (HUD) Sprites. Each goes when its Texture is disposed of.
             uint32_t spriteTextures = 0;
             uint32_t screenSpriteAtlases = 0;
+            // Emissive instances whose light records were transformed anew, over
+            // all walks of the emitters (an instance whose matrix, material,
+            // geometry and map are as at the last walk keeps them: a playing
+            // video redoes its own screen), and, with
+            // THREEPP_VULKAN_EMITTER_CHECK=1, walks whose records differed from
+            // a walk that keeps nothing.
+            uint64_t emitterInstancesBuilt = 0;
+            uint64_t emitterCheckMismatches = 0;
             // Meshes that arrived hidden (Object3D::resident) and were admitted
             // over the frames after their slot edit instead of on it (the BLAS
             // build, the textures' encode and upload): their slot edit only

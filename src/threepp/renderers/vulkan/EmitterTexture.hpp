@@ -30,6 +30,42 @@ namespace threepp::vulkan {
         float         mean[3];   // mean linear texel of the map over the piece
     };
 
+    // The emitter list's memory of one walk (buildAndUploadEmissiveTris): what
+    // each emissive instance's records were made from, so that the next walk
+    // copies the records of an instance whose inputs are all the same instead of
+    // transforming its triangles again. A playing video then costs its own
+    // screen, not every emitter in the scene.
+    struct EmitterKey {
+        std::uint32_t         entry = 0;
+        std::array<float, 16> world{};
+        std::array<float, 3>  radiance{};// emissive x emissiveIntensity
+        float                 sides = 0.f, dim = 0.f;
+        std::uint64_t         position = 0, index = 0, uv = 0;// attribute ids, 0: none
+        std::uint32_t         positionRevision = 0, indexRevision = 0, uvRevision = 0;
+        bool                  mapped = false;// the records are the map's pieces
+        std::uint32_t         map = 0, mapVersion = 0;
+        std::array<float, 9>  uvTransform{};
+
+        bool operator==(const EmitterKey&) const = default;
+    };
+
+    // A record a map lights: which one, its corners' uv and its entry, for the
+    // path tracer's emitter NEE.
+    struct EmitterMappedTri {
+        std::uint32_t tri;
+        float         uv[6];
+        float         entry;
+    };
+
+    // One instance's records in a walk, and what its light-table row is made of.
+    struct EmitterBlock {
+        EmitterKey    key;
+        std::uint32_t record = 0, records = 0;    // the walk's triangle records
+        std::uint32_t mapped = 0, mappedCount = 0;// its EmitterMappedTri rows
+        float         area = 0.f, normal[3]{}, boxMin[3]{}, boxMax[3]{};
+        float         leArea[3]{}, gateArea = 0.f;// radiance by area, under a map
+    };
+
     class EmitterPieceCache {
     public:
         // The pieces of `geometry` under `map`, whose uv transform (a column-major
