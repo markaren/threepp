@@ -494,7 +494,7 @@ namespace threepp {
 
         // Classification-routing flags for a mesh — shared by the snapshot
         // build and the replay walk so the two can't drift.
-        uint32_t snapMeshFlags(Mesh& m, const MaterialWithWireframe* wf) const;
+        uint32_t snapMeshFlags(Mesh& m, const SnapNode& sn) const;
 
         // Replay the last expansion's traversal against the snapshot. true ⇒
         // tree shape, visibility, classification routing and all mesh/geom/mat
@@ -505,6 +505,12 @@ namespace threepp {
         // entries that was hidden or shown (Object3D::visible, material
         // visible) is no divergence: its span flips MeshEntry::hidden in place.
         bool sceneSnapshotMatches(Object3D& scene, Camera& camera);
+        // A mesh node's state bits (SceneState::kSnapMaterialState and
+        // kSnapNodeState): read by the expansion that records them and by every
+        // path that compares against the record.
+        static uint32_t materialStateBits(const Material* mat, const MaterialWithWireframe* wf,
+                                          const MeshBasicMaterial* basic);
+        uint32_t nodeStateBits(const Object3D& o, const SkinnedMesh* skin) const;
         // The replay's test of one node against its record: false = the node
         // changed. A mesh with entries hidden or shown is no change: `flip`
         // says so, applied once the walk is accepted.

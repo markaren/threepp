@@ -144,8 +144,9 @@ namespace {
 
     // A SkinnedMesh with bones has a posed BLAS of its own. One without a
     // skeleton, or with a skeleton of no bones, is built and traced as a plain
-    // mesh, and every place that tells the two apart asks this: the structural
-    // build and the TLAS fill must agree on which instances there are.
+    // mesh. The expansion records which (SceneState::kSnapPosed, and from it
+    // MeshEntry::isSkinned), so the structural build and the TLAS fill agree on
+    // which instances there are.
     bool hasSkeletonBones(const SkinnedMesh& sm) {
         return sm.skeleton && !sm.skeleton->bones.empty();
     }
@@ -286,39 +287,45 @@ void VulkanRenderer::Impl::captureDisplacementFocus(Camera& camera) {
             }
         }
 
-uint32_t VulkanRenderer::Impl::snapMeshFlags(Mesh& m, const MaterialWithWireframe* wf) const {
-            uint32_t fl = kSnapKindMesh;
-            // geometry()/material() are virtual and hand back the shared_ptr by
-            // value, so every call is a dispatch plus a refcount pair. This runs
-            // once per mesh per expansion and nothing below it mutates the mesh,
-            // so one fetch each serves the whole function.
-            const auto geom = m.geometry();
-            const auto mat = m.material();
-            if (geom) {
-                if (geom->hasAttribute("position")) fl |= kSnapHasPos;
-                if (geom->hasAttribute("normal")) fl |= kSnapHasNorm;
-            }
-            if (wf && wf->wireframe) fl |= kSnapWire;
-            if (overlayLayer_ >= 0 &&
-                m.layers.isEnabled(static_cast<unsigned>(overlayLayer_))) fl |= kSnapOverlay;
-            if (m.layers.isEnabled(VulkanRenderer::kSensorOnlyLayer)) fl |= kSnapSensorOnly;
-            if (mat && mat->tetSkinning && mat->tetTexture) fl |= kSnapTet;
+uint32_t VulkanRenderer::Impl::materialStateBits(const Material* mat, const MaterialWithWireframe* wf,
+                                                 const MeshBasicMaterial* basic) {
+            uint32_t bits = 0u;
+            const bool wire = wf && wf->wireframe;
+            if (wire) bits |= kSnapWire;
+            if (!mat) return bits;
+            if (mat->tetSkinning && mat->tetTexture != nullptr) bits |= kSnapTet;
             // Unlit transparent untextured mesh → raster overlay routing (see
             // kSnapUiBlend). Textured basics stay traced — the overlay fill
             // pipelines have no sampler. Vertex-colored ones route too, via
             // the overlayMeshColoredPipelines / line-geometry-cache path
             // (drawOverlayMesh); before that path existed they stayed in the
             // G-buffer and rendered opaque, ignoring transparent/opacity.
-            if (!(fl & kSnapWire) && mat && (materialKind(*mat) & kMatBasic)) {
-                if (auto* mb = dynamic_cast<MeshBasicMaterial*>(mat.get());
-                    mb && mb->transparent && !mb->map) fl |= kSnapUiBlend;
-            }
+            if (!wire && basic && basic->transparent && !basic->map) bits |= kSnapUiBlend;
             // ParticleSprites billboard mesh — detected by the unique material-name
             // marker (cheap: a length-mismatch reject for the empty-named common
             // case). Routed to the dedicated billboard pass and excluded from the
             // traced/rasterized scene.
-            if (mat && mat->name == kParticleMaterialName) fl |= kSnapParticle;
-            return fl;
+            if (mat->name == kParticleMaterialName) bits |= kSnapParticle;
+            // material()->visible == false (see recordSceneNode). [[#mat-visible]]
+            if (!mat->visible) bits |= kSnapMatHidden;
+            return bits;
+        }
+
+uint32_t VulkanRenderer::Impl::nodeStateBits(const Object3D& o, const SkinnedMesh* skin) const {
+            uint32_t bits = 0u;
+            if (overlayLayer_ >= 0 && o.layers.isEnabled(static_cast<unsigned>(overlayLayer_))) bits |= kSnapOverlay;
+            if (o.layers.isEnabled(VulkanRenderer::kSensorOnlyLayer)) bits |= kSnapSensorOnly;
+            if (skin && hasSkeletonBones(*skin)) bits |= kSnapPosed;
+            return bits;
+        }
+
+uint32_t VulkanRenderer::Impl::snapMeshFlags(Mesh& m, const SnapNode& sn) const {
+            uint32_t fl = kSnapKindMesh;
+            if (sn.geomB) {
+                if (sn.geomB->hasAttribute("position")) fl |= kSnapHasPos;
+                if (sn.geomB->hasAttribute("normal")) fl |= kSnapHasNorm;
+            }
+            return fl | materialStateBits(sn.mat, sn.wf, sn.basic) | nodeStateBits(m, sn.skin);
         }
 
 bool VulkanRenderer::Impl::hadEntriesBefore(SceneWalkOut& w, const Mesh& mesh) {
@@ -462,16 +469,14 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                                    : nullptr;
             sn.instCount = inst ? static_cast<int32_t>(inst->count()) : -1;
             sn.skin      = (kind & kNodeSkinned) ? static_cast<SkinnedMesh*>(m) : nullptr;
-            sn.flags     = snapMeshFlags(*m, wf);
-            if (sn.skin && hasSkeletonBones(*sn.skin)) sn.flags |= kSnapPosed;
+            sn.flags     = snapMeshFlags(*m, sn);
             // material()->visible == false: record the full mesh node (so a
             // re-show is caught by the replay walk) but build no entries, so
             // the TLAS / raster G-buffer / overlay / emissive NEE never see it.
             // Unless it has entries while hidden (entriesWhileHidden):
             // hidden either way, it has them, hidden (MeshEntry::hidden).
             // [[#mat-visible]]
-            const bool matHidden = m->material() && !m->material()->visible;
-            if (matHidden) sn.flags |= kSnapMatHidden;
+            const bool matHidden = (sn.flags & kSnapMatHidden) != 0u;
             if (sn.geomB) sn.attrVer = sn.geomB->attributesVersion();
             w.snap.push_back(sn);
             const size_t snIdx = w.snap.size() - 1;
@@ -790,8 +795,6 @@ bool VulkanRenderer::Impl::snapNodeUnchanged(const SnapNode& sn, Object3D& o, bo
             }
             // An attribute added/replaced/removed: the full pass re-derives.
             if (sn.geomB && sn.geomB->attributesVersion() != sn.attrVer) return false;
-            // Bones bound or dropped: another kind of mesh from here on.
-            if (sn.skin && hasSkeletonBones(*sn.skin) != ((sn.flags & kSnapPosed) != 0u)) return false;
             // A texture swapped on its material (a bumped version and a map
             // that is not the one its rows hold): the full pass, whose slot
             // edit places the mesh again. Only read on a version bump; a
@@ -801,30 +804,18 @@ bool VulkanRenderer::Impl::snapNodeUnchanged(const SnapNode& sn, Object3D& o, bo
                 if (sn.mat->version() != fp0.matVersion && texSetOf(*m) != fp0.tex)
                     return false;
             }
-            // Dynamic routing bits — plain bool reads, no lookups. The
+            // The state no version covers — plain reads, no lookups. The
             // pointed-to material is alive (the mesh holding it just
-            // compared equal) and its dynamic type is fixed.
-            const bool wire = sn.wf && sn.wf->wireframe;
-            const bool over = overlayLayer_ >= 0 &&
-                              o.layers.isEnabled(static_cast<unsigned>(overlayLayer_));
-            const bool sensor = o.layers.isEnabled(VulkanRenderer::kSensorOnlyLayer);
-            const bool tet = sn.mat && sn.mat->tetSkinning && sn.mat->tetTexture != nullptr;
-            const bool particle = sn.mat && sn.mat->name == kParticleMaterialName;
-            const bool uiBlend = !wire && sn.basic && sn.basic->transparent &&
-                                 !sn.basic->map;
-            if (wire != ((sn.flags & kSnapWire) != 0u) ||
-                over != ((sn.flags & kSnapOverlay) != 0u) ||
-                sensor != ((sn.flags & kSnapSensorOnly) != 0u) ||
-                tet != ((sn.flags & kSnapTet) != 0u) ||
-                particle != ((sn.flags & kSnapParticle) != 0u) ||
-                uiBlend != ((sn.flags & kSnapUiBlend) != 0u))
+            // compared equal) and its dynamic type is fixed. A material
+            // hidden or shown is a flip, below; anything else is a change.
+            const uint32_t state = materialStateBits(sn.mat, sn.wf, sn.basic) | nodeStateBits(o, sn.skin);
+            if (((state ^ sn.flags) & ((kSnapMaterialState & ~kSnapMatHidden) | kSnapNodeState)) != 0u)
                 return false;
             if (sn.instCount >= 0 &&
                 sn.inst->count() != static_cast<size_t>(sn.instCount))
                 return false;
-            // sn.mat compared equal above, so it's alive and dereferenceable
-            // (nullptr ⇒ no material ⇒ treated as visible). [[#mat-visible]]
-            const bool matHidden = sn.mat && !sn.mat->visible;
+            // nullptr ⇒ no material ⇒ treated as visible. [[#mat-visible]]
+            const bool matHidden = (state & kSnapMatHidden) != 0u;
             if (visFlip || matHidden != ((sn.flags & kSnapMatHidden) != 0u)) {
                 if (sn.spanIndex < 0) return false;
                 // A span whose hidden admission has not landed has no record
@@ -1128,14 +1119,11 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                 return false;
             if (prevSceneFingerprint.size() != lastVisibleEntries_.size()) return false;
             THREEPP_CPUPROF("scene.2b_flatCheck");
-            constexpr uint32_t kMatBits = kSnapWire | kSnapTet | kSnapParticle | kSnapUiBlend;
+            // Visibility is a flip, applied per node below; the rest of a
+            // material's state is read once per material.
+            constexpr uint32_t kMatBits = kSnapMaterialState & ~kSnapMatHidden;
             const auto routingOf = [](const SnapNode& sn) {
-                const bool wire = sn.wf && sn.wf->wireframe;
-                uint32_t bits = wire ? kSnapWire : 0u;
-                if (sn.mat && sn.mat->tetSkinning && sn.mat->tetTexture != nullptr) bits |= kSnapTet;
-                if (sn.mat && sn.mat->name == kParticleMaterialName) bits |= kSnapParticle;
-                if (!wire && sn.basic && sn.basic->transparent && !sn.basic->map) bits |= kSnapUiBlend;
-                return bits;
+                return materialStateBits(sn.mat, sn.wf, sn.basic) & kMatBits;
             };
             if (flatWatchGen_ != snapshotGen_) {
                 // Meshes, lines, points, LOD nodes, and every node recorded
@@ -1216,7 +1204,6 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                 }
                 return v;
             };
-            const bool overlayOn = overlayLayer_ >= 0;
             for (const uint32_t k : flatWatch_) {
                 const SnapNode& sn = snap[k];
                 Object3D& o = *sn.obj;
@@ -1246,12 +1233,8 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                         return false;
                     continue;
                 }
-                const bool over = overlayOn && o.layers.isEnabled(static_cast<unsigned>(overlayLayer_));
-                const bool sensor = o.layers.isEnabled(VulkanRenderer::kSensorOnlyLayer);
-                if (over != ((sn.flags & kSnapOverlay) != 0u) || sensor != ((sn.flags & kSnapSensorOnly) != 0u))
-                    return false;
+                if (((nodeStateBits(o, sn.skin) ^ sn.flags) & kSnapNodeState) != 0u) return false;
                 if (sn.instCount >= 0 && sn.inst->count() != static_cast<size_t>(sn.instCount)) return false;
-                if (sn.skin && hasSkeletonBones(*sn.skin) != ((sn.flags & kSnapPosed) != 0u)) return false;
                 const bool matHidden = sn.mat && !sn.mat->visible;
                 if (!visFlip && matHidden == ((sn.flags & kSnapMatHidden) != 0u)) continue;
                 // Hidden or shown: a flip of its span, as the replay's (a LOD's
@@ -2145,20 +2128,10 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                     (mat && mat->id != sn.matId))
                     return false;
                 if (!geom || geom->attributesVersion() != sn.attrVer || !geom->boundingBox) return false;
-                if (sn.skin && hasSkeletonBones(*sn.skin) != ((sn.flags & kSnapPosed) != 0u)) return false;
-                // The routing bits, as the replay reads them.
-                const bool wire = sn.wf && sn.wf->wireframe;
-                const bool over = overlayLayer_ >= 0 && o.layers.isEnabled(static_cast<unsigned>(overlayLayer_));
-                const bool sensor = o.layers.isEnabled(VulkanRenderer::kSensorOnlyLayer);
-                const bool tet = sn.mat && sn.mat->tetSkinning && sn.mat->tetTexture != nullptr;
-                const bool particle = sn.mat && sn.mat->name == kParticleMaterialName;
-                const bool uiBlend = !wire && sn.basic && sn.basic->transparent && !sn.basic->map;
-                if (wire != ((sn.flags & kSnapWire) != 0u) || over != ((sn.flags & kSnapOverlay) != 0u) ||
-                    sensor != ((sn.flags & kSnapSensorOnly) != 0u) || tet != ((sn.flags & kSnapTet) != 0u) ||
-                    particle != ((sn.flags & kSnapParticle) != 0u) || uiBlend != ((sn.flags & kSnapUiBlend) != 0u))
-                    return false;
-                const bool matHidden = sn.mat && !sn.mat->visible;
-                if (matHidden != ((sn.flags & kSnapMatHidden) != 0u)) return false;
+                // The state no version covers, as the replay reads it.
+                const uint32_t state = materialStateBits(sn.mat, sn.wf, sn.basic) | nodeStateBits(o, sn.skin);
+                if (((state ^ sn.flags) & (kSnapMaterialState | kSnapNodeState)) != 0u) return false;
+                const bool matHidden = (state & kSnapMatHidden) != 0u;
                 InstancedMesh* inst = sn.inst;
                 if (inst && (inst->count() != static_cast<size_t>(sn.instCount) || inst->count() == 0u)) return false;
                 if (static_cast<size_t>(sn.spanIndex) >= entrySpans_.size()) return false;
@@ -2771,7 +2744,6 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                 if (!entries[sp.first].isSkinned) continue;
                 for (size_t i = sp.first; i < size_t(sp.first) + sp.count; ++i) {
                 auto* sm = static_cast<SkinnedMesh*>(entries[i].mesh);
-                if (!hasSkeletonBones(*sm)) continue;
                 auto stIt = skinnedMeshStates.find(sm);
                 if (stIt == skinnedMeshStates.end()) {
                     entryBonesDirty[i] = true;
@@ -3991,7 +3963,7 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                     // Same visibility-group rule as the full rebuild,
                     // from the span's first entry.
                     const uint8_t spanMask = tlasRayMask(e0, cmd, sp.hidden);
-                    const bool isDeformer = (e0.isSkinned && hasSkeletonBones(static_cast<const SkinnedMesh&>(*e0.mesh))) ||
+                    const bool isDeformer = e0.isSkinned ||
                                             e0.isDisplaced || e0.isGrass || e0.isTet || e0.isMorphed;
                     BlasRecord* rec = nullptr;
                     VkDeviceAddress blas0 = 0;
@@ -4122,7 +4094,7 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                         }
                         const MeshEntry& en = entries[i];
                         VkDeviceAddress blasAddr = 0;
-                        if (en.isSkinned && hasSkeletonBones(static_cast<const SkinnedMesh&>(*en.mesh))) {
+                        if (en.isSkinned) {
                             auto* sm = static_cast<SkinnedMesh*>(en.mesh);
                             auto smIt = skinnedMeshStates.find(sm);
                             if (smIt == skinnedMeshStates.end()) continue;
@@ -4654,7 +4626,7 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                 // buffer).
                 BlasRecord* recPtr = nullptr;
                 auto* sm = en.isSkinned ? static_cast<SkinnedMesh*>(m) : nullptr;
-                if (sm && hasSkeletonBones(*sm)) {
+                if (sm) {
                     auto* st = ensureSkinnedBlas(*sm);
                     if (!st) continue;
                     recPtr = st->blas.get();

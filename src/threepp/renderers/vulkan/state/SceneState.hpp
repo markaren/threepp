@@ -96,6 +96,13 @@ namespace threepp::vulkan::impl {
         // SnapNode::flags bit: a SkinnedMesh that had bones when recorded (the
         // one case with a posed BLAS of its own, MeshEntry::isSkinned).
         static constexpr uint32_t kSnapPosed      = 65536u;
+        // The bits of a mesh node that a plain field write can change with no
+        // version moving, by where they are read from (Impl::materialStateBits,
+        // Impl::nodeStateBits). Every path that asks whether a recorded mesh
+        // still is what it was compares these.
+        static constexpr uint32_t kSnapMaterialState =
+                kSnapWire | kSnapTet | kSnapParticle | kSnapUiBlend | kSnapMatHidden;
+        static constexpr uint32_t kSnapNodeState = kSnapOverlay | kSnapSensorOnly | kSnapPosed;
         std::vector<SnapNode> sceneSnapshot_;
         // The full expansion's reuse of the last one (VulkanCoreScene.cpp,
         // reuseNode): the last walk's nodes, and their index by object (built
