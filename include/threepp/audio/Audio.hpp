@@ -15,7 +15,13 @@ namespace threepp {
     class AudioListener: public Object3D {
 
     public:
-        AudioListener();
+        // Where what it hears goes.
+        enum class Output {
+            Device,// the sound card; the constructor throws std::runtime_error without one
+            None   // nowhere, for a run nobody listens to; advance() is then the only clock
+        };
+
+        explicit AudioListener(Output output = Output::Device);
 
         [[nodiscard]] float getMasterVolume() const;
 
@@ -26,6 +32,14 @@ namespace threepp {
         // created on first use — see AcousticsSystem in
         // threepp/audio/Acoustics.hpp for a probe that drives both.
         void setReverb(float rt60, float wet);
+
+        // Holds every sound where it is, echoes too, until resume().
+        void suspend();
+        void resume();
+
+        // With Output::None, plays everything on by `seconds`. A sound card does that
+        // by itself, and this does nothing.
+        void advance(float seconds);
 
         void updateMatrixWorld(bool force) override;
 
@@ -61,6 +75,10 @@ namespace threepp {
         // mp3 was made from a recording at full level. Throws
         // std::runtime_error if the file cannot be read.
         static std::shared_ptr<AudioBuffer> load(const std::filesystem::path& file);
+
+        // The same from a data: URI ("data:audio/wav;base64,..."), for a sound
+        // that travels inside a document.
+        static std::shared_ptr<AudioBuffer> loadDataUri(const std::string& uri);
 
     private:
         std::vector<float> samples_;
