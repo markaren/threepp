@@ -4650,6 +4650,18 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                         mat && (materialKind(*mat) & kMatDisplacement) && noteDisplacement(*e0.mesh) != nullptr;
             }
 
+            const auto isQueued = [](const auto& queue, const auto* st) {
+                return std::find(queue.begin(), queue.end(), st) != queue.end();
+            };
+            const auto isQueuedPair = [](const auto& queue, const auto* st) {// (mesh, state, ...)
+                return std::any_of(queue.begin(), queue.end(), [&](const auto& q) { return std::get<1>(q) == st; });
+            };
+            // A pose refreshed here moved its pixels, as on the other paths.
+            const auto markMoved = [this](size_t i) {
+                const size_t w = i >> 5;
+                if (w >= meshMovedBits_.size()) meshMovedBits_.resize(w + 1, 0u);
+                meshMovedBits_[w] |= (1u << (i & 31u));
+            };
             for (size_t i = 0; i < entries.size(); ++i) {
                 beginOneShotBatch();// (re)arm; idempotent if a batch is already open
                 const MeshEntry& en = entries[i];
@@ -4698,6 +4710,12 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                     auto* st = ensureSkinnedBlas(*sm);
                     if (!st) continue;
                     recPtr = st->blas.get();
+                    // A pose that moved: into this frame, as below for the
+                    // ocean. A state made just now queued its own.
+                    if (sb.entryBonesDirty[i]) {
+                        if (!isQueued(pendingSkinnedRebuilds_, st)) refreshSkinnedBlas(*sm, *st);
+                        markMoved(i);
+                    }
                 } else if (en.isDisplaced) {
                     auto* dm = static_cast<DisplacedMesh*>(m);
                     const bool existed = displacedStates.count(dm) > 0;
@@ -4709,14 +4727,16 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                         // the FRAME command buffer (no blocking one-shot), exactly
                         // as the non-structural deformer path does — a full FFT +
                         // BLAS refit as a synchronous one-shot stalls the CPU on
-                        // every tile swap. The BLAS keeps last frame's displaced
-                        // content for this frame's TLAS (imperceptible for water);
-                        // the "deform.water" pass refits it before the shade trace,
-                        // and beginDeferredFrame mirrors the height field after
-                        // the fence wait, as on the per-frame path.
-                        syncOceanChop(*dm, *st);
-                        pendingDisplacedDeforms_.emplace_back(dm, st, static_cast<float>(frameNowSec()));
-                        ++dm->frameTick;
+                        // every tile swap. The "deform.water" pass refits it, and
+                        // the TLAS behind it (buildRebuildTlas), before the shade
+                        // trace, and beginDeferredFrame mirrors the height field
+                        // after the fence wait, as on the per-frame path.
+                        // Unless the update this rebuild took over from queued it.
+                        if (!isQueuedPair(pendingDisplacedDeforms_, st)) {
+                            syncOceanChop(*dm, *st);
+                            pendingDisplacedDeforms_.emplace_back(dm, st, static_cast<float>(frameNowSec()));
+                            ++dm->frameTick;
+                        }
                     } else {
                         // First creation: prime synchronously so the very first
                         // TLAS build + ray-trace see the displaced surface, not
@@ -4749,7 +4769,8 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                         // A hidden field takes none (grassWantsDeform).
                         const auto& cw = camera.matrixWorld->elements;
                         const Vector3 camPos(cw[12], cw[13], cw[14]);
-                        if (grassWantsDeform(*st, en.hidden, grassShouldAnimate(en, camPos))) {
+                        if (grassWantsDeform(*st, en.hidden, grassShouldAnimate(en, camPos)) &&
+                            !isQueuedPair(pendingGrassDeforms_, st)) {
                             pendingGrassDeforms_.emplace_back(gm, st);
                             ++gm->frameTick;
                         }
@@ -4761,10 +4782,16 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                     auto* st = ensureTetBlas(*m);
                     if (!st) continue;
                     recPtr = st->blas.get();
+                    if (!isQueued(pendingTetRebuilds_, st)) refreshTetBlas(*m, *st);
+                    markMoved(i);
                 } else if (en.isMorphed) {
                     auto* st = ensureMorphedBlas(*m);
                     if (!st) continue;
                     recPtr = st->blas.get();
+                    if (sb.entryMorphDirty[i]) {
+                        if (!isQueued(pendingMorphUploads_, m)) refreshMorphedBlas(*m, *st);
+                        markMoved(i);
+                    }
                 } else {
                     const bool traced = ctx->rayQuerySupported() && tracedGeoms.count(geomKey) != 0;
                     auto it = blasCache.find(geomKey);
@@ -5008,6 +5035,15 @@ void VulkanRenderer::Impl::buildRebuildTlas(SceneBuildFrame& sb) {
             // sway stages refits on frames the lean fill does not run
             // (prepareSway), before its first fill after this build.
             pendingTlasInstances_ = instances;
+            // The deforms this frame records change the BLASes' boxes after
+            // the build above read them: refit behind them, or a ray to where
+            // a mesh moved or was first posed misses it until the next frame.
+            if (ctx->rayQuerySupported() &&
+                !(pendingSkinnedRebuilds_.empty() && pendingTetRebuilds_.empty() &&
+                  pendingDisplacedDeforms_.empty() && pendingGrassDeforms_.empty())) {
+                pendingTlasRefit_ = true;
+                pendingTlasFullBuild_ = false;
+            }
             rbTlas.stop();
         }
 

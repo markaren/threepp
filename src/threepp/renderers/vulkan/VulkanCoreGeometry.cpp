@@ -5065,17 +5065,8 @@ VulkanRenderer::Impl::SkinnedMeshState* VulkanRenderer::Impl::ensureSkinnedBlas(
             skinnedMeshStates.emplace(&sm, std::move(state));
             // First-frame refresh: upload bones + queue a rebuild so the BLAS
             // reflects the current pose, not bind pose, when the next frame
-            // records.
+            // records. The TLAS is refit behind it (buildRebuildTlas).
             refreshSkinnedBlas(sm, *raw);
-            // ...but the TLAS this frame's build makes caches the BLAS's box as
-            // it is now, in the bind pose: the rebuild above runs later in the
-            // frame. A pose that never changes again (a still of a posed
-            // character) left the TLAS with that box for good, and rays that
-            // missed it missed the character: its traced shadows, reflections
-            // and GI came from the bind pose's place. Forgetting the pose makes
-            // the next frame see it as changed: it re-skins once and refits the
-            // TLAS, as a moving pose does every frame.
-            raw->prevBoneMats.clear();
             return raw;
         }
 
