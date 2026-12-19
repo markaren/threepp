@@ -3474,7 +3474,24 @@ void VulkanRenderer::Impl::recordDisplacedUpdate(VkCommandBuffer cb, DisplacedMe
                 st.chopMoments->record(cb, dm.params.waveScale / fc.tileSize,
                                        dm.effectiveChoppiness() / fc.tileSize,
                                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | ctx->rtShaderStage(),
-                                       st.shortWaveBankedMss);
+                                       st.shortWaveBankedMss, {});
+                if (st.midMoments) {
+                    // As the displace draws it: the sharpening needs the Choppy
+                    // Wave Model, the harmonic the cascade's own spectrum (a
+                    // field the host supplies has neither).
+                    water::ChopMoments::Steep steep;
+                    if (cwmOn && !(externalMask & 2u)) {
+                        steep.km        = st.boundKm[1];
+                        steep.sharpness = dm.effectiveCrestSharpness();
+                        steep.waveScale = dm.params.waveScale;
+                        steep.bound     = boundOn;
+                        steep.gateLow   = DisplacedMesh::kCrestGateLow[1];
+                        steep.gateHigh  = DisplacedMesh::kCrestGateHigh[1];
+                    }
+                    st.midMoments->record(cb, dm.params.waveScale / dm.params.tileSize1,
+                                          dm.effectiveChoppiness() / dm.params.tileSize1,
+                                          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | ctx->rtShaderStage(), 0.f, steep);
+                }
             }
             // Short waves as geometry: the middle cascade's mipped copies for
             // this frame's displace (which binds them only with the chop set).
@@ -4048,7 +4065,7 @@ VkDeviceAddress VulkanRenderer::Impl::updateOceanLod(DisplacedMesh& dm, Displace
             // The table water_displace reads (its LodTable): the header, then a
             // vec4 per slot. Mirrored there field for field (scalar layout).
             struct Header {
-                float    eye[4];     // x, z, height over the rest plane, 0
+                float    eye[4];     // x, z, height over the rest plane, the finest spacing
                 float    prevEye[4]; // the last dispatch's; [3] = 1 once there was one
                 float    domain[4];  // halfX, halfZ (0 = none), centre x, z
                 VkDeviceAddress prevVertex;
@@ -4191,6 +4208,7 @@ VkDeviceAddress VulkanRenderer::Impl::updateOceanLod(DisplacedMesh& dm, Displace
             hd.eye[0] = view.eyeX;
             hd.eye[1] = view.eyeZ;
             hd.eye[2] = view.height;
+            hd.eye[3] = finest;// (the shade's: ocean_seen.glsl)
             std::copy(std::begin(st.lodPrev), std::end(st.lodPrev), hd.prevEye);
             hd.domain[0] = view.halfX;
             hd.domain[1] = view.halfZ;
@@ -5686,6 +5704,9 @@ bool VulkanRenderer::Impl::releaseOceanInputs(const DisplacedMeshState& st) {
                 oceanFineHeightSampler = oceanFineHeightDummy.sampler;
                 oceanFineTileSize      = 0.0f;
                 oceanChopNormals       = false;
+                oceanMidMomentsView    = oceanFineHeightDummy.view;
+                oceanMidMomentsSampler = oceanFineHeightDummy.sampler;
+                oceanMidTileSize       = 0.f;
                 held                   = true;
             }
             if (st.crestFoam && st.crestFoam->sampledView() == oceanCrestFoamView) {
@@ -5833,7 +5854,13 @@ void VulkanRenderer::Impl::syncOceanChop(DisplacedMesh& dm, DisplacedMeshState& 
                 auto& fc = st.cascades[st.chopFineIdx];
                 st.chopMoments = std::make_unique<water::ChopMoments>(
                         *ctx, fc.dyn->ht().width, fc.dyn->ht().view,
-                        fc.dyn->slope().view, fc.dyn->jacDiag().view);
+                        fc.dyn->slope().view, fc.dyn->jacDiag().view, fc.dyn->displacement().view);
+                if (st.lodSlots > 0u && (st.cascadeMask & 2u) && st.chopFineIdx != 1u) {
+                    auto& c1 = st.cascades[1];
+                    st.midMoments = std::make_unique<water::ChopMoments>(
+                            *ctx, c1.dyn->ht().width, c1.dyn->ht().view,
+                            c1.dyn->slope().view, c1.dyn->jacDiag().view, c1.dyn->displacement().view);
+                }
             }
             st.chopOn = st.chopMoments != nullptr;
             syncOceanCrestFoam(dm, st);
@@ -5863,6 +5890,13 @@ void VulkanRenderer::Impl::syncOceanChop(DisplacedMesh& dm, DisplacedMeshState& 
             // it on (spec constant 7): every other frame and every scene
             // without an ocean keeps the kernel it had.
             oceanChopNormals = st.chopOn;
+            const VkImageView mid = st.midMoments ? st.midMoments->sampledView() : oceanFineHeightDummy.view;
+            if (oceanMidMomentsView != mid) {
+                oceanMidMomentsView    = mid;
+                oceanMidMomentsSampler = st.midMoments ? st.midMoments->sampler() : oceanFineHeightDummy.sampler;
+                deferredDescDirty_.fill(true);
+            }
+            oceanMidTileSize = st.midMoments ? dm.params.tileSize1 : 0.f;
         }
 
 void VulkanRenderer::Impl::syncOceanClimate(DisplacedMesh& dm, DisplacedMeshState& st) {

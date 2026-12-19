@@ -187,6 +187,12 @@ layout(set = 0, binding = 12, scalar) readonly buffer EmissiveCdfBuf { float emi
 // (and the tile-size push constant to 0) when no DisplacedMesh is in the
 // scene, so the thin-shell water branch's `tileSize > 0` gate skips it.
 layout(set = 0, binding = 13) uniform sampler2D oceanFineHeight;
+// The middle cascade's slope moments, as oceanFineHeight's chain with the chop
+// normals on, over cascade 1's turned domain: the waves the patch mesh drops
+// with distance are taken from it (ocean_seen.glsl).
+layout(set = 0, binding = 110) uniform sampler2D oceanMidMoments;
+#include "ocean_cascade.glsl"// oceanC1Domain, oceanC1World
+#include "ocean_seen.glsl"
 // The ocean's wake field (DisplacedMesh::WakeField, WakeFieldPipeline): what
 // propellers, jets and paddles left on the water, as one 2D array of
 // world-anchored patches (R foam, G aeration, B turbulence m/s, A lane). A 1x1
@@ -251,6 +257,10 @@ float gWaterLobeShare = 1.0;
 // points. 0 without the banked short waves (DisplacedMesh::Params::
 // shortWaveSpectrum).
 float gWaterCapUndrawn = 0.0;
+// The spread of the slopes a water pixel's normal draws on the mesh (both axes,
+// oceanSlopeSeen): the waves a mirror ray that leaves it low still has to pass
+// (THE NEXT WAVE, shadeWater).
+float gWaterDrawnVar = 0.0;
 // Crest foam (DisplacedMesh::Params::crestFoam; read only where kOceanCrestFoam
 // is set, stand-ins bound otherwise). oceanCrestFoam is the foam on the water's
 // REST coordinates (foam_crest.comp: .r the level, .g the cover it has), over one
@@ -347,6 +357,8 @@ layout(set = 0, binding = 33, scalar) uniform FogUbo {
     float hfAir;         // (declared for the offsets; read from clouds.hfAir)
     uvec2 shoreAddr;     // the ocean's shore depth (lo, hi), 0 = none: the ground
     float shoreRestY;    // the sea wets (ocean_shore_wet.glsl), and its rest level
+    float waterMidTile;  // the ocean's middle cascade's tile (m), 0 = oceanMidMoments is the dummy
+    uvec2 waterLodAddr;  // its patch mesh's table (ocean_seen.glsl), 0 = none yet
 } fog;
 
 // ── World-space irradiance probe grid (multi-bounce GI, on by default) ──────

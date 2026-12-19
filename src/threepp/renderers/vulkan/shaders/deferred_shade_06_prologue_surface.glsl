@@ -218,6 +218,8 @@
         const vec4  mom      = textureGrad(oceanFineHeight, uvW, fpAlong, fpAcross);
         float slopeVar = max(mom.a - dot(mom.gb, mom.gb), 0.0);
         vec2 gKept = mom.gb;
+        // The whole cascade's mean squared slope: what of it is not banked is drawn.
+        const float slopeAll = textureLod(oceanFineHeight, uvW, 16.0).a;
         {
             // ── DETILE ──────────────────────────────────────────────────────
             // The fine cascade repeats every tile, a few metres: from a mast
@@ -265,11 +267,14 @@
             const vec4  m0  = texelFetch(oceanFineHeight, ivec2(fract(uvW) * vec2(tsz)) % tsz, 0);
             slopeVarSub = min(max(m0.a - dot(m0.gb, m0.gb), 0.0), slopeVar);
         }
+        float slopeDrawn = max(slopeAll - slopeVar, 0.0);// the spread of the slopes the normal takes
+        float midGain    = 1.0;                          // the middle cascade's amplitude here
         if (chopBend.on2) {
             gKept = transpose(chopBend.j2) * gKept;
             const float sq = 0.5 * (chopBend.n2 * chopBend.n2 + 1.0);
             slopeVar    *= sq;
             slopeVarSub *= sq;
+            slopeDrawn  *= sq;
         }
         if ((kOceanClimate & 1u) != 0u) {
             // ── WAVE CLIMATE (DisplacedMesh::WaveClimate, spec constant 12) ─
@@ -281,11 +286,14 @@
             // fetch (Cox and Munk's slope statistics follow the wind, not the
             // fetch), so the glitter of sheltered water stays a wind's. The
             // map changes over tens of metres, so its own gradient is left out.
-            const float s  = oceanClimate(oceanClimateMap, wPos - gCrestDisp).z;
+            const vec4  cl = oceanClimate(oceanClimateMap, wPos - gCrestDisp);
+            const float s  = cl.z;
             const float bk = oceanClimateBanked(oceanClimateMap);
             gKept       *= s;
             slopeVar     = s * s * max(slopeVar - bk, 0.0) + min(slopeVar, bk);
             slopeVarSub  = s * s * max(slopeVarSub - bk, 0.0) + min(slopeVarSub, bk);
+            slopeDrawn  *= s * s;
+            midGain      = cl.y;
         }
         // ── THE DEPTH (ocean_shore_depth.glsl) ───────────────────────────────
         // Over shallow water the cascades are scaled to the depth, as the
@@ -311,6 +319,8 @@
                 gShoreBend1   = bendW * bendP.y;
                 const float s = sqrt(gShoreGain.z);
                 gKept   *= s;
+                slopeDrawn *= s * s;
+                midGain    *= gShoreGain.y;
                 slopeVar = slopeVarSub + s * s * max(slopeVar - slopeVarSub, 0.0);
             }
         }
@@ -333,7 +343,78 @@
             gWake = oceanWakeSample(geoms[id - 1u].foamAddress, wPos - gCrestDisp,
                                     clamp(sqrt(pixWorld * pixAlong), pixWorld, 8.0 * pixWorld), gWakeDrawn);
             wakeCalm = 1.0 - 0.9 * oceanWakeLane(geoms[id - 1u].foamAddress, gWake.a, gWake.b);
-            gKept *= wakeCalm;
+            gKept      *= wakeCalm;
+            slopeDrawn *= wakeCalm * wakeCalm;
+        }
+        // ── THE WAVES THE MESH DROPS ────────────────────────────────────────
+        // The middle cascade (3 to 21 m) is geometry, and the mesh's cells
+        // grow with the distance to the camera: from some 60 m on they drop
+        // its shorter waves and from a few hundred most of it, out of the
+        // vertex normals too. So the same water was choppy seen from a boat
+        // and a smooth swell seen from a drone, with another brightness, and
+        // it changed as the camera moved. The shade has the cascade's slopes
+        // as it has the fine one's: their mean over the pixel, less what the
+        // mesh here holds of them (the level its vertices read,
+        // water_displace.comp's lodLevel), goes on the normal, and their
+        // spread under the pixel, which the normal cannot show, to the lobe.
+        // Where a pixel's strip is longer than the mesh's own waves the
+        // difference takes those out again: the normal is then their mean, not
+        // whichever of them the pixel's centre met. At the finest cells the two
+        // levels are one: nothing is added there, or read.
+        float midVar = 0.0, midShare = 0.5;
+        const vec2  q1      = wPos - gCrestDisp;
+        const float inv1    = fog.waterMidTile > 0.0 ? 1.0 / fog.waterMidTile : 0.0;
+        const float cell    = inv1 > 0.0 ? oceanMeshSpacing(fog.waterLodAddr, q1, length(worldPos - camPos)) : 0.0;
+        const float texels1 = cell * inv1 * float(textureSize(oceanMidMoments, 0).x);
+        const float midIn   = max(smoothstep(1.02, 1.2, texels1), smoothstep(0.25, 1.0, pixAlong));
+        if (inv1 > 0.0 && midIn > 0.0) {
+            const vec2  uv1   = oceanC1Domain(q1 + gShoreBend1) * inv1;
+            const vec4  full  = textureGrad(oceanMidMoments, uv1, oceanC1Domain(alongM) * (pixAlong * inv1),
+                                            oceanC1Domain(vec2(-alongM.y, alongM.x)) * (pixWorld * inv1));
+            const float lod1  = max(log2(texels1), 0.0);
+            // (the mesh draws its vertices' reads of that level straight across
+            // its cells: one more triangle filter a cell wide, whose spread these
+            // four reads have)
+            const float o1    = 0.408 * cell * inv1;
+            const vec4  held  = 0.25 * (textureLod(oceanMidMoments, uv1 + vec2(-o1, -o1), lod1) +
+                                        textureLod(oceanMidMoments, uv1 + vec2( o1, -o1), lod1) +
+                                        textureLod(oceanMidMoments, uv1 + vec2(-o1,  o1), lod1) +
+                                        textureLod(oceanMidMoments, uv1 + vec2( o1,  o1), lod1));
+            const float g1    = midGain * midIn;
+            const float g2    = g1 * g1;
+            vec2  gFull = oceanC1World(full.gb - held.gb);
+            float vFull = max(full.a - dot(full.gb, full.gb), 0.0);
+            // Far off, where the mesh has dropped these waves and one is a few
+            // pixels wide, the cascade's tile (127 m) comes round again and
+            // again, in lines that run to the horizon. A second placement (as
+            // the fine cascade's, DETILE above) comes in there by a turn of the
+            // two weights that keeps the spread.
+            const float far1 = 0.25 * PI * smoothstep(2.5, 4.0, lod1);
+            if (far1 > 0.0) {
+                const vec2  rD  = vec2(0.9553365, -0.2955202);// cos, sin of -0.3 rad
+                const float sD  = 0.77;
+                const mat2  mD  = mat2(rD.x, rD.y, -rD.y, rD.x) * sD;
+                const vec2  uvD = mD * uv1 + vec2(0.21, 0.43);
+                const vec4  fD  = textureGrad(oceanMidMoments, uvD, mD * oceanC1Domain(alongM) * (pixAlong * inv1),
+                                              mD * oceanC1Domain(vec2(-alongM.y, alongM.x)) * (pixWorld * inv1));
+                const vec4  hD  = textureLod(oceanMidMoments, uvD, lod1);
+                const vec2  sl  = fD.gb - hD.gb;
+                const vec2  ab  = vec2(cos(far1), sin(far1));
+                gFull = ab.x * gFull + ab.y * oceanC1World(vec2(rD.x * sl.x + rD.y * sl.y, -rD.y * sl.x + rD.x * sl.y));
+                vFull = ab.x * ab.x * vFull + ab.y * ab.y * max(fD.a - dot(fD.gb, fD.gb), 0.0);
+            }
+            gKept      += g1 * gFull;
+            midVar      = g2 * vFull;
+            slopeDrawn += max(g2 * max(held.a - dot(held.gb, held.gb), 0.0) - midVar, 0.0);
+            // A strip that only starts to average these waves averages the ones
+            // along the line of sight first (cos^2 of their angle to it, three
+            // quarters of the spread); one longer than them all, every way alike.
+            midShare    = 0.75 - 0.25 * smoothstep(3.0, 40.0, pixAlong);
+        }
+        // (from the air: the eye under water looks through its window)
+        if (vlM > 1e-4 && !camUnderwater()) gKept = oceanSlopeSeen(gKept, alongM, dot(Nmacro, V), sqrt(0.5 * slopeDrawn));
+        gWaterDrawnVar = slopeDrawn;
+        if (geoms[id - 1u].foamAddress > 1ul) {
             if (gWake.b > 2e-3) {
                 // Slope of the boil, by the turbulent speed (m/s), capped. Two
                 // scales (about 0.3 m and 0.1 m). What a pixel can no longer
@@ -420,20 +501,14 @@
             const float Lc  = max(pixWorld, pixAlong * (1.0 / 16.0));
             const float LaR = max(La, tex);
             const float LcR = max(Lc, tex);
-            const float lk0 = log(TWO_PI * invTile);
-            const float lk1 = log(PI / tex);
-            float fa = 0.0, fc = 0.0, fR = 0.0;
-            for (int i = 0; i < 6; ++i) {
-                const float k2 = exp(2.0 * mix(lk0, lk1, (float(i) + 0.5) / 6.0)) * (1.0 / 12.0);
-                for (int j = 0; j < 4; ++j) {
-                    const float ph = (float(j) + 0.5) * (0.25 * 0.5 * PI);
-                    const float c2 = cos(ph) * cos(ph);
-                    const float b  = 1.0 - exp(-k2 * (c2 * La * La + (1.0 - c2) * Lc * Lc));
-                    fa += c2 * b;
-                    fc += (1.0 - c2) * b;
-                    fR += 1.0 - exp(-k2 * (c2 * LaR * LaR + (1.0 - c2) * LcR * LcR));
-                }
-            }
+            // cos^2 of the four directions, an eighth of a half turn apart
+            const vec4  c24 = vec4(0.96193977, 0.69134172, 0.30865828, 0.03806023);
+            const float k0s = (TWO_PI * invTile) * (TWO_PI * invTile) * (1.0 / 12.0);
+            const float k1s = (PI / tex) * (PI / tex) * (1.0 / 12.0);
+            const vec4  b4  = oceanBandBanked(c24 * La * La + (1.0 - c24) * Lc * Lc, k0s, k1s);
+            const float fa  = dot(b4, c24);
+            const float fc  = dot(b4, 1.0 - c24);
+            const float fR  = dot(oceanBandBanked(c24 * LaR * LaR + (1.0 - c24) * LcR * LcR, k0s, k1s), vec4(1.0));
             const float shareBand = (fa + fc) > 1e-6 ? fa / (fa + fc) : 0.5;
             const float vBand     = (slopeVar - slopeVarSub) * clamp((fa + fc) / max(fR, 1e-6), 0.0, 1.0);
             // The texel's own spread is the short waves past the grid
@@ -444,8 +519,9 @@
             // The same box model over them (a log-normal band about k_m, ln
             // deviation 0.5, held above the grid's Nyquist; four Gauss-Hermite
             // nodes) gives what of it lies under the pixel, and on which axis.
-            float sa = 0.0, sc = 0.0;
-            {
+            float sa = 0.5, sc = 0.5;
+            if (slopeVarSub > 1e-6) {// (none to share out otherwise)
+                sa = sc = 0.0;
                 const float xg[4] = float[4](-2.3344142, -0.7419637, 0.7419637, 2.3344142);
                 const float wg[4] = float[4](0.0458759, 0.4541241, 0.4541241, 0.0458759);
                 for (int i = 0; i < 4; ++i) {
@@ -463,8 +539,9 @@
             const float vSub = slopeVarSub * (sa + sc);// 1 when all of it is under the pixel, half each axis
             gWaterCapUndrawn = (slopeVarSub - vSub) * wakeCalm * wakeCalm;
             slopeVar = vSub + vBand;
-            const float vTotS  = slopeVar * wakeCalm * wakeCalm + wakeBoilVar;
-            const float vAlong = (sa * slopeVarSub + shareBand * vBand) * wakeCalm * wakeCalm + 0.5 * wakeBoilVar;
+            const float vTotS  = slopeVar * wakeCalm * wakeCalm + wakeBoilVar + midVar;
+            const float vAlong = (sa * slopeVarSub + shareBand * vBand) * wakeCalm * wakeCalm + 0.5 * wakeBoilVar
+                               + midShare * midVar;
             fineKernelSq    = sqrt(r2 * r2 + vTotS) - r2;
             gWaterLobeAlong = vTotS > 1e-10 ? vAlong / vTotS : 0.5;
             // ── THE LOBE'S SHARE ────────────────────────────────────────────
@@ -484,7 +561,7 @@
             // denoiser. So the lobe draws the spread as far as the pixel has
             // averaged the drawn waves away: the share the strip's long axis
             // banks of the drawn cascade's slope (fa over the same samples'
-            // weight, the sum of cos^2 phi over them: 12; the box model
+            // weight, the sum of cos^2 phi over them: 2; the box model
             // above), squared. Squared because what makes the drawn facets'
             // reflections read is the bulk of the drawn slope, not its top
             // octave: 10 m from a camera at a USV's height the strip banks a
@@ -497,8 +574,9 @@
             // the drawn waves and the sea is the even sheen that darkens
             // under the land. It grows with the footprint, so it has no edge
             // on the water.
-            const float bankedAlong = clamp(fa * (1.0 / 12.0), 0.0, 1.0);
-            gWaterLobeShare = bankedAlong * bankedAlong;
+            const float bankedAlong = clamp(fa * 0.5, 0.0, 1.0);
+            // (the middle cascade's spread is waves the pixel does not show: all of it)
+            gWaterLobeShare = vTotS > 1e-10 ? mix(bankedAlong * bankedAlong, 1.0, midVar / vTotS) : 1.0;
         }
         // The footprint floor for the coarse mesh's own sub-pixel normals
         // (cascades 0+1 in the vertex normal), as on the other path, held to

@@ -93,6 +93,8 @@ namespace threepp::vulkan {
             // push constants gate sampling).
             VkImageView        oceanFineView    = VK_NULL_HANDLE;// FFT fine-cascade height
             VkSampler          oceanFineSampler = VK_NULL_HANDLE;
+            VkImageView        oceanMidView     = VK_NULL_HANDLE;// the middle cascade's slope moments (binding 110)
+            VkSampler          oceanMidSampler  = VK_NULL_HANDLE;
             // Crest foam (bindings 91, 92): the foam texture over the water's
             // rest coordinates (GENERAL) and the foam photograph
             // (SHADER_READ_ONLY), or a stand-in for each in the same layout.

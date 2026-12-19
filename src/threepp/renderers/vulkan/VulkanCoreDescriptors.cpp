@@ -389,6 +389,8 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
             // current ocean state.
             in.oceanFineView    = oceanFineHeightView;
             in.oceanFineSampler = oceanFineHeightSampler;
+            in.oceanMidView     = oceanMidMomentsView;
+            in.oceanMidSampler  = oceanMidMomentsSampler;
             // Crest foam: the live ocean's texture or the foam dummy (both
             // GENERAL), and the foam photograph once an ocean has had it uploaded,
             // the foam detail tile standing in until then (both READ_ONLY).

@@ -36,7 +36,8 @@ layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 0, rg32f)   uniform readonly  image2D Ht;
 layout(set = 0, binding = 1, rg32f)   uniform readonly  image2D Slope;
 layout(set = 0, binding = 2, rg32f)   uniform readonly  image2D Jac;
-layout(set = 0, binding = 3, rgba32f) uniform writeonly image2D Moments;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D Moments;
+layout(set = 0, binding = 4, rg32f)   uniform readonly  image2D Disp;
 
 layout(push_constant) uniform Params {
     uint  textureSize;
@@ -48,17 +49,60 @@ layout(push_constant) uniform Params {
     // slope of every texel: unresolved at any distance, it is roughness
     // everywhere, and a constant survives the mip chain as it is. 0 = none.
     float bankedVar;
+    // The steep crests of a cascade the mesh draws (water_displace.comp, STEEP
+    // CRESTS), for its moments' slopes to be those the geometry has near the
+    // camera. km 0: none of it, the plain chop (the fine cascade's).
+    float km;        // the band's mean wavenumber
+    float sharpness; // DisplacedMesh::effectiveCrestSharpness
+    float waveScale;
+    float bound;     // 1: the bound harmonic is on
+    vec2  gate;      // the band's kCrestGate
 } P;
 
 #include "ocean_chop_normal.glsl"
+
+// water_displace.comp's, from one cascade's fields alone: kStokesCap, kBoundGain, crestGate, boundHeight's gradient
+// (its gate and its cap held still) and cwmLimit.
+float cwmLimit(float trA, float detA, float lMax) {
+    const float c = 1.0 - 0.1;// 1 - DisplacedMesh::kCwmMinJacobian
+    float r = 1e30;
+    if (abs(detA) < 1e-8) {
+        if (trA < 0.0) r = -c / trA;
+    } else {
+        const float disc = trA * trA - 4.0 * detA * c;
+        if (disc >= 0.0) {
+            const float q  = -0.5 * (trA + (trA >= 0.0 ? 1.0 : -1.0) * sqrt(disc));
+            const float r1 = q / detA;
+            const float r2 = (q != 0.0) ? c / q : 1e30;
+            if (r1 > 0.0) r = min(r, r1);
+            if (r2 > 0.0) r = min(r, r2);
+        }
+    }
+    return min(lMax, r);
+}
 
 void main() {
     const ivec2 id = ivec2(gl_GlobalInvocationID.xy);
     if (id.x >= int(P.textureSize) || id.y >= int(P.textureSize)) return;
 
     const vec2 hj = imageLoad(Ht, id).rg;
-    const vec2 s  = imageLoad(Slope, id).rg * P.slopeScale;
-    const vec2 jd = imageLoad(Jac, id).rg * P.chopScale;
-    const vec3 sd = oceanChopSlope(s, jd.x, jd.y, hj.y * P.chopScale);
+    vec2       s  = imageLoad(Slope, id).rg * P.slopeScale;
+    vec2       jd = imageLoad(Jac, id).rg * P.chopScale;
+    float      jo = hj.y * P.chopScale;
+    if (P.km > 0.0) {
+        const float h  = hj.x * P.slopeScale;// (waveScale / tile, as the slope)
+        const vec2  d  = imageLoad(Disp, id).rg * P.chopScale;
+        const float a  = sqrt(h * h + P.waveScale * P.waveScale * dot(d, d));
+        const float g  = P.sharpness > 0.0 ? smoothstep(P.gate.x, P.gate.y, P.km * a) : 0.0;
+        if (P.bound > 0.5) {
+            const float ke = P.km * (1.0 + (4.0 - 1.0) * g);
+            s += ke * min(1.0, 0.44 / max(ke * a, 1e-6)) *
+                 (h * s - P.waveScale * P.waveScale * vec2(jd.x * d.x + jo * d.y, jo * d.x + jd.y * d.y));
+        }
+        const float l = cwmLimit(jd.x + jd.y, jd.x * jd.y - jo * jo, 1.0 + P.sharpness * g);
+        jd *= l;
+        jo *= l;
+    }
+    const vec3 sd = oceanChopSlope(s, jd.x, jd.y, jo);
     imageStore(Moments, id, vec4(hj.x, sd.xy, dot(sd.xy, sd.xy) + sd.z + P.bankedVar));
 }

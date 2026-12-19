@@ -1595,11 +1595,14 @@ namespace threepp::water {
     // ─────────────────────────────────────────────────────────────────
 
     ChopMoments::ChopMoments(vulkan::VulkanContext& ctx, uint32_t textureSize,
-                             VkImageView htView, VkImageView slopeView, VkImageView jacView)
+                             VkImageView htView, VkImageView slopeView, VkImageView jacView, VkImageView dispView)
         : ctx_(ctx), textureSize_(textureSize) {
         for (uint32_t n = textureSize_; n > 1u; n >>= 1u) ++mipLevels_;
 
-        moments_.format = VK_FORMAT_R32G32B32A32_SFLOAT;
+        // Half floats: the shade reads it several times a water pixel, filtered,
+        // at full rate; its height steps by under a millimetre, which the
+        // caustics' differences over centimetres do not show.
+        moments_.format = VK_FORMAT_R16G16B16A16_SFLOAT;
         moments_.width  = textureSize_;
         moments_.height = textureSize_;
         VkImageCreateInfo ici{};
@@ -1630,7 +1633,7 @@ namespace threepp::water {
         check(vulkan::createImageView(ctx_.device(), &vci, nullptr, &moments_.view), "vkCreateImageView(chopMoments mip0)");
         vci.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mipLevels_, 0, 1};
         check(vulkan::createImageView(ctx_.device(), &vci, nullptr, &sampledView_), "vkCreateImageView(chopMoments chain)");
-        ctx_.setObjectName(moments_.image, "ocean.chopMoments (RGBA32F + mips)");
+        ctx_.setObjectName(moments_.image, "ocean.chopMoments (RGBA16F + mips)");
 
         // Repeat (the cascade tiles the world), trilinear, anisotropic: the
         // footprint of a pixel on water seen low is a long strip along the
@@ -1651,11 +1654,12 @@ namespace threepp::water {
         sci.maxLod           = VK_LOD_CLAMP_NONE;
         check(vkCreateSampler(ctx_.device(), &sci, nullptr, &sampler_), "vkCreateSampler(chopMoments)");
 
-        const std::array<VkDescriptorSetLayoutBinding, 4> bindings{
+        const std::array<VkDescriptorSetLayoutBinding, 5> bindings{
             VkDescriptorSetLayoutBinding{0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},// ht (h, dDx/dz)
             VkDescriptorSetLayoutBinding{1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},// slope
             VkDescriptorSetLayoutBinding{2, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},// jacDiag
             VkDescriptorSetLayoutBinding{3, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},// moments mip 0
+            VkDescriptorSetLayoutBinding{4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr},// displacement
         };
         VkDescriptorSetLayoutCreateInfo dlci{};
         dlci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -1678,7 +1682,7 @@ namespace threepp::water {
         pipe_ = makeComputePipeline(ctx_, mod, layout_);
         vkDestroyShaderModule(ctx_.device(), mod, nullptr);
 
-        const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4};
+        const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 5};
         VkDescriptorPoolCreateInfo dpci{};
         dpci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         dpci.maxSets       = 1;
@@ -1692,10 +1696,10 @@ namespace threepp::water {
         dai.pSetLayouts        = &dsl_;
         check(vkAllocateDescriptorSets(ctx_.device(), &dai, &ds_), "vkAllocateDescriptorSets(chopMoments)");
 
-        const std::array<VkImageView, 4> views{htView, slopeView, jacView, moments_.view};
-        std::array<VkDescriptorImageInfo, 4> infos{};
-        std::array<VkWriteDescriptorSet, 4> w{};
-        for (uint32_t i = 0; i < 4; ++i) {
+        const std::array<VkImageView, 5> views{htView, slopeView, jacView, moments_.view, dispView};
+        std::array<VkDescriptorImageInfo, 5> infos{};
+        std::array<VkWriteDescriptorSet, 5> w{};
+        for (uint32_t i = 0; i < 5; ++i) {
             infos[i].imageView   = views[i];
             infos[i].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
             w[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -1709,7 +1713,7 @@ namespace threepp::water {
     }
 
     void ChopMoments::record(VkCommandBuffer cb, float slopeScale, float chopScale,
-                             VkPipelineStageFlags readerStages, float bankedVar) {
+                             VkPipelineStageFlags readerStages, float bankedVar, const Steep& steep) {
         auto barrier = [&](uint32_t baseMip, uint32_t mipCount, VkImageLayout oldLayout,
                            VkAccessFlags src, VkAccessFlags dst,
                            VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage) {
@@ -1747,6 +1751,12 @@ namespace threepp::water {
         p.slopeScale  = slopeScale;
         p.chopScale   = chopScale;
         p.bankedVar   = bankedVar;
+        p.km          = steep.km;
+        p.sharpness   = steep.sharpness;
+        p.waveScale   = steep.waveScale;
+        p.bound       = steep.bound ? 1.f : 0.f;
+        p.gate[0]     = steep.gateLow;
+        p.gate[1]     = steep.gateHigh;
         vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(p), &p);
         const uint32_t g = groupCountFor(textureSize_);
         vkCmdDispatch(cb, g, g, 1);

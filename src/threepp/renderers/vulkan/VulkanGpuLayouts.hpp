@@ -214,8 +214,13 @@ namespace threepp::vulkan::impl {
         // water's rest level.
         uint32_t shoreAddr[2];
         float    shoreRestY;
+        // The waves the ocean's mesh drops with distance (ocean_seen.glsl), for
+        // the deferred shade: the middle cascade's tile (m; 0 = its slope
+        // moments are not bound) and the patch mesh's table (0 = none yet).
+        float    waterMidTile;
+        uint32_t waterLodAddr[2];
     };
-    static_assert(sizeof(GpuFogUbo) == 152);
+    static_assert(sizeof(GpuFogUbo) == 164);
 
     // Volumetric cloud layer (VulkanRenderer::setClouds) + near-field
     // heterogeneous height fog (VulkanRenderer::setHeightFog). Both ride the

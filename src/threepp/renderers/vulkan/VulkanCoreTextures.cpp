@@ -623,6 +623,8 @@ void VulkanRenderer::Impl::createOceanFineDummy_() {
             }
             oceanFineHeightView    = oceanFineHeightDummy.view;
             oceanFineHeightSampler = oceanFineHeightDummy.sampler;
+            oceanMidMomentsView    = oceanFineHeightDummy.view;
+            oceanMidMomentsSampler = oceanFineHeightDummy.sampler;
             oceanFineTileSize      = 0.0f;
         }
 

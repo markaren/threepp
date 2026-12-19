@@ -24,6 +24,12 @@ namespace threepp::vulkan::impl {
         float       oceanFineTileSize     = 0.f;          // 0 disables sampling in shader
         float       oceanWaveScale        = 1.f;          // its params.waveScale (the path tracer's fine slope)
         bool        oceanChopNormals      = false;        // binding 13 is a ChopMoments chain and it is on this frame
+        // The middle cascade's slope moments (binding 110), or the fine dummy:
+        // the shade takes from them the waves the patch mesh drops with
+        // distance (ocean_seen.glsl). The tile is 0 while there are none.
+        VkImageView oceanMidMomentsView    = VK_NULL_HANDLE;
+        VkSampler   oceanMidMomentsSampler = VK_NULL_HANDLE;
+        float       oceanMidTileSize       = 0.f;
 
         // A 1×1 R32F stand-in for the ocean's sampled inputs (crest foam,
         // wave climate) while no DisplacedMesh provides them.

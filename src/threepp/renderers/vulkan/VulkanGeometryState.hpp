@@ -606,6 +606,9 @@ namespace threepp::vulkan::impl {
         // surface, and the OCEAN_CHOP displace set. Both null until the mesh
         // first turns the feature on (VulkanRenderer::Impl::syncOceanChop).
         std::unique_ptr<water::ChopMoments> chopMoments;
+        // The same of cascade 1 on the patch mesh, whose cells drop its waves
+        // with distance: the shade puts back what they dropped (ocean_seen.glsl).
+        std::unique_ptr<water::ChopMoments> midMoments;
         VkDescriptorSet displaceChopDS = VK_NULL_HANDLE;
         uint32_t chopFineIdx = 0;            // the finest enabled cascade (feeds chopMoments)
         bool     chopOn      = false;        // on this frame (resolved by syncOceanChop)

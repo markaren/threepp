@@ -116,16 +116,17 @@ const float kGlintCell   = 0.01; // m: the finest cell of the grid the counts ar
 const float kGlintLife   = 0.25; // s: how long a specular point holds before the ripples move it on
 
 // A Poisson count of mean lambda from one hash: the inverse of its CDF, a
-// normal approximation past lambda 24 (where that loop would run long).
+// normal approximation past lambda 9 (where that loop would run long, and the
+// two counts' spreads are within a few per cent).
 float glintPoisson(float lambda, uint h) {
     const float u = (float(h >> 8u) + 0.5) * (1.0 / 16777216.0);
-    if (lambda > 24.0) {
+    if (lambda > 9.0) {
         const float u2 = (float(pcgHash(h) >> 8u) + 0.5) * (1.0 / 16777216.0);
         const float z  = sqrt(-2.0 * log(u)) * cos(TWO_PI * u2);
         return max(floor(lambda + sqrt(lambda) * z + 0.5), 0.0);
     }
     float p = exp(-lambda), cdf = p, k = 0.0;
-    for (int i = 0; i < 64 && u > cdf; ++i) {
+    for (int i = 0; i < 28 && u > cdf; ++i) {
         k += 1.0;
         p *= lambda / k;
         cdf += p;
@@ -804,6 +805,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     // the long axis of the strip averaged.
     bool  lobeDrawn = false;
     float lobeW     = 1.0;// the drawn facet's weight on the reflection; 1 for the mirror
+    float lobeAll   = 1.0;// ... and what it would be were no ray stopped by the next wave
     // The lobe draws the banked spread in the share main() found (THE LOBE'S
     // SHARE): where the pixel shows the drawn waves, each drawn facet's own
     // mirror; the whole spread where it averages them away. The glint and F
@@ -851,9 +853,9 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
                 const vec2  rt = vec2(dot(Rs, T), dot(Rs, B));
                 const float rl = dot(rt, rt);
                 const float aR = rl > 1e-10 ? sqrt((rt.x * rt.x * aT * aT + rt.y * rt.y * aX * aX) / rl) : aT;
-                const float w  = Fm / max(F, 1e-4) * waterBeckmannG1(vN, aT) * waterBeckmannG1(dot(Rs, N), aR) *
-                                (vmN / vN) * (vmN >= 2.0 * vN ? 0.5 : 1.0);
-                lobeW = min(w, 4.0);
+                const float wA = Fm / max(F, 1e-4) * waterBeckmannG1(vN, aT) * (vmN / vN) * (vmN >= 2.0 * vN ? 0.5 : 1.0);
+                lobeAll = min(wA, 4.0);
+                lobeW   = min(wA * waterBeckmannG1(dot(Rs, N), aR), 4.0);
             }
             const vec3  Rm = reflect(-V, N);
             const vec3  w  = cross(Rm, R);
@@ -1044,7 +1046,18 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
         const float legT = (gTraceHitT > 0.0) ? min(gTraceHitT, 1.0e4) : 1.0e4;
         reflectColor = applyMurk(reflectColor, reflOrig, reflOrig + R * legT);
     }
-    // The drawn facet's weight (THE REFLECTION LOBE) on all the drawn ray
+    // ── THE NEXT WAVE ────────────────────────────────────────────────────────
+    // A ray that leaves the water low meets the next wave. The trace passes
+    // through the water (its crests would be met as an opaque sheet), so the
+    // share the waves stop is Smith's, for the waves the lobe holds (in lobeW)
+    // and, here, for the ones the normal draws; and what it brings back is the
+    // sea's own light seen low, its mirror of the same sky over its body, added
+    // once that body is known (below). It was black where the lobe stopped it
+    // and the open sky where the normal's waves should have: the same water
+    // darkened as it drew off.
+    const vec3 reflectOpen = reflectColor;
+    if (!below && gWaterDrawnVar > 0.0) lobeW *= waterBeckmannG1(dot(R, Nsurf), sqrt(gWaterDrawnVar));
+    // The drawn facet's weight (THE REFLECTION LOBE) is on all the drawn ray
     // brought back: the surface or sky it met and the air, fire and splats on
     // its leg alike.
     reflectColor *= lobeW;
@@ -1449,6 +1462,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
         transmitColor = mix(transmitColor, aerLit, 1.0 - pow(max(1.0 - gWakeDrawn.y, 1e-4), plumes));
     }
 
+    if (!below) reflectColor += max(lobeAll - lobeW, 0.0) * mix(transmitColor, reflectOpen, F);// THE NEXT WAVE
     vec3 col = mix(transmitColor, reflectColor, F);
 
     // ── Sun/light specular GLINTS ─────────────────────────────────────────────

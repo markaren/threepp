@@ -50,7 +50,7 @@ namespace threepp::vulkan {
     // that no validation layer can see). Both tables are std::array of this
     // size now, filled through .at(), and the fill count is checked, so the
     // failure mode is a loud throw at init instead.
-    constexpr uint32_t kDeferredBindingCount = 103;
+    constexpr uint32_t kDeferredBindingCount = 104;
 
     // ParticleField density volumes bound at once (binding 67 is an array of
     // this many). KEEP IN SYNC with kMaxDensityFields in
@@ -483,6 +483,7 @@ namespace threepp::vulkan {
         set(107, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // giHalfDir: where it came from (rgba8 snorm)
         set(108, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);         // giGuide CUR: the light by direction, per tile (r16f)
         set(109, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// PREV giGuide (other fif)
+        set(110, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER);// the ocean's middle cascade, slope moments (rgba16f, mipped)
 
         // Exact fit is the contract: a new binding must bump
         // kDeferredBindingCount, and rewriteDescriptors must gain the matching
@@ -1262,6 +1263,8 @@ namespace threepp::vulkan {
             VkDescriptorImageInfo giGuidePrevInfo{gbufSampler_, in.giGuide[pf], VK_IMAGE_LAYOUT_GENERAL};
             setw(101, 108, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          &giGuideInfo,     nullptr);
             setw(102, 109, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &giGuidePrevInfo, nullptr);
+            VkDescriptorImageInfo oceanMidInfo{in.oceanMidSampler, in.oceanMidView, VK_IMAGE_LAYOUT_GENERAL};
+            setw(103, 110, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &oceanMidInfo, nullptr);
             // Without ray query the layout has no binding 8: drop its write.
             uint32_t writeCount = static_cast<uint32_t>(w.size());
             if (!ctx_.rayQuerySupported()) {

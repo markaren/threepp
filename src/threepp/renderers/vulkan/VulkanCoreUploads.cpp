@@ -2114,6 +2114,9 @@ namespace threepp {
         ubo.shoreAddr[0] = static_cast<uint32_t>(oceanShoreAddr_ & 0xffffffffull);
         ubo.shoreAddr[1] = static_cast<uint32_t>(oceanShoreAddr_ >> 32);
         ubo.shoreRestY   = oceanWaterOrigin_.y;
+        ubo.waterMidTile    = oceanMidTileSize;
+        ubo.waterLodAddr[0] = static_cast<uint32_t>(oceanLodAddr_ & 0xffffffffull);
+        ubo.waterLodAddr[1] = static_cast<uint32_t>(oceanLodAddr_ >> 32);
 
         // scene.fog → the homogeneous UBO fields (medium beam-σ / albedo /
         // present-flag) that the volumetric consumers read. These are the AIR

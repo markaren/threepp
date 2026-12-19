@@ -79,6 +79,9 @@ namespace threepp::vulkan::impl {
         // the ground the sea wets (ocean_shore_wet.glsl). 0 without one, and for
         // a water that is not Y-up (the windows lie along world x and z).
         VkDeviceAddress oceanShoreAddr_ = 0;
+        // ... and its patch mesh's table this frame (updateOceanLod), 0 before
+        // the first one.
+        VkDeviceAddress oceanLodAddr_ = 0;
 
         // ── GPU skinning compute pipeline ──────────────────────────────────
         // Replaces the cpuSkin() loop. One dispatch per skinned mesh per

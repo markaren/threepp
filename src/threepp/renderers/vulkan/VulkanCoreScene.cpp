@@ -2679,7 +2679,7 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
             {
                 Vector3 up(0.f, 1.f, 0.f), ax(1.f, 0.f, 0.f), origin;
                 bool exact = false, any = false;
-                VkDeviceAddress shore = 0;
+                VkDeviceAddress shore = 0, lod = 0;
                 for (const auto& sp : entrySpans_) {
                     if (exact || !entries[sp.first].isDisplaced) continue;
                     const auto& w = entries[sp.first].worldMatrix;
@@ -2694,6 +2694,7 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                         ax.copy(x).normalize();
                         origin.set(w[12], w[13], w[14]);
                         shore = st && st->wake && up.y > 0.999f ? st->wake->shoreDepthAddress() : 0;
+                        lod   = st ? st->lodTable[currentFrame].address : 0;
                     }
                     any = true;
                 }
@@ -2702,6 +2703,7 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                 oceanWaterOrigin_ = origin;
                 oceanPresent_     = any;
                 oceanShoreAddr_   = shore;
+                oceanLodAddr_     = lod;
             }
             auto& bonesDirtyAny = sb.bonesDirtyAny;
             auto& displacedDirtyAny = sb.displacedDirtyAny;

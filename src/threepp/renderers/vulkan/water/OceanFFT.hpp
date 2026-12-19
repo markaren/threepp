@@ -432,7 +432,7 @@ namespace threepp::water {
     class ChopMoments {
     public:
         ChopMoments(vulkan::VulkanContext& ctx, uint32_t textureSize,
-                    VkImageView htView, VkImageView slopeView, VkImageView jacView);
+                    VkImageView htView, VkImageView slopeView, VkImageView jacView, VkImageView dispView);
         ~ChopMoments();
 
         ChopMoments(const ChopMoments&) = delete;
@@ -443,12 +443,26 @@ namespace threepp::water {
             float    slopeScale;// raw IFFT slope -> world slope (waveScale / tile)
             float    chopScale; // raw IFFT dD/dx -> world, times lambda (choppiness / tile)
             float    bankedVar; // slope variance added to .a everywhere (shortWaveSpectrum); 0 = none
+            float    km;        // the steep crests (Steep); 0 = none of it
+            float    sharpness;
+            float    waveScale;
+            float    bound;
+            float    gate[2];
+        };
+        // The steep-crest terms water_displace.comp draws a cascade with, for
+        // the moments of one the mesh draws: the band's mean wavenumber, the
+        // crest sharpness, the surface's height scale, the bound harmonic and
+        // the band's gate (DisplacedMesh::kCrestGateLow, High).
+        struct Steep {
+            float km = 0.f, sharpness = 0.f, waveScale = 1.f;
+            bool  bound = false;
+            float gateLow = 0.f, gateHigh = 1.f;
         };
 
         // After the cascade's IFFTs, same command buffer. Leaves every level
         // in GENERAL, visible to compute and ray-tracing sampled reads.
         void record(VkCommandBuffer cb, float slopeScale, float chopScale, VkPipelineStageFlags readerStages,
-                    float bankedVar = 0.f);
+                    float bankedVar, const Steep& steep);
 
         VkImageView sampledView() const { return sampledView_; }
         VkSampler   sampler()     const { return sampler_; }
