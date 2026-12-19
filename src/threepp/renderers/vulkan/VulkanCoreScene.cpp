@@ -1819,7 +1819,14 @@ void VulkanRenderer::Impl::ensureSceneBuilt(Object3D& scene, Camera& camera) {
             diffLeanEntries(sb);
             fingerprintEntries(sb);
             scanDeformers(sb, camera);
-            if (!updateSceneInPlace(sb)) rebuildScene(sb, camera);
+            if (!updateSceneInPlace(sb)) {
+                // A lean frame brought last frame's fingerprints up to date in
+                // place and made none of its own. Without them the rebuild
+                // would drop every entry's motion reference, and the next
+                // frame, with nothing to compare, rebuild once more.
+                if (sb.leanOk) sb.currFp = prevSceneFingerprint;
+                rebuildScene(sb, camera);
+            }
             // A particle field's proxy is no mesh's geometry, so no diff sees
             // setMeshRepr replace it: its record is looked for here, whatever
             // path the build took (a lookup when it has one).
