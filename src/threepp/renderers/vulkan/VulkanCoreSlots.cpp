@@ -290,18 +290,9 @@ void VulkanRenderer::Impl::slotBuildRecords(const std::vector<std::pair<const Bu
             }
         }
 
-void VulkanRenderer::Impl::finishSlotEdit(bool texturesAdded) {
+void VulkanRenderer::Impl::finishSlotEdit() {
             cachedEmissiveEntryCount_ = static_cast<size_t>(-1);
             ++drawInputsVersion_;
-            if (texturesAdded) {
-                // A map new to the bindless array: published through the same
-                // per-FIF deferred rewrite an in-place texture refresh uses.
-                deferredDescDirty_.fill(true);
-                for (auto& v : views_) {
-                    v->rasterMatTexValid_.fill(0);
-                    v->shadowMatTexValid_.fill(0);
-                }
-            }
             // The geometries and textures the removed meshes were the last to
             // hold have died by now (or die before a later edit sees them).
             pruneFreedAssets();
@@ -681,8 +672,6 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
                     if (recordOf(e0)) prepareTexturesAsync(*e0.mesh);
                 }
             }
-            const size_t texCount0 = materialTextures.size();
-            const size_t texFree0 = freeTextureSlots.size();
             // Per mesh, once: the rows every entry of a fill shares.
             struct MeshRows {
                 const MeshEntry* proto = nullptr;
@@ -701,7 +690,6 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
             // batch on the same queue, and its graph's entry barrier orders it.
             flushOneShotBatchAsync();
             seSubmit.stop();
-            const bool texturesAdded = materialTextures.size() != texCount0 || freeTextureSlots.size() != texFree0;
             for (auto& [mesh, r] : meshRows) r.rec = recordOf(*r.proto);
 
             seAssets.stop();
@@ -846,7 +834,7 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
             ++motionScratchVersion_;
             ++lodFadeVersion_;// rows written, the high-water mark moved
             markLodFadeWhole();
-            finishSlotEdit(texturesAdded);
+            finishSlotEdit();
             if (edited || !hiddenFlips.empty()) ++tlasStats_.slotEdits;
             return true;
         }
@@ -1011,12 +999,9 @@ bool VulkanRenderer::Impl::trySlotDelta(SceneDelta& d) {
                     if (slotRecordOf(e0)) prepareTexturesAsync(*e0.mesh);
                 }
             }
-            const size_t texCount0 = materialTextures.size();
-            const size_t texFree0 = freeTextureSlots.size();
             std::vector<SlotMeshData> rows(d.spans.size());
             for (size_t b = 0; b < d.spans.size(); ++b) rows[b] = slotMeshDataOf(d.built[d.spans[b].first]);
             flushOneShotBatchAsync();
-            const bool texturesAdded = materialTextures.size() != texCount0 || freeTextureSlots.size() != texFree0;
 
             dAssets.stop();
             THREEPP_CPUPROF_NAMED(dRows, "scene.D4_deltaRows");
@@ -1203,7 +1188,7 @@ bool VulkanRenderer::Impl::trySlotDelta(SceneDelta& d) {
             dSpans.stop();
             ++motionScratchVersion_;
             ++lodFadeVersion_;
-            finishSlotEdit(texturesAdded);
+            finishSlotEdit();
             ++tlasStats_.slotEdits;
             ++tlasStats_.slotDeltas;
             tlasStats_.swapEdits += d.swaps;
@@ -1475,8 +1460,6 @@ void VulkanRenderer::Impl::pumpHiddenAdmissions() {
                     default: return VK_CULL_MODE_NONE;
                 }
             };
-            const size_t texCount0 = materialTextures.size();
-            const size_t texFree0 = freeTextureSlots.size();
             const bool rq = ctx->rayQuerySupported();
             auto& entries = lastVisibleEntries_;
             uint32_t pending = 0u, landed = 0u;
@@ -1550,13 +1533,6 @@ void VulkanRenderer::Impl::pumpHiddenAdmissions() {
             hiddenFlippedThisFrame_ = true;
             ++drawInputsVersion_;
             cachedEmissiveEntryCount_ = static_cast<size_t>(-1);
-            if (materialTextures.size() != texCount0 || freeTextureSlots.size() != texFree0) {
-                deferredDescDirty_.fill(true);
-                for (auto& v : views_) {
-                    v->rasterMatTexValid_.fill(0);
-                    v->shadowMatTexValid_.fill(0);
-                }
-            }
         }
 
 void VulkanRenderer::Impl::refreshPendingStableIds() {

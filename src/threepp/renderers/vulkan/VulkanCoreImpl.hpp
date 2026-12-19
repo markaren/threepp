@@ -766,7 +766,7 @@ namespace threepp {
         bool displacedRecordsHold(const std::function<bool(size_t)>& removed,
                                   const std::unordered_set<const BufferGeometry*>& joined) const;
         // What both slot paths do once the rows and spans are written.
-        void finishSlotEdit(bool texturesAdded);
+        void finishSlotEdit();
         void slotTombRows(MeshEntry& e, MeshFingerprint& fp);
         void slotGrowRows(size_t oldSize, size_t newSize, const MeshEntry& tombEntry, const MeshFingerprint& tombFp);
         void slotFillRow(size_t i, const MeshEntry& be, const MeshFingerprint& fp0, const BlasRecord* rec,
