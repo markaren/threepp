@@ -94,6 +94,15 @@ pieces of at most 64 triangles (closed needles, leaves with a thickness) counts 
 most of its triangles far off. Long thin closed pieces (wires or cables as tubes) are not caught: they simplify as
 solids do and thin out in the distance; `virtualized_geometry = False` draws them whole.
 
+A petal or a leaf cut finely enough has few open edges for its size (15 % for a grid of 13 x 6 quads) and more than 64
+triangles, so neither test takes a flower's rays or a plant's leaves for sheets. Neither does it a round lid. Any mesh with
+an open border therefore counts what it has lost at that border as error, as the radius of a disc of that area, once it
+is more than 4 % of the group. The loss is the change of the area vector (the sum of the triangles' normals times their
+areas) of each connected piece, which only its border can make: the relief a terrain tile loses is no loss, a panel with
+straight edges is simplified as before, and a closed mesh has the hierarchy it had. The rays of a sunflower (7 176
+triangles) keep 98 % of their pixels at 12 and at 25 m (1080 lines, 50 degrees) where they kept 89 % and 79 %, with
+about 1 000 triangles in place of 221 and 110.
+
 ## What stays full resolution
 
 Secondary views, sensors, shadow maps, ray-traced shadows, AO, GI and reflections, and the BLAS, all keep
@@ -278,7 +287,8 @@ one is said in the log (an Info from `vulkan.geometry`, with the reason).
 ## Tests
 
 `ClusterBuilder_test` (the hierarchy: sizes, error monotone along the DAG, crack-free cuts, seams, determinism,
-sheets and loose pieces keeping their area, cache round trip, the cache's size limit) and `python/tests/test_virtualized_geometry.py` (the pass through the
+sheets, loose pieces, petals and round lids keeping their area, a panel and a terrain tile not held back by their borders,
+cache round trip, the cache's size limit) and `python/tests/test_virtualized_geometry.py` (the pass through the
 renderer: level 0 against the standard picture, a cut within a stated tolerance, instanced spans, moving instances,
 hiding, a mesh edited every frame and one that settles, a draw range, the cache, the shadows of small boxes on a ground
 with some relief against the standard picture's: a lifted ray origin has them thin, an uncorrected one blotched; a

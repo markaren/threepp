@@ -197,6 +197,79 @@ namespace {
         return m;
     }
 
+    // The rays of a flower: petals 10 cm long and 3.5 cm wide, cupped, round a disc, each a grid of 13 x 6 quads (156
+    // triangles) with its own vertices. 15 % of its edges are open.
+    TestMesh petals(int count) {
+        TestMesh m;
+        constexpr int nu = 13, nv = 6;
+        for (int p = 0; p < count; ++p) {
+            const float a = 2.f * kPi * float(p) / float(count), ca = std::cos(a), sa = std::sin(a);
+            const uint32_t base = static_cast<uint32_t>(m.pos.size() / 3);
+            for (int i = 0; i <= nu; ++i)
+                for (int j = 0; j <= nv; ++j) {
+                    const float t = float(i) / float(nu), s = 2.f * float(j) / float(nv) - 1.f;
+                    const float half = 0.0175f * std::pow(std::sin(kPi * (0.12f + 0.86f * t)), 0.7f);
+                    const float out = 0.06f + 0.1f * t, across = s * half, up = 0.02f * t * t + 0.3f * half * s * s;
+                    m.vertex(out * ca - across * sa, out * sa + across * ca, up, 0.f, 0.f, 1.f, 0.5f + 0.5f * s, t, 0.9f, 0.7f, 0.1f);
+                }
+            for (int i = 0; i < nu; ++i)
+                for (int j = 0; j < nv; ++j) {
+                    const uint32_t v00 = base + uint32_t(i * (nv + 1) + j);
+                    m.quad(v00, v00 + uint32_t(nv + 1), v00 + 1, v00 + uint32_t(nv + 2));
+                }
+        }
+        return m;
+    }
+
+    // Round domes side by side, 0.6 across, each an open surface of 64 sides: lids, hubs, lamp covers.
+    TestMesh domes(int count) {
+        TestMesh m;
+        constexpr int rings = 24, sides = 64;
+        for (int d = 0; d < count; ++d) {
+            const float x0 = 0.63f * float(d % 6), z0 = 0.63f * float(d / 6);
+            const uint32_t base = static_cast<uint32_t>(m.pos.size() / 3);
+            for (int i = 0; i <= rings; ++i)
+                for (int k = 0; k <= sides; ++k) {
+                    const float r = std::max(1e-4f, float(i) / float(rings)), a = 2.f * kPi * float(k % sides) / float(sides);
+                    const float c = std::cos(a), s = std::sin(a), len = std::sqrt(1.f + 0.09f * r * r);
+                    m.vertex(x0 + 0.3f * r * c, 0.045f * (1.f - r * r), z0 + 0.3f * r * s, 0.3f * r * c / len, 1.f / len,
+                             0.3f * r * s / len, 0.5f + 0.5f * r * c, 0.5f + 0.5f * r * s, 0.6f, 0.6f, 0.6f);
+                }
+            for (int i = 0; i < rings; ++i)
+                for (int k = 0; k < sides; ++k) {
+                    const uint32_t v00 = base + uint32_t(i * (sides + 1) + k);
+                    m.quad(v00, v00 + 1, v00 + uint32_t(sides + 1), v00 + uint32_t(sides + 2));
+                }
+        }
+        return m;
+    }
+
+    // Bulging panels side by side with a gap between them, 0.74 x 0.64, each an open surface of 2048 triangles with
+    // straight edges: a car's body.
+    TestMesh panels(int count) {
+        TestMesh m;
+        constexpr int n = 32;
+        for (int q = 0; q < count; ++q) {
+            const float x0 = 0.75f * float(q % 6), z0 = 0.65f * float(q / 6), bulge = 0.1f + 0.03f * float(q % 4);
+            const uint32_t base = static_cast<uint32_t>(m.pos.size() / 3);
+            for (int j = 0; j <= n; ++j)
+                for (int i = 0; i <= n; ++i) {
+                    const float u = float(i) / float(n), v = float(j) / float(n);
+                    const float hx = bulge * kPi * std::cos(kPi * u) * std::sin(kPi * v) / 0.74f;
+                    const float hz = bulge * kPi * std::sin(kPi * u) * std::cos(kPi * v) / 0.64f;
+                    const float len = std::sqrt(hx * hx + 1.f + hz * hz);
+                    m.vertex(x0 + 0.74f * u, bulge * std::sin(kPi * u) * std::sin(kPi * v), z0 + 0.64f * v, -hx / len,
+                             1.f / len, -hz / len, u, v, 0.7f, 0.1f, 0.1f);
+                }
+            for (int j = 0; j < n; ++j)
+                for (int i = 0; i < n; ++i) {
+                    const uint32_t v00 = base + uint32_t(j * (n + 1) + i);
+                    m.idx.insert(m.idx.end(), {v00, v00 + uint32_t(n + 1), v00 + 1, v00 + 1, v00 + uint32_t(n + 1), v00 + uint32_t(n + 2)});
+                }
+        }
+        return m;
+    }
+
     // The same mesh with a back face for every triangle: the same positions and attributes in vertices of their own,
     // wound the other way. Every edge of it has two triangles or more.
     TestMesh twoFaced(TestMesh m) {
@@ -686,6 +759,62 @@ TEST_CASE("ClusterBuilder: two-faced blades and closed needles keep their area w
                                << kept * 100.0 << " % of the area");
             CHECK(kept > 0.9);
         }
+    }
+}
+
+TEST_CASE("ClusterBuilder: finely cut petals and round lids keep their area at every distance") {
+    // Too few open edges to count as sheets, and pieces too large to count as loose ones. Simplified as solids, the
+    // petals kept 80 % of their area from 12 m and 21 % from 25 m, the domes 81 % from 100 m.
+    struct Case {
+        const char* name;
+        TestMesh m;
+        std::vector<float> distances;
+    };
+    const Case cases[] = {{"petals", petals(45), {3.f, 6.f, 12.f, 25.f, 50.f}},
+                          {"domes", domes(24), {6.f, 15.f, 40.f, 100.f, 250.f}}};
+    for (const Case& c : cases) {
+        const Hierarchy h = build(c.m.input());
+        std::vector<uint32_t> level0;
+        for (uint32_t i = 0; i < h.clusters.size(); ++i)
+            if (h.clusters[i].level == 0) level0.push_back(i);
+        const double input = areaOfCut(h, c.m, level0);
+
+        View v;// as the renderer looks at it: 1080 lines, 50 degrees, and its tolerance of small objects
+        v.pixelsPerUnit = 1158.f;
+        v.relativeError = 0.1f;
+        v.toleranceFloor = 0.15f;
+        for (const float d : c.distances) {
+            for (int k = 0; k < 3; ++k) v.eye[k] = h.center[k];
+            v.eye[2] += d;
+            const auto cut = selectClusters(h, v);
+            const double kept = areaOfCut(h, c.m, cut) / input;
+            INFO(c.name << ", distance " << d << ": " << trianglesOf(h, cut) << " of " << c.m.triangles() << " triangles, "
+                        << kept * 100.0 << " % of the area");
+            CHECK(kept > 0.94);
+            if (d >= 25.f) CHECK(trianglesOf(h, cut) < c.m.triangles() / 5);// and it still simplifies
+        }
+    }
+}
+
+TEST_CASE("ClusterBuilder: an open border does not hold back a panel or a terrain tile") {
+    // A border that stays where it is loses nothing, and the relief a terrain loses is not lost at its border.
+    struct Case {
+        const char* name;
+        TestMesh m;
+        float distance;
+    };
+    const Case cases[] = {{"panels", panels(24), 40.f}, {"terrain", grid(160), 20.f}};
+    for (const Case& c : cases) {
+        const Hierarchy h = build(c.m.input());
+        View v;
+        v.pixelsPerUnit = 1158.f;
+        v.relativeError = 0.1f;
+        v.toleranceFloor = 0.15f;
+        for (int k = 0; k < 3; ++k) v.eye[k] = h.center[k];
+        v.eye[2] += c.distance;
+        const size_t drawn = trianglesOf(h, selectClusters(h, v));
+        INFO(c.name << ": " << drawn << " of " << c.m.triangles() << " triangles");
+        CHECK(drawn < c.m.triangles() / 50);
     }
 }
 

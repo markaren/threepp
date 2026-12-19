@@ -118,6 +118,7 @@ namespace threepp::cluster {
             float parentError = kInf;
             uint16_t level = 0;
             double area0 = 0.0;// the area of the input triangles this node stands for (its share of its group's)
+            double borderLost = 0.0;// the area its open border has given up since the input (its share of its group's)
         };
 
         // What the simplifier sees of the vertices.
@@ -135,6 +136,7 @@ namespace threepp::cluster {
             Sphere sphere;
             float error = 0.f;
             double area0 = 0.0;       // the input area the group stands for
+            double borderLost = 0.0;  // the area its open border has given up since the input (Builder::borderLoss)
             size_t trisIn = 0, trisOut = 0;
         };
 
@@ -145,6 +147,11 @@ namespace threepp::cluster {
         constexpr double kSheetEdgeShare = 0.25;
         constexpr uint32_t kLoosePieceTriangles = 64;
         constexpr double kLoosePieceAreaShare = 0.5;
+
+        // Any other mesh with an open border (finely cut petals and leaves, lids, panels, a terrain tile): how much of
+        // its surface a group may lose at that border before the loss counts as error (Builder::borderLoss). The error of
+        // moving a border in by a pixel is a pixel, whether what it bounds is a wall or a petal four pixels wide.
+        constexpr double kBorderLossShare = 0.04;
 
         uint64_t edgeKey(uint32_t a, uint32_t b) { return (uint64_t(std::min(a, b)) << 32) | std::max(a, b); }
 
@@ -171,6 +178,7 @@ namespace threepp::cluster {
             // group drops blades only where what goes is less than about tau squared pixels (the cut's error is its
             // projection).
             bool sheets = false;
+            bool openEdges = false;// some edge has one triangle only: the mesh has a border
 
             Builder(const Input& i, const Params& pr) : in(i), p(pr) {}
 
@@ -184,6 +192,9 @@ namespace threepp::cluster {
             void level0(const std::vector<uint32_t>& tris);
             void simplifyLevels(Stats& stats);
             [[nodiscard]] GroupOut simplifyGroup(const std::vector<uint32_t>& members) const;
+
+            // The area that simplifying `src` to `dst` took off the group's open border.
+            [[nodiscard]] double borderLoss(const std::vector<uint32_t>& src, const std::vector<uint32_t>& dst) const;
 
             // The world area of a triangle list (3 ids each).
             [[nodiscard]] double areaOf(const uint32_t* idx, size_t n) const {
@@ -421,6 +432,7 @@ namespace threepp::cluster {
                 i = j;
             }
             sheets = edges > 0 && double(open) >= kSheetEdgeShare * double(edges);
+            openEdges = open > 0;
             if (border.size() < 2) return;
             std::sort(border.begin(), border.end());
 
@@ -667,6 +679,56 @@ namespace threepp::cluster {
             }
         }
 
+        // Summed over the group's connected pieces, how far each one's area vector (the sum of its triangles' normals times
+        // their areas) moved. That vector depends on a surface's border alone, so smoothing the relief inside a surface,
+        // which takes area off a terrain or a rock and nothing off the screen, counts as no loss, and neither does anything
+        // a closed surface does. Piece by piece, or the petals on two sides of a flower would cancel.
+        double Builder::borderLoss(const std::vector<uint32_t>& src, const std::vector<uint32_t>& dst) const {
+            std::vector<uint32_t> positions;
+            positions.reserve(src.size());
+            for (const uint32_t v : src) positions.push_back(weld[v]);
+            std::sort(positions.begin(), positions.end());
+            positions.erase(std::unique(positions.begin(), positions.end()), positions.end());
+            const auto local = [&](uint32_t v) {
+                return static_cast<uint32_t>(std::lower_bound(positions.begin(), positions.end(), weld[v]) - positions.begin());
+            };
+
+            std::vector<uint32_t> parent(positions.size());
+            std::iota(parent.begin(), parent.end(), 0u);
+            const auto find = [&](uint32_t x) {
+                while (parent[x] != x) {
+                    parent[x] = parent[parent[x]];
+                    x = parent[x];
+                }
+                return x;
+            };
+            for (size_t t = 0; t + 2 < src.size(); t += 3) {
+                const uint32_t root = find(local(src[t]));
+                parent[find(local(src[t + 1]))] = root;
+                parent[find(local(src[t + 2]))] = root;
+            }
+
+            // dst's corners are among src's, so each of its triangles has its piece
+            std::vector<std::array<double, 3>> moved(positions.size(), {0.0, 0.0, 0.0});
+            const auto add = [&](const std::vector<uint32_t>& list, double sign) {
+                for (size_t t = 0; t + 2 < list.size(); t += 3) {
+                    if (!m.finite(list[t]) || !m.finite(list[t + 1]) || !m.finite(list[t + 2])) continue;
+                    const V3 p0 = m.at(list[t]), p1 = m.at(list[t + 1]), p2 = m.at(list[t + 2]);
+                    const double ux = double(p1.x) - p0.x, uy = double(p1.y) - p0.y, uz = double(p1.z) - p0.z;
+                    const double vx = double(p2.x) - p0.x, vy = double(p2.y) - p0.y, vz = double(p2.z) - p0.z;
+                    auto& a = moved[find(local(list[t]))];
+                    a[0] += sign * 0.5 * (uy * vz - uz * vy);
+                    a[1] += sign * 0.5 * (uz * vx - ux * vz);
+                    a[2] += sign * 0.5 * (ux * vy - uy * vx);
+                }
+            };
+            add(src, 1.0);
+            add(dst, -1.0);
+            double lost = 0.0;
+            for (const auto& a : moved) lost += std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+            return lost;
+        }
+
         // One group: merge the members, simplify to half with the locks as they stand, cut the rest into clusters.
         GroupOut Builder::simplifyGroup(const std::vector<uint32_t>& members) const {
             GroupOut out;
@@ -771,6 +833,15 @@ namespace threepp::cluster {
                 const float lost = static_cast<float>(std::sqrt((out.area0 - kept) / 3.14159265358979));
                 if (std::isfinite(lost)) err = std::max(err, lost);
             }
+            // the same of what an open border has lost, once that is a share of the group anyone could see
+            if (!sheets && openEdges) {
+                for (const uint32_t mi : members) out.borderLost += nodes[mi].borderLost;
+                out.borderLost += borderLoss(src, dst);
+                if (out.borderLost > kBorderLossShare * out.area0) {
+                    const float lost = static_cast<float>(std::sqrt(out.borderLost / 3.14159265358979));
+                    if (std::isfinite(lost)) err = std::max(err, lost);
+                }
+            }
 
             out.error = std::max(std::max(err, maxChild), tiny);
             out.sphere = enclose(spheres, out.error);
@@ -863,7 +934,7 @@ namespace threepp::cluster {
                         nodes[mi].parentError = o.error;
                         nodes[mi].parentSphere = o.sphere;
                     }
-                    // the group's input area goes to its clusters in proportion to their own
+                    // the group's input area, and what its border has lost, go to its clusters in proportion to their own
                     double ownTotal = 0.0;
                     for (const double a : o.areas) ownTotal += a;
                     for (size_t c = 0; c < o.clusters.size(); ++c) {
@@ -873,7 +944,9 @@ namespace threepp::cluster {
                         nd.lodSphere = nd.parentSphere = o.sphere;
                         nd.lodError = o.error;
                         nd.level = static_cast<uint16_t>(levels);
-                        nd.area0 = ownTotal > 0.0 ? o.area0 * (o.areas[c] / ownTotal) : o.area0 / double(o.clusters.size());
+                        const double share = ownTotal > 0.0 ? o.areas[c] / ownTotal : 1.0 / double(o.clusters.size());
+                        nd.area0 = o.area0 * share;
+                        nd.borderLost = o.borderLost * share;
                         nodes.push_back(std::move(nd));
                     }
                 }
