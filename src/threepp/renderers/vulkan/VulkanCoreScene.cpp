@@ -3419,7 +3419,15 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                 refreshOps.reserve(entries.size());
                 for (size_t i = 0; i < entries.size(); ++i) {
                     if (!entryGeomDirty[i]) continue;
-                    if (entries[i].isSkinned)   continue;
+                    // A soft body's shape is its nodes', whatever its vertices
+                    // say (PhysxSoftBody writes them too).
+                    if (entries[i].isTet) continue;
+                    // A record of the mesh's own, made from the vertices
+                    // edited: the rebuild makes it again (its prune).
+                    if (entries[i].isSkinned || entries[i].isMorphed) {
+                        topologyChanged = true;
+                        break;
+                    }
                     if (entries[i].isDisplaced) continue;
                     if (entries[i].isGrass)     continue;
 
@@ -4340,8 +4348,14 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                 const auto stale = [&](const Mesh* m, const auto& st) {
                     return drawnDeformers.count(m) != 0u && !deformStateMatches(st, *m);
                 };
+                // Or whose vertices were edited since it was made from them: a
+                // skinned or morphed mesh's (refreshDirtyGeometry).
+                const auto outdated = [&](const Mesh* m, const auto& st) {
+                    return stale(m, st) ||
+                           (drawnDeformers.count(m) != 0u && st.blas->geomVersion != geomVersionOf(*m->geometry()));
+                };
                 for (auto it = skinnedMeshStates.begin(); it != skinnedMeshStates.end(); ) {
-                    if (it->second->liveCheck.expired() || it->second->owner.gone() || stale(it->first, *it->second)) {
+                    if (it->second->liveCheck.expired() || it->second->owner.gone() || outdated(it->first, *it->second)) {
                         // This frame's deform queues may name it (a rebuild
                         // after the deformer scan queued its refresh).
                         pendingSkinnedRebuilds_.erase(std::remove(pendingSkinnedRebuilds_.begin(), pendingSkinnedRebuilds_.end(),
@@ -4461,7 +4475,7 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                     }
                 }
                 for (auto it = morphedMeshStates.begin(); it != morphedMeshStates.end(); ) {
-                    if (it->second->liveCheck.expired() || it->second->owner.gone() || stale(it->first, *it->second)) {
+                    if (it->second->liveCheck.expired() || it->second->owner.gone() || outdated(it->first, *it->second)) {
                         if (auto& rec = it->second->blas) destroyBlasRecord(*rec);
                         it = morphedMeshStates.erase(it);
                     } else {
