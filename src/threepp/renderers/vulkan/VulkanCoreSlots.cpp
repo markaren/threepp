@@ -309,6 +309,26 @@ void VulkanRenderer::Impl::finishSlotEdit(bool texturesAdded) {
             slotsEditedThisFrame_ = true;
         }
 
+bool VulkanRenderer::Impl::displacedRecordsHold(const std::function<bool(size_t)>& removed,
+                                                const std::unordered_set<const BufferGeometry*>& joined) const {
+            if (geomDisplacement_.empty() && joined.empty()) return true;// the usual scene
+            const auto& entries = lastVisibleEntries_;
+            std::unordered_set<const BufferGeometry*> leaving, staying;// displacers' geometries
+            for (size_t s = 0; s < entrySpans_.size(); ++s) {
+                const EntrySpan& sp = entrySpans_[s];
+                if (sp.isFree || !entries[sp.first].isDisplacementMapped) continue;
+                (removed(s) ? leaving : staying).insert(entries[sp.first].geomKey);
+            }
+            if (std::any_of(joined.begin(), joined.end(), [&](const auto* g) { return staying.count(g) == 0u; }))
+                return false;
+            if (leaving.empty()) return true;
+            for (size_t s = 0; s < entrySpans_.size(); ++s) {
+                const EntrySpan& sp = entrySpans_[s];
+                if (!sp.isFree && !removed(s) && leaving.count(entries[sp.first].geomKey) != 0u) return false;
+            }
+            return std::none_of(joined.begin(), joined.end(), [&](const auto* g) { return leaving.count(g) != 0u; });
+        }
+
 bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vector<EntrySpan>& builtSpans,
                                        const std::vector<std::pair<ParticleField*, uint32_t>>& builtFields) {
             THREEPP_CPUPROF("scene.3c_slotEdit");
@@ -360,6 +380,7 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
             // mesh to take the shared_ptr (the record's liveCheck) from.
             std::vector<std::pair<const BufferGeometry*, Mesh*>> toBuild;
             std::unordered_set<const BufferGeometry*> shownNeeds;// new geometries a shown new span draws
+            std::unordered_set<const BufferGeometry*> displacedJoined;// displaced records new plain meshes draw
             // New grass fields (a field owns its record), and whether each shows.
             std::vector<std::pair<GrassMesh*, bool>> newGrass;
             for (size_t b = 0; b < builtSpans.size(); ++b) {
@@ -420,6 +441,7 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
                     if (rec.packedMask != 0u && forceUnpackedGeoms_.count(gk) != 0u)
                         return decline("a packed record marked for unpacking");
                     if (rq && rec.as == VK_NULL_HANDLE) return decline("a record built for overlays only");
+                    if (rec.dispSig != 0u) displacedJoined.insert(gk);
                 } else {
                     if (std::none_of(toBuild.begin(), toBuild.end(), [&](const auto& p) { return p.first == gk; }))
                         toBuild.emplace_back(gk, &m);
@@ -460,6 +482,8 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
                 if ((isDeformer(e0) && !e0.isGrass) || e0.isParticleField || e0.isVertexInterop)
                     return decline("a deformer, ParticleField or interop mesh removed");
             }
+            if (!displacedRecordsHold([&](size_t s) { return kept[s] == 0u; }, displacedJoined))
+                return decline("a geometry displaced for a mesh that leaves or left");
 
             seMatch.stop();
             THREEPP_CPUPROF_NAMED(sePlan, "scene.S2_slotPlan");
@@ -862,6 +886,7 @@ bool VulkanRenderer::Impl::trySlotDelta(SceneDelta& d) {
                     return decline("a deformer, ParticleField or interop mesh removed");
             }
             std::vector<std::pair<const BufferGeometry*, Mesh*>> toBuild;
+            std::unordered_set<const BufferGeometry*> displacedJoined;// displaced records new plain meshes draw
             std::unordered_set<const BufferGeometry*> shownNeeds;
             std::vector<std::pair<GrassMesh*, bool>> newGrass;
             for (const EntrySpan& bs : d.spans) {
@@ -888,12 +913,15 @@ bool VulkanRenderer::Impl::trySlotDelta(SceneDelta& d) {
                     if (rec.packedMask != 0u && forceUnpackedGeoms_.count(gk) != 0u)
                         return decline("a packed record marked for unpacking");
                     if (rq && rec.as == VK_NULL_HANDLE) return decline("a record built for overlays only");
+                    if (rec.dispSig != 0u) displacedJoined.insert(gk);
                 } else {
                     if (std::none_of(toBuild.begin(), toBuild.end(), [&](const auto& p) { return p.first == gk; }))
                         toBuild.emplace_back(gk, &m);
                     if (!bs.hidden) shownNeeds.insert(gk);
                 }
             }
+            if (!displacedRecordsHold([&](size_t s) { return removedMark[s] != 0u; }, displacedJoined))
+                return decline("a geometry displaced for a mesh that leaves or left");
             // Hidden new content is admitted over the frames after (trySlotEdit).
             std::unordered_set<const BufferGeometry*> deferredGeoms;
             std::unordered_set<const Mesh*> deferredGrass;

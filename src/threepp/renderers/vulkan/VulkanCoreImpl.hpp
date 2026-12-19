@@ -11,6 +11,7 @@
 #include "VulkanLog.hpp"
 
 #include <exception>// std::uncaught_exceptions (OneShotBatchScope)
+#include <functional>
 
 // The state groups Impl inherits (one header each, see the map at Impl).
 #include "state/CoreState.hpp"
@@ -757,6 +758,13 @@ namespace threepp {
         void slotBuildRecords(const std::vector<std::pair<const BufferGeometry*, Mesh*>>& toBuild,
                               const std::vector<std::pair<GrassMesh*, bool>>& newGrass,
                               const std::unordered_set<const Mesh*>& deferredGrass);
+        // Whether the records displaced by a Material displacementMap stay as
+        // they are through a slot edit: no span `removed` names displaces a
+        // geometry that a span staying draws too, and each geometry of `joined`
+        // (new plain meshes on a displaced record) has a displacing span that
+        // stays. Otherwise the rebuild decides whether a record is displaced.
+        bool displacedRecordsHold(const std::function<bool(size_t)>& removed,
+                                  const std::unordered_set<const BufferGeometry*>& joined) const;
         // What both slot paths do once the rows and spans are written.
         void finishSlotEdit(bool texturesAdded);
         void slotTombRows(MeshEntry& e, MeshFingerprint& fp);

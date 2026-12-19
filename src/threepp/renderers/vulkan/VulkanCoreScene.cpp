@@ -4573,14 +4573,18 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
             // Every mesh's displacement as it is now, noted before any record
             // is compared with it: a frame can get here with the walk having
             // recorded only some meshes anew, and the compare stops at its
-            // first structural difference.
+            // first structural difference. From nothing: a mesh that displaced
+            // its geometry may be gone, and others still draw it.
+            geomDisplacement_.clear();
             for (size_t i = 0; i < entries.size(); ++i) {
-                const MeshEntry& e0 = entries[i];
-                if (!e0.mesh) continue;
-                if (i > 0 && entries[i - 1].mesh == e0.mesh) continue;
-                const auto mat = e0.mesh->material();
-                if (geomDisplacement_.empty() && (!mat || !(materialKind(*mat) & kMatDisplacement))) continue;
-                noteDisplacement(*e0.mesh);
+                MeshEntry& e0 = entries[i];
+                if (i > 0 && entries[i - 1].mesh == e0.mesh) {
+                    e0.isDisplacementMapped = entries[i - 1].isDisplacementMapped;
+                    continue;
+                }
+                const auto mat = e0.mesh ? e0.mesh->material() : nullptr;
+                e0.isDisplacementMapped =
+                        mat && (materialKind(*mat) & kMatDisplacement) && noteDisplacement(*e0.mesh) != nullptr;
             }
 
             for (size_t i = 0; i < entries.size(); ++i) {
