@@ -7,9 +7,9 @@
 #include "threepp/utils/Log.hpp"
 
 #include "threepp/renderers/vulkan/shaders/cluster_args.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/cluster_chunks.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/cluster_cull.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/cluster_expand.comp.spv.h"
-#include "threepp/renderers/vulkan/shaders/cluster_finalize.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/cluster_recheck.comp.spv.h"
 
 #include <algorithm>
@@ -21,7 +21,10 @@ namespace threepp::vulkan {
         constexpr uint32_t kInitialVisible = 1u << 18;
         constexpr uint32_t kInitialTriangles = 1u << 20;
         constexpr uint32_t kMaxVisible = 1u << 23;
-        constexpr uint32_t kMaxTriangles = 1u << 25;// per bucket (16 B a triangle: 537 MB), grown to only where a frame asks
+        constexpr uint32_t kMaxTriangles = 1u << 25;// per bucket, grown to only where a frame asks
+        constexpr VkDeviceSize kTriangleBytes = 6;  // three 16-bit indices
+        constexpr uint32_t kChunkClusters = 128;    // cluster_lists.glsl
+        constexpr uint32_t kCommandBytes = sizeof(VkDrawIndexedIndirectCommand);
         constexpr uint32_t kMinRuns = 64;
 
         uint32_t nextPow2(uint64_t v) {
@@ -76,10 +79,10 @@ namespace threepp::vulkan {
         createStage(cull_, kClusterCullCompSpv, sizeof(kClusterCullCompSpv), 6, true, 12, "cluster_cull");
         createStage(recheck_, kClusterRecheckCompSpv, sizeof(kClusterRecheckCompSpv), 6, true, 0, "cluster_recheck");
         createStage(args_, kClusterArgsCompSpv, sizeof(kClusterArgsCompSpv), 2, false, 4, "cluster_args");
-        createStage(expand_, kClusterExpandCompSpv, sizeof(kClusterExpandCompSpv), 5, false, 4, "cluster_expand");
-        createStage(finalize_, kClusterFinalizeCompSpv, sizeof(kClusterFinalizeCompSpv), 2, false, 4, "cluster_finalize");
+        createStage(chunk_, kClusterChunksCompSpv, sizeof(kClusterChunksCompSpv), 5, false, 4, "cluster_chunks");
+        createStage(expand_, kClusterExpandCompSpv, sizeof(kClusterExpandCompSpv), 6, false, 4, "cluster_expand");
 
-        const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, framesInFlight_ * (6 + 6 + 2 + 5 + 2)},
+        const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, framesInFlight_ * (6 + 6 + 2 + 5 + 6)},
                                                {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, framesInFlight_ * 2}};
         VkDescriptorPoolCreateInfo dpci{};
         dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -87,7 +90,7 @@ namespace threepp::vulkan {
         dpci.poolSizeCount = 2;
         dpci.pPoolSizes = sizes;
         check(vkCreateDescriptorPool(ctx_.device(), &dpci, nullptr, &pool_), "vkCreateDescriptorPool(cluster)");
-        for (Stage* s : {&cull_, &recheck_, &args_, &expand_, &finalize_}) {
+        for (Stage* s : {&cull_, &recheck_, &args_, &chunk_, &expand_}) {
             std::vector<VkDescriptorSetLayout> layouts(framesInFlight_, s->dsLayout);
             VkDescriptorSetAllocateInfo dsai{};
             dsai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -105,13 +108,11 @@ namespace threepp::vulkan {
                                         VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT);
         }
         wantVisibleCap_ = kInitialVisible;
-        wantTriCap_ = kInitialTriangles;
-        allocateScratch();
     }
 
     ClusterPass::~ClusterPass() {
         VkDevice d = ctx_.device();
-        for (Stage* s : {&cull_, &recheck_, &args_, &expand_, &finalize_}) {
+        for (Stage* s : {&cull_, &recheck_, &args_, &chunk_, &expand_}) {
             if (s->pipe) vkDestroyPipeline(d, s->pipe, nullptr);
             if (s->layout) vkDestroyPipelineLayout(d, s->layout, nullptr);
             if (s->dsLayout) vkDestroyDescriptorSetLayout(d, s->dsLayout, nullptr);
@@ -124,6 +125,8 @@ namespace threepp::vulkan {
         destroyBuffer(ctx_.allocator(), visible_);
         destroyBuffer(ctx_.allocator(), aside_);
         destroyBuffer(ctx_.allocator(), tris_);
+        destroyBuffer(ctx_.allocator(), chunks_);
+        destroyBuffer(ctx_.allocator(), commands_);
     }
 
     void ClusterPass::createStage(Stage& s, const uint32_t* spv, size_t spvBytes, uint32_t buffers, bool pyramid,
@@ -167,10 +170,17 @@ namespace threepp::vulkan {
                                      VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
         }
         if (visible_.handle == VK_NULL_HANDLE || wantVisibleCap_ != visibleCap_) {
-            if (visible_.handle != VK_NULL_HANDLE) retire_(std::move(visible_));
+            for (Buffer* b : {&visible_, &chunks_, &commands_})
+                if (b->handle != VK_NULL_HANDLE) retire_(std::move(*b));
             visibleCap_ = wantVisibleCap_;
-            visible_ = createBuffer(a, dev, VkDeviceSize(visibleCap_) * 16u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            visible_ = createBuffer(a, dev, VkDeviceSize(visibleCap_) * 16u,
+                                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
                                     VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+            const VkDeviceSize chunks = visibleCap_ / kChunkClusters;
+            chunks_ = createBuffer(a, dev, chunks * 16u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+            commands_ = createBuffer(a, dev, chunks * 6u * kCommandBytes,// for each phase's three buckets
+                                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                                     VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
         }
         // The clusters set aside: as many as the visible list holds, and a token one until a frame is drawn in two phases.
         // One that does not fit is drawn in the first phase (cluster_cull.comp).
@@ -181,19 +191,18 @@ namespace threepp::vulkan {
             aside_ = createBuffer(a, dev, VkDeviceSize(asideCap_) * 16u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                                   VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
         }
-        const uint32_t slots = std::max(1u, triSlots_);
-        const VkDeviceSize triBytes = VkDeviceSize(slots) * triCap_ * 16u;
-        if (tris_.handle == VK_NULL_HANDLE || wantTriCap_ != triCap_ || tris_.size < VkDeviceSize(slots) * wantTriCap_ * 16u) {
+        if (tris_.handle == VK_NULL_HANDLE || wantTriCap_ != triCap_) {
             if (tris_.handle != VK_NULL_HANDLE) retire_(std::move(tris_));
             triCap_ = wantTriCap_;
-            tris_ = createBuffer(a, dev, VkDeviceSize(slots) * triCap_ * 16u,
-                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+            tris_ = createBuffer(a, dev, triangleCapacity() * kTriangleBytes,
+                                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
                                  VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
-            (void)triBytes;
         }
     }
 
-    uint64_t ClusterPass::scratchBytes() const { return counters_.size + visible_.size + aside_.size + tris_.size; }
+    uint64_t ClusterPass::scratchBytes() const {
+        return counters_.size + visible_.size + aside_.size + tris_.size + chunks_.size + commands_.size;
+    }
 
     ClusterPass::Usage ClusterPass::collectUsage(uint32_t frame) {
         Usage u = pending_[frame];
@@ -208,7 +217,6 @@ namespace threepp::vulkan {
         // set aside, less what the second phase drew (the second phase's counts are left by a frame that had one)
         const uint64_t setAside = std::min(c.setAside, asideCap_), back = c.visible - std::min(c.visible, c.visibleFirst);
         u.hiddenClusters = setAside - std::min(setAside, back);
-        u.triangles = uint64_t(std::min(c.triCount[0], triCap_)) + std::min(c.triCount[1], triCap_) + std::min(c.triCount[2], triCap_);
         u.overflowClusters = c.overflowClusters;
         u.overflowTriangles = c.overflowTriangles;
         // growth: what the frame asked for beyond the lists, or came within a quarter of
@@ -216,31 +224,31 @@ namespace threepp::vulkan {
             const uint64_t need = uint64_t(c.visible) + c.visible / 2u;
             wantVisibleCap_ = std::clamp(nextPow2(std::max<uint64_t>(need, uint64_t(visibleCap_) * 2u)), kInitialVisible, kMaxVisible);
         }
-        uint32_t peak = 0;
-        for (int b = 0; b < 3; ++b) peak = std::max(peak, c.triCount[b]);
-        u.demandTriangles = peak;
-        if (c.overflowTriangles > 0 || peak > triCap_ - triCap_ / 4u) {
-            const uint64_t need = uint64_t(peak) + peak / 2u;
-            wantTriCap_ = std::clamp(nextPow2(std::max<uint64_t>(need, uint64_t(triCap_) * 2u)), kInitialTriangles, kMaxTriangles);
+        for (int b = 0; b < 3; ++b) {
+            const uint32_t n = c.triCount[b], cap = triCap_[b];
+            if (n == 0 || cap == 0) continue;
+            u.triangles += std::min(n, cap);
+            u.triangleLoad = std::max(u.triangleLoad, double(n) / double(cap));
+            // Three eighths and not a quarter: a list this full holds the error up (ClusterErrorBoost: 0.65), which one that
+            // can grow must not do for longer than a frame.
+            if (n > cap - cap / 8u * 3u) {
+                const uint64_t need = uint64_t(n) + n / 2u;
+                wantTriCap_[b] = std::clamp(nextPow2(std::max<uint64_t>(need, uint64_t(cap) * 2u)), kInitialTriangles, kMaxTriangles);
+            }
         }
+        u.triangles -= std::min<uint64_t>(u.triangles, c.padding);
         if (c.overflowClusters > 0 || c.overflowTriangles > 0) overflowSeen_ = true;
         last_ = u;
         return u;
     }
 
     bool ClusterPass::prepareFrame(uint32_t frame, std::vector<Run>& runs, VkBuffer drawInfo, Params params,
-                                   const Pyramid& pyramid, uint64_t needTriangles, uint64_t needClusters) {
+                                   const Pyramid& pyramid, const std::array<uint64_t, 3>& needTriangles, uint64_t needClusters) {
         active_ = false;
         twoPhase_ = pyramid.twoPhase && pyramid.view != VK_NULL_HANDLE;
         bucketRuns_ = 0;
         if (runs.empty() || drawInfo == VK_NULL_HANDLE) return false;
 
-        // The buckets that have runs take consecutive slots of the triangle buffer.
-        int slotOf[3] = {-1, -1, -1};
-        uint32_t slots = 0;
-        for (const Run& r : runs) {
-            if (slotOf[r.bucket] < 0) slotOf[r.bucket] = static_cast<int>(slots++);
-        }
         uint64_t work = 0;
         for (Run& r : runs) {
             bucketRuns_ |= 1u << r.bucket;
@@ -256,15 +264,11 @@ namespace threepp::vulkan {
                          static_cast<unsigned long long>(maxRuns()));
             return false;
         }
-        for (int b = 0; b < 3; ++b) bucketSlot_[b] = slotOf[b];
-        // the Run's bucket names the slot the shaders write to
-        for (Run& r : runs) r.bucket = static_cast<uint32_t>(slotOf[r.bucket]);
-        if (slots > triSlots_) {
-            triSlots_ = slots;
-            if (tris_.handle != VK_NULL_HANDLE) retire_(std::move(tris_));
-        }
         // the lists grow to what the frame can need now, not after it has overflowed
-        if (needTriangles > triCap_) wantTriCap_ = std::max(wantTriCap_, std::clamp(nextPow2(needTriangles), kInitialTriangles, kMaxTriangles));
+        for (uint32_t b = 0; b < 3; ++b) {
+            if (bucketHasRuns(b) && (triCap_[b] == 0 || needTriangles[b] > triCap_[b]))
+                wantTriCap_[b] = std::max(wantTriCap_[b], std::clamp(nextPow2(needTriangles[b]), kInitialTriangles, kMaxTriangles));
+        }
         if (needClusters > visibleCap_) wantVisibleCap_ = std::max(wantVisibleCap_, std::clamp(nextPow2(needClusters), kInitialVisible, kMaxVisible));
         allocateScratch();
 
@@ -280,8 +284,12 @@ namespace threepp::vulkan {
         flushHostWrites(ctx_.allocator(), runBufs_[frame].alloc, 0, VkDeviceSize(runs.size()) * sizeof(Run));
 
         params.limits[0] = visibleCap_;
-        params.limits[1] = triCap_;
-        params.limits[3] = asideCap_;// limits[2] is the caller's: the floor of the tolerance, float bits
+        params.limits[3] = asideCap_;// limits[1] and [2] are the caller's
+        for (uint32_t b = 0, first = 0; b < 3; first += triCap_[b++]) {
+            params.triCap[b] = triCap_[b];
+            params.triFirst[b] = first;
+        }
+        params.triCap[3] = params.triFirst[3] = 0;
         params.hiz[0] = pyramid.last;
         params.hiz[1] = pyramid.now;
         if (!twoPhase_) params.hiz[0].depth[3] = params.hiz[1].depth[3] = 0.f;
@@ -296,6 +304,8 @@ namespace threepp::vulkan {
         const VkDescriptorBufferInfo par{paramBufs_[frame].handle, 0, VK_WHOLE_SIZE};
         const VkDescriptorBufferInfo tri{tris_.handle, 0, VK_WHOLE_SIZE};
         const VkDescriptorBufferInfo aside{aside_.handle, 0, VK_WHOLE_SIZE};
+        const VkDescriptorBufferInfo chunk{chunks_.handle, 0, VK_WHOLE_SIZE};
+        const VkDescriptorBufferInfo cmd{commands_.handle, 0, VK_WHOLE_SIZE};
         // A pyramid that has not been built yet has no layout, so the stand-in is bound for it.
         const VkDescriptorImageInfo lastHiz{pyramid.sampler, readLast ? pyramid.view : pyramid.standIn, VK_IMAGE_LAYOUT_GENERAL};
         const VkDescriptorImageInfo thisHiz{pyramid.sampler, twoPhase_ ? pyramid.view : pyramid.standIn, VK_IMAGE_LAYOUT_GENERAL};
@@ -331,13 +341,17 @@ namespace threepp::vulkan {
         put(cull_.sets[frame], 4, &par);
         put(args_.sets[frame], 0, &ctr);
         put(args_.sets[frame], 1, &par);
-        put(expand_.sets[frame], 0, &run);
-        put(expand_.sets[frame], 1, &ctr);
-        put(expand_.sets[frame], 2, &vis);
-        put(expand_.sets[frame], 3, &tri);
-        put(expand_.sets[frame], 4, &par);
-        put(finalize_.sets[frame], 0, &ctr);
-        put(finalize_.sets[frame], 1, &par);
+        put(chunk_.sets[frame], 0, &ctr);
+        put(chunk_.sets[frame], 1, &vis);
+        put(chunk_.sets[frame], 2, &chunk);
+        put(chunk_.sets[frame], 3, &cmd);
+        put(chunk_.sets[frame], 4, &par);
+        put(expand_.sets[frame], 0, &ctr);
+        put(expand_.sets[frame], 1, &vis);
+        put(expand_.sets[frame], 2, &chunk);
+        put(expand_.sets[frame], 3, &draws);
+        put(expand_.sets[frame], 4, &tri);
+        put(expand_.sets[frame], 5, &par);
         vulkan::updateDescriptorSets(ctx_.device(), static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
         active_ = true;
         return true;
@@ -347,7 +361,7 @@ namespace threepp::vulkan {
         if (!active_) return;
         constexpr auto kCompute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
 
-        vkCmdFillBuffer(cb, counters_.handle, 0, 32, 0);
+        vkCmdFillBuffer(cb, counters_.handle, 0, kExpandArgsOffset, 0);
         memBarrier(cb, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, kCompute, kShaderRW);
 
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cull_.pipe);
@@ -371,35 +385,40 @@ namespace threepp::vulkan {
         vkCmdDispatchIndirect(cb, counters_.handle, kRecheckArgsOffset);
         recordDraws(cb, frame, 1);
         recordReadback(cb, frame);
-        memBarrier(cb, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | kIndirect,
-                   VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+        memBarrier(cb, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                   VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT | kIndirect,
+                   VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
     }
 
     // The visible list's new clusters (all of them in the first phase) become triangles and draw commands.
     void ClusterPass::recordDraws(VkCommandBuffer cb, uint32_t frame, uint32_t phase) {
         constexpr auto kCompute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-        const auto push = [&](const Stage& s) {
+        const auto bind = [&](const Stage& s) {
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s.pipe);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s.layout, 0, 1, &s.sets[frame], 0, nullptr);
             vkCmdPushConstants(cb, s.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(phase), &phase);
         };
         memBarrier(cb, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kCompute, kShaderRW);
 
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, args_.pipe);
-        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, args_.layout, 0, 1, &args_.sets[frame], 0, nullptr);
-        push(args_);
+        bind(args_);
         vkCmdDispatch(cb, 1, 1, 1);
         memBarrier(cb, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
                    kCompute | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, kShaderRW | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
 
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, expand_.pipe);
-        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, expand_.layout, 0, 1, &expand_.sets[frame], 0, nullptr);
-        push(expand_);
-        vkCmdDispatchIndirect(cb, counters_.handle, kExpandArgsOffset);
+        bind(chunk_);
+        vkCmdDispatchIndirect(cb, counters_.handle, kChunkArgsOffset);
         memBarrier(cb, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kCompute, kShaderRW);
 
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, finalize_.pipe);
-        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, finalize_.layout, 0, 1, &finalize_.sets[frame], 0, nullptr);
-        push(finalize_);
-        vkCmdDispatch(cb, 1, 1, 1);
+        bind(expand_);
+        vkCmdDispatchIndirect(cb, counters_.handle, kExpandArgsOffset);
+    }
+
+    void ClusterPass::draw(VkCommandBuffer cb, uint32_t bucket, bool second) const {
+        const uint32_t list = (second ? 3u : 0u) + bucket, most = visibleCap_ / kChunkClusters;
+        vkCmdBindIndexBuffer(cb, tris_.handle, 0, VK_INDEX_TYPE_UINT16);
+        // 65535: the count every device allows, one short of what the largest visible list could fill
+        vkCmdDrawIndexedIndirectCount(cb, commands_.handle, VkDeviceSize(list) * most * kCommandBytes, counters_.handle,
+                                      kDrawCountOffset + list * 4u, std::min(most, 65535u), kCommandBytes);
     }
 
     // What the frame did, for the next one to use this slot.
@@ -419,10 +438,12 @@ namespace threepp::vulkan {
 
     void ClusterPass::declare(rg::RenderGraph& g, rg::PassBuilder& pass, uint32_t frame) const {
         static const auto cullRefl = reflectSpirvBindings(kClusterCullCompSpv, sizeof(kClusterCullCompSpv) / sizeof(uint32_t));
+        static const auto chunkRefl = reflectSpirvBindings(kClusterChunksCompSpv, sizeof(kClusterChunksCompSpv) / sizeof(uint32_t));
         static const auto expandRefl = reflectSpirvBindings(kClusterExpandCompSpv, sizeof(kClusterExpandCompSpv) / sizeof(uint32_t));
         declareDescriptorSet(g, pass, cull_.sets[frame], 0, cullRefl, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+        declareDescriptorSet(g, pass, chunk_.sets[frame], 0, chunkRefl, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
         declareDescriptorSet(g, pass, expand_.sets[frame], 0, expandRefl, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
-        // the counters also feed the indirect dispatch, and the usage copy
+        // the counters also feed the indirect dispatches, and the usage copy
         pass.use(g.importBuffer("cluster.counters", counters_.handle),
                  rg::Access{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT |
                                     VK_PIPELINE_STAGE_2_TRANSFER_BIT,
@@ -431,23 +452,23 @@ namespace threepp::vulkan {
     }
 
     void ClusterPass::declareDraw(rg::RenderGraph& g, rg::PassBuilder& pass) const {
-        if (twoPhase()) {
-            // the second phase's dispatches run inside the G-buffer pass, between its two draws
-            constexpr auto kCompute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            pass.use(g.importBuffer("cluster.tris", tris_.handle),
-                     rg::Access{kCompute | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, kShaderRW, VK_IMAGE_LAYOUT_UNDEFINED, true});
-            pass.use(g.importBuffer("cluster.counters", counters_.handle),
-                     rg::Access{kCompute | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-                                kShaderRW | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT,
-                                VK_IMAGE_LAYOUT_UNDEFINED, true});
-            for (const Buffer* b : {&visible_, &aside_})
-                pass.use(g.importBuffer("cluster.list", b->handle), rg::Access{kCompute, kShaderRW, VK_IMAGE_LAYOUT_UNDEFINED, true});
-            return;
+        constexpr auto kCompute = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        constexpr auto kIndirect = VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
+        // the second phase's dispatches run inside the G-buffer pass, between its two draws
+        const bool writes = twoPhase();
+        const auto use = [&](const char* name, const Buffer& b, VkPipelineStageFlags2 stages, VkAccessFlags2 reads) {
+            if (writes) stages |= kCompute, reads |= kShaderRW;
+            pass.use(g.importBuffer(name, b.handle), rg::Access{stages, reads, VK_IMAGE_LAYOUT_UNDEFINED, writes});
+        };
+        use("cluster.tris", tris_, VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT, VK_ACCESS_2_INDEX_READ_BIT);
+        use("cluster.visible", visible_, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+        use("cluster.commands", commands_, kIndirect, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+        use("cluster.counters", counters_, writes ? kIndirect | VK_PIPELINE_STAGE_2_TRANSFER_BIT : kIndirect,
+            writes ? VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT : VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
+        if (writes) {
+            use("cluster.chunks", chunks_, 0, 0);
+            use("cluster.aside", aside_, 0, 0);
         }
-        pass.use(g.importBuffer("cluster.tris", tris_.handle),
-                 rg::Access{VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT, VK_IMAGE_LAYOUT_UNDEFINED, false});
-        pass.use(g.importBuffer("cluster.counters", counters_.handle),
-                 rg::Access{VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT, VK_IMAGE_LAYOUT_UNDEFINED, false});
     }
 
 }// namespace threepp::vulkan

@@ -210,6 +210,105 @@ def test_with_occlusion_culling_the_clusters_draw_and_the_picture_is_the_same(re
     assert psnr(plain["rgb"], culled["rgb"]) > 40.0
 
 
+def faceted_sphere(radius, w, h):
+    """A sphere whose triangles share no vertex."""
+    g = tp.SphereGeometry(radius, w, h)
+    p = np.asarray(g.get_attribute("position")).reshape(-1, 3)[np.asarray(g.get_index()).ravel()].reshape(-1, 3, 3)
+    n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+    keep = np.linalg.norm(n, axis=1) > 1e-12
+    p, n = p[keep][:-1], n[keep][:-1]  # an odd number of triangles
+    n /= np.linalg.norm(n, axis=1, keepdims=True)
+    out = tp.BufferGeometry()
+    out.set_attribute("position", np.ascontiguousarray(p.reshape(-1, 3), np.float32))
+    out.set_attribute("normal", np.ascontiguousarray(np.repeat(n, 3, 0), np.float32))
+    return out
+
+
+def test_every_cull_mode_draws_the_standard_image(renderer):
+    """Front, back and double sided at once, a third of the instances mirrored, with shared vertices and without: the same
+    G-buffer as the meshes' own triangles give."""
+    r = renderer
+    scene = lit_scene()
+    for k, side in enumerate((tp.Side.Front, tp.Side.Back, tp.Side.Double)):
+        mat = tp.MeshStandardMaterial()
+        mat.side = side
+        geometry = faceted_sphere(0.8, 48, 24) if k == 2 else tp.SphereGeometry(0.8, 48, 24)
+        inst = tp.InstancedMesh(geometry, mat, 30)
+        for i in range(30):
+            m = tp.Matrix4()
+            m.make_scale(-1.0 if i % 3 == 0 else 1.0, 1.0, 1.0)
+            m.set_position((i % 6 - 2.5) * 2.0 + 0.3 * k, (k - 1) * 1.3, -2.0 * (i // 6) - 0.4 * k)
+            inst.set_matrix_at(i, m)
+        scene.add(inst)
+    cam = camera(8.0)
+    r.virtualized_error_px = 0.0
+    r.virtualized_geometry = True
+    ready(r, scene, cam)
+    assert r.virtualized_stats["runs_drawn"] == 3
+    a = aovs(r, scene, cam)
+    r.virtualized_geometry = False
+    b = aovs(r, scene, cam)
+    r.virtualized_geometry = True
+    r.virtualized_error_px = 1.0
+    assert len(np.unique(b["instance_ids"])) == 4  # the three meshes and the background
+    assert np.array_equal(a["depth"], b["depth"])
+    assert np.array_equal(a["instance_ids"], b["instance_ids"])
+    # two triangles of exactly the same depth may be drawn in either order
+    assert (a["normals"] != b["normals"]).any(-1).mean() < 1e-3
+
+
+def test_a_cull_mode_gets_a_list_of_the_size_it_needs():
+    """One small double-sided mesh beside millions of front-sided triangles: its list does not take their size."""
+    canvas = tp.Canvas("vgeo-lists", width=W, height=H, headless=True, vsync=False)
+    r = tp.VulkanRenderer(canvas, flush_frames=1)
+    r.dlss = False
+    r.dlss_ray_reconstruction = False
+    r.virtualized_cache_dir = ""
+    scene = lit_scene()
+    geometry = tp.SphereGeometry(0.5, 360, 180)
+    inst = tp.InstancedMesh(geometry, tp.MeshStandardMaterial(), 40)
+    for i in range(40):
+        m = tp.Matrix4()
+        m.set_position((i % 8 - 3.5) * 1.2, 0.0, -1.2 * (i // 8))
+        inst.set_matrix_at(i, m)
+    scene.add(inst)
+    both = tp.MeshStandardMaterial()
+    both.side = tp.Side.Double
+    ball = tp.Mesh(geometry, both)
+    ball.position.y = 1.5
+    scene.add(ball)
+    cam = camera(8.0)
+    r.virtualized_error_px = 0.0  # up to everything: 5.2 million triangles, 8 million places
+    ready(r, scene, cam)
+    st = dict(r.virtualized_stats)
+    canvas.close()
+    assert st["runs_drawn"] == 2, st
+    assert st["list_overflows"] == 0, st
+    # 8 and 1 million places of 6 bytes, and the lists of clusters
+    assert 55e6 < st["scratch_bytes"] < 75e6, st
+
+
+def test_the_triangle_view_gives_a_triangle_one_colour(renderer):
+    """Triangles share vertices in the cluster lists, but not while each is to have a colour of its own."""
+    r = renderer
+    scene = lit_scene()
+    scene.add(tp.Mesh(tp.SphereGeometry(1.0, 360, 180), tp.MeshStandardMaterial()))
+    cam = tp.PerspectiveCamera(50.0, W / H, 0.001, 50.0)
+    cam.position.set(0.0, 0.0, 1.06)
+    cam.look_at(0.0, 0.0, 0.0)
+    r.virtualized_geometry = True
+    r.triangle_view = True
+    try:
+        ready(r, scene, cam)
+        assert r.virtualized_stats["runs_drawn"] == 1
+        albedo = np.asarray(r.read_aovs_typed(scene, cam, ["albedo"])["albedo"])
+    finally:
+        r.triangle_view = False
+    same = (albedo[:, 1:] == albedo[:, :-1]).all(-1)
+    assert len(np.unique(albedo.reshape(-1, albedo.shape[-1]), axis=0)) > 20
+    assert same.mean() > 0.6, same.mean()
+
+
 def hall_scene(count=40):
     """Rows of finely cut spheres on a floor, and a wall. At an error of 0 the clusters in view are more than the 8192 from
     which the pass leaves out the hidden ones."""

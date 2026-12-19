@@ -1,9 +1,8 @@
-// cluster_args.comp — virtualized geometry, step 2 (one thread): the visible-cluster count the cull left becomes
-// cluster_expand.comp's indirect dispatch, one workgroup per visible cluster, as a 32768-wide grid (a device may
-// allow only 65535 workgroups in one dimension). So does the count of the clusters set aside, for cluster_recheck.comp.
-// In the second phase (phase 1) the dispatch is over what the recheck appended, behind the first phase's clusters.
-//
-// Then cluster_finalize.comp (after the expansion) turns the triangle counts into the three draw commands.
+// cluster_args.comp — virtualized geometry, step 2 (one thread): the visible-cluster count the cull left becomes the
+// indirect dispatches of cluster_chunks.comp, one workgroup per 128 places of the visible list, and of cluster_expand.comp,
+// one per visible cluster, as 32768-wide grids (a device may allow only 65535 workgroups in one dimension). So does the
+// count of the clusters set aside, for cluster_recheck.comp. In the second phase (phase 1) the dispatches are over what the
+// recheck appended, behind the first phase's clusters.
 
 #version 460
 #extension GL_EXT_scalar_block_layout : require
@@ -17,9 +16,12 @@ layout(set = 0, binding = 0, scalar) buffer Counters {
     uint overflowTriangles;
     uint setAside;
     uint visibleFirst;
-    uvec4 expandArgs;   // VkDispatchIndirectCommand at byte 32
-    uvec4 draws[3];     // VkDrawIndirectCommand at bytes 48, 64, 80
-    uvec4 recheckArgs;  // VkDispatchIndirectCommand at byte 96
+    uint drawCount[6];
+    uint padding;
+    uint unused;
+    uvec4 expandArgs;   // VkDispatchIndirectCommand at byte 64
+    uvec4 chunkArgs;    // at byte 80
+    uvec4 recheckArgs;  // at byte 96
 } counters;
 layout(set = 0, binding = 1, scalar) readonly buffer Params {
     vec4 planes[6];
@@ -39,9 +41,12 @@ void main() {
     const uint n = min(counters.visible, params.limits.x);
     if (pc.phase == 0u) {
         counters.expandArgs = grid(n);
+        counters.chunkArgs = grid((n + 127u) / 128u);
         counters.visibleFirst = n;
         counters.recheckArgs = grid((min(counters.setAside, params.limits.w) + 63u) / 64u);
     } else {
-        counters.expandArgs = grid(n - counters.visibleFirst);
+        const uint first = counters.visibleFirst;
+        counters.expandArgs = grid(n - first);
+        counters.chunkArgs = grid(n > first ? (n + 127u) / 128u - first / 128u : 0u);
     }
 }

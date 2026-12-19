@@ -1393,6 +1393,11 @@ namespace threepp::vulkan {
             f11.storageBuffer16BitAccess = VK_TRUE;
         }
 
+        // Virtualized geometry's draws (ClusterPass::draw): the device writes how many there are. Every desktop GPU and
+        // lavapipe have it; without it the meshes are drawn the standard way.
+        drawIndirectCount_ = supF12.drawIndirectCount == VK_TRUE;
+        f12.drawIndirectCount = supF12.drawIndirectCount;
+
 #if defined(THREEPP_WITH_FSR)
         // ── AMD FidelityFX FSR 3.1 device features ──────────────────────────
         // The FSR VK backend selects FP16 shader permutations when the device

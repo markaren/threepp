@@ -1496,14 +1496,14 @@ if (THREEPP_WITH_VULKAN)
     compile_vulkan_shader(threepp "${_vk_shaders}/draw_gen.comp" kDrawGenCompSpv)
     # Virtualized geometry in the primary view (ClusterPass.{hpp,cpp},
     # plans/virtualized-geometry.md): cluster cull, the second phase's
-    # recheck of what the last frame's depth hid, indirect args, triangle
-    # expansion, draw commands. The vertex shader is gbuffer_indirect.vert
-    # with CLUSTER_MODE.
+    # recheck of what the last frame's depth hid, indirect args, places and
+    # draw commands per 128 clusters, triangle expansion. The vertex shader is
+    # gbuffer_indirect.vert with CLUSTER_MODE.
     compile_vulkan_shader(threepp "${_vk_shaders}/cluster_cull.comp" kClusterCullCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/cluster_recheck.comp" kClusterRecheckCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/cluster_args.comp" kClusterArgsCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/cluster_chunks.comp" kClusterChunksCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/cluster_expand.comp" kClusterExpandCompSpv)
-    compile_vulkan_shader(threepp "${_vk_shaders}/cluster_finalize.comp" kClusterFinalizeCompSpv)
     # The TLAS instance descriptors of eligible instanced spans (stage 5;
     # TlasGen.{hpp,cpp}).
     compile_vulkan_shader(threepp "${_vk_shaders}/tlas_gen.comp" kTlasGenCompSpv)

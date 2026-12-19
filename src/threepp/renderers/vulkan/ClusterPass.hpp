@@ -6,18 +6,19 @@
 // hierarchy):
 //   1. cluster_cull.comp    one thread per (instance, cluster): keep the cluster when it is in the frustum and is
 //                           the cluster of its group the view wants (error in pixels against tau);
-//   2. cluster_args.comp    the visible count becomes an indirect dispatch;
-//   3. cluster_expand.comp  one workgroup per visible cluster: its triangles, compacted into one triangle list per
-//                           cull-mode bucket (record index + three vertex ids, 16 bytes);
-//   4. cluster_finalize.comp the three counts become draw commands;
+//   2. cluster_args.comp    the visible count becomes the indirect dispatches;
+//   3. cluster_chunks.comp  one workgroup per 128 visible clusters: their places in one triangle list per cull-mode bucket,
+//                           and the commands that draw them;
+//   4. cluster_expand.comp  one workgroup per visible cluster: its triangles, as 16-bit indices in which the triangles that
+//                           share a vertex share an index (cluster_lists.glsl), 6 bytes a triangle;
 // What other things hide is left out, in two phases, when the caller hands over a depth pyramid (Pyramid): the cull sets
 // aside the clusters that the depth the LAST frame left hides, the G-buffer pass draws the rest, the pyramid is built anew
 // from that, and recordSecond tests the ones set aside again (cluster_recheck.comp) and runs steps 2 to 4 for those that
 // are not hidden after all, which a second G-buffer pass draws. The first test is a guess and costs a second draw when it
 // is wrong; only the second one leaves a cluster out.
-// and the G-buffer pass draws each bucket with ONE vkCmdDrawIndirect on the cluster pipeline: gbuffer_indirect.vert
-// compiled with CLUSTER_MODE, which pulls the triangle from the list and then does what it always did, so ids,
-// motion and materials are the standard path's by construction.
+// And the G-buffer pass draws each bucket with ONE vkCmdDrawIndexedIndirectCount on the cluster pipeline:
+// gbuffer_indirect.vert compiled with CLUSTER_MODE, which finds the vertex id by way of the visible list and then does what
+// it always did, so ids, motion and materials are the standard path's by construction.
 //
 // Scratch (visible list, triangle lists, counters) is one set shared by the frames in flight: the render graph's
 // entry barrier orders a frame's first pass after everything the queue held. What the host writes each frame (the
@@ -32,6 +33,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -68,11 +70,13 @@ namespace threepp::vulkan {
             float planes[24];// six planes: xyz normal, w constant
             float eyeK[4];   // eye, pixels per world unit at distance 1
             float lod[4];    // tau, near, orthographic, the fraction of an object's size on screen its tolerance may be
-            uint32_t limits[4];// visible list capacity, triangle capacity per bucket, the tolerance's floor (float bits),
-                               // capacity of the list of clusters set aside
+            uint32_t limits[4];// visible list capacity, 1 = every triangle has its own three vertices (the triangle view), the
+                               // tolerance's floor (float bits), capacity of the list of clusters set aside
+            uint32_t triCap[4];  // per cull-mode bucket: the triangles its list holds,
+            uint32_t triFirst[4];// and where that list starts in the triangle buffer
             HizView hiz[2];  // the last frame's depth pyramid's camera, this frame's (prepareFrame fills them)
         };
-        static_assert(sizeof(Params) == 368, "cluster pass Params drift");
+        static_assert(sizeof(Params) == 400, "cluster pass Params drift");
 
         struct Counters {
             uint32_t visible;
@@ -81,17 +85,18 @@ namespace threepp::vulkan {
             uint32_t overflowTriangles;
             uint32_t setAside;    // clusters the last frame's depth hides
             uint32_t visibleFirst;// of `visible`, the first phase's
+            uint32_t drawCount[2][3];// the commands of each phase's buckets
+            uint32_t padding;     // of triCount, the places that only make a cluster's number of them even
+            uint32_t unused;
             uint32_t expandArgs[4];
-            uint32_t draws[3][4];
+            uint32_t chunkArgs[4];
             uint32_t recheckArgs[4];
-            uint32_t draws2[3][4];// the second phase's
-            uint32_t triFirst[4];
         };
-        static_assert(sizeof(Counters) == 176, "cluster pass Counters drift");
-        static constexpr VkDeviceSize kExpandArgsOffset = 32;
-        static constexpr VkDeviceSize kDrawsOffset = 48;
+        static_assert(sizeof(Counters) == 112, "cluster pass Counters drift");
+        static constexpr VkDeviceSize kDrawCountOffset = 32;
+        static constexpr VkDeviceSize kExpandArgsOffset = 64;// up to here a frame starts from 0
+        static constexpr VkDeviceSize kChunkArgsOffset = 80;
         static constexpr VkDeviceSize kRecheckArgsOffset = 96;
-        static constexpr VkDeviceSize kDraws2Offset = 112;
 
         // The depth pyramid of the two phases (HiZPyramid), for prepareFrame.
         struct Pyramid {
@@ -108,7 +113,7 @@ namespace threepp::vulkan {
             uint64_t visibleClusters = 0;
             uint64_t hiddenClusters = 0;  // in view and wanted, left out because other things hide them
             uint64_t triangles = 0;       // drawn, summed over the buckets
-            uint64_t demandTriangles = 0; // asked for in the busiest bucket, drawn or not (the lists' capacity is per bucket)
+            double triangleLoad = 0.0;    // the fullest bucket's triangles asked for, drawn or not, against its list's capacity
             uint64_t overflowClusters = 0;
             uint64_t overflowTriangles = 0;
             uint32_t runs = 0;
@@ -117,7 +122,7 @@ namespace threepp::vulkan {
         };
 
         // What the cull can address: its dispatch domain is 32 bits (the sum over the runs of instances times clusters) and
-        // a visible cluster's run is packed into 22 bits of its list entry. A frame past either cannot be drawn from
+        // the run of a cluster set aside is packed into 22 bits of its list entry. A frame past either cannot be drawn from
         // clusters; the caller checks fits() on the runs it is about to hand over, before the records they stand for lose
         // their commands, and draws the frame the ordinary way instead (prepareFrame refuses it as well).
         [[nodiscard]] static uint64_t maxWork();
@@ -132,13 +137,13 @@ namespace threepp::vulkan {
         // Post-fence, pre-record (descriptor sets of this slot are free to rewrite). `runs` need workBase not set:
         // it is filled here. `drawInfo` is the primary view's DrawInfo buffer of this slot. Returns false when there
         // is nothing to cull (no runs): record() and the draws are then skipped.
-        // needTriangles / needClusters: what this frame can need at most (the lists grow to hold it before the cull runs,
-        // so the frame that asks for more than the last one did is not the one that overflows), capped by the caller at
-        // 8 triangles a pixel and half as many clusters as pixels; a frame that asks for more than the lists hold, or
-        // for more than they can grow to, overflows and loses clusters until tau has been raised (overflowed());
-        // 0 = no hint. `pyramid`: the two phases; its standIn and sampler are needed on every frame.
+        // needTriangles (per cull-mode bucket) / needClusters: what this frame can need at most (the lists grow to hold it
+        // before the cull runs, so the frame that asks for more than the last one did is not the one that overflows),
+        // capped by the caller at 8 triangles a pixel and half as many clusters as pixels; a frame that asks for more than
+        // the lists hold, or for more than they can grow to, overflows and loses clusters until tau has been raised
+        // (overflowed()); 0 = no hint. `pyramid`: the two phases; its standIn and sampler are needed on every frame.
         bool prepareFrame(uint32_t frame, std::vector<Run>& runs, VkBuffer drawInfo, Params params, const Pyramid& pyramid,
-                          uint64_t needTriangles = 0, uint64_t needClusters = 0);
+                          const std::array<uint64_t, 3>& needTriangles = {}, uint64_t needClusters = 0);
         // A frame with no cluster work.
         void skipFrame() { active_ = twoPhase_ = false; }
 
@@ -151,16 +156,13 @@ namespace threepp::vulkan {
         void declare(rg::RenderGraph& g, rg::PassBuilder& pass, uint32_t frame) const;
         void declareDraw(rg::RenderGraph& g, rg::PassBuilder& pass) const;
 
-        // The G-buffer pass's draws: the cull-mode bucket's command (its slot of the triangle buffer: the buckets with
-        // runs take consecutive slots) and where the triangle lists are.
-        [[nodiscard]] VkBuffer drawBuffer() const { return counters_.handle; }
-        [[nodiscard]] bool bucketHasRuns(uint32_t bucket) const { return bucketSlot_[bucket] >= 0; }
-        [[nodiscard]] VkDeviceSize drawOffset(uint32_t bucket, bool second) const {
-            return (second ? kDraws2Offset : kDrawsOffset) + VkDeviceSize(bucketSlot_[bucket] < 0 ? 0 : bucketSlot_[bucket]) * 16u;
-        }
-        [[nodiscard]] VkDeviceAddress triangleAddress() const { return tris_.address; }
+        // The G-buffer pass's draws: a cull-mode bucket's triangles of one phase. The caller has bound the pipeline and pushed
+        // visibleAddress(), the cluster vertex shader's one constant.
+        [[nodiscard]] bool bucketHasRuns(uint32_t bucket) const { return (bucketRuns_ >> bucket & 1u) != 0u; }
+        void draw(VkCommandBuffer cb, uint32_t bucket, bool second) const;
+        [[nodiscard]] VkDeviceAddress visibleAddress() const { return visible_.address; }
         [[nodiscard]] uint32_t visibleCapacity() const { return visibleCap_; }
-        [[nodiscard]] uint32_t triangleCapacity() const { return triCap_; }
+        [[nodiscard]] uint64_t triangleCapacity() const { return uint64_t(triCap_[0]) + triCap_[1] + triCap_[2]; }
         [[nodiscard]] bool active() const { return active_; }
 
         // The slot's usage as the frame that used it last left it; call post-fence, before prepareFrame (it also
@@ -185,7 +187,7 @@ namespace threepp::vulkan {
             VkPipeline pipe = VK_NULL_HANDLE;
             std::vector<VkDescriptorSet> sets;// [fif]
         };
-        Stage cull_, recheck_, args_, expand_, finalize_;
+        Stage cull_, recheck_, args_, chunk_, expand_;
         VkDescriptorPool pool_ = VK_NULL_HANDLE;
 
         std::vector<Buffer> runBufs_;    // [fif] host-mapped Run[]
@@ -195,15 +197,15 @@ namespace threepp::vulkan {
         std::vector<Buffer> readback_;   // [fif] host-visible copy of the counters
         std::vector<Usage> pending_;     // [fif] what the frame that used the slot asked for
         Buffer counters_, visible_, aside_, tris_;// device-local scratch, one set
+        Buffer chunks_, commands_;                // per 128 places of the visible list: where its triangles start, its draws
         uint32_t asideCap_ = 0;
         bool twoPhase_ = false;
-        uint32_t visibleCap_ = 0, triCap_ = 0;
-        uint32_t wantVisibleCap_ = 0, wantTriCap_ = 0;
+        uint32_t visibleCap_ = 0, wantVisibleCap_ = 0;
+        // Per cull-mode bucket, 0 until it has had runs: the lists lie behind one another in the triangle buffer.
+        std::array<uint32_t, 3> triCap_{}, wantTriCap_{};
         uint32_t runCount_ = 0, groupsX_ = 0, groupsY_ = 0;
         uint64_t totalWork_ = 0;
-        uint32_t bucketRuns_ = 0;
-        uint32_t triSlots_ = 1;          // cull-mode buckets the triangle buffer holds lists for
-        int bucketSlot_[3] = {-1, -1, -1};// the slot each cull-mode bucket's list has this frame, or -1
+        uint32_t bucketRuns_ = 0;// bit b: cull-mode bucket b has runs this frame
         bool active_ = false;
         bool overflowSeen_ = false;
         Usage last_;

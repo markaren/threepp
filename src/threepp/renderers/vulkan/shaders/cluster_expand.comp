@@ -1,19 +1,20 @@
-// cluster_expand.comp — virtualized geometry, step 3: the triangles of the visible clusters.
+// cluster_expand.comp — virtualized geometry, step 4: the triangles of the visible clusters.
 //
-// One workgroup per visible cluster (128 threads, one per triangle slot; the grid is 32768 wide). Each thread
-// reads its triangle's three vertex ids from the hierarchy's index data; the workgroup counts the triangles it
-// keeps with a scan in shared memory (so a cluster's triangles stay in order), reserves that many places in its
-// bucket's triangle list with ONE atomic, and writes (record, v0, v1, v2) into them. The vertex shader pulls
-// from that list (gbuffer_indirect.vert, CLUSTER_MODE), so what the G-buffer draws is a single compacted
-// triangle list per cull-mode bucket.
+// One workgroup per visible cluster (128 threads, one per triangle; the grid is 32768 wide) writes its triangles' indices
+// into its bucket's triangle list, at the places cluster_chunks.comp gave it. The G-buffer pass draws the list as an index
+// buffer, and gbuffer_indirect.vert (CLUSTER_MODE) takes an index apart into the cluster and one of its corners
+// (cluster_lists.glsl), whose vertex id it reads itself.
 //
-// The second phase (phase 1) expands the clusters the recheck appended behind the first phase's, and its triangles go
-// behind the first phase's in the same lists.
+// Corners with the same vertex id get the same index, that of the first of them to enter a hash table in shared memory, so
+// the device runs the vertex shader once for a vertex and not once for each triangle around it. Which of them is first may
+// change from run to run; they are one vertex, so what is drawn does not. The triangle view colours every triangle by itself
+// and so has three vertices for each (limits.y).
 //
-// A triangle with a repeated vertex id has no area and is not kept. Places beyond a bucket's capacity are not
-// written and are counted in overflowTriangles (the pass raises tau for the next frame).
+// A mirrored instance's triangles are turned round here: the second and third corner trade places (windingVertex in
+// vertex_fetch.glsl, which the standard path's vertex shader does it with).
 
 #version 460
+#extension GL_GOOGLE_include_directive : enable
 #extension GL_EXT_scalar_block_layout : require
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference2 : require
@@ -21,21 +22,19 @@
 
 layout(local_size_x = 128) in;
 
-layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer IndexBuf { uint v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer FloatBuf { float v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer UintBuf { uint v[]; };
 
-struct ClusterRun {
-    uint64_t clusterAddr;
-    uint64_t indexAddr;
-    uint     recordFirst;
-    uint     count;
-    uint     clusterCount;
-    uint     workBase;
-    uint     bucket;
-    vec4     bounds;// read by cluster_cull.comp only
+#include "cluster_lists.glsl"
+#include "vertex_fetch.glsl"// mirrors
+
+// gbuffer_indirect.vert's DrawInfo, 144 B (only the model matrix is read here).
+struct DrawInfo {
+    mat4 model;
+    uint rest[20];
 };
 
-layout(set = 0, binding = 0, scalar) readonly buffer Runs { ClusterRun runs[]; };
-layout(set = 0, binding = 1, scalar) buffer Counters {
+layout(set = 0, binding = 0, scalar) readonly buffer Counters {
     uint visible;
     uint triCount[3];
     uint overflowClusters;
@@ -43,59 +42,82 @@ layout(set = 0, binding = 1, scalar) buffer Counters {
     uint setAside;
     uint visibleFirst;
 } counters;
-layout(set = 0, binding = 2, scalar) readonly buffer Visible { uvec4 visibleList[]; };
-layout(set = 0, binding = 3, scalar) writeonly buffer Tris { uvec4 tris[]; };
-layout(set = 0, binding = 4, scalar) readonly buffer Params {
+layout(set = 0, binding = 1, scalar) readonly buffer Visible { uvec4 visibleList[]; };
+layout(set = 0, binding = 2, scalar) readonly buffer Chunks { uvec4 chunkFirst[]; };
+layout(set = 0, binding = 3, scalar) readonly buffer Draws { DrawInfo draws[]; };
+layout(set = 0, binding = 4, scalar) writeonly buffer Triangles { uint indices[]; };// two 16-bit indices to a word
+layout(set = 0, binding = 5, scalar) readonly buffer Params {
     vec4 planes[6];
     vec4 eyeK;
     vec4 lod;
-    uvec4 limits;// x: visible list capacity, y: triangle capacity per bucket
+    uvec4 limits;  // x: visible list capacity, y: 1 = no two triangles share a vertex
+    uvec4 triCap;  // per bucket: the triangles its list holds (even),
+    uvec4 triFirst;// and where the list starts in the buffer
 } params;
 
 layout(push_constant, scalar) uniform Pc { uint phase; } pc;
 
-shared uint sScan[128];
-shared uint sBase;
+shared uint sId[384];      // the vertex id of each corner
+shared uint sFirst[512];   // hash table over those: the first corner to have come with an id, + 1; 0 = free
+shared uint sTriangle[128];// three corners of 9 bits
+shared bool sMirrored;
 
 void main() {
     const uint t = gl_LocalInvocationID.x;
-    const uint idx = gl_WorkGroupID.y * 32768u + gl_WorkGroupID.x + (pc.phase == 0u ? 0u : counters.visibleFirst);
+    const uint place = gl_WorkGroupID.y * 32768u + gl_WorkGroupID.x + (pc.phase == 0u ? 0u : counters.visibleFirst);
     // uniform across the workgroup: the whole group leaves together
-    if (idx >= min(counters.visible, params.limits.x)) return;
+    if (place >= min(counters.visible, params.limits.x)) return;
 
-    const uvec4 e = visibleList[idx];
-    const uint triangles = e.z & 0xFFu;
-    const uint bucket = (e.z >> 8u) & 3u;
-    const uint run = e.z >> 10u;
+    const uvec4 entry = visibleList[place];
+    const uint triangles = entryTriangles(entry);
+    const uint bucket = entryBucket(entry);
+    const bool share = params.limits.y == 0u;
 
-    bool live = false;
-    uvec3 v = uvec3(0u);
+    for (uint k = 0u; k < 4u; ++k) sFirst[t * 4u + k] = 0u;
+    if (t == 0u) sMirrored = mirrors(draws[entry.x].model);
+    uvec3 corners = uvec3(t * 3u) + uvec3(0u, 1u, 2u);
+    uvec3 id = uvec3(0u);
+    if (share && t < triangles) {
+        UintBuf ids = UintBuf(entryIds(entry));
+        id = uvec3(ids.v[corners.x], ids.v[corners.y], ids.v[corners.z]);
+        for (uint k = 0u; k < 3u; ++k) sId[corners[k]] = id[k];
+    }
+    barrier();
+
     if (t < triangles) {
-        const uint at = (e.y + t) * 3u;
-        IndexBuf ib = IndexBuf(runs[run].indexAddr);
-        v = uvec3(ib.v[at], ib.v[at + 1u], ib.v[at + 2u]);
-        live = v.x != v.y && v.y != v.z && v.x != v.z;
+        for (uint k = 0u; share && k < 3u; ++k) {
+            uint h = (id[k] * 0x9E3779B1u) >> 23u;
+            // 384 corners at most, so there is always a free place
+            while (true) {
+                const uint was = atomicCompSwap(sFirst[h], 0u, corners[k] + 1u);
+                if (was == 0u) break;
+                if (sId[was - 1u] == id[k]) {
+                    corners[k] = was - 1u;
+                    break;
+                }
+                h = (h + 1u) & 511u;
+            }
+        }
+        if (sMirrored) corners = corners.xzy;
+        sTriangle[t] = corners.x | corners.y << 9u | corners.z << 18u;
     }
-
-    // inclusive scan of the live flags
-    sScan[t] = live ? 1u : 0u;
-    barrier();
-    for (uint off = 1u; off < 128u; off <<= 1u) {
-        uint x = sScan[t];
-        if (t >= off) x += sScan[t - off];
-        barrier();
-        sScan[t] = x;
-        barrier();
-    }
-    const uint total = sScan[127];
-    const uint rank = sScan[t] - (live ? 1u : 0u);
-
-    if (t == 0u) sBase = total > 0u ? atomicAdd(counters.triCount[bucket], total) : 0u;
     barrier();
 
-    if (live) {
-        const uint slot = sBase + rank;
-        if (slot < params.limits.y) tris[bucket * params.limits.y + slot] = uvec4(e.x, v.x, v.y, v.z);
-        else atomicAdd(counters.overflowTriangles, 1u);
+    // two triangles to a thread, three words; the second of the last pair may be there to fill it: a point, which draws nothing
+    const uint pair = t * 2u;
+    const uint slot = chunkFirst[place / kChunkClusters][bucket] + entryStart(entry) + pair;
+    if (pair < triangles && slot < params.triFirst[bucket] + params.triCap[bucket]) {
+        const uint cluster = clusterIndex(place, 0u);
+        const uint p = sTriangle[pair];
+        const uvec3 a = cluster | (uvec3(p, p >> 9u, p >> 18u) & 511u);
+        uvec3 b = a.xxx;
+        if (pair + 1u < triangles) {
+            const uint q = sTriangle[pair + 1u];
+            b = cluster | (uvec3(q, q >> 9u, q >> 18u) & 511u);
+        }
+        const uint word = slot / 2u * 3u;
+        indices[word] = a.x | a.y << 16u;
+        indices[word + 1u] = a.z | b.x << 16u;
+        indices[word + 2u] = b.y | b.z << 16u;
     }
 }

@@ -1683,8 +1683,8 @@ namespace threepp {
                               g.count,
                               static_cast<uint32_t>(cmdStride));
         }
-        // Virtualized geometry: one indirect draw per cull-mode bucket over the triangle list the cluster passes wrote,
-        // on the sibling pipeline whose vertex stage pulls from it (CLUSTER_MODE). Same render pass, layout, descriptor
+        // Virtualized geometry: one indirect draw call per cull-mode bucket over the triangle list the cluster passes wrote,
+        // on the sibling pipeline whose vertex stage reads their other lists (CLUSTER_MODE). Same render pass, layout, descriptor
         // set and fragment stage as above. Before the decals: they blend over a receiver that is already in the buffers
         // (drawn after them, a decal passed the depth test against an empty buffer and was then overwritten).
         if (drawClusters) recordClusterDraws(cb, useMsaa, part.clusters == RasterPart::Second);

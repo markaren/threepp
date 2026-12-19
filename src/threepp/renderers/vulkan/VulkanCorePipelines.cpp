@@ -1437,8 +1437,8 @@ void VulkanRenderer::Impl::createRasterGbufPipeline() {
             gpciInd.pStages           = stagesInd;
             gpciInd.pVertexInputState = &viInd;
 
-            // Virtualized geometry: the same vertex shader compiled with CLUSTER_MODE: the draw is a compacted triangle
-            // list (ClusterPass), and from the triangle on the shader is the one above.
+            // Virtualized geometry: the same vertex shader compiled with CLUSTER_MODE: the draw's indices are a compacted
+            // triangle list (ClusterPass), and from the vertex id on the shader is the one above.
             VkShaderModule vertClusterModule = createShaderModule(ctx->device(), kGbufferIndirectClusterVertSpv, sizeof(kGbufferIndirectClusterVertSpv), "vkCreateShaderModule(gbuffer_indirect.vert CLUSTER_MODE)");
             VkPipelineShaderStageCreateInfo stagesCluster[2] = {stagesInd[0], stagesInd[1]};
             stagesCluster[0].module = vertClusterModule;
