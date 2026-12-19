@@ -4,10 +4,12 @@
 // by one of several paths: a check of the recorded nodes, a replay of the walk,
 // an edit of the entry slots, or a rebuild. Each edit below is made on a settled
 // scene, alone and together with a mesh or a line added in the same frame (which
-// sends the frame down the other paths), and what the camera then sees is
-// compared with what the same renderer makes of the scene after it has drawn
-// another one and come back: the G-buffer for the raster side and, where the
-// device traces rays, a grid of lidar beams for the acceleration structure.
+// sends the frame down the other paths), and what the camera then sees, on the
+// first frame and once settled, is compared with what a second renderer makes of
+// the scene, which it has not seen before: the G-buffer for the raster side and,
+// where the device traces rays, a grid of lidar beams for the acceleration
+// structure. Longer runs then make random edits to one scene of every kind of
+// object.
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -42,6 +44,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <limits>
+#include <map>
 #include <memory>
 #include <random>
 #include <string>
@@ -51,7 +55,7 @@ using namespace threepp;
 
 namespace {
 
-    constexpr int kW = 96, kH = 96;
+    constexpr int kW = 192, kH = 192;
     constexpr int kRays = 48;// lidar beams along each axis of the view
 
     // `inverted` swaps the dark and light cells: as different a map as there is
@@ -91,6 +95,7 @@ namespace {
         std::shared_ptr<GrassMesh> grass;
         std::shared_ptr<ParticleField> field;
         std::shared_ptr<DataTexture> tetNodes;
+        std::shared_ptr<Object3D> hidden;// drawn, then hidden, before the edit
         std::shared_ptr<MeshStandardMaterial> material = paint(0xff4020);
         std::shared_ptr<BufferGeometry> geometry = PlaneGeometry::create(1.6f, 1.6f, 2, 2);
 
@@ -105,14 +110,30 @@ namespace {
             group->add(subject);
         }
 
+        // `g`, every vertex on bone 0.
+        static std::shared_ptr<BufferGeometry> boned(std::shared_ptr<BufferGeometry> g) {
+            const int n = g->getAttribute<float>("position")->count();
+            std::vector<float> indices(n * 4, 0.f), weights(n * 4, 0.f);
+            for (int i = 0; i < n; ++i) weights[i * 4] = 1.f;
+            g->setAttribute("skinIndex", FloatBufferAttribute::create(std::move(indices), 4));
+            g->setAttribute("skinWeight", FloatBufferAttribute::create(std::move(weights), 4));
+            return g;
+        }
+
+        // `g` with one morph target, itself at 0.4 times its size.
+        static std::shared_ptr<BufferGeometry> morphing(std::shared_ptr<BufferGeometry> g) {
+            auto* p = g->getAttribute<float>("position");
+            std::vector<float> target;
+            for (int i = 0; i < p->count(); ++i)
+                target.insert(target.end(), {p->getX(i) * 0.4f, p->getY(i) * 0.4f, 0.f});
+            g->getOrCreateMorphAttribute("position")->emplace_back(FloatBufferAttribute::create(std::move(target), 3));
+            return g;
+        }
+
         // The subject as a SkinnedMesh that follows one bone.
         void addSkinned(bool bound = true) {
             geometry->translate(-1.f, 0.f, 0.f);
-            const int n = geometry->getAttribute<float>("position")->count();
-            std::vector<float> indices(n * 4, 0.f), weights(n * 4, 0.f);
-            for (int i = 0; i < n; ++i) weights[i * 4] = 1.f;
-            geometry->setAttribute("skinIndex", FloatBufferAttribute::create(std::move(indices), 4));
-            geometry->setAttribute("skinWeight", FloatBufferAttribute::create(std::move(weights), 4));
+            boned(geometry);
             skinned = SkinnedMesh::create(geometry, material);
             group->add(skinned);
             bone = Bone::create();
@@ -226,12 +247,7 @@ namespace {
         }
 
         void addMorphed() {
-            auto* p = geometry->getAttribute<float>("position");
-            std::vector<float> target;
-            for (int i = 0; i < p->count(); ++i)
-                target.insert(target.end(), {p->getX(i) * 0.4f, p->getY(i) * 0.4f, 0.f});
-            geometry->getOrCreateMorphAttribute("position")->emplace_back(
-                    FloatBufferAttribute::create(std::move(target), 3));
+            morphing(geometry);
             addSubject();
             subject->morphTargetInfluences() = {0.f};
         }
@@ -256,6 +272,16 @@ namespace {
     };
 
     std::shared_ptr<BufferGeometry> smaller() { return PlaneGeometry::create(0.7f, 0.7f); }
+
+    // A mesh with a displacement map, behind the camera: no slot path takes it,
+    // so the frame it comes in is built anew.
+    void addRelief(Stage& s) {
+        auto m = paint(0x808080);
+        m->displacementMap = checker(2, 0);
+        auto relief = Mesh::create(PlaneGeometry::create(1.f, 1.f, 2, 2), m);
+        relief->position.z = 50.f;
+        s.scene->add(relief);
+    }
 
     std::vector<Edit> edits() {
         const auto plain = [](Stage& s) { s.addSubject(); };
@@ -407,6 +433,61 @@ namespace {
             s.geometry = smaller();
             s.addSkinned();
         });
+        add("skinned mesh shown", [](Stage& s) { s.addSkinned(); s.skinned->visible = false; },
+            [](Stage& s) { s.skinned->visible = true; });
+        add("bone moved while hidden, then shown", [](Stage& s) { s.addSkinned(); s.hidden = s.skinned; }, [](Stage& s) {
+            s.bone->position.y = 0.8f;
+            s.skinned->visible = true;
+        });
+        add("skinned mesh moved without its bone", skinned, [](Stage& s) {
+            s.skinned->position.y = 0.8f;// drawn where it was
+            s.witness->position.y = 0.2f;
+        });
+        add("skinned mesh reparented", skinned, [](Stage& s) {
+            auto g = Group::create();
+            g->position.y = 0.8f;
+            s.scene->add(g);
+            g->add(s.skinned);
+            s.bone->position.y = 0.4f;
+        });
+        add("bone moved, a displaced mesh added", skinned, [](Stage& s) {
+            s.bone->position.y = 0.8f;
+            addRelief(s);
+        });
+        add("morph weight, a displaced mesh added", morphed, [](Stage& s) {
+            s.subject->morphTargetInfluences()[0] = 1.f;
+            addRelief(s);
+        });
+        add("morphed mesh reparented", morphed, [](Stage& s) {
+            auto g = Group::create();
+            g->position.y = 0.8f;
+            s.scene->add(g);
+            g->add(s.subject);
+        });
+        add("skinned positions edited", skinned, [](Stage& s) {
+            auto* p = s.geometry->getAttribute<float>("position");
+            for (int i = 0; i < p->count(); ++i) p->setXY(i, -1.f + (p->getX(i) + 1.f) * 0.5f, p->getY(i) * 0.5f);
+            p->needsUpdate();
+            s.geometry->computeBoundingSphere();
+        });
+        add("draw range, a displaced mesh added", plain, [](Stage& s) {
+            s.geometry->setDrawRange(0, 6);
+            addRelief(s);
+        });
+        add("skinned draw range", skinned, [](Stage& s) { s.geometry->setDrawRange(0, 6); });
+        add("morphed draw range", morphed, [](Stage& s) { s.geometry->setDrawRange(0, 6); });
+        add("skinned vertex count changed", skinned, [](Stage& s) {
+            s.geometry->copy(*Stage::boned(PlaneGeometry::create(0.7f, 0.7f, 3, 3)));
+        });
+        add("morphed vertex count changed", morphed, [](Stage& s) {
+            s.geometry->copy(*Stage::morphing(PlaneGeometry::create(0.7f, 0.7f, 3, 3)));
+        });
+        add("morphed positions edited", morphed, [](Stage& s) {
+            auto* p = s.geometry->getAttribute<float>("position");
+            for (int i = 0; i < p->count(); ++i) p->setXY(i, p->getX(i) * 0.5f, p->getY(i) * 0.5f);
+            p->needsUpdate();
+            s.geometry->computeBoundingSphere();
+        });
         add("skeleton bound later", [](Stage& s) { s.addSkinned(false); }, [](Stage& s) {
             s.bind();
             s.bone->position.y = 0.8f;
@@ -477,6 +558,48 @@ namespace {
             s.material->wireframe = false;
             s.material->needsUpdate();
         });
+        add("instanced wireframe off", [](Stage& s) {
+            s.material->wireframe = true;
+            s.addInstances(6, 6);
+        }, [](Stage& s) { s.material->wireframe = false; });
+        // The instances' geometry drawn solid by the witness: its record serves both.
+        add("instanced wireframe off, the geometry solid elsewhere", [](Stage& s) {
+            s.material->wireframe = true;
+            s.addInstances(6, 6);
+            s.witness->setGeometry(s.instances->geometry());
+        }, [](Stage& s) { s.material->wireframe = false; });
+        add("wireframe off, the geometry solid elsewhere", [](Stage& s) {
+            s.material->wireframe = true;
+            s.addSubject();
+            s.witness->setGeometry(s.geometry);
+        }, [](Stage& s) { s.material->wireframe = false; });
+        // A mesh of the same material added in the frame that changes it, ahead
+        // of the subject in the walk.
+        const auto last = [](Stage& s) {
+            s.addSubject();
+            s.scene->add(s.subject);
+        };
+        const auto another = [](Stage& s) {
+            auto m = Mesh::create(smaller(), s.material);
+            m->position.set(0.5f, 1.2f, 0.f);
+            s.group->add(m);
+        };
+        add("wireframe off, another of the material added", [last](Stage& s) {
+            s.material->wireframe = true;
+            last(s);
+        }, [another](Stage& s) {
+            s.material->wireframe = false;
+            another(s);
+        });
+        add("map swapped, another of the material added", [last](Stage& s) {
+            s.material->map = checker(2, 20);
+            last(s);
+        }, [another](Stage& s) {
+            s.material->map = checker(1, 20);
+            s.material->needsUpdate();
+            another(s);
+        });
+        add("instanced wireframe on", [](Stage& s) { s.addInstances(6, 6); }, [](Stage& s) { s.material->wireframe = true; });
         add("sensor-only layer", plain, [](Stage& s) { s.subject->layers.set(VulkanRenderer::kSensorOnlyLayer); });
         // A deformer changing layer is not taken by the delta, which leaves
         // it to the compare of the fingerprints.
@@ -572,6 +695,46 @@ namespace {
         add("shared displacement, one removed", [pair](Stage& s) { pair(s, true); }, [](Stage& s) {
             s.material->displacementScale = 1.2f;
             s.subject->removeFromParent();
+        });
+        // The subject displaces the geometry; the twin only shares it.
+        const auto lender = [](Stage& s) {
+            s.geometry = PlaneGeometry::create(1.1f, 1.1f, 8, 8);
+            s.material->displacementMap = checker(2, 0);
+            s.material->displacementScale = 1.2f;
+            s.addSubject();
+            auto twin = Mesh::create(s.geometry, paint(0x20ff60));
+            twin->position.set(0.5f, 0.9f, 0.f);
+            s.group->add(twin);
+        };
+        add("displacing mesh removed, sharer stays", lender, [](Stage& s) { s.subject->removeFromParent(); });
+        add("displacing mesh's material replaced, sharer stays", lender,
+            [](Stage& s) { s.subject->setMaterial(paint(0x2060ff)); });
+        add("displacing mesh's geometry replaced, sharer stays", lender,
+            [](Stage& s) { s.subject->setGeometry(smaller()); });
+        const auto joins = [](Stage& s) {
+            auto m = Mesh::create(s.geometry, paint(0x2060ff));
+            m->position.set(0.5f, -1.f, 0.f);
+            s.scene->add(m);
+        };
+        add("plain mesh joins a displaced geometry", lender, joins);
+        add("plain mesh on a geometry no longer displaced", [lender](Stage& s) {
+            lender(s);
+            s.group->children.back()->removeFromParent();
+            s.hidden = s.subject;
+        }, [joins](Stage& s) {
+            s.subject->removeFromParent();
+            joins(s);
+        });
+        add("displacement map removed, sharer stays", lender, [](Stage& s) {
+            s.material->displacementMap = nullptr;
+            s.material->needsUpdate();
+        });
+        add("one of two displacing removed, the other's material replaced", [pair](Stage& s) {
+            pair(s, true);
+            s.material->displacementScale = 1.2f;
+        }, [](Stage& s) {
+            s.group->children.back()->removeFromParent();
+            s.subject->setMaterial(paint(0x20ff60));
         });
         add("displacement added, other shown", [](Stage& s) {
             s.geometry = PlaneGeometry::create(1.6f, 1.6f, 8, 8);
@@ -669,6 +832,16 @@ namespace {
         add("grass material replaced", grassy, [](Stage& s) { s.grass->setMaterial(paint(0x20ff60)); });
         const auto tet = [](Stage& s) { s.addTet(); };
         add("tet nodes moved", tet, [](Stage& s) { s.moveTet(0.2f, 0.9f); });
+        add("tet nodes moved, a displaced mesh added", tet, [](Stage& s) {
+            s.moveTet(0.2f, 0.9f);
+            addRelief(s);
+        });
+        add("tet nodes moved, reparented", tet, [](Stage& s) {
+            s.moveTet(0.2f, 0.9f);
+            auto g = Group::create();
+            s.scene->add(g);
+            g->add(s.subject);
+        });
         add("tet added", plain, [](Stage& s) {
             s.subject->removeFromParent();
             s.geometry = smaller();
@@ -696,6 +869,7 @@ namespace {
             s.subject->removeFromParent();
             s.subject = old;
         });
+        add("tet draw range", tet, [](Stage& s) { s.geometry->setDrawRange(0, 6); });
         add("tet material replaced", tet, [](Stage& s) {
             auto m = paint(0x20ff60);
             m->tetSkinning = true;
@@ -751,44 +925,40 @@ namespace {
         return (h & 0x8000) != 0 ? -v : v;
     }
 
-    // `tolerance` scales the depth and normal thresholds: 1 to find the edges,
-    // more to compare two pictures, since one pixel's step on a steep displaced
-    // face changes both by about that much and the camera jitters.
-    bool samePixel(const Shot& a, int i, const Shot& b, int j, float tolerance = 1.f) {
+    bool samePixel(const Shot& a, const Shot& b, int i) {
         float za, zb;
         std::memcpy(&za, a.depth.data() + i * 4, 4);
-        std::memcpy(&zb, b.depth.data() + j * 4, 4);
-        if (std::abs(za - zb) > 0.01f * tolerance * std::max(std::abs(za), std::abs(zb))) return false;
+        std::memcpy(&zb, b.depth.data() + i * 4, 4);
+        if (std::abs(za - zb) > 0.01f * std::max(std::abs(za), std::abs(zb))) return false;
         for (int c = 0; c < 4; ++c) {
-            if (std::abs(int(a.albedo[i * 4 + c]) - int(b.albedo[j * 4 + c])) > 6) return false;
-            if (za > 0.f && std::abs(half(&a.normal[i * 8 + c * 2]) - half(&b.normal[j * 8 + c * 2])) > 0.05f * tolerance)
-                return false;
+            if (std::abs(int(a.albedo[i * 4 + c]) - int(b.albedo[i * 4 + c])) > 6) return false;
+            if (za > 0.f && std::abs(half(&a.normal[i * 8 + c * 2]) - half(&b.normal[i * 8 + c * 2])) > 0.05f) return false;
         }
         return true;
     }
 
-    // On a silhouette or a seam of the picture: the camera jitters from frame
-    // to frame, so such a pixel may fall on either side.
-    bool onEdge(const Shot& s, int x, int y) {
-        const int i = y * kW + x;
-        return (x > 0 && !samePixel(s, i, s, i - 1)) || (x + 1 < kW && !samePixel(s, i, s, i + 1)) ||
-               (y > 0 && !samePixel(s, i, s, i - kW)) || (y + 1 < kH && !samePixel(s, i, s, i + kW));
-    }
-
-    // The share of pixels, edges aside, at which the two pictures differ.
+    // The share of pixels at which the two pictures differ.
     float differ(const Shot& a, const Shot& b) {
         int count = 0;
-        for (int y = 0; y < kH; ++y)
-            for (int x = 0; x < kW; ++x) {
-                const int i = y * kW + x;
-                if (!samePixel(a, i, b, i, 2.5f) && !(onEdge(a, x, y) || onEdge(b, x, y))) ++count;
-            }
+        for (int i = 0; i < kW * kH; ++i) count += samePixel(a, b, i) ? 0 : 1;
         return static_cast<float>(count) / (kW * kH);
     }
 
-    bool sameRay(const LidarReturn& a, const LidarReturn& b) {
-        return a.hitInstanceId == b.hitInstanceId && (a.returnNo > 0) == (b.returnNo > 0) &&
-               std::abs(a.distance - b.distance) <= 0.01f;
+    int hits(const Shot& s) {
+        return static_cast<int>(std::count_if(s.rays.begin(), s.rays.end(), [](const LidarReturn& r) { return r.returnNo > 0; }));
+    }
+
+    // Each renderer numbers the meshes in its own order, and a mesh new to the
+    // frame has no number yet (0): for every id in `a`, the one `b` has for
+    // most of the beams that met it.
+    std::map<int, int> counterparts(const Shot& a, const Shot& b) {
+        std::map<int, std::map<int, int>> votes;
+        for (size_t i = 0; i < a.rays.size(); ++i)
+            if (a.rays[i].returnNo > 0 && b.rays[i].returnNo > 0) ++votes[a.rays[i].hitInstanceId][b.rays[i].hitInstanceId];
+        std::map<int, int> out;
+        for (const auto& [id, to] : votes)
+            out[id] = std::max_element(to.begin(), to.end(), [](const auto& l, const auto& r) { return l.second < r.second; })->first;
+        return out;
     }
 
     // A beam whose neighbour met something else: the two scans' range noise or
@@ -803,34 +973,41 @@ namespace {
                (y + 1 < kRays && differs(i + kRays));
     }
 
-    // The share of beams, edges aside, that met something else.
-    float differRays(const Shot& a, const Shot& b) {
-        if (a.rays.empty() || b.rays.empty()) return 0.f;// no ray tracing
+    // The share of beams, edges aside, that met something else than in `anew`.
+    float differRays(const Shot& shot, const Shot& anew) {
+        if (shot.rays.empty() || anew.rays.empty()) return 0.f;// no ray tracing
+        auto name = counterparts(anew, shot);
+        const auto same = [&](const LidarReturn& l, const LidarReturn& r) {
+            if ((l.returnNo > 0) != (r.returnNo > 0)) return false;
+            return l.returnNo == 0 || (l.hitInstanceId == name[r.hitInstanceId] && std::abs(l.distance - r.distance) <= 0.01f);
+        };
         int count = 0;
         for (int y = 0; y < kRays; ++y)
             for (int x = 0; x < kRays; ++x) {
                 const int i = y * kRays + x;
-                if (!sameRay(a.rays[i], b.rays[i]) && !(onRayEdge(a, x, y) || onRayEdge(b, x, y))) ++count;
+                if (!same(shot.rays[i], anew.rays[i]) && !(onRayEdge(shot, x, y) || onRayEdge(anew, x, y))) ++count;
             }
         return static_cast<float>(count) / (kRays * kRays);
     }
 
     struct Bench {
         vktest::HeadlessVulkan gpu = vktest::openHeadlessVulkan("VulkanSceneSync_test", kW, kH);
-        PerspectiveCamera camera{60.f, 1.f, 0.1f, 100.f};
+        std::shared_ptr<PerspectiveCamera> camera = PerspectiveCamera::create(60.f, 1.f, 0.1f, 100.f);
         std::shared_ptr<Scene> elsewhere = Scene::create();
 
         Bench() {
-            if (gpu) vktest::pinNativeOutput(*gpu.renderer);
-            camera.position.z = 4.f;
+            camera->position.z = 4.f;
+            if (!gpu) return;
+            vktest::pinNativeOutput(*gpu.renderer);
+            gpu.renderer->setViewTaa(0, false);// no jitter: two pictures of one scene are the same
         }
 
         void frames(Scene& scene, int n) {
-            for (int i = 0; i < n; ++i) gpu.canvas->animateOnce([&] { gpu.renderer->render(scene, camera); });
+            for (int i = 0; i < n; ++i) gpu.canvas->animateOnce([&] { gpu.renderer->render(scene, *camera); });
         }
 
-        Shot shot(Scene& scene) {
-            frames(scene, 3);
+        Shot shot(Scene& scene, int settle = 3) {
+            frames(scene, settle);
             std::vector<VulkanRenderer::AOVReadback> aovs;
             REQUIRE(gpu.renderer->readGBufferAOVs({VulkanRenderer::GBufferAOV::Depth,
                                                    VulkanRenderer::GBufferAOV::Albedo,
@@ -844,12 +1021,12 @@ namespace {
             }
             REQUIRE(s.depth.size() == size_t(kW) * kH * 4);
             if (!gpu.renderer->rayTracingSupported()) return s;
-            const float half = std::tan(0.5f * camera.fov * math::DEG2RAD);
+            const float half = std::tan(0.5f * camera->fov * math::DEG2RAD);
             std::vector<LidarBeam> beams;
             for (int y = 0; y < kRays; ++y)
                 for (int x = 0; x < kRays; ++x) {
                     Vector3 d(half * ((2.f * x + 1.f) / kRays - 1.f), half * (1.f - (2.f * y + 1.f) / kRays), -1.f);
-                    beams.push_back({camera.position, d.normalize()});
+                    beams.push_back({camera->position, d.normalize()});
                 }
             LidarParams params;
             params.detectorThreshold = 0.f;// every surface hit counts
@@ -866,8 +1043,8 @@ namespace {
 
 TEST_CASE("Vulkan: an edit is drawn as a new walk of the scene draws it") {
 
-    Bench bench;
-    if (!bench.gpu) SKIP("no Vulkan device");
+    Bench bench, other;
+    if (!bench.gpu || !other.gpu) SKIP("no Vulkan device");
 
     const char* only = std::getenv("SCENESYNC_ONLY");// a part of an edit's name
     for (const Edit& edit : edits()) {
@@ -883,6 +1060,10 @@ TEST_CASE("Vulkan: an edit is drawn as a new walk of the scene draws it") {
             stage.witness->rotation.set(0.5f, 0.6f, 0.f);
             stage.scene->add(stage.witness);
             edit.setup(stage);
+            if (stage.hidden) {
+                bench.frames(*stage.scene, 3);
+                stage.hidden->visible = false;
+            }
 
             const Shot before = bench.shot(*stage.scene);
             const auto stats = bench.gpu.renderer->tlasStats();
@@ -898,167 +1079,32 @@ TEST_CASE("Vulkan: an edit is drawn as a new walk of the scene draws it") {
                 g->setAttribute("position", FloatBufferAttribute::create(std::vector<float>{0, 0, 50, 1, 0, 50}, 3));
                 stage.scene->add(Line::create(g, LineBasicMaterial::create()));
             }
-            const Shot edited = bench.shot(*stage.scene);
+            const Shot first = bench.shot(*stage.scene, 1);
+            const Shot settled = bench.shot(*stage.scene);
             const auto after = bench.gpu.renderer->tlasStats();
+            const Shot anew = other.shot(*stage.scene);
 
-            bench.frames(*bench.elsewhere, 2);
-            const Shot anew = bench.shot(*stage.scene);
-
-            const float wrong = differ(edited, anew);
             const float changed = differ(before, anew);
-            // A scan that meets nothing would agree with any other.
-            if (bench.gpu.renderer->rayTracingSupported())
-                CHECK(std::count_if(anew.rays.begin(), anew.rays.end(),
-                                    [](const LidarReturn& r) { return r.returnNo > 0; }) > 20);
-            const float wrongRays = differRays(edited, anew);
-            const float raysChanged = differRays(before, anew);
-            std::printf("%-32s%-8s changed %5.1f %%  wrong %5.2f %%  rays %5.2f %% of %5.1f %%  rebuild %d slot %d delta %d flat %d\n",
-                        edit.name, company, changed * 100.f, wrong * 100.f, wrongRays * 100.f, raysChanged * 100.f,
+            const float wrong = differ(settled, anew), wrongRays = differRays(settled, anew);
+            const float late = differ(first, anew), lateRays = differRays(first, anew);
+            std::printf("%-32s%-8s changed %5.1f %%  wrong %5.2f %%, rays %5.2f %%  first frame %5.2f %%, rays %5.2f %%  "
+                        "rebuild %d slot %d delta %d flat %d\n",
+                        edit.name, company, changed * 100.f, wrong * 100.f, wrongRays * 100.f, late * 100.f, lateRays * 100.f,
                         int(after.structuralRebuilds - stats.structuralRebuilds), int(after.slotEdits - stats.slotEdits),
                         int(after.slotDeltas - stats.slotDeltas), int(after.flatChecks - stats.flatChecks));
             // An edit that shows nothing proves nothing about how it is drawn.
             CHECK(changed > 0.01f);
             CHECK(wrong < 0.001f);
             CHECK(wrongRays < 0.001f);
+            CHECK(late < 0.001f);
+            CHECK(lateRays < 0.001f);
+            if (!bench.gpu.renderer->rayTracingSupported()) continue;
+            // A scan that meets nothing would agree with any other, and every
+            // mesh it meets has an id by now.
+            CHECK(hits(anew) > 20);
+            CHECK(std::none_of(settled.rays.begin(), settled.rays.end(),
+                               [](const LidarReturn& r) { return r.returnNo > 0 && r.hitInstanceId == 0; }));
         }
-    }
-}
-
-// Many edits to one long-lived scene, a few at a time between pictures: what a
-// single edit leaves behind in the slots, the tables and the caches.
-TEST_CASE("Vulkan: a long run of edits is drawn as a new walk of the scene draws it") {
-
-    Bench bench;
-    if (!bench.gpu) SKIP("no Vulkan device");
-
-    auto scene = Scene::create();
-    scene->background = Color(0x000000);
-    auto group = Group::create();
-    scene->add(group);
-
-    const unsigned seed = GENERATE(20261219u, 1u, 2u, 3u, 4u, 5u);
-    std::mt19937 rng(seed);
-    const auto upTo = [&](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
-    const auto at = [&](int i) { return Vector3(-1.6f + 0.8f * static_cast<float>(i % 5), 1.6f - 0.8f * static_cast<float>(i / 5), 0.f); };
-
-    std::vector<std::shared_ptr<BufferGeometry>> geometries{PlaneGeometry::create(0.6f, 0.6f),
-                                                            PlaneGeometry::create(0.4f, 0.4f),
-                                                            BoxGeometry::create(0.4f, 0.4f, 0.4f)};
-    std::vector<std::shared_ptr<MeshStandardMaterial>> materials{paint(0xff4020), paint(0x20ff60), paint(0x2060ff),
-                                                                 paint(0xffffff)};
-    materials[3]->map = checker(2, 20);
-    materials.push_back(paint(0xffff40));// drawn displaced
-    materials[4]->displacementMap = checker(2, 0);
-    materials[4]->displacementScale = 0.3f;
-    // A line in the scene, or one added in a frame, takes the full walk.
-    auto lineGeometry = BufferGeometry::create();
-    lineGeometry->setAttribute("position", FloatBufferAttribute::create(std::vector<float>{0, 0, 50, 1, 0, 50}, 3));
-    auto line = Line::create(lineGeometry, LineBasicMaterial::create());
-    std::vector<std::shared_ptr<Mesh>> cells(25);
-    auto instances = InstancedMesh::create(PlaneGeometry::create(0.2f, 0.2f), materials[1], 16);
-    for (int i = 0; i < 16; ++i) {
-        Matrix4 m;
-        m.makeTranslation(-1.6f + 0.21f * static_cast<float>(i), -2.f, 0.f);
-        instances->setMatrixAt(i, m);
-    }
-    instances->setCount(4);
-    scene->add(instances);
-
-    // A displaced mesh has a geometry to itself. One that two transforms share
-    // is tessellated for one of them (the last noted), which a new walk may
-    // choose otherwise.
-    const auto geometryFor = [&](int material) -> std::shared_ptr<BufferGeometry> {
-        if (material == 4) return PlaneGeometry::create(0.6f, 0.6f, 4, 4);
-        return geometries[static_cast<size_t>(upTo(3))];
-    };
-
-    std::string log;
-    bench.frames(*scene, 3);
-
-    for (int step = 0; step < 240; ++step) {
-        const int edits = 1 + upTo(4);
-        log = "seed " + std::to_string(seed) + " step " + std::to_string(step) + ":";
-        for (int k = 0; k < edits; ++k) {
-            const int i = upTo(25);
-            const int op = upTo(16);
-            auto& m = cells[static_cast<size_t>(i)];
-            log += " " + std::to_string(op) + "@" + std::to_string(i);
-            if (!m) {
-                const int mi = upTo(5);
-                m = Mesh::create(geometryFor(mi), materials[static_cast<size_t>(mi)]);
-                m->position.copy(at(i));
-                (upTo(2) ? static_cast<Object3D&>(*group) : *scene).add(m);
-                continue;
-            }
-            switch (op) {
-                case 0: m->removeFromParent(); m.reset(); break;
-                case 1: m->visible = !m->visible; break;
-                case 2:
-                    if (m->material() != materials[4]) m->setGeometry(geometries[static_cast<size_t>(upTo(3))]);
-                    break;
-                case 3: {
-                    const int mi = upTo(5);
-                    m->setMaterial(materials[static_cast<size_t>(mi)]);
-                    m->setGeometry(geometryFor(mi));
-                    break;
-                }
-                case 4: m->position.z = 0.1f * static_cast<float>(upTo(8)); break;
-                case 5: instances->setCount(static_cast<size_t>(upTo(17))); break;
-                case 6: group->visible = !group->visible; break;
-                case 7: {
-                    // a geometry of its own, freed with the mesh
-                    if (m->material() != materials[4])
-                        m->setGeometry(PlaneGeometry::create(0.3f + 0.05f * static_cast<float>(upTo(8)), 0.5f));
-                    break;
-                }
-                case 8: materials[upTo(4)]->visible = !materials[0]->visible; break;
-                case 9: {
-                    auto& mat = materials[upTo(4)];
-                    mat->map = mat->map ? nullptr : checker(2, static_cast<unsigned char>(20 + upTo(100)));
-                    mat->needsUpdate();
-                    break;
-                }
-                case 10: materials[upTo(4)]->color = Color(static_cast<unsigned int>(rng() & 0xffffff)); break;
-                case 11:
-                    if (line->parent) line->removeFromParent();
-                    else scene->add(line);
-                    break;
-                case 12: {
-                    materials[4]->displacementScale = 0.1f * static_cast<float>(1 + upTo(6));
-                    if (upTo(2)) materials[4]->needsUpdate();
-                    break;
-                }
-                case 13: {
-                    materials[4]->displacementMap = materials[4]->displacementMap ? nullptr : checker(2, 0);
-                    materials[4]->needsUpdate();
-                    break;
-                }
-                case 14: {
-                    auto& g = geometries[static_cast<size_t>(upTo(2))];
-                    auto* p = g->getAttribute<float>("position");
-                    const float f = upTo(2) ? 1.1f : 0.9f;
-                    for (int v = 0; v < p->count(); ++v) p->setXY(v, p->getX(v) * f, p->getY(v) * f);
-                    p->needsUpdate();
-                    g->computeBoundingSphere();
-                    break;
-                }
-                default: group->position.y = 0.1f * static_cast<float>(upTo(5)); break;
-            }
-        }
-        // No picture after some steps, so that edits also land on unsettled ones.
-        bench.frames(*scene, 1);
-        if (step % 3 != 2) continue;
-
-        const Shot edited = bench.shot(*scene);
-        bench.frames(*bench.elsewhere, 2);
-        const Shot anew = bench.shot(*scene);
-        const float wrong = differ(edited, anew);
-        const float wrongRays = differRays(edited, anew);
-        if (wrong >= 0.001f || wrongRays >= 0.001f)
-            std::printf("%s wrong %.2f %%, rays %.2f %%\n", log.c_str(), wrong * 100.f, wrongRays * 100.f);
-        INFO(log);
-        REQUIRE(wrong < 0.001f);
-        REQUIRE(wrongRays < 0.001f);
     }
 }
 
@@ -1091,6 +1137,43 @@ TEST_CASE("Vulkan: editing a mesh that shares a displaced geometry does not rebu
     rebuildsOfAnEdit(0x2060ff);// the first may still settle the shared record
     CHECK(rebuildsOfAnEdit(0xff4020) == 0u);
     CHECK(rebuildsOfAnEdit(0xffffff) == 0u);
+}
+
+// A vertex count that changes on an otherwise quiet frame: one rebuild, and a
+// mesh moving beside it keeps its motion vectors through it.
+TEST_CASE("Vulkan: a changed vertex count rebuilds once and keeps the motion of the rest") {
+
+    Bench bench;
+    if (!bench.gpu) SKIP("no Vulkan device");
+
+    Stage stage;
+    stage.addSubject();
+    auto mover = Mesh::create(BoxGeometry::create(1.f, 1.f, 1.f), paint(0xffffff));
+    mover->position.x = 0.8f;
+    stage.scene->add(mover);
+
+    // The largest motion vector in the picture after the mover's next step.
+    const auto step = [&] {
+        mover->position.x += 0.02f;
+        bench.frames(*stage.scene, 1);
+        std::vector<VulkanRenderer::AOVReadback> aovs;
+        REQUIRE(bench.gpu.renderer->readGBufferAOVs({VulkanRenderer::GBufferAOV::Motion}, aovs));
+        const auto& data = aovs.at(0).data;
+        const size_t texel = data.size() / (size_t(kW) * kH);
+        float most = 0.f;
+        for (size_t i = 0; i < data.size(); i += texel) most = std::max(most, std::abs(half(data.data() + i)));
+        return most;
+    };
+    for (int i = 0; i < 4; ++i) step();
+    const float moving = step();
+    CHECK(moving > 0.f);
+
+    const auto before = bench.gpu.renderer->tlasStats().structuralRebuilds;
+    stage.geometry->copy(*PlaneGeometry::create(1.2f, 1.2f, 5, 5));
+    CHECK(std::abs(step() - moving) < 0.1f * moving);
+    CHECK(std::abs(step() - moving) < 0.1f * moving);
+    step();
+    CHECK(bench.gpu.renderer->tlasStats().structuralRebuilds - before == 1u);
 }
 
 namespace {
@@ -1136,13 +1219,14 @@ namespace {
         std::function<void(Lines&)> edit;
     };
 
-    // The frame's green pixels: where the lines and points are.
-    std::vector<bool> greenOf(Bench& bench) {
+    // The frame's green pixels, of at least that much: where the lines and the
+    // points are.
+    std::vector<bool> greenOf(Bench& bench, int least = 100) {
         const std::vector<unsigned char> rgb = bench.gpu.renderer->readRGBPixels();
         REQUIRE(rgb.size() == size_t(kW) * kH * 3);
         std::vector<bool> out(size_t(kW) * kH);
         for (size_t i = 0; i < out.size(); ++i)
-            out[i] = rgb[i * 3 + 1] > 100 && rgb[i * 3] < rgb[i * 3 + 1] / 2 && rgb[i * 3 + 2] < rgb[i * 3 + 1] / 2;
+            out[i] = rgb[i * 3 + 1] > least && rgb[i * 3] < rgb[i * 3 + 1] / 2 && rgb[i * 3 + 2] < rgb[i * 3 + 1] / 2;
         return out;
     }
 
@@ -1327,3 +1411,319 @@ TEST_CASE("Vulkan: a long run of line edits is drawn as a new walk of the scene 
     CHECK(drawn > 40);// a run that never showed a line proves nothing
 }
 
+
+namespace {
+
+    // One object of any kind in a cell of the picture, for the run below.
+    struct Thing {
+        enum Kind { Plain, Displaced, Skinned, Morphed, Instanced, Grass, Tet, Field, LineKind, PointsKind, Kinds };
+        Kind kind = Plain;
+        std::shared_ptr<Object3D> node;
+        std::shared_ptr<Bone> bone;
+        std::unique_ptr<Stage> stage;// the Tet's and the Field's
+        Mesh* mesh = nullptr;        // null: a line or points
+    };
+
+    std::shared_ptr<BufferGeometry> plate(float size, int cells = 1) { return PlaneGeometry::create(size, size, cells, cells); }
+
+}// namespace
+
+// Every kind of object in one scene, edited a few at a time, in a renderer that
+// is never sent elsewhere, against a second one that walks the scene anew each
+// time: what hundreds of edits leave behind, and what the kinds do to each other.
+// The second is itself made anew now and then, to forget what it keeps per mesh.
+TEST_CASE("Vulkan: a long run of edits to every kind of object is drawn as a new walk draws it") {
+
+    Bench bench;
+    if (!bench.gpu) SKIP("no Vulkan device");
+    std::unique_ptr<Bench> other;
+
+    const char* chosen = std::getenv("SCENESYNC_SEED");
+    const unsigned seed = chosen ? static_cast<unsigned>(std::atoi(chosen)) : GENERATE(1u, 2u, 3u, 4u);
+    std::mt19937 rng(seed);
+    const auto upTo = [&](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+
+    auto scene = Scene::create();
+    scene->background = Color(0x000000);
+    scene->add(bench.camera);
+    // Two groups in the scene, one inside another, and one held by the camera.
+    std::vector<std::shared_ptr<Group>> groups;
+    for (int i = 0; i < 4; ++i) groups.push_back(Group::create());
+    scene->add(groups[0]);
+    scene->add(groups[1]);
+    groups[0]->add(groups[2]);
+    bench.camera->add(groups[3]);
+    groups[3]->position.z = -4.f;
+
+    std::vector<std::shared_ptr<Material>> materials;
+    std::vector<std::shared_ptr<MeshStandardMaterial>> solid;
+    for (const unsigned c : {0xff4020u, 0x20ff60u, 0x2060ffu, 0xffffffu, 0xffff40u}) {
+        solid.push_back(paint(c));
+        materials.push_back(solid.back());
+    }
+    solid[3]->map = checker(2, 20);
+    solid[4]->side = Side::Double;
+    auto glass = MeshBasicMaterial::create();// drawn over the picture
+    glass->color = Color(0x00ff00);
+    glass->transparent = true;
+    glass->opacity = 0.9f;
+    materials.push_back(glass);
+    auto frame = paint(0x00ff00);
+    frame->wireframe = true;
+    materials.push_back(frame);
+    auto relief = paint(0xffffff);
+    relief->displacementMap = checker(2, 0);
+    relief->displacementScale = 0.3f;
+    auto green = LineBasicMaterial::create();
+    green->color = Color(0x00ff00);
+    auto dots = PointsMaterial::create();
+    dots->color = Color(0x00ff00);
+
+    std::vector<std::shared_ptr<BufferGeometry>> shared{plate(0.6f), plate(0.4f), BoxGeometry::create(0.4f, 0.4f, 0.4f)};
+
+    std::vector<Thing> cells(25);
+    // Each cell at a depth of its own: of two meshes in one plane, the order
+    // they are drawn in decides which is seen.
+    const auto at = [&](int i) {
+        return Vector3(-1.6f + 0.8f * static_cast<float>(i % 5), 1.6f - 0.8f * static_cast<float>(i / 5), 0.0031f * static_cast<float>(i));
+    };
+    const auto anyGroup = [&]() -> Object3D& {
+        const int g = upTo(5);
+        return g == 4 ? static_cast<Object3D&>(*scene) : *groups[static_cast<size_t>(g)];
+    };
+    const auto has = [&](Thing::Kind k) {
+        return std::any_of(cells.begin(), cells.end(), [&](const Thing& t) { return t.node && t.kind == k; });
+    };
+    const auto remove = [](Thing& t) {
+        t.node->removeFromParent();
+        if (t.bone) t.bone->removeFromParent();
+        t = Thing{};
+    };
+    const auto make = [&](int i) {
+        Thing t;
+        t.kind = static_cast<Thing::Kind>(upTo(Thing::Kinds));
+        if ((t.kind == Thing::Tet || t.kind == Thing::Field) && has(t.kind)) t.kind = Thing::Plain;
+        const auto any = materials[static_cast<size_t>(upTo(static_cast<int>(materials.size())))];
+        switch (t.kind) {
+            case Thing::Displaced: t.node = Mesh::create(plate(0.6f, 4), relief); break;
+            case Thing::Skinned: {
+                auto m = SkinnedMesh::create(Stage::boned(plate(0.5f, 2)), any);
+                t.bone = Bone::create();
+                t.bone->position.copy(at(i));
+                scene->add(t.bone);
+                m->bind(Skeleton::create({t.bone}, {Matrix4()}), Matrix4());
+                t.node = m;
+                break;
+            }
+            case Thing::Morphed: {
+                auto m = Mesh::create(Stage::morphing(plate(0.5f, 2)), any);
+                m->morphTargetInfluences() = {0.f};
+                t.node = m;
+                break;
+            }
+            case Thing::Instanced: {
+                auto m = InstancedMesh::create(upTo(2) ? shared[1] : plate(0.15f), any, 16);
+                Matrix4 x;
+                for (int k = 0; k < 16; ++k) {
+                    x.makeScale(0.3f, 0.3f, 1.f);
+                    x.setPosition(-0.24f + 0.16f * static_cast<float>(k % 4), -0.24f + 0.16f * static_cast<float>(k / 4), 0.f);
+                    m->setMatrixAt(k, x);
+                }
+                m->setCount(upTo(17));
+                t.node = m;
+                break;
+            }
+            case Thing::Grass: {
+                auto g = Stage::blades(2.4f);
+                g->scale(0.2f, 0.2f, 0.2f);
+                g->translate(0.2f, 0.f, 0.f);
+                auto m = GrassMesh::create(g, solid[4]);
+                m->params.windStrength = 0.f;
+                t.node = m;
+                break;
+            }
+            case Thing::Tet:
+                t.stage = std::make_unique<Stage>();
+                t.stage->addTet();
+                t.node = t.stage->subject;
+                for (size_t n = 0; n < 4; ++n) t.stage->tetNodes->image().data<float>()[n * 4 + 2] -= 1.f;
+                break;
+            case Thing::Field:
+                t.stage = std::make_unique<Stage>();
+                t.stage->addField();
+                t.node = t.stage->field;
+                break;
+            case Thing::LineKind: t.node = Line::create(rowOf(0.f), green); t.node->scale.x = 0.2f; break;
+            case Thing::PointsKind: t.node = Points::create(rowOf(0.f, 4), dots); t.node->scale.x = 0.2f; break;
+            default: t.node = Mesh::create(upTo(2) ? shared[static_cast<size_t>(upTo(3))] : plate(0.5f), any); break;
+        }
+        t.mesh = dynamic_cast<Mesh*>(t.node.get());
+        if (t.kind != Thing::Tet && t.kind != Thing::Field && t.kind != Thing::Skinned) t.node->position.copy(at(i));
+        if (upTo(6) == 0) t.node->visible = false;
+        if (upTo(6) == 0) t.node->resident = true;
+        (t.kind == Thing::Field || t.kind == Thing::Skinned ? static_cast<Object3D&>(*scene) : anyGroup()).add(t.node);
+        return t;
+    };
+
+    const auto opaqueOne = [&] { return solid[static_cast<size_t>(upTo(5))]; };
+    const auto edit = [&](Thing& t, int op) {
+        Mesh* m = t.mesh;
+        switch (op) {
+            case 0:
+            case 1: remove(t); break;
+            case 2:
+            case 3: t.node->visible = !t.node->visible; break;
+            case 4: t.node->position.z += 0.1f * static_cast<float>(upTo(5) - 2); break;
+            case 5:
+                if (t.kind != Thing::Field && t.kind != Thing::Skinned) anyGroup().add(t.node);
+                break;
+            case 6: t.node->layers.set(upTo(2) ? VulkanRenderer::kSensorOnlyLayer : 0); break;
+            case 7:// a material of any sort
+                if (m && (t.kind == Thing::Plain || t.kind == Thing::Skinned || t.kind == Thing::Morphed || t.kind == Thing::Instanced))
+                    m->setMaterial(materials[static_cast<size_t>(upTo(static_cast<int>(materials.size())))]);
+                break;
+            case 8:// its own sort of geometry
+                if (t.kind == Thing::Plain) m->setGeometry(upTo(2) ? shared[static_cast<size_t>(upTo(3))] : plate(0.3f));
+                else if (t.kind == Thing::Displaced) m->setGeometry(plate(0.5f, 3 + upTo(3)));
+                else if (t.kind == Thing::Skinned) m->setGeometry(Stage::boned(plate(0.4f, 1 + upTo(3))));
+                else if (t.kind == Thing::Morphed) m->setGeometry(Stage::morphing(plate(0.4f, 1 + upTo(3))));
+                else if (t.kind == Thing::Instanced) m->setGeometry(plate(0.4f));
+                else if (t.kind == Thing::LineKind) dynamic_cast<Line&>(*t.node).setGeometry(rowOf(0.1f, 2 + upTo(3)));
+                break;
+            case 9:// its own sort of motion
+                if (t.bone) t.bone->position.y += upTo(2) ? 0.1f : -0.1f;
+                else if (t.kind == Thing::Morphed) m->morphTargetInfluences()[0] = 0.25f * static_cast<float>(upTo(5));
+                else if (t.kind == Thing::Instanced) static_cast<InstancedMesh&>(*m).setCount(static_cast<size_t>(upTo(17)));
+                else if (t.kind == Thing::Tet) t.stage->moveTet(upTo(2) ? 0.1f : -0.1f, 0.f);
+                else if (t.kind == Thing::Field) t.stage->submitField(0.1f * static_cast<float>(upTo(4)));
+                break;
+            case 10:
+                if (t.kind == Thing::Instanced) {
+                    auto& inst = static_cast<InstancedMesh&>(*m);
+                    Matrix4 x;
+                    x.makeScale(0.5f, 0.2f, 1.f);
+                    x.setPosition(0.f, 0.1f * static_cast<float>(upTo(4)), 0.1f);
+                    inst.setMatrixAt(upTo(16), x);
+                    inst.instanceMatrix()->needsUpdate();
+                } else if (t.kind == Thing::Field) dynamic_cast<ParticleField&>(*t.node).setLiveCount(static_cast<std::uint32_t>(upTo(6)));
+                break;
+            case 11: t.node->resident = !t.node->resident; break;
+            case 12:// its vertices
+                if (m && t.kind != Thing::Grass && t.kind != Thing::Field) {
+                    auto* p = m->geometry()->getAttribute<float>("position");
+                    const float f = p->getX(0) * p->getX(0) < 0.04f ? 1.1f : 0.9f;
+                    for (int v = 0; v < p->count(); ++v) p->setXY(v, p->getX(v) * f, p->getY(v) * f);
+                    p->needsUpdate();
+                    m->geometry()->computeBoundingSphere();
+                }
+                break;
+            case 13:// another number of them
+                if (t.kind == Thing::Plain || t.kind == Thing::Displaced) m->geometry()->copy(*plate(0.45f, 1 + upTo(4)));
+                else if (t.kind == Thing::Skinned) m->geometry()->copy(*Stage::boned(plate(0.45f, 1 + upTo(4))));
+                else if (t.kind == Thing::Morphed) m->geometry()->copy(*Stage::morphing(plate(0.45f, 1 + upTo(4))));
+                break;
+            case 14:// a plain mesh displaced, or a displaced one plain
+                if (t.kind == Thing::Plain) {
+                    m->setGeometry(plate(0.6f, 4));
+                    m->setMaterial(relief);
+                    t.kind = Thing::Displaced;
+                } else if (t.kind == Thing::Displaced) {
+                    m->setMaterial(opaqueOne());
+                    t.kind = Thing::Plain;
+                }
+                break;
+            case 15:// half of it drawn, or all
+                if (m && t.kind != Thing::Grass && t.kind != Thing::Field) {
+                    auto& range = m->geometry()->drawRange;
+                    m->geometry()->setDrawRange(0, range.count == 3 ? std::numeric_limits<int>::max() / 2 : 3);
+                }
+                break;
+            default: break;
+        }
+    };
+    const auto editAll = [&](int op) {
+        switch (op) {
+            case 0: groups[static_cast<size_t>(upTo(4))]->visible = upTo(3) != 0; break;
+            case 1: groups[static_cast<size_t>(upTo(3))]->position.y = 0.05f * static_cast<float>(upTo(4)); break;
+            case 2: materials[static_cast<size_t>(upTo(7))]->visible = upTo(3) != 0; break;
+            case 3: solid[static_cast<size_t>(upTo(5))]->color = Color(static_cast<unsigned int>(rng() & 0xffffff)); break;
+            case 4: {
+                auto& mat = *solid[static_cast<size_t>(upTo(5))];
+                mat.map = mat.map ? nullptr : checker(2, static_cast<unsigned char>(20 + upTo(100)), upTo(2) != 0);
+                mat.needsUpdate();
+                break;
+            }
+            case 5: relief->displacementScale = 0.1f * static_cast<float>(1 + upTo(5)); break;
+            case 6:
+                relief->displacementMap = relief->displacementMap ? nullptr : checker(2, 0);
+                relief->needsUpdate();
+                break;
+            case 7: glass->transparent = !glass->transparent; break;
+            case 8: frame->wireframe = !frame->wireframe; break;
+            case 9: green->visible = !green->visible; break;
+            case 10: {
+                auto& mat = *solid[static_cast<size_t>(upTo(5))];
+                mat.side = mat.side == Side::Double ? Side::Front : Side::Double;
+                mat.needsUpdate();
+                break;
+            }
+            case 11:// what the view culls changes
+                bench.camera->position.set(0.5f * static_cast<float>(upTo(5) - 2), 0.5f * static_cast<float>(upTo(5) - 2), 2.f + static_cast<float>(upTo(4)));
+                break;
+            default: {
+                auto& g = groups[static_cast<size_t>(upTo(2))];
+                if (g->parent) g->removeFromParent();
+                else scene->add(g);
+                break;
+            }
+        }
+    };
+
+    std::string log;
+    int mostSeen = 0;
+    bench.frames(*scene, 3);
+
+    for (int step = 0; step < 150; ++step) {
+        const int edits = 1 + upTo(4);
+        log = "seed " + std::to_string(seed) + " step " + std::to_string(step) + ":";
+        for (int k = 0; k < edits; ++k) {
+            if (upTo(4) == 0) {
+                const int op = upTo(13);
+                log += " all" + std::to_string(op);
+                editAll(op);
+                continue;
+            }
+            const int i = upTo(25);
+            auto& t = cells[static_cast<size_t>(i)];
+            if (!t.node) {
+                t = make(i);
+                log += " new" + std::to_string(t.kind) + "@" + std::to_string(i);
+            } else {
+                const int op = upTo(16);
+                log += " " + std::to_string(op) + "@" + std::to_string(i) + "k" + std::to_string(t.kind);
+                edit(t, op);
+            }
+        }
+        const Shot edited = bench.shot(*scene, 1);
+        // Above the green light a green mesh throws on the others.
+        const auto over = greenOf(bench, 160);
+        if (step % 50 == 0) {
+            other = std::make_unique<Bench>();
+            other->camera = bench.camera;
+        }
+        other->frames(*other->elsewhere, 2);
+        const Shot anew = other->shot(*scene);
+        const auto overAnew = greenOf(*other, 160);
+        mostSeen = std::max(mostSeen, hits(anew));
+
+        const float wrong = differ(edited, anew);
+        const float wrongRays = differRays(edited, anew);
+        const int wrongOver = apart(over, overAnew);
+        INFO(log);
+        INFO("picture " << wrong * 100.f << " %, rays " << wrongRays * 100.f << " %, drawn over it " << wrongOver << " px");
+        REQUIRE(wrong < 0.001f);
+        REQUIRE(wrongRays < 0.002f);
+        REQUIRE(wrongOver <= 12);
+    }
+    if (bench.gpu.renderer->rayTracingSupported()) CHECK(mostSeen > 50);
+}
