@@ -2629,7 +2629,7 @@ void VulkanRenderer::Impl::fingerprintEntries(SceneBuildFrame& sb) {
                         fp = p;
                         fp.matrix = en.worldMatrix;
                         fp.overlay = en.isOverlay;
-                        fp.deform = en.deformClass();
+                        fp.classBits = en.classBits();
                         fastPath = true;
                     }
                 }
@@ -2657,7 +2657,7 @@ void VulkanRenderer::Impl::fingerprintEntries(SceneBuildFrame& sb) {
                     fp.tex           = d.tex;
                     fp.instanceIndex = en.instanceIndex;
                     fp.overlay       = en.isOverlay;
-                    fp.deform        = en.deformClass();
+                    fp.classBits     = en.classBits();
                     fp.matrix        = en.worldMatrix;
                     fp.pbr           = d.pbr;
                 }
@@ -2982,7 +2982,7 @@ void VulkanRenderer::Impl::compareFingerprints(SceneBuildFrame& sb) {
                     // instance set changed, so a refit would MODE_UPDATE with
                     // a different instance count than the last build (spec
                     // violation → corrupt TLAS → traversal hang). Rebuild.
-                    a.overlay != b.overlay || a.tex != b.tex || a.deform != b.deform) {
+                    a.overlay != b.overlay || a.tex != b.tex || a.classBits != b.classBits) {
                     structuralSame = false;
                     break;
                 }

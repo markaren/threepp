@@ -111,10 +111,13 @@ namespace threepp::vulkan::impl {
         // (resolveBlasForEntry, recordRasterGbufPass, TLAS refit, bone /
         // displaced / morph dirty-detection) read these flags instead of
         // casting every frame.
-        // Which vertex records the entry is drawn and traced from, as bits.
-        uint8_t deformClass() const {
+        // What the structural compare reads of the entry's kind, as bits: which
+        // vertex records it is drawn and traced from, and which views and rays
+        // see it.
+        uint8_t classBits() const {
             return static_cast<uint8_t>((isSkinned ? 1u : 0u) | (isDisplaced ? 2u : 0u) | (isGrass ? 4u : 0u) |
-                                        (isMorphed ? 8u : 0u) | (isTet ? 16u : 0u));
+                                        (isMorphed ? 8u : 0u) | (isTet ? 16u : 0u) | (sensorOnly ? 32u : 0u) |
+                                        (camAttached ? 64u : 0u));
         }
         bool     isSkinned   = false;
         bool     isDisplaced = false;

@@ -478,6 +478,16 @@ namespace {
             s.material->needsUpdate();
         });
         add("sensor-only layer", plain, [](Stage& s) { s.subject->layers.set(VulkanRenderer::kSensorOnlyLayer); });
+        // A deformer changing layer is not taken by the delta, which leaves
+        // it to the compare of the fingerprints.
+        add("sensor-only layer, morphed", [](Stage& s) { s.addMorphed(); },
+            [](Stage& s) { s.subject->layers.set(VulkanRenderer::kSensorOnlyLayer); });
+        add("sensor-only layer, skinned", [](Stage& s) { s.addSkinned(); },
+            [](Stage& s) { s.skinned->layers.set(VulkanRenderer::kSensorOnlyLayer); });
+        add("back from the sensor-only layer, tet", [](Stage& s) {
+            s.addTet();
+            s.subject->layers.set(VulkanRenderer::kSensorOnlyLayer);
+        }, [](Stage& s) { s.subject->layers.set(0); });
         add("alpha test", [](Stage& s) {
             auto tex = checker(2, 20);
             auto& data = tex->image().data<unsigned char>();

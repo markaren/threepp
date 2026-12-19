@@ -933,9 +933,9 @@ namespace threepp::vulkan::impl {
         // is invalid (VUID-vkCmdBuildAccelerationStructuresKHR) and corrupts
         // traversal — observed as a ray-query hang → 2 s TDR → device lost.
         bool overlay = false;
-        // MeshEntry::deformClass(). A change (bones bound to a SkinnedMesh)
-        // needs the records only the structural build makes.
-        uint8_t deform = 0;
+        // MeshEntry::classBits(). A change (bones bound to a SkinnedMesh, a
+        // move to the sensor-only layer) takes the structural build.
+        uint8_t classBits = 0;
         unsigned int matVersion = 0;// Material::version() — bumped by needsUpdate(),
                                     // KHR_animation_pointer, etc. Lets us skip the
                                     // 8 texture-of dynamic_casts + materialFromMesh

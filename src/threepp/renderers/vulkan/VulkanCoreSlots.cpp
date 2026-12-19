@@ -264,7 +264,7 @@ VulkanRenderer::Impl::SlotMeshData VulkanRenderer::Impl::slotMeshDataOf(const Me
             if (slotRecordOf(proto)) r.md = buildMaterialDesc(m);
             // The fingerprint the full path's slow branch derives.
             r.fp = slotFingerprintOf(m);
-            r.fp.deform = proto.deformClass();
+            r.fp.classBits = proto.classBits();
             r.stableId = stableIdIfAssigned(m);
             return r;
         }
