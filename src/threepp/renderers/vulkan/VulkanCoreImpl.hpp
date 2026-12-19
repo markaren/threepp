@@ -1358,7 +1358,12 @@ namespace threepp {
         // Post-fence, after the draw build: the pass's runs, the view's numbers, this slot's descriptors.
         void prepareClusterPass(uint32_t frame, Camera& camera);
         // Inside the G-buffer render pass: the cluster draws (bucket by bucket).
-        void recordClusterDraws(VkCommandBuffer cb, bool useMsaa);
+        void recordClusterDraws(VkCommandBuffer cb, bool useMsaa, bool second);
+        // The primary's G-buffer can be drawn in two passes with the depth pyramid built between them: the pyramid and the
+        // render passes are there, and the frame is no split-screen pane.
+        [[nodiscard]] bool twoPhaseRasterReady() const;
+        // The primary's camera as the G-buffer is drawn with it this frame, for the pyramid built from its depth.
+        [[nodiscard]] vulkan::ClusterPass::HizView pyramidCamera() const;
         void waitForHierarchies();
 
         void advanceHeadlessClock();
@@ -3049,10 +3054,19 @@ namespace threepp {
         // meshes' cluster draws (they have no command for the phases to
         // filter): phase A, so the HiZ holds the terrain and the buildings
         // the rest is tested against.
+        // What one of a frame's G-buffer passes draws. The whole of it is one pass; with the depth pyramid built in the
+        // middle (recordGbufferRaster) it is two, and the blend decals go last in the second: they blend over receivers
+        // that either of the two may have drawn.
+        struct RasterPart {
+            bool     clear     = true;
+            VkBuffer commands  = VK_NULL_HANDLE;// the meshes' commands (null: none)
+            VkBuffer decals[2] = {};            // where the blend decals' commands are (null: none)
+            bool     particles = true;
+            enum Clusters { None, First, Second } clusters = First;
+        };
         void recordRasterGbufPassInternal(VkCommandBuffer cb, uint32_t frame,
                                           VkRenderPass renderPass, VkFramebuffer fb,
-                                          bool useMsaa, VkBuffer indirectBuffer,
-                                          bool clear, bool particles = true, bool clusters = true);
+                                          bool useMsaa, const RasterPart& part);
 
         // Lazily create the debug_resolve compute pipeline + descriptor set.
         void createDebugResolvePipeline();

@@ -1,0 +1,112 @@
+// cluster_recheck.comp — virtualized geometry, the second phase's cull: the clusters cluster_cull.comp set aside.
+//
+// Those were in view and wanted, but hidden by the depth the LAST frame left. That depth is a guess (the camera moves, and
+// so do things), so once the first phase is in the G-buffer and the pyramid is built anew from it, every one of them is
+// tested again, against THIS frame's depth with this frame's camera. What is not hidden is appended to the visible list
+// behind the first phase's clusters, and the second pass draws it (cluster_args / expand / finalize with phase 1). So a
+// wrong guess costs a second draw, never a hole.
+//
+// One thread per cluster set aside, 64 to a workgroup, as a 32768-wide grid (cluster_args.comp).
+
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference2 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(local_size_x = 64) in;
+
+#include "cluster_hiz.glsl"
+
+// The structs are cluster_cull.comp's.
+struct ClusterHeader {
+    vec4  sphere;
+    vec4  lodSphere;
+    vec4  parentSphere;
+    float lodError;
+    float parentError;
+    uint  firstTriangle;
+    uint  countAndLevel;
+};
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer HeaderBuf { ClusterHeader h[]; };
+
+struct ClusterRun {
+    uint64_t clusterAddr;
+    uint64_t indexAddr;
+    uint     recordFirst;
+    uint     count;
+    uint     clusterCount;
+    uint     workBase;
+    uint     bucket;
+    vec4     bounds;
+};
+
+struct DrawInfo {
+    mat4     model;
+    uint64_t posAddr;
+    uint64_t nrmAddr;
+    uint64_t uvAddr;
+    uint64_t prevPosAddr;
+    uint64_t indexAddr;
+    uint64_t colorAddr;
+    uint64_t uv2Addr;
+    uint     instanceCustomIndex;
+    uint     flags;
+    uint     indexed;
+    float    polygonOffset;
+    uint     stableId;
+    uint     packedAttrs;
+};
+
+layout(set = 0, binding = 0, scalar) readonly buffer Runs { ClusterRun runs[]; };
+layout(set = 0, binding = 1, scalar) readonly buffer Draws { DrawInfo draws[]; };
+layout(set = 0, binding = 2, scalar) buffer Counters {
+    uint visible;
+    uint triCount[3];
+    uint overflowClusters;
+    uint overflowTriangles;
+    uint setAside;
+    uint visibleFirst;
+} counters;
+layout(set = 0, binding = 3, scalar) writeonly buffer Visible { uvec4 visibleList[]; };
+layout(set = 0, binding = 4, scalar) readonly buffer Params {
+    vec4    planes[6];
+    vec4    eyeK;
+    vec4    lod;
+    uvec4   limits;// x: capacity of the visible list, w: of the list of those set aside
+    HizView hiz[2];// the last frame's, this frame's
+} params;
+layout(set = 0, binding = 5, scalar) readonly buffer SetAside { uvec4 asideList[]; };
+layout(set = 0, binding = 6) uniform sampler2D pyramid;
+
+shared uint sCount;
+shared uint sBase;
+
+void main() {
+    const uint lane = gl_LocalInvocationID.x;
+    if (lane == 0u) sCount = 0u;
+    barrier();
+
+    const uint idx = (gl_WorkGroupID.y * 32768u + gl_WorkGroupID.x) * 64u + lane;
+    bool  keep  = false;
+    uvec4 entry = uvec4(0u);
+    if (idx < min(counters.setAside, params.limits.w)) {
+        entry = asideList[idx];// record, first triangle, count | bucket | run, cluster
+        const vec4  sphere = HeaderBuf(runs[entry.z >> 10u].clusterAddr).h[entry.w].sphere;
+        const mat4  M      = draws[entry.x].model;
+        const float s      = sqrt(max(dot(M[0].xyz, M[0].xyz), max(dot(M[1].xyz, M[1].xyz), dot(M[2].xyz, M[2].xyz))));
+        keep = !clusterHidden(pyramid, params.hiz[1], (M * vec4(sphere.xyz, 1.0)).xyz, sphere.w * s, draws[entry.x].polygonOffset);
+    }
+
+    uint rank = 0u;
+    if (keep) rank = atomicAdd(sCount, 1u);
+    barrier();
+    if (lane == 0u) sBase = sCount > 0u ? atomicAdd(counters.visible, sCount) : 0u;
+    barrier();
+    if (keep) {
+        const uint slot = sBase + rank;
+        if (slot < params.limits.x) visibleList[slot] = entry;
+        else atomicAdd(counters.overflowClusters, 1u);
+    }
+}

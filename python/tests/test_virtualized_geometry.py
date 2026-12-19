@@ -210,6 +210,84 @@ def test_with_occlusion_culling_the_clusters_draw_and_the_picture_is_the_same(re
     assert psnr(plain["rgb"], culled["rgb"]) > 40.0
 
 
+def hall_scene(count=40):
+    """Rows of finely cut spheres on a floor, and a wall. At an error of 0 the clusters in view are more than the 8192 from
+    which the pass leaves out the hidden ones."""
+    scene = lit_scene()
+    mat = tp.MeshStandardMaterial()
+    mat.color = 0xc08040
+    spheres = tp.InstancedMesh(tp.SphereGeometry(1.0, 320, 160), mat, count)
+    for i in range(count):
+        m = tp.Matrix4()
+        m.set_position((i % 10 - 4.5) * 2.2, 0.0, -2.2 * (i // 10))
+        spheres.set_matrix_at(i, m)
+    scene.add(spheres)
+    floor = tp.Mesh(tp.PlaneGeometry(60, 60, 120, 120), tp.MeshStandardMaterial())
+    floor.rotation.x = -math.pi / 2
+    floor.position.y = -1.0
+    scene.add(floor)
+    wall = tp.Mesh(tp.BoxGeometry(60, 30, 0.2), tp.MeshStandardMaterial())
+    wall.position.set(100.0, 0.0, 2.5)
+    scene.add(wall)
+    return scene, wall
+
+
+def test_hidden_clusters_are_not_drawn(renderer):
+    r = renderer
+    scene, wall = hall_scene()
+    cam = camera(9.0)
+    r.virtualized_geometry = True
+    r.virtualized_error_px = 0.0
+    ready(r, scene, cam)
+    frames(r, scene, cam, 4)
+    open_hall = dict(r.virtualized_stats)
+    wall.position.x = 0.0
+    frames(r, scene, cam, 6)
+    walled = dict(r.virtualized_stats)
+    r.virtualized_error_px = 1.0
+    # the far halves of the spheres and the rows behind the first
+    assert open_hall["clusters_hidden"] > 2000, open_hall
+    # a wall in front of all of them
+    assert walled["triangles_drawn"] < open_hall["triangles_drawn"] // 20, (walled, open_hall)
+    assert walled["clusters_hidden"] > open_hall["clusters_visible"], (walled, open_hall)
+
+
+def test_what_comes_out_from_behind_something_is_drawn_at_once(renderer):
+    """The first phase goes by the last frame's depth, and here that is wrong on most frames: the wall jumps in and out of
+    the way and the camera cuts between two places. Every frame's G-buffer is the one the meshes' own triangles give."""
+    r = renderer
+    scene, wall = hall_scene()
+    places = [camera(9.0), camera(9.0)]
+    places[1].position.set(-12.0, 2.0, -6.0)
+    places[1].look_at(0.0, 0.0, -8.0)
+    r.virtualized_geometry = True
+    r.virtualized_error_px = 0.0  # level 0: the standard picture, bit for bit
+    ready(r, scene, places[0])
+    frames(r, scene, places[0], 4)
+
+    def play(virtualized):
+        r.virtualized_geometry = virtualized
+        r.reset_temporal_history()  # the same sub-pixel jitter, frame for frame, in both
+        shots, hidden = [], 0
+        for k in range(12):
+            wall.position.x = 0.0 if k % 2 else 100.0
+            out = r.read_aovs_typed(scene, places[(k // 3) % 2], ["depth", "normals", "instance_ids"])
+            shots.append({name: np.asarray(v).copy() for name, v in out.items()})
+            hidden = max(hidden, r.virtualized_stats["clusters_hidden"])
+        return shots, hidden
+
+    try:
+        cut, hidden = play(True)
+        standard, _ = play(False)
+    finally:
+        r.virtualized_geometry = True
+        r.virtualized_error_px = 1.0
+    assert hidden > 0  # clusters were set aside, so the frames below say something
+    for k, (a, b) in enumerate(zip(cut, standard)):
+        for name in a:
+            assert np.array_equal(a[name], b[name]), (k, name)
+
+
 def relief(x, z):
     """A quarter of a metre of gentle relief, wavelengths of 6 to 16 m."""
     return 0.25 * (np.sin(x * 2.0 * math.pi / 12.0) * np.cos(z * 2.0 * math.pi / 15.6)

@@ -940,15 +940,18 @@ void VulkanRenderer::Impl::ensureHybridResources() {
                 }
             }
 
-            // Occlusion culling's farthest pyramid: only allocated while the
-            // feature is on (its image is the feature's whole VRAM cost).
+            // Occlusion culling's farthest pyramid: only allocated while
+            // something tests against it, which is occlusion culling or
+            // virtualized geometry's clusters (its image is the whole VRAM
+            // cost), and kept in step from then on.
             // This runs before every frame's raster and inherits the resize/
             // MSAA-toggle idle waits, so extent + sample-count changes and a
             // mid-run setOcclusionCulling(true) all land here. Under MSAA
             // the mip-0 source is the RAW MS depth attachment (the resolved
             // depth doesn't exist until gbuf_resolve, which runs AFTER the
             // two-phase raster).
-            if (!view().secondary && occlHiz_ && occlusionCullingEnabled_ &&
+            if (!view().secondary && occlHiz_ &&
+                (occlusionCullingEnabled_ || vgeoTwoPhase_ || occlHiz_->valid()) &&
                 view().rasterGbufs[0].depth.view != VK_NULL_HANDLE) {
                 // Primary only — occlHiz_ is shared; resizing it to a
                 // secondary's extent (and re-pointing it at that view's depth)

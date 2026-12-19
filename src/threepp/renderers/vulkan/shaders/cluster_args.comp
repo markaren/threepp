@@ -1,6 +1,7 @@
 // cluster_args.comp — virtualized geometry, step 2 (one thread): the visible-cluster count the cull left becomes
 // cluster_expand.comp's indirect dispatch, one workgroup per visible cluster, as a 32768-wide grid (a device may
-// allow only 65535 workgroups in one dimension).
+// allow only 65535 workgroups in one dimension). So does the count of the clusters set aside, for cluster_recheck.comp.
+// In the second phase (phase 1) the dispatch is over what the recheck appended, behind the first phase's clusters.
 //
 // Then cluster_finalize.comp (after the expansion) turns the triangle counts into the three draw commands.
 
@@ -14,21 +15,33 @@ layout(set = 0, binding = 0, scalar) buffer Counters {
     uint triCount[3];
     uint overflowClusters;
     uint overflowTriangles;
-    uint pad0;
-    uint pad1;
+    uint setAside;
+    uint visibleFirst;
     uvec4 expandArgs;   // VkDispatchIndirectCommand at byte 32
     uvec4 draws[3];     // VkDrawIndirectCommand at bytes 48, 64, 80
+    uvec4 recheckArgs;  // VkDispatchIndirectCommand at byte 96
 } counters;
 layout(set = 0, binding = 1, scalar) readonly buffer Params {
     vec4 planes[6];
     vec4 eyeK;
     vec4 lod;
-    uvec4 limits;       // x: visible list capacity
+    uvec4 limits;       // x: visible list capacity, w: that of the list of clusters set aside
 } params;
+
+layout(push_constant, scalar) uniform Pc { uint phase; } pc;
+
+uvec4 grid(uint groups) {
+    const uint width = 32768u;
+    return uvec4(min(groups, width), max((groups + width - 1u) / width, 1u), 1u, 0u);// 0 groups: none
+}
 
 void main() {
     const uint n = min(counters.visible, params.limits.x);
-    const uint width = 32768u;
-    counters.expandArgs = uvec4(min(n, width), max((n + width - 1u) / width, 1u), 1u, 0u);
-    if (n == 0u) counters.expandArgs = uvec4(0u, 1u, 1u, 0u);
+    if (pc.phase == 0u) {
+        counters.expandArgs = grid(n);
+        counters.visibleFirst = n;
+        counters.recheckArgs = grid((min(counters.setAside, params.limits.w) + 63u) / 64u);
+    } else {
+        counters.expandArgs = grid(n - counters.visibleFirst);
+    }
 }

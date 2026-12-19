@@ -12,6 +12,9 @@
 //     whole or not at all, and the clusters kept are one cut of the hierarchy (no cracks).
 //     Level 0 has error 0 (always at or below tau), a root has +inf (always above): a hierarchy built without
 //     simplification draws every cluster in view.
+// A cluster that passes both and is hidden by the depth the LAST frame left (cluster_hiz.glsl) is set aside instead, in a
+// list of its own: the first phase draws without it, and cluster_recheck.comp tests it again against this frame's depth.
+// With no pyramid to test against (the first frame, a resize, a frame that cannot be drawn in two phases) none is.
 // Kept clusters are appended to the visible list (one global atomic per workgroup: the lanes count themselves in
 // shared memory first). The list's order depends on which workgroup finishes first, which changes nothing but at a
 // pixel where two surfaces have exactly the same depth: the triangle drawn first shows there, and that is not the
@@ -20,12 +23,15 @@
 // ClusterPass.hpp holds the C++ mirrors of the structs; their sizes are asserted there.
 
 #version 460
+#extension GL_GOOGLE_include_directive : enable
 #extension GL_EXT_scalar_block_layout : require
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 
 layout(local_size_x = 64) in;
+
+#include "cluster_hiz.glsl"
 
 // cluster::Cluster, 64 B.
 struct ClusterHeader {
@@ -51,7 +57,7 @@ struct ClusterRun {
     vec4     bounds;  // the mesh's bounding sphere in object space: centre xyz, radius
 };
 
-// gbuffer_indirect.vert's DrawInfo, 144 B (only the model matrix is read here).
+// gbuffer_indirect.vert's DrawInfo, 144 B (only the model matrix and the polygon offset are read here).
 struct DrawInfo {
     mat4     model;
     uint64_t posAddr;
@@ -69,16 +75,18 @@ struct DrawInfo {
     uint     packedAttrs;
 };
 
-// ClusterPass::Params, 144 B.
+// ClusterPass::Params, 368 B.
 struct ClusterParams {
     vec4 planes[6];// xyz normal, w constant: inside is dot(n, p) + w >= 0
     vec4 eyeK;     // xyz: the camera in world space; w: pixels covered by one world unit at distance 1
     vec4 lod;      // x: tau (pixels), y: near distance, z: 1 for an orthographic camera, w: the fraction of an object's size on
                    // screen that its tolerance may be (0 = tau alone)
-    uvec4 limits;  // x: capacity of the visible list, z: the floor of that tolerance as a fraction of tau (float bits)
+    uvec4 limits;  // x: capacity of the visible list, z: the floor of that tolerance as a fraction of tau (float bits),
+                   // w: capacity of the list of clusters set aside
+    HizView hiz[2];// the cameras of the last frame's depth pyramid and of this frame's
 };
 
-// ClusterPass::Counters, 96 B.
+// ClusterPass::Counters, 176 B (its head).
 layout(set = 0, binding = 0, scalar) readonly buffer Runs { ClusterRun runs[]; };
 layout(set = 0, binding = 1, scalar) readonly buffer Draws { DrawInfo draws[]; };
 layout(set = 0, binding = 2, scalar) buffer Counters {
@@ -86,11 +94,13 @@ layout(set = 0, binding = 2, scalar) buffer Counters {
     uint triCount[3];
     uint overflowClusters;
     uint overflowTriangles;
-    uint pad0;
-    uint pad1;
+    uint setAside;
+    uint visibleFirst;
 } counters;
 layout(set = 0, binding = 3, scalar) writeonly buffer Visible { uvec4 visibleList[]; };
 layout(set = 0, binding = 4, scalar) readonly buffer Params { ClusterParams params; };
+layout(set = 0, binding = 5, scalar) writeonly buffer SetAside { uvec4 asideList[]; };
+layout(set = 0, binding = 6) uniform sampler2D pyramid;// the last frame's, or a stand-in (params.hiz[0].depth.w 0)
 
 layout(push_constant, scalar) uniform Pc {
     uint runCount;
@@ -100,6 +110,8 @@ layout(push_constant, scalar) uniform Pc {
 
 shared uint sCount;
 shared uint sBase;
+shared uint sAsideCount;
+shared uint sAsideBase;
 shared uint sRun;
 
 void main() {
@@ -107,6 +119,7 @@ void main() {
     const uint g0 = (gl_WorkGroupID.y * pc.groupsX + gl_WorkGroupID.x) * 64u;
     if (lane == 0u) {
         sCount = 0u;
+        sAsideCount = 0u;
         // the run of the workgroup's first thread: the others nearly always lie in the same one, so they need no search
         uint lo0 = 0u, hi0 = pc.runCount;
         while (lo0 + 1u < hi0) {
@@ -119,7 +132,7 @@ void main() {
     barrier();
 
     const uint g = g0 + lane;
-    bool keep = false;
+    bool keep = false, aside = false;
     uvec4 entry = uvec4(0u);
 
     if (g < pc.totalWork) {
@@ -202,8 +215,9 @@ void main() {
                     }
                 }
                 if (parentAbove && ownBelow) {
-                    keep = true;
-                    entry = uvec4(rec, c.firstTriangle, (c.countAndLevel & 0xFFu) | (run.bucket << 8u) | (lo << 10u), 0u);
+                    aside = clusterHidden(pyramid, params.hiz[0], wc, c.sphere.w * s, draws[rec].polygonOffset);
+                    keep = !aside;
+                    entry = uvec4(rec, c.firstTriangle, (c.countAndLevel & 0xFFu) | (run.bucket << 8u) | (lo << 10u), ci);
                 }
             }
         }
@@ -211,9 +225,23 @@ void main() {
 
     uint rank = 0u;
     if (keep) rank = atomicAdd(sCount, 1u);
+    else if (aside) rank = atomicAdd(sAsideCount, 1u);
     barrier();
-    if (lane == 0u) sBase = sCount > 0u ? atomicAdd(counters.visible, sCount) : 0u;
+    if (lane == 0u) {
+        sBase = sCount > 0u ? atomicAdd(counters.visible, sCount) : 0u;
+        sAsideBase = sAsideCount > 0u ? atomicAdd(counters.setAside, sAsideCount) : 0u;
+    }
     barrier();
+    if (aside) {
+        const uint slot = sAsideBase + rank;
+        if (slot < params.limits.w) {
+            asideList[slot] = entry;
+        } else {// no room to remember it: it is drawn
+            const uint at = atomicAdd(counters.visible, 1u);
+            if (at < params.limits.x) visibleList[at] = entry;
+            else atomicAdd(counters.overflowClusters, 1u);
+        }
+    }
     if (keep) {
         const uint slot = sBase + rank;
         if (slot < params.limits.x) visibleList[slot] = entry;

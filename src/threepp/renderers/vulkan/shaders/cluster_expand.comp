@@ -7,6 +7,9 @@
 // from that list (gbuffer_indirect.vert, CLUSTER_MODE), so what the G-buffer draws is a single compacted
 // triangle list per cull-mode bucket.
 //
+// The second phase (phase 1) expands the clusters the recheck appended behind the first phase's, and its triangles go
+// behind the first phase's in the same lists.
+//
 // A triangle with a repeated vertex id has no area and is not kept. Places beyond a bucket's capacity are not
 // written and are counted in overflowTriangles (the pass raises tau for the next frame).
 
@@ -37,8 +40,8 @@ layout(set = 0, binding = 1, scalar) buffer Counters {
     uint triCount[3];
     uint overflowClusters;
     uint overflowTriangles;
-    uint pad0;
-    uint pad1;
+    uint setAside;
+    uint visibleFirst;
 } counters;
 layout(set = 0, binding = 2, scalar) readonly buffer Visible { uvec4 visibleList[]; };
 layout(set = 0, binding = 3, scalar) writeonly buffer Tris { uvec4 tris[]; };
@@ -49,12 +52,14 @@ layout(set = 0, binding = 4, scalar) readonly buffer Params {
     uvec4 limits;// x: visible list capacity, y: triangle capacity per bucket
 } params;
 
+layout(push_constant, scalar) uniform Pc { uint phase; } pc;
+
 shared uint sScan[128];
 shared uint sBase;
 
 void main() {
     const uint t = gl_LocalInvocationID.x;
-    const uint idx = gl_WorkGroupID.y * 32768u + gl_WorkGroupID.x;
+    const uint idx = gl_WorkGroupID.y * 32768u + gl_WorkGroupID.x + (pc.phase == 0u ? 0u : counters.visibleFirst);
     // uniform across the workgroup: the whole group leaves together
     if (idx >= min(counters.visible, params.limits.x)) return;
 

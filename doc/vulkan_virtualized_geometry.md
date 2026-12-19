@@ -2,7 +2,7 @@
 
 A static mesh with tens of thousands of triangles is cut into clusters of at most 128 triangles, with a
 hierarchy of simplified levels above them. The primary view then draws, every frame, the clusters in its
-frustum at the level whose error is at most about a pixel, so the triangles drawn follow the pixels and not
+frustum that nothing hides, at the level whose error is at most about a pixel, so the triangles drawn follow the pixels and not
 the triangles in the scene. A scene of 64 M unique triangles draws in about the time a scene of 1.5 M did,
 and 100 000 instances of a 1 472-triangle mesh in about 5 ms.
 
@@ -58,6 +58,28 @@ Level 0 of a hierarchy is the mesh's own triangles in cluster order, so `virtual
 exactly the mesh: the G-buffer is bit for bit the standard path's, except at pixels where two surfaces have
 exactly the same depth (the order of the triangles decides which is drawn, and the cluster path's order is
 not fixed from run to run).
+
+## Hidden clusters
+
+Where 8 192 clusters or more are in view (about a million triangles), the ones that other things hide are left out, in two
+phases:
+
+1. `cluster_cull.comp` tests each cluster it would keep against the depth the LAST frame left (a pyramid of it, each texel
+   the farthest depth under it, `cluster_hiz.glsl`), with the last frame's camera. The hidden ones are set aside in a list.
+2. The G-buffer pass draws the rest, with the other meshes, and the pyramid is built anew from that depth.
+3. `cluster_recheck.comp` tests the ones set aside again, against the new pyramid with this frame's camera. Those that are
+   not hidden after all become triangles as above, and a second G-buffer pass draws them. The blend decals come last in it.
+
+The first test is a guess, since the camera and the scene move: when it is wrong the cluster is drawn in the second pass of
+the same frame. Only the second test leaves a cluster out, and it goes by what this frame has drawn, so nothing is missing
+after a cut or behind something that moves away: the G-buffer is the one without the test, bit for bit (but for the ties
+above). A frame with no last depth to go by (the first one, a resize, a history reset) draws everything in the first phase.
+This needs no switch, and works with `gbuffer_msaa` and with `occlusion_culling`, which does the same for the other meshes
+and shares the pyramid. A split-screen pane draws in one phase. `clusters_hidden` in `virtualized_stats` counts the clusters
+left out.
+
+With fewer clusters in view the frame is drawn in one phase: the pyramid and the second pass take 0.05 ms at 1080p, and
+1 000 hidden clusters give back about 0.013 ms.
 
 ## Small objects
 
@@ -171,7 +193,7 @@ which casts one more short ray for each of them.
 | `virtualized_cache_dir` | where finished hierarchies are kept between runs (below) |
 | `virtualized_cache_limit_mb` | the most the cache directory keeps (default 4096, 0 = no limit) |
 | `wait_for_virtualization()` | block until every hierarchy being built has landed |
-| `virtualized_stats` | hierarchies built / in flight / failed / from the cache, runs drawn from clusters, hierarchy and list memory, last frames' clusters and triangles drawn, `list_overflows`, `ceiling_fallbacks`, `standard_frames`; `cluster_cull_ms` is in `frame_timings` |
+| `virtualized_stats` | hierarchies built / in flight / failed / from the cache, runs drawn from clusters, hierarchy and list memory, last frames' clusters and triangles drawn, `clusters_hidden`, `list_overflows`, `ceiling_fallbacks`, `standard_frames`; `cluster_cull_ms` is in `frame_timings` |
 | `triangle_view` | for looking at what is drawn: every triangle of the primary view in a colour of its own, lit as before; a virtualized mesh shows the cut's triangles, any other mesh its own (off by default) |
 
 The same on the C++ `VulkanRenderer` (`setVirtualizedGeometry`, `setVirtualizedErrorPx`, ...).
@@ -247,6 +269,20 @@ triangles each (12.8 M triangles in the far view of the 100 000, 23 M of the 1 0
 the spans, the ray-tracing instances) and by the lists. Hierarchies take about 0.5 s per million triangles with two
 workers (65 of them, 64.5 M triangles, in 35 s), once: afterwards they come from the cache.
 
+Hidden clusters: the same card at 1920 x 1080, built-in TAA, one `InstancedMesh` of a rock of 1 M triangles, GPU ms per frame,
+median of 150, without and with the test for them:
+
+| scene | without | with | triangles drawn |
+|---|---|---|---|
+| 400 rocks | 6.3 | 4.6 | 22.9 M -> 12.1 M |
+| 400 rocks behind a wall | 8.7 | 4.8 | 22.9 M -> 16 000 |
+| 2 500 rocks | 9.1 | 8.0 | 32.4 M -> 25.3 M |
+| 2 500 rocks behind a wall | 11.1 | 5.5 | 32.4 M -> 42 000 |
+| the wall alone | 4.4 | 4.4 | |
+
+In the third row the lists were full without the test and the error was raised to fit them; with it there is room, and the
+rocks are drawn finer.
+
 ## Memory
 
 About 25 bytes per original triangle on the device (the cluster headers, the level 0 indices, the indices of
@@ -255,7 +291,8 @@ hierarchy.
 
 And the lists, which are not small: the triangle list is sized for 8 triangles a pixel at 16 bytes each, 134 MB for
 each cull mode at 1280 x 720 and up to 537 MB at 4K, with up to three cull modes in use, and a list never shrinks;
-the visible list takes up to 2^23 x 16 bytes. Measured (`scratch_bytes`): 138 MB with 10 000 instances up to 671 MB
+the visible list takes up to 2^23 x 16 bytes, and the list of clusters set aside as much again where there is one. The depth
+pyramid is 4/3 of a 32-bit image at the render size. Measured (`scratch_bytes`): 138 MB with 10 000 instances up to 671 MB
 with a million and more; the device memory of a scene goes from 468 to 1 004 MB with 100 000 instances and from
 3 502 to 5 190 MB with 64.5 M triangles (virtualized off to on).
 
@@ -263,8 +300,8 @@ with a million and more; the device memory of a scene goes from 468 to 1 004 MB 
 
 Occlusion culling is two-phase: last frame's visible set is drawn, a depth pyramid is built from it, every other
 record is tested against it and the newly visible are drawn. The virtualized meshes have no command for it to filter;
-their clusters are drawn in the first phase, so the pyramid holds them, and the rest (the cars in a car park, the
-lamp posts) is tested against the terrain and the buildings drawn from clusters.
+their clusters go through the two phases beside it (Hidden clusters, above), so the pyramid holds those of the first, and
+the rest (the cars in a car park, the lamp posts) is tested against the terrain and the buildings drawn from clusters.
 
 Lines, sprites, wireframes, overlay meshes and particle systems are drawn against an overlay depth that is otherwise
 made by drawing the scene a second time from its commands; the virtualized meshes have none. On a frame that draws
@@ -290,7 +327,8 @@ one is said in the log (an Info from `vulkan.geometry`, with the reason).
 sheets, loose pieces, petals and round lids keeping their area, a panel and a terrain tile not held back by their borders,
 cache round trip, the cache's size limit) and `python/tests/test_virtualized_geometry.py` (the pass through the
 renderer: level 0 against the standard picture, a cut within a stated tolerance, instanced spans, moving instances,
-hiding, a mesh edited every frame and one that settles, a draw range, the cache, the shadows of small boxes on a ground
+hiding, the clusters behind a wall not drawn, and the standard G-buffer on every frame while that wall jumps in and out of
+the way and the camera cuts, a mesh edited every frame and one that settles, a draw range, the cache, the shadows of small boxes on a ground
 with some relief against the standard picture's: a lifted ray origin has them thin, an uncorrected one blotched; a
 road laid 5 cm over a terrain, both cut, which has no black patches: an origin on the pixel's own mesh's triangles has
 some hundred; the same road light over a near-black terrain, which keeps its colour where the terrain's cut shows: some

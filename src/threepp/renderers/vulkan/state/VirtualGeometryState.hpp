@@ -27,6 +27,13 @@ namespace threepp::vulkan::impl {
         std::unique_ptr<vulkan::ClusterPass> clusterPass_;
         // The primary's frame has cluster work: the pass was prepared with runs, and the G-buffer pass draws them.
         bool clustersDrawThisFrame_ = false;
+        // Enough clusters are in view for leaving out the hidden ones to pay for the depth pyramid and the second pass
+        // (prepareClusterPass, from what the last frames asked for).
+        bool vgeoTwoPhase_ = false;
+        // The camera the depth pyramid (OcclusionState::occlHiz_) was last built with, and which pyramid that was
+        // (HiZPyramid::generation): what the next frame's first phase tests its clusters against. depth[3] 0 = none.
+        vulkan::ClusterPass::HizView vgeoHizBuilt_{};
+        uint64_t vgeoHizBuiltGeneration_ = 0;
         // tau multiplier while the lists run out (a triangle budget), back down to 1 as they have room, not below the last
         // one that fitted (ClusterErrorBoost.hpp).
         vulkan::ClusterErrorBoost vgeoBoost_;

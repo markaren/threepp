@@ -351,7 +351,9 @@ void VulkanRenderer::Impl::createRasterGbufRenderPass() {
                                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
             deps[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
             deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                                    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
             deps[1].srcSubpass    = 0;
             deps[1].dstSubpass    = VK_SUBPASS_EXTERNAL;
             deps[1].srcStageMask  = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
@@ -429,7 +431,9 @@ void VulkanRenderer::Impl::createOcclRenderPasses(VkSampleCountFlagBits samples,
                 // to COMPUTE (the pyramid build), and the one thing the base
                 // dependencies do not order, the between-pass compute against B
                 // loading and writing the attachments, is an explicit barrier in
-                // recordGbufferRaster.
+                // recordGbufferRaster. The reads among the first dependency's
+                // accesses are pass B's: its loadOp reads the depth after the
+                // layout change that begins the pass.
                 VkSubpassDependency deps[2]{};
                 deps[0].srcSubpass    = VK_SUBPASS_EXTERNAL;
                 deps[0].dstSubpass    = 0;
@@ -441,7 +445,9 @@ void VulkanRenderer::Impl::createOcclRenderPasses(VkSampleCountFlagBits samples,
                                         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
                 deps[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
                 deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                                        VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
                 deps[1].srcSubpass    = 0;
                 deps[1].dstSubpass    = VK_SUBPASS_EXTERNAL;
                 deps[1].srcStageMask  = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
@@ -514,7 +520,9 @@ void VulkanRenderer::Impl::createRasterGbufRenderPassMS(VkSampleCountFlagBits sa
                                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
             deps[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
             deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                                    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
             deps[1].srcSubpass    = 0;
             deps[1].dstSubpass    = VK_SUBPASS_EXTERNAL;
             deps[1].srcStageMask  = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |

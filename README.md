@@ -47,8 +47,8 @@ controls, material fixes, the newer post-processing passes).
 * Gaussian splatting: `SplatCloud` renders `.ply` and SOG scans on both backends, and a scan can be
   baked into a triangle surface for physics and sensors ([doc/vulkan_splats.md](doc/vulkan_splats.md))
 * Virtualized geometry (Vulkan): static meshes of tens of thousands of triangles or more are cut into
-  clusters with a hierarchy of simplified levels, and the primary view draws, from a GPU cull, the clusters in
-  its frustum at about a pixel of error: the triangles drawn follow the pixels, not the scene
+  clusters with a hierarchy of simplified levels, and the primary view draws, from a GPU cull, the clusters it
+  can see at about a pixel of error: the triangles drawn follow the pixels, not the scene
   ([doc/vulkan_virtualized_geometry.md](doc/vulkan_virtualized_geometry.md))
 
 **Simulation and perception**

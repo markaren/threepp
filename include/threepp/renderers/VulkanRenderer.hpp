@@ -2853,8 +2853,8 @@ namespace threepp {
         // triangles drawn follow the pixels, not the triangles in the scene. Until a mesh's hierarchy is built it
         // draws the ordinary way, and the swap happens between frames. Secondary views, sensors, shadow maps and all
         // rays keep the full-resolution mesh, so what a ray hits is what the screen shows to within the error.
-        // With occlusion culling the clusters are drawn in its first phase (the depth it tests the rest against holds
-        // them); overlays (lines, sprites, overlay meshes) are tested against the G-buffer's depth. Not used with
+        // Clusters that other things hide are left out where many are in view: the G-buffer is then drawn in two phases, as
+        // with setOcclusionCulling, which is the other meshes' switch and not needed for it. Overlays (lines, sprites, overlay meshes) are tested against the G-buffer's depth. Not used with
         // the GPU draw generation (setGpuDrawGeneration); a frame drawn the ordinary way for that, or for another
         // reason, is counted in VirtualizedStats::standardFrames.
         //
@@ -2895,6 +2895,7 @@ namespace threepp {
             std::uint64_t hierarchyBytes = 0;       // device memory the landed hierarchies hold now (not those dropped or freed)
             std::uint64_t scratchBytes = 0;         // the pass's lists
             std::uint64_t clustersVisible = 0;      // last frame's measurement (one frame behind)
+            std::uint64_t clustersHidden = 0;       // in view, and left out because other things hide them
             std::uint64_t trianglesDrawn = 0;
             std::uint64_t threadsCulled = 0;        // (instance, cluster) pairs the cull tested
             std::uint32_t listOverflows = 0;        // frames the lists ran out, since the start

@@ -10,6 +10,11 @@
 //   3. cluster_expand.comp  one workgroup per visible cluster: its triangles, compacted into one triangle list per
 //                           cull-mode bucket (record index + three vertex ids, 16 bytes);
 //   4. cluster_finalize.comp the three counts become draw commands;
+// What other things hide is left out, in two phases, when the caller hands over a depth pyramid (Pyramid): the cull sets
+// aside the clusters that the depth the LAST frame left hides, the G-buffer pass draws the rest, the pyramid is built anew
+// from that, and recordSecond tests the ones set aside again (cluster_recheck.comp) and runs steps 2 to 4 for those that
+// are not hidden after all, which a second G-buffer pass draws. The first test is a guess and costs a second draw when it
+// is wrong; only the second one leaves a cluster out.
 // and the G-buffer pass draws each bucket with ONE vkCmdDrawIndirect on the cluster pipeline: gbuffer_indirect.vert
 // compiled with CLUSTER_MODE, which pulls the triangle from the list and then does what it always did, so ids,
 // motion and materials are the standard path's by construction.
@@ -50,30 +55,58 @@ namespace threepp::vulkan {
         };
         static_assert(sizeof(Run) == 56, "cluster pass Run drift");
 
+        // The camera a depth pyramid was drawn with (cluster_hiz.glsl). valid 0: there is none, nothing is hidden by it.
+        struct HizView {
+            float view[16];// world to view space
+            float proj[4]; // xy: the projection's scale, zw: its offset in NDC, the jitter included
+            float depth[4];// clip z = x * view z + y; z: 1 = orthographic; w: 1 = valid
+            float size[4]; // level 0 in texels, levels
+        };
+        static_assert(sizeof(HizView) == 112, "cluster pass HizView drift");
+
         struct Params {
             float planes[24];// six planes: xyz normal, w constant
             float eyeK[4];   // eye, pixels per world unit at distance 1
             float lod[4];    // tau, near, orthographic, the fraction of an object's size on screen its tolerance may be
-            uint32_t limits[4];// visible list capacity, triangle capacity per bucket, the tolerance's floor (float bits)
+            uint32_t limits[4];// visible list capacity, triangle capacity per bucket, the tolerance's floor (float bits),
+                               // capacity of the list of clusters set aside
+            HizView hiz[2];  // the last frame's depth pyramid's camera, this frame's (prepareFrame fills them)
         };
-        static_assert(sizeof(Params) == 144, "cluster pass Params drift");
+        static_assert(sizeof(Params) == 368, "cluster pass Params drift");
 
         struct Counters {
             uint32_t visible;
             uint32_t triCount[3];
             uint32_t overflowClusters;
             uint32_t overflowTriangles;
-            uint32_t pad[2];
+            uint32_t setAside;    // clusters the last frame's depth hides
+            uint32_t visibleFirst;// of `visible`, the first phase's
             uint32_t expandArgs[4];
             uint32_t draws[3][4];
+            uint32_t recheckArgs[4];
+            uint32_t draws2[3][4];// the second phase's
+            uint32_t triFirst[4];
         };
-        static_assert(sizeof(Counters) == 96, "cluster pass Counters drift");
+        static_assert(sizeof(Counters) == 176, "cluster pass Counters drift");
         static constexpr VkDeviceSize kExpandArgsOffset = 32;
         static constexpr VkDeviceSize kDrawsOffset = 48;
+        static constexpr VkDeviceSize kRecheckArgsOffset = 96;
+        static constexpr VkDeviceSize kDraws2Offset = 112;
+
+        // The depth pyramid of the two phases (HiZPyramid), for prepareFrame.
+        struct Pyramid {
+            VkImageView view = VK_NULL_HANDLE;   // all its levels, GENERAL
+            VkSampler sampler = VK_NULL_HANDLE;
+            VkImageView standIn = VK_NULL_HANDLE;// a 1x1 image in GENERAL, bound where there is no pyramid to read yet
+            HizView last{};                      // the camera it was last built with; valid 0: not built yet, or let go of
+            HizView now{};                       // this frame's
+            bool twoPhase = false;               // the frame is drawn in two phases, and builds the pyramid between them
+        };
 
         // What the last frame to use a slot did, read back from the device.
         struct Usage {
             uint64_t visibleClusters = 0;
+            uint64_t hiddenClusters = 0;  // in view and wanted, left out because other things hide them
             uint64_t triangles = 0;       // drawn, summed over the buckets
             uint64_t demandTriangles = 0; // asked for in the busiest bucket, drawn or not (the lists' capacity is per bucket)
             uint64_t overflowClusters = 0;
@@ -103,11 +136,17 @@ namespace threepp::vulkan {
         // so the frame that asks for more than the last one did is not the one that overflows), capped by the caller at
         // 8 triangles a pixel and half as many clusters as pixels; a frame that asks for more than the lists hold, or
         // for more than they can grow to, overflows and loses clusters until tau has been raised (overflowed());
-        // 0 = no hint.
-        bool prepareFrame(uint32_t frame, std::vector<Run>& runs, VkBuffer drawInfo, Params params,
+        // 0 = no hint. `pyramid`: the two phases; its standIn and sampler are needed on every frame.
+        bool prepareFrame(uint32_t frame, std::vector<Run>& runs, VkBuffer drawInfo, Params params, const Pyramid& pyramid,
                           uint64_t needTriangles = 0, uint64_t needClusters = 0);
+        // A frame with no cluster work.
+        void skipFrame() { active_ = twoPhase_ = false; }
 
         void record(VkCommandBuffer cb, uint32_t frame);
+        // The second phase (twoPhase()): after the pyramid has been built from the first one's depth, outside a render
+        // pass. Orders itself after record() and after the draws, and what it writes before the draws that follow.
+        void recordSecond(VkCommandBuffer cb, uint32_t frame);
+        [[nodiscard]] bool twoPhase() const { return active_ && twoPhase_; }
         // record()'s accesses, and what the G-buffer pass then reads.
         void declare(rg::RenderGraph& g, rg::PassBuilder& pass, uint32_t frame) const;
         void declareDraw(rg::RenderGraph& g, rg::PassBuilder& pass) const;
@@ -116,8 +155,8 @@ namespace threepp::vulkan {
         // runs take consecutive slots) and where the triangle lists are.
         [[nodiscard]] VkBuffer drawBuffer() const { return counters_.handle; }
         [[nodiscard]] bool bucketHasRuns(uint32_t bucket) const { return bucketSlot_[bucket] >= 0; }
-        [[nodiscard]] VkDeviceSize drawOffset(uint32_t bucket) const {
-            return kDrawsOffset + VkDeviceSize(bucketSlot_[bucket] < 0 ? 0 : bucketSlot_[bucket]) * 16u;
+        [[nodiscard]] VkDeviceSize drawOffset(uint32_t bucket, bool second) const {
+            return (second ? kDraws2Offset : kDrawsOffset) + VkDeviceSize(bucketSlot_[bucket] < 0 ? 0 : bucketSlot_[bucket]) * 16u;
         }
         [[nodiscard]] VkDeviceAddress triangleAddress() const { return tris_.address; }
         [[nodiscard]] uint32_t visibleCapacity() const { return visibleCap_; }
@@ -146,7 +185,7 @@ namespace threepp::vulkan {
             VkPipeline pipe = VK_NULL_HANDLE;
             std::vector<VkDescriptorSet> sets;// [fif]
         };
-        Stage cull_, args_, expand_, finalize_;
+        Stage cull_, recheck_, args_, expand_, finalize_;
         VkDescriptorPool pool_ = VK_NULL_HANDLE;
 
         std::vector<Buffer> runBufs_;    // [fif] host-mapped Run[]
@@ -155,7 +194,9 @@ namespace threepp::vulkan {
         std::vector<Params*> paramPtrs_;
         std::vector<Buffer> readback_;   // [fif] host-visible copy of the counters
         std::vector<Usage> pending_;     // [fif] what the frame that used the slot asked for
-        Buffer counters_, visible_, tris_;// device-local scratch, one set
+        Buffer counters_, visible_, aside_, tris_;// device-local scratch, one set
+        uint32_t asideCap_ = 0;
+        bool twoPhase_ = false;
         uint32_t visibleCap_ = 0, triCap_ = 0;
         uint32_t wantVisibleCap_ = 0, wantTriCap_ = 0;
         uint32_t runCount_ = 0, groupsX_ = 0, groupsY_ = 0;
@@ -167,7 +208,11 @@ namespace threepp::vulkan {
         bool overflowSeen_ = false;
         Usage last_;
 
-        void createStage(Stage& s, const uint32_t* spv, size_t spvBytes, uint32_t bindings, uint32_t pushBytes, const char* name);
+        // `buffers` storage buffers from binding 0, then the pyramid's image when it has one.
+        void createStage(Stage& s, const uint32_t* spv, size_t spvBytes, uint32_t buffers, bool pyramid, uint32_t pushBytes,
+                         const char* name);
+        void recordDraws(VkCommandBuffer cb, uint32_t frame, uint32_t phase);
+        void recordReadback(VkCommandBuffer cb, uint32_t frame);
         void allocateScratch();
     };
 

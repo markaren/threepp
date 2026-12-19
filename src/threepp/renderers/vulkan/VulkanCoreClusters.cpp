@@ -25,6 +25,10 @@ namespace threepp {
         // A geometry edited within this many frames gets no hierarchy yet: a surface rewritten every frame (a
         // marching-cubes liquid, cloth) would build one per edit and throw each away as it landed.
         constexpr uint64_t kSettleFrames = 30;
+        // Clusters in view and wanted from which the G-buffer is drawn in two phases (ClusterPass). The depth pyramid and the
+        // second pass take 0.05 ms at 1080p, and 1 000 hidden clusters not drawn give back about 0.013 (RTX 5080): below this
+        // the frame would have to hide half of them to come out even.
+        constexpr uint64_t kTwoPhaseClusters = 8192;
         // A build that went stale doubles the wait, up to 2^5 times.
         constexpr uint8_t kMaxStale = 5;
 
@@ -365,13 +369,14 @@ namespace threepp {
                 ++vgeoOverflowFrames_;
             }
             vgeoBoost_.measure(frame, true, load, overflowed, uint64_t(triCap) + visCap);
+            const uint64_t inView = usage.visibleClusters + usage.hiddenClusters;
+            vgeoTwoPhase_ = inView >= (vgeoTwoPhase_ ? kTwoPhaseClusters * 3u / 4u : kTwoPhaseClusters);
         } else {
             vgeoBoost_.measure(frame, false, 0.0, false, 0);
         }
         const auto& specs = prepOut().clusterRuns;
         if (specs.empty()) {
-            std::vector<vulkan::ClusterPass::Run> none;
-            clusterPass_->prepareFrame(frame, none, VK_NULL_HANDLE, {});
+            clusterPass_->skipFrame();
             clusterPass_->clearLastUsage();
             vgeoBoost_.cutDone(frame, false, 0.f);
             return;
@@ -437,13 +442,58 @@ namespace threepp {
         p.lod[3] = relFraction * boost;
         const float floorOfTau = floorRatio * relax / tauScale;
         std::memcpy(&p.limits[2], &floorOfTau, sizeof(float));
-        clustersDrawThisFrame_ = clusterPass_->prepareFrame(frame, runs, view().drawInfoBuffers[frame].handle, p, needTris, needClusters);
+        // What other things hide is left out in two phases (recordGbufferRaster), where there is enough of it or the pyramid is
+        // built for occlusion culling anyway. The first one's guess is the depth the last frame left, if the pyramid is still
+        // the one it was built in.
+        vulkan::ClusterPass::Pyramid hiz{};
+        hiz.standIn = occl_->standInPyramid();
+        hiz.sampler = occlHiz_->sampler();
+        hiz.twoPhase = (vgeoTwoPhase_ || occlActiveThisFrame_) && twoPhaseRasterReady();
+        if (hiz.twoPhase) {
+            hiz.view = occlHiz_->view();
+            hiz.now = pyramidCamera();
+            if (vgeoHizBuiltGeneration_ == occlHiz_->generation()) hiz.last = vgeoHizBuilt_;
+        }
+        clustersDrawThisFrame_ = clusterPass_->prepareFrame(frame, runs, view().drawInfoBuffers[frame].handle, p, hiz, needTris, needClusters);
         vgeoBoost_.cutDone(frame, clustersDrawThisFrame_, boost);
         // what the cut may show (the cut's own tau: a finer cut is looked for over less; cluster_snap.glsl)
         vgeoRayLiftPx_ = clustersDrawThisFrame_ ? tauNow : 0.f;
     }
 
-    void VulkanRenderer::Impl::recordClusterDraws(VkCommandBuffer cb, bool useMsaa) {
+    bool VulkanRenderer::Impl::twoPhaseRasterReady() const {
+        if (view().secondary || scissorTest || !occl_ || !occlHiz_ || !occlHiz_->valid()) return false;
+        const auto& g = view().rasterGbufs[currentFrame];
+        const bool msaa = gbufMsaaSamples_ > 1 && g.framebufferMS != VK_NULL_HANDLE;
+        return (msaa ? g.framebufferMS : g.framebuffer) != VK_NULL_HANDLE &&
+               (msaa ? occlRenderPassAMS_ : occlRenderPassA_) != VK_NULL_HANDLE &&
+               (msaa ? occlRenderPassBMS_ : occlRenderPassB_) != VK_NULL_HANDLE;
+    }
+
+    vulkan::ClusterPass::HizView VulkanRenderer::Impl::pyramidCamera() const {
+        vulkan::ClusterPass::HizView h{};
+        const auto& v = view();
+        const auto& proj = v.currProjUnjit_;
+        const VkExtent2D ext = renderExtent();
+        // the jitter as uploadRasterCameraUbo shifts the projection by it
+        const float jx = 2.f * v.taaJitterTexels_[0] / static_cast<float>(ext.width);
+        const float jy = 2.f * v.taaJitterTexels_[1] / static_cast<float>(ext.height);
+        std::memcpy(h.view, v.currViewUnjit_.data(), 64);
+        h.proj[0] = proj[0];
+        h.proj[1] = proj[5];
+        // an offset in NDC: a perspective projection's z terms over w = -z, an orthographic one's translation
+        h.proj[2] = v.orthoFrame_ ? proj[12] - jx : -(proj[8] + jx);
+        h.proj[3] = v.orthoFrame_ ? proj[13] - jy : -(proj[9] + jy);
+        h.depth[0] = proj[10];
+        h.depth[1] = proj[14];
+        h.depth[2] = v.orthoFrame_ ? 1.f : 0.f;
+        h.depth[3] = 1.f;
+        h.size[0] = static_cast<float>(ext.width);
+        h.size[1] = static_cast<float>(ext.height);
+        h.size[2] = static_cast<float>(occlHiz_->mips());
+        return h;
+    }
+
+    void VulkanRenderer::Impl::recordClusterDraws(VkCommandBuffer cb, bool useMsaa, bool second) {
         if (!clusterPass_ || !clustersDrawThisFrame_ || !clusterPass_->active() || view().secondary) return;
         const VkPipeline pipe = useMsaa ? rasterGbufClusterPipelineMS : rasterGbufClusterPipeline;
         if (pipe == VK_NULL_HANDLE) return;
@@ -454,7 +504,7 @@ namespace threepp {
         for (uint32_t b = 0; b < 3; ++b) {
             if (!clusterPass_->bucketHasRuns(b)) continue;
             vkCmdSetCullMode(cb, kCull[b]);
-            vkCmdDrawIndirect(cb, clusterPass_->drawBuffer(), clusterPass_->drawOffset(b), 1, sizeof(VkDrawIndirectCommand));
+            vkCmdDrawIndirect(cb, clusterPass_->drawBuffer(), clusterPass_->drawOffset(b, second), 1, sizeof(VkDrawIndirectCommand));
         }
     }
 
@@ -519,6 +569,7 @@ namespace threepp {
             const auto& u = c->clusterPass_->lastUsage();
             s.scratchBytes = c->clusterPass_->scratchBytes();
             s.clustersVisible = u.visibleClusters;
+            s.clustersHidden = u.hiddenClusters;
             s.trianglesDrawn = u.triangles;
             s.threadsCulled = u.work;
         }

@@ -239,8 +239,8 @@ namespace threepp {
         // ParticleField's proxy does); the cluster passes draw them from runs of records, handed over in
         // out.clusterRuns. Only on the CPU producer's kept records (the span-record path). With occlusion culling the
         // commands it filters and tests are the other meshes': a virtualized mesh has none (a plain one a zero-vertex
-        // one, which draws nothing in either phase), and its clusters are drawn in the first phase, so the pyramid the
-        // second phase tests against holds them (recordGbufferRaster). With overlays (lines, sprites, overlay meshes)
+        // one, which draws nothing in either phase), and its clusters have two phases of their own beside them, against the
+        // same pyramid (ClusterPass, recordGbufferRaster). With overlays (lines, sprites, overlay meshes)
         // the overlay depth comes from the G-buffer's, pushed back by what the cut may be off
         // (overlayImportsForClusters); without the import pipeline the frame draws the standard way.
         static const bool spanRecordsEnv = vulkan::env::flag("THREEPP_VK_SPAN_RECORDS", true);
@@ -1592,23 +1592,22 @@ namespace threepp {
         // after this, see recordGbufferMsaaResolve) fills the single-sample
         // images every downstream consumer keeps reading unchanged.
         const bool useMsaa = gbufMsaaSamples_ > 1 && g.framebufferMS != VK_NULL_HANDLE;
+        RasterPart all;
+        all.commands = all.decals[0] = view().indirectCmdBuffers[frame].handle;
         recordRasterGbufPassInternal(cb, frame,
                                      useMsaa ? rasterGbufRenderPassMS : rasterGbufRenderPass,
                                      useMsaa ? g.framebufferMS : g.framebuffer,
-                                     useMsaa,
-                                     view().indirectCmdBuffers[frame].handle,
-                                     /*clear=*/true);
+                                     useMsaa, all);
     }
 
     // Shared body: `renderPass` must be COMPATIBLE with the pipelines'
     // creation pass (the occlusion-culling load/store variants are), and
-    // `indirectBuffer` supplies the VkDrawIndirectCommand records the
+    // `part`'s buffers supply the VkDrawIndirectCommand records the
     // bucket groups index into (the two-phase path swaps in the compute-
     // written phase buffers; offsets/counts are identical by design).
     void VulkanRenderer::Impl::recordRasterGbufPassInternal(VkCommandBuffer cb, uint32_t frame,
                                       VkRenderPass renderPass, VkFramebuffer fb,
-                                      bool useMsaa, VkBuffer indirectBuffer,
-                                      bool clear, bool particles, bool clusters) {
+                                      bool useMsaa, const RasterPart& part) {
         const auto& g = view().rasterGbufs[frame];
         if (fb == VK_NULL_HANDLE) return;// not initialized
 
@@ -1631,8 +1630,8 @@ namespace threepp {
         rpbi.renderArea.extent = {g.width, g.height};
         // LOAD-variant passes ignore the clear values but the count must
         // still cover every CLEAR attachment — harmless to always pass.
-        rpbi.clearValueCount = clear ? 6u : 0u;
-        rpbi.pClearValues    = clear ? clears : nullptr;
+        rpbi.clearValueCount = part.clear ? 6u : 0u;
+        rpbi.pClearValues    = part.clear ? clears : nullptr;
         vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
 
         // Split-screen: draw the pane region-sized at the origin (the render
@@ -1652,12 +1651,13 @@ namespace threepp {
         scissor.extent = gbufReg;
         vkCmdSetScissor(cb, 0, 1, &scissor);
 
-        const bool drawClusters = clusters && clustersDrawThisFrame_ && clusterPass_ && clusterPass_->active() && !view().secondary;
+        const bool drawClusters = part.clusters != RasterPart::None && clustersDrawThisFrame_ && clusterPass_ &&
+                                  clusterPass_->active() && !view().secondary;
         if (prepOut().indirectTotalDraws == 0u && !drawClusters) {
             vkCmdEndRenderPass(cb);
             return;
         }
-        const bool drawParticleFields = particles && !prepOut().particleDrawSlots.empty();
+        const bool drawParticleFields = part.particles && !prepOut().particleDrawSlots.empty();
 
         const VkPipeline indirectPipe = useMsaa ? rasterGbufIndirectPipelineMS : rasterGbufIndirectPipeline;
         const VkPipeline decalPipe    = useMsaa ? rasterGbufDecalPipelineMS : rasterGbufDecalPipeline;
@@ -1675,10 +1675,10 @@ namespace threepp {
         constexpr VkDeviceSize cmdStride = sizeof(VkDrawIndirectCommand);
         for (int b = 0; b < 3; ++b) {
             const auto& g = prepOut().indirectGroups[b];
-            if (g.count == 0u) continue;
+            if (g.count == 0u || part.commands == VK_NULL_HANDLE) continue;
             vkCmdSetCullMode(cb, g.cullMode);
             vkCmdDrawIndirect(cb,
-                              indirectBuffer,
+                              part.commands,
                               static_cast<VkDeviceSize>(g.offset) * cmdStride,
                               g.count,
                               static_cast<uint32_t>(cmdStride));
@@ -1687,15 +1687,17 @@ namespace threepp {
         // on the sibling pipeline whose vertex stage pulls from it (CLUSTER_MODE). Same render pass, layout, descriptor
         // set and fragment stage as above. Before the decals: they blend over a receiver that is already in the buffers
         // (drawn after them, a decal passed the depth test against an empty buffer and was then overwritten).
-        if (drawClusters) recordClusterDraws(cb, useMsaa);
+        if (drawClusters) recordClusterDraws(cb, useMsaa, part.clusters == RasterPart::Second);
 
         // Blend decals last: albedo-blend pipeline lerps over the receivers
         // rasterized above (same layout/descriptors, no set rebind needed).
-        if (const auto& g = prepOut().indirectGroups[3]; g.count > 0u) {
+        for (const VkBuffer decals : part.decals) {
+            const auto& g = prepOut().indirectGroups[3];
+            if (g.count == 0u || decals == VK_NULL_HANDLE) continue;
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, decalPipe);
             vkCmdSetCullMode(cb, g.cullMode);
             vkCmdDrawIndirect(cb,
-                              indirectBuffer,
+                              decals,
                               static_cast<VkDeviceSize>(g.offset) * cmdStride,
                               g.count,
                               static_cast<uint32_t>(cmdStride));

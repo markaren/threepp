@@ -109,6 +109,8 @@ namespace threepp::vulkan {
 
         [[nodiscard]] VkBuffer phase1Buffer() const { return phase1_.handle; }
         [[nodiscard]] VkBuffer phase2Buffer() const { return phase2_.handle; }
+        // The 1x1 image in GENERAL that stands in for a pyramid that is not there yet (ClusterPass's first cull too).
+        [[nodiscard]] VkImageView standInPyramid() const { return dummyHiz_.view; }
 
     private:
         VulkanContext& ctx_;

@@ -567,7 +567,11 @@ void VulkanRenderer::Impl::recordGbufferRaster(VkCommandBuffer cb) {
             // primary-only by scope, and occl_/occlHiz_ are single shared
             // instances — a secondary recording them would clobber the
             // primary's phase buffers and HiZ pyramid.
-            if (!view().secondary && occlActiveThisFrame_ && occlA != VK_NULL_HANDLE &&
+            // Virtualized geometry's clusters take the two phases with or
+            // without occlusion culling (clusterPhases); without it the other
+            // meshes all draw in pass A.
+            const bool clusterPhases = clustersDrawThisFrame_ && clusterPass_ && clusterPass_->twoPhase();
+            if (!view().secondary && (occlActiveThisFrame_ || clusterPhases) && occlA != VK_NULL_HANDLE &&
                 occlFb != VK_NULL_HANDLE) {
                 // ── Two-phase occlusion culling ────────────────────────
                 // Filter to last frame's visible set → pass A → farthest
@@ -576,13 +580,22 @@ void VulkanRenderer::Impl::recordGbufferRaster(VkCommandBuffer cb) {
                 // only the newly visible. rasterGbufMs (this timing
                 // scope) covers the whole sequence, so the on/off
                 // comparison measures like for like.
-                occl_->recordFilter(cb, currentFrame, prepOut().indirectTotalDraws);
-                recordRasterGbufPassInternal(cb, currentFrame, occlA, occlFb,
-                                             occlMsaa,
-                                             occl_->phase1Buffer(), /*clear=*/true);
+                const VkBuffer source = view().indirectCmdBuffers[currentFrame].handle;
+                RasterPart first;
+                first.commands = source;
+                if (occlActiveThisFrame_) {
+                    occl_->recordFilter(cb, currentFrame, prepOut().indirectTotalDraws);
+                    first.commands = occl_->phase1Buffer();
+                }
+                recordRasterGbufPassInternal(cb, currentFrame, occlA, occlFb, occlMsaa, first);
                 occlHiz_->record(cb, currentFrame);
-                occl_->recordCullTest(cb, currentFrame, prepOut().indirectTotalDraws,
-                                      occlHiz_->mips(), renderExtent());
+                vgeoHizBuilt_           = pyramidCamera();
+                vgeoHizBuiltGeneration_ = occlHiz_->generation();
+                if (occlActiveThisFrame_) {
+                    occl_->recordCullTest(cb, currentFrame, prepOut().indirectTotalDraws,
+                                          occlHiz_->mips(), renderExtent());
+                }
+                if (clusterPhases) clusterPass_->recordSecond(cb, currentFrame);
                 // The pyramid build sampled pass A's depth; pass B loads and
                 // writes the same attachments. Its render pass carries the
                 // single pass's subpass dependencies (see
@@ -606,10 +619,14 @@ void VulkanRenderer::Impl::recordGbufferRaster(VkCommandBuffer cb) {
                     dep.pMemoryBarriers    = &mb;
                     vkCmdPipelineBarrier2(cb, &dep);
                 }
-                recordRasterGbufPassInternal(cb, currentFrame, occlB, occlFb,
-                                             occlMsaa,
-                                             occl_->phase2Buffer(), /*clear=*/false,
-                                             /*particles=*/false, /*clusters=*/false);
+                RasterPart second;
+                second.clear     = false;
+                second.commands  = occlActiveThisFrame_ ? occl_->phase2Buffer() : VK_NULL_HANDLE;
+                second.decals[0] = first.commands;
+                second.decals[1] = second.commands;
+                second.particles = false;
+                second.clusters  = clusterPhases ? RasterPart::Second : RasterPart::None;
+                recordRasterGbufPassInternal(cb, currentFrame, occlB, occlFb, occlMsaa, second);
             } else {
                 recordRasterGbufPass(cb, currentFrame);
             }

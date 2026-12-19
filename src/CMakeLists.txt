@@ -1495,10 +1495,12 @@ if (THREEPP_WITH_VULKAN)
     # expansion's world matrices (stage 2; DrawGen.{hpp,cpp}).
     compile_vulkan_shader(threepp "${_vk_shaders}/draw_gen.comp" kDrawGenCompSpv)
     # Virtualized geometry in the primary view (ClusterPass.{hpp,cpp},
-    # plans/virtualized-geometry.md): cluster cull, indirect args, triangle
+    # plans/virtualized-geometry.md): cluster cull, the second phase's
+    # recheck of what the last frame's depth hid, indirect args, triangle
     # expansion, draw commands. The vertex shader is gbuffer_indirect.vert
     # with CLUSTER_MODE.
     compile_vulkan_shader(threepp "${_vk_shaders}/cluster_cull.comp" kClusterCullCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/cluster_recheck.comp" kClusterRecheckCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/cluster_args.comp" kClusterArgsCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/cluster_expand.comp" kClusterExpandCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/cluster_finalize.comp" kClusterFinalizeCompSpv)
