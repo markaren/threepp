@@ -1228,3 +1228,92 @@ TEST_CASE("Vulkan: lines and points are drawn as a new walk of the scene draws t
         }
     }
 }
+
+// Many edits to lines and points in nested groups, among meshes coming and
+// going: the list a delta leaves against a new walk's, step by step.
+TEST_CASE("Vulkan: a long run of line edits is drawn as a new walk of the scene draws it") {
+
+    Bench bench;
+    if (!bench.gpu) SKIP("no Vulkan device");
+
+    auto scene = Scene::create();
+    scene->background = Color(0x000000);
+    std::vector<std::shared_ptr<Group>> groups;
+    for (int i = 0; i < 3; ++i) {
+        groups.push_back(Group::create());
+        (i == 2 ? static_cast<Object3D&>(*groups[0]) : *scene).add(groups.back());
+    }
+    auto green = LineBasicMaterial::create();
+    green->color = Color(0x00ff00);
+    auto dots = PointsMaterial::create();
+    dots->color = Color(0x00ff00);
+
+    const unsigned seed = GENERATE(20261219u, 1u, 2u, 3u);
+    std::mt19937 rng(seed);
+    const auto upTo = [&](int n) { return static_cast<int>(rng() % static_cast<unsigned>(n)); };
+
+    // one row of the picture to each slot, so that no two cover each other
+    std::vector<std::shared_ptr<Object3D>> lines(8);
+    std::vector<std::shared_ptr<Mesh>> meshes(6);
+    const auto rowY = [](int i) { return -1.75f + 0.5f * static_cast<float>(i); };
+
+    std::string log;
+    int drawn = 0;
+    bench.frames(*scene, 3);
+
+    for (int step = 0; step < 150; ++step) {
+        const int edits = 1 + upTo(3);
+        log = "seed " + std::to_string(seed) + " step " + std::to_string(step) + ":";
+        for (int k = 0; k < edits; ++k) {
+            const int i = upTo(8);
+            const int op = upTo(12);
+            log += " " + std::to_string(op) + "@" + std::to_string(i);
+            auto& l = lines[static_cast<size_t>(i)];
+            if (op == 0) {// a mesh comes or goes: the frame takes the delta
+                auto& m = meshes[static_cast<size_t>(upTo(6))];
+                if (m) {
+                    m->removeFromParent();
+                    m.reset();
+                } else {
+                    m = Mesh::create(smaller(), paint(0xff0000));
+                    m->position.z = -1.f - static_cast<float>(upTo(4));
+                    groups[static_cast<size_t>(upTo(3))]->add(m);
+                }
+                continue;
+            }
+            if (!l) {
+                if (upTo(3) == 0) l = Points::create(rowOf(rowY(i), 24), dots);
+                else l = Line::create(rowOf(rowY(i)), green);
+                groups[static_cast<size_t>(upTo(3))]->add(l);
+                continue;
+            }
+            switch (op) {
+                case 1: l->removeFromParent(); l.reset(); break;
+                case 2: l->visible = !l->visible; break;
+                case 3: groups[static_cast<size_t>(upTo(3))]->add(l); break;
+                case 4: l->position.x = 0.2f * static_cast<float>(upTo(8)); break;
+                case 5: groups[static_cast<size_t>(upTo(3))]->position.x = 0.1f * static_cast<float>(upTo(8)); break;
+                case 6: groups[static_cast<size_t>(upTo(3))]->visible = upTo(3) != 0; break;
+                case 7: green->visible = upTo(3) != 0; break;
+                case 8:
+                    if (auto* line = dynamic_cast<Line*>(l.get())) line->setGeometry(rowOf(rowY(i), 2 + upTo(3)));
+                    break;
+                case 9: l->removeFromParent(); break;// kept, added again by 3
+                case 10: l->visible = true; break;
+                default: break;
+            }
+        }
+        bench.frames(*scene, 1);
+        const auto edited = greenOf(bench);
+        bench.frames(*bench.elsewhere, 2);
+        bench.frames(*scene, 2);
+        const auto anew = greenOf(bench);
+        drawn = std::max(drawn, static_cast<int>(std::count(anew.begin(), anew.end(), true)));
+        const int wrong = apart(edited, anew);
+        if (wrong != 0) std::printf("%s wrong %d px\n", log.c_str(), wrong);
+        INFO(log);
+        REQUIRE(wrong == 0);
+    }
+    CHECK(drawn > 40);// a run that never showed a line proves nothing
+}
+
