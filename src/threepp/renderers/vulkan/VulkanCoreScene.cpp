@@ -151,6 +151,17 @@ namespace {
         return sm.skeleton && !sm.skeleton->bones.empty();
     }
 
+    // A Line's or a Points' entry: what the overlay pass draws it from.
+    vulkan::impl::LineEntry lineEntryOf(Object3D& o, Line* line, Points* pts) {
+        vulkan::impl::LineEntry le{};
+        le.line       = line;
+        le.points     = pts;
+        le.isSegments = line != nullptr && (nodeKind(o) & kNodeLineSegments) != 0u;
+        le.isPoints   = pts != nullptr;
+        std::memcpy(le.worldMatrix.data(), o.matrixWorld->elements.data(), 64);
+        return le;
+    }
+
     // One mesh node's span and its entries, appended to `built`: `proto` holds
     // what every row shares (the mesh, its class and its caches), `localHalf`
     // the half extents of its object-space box (null: it has none). The
@@ -469,7 +480,7 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
             if ((kind & kNodeLine) && vis) {
                 auto* line = dynamic_cast<Line*>(&o);
                 auto geom = line->geometry();
-                sn.flags = kSnapKindLine | kSnapNoDelta;
+                sn.flags = kSnapKindLine;
                 sn.line  = line;
                 sn.geom  = geom.get();
                 sn.geomB = geom.get();
@@ -479,14 +490,7 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                 if (matHidden) sn.flags |= kSnapMatHidden;
                 if (!matHidden && geom && geom->hasAttribute("position")) {
                     sn.flags |= kSnapHasPos;
-                    LineEntry le{};
-                    le.line       = line;
-                    le.points     = nullptr;
-                    le.isSegments = (kind & kNodeLineSegments) != 0u;
-                    le.isPoints   = false;
-                    std::memcpy(le.worldMatrix.data(),
-                                line->matrixWorld->elements.data(), 64);
-                    w.lines.push_back(le);
+                    w.lines.push_back(lineEntryOf(*line, line, nullptr));
                 }
                 w.snap.push_back(sn);
                 return;// Lines aren't Meshes; nothing more to do
@@ -498,7 +502,7 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
             if ((kind & kNodePoints) && vis) {
                 auto* pts = dynamic_cast<Points*>(&o);
                 auto geom = pts->geometry();
-                sn.flags = kSnapKindPoints | kSnapNoDelta;
+                sn.flags = kSnapKindPoints;
                 sn.pts   = pts;
                 sn.geom  = geom.get();
                 sn.geomB = geom.get();
@@ -508,14 +512,7 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                 if (matHidden) sn.flags |= kSnapMatHidden;
                 if (!matHidden && geom && geom->hasAttribute("position")) {
                     sn.flags |= kSnapHasPos;
-                    LineEntry le{};
-                    le.line       = nullptr;
-                    le.points     = pts;
-                    le.isSegments = false;
-                    le.isPoints   = true;
-                    std::memcpy(le.worldMatrix.data(),
-                                pts->matrixWorld->elements.data(), 64);
-                    w.lines.push_back(le);
+                    w.lines.push_back(lineEntryOf(*pts, nullptr, pts));
                 }
                 w.snap.push_back(sn);
                 return;
@@ -899,7 +896,17 @@ bool VulkanRenderer::Impl::diffSceneWalk(Object3D& scene, Camera& camera, SceneD
             SceneWalkOut w{d.built, d.lines, d.spans, d.fields, d.snap};
             w.lazyRows = false;// a span recorded anew has every row
             diffSceneNode(d, w, scene, true, false, 0, -1, useVersions, camera);
-            return !d.fallback && d.changed && d.lines.empty() && d.fields.empty();
+            return !d.fallback && d.changed && d.fields.empty();
+        }
+
+void VulkanRenderer::Impl::listLines() {
+            lastVisibleLines_.clear();
+            for (const SnapNode& sn : sceneSnapshot_) {
+                // kSnapHasPos: positions to draw, and a material that shows.
+                const uint32_t kind = sn.flags & kSnapKindMask;
+                if ((kind != kSnapKindLine && kind != kSnapKindPoints) || (sn.flags & kSnapHasPos) == 0u) continue;
+                lastVisibleLines_.push_back(lineEntryOf(*sn.obj, sn.line, sn.pts));
+            }
         }
 
 void VulkanRenderer::Impl::diffSceneRemoved(SceneDelta& d, size_t first, size_t end) {
@@ -1977,6 +1984,8 @@ void VulkanRenderer::Impl::refreshSceneEntries(SceneBuildFrame& sb, Object3D& sc
             // Whether the change placed or removed entries. A delta of nothing
             // but nodes that hold none (a sprite, a lamp, a group) did not.
             bool entriesChanged = true;
+            // Whether there is a line or a points to list again after a delta.
+            bool anyLines = !lastVisibleLines_.empty();
             if (sceneBuilt_ && !slotsDisabled() && !deltaDisabled()) {
                 // Only the subtrees whose structure version moved are visited
                 // (when the scene's own did: otherwise the change is in a node's
@@ -1987,6 +1996,7 @@ void VulkanRenderer::Impl::refreshSceneEntries(SceneBuildFrame& sb, Object3D& sc
                 SceneDelta delta;
                 const auto holdsEntries = [](const SceneDelta& d) { return !d.spans.empty() || !d.removed.empty(); };
                 deltaApplied = diffSceneWalk(scene, camera, delta, useVersions) && trySlotDelta(delta);
+                anyLines = anyLines || !delta.lines.empty();
                 if (deltaApplied) entriesChanged = holdsEntries(delta);
                 if (deltaApplied && useVersions) ++tlasStats_.versionedDeltas;
                 if (deltaApplied && useVersions && !flatSnapshotCheck(scene, camera)) {
@@ -1998,11 +2008,14 @@ void VulkanRenderer::Impl::refreshSceneEntries(SceneBuildFrame& sb, Object3D& sc
                     if (!sceneSnapshotMatches(scene, camera)) {
                         SceneDelta again;
                         deltaApplied = diffSceneWalk(scene, camera, again, false) && trySlotDelta(again);
+                        anyLines = anyLines || !again.lines.empty();
                         entriesChanged = entriesChanged || !deltaApplied || holdsEntries(again);
                     }
                 }
                 static const bool deltaCheck = vulkan::env::flag("THREEPP_VULKAN_WALK_CHECK");
                 if (deltaApplied && deltaCheck) deltaWalkCheck(scene, camera);
+                // Lines and points added, removed or moved: a list of their own.
+                if (deltaApplied && anyLines) listLines();
             }
             if (!deltaApplied) {
             expandSceneEntries(scene, camera);

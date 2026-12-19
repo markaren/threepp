@@ -561,7 +561,7 @@ namespace threepp {
             std::vector<SnapNode> snap;      // the new snapshot; kept nodes keep their live spanIndex
             std::vector<MeshEntry> built;    // the entries of the spans recorded anew
             std::vector<vulkan::impl::EntrySpan> spans;    // those spans (first: into built)
-            std::vector<vulkan::impl::LineEntry> lines;    // stays empty (a line takes the full path)
+            std::vector<vulkan::impl::LineEntry> lines;    // recorded anew; unread (listLines)
             std::vector<std::pair<ParticleField*, uint32_t>> fields;// stays empty
             std::vector<uint32_t> spanSnap;  // per new span: its node in snap
             std::vector<uint32_t> removed;   // live spans whose nodes are gone or recorded anew
@@ -589,6 +589,9 @@ namespace threepp {
         static bool versionsDisabled();
         bool flatSnapshotCheck(Object3D& scene, Camera& camera);
         void diffSceneRemoved(SceneDelta& d, size_t first, size_t end);
+        // lastVisibleLines_ off the snapshot, in the walk's order and with this
+        // frame's matrices: lines and points have no entries for a delta to edit.
+        void listLines();
         bool trySlotDelta(SceneDelta& d);
         // THREEPP_VULKAN_WALK_CHECK=1: after a delta, a full recording compared
         // node for node (mismatches to stderr).

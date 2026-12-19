@@ -19,6 +19,7 @@
 #include "threepp/materials/MeshBasicMaterial.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
+#include "threepp/materials/PointsMaterial.hpp"
 #include "threepp/extras/vegetation/GrassTiles.hpp"
 #include "threepp/objects/Bone.hpp"
 #include "threepp/objects/GrassMesh.hpp"
@@ -27,6 +28,7 @@
 #include "threepp/objects/Line.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/ParticleField.hpp"
+#include "threepp/objects/Points.hpp"
 #include "threepp/objects/Skeleton.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
 #include "threepp/scenes/Scene.hpp"
@@ -1079,4 +1081,150 @@ TEST_CASE("Vulkan: editing a mesh that shares a displaced geometry does not rebu
     rebuildsOfAnEdit(0x2060ff);// the first may still settle the shared record
     CHECK(rebuildsOfAnEdit(0xff4020) == 0u);
     CHECK(rebuildsOfAnEdit(0xffffff) == 0u);
+}
+
+namespace {
+
+    std::shared_ptr<BufferGeometry> rowOf(float y, int n = 2) {
+        std::vector<float> data;
+        for (int i = 0; i < n; ++i)
+            data.insert(data.end(), {-2.f + 2.f * static_cast<float>(i) / static_cast<float>(n - 1), y, 0.f});
+        auto g = BufferGeometry::create();
+        g->setAttribute("position", FloatBufferAttribute::create(std::move(data), 3));
+        return g;
+    }
+
+    struct Lines {
+        std::shared_ptr<Scene> scene = Scene::create();
+        std::shared_ptr<Group> group = Group::create();
+        std::shared_ptr<LineBasicMaterial> green = LineBasicMaterial::create();
+        std::shared_ptr<Line> line;
+        std::shared_ptr<Points> points;
+
+        Lines() {
+            scene->background = Color(0x000000);
+            scene->add(group);
+            green->color = Color(0x00ff00);
+        }
+
+        void addLine(float y = 0.6f) {
+            line = Line::create(rowOf(y), green);
+            group->add(line);
+        }
+
+        void addPoints() {
+            auto m = PointsMaterial::create();
+            m->color = Color(0x00ff00);
+            points = Points::create(rowOf(-0.6f, 24), m);
+            group->add(points);
+        }
+    };
+
+    struct LineEdit {
+        const char* name;
+        std::function<void(Lines&)> setup;
+        std::function<void(Lines&)> edit;
+    };
+
+    // The frame's green pixels: where the lines and points are.
+    std::vector<bool> greenOf(Bench& bench) {
+        const std::vector<unsigned char> rgb = bench.gpu.renderer->readRGBPixels();
+        REQUIRE(rgb.size() == size_t(kW) * kH * 3);
+        std::vector<bool> out(size_t(kW) * kH);
+        for (size_t i = 0; i < out.size(); ++i)
+            out[i] = rgb[i * 3 + 1] > 100 && rgb[i * 3] < rgb[i * 3 + 1] / 2 && rgb[i * 3 + 2] < rgb[i * 3 + 1] / 2;
+        return out;
+    }
+
+    int apart(const std::vector<bool>& a, const std::vector<bool>& b) {
+        int n = 0;
+        for (size_t i = 0; i < a.size(); ++i) n += a[i] != b[i] ? 1 : 0;
+        return n;
+    }
+
+}// namespace
+
+// Lines and points are drawn over the finished picture, so no G-buffer holds
+// them: the frame itself is compared. The first frame after the edit is read,
+// since a list brought up to date a frame late shows only there.
+TEST_CASE("Vulkan: lines and points are drawn as a new walk of the scene draws them") {
+
+    Bench bench;
+    if (!bench.gpu) SKIP("no Vulkan device");
+
+    const auto none = [](Lines&) {};
+    const auto one = [](Lines& s) { s.addLine(); };
+    const std::vector<LineEdit> list{
+            {"line added", none, one},
+            {"line removed", one, [](Lines& s) { s.line->removeFromParent(); }},
+            {"line moved", one, [](Lines& s) { s.line->position.y = -1.2f; }},
+            {"line parent moved", one, [](Lines& s) { s.group->position.y = -1.2f; }},
+            {"line hidden", one, [](Lines& s) { s.line->visible = false; }},
+            {"line shown", [](Lines& s) { s.addLine(); s.line->visible = false; },
+             [](Lines& s) { s.line->visible = true; }},
+            {"line group hidden", one, [](Lines& s) { s.group->visible = false; }},
+            {"line geometry replaced", one, [](Lines& s) { s.line->setGeometry(rowOf(-0.9f)); }},
+            {"line material hidden", one, [](Lines& s) { s.green->visible = false; }},
+            {"line positions edited", one,
+             [](Lines& s) {
+                 auto* p = s.line->geometry()->getAttribute<float>("position");
+                 for (int i = 0; i < p->count(); ++i) p->setY(i, -0.9f);
+                 p->needsUpdate();
+             }},
+            {"line swapped for another", one,
+             [](Lines& s) {
+                 s.line->removeFromParent();
+                 s.line.reset();
+                 s.addLine(-0.9f);
+             }},
+            {"line reparented", one,
+             [](Lines& s) {
+                 auto g = Group::create();
+                 g->position.y = -1.2f;
+                 s.scene->add(g);
+                 g->add(s.line);
+             }},
+            {"line group removed", one, [](Lines& s) { s.group->removeFromParent(); }},
+            {"points added", one, [](Lines& s) { s.addPoints(); }},
+            {"points removed", [](Lines& s) { s.addPoints(); }, [](Lines& s) { s.points->removeFromParent(); }},
+            {"points moved", [](Lines& s) { s.addPoints(); }, [](Lines& s) { s.points->position.y = 1.2f; }},
+    };
+
+    for (const LineEdit& edit : list) {
+        for (const With with : {With::Nothing, With::Mesh, With::Line}) {
+            const char* company = with == With::Nothing ? "" : with == With::Mesh ? " + mesh"
+                                                                                 : " + line";
+            INFO(edit.name << company);
+
+            Lines stage;
+            auto witness = Mesh::create(BoxGeometry::create(0.8f, 0.8f, 0.8f), paint(0xff0000));
+            witness->position.set(1.4f, -0.6f, 0.f);
+            stage.scene->add(witness);
+            edit.setup(stage);
+
+            bench.frames(*stage.scene, 3);
+            const auto before = greenOf(bench);
+
+            edit.edit(stage);
+            if (with == With::Mesh) {
+                auto m = Mesh::create(smaller(), paint(0x808080));
+                m->position.z = 50.f;
+                stage.scene->add(m);
+            } else if (with == With::Line) {
+                stage.scene->add(Line::create(rowOf(40.f), stage.green));
+            }
+            bench.frames(*stage.scene, 1);
+            const auto edited = greenOf(bench);
+
+            bench.frames(*bench.elsewhere, 2);
+            bench.frames(*stage.scene, 3);
+            const auto anew = greenOf(bench);
+
+            const int wrong = apart(edited, anew);
+            const int changed = apart(before, anew);
+            std::printf("%-32s%-8s changed %4d px  wrong %4d px\n", edit.name, company, changed, wrong);
+            CHECK(changed > 10);
+            CHECK(wrong == 0);
+        }
+    }
 }
