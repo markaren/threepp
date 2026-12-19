@@ -21,6 +21,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace threepp::ui {
@@ -115,6 +116,19 @@ namespace threepp::ui {
         void setSelected(Id id);
         // By a click or the arrows.
         Tree& onSelect(std::function<void(Id)> handler);
+
+        // More than one at a time. Control and a press adds a row or takes it away.
+        // Shift and a press takes the rows from the last one chosen without it to this
+        // one, and so do Shift and the arrows, Home and End. The one chosen last is
+        // selected(), with the class "ui-current". A press on one of several leaves them,
+        // so that they can be dragged, until it turns out to have been a click.
+        void setMultiple(bool multiple) { multiple_ = multiple; }
+        // In the order they were chosen, selected() last.
+        [[nodiscard]] const std::vector<Id>& selection() const { return selection_; }
+        // From the program: no handler is called.
+        void setSelection(const std::vector<Id>& ids);
+        // As onSelect(), with all of them.
+        Tree& onSelection(std::function<void(const std::vector<Id>&)> handler);
         // A double click or Enter.
         Tree& onActivate(std::function<void(Id)> handler);
 
@@ -137,7 +151,8 @@ namespace threepp::ui {
 
         // Things can be dragged, onto each other and onto the space under them (0), as
         // DragData of that kind with the Id as its value. `accepts` may refuse; a thing
-        // is never offered to itself or to what is in it.
+        // is never offered to itself or to what is in it. Of several that are selected the
+        // Id is the one that was pressed, and the others are in selection().
         Tree& setMovable(std::function<void(Id what, Id onto)> move, std::function<bool(Id what, Id onto)> accepts = {},
                          std::string kind = "node");
 
@@ -148,7 +163,7 @@ namespace threepp::ui {
 
     protected:
         // Whether it was told something of `id` that holds while that is not shown.
-        [[nodiscard]] bool remembers(Id id) const { return id == selected_ || open_.contains(id); }
+        [[nodiscard]] bool remembers(Id id) const { return chosen_.contains(id) || id == anchor_ || open_.contains(id); }
 
     private:
         struct Node {
@@ -166,6 +181,7 @@ namespace threepp::ui {
         std::function<std::vector<Id>(Id)> children_;
         std::function<void(Id, Row&)> describe_;
         std::function<void(Id)> select_, activate_;
+        std::function<void(const std::vector<Id>&)> selectAll_;
         std::function<void(Id, const std::string&)> renamed_;
         std::function<void(Id, Menu&)> menu_;
 
@@ -175,6 +191,11 @@ namespace threepp::ui {
         int levels_{1};
         float indent_{14.f};
         Id selected_{0}, renaming_{0}, pressed_{0};
+        bool multiple_{false};
+        std::vector<Id> selection_;    // selected_ is the last of them
+        std::unordered_set<Id> chosen_;// the same
+        Id anchor_{0};                 // what a range is from
+        Id single_{0};                 // of several, pressed: alone once it is clicked
         std::optional<std::string> name_;// typed so far for what is being renamed
         bool live_{true}, asked_{false};
         Id over_{0};// held over it while something is dragged
@@ -184,6 +205,11 @@ namespace threepp::ui {
         void list(const std::vector<Id>& ids, int depth);
         void fill(Element& row, const Shown& what);
         void choose(size_t index);
+        void chooseRange(size_t index);
+        // As the user did it.
+        void select(std::vector<Id> ids);
+        // What is dragged by pressing on that one.
+        [[nodiscard]] std::vector<Id> with(Id id) const;
         void endRename(bool keep, bool byKey = false);
         [[nodiscard]] size_t indexOf(Id id) const;
         [[nodiscard]] Id idAt(const Element* element) const;

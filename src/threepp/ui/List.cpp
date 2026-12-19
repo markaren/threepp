@@ -283,8 +283,9 @@ void Tree::update(float dt) {
         Element& element = *row(i);
         Shown now{nodes_[i], {}};
         if (describe_) describe_(now.node.id, now.row);
-        const bool selected = now.node.id == selected_ || now.row.selected;
+        const bool selected = chosen_.contains(now.node.id) || now.row.selected;
         element.setClass("ui-selected", selected);
+        element.setClass("ui-current", now.node.id == selected_);
         const auto it = shown_.find(&element);
         const bool typing = now.node.id == renaming_;
         const bool typed = it != shown_.end() && element.hasClass("ui-renaming");
@@ -308,10 +309,23 @@ void Tree::update(float dt) {
     }
 }
 
-void Tree::setSelected(Id id) { selected_ = id; }
+void Tree::setSelected(Id id) { setSelection(id ? std::vector{id} : std::vector<Id>{}); }
+
+void Tree::setSelection(const std::vector<Id>& ids) {
+    if (ids == selection_) return;
+    selection_ = ids;
+    chosen_ = {ids.begin(), ids.end()};
+    selected_ = ids.empty() ? 0 : ids.back();
+    if (!chosen_.contains(anchor_)) anchor_ = selected_;
+}
 
 Tree& Tree::onSelect(std::function<void(Id)> handler) {
     select_ = std::move(handler);
+    return *this;
+}
+
+Tree& Tree::onSelection(std::function<void(const std::vector<Id>&)> handler) {
+    selectAll_ = std::move(handler);
     return *this;
 }
 
@@ -384,6 +398,7 @@ Tree& Tree::setMovable(std::function<void(Id, Id)> move, std::function<bool(Id, 
         if (!pressed_ || renaming_) return std::nullopt;
         Row row;
         if (describe_) describe_(pressed_, row);
+        if (const size_t others = with(pressed_).size() - 1) row.text += " +" + std::to_string(others);
         return DragData{kind, pressed_, row.text};
     });
     onDrop(
@@ -391,7 +406,9 @@ Tree& Tree::setMovable(std::function<void(Id, Id)> move, std::function<bool(Id, 
             [this, accepts](const DragData& data) {
                 const auto* what = std::any_cast<Id>(&data.value);
                 const Id onto = idAtPointer();
-                if (!what || (onto && holds(*what, onto))) return false;
+                if (!what) return false;
+                const auto all = with(*what);
+                if (onto && std::any_of(all.begin(), all.end(), [&](Id id) { return holds(id, onto); })) return false;
                 return !accepts || accepts(*what, onto);
             });
     return *this;
@@ -405,11 +422,37 @@ Element* Tree::dropMark() {
 
 void Tree::choose(size_t index) {
     if (index >= nodes_.size()) return;
-    const Id id = nodes_[index].id;
     scrollToRow(index);
-    if (id == selected_) return;
-    selected_ = id;
-    if (select_) select_(id);
+    anchor_ = nodes_[index].id;
+    select({anchor_});
+}
+
+void Tree::chooseRange(size_t index) {
+    if (index >= nodes_.size()) return;
+    size_t from = indexOf(anchor_);
+    // It may be in a branch that has been closed since.
+    if (from >= nodes_.size()) from = std::min(indexOf(selected_), nodes_.size());
+    if (from >= nodes_.size()) return choose(index);
+    anchor_ = nodes_[from].id;
+    scrollToRow(index);
+    std::vector<Id> ids;
+    for (size_t i = from;; i < index ? ++i : --i) {
+        ids.push_back(nodes_[i].id);
+        if (i == index) break;
+    }
+    select(std::move(ids));
+}
+
+void Tree::select(std::vector<Id> ids) {
+    if (ids == selection_) return;
+    const Id before = selected_;
+    setSelection(ids);
+    if (selectAll_) selectAll_(ids);
+    if (select_ && !ids.empty() && ids.back() != before) select_(ids.back());
+}
+
+std::vector<Tree::Id> Tree::with(Id id) const {
+    return chosen_.contains(id) ? selection_ : std::vector{id};
 }
 
 void Tree::handle(InputEvent& event) {
@@ -418,7 +461,26 @@ void Tree::handle(InputEvent& event) {
         case InputEvent::Type::PointerDown:
             // On the press, so that what is dragged or has its menu opened is selected.
             pressed_ = idAt(event.target);
-            choose(rowAt(event.target));
+            single_ = 0;
+            if (!pressed_) break;
+            if (multiple_ && event.button == 0 && event.mods & InputEvent::Shift) chooseRange(indexOf(pressed_));
+            else if (multiple_ && event.button == 0 && event.mods & (InputEvent::Control | InputEvent::Super)) {
+                auto ids = selection_;
+                if (!std::erase(ids, pressed_)) ids.push_back(pressed_);
+                anchor_ = pressed_;
+                select(std::move(ids));
+            } else if (selection_.size() > 1 && chosen_.contains(pressed_)) {
+                // It is about all of them still, and this is the one in front.
+                auto ids = selection_;
+                std::erase(ids, pressed_);
+                ids.push_back(pressed_);
+                anchor_ = pressed_;
+                if (event.button == 0) single_ = pressed_;
+                select(std::move(ids));
+            } else choose(indexOf(pressed_));
+            break;
+        case InputEvent::Type::Click:
+            if (const Id id = std::exchange(single_, 0); id && id == idAt(event.target)) choose(indexOf(id));
             break;
         case InputEvent::Type::DoubleClick:
             if (const Id id = idAt(event.target)) {
@@ -431,10 +493,11 @@ void Tree::handle(InputEvent& event) {
             const size_t at = indexOf(selected_);
             const bool any = at < nodes_.size();
             event.handled = true;
-            if (event.key == Key::DOWN) choose(any ? std::min(at + 1, nodes_.size() - 1) : 0);
-            else if (event.key == Key::UP) choose(any && at > 0 ? at - 1 : 0);
-            else if (event.key == Key::HOME) choose(0);
-            else if (event.key == Key::END) choose(nodes_.size() - 1);
+            const auto go = [&](size_t to) { multiple_ && event.mods & InputEvent::Shift ? chooseRange(to) : choose(to); };
+            if (event.key == Key::DOWN) go(any ? std::min(at + 1, nodes_.size() - 1) : 0);
+            else if (event.key == Key::UP) go(any && at > 0 ? at - 1 : 0);
+            else if (event.key == Key::HOME) go(0);
+            else if (event.key == Key::END) go(nodes_.size() - 1);
             else if (event.key == Key::RIGHT && any) {
                 if (nodes_[at].branch && !nodes_[at].open) setOpen(selected_, true);
                 else if (nodes_[at].open) choose(at + 1);
