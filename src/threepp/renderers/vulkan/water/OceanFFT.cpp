@@ -455,17 +455,13 @@ namespace threepp::water {
             return sf * std::pow(halfCos, 2.0 * s) / (w * kl);
         }
 
-        // CPU mirror of donelanBannerWeight in phillips_spectrum.comp (float,
+        // The spreading's width, beta of donelanBannerWeight in phillips_spectrum.comp (float,
         // as there); the sources are cited there.
-        float donelanBannerWeightCpu(float cosTheta, float wOverWp) {
-            float beta;
-            if (wOverWp < 0.56f) beta = 1.24f;
-            else if (wOverWp < 0.95f) beta = 2.61f * std::pow(wOverWp, 1.3f);
-            else if (wOverWp < 1.6f) beta = 2.28f * std::pow(wOverWp, -1.3f);
-            else beta = std::pow(10.f, -0.4f + 0.8393f * std::exp(-0.567f * std::log(wOverWp * wOverWp)));
-            const float theta = std::acos(std::clamp(cosTheta, -1.f, 1.f));
-            const float ch = std::cosh(beta * theta);
-            return 3.14159265358979f * 0.5f * beta / (ch * ch * std::tanh(beta * 3.14159265358979f));
+        float donelanBannerBeta(float wOverWp) {
+            if (wOverWp < 0.56f) return 1.24f;
+            if (wOverWp < 0.95f) return 2.61f * std::pow(wOverWp, 1.3f);
+            if (wOverWp < 1.6f) return 2.28f * std::pow(wOverWp, -1.3f);
+            return std::pow(10.f, -0.4f + 0.8393f * std::exp(-0.567f * std::log(wOverWp * wOverWp)));
         }
 
         // CPU mirror of elfouhailyShortCurvature in phillips_spectrum.comp
@@ -541,6 +537,18 @@ namespace threepp::water {
         return static_cast<float>(mss * (hi - lo) / n);
     }
 
+    namespace {
+        // The rows (and columns) of an n x n grid of wavenumbers dk apart that
+        // can hold one under kMax (0 = no bound): first, and one past the last.
+        // A live wind change sums the spectrum every frame, and a band-limited
+        // cascade fills a few per cent of its grid.
+        std::pair<int, int> bandRows(int n, double dk, float kMax) {
+            if (!(kMax > 0.f)) return {0, n};
+            const int reach = static_cast<int>(std::min(std::ceil(double(kMax) / dk) + 1.0, double(n)));
+            return {std::max(n / 2 - reach, 0), std::min(n / 2 + reach + 1, n)};
+        }
+    }// namespace
+
     float PhillipsSpectrum::swellSpreadClamped(float s) {
         // s < 1 widens cos^(2s)(theta/2) past anything measured for swell
         // (Goda 2000 puts it at 10 and up) and s <= 0 makes pow(0, 2s)
@@ -576,8 +584,9 @@ namespace threepp::water {
         const int n = static_cast<int>(s.textureSize);
         const double l = s.smallWaveCutoff;
         double sum = 0.0;
-        for (int iz = 0; iz < n; ++iz) {
-            for (int ix = 0; ix < n; ++ix) {
+        const auto [row0, row1] = bandRows(n, dk, s.kMax);
+        for (int iz = row0; iz < row1; ++iz) {
+            for (int ix = row0; ix < row1; ++ix) {
                 const double kx = (ix - 0.5 * n) * dk;
                 const double kz = (iz - 0.5 * n) * dk;
                 const double k2 = kx * kx + kz * kz;
@@ -597,36 +606,39 @@ namespace threepp::water {
     }
 
     float PhillipsSpectrum::meanWavenumber() const {
-        // phillips_spectrum.comp's phillips2D, line for line (float, as there),
-        // its spreading and swell included.
+        // phillips_spectrum.comp's phillips2D (float, as there), its spreading
+        // and swell included, summed over the grid's modes. A live wind change
+        // asks for this every frame, so what a mode owes to its wavenumber
+        // alone is worked out once for all the modes that share it, and a mode
+        // and its opposite, which carry the same P(k) + P(-k), are one.
         const Settings& S = settings_;
         const float g = 9.81f;
+        const float pi = 3.14159265358979f;
         const float l = S.smallWaveCutoff;
         const float swell = swellScale(S);
-        auto phillips2D = [&](float kx, float kz) -> float {
-            const float k2 = kx * kx + kz * kz;
-            if (std::sqrt(k2) < 1e-4f) return 0.f;
-            float L = S.windSpeed * S.windSpeed / g;
-            L *= 1.1624764f;
-            float Aeff = 0.01f;
-            float gamma = 1.f;
-            if (S.fetch > 0.f) {
-                const float Ffd = 1609.f * S.windSpeed * S.windSpeed;
-                const float r = std::clamp(S.fetch / Ffd, 0.005f, 1.f);
-                L *= std::pow(r, 2.f / 3.f);
-                Aeff *= std::pow(r, -0.22f);
-                gamma = 1.f + 2.3f * std::sqrt(1.f - r);
-            }
-            const float kL2 = k2 * L * L;
-            const float kn = std::sqrt(k2);
-            // Measured spreading, from -k as in the shader.
-            const float wp = std::sqrt(g * 0.894f / L);
-            const float kw = donelanBannerWeightCpu(-(kx * std::cos(S.windTheta) + kz * std::sin(S.windTheta)) / kn,
-                                                    std::sqrt(g * kn) / wp);
-            float p = Aeff * std::exp(-1.f / kL2) * kw * std::exp(-k2 * l * l) / (k2 * k2);
+        float L = S.windSpeed * S.windSpeed / g * 1.1624764f;
+        float Aeff = 0.01f;
+        float gamma = 1.f;
+        if (S.fetch > 0.f) {
+            const float Ffd = 1609.f * S.windSpeed * S.windSpeed;
+            const float r = std::clamp(S.fetch / Ffd, 0.005f, 1.f);
+            L *= std::pow(r, 2.f / 3.f);
+            Aeff *= std::pow(r, -0.22f);
+            gamma = 1.f + 2.3f * std::sqrt(1.f - r);
+        }
+        const float wp = std::sqrt(g * 0.894f / L);
+        struct Ring {
+            float p = -1.f;   // the wind sea's level there, the spreading's norm in it; < 0 not worked out yet
+            float beta = 0.f; // the spreading's width
+            float taper = 0.f;// the short-wave roll-off
+        };
+        auto ring = [&](float kn) {
+            Ring q;
+            const float k2 = kn * kn;
+            const float w = std::sqrt(g * kn);
+            q.taper = std::exp(-k2 * l * l);
+            float p = Aeff * std::exp(-1.f / (k2 * L * L)) * q.taper / (k2 * k2);
             if (gamma > 1.f) {
-                const float w = std::sqrt(g * kn);
-                const float wp = std::sqrt(g * 0.894f / L);
                 const float sg = (w <= wp) ? 0.07f : 0.09f;
                 const float d = (w - wp) / (sg * wp);
                 p *= std::pow(gamma, std::exp(-0.5f * d * d));
@@ -636,25 +648,40 @@ namespace threepp::water {
             if (S.shortWaveSpectrum && S.windSpeed > 0.f) {
                 const double kp = 0.894 / double(L);
                 p += float(2.0 * 3.14159265358979 * elfouhailyShortCurvatureCpu(kn, kp, S.windSpeed) *
-                           shortWaveFadeCpu(kn, kp)) * kw * std::exp(-k2 * l * l) / (k2 * k2);
+                           shortWaveFadeCpu(kn, kp)) * q.taper / (k2 * k2);
             }
-            if (swell > 0.f)
-                p += float(swell * swellShapeCpu(kx, kz, S.swellPeriod, S.swellTheta,
-                                                 swellSpreadClamped(S.swellSpread))) *
-                     std::exp(-k2 * l * l);
-            return p;
+            q.beta = donelanBannerBeta(w / wp);
+            q.p = p * pi * 0.5f * q.beta / std::tanh(q.beta * pi);
+            return q;
         };
-        const uint32_t n = S.textureSize;
+        const int n = static_cast<int>(S.textureSize);
         const double dk = 2.0 * 3.14159265358979 / double(S.tileSize);
+        const auto [row0, row1] = bandRows(n, dk, S.kMax);
+        const int reach = std::max(n / 2 - row0, row1 - 1 - n / 2);
+        std::vector<Ring> rings(static_cast<size_t>(2 * reach * reach + 1));
+        const float cw = std::cos(S.windTheta), sw = std::sin(S.windTheta);
         double sumP = 0.0, sumWP = 0.0;
-        for (uint32_t iz = 0; iz < n; ++iz) {
-            for (uint32_t ix = 0; ix < n; ++ix) {
-                const float kx = float((double(ix) - double(n) * 0.5) * dk);
-                const float kz = float((double(iz) - double(n) * 0.5) * dk);
+        for (int iz = row0; iz < row1; ++iz) {
+            for (int ix = row0; ix < row1; ++ix) {
+                const int mx = ix - n / 2, mz = iz - n / 2;
+                // Mode k carries P(k) and P(-k) (h0(k) + conj h0(-k)): of it and
+                // its opposite, where the grid has both, the first is taken twice.
+                const bool pair = -mx < n - n / 2 && -mz < n - n / 2;
+                if (pair && (mz > 0 || (mz == 0 && mx > 0))) continue;
+                const float kx = float(double(mx) * dk), kz = float(double(mz) * dk);
                 const float kl = std::sqrt(kx * kx + kz * kz);
-                if (kl < S.kMin || (S.kMax > 0.f && kl > S.kMax)) continue;
-                // Mode k carries P(k) and P(-k) (h0(k) + conj h0(-k)).
-                const double p = double(phillips2D(kx, kz)) + double(phillips2D(-kx, -kz));
+                if (kl < 1e-4f || kl < S.kMin || (S.kMax > 0.f && kl > S.kMax)) continue;
+                Ring& q = rings[static_cast<size_t>(mx * mx + mz * mz)];
+                if (q.p < 0.f) q = ring(kl);
+                const float theta = std::acos(std::clamp((kx * cw + kz * sw) / kl, -1.f, 1.f));
+                const float c0 = std::cosh(q.beta * theta), c1 = std::cosh(q.beta * (pi - theta));
+                double p = double(q.p) * (1.0 / (double(c0) * c0) + 1.0 / (double(c1) * c1));
+                if (swell > 0.f) {
+                    const double sp = swellSpreadClamped(S.swellSpread);
+                    p += double(swell) * q.taper * (swellShapeCpu(kx, kz, S.swellPeriod, S.swellTheta, sp) +
+                                                    swellShapeCpu(-kx, -kz, S.swellPeriod, S.swellTheta, sp));
+                }
+                if (pair) p *= 2.0;
                 sumP += p;
                 sumWP += std::sqrt(double(g) * kl) * p;
             }
