@@ -19,14 +19,18 @@
 #include "threepp/materials/MeshBasicMaterial.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
+#include "threepp/extras/vegetation/GrassTiles.hpp"
 #include "threepp/objects/Bone.hpp"
+#include "threepp/objects/GrassMesh.hpp"
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/objects/Line.hpp"
 #include "threepp/objects/Mesh.hpp"
+#include "threepp/objects/ParticleField.hpp"
 #include "threepp/objects/Skeleton.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/textures/DataTexture.hpp"
 #include "vulkan_test_util.hpp"
 
 #include <algorithm>
@@ -48,12 +52,14 @@ namespace {
     constexpr int kW = 96, kH = 96;
     constexpr int kRays = 48;// lidar beams along each axis of the view
 
-    std::shared_ptr<Texture> checker(int cells, unsigned char low) {
+    // `inverted` swaps the dark and light cells: as different a map as there is
+    // with the same edges.
+    std::shared_ptr<Texture> checker(int cells, unsigned char low, bool inverted = false) {
         constexpr int N = 16;
         std::vector<unsigned char> data(N * N * 4, 255);
         for (int y = 0; y < N; ++y)
             for (int x = 0; x < N; ++x)
-                if (((x * cells / N) + (y * cells / N)) % 2 == 1)
+                if (((x * cells / N) + (y * cells / N)) % 2 == (inverted ? 0 : 1))
                     for (int c = 0; c < 3; ++c) data[(y * N + x) * 4 + c] = low;
         Image img{std::move(data), N, N, 0};
         auto tex = Texture::create(img);
@@ -80,6 +86,9 @@ namespace {
         std::shared_ptr<InstancedMesh> instances;
         std::shared_ptr<SkinnedMesh> skinned;
         std::shared_ptr<Bone> bone;
+        std::shared_ptr<GrassMesh> grass;
+        std::shared_ptr<ParticleField> field;
+        std::shared_ptr<DataTexture> tetNodes;
         std::shared_ptr<MeshStandardMaterial> material = paint(0xff4020);
         std::shared_ptr<BufferGeometry> geometry = PlaneGeometry::create(1.6f, 1.6f, 2, 2);
 
@@ -115,6 +124,103 @@ namespace {
             Matrix4 inverse(*bone->matrixWorld);
             inverse.invert();
             skinned->bind(Skeleton::create({bone}, {inverse}), Matrix4());
+        }
+
+        // Seven blades as tall as the view, still (no wind).
+        static std::shared_ptr<BufferGeometry> blades(float height) {
+            std::vector<vegetation::GrassBlade> list;
+            for (int i = 0; i < 7; ++i) {
+                vegetation::GrassBlade b;
+                b.position.set(-2.f + 0.35f * static_cast<float>(i), -1.4f, 0.f);
+                b.scale.set(1.f, height, 1.f);
+                list.push_back(b);
+            }
+            vegetation::GrassBladeStyle style;
+            style.halfWidthBase = 0.2f;
+            return vegetation::buildGrassGeometry(list, style);
+        }
+
+        void addGrass() {
+            material->side = Side::Double;
+            grass = GrassMesh::create(blades(2.4f), material);
+            grass->params.windStrength = 0.f;
+            group->add(grass);
+        }
+
+        // A plane held in one tetrahedron, as a PhysX soft body's visual mesh
+        // is: the nodes in world space in a float texture, each vertex a
+        // barycentric blend of them.
+        void addTet(bool skinned = true) {
+            const std::vector<Vector3> rest{{-3.f, -2.f, 0.f}, {1.f, -2.f, 0.f}, {-1.f, 3.f, 0.f}, {-1.f, 0.f, 2.f}};
+            geometry->translate(-1.f, 0.f, 0.f);
+            auto* p = geometry->getAttribute<float>("position");
+            std::vector<float> indices, weights, inv0, inv1, inv2;
+            Matrix3 dr;
+            const Vector3 e1 = rest[1] - rest[0], e2 = rest[2] - rest[0], e3 = rest[3] - rest[0];
+            dr.set(e1.x, e2.x, e3.x, e1.y, e2.y, e3.y, e1.z, e2.z, e3.z);
+            dr.invert();
+            const auto& e = dr.elements;
+            for (int i = 0; i < p->count(); ++i) {
+                const float b = (p->getY(i) + 2.f) / 5.f;
+                const float a = (p->getX(i) + 3.f - 2.f * b) / 4.f;
+                indices.insert(indices.end(), {0.f, 1.f, 2.f, 3.f});
+                weights.insert(weights.end(), {1.f - a - b, a, b, 0.f});
+                inv0.insert(inv0.end(), {e[0], e[1], e[2]});
+                inv1.insert(inv1.end(), {e[3], e[4], e[5]});
+                inv2.insert(inv2.end(), {e[6], e[7], e[8]});
+            }
+            geometry->setAttribute("tetIndex", FloatBufferAttribute::create(std::move(indices), 4));
+            geometry->setAttribute("tetWeight", FloatBufferAttribute::create(std::move(weights), 4));
+            geometry->setAttribute("tetRestInv0", FloatBufferAttribute::create(std::move(inv0), 3));
+            geometry->setAttribute("tetRestInv1", FloatBufferAttribute::create(std::move(inv1), 3));
+            geometry->setAttribute("tetRestInv2", FloatBufferAttribute::create(std::move(inv2), 3));
+            tetNodes = DataTexture::create<float>(4, 2, 2);
+            tetNodes->type = Type::Float;
+            auto& data = tetNodes->image().data<float>();
+            for (size_t n = 0; n < 4; ++n) {
+                data[n * 4 + 0] = rest[n].x;
+                data[n * 4 + 1] = rest[n].y;
+                data[n * 4 + 2] = rest[n].z;
+                data[n * 4 + 3] = 1.f;
+            }
+            tetNodes->needsUpdate();
+            material->tetTexture = tetNodes;
+            material->tetTextureSize = 2;
+            material->tetSkinning = skinned;
+            subject = Mesh::create(geometry, material);
+            group->add(subject);
+        }
+
+        // The nodes moved, as a simulation step moves them.
+        void moveTet(float dx, float dy) {
+            auto& data = tetNodes->image().data<float>();
+            for (size_t n = 0; n < 4; ++n) {
+                data[n * 4 + 0] += dx;
+                data[n * 4 + 1] += dy * (n == 2 ? 1.f : 0.2f);
+            }
+            tetNodes->needsUpdate();
+        }
+
+        // Five boxes that a particle field draws at its particles.
+        void addField(std::uint32_t live = 5) {
+            ParticleField::Config cfg{};
+            cfg.capacity = 5;
+            cfg.ownership = ParticleField::Ownership::HostRing;
+            cfg.wSemantic = ParticleField::WSemantic::Radius;
+            cfg.uniformRadius = 0.25f;
+            field = ParticleField::create(cfg);
+            field->setMeshRepr(BoxGeometry::create(0.5f, 0.5f, 0.5f), material);
+            submitField(0.f);
+            field->setLiveCount(live);
+            scene->add(field);
+        }
+
+        void submitField(float lift) {
+            std::vector<float> pos;
+            for (int i = 0; i < 5; ++i)
+                pos.insert(pos.end(), {-2.f + 0.5f * static_cast<float>(i), -1.f + 0.45f * static_cast<float>(i) + lift,
+                                       0.f, 0.25f});
+            field->submit(pos.data(), 5);
         }
 
         void addMorphed() {
@@ -309,7 +415,16 @@ namespace {
             s.material->detailStrength = 1.f;
             s.addSubject();
         }, [](Stage& s) {
-            s.material->detailMap = checker(1, 20);
+            s.material->detailMap = checker(2, 20, true);
+            s.material->needsUpdate();
+        });
+        add("detail normal map swapped", [](Stage& s) {
+            s.material->detailNormalMap = checker(2, 20);
+            s.material->detailRepeat = 1.f;
+            s.material->detailNormalScale = 1.f;
+            s.addSubject();
+        }, [](Stage& s) {
+            s.material->detailNormalMap = checker(2, 20, true);
             s.material->needsUpdate();
         });
         add("displacement map added", [](Stage& s) {
@@ -478,6 +593,121 @@ namespace {
             s.material->displacementMap = nullptr;
             s.material->needsUpdate();
             s.witness->setGeometry(BoxGeometry::create(0.5f, 0.5f, 0.5f));
+        });
+        // Terrain splat maps and the detail normal map: not in the fingerprint's
+        // texture set, so only the material watch can see them change.
+        const auto splat = [](unsigned char r, unsigned char g) {
+            std::vector<unsigned char> data(4 * 4 * 4, 0);
+            for (size_t i = 0; i < data.size(); i += 4) {
+                data[i] = r;
+                data[i + 1] = g;
+                data[i + 3] = 0;
+            }
+            Image img{std::move(data), 4, 4, 0};
+            auto tex = Texture::create(img);
+            tex->format = Format::RGBA;
+            tex->needsUpdate();
+            return tex;
+        };
+        const auto terrain = [splat](Stage& s) {
+            s.material->terrainWeightMap = splat(255, 0);
+            s.material->terrainBandAlbedo[0] = checker(2, 20);
+            s.material->terrainBandAlbedo[1] = checker(1, 20);
+            s.material->terrainBandRepeat = {0.8f, 1.7f, 0.8f, 0.8f};
+            s.addSubject();
+        };
+        add("terrain maps added", plain, [splat](Stage& s) {
+            s.material->terrainWeightMap = splat(255, 0);
+            s.material->terrainBandAlbedo[0] = checker(2, 20);
+            s.material->terrainBandRepeat = {0.8f, 0.8f, 0.8f, 0.8f};
+            s.material->needsUpdate();
+        });
+        add("terrain band map swapped", terrain, [](Stage& s) {
+            s.material->terrainBandAlbedo[0] = checker(2, 20, true);
+            s.material->needsUpdate();
+        });
+        add("terrain weight map swapped", terrain, [splat](Stage& s) {
+            s.material->terrainWeightMap = splat(0, 255);
+            s.material->needsUpdate();
+        });
+        add("terrain band map swapped, unmarked", terrain,
+            [](Stage& s) { s.material->terrainBandAlbedo[0] = checker(2, 20, true); });
+        add("terrain normal map swapped", [](Stage& s) {
+            s.material->terrainNormalMap = checker(2, 20);
+            s.addSubject();
+        }, [](Stage& s) {
+            s.material->terrainNormalMap = checker(2, 20, true);
+            s.material->needsUpdate();
+        });
+        add("terrain maps removed", terrain, [](Stage& s) {
+            s.material->terrainWeightMap = nullptr;
+            s.material->needsUpdate();
+        });
+        const auto grassy = [](Stage& s) { s.addGrass(); };
+        add("grass added", plain, [](Stage& s) {
+            s.subject->removeFromParent();
+            s.addGrass();
+        });
+        add("grass removed", grassy, [](Stage& s) { s.grass->removeFromParent(); });
+        add("grass hidden", grassy, [](Stage& s) { s.grass->visible = false; });
+        add("grass shown", [](Stage& s) { s.addGrass(); s.grass->visible = false; },
+            [](Stage& s) { s.grass->visible = true; });
+        add("grass moved", grassy, [](Stage& s) { s.grass->position.y = 0.6f; });
+        add("grass geometry replaced", grassy, [](Stage& s) { s.grass->setGeometry(Stage::blades(1.2f)); });
+        add("grass material replaced", grassy, [](Stage& s) { s.grass->setMaterial(paint(0x20ff60)); });
+        const auto tet = [](Stage& s) { s.addTet(); };
+        add("tet nodes moved", tet, [](Stage& s) { s.moveTet(0.2f, 0.9f); });
+        add("tet added", plain, [](Stage& s) {
+            s.subject->removeFromParent();
+            s.geometry = smaller();
+            s.addTet();
+            s.moveTet(0.f, 0.9f);
+        });
+        add("tet removed", tet, [](Stage& s) { s.subject->removeFromParent(); });
+        add("tet hidden", tet, [](Stage& s) { s.subject->visible = false; });
+        add("tet skinning on", [](Stage& s) { s.addTet(false); s.moveTet(0.f, 0.9f); }, [](Stage& s) {
+            s.material->tetSkinning = true;
+            s.material->needsUpdate();
+        });
+        add("tet skinning off", [](Stage& s) { s.addTet(); s.moveTet(0.f, 0.9f); }, [](Stage& s) {
+            s.material->tetSkinning = false;
+            s.material->needsUpdate();
+        });
+        add("tet geometry replaced", tet, [](Stage& s) {
+            auto material = s.material;
+            auto nodes = s.tetNodes;
+            auto old = s.subject;
+            s.geometry = smaller();
+            s.addTet();
+            old->setGeometry(s.geometry);
+            old->setMaterial(s.material);
+            s.subject->removeFromParent();
+            s.subject = old;
+        });
+        add("tet material replaced", tet, [](Stage& s) {
+            auto m = paint(0x20ff60);
+            m->tetSkinning = true;
+            m->tetTexture = s.tetNodes;
+            m->tetTextureSize = 2;
+            s.subject->setMaterial(m);
+            s.moveTet(0.f, 0.9f);
+        });
+        const auto particles = [](Stage& s) { s.addField(); };
+        add("particle field added", plain, [](Stage& s) {
+            s.subject->removeFromParent();
+            s.addField();
+        });
+        add("particle field removed", particles, [](Stage& s) { s.field->removeFromParent(); });
+        add("particle field hidden", particles, [](Stage& s) { s.field->visible = false; });
+        add("particle field shown", [](Stage& s) { s.addField(); s.field->visible = false; },
+            [](Stage& s) { s.field->visible = true; });
+        add("particle live count", particles, [](Stage& s) { s.field->setLiveCount(2); });
+        add("particles resubmitted", particles, [](Stage& s) { s.submitField(0.5f); });
+        add("particle proxy material", particles, [](Stage& s) {
+            s.field->setMeshRepr(s.field->meshRepr().geometry, paint(0x20ff60));
+        });
+        add("particle proxy geometry", particles, [](Stage& s) {
+            s.field->setMeshRepr(BoxGeometry::create(0.25f, 0.25f, 0.25f), s.material);
         });
         // A texture swapped elsewhere sends the frame down the full compare,
         // which stops at the first difference it finds.
