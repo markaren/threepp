@@ -2271,7 +2271,7 @@ namespace threepp {
         auto& impl = *core();
         if (enabled == impl.eventCamEnabled_) return;
         impl.eventCamEnabled_ = enabled;
-        impl.markMaterialSamplerDirty();// jitter gate flips → sampler policy flips
+        impl.markMaterialTextureSetsDirty();// jitter gate flips → sampler policy flips
         if (enabled) {
             if (!impl.eventCam_) {
                 impl.eventCam_ = std::make_unique<vulkan::EventCameraDetector>(*impl.ctx);
@@ -2320,7 +2320,7 @@ namespace threepp {
         if (!impl.eventCamEnabled_) return;// takes effect when enabled
         // The jitter gate keys off the EFFECTIVE source (Shaded reads the raw
         // gbuf, Final does not) → the material sampler policy flips with it.
-        impl.markMaterialSamplerDirty();
+        impl.markMaterialTextureSetsDirty();
         // The proxy and the final frame have different luma; re-latch the
         // per-pixel reference on the next frame so the switch itself is not
         // a whole-frame burst of events.
@@ -2398,7 +2398,7 @@ namespace threepp {
         // which can flip the jitter gate and with it the sampler policy; also
         // re-latch the reference so the source change is not an event burst.
         if (impl.eventCamEnabled_ && impl.eventCamSource_ == EventCameraSource::Final) {
-            impl.markMaterialSamplerDirty();
+            impl.markMaterialTextureSetsDirty();
             if (impl.eventCam_) impl.eventCam_->resetReference();
         }
     }

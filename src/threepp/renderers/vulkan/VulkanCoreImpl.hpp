@@ -1090,7 +1090,7 @@ namespace threepp {
             if (fsrEnabled_ == enabled) return;
             fsrEnabled_ = enabled;
             if (view().taa_) view().taa_->invalidateHistory();
-            markMaterialSamplerDirty();// jitter gate flips → sampler policy flips
+            markMaterialTextureSetsDirty();// jitter gate flips → sampler policy flips
             fsrResetNext_ = true;
 #if defined(THREEPP_WITH_DLSS)
             dlssResetNext_ = true;// path hand-off re-primes whichever runs next
@@ -1106,7 +1106,7 @@ namespace threepp {
             if (dlssEnabled_ == enabled) return;
             dlssEnabled_ = enabled;
             if (view().taa_) view().taa_->invalidateHistory();
-            markMaterialSamplerDirty();// jitter gate flips → sampler policy flips
+            markMaterialTextureSetsDirty();// jitter gate flips → sampler policy flips
             dlssResetNext_ = true;
 #if defined(THREEPP_WITH_FSR)
             fsrResetNext_ = true;// path hand-off re-primes whichever runs next
@@ -3783,9 +3783,10 @@ namespace threepp {
         // VulkanCoreTextures.cpp with the sampler creation code.
         [[nodiscard]] VkSampler materialSampler(bool clampUV);
         // Invalidate every descriptor write that binds material textures so
-        // the next per-frame lazy rewrite picks up a sampler-policy change.
+        // the next per-frame lazy rewrite picks up a sampler-policy change or
+        // a texture new to its slot.
         // Same (fence-idle-safe) pattern refreshDirtyMaterialTextures uses.
-        void markMaterialSamplerDirty() {
+        void markMaterialTextureSetsDirty() {
             deferredDescDirty_.fill(true);
             // Every view: the flag is per-view (it guards per-view sets).
             for (auto& v : views_) { v->rasterMatTexValid_.fill(0); v->shadowMatTexValid_.fill(0); }

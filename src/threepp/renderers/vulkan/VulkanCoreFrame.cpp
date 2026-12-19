@@ -842,7 +842,7 @@ void VulkanRenderer::Impl::applyGbufferMsaa() {
             // The material sampler is 16x aniso regardless of jitter now, so
             // this mark only matters when a setTextureAnisotropy override is
             // active; kept for that path (rebuild is descriptor-cheap).
-            markMaterialSamplerDirty();
+            markMaterialTextureSetsDirty();
             if (frameState_ != FrameState::Idle) {
                 pendingRenderScaleRealloc_ = true;// shares the reallocation gate
                 return;
@@ -1870,7 +1870,7 @@ void VulkanRenderer::Impl::resolveUpscalers() {
             // rewriteBloomDescriptors).
             if (fsrActiveForHdrPlumbing()) rewriteBloomDescriptors();
             if (view().taa_) view().taa_->invalidateHistory();
-            markMaterialSamplerDirty();// the jitter gate follows the upscaler in use
+            markMaterialTextureSetsDirty();// the jitter gate follows the upscaler in use
         }
 
 void VulkanRenderer::Impl::applyDlssRayReconstruction() {

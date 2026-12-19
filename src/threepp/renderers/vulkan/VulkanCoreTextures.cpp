@@ -125,7 +125,7 @@ void VulkanRenderer::Impl::setTextureAnisotropy(float aniso) {
             const float clamped = aniso <= 0.f ? 0.f : std::clamp(aniso, 1.0f, 16.0f);
             if (clamped == textureAnisoOverride_) return;
             textureAnisoOverride_ = clamped;
-            markMaterialSamplerDirty();
+            markMaterialTextureSetsDirty();
         }
 
 void VulkanRenderer::Impl::createDefaultMaterialTexture() {
@@ -209,6 +209,10 @@ int32_t VulkanRenderer::Impl::ensureMaterialTexture(const std::shared_ptr<Textur
             if (materialTexClampUV_.size() <= slot) materialTexClampUV_.resize(slot + 1, 0u);
             materialTexClampUV_[slot] = clampUV;
             textureCache.emplace(tex, CachedTexture{std::weak_ptr<Texture>(texSp), slot, tex->version()});
+            // Published here, for whichever path asked: the descriptor sets
+            // still hold the white default (or a freed view) at this slot, and
+            // a material-values update rewrites none of its own.
+            markMaterialTextureSetsDirty();
             return static_cast<int32_t>(slot);
         }
 
