@@ -1818,6 +1818,10 @@ namespace threepp {
             rec.attrVersions = attrVersionsOf(g);
         }
 
+        // Whether `rec`'s BLAS, if it has one, was last built from the
+        // triangles `g`'s draw range names now.
+        static bool blasHoldsDrawRange(const BlasRecord& rec, const BufferGeometry& g);
+
         // An in-place refresh writes uv and color in the format the record
         // was BUILT with. A packed format was picked because every value then
         // fit it (uv in [0,1] for unorm16, LDR color for unorm8); an edit that

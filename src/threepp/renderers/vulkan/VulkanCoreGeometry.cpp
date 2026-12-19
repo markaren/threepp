@@ -219,6 +219,11 @@ namespace {
 
 namespace threepp {
 
+bool VulkanRenderer::Impl::blasHoldsDrawRange(const BlasRecord& rec, const BufferGeometry& g) {
+            return rec.as == VK_NULL_HANDLE ||
+                   rec.blasBuiltPrims == drawnPrimitives(g, rec.indexCount > 0u ? rec.indexCount : rec.vertexCount);
+        }
+
 bool VulkanRenderer::Impl::hostMappable(const Buffer& b) const {
             if (b.alloc == VK_NULL_HANDLE) return false;
             VkMemoryPropertyFlags f = 0;
@@ -2993,9 +2998,9 @@ void VulkanRenderer::Impl::recordMorphUploads(VkCommandBuffer cb) {
                 auto* idxAttr = geom->getIndex();
                 const uint32_t vertexCount = static_cast<uint32_t>(posAttr->count());
                 const bool indexed = idxAttr != nullptr;
-                const uint32_t primitiveCount = indexed
-                        ? static_cast<uint32_t>(idxAttr->count() / 3)
-                        : vertexCount / 3;
+                const uint32_t primitiveCount =
+                        drawnPrimitives(*geom, indexed ? static_cast<uint32_t>(idxAttr->count()) : vertexCount);
+                rec.blasBuiltPrims = primitiveCount;
 
                 VkAccelerationStructureGeometryTrianglesDataKHR triData{};
                 triData.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;

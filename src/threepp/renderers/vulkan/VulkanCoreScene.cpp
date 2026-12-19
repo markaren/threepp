@@ -45,6 +45,17 @@ namespace {
                st.blas->indexCount == (idx ? static_cast<uint32_t>(idx->count()) : 0u);
     }
 
+    // BufferGeometry::drawRange against the one `rec` was drawn and built with,
+    // which it takes: whether it moved. No attribute version covers it, and
+    // what is made of it (draw records, the BLAS) is the caller's to renew.
+    bool takeDrawRange(vulkan::impl::BlasRecord& rec, const BufferGeometry& geom) {
+        const auto& dr = geom.drawRange;
+        if (rec.lastDrawStart == dr.start && rec.lastDrawCount == dr.count) return false;
+        rec.lastDrawStart = dr.start;
+        rec.lastDrawCount = dr.count;
+        return true;
+    }
+
     // Pre-order walk over the scene graph, as Object3D::traverseVisible, but a
     // hidden node's subtree is entered too, a LOD's hidden levels included: a
     // mesh hidden at run time keeps its entries (MeshEntry::hidden), and the
@@ -2730,6 +2741,16 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
             // before its first ray trace. Gated on the cached isSkinned flag
             // so non-skinned entries skip the type probe entirely.
             entryBonesDirty.assign(entries.size(), false);
+            // A deforming mesh's draw range, on the record of its own (a shared
+            // record's: enqueueVertexInterop). Its next refresh rebuilds the
+            // BLAS for it.
+            const auto rangeMoved = [this](const auto& st, const Mesh& m) {
+                const auto geom = m.geometry();
+                if (!st.blas || !geom || !takeDrawRange(*st.blas, *geom)) return false;
+                ++drawInputsVersion_;
+                ++drawFactsEpoch_;
+                return true;
+            };
             {
             THREEPP_CPUPROF("scene.6_deformerScans");
             // Deformer flags are per-MESH — gate on the span's first entry so
@@ -2741,6 +2762,10 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                 auto* sm = static_cast<SkinnedMesh*>(entries[i].mesh);
                 auto stIt = skinnedMeshStates.find(sm);
                 if (stIt == skinnedMeshStates.end()) {
+                    entryBonesDirty[i] = true;
+                    continue;
+                }
+                if (rangeMoved(*stIt->second, *sm)) {
                     entryBonesDirty[i] = true;
                     continue;
                 }
@@ -2830,6 +2855,10 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                 Mesh* m = entries[i].mesh;
                 auto mIt = morphedMeshStates.find(m);
                 if (mIt == morphedMeshStates.end()) {
+                    entryMorphDirty[i] = true;
+                    continue;
+                }
+                if (rangeMoved(*mIt->second, *m)) {
                     entryMorphDirty[i] = true;
                     continue;
                 }
@@ -3217,6 +3246,7 @@ void VulkanRenderer::Impl::refreshTetMeshes(SceneBuildFrame& sb) {
                     if (!tetRefreshed.insert(entries[i].mesh).second) continue;
                     auto tIt = tetMeshStates.find(entries[i].mesh);
                     if (tIt == tetMeshStates.end() || !deformStateMatches(*tIt->second, *entries[i].mesh)) continue;
+                    if (takeDrawRange(*tIt->second->blas, *entries[i].mesh->geometry())) ++drawFactsEpoch_;
                     refreshTetBlas(*entries[i].mesh, *tIt->second);
                     tetDirtyAny = true;
                     const size_t w = i >> 5;
@@ -3283,11 +3313,7 @@ void VulkanRenderer::Impl::enqueueVertexInterop(SceneBuildFrame& sb) {
                     // enqueue reads drawRange at record time.
                     if (cIt != blasCache.end()) {
                         auto& r0 = *cIt->second;
-                        const auto& dr = geomKey->drawRange;
-                        if (r0.lastDrawStart != dr.start ||
-                            r0.lastDrawCount != dr.count) {
-                            r0.lastDrawStart = dr.start;
-                            r0.lastDrawCount = dr.count;
+                        if (takeDrawRange(r0, *geomKey)) {
                             ++drawInputsVersion_;
                             ++drawFactsEpoch_;// the kept draw ranges (no version shows it)
                             if (!r0.interop && r0.as != VK_NULL_HANDLE) {
@@ -4753,7 +4779,11 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                         // Displaced by another displacementMap spec than now (or
                         // newly, or no longer): the same evict-and-rebuild.
                         const bool dispMismatch = it->second->dispSig != displacementSignatureOf(geomKey);
-                        if (it->second->geomVersion != curVer || packedMismatch || dispMismatch) {
+                        // Its BLAS built for another draw range, which no
+                        // version covers: the refit that takes a new one on
+                        // other frames (refreshDirtyGeometry) has not run.
+                        const bool rangeMismatch = !it->second->interop && !blasHoldsDrawRange(*it->second, *geomKey);
+                        if (it->second->geomVersion != curVer || packedMismatch || dispMismatch || rangeMismatch) {
                             auto& old = it->second;
                             if (old->interop) {
                                 // A CPU edit to a SIDE attribute (color / uv /
