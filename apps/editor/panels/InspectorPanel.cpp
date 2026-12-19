@@ -262,6 +262,12 @@ void EditorApp::drawInspector() {
                                static_cast<int>(instanced->count()));
         }
 
+        if (const auto count = selection_.size(); count > 1) {
+            ImGui::PushStyleColor(ImGuiCol_Text, theme::muted());
+            ImGui::TextWrapped("%d selected. Edits here change this one.", static_cast<int>(count));
+            ImGui::PopStyleColor();
+        }
+
         // A running simulation owns the transforms; editing them from here
         // would be silently overwritten on the next step.
         const bool locked = isPlaying();

@@ -3,9 +3,11 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "threepp/extras/editor/EditorCommands.hpp"
+#include "threepp/extras/editor/GroupTransform.hpp"
 #include "threepp/extras/editor/ObjectFactory.hpp"
 #include "threepp/extras/editor/Selection.hpp"
 
+#include "threepp/math/MathUtils.hpp"
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/SplatCloud.hpp"
@@ -34,6 +36,26 @@ namespace {
         SplatData data;
         data.resize(splats, 0);
         return SplatCloud::create(std::move(data));
+    }
+
+    std::string childNames(const Object3D& parent) {
+
+        std::string out;
+        for (const auto* child : parent.children) out += (out.empty() ? "" : " ") + child->name;
+        return out;
+    }
+
+    Matrix4 worldOf(Object3D& object) {
+
+        object.updateWorldMatrix(true, false);
+        return *object.matrixWorld;
+    }
+
+    float furthest(const Matrix4& a, const Matrix4& b) {
+
+        float most = 0;
+        for (int i = 0; i < 16; ++i) most = std::max(most, std::abs(a.elements[i] - b.elements[i]));
+        return most;
     }
 
 }// namespace
@@ -604,6 +626,278 @@ TEST_CASE("Selection notifies only on change", "[editor]") {
     CHECK(notifications == 3);
     CHECK(selection.empty());
     CHECK(selection.uuid().empty());
+}
+
+TEST_CASE("Selection holds several, the last one in front", "[editor]") {
+
+    auto a = named("a");
+    auto b = named("b");
+    auto c = named("c");
+
+    Selection selection;
+    std::vector<Object3D*> told;
+    selection.onChange([&](Object3D* primary) { told.push_back(primary); });
+
+    selection.setAll({a.get(), b.get()});
+    CHECK(selection.get() == b.get());
+    CHECK(selection.uuid() == b->uuid);
+    CHECK(selection.uuids() == std::vector{a->uuid, b->uuid});
+    CHECK(selection.contains(a.get()));
+    CHECK_FALSE(selection.contains(c.get()));
+
+    // The same again is no change. Another order is: another one is in front.
+    selection.setAll({a.get(), b.get()});
+    CHECK(told.size() == 1);
+    selection.setAll({b.get(), a.get()});
+    CHECK(told == std::vector<Object3D*>{b.get(), a.get()});
+
+    // Of one that is there twice the last place counts, and nullptr is nothing.
+    selection.setAll({a.get(), nullptr, c.get(), a.get()});
+    CHECK(selection.all() == std::vector<Object3D*>{c.get(), a.get()});
+
+    selection.set(c.get());
+    CHECK(selection.size() == 1);
+    CHECK(selection.get() == c.get());
+
+    selection.set(nullptr);
+    CHECK(selection.empty());
+    CHECK(selection.get() == nullptr);
+    CHECK(selection.uuids().empty());
+}
+
+TEST_CASE("an edit of a selection is of what is not inside another of it", "[editor]") {
+
+    auto scene = Scene::create();
+    auto group = named("group");
+    auto inside = named("inside");
+    auto deeper = named("deeper");
+    auto beside = named("beside");
+    auto elsewhere = named("elsewhere");
+    inside->add(deeper);
+    group->add(inside);
+    scene->add(group);
+    scene->add(beside);
+
+    // In the order of the scene, whatever they were chosen in.
+    CHECK(topLevel(*scene, {beside.get(), deeper.get(), group.get()}) ==
+          std::vector<Object3D*>{group.get(), beside.get()});
+    CHECK(topLevel(*scene, {deeper.get(), beside.get()}) ==
+          std::vector<Object3D*>{deeper.get(), beside.get()});
+    CHECK(topLevel(*scene, {elsewhere.get()}).empty());
+    CHECK(topLevel(*scene, {}).empty());
+}
+
+TEST_CASE("several commands are one step", "[editor]") {
+
+    auto scene = Scene::create();
+    for (const auto* name : {"a", "b", "c", "d"}) scene->add(named(name));
+    const auto at = [&](const std::string& name) { return scene->getObjectByName(name); };
+
+    CommandStack stack;
+
+    SECTION("siblings deleted together come back in their places") {
+        std::vector<std::unique_ptr<Command>> parts;
+        for (const auto* name : {"b", "a", "d"}) parts.push_back(std::make_unique<RemoveObjectCommand>(*at(name)));
+        stack.execute(combine(std::move(parts), "Delete 3 Objects"));
+        CHECK(childNames(*scene) == "c");
+        CHECK(stack.undoCount() == 1);
+        CHECK(stack.undoName() == "Delete 3 Objects");
+
+        for (int i = 0; i < 2; ++i) {
+            REQUIRE(stack.undo());
+            CHECK(childNames(*scene) == "a b c d");
+            REQUIRE(stack.redo());
+            CHECK(childNames(*scene) == "c");
+        }
+    }
+
+    SECTION("and so do siblings moved to another parent together") {
+        auto group = named("group");
+        scene->add(group);
+        std::vector<std::unique_ptr<Command>> parts;
+        for (const auto* name : {"b", "c"}) parts.push_back(std::make_unique<ReparentCommand>(*at(name), *group));
+        stack.execute(combine(std::move(parts), "Reparent 2 Objects"));
+        CHECK(childNames(*scene) == "a d group");
+        CHECK(childNames(*group) == "b c");
+
+        for (int i = 0; i < 2; ++i) {
+            REQUIRE(stack.undo());
+            CHECK(childNames(*scene) == "a b c d group");
+            REQUIRE(stack.redo());
+            CHECK(childNames(*group) == "b c");
+        }
+    }
+
+    SECTION("one alone stays what it is, and none is nothing") {
+        std::vector<std::unique_ptr<Command>> one;
+        one.push_back(std::make_unique<RemoveObjectCommand>(*at("a"), "Delete a"));
+        stack.execute(combine(std::move(one), "Delete 1 Objects"));
+        CHECK(stack.undoName() == "Delete a");
+        CHECK(combine({}, "Nothing") == nullptr);
+    }
+
+    SECTION("it follows its targets into another scene, or goes as a whole") {
+        std::vector<std::unique_ptr<Command>> moves;
+        for (const auto* name : {"a", "b"}) {
+            auto& object = *at(name);
+            auto after = SetTransformCommand::read(object);
+            after.position.x = 5;
+            moves.push_back(std::make_unique<SetTransformCommand>(object, SetTransformCommand::read(object), after));
+        }
+        stack.execute(combine(std::move(moves), "Move 2 Objects"));
+
+        auto copy = Scene::create();
+        for (const auto* name : {"a", "b"}) {
+            auto twin = named(name);
+            twin->uuid = at(name)->uuid;
+            twin->position.x = 5;
+            copy->add(twin);
+        }
+        stack.rebind(*copy);
+        REQUIRE(stack.undoCount() == 1);
+        REQUIRE(stack.undo());
+        CHECK(copy->getObjectByName("a")->position.x == 0.f);
+        CHECK(copy->getObjectByName("b")->position.x == 0.f);
+
+        copy->getObjectByName("b")->uuid = "another";
+        stack.rebind(*copy);
+        CHECK(stack.redoCount() == 0);
+    }
+
+    SECTION("what its parts keep alive counts") {
+        auto cloud = splatScan(kTestSplats);
+        const auto weight = retainedSubtreeBytes(*cloud);
+        scene->add(cloud);
+        std::vector<std::unique_ptr<Command>> parts;
+        parts.push_back(std::make_unique<RemoveObjectCommand>(*cloud));
+        parts.push_back(std::make_unique<RemoveObjectCommand>(*at("a")));
+        stack.execute(combine(std::move(parts), "Delete 2 Objects"));
+        CHECK(weight > 0);
+        CHECK(stack.retainedBytes() == weight);
+    }
+}
+
+TEST_CASE("objects follow the one a gizmo moves", "[editor]") {
+
+    using Catch::Matchers::WithinAbs;
+
+    auto scene = Scene::create();
+    auto pivot = named("pivot");
+    auto other = named("other");
+    pivot->position.set(1, 0, 0);
+    other->position.set(3, 0.1f, 0);
+    scene->add(pivot);
+    scene->add(other);
+    const auto before = SetTransformCommand::read(*other);
+
+    CommandStack stack;
+    GroupTransform group;
+    group.begin(*pivot, {other.get(), pivot.get()});
+    REQUIRE(group.active());
+
+    SECTION("a move") {
+        pivot->position.set(1, 2, 0);
+        group.follow();
+        CHECK(other->position.y == 2.1f);
+        CHECK(other->position.x == 3.f);
+
+        auto step = group.end("Move 2 Objects");
+        REQUIRE(step);
+        CHECK_FALSE(group.active());
+        stack.push(std::move(step));
+        CHECK(stack.undoCount() == 1);
+        REQUIRE(stack.undo());
+        CHECK(pivot->position.y == 0.f);
+        CHECK(other->position.y == before.position.y);
+        REQUIRE(stack.redo());
+        CHECK(other->position.y == 2.1f);
+    }
+
+    SECTION("a rotation is about the pivot's origin") {
+        pivot->quaternion.setFromAxisAngle({0, 1, 0}, math::PI / 2);
+        group.follow();
+        CHECK_THAT(other->position.x, WithinAbs(1, 1e-5));
+        CHECK_THAT(other->position.z, WithinAbs(-2, 1e-5));
+        CHECK_THAT(other->quaternion.angleTo(pivot->quaternion), WithinAbs(0, 1e-3));
+    }
+
+    SECTION("a scaling takes the distances with it") {
+        pivot->scale.set(2, 2, 2);
+        group.follow();
+        CHECK_THAT(other->position.x, WithinAbs(5, 1e-5));
+        CHECK_THAT(other->scale.y, WithinAbs(2, 1e-5));
+    }
+
+    SECTION("nothing adds up over a long drag, and back is back") {
+        for (int i = 0; i < 1000; ++i) {
+            pivot->quaternion.setFromAxisAngle({0, 1, 0}, static_cast<float>(i) * 0.01f);
+            pivot->position.x = static_cast<float>(i) * 0.1f;
+            group.follow();
+        }
+        pivot->position.set(1, 0, 0);
+        pivot->quaternion.identity();
+        group.follow();
+        CHECK(other->position.x == before.position.x);
+        CHECK(other->position.y == before.position.y);
+        CHECK(other->quaternion.w == 1.f);
+        // And so it is no step.
+        CHECK(group.end("Move") == nullptr);
+    }
+}
+
+TEST_CASE("objects with other parents follow in the world", "[editor]") {
+
+    auto scene = Scene::create();
+    const auto parented = [&](const Vector3& position, const Vector3& axis, float angle, const Vector3& scale) {
+        auto parent = named("parent");
+        parent->position.copy(position);
+        parent->quaternion.setFromAxisAngle(Vector3(axis).normalize(), angle);
+        parent->scale.copy(scale);
+        auto object = named("object");
+        object->position.set(0.5f, -1, 2);
+        object->quaternion.setFromAxisAngle(Vector3(1, 2, 3).normalize(), 0.7f);
+        object->scale.set(1, 2, 0.5f);
+        parent->add(object);
+        scene->add(parent);
+        return object;
+    };
+
+    auto pivot = parented({1, 2, 3}, {0, 1, 1}, 0.8f, {2, 2, 2});
+    auto loose = named("loose");
+    loose->position.set(-4, 1, 0);
+    scene->add(loose);
+    const std::vector<std::shared_ptr<Object3D>> others{
+            loose,
+            parented({-2, 0, 1}, {1, 0, 1}, -1.3f, {0.5f, 0.5f, 0.5f}),
+            parented({0, 5, 0}, {1, 1, 0}, 2.1f, {-1, 1, 1}),// a mirrored one
+    };
+
+    std::vector<Object3D*> all{pivot.get()};
+    std::vector<Matrix4> before;
+    for (const auto& other : others) {
+        all.push_back(other.get());
+        before.push_back(worldOf(*other));
+    }
+    const auto pivotBefore = worldOf(*pivot);
+
+    GroupTransform group;
+    group.begin(*pivot, all);
+
+    pivot->position.set(3, 0, -1);
+    pivot->quaternion.premultiply(Quaternion().setFromAxisAngle(Vector3(1, 0.3f, 0).normalize(), 1.1f));
+    SECTION("moved and turned") {}
+    SECTION("and scaled evenly") { pivot->scale.multiplyScalar(1.5f); }
+    group.follow();
+
+    // What has happened to the pivot in the world has happened to all of them.
+    Matrix4 change, unbefore;
+    unbefore.copy(pivotBefore).invert();
+    change.multiplyMatrices(worldOf(*pivot), unbefore);
+    for (std::size_t i = 0; i < others.size(); ++i) {
+        Matrix4 expected;
+        expected.multiplyMatrices(change, before[i]);
+        CHECK(furthest(worldOf(*others[i]), expected) < 1e-4f);
+    }
 }
 
 TEST_CASE("ObjectFactory names are unique within the scene", "[editor]") {

@@ -173,6 +173,7 @@ namespace {
             "boot",
             "undo",
             "hierarchy",
+            "multi-select",
             "menus",
             "play-lock",
             "play-gizmo",
@@ -1789,6 +1790,220 @@ int EditorApp::runSelfTest() {
 
         selectObject(nullptr);
         pointer(static_cast<float>(canvas_.size().width()) * 0.5f, static_cast<float>(canvas_.size().height()) * 0.4f);
+        step(2);
+    }
+
+    // Several objects at a time: chosen in the viewport and in the hierarchy, and
+    // every edit of them one step.
+    if (section("multi-select")) {
+
+        // Room for the viewport, whatever the screen's scale is.
+        const auto wide = std::pair(settings_.hierarchyWidth, settings_.inspectorWidth);
+        const bool bottom = bottomPanelOpen_;
+        settings_.hierarchyWidth = settings_.inspectorWidth = EditorSettings::minPanelWidth;
+        bottomPanelOpen_ = false;
+
+        newScene();
+        auto& scene = document_.scene();
+        deleteSelected();
+        if (auto* old = scene.getObjectByName("Box")) {
+            selectObject(old);
+            deleteSelected();
+        }
+        const auto add = [&](const char* name, float x) {
+            auto mesh = Mesh::create(BoxGeometry::create(0.6f, 0.6f, 0.6f), MeshStandardMaterial::create());
+            mesh->name = name;
+            mesh->position.set(x, 0.5f, 0.f);
+            scene.add(mesh);
+            return mesh.get();
+        };
+        auto* a = add("A", -1.f);
+        auto* b = add("B", 0.f);
+        auto* c = add("C", 1.f);
+        auto folder = Group::create();
+        folder->name = "Folder";
+        scene.add(folder);
+        commands_.clear();
+        camera_.position.set(0.f, 2.f, 5.f);
+        orbit_->target.set(0.f, 0.5f, 0.f);
+        step(3);
+
+        using Objects = std::vector<Object3D*>;
+        const auto pick = [&](const Vector3& where, PickMode mode) {
+            Vector3 at = where;
+            at.project(camera_);
+            const auto* viewport = ImGui::GetMainViewport();
+            pickAt(viewport->Pos.x + (at.x * 0.5f + 0.5f) * viewport->Size.x,
+                   viewport->Pos.y + (0.5f - at.y * 0.5f) * viewport->Size.y, mode);
+            step(2);
+        };
+        const Vector3 sky(0.f, 40.f, -60.f);
+
+        pick(a->position, PickMode::Replace);
+        check(selection_.all() == Objects{a} && outlineCount() == 1, "a click selects one object");
+        pick(b->position, PickMode::Toggle);
+        check(selection_.all() == Objects{a, b} && selection_.get() == b, "Ctrl+click adds another, which is in front");
+        check(outlineCount() == 2 && otherBoxes_.size() == 1, "both are outlined");
+        check(gizmo_->attachedObject() == b, "and the gizmo stands on the one in front");
+        pick(sky, PickMode::Toggle);
+        check(selection_.all() == Objects{a, b}, "beside them it changes nothing");
+        shootTo(std::filesystem::temp_directory_path() / "threepp_editor_multi_select.png");
+        pick(b->position, PickMode::Toggle);
+        check(selection_.all() == Objects{a} && outlineCount() == 1, "Ctrl+click on a selected one takes it out");
+        selectObjects({a, b});
+        pick(a->position, PickMode::Context);
+        check(selection_.all() == Objects{b, a}, "a right click on one of several keeps them, with that one in front");
+        pick(b->position, PickMode::Replace);
+        check(selection_.all() == Objects{b}, "and a click leaves that one alone");
+        pick(sky, PickMode::Replace);
+        check(selection_.empty(), "and one beside them none");
+
+        // The gizmo moves one, and tells of it as it goes.
+        const auto drag = [&](auto&& change) {
+            gizmo_->dispatchEvent("dragging-changed", true);
+            for (int i = 0; i < 3; ++i) {
+                change(*gizmo_->attachedObject());
+                gizmo_->dispatchEvent("objectChange");
+                step();
+            }
+            gizmo_->dispatchEvent("dragging-changed", false);
+            step();
+        };
+        selectObjects({a, b});
+        gizmoMode_ = "translate";
+        drag([](Object3D& o) { o.position.y += 1.f; });
+        check(a->position.y == 3.5f && b->position.y == 3.5f && c->position.y == 0.5f, "what is selected moves together");
+        check(commands_.undoCount() == 1 && commands_.undoName() == "Move 2 Objects", "in one step");
+        undo();
+        check(a->position.y == 0.5f && b->position.y == 0.5f, "which is undone as one");
+        check(selection_.all() == Objects{a, b}, "and leaves the selection");
+        drag([](Object3D&) {});
+        check(!commands_.canUndo(), "a handle that was only pressed is no step");
+
+        // A parent and what is in it: the gizmo is on the parent, and nothing is
+        // done twice.
+        reparent(*c, *a);
+        selectObjects({a, c});
+        check(gizmo_->attachedObject() == a, "the gizmo stands on the parent when both are selected");
+        drag([](Object3D& o) { o.position.x -= 1.f; });
+        Vector3 world;
+        c->getWorldPosition(world);
+        check(std::abs(a->position.x + 4.f) < 1e-5f && std::abs(world.x + 2.f) < 1e-5f, "and what is in it moves once");
+        deleteSelected();
+        check(commands_.undoName() == "Delete A" && !inScene(a) && !inScene(c), "they are deleted once");
+        undo();
+        check(inScene(a) && c->parent == a && selection_.empty(), "and come back");
+        undo();
+        undo();
+        check(c->parent == &scene && !commands_.canUndo(), "as they were");
+        step(2);
+
+        // The other edits.
+        selectObjects({c, a});
+        duplicateSelected();
+        auto* a2 = scene.getObjectByName("A 2");
+        auto* c2 = scene.getObjectByName("C 2");
+        check(a2 && c2 && selection_.size() == 2 && selection_.get() == a2, "Duplicate copies both and selects the copies");
+        check(commands_.undoName() == "Duplicate 2 Objects", "in one step");
+        undo();
+        check(!scene.getObjectByName("A 2") && !scene.getObjectByName("C 2"), "that can be undone");
+        check(selection_.empty(), "and lets go of the copies");
+
+        selectObjects({a, b});
+        setSelectedVisible(false);
+        check(!a->visible && !b->visible && c->visible, "Hide hides both");
+        undo();
+        check(a->visible && b->visible, "and is one step");
+
+        press(kDelete);
+        check(!inScene(a) && !inScene(b) && inScene(c), "Delete deletes both");
+        check(commands_.undoName() == "Delete 2 Objects", "in one step");
+        undo();
+        check(inScene(a) && inScene(b), "that can be undone");
+
+        // An object that goes takes only itself out of the selection.
+        auto added = Group::create();
+        added->name = "Added";
+        addObject(added, scene, "Add Added");
+        selectObjects({b, added.get()});
+        undo();
+        check(selection_.all() == Objects{b}, "what an undo takes away is let go of, and the rest stays");
+
+        // The hierarchy.
+        const auto rowOf = [&](const std::string& name) -> Vector2 {
+            for (std::size_t i = 0; i < hierarchyTree_->count(); ++i) {
+                const auto* row = hierarchyTree_->row(i);
+                if (!row) continue;
+                for (const auto& child : row->children()) {
+                    if (child->text() == name) return row->bounds().center() * scale;
+                }
+            }
+            return {-1.f, -1.f};
+        };
+        constexpr int kLeftShift = 340, kLeftControl = 341;
+        const auto clickRow = [&](const std::string& name, int held = 0) {
+            pause();
+            const auto at = rowOf(name);
+            pointer(at.x, at.y);
+            if (held) input.key(input.window, held, 0, 1, 0);
+            button(0, true);
+            button(0, false);
+            if (held) input.key(input.window, held, 0, 0, 0);
+            step(2);
+        };
+        clickRow("A");
+        clickRow("C", kLeftShift);
+        check(selection_.all() == Objects{a, b, c}, "Shift+click on a row takes the rows between");
+        clickRow("B", kLeftControl);
+        check(selection_.all() == Objects{a, c}, "Ctrl+click takes one out");
+        int marked = 0;
+        for (const auto& row : hierarchyTree_->children()) marked += row->hasClass("ui-selected");
+        check(marked == 2, "the tree marks them all");
+        clickRow("Scene", kLeftControl);
+        check(selection_.all() == Objects{a, c}, "the scene is not one among them");
+
+        pause();
+        const auto from = rowOf("A"), to = rowOf("Folder");
+        pointer(from.x, from.y);
+        button(0, true);
+        pointer(from.x + 12.f, from.y + 4.f);
+        pointer(to.x, to.y);
+        button(0, false);
+        step(2);
+        check(folder->children == Objects{a, c}, "dragged by one of them, all go, in their order");
+        check(commands_.undoName() == "Reparent 2 Objects", "in one step");
+        undo();
+        step(2);
+        check(a->parent == &scene && childIndex(scene, *a) + 1 == childIndex(scene, *b) &&
+                      childIndex(scene, *b) + 1 == childIndex(scene, *c),
+              "which puts them back where they were");
+
+        // Its menu is about all of them.
+        openObjectMenu(a, {200.f, 200.f});
+        step(2);
+        bool offered = false;
+        for (const auto& item : native_->popup()->children()) offered |= item->text() == "Delete 2 Objects";
+        check(offered, "the menu says how many it is about");
+        native_->closePopup();
+        step(2);
+
+        // Play runs on a copy, and Stop brings the authored scene back.
+        selectObjects({a, c});
+        startPlay();
+        step(3);
+        check(selection_.size() == 2 && selection_.get() != c && selection_.get()->uuid == c->uuid,
+              "while playing the same ones are selected in the copy");
+        stopPlay();
+        step(3);
+        check(selection_.all() == Objects{a, c}, "and after Stop in the scene");
+        check(gizmo_->attachedObject() == c, "with the gizmo back");
+
+        settings_.hierarchyWidth = wide.first;
+        settings_.inspectorWidth = wide.second;
+        bottomPanelOpen_ = bottom;
+        newScene();
+        step(3);
+        selectObject(nullptr);
         step(2);
     }
 
@@ -8184,7 +8399,7 @@ int EditorApp::runSelfTest() {
 
                 const auto* viewport = ImGui::GetMainViewport();
                 auto* picked = pickAt(viewport->Pos.x + viewport->Size.x * 0.5f,
-                                      viewport->Pos.y + viewport->Size.y * 0.5f, false);
+                                      viewport->Pos.y + viewport->Size.y * 0.5f, PickMode::Context);
                 bool underHero = picked == hero;
                 for (const Object3D* o = picked; o && !underHero; o = o->parent) {
                     if (o == hero) underHero = true;

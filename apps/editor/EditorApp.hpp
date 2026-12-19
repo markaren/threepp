@@ -26,6 +26,7 @@
 #include "threepp/extras/editor/Command.hpp"
 #include "threepp/extras/editor/EditorCommands.hpp"
 #include "threepp/extras/editor/EditorSettings.hpp"
+#include "threepp/extras/editor/GroupTransform.hpp"
 #include "threepp/extras/editor/ObjectFactory.hpp"
 #include "threepp/extras/editor/PlaySession.hpp"
 #include "threepp/extras/editor/PlaySessions.hpp"
@@ -660,8 +661,10 @@ namespace threepp::editor {
         // Both undoable, both select the result.
         void addConveyorWall(Object3D& conveyor, const std::string& label);
         void addConveyorWallPoint(Object3D& wall, std::size_t index, const std::string& label);
+        // Each of these is about everything that is selected, and one undo step.
         void deleteSelected();
         void duplicateSelected();
+        void setSelectedVisible(bool visible);
 
         // --- prefabs ---------------------------------------------------------
         // A prefab is an ordinary scene document whose root happens to be a
@@ -683,6 +686,7 @@ namespace threepp::editor {
         [[nodiscard]] std::string prefabStartDir() const;
 
         void focusSelected();
+        // With the others, when `object` is one of several that are selected.
         void reparent(Object3D& object, Object3D& newParent);
         // Undo/redo as editor operations rather than raw stack calls: they are
         // document mutations and go through the same Play gate as the rest.
@@ -707,6 +711,21 @@ namespace threepp::editor {
         // the whole object, because one instance is not an Object3D and has
         // nothing to carry a transform edit on.
         void selectObject(Object3D* object, std::optional<int> instance = std::nullopt);
+        // Several, the last one being the primary. Without the scene itself when
+        // there is anything else: it holds all the others.
+        void selectObjects(std::vector<Object3D*> objects, std::optional<int> instance = std::nullopt);
+        // Into the selection as its primary, or out of it.
+        void toggleSelected(Object3D& object);
+        // What an edit of the selection is done to: selected, and not inside
+        // another that is. In the order of the scene.
+        [[nodiscard]] std::vector<Object3D*> selectedRoots() const;
+        // What the gizmo stands on: the primary, or what is selected around it,
+        // since that is what moves.
+        [[nodiscard]] Object3D* gizmoTarget() const;
+        // "Delete", or "Delete 3 Objects".
+        [[nodiscard]] std::string forSelection(const std::string& what) const;
+        // Lets go of what is in the scene no longer. Reads none of it.
+        void dropDetachedSelection();
         // `dt` is the frame's own delta: the particle previews advance a clock
         // here, and everything else in the pass ignores it.
         void refreshSelectionHelpers(float dt = 0.f);
@@ -854,11 +873,20 @@ namespace threepp::editor {
         // draws the picker via preview_. On Vulkan the pixels are already there
         // (see syncCameraDockPane) and this only fills preview_ in.
         void renderCameraPreview();
+        enum class PickMode {
+            // It alone; nothing after a miss.
+            Replace,
+            // Into the selection or out of it. A miss changes nothing.
+            Toggle,
+            // For its menu: one of several that are selected becomes the primary,
+            // anything else is selected alone. A miss keeps the selection, and
+            // shows the Add menu instead.
+            Context
+        };
         // Selects what the ray under (mouseX, mouseY) hits and returns it, or
-        // nullptr on a miss. A miss deselects unless deselectOnMiss is false —
-        // the context menu keeps the selection and shows the Add menu instead.
-        Object3D* pickAt(float mouseX, float mouseY, bool deselectOnMiss = true);
-        [[nodiscard]] Object3D* resolveSelectable(Object3D* hit) const;
+        // nullptr on a miss.
+        Object3D* pickAt(float mouseX, float mouseY, PickMode mode = PickMode::Replace);
+        [[nodiscard]] Object3D* resolveSelectable(Object3D* hit, PickMode mode = PickMode::Replace) const;
 
         // --- viewport camera -------------------------------------------------
         // The camera the viewport is currently seen through: the perspective
@@ -1221,7 +1249,9 @@ namespace threepp::editor {
         // place. Lives in overlay_ so it is excluded from export.
         std::shared_ptr<Line> brushRing_;
         std::shared_ptr<Object3D> axes_;
+        // Around the primary, and darker ones around the others.
         std::shared_ptr<BoxHelper> selectionBox_;
+        std::vector<std::shared_ptr<BoxHelper>> otherBoxes_;
         // A selected InstancedMesh outlines the ONE instance that was picked,
         // not the whole cloud — a box around 500 scattered rocks says nothing.
         // Box3Helper keeps a reference to the box, so instanceBox_ must outlive
@@ -1498,17 +1528,17 @@ namespace threepp::editor {
         bool nativeMenuShown_ = false;
         bool nativeHadKeys_ = false;
         IOCapture ioCapture_;
-        // The handler outlives the gizmo (rebuilt on every projection change);
-        // each rebuild takes a fresh subscription on it.
-        std::function<void(Event&)> gizmoDragHandler_;
-        Subscription gizmoDragSub_;
+        // The handlers outlive the gizmo (rebuilt on every projection change);
+        // each rebuild takes fresh subscriptions on them.
+        std::function<void(Event&)> gizmoDragHandler_, gizmoMoveHandler_;
+        Subscription gizmoDragSub_, gizmoMoveSub_;
 
         // Gizmo state
         std::string gizmoMode_ = "translate";
         bool gizmoWorldSpace_ = false;
         bool snapEnabled_ = false;
         bool gizmoDragging_ = false;
-        SetTransformCommand::Trs gizmoBefore_;
+        GroupTransform gizmoGroup_;
 
         // File dialogs
         FileBrowser fileBrowser_;

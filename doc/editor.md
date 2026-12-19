@@ -56,7 +56,9 @@ on:
 | --- | --- |
 | `Command`, `CommandStack` | undo/redo with drag coalescing |
 | `SetTransformCommand`, `PropertyCommand<T>`, `AddObjectCommand`, `RemoveObjectCommand`, `ReparentCommand`, `SetMaterialMapCommand` | the concrete edits |
-| `Selection` | the current object + change notifications |
+| `CompositeCommand`, `combine()` | several of them as one undo step |
+| `Selection`, `topLevel()` | the selected objects, the one chosen last in front, + change notifications; and those of them that are not inside another |
+| `GroupTransform` | moves several objects with the one a gizmo stands on |
 | `SceneDocument` | the open Scene, its path, its dirty flag, save/open |
 | `PlayCopy` | the in-memory copy of the scene that Play runs on |
 | `ObjectFactory` | primitives, lights, groups, cameras with unique names |
@@ -84,6 +86,22 @@ being dragged.
 Picking selects the top-level object of whatever was hit — clicking an imported
 model selects the model, not one of its sub-meshes. Click again inside the same
 subtree to drill down to the exact node.
+
+**Several objects.** `Ctrl`+click adds an object to the selection or takes it out, in
+the viewport and in the hierarchy; `Shift`+click and `Shift`+`Up`/`Down` take a range of
+rows there. The object chosen last is the one in front: it has the brighter outline, the
+inspector shows it, and the gizmo stands on it. A right click on one of them puts that one
+in front.
+
+Move, rotate and scale, Duplicate, Delete, Hide, Frame Selection and dragging to another
+parent are about all of them, and each is one undo step. Names, prefabs and everything in
+the inspector are about the one in front. An object inside another that is selected goes
+with it and is not moved, copied or deleted a second time.
+
+The gizmo's change is made about the origin of the object it stands on. Snapping is that
+object's too, and the others keep their distance to it. A scaling along one axis scales each
+object along its own axes: for one that is turned another way the exact result would be a
+shear, which position, rotation and scale cannot hold.
 
 **Follow Selection.** View ▸ Follow Selection (`Shift+F`) turns the viewport
 into a chase camera: every frame the orbit target walks towards the selection's
@@ -179,7 +197,8 @@ placed by rule, reproducible from a seed. See
 
 **Hierarchy.** The full `Object3D` tree, selection synced both ways with the
 viewport, double-click or `F2` to rename, drag-and-drop to reparent (undoable, world
-transform preserved), the arrow keys to walk it, and a right-click menu with Add ▸ /
+transform preserved, with all that is selected when one of those is dragged), the arrow keys
+to walk it, and a right-click menu with Add ▸ /
 Rename / Copy Name / Duplicate / Focus / Delete, the same as on the object in the
 viewport. Copy Name puts the node's name on the clipboard —
 it is what every by-name reference (a vehicle wheel pick, a joint's Body B)
@@ -414,6 +433,8 @@ file untouched and a diff is something somebody authored.
 | `W` / `E` / `R` | translate / rotate / scale gizmo |
 | `Q` | toggle local / world space |
 | `Shift` (hold) | snap while dragging |
+| `Ctrl`+click | add to the selection, or take out of it |
+| `Shift`+click, `Shift`+`Up`/`Down` | select a range, in the hierarchy |
 | `F` | frame selection |
 | `Shift+F` | follow selection — chase camera, works while playing |
 | `F2` | rename, in the hierarchy |
@@ -3229,8 +3250,8 @@ measured, and exits nonzero if any script raised or the document would not play
 
 ## Known limitations
 
-* **Single selection.** Multi-select, box-select and group transforms are not
-  implemented.
+* **No box-select, and the inspector edits one object.** With several selected it
+  shows the one in front, and a value changed there is changed on that one only.
 * **The viewport is the whole window.** Panels are drawn over a full-window
   render rather than into a framebuffer sized to the free space, so the camera
   aspect is the window aspect. Picking and gizmo input are suppressed wherever

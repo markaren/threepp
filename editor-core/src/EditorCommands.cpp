@@ -75,6 +75,46 @@ Object3D* threepp::editor::findByUuid(Object3D& root, const std::string& uuid) {
 }
 
 
+// -------------------------------------------------------------------- several
+
+CompositeCommand::CompositeCommand(std::vector<std::unique_ptr<Command>> parts, std::string label)
+    : parts_(std::move(parts)), label_(std::move(label)) {}
+
+void CompositeCommand::redo() {
+
+    for (auto& part : parts_) part->redo();
+}
+
+void CompositeCommand::undo() {
+
+    for (auto it = parts_.rbegin(); it != parts_.rend(); ++it) (*it)->undo();
+}
+
+bool CompositeCommand::rebind(Object3D& root) {
+
+    return std::all_of(parts_.begin(), parts_.end(), [&](auto& part) { return part->rebind(root); });
+}
+
+void CompositeCommand::retainedRoots(std::vector<Object3D*>& out) const {
+
+    for (const auto& part : parts_) part->retainedRoots(out);
+}
+
+std::size_t CompositeCommand::ownedBytes() const {
+
+    std::size_t bytes = 0;
+    for (const auto& part : parts_) bytes += part->ownedBytes();
+    return bytes;
+}
+
+std::unique_ptr<Command> threepp::editor::combine(std::vector<std::unique_ptr<Command>> parts, std::string label) {
+
+    if (parts.empty()) return nullptr;
+    if (parts.size() == 1) return std::move(parts.front());
+    return std::make_unique<CompositeCommand>(std::move(parts), std::move(label));
+}
+
+
 // ------------------------------------------------------------------ transform
 
 SetTransformCommand::Trs SetTransformCommand::read(const Object3D& object) {
@@ -285,6 +325,9 @@ void ReparentCommand::redo() {
 
     if (!valid_) return;
 
+    // As it is now: of several siblings moved in one step, those before this one
+    // have left by the time it goes.
+    oldIndex_ = childIndex(*oldParent_, *object_);
     owned_ = object_->removeFromParent();
     if (owned_) {
         newParent_->add(owned_);

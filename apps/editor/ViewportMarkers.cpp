@@ -473,7 +473,6 @@ void EditorApp::syncViewportMarkers() {
     // frame height; under ortho the frustum height, the same everywhere.
     const float pixels = kMarkerPixels * contentScale_;
     const auto& viewQuaternion = viewCamera().quaternion;
-    const auto* selected = selection_.get();
 
     Vector3 world;
     for (auto& marker : viewportMarkers_) {
@@ -487,7 +486,7 @@ void EditorApp::syncViewportMarkers() {
         const float scale = pixels * viewportWorldPerPixel(world);
         marker.node->scale.set(scale, scale, scale);
 
-        const bool isSelected = selected == marker.owner;
+        const bool isSelected = selection_.contains(marker.owner);
         const auto& tint = isSelected ? theme::accent() : theme::markerIdle();
         for (const auto& material : marker.materials) {
             material->color.setRGB(tint.x, tint.y, tint.z);

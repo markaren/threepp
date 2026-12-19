@@ -67,6 +67,10 @@ void EditorApp::drawStatusBar() {
         ImGui::SameLine();
         if (auto* selected = selection_.get()) {
             ImGui::Text("%s", selected->name.empty() ? selected->type().c_str() : selected->name.c_str());
+            if (const auto count = selection_.size(); count > 1) {
+                ImGui::SameLine();
+                ImGui::TextColored(theme::muted(), "(%d selected)", static_cast<int>(count));
+            }
         } else {
             ImGui::TextColored(theme::muted(), "no selection");
         }

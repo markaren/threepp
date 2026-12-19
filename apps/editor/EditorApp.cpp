@@ -95,6 +95,7 @@
 #include <iomanip>
 #include <memory>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 // GLFW's window-title setter. Declared rather than included: the GLFW headers
@@ -538,24 +539,28 @@ EditorApp::EditorApp(const Options& options)
     gizmoDragHandler_ = [this](Event& event) {
         const bool dragging = std::any_cast<bool>(event.target);
         orbit_->enabled = !dragging;
-        auto* selected = selection_.get();
         if (dragging) {
-            if (selected) {
-                gizmoBefore_ = SetTransformCommand::read(*selected);
+            if (auto* target = gizmo_->attachedObject()) {
+                gizmoGroup_.begin(*target, selectedRoots());
                 gizmoDragging_ = true;
                 commands_.beginTransaction();
             }
             return;
         }
-        if (gizmoDragging_ && selected) {
-            commands_.push(std::make_unique<SetTransformCommand>(
-                    *selected, gizmoBefore_, SetTransformCommand::read(*selected),
-                    gizmoMode_ == "translate" ? "Move" : (gizmoMode_ == "rotate" ? "Rotate" : "Scale")));
+        if (gizmoDragging_) {
+            // A press on a handle that moved nothing is no step to undo.
+            if (auto command = gizmoGroup_.end(forSelection(
+                        gizmoMode_ == "translate" ? "Move" : (gizmoMode_ == "rotate" ? "Rotate" : "Scale")))) {
+                commands_.push(std::move(command));
+                document_.setDirty(true);
+            }
             commands_.endTransaction();
-            document_.setDirty(true);
         }
         gizmoDragging_ = false;
     };
+    // The gizmo moves the one object it stands on; the others that are selected
+    // follow it.
+    gizmoMoveHandler_ = [this](Event&) { gizmoGroup_.follow(); };
 
     // Builds orbit_ and gizmo_ against the perspective camera. Called again
     // whenever the projection changes.
@@ -673,9 +678,14 @@ EditorApp::EditorApp(const Options& options)
         // Everything below points into the outgoing graph, so note what has to
         // come back before letting go of it. The selection is re-resolved by
         // uuid in the incoming graph: during play it is the played node.
-        const auto uuid = selection_.uuid();
-        selection_.set(nullptr);
+        const auto uuids = selection_.uuids();
+        selection_.clear();
         gizmo_->detach();
+        if (gizmoDragging_) {
+            gizmoGroup_.cancel();
+            commands_.endTransaction();
+            gizmoDragging_ = false;
+        }
         // The overlay group survives the scene swap, so the outlines must be
         // detached from it, not just dropped. The instance index goes with them:
         // it indexed into a mesh that is about to be freed, and the reselect
@@ -684,6 +694,8 @@ EditorApp::EditorApp(const Options& options)
             selectionBox_->removeFromParent();
             selectionBox_.reset();
         }
+        for (auto& box : otherBoxes_) box->removeFromParent();
+        otherBoxes_.clear();
         if (instanceOutline_) {
             instanceOutline_->removeFromParent();
             instanceOutline_.reset();
@@ -711,12 +723,15 @@ EditorApp::EditorApp(const Options& options)
             // playing, see undo()).
             commands_.rebind(scene);
         }
-        if (!uuid.empty()) {
-            Object3D* found = nullptr;
+        if (!uuids.empty()) {
+            std::unordered_map<std::string, Object3D*> found;
+            for (const auto& uuid : uuids) found.emplace(uuid, nullptr);
             scene.traverse([&](Object3D& o) {
-                if (!found && o.uuid == uuid) found = &o;
+                if (const auto it = found.find(o.uuid); it != found.end() && !it->second) it->second = &o;
             });
-            if (found) selectObject(found);
+            std::vector<Object3D*> objects;
+            for (const auto& uuid : uuids) objects.push_back(found[uuid]);
+            selectObjects(std::move(objects));
         }
     });
 
@@ -743,15 +758,7 @@ EditorApp::EditorApp(const Options& options)
     // reparent can move it out from under the selection. Anything still
     // pointing at a node that left the scene has to let go — otherwise the
     // gizmo drives a detached object and TransformControls rightly complains.
-    commands_.onChange([this] {
-        auto* selected = selection_.get();
-        if (!selected) return;
-        bool present = false;
-        document_.scene().traverse([&](Object3D& object) {
-            if (&object == selected) present = true;
-        });
-        if (!present) selectObject(nullptr);
-    });
+    commands_.onChange([this] { dropDetachedSelection(); });
 
     // The surface-bake memo. Built in every configuration, because the
     // inspector authors and reports in every configuration; it declines to bake
@@ -1412,20 +1419,21 @@ void EditorApp::drawUi() {
         // A click, not the end of an orbit drag.
         const auto drag = ImGui::GetMouseDragDelta(ImGuiMouseButton_Left, 0.f);
         if (std::abs(drag.x) < 3.f * contentScale_ && std::abs(drag.y) < 3.f * contentScale_) {
-            pickAt(io.MousePos.x, io.MousePos.y);
+            pickAt(io.MousePos.x, io.MousePos.y, io.KeyCtrl ? PickMode::Toggle : PickMode::Replace);
         }
     }
 
     // Same gate for the right button, where the drag threshold separates a
     // context click from the end of an orbit pan. A hit selects (so the menu,
-    // the outline and the inspector all agree on the subject); a miss keeps
-    // the selection and opens the menu for the empty space under the cursor.
+    // the outline and the inspector all agree on the subject), or is one of those
+    // that are; a miss keeps the selection and opens the menu for the empty space
+    // under the cursor.
     if (!io.WantCaptureMouse && !fileBrowser_.isOpen() && !radiusDragOwnsMouse &&
         !viewGizmoHovered_ && !toolPaletteHovered_ &&
         ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !gizmo_->isDragging()) {
         const auto drag = ImGui::GetMouseDragDelta(ImGuiMouseButton_Right, 0.f);
         if (std::abs(drag.x) < 3.f * contentScale_ && std::abs(drag.y) < 3.f * contentScale_) {
-            auto* picked = pickAt(io.MousePos.x, io.MousePos.y, /*deselectOnMiss=*/false);
+            auto* picked = pickAt(io.MousePos.x, io.MousePos.y, PickMode::Context);
             openObjectMenu(picked, {io.MousePos.x * toNative(), io.MousePos.y * toNative()});
         }
     }
@@ -2759,7 +2767,7 @@ void EditorApp::clearGenerator(Object3D& carrier) {
 
     // Selecting the output and then clearing would leave the gizmo attached to a
     // detached node ("must be a part of the scene graph" spam).
-    if (previous && selection_.get() == previous.get()) selectObject(nullptr);
+    if (previous && selection_.contains(previous.get())) selectObject(nullptr);
 
     commands_.execute(std::make_unique<RegenerateCommand>(carrier, previous, nullptr, *config,
                                                           GeneratorConfig{}, "Clear Generator"));
@@ -2968,16 +2976,18 @@ void EditorApp::deleteSelected() {
     // use-after-free rather than a lost edit.
     if (rejectWhilePlaying("Delete")) return;
 
-    auto* selected = selection_.get();
-    if (!selected || selected == &document_.scene()) return;
-    if (document_.isEditorOnly(*selected)) return;
+    std::vector<std::unique_ptr<Command>> parts;
+    for (auto* object : selectedRoots()) {
+        if (object == &document_.scene()) continue;
+        auto command = std::make_unique<RemoveObjectCommand>(
+                *object, "Delete " + (object->name.empty() ? object->type() : object->name));
+        if (command->valid()) parts.push_back(std::move(command));
+    }
+    if (parts.empty()) return;
 
-    auto command = std::make_unique<RemoveObjectCommand>(
-            *selected, "Delete " + (selected->name.empty() ? selected->type() : selected->name));
-    if (!command->valid()) return;
-
+    const auto label = forSelection("Delete");
     selectObject(nullptr);
-    commands_.execute(std::move(command));
+    commands_.execute(combine(std::move(parts), label));
     document_.setDirty(true);
 }
 
@@ -2985,34 +2995,71 @@ void EditorApp::duplicateSelected() {
 
     if (rejectWhilePlaying("Duplicate")) return;
 
-    auto* selected = selection_.get();
-    if (!selected || selected == &document_.scene() || !selected->parent) return;
-    if (document_.isEditorOnly(*selected)) return;
+    const auto label = forSelection("Duplicate");
+    const auto* target = gizmoTarget();
+    std::vector<std::unique_ptr<Command>> parts;
+    std::vector<Object3D*> copies;
+    Object3D* primary = nullptr;
 
-    auto copy = selected->clone();
-    if (!copy) {
-        logWarn("cannot duplicate " + selected->type());
-        return;
-    }
-    copy->name = ObjectFactory::uniqueName(
-            document_.scene(), selected->name.empty() ? selected->type() : selected->name);
+    for (auto* original : selectedRoots()) {
 
-    // Object3D::clone() shares materials with the source (three.js does the
-    // same). In an editor that is a trap: recolouring the copy would recolour
-    // the original. Geometry stays shared — that IS the desired behaviour, and
-    // it is what keeps duplication cheap.
-    copy->traverse([](Object3D& object) {
-        auto* withMaterials = dynamic_cast<ObjectWithMaterials*>(&object);
-        if (!withMaterials || withMaterials->materials().empty()) return;
-        std::vector<std::shared_ptr<Material>> clones;
-        clones.reserve(withMaterials->materials().size());
-        for (const auto& material : withMaterials->materials()) {
-            clones.push_back(material ? material->clone() : nullptr);
+        if (original == &document_.scene() || !original->parent) continue;
+
+        auto copy = original->clone();
+        if (!copy) {
+            logWarn("cannot duplicate " + original->type());
+            continue;
         }
-        withMaterials->setMaterials(clones);
-    });
+        copy->name = ObjectFactory::uniqueName(
+                document_.scene(), original->name.empty() ? original->type() : original->name);
 
-    addObject(copy, *selected->parent, "Duplicate " + copy->name);
+        // Object3D::clone() shares materials with the source (three.js does the
+        // same). In an editor that is a trap: recolouring the copy would recolour
+        // the original. Geometry stays shared — that IS the desired behaviour, and
+        // it is what keeps duplication cheap.
+        copy->traverse([](Object3D& object) {
+            auto* withMaterials = dynamic_cast<ObjectWithMaterials*>(&object);
+            if (!withMaterials || withMaterials->materials().empty()) return;
+            std::vector<std::shared_ptr<Material>> clones;
+            clones.reserve(withMaterials->materials().size());
+            for (const auto& material : withMaterials->materials()) {
+                clones.push_back(material ? material->clone() : nullptr);
+            }
+            withMaterials->setMaterials(clones);
+        });
+
+        // Into the scene at once: the next copy's name is to be free there too.
+        auto add = std::make_unique<AddObjectCommand>(*original->parent, copy, "Duplicate " + copy->name);
+        add->redo();
+        parts.push_back(std::move(add));
+        copies.push_back(copy.get());
+        if (original == target) primary = copy.get();
+    }
+    if (parts.empty()) return;
+
+    commands_.push(combine(std::move(parts), label));
+    document_.setDirty(true);
+    if (primary) copies.push_back(primary);
+    selectObjects(copies);
+    scrollTo_ = copies.back();
+}
+
+void EditorApp::setSelectedVisible(bool visible) {
+
+    if (rejectWhilePlaying(visible ? "Show" : "Hide")) return;
+
+    const std::string what = visible ? "Show" : "Hide";
+    std::vector<std::unique_ptr<Command>> parts;
+    for (auto* object : selection_.all()) {
+        if (object->visible == visible) continue;
+        parts.push_back(makeProperty<bool>(
+                what, {}, [object](const bool& value) { object->visible = value; }, !visible, visible));
+    }
+    if (parts.empty()) return;
+
+    const auto label = what + " " + std::to_string(parts.size()) + " Objects";
+    commands_.execute(combine(std::move(parts), label));
+    document_.setDirty(true);
 }
 
 
@@ -3171,7 +3218,17 @@ void EditorApp::focusSelected() {
     if (!selected) return;
 
     Box3 box;
-    box.setFromObject(*selected);
+    for (auto* object : selection_.all()) {
+        Box3 own;
+        own.setFromObject(*object);
+        if (own.isEmpty() && selection_.size() > 1) {
+            // A light or a camera is where it stands.
+            Vector3 world;
+            object->getWorldPosition(world);
+            own.expandByPoint(world);
+        }
+        if (!own.isEmpty()) box.union_(own);
+    }
     if (box.isEmpty()) {
         selected->getWorldPosition(orbit_->target);
         return;
@@ -3221,11 +3278,15 @@ void EditorApp::reparent(Object3D& object, Object3D& newParent) {
 
     if (rejectWhilePlaying("Reparent")) return;
 
-    auto command = std::make_unique<ReparentCommand>(
-            object, newParent,
-            "Reparent " + (object.name.empty() ? object.type() : object.name));
-    if (!command->valid()) return;
-    commands_.execute(std::move(command));
+    const bool several = selection_.contains(&object);
+    std::vector<std::unique_ptr<Command>> parts;
+    for (auto* moved : several ? selectedRoots() : std::vector{&object}) {
+        auto command = std::make_unique<ReparentCommand>(
+                *moved, newParent, "Reparent " + (moved->name.empty() ? moved->type() : moved->name));
+        if (command->valid()) parts.push_back(std::move(command));
+    }
+    if (parts.empty()) return;
+    commands_.execute(combine(std::move(parts), forSelection("Reparent")));
     document_.setDirty(true);
 }
 
@@ -3251,7 +3312,56 @@ Box3 EditorApp::instanceWorldBox(const InstancedMesh& mesh, int instance) {
 
 void EditorApp::selectObject(Object3D* object, std::optional<int> instance) {
 
-    if (object && document_.isEditorOnly(*object)) object = nullptr;
+    selectObjects({object}, instance);
+}
+
+void EditorApp::toggleSelected(Object3D& object) {
+
+    auto objects = selection_.all();
+    if (!std::erase(objects, &object)) objects.push_back(&object);
+    selectObjects(std::move(objects));
+}
+
+std::vector<Object3D*> EditorApp::selectedRoots() const {
+
+    return topLevel(document_.scene(), selection_.all());
+}
+
+Object3D* EditorApp::gizmoTarget() const {
+
+    auto* target = selection_.get();
+    if (selection_.size() < 2) return target;
+    for (auto* up = target; up; up = up->parent) {
+        if (selection_.contains(up)) target = up;
+    }
+    return target;
+}
+
+std::string EditorApp::forSelection(const std::string& what) const {
+
+    const auto count = selection_.size() < 2 ? selection_.size() : selectedRoots().size();
+    return count < 2 ? what : what + " " + std::to_string(count) + " Objects";
+}
+
+void EditorApp::dropDetachedSelection() {
+
+    if (selection_.empty()) return;
+
+    std::unordered_set<const Object3D*> gone(selection_.all().begin(), selection_.all().end());
+    document_.scene().traverse([&](Object3D& object) { gone.erase(&object); });
+    if (gone.empty()) return;
+
+    auto kept = selection_.all();
+    std::erase_if(kept, [&](const Object3D* object) { return gone.contains(object); });
+    selectObjects(std::move(kept));
+}
+
+void EditorApp::selectObjects(std::vector<Object3D*> objects, std::optional<int> instance) {
+
+    std::erase_if(objects, [this](const Object3D* o) { return !o || document_.isEditorOnly(*o); });
+    if (objects.size() > 1) std::erase(objects, &document_.scene());
+    auto* object = objects.empty() ? nullptr : objects.back();
+    const bool several = objects.size() > 1;
 
     // A preview belongs to the inspector of the object it runs on; changing
     // the selection (including deleting the object) ends it, pose restored.
@@ -3260,7 +3370,7 @@ void EditorApp::selectObject(Object3D* object, std::optional<int> instance) {
     // object it is playing for.
     if (!auditionUuid_.empty() && (!object || object->uuid != auditionUuid_)) stopAudition();
 
-    selection_.set(object);
+    selection_.setAll(objects);
 
     // Clicking a camera still aims the dock at it: that gesture is how most
     // people find the dock at all, and it costs nothing to keep. What it no
@@ -3274,11 +3384,31 @@ void EditorApp::selectObject(Object3D* object, std::optional<int> instance) {
         selectionBox_->removeFromParent();
         selectionBox_.reset();
     }
+    for (auto& box : otherBoxes_) box->removeFromParent();
+    otherBoxes_.clear();
     if (instanceOutline_) {
         instanceOutline_->removeFromParent();
         instanceOutline_.reset();
     }
     selectedInstance_.reset();
+
+    const auto outline = [this](Object3D& what, int color) -> std::shared_ptr<BoxHelper> {
+        // A camera or a light bounds to nothing, and BoxHelper silently keeps
+        // its degenerate initial geometry in that case — a speck at the origin.
+        // Those objects carry a marker icon (and cameras a frustum) instead.
+        Box3 bounds;
+        bounds.setFromObject(what);
+        if (bounds.isEmpty()) return nullptr;
+        auto box = BoxHelper::create(what, color);
+        // The outline is editor furniture: it lives under the overlay so it is
+        // never saved and never picked.
+        overlay_->add(box);
+        return box;
+    };
+    for (auto* other : selection_.all()) {
+        if (other == object) continue;
+        if (auto box = outline(*other, 0xe0701a)) otherBoxes_.push_back(std::move(box));
+    }
 
     if (object && object != &document_.scene()) {
         // Picking keeps working while playing — watching what a simulation does
@@ -3287,14 +3417,14 @@ void EditorApp::selectObject(Object3D* object, std::optional<int> instance) {
         if (isPlaying()) {
             gizmo_->detach();
         } else {
-            gizmo_->attach(*object);
+            gizmo_->attach(*gizmoTarget());
         }
         // An InstancedMesh gets its picked instance boxed instead of the whole
         // cloud. Selecting one from the hierarchy (no instance to speak of)
         // falls through to the whole-object outline, which is the honest answer
         // there — nothing was pointed at.
         auto* instanced = object->as<InstancedMesh>();
-        if (instanced && instance && *instance >= 0 &&
+        if (instanced && instance && !several && *instance >= 0 &&
             static_cast<std::size_t>(*instance) < instanced->count()) {
 
             selectedInstance_ = instance;
@@ -3304,17 +3434,7 @@ void EditorApp::selectObject(Object3D* object, std::optional<int> instance) {
                 overlay_->add(instanceOutline_);
             }
         } else {
-            // A camera or a light bounds to nothing, and BoxHelper silently keeps
-            // its degenerate initial geometry in that case — a speck at the origin.
-            // Those objects carry a marker icon (and cameras a frustum) instead.
-            Box3 bounds;
-            bounds.setFromObject(*object);
-            if (!bounds.isEmpty()) {
-                selectionBox_ = BoxHelper::create(*object, 0xffcc44);
-                // The outline is editor furniture: it lives under the overlay so
-                // it is never saved and never picked.
-                overlay_->add(selectionBox_);
-            }
+            selectionBox_ = outline(*object, 0xffcc44);
         }
     } else {
         gizmo_->detach();
@@ -3706,6 +3826,7 @@ void EditorApp::refreshSelectionHelpers(float dt) {
     if (selectionBox_ && selection_.get()) {
         selectionBox_->update();
     }
+    for (auto& box : otherBoxes_) box->update();
 
     // Box3Helper reads instanceBox_ by reference, so re-deriving the box here is
     // what makes the outline follow an instance whose mesh (or whose instance
@@ -3760,11 +3881,19 @@ void EditorApp::refreshSelectionHelpers(float dt) {
     gizmo_->visible = gizmo_->enabled;
 }
 
-Object3D* EditorApp::resolveSelectable(Object3D* hit) const {
+Object3D* EditorApp::resolveSelectable(Object3D* hit, PickMode mode) const {
 
     if (!hit) return nullptr;
 
     auto* scene = &document_.scene();
+
+    // Part of something that is selected stands for that: Ctrl+click takes the
+    // whole of it out again, and the menu is about it.
+    if (mode == PickMode::Toggle || (mode == PickMode::Context && selection_.size() > 1)) {
+        for (Object3D* o = hit; o && o != scene; o = o->parent) {
+            if (selection_.contains(o)) return o;
+        }
+    }
 
     // Highest ancestor still below the scene root — clicking an imported model
     // selects the model, not one of its 200 sub-meshes.
@@ -3777,12 +3906,13 @@ Object3D* EditorApp::resolveSelectable(Object3D* hit) const {
     // the click drills down to the exact node.
     if (auto* current = selection_.get()) {
         if (current != top && isDescendantOf(*current, *top)) return hit;
-        if (current == top) return hit;
+        // Of several, the first click says which one is meant.
+        if (current == top && selection_.size() == 1) return hit;
     }
     return top;
 }
 
-Object3D* EditorApp::pickAt(float mouseX, float mouseY, bool deselectOnMiss) {
+Object3D* EditorApp::pickAt(float mouseX, float mouseY, PickMode mode) {
 
     const auto* viewport = ImGui::GetMainViewport();
     const float width = viewport->Size.x;
@@ -3796,6 +3926,22 @@ Object3D* EditorApp::pickAt(float mouseX, float mouseY, bool deselectOnMiss) {
     raycaster_.setFromCamera(ndc, viewCamera());
     auto intersections = raycaster_.intersectObject(document_.scene(), true);
 
+    const auto pick = [&](Object3D& object, std::optional<int> instance = std::nullopt) {
+        if (mode == PickMode::Toggle) {
+            toggleSelected(object);
+        } else if (mode == PickMode::Context && selection_.size() > 1 && selection_.contains(&object)) {
+            auto objects = selection_.all();
+            objects.push_back(&object);
+            selectObjects(std::move(objects));
+        } else {
+            selectObject(&object, instance);
+        }
+        // Picking is the one selection route where the object was found by
+        // pointing at it, not at its row — bring the row to it.
+        if (selection_.contains(&object)) scrollTo_ = &object;
+        return &object;
+    };
+
     // Markers win over geometry regardless of depth: they are drawn on top of
     // everything, so clicking one has to select its owner even when the icon
     // floats inside a wall. Only while they are ON screen, though — the
@@ -3805,13 +3951,7 @@ Object3D* EditorApp::pickAt(float mouseX, float mouseY, bool deselectOnMiss) {
     if (markers_ && markers_->visible) {
         for (const auto& hit : intersections) {
             if (!hit.object) continue;
-            if (auto* owner = markerOwnerOf(hit.object)) {
-                selectObject(owner);
-                // Picking is the one selection route where the object was found
-                // by pointing at it, not at its row — bring the row to it.
-                scrollTo_ = owner;
-                return owner;
-            }
+            if (auto* owner = markerOwnerOf(hit.object)) return pick(*owner);
         }
     }
 
@@ -3819,18 +3959,16 @@ Object3D* EditorApp::pickAt(float mouseX, float mouseY, bool deselectOnMiss) {
         if (!hit.object) continue;
         if (document_.isEditorOnly(*hit.object)) continue;
         if (!hit.object->visible) continue;
-        auto* selectable = resolveSelectable(hit.object);
+        auto* selectable = resolveSelectable(hit.object, mode);
         // The instance index only means anything when the thing being selected
         // is the InstancedMesh that was hit. resolveSelectable can walk UP to an
         // import root, and instance 7 of a child says nothing about the root.
         std::optional<int> instance;
         if (selectable == hit.object && hit.object->is<InstancedMesh>()) instance = hit.instanceId;
-        selectObject(selectable, instance);
-        scrollTo_ = selectable;
-        return selectable;
+        return pick(*selectable, instance);
     }
 
-    if (deselectOnMiss) selectObject(nullptr);
+    if (mode == PickMode::Replace) selectObject(nullptr);
     return nullptr;
 }
 
@@ -4100,6 +4238,7 @@ void EditorApp::bindViewportControls() {
 
     if (gizmo_) {
         gizmoDragSub_.unsubscribe();
+        gizmoMoveSub_.unsubscribe();
         gizmo_->detach();
         gizmo_->removeFromParent();
     }
@@ -4107,11 +4246,12 @@ void EditorApp::bindViewportControls() {
     gizmo_->setSize(0.9f);
     overlay_->addRef(*gizmo_);
     gizmoDragSub_ = gizmo_->subscribe("dragging-changed", gizmoDragHandler_);
+    gizmoMoveSub_ = gizmo_->subscribe("objectChange", gizmoMoveHandler_);
     // Snap and enabled/visible are re-applied every frame by
     // refreshSelectionHelpers(); mode, space and the attachment are not. A
     // projection switch while playing rebuilds a gizmo that has to arrive
     // parked like the one it replaces — Stop is what puts it back.
-    if (auto* selected = selection_.get(); selected && !isPlaying()) gizmo_->attach(*selected);
+    if (auto* target = gizmoTarget(); target && !isPlaying()) gizmo_->attach(*target);
     applyGizmoMode();
 }
 
@@ -4503,6 +4643,7 @@ void EditorApp::applyAuthoringVisibility() {
     const bool visible = authoringVisible();
 
     if (selectionBox_) selectionBox_->visible = visible;
+    for (auto& box : otherBoxes_) box->visible = visible;
     // An instance whose index went out from under it (the count shrank) leaves
     // an empty box, and Box3Helper::updateMatrixWorld early-returns on empty —
     // hide it rather than stranding the last shape it drew.
