@@ -1451,6 +1451,7 @@ void VulkanRenderer::Impl::refreshSkinnedBlas(SkinnedMesh& sm, SkinnedMeshState&
             // once it translates/rotates. Re-upload it every frame.
             std::memcpy(static_cast<char*>(mapped) + 16 * sizeof(float),
                         sm.bindMatrixInverse.elements.data(), 16 * sizeof(float));
+            st.prevBindInverse = sm.bindMatrixInverse.elements;
             char* dst = static_cast<char*>(mapped) + 32 * sizeof(float);
             // The admission test is on the BONE count, not the float count:
             // computeBoneTexture() swaps boneMatrices for a power-of-two padded

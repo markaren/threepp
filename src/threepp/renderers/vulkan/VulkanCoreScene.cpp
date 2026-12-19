@@ -2746,9 +2746,12 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                 }
                 sm->skeleton->update();
                 const auto& bm = sm->skeleton->boneMatrices;
+                // The mesh's own place counts too: a mesh moved without its
+                // bones stays where they hold it, which takes the new inverse.
                 if (bm.size() != stIt->second->prevBoneMats.size() ||
                     std::memcmp(bm.data(), stIt->second->prevBoneMats.data(),
-                                bm.size() * sizeof(float)) != 0) {
+                                bm.size() * sizeof(float)) != 0 ||
+                    stIt->second->prevBindInverse != sm->bindMatrixInverse.elements) {
                     entryBonesDirty[i] = true;
                     continue;
                 }

@@ -427,12 +427,14 @@ namespace threepp::vulkan::impl {
     // GPU-skinned (and morphed) positions/normals each frame the bones or the
     // morph weights change; the BLAS is then rebuilt in-place against the
     // same AS handle (and storage) so its address — and the TLAS reference
-    // to it — remain valid. prevBoneMats and prevInfluences are the
-    // dirty-detection keys (memcmp against the current
-    // Skeleton::boneMatrices and morphTargetInfluences).
+    // to it — remain valid. prevBoneMats, prevBindInverse and prevInfluences
+    // are the dirty-detection keys (memcmp against the current
+    // Skeleton::boneMatrices, SkinnedMesh::bindMatrixInverse and
+    // morphTargetInfluences).
     struct SkinnedMeshState {
         std::unique_ptr<BlasRecord> blas;
         std::vector<float> prevBoneMats;
+        std::array<float, 16> prevBindInverse{};
         std::weak_ptr<BufferGeometry> liveCheck;
         MeshOwner owner;// the mesh itself (see MeshOwner)
 
