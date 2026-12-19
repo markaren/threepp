@@ -796,9 +796,9 @@ namespace threepp::editor {
         // means waiting on a GPU fence, and that fence sits behind every frame
         // already queued — measured at ~28 ms for a 1.2 ms VLP-16 trace on an
         // RTX 4070 with two frames in flight. A 10 Hz LIDAR would deliver that
-        // stall ten times a second, which is exactly what the Hover Arena
-        // example felt like. So: collect what an earlier frame fired (by then a
-        // memcpy), then fire whatever the gate says is due.
+        // stall ten times a second, and that can be felt. So: collect what an
+        // earlier frame fired (by then a memcpy), then fire whatever the gate says
+        // is due.
         //
         // The cloud a panel or the overlay reads is therefore one frame old, at
         // the pose the beams were fired from. A real sensor has latency too; a

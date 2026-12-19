@@ -163,6 +163,12 @@ if (TARGET threepp_editor_scripting)
                     PRIVATE threepp_editor_examples threepp_editor_scripting
                     unofficial::omniverse-physx-sdk::sdk)
 
+            # The drone race, flown with held keys.
+            add_test_executable(EditorDroneRace_test)
+            target_link_libraries(EditorDroneRace_test
+                    PRIVATE threepp_editor_examples threepp_editor_scripting
+                    unofficial::omniverse-physx-sdk::sdk)
+
             # The play copy against every shipped example, and the timber yard
             # played through the same sessions as above.
             add_test_executable(EditorPlayCopy_test)

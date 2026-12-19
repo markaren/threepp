@@ -1531,8 +1531,7 @@ void EditorApp::drawLightSection(Object3D& object) {
 // The shadow camera. Until this existed the panel offered no way to reach it at
 // all: a scene whose content ran past the default Ortho(-5,5,5,-5) lost its
 // shadows out there, one whose content sat well inside it got a fraction of the
-// depth range, and either way the only recourse was code — which is what
-// HoverArenaAuthor had to take, setting that scene's camera by hand.
+// depth range, and either way the only recourse was code.
 //
 // So the fields are the feature. "Fit to scene" is a convenience that fills
 // them in once; it is not a mode, because no single rule serves every scene.
@@ -3330,6 +3329,8 @@ void EditorApp::drawSoundSection(Object3D& object) {
     ImGui::SameLine();
     if (before.file.empty()) {
         ImGui::TextColored(theme::warning(), "no file - nothing will play");
+    } else if (SoundConfig::isEmbedded(before.file)) {
+        ImGui::TextColored(theme::muted(), "in the document (%d KB)", static_cast<int>(before.file.size() / 1024));
     } else {
         ImGui::TextUnformatted(utils::pathToUtf8(utils::pathFromUtf8(before.file).filename()).c_str());
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", before.file.c_str());

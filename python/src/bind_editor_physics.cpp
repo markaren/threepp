@@ -150,6 +150,15 @@ namespace {
             ::physx::PxRigidBodyExt::setMassAndUpdateInertia(*dynamic(), std::max(mass, 1e-3f));
         }
 
+        // Somewhere else at once, through whatever is between. The velocities stay:
+        // a restart sets them too.
+        void setPose(const Vector3& position, const Quaternion* rotation) {
+
+            auto* body = dynamic();
+            const auto q = rotation ? toPxQuat(*rotation) : body->getGlobalPose().q;
+            body->setGlobalPose(::physx::PxTransform(toPxVec3(position), q));
+        }
+
         // Continuous force in newtons, applied for the coming step. Call it
         // every update while the thrust should be on — this is not a setting.
         void applyForce(const Vector3& force) {
@@ -848,6 +857,12 @@ namespace threepp_py {
                      "Add a torque in newton-metres for the coming step.")
                 .def("apply_torque_impulse", &RigidBody::applyTorqueImpulse, py::arg("torque"),
                      "Add an instantaneous angular impulse.")
+                .def("set_pose", &RigidBody::setPose,
+                     py::arg("position"), py::arg("rotation") = py::none(),
+                     "Puts the body somewhere else at once, through whatever is between - to start "
+                     "a run over, not to move it. The velocities stay: set them to zero as well to "
+                     "have it at rest there. Keeps the orientation when rotation is None. Dynamic "
+                     "bodies only.")
                 .def("set_kinematic_target", &RigidBody::setKinematicTarget,
                      py::arg("position"), py::arg("rotation") = py::none(),
                      "Where a Kinematic body should be by the end of the next step. PhysX sweeps "

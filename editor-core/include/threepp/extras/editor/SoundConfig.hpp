@@ -99,6 +99,10 @@ namespace threepp::editor {
         // Both entries, so "Remove sound" is one call.
         static void erase(Object3D& object);
 
+        // Whether what is stored is the sound itself, as a data: URI, and not a
+        // path: a document that has to stand on its own carries it that way.
+        [[nodiscard]] static bool isEmbedded(const std::string& stored) { return stored.starts_with("data:"); }
+
         // Where `stored` actually points. Absolute paths are returned as they
         // are; a relative one is taken against `documentDir` (empty = the
         // process's working directory, which is what a bare filename means on

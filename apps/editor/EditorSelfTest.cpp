@@ -56,6 +56,9 @@
 #ifdef THREEPP_WITH_AUDIO
 #include "threepp/extras/editor/AudioPlaySession.hpp"
 #endif
+#ifdef THREEPP_EDITOR_WITH_PYTHON
+#include "ScriptHud.hpp"
+#endif
 
 #include "threepp/extras/editor/SensorPlaySession.hpp"
 #ifdef THREEPP_EDITOR_WITH_PHYSX
@@ -2558,7 +2561,7 @@ int EditorApp::runSelfTest() {
             stepFixed(60);
 
             // Directly astern and a little above — the vantage a chase camera is
-            // named after, and the one the Hover Arena document authors.
+            // named after.
             camera_.position.copy(orbit_->target).add(Vector3(0.f, 2.f, 8.f));
             stepFixed(2);
             Vector3 before;
@@ -9847,16 +9850,15 @@ int EditorApp::runSelfTest() {
     }
 
     // --- File ▸ Open Example --------------------------------------------------
-    // The shipped scene, opened through the SAME call the menu makes, and then
-    // flown. tests/extras/EditorExampleScene_test.cpp asserts the document and
-    // the controller headlessly; what only this pass can see is the app half —
-    // the open path, the untitled document, and a play session that actually
-    // runs the sensors, because a vision sensor needs a renderer to scan with.
+    // A shipped scene, opened through the SAME call the menu makes, and played.
+    // tests/extras/EditorDroneRace_test.cpp flies it headlessly; what only this
+    // pass can see is the app half — the open path, the untitled document, the view
+    // and the text over it.
     if (section("open-example")) {
         newScene();
         step(2);
         check(!followSelection(), "a new document follows nothing");
-        openExample("hover-arena");
+        openExample("drone-race");
 
         // Asserted before a single frame is drawn: the open path places the
         // camera, and after that the chase below is entitled to move it.
@@ -9878,14 +9880,12 @@ int EditorApp::runSelfTest() {
         step(2);
 
         auto* drone = document_.scene().getObjectByName("Drone");
-        check(drone != nullptr, "Open Example loads Hover Arena");
+        check(drone != nullptr, "Open Example loads the Drone Race");
         check(!document_.hasPath(), "and leaves the document untitled");
         check(!document_.dirty(), "and clean, so Save prompts for a path");
-        check(document_.scene().getObjectByName("Arena Floor") != nullptr,
-              "with the generator's committed output in it");
         // Ready to fly: the document names what the viewport chases, so Play is
         // a chase cam without anyone reaching for the View menu first.
-        check(selection_.get() == drone, "and opens with the Drone selected");
+        check(selection_.get() && selection_.get()->name == "Chase Point", "and opens with what the view follows selected");
         check(followSelection(), "and Follow Selection on");
 
         openExample("no-such-example");
@@ -9894,7 +9894,7 @@ int EditorApp::runSelfTest() {
               "an unknown example is a console line, not a lost scene");
 
         if (drone) {
-            const float before = drone->position.y;
+            const Vector3 before = drone->position;
             startPlay();
             // stepFixed, not step: this asserts on where a controller SETTLES,
             // which is accumulated simulated time (see the note above).
@@ -9902,47 +9902,16 @@ int EditorApp::runSelfTest() {
 
             auto* playing = document_.scene().getObjectByName("Drone");
             check(playing != nullptr, "the drone survives Play");
-            if (playing) {
-                Vector3 world;
-                playing->getWorldPosition(world);
-                // It is holding a 2.2 m hover over a floor whose top is y = 0,
-                // hands off, on the noisy IMU. Anything outside this band is a
-                // controller that has stopped controlling. The controller is one
-                // of the example's Python scripts, so a Python-less build has
-                // nothing flying the drone and the band is not a promise it can
-                // make — same guard as the script checks just below.
 #ifdef THREEPP_EDITOR_WITH_PYTHON
-                check(world.y > 1.4f && world.y < 3.2f, "and holds its hover band");
-                check(std::abs(world.y - before) < 1.5f, "without drifting off its start height");
-#else
-                (void) world;
-                (void) before;
-#endif
-            }
-#ifdef THREEPP_EDITOR_WITH_PYTHON
+            // What flies it is a Python script, so a build without has nothing to
+            // promise here.
+            check(playing && playing->position.distanceTo(before) < 0.3f, "and hovers where it was put");
             check(sessions_.scripts && sessions_.scripts->errorCount() == 0, "with no script errors");
-            check(sessions_.scripts && sessions_.scripts->instanceCount() == 7, "and all seven scripts live");
+            check(sessions_.scripts && sessions_.scripts->instanceCount() == 11, "and all eleven scripts live");
+            check(scripting::shownText().text == "Fly through the start gate", "the race says what to do");
+            const auto box = scriptHud_->element().children().front()->bounds();
+            check(box.w > 100.f && box.h > 30.f, "over the picture");
 #endif
-            // The sensors are the other half of the example, and the only half
-            // the headless test cannot reach: a LIDAR scan needs a renderer.
-            std::size_t samples = 0;
-            std::size_t scans = 0;
-            if (sessions_.sensors) {
-                for (const auto& entry : sessions_.sensors->entries()) {
-                    samples += entry->samples;
-                    scans += entry->scans;
-                }
-            }
-            check(sessions_.sensors && sessions_.sensors->sensorCount() == 2, "two sensors authored on the drone");
-            check(samples > 0, "the IMU is measuring");
-            // Rate-gated at 10 Hz off the physics accumulator, so wait rather
-            // than assume 120 frames covered a scan on this machine.
-            for (int i = 0; i < 200 && scans == 0; ++i) {
-                stepFixed(4);
-                scans = 0;
-                for (const auto& entry : sessions_.sensors->entries()) scans += entry->scans;
-            }
-            check(scans > 0, "and the LIDAR has scanned");
 
             // Stop restores the scene, NOT the camera. An authored editorView
             // is applied when a document is opened and never again — a Stop
@@ -9964,6 +9933,10 @@ int EditorApp::runSelfTest() {
             check(camera_.position.distanceTo(drovePosition) < 1e-2f &&
                           orbit_->target.distanceTo(droveTarget) < 1e-2f,
                   "leaving the camera where the user drove it");
+#ifdef THREEPP_EDITOR_WITH_PYTHON
+            check(scriptHud_->element().children().front()->bounds().h == 0.f || scripting::shownText().text.empty(),
+                  "and taking the text away");
+#endif
         }
     }
 

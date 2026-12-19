@@ -5,6 +5,10 @@
 #include "EditorTheme.hpp"
 #include "PanelLayout.hpp"
 
+#ifdef THREEPP_EDITOR_WITH_PYTHON
+#include "ScriptHud.hpp"
+#endif
+
 #include "threepp/extras/imgui/ImguiContext.hpp"
 
 #include "threepp/ui/ui.hpp"
@@ -30,6 +34,10 @@ void EditorApp::buildNativeUi() {
     // A menu hangs over the panels that are ImGui's.
     native_->setPopupsApart(true);
 
+#ifdef THREEPP_EDITOR_WITH_PYTHON
+    // First, so that everything else is in front of it.
+    scriptHud_ = std::make_shared<ScriptHud>(*native_);
+#endif
     buildMenuBar();
     buildHierarchy();
 }
@@ -55,6 +63,12 @@ void EditorApp::renderNativeUi() {
 
     updateMenuBar();
     updateHierarchy();
+#ifdef THREEPP_EDITOR_WITH_PYTHON
+    // Under the Play buttons, in the part of the window the panels leave free.
+    scriptHud_->update();
+    placeNative(scriptHud_->element(), hierarchyPx(), menuHeight_ + 64.f * contentScale_,
+                std::max(static_cast<float>(canvas_.size().width()) - hierarchyPx() - inspectorPx(), 1.f), 100.f * contentScale_);
+#endif
     native_->render(*renderer_);
 }
 

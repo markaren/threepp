@@ -274,7 +274,7 @@ TEST_CASE("T1 fidelity: the play copy writes the same document as the authored s
             INFO(std::string(example.slug));
             SceneDocument document;
             std::string error;
-            REQUIRE(document.openJson(examples::json(example.slug), &error));
+            REQUIRE(examples::open(example.slug, document, &error));
 
             const auto authored = text(document.scene());
             REQUIRE(document.beginPlay(&error));
@@ -298,9 +298,7 @@ TEST_CASE("T2 isolation: play and stop leave the authored scene as it was", "[ed
 
     YardRig rig;
     std::string error;
-    const auto json = examples::json("timber-yard");
-    REQUIRE_FALSE(json.empty());
-    REQUIRE(rig.document.openJson(json, &error));
+    REQUIRE(examples::open("timber-yard", rig.document, &error));
 
     auto* authored = &rig.document.scene();
     const auto before = text(*authored);

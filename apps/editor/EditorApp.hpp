@@ -103,6 +103,7 @@ namespace threepp::editor {
     // play sessions are forward-declared in PlaySessions.hpp for the same kind
     // of reason (the PhysX SDK, the Vulkan renderer, the sensors).
     class SplatSurfaceCache;
+    class ScriptHud;
 
     class EditorApp {
 
@@ -1523,6 +1524,8 @@ namespace threepp::editor {
         ui::Element* titleLabel_ = nullptr;
         ui::Panel* hierarchyPanel_ = nullptr;
         ui::Tree* hierarchyTree_ = nullptr;
+        // What scripts show over the picture; none without Python.
+        std::shared_ptr<ScriptHud> scriptHud_;
         // As of ImGui's last frame.
         bool nativeHovered_ = false;
         bool nativeMenuShown_ = false;

@@ -787,6 +787,7 @@ EditorApp::EditorApp(const Options& options)
         wiring.sensorRig = sensorRig_.get();
         wiring.hiddenDuringScan = overlay_.get();
         wiring.listenerHost = &camera_;
+        wiring.audible = !unattended(options_);
         buildPlaySessions(play_, document_, wiring, sessions_);
     }
 #ifdef THREEPP_EDITOR_WITH_PYTHON
@@ -1546,18 +1547,17 @@ void EditorApp::openExample(const std::string& slug) {
     if (rejectWhilePlaying("Open Example")) return;
 
     const auto* example = examples::find(slug);
-    const auto json = examples::json(slug);
-    if (!example || json.empty()) {
+    if (!example) {
         logError("no example named \"" + slug + "\" ships with this build");
         return;
     }
 
     selectObject(nullptr);
     std::string error;
-    // The same loader path a file goes through — and the same listeners fire,
-    // so the markers, the overlays and (for a scene that had one) the robot
-    // rearticulation all happen exactly as they do for Open.
-    if (!document_.openJson(json, &error)) {
+    // The same listeners fire as for a file, so the markers, the overlays and
+    // (for a scene that had one) the robot rearticulation all happen exactly as
+    // they do for Open.
+    if (!examples::open(slug, document_, &error)) {
         logError("open example failed: " + error);
         return;
     }
@@ -3531,10 +3531,13 @@ void EditorApp::startAudition(const Object3D& object) {
     const auto config = SoundConfig::read(object);
     if (!config) return;
 
-    const auto file = SoundConfig::resolveFile(SoundConfig::file(object),
-                                               document_.path().empty()
-                                                       ? std::filesystem::path{}
-                                                       : document_.path().parent_path());
+    const auto stored = SoundConfig::file(object);
+    const bool embedded = SoundConfig::isEmbedded(stored);
+    const auto file = embedded ? std::filesystem::path("the sound in the document")
+                               : SoundConfig::resolveFile(stored,
+                                                          document_.path().empty()
+                                                                  ? std::filesystem::path{}
+                                                                  : document_.path().parent_path());
     if (file.empty()) {
         logWarn("no sound file to audition on \"" + object.name + "\"");
         return;
@@ -3542,7 +3545,8 @@ void EditorApp::startAudition(const Object3D& object) {
 
     if (!auditionListener_) {
         try {
-            auditionListener_ = std::make_unique<AudioListener>();
+            auditionListener_ = std::make_unique<AudioListener>(unattended(options_) ? AudioListener::Output::None
+                                                                                     : AudioListener::Output::Device);
         } catch (const std::exception& e) {
             // Said once per session: the button goes dead rather than logging
             // the same failure on every click.
@@ -3553,7 +3557,8 @@ void EditorApp::startAudition(const Object3D& object) {
     }
 
     try {
-        auditionSound_ = std::make_unique<Audio>(*auditionListener_, file);
+        auditionSound_ = embedded ? std::make_unique<Audio>(*auditionListener_, AudioBuffer::loadDataUri(stored))
+                                  : std::make_unique<Audio>(*auditionListener_, file);
     } catch (const std::exception& e) {
         logError("could not play " + toUtf8(file) + " (" + e.what() + ")");
         return;
@@ -4300,7 +4305,7 @@ void EditorApp::updateFollow(float dt) {
     // eye reads as lag, heading error is the whole frame swinging, and a swing
     // that tracks every twitch is worse than one that arrives late.
     //
-    // 150 ms, and the number was measured rather than guessed. The Hover Arena
+    // 150 ms, and the number was measured rather than guessed. A hovering
     // drone was traced hands-off and at full yaw stick: hovering, its heading
     // WANDERS — a degree or two either way at about 1.3 deg/s — and that is a
     // slow enough signal that no exponential filter takes it out (the camera's

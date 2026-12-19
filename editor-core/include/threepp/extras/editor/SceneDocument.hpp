@@ -84,6 +84,9 @@ namespace threepp::editor {
         // Save asks where to put it; that is the whole difference, and it is
         // what stops "open the example" from meaning "overwrite the example".
         bool openJson(const std::string& jsonText, std::string* error = nullptr);
+
+        // And from a scene that was made in memory. Untitled and clean as well.
+        void openScene(std::shared_ptr<Scene> scene);
         bool save(std::string* error = nullptr);
         bool saveAs(const std::filesystem::path& path, std::string* error = nullptr);
 

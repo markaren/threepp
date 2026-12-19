@@ -1,20 +1,14 @@
 // The scenes the editor ships, and the order File ▸ Open Example lists them in.
 //
-// HAND-WRITTEN, unlike the documents themselves: each example's JSON lives in
-// its own generated translation unit (see ExampleSceneData.hpp), written by the
-// program that authors that scene. Keeping the registry out of those files is
-// what lets a second example exist without the first one's author program
-// knowing about it — the earlier arrangement, where one generated file carried
-// both the bytes and the list, meant regenerating one example dropped the other
-// from the menu.
-//
-// Adding an example is: write tools/<Name>Author.cpp, add its target and its
-// generated .cpp to apps/editor/CMakeLists.txt, declare its accessor in
-// ExampleSceneData.hpp, and add the two lines below.
+// Adding one is: its translation unit, added to apps/editor/CMakeLists.txt and
+// declared in ExampleSceneData.hpp, and an entry in each of the two below. If it is
+// a document, the program in tools/ that writes it goes with it.
 
 #include "ExampleScenes.hpp"
 
 #include "ExampleSceneData.hpp"
+
+#include "threepp/extras/editor/SceneDocument.hpp"
 
 #include <string>
 #include <vector>
@@ -23,11 +17,9 @@ namespace threepp::editor::examples {
 
     const std::vector<Example>& all() {
 
-        // Menu order. Hover Arena first because it is the one that teaches the
-        // editor's runtime; Timber Yard second because it assumes it.
         static const std::vector<Example> examples{
-                {"hover-arena", "Hover Arena",
-                 "a physics drone, five trigger rings and a scoreboard - fly it with W/S/A/D"},
+                {"drone-race", "Drone Race",
+                 "fly nine gates against the clock, and then against your best lap"},
                 {"timber-yard", "Timber Yard",
                  "a jointed gate, a conveyor and a breakable stop bar, run by coroutine scripts"},
         };
@@ -42,13 +34,16 @@ namespace threepp::editor::examples {
         return nullptr;
     }
 
-    std::string json(std::string_view slug) {
+    bool open(std::string_view slug, SceneDocument& document, std::string* error) {
 
-        if (slug == "hover-arena") return detail::hoverArenaJson();
-        if (slug == "timber-yard") return detail::timberYardJson();
-        // An unknown slug has no document, which is the same answer as "no
-        // document" — the caller has to check either way.
-        return {};
+        if (slug == "drone-race") {
+            document.openScene(detail::droneRace());
+            return true;
+        }
+        if (slug == "timber-yard") return document.openJson(detail::timberYardJson(), error);
+
+        if (error) *error = "there is no example named \"" + std::string(slug) + "\"";
+        return false;
     }
 
 }// namespace threepp::editor::examples

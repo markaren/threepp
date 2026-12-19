@@ -69,6 +69,7 @@ PlayerCore::PlayerCore() {
     wiring.splatSurfaceCache = splatSurfaces_.get();
     wiring.sensorRig = sensorRig_.get();
     wiring.hiddenDuringScan = overlay_.get();
+    wiring.audible = false;// until there is a listener host: see setAudioListenerHost()
     wiring.logger = [this](const std::string& message) { forward(message); };
     editor::buildPlaySessions(play_, document_, wiring, sessions_);
 }
@@ -117,7 +118,10 @@ void PlayerCore::setViewpointHost(Object3D* host) {
 void PlayerCore::setAudioListenerHost(Object3D* host) {
 
 #ifdef THREEPP_WITH_AUDIO
-    if (sessions_.audio) sessions_.audio->setListenerHost(host);
+    if (sessions_.audio) {
+        sessions_.audio->setListenerHost(host);
+        sessions_.audio->setAudible(host != nullptr);
+    }
 #else
     (void) host;
 #endif

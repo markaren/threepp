@@ -112,6 +112,10 @@ class RigidBody:
         """
         Add an instantaneous angular impulse.
         """
+    def set_pose(self, position: threepp.Vector3, rotation: threepp.Quaternion | None = None) -> None:
+        """
+        Puts the body somewhere else at once, through whatever is between - to start a run over, not to move it. The velocities stay: set them to zero as well to have it at rest there. Keeps the orientation when rotation is None. Dynamic bodies only.
+        """
     def set_kinematic_target(self, position: threepp.Vector3, rotation: threepp.Quaternion | None = None) -> None:
         """
         Where a Kinematic body should be by the end of the next step. PhysX sweeps it there, so it pushes dynamics on the way instead of teleporting through them. Keeps the current orientation when rotation is None.
@@ -693,6 +697,33 @@ class Time:
         True between the start of a play session and its stop.
         """
 
+class Sound:
+    """
+    The sound authored on an object, while it is played. From sound_from_object().
+    """
+    volume: float
+    """In place of the authored volume. The falloff with distance stays."""
+    rate: float
+    """How fast it is played, and so its pitch: 2 is an octave up."""
+    @property
+    def valid(self) -> bool:
+        """
+        False once the play session that made it has stopped.
+        """
+    @property
+    def playing(self) -> bool:
+        ...
+    def play(self) -> None:
+        """
+        From the start.
+        """
+    def play_one_shot(self, volume: float = 1.0, rate: float = 1.0) -> None:
+        """
+        Plays it once over whatever of it is still sounding, at a volume and rate of its own.
+        """
+    def stop(self) -> None:
+        ...
+
 time: Time
 
 def articulation_from_object(object: threepp.Object3D | None) -> Articulation | None:
@@ -718,6 +749,10 @@ def force_torque_from_object(object: threepp.Object3D | None) -> ForceTorque | N
 def camera_from_object(object: threepp.Object3D | None) -> Camera | None:
     """
     The live colour camera authored on `object`, or None when Play is not running, no camera is authored here, or the one that is could not come up. The lookup walks up the scene graph, so a script on a child finds the camera on its link.
+    """
+def sound_from_object(object: threepp.Object3D | None) -> Sound | None:
+    """
+    The sound authored on exactly this object, or None: outside Play, where it carries none, and where there is nothing to hear it with.
     """
 def imu_from_object(object: threepp.Object3D | None) -> Imu | None:
     """
@@ -794,6 +829,10 @@ def scene() -> threepp.Scene:
 def is_key_down(key: str) -> bool:
     """
     Poll whether a key is currently held — 'W', 'SPACE', 'UP', 'LEFT', 'KP8', the same names Canvas.is_key_down takes. Answers False while the user is typing into a field, and False in a build or a pass with no window. Query it every update() for continuous control; it never sticks.
+    """
+def show_text(text: str, note: str = "") -> None:
+    """
+    Shows a line of text at the top of the picture, and `note` smaller under it: a score, a lap time, what to press. It stays until it is changed; show_text('') takes it away, and so does Stop. No-op outside Play.
     """
 def draw_line(a: threepp.Vector3, b: threepp.Vector3, color: int | threepp.Color | None = None) -> None:
     """

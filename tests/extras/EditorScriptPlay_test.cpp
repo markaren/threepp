@@ -3,6 +3,10 @@
 
 #include "Scripting.hpp"
 
+#ifdef THREEPP_WITH_AUDIO
+#include "threepp/extras/editor/AudioPlaySession.hpp"
+#include "threepp/extras/editor/SoundConfig.hpp"
+#endif
 #include "threepp/extras/editor/ScriptConfig.hpp"
 #include "threepp/geometries/BoxGeometry.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
@@ -942,6 +946,123 @@ class Sketcher:
     session.start(*scene);
     session.stop();
     CHECK(list.segments.empty());
+}
+
+TEST_CASE("what a script shows stays until it is changed, and goes with the session", "[editor][scripting]") {
+
+    const auto& shown = scripting::shownText();
+
+    auto scene = Scene::create();
+    attachSource(*scene, R"(
+import threepp
+
+
+class Announcer:
+    def start(self, obj):
+        self.frames = 0
+        threepp.editor.show_text("Ready", "press W")
+
+    def update(self, dt):
+        self.frames += 1
+        if self.frames == 3:
+            threepp.editor.show_text("Go")
+)");
+
+    ScriptPlaySession session;
+    session.start(*scene);
+    CHECK(session.errorCount() == 0);
+    CHECK(shown.text == "Ready");
+    CHECK(shown.note == "press W");
+    session.update(0.016f);
+    session.update(0.016f);
+    CHECK(shown.text == "Ready");
+    session.update(0.016f);
+    CHECK(shown.text == "Go");
+    CHECK(shown.note.empty());
+
+    session.stop();
+    CHECK(shown.text.empty());
+    CHECK_FALSE(shown.active);
+}
+
+TEST_CASE("a script has a sound in hand where there is one", "[editor][scripting]") {
+
+    auto scene = Scene::create();
+    auto source = Object3D::create();
+    source->name = "Source";
+    scene->add(source);
+    auto player = attachSource(*scene, R"(
+import threepp
+
+
+class Player:
+    def start(self, obj):
+        scene = threepp.editor.scene()
+        self.sound = threepp.editor.sound_from_object(scene.get_object_by_name("Source"))
+        obj.name = "None" if self.sound is None else repr(self.sound)
+        assert threepp.editor.sound_from_object(None) is None
+        assert threepp.editor.sound_from_object(obj) is None
+        if self.sound is not None:
+            self.sound.rate = 1.5
+            self.sound.volume = 0.25
+            self.sound.play()
+            obj.name = "%.2f %.2f %s" % (self.sound.rate, self.sound.volume, self.sound.playing)
+            self.sound.play_one_shot(0.5, 2.0)
+            self.sound.stop()
+            obj.name += " %s" % self.sound.playing
+)");
+
+#ifdef THREEPP_WITH_AUDIO
+    // An eighth of a second of nothing, in the document itself.
+    std::string wav = "RIFF----WAVEfmt ";
+    const auto number = [&](unsigned int v, int size) {
+        for (int i = 0; i < size; ++i) wav += static_cast<char>((v >> (8 * i)) & 0xff);
+    };
+    number(16, 4), number(1, 2), number(1, 2), number(8000, 4), number(8000, 4), number(1, 2), number(8, 2);
+    wav += "data";
+    number(1000, 4);
+    wav += std::string(1000, '\x80');
+    constexpr const char* kDigits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string uri = "data:audio/wav;base64,";
+    while (wav.size() % 3) wav += '\x80';
+    for (std::size_t i = 0; i < wav.size(); i += 3) {
+        const auto byte = [&](std::size_t k) { return static_cast<unsigned int>(static_cast<unsigned char>(wav[i + k])); };
+        const unsigned int v = byte(0) << 16 | byte(1) << 8 | byte(2);
+        for (int shift = 18; shift >= 0; shift -= 6) uri += kDigits[v >> shift & 63];
+    }
+    SoundConfig config;
+    config.positional = config.autoplay = config.loop = false;
+    config.write(*source);
+    SoundConfig::setFile(*source, uri);
+
+    // As in a run without a window, so that nobody has to hear the test.
+    AudioPlaySession audio;
+    audio.setAudible(false);
+    audio.start(*scene);
+    REQUIRE(audio.soundCount() == 1);
+#endif
+
+    ScriptPlaySession session;
+    session.start(*scene);
+    INFO(session.errorFor(player->uuid));
+    CHECK(session.errorCount() == 0);
+#ifdef THREEPP_WITH_AUDIO
+    CHECK(player->name == "1.50 0.25 True False");
+#else
+    CHECK(player->name == "None");
+#endif
+    session.stop();
+#ifdef THREEPP_WITH_AUDIO
+    // An eighth of a second, half as fast again: over after a twelfth of simulated
+    // time, however long the run takes.
+    audio.play(source->uuid);
+    audio.update(0.06f);
+    CHECK(audio.isPlaying(source->uuid));
+    audio.update(0.04f);
+    CHECK_FALSE(audio.isPlaying(source->uuid));
+    audio.stop();
+    CHECK(AudioPlaySession::active() == nullptr);
+#endif
 }
 
 TEST_CASE("a script can load a texture and light the scene with it", "[editor][scripting]") {

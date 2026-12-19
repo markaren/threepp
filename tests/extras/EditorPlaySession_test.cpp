@@ -28,6 +28,8 @@ namespace {
         int starts = 0;
         int updates = 0;
         int stops = 0;
+        int pauses = 0;
+        int resumes = 0;
         float accumulated = 0.f;
 
         void start(Scene& scene) override {
@@ -53,6 +55,9 @@ namespace {
                 scene_->add(spawned);
             }
         }
+
+        void pause() override { ++pauses; }
+        void resume() override { ++resumes; }
 
         void stop() override {
             ++stops;
@@ -211,7 +216,22 @@ TEST_CASE("pause suspends updates without stopping", "[editor]") {
     CHECK(session->updates == 2);
     CHECK(session->stops == 0);
 
+    // What runs on a clock of its own is told, once for each change.
+    controller.resume();
+    CHECK(session->pauses == 1);
+    CHECK(session->resumes == 1);
+    controller.togglePause();
+    controller.pause();
+    CHECK(session->pauses == 2);
+    REQUIRE(controller.play(document));
+    CHECK(session->resumes == 2);
+    controller.togglePause();
+
     controller.stop(document);
+    controller.togglePause();
+    CHECK(controller.stopped());
+    CHECK(session->pauses == 3);
+    CHECK(session->resumes == 2);
 }
 
 TEST_CASE("sessions start in registration order and stop in reverse", "[editor]") {

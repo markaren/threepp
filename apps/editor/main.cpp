@@ -121,7 +121,7 @@ int main(int argc, char** argv) {
                       << "                   rigged model (e.g. threepp_data's xbot.glb)\n"
                       << "  --environment=P  light the scene from a .hdr/.exr, as\n"
                       << "                   File > Set Environment does (background too)\n"
-                      << "  --example=SLUG   open a scene that ships in the binary (hover-arena,\n"
+                      << "  --example=SLUG   open a scene that ships in the binary (drone-race,\n"
                       << "                   timber-yard)\n"
                       << "  --screenshot=PNG with no scene of its own: build the spline-tube\n"
                       << "                   scenario, play it and write PNG plus one _<view>.png\n"

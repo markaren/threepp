@@ -71,8 +71,15 @@ namespace threepp::editor {
         // listener at the origin, which is what a headless run wants.
         void setListenerHost(Object3D* host);
 
+        // Off, for a run nobody listens to: the sounds are loaded and played all the
+        // same, by the time update() is given, and nothing reaches the sound card.
+        // From the next start() on.
+        void setAudible(bool audible);
+
         void start(Scene& scene) override;
         void update(float dt) override;
+        void pause() override;
+        void resume() override;
         void stop() override;
 
         // --- readouts ---------------------------------------------------
@@ -83,6 +90,24 @@ namespace threepp::editor {
         [[nodiscard]] std::size_t soundCount() const;
         // Whether the sound authored on `uuid` is playing right now.
         [[nodiscard]] bool isPlaying(const std::string& uuid) const;
+
+        // --- for a script ---------------------------------------------------
+        // The session that is playing, or nullptr; set by start(), cleared by
+        // stop(), as PhysicsPlaySession's.
+        [[nodiscard]] static AudioPlaySession* active() { return active_; }
+        // Whether `uuid` carries a sound this session built. The calls below are
+        // about that one and do nothing for any other.
+        [[nodiscard]] bool hasSound(const std::string& uuid) const;
+        void play(const std::string& uuid);
+        // A further playing of it, over those that are still sounding.
+        void playOneShot(const std::string& uuid, float volume = 1.f, float rate = 1.f);
+        void halt(const std::string& uuid);
+        // In place of the authored volume. The falloff with distance stays.
+        void setVolume(const std::string& uuid, float volume);
+        [[nodiscard]] float volumeOf(const std::string& uuid) const;
+        // Speed and pitch: 2 is an octave up.
+        void setRate(const std::string& uuid, float rate);
+        [[nodiscard]] float rateOf(const std::string& uuid) const;
 
         // --- acoustics ----------------------------------------------------
         // Whether the ray-traced acoustics runtime came up. It needs BOTH
@@ -117,8 +142,14 @@ namespace threepp::editor {
             // gate — the gate multiplies the volume, so the authored value has
             // to live outside the ma_sound it keeps overwriting.
             float volume = 1;
+            float rate = 1;
             float maxDistance = 10000;
         };
+
+        [[nodiscard]] Entry* entryOf(const std::string& uuid);
+        [[nodiscard]] const Entry* entryOf(const std::string& uuid) const;
+
+        static inline AudioPlaySession* active_ = nullptr;
 
         void log(const std::string& message) const;
         void logWarn(const std::string& message) const;
@@ -140,6 +171,7 @@ namespace threepp::editor {
         std::size_t surfaceCount_ = 0;
 
         Object3D* listenerHost_ = nullptr;
+        bool audible_ = true;
         std::filesystem::path resourcePath_;
         std::function<void(const std::string&)> logger_;
     };

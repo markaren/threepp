@@ -6,19 +6,45 @@ if (NOT TARGET imgui)
     add_subdirectory("${PROJECT_SOURCE_DIR}/examples/external" "${CMAKE_BINARY_DIR}/imgui")
 endif ()
 
-# The shipped example scenes, as JSON compiled into the binary. Its own library
-# so the headless test can load the same string File ▸ Open Example does without
-# linking the app; nothing in it depends on ImGui, PhysX or Python.
+# <output>.cpp with a function <name>Script() in `namespace` for every <name>.py of
+# `directory`: the file's text. In pieces, since MSVC takes no string literal over
+# 16 KB; a changed .py file runs CMake again.
+function(threepp_embed_scripts output namespace directory)
+    set(code "// Written by CMake from ${directory}/*.py.\n\n#include <string>\n\nnamespace ${namespace} {\n")
+    foreach (name ${ARGN})
+        set(file "${CMAKE_CURRENT_SOURCE_DIR}/${directory}/${name}.py")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${file}")
+        file(READ "${file}" text)
+        string(APPEND code "\n    const char* ${name}Script() {\n\n        static const std::string text = std::string()")
+        string(LENGTH "${text}" length)
+        set(at 0)
+        while (at LESS length)
+            string(SUBSTRING "${text}" ${at} 8000 piece)
+            string(APPEND code " +\n            R\"PY(${piece})PY\"")
+            math(EXPR at "${at} + 8000")
+        endwhile ()
+        string(APPEND code ";\n        return text.c_str();\n    }\n")
+    endforeach ()
+    string(APPEND code "\n}// namespace ${namespace}\n")
+    file(CONFIGURE OUTPUT "${output}" CONTENT "${code}" @ONLY)
+endfunction()
+
+threepp_embed_scripts("${CMAKE_CURRENT_BINARY_DIR}/DroneRaceScripts.cpp" threepp::editor::drone_race drone_race drone gate race)
+
+# The shipped example scenes. Their own library so the headless test opens the same
+# ones File ▸ Open Example does without linking the app; nothing in it depends on
+# ImGui, PhysX or Python.
 #
-# ExampleScenes.cpp is the hand-written registry; the ExampleScene*.cpp beside it
-# are GENERATED, one per example, by the author programs at the bottom of this
-# file. See ExampleSceneData.hpp for why the two are kept apart.
+# ExampleScenes.cpp is the registry. ExampleSceneTimberYard.cpp is GENERATED, a
+# document as JSON, by the author program at the bottom of this file;
+# ExampleSceneDroneRace.cpp builds its scene when it is opened.
 add_library(threepp_editor_examples STATIC
         ExampleScenes.cpp
-        ExampleSceneHoverArena.cpp
-        ExampleSceneTimberYard.cpp)
-target_link_libraries(threepp_editor_examples PUBLIC threepp)
-target_include_directories(threepp_editor_examples PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+        ExampleSceneDroneRace.cpp
+        ExampleSceneTimberYard.cpp
+        "${CMAKE_CURRENT_BINARY_DIR}/DroneRaceScripts.cpp")
+target_link_libraries(threepp_editor_examples PUBLIC threepp threepp_editor_core)
+target_include_directories(threepp_editor_examples PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/drone_race")
 target_compile_features(threepp_editor_examples PUBLIC cxx_std_20)
 
 add_executable(threepp_editor
@@ -171,6 +197,7 @@ if (THREEPP_EDITOR_WITH_PYTHON AND Python3_FOUND AND TARGET pybind11::headers)
             # gating it on the physics SDK would mean a PhysX-free editor could
             # author and aim a camera it could never read.
             "${PROJECT_SOURCE_DIR}/python/src/bind_editor_camera.cpp"
+            "${PROJECT_SOURCE_DIR}/python/src/bind_editor_sound.cpp"
             "${PROJECT_SOURCE_DIR}/python/src/bind_materials.cpp"
             "${PROJECT_SOURCE_DIR}/python/src/bind_objects.cpp"
             "${PROJECT_SOURCE_DIR}/python/src/bind_animation.cpp"
@@ -239,16 +266,12 @@ if (THREEPP_EDITOR_WITH_PYTHON AND Python3_FOUND AND TARGET pybind11::headers)
 
     target_link_libraries(threepp_editor PRIVATE threepp_editor_scripting)
 
-    # The programs that author the shipped documents and write their generated
-    # translation units. Not part of the editor, and not tests: they are the
-    # scenes' SOURCE, kept in the tree so an example can be changed by changing
-    # code rather than by hand-editing a hundred KB of JSON. Gated here because
-    # the arena is a generator, and a generator needs the interpreter — and
-    # because a document whose point is five scripts wants an interpreter to
-    # have been present when it was built.
-    add_executable(hover_arena_author tools/HoverArenaAuthor.cpp)
-    target_link_libraries(hover_arena_author PRIVATE threepp threepp_editor_scripting)
-
+    # The program that authors the Timber Yard document and writes its generated
+    # translation unit. Not part of the editor, and not a test: it is the scene's
+    # SOURCE, kept in the tree so the example can be changed by changing code
+    # rather than by hand-editing a hundred KB of JSON. Gated here because a
+    # document whose point is its scripts wants an interpreter to have been
+    # present when it was built.
     add_executable(timber_yard_author tools/TimberYardAuthor.cpp)
     target_link_libraries(timber_yard_author PRIVATE threepp threepp_editor_scripting)
 

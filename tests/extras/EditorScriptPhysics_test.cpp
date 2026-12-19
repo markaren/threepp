@@ -361,6 +361,47 @@ class Poke:
     physics.stop();
 }
 
+TEST_CASE("a script puts a body back where it began", "[editor][scripting][physx]") {
+
+    SceneDocument document;
+    auto& scene = document.scene();
+    addGround(scene);
+    auto box = addBox(scene, "Runner", PhysicsConfig::Body::Dynamic, R"(
+import threepp
+
+class Runner:
+    def start(self, obj):
+        self.body = threepp.editor.rigid_body_from_object(obj)
+        self.home = self.body.position
+        self.steps = 0
+
+    def fixed_update(self, dt):
+        self.steps += 1
+        if self.steps < 30:
+            self.body.velocity = threepp.Vector3(4, 0, 0)
+        elif self.steps == 30:
+            self.body.set_pose(self.home, threepp.Quaternion(0, 1, 0, 0))
+            self.body.velocity = self.body.angular_velocity = threepp.Vector3(0, 0, 0)
+)");
+
+    PhysicsPlaySession physics;
+    ScriptPlaySession scripts;
+    physics.start(scene);
+    scripts.start(scene);
+
+    run(physics, scripts, 28);
+    CHECK(box->position.x > 1.5f);
+    run(physics, scripts, 4);
+    CHECK(scripts.errorCount() == 0);
+    // Back, turned as it was told, and at rest but for what has fallen since.
+    CHECK(std::abs(box->position.x) < 1e-3f);
+    CHECK(box->position.y > 1.9f);
+    CHECK(std::abs(static_cast<float>(box->quaternion.y)) > 0.999f);
+
+    scripts.stop();
+    physics.stop();
+}
+
 // The Hover script from doc/editor.md, verbatim. If this stops working the
 // documentation is handing users a script that does not run.
 TEST_CASE("the documented hover script holds its height", "[editor][scripting][physx]") {
