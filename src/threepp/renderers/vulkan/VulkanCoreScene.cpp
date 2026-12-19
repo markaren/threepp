@@ -1813,6 +1813,10 @@ void VulkanRenderer::Impl::ensureSceneBuilt(Object3D& scene, Camera& camera) {
             fingerprintEntries(sb);
             scanDeformers(sb, camera);
             if (!updateSceneInPlace(sb)) rebuildScene(sb, camera);
+            // A particle field's proxy is no mesh's geometry, so no diff sees
+            // setMeshRepr replace it: its record is looked for here, whatever
+            // path the build took (a lookup when it has one).
+            for (const auto& [field, entryIndex] : particleFields_) ensureCachedBlas(field->meshRepr().geometry);
             // The materials the entries draw now are the ones the next frames
             // read for edits.
             watchTableMaterials(scene);
