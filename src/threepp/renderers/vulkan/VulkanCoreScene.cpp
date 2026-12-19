@@ -1153,6 +1153,9 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                 // Meshes, lines, points, LOD nodes, and every node recorded
                 // hidden: a mesh hidden before it was ever shown is recorded as
                 // a plain node (no entries), and its show is a placement.
+                // The version each material's maps were last compared at.
+                std::unordered_map<const Material*, unsigned int> compared;
+                for (const FlatMaterial& fm : flatMats_) compared.emplace(fm.mat, fm.version);
                 flatWatch_.clear();
                 flatMats_.clear();
                 flatGeoms_.clear();
@@ -1166,8 +1169,18 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                     if (sn.geomB && geomSeen.insert(sn.geomB).second) flatGeoms_.emplace_back(sn.geomB, sn.attrVer);
                     if (kind != kSnapKindMesh || !sn.mat) continue;
                     auto [it, fresh] = matAt.emplace(sn.mat, flatMats_.size());
-                    if (fresh) flatMats_.push_back({sn.mat, k, sn.flags & kMatBits, sn.mat->version(), {}});
-                    if (sn.spanIndex >= 0) flatMats_[it->second].nodes.push_back(k);
+                    if (fresh) {
+                        // Moved since, or new: compared below (no version is
+                        // its own complement).
+                        const unsigned int v = sn.mat->version();
+                        const auto cIt = compared.find(sn.mat);
+                        flatMats_.push_back({sn.mat, k, sn.flags & kMatBits, cIt != compared.end() && cIt->second == v ? v : ~v, {}});
+                    }
+                    FlatMaterial& fm = flatMats_[it->second];
+                    // A delta may have just recorded one mesh of a material
+                    // that changed this frame, and the others are behind it.
+                    if ((sn.flags & kMatBits) != fm.bits) return false;
+                    if (sn.spanIndex >= 0) fm.nodes.push_back(k);
                 }
                 flatWatchGen_ = snapshotGen_;
             }
