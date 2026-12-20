@@ -4539,6 +4539,7 @@ void EditorApp::updateCharacterTeleop(float dt) {
                    (down(ImGuiKey_D) || down(ImGuiKey_RightArrow) ? 1.f : 0.f);
     input.run = !suppressed && io.KeyShift;
     input.jump = down(ImGuiKey_Space);
+    input.crouch = down(ImGuiKey_C);
     input.viewYaw = viewYaw();
 
     // Write while keys are involved, plus ONE released frame — the vehicle's
@@ -4546,7 +4547,7 @@ void EditorApp::updateCharacterTeleop(float dt) {
     // the character to Idle (the session keeps applying the zero demand from
     // then on), and stopping after it is what keeps a script or a test driving
     // the same character from being overwritten by silence every frame.
-    const bool any = input.forward != 0.f || input.strafe != 0.f || input.run || input.jump;
+    const bool any = input.forward != 0.f || input.strafe != 0.f || input.run || input.jump || input.crouch;
     if (!any && !characterTeleopActive_) return;
     sessions_.character->drive(input);
     characterTeleopActive_ = any;
