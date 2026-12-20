@@ -16319,6 +16319,10 @@ class VulkanRenderer:
         """
         Whether the mesh's admission has landed: it has renderer entries (its BLAS, its textures uploaded, its rows written), so showing it is a flip of its visibility and nothing more. A mesh added hidden with resident = True is admitted over the frames after it was added; until this says True, showing it pays that admission on the frame of the show. A streamed world shows a prefetched cell once its meshes are admitted. False for a mesh the renderer holds no entries for (not rendered yet, removed, or hidden before its first render without resident). As of the last render().
         """
+    def deferred_volumetrics(self) -> tuple[float, float]:
+        """
+        (density, anisotropy) as last set.
+        """
     def disable_clouds(self) -> None:
         """
         Turn the volumetric cloud layer off (default).
@@ -16569,6 +16573,10 @@ class VulkanRenderer:
     def set_color_grade(self, lift: Vector3 = ..., gamma: Vector3 = ..., gain: Vector3 = ..., saturation: typing.SupportsFloat | typing.SupportsIndex = 1.0, contrast: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
         """
         Lift/gamma/gain wheels + saturation + contrast, baked into a 33^3 LUT applied after the tone map. Defaults = identity = off.
+        """
+    def set_deferred_volumetrics(self, density: typing.SupportsFloat | typing.SupportsIndex, anisotropy: typing.SupportsFloat | typing.SupportsIndex = 0.550000011920929) -> None:
+        """
+        Spot lights' beams in clear air: ray-marched single scattering through a uniform thin haze. density: the scattering coefficient (1/m), 0 = off, no cost. With scene.set_fog_exp2 the beams appear by themselves; with set_height_fog alone they need this.
         """
     def set_displacement_detail(self, pixel_edge: typing.SupportsFloat | typing.SupportsIndex, min_edge: typing.SupportsFloat | typing.SupportsIndex = 0.009999999776482582) -> None:
         """

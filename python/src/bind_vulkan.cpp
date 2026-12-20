@@ -2537,6 +2537,17 @@ namespace threepp_py {
                 .def_property("fog_anisotropy",
                               [](PyVulkanRenderer& r) { return r.native().getFogAnisotropy(); },
                               [](PyVulkanRenderer& r, float g) { r.native().setFogAnisotropy(g); })
+                .def("set_deferred_volumetrics",
+                     [](PyVulkanRenderer& r, float density, float anisotropy) {
+                         r.native().setDeferredVolumetrics(density, anisotropy);
+                     },
+                     py::arg("density"), py::arg("anisotropy") = 0.55f,
+                     "Spot lights' beams in clear air: ray-marched single scattering through a uniform thin haze. "
+                     "density: the scattering coefficient (1/m), 0 = off, no cost. With scene.set_fog_exp2 the beams "
+                     "appear by themselves; with set_height_fog alone they need this.")
+                .def("deferred_volumetrics",
+                     [](PyVulkanRenderer& r) { return r.native().deferredVolumetrics(); },
+                     "(density, anisotropy) as last set.")
                 // World-Y of the water surface — the clip plane the underwater
                 // murk lives below, and (since the underwater shading pass) the
                 // plane the AIR medium is clipped ABOVE. Also the gate every
