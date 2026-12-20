@@ -142,9 +142,9 @@ namespace threepp::player {
         [[nodiscard]] bool recording() const { return recording_; }
 
         // The node whose world pose the audio listener rides — a windowed
-        // player passes its camera. Borrowed. Null is the headless default and
-        // leaves the listener at the origin, which is what a run with nobody
-        // listening wants. No-op in a build without audio.
+        // player passes its camera. Borrowed. Null is the headless default: nobody
+        // listens, so nothing reaches the sound card. The sounds are played all the
+        // same, heard from the origin. No-op in a build without audio.
         void setAudioListenerHost(Object3D* host);
 
         // Where the viewpoint is, for particle fields authored to FOLLOW it: a

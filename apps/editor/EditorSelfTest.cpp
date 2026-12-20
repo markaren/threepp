@@ -56,6 +56,9 @@
 #ifdef THREEPP_WITH_AUDIO
 #include "threepp/extras/editor/AudioPlaySession.hpp"
 #endif
+#ifdef THREEPP_EDITOR_WITH_PYTHON
+#include "ScriptHud.hpp"
+#endif
 
 #include "threepp/extras/editor/SensorPlaySession.hpp"
 #ifdef THREEPP_EDITOR_WITH_PHYSX
@@ -173,6 +176,7 @@ namespace {
             "boot",
             "undo",
             "hierarchy",
+            "multi-select",
             "menus",
             "play-lock",
             "play-gizmo",
@@ -217,6 +221,7 @@ namespace {
             "joints",
             "vehicle",
             "character",
+            "character-steps",
             "ortho-shading",
             "ortho-shadows",
             "collider-overlay",
@@ -1792,6 +1797,220 @@ int EditorApp::runSelfTest() {
         step(2);
     }
 
+    // Several objects at a time: chosen in the viewport and in the hierarchy, and
+    // every edit of them one step.
+    if (section("multi-select")) {
+
+        // Room for the viewport, whatever the screen's scale is.
+        const auto wide = std::pair(settings_.hierarchyWidth, settings_.inspectorWidth);
+        const bool bottom = bottomPanelOpen_;
+        settings_.hierarchyWidth = settings_.inspectorWidth = EditorSettings::minPanelWidth;
+        bottomPanelOpen_ = false;
+
+        newScene();
+        auto& scene = document_.scene();
+        deleteSelected();
+        if (auto* old = scene.getObjectByName("Box")) {
+            selectObject(old);
+            deleteSelected();
+        }
+        const auto add = [&](const char* name, float x) {
+            auto mesh = Mesh::create(BoxGeometry::create(0.6f, 0.6f, 0.6f), MeshStandardMaterial::create());
+            mesh->name = name;
+            mesh->position.set(x, 0.5f, 0.f);
+            scene.add(mesh);
+            return mesh.get();
+        };
+        auto* a = add("A", -1.f);
+        auto* b = add("B", 0.f);
+        auto* c = add("C", 1.f);
+        auto folder = Group::create();
+        folder->name = "Folder";
+        scene.add(folder);
+        commands_.clear();
+        camera_.position.set(0.f, 2.f, 5.f);
+        orbit_->target.set(0.f, 0.5f, 0.f);
+        step(3);
+
+        using Objects = std::vector<Object3D*>;
+        const auto pick = [&](const Vector3& where, PickMode mode) {
+            Vector3 at = where;
+            at.project(camera_);
+            const auto* viewport = ImGui::GetMainViewport();
+            pickAt(viewport->Pos.x + (at.x * 0.5f + 0.5f) * viewport->Size.x,
+                   viewport->Pos.y + (0.5f - at.y * 0.5f) * viewport->Size.y, mode);
+            step(2);
+        };
+        const Vector3 sky(0.f, 40.f, -60.f);
+
+        pick(a->position, PickMode::Replace);
+        check(selection_.all() == Objects{a} && outlineCount() == 1, "a click selects one object");
+        pick(b->position, PickMode::Toggle);
+        check(selection_.all() == Objects{a, b} && selection_.get() == b, "Ctrl+click adds another, which is in front");
+        check(outlineCount() == 2 && otherBoxes_.size() == 1, "both are outlined");
+        check(gizmo_->attachedObject() == b, "and the gizmo stands on the one in front");
+        pick(sky, PickMode::Toggle);
+        check(selection_.all() == Objects{a, b}, "beside them it changes nothing");
+        shootTo(std::filesystem::temp_directory_path() / "threepp_editor_multi_select.png");
+        pick(b->position, PickMode::Toggle);
+        check(selection_.all() == Objects{a} && outlineCount() == 1, "Ctrl+click on a selected one takes it out");
+        selectObjects({a, b});
+        pick(a->position, PickMode::Context);
+        check(selection_.all() == Objects{b, a}, "a right click on one of several keeps them, with that one in front");
+        pick(b->position, PickMode::Replace);
+        check(selection_.all() == Objects{b}, "and a click leaves that one alone");
+        pick(sky, PickMode::Replace);
+        check(selection_.empty(), "and one beside them none");
+
+        // The gizmo moves one, and tells of it as it goes.
+        const auto drag = [&](auto&& change) {
+            gizmo_->dispatchEvent("dragging-changed", true);
+            for (int i = 0; i < 3; ++i) {
+                change(*gizmo_->attachedObject());
+                gizmo_->dispatchEvent("objectChange");
+                step();
+            }
+            gizmo_->dispatchEvent("dragging-changed", false);
+            step();
+        };
+        selectObjects({a, b});
+        gizmoMode_ = "translate";
+        drag([](Object3D& o) { o.position.y += 1.f; });
+        check(a->position.y == 3.5f && b->position.y == 3.5f && c->position.y == 0.5f, "what is selected moves together");
+        check(commands_.undoCount() == 1 && commands_.undoName() == "Move 2 Objects", "in one step");
+        undo();
+        check(a->position.y == 0.5f && b->position.y == 0.5f, "which is undone as one");
+        check(selection_.all() == Objects{a, b}, "and leaves the selection");
+        drag([](Object3D&) {});
+        check(!commands_.canUndo(), "a handle that was only pressed is no step");
+
+        // A parent and what is in it: the gizmo is on the parent, and nothing is
+        // done twice.
+        reparent(*c, *a);
+        selectObjects({a, c});
+        check(gizmo_->attachedObject() == a, "the gizmo stands on the parent when both are selected");
+        drag([](Object3D& o) { o.position.x -= 1.f; });
+        Vector3 world;
+        c->getWorldPosition(world);
+        check(std::abs(a->position.x + 4.f) < 1e-5f && std::abs(world.x + 2.f) < 1e-5f, "and what is in it moves once");
+        deleteSelected();
+        check(commands_.undoName() == "Delete A" && !inScene(a) && !inScene(c), "they are deleted once");
+        undo();
+        check(inScene(a) && c->parent == a && selection_.empty(), "and come back");
+        undo();
+        undo();
+        check(c->parent == &scene && !commands_.canUndo(), "as they were");
+        step(2);
+
+        // The other edits.
+        selectObjects({c, a});
+        duplicateSelected();
+        auto* a2 = scene.getObjectByName("A 2");
+        auto* c2 = scene.getObjectByName("C 2");
+        check(a2 && c2 && selection_.size() == 2 && selection_.get() == a2, "Duplicate copies both and selects the copies");
+        check(commands_.undoName() == "Duplicate 2 Objects", "in one step");
+        undo();
+        check(!scene.getObjectByName("A 2") && !scene.getObjectByName("C 2"), "that can be undone");
+        check(selection_.empty(), "and lets go of the copies");
+
+        selectObjects({a, b});
+        setSelectedVisible(false);
+        check(!a->visible && !b->visible && c->visible, "Hide hides both");
+        undo();
+        check(a->visible && b->visible, "and is one step");
+
+        press(kDelete);
+        check(!inScene(a) && !inScene(b) && inScene(c), "Delete deletes both");
+        check(commands_.undoName() == "Delete 2 Objects", "in one step");
+        undo();
+        check(inScene(a) && inScene(b), "that can be undone");
+
+        // An object that goes takes only itself out of the selection.
+        auto added = Group::create();
+        added->name = "Added";
+        addObject(added, scene, "Add Added");
+        selectObjects({b, added.get()});
+        undo();
+        check(selection_.all() == Objects{b}, "what an undo takes away is let go of, and the rest stays");
+
+        // The hierarchy.
+        const auto rowOf = [&](const std::string& name) -> Vector2 {
+            for (std::size_t i = 0; i < hierarchyTree_->count(); ++i) {
+                const auto* row = hierarchyTree_->row(i);
+                if (!row) continue;
+                for (const auto& child : row->children()) {
+                    if (child->text() == name) return row->bounds().center() * scale;
+                }
+            }
+            return {-1.f, -1.f};
+        };
+        constexpr int kLeftShift = 340, kLeftControl = 341;
+        const auto clickRow = [&](const std::string& name, int held = 0) {
+            pause();
+            const auto at = rowOf(name);
+            pointer(at.x, at.y);
+            if (held) input.key(input.window, held, 0, 1, 0);
+            button(0, true);
+            button(0, false);
+            if (held) input.key(input.window, held, 0, 0, 0);
+            step(2);
+        };
+        clickRow("A");
+        clickRow("C", kLeftShift);
+        check(selection_.all() == Objects{a, b, c}, "Shift+click on a row takes the rows between");
+        clickRow("B", kLeftControl);
+        check(selection_.all() == Objects{a, c}, "Ctrl+click takes one out");
+        int marked = 0;
+        for (const auto& row : hierarchyTree_->children()) marked += row->hasClass("ui-selected");
+        check(marked == 2, "the tree marks them all");
+        clickRow("Scene", kLeftControl);
+        check(selection_.all() == Objects{a, c}, "the scene is not one among them");
+
+        pause();
+        const auto from = rowOf("A"), to = rowOf("Folder");
+        pointer(from.x, from.y);
+        button(0, true);
+        pointer(from.x + 12.f, from.y + 4.f);
+        pointer(to.x, to.y);
+        button(0, false);
+        step(2);
+        check(folder->children == Objects{a, c}, "dragged by one of them, all go, in their order");
+        check(commands_.undoName() == "Reparent 2 Objects", "in one step");
+        undo();
+        step(2);
+        check(a->parent == &scene && childIndex(scene, *a) + 1 == childIndex(scene, *b) &&
+                      childIndex(scene, *b) + 1 == childIndex(scene, *c),
+              "which puts them back where they were");
+
+        // Its menu is about all of them.
+        openObjectMenu(a, {200.f, 200.f});
+        step(2);
+        bool offered = false;
+        for (const auto& item : native_->popup()->children()) offered |= item->text() == "Delete 2 Objects";
+        check(offered, "the menu says how many it is about");
+        native_->closePopup();
+        step(2);
+
+        // Play runs on a copy, and Stop brings the authored scene back.
+        selectObjects({a, c});
+        startPlay();
+        step(3);
+        check(selection_.size() == 2 && selection_.get() != c && selection_.get()->uuid == c->uuid,
+              "while playing the same ones are selected in the copy");
+        stopPlay();
+        step(3);
+        check(selection_.all() == Objects{a, c}, "and after Stop in the scene");
+        check(gizmo_->attachedObject() == c, "with the gizmo back");
+
+        settings_.hierarchyWidth = wide.first;
+        settings_.inspectorWidth = wide.second;
+        bottomPanelOpen_ = bottom;
+        newScene();
+        step(3);
+        selectObject(nullptr);
+        step(2);
+    }
+
     // The menus are threepp::ui, and hang over panels that are ImGui's.
     if (section("menus")) {
 
@@ -2343,7 +2562,7 @@ int EditorApp::runSelfTest() {
             stepFixed(60);
 
             // Directly astern and a little above — the vantage a chase camera is
-            // named after, and the one the Hover Arena document authors.
+            // named after.
             camera_.position.copy(orbit_->target).add(Vector3(0.f, 2.f, 8.f));
             stepFixed(2);
             Vector3 before;
@@ -8184,7 +8403,7 @@ int EditorApp::runSelfTest() {
 
                 const auto* viewport = ImGui::GetMainViewport();
                 auto* picked = pickAt(viewport->Pos.x + viewport->Size.x * 0.5f,
-                                      viewport->Pos.y + viewport->Size.y * 0.5f, false);
+                                      viewport->Pos.y + viewport->Size.y * 0.5f, PickMode::Context);
                 bool underHero = picked == hero;
                 for (const Object3D* o = picked; o && !underHero; o = o->parent) {
                     if (o == hero) underHero = true;
@@ -8324,6 +8543,116 @@ int EditorApp::runSelfTest() {
                       << std::endl;
 #endif
         }
+    }
+
+    // --- the built-in character, on computed steps ---------------------------
+    //
+    // Add > Character in a fresh scene, Play, walk: nothing authored, and the floor of a
+    // fresh scene has no collider. Then the same character over PhysX stairs, and through
+    // a save.
+    if (section("character-steps")) {
+        newScene();
+        setFollowSelection(false);
+        step(2);
+
+        auto made = ObjectFactory::createCharacter(document_.scene());
+        const std::string uuid = made->uuid;
+        const Vector3 spot = made->position;
+        check(spot.length() > 0.5f, "it is put beside the fresh scene's box, not inside it");
+        addObject(made, document_.scene(), "Add Character");
+        step(2);
+        const auto config = CharacterConfig::read(*made).value_or(CharacterConfig{});
+        const auto geo = config.derived(*made);
+        check(geo.valid && geo.problem.empty(), "the built-in character needs nothing typed");
+        check(geo.steps, "and walks on computed steps");
+        check(geo.height > 1.7f && geo.height < 1.85f, "its capsule is as tall as it is");
+
+#ifdef THREEPP_EDITOR_WITH_PHYSX
+        const auto drive = [&](CharacterPlaySession::Input input, int frames) {
+            for (int i = 0; i < frames; ++i) {
+                sessions_.character->drive(input);
+                stepFixed(1);
+            }
+        };
+        const auto photo = [&](const char* tag) {
+            const auto* player = sessions_.character->player();
+            if (!player || !player->root) return;
+            const Vector3 at = player->root->position;
+            orbit_->target.set(at.x, at.y + 0.9f, at.z);
+            viewCamera().position.set(at.x + 3.2f, at.y + 1.7f, at.z + 1.9f);
+            stepFixed(1);
+            shootTo(std::filesystem::temp_directory_path() / (std::string("threepp_editor_steps_") + tag + ".png"));
+        };
+
+        startPlay();
+        stepFixed(2);
+        auto* hero = findByUuid(document_.scene(), uuid);
+        check(isPlaying() && hero, "Play starts with it in the scene");
+        check(sessions_.character->player() && sessions_.character->player()->walker,
+              "over a floor without a collider it walks on the visible meshes");
+        drive({.forward = 1.f}, 150);
+        check(hero && hero->position.z > 2.5f, "W walks it along the view");
+        check(hero && std::abs(hero->position.y) < 0.01f && sessions_.character->player()->grounded, "and the floor carries it");
+        drive({.forward = 1.f, .run = true}, 60);
+        photo("run");
+        stopPlay();
+        step(2);
+
+        // Stairs with colliders, up to a landing.
+        const auto block = [&](const char* name, float y, float z, float height, float depth) {
+            auto box = ObjectFactory::createPrimitive(Primitive::Box, document_.scene());
+            box->name = name;
+            box->scale.set(3.f, height, depth);
+            box->position.set(0.f, y + 0.5f * height, z);
+            PhysicsConfig physics;
+            physics.enabled = true;
+            physics.body = PhysicsConfig::Body::Static;
+            physics.shape = PhysicsConfig::Shape::Box;
+            physics.write(*box);
+            addObject(box, document_.scene(), "Add Step");
+        };
+        block("Ground", -0.5f, 0.f, 0.5f, 60.f);
+        for (int i = 0; i < 6; ++i) block("Step", 0.f, 2.15f + 0.3f * static_cast<float>(i), 0.165f * static_cast<float>(i + 1), 0.3f);
+        block("Landing", 0.f, 5.8f, 0.165f * 6.f, 4.f);
+        step(2);
+
+        startPlay();
+        stepFixed(2);
+        hero = findByUuid(document_.scene(), uuid);
+        const auto* player = sessions_.character->player();
+        check(hero && player && player->controller && !player->walker, "over a collider it has its PhysX capsule");
+        drive({.forward = 1.f}, 170);
+        photo("stairs");
+        drive({.forward = 1.f}, 70);
+        drive({}, 40);
+        check(hero && std::abs(hero->position.y - 0.99f) < 0.03f, "it climbs the stairs");
+        if (player && player->steps) {
+            check(std::abs(player->steps->foot(true).position.y - 0.99f) < 0.12f &&
+                          std::abs(player->steps->foot(false).position.y - 0.99f) < 0.12f,
+                  "and both feet are on the landing with it");
+        }
+        drive({.crouch = true}, 40);
+        check(player && player->body.crouched, "C crouches");
+        drive({}, 40);
+        check(player && !player->body.crouched, "and letting go stands up again");
+        stopPlay();
+        step(2);
+        auto* restored = findByUuid(document_.scene(), uuid);
+        check(restored && restored->position.distanceTo(spot) < 0.01f, "Stop puts it back");
+#endif
+
+        const auto file = std::filesystem::temp_directory_path() / "threepp_editor_character.json";
+        std::error_code ec;
+        saveSceneAs(file);
+        check(std::filesystem::exists(file, ec), "the scene saves");
+        check(std::filesystem::file_size(file, ec) < 400'000, "as a link to the built-in character, not its 56 000 vertices");
+        openScene(file);
+        step(2);
+        auto* reopened = findByUuid(document_.scene(), uuid);
+        check(reopened && CharacterConfig::isCharacter(*reopened) &&
+                      CharacterConfig::read(*reopened).value_or(CharacterConfig{}).derived(*reopened).steps,
+              "and opens again with the character ready to walk");
+        std::filesystem::remove(file, ec);
     }
 
     // --- the ortho view SHADES like the perspective one --------------------
@@ -9632,16 +9961,15 @@ int EditorApp::runSelfTest() {
     }
 
     // --- File ▸ Open Example --------------------------------------------------
-    // The shipped scene, opened through the SAME call the menu makes, and then
-    // flown. tests/extras/EditorExampleScene_test.cpp asserts the document and
-    // the controller headlessly; what only this pass can see is the app half —
-    // the open path, the untitled document, and a play session that actually
-    // runs the sensors, because a vision sensor needs a renderer to scan with.
+    // A shipped scene, opened through the SAME call the menu makes, and played.
+    // tests/extras/EditorDroneRace_test.cpp flies it headlessly; what only this
+    // pass can see is the app half — the open path, the untitled document, the view
+    // and the text over it.
     if (section("open-example")) {
         newScene();
         step(2);
         check(!followSelection(), "a new document follows nothing");
-        openExample("hover-arena");
+        openExample("drone-race");
 
         // Asserted before a single frame is drawn: the open path places the
         // camera, and after that the chase below is entitled to move it.
@@ -9663,14 +9991,12 @@ int EditorApp::runSelfTest() {
         step(2);
 
         auto* drone = document_.scene().getObjectByName("Drone");
-        check(drone != nullptr, "Open Example loads Hover Arena");
+        check(drone != nullptr, "Open Example loads the Drone Race");
         check(!document_.hasPath(), "and leaves the document untitled");
         check(!document_.dirty(), "and clean, so Save prompts for a path");
-        check(document_.scene().getObjectByName("Arena Floor") != nullptr,
-              "with the generator's committed output in it");
         // Ready to fly: the document names what the viewport chases, so Play is
         // a chase cam without anyone reaching for the View menu first.
-        check(selection_.get() == drone, "and opens with the Drone selected");
+        check(selection_.get() && selection_.get()->name == "Chase Point", "and opens with what the view follows selected");
         check(followSelection(), "and Follow Selection on");
 
         openExample("no-such-example");
@@ -9679,7 +10005,7 @@ int EditorApp::runSelfTest() {
               "an unknown example is a console line, not a lost scene");
 
         if (drone) {
-            const float before = drone->position.y;
+            const Vector3 before = drone->position;
             startPlay();
             // stepFixed, not step: this asserts on where a controller SETTLES,
             // which is accumulated simulated time (see the note above).
@@ -9687,47 +10013,16 @@ int EditorApp::runSelfTest() {
 
             auto* playing = document_.scene().getObjectByName("Drone");
             check(playing != nullptr, "the drone survives Play");
-            if (playing) {
-                Vector3 world;
-                playing->getWorldPosition(world);
-                // It is holding a 2.2 m hover over a floor whose top is y = 0,
-                // hands off, on the noisy IMU. Anything outside this band is a
-                // controller that has stopped controlling. The controller is one
-                // of the example's Python scripts, so a Python-less build has
-                // nothing flying the drone and the band is not a promise it can
-                // make — same guard as the script checks just below.
 #ifdef THREEPP_EDITOR_WITH_PYTHON
-                check(world.y > 1.4f && world.y < 3.2f, "and holds its hover band");
-                check(std::abs(world.y - before) < 1.5f, "without drifting off its start height");
-#else
-                (void) world;
-                (void) before;
-#endif
-            }
-#ifdef THREEPP_EDITOR_WITH_PYTHON
+            // What flies it is a Python script, so a build without has nothing to
+            // promise here.
+            check(playing && playing->position.distanceTo(before) < 0.3f, "and hovers where it was put");
             check(sessions_.scripts && sessions_.scripts->errorCount() == 0, "with no script errors");
-            check(sessions_.scripts && sessions_.scripts->instanceCount() == 7, "and all seven scripts live");
+            check(sessions_.scripts && sessions_.scripts->instanceCount() == 11, "and all eleven scripts live");
+            check(scripting::shownText().text == "Fly through the start gate", "the race says what to do");
+            const auto box = scriptHud_->element().children().front()->bounds();
+            check(box.w > 100.f && box.h > 30.f, "over the picture");
 #endif
-            // The sensors are the other half of the example, and the only half
-            // the headless test cannot reach: a LIDAR scan needs a renderer.
-            std::size_t samples = 0;
-            std::size_t scans = 0;
-            if (sessions_.sensors) {
-                for (const auto& entry : sessions_.sensors->entries()) {
-                    samples += entry->samples;
-                    scans += entry->scans;
-                }
-            }
-            check(sessions_.sensors && sessions_.sensors->sensorCount() == 2, "two sensors authored on the drone");
-            check(samples > 0, "the IMU is measuring");
-            // Rate-gated at 10 Hz off the physics accumulator, so wait rather
-            // than assume 120 frames covered a scan on this machine.
-            for (int i = 0; i < 200 && scans == 0; ++i) {
-                stepFixed(4);
-                scans = 0;
-                for (const auto& entry : sessions_.sensors->entries()) scans += entry->scans;
-            }
-            check(scans > 0, "and the LIDAR has scanned");
 
             // Stop restores the scene, NOT the camera. An authored editorView
             // is applied when a document is opened and never again — a Stop
@@ -9749,6 +10044,10 @@ int EditorApp::runSelfTest() {
             check(camera_.position.distanceTo(drovePosition) < 1e-2f &&
                           orbit_->target.distanceTo(droveTarget) < 1e-2f,
                   "leaving the camera where the user drove it");
+#ifdef THREEPP_EDITOR_WITH_PYTHON
+            check(scriptHud_->element().children().front()->bounds().h == 0.f || scripting::shownText().text.empty(),
+                  "and taking the text away");
+#endif
         }
     }
 

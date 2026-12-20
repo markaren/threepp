@@ -83,6 +83,9 @@ PYBIND11_EMBEDDED_MODULE(threepp, m) {
     // withholding it in a build without the SDK would be withholding it for
     // somebody else's reason.
     tp::init_editor_camera(m);
+    // threepp.editor.sound_from_object: the sound authored on an object, louder,
+    // softer, higher, lower, or once more.
+    tp::init_editor_sound(m);
     // threepp.editor.script_from_object — one script reaching another's live
     // instance. Registered unconditionally, unlike the handles below it: this
     // needs nothing but a running session.

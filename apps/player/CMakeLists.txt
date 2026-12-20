@@ -3,7 +3,7 @@
 #
 # Pulled in AFTER apps/editor (see the top-level CMakeLists), because the Python
 # scripting library is declared there: threepp_editor_scripting is what makes a
-# document's scripts actually run, and hover_arena_author is the precedent for a
+# document's scripts actually run, and timber_yard_author is the precedent for a
 # sibling executable that links it. The player links no part of the editor APP —
 # no ImGui, no panels — only the play core (threepp_editor_core) and that
 # scripting library.

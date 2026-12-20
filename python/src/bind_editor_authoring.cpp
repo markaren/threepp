@@ -167,6 +167,18 @@ namespace {
                 "build or a pass with no window. Query it every update() for continuous "
                 "control; it never sticks.");
 
+        sub.def(
+                "show_text", [](const std::string& text, const std::string& note) {
+                    auto& shown = editor::scripting::shownText();
+                    if (!shown.active) return;
+                    shown.text = text;
+                    shown.note = note;
+                },
+                py::arg("text"), py::arg("note") = "",
+                "Shows a line of text at the top of the picture, and `note` smaller under it: a score, "
+                "a lap time, what to press. It stays until it is changed; show_text('') takes it away, "
+                "and so does Stop. No-op outside Play.");
+
         // --- the clock -------------------------------------------------------
         //
         // threepp.editor.time — ONE object, bound once, whose every property

@@ -1,17 +1,12 @@
 // The scenes the editor ships with, compiled into the binary.
 //
-// File ▸ Open Example lists these. Each one is a complete three.js "Object"
-// JSON document — the same format Save writes — embedded as source rather than
-// found on disk, for the reason ViewportMarkers.cpp embeds its SVG: the editor
-// does not depend on locating asset files at runtime. Opening one yields an
-// UNTITLED document, so the first Save asks where to put it and nothing can
-// overwrite a shipped example in place.
+// File ▸ Open Example lists these. They are in the binary for the reason
+// ViewportMarkers.cpp embeds its SVG: the editor does not depend on locating
+// asset files at runtime. Opening one yields an UNTITLED document, so the first
+// Save asks where to put it and nothing can overwrite a shipped example in place.
 //
-// The documents themselves are produced by the author programs
-// (apps/editor/tools/<Name>Author.cpp), each into its own generated
-// ExampleScene<Name>.cpp; the registry in ExampleScenes.cpp is hand-written.
-// This header is separate so the headless test can load the same string the
-// menu does, without linking the app.
+// This header is separate from the app so that a headless test opens the same
+// scenes the menu does, without linking it.
 
 #ifndef THREEPP_EDITOR_EXAMPLESCENES_HPP
 #define THREEPP_EDITOR_EXAMPLESCENES_HPP
@@ -19,6 +14,12 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace threepp::editor {
+
+    class SceneDocument;
+
+}
 
 namespace threepp::editor::examples {
 
@@ -37,10 +38,9 @@ namespace threepp::editor::examples {
     // nullptr when nothing ships under that slug.
     [[nodiscard]] const Example* find(std::string_view slug);
 
-    // The document, assembled from the chunks compiled into the binary. Empty
-    // for an unknown slug — which is the same answer as "no document", and the
-    // caller has to check either way.
-    [[nodiscard]] std::string json(std::string_view slug);
+    // Opens it in `document`: untitled and without unsaved changes. False, with
+    // `error` set and the document as it was, for an unknown slug.
+    bool open(std::string_view slug, SceneDocument& document, std::string* error = nullptr);
 
 }// namespace threepp::editor::examples
 

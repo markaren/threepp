@@ -234,6 +234,7 @@ struct ScriptPlaySession::Impl {
         // from a session that skipped its own teardown.
         scripting::debugDraw().clear();
         scripting::debugDraw().active = true;
+        scripting::shownText() = {{}, {}, true};
         // From zero, on the way UP for the same reason the draw list is: the
         // first frame of a Play must not report the previous session's elapsed
         // time. The world is taken hold of here rather than in attachToPhysics
@@ -259,6 +260,7 @@ struct ScriptPlaySession::Impl {
         scripting::playScene() = nullptr;
         scripting::debugDraw().active = false;
         scripting::debugDraw().clear();
+        scripting::shownText() = {};
         // Back to zeros, not to whatever the last frame read: `playing` is False
         // outside a session and every number with it, so a stashed handle to
         // editor.time reports "not playing" rather than a frozen final reading.

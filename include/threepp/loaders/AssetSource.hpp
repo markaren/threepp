@@ -32,6 +32,13 @@ namespace threepp {
 
     void clearAssetSource(Object3D& object);
 
+    // A source that is no file: threepp's own character, compiled into the library
+    // (HumanoidModel). ModelLoader loads it by this name, and ObjectExporter links
+    // to it whatever its ModelStorage, since no document can be opened without it.
+    inline constexpr const char* builtinHumanoid = "builtin:humanoid";
+
+    [[nodiscard]] bool isBuiltinAsset(const std::filesystem::path& source);
+
     // userData key, exposed so tools can recognise the mark without linking
     // against this translation unit. The value is UTF-8 (utils/PathText.hpp).
     inline constexpr const char* assetSourceKey = "assetSource";

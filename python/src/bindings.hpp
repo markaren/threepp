@@ -169,6 +169,9 @@ namespace threepp_py {
     // and likewise must follow init_editor, but NOT gated on PhysX: an image is
     // a renderer product, so a build without the SDK still has this one.
     void init_editor_camera(py::module_& m);
+    // threepp.editor.sound_from_object. Must follow init_editor. The name is there
+    // without THREEPP_WITH_AUDIO too, and answers None.
+    void init_editor_sound(py::module_& m);
     // threepp.editor, authoring half — add() for a generator script to build
     // document content. Editor-only for the same reason as the physics half (the
     // wheel has no document), and likewise must follow init_editor.

@@ -238,6 +238,7 @@ void EditorApp::syncSplineOverlays() {
             if (!sampled.empty()) overlay::writeLinePoints(*it->line, it->capacity, sampled);
 
             syncDerivedMesh(*owner, config);
+            dropDetachedSelection();
         } else {
             // The hash only covers what the mesh is BUILT from, so it says
             // nothing about whether the mesh is still there. A loaded document,
@@ -247,7 +248,10 @@ void EditorApp::syncSplineOverlays() {
             for (const auto* child : owner->children) {
                 if (SplineConfig::isDerived(*child)) ++derived;
             }
-            if (derived != wanted) syncDerivedMesh(*owner, config);
+            if (derived != wanted) {
+                syncDerivedMesh(*owner, config);
+                dropDetachedSelection();
+            }
         }
 
         owner->updateMatrixWorld();

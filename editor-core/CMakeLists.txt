@@ -37,6 +37,7 @@ add_library(threepp_editor_core STATIC
         src/FlockConfig.cpp
         src/GeneratorConfig.cpp
         src/GranularConfig.cpp
+        src/GroupTransform.cpp
         src/JointConfig.cpp
         src/MaterialTextureSlots.cpp
         src/ObjectFactory.cpp

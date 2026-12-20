@@ -1,6 +1,8 @@
 
 #include "threepp/audio/Audio.hpp"
 
+#include "threepp/utils/Base64.hpp"
+
 
 #ifndef MINIAUDIO_IMPLEMENTATION
 
@@ -216,7 +218,13 @@ namespace {
         std::unique_ptr<ReverbNode> reverb;
 
 
-        AudioEngine(): engineConfig(ma_engine_config_init()) {
+        explicit AudioEngine(AudioListener::Output output): engineConfig(ma_engine_config_init()) {
+
+            if (output == AudioListener::Output::None) {
+                engineConfig.noDevice = MA_TRUE;
+                engineConfig.channels = 2;
+                engineConfig.sampleRate = 48000;
+            }
 
 #ifdef __EMSCRIPTEN__
             // In a browser the mixing runs on the page's own thread, between the
@@ -257,12 +265,47 @@ namespace {
 
 struct AudioListener::Impl {
 
-    std::shared_ptr<AudioEngine> shared = std::make_shared<AudioEngine>();
+    std::shared_ptr<AudioEngine> shared;
+
+    const Output output;
+    double owed = 0;// frames advance() has been asked for and not yet mixed
+    std::vector<float> unheard;
+
+    explicit Impl(Output output): shared(std::make_shared<AudioEngine>(output)), output(output) {}
 };
 
 
-AudioListener::AudioListener()
-    : pimpl_(std::make_unique<Impl>()) {}
+AudioListener::AudioListener(Output output)
+    : pimpl_(std::make_unique<Impl>(output)) {}
+
+void AudioListener::suspend() {
+
+    // Where everything is mixed together: stopped, it asks nothing of the sounds,
+    // and silence goes out. The sound card runs on, since starting one again can
+    // take a third of a second.
+    ma_node_set_state(ma_engine_get_endpoint(&pimpl_->shared->engine), ma_node_state_stopped);
+}
+
+void AudioListener::resume() {
+
+    ma_node_set_state(ma_engine_get_endpoint(&pimpl_->shared->engine), ma_node_state_started);
+}
+
+void AudioListener::advance(float seconds) {
+
+    if (pimpl_->output != Output::None) return;
+
+    auto& engine = pimpl_->shared->engine;
+    constexpr ma_uint64 block = 480;// 10 ms, as a sound card asks for
+    pimpl_->unheard.resize(block * ma_engine_get_channels(&engine));
+
+    pimpl_->owed += static_cast<double>((std::max)(seconds, 0.f)) * ma_engine_get_sample_rate(&engine);
+    while (pimpl_->owed >= 1) {
+        const auto frames = (std::min)(static_cast<ma_uint64>(pimpl_->owed), block);
+        if (ma_engine_read_pcm_frames(&engine, pimpl_->unheard.data(), frames, nullptr) != MA_SUCCESS) return;
+        pimpl_->owed -= static_cast<double>(frames);
+    }
+}
 
 float AudioListener::getMasterVolume() const {
 
@@ -323,23 +366,48 @@ std::shared_ptr<AudioBuffer> AudioBuffer::create(std::vector<float> samples, uns
     return std::shared_ptr<AudioBuffer>(new AudioBuffer(std::move(samples), sampleRate, channels));
 }
 
+namespace {
+
+    // What a sound file holds. No samples if it is none.
+    struct Decoded {
+        std::vector<float> samples;
+        unsigned int sampleRate = 0, channels = 0;
+    };
+
+    Decoded decode(const void* bytes, size_t size) {
+
+        auto config = ma_decoder_config_init(ma_format_f32, 0, 0);
+        ma_uint64 frames = 0;
+        void* decoded = nullptr;
+        if (size == 0 || ma_decode_memory(bytes, size, &config, &frames, &decoded) != MA_SUCCESS) return {};
+
+        const auto* first = static_cast<const float*>(decoded);
+        Decoded out{std::vector<float>(first, first + frames * config.channels), config.sampleRate, config.channels};
+        ma_free(decoded, nullptr);
+        return out;
+    }
+
+}// namespace
+
 std::shared_ptr<AudioBuffer> AudioBuffer::load(const std::filesystem::path& file) {
 
     std::ifstream in(file, std::ios::binary);
     const std::vector<char> bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 
-    auto config = ma_decoder_config_init(ma_format_f32, 0, 0);
-    ma_uint64 frames = 0;
-    void* decoded = nullptr;
-    if (bytes.empty() || ma_decode_memory(bytes.data(), bytes.size(), &config, &frames, &decoded) != MA_SUCCESS) {
-        throw std::runtime_error("[AudioBuffer] Failed to load " + file.string());
-    }
+    auto sound = decode(bytes.data(), bytes.size());
+    if (sound.samples.empty()) throw std::runtime_error("[AudioBuffer] Failed to load " + file.string());
 
-    const auto* first = static_cast<const float*>(decoded);
-    std::vector<float> samples(first, first + frames * config.channels);
-    ma_free(decoded, nullptr);
+    return create(std::move(sound.samples), sound.sampleRate, sound.channels);
+}
 
-    return create(std::move(samples), config.sampleRate, config.channels);
+std::shared_ptr<AudioBuffer> AudioBuffer::loadDataUri(const std::string& uri) {
+
+    const auto bytes = utils::decodeDataUri(uri).value_or(std::vector<uint8_t>{});
+
+    auto sound = decode(bytes.data(), bytes.size());
+    if (sound.samples.empty()) throw std::runtime_error("[AudioBuffer] the data: URI holds no sound that can be read");
+
+    return create(std::move(sound.samples), sound.sampleRate, sound.channels);
 }
 
 

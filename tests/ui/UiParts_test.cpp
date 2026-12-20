@@ -1017,6 +1017,86 @@ TEST_CASE("a tree shows what is there, and is walked with the pointer and the ke
     CHECK_FALSE(tree.reveal(999));
 }
 
+TEST_CASE("several things in a tree are selected together") {
+
+    ui::Document doc(300, 400);
+    Things things;
+    auto& tree = doc.add<ui::Tree>();
+    tree.setStyle("height: 400px");
+    things.attach(tree);
+    tree.setOpenLevels(3);
+    tree.setMultiple(true);
+    std::vector<Ids> told;
+    tree.onSelection([&](const Ids& ids) { told.push_back(ids); });
+    std::vector<std::pair<Id, Id>> moved;
+    tree.setMovable([&](Id what, Id onto) { moved.emplace_back(what, onto); });
+    settle(doc);
+    REQUIRE(shown(tree) == "robot base arm hand floor");// 1 11 12 121 2
+
+    constexpr int kShift = ui::InputEvent::Shift, kControl = ui::InputEvent::Control;
+    const auto at = [&](size_t i) { return tree.row(i)->bounds().center(); };
+
+    click(doc, at(1));
+    click(doc, at(4), 0, kControl);
+    CHECK(tree.selection() == Ids{11, 2});
+    CHECK(told == std::vector<Ids>{{11}, {11, 2}});
+    CHECK(tree.row(1)->hasClass("ui-selected"));
+    CHECK_FALSE(tree.row(1)->hasClass("ui-current"));
+    CHECK(tree.row(4)->hasClass("ui-current"));
+    click(doc, at(4), 0, kControl);
+    CHECK(tree.selection() == Ids{11});
+
+    // From the one chosen last without Shift, either way, and not further than now.
+    click(doc, at(2));
+    click(doc, at(4), 0, kShift);
+    CHECK(tree.selection() == Ids{12, 121, 2});
+    click(doc, at(0), 0, kShift);
+    CHECK(tree.selection() == Ids{12, 11, 1});
+    press(doc, Key::DOWN, kShift);
+    CHECK(tree.selection() == Ids{12, 11});
+    press(doc, Key::DOWN);
+    CHECK(tree.selection() == Ids{12});
+
+    // A click on one of several leaves that one. The right button does not: what it
+    // opens is about all of them, with this one in front.
+    click(doc, at(4), 0, kShift);
+    click(doc, at(2), 1);
+    CHECK(tree.selection() == Ids{121, 2, 12});
+    click(doc, at(3));
+    CHECK(tree.selection() == Ids{121});
+
+    // Dragged by one of them they stay selected, and go into none of themselves.
+    const auto drag = [&](size_t from, size_t to) {
+        doc.pointerMove(at(from));
+        doc.pointerDown();
+        doc.pointerMove({at(from).x, at(from).y + 5.f});
+        doc.pointerMove(at(to));
+        doc.pointerUp();
+        settle(doc);
+    };
+    tree.setSelection({12, 2});
+    settle(doc);
+    drag(4, 1);
+    CHECK(moved == std::vector<std::pair<Id, Id>>{{2, 11}});
+    CHECK(tree.selection() == Ids{12, 2});
+    drag(4, 3);// 121 is in 12
+    CHECK(moved.size() == 1);
+
+    // What the program says is no news to it.
+    const auto count = told.size();
+    tree.setSelection({1, 2});
+    tree.setSelected(11);
+    CHECK(tree.selection() == Ids{11});
+    CHECK(told.size() == count);
+
+    // Unasked, it is one at a time as ever.
+    tree.setMultiple(false);
+    click(doc, at(4), 0, kControl);
+    CHECK(tree.selection() == Ids{2});
+    click(doc, at(1), 0, kShift);
+    CHECK(tree.selection() == Ids{11});
+}
+
 TEST_CASE("a tree in a panel has the panel's room, and a press in it leaves it where it is") {
 
     ui::Document doc(400, 400);

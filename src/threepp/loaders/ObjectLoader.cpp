@@ -683,7 +683,9 @@ namespace {
     // written; a mismatch means the asset file has changed underneath and the
     // index no longer identifies the same node, so the edit is dropped rather
     // than applied to whatever now sits at that position.
-    void applyAssetOverrides(Object3D& root, const json& nodes, Warnings& warnings) {
+    void applyAssetOverrides(Object3D& root, const json& nodes, const ParseContext& ctx) {
+
+        auto& warnings = ctx.warnings;
 
         if (!nodes.is_array()) return;
 
@@ -720,6 +722,9 @@ namespace {
                 applyLayers(node, static_cast<unsigned int>(entry["layers"].get<std::int64_t>()));
             }
             if (entry.contains("userData")) applyUserData(node, entry["userData"], warnings);
+            if (auto* mesh = node.as<Mesh>()) {
+                if (const auto materials = lookupMaterials(entry, ctx); materials.size() == 1) mesh->setMaterial(materials.front());
+            }
         }
 
         // One message, not one per node: a changed asset invalidates the whole
@@ -839,7 +844,7 @@ namespace {
 
             path = extracted->path();
 
-        } else {
+        } else if (!isBuiltinAsset(path)) {
 
             if (path.is_relative() && !ctx.resourcePath.empty()) path = ctx.resourcePath / path;
 
@@ -897,7 +902,7 @@ namespace {
         // what lets a re-save copy the bytes straight across.
         setAssetSource(*imported, extracted ? utils::pathFromUtf8(markArchive + archiveAssetMark + markEntry) : path);
 
-        if (ref.contains("nodes")) applyAssetOverrides(*imported, ref["nodes"], ctx.warnings);
+        if (ref.contains("nodes")) applyAssetOverrides(*imported, ref["nodes"], ctx);
 
         return imported;
     }

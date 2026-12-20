@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -66,6 +67,7 @@ void EditorApp::buildHierarchy() {
     tree.setIndent(kIndent);
     tree.setRowHeight(20.f);
     tree.setOpenLevels(1000);
+    tree.setMultiple(true);
 
     // An id is the object's address. Between two frames an object may go, so what
     // an event says is looked up in the scene before it is believed.
@@ -106,11 +108,21 @@ void EditorApp::buildHierarchy() {
         if (ui::FontFace::defaultRegular()->width(row.text, 13.f) > room) row.tooltip = row.text;
     });
 
-    tree.onSelect([this, objectOf](Id id) { selectObject(objectOf(id)); });
+    tree.onSelection([this](const std::vector<Id>& ids) {
+        std::unordered_map<Id, Object3D*> found;
+        for (const Id id : ids) found.emplace(id, nullptr);
+        document_.scene().traverse([&](Object3D& o) {
+            if (const auto it = found.find(ui::Tree::idOf(&o)); it != found.end()) it->second = &o;
+        });
+        std::vector<Object3D*> objects;
+        for (const Id id : ids) objects.push_back(found[id]);
+        selectObjects(std::move(objects));
+    });
     tree.on(Type::PointerDown, [this, &tree](ui::InputEvent& event) {
         // Empty space below the tree deselects — the same gesture as clicking
-        // empty space in the viewport.
-        if (event.button == 0 && tree.underPointer() == 0) selectObject(nullptr);
+        // empty space in the viewport. Not with a key that adds to the selection.
+        constexpr int kAdds = ui::InputEvent::Shift | ui::InputEvent::Control | ui::InputEvent::Super;
+        if (event.button == 0 && !(event.mods & kAdds) && tree.underPointer() == 0) selectObject(nullptr);
     });
     tree.on(Type::PointerUp, [this, &tree, objectOf](ui::InputEvent& event) {
         if (event.button != 1) return;
@@ -148,7 +160,10 @@ void EditorApp::updateHierarchy() {
     placeNative(*hierarchyPanel_, 0.f, menuHeight_, hierarchyPx(), std::max(height, 40.f * contentScale_));
 
     auto& tree = *hierarchyTree_;
-    tree.setSelected(ui::Tree::idOf(selection_.get()));
+    std::vector<ui::Tree::Id> selected;
+    selected.reserve(selection_.size());
+    for (const auto* object : selection_.all()) selected.push_back(ui::Tree::idOf(object));
+    tree.setSelection(selected);
     if (auto* object = std::exchange(scrollTo_, nullptr)) tree.reveal(ui::Tree::idOf(object));
     if (auto* object = std::exchange(renaming_, nullptr); object && !isPlaying()) tree.rename(ui::Tree::idOf(object));
 

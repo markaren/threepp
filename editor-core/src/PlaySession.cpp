@@ -62,20 +62,26 @@ bool PlayController::play(SceneDocument& document, std::string* error) {
 
 void PlayController::pause() {
 
-    if (state_ == State::Playing) state_ = State::Paused;
+    if (state_ != State::Playing) return;
+
+    state_ = State::Paused;
+    for (const auto& session : sessions_) session->pause();
 }
 
 void PlayController::resume() {
 
-    if (state_ == State::Paused) state_ = State::Playing;
+    if (state_ != State::Paused) return;
+
+    state_ = State::Playing;
+    for (const auto& session : sessions_) session->resume();
 }
 
 void PlayController::togglePause() {
 
-    if (state_ == State::Playing) {
-        state_ = State::Paused;
-    } else if (state_ == State::Paused) {
-        state_ = State::Playing;
+    if (state_ == State::Paused) {
+        resume();
+    } else {
+        pause();
     }
 }
 

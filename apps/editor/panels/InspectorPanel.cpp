@@ -262,6 +262,12 @@ void EditorApp::drawInspector() {
                                static_cast<int>(instanced->count()));
         }
 
+        if (const auto count = selection_.size(); count > 1) {
+            ImGui::PushStyleColor(ImGuiCol_Text, theme::muted());
+            ImGui::TextWrapped("%d selected. Edits here change this one.", static_cast<int>(count));
+            ImGui::PopStyleColor();
+        }
+
         // A running simulation owns the transforms; editing them from here
         // would be silently overwritten on the next step.
         const bool locked = isPlaying();
@@ -1525,8 +1531,7 @@ void EditorApp::drawLightSection(Object3D& object) {
 // The shadow camera. Until this existed the panel offered no way to reach it at
 // all: a scene whose content ran past the default Ortho(-5,5,5,-5) lost its
 // shadows out there, one whose content sat well inside it got a fraction of the
-// depth range, and either way the only recourse was code — which is what
-// HoverArenaAuthor had to take, setting that scene's camera by hand.
+// depth range, and either way the only recourse was code.
 //
 // So the fields are the feature. "Fit to scene" is a convenience that fills
 // them in once; it is not a mode, because no single rule serves every scene.
@@ -2583,7 +2588,8 @@ void EditorApp::drawCharacterSection(Object3D& object) {
         ImGui::SetTooltip("Play gives this model a PhysX capsule controller and drives\n"
                           "its clips. W/S walk and backpedal, A/D strafe, SHIFT runs,\n"
                           "SPACE jumps; the camera follows and the character faces it.\n"
-                          "Which clip is which is read off the clips' own root motion.");
+                          "Which clip is which is read off the clips' own root motion.\n"
+                          "A humanoid without clips walks on computed steps; C crouches.");
     }
 
     if (!simulate) {
@@ -2624,6 +2630,25 @@ void EditorApp::drawCharacterSection(Object3D& object) {
                           "backward clips are for.\n"
                           "Movement: the body turns towards where it is going, so every\n"
                           "direction plays the forward gait.");
+    }
+
+    // --- what moves the limbs ---------------------------------------------
+    if (ImGui::BeginCombo("Motion", CharacterConfig::label(config.motion))) {
+        for (const auto motion : CharacterConfig::motions) {
+            if (ImGui::Selectable(CharacterConfig::label(motion), motion == config.motion)) {
+                auto after = config;
+                after.motion = motion;
+                commit(after, "Character Motion", "motion");
+            }
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Clips: the model's own walk and run clips.\n"
+                          "Computed Steps: no clips; every foot is planned and set down on\n"
+                          "the ground there is, stairs and slopes included. Needs a humanoid\n"
+                          "skeleton.\n"
+                          "Auto: the clips when there is a walk, computed steps otherwise.");
     }
 
     const auto floatField = [&](const char* label, float value, float speed, float min, float max,
@@ -2693,9 +2718,9 @@ void EditorApp::drawCharacterSection(Object3D& object) {
                           "you want the character faster than its animation.");
     }
     if (config.autoSpeeds) {
+        const auto own = [&](Gait gait, float typed) { return static_cast<double>(geo.slot(gait).speed > 0.f ? geo.slot(gait).speed : typed); };
         ImGui::TextColored(theme::muted(), "Walk %.2f m/s, run %.2f m/s",
-                           static_cast<double>(geo.slot(Gait::Walk).speed),
-                           static_cast<double>(geo.slot(Gait::Run).speed));
+                           own(Gait::Walk, config.walkSpeed), own(Gait::Run, config.runSpeed));
     } else {
         floatField(
                 "Walk Speed", config.walkSpeed, 0.05f, 0.1f, 20.f, "%.2f m/s",
@@ -2736,6 +2761,16 @@ void EditorApp::drawCharacterSection(Object3D& object) {
             "Acceleration", config.accel, 0.5f, 0.5f, 60.f, "%.1f /s",
             [](CharacterConfig& c, float v) { c.accel = v; },
             "Character Acceleration", "accel");
+    if (geo.steps) {
+        floatField(
+                "Momentum", config.momentum, 0.01f, 0.f, 1.f, "%.2f",
+                [](CharacterConfig& c, float v) { c.momentum = v; },
+                "Character Momentum", "momentum");
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("0 starts, stops and turns at once. 1 builds a run up, takes a few\n"
+                              "steps to stop and swings wide in a fast turn.");
+        }
+    }
     floatField(
             "Blend Time", config.blendTime, 0.005f, 0.f, 1.f, "%.3f s",
             [](CharacterConfig& c, float v) { c.blendTime = v; },
@@ -3324,6 +3359,8 @@ void EditorApp::drawSoundSection(Object3D& object) {
     ImGui::SameLine();
     if (before.file.empty()) {
         ImGui::TextColored(theme::warning(), "no file - nothing will play");
+    } else if (SoundConfig::isEmbedded(before.file)) {
+        ImGui::TextColored(theme::muted(), "in the document (%d KB)", static_cast<int>(before.file.size() / 1024));
     } else {
         ImGui::TextUnformatted(utils::pathToUtf8(utils::pathFromUtf8(before.file).filename()).c_str());
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", before.file.c_str());

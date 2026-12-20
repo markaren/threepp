@@ -48,6 +48,11 @@ namespace threepp::editor {
         // (update is simply not called then).
         virtual void update(float dt) = 0;
 
+        // For what runs on a clock of its own between updates, as a sound does: hold
+        // it where it is, and let it go on. stop() can come without a resume().
+        virtual void pause() {}
+        virtual void resume() {}
+
         // Release everything acquired in start(). Called before the play copy
         // is dropped, so the session must not hold pointers into it afterwards.
         virtual void stop() = 0;

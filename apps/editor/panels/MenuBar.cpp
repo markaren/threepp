@@ -137,7 +137,7 @@ void EditorApp::fillFileMenu(ui::Menu& m) {
     const auto* selected = selection_.get();
     m.item("Save Selection as Prefab...", atFrameEnd([this] {
          if (auto* object = selection_.get()) beginSavePrefab(*object);
-     })).setDisabled(!editable || !selected || selected == &document_.scene());
+     })).setDisabled(!editable || selection_.size() != 1 || selected == &document_.scene());
 
     // What Save actually writes. Embedding is the safe default — one
     // file you can hand to anyone — but on a scene with real imported
@@ -210,8 +210,8 @@ void EditorApp::fillEditMenu(ui::Menu& m) {
 
     m.separator();
 
-    m.item("Duplicate", atFrameEnd([this] { duplicateSelected(); }), "Ctrl+D").setDisabled(!editable || selection_.empty());
-    m.item("Delete", atFrameEnd([this] { deleteSelected(); }), "Del").setDisabled(!editable || selection_.empty());
+    m.item(forSelection("Duplicate"), atFrameEnd([this] { duplicateSelected(); }), "Ctrl+D").setDisabled(!editable || selection_.empty());
+    m.item(forSelection("Delete"), atFrameEnd([this] { deleteSelected(); }), "Del").setDisabled(!editable || selection_.empty());
     // Deselect stays: selection is editor state, not document state.
     m.item("Deselect", atFrameEnd([this] { selectObject(nullptr); }), "Esc").setDisabled(selection_.empty());
 }
@@ -321,6 +321,7 @@ void EditorApp::fillAddMenu(ui::Menu& m, Object3D& parent) {
     add(m, "Group", &ObjectFactory::createGroup);
     add(m, "Camera", &ObjectFactory::createCamera);
     add(m, "Text", &ObjectFactory::createText);
+    add(m, "Character", &ObjectFactory::createCharacter);
     add(m, "Tree", &ObjectFactory::createTree);
     add(m, "Terrain", &ObjectFactory::createTerrain);
     add(m, "Flock", &ObjectFactory::createFlock);
@@ -358,18 +359,14 @@ void EditorApp::openObjectMenu(Object3D* object, const Vector2& at) {
         m.item("Rename", atFrameEnd([this, object] { renaming_ = object; })).setDisabled(!editable);
         m.item("Copy Name", [this, name = object->name] { native_->setClipboard(name); }).setDisabled(object->name.empty());
         m.item("Save as Prefab...", atFrameEnd([this, object] { beginSavePrefab(*object); })).setDisabled(!editable);
-        m.item("Duplicate", atFrameEnd([this] { duplicateSelected(); }), "Ctrl+D").setDisabled(!editable);
+        // These are about all that is selected; what is above, about this one.
+        m.item(forSelection("Duplicate"), atFrameEnd([this] { duplicateSelected(); }), "Ctrl+D").setDisabled(!editable);
         m.item("Focus", atFrameEnd([this] { focusSelected(); }), "F");
-        m.item(object->visible ? "Hide" : "Show", atFrameEnd([this, object] {
-             const bool before = object->visible;
-             commands_.execute(makeProperty<bool>(
-                     before ? "Hide" : "Show", {},
-                     [object](const bool& value) { object->visible = value; },
-                     before, !before));
-             document_.setDirty(true);
+        m.item(forSelection(object->visible ? "Hide" : "Show"), atFrameEnd([this, visible = !object->visible] {
+             setSelectedVisible(visible);
          })).setDisabled(!editable);
         m.separator();
-        m.item("Delete", atFrameEnd([this] { deleteSelected(); }), "Del").setDisabled(!editable);
+        m.item(forSelection("Delete"), atFrameEnd([this] { deleteSelected(); }), "Del").setDisabled(!editable);
     };
     menuObject_ = object;
     objectMenu_ = native_->openMenu(fill, at).weak_from_this();
@@ -402,6 +399,8 @@ void EditorApp::drawMenuBar() {
                     {"W / E / R", "Translate / rotate / scale gizmo"},
                     {"Q", "Toggle local / world space"},
                     {"Shift (hold)", "Snap while dragging"},
+                    {"Ctrl+click", "Add to the selection, or take out of it"},
+                    {"Shift+click / Up / Down", "Select a range in the hierarchy"},
                     {"F", "Frame selection"},
                     {"Shift+F", "Follow selection (chase camera, works while playing)"},
                     {"Num1 / 3 / 7", "Front / right / top orthographic view"},

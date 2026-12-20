@@ -81,6 +81,10 @@ set(publicHeaders
         "threepp/extras/core/Path.hpp"
         "threepp/extras/core/Shape.hpp"
         "threepp/extras/core/ShapePath.hpp"
+        "threepp/extras/character/CharacterController.hpp"
+        "threepp/extras/character/HumanoidAnimator.hpp"
+        "threepp/extras/character/HumanoidModel.hpp"
+        "threepp/extras/character/HumanoidRig.hpp"
         "threepp/extras/conveyor/ConveyorGeometry.hpp"
         "threepp/extras/effects/FireEffect.hpp"
         "threepp/extras/marine/VesselWash.hpp"
@@ -584,6 +588,10 @@ set(sources
         "threepp/extras/core/Path.cpp"
         "threepp/extras/core/Shape.cpp"
         "threepp/extras/core/ShapePath.cpp"
+        "threepp/extras/character/CharacterController.cpp"
+        "threepp/extras/character/HumanoidAnimator.cpp"
+        "threepp/extras/character/HumanoidModel.cpp"
+        "threepp/extras/character/HumanoidRig.cpp"
         "threepp/extras/conveyor/ConveyorGeometry.cpp"
         "threepp/extras/effects/FireEffect.cpp"
         "threepp/extras/curves/CatmullRomCurve3.cpp"
@@ -1139,6 +1147,18 @@ list(APPEND sources
 # commands join the build graph — that is what makes editing a .glsl actually
 # rebuild, instead of silently keeping the text embedded at configure time.
 list(APPEND sources ${THREEPP_GENERATED_SHADER_HEADERS})
+
+# threepp's own character (scripts/humanoid builds it), for HumanoidModel.
+set(humanoidGlb "${PROJECT_SOURCE_DIR}/src/resources/humanoid.glb")
+set(humanoidHeader "${generatedSourcesDir}/threepp/extras/character/HumanoidGlb.hpp")
+add_custom_command(
+        OUTPUT "${humanoidHeader}"
+        COMMAND "${CMAKE_COMMAND}" "-DIN=${humanoidGlb}" "-DOUT=${humanoidHeader}" "-DNAME=HumanoidGlb"
+                -P "${PROJECT_SOURCE_DIR}/cmake/EmbedBinary.cmake"
+        DEPENDS "${humanoidGlb}" "${PROJECT_SOURCE_DIR}/cmake/EmbedBinary.cmake"
+        COMMENT "Embedding humanoid.glb"
+        VERBATIM)
+list(APPEND sources "${humanoidHeader}")
 
 add_library(threepp ${sources} ${privateHeaders} ${publicHeadersFull})
 add_library(threepp::threepp ALIAS threepp)

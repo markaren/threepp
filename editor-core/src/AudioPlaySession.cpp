@@ -41,7 +41,10 @@ namespace {
 
 AudioPlaySession::AudioPlaySession() = default;
 
-AudioPlaySession::~AudioPlaySession() = default;
+AudioPlaySession::~AudioPlaySession() {
+
+    if (active_ == this) active_ = nullptr;
+}
 
 void AudioPlaySession::setLogger(std::function<void(const std::string&)> logger) {
 
@@ -56,6 +59,11 @@ void AudioPlaySession::setResourcePath(std::filesystem::path directory) {
 void AudioPlaySession::setListenerHost(Object3D* host) {
 
     listenerHost_ = host;
+}
+
+void AudioPlaySession::setAudible(bool audible) {
+
+    audible_ = audible;
 }
 
 void AudioPlaySession::log(const std::string& message) const {
@@ -81,7 +89,7 @@ void AudioPlaySession::start(Scene& scene) {
     struct Authored {
         Object3D* node;
         SoundConfig config;
-        std::filesystem::path file;
+        std::string stored;
     };
     std::vector<Authored> authored;
 
@@ -109,7 +117,7 @@ void AudioPlaySession::start(Scene& scene) {
             logWarn("sound on \"" + nameOf(object) + "\" has no file - nothing to play");
             return;
         }
-        authored.push_back({&object, *config, SoundConfig::resolveFile(stored, resourcePath_)});
+        authored.push_back({&object, *config, stored});
     });
 
     if (authored.empty()) return;
@@ -128,9 +136,10 @@ void AudioPlaySession::start(Scene& scene) {
     // play — a scene with no sounds must not grab the audio device.
     if (!listener_) {
         try {
-            listener_ = std::make_unique<AudioListener>();
+            listener_ = std::make_unique<AudioListener>(audible_ ? AudioListener::Output::Device
+                                                                 : AudioListener::Output::None);
         } catch (const std::exception& e) {
-            // No device (headless, CI, exclusive-mode driver). Say so once and
+            // No device (none there, exclusive-mode driver). Say so once and
             // become a no-op; every other session still runs.
             logWarn("audio device unavailable - " + std::to_string(authored.size()) +
                 " authored sound(s) will not play (" + e.what() + ")");
@@ -146,21 +155,31 @@ void AudioPlaySession::start(Scene& scene) {
         entry.uuid = item.node->uuid;
         entry.node = item.node;
         entry.volume = config.volume;
+        entry.rate = config.rate;
         entry.maxDistance = config.maxDistance;
 
-        try {
+        const bool embedded = SoundConfig::isEmbedded(item.stored);
+        const auto file = embedded ? std::filesystem::path{} : SoundConfig::resolveFile(item.stored, resourcePath_);
+        const auto open = [&](const auto& source) {
             if (config.positional) {
-                auto sound = std::make_unique<PositionalAudio>(*listener_, item.file);
+                auto sound = std::make_unique<PositionalAudio>(*listener_, source);
                 entry.spatial = sound.get();
                 entry.sound = std::move(sound);
             } else {
-                entry.sound = std::make_unique<Audio>(*listener_, item.file);
+                entry.sound = std::make_unique<Audio>(*listener_, source);
+            }
+        };
+        try {
+            if (embedded) {
+                open(std::shared_ptr<const AudioBuffer>(AudioBuffer::loadDataUri(item.stored)));
+            } else {
+                open(file);
             }
         } catch (const std::exception& e) {
             // One bad file never aborts Play — the same bargain the physics
             // session strikes with a mesh it cannot cook.
             logError("sound on \"" + nameOf(*item.node) + "\" failed to load " +
-                utils::pathToUtf8(item.file) + " (" + e.what() + ")");
+                (embedded ? "from the document" : utils::pathToUtf8(file)) + " (" + e.what() + ")");
             continue;
         }
 
@@ -187,6 +206,7 @@ void AudioPlaySession::start(Scene& scene) {
 
         entries_.push_back(std::move(entry));
     }
+    active_ = this;
 
     // Ray-traced acoustics, built only when both halves were authored: flagged
     // geometry AND something spatialized to hear through it. Anything less and
@@ -244,9 +264,24 @@ void AudioPlaySession::update(float dt) {
     // After the gate, and it does not fight with it: occlusion is a separate
     // factor inside the sound, so the authored volume this just wrote survives.
     if (acoustics_) acoustics_->update(dt);
+
+    // Without a sound card this is what plays them.
+    listener_->advance(dt);
+}
+
+void AudioPlaySession::pause() {
+
+    if (listener_) listener_->suspend();
+}
+
+void AudioPlaySession::resume() {
+
+    if (listener_) listener_->resume();
 }
 
 void AudioPlaySession::stop() {
+
+    if (active_ == this) active_ = nullptr;
 
     // Acoustics first — it borrows the sounds and the meshes below.
     acoustics_.reset();
@@ -285,12 +320,74 @@ float AudioPlaySession::distanceGate(float distance, float maxDistance) {
     return t * t * (3.f - 2.f * t);
 }
 
+AudioPlaySession::Entry* AudioPlaySession::entryOf(const std::string& uuid) {
+
+    const auto it = std::find_if(entries_.begin(), entries_.end(),
+                                 [&](const Entry& entry) { return entry.uuid == uuid; });
+    return it == entries_.end() ? nullptr : &*it;
+}
+
+const AudioPlaySession::Entry* AudioPlaySession::entryOf(const std::string& uuid) const {
+
+    return const_cast<AudioPlaySession*>(this)->entryOf(uuid);
+}
+
 bool AudioPlaySession::isPlaying(const std::string& uuid) const {
 
-    for (const auto& entry : entries_) {
-        if (entry.uuid == uuid) return entry.sound && entry.sound->isPlaying();
+    const auto* entry = entryOf(uuid);
+    return entry && entry->sound->isPlaying();
+}
+
+bool AudioPlaySession::hasSound(const std::string& uuid) const {
+
+    return entryOf(uuid) != nullptr;
+}
+
+void AudioPlaySession::play(const std::string& uuid) {
+
+    if (auto* entry = entryOf(uuid)) {
+        entry->sound->seekToStart();
+        entry->sound->play();
     }
-    return false;
+}
+
+void AudioPlaySession::playOneShot(const std::string& uuid, float volume, float rate) {
+
+    if (auto* entry = entryOf(uuid)) entry->sound->playOneShot(volume, rate);
+}
+
+void AudioPlaySession::halt(const std::string& uuid) {
+
+    if (auto* entry = entryOf(uuid)) entry->sound->stop();
+}
+
+void AudioPlaySession::setVolume(const std::string& uuid, float volume) {
+
+    if (auto* entry = entryOf(uuid)) {
+        entry->volume = std::max(volume, 0.f);
+        // A spatial one gets it in update(), together with the distance gate.
+        if (!entry->spatial) entry->sound->setVolume(entry->volume);
+    }
+}
+
+float AudioPlaySession::volumeOf(const std::string& uuid) const {
+
+    const auto* entry = entryOf(uuid);
+    return entry ? entry->volume : 0.f;
+}
+
+void AudioPlaySession::setRate(const std::string& uuid, float rate) {
+
+    if (auto* entry = entryOf(uuid)) {
+        entry->rate = std::max(rate, 0.01f);
+        entry->sound->setPlaybackRate(entry->rate);
+    }
+}
+
+float AudioPlaySession::rateOf(const std::string& uuid) const {
+
+    const auto* entry = entryOf(uuid);
+    return entry ? entry->rate : 0.f;
 }
 
 bool AudioPlaySession::acousticsActive() const {

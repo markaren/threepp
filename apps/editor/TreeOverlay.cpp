@@ -187,6 +187,7 @@ void EditorApp::syncTreeOverlays() {
             const auto geometries = config.build();
             syncPart(*owner, config, TreeConfig::Part::Trunk, geometries.trunk);
             syncPart(*owner, config, TreeConfig::Part::Leaves, geometries.leaves);
+            dropDetachedSelection();
         }
 
         // The slow clock. Tracked apart from the entry above so a geometry

@@ -25,7 +25,16 @@ namespace {
     constexpr unsigned int engineRate = 44100;
     ma_engine* engineUnderTest = nullptr;
 
+    // Set, the next engine gets a device that plays in real time, to nobody.
+    ma_context* silentDevice = nullptr;
+
     ma_result initWithoutDevice(const ma_engine_config* wanted, ma_engine* engine) {
+
+        if (silentDevice) {
+            auto config = *wanted;
+            config.pContext = silentDevice;
+            return ma_engine_init(&config, engine);
+        }
 
         auto config = *wanted;
         config.noDevice = MA_TRUE;
@@ -46,6 +55,9 @@ namespace {
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+
+#include <chrono>
+#include <thread>
 
 using Catch::Approx;
 
@@ -114,6 +126,8 @@ TEST_CASE("an AudioBuffer is loaded from a file at the file's own rate") {
     }
 
     CHECK_THROWS_AS(AudioBuffer::load("there_is_no_such_sound.wav"), std::runtime_error);
+    CHECK_THROWS_AS(AudioBuffer::loadDataUri("data:audio/wav;base64,AAAA"), std::runtime_error);
+    CHECK_THROWS_AS(AudioBuffer::loadDataUri("sound.wav"), std::runtime_error);
 }
 
 TEST_CASE("samples in memory are played as they are") {
@@ -250,6 +264,48 @@ TEST_CASE("one-shots of a file overlap as well") {
         CHECK_THROWS_AS(Audio(listener, file / "missing.wav"), std::runtime_error);
     }
     std::filesystem::remove(file);
+}
+
+TEST_CASE("without a sound card, a sound takes the time it is given") {
+
+    AudioListener listener(AudioListener::Output::None);
+    Audio sound(listener, AudioBuffer::create(constant(engineRate / 2, 0.5f), engineRate));
+    sound.play();
+
+    for (int i = 0; i < 28; ++i) listener.advance(1.f / 60.f);
+    CHECK(sound.isPlaying());
+
+    // Held, no time passes.
+    listener.suspend();
+    for (int i = 0; i < 100; ++i) listener.advance(1.f / 60.f);
+    CHECK(sound.isPlaying());
+
+    listener.resume();
+    for (int i = 0; i < 4; ++i) listener.advance(1.f / 60.f);
+    CHECK_FALSE(sound.isPlaying());
+}
+
+TEST_CASE("a suspended listener holds what a sound card plays") {
+
+    ma_context context;
+    const ma_backend backend = ma_backend_null;
+    REQUIRE(ma_context_init(&backend, 1, nullptr, &context) == MA_SUCCESS);
+    silentDevice = &context;
+    {
+        AudioListener listener;
+        Audio sound(listener, AudioBuffer::create(constant(engineRate / 5, 0.5f), engineRate));
+        const auto wait = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); };
+        sound.play();
+        listener.suspend();
+        wait(400);
+        CHECK(sound.isPlaying());
+
+        listener.resume();
+        for (int i = 0; i < 40 && sound.isPlaying(); ++i) wait(50);
+        CHECK_FALSE(sound.isPlaying());
+    }
+    silentDevice = nullptr;
+    ma_context_uninit(&context);
 }
 
 TEST_CASE("a positional one-shot stays where it was started") {

@@ -29,7 +29,7 @@ Command line:
 | `--environment=<file>` | light the scene from a `.hdr`/`.exr` and show it as the background, as File > Set Environment does |
 | `--frames=N` | render N frames and exit — for smoke tests |
 | `--play` | press Play as soon as the scene is open — with `--frames`, a whole play session without a hand on the mouse |
-| `--example=<slug>` | open a [shipped example](#shipped-examples) instead of the template scene (`hover-arena`, `timber-yard`) |
+| `--example=<slug>` | open a [shipped example](#shipped-examples) instead of the template scene (`drone-race`, `timber-yard`) |
 | `--screenshot=<png>` | write PNGs and exit. With no document of its own it builds the spline-tube acceptance scenario and writes one file per view; **with a `scene.json` or `--example` it photographs that instead**, honouring the three flags below |
 | `--seconds=N` | how long that pass plays before the first shot (default 3) |
 | `--keys=W,A` | hold these keys for those seconds, then let go — a scene you are meant to *drive* cannot be reviewed standing still |
@@ -56,7 +56,9 @@ on:
 | --- | --- |
 | `Command`, `CommandStack` | undo/redo with drag coalescing |
 | `SetTransformCommand`, `PropertyCommand<T>`, `AddObjectCommand`, `RemoveObjectCommand`, `ReparentCommand`, `SetMaterialMapCommand` | the concrete edits |
-| `Selection` | the current object + change notifications |
+| `CompositeCommand`, `combine()` | several of them as one undo step |
+| `Selection`, `topLevel()` | the selected objects, the one chosen last in front, + change notifications; and those of them that are not inside another |
+| `GroupTransform` | moves several objects with the one a gizmo stands on |
 | `SceneDocument` | the open Scene, its path, its dirty flag, save/open |
 | `PlayCopy` | the in-memory copy of the scene that Play runs on |
 | `ObjectFactory` | primitives, lights, groups, cameras with unique names |
@@ -84,6 +86,22 @@ being dragged.
 Picking selects the top-level object of whatever was hit — clicking an imported
 model selects the model, not one of its sub-meshes. Click again inside the same
 subtree to drill down to the exact node.
+
+**Several objects.** `Ctrl`+click adds an object to the selection or takes it out, in
+the viewport and in the hierarchy; `Shift`+click and `Shift`+`Up`/`Down` take a range of
+rows there. The object chosen last is the one in front: it has the brighter outline, the
+inspector shows it, and the gizmo stands on it. A right click on one of them puts that one
+in front.
+
+Move, rotate and scale, Duplicate, Delete, Hide, Frame Selection and dragging to another
+parent are about all of them, and each is one undo step. Names, prefabs and everything in
+the inspector are about the one in front. An object inside another that is selected goes
+with it and is not moved, copied or deleted a second time.
+
+The gizmo's change is made about the origin of the object it stands on. Snapping is that
+object's too, and the others keep their distance to it. A scaling along one axis scales each
+object along its own axes: for one that is turned another way the exact result would be a
+shear, which position, rotation and scale cannot hold.
 
 **Follow Selection.** View ▸ Follow Selection (`Shift+F`) turns the viewport
 into a chase camera: every frame the orbit target walks towards the selection's
@@ -164,7 +182,10 @@ meshes, press Play, and drive it with `W`/`S`/`A`/`D` — chassis, wheels, track
 and wheelbase are derived from the picks, so no number needs typing. See
 [Vehicles in `userData`](#vehicles-in-userdata).
 
-**Characters.** Import a rigged character with a locomotion pack, tick
+**Characters.** **Add ▸ Character** puts threepp's own android in the scene:
+press Play and walk it with `W`/`S`/`A`/`D` (`Shift` runs, `Space` jumps, `C`
+crouches). Its steps are computed, not played from clips, so feet land on stairs
+and slopes; see [Characters](character.md). Or import a rigged character with a locomotion pack, tick
 Simulate as Character, press Play, and walk it with `W`/`S`/`A`/`D` (`Shift`
 runs, `Space` jumps). Which clip is the walk, which is the run and which way a
 strafe goes are read off each clip's own root motion, so a pack works with
@@ -179,7 +200,8 @@ placed by rule, reproducible from a seed. See
 
 **Hierarchy.** The full `Object3D` tree, selection synced both ways with the
 viewport, double-click or `F2` to rename, drag-and-drop to reparent (undoable, world
-transform preserved), the arrow keys to walk it, and a right-click menu with Add ▸ /
+transform preserved, with all that is selected when one of those is dragged), the arrow keys
+to walk it, and a right-click menu with Add ▸ /
 Rename / Copy Name / Duplicate / Focus / Delete, the same as on the object in the
 viewport. Copy Name puts the node's name on the clipboard —
 it is what every by-name reference (a vehicle wheel pick, a joint's Body B)
@@ -271,78 +293,59 @@ the same layer through the same predicate, for the same reason.
 ## Shipped examples
 
 **File ▸ Open Example** lists the scenes that ship *inside the binary*. They go
-through the same unsaved-changes guard as Open and the same loader, and they
-arrive as an **untitled** document — no path, not dirty — so the first Save asks
-where to put it and nothing can write over an example in place. The JSON is
-embedded as source for the reason `ViewportMarkers.cpp` embeds its SVG: the
-editor does not depend on finding asset files at runtime. Each example's JSON is
-its own GENERATED translation unit (`apps/editor/ExampleScene*.cpp`), written by
-the program that authors that scene; the registry listing them —
-`apps/editor/ExampleScenes.cpp` — is hand-written, so adding one does not mean
-regenerating the others.
+through the same unsaved-changes guard as Open, and they arrive as an
+**untitled** document — no path, not dirty — so the first Save asks where to put
+it and nothing can write over an example in place. They are in the binary for the
+reason `ViewportMarkers.cpp` embeds its SVG: the editor does not depend on finding
+asset files at runtime. An example is either a document, as JSON that its author
+program wrote into a translation unit of its own, or a scene built in code when it
+is opened. `apps/editor/ExampleScenes.cpp` is the list of them.
 
-### Hover Arena
+### Drone Race
 
-A physics drone you fly through five glowing goal rings, in a generated arena of
-pillars. It exists because every feature below is easy to *describe* and hard to
-believe until something is using all of them at once:
-
-**It opens ready to fly.** The document carries an
-[`editorView`](#opening-a-document-editorview--editorfollow): 7 m behind the
-drone and 2.4 m above it, looking down the course with the first gate behind the
-drone, the rest of the rings receding and the beacon standing at the far end. It
-also carries `editorFollow = Drone`, so the drone is selected and
-[Follow Selection](#features) is on — and because Follow keeps the offset the
-camera has when the document opens, that one authored vantage *is* the chase
-camera. Press Play and the view goes with the drone — and because the offset is
-kept in the drone's heading frame, `A`/`D` turn the *camera* too: it comes round
-behind the new heading instead of watching the drone leave sideways.
-
-| what you see | what it is |
-| --- | --- |
-| the drone holds a 2.2 m hover, hands off, with a slight wobble | [`fixed_update`](#the-physics-clock-fixed_update) applying `apply_force`/`apply_torque` through [`rigid_body_from_object`](#physics-from-a-script), on the physics clock so the gains mean the same thing on any machine |
-| it knows how high it is | a short downward [`threepp.editor.raycast`](#raycasts-threeppeditorraycast) with `ignore=self` — without the `ignore` the ray starts inside the hull and finds it at range zero |
-| **the wobble itself** | the attitude damping closes on the authored IMU's reading through [`imu_from_object`](#sensors-from-a-script) — noisy, seeded and rate-gated. It is not a controller that has never met a sensor, and the seed makes the same wobble happen on the next run |
-| the coloured cloud sweeping the floor | a VLP-16 [LIDAR](#joint-sensors) authored on the drone, drawn by the Sensor Point Cloud overlay (on by default) |
-| a ring turns amber and the beacon warms toward gold | each ring's hole is an invisible **[trigger volume](#trigger-volumes)**; its `on_trigger_enter` flashes the torus and calls the scoreboard's live instance through [`script_from_object`](#talking-to-other-scripts-threeppeditorscript_from_object). Take all five and every ring pulses |
-| the hull flashes when you clip a pillar | [`on_collision_enter`](#collisions-on_collision_enter--on_collision_exit), which nobody had to tick a box for |
-| the floor, walls, pillars and crates | a seeded **[generator](#generators-in-userdata)** on the scene root. Its committed output ships in the document — opening a scene never runs anything — and the rule travels with it, so Regenerate rebuilds the arena from `SEED` without moving the hand-placed course |
-
-Controls, which the drone's script also prints to the console at Play:
+Nine gates through a clearing in the woods, flown with the keys, against the
+clock and then against your best lap. Press Play and fly through the start gate.
 
 | key | |
 | --- | --- |
-| `W` / `S` | forward / back |
-| `A` / `D` | yaw left / right |
-| `Q` / `E` | strafe left / right |
-| `R` / `F` | climb / descend — the stick sets a *height*, and lets go holding it |
+| `W` / `S` | faster / brake, and backwards once it has stopped |
+| `A` / `D` | turn |
+| `Space` / `C` | up / down; let go, it holds its height over the ground |
+| `Q` / `E` | sideways |
+| `Shift` | faster still |
+| `R` | back to the start, and the race with it |
 
-Remember that [a script reading the keyboard takes the plain keys](#the-script-editor)
-off the editor for the rest of the session; `Ctrl+S` and friends still work, and
-so does `Shift+F` — switching the chase camera on and off is the one view command
-you want *while* flying.
+The gate to fly through next is orange and the one after it yellow. They count in
+their order and in one direction; a gate that was left out has to be flown through
+yet. The best lap flies along as a ghost.
 
-**Without the PhysX build** there is no body to push, no ray to cast and no IMU
-to read, and those names are *absent* from `threepp.editor` rather than present
-and answering `None`. The scripts ask with `getattr` before reaching, so the
-scene loads, renders and plays; the drone sits where it was put, and the console
-says `Hover Arena needs the PhysX build to fly` once. **Without Python** nothing
-runs at all — the scene is still a scene, the scripts are still saved, and the
-Script section says which build would run them.
+| what you see | what it is |
+| --- | --- |
+| the drone leans to go, banks to turn and rears up to stop | [`fixed_update`](#the-physics-clock-fixed_update) in `drone.py`. The keys ask for a velocity; what is missing of it, and gravity, become one thrust vector, and `apply_torque` turns the hull until its up points along it. `apply_force` only ever pushes along that up |
+| it follows the ground | a [raycast](#raycasts-threeppeditorraycast) down from where it is and one from where it will be in half a second |
+| a hard hit stops the motors for a moment | [`on_collision_enter`](#collisions-on_collision_enter--on_collision_exit), by the change of speed the impulse gave |
+| the gates know who comes through | an invisible [trigger volume](#trigger-volumes) in each, whose `gate.py` calls the race's instance through [`script_from_object`](#talking-to-other-scripts-threeppeditorscript_from_object) |
+| the clock, the lap and the gate over the picture | [`threepp.editor.show_text`](#text-over-the-picture) in `race.py`, with the simulated time of [`threepp.editor.time`](#both-clocks-threeppeditortime) |
+| the motors are heard working, and every gate sounds a note higher | [`sound_from_object`](#sounds-from-a-script), on sounds that are [in the document](#sounds-in-userdata) |
+| the view goes round behind the drone without swinging when it banks | `editorFollow` names the `Chase Point`, an empty group the drone's script moves along a little ahead of it. The nose of something that leans points well off the way it is going |
 
-The document is regenerable end to end: `apps/editor/tools/HoverArenaAuthor.cpp`
-builds it through the editor core, runs the generator exactly as **Regenerate**
-does, and writes both the `.json` and the translation unit that embeds it.
-`tests/extras/EditorExampleScene_test.cpp` loads that same embedded string and
-flies it headlessly, and `--selftest` opens it through the menu's own code path.
+`apps/editor/ExampleSceneDroneRace.cpp` builds the scene when it is opened, in
+about half a second: the ground (a [terrain](#features), so its brushes work on
+it), the trees and the grass are megabytes of vertices and a page of code. The
+scripts are files in `apps/editor/drone_race/`, which CMake compiles in.
+
+**Without the PhysX build** there is nothing to fly: the console says so once and
+the drone stays where it was put. **Without Python** nothing runs at all.
+`tests/extras/EditorDroneRace_test.cpp` flies a whole lap with nothing but held
+keys.
 
 ### Timber Yard
 
 A working sawmill yard that runs **itself**. Nothing here is flown or driven:
 eight logs come off a gravity rack one at a time, ride a conveyor into a saw
 that **cuts them in half**, and stack against a flap at the far end — and the
-whole sequence is six inline Python scripts and two coroutines. Where Hover Arena is a thing you
-*operate*, this is a thing you *watch*, and it exists to show what
+whole sequence is six inline Python scripts and two coroutines. Where the Drone Race is a thing
+you *operate*, this is a thing you *watch*, and it exists to show what
 [coroutines](#coroutines-threeppeditorstart_coroutine) do to code that takes
 time.
 
@@ -414,6 +417,8 @@ file untouched and a diff is something somebody authored.
 | `W` / `E` / `R` | translate / rotate / scale gizmo |
 | `Q` | toggle local / world space |
 | `Shift` (hold) | snap while dragging |
+| `Ctrl`+click | add to the selection, or take out of it |
+| `Shift`+click, `Shift`+`Up`/`Down` | select a range, in the hierarchy |
 | `F` | frame selection |
 | `Shift+F` | follow selection — chase camera, works while playing |
 | `F2` | rename, in the hierarchy |
@@ -425,7 +430,7 @@ file untouched and a diff is something somebody authored.
 | `Ctrl+Z` | undo |
 | `Ctrl+Y`, `Ctrl+Shift+Z` | redo |
 | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` | new / open / save |
-| `W`/`S`/`A`/`D`, `Shift`, `Space` | while playing: drive a vehicle, or walk a character |
+| `W`/`S`/`A`/`D`, `Shift`, `Space`, `C` | while playing: drive a vehicle, or walk a character (`C` crouches one on computed steps) |
 
 Shortcuts are suppressed while somebody is typing (a text field has focus) or a menu or a
 modal is open, and picking is suppressed whenever the pointer is over a panel.
@@ -771,6 +776,9 @@ userData["sound"]      positional=1;autoplay=1;loop=1;volume=1;rate=1;minDistanc
 userData["soundFile"]  C:/audio/rain.wav
 ```
 
+In place of a path, `soundFile` can hold the sound itself, as a `data:` URI
+(`data:audio/wav;base64,...`), for a document that has to stand on its own.
+
 `SoundConfig` owns the format. The path is stored exactly as the file dialog
 handed it over (absolute, forward slashes), like the script and URDF references;
 a *relative* path in a hand-edited document resolves against the document's own
@@ -810,8 +818,12 @@ The listener rides the perspective viewport camera. Sounds with `autoplay` on
 are rewound and started; on Stop every sound is unparented and destroyed before
 the engine is, and dropping the play copy takes the rest back.
 
+**Pause** holds every sound where it is, echoes included, and Play goes on from
+there. `--selftest` and `--screenshot` play sounds without a sound card: they are
+loaded and run on by the time the frames take, and nobody hears them.
+
 **No device, no problem.** `AudioListener`'s constructor throws when
-`ma_engine_init` fails — a headless CI machine, a driver holding the device in
+`ma_engine_init` fails — a machine without a sound card, a driver holding the device in
 exclusive mode — and each file load throws on its own. Both are caught: the
 failure is logged to the console and the session becomes a no-op (or skips the
 one bad file), so a scene whose audio moved still plays everything else. Same
@@ -1044,6 +1056,22 @@ while its keys are involved, so the two do not fight.
 
 ### Characters in `userData`
 
+**Add ▸ Character** needs nothing authored. The document stores the android as a
+link to the one compiled into threepp (`builtin:humanoid`) plus its materials and
+poses; with something parented to one of its bones, or a part deleted, it is
+written out in full so that the edit is kept.
+
+**Motion** in the Character section says what moves the limbs. *Clips* are the
+model's own, described below. *Computed Steps* (any humanoid skeleton) plans every
+step on the ground there is. *Auto*, the default, takes the clips when the model
+has a walk and computed steps otherwise. **Momentum** (computed steps only) is how
+much the body's weight shows at speed.
+
+A character on computed steps that has no physics collider below it at Play walks
+on the scene's visible meshes instead, and the console says so. With a collider
+below it, it has the PhysX capsule described here.
+
+
 Import a rigged character carrying a locomotion pack — **bring your own**;
 threepp_data ships none, because the obvious sources (Mixamo above all) licence
 their content for use in a project but not for redistribution as raw asset
@@ -1124,7 +1152,7 @@ the vehicle wheels and the sound file hit. An auto-matched gait writes no key
 at all, so an untouched character leaves the smaller document:
 
 ```
-userData["character"]            facing=camera;autogeom=1;height=1.8;radius=0.3;autospeeds=1;walkspeed=1.6;runspeed=4.4;mass=75;jump=0.9;gravity=18;step=0.35;slope=0.87;turnrate=14;accel=14;blend=0.18
+userData["character"]            facing=camera;motion=auto;momentum=1;autogeom=1;height=1.8;radius=0.3;autospeeds=1;walkspeed=1.6;runspeed=4.4;mass=75;jump=0.9;gravity=18;step=0.35;slope=0.87;turnrate=14;accel=14;blend=0.18
 userData["characterClipWalk"]    walking          (only when overridden)
 userData["characterClipRun"]     running
 ...
@@ -2872,6 +2900,37 @@ resolves against the play session's own record of what it created, not
 `PhysxWorld`'s binding list — a static body is never bound, since it has no
 pose to write back, and would otherwise be invisible to a script.
 
+`body.set_pose(position, rotation=None)` puts a dynamic body somewhere else at once,
+to start a run over. Its velocities stay, so set those as well.
+
+### Sounds from a script
+
+`threepp.editor.sound_from_object(obj)` hands a script the [sound](#sounds-in-userdata)
+that is authored on exactly that object:
+
+```python
+def start(self, obj):
+    self.motor = threepp.editor.sound_from_object(obj)
+
+def update(self, dt):
+    if self.motor is not None:
+        self.motor.rate = 0.5 + 0.1 * self.speed      # and so its pitch
+        self.motor.volume = min(1.0, 0.2 * self.speed)
+```
+
+`play()`, `stop()` and `playing` are about the sound itself; `play_one_shot(volume, rate)`
+plays it once more over whatever of it is still sounding, which is what a hit or a
+footstep wants. It is `None` outside Play, for an object without a sound, and where
+there is nothing to hear it with — a machine without an audio device, a build without
+audio — so a script asks before it uses it.
+
+### Text over the picture
+
+`threepp.editor.show_text(text, note="")` puts a line at the top of the picture, and
+`note` smaller under it: a score, a lap time, what to press. It stays until it is
+changed, so a script calls it when there is something new to say. `show_text("")` takes
+it away, and so does Stop. The player shows it too.
+
 ### Spawning objects during Play
 
 The play scene is an ordinary threepp graph, so a script builds and parents
@@ -3100,9 +3159,7 @@ sphere of radius Near, out to a maximum range of Far — and mean exactly the sa
 thing on GL as on Vulkan, inclusive at both ends. They are not view-space clip
 planes: an object off to the side is judged by how far away it is, not by its
 depth along some axis, so a Near large enough to hide the machine the sensor
-rides on has to clear that machine's *radius*. (The shipped Hover Arena uses
-1.6 m for exactly this reason: the drone's rotor rings reach 1.46 m from the
-lidar.) `SensorBackendParity_test` scans one scene on both backends and pins the
+rides on has to clear that machine's *radius*. `SensorBackendParity_test` scans one scene on both backends and pins the
 two to the same answer.
 
 Sensors are rebuilt from the authored seed on every Play, so a script that
@@ -3116,9 +3173,9 @@ acceleration structure and collected by a later frame's fence poll — never a
 wait. That is not a refinement, it is the difference between a smooth frame and
 a periodic stall: taking delivery means waiting on a GPU fence, and that fence
 sits behind every frame already queued. Measured on an RTX 4070 with two frames
-in flight, collecting a 1.2 ms VLP-16 trace immediately cost **28 ms**, and the
-Hover Arena's 10 Hz lidar delivered that ten times a second — a 34 ms frame in
-an otherwise 15 ms scene. So the cloud a panel or the overlay reads is one frame
+in flight, collecting a 1.2 ms VLP-16 trace immediately cost **28 ms**, and a
+10 Hz lidar delivered that ten times a second — a 34 ms frame in an otherwise
+15 ms scene. So the cloud a panel or the overlay reads is one frame
 old, at the pose the beams were fired from, and a sensor with a scan still owed
 does not fire again. Which frame a scan lands on is a property of the machine;
 what the seed guarantees — the same cloud, from the same pose, on every run — is
@@ -3146,7 +3203,8 @@ bug rather than a design choice; it is fixed, with a test in
 
 ## Extending Play mode with your own runtime
 
-`PlaySession` is three methods and a name. It comes with the
+`PlaySession` is three methods and a name, and `pause()` and `resume()` for a
+runtime that would otherwise go on by itself between updates. It comes with the
 `threepp_editor_core` target:
 
 ```cpp
@@ -3229,8 +3287,8 @@ measured, and exits nonzero if any script raised or the document would not play
 
 ## Known limitations
 
-* **Single selection.** Multi-select, box-select and group transforms are not
-  implemented.
+* **No box-select, and the inspector edits one object.** With several selected it
+  shows the one in front, and a value changed there is changed on that one only.
 * **The viewport is the whole window.** Panels are drawn over a full-window
   render rather than into a framebuffer sized to the free space, so the camera
   aspect is the window aspect. Picking and gizmo input are suppressed wherever
@@ -3286,9 +3344,7 @@ measured, and exits nonzero if any script raised or the document would not play
   replaces everything: re-running rebuilds the whole output, so there is no
   incremental or partial regeneration, and no *general* headless entry point —
   batch generation over many seeds is not a one-liner yet.
-  (`apps/editor/tools/HoverArenaAuthor.cpp` is one for exactly one scene, and it
-  is the shape a general one would take: set the sink, run the source, attach on
-  success.) There is also no bake step,
+  There is also no bake step,
   so keeping generated content while dropping its rule means clearing the script
   and accepting that Clear takes the output with it.
 * **Splines are Catmull-Rom only.** One curve type, parameterised three ways —

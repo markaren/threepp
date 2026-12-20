@@ -5,6 +5,7 @@ add_test_executable(DataUtils_test)
 add_test_executable(DownwashEffect_test)
 add_test_executable(EditorAnimation_test)
 add_test_executable(EditorArticulationConfig_test)
+add_test_executable(Character_test)
 add_test_executable(EditorCharacterConfig_test)
 add_test_executable(EditorCommands_test)
 add_test_executable(EditorConfigCodec_test)
@@ -160,6 +161,12 @@ if (TARGET threepp_editor_scripting)
         if (TARGET threepp_editor_examples)
             add_test_executable(EditorExampleScene_test)
             target_link_libraries(EditorExampleScene_test
+                    PRIVATE threepp_editor_examples threepp_editor_scripting
+                    unofficial::omniverse-physx-sdk::sdk)
+
+            # The drone race, flown with held keys.
+            add_test_executable(EditorDroneRace_test)
+            target_link_libraries(EditorDroneRace_test
                     PRIVATE threepp_editor_examples threepp_editor_scripting
                     unofficial::omniverse-physx-sdk::sdk)
 

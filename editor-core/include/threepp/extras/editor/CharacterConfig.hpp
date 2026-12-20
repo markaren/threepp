@@ -115,6 +115,11 @@ namespace threepp::editor {
         };
         std::array<Slot, kGaitCount> gaits;
 
+        // The skeleton has the two arms, two legs and head that Motion::Steps moves.
+        bool humanoid = false;
+        // Whether it walks on computed steps: what Motion::Auto comes to for this model.
+        bool steps = false;
+
         [[nodiscard]] const Slot& slot(Gait gait) const { return gaits[gaitIndex(gait)]; }
 
         // How many gaits actually resolved — the inspector's readout, and the
@@ -136,6 +141,24 @@ namespace threepp::editor {
         };
 
         Facing facing = Facing::Camera;
+
+        // What moves the limbs.
+        enum class Motion {
+            // The clips when the model brings a walk, steps otherwise. The default.
+            Auto,
+            // The model's own locomotion clips, crossfaded.
+            Clips,
+            // No clips: HumanoidAnimator plans every step on the ground there is, so
+            // feet land on stair treads and tilt with a slope. Needs a skeleton with
+            // two arms and two legs.
+            Steps
+        };
+
+        Motion motion = Motion::Auto;
+
+        // How much the body's weight shows at speed, 0 to 1. Steps only: a clip's
+        // feet hold still at one speed, and starting slowly makes them slide.
+        float momentum = 1.f;
 
         // The capsule is measured off the model while this is on; the stored
         // fields below only act once one is overridden (which flips it, and
@@ -224,6 +247,9 @@ namespace threepp::editor {
         [[nodiscard]] CharacterGeometry derived(Object3D& root) const;
 
         static const char* label(Facing facing);
+        static const char* label(Motion motion);
+
+        static constexpr Motion motions[] = {Motion::Auto, Motion::Clips, Motion::Steps};
 
         static constexpr Facing facings[] = {Facing::Camera, Facing::Movement};
 

@@ -8,6 +8,7 @@
 #include "threepp/controls/OrbitControls.hpp"
 #include "threepp/core/Clock.hpp"
 #ifdef THREEPP_EDITOR_WITH_PYTHON
+#include "ScriptHud.hpp"
 #include "Scripting.hpp"// keyStateProvider - the seam behind threepp.editor.is_key_down
 #include "threepp/input/KeyFromName.hpp"
 #endif
@@ -17,6 +18,7 @@
 #include "threepp/objects/Group.hpp"
 #include "threepp/renderers/GLRenderer.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/ui/ui.hpp"
 #ifdef THREEPP_WITH_VULKAN
 #include "threepp/renderers/VulkanRenderer.hpp"
 #endif
@@ -168,7 +170,7 @@ void PlayerApp::buildView() {
     if (canvas_ && !options_.headless) {
 #ifdef THREEPP_EDITOR_WITH_PYTHON
         // threepp.editor.is_key_down, answered from the window's own key state —
-        // a scene authored to be DRIVEN (the hover arena's W/A/S/D drone) is
+        // a scene authored to be DRIVEN (the drone race) is
         // drivable here too, not only in the editor. The editor answers this
         // from ImGui because it must ignore keys typed into its panels; the
         // player has no panels, so the Canvas state IS the answer. Headless
@@ -178,6 +180,9 @@ void PlayerApp::buildView() {
         editor::scripting::keyStateProvider() = [this](const std::string& name) {
             return canvas_ && canvas_->isKeyDown(keyFromName(name));
         };
+        interface_ = std::make_unique<ui::Document>(*canvas_);
+        scriptHud_ = std::make_shared<editor::ScriptHud>(*interface_);
+        scriptHud_->element().setStyle("left: 0; right: 0; top: 24px");
 #endif
         orbit_ = std::make_unique<OrbitControls>(camera_, *canvas_);
         orbit_->enableDamping = true;
@@ -369,6 +374,13 @@ void PlayerApp::frame(float dt) {
     if (orbit_) orbit_->update();
 
     if (renderer_) renderer_->render(core_.scene(), camera_);
+
+#ifdef THREEPP_EDITOR_WITH_PYTHON
+    if (scriptHud_) {
+        scriptHud_->update();
+        interface_->render(*renderer_);
+    }
+#endif
 }
 
 void PlayerApp::updateFollow() {

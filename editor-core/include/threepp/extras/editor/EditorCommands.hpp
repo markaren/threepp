@@ -24,6 +24,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace threepp {
 
@@ -53,6 +54,39 @@ namespace threepp::editor {
     // stable across a scene replace (and the play copy keeps them), which makes
     // them the one usable identity after one.
     [[nodiscard]] Object3D* findByUuid(Object3D& root, const std::string& uuid);
+
+
+    // ------------------------------------------------------------------ several
+
+    // Several commands as one undo step: what is done to a selection of more
+    // than one object. They are undone in the reverse order, so each finds the
+    // scene as it left it.
+    class CompositeCommand: public Command {
+
+    public:
+        CompositeCommand(std::vector<std::unique_ptr<Command>> parts, std::string label);
+
+        void redo() override;
+        void undo() override;
+
+        [[nodiscard]] std::string name() const override { return label_; }
+        bool mergeWith(const Command&) override { return false; }
+        // All of them or none: a step that could only be undone in part is
+        // dropped from the history.
+        [[nodiscard]] bool rebind(Object3D& root) override;
+        void retainedRoots(std::vector<Object3D*>& out) const override;
+        [[nodiscard]] std::size_t ownedBytes() const override;
+
+        [[nodiscard]] std::size_t size() const { return parts_.size(); }
+
+    private:
+        std::vector<std::unique_ptr<Command>> parts_;
+        std::string label_;
+    };
+
+    // `parts` as one step called `label`. A single part stays what it is, under
+    // its own name, and none at all is nullptr.
+    [[nodiscard]] std::unique_ptr<Command> combine(std::vector<std::unique_ptr<Command>> parts, std::string label);
 
 
     // ---------------------------------------------------------------- transform

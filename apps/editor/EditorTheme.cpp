@@ -157,7 +157,8 @@ const char* threepp::editor::theme::nativeStyle() {
         panel > .ui-title { height: 21px; min-height: 21px; padding: 0 8px; font-weight: normal; background: #1a1a1a }
         panel > .ui-body { padding: 4px 0 0 0 }
         tree { border-radius: 0 }
-        tree > entry.ui-selected { background: rgba(66, 150, 250, 0.45); color: white }
+        tree > entry.ui-selected { background: rgba(66, 150, 250, 0.22); color: white }
+        tree > entry.ui-selected.ui-current { background: rgba(66, 150, 250, 0.45) }
         entry.hidden { color: var(--muted) }
     )css";
 }

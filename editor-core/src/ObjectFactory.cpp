@@ -1,6 +1,8 @@
 
 #include "threepp/extras/editor/ObjectFactory.hpp"
 
+#include "threepp/extras/character/HumanoidModel.hpp"
+#include "threepp/extras/editor/CharacterConfig.hpp"
 #include "threepp/extras/editor/ConveyorConfig.hpp"
 #include "threepp/extras/editor/FlockConfig.hpp"
 #include "threepp/extras/editor/GranularConfig.hpp"
@@ -25,14 +27,17 @@
 #include "threepp/lights/PointLight.hpp"
 #include "threepp/lights/SpotLight.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
+#include "threepp/math/Box3.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/math/Matrix4.hpp"
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/Mesh.hpp"
 
+#include <algorithm>
 #include <random>
 #include <string>
 #include <unordered_set>
+#include <vector>
 
 using namespace threepp;
 using namespace threepp::editor;
@@ -523,6 +528,37 @@ std::shared_ptr<Group> ObjectFactory::createFlock(const Object3D& root) {
     flock->position.y = 14.f;
 
     return flock;
+}
+
+std::shared_ptr<Group> ObjectFactory::createCharacter(const Object3D& root) {
+
+    auto character = HumanoidModel::create();
+    character->name = uniqueName(root, "Character");
+
+    CharacterConfig config;
+    config.facing = CharacterConfig::Facing::Movement;
+    config.write(*character);
+
+    // Beside whatever stands at the origin, not inside it: a fresh scene has a
+    // box there, and a body that starts in one cannot walk out.
+    std::vector<Box3> taken;
+    const_cast<Object3D&>(root).traverseVisible([&](Object3D& node) {
+        if (!node.as<Mesh>()) return;
+        Box3 bounds;
+        bounds.setFromObject(node);
+        if (bounds.isEmpty()) return;
+        const Vector3 size = bounds.getSize();
+        if (std::max({size.x, size.y, size.z}) > 200.f) return;// a sky, or a gizmo's drag plane
+        taken.push_back(bounds);
+    });
+    for (const float x : {0.f, 1.2f, -1.2f, 2.4f, -2.4f, 3.6f, -3.6f}) {
+        const Box3 body({x - 0.35f, 0.1f, -0.35f}, {x + 0.35f, 1.75f, 0.35f});
+        if (std::ranges::any_of(taken, [&](const Box3& b) { return b.intersectsBox(body); })) continue;
+        character->position.x = x;
+        break;
+    }
+
+    return character;
 }
 
 std::shared_ptr<Object3D> ObjectFactory::createSplinePoint(const Object3D& spline) {

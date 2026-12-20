@@ -1,7 +1,7 @@
 // The program that AUTHORS the Timber Yard example, headlessly.
 //
-// Sibling of HoverArenaAuthor.cpp, and the same contract: the scene shipped in
-// the binary is not hand-written JSON, it is built here through the editor core
+// The scene shipped in the binary is not hand-written JSON, it is built here
+// through the editor core
 // (SceneDocument, the Physics/Joint/Sensor/Script/Conveyor config writes) and
 // exported with SceneDocument::toJson. Changing the example means changing code
 // rather than editing a couple of hundred KB of JSON by hand.
@@ -1879,10 +1879,6 @@ class SawMill:
     // identity: every uuid is derived from the scene path of the node carrying
     // the thing, which is what makes the reproducibility promise at the top of
     // this file checkable (`--check`).
-    //
-    // Deliberately the same scheme as HoverArenaAuthor.cpp's, rather than a
-    // shared header: these are two generator programs, and a shipped example's
-    // identity should not move because its sibling was refactored.
 
     std::uint64_t fnv1a(std::string_view text, std::uint64_t hash = 0xcbf29ce484222325ull) {
 

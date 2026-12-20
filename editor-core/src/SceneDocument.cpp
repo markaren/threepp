@@ -132,6 +132,16 @@ bool SceneDocument::openJson(const std::string& jsonText, std::string* error) {
     return true;
 }
 
+void SceneDocument::openScene(std::shared_ptr<Scene> scene) {
+
+    if (!scene) return;
+
+    warnings_.clear();
+    path_.clear();
+    replaceScene(std::move(scene));
+    dirty_ = false;
+}
+
 bool SceneDocument::save(std::string* error) {
 
     if (path_.empty()) {

@@ -112,6 +112,9 @@ namespace threepp::editor {
         // The node the audio listener rides. Null leaves the listener at the
         // origin; AudioPlaySession::setListenerHost() changes it later.
         Object3D* listenerHost = nullptr;
+        // Whether sounds reach the sound card. Off for a run nobody listens to,
+        // which loads and plays them all the same.
+        bool audible = true;
 
         // Receives each session message after the session has logged it in its
         // editor.* category (EditorLog.hpp).
@@ -172,6 +175,7 @@ namespace threepp::editor {
 
         sessions.character = std::make_shared<CharacterPlaySession>();
         sessions.character->setPhysics(sessions.physics.get());
+        sessions.character->setMeshFilter([&document](const Mesh& mesh) { return !document.isEditorOnly(mesh); });
         if (logger) sessions.character->setLogger(logger);
         play.addSession(sessions.character);
 #endif
@@ -191,6 +195,7 @@ namespace threepp::editor {
 #ifdef THREEPP_WITH_AUDIO
         sessions.audio = std::make_shared<AudioPlaySession>();
         sessions.audio->setListenerHost(wiring.listenerHost);
+        sessions.audio->setAudible(wiring.audible);
         if (logger) sessions.audio->setLogger(logger);
         play.addSession(sessions.audio);
 #endif

@@ -36,6 +36,14 @@ namespace threepp {
 
 }// namespace threepp
 
+namespace threepp::ui {
+    class Document;
+}
+
+namespace threepp::editor {
+    class ScriptHud;
+}
+
 namespace threepp::player {
 
     class DebugDrawOverlay;
@@ -116,6 +124,10 @@ namespace threepp::player {
         std::unique_ptr<OrbitControls> orbit_;
         std::unique_ptr<DebugDrawOverlay> debugDraw_;
         std::unique_ptr<SensorCloudOverlay> sensorCloud_;
+        // What scripts show over the picture (threepp.editor.show_text), and what
+        // it is drawn in. None without Python.
+        std::unique_ptr<ui::Document> interface_;
+        std::shared_ptr<editor::ScriptHud> scriptHud_;
 
         PerspectiveCamera camera_{55.f, 16.f / 9.f, 0.05f, 5000.f};
 

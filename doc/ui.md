@@ -236,6 +236,10 @@ The tree keeps no copy of what it shows: it asks for the children of what is ope
 `Id` is any number that tells one thing from another, `Tree::idOf(pointer)` for an address. In Python the nodes are your
 objects: `tp.ui.Tree(children, row)`.
 
+`tree.setMultiple(true)` lets several be selected: Control and a press adds one or takes it away, Shift with a press or the
+arrows takes a range. `onSelection()` then gives them all, the one chosen last at the end, which is also `selected()` and has the
+class `ui-current`. (C++ only.)
+
 `TextArea` is for text of many lines, and `setCode()` makes it one for a program: a font of one width (`font-family:
 monospace`, JetBrains Mono), line numbers, and Tab to indent. Give all of these a height, or `flex: 1`.
 

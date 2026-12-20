@@ -8,10 +8,9 @@ sessions, or not even the window.
 
 The session set and its registration order are the editor's, deliberately, and
 every optional one is gated on the same build macro: a document that runs under
-Play runs here. Headless changes what is *observed*, not what runs — the audio
-listener has no host so sounds are not spatialized around anybody, and with no
-renderer the vision sensors do not scan, but everything still starts, steps and
-stops.
+Play runs here. Headless changes what is *observed*, not what runs — sounds are
+played without a sound card, so nobody hears them, and with no renderer the vision
+sensors do not scan, but everything still starts, steps and stops.
 
 It exists to be a **gate**. Point it at a scene whose script drives a trained
 policy, give it an episode count and a budget, let the sensors write their CSVs,
@@ -58,7 +57,7 @@ it was saved.
 **Keyboard input works.** A windowed run answers a script's
 `threepp.editor.is_key_down` from the window's own key state (one name→key
 mapping, shared with `Canvas.is_key_down` — `threepp/input/KeyFromName.hpp`),
-so a scene authored to be *driven* — the hover arena's W/A/S/D drone — is
+so a scene authored to be *driven* — the editor's Drone Race — is
 drivable in the player too. Headless installs no provider and the calls answer
 `False`: a script that steers still runs, just uncommanded, which is what an
 unattended evaluation wants and what keeps episode recordings reproducible.
@@ -120,7 +119,8 @@ scan, while every proprioceptive sensor (IMU, encoders, contact, force/torque)
 records unchanged.
 
 Headless also steps at a **fixed** 1/60 s rather than the wall clock, because a
-reproducible run is the whole point, and — given neither `--frames` nor
+reproducible run is the whole point (sounds run on by the same steps, so a script
+that waits for one to end waits equally long every time), and — given neither `--frames` nor
 `--seconds` — defaults to 10 simulated seconds per episode rather than hanging a
 CI job forever.
 

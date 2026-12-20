@@ -7,6 +7,7 @@
 #include "threepp/animation/KeyframeTrack.hpp"
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/core/Object3D.hpp"
+#include "threepp/extras/character/HumanoidRig.hpp"
 #include "threepp/math/Box3.hpp"
 #include "threepp/math/Matrix4.hpp"
 #include "threepp/math/Quaternion.hpp"
@@ -59,6 +60,24 @@ namespace {
             case CharacterConfig::Facing::Movement: return "movement";
         }
         return "camera";
+    }
+
+    CharacterConfig::Motion motionFrom(std::string_view text, CharacterConfig::Motion fallback) {
+
+        if (text == "auto") return CharacterConfig::Motion::Auto;
+        if (text == "clips") return CharacterConfig::Motion::Clips;
+        if (text == "steps") return CharacterConfig::Motion::Steps;
+        return fallback;
+    }
+
+    const char* motionToken(CharacterConfig::Motion motion) {
+
+        switch (motion) {
+            case CharacterConfig::Motion::Auto: return "auto";
+            case CharacterConfig::Motion::Clips: return "clips";
+            case CharacterConfig::Motion::Steps: return "steps";
+        }
+        return "auto";
     }
 
     // Where a mesh's geometry actually lands in world space.
@@ -125,7 +144,7 @@ namespace {
         Object3D* topmost = nullptr;
         root.traverse([&](Object3D& node) {
             if (!node.as<Bone>()) return;
-            if (!named && mentions(node.name, "hips")) named = &node;
+            if (!named && (mentions(node.name, "hips") || mentions(node.name, "pelvis"))) named = &node;
             if (topmost) return;
             // Topmost = a Bone whose ancestors up to the root hold no Bone.
             for (const Object3D* p = node.parent; p && p != &root; p = p->parent) {
@@ -248,6 +267,16 @@ const char* CharacterConfig::label(Facing facing) {
     return "Camera";
 }
 
+const char* CharacterConfig::label(Motion motion) {
+
+    switch (motion) {
+        case Motion::Auto: return "Auto";
+        case Motion::Clips: return "Clips";
+        case Motion::Steps: return "Computed Steps";
+    }
+    return "Auto";
+}
+
 std::string CharacterConfig::encode() const {
 
     std::string out;
@@ -256,6 +285,10 @@ std::string CharacterConfig::encode() const {
     // Every field rides along whatever the flags say, so flipping auto and
     // back does not quietly reset the ones the other mode hides — the rule
     // PhysicsConfig, JointConfig and VehicleConfig all follow.
+    out += ";motion=";
+    out += motionToken(motion);
+    out += ";momentum=";
+    out += number(momentum);
     out += ";autogeom=";
     out += (autoGeometry ? "1" : "0");
     out += ";height=";
@@ -296,6 +329,10 @@ std::optional<CharacterConfig> CharacterConfig::decode(const std::string& text) 
     codec::parsePairs(text, [&](std::string_view key, std::string_view value) {
         if (key == "facing") {
             config.facing = facingFrom(value, config.facing);
+        } else if (key == "motion") {
+            config.motion = motionFrom(value, config.motion);
+        } else if (key == "momentum") {
+            config.momentum = toFloat(value, config.momentum);
         } else if (key == "autogeom") {
             config.autoGeometry = toBool(value, config.autoGeometry);
         } else if (key == "height") {
@@ -425,6 +462,12 @@ CharacterGeometry CharacterConfig::derived(
     }
 
     geo.valid = true;
+    geo.humanoid = HumanoidRig::find(root) != nullptr;
+    geo.steps = geo.humanoid && motion != Motion::Clips;// unless a walk clip turns up below
+    if (motion == Motion::Steps && !geo.humanoid) {
+        geo.problem = "the skeleton is not a humanoid's, so its steps cannot be computed";
+    }
+    if (geo.steps && clipList.empty()) return geo;// complete as it is
     if (!geo.rootBone || clipList.empty()) {
         // Still a valid character — a capsule with no clips walks around
         // T-posed, which is a better first Play than refusing to start.
@@ -534,5 +577,6 @@ CharacterGeometry CharacterConfig::derived(
         geo.gaits[i] = {picked, travel.measured ? travel.speed : 0.f};
     }
 
+    if (motion == Motion::Auto && geo.slot(Gait::Walk).clip) geo.steps = false;
     return geo;
 }

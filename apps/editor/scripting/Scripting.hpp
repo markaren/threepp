@@ -257,6 +257,21 @@ namespace threepp::editor {
             return list;
         }
 
+        // What threepp.editor.show_text has put over the picture: a line, and a
+        // smaller one under it. It stays until it is changed, so a script says it
+        // when it changes and not every frame. ScriptPlaySession empties it when
+        // Play starts and stops, and ScriptHud draws it.
+        struct ShownText {
+            std::string text, note;
+            bool active = false;
+        };
+
+        inline ShownText& shownText() {
+
+            static ShownText shown;
+            return shown;
+        }
+
         // Result of looking at a script without running any of its behaviour.
         struct Inspection {
             std::string className;

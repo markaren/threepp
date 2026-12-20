@@ -7,6 +7,14 @@
 // only by builds that found the SDK (the apps set THREEPP_EDITOR_WITH_PHYSX,
 // and the registration sites carry the guard).
 //
+// A HUMANOID WITHOUT CLIPS WALKS ON COMPUTED STEPS (CharacterConfig::Motion).
+// The capsule is the same; the limbs come from HumanoidAnimator, whose feet
+// look up the ground they land on with rays into the same PhysX world.
+//
+// WITH NO COLLIDER BELOW IT at Play, such a character walks on the visible
+// meshes instead, through threepp's own CharacterController: a fresh scene's
+// floor has no collider, and falling through it is not a useful first Play.
+//
 // The world is BORROWED from PhysicsPlaySession, with the granular session's
 // contract verbatim: on the normal Stop it is still alive here (PlayController
 // stops sessions in reverse registration order and physics goes last, so this
@@ -53,10 +61,14 @@
 #include "threepp/animation/AnimationMixer.hpp"
 #include "threepp/constants.hpp"
 #include "threepp/core/Object3D.hpp"
+#include "threepp/extras/character/CharacterController.hpp"
+#include "threepp/extras/character/HumanoidAnimator.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/math/Matrix4.hpp"
 #include "threepp/math/Quaternion.hpp"
 #include "threepp/math/Vector3.hpp"
+#include "threepp/objects/Mesh.hpp"
+#include "threepp/objects/SkinnedMesh.hpp"
 #include "threepp/scenes/Scene.hpp"
 
 #include <algorithm>
@@ -65,6 +77,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -93,6 +106,10 @@ namespace threepp::editor {
             logger_ = std::move(logger);
         }
 
+        // Which meshes may carry a character that has no collider below it. The
+        // front end leaves out what it draws for itself, such as gizmos.
+        void setMeshFilter(std::function<bool(const Mesh&)> filter) { meshFilter_ = std::move(filter); }
+
         // --- control ---------------------------------------------------------
 
         // One frame of intent, in terms the caller can supply without knowing
@@ -109,6 +126,8 @@ namespace threepp::editor {
             // An EDGE, not a state: the session launches on the frame this is
             // first true and ignores it until the character lands again.
             bool jump = false;
+            // Held down. Computed steps only.
+            bool crouch = false;
             // Radians, three.js convention (yaw of +Z is 0, atan2(x, z)).
             float viewYaw = 0.f;
         };
@@ -134,8 +153,16 @@ namespace threepp::editor {
             CharacterConfig config;
             CharacterGeometry geo;
 
-            // Owned by manager_, released with it.
+            // Owned by manager_, released with it. Null for a character that walks on
+            // the visible meshes, which `walker` moves.
             ::physx::PxController* controller = nullptr;
+            std::unique_ptr<CharacterController> walker;
+
+            // Set for a character on computed steps; the mixer and its actions are
+            // unused then.
+            std::unique_ptr<HumanoidAnimator> steps;
+            CharacterController::Settings stepSettings;
+            CharacterController::Body body;
 
             std::unique_ptr<AnimationMixer> mixer;
             std::array<AnimationAction*, kGaitCount> actions{};
@@ -213,7 +240,7 @@ namespace threepp::editor {
                 return;
             }
 
-            for (auto* root : roots) build(*root, *world);
+            for (auto* root : roots) build(*root, *world, scene);
         }
 
         void update(float dt) override {
@@ -278,7 +305,7 @@ namespace threepp::editor {
             node.quaternion.copy(rotation);
         }
 
-        void build(Object3D& root, PhysxWorld& world) {
+        void build(Object3D& root, PhysxWorld& world, Scene& scene) {
 
             const auto config = CharacterConfig::read(root);
             if (!config) return;
@@ -337,6 +364,38 @@ namespace threepp::editor {
             offset.applyQuaternion(spawnInv);
             played->originFromFeet = offset;
 
+            if (geo.steps) {
+                std::string problem;
+                played->steps = HumanoidAnimator::create(root, &problem);
+                if (!played->steps) logWarn("character: \"" + root.name + "\" - " + problem);
+            }
+            if (played->steps) {
+                auto& s = played->stepSettings;
+                s.height = played->height;
+                s.crouchedHeight = 0.8f * played->height;
+                s.radius = played->radius;
+                s.walkSpeed = played->walkSpeed;
+                s.runSpeed = played->runSpeed;
+                s.crouchSpeed = 0.65f * played->walkSpeed;
+                s.acceleration = std::max(config->accel, 0.5f);
+                s.braking = 1.15f * s.acceleration;
+                s.momentum = std::clamp(config->momentum, 0.f, 1.f);
+                s.facing = config->facing == CharacterConfig::Facing::Camera ? CharacterController::Facing::View
+                                                                             : CharacterController::Facing::Movement;
+                s.jumpHeight = std::max(config->jumpHeight, 0.01f);
+                s.gravity = std::max(config->gravity, 0.1f);
+                s.stepHeight = std::clamp(config->stepOffset, 0.f, 0.4f * played->height);
+                s.slopeLimit = std::clamp(config->slopeLimit, 0.f, 1.5f);
+                played->body.yaw = played->yaw;
+
+                if (!groundBelow(world, nullptr, geo.feet + Vector3(0.f, 0.5f, 0.f), 3.f) && walkOnMeshes(*played, scene)) {
+                    played->steps->setGround(played->walker->groundProbe());
+                    log("character: \"" + root.name + "\" - no collider below it, so it walks on the visible meshes");
+                    played_.push_back(std::move(played));
+                    return;
+                }
+            }
+
             ::physx::PxCapsuleControllerDesc desc;
             desc.radius = played->radius;
             // PhysX's height is the CYLINDER between the two caps, not the
@@ -358,6 +417,14 @@ namespace threepp::editor {
             played->controller = manager_->createController(desc);
             if (!played->controller) {
                 logWarn("character: \"" + root.name + "\" - PhysX declined the capsule - not simulated");
+                return;
+            }
+
+            if (played->steps) {
+                played->steps->setGround([&world, controller = played->controller](const Vector3& from, float distance) {
+                    return groundBelow(world, controller, from, distance);
+                });
+                played_.push_back(std::move(played));
                 return;
             }
 
@@ -409,6 +476,58 @@ namespace threepp::editor {
             played_.push_back(std::move(played));
         }
 
+        // The PhysX surface straight below `from`, the character's own capsule left out.
+        static std::optional<HumanoidAnimator::Ground> groundBelow(PhysxWorld& world, const ::physx::PxController* self,
+                                                                   const Vector3& from, float distance) {
+
+            struct Filter: ::physx::PxQueryFilterCallback {
+                const ::physx::PxRigidActor* self = nullptr;
+                ::physx::PxQueryHitType::Enum preFilter(const ::physx::PxFilterData&, const ::physx::PxShape* shape,
+                                                        const ::physx::PxRigidActor* actor, ::physx::PxHitFlags&) override {
+                    if (actor == self || shape->getFlags().isSet(::physx::PxShapeFlag::eTRIGGER_SHAPE)) {
+                        return ::physx::PxQueryHitType::eNONE;
+                    }
+                    return ::physx::PxQueryHitType::eBLOCK;
+                }
+                ::physx::PxQueryHitType::Enum postFilter(const ::physx::PxFilterData&, const ::physx::PxQueryHit&,
+                                                         const ::physx::PxShape*, const ::physx::PxRigidActor*) override {
+                    return ::physx::PxQueryHitType::eBLOCK;
+                }
+            } filter;
+            if (self) filter.self = const_cast<::physx::PxController*>(self)->getActor();
+
+            ::physx::PxQueryFilterData data;
+            data.flags = ::physx::PxQueryFlag::eSTATIC | ::physx::PxQueryFlag::eDYNAMIC | ::physx::PxQueryFlag::ePREFILTER;
+            ::physx::PxRaycastBuffer hit;
+            if (!world.scene().raycast({from.x, from.y, from.z}, {0.f, -1.f, 0.f}, distance, hit,
+                                       ::physx::PxHitFlag::ePOSITION | ::physx::PxHitFlag::eNORMAL, data, &filter)) {
+                return std::nullopt;
+            }
+            const auto& b = hit.block;
+            return HumanoidAnimator::Ground{{b.position.x, b.position.y, b.position.z}, {b.normal.x, b.normal.y, b.normal.z}};
+        }
+
+        // Gives the character the scene's visible meshes to walk on. False when they
+        // have nothing below it either.
+        bool walkOnMeshes(Played& played, Scene& scene) const {
+
+            auto walker = std::make_unique<CharacterController>(played.stepSettings);
+            const std::function<void(Object3D&)> collect = [&](Object3D& node) {
+                if (!node.visible || CharacterConfig::isCharacter(node)) return;
+                if (const auto physics = PhysicsConfig::read(node);
+                    physics && physics->enabled && physics->body != PhysicsConfig::Body::Static) return;
+                if (auto* mesh = node.as<Mesh>(); mesh && !node.as<SkinnedMesh>() && (!meshFilter_ || meshFilter_(*mesh))) {
+                    walker->addCollider(*mesh, false);
+                }
+                for (auto* child : node.children) collect(*child);
+            };
+            collect(scene);
+            if (!walker->groundProbe()(played.geo.feet + Vector3(0.f, 0.5f, 0.f), 50.f)) return false;
+            walker->teleport(played.geo.feet, played.yaw);
+            played.walker = std::move(walker);
+            return true;
+        }
+
         static AnimationAction* firstAvailable(const Played& played,
                                                std::initializer_list<Gait> order) {
 
@@ -423,7 +542,12 @@ namespace threepp::editor {
 
         void step(Played& played, float dt) {
 
-            if (!played.controller || !played.root) return;
+            if (!played.root) return;
+            if (played.walker) {
+                stepOnMeshes(played, dt);
+                return;
+            }
+            if (!played.controller) return;
 
             // --- what the input asks for, on the view's axes --------------------
             const float sy = std::sin(input_.viewYaw), cy = std::cos(input_.viewYaw);
@@ -438,11 +562,20 @@ namespace threepp::editor {
             Vector3 target(demand);
             target.multiplyScalar(top);
 
-            const float k = played.grounded ? played.config.accel
-                                            : played.config.accel * kAirControl;
-            const float alpha = std::min(1.f, dt * std::max(k, 0.1f));
-            played.velocity.x += (target.x - played.velocity.x) * alpha;
-            played.velocity.z += (target.z - played.velocity.z) * alpha;
+            if (played.steps) {
+                crouch(played);
+                played.body.grounded = played.grounded;
+                played.body.velocity = played.velocity;
+                CharacterController::steer(played.body, played.stepSettings, controllerInput(), dt);
+                played.velocity.x = played.body.velocity.x;
+                played.velocity.z = played.body.velocity.z;
+            } else {
+                const float k = played.grounded ? played.config.accel
+                                                : played.config.accel * kAirControl;
+                const float alpha = std::min(1.f, dt * std::max(k, 0.1f));
+                played.velocity.x += (target.x - played.velocity.x) * alpha;
+                played.velocity.z += (target.z - played.velocity.z) * alpha;
+            }
 
             // --- gravity and the jump edge --------------------------------------
             const float g = std::max(played.config.gravity, 0.1f);
@@ -480,6 +613,19 @@ namespace threepp::editor {
             if (down && played.verticalSpeed < 0.f) played.verticalSpeed = 0.f;
             if (up && played.verticalSpeed > 0.f) played.verticalSpeed = 0.f;
 
+            if (played.steps) {
+                played.body.grounded = down;
+                float ahead = 0.f;
+                if (const float v = played.speed(); down && v > 0.3f) {
+                    constexpr float far = 0.8f;
+                    const Vector3 at(static_cast<float>(after.x) + played.velocity.x * far / v, static_cast<float>(after.y) + far,
+                                     static_cast<float>(after.z) + played.velocity.z * far / v);
+                    if (const auto hit = played.steps->ground(at, 2.f * far)) ahead = (hit->point.y - static_cast<float>(after.y)) / far;
+                }
+                played.body.measureClimb({static_cast<float>(after.x - before.x), static_cast<float>(after.y - before.y),
+                                          static_cast<float>(after.z - before.z)}, dt, ahead);
+            }
+
             // Resync the horizontal velocity from what actually happened. With
             // nothing in the way this is the identity; walking into a wall it
             // is what stops the legs from running on the spot at full speed.
@@ -487,32 +633,91 @@ namespace threepp::editor {
             played.velocity.z = static_cast<float>(after.z - before.z) / dt;
 
             // --- facing -----------------------------------------------------------
-            float targetYaw = played.yaw;
-            if (played.config.facing == CharacterConfig::Facing::Camera) {
-                targetYaw = input_.viewYaw;
-            } else if (demandLen > 0.01f) {
-                targetYaw = std::atan2(demand.x, demand.z);
+            if (played.steps) {
+                played.yaw = played.body.yaw;
+            } else {
+                float targetYaw = played.yaw;
+                if (played.config.facing == CharacterConfig::Facing::Camera) {
+                    targetYaw = input_.viewYaw;
+                } else if (demandLen > 0.01f) {
+                    targetYaw = std::atan2(demand.x, demand.z);
+                }
+                played.yaw += wrapPi(targetYaw - played.yaw) *
+                              std::min(1.f, dt * std::max(played.config.turnRate, 0.1f));
+                played.yaw = wrapPi(played.yaw);
             }
-            played.yaw += wrapPi(targetYaw - played.yaw) *
-                          std::min(1.f, dt * std::max(played.config.turnRate, 0.1f));
-            played.yaw = wrapPi(played.yaw);
 
             // --- place the model ---------------------------------------------------
-            Quaternion rotation;
-            rotation.setFromAxisAngle(Vector3(0.f, 1.f, 0.f), played.yaw);
-            Vector3 origin(played.originFromFeet);
-            origin.applyQuaternion(rotation);
-            origin.add(Vector3(static_cast<float>(after.x), static_cast<float>(after.y),
-                               static_cast<float>(after.z)));
-
-            Matrix4 world;
-            world.compose(origin, rotation, Vector3(1.f, 1.f, 1.f));
-            writeLocalPose(*played.root, world);
+            const Vector3 feet(static_cast<float>(after.x), static_cast<float>(after.y), static_cast<float>(after.z));
+            placeModel(played, feet);
+            if (played.steps) {
+                const float vertical = played.grounded ? 0.f : played.verticalSpeed;
+                HumanoidAnimator::Motion motion{feet, played.yaw, {played.velocity.x, vertical, played.velocity.z},
+                                                played.grounded, played.body.crouched ? 1.f : 0.f, {}};
+                // The path ahead holds on open ground only: something in the way has
+                // taken speed from what was steered.
+                const float steered = std::hypot(played.body.velocity.x, played.body.velocity.z);
+                if (played.grounded && played.speed() > 0.7f * steered - 0.05f) {
+                    auto body = played.body;
+                    body.velocity = played.velocity;
+                    motion.ahead = CharacterController::foresee(body, played.stepSettings, controllerInput(), feet);
+                }
+                played.steps->update(dt, motion);
+                return;
+            }
 
             // --- gait ---------------------------------------------------------------
             chooseGait(played);
             if (played.mixer) played.mixer->update(dt);
             pinRootMotion(played);
+        }
+
+        static void placeModel(Played& played, const Vector3& feet) {
+
+            Quaternion rotation;
+            rotation.setFromAxisAngle(Vector3(0.f, 1.f, 0.f), played.yaw);
+            Vector3 origin(played.originFromFeet);
+            origin.applyQuaternion(rotation);
+            origin.add(feet);
+
+            Matrix4 world;
+            world.compose(origin, rotation, Vector3(1.f, 1.f, 1.f));
+            writeLocalPose(*played.root, world);
+        }
+
+        [[nodiscard]] CharacterController::Input controllerInput() const {
+
+            return {input_.forward, input_.strafe, input_.run, input_.jump, input_.crouch, input_.viewYaw};
+        }
+
+        // Makes the capsule lower, and higher again where there is room for it.
+        void crouch(Played& played) const {
+
+            if (input_.crouch == played.body.crouched) return;
+            auto* capsule = static_cast<::physx::PxCapsuleController*>(played.controller);
+            const auto& s = played.stepSettings;
+            if (!input_.crouch) {
+                const auto foot = played.controller->getFootPosition();
+                const ::physx::PxSphereGeometry head(0.9f * s.radius);
+                const ::physx::PxTransform at(static_cast<float>(foot.x), static_cast<float>(foot.y) + s.height - s.radius,
+                                              static_cast<float>(foot.z));
+                ::physx::PxOverlapBuffer hit;
+                if (played.controller->getScene()->overlap(head, at, hit, ::physx::PxQueryFilterData(::physx::PxQueryFlag::eSTATIC))) return;
+            }
+            played.body.crouched = input_.crouch;
+            capsule->resize(std::max((input_.crouch ? s.crouchedHeight : s.height) - 2.f * s.radius, 0.01f));
+        }
+
+        void stepOnMeshes(Played& played, float dt) {
+
+            played.walker->update(dt, controllerInput());
+            const auto motion = played.walker->motion();
+            played.yaw = motion.yaw;
+            played.velocity.set(motion.velocity.x, 0.f, motion.velocity.z);
+            played.verticalSpeed = motion.velocity.y;
+            played.grounded = motion.grounded;
+            placeModel(played, motion.position);
+            played.steps->update(dt, motion);
         }
 
         void chooseGait(Played& played) {
@@ -643,6 +848,7 @@ namespace threepp::editor {
 
         PhysicsPlaySession* physics_ = nullptr;
         std::function<void(const std::string&)> logger_;
+        std::function<bool(const Mesh&)> meshFilter_;
 
         std::weak_ptr<const void> worldLife_;
         ::physx::PxControllerManager* manager_ = nullptr;
