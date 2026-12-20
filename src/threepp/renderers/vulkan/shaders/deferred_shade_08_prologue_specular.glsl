@@ -25,7 +25,11 @@
     // a room a rough metal lost the room's light and the lamps' highlights, and
     // what was left, the sky times the half-res sky visibility, crawled (Bistro's
     // radiators). A dielectric's lobe past the band is a few percent.
-    const float reflBlend = mix(1.0 - smoothstep(0.55, 0.70, roughness), 1.0, metalness);
+    // Under a fiftieth a surface counts as no metal: a metalness map whose "not metal" is
+    // a few 255ths (JPEG noise) had every one of its pixels trace a ray for a weight
+    // nobody sees.
+    const float metalTraced = max(metalness - 0.02, 0.0) / 0.98;
+    const float reflBlend = mix(1.0 - smoothstep(0.55, 0.70, roughness), 1.0, metalTraced);
     // ONE SHARP MIRROR RAY → the reflection buffer (binding 25). A single ray has
     // NO discrete-GGX ghost copies (the doubled/tripled-object artifact the
     // 8-sample spiral produced) and no per-sample noise. The reflection filter

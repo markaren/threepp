@@ -18,6 +18,7 @@
 layout(local_size_x = 64) in;
 
 #include "cluster_hiz.glsl"
+#include "cluster_lists.glsl"
 
 // The structs are cluster_cull.comp's.
 struct ClusterHeader {
@@ -75,6 +76,8 @@ layout(set = 0, binding = 4, scalar) readonly buffer Params {
     vec4    eyeK;
     vec4    lod;
     uvec4   limits;// x: capacity of the visible list, w: of the list of those set aside
+    uvec4   triCap;
+    uvec4   triFirst;
     HizView hiz[2];// the last frame's, this frame's
 } params;
 layout(set = 0, binding = 5, scalar) readonly buffer SetAside { uvec4 asideList[]; };
@@ -92,8 +95,8 @@ void main() {
     bool  keep  = false;
     uvec4 entry = uvec4(0u);
     if (idx < min(counters.setAside, params.limits.w)) {
-        entry = asideList[idx];// record, first triangle, count | bucket | run, cluster
-        const vec4  sphere = HeaderBuf(runs[entry.z >> 10u].clusterAddr).h[entry.w].sphere;
+        entry = asideList[idx];
+        const vec4  sphere = HeaderBuf(runs[asideRun(entry)].clusterAddr).h[entry.w].sphere;
         const mat4  M      = draws[entry.x].model;
         const float s      = sqrt(max(dot(M[0].xyz, M[0].xyz), max(dot(M[1].xyz, M[1].xyz), dot(M[2].xyz, M[2].xyz))));
         keep = !clusterHidden(pyramid, params.hiz[1], (M * vec4(sphere.xyz, 1.0)).xyz, sphere.w * s, draws[entry.x].polygonOffset);
@@ -106,7 +109,7 @@ void main() {
     barrier();
     if (keep) {
         const uint slot = sBase + rank;
-        if (slot < params.limits.x) visibleList[slot] = entry;
+        if (slot < params.limits.x) visibleList[slot] = visibleEntry(entry, runs[asideRun(entry)].indexAddr);
         else atomicAdd(counters.overflowClusters, 1u);
     }
 }

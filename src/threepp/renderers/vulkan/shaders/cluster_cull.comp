@@ -32,6 +32,7 @@
 layout(local_size_x = 64) in;
 
 #include "cluster_hiz.glsl"
+#include "cluster_lists.glsl"
 
 // cluster::Cluster, 64 B.
 struct ClusterHeader {
@@ -75,7 +76,7 @@ struct DrawInfo {
     uint     packedAttrs;
 };
 
-// ClusterPass::Params, 368 B.
+// ClusterPass::Params, 400 B.
 struct ClusterParams {
     vec4 planes[6];// xyz normal, w constant: inside is dot(n, p) + w >= 0
     vec4 eyeK;     // xyz: the camera in world space; w: pixels covered by one world unit at distance 1
@@ -83,6 +84,8 @@ struct ClusterParams {
                    // screen that its tolerance may be (0 = tau alone)
     uvec4 limits;  // x: capacity of the visible list, z: the floor of that tolerance as a fraction of tau (float bits),
                    // w: capacity of the list of clusters set aside
+    uvec4 triCap;  // the triangle lists': cluster_expand.comp
+    uvec4 triFirst;
     HizView hiz[2];// the cameras of the last frame's depth pyramid and of this frame's
 };
 
@@ -133,7 +136,7 @@ void main() {
 
     const uint g = g0 + lane;
     bool keep = false, aside = false;
-    uvec4 entry = uvec4(0u);
+    uvec4 entry = uvec4(0u);// as the list of clusters set aside has it (cluster_lists.glsl)
 
     if (g < pc.totalWork) {
         uint lo = sRun;
@@ -238,13 +241,13 @@ void main() {
             asideList[slot] = entry;
         } else {// no room to remember it: it is drawn
             const uint at = atomicAdd(counters.visible, 1u);
-            if (at < params.limits.x) visibleList[at] = entry;
+            if (at < params.limits.x) visibleList[at] = visibleEntry(entry, runs[asideRun(entry)].indexAddr);
             else atomicAdd(counters.overflowClusters, 1u);
         }
     }
     if (keep) {
         const uint slot = sBase + rank;
-        if (slot < params.limits.x) visibleList[slot] = entry;
+        if (slot < params.limits.x) visibleList[slot] = visibleEntry(entry, runs[asideRun(entry)].indexAddr);
         else atomicAdd(counters.overflowClusters, 1u);
     }
 }

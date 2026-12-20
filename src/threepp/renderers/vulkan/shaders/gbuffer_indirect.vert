@@ -23,15 +23,16 @@
 // zero vertex input bindings.
 
 // CLUSTER_MODE (a define: a second compile of this file, the cluster pipelines' vertex stage; every other pipeline
-// has the module without it, which says nothing of push constants): the draw is a compacted triangle list written by
-// cluster_expand.comp (ClusterPass) instead of one record's index range. Entry gl_VertexIndex / 3 of the list at the
-// push-constant address holds the triangle's DrawInfo record and its three vertex ids; from there on the shader is the
-// one it always was, so the two paths cannot differ by contraction of the same math.
+// has the module without it, which says nothing of push constants): the draw's indices are a compacted triangle list
+// written by cluster_expand.comp (ClusterPass) instead of one record's index range. An index names a cluster, whose entry
+// in the visible list has the DrawInfo record and where the vertex ids are, and one of its corners (cluster_lists.glsl);
+// from there on the shader is the one it always was, so the two paths cannot differ by contraction of the same math.
 #ifdef CLUSTER_MODE
+#include "cluster_lists.glsl"
 layout(push_constant, scalar) uniform ClusterPc {
-    uint64_t triAddr;
+    uint64_t visibleAddr;
 } clusterPc;
-layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer ClusterTriBuf { uvec4 t[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer VisibleBuf { uvec4 c[]; };
 #endif
 
 #include "raster_camera_ubo.glsl"
@@ -88,8 +89,10 @@ layout(location = 10) out vec2 vUv2;
 
 void main() {
 #ifdef CLUSTER_MODE
-    const uvec4 clusterTri = ClusterTriBuf(clusterPc.triAddr).t[uint(gl_VertexIndex) / 3u];
-    const DrawInfo d = draws[clusterTri.x];
+    const uvec4 cluster = VisibleBuf(clusterPc.visibleAddr).c[indexPlace(uint(gl_VertexIndex), uint(gl_InstanceIndex))];
+    UintBuf clusterIds = UintBuf(entryIds(cluster));
+    const uint corner = indexCorner(uint(gl_VertexIndex));
+    const DrawInfo d = draws[cluster.x];
 #else
     const DrawInfo d = draws[gl_InstanceIndex];
 #endif
@@ -99,8 +102,7 @@ void main() {
     // Non-indexed: gl_VertexIndex IS the vertex ID directly.
     const bool mirrored = mirrors(d.model);
 #ifdef CLUSTER_MODE
-    const uint corner = windingVertex(uint(gl_VertexIndex), 0u, mirrored) % 3u;
-    const uint vid = corner == 0u ? clusterTri.y : (corner == 1u ? clusterTri.z : clusterTri.w);
+    const uint vid = clusterIds.v[corner];// a mirrored triangle's corners have traded places already (cluster_expand.comp)
 #else
     const uint vid = fetchVertexId(d.indexAddr, d.indexed, d.packedAttrs, uint(gl_VertexIndex), mirrored);
 #endif
@@ -147,12 +149,14 @@ void main() {
     // a no-op. Linear working space — matches the material albedo.
     vColor         = (d.colorAddr != 0ul) ? fetchColor(d.colorAddr, d.packedAttrs, vid) : vec3(1.0);
     // The triangle view (VulkanRenderer::setTriangleView): one colour per drawn triangle. The three corners of a
-    // triangle must come to the same one: a cluster's list entry holds all three vertex ids, any other draw numbers
-    // its triangles by gl_VertexIndex / 3.
+    // triangle must come to the same one: a cluster's triangle goes by its record and all three vertex ids (its place in the
+    // lists changes from frame to frame; its vertices are its own while the view is on), any other draw numbers its
+    // triangles by gl_VertexIndex / 3.
     if ((uint(cam.prevJitter.z + 0.5) & 2u) != 0u) {
 #ifdef CLUSTER_MODE
-        uint h = clusterTri.x * 0x8da6b343u ^ clusterTri.y * 0xd8163841u ^ clusterTri.z * 0xcb1ab31fu ^
-                 clusterTri.w * 0x165667b1u;
+        const uint firstId = corner - corner % 3u;
+        uint h = cluster.x * 0x8da6b343u ^ clusterIds.v[firstId] * 0xd8163841u ^ clusterIds.v[firstId + 1u] * 0xcb1ab31fu ^
+                 clusterIds.v[firstId + 2u] * 0x165667b1u;
 #else
         uint h = uint(gl_InstanceIndex) * 0x8da6b343u ^ (uint(gl_VertexIndex) / 3u) * 0xd8163841u;
 #endif

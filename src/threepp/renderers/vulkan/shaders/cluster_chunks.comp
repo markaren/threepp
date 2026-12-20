@@ -1,0 +1,110 @@
+// cluster_chunks.comp — virtualized geometry, step 3: where the visible clusters' triangles go, and the draw commands.
+//
+// One workgroup per chunk, 128 places of the visible list (the grid is 32768 wide), one thread per cluster. The workgroup
+// adds up its clusters' triangles for each cull-mode bucket with a scan in shared memory, reserves their places in the
+// bucket's triangle list with ONE atomic, writes into each cluster's entry where it starts, and appends the command that
+// draws the chunk's part of the list (cluster_lists.glsl: an index names a cluster within the chunk).
+//
+// The second phase (phase 1) does the clusters the recheck appended. The first phase's last chunk may have some of them: it
+// comes round again for those alone, with a command of its own in the second phase's commands.
+//
+// A cluster takes an even number of places: an index is half a word, so two triangles fill three words and no two workgroups
+// of cluster_expand.comp write to the same one. The odd places are counted in padding. Places beyond a bucket's capacity are
+// not drawn and are counted in overflowTriangles (the pass raises tau for the next frame).
+
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+layout(local_size_x = 128) in;
+
+#include "cluster_lists.glsl"
+
+// VkDrawIndexedIndirectCommand
+struct DrawCommand {
+    uint indexCount;
+    uint instanceCount;
+    uint firstIndex;
+    int  vertexOffset;
+    uint firstInstance;
+};
+
+layout(set = 0, binding = 0, scalar) buffer Counters {
+    uint visible;
+    uint triCount[3];
+    uint overflowClusters;
+    uint overflowTriangles;
+    uint setAside;
+    uint visibleFirst;
+    uint drawCount[6];// the first phase's buckets, the second's
+    uint padding;
+} counters;
+layout(set = 0, binding = 1, scalar) buffer Visible { uvec4 visibleList[]; };
+layout(set = 0, binding = 2, scalar) writeonly buffer Chunks { uvec4 chunkFirst[]; };// xyz: the triangle each bucket's part starts at
+layout(set = 0, binding = 3, scalar) writeonly buffer Commands { DrawCommand commands[]; };// limits.x / 128 for each of drawCount
+layout(set = 0, binding = 4, scalar) readonly buffer Params {
+    vec4 planes[6];
+    vec4 eyeK;
+    vec4 lod;
+    uvec4 limits;  // x: visible list capacity
+    uvec4 triCap;  // per bucket: the triangles its list holds (even),
+    uvec4 triFirst;// and where the list starts in the buffer
+} params;
+
+layout(push_constant, scalar) uniform Pc { uint phase; } pc;
+
+shared uvec4 sScan[128];// xyz: places per bucket, w: those that pad
+
+void main() {
+    const uint lane = gl_LocalInvocationID.x;
+    const uint begin = pc.phase == 0u ? 0u : counters.visibleFirst;
+    const uint chunk = begin / kChunkClusters + gl_WorkGroupID.y * 32768u + gl_WorkGroupID.x;
+    const uint end = min(counters.visible, params.limits.x);
+    // uniform across the workgroup: the whole group leaves together
+    if (chunk * kChunkClusters >= end) return;
+
+    const uint place = chunk * kChunkClusters + lane;
+    const bool live = place >= begin && place < end;
+    uint what = 0u, bucket = 0u, places = 0u;
+    uvec4 mine = uvec4(0u);
+    if (live) {
+        what = visibleList[place].w & 0x3FFu;
+        bucket = what >> 8u;
+        const uint triangles = what & 0xFFu;
+        places = (triangles + 1u) & ~1u;
+        mine[bucket] = places;
+        mine.w = places - triangles;
+    }
+
+    // inclusive scan
+    sScan[lane] = mine;
+    barrier();
+    for (uint off = 1u; off < 128u; off <<= 1u) {
+        uvec4 x = sScan[lane];
+        if (lane >= off) x += sScan[lane - off];
+        barrier();
+        sScan[lane] = x;
+        barrier();
+    }
+    if (live) visibleList[place].w = what | (sScan[lane][bucket] - places) << 10u;
+
+    if (lane == 0u) {
+        const uvec4 total = sScan[127];
+        uvec4 first = uvec4(0u);
+        for (uint b = 0u; b < 3u; ++b) {
+            if (total[b] == 0u) continue;
+            const uint at = atomicAdd(counters.triCount[b], total[b]);
+            const uint room = params.triCap[b] - min(at, params.triCap[b]);
+            first[b] = params.triFirst[b] + at;
+            if (total[b] > room) atomicAdd(counters.overflowTriangles, total[b] - room);
+            if (room > 0u) {
+                const uint list = pc.phase * 3u + b;
+                const uint slot = list * (params.limits.x / kChunkClusters) + atomicAdd(counters.drawCount[list], 1u);
+                commands[slot] = DrawCommand(3u * min(total[b], room), 1u, 3u * first[b], 0, chunk);
+            }
+        }
+        chunkFirst[chunk] = first;
+        if (total.w > 0u) atomicAdd(counters.padding, total.w);
+    }
+}

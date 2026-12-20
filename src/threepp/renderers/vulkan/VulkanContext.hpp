@@ -146,6 +146,8 @@ namespace threepp::vulkan {
         // behind a cascade's near plane onto it; without it the cascade's near
         // plane is pulled back instead).
         bool depthClampSupported() const { return depthClamp_; }
+        // vkCmdDrawIndexedIndirectCount may be used (virtualized geometry).
+        bool drawIndirectCountSupported() const { return drawIndirectCount_; }
 
         bool rayTracingEnabled() const { return rayTracingEnabled_; }
 
@@ -302,6 +304,7 @@ namespace threepp::vulkan {
         bool                     swapchainTransferSrc_ = false;
         bool                     storageImageReadWithoutFormat_ = false;
         bool                     depthClamp_ = false;
+        bool                     drawIndirectCount_ = false;
 
         bool vsync_ = true;// FIFO when true, else MAILBOX/IMMEDIATE (see createSwapchain)
         bool headlessSurface_ = false;// VK_EXT_headless_surface instead of a window surface

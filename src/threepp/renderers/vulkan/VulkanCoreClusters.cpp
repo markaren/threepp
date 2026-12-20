@@ -8,6 +8,7 @@
 #include "threepp/core/AttributeView.hpp"
 #include "threepp/utils/ClusterBuilder.hpp"
 
+#include <array>
 #include <future>
 
 namespace threepp {
@@ -93,7 +94,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::Impl::pumpVirtualization() {
-        if (!vgeoEnabled_ || !ctx) return;
+        if (!vgeoEnabled_ || !ctx || !ctx->drawIndirectCountSupported()) return;
         using namespace std::chrono_literals;
 
         pumpCacheWrites();
@@ -327,7 +328,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::Impl::waitForHierarchies() {
-        if (!vgeoEnabled_) return;
+        if (!vgeoEnabled_ || !ctx || !ctx->drawIndirectCountSupported()) return;
         using namespace std::chrono_literals;
         // the scan starts builds a couple at a time; keep going until there is nothing left to start or land, and the
         // cache has what landed
@@ -360,15 +361,14 @@ namespace threepp {
         const auto usage = clusterPass_->collectUsage(frame);
         if (usage.valid) {
             // How full the lists were against their capacity (the counters count what the frame asked for, drawn or not).
-            const uint32_t triCap = clusterPass_->triangleCapacity(), visCap = clusterPass_->visibleCapacity();
-            const double load = std::max(double(usage.demandTriangles) / double(std::max<uint32_t>(triCap, 1u)),
-                                         double(usage.visibleClusters) / double(std::max<uint32_t>(visCap, 1u)));
+            const uint32_t visCap = clusterPass_->visibleCapacity();
+            const double load = std::max(usage.triangleLoad, double(usage.visibleClusters) / double(std::max<uint32_t>(visCap, 1u)));
             const bool overflowed = clusterPass_->overflowed();
             if (overflowed) {
                 clusterPass_->clearOverflow();
                 ++vgeoOverflowFrames_;
             }
-            vgeoBoost_.measure(frame, true, load, overflowed, uint64_t(triCap) + visCap);
+            vgeoBoost_.measure(frame, true, load, overflowed, clusterPass_->triangleCapacity() + visCap);
             const uint64_t inView = usage.visibleClusters + usage.hiddenClusters;
             vgeoTwoPhase_ = inView >= (vgeoTwoPhase_ ? kTwoPhaseClusters * 3u / 4u : kTwoPhaseClusters);
         } else {
@@ -391,20 +391,20 @@ namespace threepp {
 
         std::vector<vulkan::ClusterPass::Run> runs;
         runs.reserve(specs.size());
-        uint64_t atMostTriangles = 0, atMostClusters = 0;
+        std::array<uint64_t, 3> needTris{};// per cull mode
+        uint64_t needClusters = 0;
         for (const auto& s : specs) {
             vulkan::ClusterPass::Run r{s.clusterAddr, s.indexAddr, s.recordFirst, s.count, s.clusterCount, 0u, s.bucket, {}};
             std::memcpy(r.bounds, s.bounds, sizeof(r.bounds));
             runs.push_back(r);
-            atMostTriangles += uint64_t(s.count) * s.lod0Triangles;
-            atMostClusters += uint64_t(s.count) * s.lod0Clusters;
+            needTris[s.bucket] += uint64_t(s.count) * (uint64_t(s.lod0Triangles) + s.lod0Clusters);// a cluster may take one over
+            needClusters += uint64_t(s.count) * s.lod0Clusters;
         }
         // At tau >= 1 a frame keeps about a triangle a pixel, and dense overlapping content several of them; give it
-        // generously more than that (a list is 16 B a triangle). Below that, up to everything.
+        // generously more than that. Below that, up to everything.
         const uint64_t pixels = uint64_t(region().renderExt.width) * region().renderExt.height;
-        uint64_t needTris = atMostTriangles, needClusters = atMostClusters;
         if (tauNow >= 1.0f) {
-            needTris = std::min<uint64_t>(needTris, 8u * pixels);
+            for (uint64_t& n : needTris) n = std::min<uint64_t>(n, 8u * pixels);
             needClusters = std::min<uint64_t>(needClusters, pixels / 2u);
         }
 
@@ -440,6 +440,7 @@ namespace threepp {
         // the shader's floor is a fraction of the tau it is given, which has grown by tauScale while the tolerance's own
         // floor grew by relax; the share of the object's size it may be grows with all of the boost
         p.lod[3] = relFraction * boost;
+        p.limits[1] = triangleView_ ? 1u : 0u;
         const float floorOfTau = floorRatio * relax / tauScale;
         std::memcpy(&p.limits[2], &floorOfTau, sizeof(float));
         // What other things hide is left out in two phases (recordGbufferRaster), where there is enough of it or the pyramid is
@@ -498,13 +499,13 @@ namespace threepp {
         const VkPipeline pipe = useMsaa ? rasterGbufClusterPipelineMS : rasterGbufClusterPipeline;
         if (pipe == VK_NULL_HANDLE) return;
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-        const VkDeviceAddress tris = clusterPass_->triangleAddress();
-        vkCmdPushConstants(cb, rasterPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(tris), &tris);
+        const VkDeviceAddress visible = clusterPass_->visibleAddress();
+        vkCmdPushConstants(cb, rasterPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(visible), &visible);
         constexpr VkCullModeFlags kCull[3] = {VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_FRONT_BIT, VK_CULL_MODE_NONE};
         for (uint32_t b = 0; b < 3; ++b) {
             if (!clusterPass_->bucketHasRuns(b)) continue;
             vkCmdSetCullMode(cb, kCull[b]);
-            vkCmdDrawIndirect(cb, clusterPass_->drawBuffer(), clusterPass_->drawOffset(b, second), 1, sizeof(VkDrawIndirectCommand));
+            clusterPass_->draw(cb, b, second);
         }
     }
 

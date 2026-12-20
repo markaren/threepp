@@ -48,11 +48,15 @@ that settles gets its hierarchy then.
    the error of the group that made the cluster is at or below it. Kept clusters form one cut of the hierarchy
    (no cracks, since groups share locked borders and a group's sphere encloses its members', and every
    cluster of an instance is judged against the same tolerance).
-3. `cluster_args.comp`, `cluster_expand.comp`, `cluster_finalize.comp` turn them into one compacted
-   triangle list per cull mode and the draw commands for it.
-4. The G-buffer pass draws each list with one `vkCmdDrawIndirect` on a sibling of the indirect pipeline,
-   whose vertex stage (`gbuffer_indirect.vert` compiled with `CLUSTER_MODE`) pulls the triangle from the
-   list and does the rest as it always did: ids, motion, materials and TAA come out as for any mesh.
+3. `cluster_args.comp`, `cluster_chunks.comp`, `cluster_expand.comp` turn them into one compacted
+   triangle list per cull mode, an index buffer, and the draw commands for it. An index is 16 bits: a command
+   draws up to 128 clusters that lie side by side in the visible list, and an index names one of them and one of its
+   corners (`cluster_lists.glsl`). Triangles of a cluster that share a vertex share the index, so the vertex shader
+   runs once for it and not once for each triangle.
+4. The G-buffer pass draws each list with one `vkCmdDrawIndexedIndirectCount` on a sibling of the indirect pipeline,
+   whose vertex stage (`gbuffer_indirect.vert` compiled with `CLUSTER_MODE`) finds the vertex by way of the
+   visible list and does the rest as it always did: ids, motion, materials and TAA come out as for any mesh.
+   (A device without `drawIndirectCount` builds no hierarchies and draws every mesh the standard way.)
 
 Level 0 of a hierarchy is the mesh's own triangles in cluster order, so `virtualized_error_px = 0` draws
 exactly the mesh: the G-buffer is bit for bit the standard path's, except at pixels where two surfaces have
@@ -199,8 +203,8 @@ which casts one more short ray for each of them.
 The same on the C++ `VulkanRenderer` (`setVirtualizedGeometry`, `setVirtualizedErrorPx`, ...).
 
 Where the visible clusters or triangles outgrow the lists (a scene that needs more than the lists hold at the
-error asked for), the lists grow (to 8 M clusters and 33 M triangles per cull mode, 537 MB for the triangles,
-and only as far as a frame has asked), and while they cannot the error the view may show is raised until they fit
+error asked for), the lists grow (to 8 M clusters and 33 M triangles per cull mode, 201 MB for the triangles,
+each only as far as a frame has asked of it), and while they cannot the error the view may show is raised until they fit
 (`list_overflows` counts the frames): first the tolerance of the small objects, which are what asks for the
 triangles when there are many of them, up to the point where its floor reaches `virtualized_error_px`, and only
 then `virtualized_error_px` itself, and with it the stretch the shade looks over for the traced surface and the lift.
@@ -280,8 +284,23 @@ median of 150, without and with the test for them:
 | 2 500 rocks behind a wall | 11.1 | 5.5 | 32.4 M -> 42 000 |
 | the wall alone | 4.4 | 4.4 | |
 
+(Both before the triangles shared their vertices: below.)
+
 In the third row the lists were full without the test and the error was raised to fit them; with it there is room, and the
 rocks are drawn finer.
+
+Shared vertices: the same card and size. Before, the list held four 32-bit numbers a triangle and the vertex shader ran three
+times for each; median of three runs, GPU ms per frame:
+
+| scene | triangles drawn | before | now |
+|---|---|---|---|
+| 400 rocks | 12.1 M | 4.7 | 3.7 |
+| 2 500 rocks | 25.3 M | 8.0 | 6.3 |
+| 40 000 spheres of 2 208 triangles | 10.3 M | 4.3 | 3.3 |
+| 400 rocks with a normal for each face, the list full | 33.5 M | 8.6 | 8.7 |
+
+The triangles of the last one have no vertex in common, which is the worst case: there is nothing to gain, and the vertex id
+takes one more read.
 
 ## Memory
 
@@ -289,12 +308,13 @@ About 25 bytes per original triangle on the device (the cluster headers, the lev
 the simplified levels: the BLAS and the hit shading keep the mesh's own index buffer): 64.5 M triangles, +1.6 GB of
 hierarchy.
 
-And the lists, which are not small: the triangle list is sized for 8 triangles a pixel at 16 bytes each, 134 MB for
-each cull mode at 1280 x 720 and up to 537 MB at 4K, with up to three cull modes in use, and a list never shrinks;
-the visible list takes up to 2^23 x 16 bytes, and the list of clusters set aside as much again where there is one. The depth
-pyramid is 4/3 of a 32-bit image at the render size. Measured (`scratch_bytes`): 138 MB with 10 000 instances up to 671 MB
-with a million and more; the device memory of a scene goes from 468 to 1 004 MB with 100 000 instances and from
-3 502 to 5 190 MB with 64.5 M triangles (virtualized off to on).
+And the lists. The triangles take 6 bytes each. Every cull mode in use has a list of its own, sized for all of its meshes'
+triangles or 8 a pixel, whichever is less: up to 50 MB at 1280 x 720, 101 MB at 1920 x 1080 and 201 MB at 4K, and 6 MB for a
+mode with a few small meshes. A frame that asks for more makes it grow, to 201 MB at most, and it never shrinks. The visible list takes 16 bytes a cluster, up to 2^23 of them, and the
+list of clusters set aside as much again where there is one. The depth pyramid is 4/3 of a 32-bit image at the render size.
+Measured at 1280 x 720 (`scratch_bytes`): 59 MB with 10 000 instances, 118 MB with 100 000, 340 MB with a million. With 16
+bytes a triangle and one size for all the modes' lists those were 143, 554 and 671 MB, and the device memory of a scene went
+from 468 to 1 004 MB with 100 000 instances and from 3 502 to 5 190 MB with 64.5 M triangles (virtualized off to on).
 
 ## With occlusion culling and overlays
 
@@ -323,16 +343,18 @@ one is said in the log (an Info from `vulkan.geometry`, with the reason).
 
 ## Tests
 
-`ClusterBuilder_test` (the hierarchy: sizes, error monotone along the DAG, crack-free cuts, seams, determinism,
-sheets, loose pieces, petals and round lids keeping their area, a panel and a terrain tile not held back by their borders,
-cache round trip, the cache's size limit) and `python/tests/test_virtualized_geometry.py` (the pass through the
-renderer: level 0 against the standard picture, a cut within a stated tolerance, instanced spans, moving instances,
-hiding, the clusters behind a wall not drawn, and the standard G-buffer on every frame while that wall jumps in and out of
-the way and the camera cuts, a mesh edited every frame and one that settles, a draw range, the cache, the shadows of small boxes on a ground
-with some relief against the standard picture's: a lifted ray origin has them thin, an uncorrected one blotched; a
-road laid 5 cm over a terrain, both cut, which has no black patches: an origin on the pixel's own mesh's triangles has
-some hundred; the same road light over a near-black terrain, which keeps its colour where the terrain's cut shows: some
-four thousand dark road pixels when the face met is lit but not drawn; occlusion culling on, with the clusters drawn
-and the picture the same as without it; and a grid lying on a virtualized ground, with the clusters drawn and the grid
-shown). Not covered by a test: decals on a virtualized receiver and the ceilings of the cull (checked by looking and
-with lowered limits, in the commits that made them), MSAA.
+`ClusterBuilder_test` (the hierarchy: sizes, error monotone along the DAG, crack-free cuts, seams, determinism, sheets,
+loose pieces, petals and round lids keeping their area, a panel and a terrain tile not held back by their borders, cache
+round trip, the cache's size limit) and `python/tests/test_virtualized_geometry.py` (the pass through the renderer:
+level 0 against the standard picture, a cut within a stated tolerance, instanced spans, moving instances, hiding, front,
+back and double sided meshes at once with mirrored instances and with no shared vertices against the standard G-buffer,
+the size of each cull mode's list, one colour a triangle in the triangle view, the clusters behind a wall not drawn, and
+the standard G-buffer on every frame while that wall jumps in and out of the way and the camera cuts, a mesh edited
+every frame and one that settles, a draw range, the cache, the shadows of small boxes on a ground with some relief
+against the standard picture's: a lifted ray origin has them thin, an uncorrected one blotched; a road laid 5 cm over a
+terrain, both cut, which has no black patches: an origin on the pixel's own mesh's triangles has some hundred; the same
+road light over a near-black terrain, which keeps its colour where the terrain's cut shows: some four thousand dark road
+pixels when the face met is lit but not drawn; occlusion culling on, with the clusters drawn and the picture the same as
+without it; and a grid lying on a virtualized ground, with the clusters drawn and the grid shown). Not covered by a
+test: decals on a virtualized receiver and the ceilings of the cull (checked by looking and with lowered limits, in the
+commits that made them), MSAA.

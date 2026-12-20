@@ -1632,6 +1632,41 @@ def test_ray_shadow_lod_knobs_drop_and_restore_the_shadow(vk_renderer):
     assert probe.shadowed()
 
 
+def test_noise_in_a_metalness_map_traces_no_reflections(vk_renderer):
+    """glTF's usual material is metalness 1 times a map, and a JPEG's "not metal" is a few
+    255ths, not 0. A rough floor of that is no metal: no reflection ray leaves it. A rough
+    metal's is traced at every roughness."""
+    r = vk_renderer
+    skip_without_ray_tracing(r)
+    cam = tp.PerspectiveCamera(50, W / H, 0.1, 100)
+    cam.position.set(0.0, 3.0, 0.1)
+    cam.look_at(0.0, 0.0, 0.0)                           # the floor fills the picture
+
+    def reflections(value):
+        scene = tp.Scene()
+        scene.background = 0x8090a0
+        scene.add(tp.HemisphereLight(0xffffff, 0x404040, 1.0))
+        mat = tp.MeshStandardMaterial()
+        mat.color = 0x808080
+        mat.roughness = mat.metalness = 1.0
+        mat.metalness_map = tp.data_texture(np.full((4, 4, 4), (0, 255, value, 255), np.uint8), srgb=False)
+        floor = tp.Mesh(tp.PlaneGeometry(20, 20), mat)
+        floor.rotation.x = -np.pi / 2
+        scene.add(floor)
+        for _ in range(8):                               # the counts are those of a frame or two ago
+            r.render(scene, cam)
+        assert r.frame_timings["rays_total"] > 0
+        return r.frame_timings["rays_reflections"] / (W * H)
+
+    r.count_rays = True
+    try:
+        rays = {value: reflections(value) for value in (0, 3, 255)}
+    finally:
+        r.count_rays = False
+    assert rays[0] == 0 and rays[3] == 0, rays
+    assert rays[255] > 0.4, rays                         # every other pixel where the history holds the rest
+
+
 def test_half_res_fog_march_lights_the_haze_as_the_full_res_one(vk_renderer):
     """fog_march_half_res changes the cost of the sun's glow in the haze, not its
     brightness: in thin haze under a low sun ahead, the sky, distant land, the sea
