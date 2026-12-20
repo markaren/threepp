@@ -145,7 +145,7 @@ namespace threepp::ui {
         [[nodiscard]] bool holdsPointer() const { return buttons_ != 0; }
         // True while something that takes text has the keyboard, a menu is open or a
         // dialog is up: the keys are not the scene's then.
-        [[nodiscard]] bool wantsKeyboard() const;
+        [[nodiscard]] bool wantsKeyboard() const override;
 
         [[nodiscard]] Element* focused() const { return focused_.lock().get(); }
         void focus(Element* element, bool byKeyboard = false);

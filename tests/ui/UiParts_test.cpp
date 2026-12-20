@@ -14,6 +14,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <functional>
 #include <limits>
 #include <map>
@@ -831,6 +832,63 @@ TEST_CASE("a slider stops at its last whole step, and its keys go the way it lie
     doc.update(1.f);
     CHECK(reversed.value() == 4.f);
     CHECK(thumb() > before);
+}
+
+TEST_CASE("a logarithmic slider gives each tenfold the same length") {
+
+    ui::Document doc(400, 300);
+    auto& panel = doc.add<ui::Panel>();
+    float density = 0.01f, fromZero = 0.5f;
+    auto& tenfolds = panel.slider("Density", density, 0.001f, 1.f).setLogarithmic();
+    auto& zero = panel.slider("Haze", fromZero, 0.f, 1.f).setLogarithmic();
+    settle(doc);
+    doc.update(1.f);// the thumb takes its time
+    const auto share = [](ui::Slider& s) {
+        const auto box = s.bounds(), thumb = s.children()[1]->bounds();
+        return (thumb.x - box.x) / (box.w - thumb.w);
+    };
+    CHECK(share(tenfolds) == Approx(1.f / 3.f).margin(0.01));
+
+    click(doc, tenfolds);
+    CHECK(density == Approx(std::sqrt(0.001f)).margin(0.0005));
+
+    // From 0 the scale begins at a thousandth of the range, and the left end is 0 itself.
+    click(doc, Vector2{zero.bounds().x + 1.f, zero.bounds().center().y});
+    CHECK(fromZero == 0.f);
+    zero.focus();
+    press(doc, Key::RIGHT);
+    CHECK(fromZero > 0.f);
+    CHECK(fromZero < 0.01f);
+}
+
+TEST_CASE("a slider for an int, or through a binding, writes whole steps") {
+
+    ui::Document doc(400, 300);
+    auto& panel = doc.add<ui::Panel>();
+    int count = 3;
+    unsigned segments = 4;
+    auto& whole = panel.slider("Count", count, 0, 10);
+    auto& bound = panel.slider("Segments", {[&] { return static_cast<float>(segments); },
+                                            [&](float v) { segments = static_cast<unsigned>(v); }},
+                               1.f, 64.f, 1.f);
+    settle(doc);
+    auto& number = *whole.parent()->children()[1];
+    CHECK(number.text() == "3");
+
+    click(doc, whole);
+    CHECK(count == 5);
+    whole.focus();
+    press(doc, Key::RIGHT);
+    CHECK(count == 6);
+    count = 9;
+    settle(doc);
+    CHECK(whole.value() == 9.f);
+
+    click(doc, bound);
+    CHECK((segments == 32 || segments == 33));
+    segments = 7;
+    settle(doc);
+    CHECK(bound.value() == 7.f);
 }
 
 TEST_CASE("numbers are written and read with a point, whatever the locale") {
@@ -2091,6 +2149,110 @@ TEST_CASE("near its border a panel is next to another, and over one that floats 
     CHECK_FALSE(d.seen(c));
 }
 
+TEST_CASE("a panel with a title on the root moves by it and folds by its arrow, unless told not to") {
+
+    ui::Document doc(900, 600);
+    auto& floating = doc.add<ui::Panel>("Floating");
+    floating.label("text");
+    auto& still = doc.add<ui::Panel>("Still");
+    still.setMovable(false).setCollapsible(false);
+    still.setStyle("left: 400px");
+    still.label("text");
+    auto& bare = doc.add<ui::Panel>();
+    bare.setStyle("top: 300px");
+    bare.label("no title");
+    settle(doc);
+    CHECK(floating.movable());
+    CHECK(floating.collapsible());
+    CHECK(floating.hasClass("ui-foldable"));
+    CHECK_FALSE(still.movable());
+    CHECK_FALSE(still.collapsible());
+    CHECK_FALSE(still.hasClass("ui-foldable"));
+    CHECK_FALSE(bare.movable());
+    CHECK_FALSE(bare.collapsible());
+
+    // The arrow folds it and unfolds it; a double click on it is the two clicks.
+    const auto title = floating.title().bounds();
+    const Vector2 arrow{title.x + 12, title.center().y};
+    click(doc, arrow);
+    settle(doc);
+    CHECK(floating.collapsed());
+    CHECK(floating.bounds().h == Approx(title.h + 2).margin(1));
+    click(doc, arrow);
+    settle(doc);
+    CHECK_FALSE(floating.collapsed());
+
+    // Past the arrow, the title moves it.
+    const auto before = floating.bounds();
+    doc.pointerMove({title.x + 100, title.center().y});
+    doc.pointerDown();
+    doc.pointerMove({title.x + 150, title.center().y + 20});
+    doc.pointerUp();
+    settle(doc);
+    CHECK(floating.bounds().x == Approx(before.x + 50).margin(0.01));
+    CHECK(floating.bounds().y == Approx(before.y + 20).margin(0.01));
+
+    // Told not to, it stays where it is and as it is.
+    const auto fixed = still.bounds();
+    const Vector2 on{still.title().bounds().x + 100, still.title().bounds().center().y};
+    click(doc, on);
+    click(doc, on);
+    doc.pointerMove(on);
+    doc.pointerDown();
+    doc.pointerMove({on.x + 50, on.y + 20});
+    doc.pointerUp();
+    settle(doc);
+    CHECK_FALSE(still.collapsed());
+    CHECK(still.bounds().x == fixed.x);
+    CHECK(still.bounds().y == fixed.y);
+
+    // In a dock it is the dock's, and has no arrow.
+    ui::Document docked(900, 600);
+    auto& dock = docked.add<ui::Dock>();
+    auto& inside = dock.addPanel("Docked");
+    settle(docked);
+    CHECK_FALSE(inside.hasClass("ui-foldable"));
+}
+
+TEST_CASE("a panel put against the right edge stays against it when moved, and a shaky click moves nothing") {
+
+    ui::Document doc(900, 600);
+    auto& panel = doc.add<ui::Panel>("Right");
+    panel.setStyle("left: auto; right: 0; top: 0; width: 280px");
+    panel.label("text");
+    settle(doc);
+    CHECK(panel.bounds().right() == Approx(900).margin(0.5));
+
+    // A click on the title that shook a pixel or two.
+    const auto title = panel.title().bounds();
+    const Vector2 on{title.x + 100, title.center().y};
+    doc.pointerMove(on);
+    doc.pointerDown();
+    doc.pointerMove({on.x + 2, on.y + 1});
+    doc.pointerUp();
+    settle(doc);
+    CHECK(panel.ownStyle("left") == "auto");
+    CHECK(panel.bounds().right() == Approx(900).margin(0.5));
+
+    // Moved 50 to the left and 30 down, then the window is made wider: it keeps its distance from the right edge.
+    doc.pointerMove(on);
+    doc.pointerDown();
+    doc.pointerMove({on.x - 50, on.y + 30});
+    doc.pointerUp();
+    settle(doc);
+    CHECK(panel.bounds().right() == Approx(850).margin(0.5));
+    CHECK(panel.bounds().y == Approx(30).margin(0.5));
+    doc.setSize(1200, 700);
+    settle(doc);
+    CHECK(panel.bounds().right() == Approx(1150).margin(0.5));
+    CHECK(panel.bounds().y == Approx(30).margin(0.5));
+
+    // Made narrower than where it is, it comes along with the edge.
+    doc.setSize(500, 700);
+    settle(doc);
+    CHECK(panel.bounds().right() == Approx(450).margin(0.5));
+}
+
 TEST_CASE("a double click in a panel that has a tab does not fold it") {
 
     Desk d;
@@ -2643,4 +2805,310 @@ TEST_CASE("a table of very many rows makes those that are seen") {
     table.clearColumns();
     settle(doc);
     CHECK(table.columnCount() == 0);
+}
+
+// ---- File dialog ---------------------------------------------------------------------------
+
+namespace {
+
+    // A folder of its own in the temporary one, gone again at the end.
+    struct Files {
+        std::filesystem::path root;
+
+        Files() {
+            root = std::filesystem::temp_directory_path() / ("threepp_file_dialog_" + std::to_string(std::random_device{}()));
+            std::filesystem::create_directories(root / "models");
+            std::filesystem::create_directories(root / "textures");
+            std::filesystem::create_directories(root / ".git");
+            for (const auto& name : {"scene 2.json", "scene 10.json", "notes.txt", ".hidden.json"}) write(root / name);
+            write(root / std::filesystem::path(u8"sm\u00f8rbr\u00f8d.json"));
+            write(root / "models" / "car.json");
+        }
+
+        ~Files() {
+            std::error_code ignored;
+            std::filesystem::remove_all(root, ignored);
+        }
+
+        static void write(const std::filesystem::path& file) { std::ofstream(file) << "{}"; }
+    };
+
+    std::vector<std::string> names(const std::vector<ui::FileDialog::Entry>& entries) {
+        std::vector<std::string> out;
+        for (const auto& e : entries) out.push_back(ui::FileDialog::utf8(e.name));
+        return out;
+    }
+
+    void doubleClick(ui::Document& doc, const ui::Element& element) {
+        doc.pointerMove(element.bounds().center());
+        for (int i = 0; i < 2; ++i) {
+            doc.pointerDown();
+            doc.pointerUp();
+        }
+        settle(doc);
+    }
+
+    template<class T>
+    T* firstOf(ui::Element& in) {
+        if (auto* found = dynamic_cast<T*>(&in)) return found;
+        for (const auto& c : in.children()) {
+            if (auto* found = firstOf<T>(*c)) return found;
+        }
+        return nullptr;
+    }
+
+}// namespace
+
+TEST_CASE("a folder is listed with its folders first, then the files of the kind asked for, in the order of their names") {
+
+    const Files files;
+    const std::string smor = ui::FileDialog::utf8(std::filesystem::path(u8"sm\u00f8rbr\u00f8d.json"));
+    std::error_code error;
+    CHECK(names(ui::FileDialog::list(files.root, {".json"}, false, error)) ==
+          std::vector<std::string>{"models", "textures", "scene 2.json", "scene 10.json", smor});
+    CHECK_FALSE(error);
+    CHECK(names(ui::FileDialog::list(files.root, {}, true, error)) ==
+          std::vector<std::string>{".git", "models", "textures", ".hidden.json", "notes.txt", "scene 2.json", "scene 10.json", smor});
+    CHECK(ui::FileDialog::fromUtf8(smor) == std::filesystem::path(u8"sm\u00f8rbr\u00f8d.json"));
+
+    CHECK(ui::FileDialog::list(files.root / "not here", {}, false, error).empty());
+    CHECK(error);
+}
+
+TEST_CASE("a file dialog goes into a folder and back, and opens a file chosen or named") {
+
+    const Files files;
+    ui::Document doc(1000, 700);
+    std::filesystem::path got;
+    auto& dialog = ui::FileDialog::open(doc, "Open", {.folder = files.root, .extensions = {".json"}},
+                                        [&](const std::filesystem::path& file) { got = file; });
+    settle(doc);
+    CHECK(std::filesystem::equivalent(dialog.folder(), files.root));
+    REQUIRE(dialog.entries().size() == 5);
+
+    // A double click goes into a folder; Backspace comes back to it, chosen.
+    REQUIRE(dialog.table().row(0));
+    doubleClick(doc, *dialog.table().row(0));
+    CHECK(dialog.folder().filename() == "models");
+    CHECK(names(dialog.entries()) == std::vector<std::string>{"car.json"});
+    press(doc, Key::BACKSPACE);
+    CHECK(std::filesystem::equivalent(dialog.folder(), files.root));
+    CHECK(dialog.table().selected() == std::optional<size_t>{0});
+
+    // The folders of the path are buttons to go back to.
+    doubleClick(doc, *dialog.table().row(1));
+    CHECK(dialog.folder().filename() == "textures");
+    ui::Element* back = nullptr;
+    for (const auto& c : dialog.body().children()[0]->children()) {// the path
+        if (c->text() == ui::FileDialog::utf8(files.root.filename())) back = c.get();
+    }
+    REQUIRE(back);
+    click(doc, *back);
+    CHECK(std::filesystem::equivalent(dialog.folder(), files.root));
+
+    // A file chosen goes into the name, and a name without its extension is found.
+    click(doc, *dialog.table().row(3));
+    CHECK(dialog.nameField().text() == "scene 10.json");
+    click(doc, dialog.nameField());
+    press(doc, Key::A, ui::InputEvent::Control);
+    type(doc, "scene 2");
+    press(doc, Key::ENTER);
+    CHECK(got.filename() == "scene 2.json");
+    CHECK(std::filesystem::equivalent(got.parent_path(), files.root));
+    CHECK(doc.dialog() == nullptr);
+
+    // The next one begins where this one was left.
+    auto& next = ui::FileDialog::open(doc, "Open", {}, {});
+    CHECK(std::filesystem::equivalent(next.folder(), files.root));
+    next.close();
+}
+
+TEST_CASE("a file dialog saves with the extension, and asks before it replaces a file") {
+
+    const Files files;
+    ui::Document doc(1000, 700);
+    std::filesystem::path got;
+    const auto chosen = [&](const std::filesystem::path& file) { got = file; };
+    const ui::FileDialog::Options options{.mode = ui::FileDialog::Mode::Save, .folder = files.root, .extensions = {"JSON"}, .name = "new"};
+
+    ui::FileDialog::open(doc, "Save", options, chosen);
+    settle(doc);
+    click(doc, *firstOf<ui::TextField>(*doc.dialog()));
+    press(doc, Key::ENTER);
+    CHECK(got.filename() == "new.json");
+    CHECK(doc.dialog() == nullptr);
+
+    got.clear();
+    auto& dialog = ui::FileDialog::open(doc, "Save", options, chosen);
+    settle(doc);
+    click(doc, dialog.nameField());
+    press(doc, Key::A, ui::InputEvent::Control);
+    type(doc, "scene 2");
+    press(doc, Key::ENTER);
+    // Another dialog asks; Escape leaves the first one as it was.
+    REQUIRE(doc.dialog());
+    CHECK(doc.dialog() != &dialog);
+    CHECK(got.empty());
+    press(doc, Key::ESCAPE);
+    CHECK(doc.dialog() == &dialog);
+    click(doc, dialog.nameField());
+    press(doc, Key::ENTER);
+    REQUIRE(doc.dialog() != &dialog);
+    press(doc, Key::ENTER);// Replace
+    CHECK(got.filename() == "scene 2.json");
+    CHECK(doc.dialog() == nullptr);
+}
+
+TEST_CASE("a file dialog shows every file when asked, and says when a folder cannot be read") {
+
+    const Files files;
+    ui::Document doc(1000, 700);
+    auto& dialog = ui::FileDialog::open(doc, "Open", {.folder = files.root, .extensions = {".json"}}, {});
+    settle(doc);
+    CHECK(dialog.entries().size() == 5);
+    auto* filter = firstOf<ui::Select>(*dialog.body().children()[3]);// beside the name
+    REQUIRE(filter);
+    click(doc, *filter);
+    click(doc, item(doc, "All files"));
+    CHECK(dialog.entries().size() == 6);
+
+    dialog.show(files.root / "not here");
+    settle(doc);
+    CHECK(dialog.entries().empty());
+    const auto* note = dynamic_cast<ui::Label*>(dialog.body().children()[2].get());
+    REQUIRE(note);
+    CHECK(note->visible());
+    CHECK(note->text().find("cannot be read") != std::string::npos);
+}
+
+// ---- What ImGui did with its format strings and its capture ---------------------------------
+
+TEST_CASE("a key held is not the program's while a field has the keyboard, and comes back after") {
+
+    Window window;
+    ui::Document doc(window);
+    auto& panel = doc.add<ui::Panel>("Panel");
+    std::string name;
+    auto& field = panel.textField("Name", name);
+    int mods = -1;
+    panel.on(ui::InputEvent::Type::PointerDown, [&](ui::InputEvent& e) { mods = e.mods; });
+    settle(doc);
+
+    window.press(Key::W);
+    CHECK(window.isKeyDown(Key::W));
+    field.focus();
+    REQUIRE(doc.wantsKeyboard());
+    CHECK_FALSE(window.isKeyDown(Key::W));
+    CHECK(window.isKeyHeld(Key::W));
+
+    // The interface itself still knows what is held: Shift with a press.
+    window.press(Key::LEFT_SHIFT);
+    const auto at = panel.title().bounds().center();
+    window.move(at.x, at.y);
+    window.down(at.x, at.y);
+    window.up(at.x, at.y);
+    CHECK((mods & ui::InputEvent::Shift) != 0);
+    window.release(Key::LEFT_SHIFT);
+
+    // Never stuck: the keyboard back, the key that is still held is down again.
+    doc.focus(nullptr);
+    CHECK_FALSE(doc.wantsKeyboard());
+    CHECK(window.isKeyDown(Key::W));
+    window.release(Key::W);
+    CHECK_FALSE(window.isKeyDown(Key::W));
+}
+
+TEST_CASE("a text that is cut short shows all of itself when the pointer rests on it") {
+
+    ui::Document doc(400, 300);
+    auto& panel = doc.add<ui::Panel>("Panel");
+    float a = 1.f, b = 2.f;
+    const std::string longName = "A name far too long for its column";
+    auto& cut = panel.slider(longName, a, 0.f, 10.f);
+    auto& whole = panel.slider("Short", b, 0.f, 10.f);
+    settle(doc);
+    const auto& cutName = *cut.parent()->parent()->children()[0];
+    const auto& wholeName = *whole.parent()->parent()->children()[0];
+    CHECK(cutName.cut());
+    CHECK_FALSE(wholeName.cut());
+
+    const auto tooltip = [&]() -> std::string {
+        for (const auto& c : doc.root().children()) {
+            if (c->type() == "tooltip") return c->text();
+        }
+        return {};
+    };
+    doc.pointerMove(cutName.bounds().center());
+    doc.update(0.3f);
+    CHECK(tooltip().empty());// not before it has rested
+    doc.update(0.3f);
+    CHECK(tooltip() == longName);
+
+    doc.pointerMove(wholeName.bounds().center());
+    doc.update(1.f);
+    CHECK(tooltip().empty());
+}
+
+TEST_CASE("the number of a slider reads as it is formatted, and is a number to type in") {
+
+    CHECK(ui::format(3.14159, "%.2f rad") == "3.14 rad");
+    CHECK(ui::format(1.5, "%+.1f V") == "+1.5 V");
+    CHECK(ui::format(-1.5, "%+.1f V") == "-1.5 V");
+    CHECK(ui::format(42.4, "%d%%") == "42%");
+    CHECK(ui::format(2.0, "x%g") == "x2");
+    CHECK(ui::format(5.0, "%s and 100%%") == "%s and 100%");
+
+    ui::Document doc(400, 300);
+    auto& panel = doc.add<ui::Panel>();
+    float speed = 7.f;
+    int level = 0;
+    auto& slider = panel.slider("Speed", speed, 0.f, 20.f).setFormat("%.1f m/s");
+    auto& hold = panel.slider("Hold level", level, 0, 3).setFormat([](double v) { return v == 0.0 ? std::string("by distance") : ui::format(v, 0); });
+    settle(doc);
+    auto& number = dynamic_cast<ui::NumberField&>(*slider.parent()->children()[1]);
+    const auto& holdNumber = *hold.parent()->children()[1];
+    CHECK(number.text() == "7.0 m/s");
+    CHECK(holdNumber.text() == "by distance");
+    CHECK(number.bounds().w > 58.f);// room for the unit
+    CHECK(number.bounds().right() <= panel.bounds().right());
+
+    // Typed in, it is the number alone, and what is typed with its unit after it is read.
+    click(doc, number);
+    CHECK(number.text() == "7.00");
+    press(doc, Key::A, ui::InputEvent::Control);
+    type(doc, "2.5 m/s");
+    press(doc, Key::ENTER);
+    CHECK(speed == 2.5f);
+    doc.focus(nullptr);
+    settle(doc);
+    CHECK(number.text() == "2.5 m/s");
+
+    level = 2;
+    settle(doc);
+    CHECK(holdNumber.text() == "2");
+}
+
+TEST_CASE("a progress bar with words on it is tall enough for them") {
+
+    ui::Document doc(400, 300);
+    auto& panel = doc.add<ui::Panel>();
+    float u = 0.5f;
+    auto bar = std::make_shared<ui::Progress>();
+    bar->bind([&] { return u; }).bindText([&] { return ui::format(u * 10.0, "%+.1f V"); });
+    panel.row("Voltage", bar);
+    auto plain = std::make_shared<ui::Progress>(0.3f);
+    panel.row("Plain", plain);
+    settle(doc);
+
+    CHECK(bar->text() == "+5.0 V");
+    const auto& words = *bar->children()[1];
+    CHECK(words.visible());
+    CHECK(words.text() == "+5.0 V");
+    CHECK(bar->bounds().h >= 18.f);
+    CHECK(words.bounds().center().x == Approx(bar->bounds().center().x).margin(1));
+    CHECK(plain->bounds().h == Approx(6.f));
+
+    u = 0.2f;
+    settle(doc);
+    CHECK(words.text() == "+2.0 V");
 }

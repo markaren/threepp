@@ -1124,15 +1124,15 @@ TEST_CASE("tabs, sections and panels fold") {
     panel.label("text");
     doc.update(0.f);
     const auto before = panel.bounds();
-    doc.pointerMove({before.x + 20, before.y + 10});
+    doc.pointerMove({before.x + 60, before.y + 10});// past the arrow
     doc.pointerDown();
-    doc.pointerMove({before.x + 70, before.y + 40});
+    doc.pointerMove({before.x + 110, before.y + 40});
     doc.pointerUp();
     doc.update(0.f);
     CHECK(panel.bounds().x == Approx(before.x + 50).margin(0.01));
     CHECK(panel.bounds().y == Approx(before.y + 30).margin(0.01));
     CHECK(panel.bounds().w == Approx(before.w));
-    const Vector2 title{panel.bounds().x + 20, panel.bounds().y + 10};
+    const Vector2 title{panel.bounds().x + 60, panel.bounds().y + 10};
     doc.update(1.f);
     click(doc, title);
     click(doc, title);
@@ -1675,7 +1675,9 @@ TEST_CASE("the canvas's listeners hear only what is not the interface's") {
         window.type(U'w');
         CHECK(keys == 0);
         CHECK(field.text() == "w");
-        CHECK(window.isKeyDown(Key::W));
+        // Typed in a field, it is not the program's W either.
+        CHECK_FALSE(window.isKeyDown(Key::W));
+        CHECK(window.isKeyHeld(Key::W));
         window.release(Key::W);
         CHECK(releases == 1);
 

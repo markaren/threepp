@@ -876,6 +876,8 @@ slider > .ui-thumb {
 
 progress { height: 6px; border-radius: 3px; background: var(--control-hover); overflow: hidden }
 progress > .ui-fill { height: 100%; background: var(--accent) }
+progress.ui-labelled { height: 18px; border-radius: 4px }
+progress > .ui-text { position: absolute; left: 0; right: 0; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; font-size: 0.85em; white-space: nowrap }
 
 input {
     height: 28px; padding: 4px 8px; min-width: 40px; border-radius: var(--radius);
@@ -967,6 +969,18 @@ panel {
 }
 panel > .ui-title { display: flex; align-items: center; gap: 8px; padding: 8px 12px; min-height: 36px; font-weight: bold; white-space: nowrap; flex-shrink: 0 }
 panel.ui-movable > .ui-title { cursor: move }
+panel.ui-foldable > .ui-title { padding-left: 26px }
+panel.ui-file-dialog { width: 680px }
+panel.ui-file-dialog > .ui-body { gap: 8px }
+panel.ui-file-dialog table { height: 320px; flex: none; border: 1px solid var(--line); border-radius: 6px }
+.ui-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; flex-shrink: 0 }
+.ui-crumbs > button { padding: 3px 7px }
+.ui-crumbs > button.ui-here { font-weight: bold }
+.ui-crumbs > select.ui-drive { width: 64px; margin-right: 4px }
+.ui-name-row { display: flex; align-items: center; gap: 8px; flex-shrink: 0 }
+.ui-name-row > input { flex: 1 1 auto; min-width: 0 }
+.ui-name-row > select { width: 150px; flex-shrink: 0 }
+table > entry > cell > img.ui-icon { width: 16px; height: 16px; flex-shrink: 0; opacity: 0.8 }
 root > panel { position: absolute; left: 16px; top: 16px; width: 300px; max-height: 92% }
 panel > .ui-body { flex: 1 1 auto; min-height: 0; padding: 4px 12px 12px 12px; gap: 6px; overflow: auto }
 grip { position: absolute; z-index: 20; pointer-events: all; cursor: ew-resize }

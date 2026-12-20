@@ -20,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace threepp::ui {
@@ -99,6 +100,13 @@ namespace threepp::ui {
         void setRange(float min, float max, float step = 0.f);
         Slider& bind(float& variable) { return bind(Binding(variable)); }
         Slider& bind(Binding<float> value);
+        // Equal steps along it are equal factors of the value: for what spans several
+        // orders of magnitude, as an exposure does. A range from 0 begins at a thousandth of it.
+        Slider& setLogarithmic(bool logarithmic = true);
+        [[nodiscard]] bool logarithmic() const { return logarithmic_; }
+        // How the number beside it reads, as NumberField::setFormat: "%.1f m/s".
+        Slider& setFormat(std::string printfFormat);
+        Slider& setFormat(std::function<std::string(double)> format);
         Slider& onChange(std::function<void(float)> handler);
         // As if the user had: snaps to the step, writes the variable, tells the handlers.
         void choose(float value);
@@ -111,12 +119,17 @@ namespace threepp::ui {
         friend class Fields;// which puts a number next to it
 
         float min_, max_, step_, value_;
+        bool logarithmic_{false};
         Binding<float> bound_;
         Element* fill_;
         Element* thumb_;
+        std::function<std::string(double)> format_;
         std::function<void()> ranged_;// tells that number
 
         void show();
+        // Where along it a value is, 0 to 1, and the other way round.
+        [[nodiscard]] float shareOf(float value) const;
+        [[nodiscard]] float valueAt(float share) const;
         void follow(float value);// shows it, in the range or not
         void put(float value, bool begins);
         // Goes to the place nearest to `value`, and tells. It begins an edit, unless it is
@@ -176,7 +189,13 @@ namespace threepp::ui {
         NumberField& bind(int& variable);
         NumberField& bind(Binding<double> value);
         NumberField& onChange(std::function<void(double)> handler);
+        // How it reads while it is not typed in: as printf writes it, "%.1f m/s" or "%d %%",
+        // or by a function of your own, which may give a word ("off" for 0). Typed in, it
+        // is the number alone, and a number typed with its unit after it is read.
+        NumberField& setFormat(std::string printfFormat);
+        NumberField& setFormat(std::function<std::string(double)> format);
 
+        Size measure(float maxWidth) override;
         void handle(InputEvent& event) override;
         void update(float dt) override;
 
@@ -185,6 +204,9 @@ namespace threepp::ui {
 
     private:
         friend class Fields;
+
+        std::function<std::string(double)> format_;
+        std::vector<std::string> fits_;// beside a slider: the texts it is wide enough for
 
         double value_, step_;
         double min_{-std::numeric_limits<double>::infinity()}, max_{std::numeric_limits<double>::infinity()};
@@ -292,13 +314,20 @@ namespace threepp::ui {
         void setValue(float value);
         // Shown, never written.
         Progress& bind(std::function<float()> value);
+        // Words on the bar, which is then tall enough for them: "+3.2 V", "42 %". Empty:
+        // the thin bar again.
+        Element& setText(std::string text) override;
+        // Asked every frame, as the value is.
+        Progress& bindText(std::function<std::string()> text);
         void clear() override {}// its parts stay
         void update(float dt) override;
 
     private:
         float value_{-1.f};
         std::function<float()> source_;
+        std::function<std::string()> words_;
         Element* fill_;
+        Element* label_;
     };
 
     // A picture: a texture, or an SVG. It has the picture's size unless the style
@@ -403,6 +432,10 @@ namespace threepp::ui {
 
         Slider& slider(const std::string& name, float& variable, float min, float max, float step = 0.f);
         Slider& slider(const std::string& name, float value, float min, float max, std::function<void(float)> onChange, float step = 0.f);
+        // Whole numbers.
+        Slider& slider(const std::string& name, int& variable, int min, int max);
+        // What `value` reads and writes: a member through its setter, say.
+        Slider& slider(const std::string& name, Binding<float> value, float min, float max, float step = 0.f);
         NumberField& number(const std::string& name, float& variable, double step = 0.1);
         NumberField& number(const std::string& name, int& variable);
         // X, Y and Z next to each other.
@@ -438,7 +471,8 @@ namespace threepp::ui {
     };
 
     // A box with a title. On the root it floats at the top left until the style
-    // says otherwise.
+    // says otherwise, and with a title it is then moved by it and folded, as a
+    // window would be: setMovable(false) and setCollapsible(false) keep it still.
     class Panel: public Fields {
 
         friend class Dock;
@@ -451,12 +485,16 @@ namespace threepp::ui {
         Panel& setMovable(bool movable = true);
         // Pulled larger and smaller by its left, right and lower edge.
         Panel& setResizable(bool resizable = true);
-        // Folded by a double click on its title.
+        // Folded by a double click on its title, and on the root also by the arrow in it.
         Panel& setCollapsible(bool collapsible = true);
         void setCollapsed(bool collapsed);
         [[nodiscard]] bool collapsed() const { return collapsed_; }
+        // What it is now: as it was told, or as it floats.
+        [[nodiscard]] bool movable() const;
+        [[nodiscard]] bool collapsible() const;
 
         void update(float dt) override;
+        void paint(Painter& painter, const Rect& content) override;
 
         [[nodiscard]] Element& body() override { return *body_; }
         [[nodiscard]] Element& title() { return *title_; }
@@ -465,12 +503,20 @@ namespace threepp::ui {
     private:
         Element* title_;
         Element* body_;
-        bool movable_{false}, collapsible_{false}, collapsed_{false}, moving_{false};
+        std::optional<bool> movable_, collapsible_;// unset: as it floats
+        bool collapsed_{false}, moving_{false}, dragged_{false};
+        Vector2 pressed_;
         Vector2 grab_;
         std::vector<std::shared_ptr<Element>> grips_;
         std::vector<Declaration> folded_;// the sizes it had, for when it unfolds
 
         [[nodiscard]] bool onTitle(const Vector2& point) const;
+        // On the root with a title to hold it by.
+        [[nodiscard]] bool floats() const;
+        [[nodiscard]] bool hasArrow() const;
+        // Put against the right or the lower edge, by `left: auto` or `top: auto`.
+        [[nodiscard]] bool fromRight() const;
+        [[nodiscard]] bool fromBottom() const;
     };
 
     class Section: public Fields {
@@ -517,6 +563,9 @@ namespace threepp::ui {
 
     // A number with that many decimals; below 0, as many as it needs, up to 6.
     [[nodiscard]] std::string format(double value, int decimals = -1);
+    // As printf writes it with one %f, %d or %g in it ("%.1f m/s", "%+.2f V", "%d %%"), and
+    // with a point whatever the locale.
+    [[nodiscard]] std::string format(double value, std::string_view printfFormat);
 
 }// namespace threepp::ui
 

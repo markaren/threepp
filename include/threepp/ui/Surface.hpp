@@ -90,6 +90,7 @@ namespace threepp::ui {
         void onMouseLost() override;
         bool onKey(const KeyEvent& event, bool down) override;
         bool onText(char32_t character) override;
+        [[nodiscard]] bool wantsKeyboard() const override { return document_.wantsKeyboard(); }
     };
 
 }// namespace threepp::ui

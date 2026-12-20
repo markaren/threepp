@@ -227,6 +227,8 @@ private:
 
 // ---- Table -----------------------------------------------------------------------------------
 
+int Table::compareText(std::string_view a, std::string_view b) { return compare(a, b); }
+
 Table::Table(): List("table", 0, {}) {
     setFocusable(true);
     auto head = std::make_shared<Element>("head");

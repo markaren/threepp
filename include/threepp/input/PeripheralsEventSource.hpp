@@ -44,9 +44,12 @@ namespace threepp {
         void removeKeyListener(int id);
 
         // Polling: is the key currently held? For continuous input (e.g. WASD), query
-        // this per-frame instead of tracking press/release yourself. Reflects physical
-        // key state even while IOCapture suppresses event dispatch (so it never sticks).
+        // this per-frame instead of tracking press/release yourself. False while an input
+        // layer has the keyboard (text typed in a panel is not the scene's), and again what
+        // the key is once it lets go of it, so it never sticks.
         [[nodiscard]] bool isKeyDown(Key key) const;
+        // Held, whoever has the keyboard: for an input layer itself.
+        [[nodiscard]] bool isKeyHeld(Key key) const;
 
         void addMouseListener(MouseListener& listener);
 

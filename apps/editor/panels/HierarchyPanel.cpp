@@ -62,6 +62,8 @@ void EditorApp::buildHierarchy() {
 
     hierarchyPanel_ = &native_->add<ui::Panel>("Hierarchy");
     hierarchyPanel_->setId("hierarchy");
+    // The editor's layout puts it where it goes: it is not a window of its own.
+    hierarchyPanel_->setMovable(false).setCollapsible(false);
     hierarchyTree_ = &hierarchyPanel_->body().add<ui::Tree>();
     auto& tree = *hierarchyTree_;
     tree.setIndent(kIndent);

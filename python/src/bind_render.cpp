@@ -745,7 +745,7 @@ namespace threepp_py {
                 .def("is_key_down", [](const Canvas& c, const std::string& key) { return c.isKeyDown(keyFromName(key)); },
                      py::arg("key"),
                      "Poll whether a key is currently held — e.g. 'W','A','S','D','SPACE','UP','LEFT'. "
-                     "Query per-frame for continuous controls (WASD driving); never sticks.")
+                     "Query per-frame for continuous controls (WASD driving). False while a tp.ui field, menu or dialog has the keyboard; never sticks.")
                 // ---- input events --------------------------------------------
                 // Callbacks run inside animate/animate_once, which the Vulkan renderer's
                 // frame drive calls with the GIL released: each takes it itself, for its

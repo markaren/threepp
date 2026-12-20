@@ -94,6 +94,11 @@ void PeripheralsEventSource::removeKeyListener(int id) {
 }
 
 bool PeripheralsEventSource::isKeyDown(Key key) const {
+    if (!keysDown_.contains(key)) return false;
+    return std::ranges::none_of(layers_, [](const InputLayer* layer) { return layer->wantsKeyboard(); });
+}
+
+bool PeripheralsEventSource::isKeyHeld(Key key) const {
     return keysDown_.contains(key);
 }
 

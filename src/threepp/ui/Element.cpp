@@ -669,6 +669,7 @@ void Element::paintText(Painter& painter, const Rect& box, const Rgba& color) {
     const auto& l = style_.layout;
     const auto& face = font();
     const std::string text = shownText();
+    cut_ = false;
     const auto lines = breakLines(text, face, l.fontSize, l.letterSpacing, l.noWrap ? std::numeric_limits<float>::infinity() : box.w);
     const float lineHeight = l.lineHeight * l.fontSize;
     const float height = static_cast<float>(lines.size()) * lineHeight;
@@ -702,6 +703,7 @@ void Element::paintText(Painter& painter, const Rect& box, const Rgba& color) {
             }
             shortened = std::string(part.substr(0, end)) + "\xE2\x80\xA6";
             part = shortened;
+            cut_ = true;
             width = std::min(width, box.w);
         }
         float x = box.x;

@@ -299,18 +299,24 @@ Dialog::Dialog(std::string title): Panel(std::move(title)) {
     setMovable();
 }
 
+Element& Dialog::foot() {
+    if (!foot_) foot_ = &add<Element>().addClass("ui-foot");
+    return *foot_;
+}
+
+void Dialog::setPrimary(Element& button) {
+    button.addClass("primary");
+    primary_ = button.weak_from_this();
+}
+
 Button& Dialog::action(const std::string& text, std::function<void()> onClick, bool primary) {
 
-    if (!foot_) foot_ = &add<Element>().addClass("ui-foot");
-    auto& button = foot_->add<Button>(text, [this, onClick = std::move(onClick)] {
+    auto& button = foot().add<Button>(text, [this, onClick = std::move(onClick)] {
         const auto keep = shared_from_this();
         close();
         if (onClick) onClick();
     });
-    if (primary) {
-        button.addClass("primary");
-        primary_ = button.weak_from_this();
-    }
+    if (primary) setPrimary(button);
     return button;
 }
 

@@ -449,6 +449,48 @@ def test_panels_share_a_place_and_the_layout_is_kept(tmp_path):
         again.dock(joints, 3)
 
 
+def test_a_file_dialog_opens_and_saves(tmp_path):
+    (tmp_path / "models").mkdir()
+    for name in ("scene 2.json", "scene 10.json", "notes.txt"):
+        (tmp_path / name).write_text("{}")
+    ui = tp.ui.Document(1000, 700)
+    got = []
+
+    dialog = ui.open_file_dialog("Open", got.append, folder=tmp_path, extensions=[".json"])
+    ui.update()
+    assert dialog.names == ["models", "scene 2.json", "scene 10.json"]
+    assert ui.dialog is dialog
+    dialog.name_field.text = "scene 2"
+    dialog.accept()
+    assert len(got) == 1 and got[0].samefile(tmp_path / "scene 2.json") and ui.dialog is None
+
+    dialog = ui.open_file_dialog("Save", got.append, save=True, extensions=[".json"], name="new")
+    assert dialog.folder.samefile(tmp_path)  # where the last one was left
+    dialog.accept()
+    assert got[-1].name == "new.json" and got[-1].parent.samefile(tmp_path)
+
+
+def test_numbers_read_as_formatted_and_bars_carry_words():
+    ui = tp.ui.Document(400, 300)
+    panel = ui.add(tp.ui.Panel())
+    car = Vehicle()
+    slider = panel.slider("Speed", car, "speed", 0, 20, format="%.1f m/s")
+    level = panel.slider("Hold level", 0, min=0, max=3, step=1, format=lambda v: "by distance" if v == 0 else str(int(v)))
+    bar = tp.ui.Progress(0.5, text="+5.0 V")
+    panel.row("Voltage", bar)
+    live = tp.ui.Progress().bind(lambda: car.speed / 20).bind_text(lambda: f"{car.speed:.0f} m/s")
+    panel.row("Live", live)
+    ui.update()
+    ui.update()
+    assert slider.parent.children[1].text == f"{car.speed:.1f} m/s"
+    assert level.parent.children[1].text == "by distance"
+    assert bar.text == "+5.0 V"
+    assert live.text == f"{car.speed:.0f} m/s"
+    car.speed = 12
+    ui.update()
+    assert live.text == "12 m/s" and abs(live.value - 0.6) < 1e-6
+
+
 def test_rendered_over_the_scene(renderer):
     scene = tp.Scene()
     camera = tp.PerspectiveCamera(60, 200 / 150, 0.1, 100)

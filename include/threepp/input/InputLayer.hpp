@@ -23,6 +23,9 @@ namespace threepp {
         virtual bool onKey(const KeyEvent& /*event*/, bool /*down*/) { return false; }
         // A character typed, after the keyboard layout and any dead keys.
         virtual bool onText(char32_t /*character*/) { return false; }
+        // True while the keys are its own, as when a field in it is being typed in: the
+        // event source's isKeyDown() says no key is down then.
+        [[nodiscard]] virtual bool wantsKeyboard() const { return false; }
 
         virtual ~InputLayer() = default;
     };

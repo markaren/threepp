@@ -1004,6 +1004,21 @@ bool Document::drop(const DragData& data) {
 
 // ---- Tooltips --------------------------------------------------------------------------------
 
+namespace {
+
+    // The topmost element at `point` in `e` whose text is cut short, the pointer or not.
+    const Element* cutAt(const Element& e, const Vector2& point) {
+        const auto& children = e.children();
+        for (auto it = children.rbegin(); it != children.rend(); ++it) {
+            if (!(*it)->visible() || !(*it)->bounds().contains(point)) continue;
+            if (const Element* found = cutAt(**it, point)) return found;
+            break;
+        }
+        return e.cut() ? &e : nullptr;
+    }
+
+}// namespace
+
 void Document::updateTooltip(float dt) {
 
     Element* about = nullptr;
@@ -1012,6 +1027,17 @@ void Document::updateTooltip(float dt) {
         if (e && !e->tooltip().empty()) {
             about = e.get();
             break;
+        }
+    }
+    // Without one of its own, a text that is cut short shows all of itself: a name in a
+    // narrow row, the choice in a dropdown.
+    std::string text = about ? about->tooltip() : std::string{};
+    if (!about && !hovered_.empty()) {
+        if (const auto under = hovered_.front().lock()) {
+            if (const Element* cut = cutAt(*under, pointer_)) {
+                about = under.get();
+                text = cut->shownText();
+            }
         }
     }
     // With a menu open, only what is in it has one.
@@ -1027,9 +1053,9 @@ void Document::updateTooltip(float dt) {
         tooltip_ = std::make_shared<Element>("tooltip");
         tooltip_->onTop_ = true;
     }
-    if (shown && tooltip_->text() == about->tooltip()) return;// stays where it came up
+    if (shown && tooltip_->text() == text) return;// stays where it came up
 
-    tooltip_->setText(about->tooltip());
+    tooltip_->setText(text);
     const Size view = size();
     const bool left = pointer_.x < view.w * 0.6f, above = pointer_.y > view.h * 0.75f;
     tooltip_->setStyle("left", left ? px(pointer_.x + 12.f) : "");
@@ -1060,9 +1086,9 @@ Vector2 Document::fromWindow(const Vector2& position) const {
 
 int Document::heldMods(const PeripheralsEventSource& window) {
     int mods = 0;
-    if (window.isKeyDown(Key::LEFT_SHIFT)) mods |= InputEvent::Shift;
-    if (window.isKeyDown(Key::LEFT_CONTROL)) mods |= InputEvent::Control;
-    if (window.isKeyDown(Key::LEFT_ALT)) mods |= InputEvent::Alt;
+    if (window.isKeyHeld(Key::LEFT_SHIFT)) mods |= InputEvent::Shift;
+    if (window.isKeyHeld(Key::LEFT_CONTROL)) mods |= InputEvent::Control;
+    if (window.isKeyHeld(Key::LEFT_ALT)) mods |= InputEvent::Alt;
     return mods;
 }
 

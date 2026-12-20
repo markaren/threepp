@@ -169,6 +169,9 @@ namespace threepp::ui {
         // Shown next to the pointer after it has rested on the element.
         Element& setTooltip(std::string text);
         [[nodiscard]] const std::string& tooltip() const { return tooltip_; }
+        // Its text did not fit where it was drawn last and ends in "\u2026": resting the
+        // pointer on it shows all of it, where it has no tooltip of its own.
+        [[nodiscard]] bool cut() const { return cut_; }
 
         // Whether Tab and a click give it the keyboard.
         Element& setFocusable(bool focusable);
@@ -276,6 +279,7 @@ namespace threepp::ui {
         std::string id_;
         std::vector<std::string> classes_;
         std::string tooltip_;
+        bool cut_{false};
         std::vector<Declaration> inline_;
 
         Element* parent_{nullptr};

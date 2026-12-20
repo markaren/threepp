@@ -11,12 +11,13 @@ The native user interface: panels, controls and labels over the picture, styled 
 """
 from __future__ import annotations
 import collections.abc
+import pathlib
 import numpy
 import numpy.typing
 import os
 import typing
 from . import Camera as _Camera, Canvas as _Canvas, Color as _Color, Font as _Font, Mesh as _Mesh, Plot as _Plot, Texture as _Texture, Vector3 as _Vector3
-__all__: list[str] = ['Button', 'Checkbox', 'ColorField', 'Dialog', 'Divider', 'Dock', 'Document', 'Drawing', 'Element', 'Event', 'Fields', 'ImageView', 'Label', 'List', 'Menu', 'MenuBar', 'MenuItem', 'NumberField', 'Painter', 'Panel', 'Plot', 'Progress', 'Section', 'Select', 'Slider', 'Sparkline', 'Surface', 'Svg', 'Switch', 'Table', 'Tabs', 'TextArea', 'TextField', 'TextInput', 'Tree', 'VectorField', 'light_theme']
+__all__: list[str] = ['Button', 'Checkbox', 'ColorField', 'Dialog', 'Divider', 'Dock', 'Document', 'Drawing', 'Element', 'Event', 'Fields', 'FileDialog', 'ImageView', 'Label', 'List', 'Menu', 'MenuBar', 'MenuItem', 'NumberField', 'Painter', 'Panel', 'Plot', 'Progress', 'RendererSettings', 'Section', 'Select', 'Slider', 'Sparkline', 'Surface', 'Svg', 'Switch', 'Table', 'Tabs', 'TextArea', 'TextField', 'TextInput', 'Tree', 'VectorField', 'light_theme']
 class Button(Element):
     def __init__(self, text: str = '', on_click: typing.Any = None) -> None:
         ...
@@ -49,6 +50,31 @@ class Dialog(Panel):
     def on_cancel(self, handler: collections.abc.Callable) -> Dialog:
         """
         Called when Escape closes it.
+        """
+class FileDialog(Dialog):
+    """
+    Folders and files to choose one from, to open or to save. Made by Document.open_file_dialog().
+    """
+    def accept(self) -> None:
+        """
+        What Enter and the Open or Save button do: into the folder named or chosen, or done with the file.
+        """
+    def show(self, folder: os.PathLike | str) -> None:
+        """
+        Shows what is in another folder.
+        """
+    @property
+    def folder(self) -> pathlib.Path:
+        ...
+    @property
+    def name_field(self) -> TextField:
+        """
+        Where the name is typed.
+        """
+    @property
+    def names(self) -> list[str]:
+        """
+        What is shown: the folders, then the files.
         """
 class Divider(Element):
     """
@@ -184,6 +210,10 @@ class Document:
     def open_dialog(self, title: str) -> Dialog:
         """
         A window in the middle that keeps the rest from being used. Fill it as any panel.
+        """
+    def open_file_dialog(self, title: str, on_chosen: collections.abc.Callable[[pathlib.Path], typing.Any], save: bool = False, folder: os.PathLike | str | None = None, extensions: collections.abc.Sequence[str] = [], name: str = '', hidden: bool = False) -> FileDialog:
+        """
+        Folders and files to choose one from; on_chosen(path) with a pathlib.Path. save: the name is typed, a file that is there is asked about, and the first of extensions ('.json') is added to a name without one. folder: where it starts; None: where the last one was left. hidden: also what begins with a dot.
         """
     def open_menu(self, fill: collections.abc.Callable, at: tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex] | None = None) -> None:
         """
@@ -469,9 +499,9 @@ class Fields(Element):
         """
     def label(self, text: str) -> Label:
         ...
-    def number(self, name: str, target: typing.Any, attribute: typing.Any = None, step: typing.SupportsFloat | typing.SupportsIndex = 0.1, on_change: typing.Any = None) -> NumberField:
+    def number(self, name: str, target: typing.Any, attribute: typing.Any = None, step: typing.SupportsFloat | typing.SupportsIndex = 0.1, on_change: typing.Any = None, format: str | collections.abc.Callable[[float], str] | None = None) -> NumberField:
         """
-        A number to type in. Bound: target is an object (or a dict) and attribute the name in it, which the control shows every frame and writes when used. Otherwise target is the first value, and attribute is left out.
+        A number to type in. format: how it reads, '%.1f m/s', or format(value) -> str. Bound: target is an object (or a dict) and attribute the name in it, which the control shows every frame and writes when used. Otherwise target is the first value, and attribute is left out.
         """
     def plot(self, title: str = '', x_label: str = '', y_label: str = '', window: typing.SupportsFloat | typing.SupportsIndex = 0.0, legend_values: bool = False, x_tick_labels: bool = True, line_width: typing.SupportsFloat | typing.SupportsIndex = 2.0) -> Plot:
         """
@@ -491,9 +521,9 @@ class Fields(Element):
         """
     def separator(self) -> Element:
         ...
-    def slider(self, name: str, target: typing.Any, attribute: typing.Any = None, min: typing.SupportsFloat | typing.SupportsIndex = 0.0, max: typing.SupportsFloat | typing.SupportsIndex = 1.0, step: typing.SupportsFloat | typing.SupportsIndex = 0.0, on_change: typing.Any = None) -> Slider:
+    def slider(self, name: str, target: typing.Any, attribute: typing.Any = None, min: typing.SupportsFloat | typing.SupportsIndex = 0.0, max: typing.SupportsFloat | typing.SupportsIndex = 1.0, step: typing.SupportsFloat | typing.SupportsIndex = 0.0, on_change: typing.Any = None, logarithmic: bool = False, format: str | collections.abc.Callable[[float], str] | None = None) -> Slider:
         """
-        A slider with its number next to it. Bound: target is an object (or a dict) and attribute the name in it, which the control shows every frame and writes when used. Otherwise target is the first value, and attribute is left out.
+        A slider with its number next to it. logarithmic: equal steps are equal factors, for what spans orders of magnitude. format: how the number reads, '%.1f m/s', or format(value) -> str. Bound: target is an object (or a dict) and attribute the name in it, which the control shows every frame and writes when used. Otherwise target is the first value, and attribute is left out.
         """
     def sparkline(self, name: str = '', capacity: typing.SupportsInt | typing.SupportsIndex = 120) -> Sparkline:
         ...
@@ -606,6 +636,10 @@ class NumberField(TextField):
         """
         Calls handler(value) when the user changes it. Returns self.
         """
+    def set_format(self, format: str | collections.abc.Callable[[float], str]) -> NumberField:
+        """
+        How it reads while it is not typed in: '%.1f m/s', or format(value) -> str, which may give a word. Returns self.
+        """
     def set_range(self, min: typing.SupportsFloat | typing.SupportsIndex, max: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
@@ -641,12 +675,22 @@ class Painter:
         ...
 class Panel(Fields):
     """
-    A box with a title and rows. On the root it floats at the top left until its style says otherwise.
+    A box with a title and rows. On the root it floats at the top left until its style says otherwise, and with a title it is then moved by it and folded by the arrow in it.
     """
     collapsed: bool
-    def __init__(self, title: str = '', movable: bool = False, collapsible: bool = False, resizable: bool = False) -> None:
+    def __init__(self, title: str = '', movable: bool | None = None, collapsible: bool | None = None, resizable: bool = False) -> None:
         """
-        movable: dragged by its title. collapsible: folded by a double click on it. resizable: pulled by its edges.
+        movable: dragged by its title. collapsible: folded by a double click on it, and on the root by its arrow. Left as None, both are what a panel floating on the root with a title is: True.
+        """
+    @property
+    def collapsible(self) -> bool:
+        """
+        As it was told, or as it floats.
+        """
+    @property
+    def movable(self) -> bool:
+        """
+        As it was told, or as it floats.
         """
 class Plot(Element):
     """
@@ -675,14 +719,35 @@ class Progress(Element):
     """
     How far along, 0 to 1.
     """
-    def __init__(self, value: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
-        ...
+    def __init__(self, value: typing.SupportsFloat | typing.SupportsIndex = 0.0, text: str = '') -> None:
+        """
+        text: words on the bar, which is then tall enough for them: '+3.2 V'.
+        """
+    def bind(self, value: collections.abc.Callable[[], float]) -> Progress:
+        """
+        Asks value() for how far along every frame. Returns self.
+        """
+    def bind_text(self, text: collections.abc.Callable[[], str]) -> Progress:
+        """
+        Asks text() for the words on the bar every frame. Returns self.
+        """
     @property
     def value(self) -> float:
         ...
     @value.setter
     def value(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
+class RendererSettings(Fields):
+    """
+    What a renderer can be set to while the program runs: a line with the frame rate, and a folded section with the tone map, the exposure and, for a VulkanRenderer, the upscaler, the lighting, the camera, the effects and the timings. Put it into a panel: panel.body.add(tp.ui.RendererSettings(renderer)).
+    """
+    def __init__(self, renderer: typing.Any, title: str = 'Renderer settings', open: bool = False) -> None:
+        ...
+    @property
+    def section(self) -> Section:
+        """
+        Where the settings are, to add rows of your own to.
+        """
 class Section(Fields):
     """
     Rows under a heading that folds them away.
@@ -715,6 +780,10 @@ class Slider(Element):
     def on_change(self, handler: collections.abc.Callable) -> Slider:
         """
         Calls handler(value) when the user changes it. Returns self.
+        """
+    def set_format(self, format: str | collections.abc.Callable[[float], str]) -> Slider:
+        """
+        How the number beside it reads: '%.1f m/s', or format(value) -> str, which may give a word. Returns self.
         """
     def set_range(self, min: typing.SupportsFloat | typing.SupportsIndex, max: typing.SupportsFloat | typing.SupportsIndex, step: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         ...

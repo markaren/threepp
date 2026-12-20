@@ -88,6 +88,10 @@ namespace threepp::ui {
 
         Table();
 
+        // The order text is sorted in: "Axis 2" before "Axis 10", and "b" between "A" and "C".
+        // Below 0 when `a` comes first.
+        [[nodiscard]] static int compareText(std::string_view a, std::string_view b);
+
         // A column of text, and one of numbers with that many decimals (below 0, as many as
         // it needs). An empty text and a NaN are sorted to the end.
         Column& addColumn(std::string name, std::function<std::string(size_t row)> text);

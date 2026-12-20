@@ -113,6 +113,12 @@ namespace threepp::ui {
 
         void update(float dt) override;
 
+    protected:
+        // The row of buttons at the foot, made when first asked for.
+        Element& foot();
+        // The button Enter presses, for one that does not close the dialog.
+        void setPrimary(Element& button);
+
     private:
         friend class Document;
 

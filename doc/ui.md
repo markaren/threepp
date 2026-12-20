@@ -150,8 +150,12 @@ view.color("Paint", material->color);
 view.select("Mode", mode, {"Idle", "Follow", "Dock"});     // int& mode
 view.number("Gain", gain, 0.01);
 view.value("Frame", [&] { return ui::format(ms, 1) + " ms"; });   // asked every frame
-panel.setMovable().setResizable().setCollapsible();        // by its title, its edges, a double click
+panel.setResizable();                                      // by its edges
 ```
+
+A panel with a title that floats on the root is moved by its title and folded by the arrow in it, or by a double
+click on the title, as a window is. `setMovable(false)` and `setCollapsible(false)` keep it where and as it is; in
+Python, `tp.ui.Panel("Title", movable=False, collapsible=False)`. Panels in a dock are the dock's to move and fold.
 
 A control given a variable shows it as it is every frame and writes what the user chooses. The
 variable has to outlive the control. To go through functions instead, give the control a pair:
@@ -167,6 +171,53 @@ panel.row("Axis 1", joint);
 
 A variable that is beyond the range of its slider or number is shown as it is, with the thumb at that end. It is left alone
 until the user chooses something, which is in the range. In Python a slider goes from 0 to 1 unless it is given a range.
+
+An `int&` gives a slider that moves in whole steps. A slider can also take a `Binding<float>`, which is how a value of another
+type, or one behind a setter, gets one:
+
+```cpp
+panel.slider("Count", count, 1, 64);                       // int& count
+panel.slider("Segments", {[&] { return float(segments); },
+                          [&](float v) { segments = unsigned(v); }}, 1, 64, 1);
+panel.slider("Density", density, 0.0001f, 0.1f).setLogarithmic();   // or logarithmic=True in Python
+```
+
+A logarithmic slider gives each tenfold of the range the same length. One that starts at 0 begins its scale at a
+thousandth of the range.
+
+The number of a slider, and a `NumberField`, read as they are formatted, printf's way or by a function that may give a
+word. Typed in, it is the number alone, and "2.5 m/s" typed is 2.5. `ui::format(v, "%.1f m/s")` is the same for a
+`value` row. A progress bar carries words the same way and is then tall enough for them:
+
+```cpp
+panel.slider("Speed", speed, 0, 20).setFormat("%.1f m/s");
+panel.slider("Hold level", level, 0, 3).setFormat([](double v) { return v == 0 ? std::string("by distance") : ui::format(v, 0); });
+auto bar = std::make_shared<ui::Progress>();
+bar->bind([&] { return u / 12.f; }).bindText([&] { return ui::format(u, "%+.1f V"); });
+panel.row("Voltage", bar);
+```
+
+```python
+panel.slider("Speed", car, "speed", 0, 20, format="%.1f m/s")
+panel.row("Voltage", tp.ui.Progress().bind(lambda: u / 12).bind_text(lambda: f"{u:+.1f} V"))
+```
+
+A name too long for its row ends in "…", as a dropdown's choice does, and shows all of itself when the pointer rests
+on it.
+
+### The renderer's settings
+
+`ui::RendererSettings` is a section with the frame time over it and every setting of the renderer inside: tone mapping and
+exposure, and on Vulkan also resolution and upscaling, lighting, the physical camera, effects, timings and debug views.
+It sees which renderer it was given.
+
+```cpp
+panel.body().add<ui::RendererSettings>(renderer);          // folded; (renderer, "Title", true) opens it
+```
+
+```python
+panel.body.add(tp.ui.RendererSettings(renderer))
+```
 
 ### Plots
 
@@ -235,6 +286,29 @@ d.action("Save", [&] { save(); }, true);                   // what Enter does
 d.action("Discard", [&] { discard(); });
 d.action("Cancel");                                        // and Escape
 ```
+
+### Choosing a file
+
+`FileDialog` is a dialog of folders and files, to open one or to save one:
+
+```cpp
+ui::FileDialog::open(ui, "Load preset", {.extensions = {".json"}},
+                     [&](const std::filesystem::path& file) { load(file); });
+ui::FileDialog::open(ui, "Save preset", {.mode = ui::FileDialog::Mode::Save, .extensions = {".json"}, .name = "alpine"},
+                     [&](const std::filesystem::path& file) { save(file); });
+```
+
+```python
+ui.open_file_dialog("Load preset", load, extensions=[".json"])            # load(path): a pathlib.Path
+ui.open_file_dialog("Save preset", save, save=True, extensions=[".json"], name="alpine")
+```
+
+The folders of the path are buttons along the top, after the drive on Windows. The files are in a table that sorts
+by name, size or date, folders first until it is sorted. A double click or Enter goes into a folder or takes a file;
+Backspace goes up. A name or a path typed below does the same, and "alpine" finds alpine.json. Saving adds the first
+extension to a name without one and asks before it replaces a file. The list beside the name shows every file when
+asked. It begins in `.folder`, else where the last one was left, else the working directory; given a file, it begins
+in its folder with the file chosen. `FileDialog::list(folder, extensions, hidden, error)` is the listing on its own.
 
 ### Over Dear ImGui
 
@@ -568,6 +642,8 @@ private:
   work outside it.
 - **Keys.** A button last used with the pointer does not answer to the space bar, which may well be
   the scene's. Tab moves between controls once one of them has the keyboard, and Escape gives it back.
+  While a field, a menu or a dialog has the keyboard, `canvas.isKeyDown()` says no key is down, so WASD
+  typed into a panel does not drive the scene; `isKeyHeld()` is the key itself, for an input layer.
 - **Films.** `ui.render(renderer, dt)` runs transitions at the pace of the film.
 - **Tests.** `ui::Document(width, height)` needs no window: give it `pointerMove`, `pointerDown`,
   `key` and `text`, and look at the elements, or at `update(0).rasterize(...)`.

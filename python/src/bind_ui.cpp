@@ -112,6 +112,21 @@ namespace {
         return [f = keep(f)] { guarded("threepp.ui handler", [&] { (*f)(); }); };
     }
 
+    // How a number reads, from Python: None, "%.1f m/s", or format(value) -> str.
+    template<class Widget>
+    void setFormat(Widget& widget, const py::object& format) {
+        if (format.is_none()) return;
+        if (py::isinstance<py::str>(format)) {
+            widget.setFormat(format.cast<std::string>());
+            return;
+        }
+        widget.setFormat(std::function<std::string(double)>([f = keep(format)](double v) {
+            std::string text;
+            guarded("threepp.ui format", [&] { text = py::str((*f)(v)).cast<std::string>(); });
+            return text;
+        }));
+    }
+
     // As it reads, 0.3, and not what a double makes of it, 0.30000001192092896.
     py::object python(float value) {
         for (const int digits : {6, 7, 8}) {
@@ -753,6 +768,8 @@ namespace threepp_py {
                 .def_property_readonly("min", &Slider::min)
                 .def_property_readonly("max", &Slider::max)
                 .def("set_range", &Slider::setRange, py::arg("min"), py::arg("max"), py::arg("step") = 0.f)
+                .def("set_format", [](Slider& s, const py::object& format) -> Slider& { setFormat(s, format); return s; }, py::arg("format"), ref,
+                     "How the number beside it reads: '%.1f m/s', or format(value) -> str, which may give a word. Returns self.")
                 .def("on_change", [](Slider& s, const py::function& f) -> Slider& { return s.onChange(listener<float>(f)); }, py::arg("handler"), ref, "Calls handler(value) when the user changes it. Returns self.");
 
         py::class_<TextInput, Element, std::shared_ptr<TextInput>>(m, "TextInput", "What a TextField and a TextArea have in common.")
@@ -786,6 +803,8 @@ namespace threepp_py {
                 .def(py::init<double, double, int>(), py::arg("value") = 0.0, py::arg("step") = 1.0, py::arg("decimals") = -1)
                 .def_property("value", &NumberField::value, &NumberField::setValue)
                 .def("set_range", &NumberField::setRange, py::arg("min"), py::arg("max"))
+                .def("set_format", [](NumberField& n, const py::object& format) -> NumberField& { setFormat(n, format); return n; }, py::arg("format"), ref,
+                     "How it reads while it is not typed in: '%.1f m/s', or format(value) -> str, which may give a word. Returns self.")
                 .def("on_change", [](NumberField& n, const py::function& f) -> NumberField& { return n.onChange(listener<double>(f)); }, py::arg("handler"), ref, "Calls handler(value) when the user changes it. Returns self.");
 
         py::class_<VectorField, Element, std::shared_ptr<VectorField>>(m, "VectorField", "Three numbers next to each other.")
@@ -806,8 +825,17 @@ namespace threepp_py {
                 .def("on_change", [](ColorField& c, const py::function& f) -> ColorField& { return c.onChange(listener<const Color&>(f)); }, py::arg("handler"), ref, "Calls handler(color) when the user changes it. Returns self.");
 
         py::class_<Progress, Element, std::shared_ptr<Progress>>(m, "Progress", "How far along, 0 to 1.")
-                .def(py::init<float>(), py::arg("value") = 0.f)
-                .def_property("value", &Progress::value, &Progress::setValue);
+                .def(py::init([](float value, const std::string& text) {
+                         auto p = std::make_shared<Progress>(value);
+                         if (!text.empty()) p->setText(text);
+                         return p;
+                     }),
+                     py::arg("value") = 0.f, py::arg("text") = "", "text: words on the bar, which is then tall enough for them: '+3.2 V'.")
+                .def_property("value", &Progress::value, &Progress::setValue)
+                .def("bind", [](Progress& p, const py::function& f) -> Progress& { return p.bind([f = keep(f)] { float v = 0.f; guarded("threepp.ui progress", [&] { v = (*f)().cast<float>(); }); return v; }); },
+                     py::arg("value"), ref, "Asks value() for how far along every frame. Returns self.")
+                .def("bind_text", [](Progress& p, const py::function& f) -> Progress& { return p.bindText([f = keep(f)] { std::string t; guarded("threepp.ui progress", [&] { t = py::str((*f)()).cast<std::string>(); }); return t; }); },
+                     py::arg("text"), ref, "Asks text() for the words on the bar every frame. Returns self.");
 
         py::class_<Svg, std::shared_ptr<Svg>>(m, "Svg",
                                               "An SVG picture for an interface: an icon, a logo, a diagram. Drawn at the size it is shown. What the file "
@@ -1056,7 +1084,8 @@ namespace threepp_py {
                          return control;
                      },
                      py::arg("name"), py::arg("control"), "A row with a control of your own, which it returns.")
-                .def("slider", [](Fields& f, const std::string& name, const py::object& target, const py::object& attribute, float min, float max, float step, const py::object& on_change) {
+                .def("slider", [](Fields& f, const std::string& name, const py::object& target, const py::object& attribute, float min, float max, float step, const py::object& on_change, bool logarithmic,
+                                  const py::object& format) {
                          const Call call{"slider", name, "slider('Speed', car, 'speed', 0, 10)", "slider('Speed', 4.2, min=0, max=10)"};
                          const Target<float> t(call, target, attribute);
                          auto control = std::make_shared<Slider>(min, max, t.value, step);
@@ -1067,21 +1096,26 @@ namespace threepp_py {
                          }
                          if (t.binding) control->bind(*t.binding);
                          if (auto l = listener<float>(on_change)) control->onChange(std::move(l));
+                         control->setLogarithmic(logarithmic);
                          f.row(name, control);
+                         setFormat(*control, format);
                          return control;
                      },
                      py::arg("name"), py::arg("target"), py::arg("attribute") = py::none(), py::arg("min") = 0.f, py::arg("max") = 1.f, py::arg("step") = 0.f, py::arg("on_change") = py::none(),
-                     (std::string("A slider with its number next to it.") + kBoundDoc).c_str())
-                .def("number", [](Fields& f, const std::string& name, const py::object& target, const py::object& attribute, double step, const py::object& on_change) {
+                     py::arg("logarithmic") = false, py::arg("format") = py::none(),
+                     (std::string("A slider with its number next to it. logarithmic: equal steps are equal factors, for what spans orders of magnitude. "
+                                  "format: how the number reads, '%.1f m/s', or format(value) -> str.") + kBoundDoc).c_str())
+                .def("number", [](Fields& f, const std::string& name, const py::object& target, const py::object& attribute, double step, const py::object& on_change, const py::object& format) {
                          const Target<double> t({"number", name, "number('Gain', car, 'gain')", "number('Gain', 1.5, step=0.1)"}, target, attribute);
                          auto control = std::make_shared<NumberField>(t.value, step);
                          if (t.binding) control->bind(*t.binding);
                          if (auto l = listener<double>(on_change)) control->onChange(std::move(l));
+                         setFormat(*control, format);
                          f.row(name, control);
                          return control;
                      },
-                     py::arg("name"), py::arg("target"), py::arg("attribute") = py::none(), py::arg("step") = 0.1, py::arg("on_change") = py::none(),
-                     (std::string("A number to type in.") + kBoundDoc).c_str())
+                     py::arg("name"), py::arg("target"), py::arg("attribute") = py::none(), py::arg("step") = 0.1, py::arg("on_change") = py::none(), py::arg("format") = py::none(),
+                     (std::string("A number to type in. format: how it reads, '%.1f m/s', or format(value) -> str.") + kBoundDoc).c_str())
                 .def("vector", [](Fields& f, const std::string& name, const py::object& target, const py::object& attribute, double step, bool degrees, const py::object& on_change) {
                          if (!attribute.is_none() && !py::isinstance<py::str>(attribute)) {
                              Call{"vector", name, "vector('Position', mesh, 'position')", "vector('Position', mesh.position, step=0.1)"}.refuse(target, attribute);
@@ -1161,23 +1195,46 @@ namespace threepp_py {
                 .def(py::init<std::string, bool>(), py::arg("title"), py::arg("open") = true)
                 .def_property("open", &Section::isOpen, &Section::setOpen);
 
-        py::class_<Panel, Fields, std::shared_ptr<Panel>>(m, "Panel", "A box with a title and rows. On the root it floats at the top left until its style says otherwise.")
-                .def(py::init([](const std::string& title, bool movable, bool collapsible, bool resizable) {
+        py::class_<RendererSettings, Fields, std::shared_ptr<RendererSettings>>(
+                m, "RendererSettings",
+                "What a renderer can be set to while the program runs: a line with the frame rate, and a folded section with the tone map, "
+                "the exposure and, for a VulkanRenderer, the upscaler, the lighting, the camera, the effects and the timings. Put it into a "
+                "panel: panel.body.add(tp.ui.RendererSettings(renderer)).")
+                .def(py::init([](const py::object& renderer, const std::string& title, bool open) { return std::make_shared<RendererSettings>(rendererOf(renderer), title, open); }),
+                     py::arg("renderer"), py::arg("title") = "Renderer settings", py::arg("open") = false, py::keep_alive<1, 2>())
+                .def_property_readonly("section", &RendererSettings::section, ref, "Where the settings are, to add rows of your own to.");
+
+        py::class_<Panel, Fields, std::shared_ptr<Panel>>(m, "Panel", "A box with a title and rows. On the root it floats at the top left until its style says otherwise, and with a title it is then moved by it and folded by the arrow in it.")
+                .def(py::init([](const std::string& title, std::optional<bool> movable, std::optional<bool> collapsible, bool resizable) {
                          auto p = std::make_shared<Panel>(title);
-                         p->setMovable(movable);
-                         p->setCollapsible(collapsible);
+                         if (movable) p->setMovable(*movable);
+                         if (collapsible) p->setCollapsible(*collapsible);
                          p->setResizable(resizable);
                          return p;
                      }),
-                     py::arg("title") = "", py::arg("movable") = false, py::arg("collapsible") = false, py::arg("resizable") = false,
-                     "movable: dragged by its title. collapsible: folded by a double click on it. resizable: pulled by its edges.")
-                .def_property("collapsed", &Panel::collapsed, &Panel::setCollapsed);
+                     py::arg("title") = "", py::arg("movable") = py::none(), py::arg("collapsible") = py::none(), py::arg("resizable") = false,
+                     "movable: dragged by its title. collapsible: folded by a double click on it, and on the root by its arrow. "
+                     "Left as None, both are what a panel floating on the root with a title is: True.")
+                .def_property("collapsed", &Panel::collapsed, &Panel::setCollapsed)
+                .def_property_readonly("movable", &Panel::movable, "As it was told, or as it floats.")
+                .def_property_readonly("collapsible", &Panel::collapsible, "As it was told, or as it floats.");
 
         py::class_<Dialog, Panel, std::shared_ptr<Dialog>>(m, "Dialog", "A window that keeps everything else from being used until it is answered. Made by Document.open_dialog().")
                 .def("action", [](Dialog& d, const std::string& text, const py::object& on_click, bool primary) -> Button& { return d.action(text, action(on_click), primary); },
                      py::arg("text"), py::arg("on_click") = py::none(), py::arg("primary") = false, ref, "A button at the foot, which closes the dialog and then calls. Enter presses the primary one.")
                 .def("on_cancel", [](Dialog& d, const py::function& f) -> Dialog& { return d.onCancel(action(f)); }, py::arg("handler"), ref, "Called when Escape closes it.")
                 .def("close", &Dialog::close);
+
+        py::class_<FileDialog, Dialog, std::shared_ptr<FileDialog>>(m, "FileDialog", "Folders and files to choose one from, to open or to save. Made by Document.open_file_dialog().")
+                .def("show", &FileDialog::show, py::arg("folder"), "Shows what is in another folder.")
+                .def_property_readonly("folder", &FileDialog::folder)
+                .def_property_readonly("names", [](const FileDialog& d) {
+                    std::vector<std::string> names;
+                    for (const auto& e : d.entries()) names.push_back(FileDialog::utf8(e.name));
+                    return names;
+                }, "What is shown: the folders, then the files.")
+                .def_property_readonly("name_field", &FileDialog::nameField, ref, "Where the name is typed.")
+                .def("accept", &FileDialog::accept, "What Enter and the Open or Save button do: into the folder named or chosen, or done with the file.");
 
         py::class_<Divider, Element, std::shared_ptr<Divider>>(
                 m, "Divider",
@@ -1316,6 +1373,23 @@ namespace threepp_py {
                 .def_property_readonly("popup", &Document::popup, ref, "The menu that was opened last, or None.")
                 .def("close_popup", &Document::closePopup)
                 .def("open_dialog", [](Document& d, const std::string& title) -> Dialog& { return d.openDialog(title); }, py::arg("title"), ref, "A window in the middle that keeps the rest from being used. Fill it as any panel.")
+                .def("open_file_dialog", [](Document& d, const std::string& title, const py::function& on_chosen, bool save, const std::optional<std::filesystem::path>& folder,
+                                            const std::vector<std::string>& extensions, const std::string& name, bool hidden) -> FileDialog& {
+                         FileDialog::Options options;
+                         options.mode = save ? FileDialog::Mode::Save : FileDialog::Mode::Open;
+                         if (folder) options.folder = *folder;
+                         options.extensions = extensions;
+                         options.name = name;
+                         options.hidden = hidden;
+                         return FileDialog::open(d, title, std::move(options), [f = keep(on_chosen)](const std::filesystem::path& file) {
+                             guarded("threepp.ui file dialog", [&] { (*f)(file); });
+                         });
+                     },
+                     py::arg("title"), py::arg("on_chosen"), py::arg("save") = false, py::arg("folder") = py::none(), py::arg("extensions") = std::vector<std::string>{},
+                     py::arg("name") = "", py::arg("hidden") = false, ref,
+                     "Folders and files to choose one from; on_chosen(path) with a pathlib.Path. save: the name is typed, a file that is there is asked about, "
+                     "and the first of extensions ('.json') is added to a name without one. folder: where it starts; None: where the last one was left. "
+                     "hidden: also what begins with a dot.")
                 .def_property_readonly("dialog", &Document::dialog, ref)
                 .def_property_readonly("pointer", [](const Document& d) { return std::make_pair(d.pointer().x, d.pointer().y); })
                 .def_property_readonly("dragging", [](const Document& d) { return d.dragged() != nullptr; })

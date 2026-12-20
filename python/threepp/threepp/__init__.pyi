@@ -1173,7 +1173,7 @@ class Canvas:
         """
     def is_key_down(self, key: str) -> bool:
         """
-        Poll whether a key is currently held — e.g. 'W','A','S','D','SPACE','UP','LEFT'. Query per-frame for continuous controls (WASD driving); never sticks.
+        Poll whether a key is currently held — e.g. 'W','A','S','D','SPACE','UP','LEFT'. Query per-frame for continuous controls (WASD driving). False while a tp.ui field, menu or dialog has the keyboard; never sticks.
         """
     def is_open(self) -> bool:
         ...
