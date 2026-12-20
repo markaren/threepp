@@ -1,0 +1,1197 @@
+#include "threepp/extras/character/HumanoidAnimator.hpp"
+
+#include "HumanoidRigData.hpp"
+
+#include <utility>
+
+using namespace threepp;
+using namespace threepp::character;
+
+namespace {
+
+    using Rig = HumanoidRig;
+
+    constexpr int kRight = Rig::ClavicleR - Rig::ClavicleL;
+
+    // ------------------------------------------------------------------ the gait, by speed
+    // Speeds are those of a person with 0.85 m legs; other sizes are scaled before they get here.
+
+    // How far from walking to running, 0 to 1.
+    float runShare(float v) { return smooth(1.85f, 2.55f, v); }
+
+    // Strides (two steps) per second.
+    float cadence(float v, float run) {
+        const float walk = 0.55f + 0.375f * v;
+        const float jog = 1.15f + 0.04f * v + 0.008f * v * v;
+        return mix(walk, jog, run);
+    }
+
+    // The share of a stride a foot is on the ground.
+    float duty(float v, float run) {
+        return mix(std::clamp(0.665f - 0.045f * v, 0.56f, 0.665f), std::clamp(0.485f - 0.044f * v, 0.23f, 0.42f), run);
+    }
+
+    // Pitch of the foot in degrees, toes up, over the time it is on the ground ...
+    const Curve<7> kWalkStance{{0.f, 0.07f, 0.15f, 0.48f, 0.70f, 0.87f, 1.f}, {17.f, 6.f, 0.f, 0.f, -11.f, -34.f, -58.f}};
+    const Curve<5> kRunStance{{0.f, 0.12f, 0.42f, 0.72f, 1.f}, {4.f, 0.f, 0.f, -27.f, -64.f}};
+    // ... and through the air, as a share of the pitch it left with (first half) and lands with.
+    const Curve<6> kWalkSwing{{0.f, 0.12f, 0.38f, 0.60f, 0.84f, 1.f}, {-58.f, -60.f, -27.f, -2.f, 13.f, 17.f}};
+    const Curve<6> kRunSwing{{0.f, 0.18f, 0.42f, 0.66f, 0.86f, 1.f}, {-64.f, -80.f, -48.f, -5.f, 9.f, 4.f}};
+
+    // Backwards the toes touch first and the heel leaves last.
+    const Curve<4> kBackStance{{0.f, 0.18f, 0.80f, 1.f}, {-16.f, 0.f, 0.f, 9.f}};
+    const Curve<4> kBackSwing{{0.f, 0.30f, 0.70f, 1.f}, {9.f, 2.f, -10.f, -16.f}};
+
+    struct FootState {
+
+        Vector3 base;// on the sole, under the ankle
+        Vector3 normal{0.f, 1.f, 0.f};
+        float yaw = 0.f;
+        float pitch = 0.f;// radians, toes up
+        float toes = 0.f; // how far the toes are bent up from the foot
+        bool planted = true;
+
+        // the step under way
+        Vector3 from, to, fromNormal, toNormal;
+        float fromYaw = 0.f, toYaw = 0.f;
+        float start = 0.f;// its phase when it left the ground
+        float progress = 0.f;
+        float lift = 0.f;
+        float wait = 0.f;     // share of the step spent going up before going forward
+        float remaining = 0.f;// seconds to the landing
+        float off = 0.f;      // how far the plan has moved from where it is going
+        float leftPitch = 0.f, landPitch = 0.f;
+        bool aimed = false;// has a target
+    };
+
+    // The pose that is solved: each joint's rotation in the root's frame, away from the rest pose.
+    struct Pose {
+        Vector3 pelvis;
+        std::array<Quat, Rig::JointCount> joint;
+    };
+
+    struct ArmPose {
+        float swing = 0.f, spread = 0.f, elbow = 0.f, twist = 0.f;// radians
+        float wrist = 0.f, turn = 0.f;
+        float shrug = 0.f, reach = 0.f;// of the collarbone: up, forward
+    };
+
+}// namespace
+
+struct HumanoidAnimator::Impl {
+
+    std::unique_ptr<HumanoidRig> rig;
+    GroundProbe probe;
+    std::function<void(bool, const Vector3&, float)> footstep;
+
+    // --- state
+    Motion motion;
+    bool started = false;
+    float time = 0.f;
+    float phase = 0.f;
+    bool standing = true;
+    float still = 1.f;// seconds since the body last moved
+    bool goes = false;// it moves, or is about to
+    FootState feet[2];
+    float scale = 1.f;// model units to metres
+
+    Follower<float> crouch;
+    Follower<float> speed, run, moving;
+    Follower<Vector3> accel;
+    Vector3 lastVelocity;
+    Follower<float> hipTurn;
+    Follower<float> hips;// heading of the hips, world
+    Follower<float> spin;// 0 to 1: how sharply it is about to turn
+    Follower<float> sink;// the knee bend of braking, starting hard and spinning round
+    float yawRate = 0.f;
+    Follower<float> support;// height of the ground the body rests on
+    Follower<float> path;   // the motion's own height, without its jumps from tread to tread
+    Follower<float> climb;  // rise over run along the way
+    Follower<float> drop;   // the pelvis gives way so that both legs reach
+    Follower<float> air;
+    Follower<Vector3> travel;// direction of travel, body frame, scaled by how much it moves
+    float dip = 0.f, dipRate = 0.f;
+    float fall = 0.f;// downward speed while in the air
+    Follower<float> lag;// how far the body is off the motion's height while in the air
+    std::optional<float> raised[2];// the pitch a short trailing leg forced on its foot
+    bool overdue[2] = {false, false};// left behind so far that it has to step now
+    Follower<float> give;            // the landing's knee bend as the upper body feels it
+    // The upper body's own momentum: it swings on when the feet stop, start or turn, and settles.
+    float carryPitch = 0.f, carryPitchRate = 0.f, carryRoll = 0.f, carryRollRate = 0.f;// degrees
+    // The upper body follows `phase` through this offset, which runs out: the phase jumps where a
+    // step begins or the body comes to rest, and the body must not.
+    float phaseOffset = 0.f;
+
+    void jumpPhase(float to) {
+        phaseOffset = std::remainder(phase + phaseOffset - to, 1.f);
+        phase = to;
+    }
+    bool leftLeads = true;
+    std::optional<Vector3> look;
+    Follower<float> lookYaw, lookPitch;
+
+    [[nodiscard]] const Rig::Data& data() const { return rig->data(); }
+    [[nodiscard]] float leg() const { return (data().thigh + data().calf) * scale; }
+    // Sizes below are written for 0.85 m legs.
+    [[nodiscard]] float size() const { return leg() / 0.855f; }
+
+    // ------------------------------------------------------------------ the ground
+
+    [[nodiscard]] Ground groundAt(const Vector3& p, float around) const {
+
+        if (probe) {
+            const float s = size();
+            // Ground further down than a leg can step is an edge, not a foothold.
+            const float top = around + 0.62f * s, deepest = motion.position.y - 0.66f * s;
+            if (auto hit = probe({p.x, top, p.z}, std::max(top - deepest, 0.1f * s)); hit && hit->point.y >= deepest) {
+                if (hit->normal.y < 0.f) hit->normal = hit->normal * -1.f;
+                if (hit->normal.y < 0.35f) hit->normal.set(0.f, 1.f, 0.f);
+                return *hit;
+            }
+        }
+        return {{p.x, motion.position.y, p.z}, {0.f, 1.f, 0.f}};
+    }
+
+    // A place near `target` where the foot has ground under both the ball and the heel: on a stair the
+    // step is lengthened or shortened so that it lands on a tread. Given the `chosen` place of a step
+    // under way, it stays with that one unless another is clearly better.
+    [[nodiscard]] Ground foothold(const Vector3& target, float yaw, float around, const Vector3* chosen = nullptr) const {
+
+        if (!probe) return groundAt(target, around);
+        const float s = scale;
+        const Vector3 fwd(std::sin(yaw), 0.f, std::cos(yaw));
+        Ground best;
+        float bestCost = 1e9f;
+        for (const float offset : {0.f, 0.03f, -0.03f, 0.06f, -0.06f, 0.09f, -0.09f, 0.12f, -0.12f, 0.15f, -0.15f, 0.18f, -0.18f}) {
+            const float off = offset * size();
+            const Ground mid = groundAt(target + fwd * off, around);
+            // How far the ground at a point of the foot is above (+) or below (-) the sole.
+            const auto off1 = [&](float along) {
+                const Vector3 at = mid.point + fwd * along;
+                const float plane = mid.point.y - (mid.normal.x * fwd.x + mid.normal.z * fwd.z) / mid.normal.y * along;
+                return (groundAt(at, around).point.y - plane) / size();
+            };
+            const auto price = [](float g, float into, float over) {
+                return g > 0.f ? into * std::clamp(g - 0.012f, 0.f, 0.1f) : over * std::clamp(-g - 0.012f, 0.f, 0.1f);
+            };
+            const float cost = price(off1((data().ball + data().toe) * s), 9.f, 0.5f) + price(off1(data().ball * s), 9.f, 5.f) +
+                               price(off1(-data().heel * s), 9.f, 2.f) + 0.55f * std::abs(offset) +
+                               (chosen ? 0.9f * std::min(std::hypot(mid.point.x - chosen->x, mid.point.z - chosen->z) / size(), 0.5f) : 0.f);
+            if (cost < bestCost) {
+                bestCost = cost;
+                best = mid;
+            }
+            if (offset == 0.f && cost < (chosen ? 0.02f : 1e-4f)) break;
+        }
+        return best;
+    }
+
+    // ------------------------------------------------------------------ the path ahead
+
+    struct Place {
+        Vector3 position;
+        float yaw = 0.f;
+    };
+
+    // Where the body will be in `t` seconds.
+    [[nodiscard]] Place placeIn(float t) const {
+
+        if (motion.ahead.empty()) {
+            return {motion.position + Vector3(motion.velocity.x, 0.f, motion.velocity.z) * t,
+                    motion.yaw + std::clamp(yawRate * t, -0.6f, 0.6f)};
+        }
+        Motion::Ahead a{0.f, motion.position, motion.yaw};
+        for (const auto& b : motion.ahead) {
+            if (t <= b.time || &b == &motion.ahead.back()) {
+                const float u = (t - a.time) / std::max(b.time - a.time, 1e-4f);
+                return {a.position + (b.position - a.position) * u, a.yaw + wrapPi(b.yaw - a.yaw) * std::min(u, 1.f)};
+            }
+            a = b;
+        }
+        return {a.position, a.yaw};
+    }
+
+    // How fast it will go a little later, for legs of the usual size.
+    [[nodiscard]] float speedIn(float t) const {
+
+        const Vector3 d = placeIn(t + 0.1f).position - placeIn(t).position;
+        return std::hypot(d.x, d.z) * 10.f / std::sqrt(size());
+    }
+
+    // ------------------------------------------------------------------ stepping
+
+    [[nodiscard]] float stanceHalfWidth() const {
+        const float side = std::abs(travel.value.x);
+        float w = mix(0.098f, mix(0.066f, 0.034f, run.value), moving.value);
+        w += 0.030f * crouch.value + 0.035f * side * moving.value + 0.060f * spin.value;
+        return w * size();
+    }
+
+    [[nodiscard]] float toeOut(bool left) const {
+        const float a = mix(11.f, mix(6.f, 2.f, run.value), moving.value) * kDeg;
+        return left ? a : -a;
+    }
+
+    // Where a foot rests when the body stands at `position`, `yaw`.
+    [[nodiscard]] Vector3 neutral(bool left, const Vector3& position, float yaw) const {
+        const float x = (left ? 1.f : -1.f) * stanceHalfWidth();
+        const float z = (left ? 0.020f : -0.030f) * size() * (1.f - moving.value);
+        return position + Vector3(x * std::cos(yaw) + z * std::sin(yaw), 0.f, -x * std::sin(yaw) + z * std::cos(yaw));
+    }
+
+    void liftOff(int i, float startPhase) {
+        auto& f = feet[i];
+        f.planted = false;
+        f.from = f.base;
+        f.fromYaw = f.yaw;
+        f.fromNormal = f.normal;
+        f.pitch = std::min(f.pitch, raised[i].value_or(f.pitch));
+        f.leftPitch = f.pitch;
+        f.start = startPhase;
+        f.progress = 0.f;
+        f.off = 0.f;
+        f.aimed = false;
+    }
+
+    void touchDown(int i, float strength) {
+        auto& f = feet[i];
+        f.planted = true;
+        if (const Ground under = groundAt(f.to, f.to.y); std::abs(under.point.y - f.to.y) < 0.06f * size()) f.to.y = under.point.y;
+        f.base = f.to;
+        f.yaw = f.toYaw;
+        f.normal = f.toNormal;
+        f.progress = 1.f;
+        if (footstep) footstep(i == 0, f.base, strength);
+    }
+
+    // How far a step has come: it leaves the ground with some speed, the push, and lands with none.
+    static float advance(float t, float r) {
+        const float m = mix(0.22f, 0.75f, r);
+        return t * (m + t * (3.f - 2.f * m + t * (m - 2.f)));
+    }
+
+    // How badly a planted foot wants to move when the body stands still.
+    [[nodiscard]] float discomfort(int i) const {
+        const bool left = i == 0;
+        const auto& f = feet[i];
+        const Vector3 d = neutral(left, motion.position, motion.yaw) - f.base;
+        const float away = std::sqrt(d.x * d.x + d.z * d.z) / size();
+        const float turned = std::abs(wrapPi(motion.yaw + toeOut(left) - f.yaw));
+        return std::max(away / 0.13f, turned / (38.f * kDeg));
+    }
+
+    // Whether a planted foot is on the wrong side of the body, or soon will be: the legs cross.
+    [[nodiscard]] bool astray(int i) const {
+        const float side = i == 0 ? 1.f : -1.f;
+        const auto out = [&](const Place& p, float yaw) {
+            const Vector3 d = feet[i].base - p.position;
+            return (d.x * std::cos(yaw) - d.z * std::sin(yaw)) * side;
+        };
+        const Place soon = placeIn(0.12f);
+        return out({motion.position, motion.yaw}, hips.value) < -0.035f * size() && out(soon, soon.yaw) < -0.06f * size();
+    }
+
+    void step(float dt, float v, float r) {
+
+        const float beta = standing || still > 0.f ? std::max(duty(v, r), 0.60f) : duty(v, r);
+        const float side = std::abs(travel.value.x), back = std::max(0.f, -travel.value.z);
+        // Slow for a moment on the way to another direction is no reason to step slowly.
+        const float pace = std::max(v, std::min(speedIn(0.25f), v + 0.9f));
+        const float turning = smooth(1.2f, 5.f, std::abs(wrapPi(placeIn(0.3f).yaw - motion.yaw)) / 0.3f) * (1.f - 0.6f * r);
+        float rate = cadence(pace, r) * (1.f + 0.50f * turning) * (1.f + 0.55f * side * (1.f - 0.6f * r) + 0.12f * back + 0.08f * crouch.value +
+                                          0.48f * smooth(0.15f, 0.5f, std::abs(climb.value)) * (1.f - 0.75f * r)) / std::sqrt(size());
+        if (still > 0.f) rate = std::max(rate, 1.05f / std::sqrt(size()));// closing steps and turns
+        // A foot that has to go somewhere else at the last moment takes the time to get there.
+        for (const auto& f : feet) {
+            if (!f.planted) rate *= 1.f - 0.60f * smooth(0.10f, 0.24f, f.off) * smooth(0.35f, 0.60f, f.progress);
+        }
+        const float period = 1.f / rate;
+
+        const bool wants = goes;
+        if (standing) {
+            int first = -1;
+            if (wants) {
+                // The foot that is further behind goes first; sideways, the one on that side.
+                const Vector3 later = placeIn(0.35f).position - motion.position;
+                const Vector3 dir = normalized(Vector3(later.x, 0.f, later.z), {std::sin(motion.yaw), 0.f, std::cos(motion.yaw)});
+                const float l = (feet[0].base - motion.position).dot(dir), rr = (feet[1].base - motion.position).dot(dir);
+                const float lateral = std::cos(motion.yaw) * dir.x - std::sin(motion.yaw) * dir.z;
+                if (std::abs(lateral) > 0.6f) {
+                    first = lateral > 0.f ? 0 : 1;
+                } else {
+                    first = l <= rr ? 0 : 1;
+                }
+            } else {
+                const float a = discomfort(0), b = discomfort(1);
+                if (std::max(a, b) > 1.f) first = a >= b ? 0 : 1;
+            }
+            if (first < 0) return;
+            standing = false;
+            jumpPhase(first == 0 ? beta : fract(beta + 0.5f));
+            liftOff(first, beta);
+        }
+
+        phase = fract(phase + dt * rate);
+
+        for (int i = 0; i < 2; ++i) {
+            auto& f = feet[i];
+            const bool left = i == 0;
+            const float own = fract(phase + (left ? 0.f : 0.5f));
+
+            if (f.planted) {
+                if (own >= beta && (wants || still <= 0.f)) {
+                    liftOff(i, beta);
+                } else if (overdue[i] && wants && own > 0.4f * beta && (feet[1 - i].planted || r > 0.5f)) {
+                    liftOff(i, own);
+                } else if (wants && feet[1 - i].planted && own > 0.22f * beta && astray(i)) {
+                    // the body has turned or gone off to the other side of it: it steps at once
+                    jumpPhase(i == 0 ? beta : fract(beta + 0.5f));
+                    liftOff(i, beta);
+                    break;
+                }
+                if (f.planted) continue;
+            }
+
+            if (own < f.start - 0.02f) {// wrapped past the end: it is down
+                touchDown(i, clamp01(0.25f + 0.15f * v));
+                if (!wants) {// stopping: the other foot closes up, or the body stands
+                    const int other = 1 - i;
+                    if (feet[other].planted) {
+                        if (discomfort(other) > 0.42f) {
+                            jumpPhase(other == 0 ? beta : fract(beta + 0.5f));
+                            liftOff(other, beta);
+                        } else {
+                            standing = true;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            f.progress = clamp01((own - f.start) / (1.f - f.start));
+            const float t = f.progress;
+            const float left_ = (1.f - t) * (1.f - f.start) * period;
+            f.remaining = left_;
+
+            // --- where it will land: beside the place the body passes a little before the middle
+            // of the time this foot carries it. Uphill that is earlier, downhill later.
+            const float share = mix(0.385f, 0.345f, r) + 0.26f * std::clamp(climb.value, -0.45f, 0.6f);
+            const Place landing = placeIn(left_), over = placeIn(left_ + share * beta * period);
+            float yawThen = landing.yaw + std::clamp(wrapPi(over.yaw - landing.yaw), -42.f * kDeg, 42.f * kDeg);
+            if (feet[1 - i].planted) {// one step turns only so far from the foot it is taken on, less so inwards
+                const float out = left ? 1.f : -1.f;
+                const float stands = feet[1 - i].yaw - toeOut(!left);
+                yawThen = stands + out * std::clamp(out * wrapPi(yawThen - stands), -62.f * kDeg, 96.f * kDeg);
+            }
+            Vector3 ahead = over.position - landing.position;
+            ahead.y = 0.f;
+            const float limit = mix(0.36f, 0.42f, r) * size();
+            if (ahead.length() > limit) ahead = ahead * (limit / ahead.length());
+            // A foot changes the body's speed by standing to one side of it: in front to brake, on the
+            // outside of a bend, behind to start. The distance goes with the change this step makes.
+            const float carries = std::max(beta * period, 0.15f);
+            const Vector3 before = placeIn(left_ + 0.05f).position - placeIn(std::max(left_ - 0.05f, 0.f)).position;
+            const Vector3 after = placeIn(left_ + carries + 0.05f).position - placeIn(left_ + carries - 0.05f).position;
+            Vector3 push = (before * (1.f / (left_ > 0.05f ? 0.10f : left_ + 0.05f)) - after * 10.f) * 0.085f;
+            push.y = 0.f;
+            const float furthest = 0.20f * size();
+            if (push.length() > furthest) push = push * (furthest / push.length());
+            Vector3 target = neutral(left, landing.position, yawThen + 0.7f * hipTurn.value) + ahead + push;
+
+            // the legs do not cross
+            const auto& other = feet[1 - i];
+            {
+                const Vector3 ref = other.planted ? other.base : other.to;
+                const float c = std::cos(yawThen), s = std::sin(yawThen);
+                const Vector3 d = target - ref;
+                const float x = (d.x * c - d.z * s) * (left ? 1.f : -1.f);
+                const float z = d.x * s + d.z * c;
+                const float need = mix(0.095f, 0.045f, r) * size() * (1.f - smooth(0.16f, 0.42f, std::abs(z) / size()));
+                if (x < need) {
+                    const float push = (need - x) * (left ? 1.f : -1.f);
+                    target.x += push * c;
+                    target.z -= push * s;
+                }
+            }
+            // No further from the body than a leg reaches with the knees a little bent.
+            {
+                Vector3 d = target - landing.position;
+                d.y = 0.f;
+                const float comfortable = 0.40f * size();
+                if (d.length() > comfortable) {
+                    const Vector3 in = d * (comfortable / d.length());
+                    target.x = landing.position.x + in.x;
+                    target.z = landing.position.z + in.z;
+                }
+            }
+            const float toYaw = yawThen + 0.75f * hipTurn.value + toeOut(left);
+            const Ground hold = foothold(target, toYaw, std::max(f.from.y, motion.position.y), f.aimed ? &f.to : nullptr);
+
+            // The target follows the plan closely at first and is fixed shortly before the landing.
+            // Only a plan that has changed a lot, a new direction, still moves it after that.
+            const float off = std::hypot(hold.point.x - f.to.x, hold.point.z - f.to.z) / size();
+            const float open = std::max(1.f - smooth(0.30f, 0.80f, t), smooth(0.08f, 0.22f, off) * (1.f - 0.7f * smooth(0.86f, 1.f, t)));
+            const float follow = f.aimed ? approach(mix(34.f, 17.f, smooth(0.5f, 0.8f, t)) * open, dt) : 1.f;
+            f.off = f.aimed ? off * (1.f - follow) : 0.f;
+            f.to = mix(f.to, hold.point, follow);
+            f.toNormal = normalized(mix(f.toNormal, hold.normal, follow));
+            f.toYaw = f.aimed ? f.toYaw + wrapPi(toYaw - f.toYaw) * approach(15.f * open, dt) : toYaw;
+            if (f.aimed && probe) {// where it ends up standing is where the ground is
+                const Ground under = groundAt(f.to, std::max(f.from.y, motion.position.y));
+                f.to.y += (under.point.y - f.to.y) * approach(30.f, dt);
+            }
+
+            // --- how it gets there
+            const float rise = (f.to.y - f.from.y) / size();
+            const float wait = 0.20f * smooth(0.04f, 0.14f, rise) * (1.f - 0.6f * r);// up a step: lift first, then forward
+            f.wait += (wait - f.wait) * (f.aimed ? approach(5.f, dt) : 1.f);
+            const auto along = [&](float u) { return advance(clamp01((u - f.wait) / (1.f - f.wait)), r); };
+            const auto shape = [&](float u) { return std::pow(std::sin(math::PI * std::pow(clamp01(u), mix(0.90f, 0.80f, r))), 1.3f); };
+            // going down, the ground falls away from under the foot by itself
+            const float lift = (mix(0.030f + 0.012f * v, 0.085f + 0.036f * v, r) + 0.02f * crouch.value) * size() *
+                               (1.f - 0.65f * smooth(0.08f, 0.45f, -rise));
+            const auto plain = [&](float u) {
+                return mix(f.from.y, f.to.y, rise > 0.f ? smooth(0.f, 0.62f, u) : smooth(mix(0.38f, 0.05f, r), 1.f, u)) + lift * shape(u);
+            };
+            const float e = along(t);
+            const float was = f.base.y;
+            f.base = mix(f.from, f.to, e);
+            f.base.y = plain(t);
+            if (probe) {
+                // Heights the sole has to pass, at places along the way; each reaches out to its
+                // neighbours as a parabola, so that the foot rises to it and sinks from it in time.
+                constexpr int kPlaces = 9;
+                const Vector3 fwd(std::sin(f.toYaw), 0.f, std::cos(f.toYaw));
+                const float tip = (data().ball + data().toe) * scale, back = -data().heel * scale;
+                float over = -1e9f;
+                for (int k = 0; k < kPlaces; ++k) {
+                    const float u = 0.10f + 0.80f * static_cast<float>(k) / (kPlaces - 1);
+                    const Vector3 at = mix(f.from, f.to, along(u));
+                    float h = -1e9f;
+                    for (const float q : {back, 0.f, data().ball * scale, tip}) {
+                        h = std::max(h, groundAt(at + fwd * q, std::max(f.from.y, f.to.y)).point.y);
+                    }
+                    const float room = 0.030f * size() * std::min(1.f, 4.f * std::min(u, 1.f - u));
+                    const float d = u - t;
+                    over = std::max(over, h + room - 4.2f * size() * d * d);
+                }
+                // a step up begins and ends on its own ground
+                const float ends = smooth(0.f, 0.10f, t) * (1.f - smooth(0.93f, 1.f, t));
+                const float need = std::clamp(over - f.base.y, 0.f, 0.6f * size()) * ends;
+                f.lift += (need - f.lift) * (f.aimed ? approach(42.f, dt) : 1.f);
+                f.base.y += f.lift;
+            }
+            // no faster than a leg moves, even when the plan changes under way
+            const float most = (3.0f + 1.9f * v) * size() * dt;
+            f.base.y = std::clamp(f.base.y, was - most, was + most);
+            f.yaw = f.fromYaw + wrapPi(f.toYaw - f.fromYaw) * e;
+            f.normal = normalized(mix(f.fromNormal, f.toNormal, e));
+
+            // Up a stair the whole sole comes down, down a stair the toes first.
+            const float flatLanding = mix(17.f, 4.f, r) * smooth(0.f, 0.6f, v);
+            const float forwards = clamp01(travel.value.z), backwards = clamp01(-travel.value.z);
+            const float level = flatLanding * forwards - 16.f * smooth(0.f, 0.6f, v) * backwards;
+            f.landPitch = (rise > 0.f ? mix(level, 1.f, smooth(0.03f, 0.12f, rise))
+                                      : mix(level, -15.f, smooth(0.03f, 0.12f, -rise))) * kDeg;
+            f.aimed = true;
+        }
+    }
+
+    void pitchFeet(float dt, float v, float r) {
+
+        const float beta = duty(v, r);
+        const float amount = smooth(0.05f, 1.1f, v);
+        const float forwards = clamp01(travel.value.z), backwards = clamp01(-travel.value.z);
+        const float roll = std::max(forwards, 0.25f * (1.f - backwards));// sideways the foot hardly rolls
+        for (int i = 0; i < 2; ++i) {
+            auto& f = feet[i];
+            if (f.planted) {
+                float target = 0.f;
+                if (!standing && still <= 0.f) {
+                    const float share = clamp01(fract(phase + (i == 0 ? 0.f : 0.5f)) / beta);
+                    const float ahead = std::min(mix(kWalkStance(share), kRunStance(share), r), 0.f);
+                    const float astern = std::max(kBackStance(share), 0.f);
+                    // it comes down from whatever pitch it landed with
+                    target = share < 0.3f ? f.landPitch * (1.f - smooth(0.f, 0.17f, share))
+                                          : (ahead * roll + astern * backwards) * amount * kDeg;
+                }
+                f.pitch += (target - f.pitch) * approach(mix(60.f, 110.f, r), dt);
+            } else {
+                const float t = f.progress;
+                const float curve = (mix(kWalkSwing(t), kRunSwing(t), r) * roll + kBackSwing(t) * backwards) * amount * kDeg;
+                f.pitch = mix(mix(f.leftPitch, curve, smooth(0.f, 0.30f, t)), f.landPitch, smooth(0.62f, 0.96f, t));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ one frame
+
+    void begin(const Motion& m) {
+
+        motion = m;
+        started = true;
+        standing = true;
+        phase = 0.f;
+        still = 1.f;
+        crouch.reset(std::clamp(m.crouch, 0.f, 1.f));
+        speed.reset(0.f);
+        run.reset(0.f);
+        moving.reset(0.f);
+        accel.reset({});
+        travel.reset({});
+        lastVelocity.set(0.f, 0.f, 0.f);
+        hipTurn.reset(0.f);
+        hips.reset(m.yaw);
+        spin.reset(0.f);
+        sink.reset(0.f);
+        climb.reset(0.f);
+        drop.reset(0.f);
+        air.reset(m.grounded ? 0.f : 1.f);
+        dip = dipRate = 0.f;
+        give.reset(0.f);
+        carryPitch = carryPitchRate = carryRoll = carryRollRate = 0.f;
+        phaseOffset = 0.f;
+        overdue[0] = overdue[1] = false;
+        yawRate = 0.f;
+        lookYaw.reset(0.f);
+        lookPitch.reset(0.f);
+        float low = 0.f;
+        for (int i = 0; i < 2; ++i) {
+            const bool left = i == 0;
+            auto& f = feet[i];
+            f = {};
+            f.yaw = m.yaw + toeOut(left);
+            const Ground g = foothold(neutral(left, m.position, m.yaw), f.yaw, m.position.y);
+            f.base = f.from = f.to = g.point;
+            f.normal = f.fromNormal = f.toNormal = g.normal;
+            f.fromYaw = f.toYaw = f.yaw;
+            low += 0.5f * f.base.y;
+        }
+        support.reset(low);
+        path.reset(m.position.y);
+    }
+
+    void update(float dt, const Motion& m) {
+
+        auto& root = rig->root();
+        root.updateWorldMatrix(true, false);
+        {
+            Vector3 s;
+            s.setFromMatrixScale(*root.matrixWorld);
+            scale = std::max(s.y, 1e-6f);
+        }
+        const Vector3 jump = m.position - motion.position;
+        if (!started || jump.length() > 1.2f * size() + m.velocity.length() * dt * 2.f) begin(m);
+        dt = std::clamp(dt, 0.f, 0.1f);
+        if (dt <= 0.f) {
+            solve(dt);
+            return;
+        }
+        time += dt;
+
+        const bool wasGrounded = motion.grounded;
+        const float turned = wrapPi(m.yaw - motion.yaw) / dt;
+        yawRate += (std::clamp(turned, -9.f, 9.f) - yawRate) * approach(14.f, dt);
+        motion = m;
+
+        // --- what the body is doing, smoothed
+        const Vector3 flat(m.velocity.x, 0.f, m.velocity.z);
+        const float v = flat.length() / std::sqrt(size());
+        {
+            const Vector3 later = placeIn(0.35f).position - m.position;
+            goes = v > 0.12f || std::hypot(later.x, later.z) > 0.05f * size();
+        }
+        spin.step(smooth(0.35f, 1.5f, std::abs(wrapPi(placeIn(0.40f).yaw - m.yaw))), 14.f, dt);
+        still = goes ? std::min(0.f, still) : std::max(0.f, still) + dt;
+        speed.step(v, 16.f, dt);
+        run.step(runShare(speed.value), 14.f, dt);
+        moving.step(smooth(0.05f, 0.5f, v), 9.f, dt);
+        crouch.step(std::clamp(m.crouch, 0.f, 1.f), 11.f, dt);
+
+        const float cy = std::cos(m.yaw), sy = std::sin(m.yaw);
+        const auto toBody = [&](const Vector3& w) { return Vector3(w.x * cy - w.z * sy, w.y, w.x * sy + w.z * cy); };
+        const Vector3 dir = v > 0.12f ? toBody(normalized(flat)) : Vector3();
+        travel.step(dir, 11.f, dt);
+        accel.step(toBody((flat - lastVelocity) * (1.f / dt)), 8.f, dt);
+        lastVelocity = flat;
+        sink.step(0.025f * spin.value + 0.014f * smooth(2.5f, 8.f, std::hypot(accel.value.x, accel.value.z)), 9.f, dt);
+
+        // The hips turn part of the way into a sideways walk; backwards they turn the other way round.
+        float turn = 0.f;
+        if (v > 0.12f) {
+            float a = std::atan2(dir.x, dir.z);
+            if (std::abs(a) > 100.f * kDeg) a = wrapPi(a + math::PI);
+            turn = std::clamp(0.32f * a, -28.f * kDeg, 28.f * kDeg);
+        }
+        // Slowly: stepping from side to side the hips stay square, a longer way sideways opens them.
+        hipTurn.step(turn, 4.5f, dt);
+        turnHips(dt);
+
+        // --- on the ground or off it
+        if (!m.grounded) {
+            fall = -m.velocity.y / std::sqrt(size());
+            if (wasGrounded) leftLeads = !feet[0].planted || (feet[1].planted && toBody(feet[0].base - m.position).z > toBody(feet[1].base - m.position).z);
+        } else if (!wasGrounded) {
+            land(std::max(fall, 0.f));
+        }
+        air.step(m.grounded ? 0.f : 1.f, m.grounded ? 26.f : 18.f, dt);
+
+        if (m.grounded) {
+            step(dt, v, run.value);
+            pitchFeet(dt, v, run.value);
+        }
+        raised[0] = raised[1] = std::nullopt;
+
+        // A foot on the ground lets the body turn over it only so far, then it pivots on its ball.
+        for (int i = 0; i < 2 && m.grounded; ++i) {
+            auto& f = feet[i];
+            if (!f.planted) continue;
+            const float behind = wrapPi(hips.value + toeOut(i == 0) - f.yaw);
+            const float free = (behind * (i == 0 ? 1.f : -1.f) > 0.f ? 34.f : 46.f) * kDeg;// a foot turns out easier than in
+            if (std::abs(behind) <= free) continue;
+            const float by = (behind - std::copysign(free, behind)) * approach(13.f, dt);
+            const float ball = data().ball * scale;
+            const Vector3 pivot = f.base + Vector3(std::sin(f.yaw), 0.f, std::cos(f.yaw)) * ball;
+            f.yaw += by;
+            const float y = f.base.y;
+            f.base = pivot - Vector3(std::sin(f.yaw), 0.f, std::cos(f.yaw)) * ball;
+            f.base.y = y;
+        }
+
+        // a knee bend that swings back: landings
+        const float k = 17.f;
+        for (int n = 0; n < 4; ++n) {
+            dipRate += (-k * k * dip - 2.f * 0.82f * k * dipRate) * dt * 0.25f;
+            dip += dipRate * dt * 0.25f;
+        }
+        give.step(dip, 20.f, dt);
+        {
+            const float w = 8.5f;
+            const Vector3 push = accel.value * (m.grounded ? 1.f : 0.2f);
+            for (int n = 0; n < 4; ++n) {
+                const float part = 0.25f * dt;
+                const auto swing = [&](float& x, float& rate, float force) {
+                    rate += (-w * w * x - 2.f * 0.42f * w * rate + w * w * force) * part;
+                    x += rate * part;
+                };
+                swing(carryPitch, carryPitchRate, std::clamp(-0.95f * push.z, -7.f, 11.f));
+                swing(carryRoll, carryRollRate, std::clamp(0.55f * push.x, -6.f, 6.f));
+            }
+        }
+        phaseOffset *= 1.f - approach(7.f, dt);
+
+        // --- the ground under the body: each foot counts as much as it carries
+        {
+            float l = 0.5f;
+            if (!standing) {
+                const float beta = duty(v, run.value);
+                l = 0.5f + 0.5f * std::cos(math::TWO_PI * (phase - 0.5f * beta));
+            }
+            const auto height = [&](const FootState& f) {
+                return f.planted ? f.base.y : mix(f.from.y, f.to.y, smooth(0.1f, 0.95f, f.progress));
+            };
+            const float a = height(feet[0]), b = height(feet[1]);
+            float ref = mix(b, a, l);
+            ref = mix(mix(std::min(a, b), 0.5f * (a + b), 0.35f), ref, moving.value);
+            // Running, the body is in the air half the time and goes its own way over the steps: along
+            // the line of the ground just behind and just ahead.
+            float line = m.position.y;
+            if (probe && m.grounded && run.value > 0.01f) {
+                line = 0.f;
+                for (int k = -3; k <= 3; ++k) {
+                    const float t = 0.065f * static_cast<float>(k);
+                    const Vector3 at = t > 0.f ? placeIn(t).position : m.position + flat * t;
+                    line += groundAt(at, m.position.y).point.y / 7.f;
+                }
+            }
+            path.step(line, 24.f, dt);
+            ref = mix(ref, path.value + path.velocity * (1.8f / 24.f), 0.9f * run.value);
+            const float was = support.value;
+            if (m.grounded) {
+                support.step(ref, 30.f, dt);
+            } else {// off the ground the body goes exactly where the motion says
+                path.reset(m.position.y);
+                // ... but for the push: the launch takes the hips a tenth of a second to follow.
+                if (wasGrounded) {
+                    lag.value = support.value - (m.position.y - m.velocity.y * dt);
+                    lag.velocity = -std::clamp(m.velocity.y, 0.f, 6.f);
+                }
+                lag.step(0.f, 17.f, dt);
+                support.reset(m.position.y + lag.value);
+            }
+            const float up = v > 0.3f && m.grounded ? std::clamp((support.value - was) / dt / std::max(flat.length(), 0.3f), -1.f, 1.f) : 0.f;
+            climb.step(up, 4.f, dt);
+        }
+        lookStep(dt);
+        solve(dt);
+    }
+
+    // The hips face where the body does, as far as the feet let them: while the legs are still turned
+    // the other way the hips wait for the next step, and the chest and the head go first.
+    void turnHips(float dt) {
+
+        const auto turned = [&](int i) {
+            return std::clamp(wrapPi(feet[i].yaw - toeOut(i == 0) - motion.yaw - 0.7f * hipTurn.value), -2.2f, 2.2f);
+        };
+        const float beta = duty(speed.value, run.value);
+        const float l = standing ? 0.5f : 0.5f + 0.5f * std::cos(math::TWO_PI * (phase - 0.5f * beta));
+        const float legs = turned(0) * l + turned(1) * (1.f - l);
+        constexpr float free = 24.f * kDeg;
+        const float held = legs - std::clamp(legs, -free, free);
+        const float still_ = 0.62f * std::clamp(0.5f * (turned(0) + turned(1)), -1.1f, 1.1f);
+        const float target = motion.yaw + hipTurn.value + mix(still_, held, moving.value) * (1.f - air.value);
+        hips.step(hips.value + wrapPi(target - hips.value), 24.f, dt);
+        hips.value = wrapPi(hips.value);
+    }
+
+    void land(float impact) {
+
+        // Both feet come down where they are over the ground now; the gait goes on from there.
+        dipRate -= std::min(impact, 9.f);
+        const float v = speed.value;
+        for (int i = 0; i < 2; ++i) {
+            auto& f = feet[i];
+            const bool left = i == 0;
+            const bool leads = left == leftLeads;
+            const float stride = std::min(v * 0.09f, 0.26f) * (leads ? 1.f : -1.f);
+            const Vector3 fwd = normalized(Vector3(motion.velocity.x, 0.f, motion.velocity.z), {std::sin(motion.yaw), 0.f, std::cos(motion.yaw)});
+            f.yaw = motion.yaw + toeOut(left);
+            const Ground g = foothold(neutral(left, motion.position, motion.yaw) + fwd * (stride * size()), f.yaw, motion.position.y);
+            f.base = f.from = f.to = g.point;
+            f.normal = f.toNormal = f.fromNormal = g.normal;
+            f.toYaw = f.fromYaw = f.yaw;
+            f.planted = true;
+            f.progress = 1.f;
+            f.landPitch = 0.f;
+            if (footstep) footstep(left, f.base, clamp01(0.4f + 0.1f * impact));
+        }
+        standing = v < 0.12f;
+        jumpPhase(leftLeads ? 0.04f : 0.54f);
+    }
+
+    void lookStep(float dt) {
+
+        float yaw = 0.f, pitch = 0.f;
+        if (look) {
+            const Vector3 eye = motion.position + Vector3(0.f, data().bones[Rig::Head].position.y * scale, 0.f);
+            const Vector3 d = *look - eye;
+            const float flat = std::sqrt(d.x * d.x + d.z * d.z);
+            if (flat > 1e-3f) yaw = wrapPi(std::atan2(d.x, d.z) - motion.yaw);
+            pitch = std::atan2(-d.y, std::max(flat, 1e-3f));
+            // out of reach behind the back: look ahead again
+            if (std::abs(yaw) > 125.f * kDeg) yaw = pitch = 0.f;
+            yaw = std::clamp(yaw, -78.f * kDeg, 78.f * kDeg);
+            pitch = std::clamp(pitch, -45.f * kDeg, 45.f * kDeg);
+        } else {
+            // glance into a turn, and around a little when there is nothing to do
+            yaw = std::clamp(0.22f * yawRate, -32.f * kDeg, 32.f * kDeg);
+            const float idle = (1.f - moving.value) * smooth(1.5f, 4.f, still);
+            yaw += idle * 11.f * kDeg * std::sin(0.43f * time) * std::sin(0.171f * time + 1.f);
+            pitch += idle * 3.f * kDeg * std::sin(0.31f * time + 2.f);
+        }
+        lookYaw.step(yaw, 8.f, dt);
+        lookPitch.step(pitch, 8.f, dt);
+    }
+
+    // ------------------------------------------------------------------ the body around the feet
+
+    void solve(float dt) {
+
+        const auto& d = data();
+        auto& root = rig->root();
+
+        const float v = speed.value, r = run.value, mv = moving.value, cr = crouch.value, inAir = air.value;
+        const float ground = 1.f - inAir;
+        const float amount = std::clamp(v / 1.3f, 0.f, 1.35f) * mv;
+        const float along = travel.value.z;// forward 1, backward -1
+        const float strength = std::min(1.f, std::abs(along) + 0.45f * std::abs(travel.value.x));
+        const float p = fract(phase + phaseOffset);
+        const float beta = duty(v, r);
+        const float lead = std::cos(math::TWO_PI * p);// 1 when the left foot lands in front
+        const float carry = std::cos(math::TWO_PI * (p - 0.5f * beta));// 1 when the left leg carries
+
+        // --- heading frame, metres: x left, y up from the support, z forward
+        const float breath = std::sin(1.55f * time);
+        const float shift = (0.75f * std::sin(0.47f * time) + 0.25f * std::sin(1.13f * time + 0.7f)) * (1.f - mv) * (1.f - inAir);
+
+        // pelvis
+        const float hipLine = d.hipHeight * scale;
+        float down = mix(0.012f + 0.010f * amount, 0.024f + 0.0050f * v, r);
+        down += 0.315f * cr;
+        // weight over bent knees to brake, to start hard and to spin round
+        down += sink.value * mv * ground * (1.f - cr);
+        const float bobWalk = (0.004f + 0.0105f * amount) * mv * std::cos(2.f * math::TWO_PI * (p - 0.5f * beta));
+        const float bobRun = -(0.046f - 0.0025f * v) * std::cos(2.f * math::TWO_PI * (p - 0.5f * beta));
+        float height = -down + mix(bobWalk * (1.f - 0.5f * cr), bobRun, r) * ground + dip * 1.f;
+        height += 0.0016f * breath * (1.f - mv);
+        // Downhill the hips stay lower, or the next foothold is out of reach.
+        height -= (climb.value < 0.f ? -0.26f * climb.value * mix(0.35f, 1.f, r) : 0.05f * climb.value) * ground;
+        float sway = mix(0.024f * mv, 0.009f, r) * carry * ground + 0.024f * shift;
+        float surge = 0.006f * amount * std::sin(2.f * math::TWO_PI * p) * (1.f - r);
+
+        const float lean = std::clamp(accel.value.z * 1.25f, -13.f, 13.f) * ground;// degrees
+        const float bank = std::clamp(-accel.value.x * 1.6f, -17.f, 17.f) * ground;
+        const float uphill = std::clamp(climb.value, -0.7f, 0.7f);
+
+        const float pelvisYaw = -mix(4.5f * amount, 8.0f, r) * lead * along * ground * kDeg;
+        const float pelvisRoll = (mix(3.2f * amount, 4.2f, r) * std::sin(math::TWO_PI * (p + 0.04f)) * ground + 2.2f * shift + 0.45f * bank) * kDeg;
+        const float pelvisPitch = (mix(1.5f * amount, 5.f + 0.6f * v, r) * along + 14.f * cr + 0.45f * lean + 7.f * uphill - 18.f * give.value) * kDeg;
+
+        const float behind = wrapPi(this->hips.value - motion.yaw - hipTurn.value);// the hips, see turnHips
+        const float hipYaw = hipTurn.value + behind + pelvisYaw;
+        const Quat P = Quat::aboutY(hipYaw) * Quat::aboutZ(pelvisRoll) * Quat::aboutX(pelvisPitch);
+
+        // --- chest and head
+        const float chestYaw = (mix(5.0f * amount, 12.f, r) * std::cos(math::TWO_PI * (p - 0.03f)) * along * ground) * kDeg + 0.34f * behind +
+                               0.22f * hipTurn.value + 0.25f * lookYaw.value;
+        const float nod = mix(0.7f * amount, 1.7f, r) * std::cos(2.f * math::TWO_PI * (p - 0.06f)) * ground;
+        const float chestPitch = (mix(1.2f * amount, 4.5f + 1.05f * v, r) * along + nod + 31.f * cr + lean + 15.f * std::max(uphill, 0.f) + 4.f * std::min(uphill, 0.f) -
+                                  62.f * give.value - 0.7f * breath * (1.f - mv) + 5.f * inAir + carryPitch) * kDeg + 0.15f * lookPitch.value;
+        const float chestRoll = (-mix(1.2f * amount, 2.0f, r) * std::sin(math::TWO_PI * (p + 0.04f)) * ground - 1.2f * shift + bank + carryRoll) * kDeg;
+        const Quat C = Quat::aboutY(chestYaw) * Quat::aboutZ(chestRoll) * Quat::aboutX(chestPitch);
+
+        const float headPitch = lookPitch.value + (0.12f * chestPitch) + 1.f * kDeg * r;
+        const Quat H = Quat::aboutY(lookYaw.value + 0.06f * chestYaw) * Quat::aboutZ(0.30f * chestRoll) * Quat::aboutX(headPitch);
+
+        Pose pose;
+        auto& q = pose.joint;
+        q[Rig::Pelvis] = P;
+        const bool three = d.bones[Rig::Spine3].node != nullptr, two = d.bones[Rig::Spine2].node != nullptr;
+        q[Rig::Spine1] = two ? slerp(P, C, 0.30f) : C;
+        q[Rig::Spine2] = three ? slerp(P, C, 0.65f) : C;
+        q[Rig::Spine3] = C;
+        q[Rig::Neck] = slerp(C, H, 0.45f);
+        q[Rig::Head] = H;
+
+        // --- where the hips are, in the world
+        const float cy = std::cos(motion.yaw), sy = std::sin(motion.yaw);
+        const auto toWorld = [&](const Vector3& b) { return Vector3(b.x * cy + b.z * sy, b.y, -b.x * sy + b.z * cy); };
+        const float s = size();
+        Vector3 hips = motion.position;
+        hips.y = support.value;
+        Vector3 off(sway * s - std::sin(bank * kDeg) * 0.30f * hipLine, 0.f, surge * s + std::sin((0.55f * lean + 5.f * uphill) * kDeg) * 0.30f * hipLine);
+        off.z -= (0.055f * cr + 0.20f * give.value) * s;                       // the weight stays over the feet
+        hips = hips + toWorld(off);
+        hips.y += hipLine + height * s;
+
+        const Quat heading = Quat::aboutY(motion.yaw);
+        const Vector3 hipMid = (d.bones[Rig::ThighL].position + d.bones[Rig::ThighR].position) * 0.5f;
+
+        // --- the feet, as ankle targets
+        struct Target {
+            Vector3 ankle;
+            Quat foot, toe;
+            float bend = 0.f;
+        } target[2];
+        const float reach = 0.996f * leg();
+        const Quat Pw = heading * P;
+
+        const auto hipAt = [&](int i, const Vector3& mid) {
+            const int j = i == 0 ? Rig::ThighL : Rig::ThighR;
+            return mid + Pw * ((d.bones[j].position - hipMid) * scale);
+        };
+        const auto place = [&](int i, float pitch) {
+            const auto& f = feet[i];
+            const Vector3 n = normalized(f.normal);
+            const Vector3 fwd = orthogonal({std::sin(f.yaw), 0.f, std::cos(f.yaw)}, n);
+            const Quat onGround = Quat::fromAxes(cross(n, fwd), n, fwd);
+            const Vector3 pivot(0.f, 0.f, (pitch > 0.f ? -d.heel : d.ball) * scale);
+            const Quat tilt = Quat::aboutX(-pitch);
+            Target t;
+            t.ankle = f.base + onGround * (pivot + tilt * (Vector3(0.f, d.ankleHeight * scale, 0.f) - pivot));
+            t.foot = onGround * tilt;
+            // On the ground the toes stay flat while the heel rises; in the air they straighten.
+            t.bend = std::clamp(-pitch, 0.f, 62.f * kDeg) * (f.planted ? 1.f : 1.f - smooth(0.f, 0.32f, f.progress));
+            return t;
+        };
+        float lower = 0.f;
+        // A distance kept as it is up to `from`, and bent over so that it never passes `most`.
+        const auto limited = [](float x, float from, float most) {
+            return x <= from ? x : from + (most - from) * (1.f - std::exp(-(x - from) / (most - from)));
+        };
+        for (int i = 0; i < 2; ++i) {
+            auto& f = feet[i];
+            Target t = place(i, f.pitch);
+            // A trailing leg that is too short lifts its heel ...
+            overdue[i] = false;
+            if (inAir < 0.5f && f.planted) {
+                const Vector3 hip = hipAt(i, hips);
+                const float behind = smooth(0.04f * s, -0.14f * s, toBodyZ(f.base - hip));
+                const float wanted = t.ankle.distanceTo(hip);
+                const float allowed = mix(wanted, limited(wanted, 0.968f * leg(), 0.994f * leg()), behind);
+                if (wanted - allowed > 1e-5f) {
+                    // the pitch that brings the ankle closest, no steeper than a foot can stand
+                    const float steepest = std::min(-62.f * kDeg, f.pitch);
+                    float lo = f.pitch, closest = wanted;
+                    for (int k = 1; k <= 8; ++k) {
+                        const float m = mix(f.pitch, steepest, static_cast<float>(k) / 8.f);
+                        const float l = place(i, m).ankle.distanceTo(hip);
+                        if (l >= closest) break;
+                        closest = l;
+                        lo = m;
+                    }
+                    float hi = f.pitch;
+                    for (int k = 0; k < 14; ++k) {
+                        const float m = 0.5f * (lo + hi);
+                        if (place(i, m).ankle.distanceTo(hip) > allowed) hi = m;
+                        else lo = m;
+                    }
+                    t = place(i, lo);
+                    raised[i] = lo;
+                }
+                // ... and when that is not enough, the next step starts early
+                if (t.ankle.distanceTo(hip) > 0.985f * leg()) overdue[i] = true;
+            }
+            f.toes += (t.bend - f.toes) * (dt > 0.f ? approach(80.f, dt) : 1.f);
+            t.toe = t.foot * Quat::aboutX(-f.toes);
+            target[i] = t;
+            // What is still missing the pelvis gives. For a foot in the air that is worked out ahead,
+            // where it will land, so that the body sinks into a step down instead of falling into it.
+            if (inAir < 0.5f) {
+                Vector3 hip = hipAt(i, hips);
+                Vector3 ankle = t.ankle;
+                float weight = 1.f;
+                if (!f.planted) {
+                    hip = hip + Vector3(motion.velocity.x, std::min(support.velocity, 0.f), motion.velocity.z) * f.remaining;
+                    ankle = f.to + Vector3(0.f, d.ankleHeight * scale, 0.f);
+                    weight = smooth(mix(0.10f, 0.30f, r), mix(0.95f, 1.f, r), f.progress);
+                }
+                const Vector3 e = hip - ankle;
+                const float most = std::sqrt(std::max(reach * reach - e.x * e.x - e.z * e.z, 0.04f * reach * reach));
+                // The hips sink for a lower foothold, but hardly for a distant one: that foot lets go.
+                const float below = std::max(0.f, support.value - (f.planted ? f.base.y : f.to.y));
+                lower = std::max(lower, std::min(e.y - most, 0.085f * leg() + 1.1f * below) * weight);
+            }
+        }
+        if (dt > 0.f) drop.step(std::clamp(lower, 0.f, 0.45f * leg()), lower > drop.value ? 30.f : 12.f, dt);
+        hips.y -= std::max(drop.value, 0.f);
+        for (int i = 0; i < 2; ++i) {// what is out of reach after all is drawn in rather than snapping the knee straight
+            const Vector3 hip = hipAt(i, hips);
+            const Vector3 e = target[i].ankle - hip;
+            const float l = e.length();
+            target[i].ankle = hip + e * (limited(l, (feet[i].planted ? 0.985f : 0.965f) * leg(), 0.995f * leg()) / std::max(l, 1e-6f));
+            // nor does a knee fold further than its shells allow
+            const float least = 0.40f * leg(), folded = target[i].ankle.distanceTo(hip);
+            if (folded < least) {
+                const Vector3 down = normalized(target[i].ankle - hip + Vector3(0.f, -0.35f * leg(), 0.f), {0.f, -1.f, 0.f});
+                target[i].ankle = mix(target[i].ankle, hip + down * least, smooth(0.f, 0.12f * leg(), least - folded));
+            }
+        }
+
+        // --- off the ground the legs follow the body
+        if (inAir > 0.001f) {
+            const float up = std::clamp(-fall / 3.2f, -1.f, 1.f);// 1 rising, -1 falling
+            const float rise = smooth(-0.2f, 0.9f, up), sink = smooth(0.1f, 0.9f, -up);
+            const float go = std::min(v / 3.f, 1.f);
+            for (int i = 0; i < 2; ++i) {
+                const bool left = i == 0, leads = left == leftLeads;
+                const float side = left ? 1.f : -1.f;
+                // rest, rising and falling: how far the ankle hangs below the hip, and in front of it
+                float hang = mix(0.70f, leads ? 0.50f : 0.78f, rise);
+                float front = mix(0.02f, leads ? 0.24f + 0.12f * go : -0.20f - 0.20f * go, rise * (0.35f + 0.65f * go));
+                hang = mix(hang, leads ? 0.80f : 0.76f, sink);
+                front = mix(front, leads ? 0.12f + 0.10f * go : -0.05f - 0.10f * go, sink);
+                const float pitch = mix(mix(-18.f, leads ? -12.f : -48.f, rise), leads ? -4.f : -16.f, sink) * kDeg;
+                Target t;
+                const Quat frame = heading * Quat::aboutY(0.6f * hipTurn.value);
+                t.ankle = hipAt(i, hips) + frame * (Vector3(side * 0.015f, -hang, front) * s);
+                t.foot = frame * Quat::aboutX(-pitch);
+                t.toe = t.foot * Quat::aboutX(-std::clamp(-0.4f * pitch, 0.f, 0.5f));
+                const float sole = groundAt(t.ankle, motion.position.y).point.y + (d.ankleHeight + std::max(0.f, std::sin(-pitch)) * d.ball) * scale;
+                t.ankle.y = std::max(t.ankle.y, sole);
+                target[i].ankle = mix(target[i].ankle, t.ankle, inAir);
+                target[i].foot = slerp(target[i].foot, t.foot, inAir);
+                target[i].toe = slerp(target[i].toe, t.toe, inAir);
+            }
+        }
+
+        // --- legs, in the root's frame
+        Matrix4 toRootM(*root.matrixWorld);
+        toRootM.invert();
+        const auto toRoot = [&](Vector3 w) {
+            w.applyMatrix4(toRootM);
+            return w;
+        };
+        // The root's own heading, so that a model placed by someone else still fits.
+        Vector3 rp, rs;
+        Quaternion rq;
+        Matrix4(*root.matrixWorld).decompose(rp, rq, rs);
+        const Quat rootInv = Quat::from(rq).normalized().inverse();
+        const Quat body = rootInv * heading;// heading frame -> root frame
+        for (auto& joint : q) joint = body * joint;
+
+        const Vector3 hipsR = toRoot(hips);
+        pose.pelvis = hipsR + q[Rig::Pelvis] * (d.bones[Rig::Pelvis].position - hipMid);
+
+        for (int i = 0; i < 2; ++i) {
+            const int o = i * kRight;
+            const Vector3 hip = hipsR + q[Rig::Pelvis] * (d.bones[Rig::ThighL + o].position - hipMid);
+            const Vector3 ankle = toRoot(target[i].ankle);
+            const Quat foot = rootInv * target[i].foot;
+            // The knee points between the hips and the toes, at most a third of a turn off the hips.
+            const Vector3 pelvisFwd = q[Rig::Pelvis] * Vector3(0.f, 0.f, 1.f);
+            const Vector3 toes = foot * Vector3(0.f, 0.f, 1.f), up = q[Rig::Pelvis] * Vector3(0.f, 1.f, 0.f);
+            const Vector3 ahead = orthogonal(pelvisFwd, {0.f, 1.f, 0.f});
+            const float twist = std::atan2(cross(ahead, Vector3(toes.x, 0.f, toes.z)).y, ahead.x * toes.x + ahead.z * toes.z);
+            Vector3 pole = Quat::about(up, 0.5f * std::clamp(twist, -70.f * kDeg, 70.f * kDeg)) * pelvisFwd;
+            pole = pole + (q[Rig::Pelvis] * Vector3(i == 0 ? 1.f : -1.f, 0.f, 0.f)) * (0.05f + 0.16f * cr);
+
+            Vector3 a = ankle - hip;
+            const float l1 = d.thigh, l2 = d.calf;
+            const float dist = std::clamp(a.length(), std::abs(l1 - l2) + 0.02f * (l1 + l2), 0.9995f * (l1 + l2));
+            a = normalized(a, {0.f, -1.f, 0.f});
+            const Vector3 bendDir = orthogonal(pole, a);
+            const float c1 = std::clamp((l1 * l1 + dist * dist - l2 * l2) / (2.f * l1 * dist), -1.f, 1.f);
+            const Vector3 thighDir = a * c1 + bendDir * std::sqrt(std::max(0.f, 1.f - c1 * c1));
+            const Vector3 knee = hip + thighDir * l1;
+            const Vector3 calfDir = normalized(hip + a * dist - knee, thighDir);
+            // the rest frames fold towards +Z: the knee's forward side
+            q[Rig::ThighL + o] = Quat::aim(thighDir, bendDir) * d.bones[Rig::ThighL + o].aimed.inverse();
+            q[Rig::CalfL + o] = Quat::aim(calfDir, bendDir) * d.bones[Rig::CalfL + o].aimed.inverse();
+            q[Rig::FootL + o] = foot;
+            q[Rig::ToeL + o] = rootInv * target[i].toe;
+        }
+
+        arms(pose, v, r, mv, cr, inAir, along, strength, amount, breath, shift, dt);
+        write(pose, r, mv, inAir);
+    }
+
+    [[nodiscard]] float toBodyZ(const Vector3& w) const { return w.x * std::sin(motion.yaw) + w.z * std::cos(motion.yaw); }
+
+    void arms(Pose& pose, float v, float r, float mv, float cr, float inAir, float along, float strength, float amount, float breath, float shift, float) {
+
+        const auto& d = data();
+        auto& q = pose.joint;
+        const float ground = 1.f - inAir;
+        const float up = std::clamp(-fall / 3.2f, -1.f, 1.f);
+        for (int i = 0; i < 2; ++i) {
+            const bool left = i == 0;
+            const float side = left ? 1.f : -1.f;
+            const int o = i * kRight;
+            // An arm swings with the opposite leg, a little late.
+            const float swing = -side * std::cos(math::TWO_PI * (phase + phaseOffset - 0.035f)) * along;
+            const float late = -side * std::cos(math::TWO_PI * (phase + phaseOffset - 0.085f)) * along;
+
+            ArmPose a;
+            const float walkSwing = 1.f + 16.5f * amount * swing;
+            const float runSwing = -13.f + (33.f + 2.2f * v) * swing * strength;
+            a.swing = mix(walkSwing, runSwing, r);
+            a.elbow = mix(13.f + 5.f * amount + 9.f * amount * clamp01(0.5f + 0.5f * late), 86.f + 13.f * late, r);
+            a.spread = mix(8.5f - 1.5f * amount, 13.f, r);
+            a.twist = mix(13.f - 7.f * amount + 3.f * amount * late, 20.f + 12.f * late, r);
+            a.wrist = mix(5.f - 4.f * amount * late, 2.f, r);
+            a.turn = mix(6.f, 12.f, r);
+            a.reach = mix(1.f * amount, 4.f, r) * swing;
+            a.shrug = mix(0.5f * breath * (1.f - mv), 1.5f, r);
+            a.spread += 0.4f * breath * (1.f - mv) - side * 1.2f * shift;
+            // the arms swing on with the body, and open a little when it brakes
+            a.swing += 1.3f * carryPitch * (1.f - 0.5f * r);
+            a.spread += 0.5f * std::abs(carryPitch) + side * 0.8f * carryRoll;
+            a.elbow += 0.6f * std::max(carryPitch, 0.f);
+            // crouched: hands up in front
+            a.swing = mix(a.swing, 24.f + 0.4f * a.swing, cr);
+            a.elbow = mix(a.elbow, 72.f + 0.2f * a.elbow, cr);
+            a.spread += 7.f * cr;
+            // in the air: up and out for balance
+            const bool leads = left == leftLeads;
+            const float airSwing = mix(leads ? -18.f : 34.f, 12.f, smooth(0.3f, -0.8f, up));
+            a.swing = mix(a.swing, airSwing, inAir);
+            a.elbow = mix(a.elbow, mix(62.f, 44.f, smooth(0.3f, -0.8f, up)), inAir);
+            a.spread = mix(a.spread, mix(22.f, 46.f, smooth(0.5f, -0.9f, up)), inAir);
+            a.spread += -110.f * give.value * ground;
+            a.elbow += -120.f * give.value * ground;
+
+            const Quat& chest = q[d.bones[Rig::Spine3].node ? Rig::Spine3 : (d.bones[Rig::Spine2].node ? Rig::Spine2 : Rig::Spine1)];
+            const Quat collar = chest * Quat::aboutY(-side * a.reach * kDeg) * Quat::aboutZ(side * a.shrug * kDeg);
+            q[Rig::ClavicleL + o] = collar;
+
+            // hanging, spread outwards, swung forward
+            const Quat swung = Quat::aboutX(-a.swing * kDeg) * Quat::aboutZ(side * a.spread * kDeg);
+            const Vector3 dir = swung * Vector3(0.f, -1.f, 0.f);
+            Vector3 fold = swung * Vector3(0.f, 0.f, 1.f);
+            fold = Quat::about(dir, side * a.twist * kDeg) * fold;// the forearm folds forward and inwards
+            const float e = std::max(a.elbow, 2.f) * kDeg;
+            const Vector3 fore = dir * std::cos(e) + fold * std::sin(e);
+            const Vector3 foreFold = fold * std::cos(e) - dir * std::sin(e);
+            q[Rig::UpperArmL + o] = collar * Quat::aim(dir, fold) * d.bones[Rig::UpperArmL + o].aimed.inverse();
+            const Vector3 half = Quat::about(fore, side * 0.5f * a.turn * kDeg) * foreFold;
+            q[Rig::LowerArmL + o] = collar * Quat::aim(fore, half) * d.bones[Rig::LowerArmL + o].aimed.inverse();
+            const Vector3 grip = Quat::about(fore, side * a.turn * kDeg) * foreFold;
+            const Vector3 inwards = cross(fore, grip) * side;
+            const Vector3 hand = normalized(fore * std::cos(a.wrist * kDeg) + inwards * std::sin(a.wrist * kDeg));
+            q[Rig::HandL + o] = collar * Quat::aim(hand, grip) * d.bones[Rig::HandL + o].aimed.inverse();
+        }
+    }
+
+    // ------------------------------------------------------------------ onto the bones
+
+    void write(const Pose& pose, float r, float mv, float inAir) {
+
+        auto& d = rig->data();
+        std::array<Quat, Rig::JointCount> world;
+        for (int j = 0; j < Rig::JointCount; ++j) world[j] = (pose.joint[j] * d.bones[j].rotation).normalized();
+        for (int j = 0; j < Rig::JointCount; ++j) {
+            const auto& b = d.bones[j];
+            if (!b.node) continue;
+            const Quat parent = b.parent < 0 ? b.fromParent : world[b.parent] * b.fromParent;
+            const Quat l = (parent.inverse() * world[j]).normalized();
+            b.node->quaternion.set(l.x, l.y, l.z, l.w);
+        }
+        Vector3 p = pose.pelvis;
+        p.applyMatrix4(d.pelvisParentInverse);
+        d.bones[Rig::Pelvis].node->position.copy(p);
+
+        // relaxed hands that close a little when running
+        static constexpr float kCurl[3] = {16.f, 24.f, 17.f};
+        for (auto& f : d.fingers) {
+            if (!f.node) continue;
+            float c = kCurl[f.segment] * (f.thumb ? 0.45f : 0.80f + 0.13f * static_cast<float>(f.digit));
+            c *= 1.f + 1.35f * r * mv - 0.35f * inAir;
+            const Quat l = (f.local * Quat::about(f.axis, c * kDeg)).normalized();
+            f.node->quaternion.set(l.x, l.y, l.z, l.w);
+        }
+    }
+};
+
+HumanoidAnimator::HumanoidAnimator(): pimpl_(std::make_unique<Impl>()) {}
+
+HumanoidAnimator::~HumanoidAnimator() = default;
+
+std::unique_ptr<HumanoidAnimator> HumanoidAnimator::create(Object3D& model, std::string* problem) {
+
+    auto rig = HumanoidRig::find(model, problem);
+    if (!rig) return nullptr;
+    std::unique_ptr<HumanoidAnimator> out(new HumanoidAnimator());
+    out->pimpl_->rig = std::move(rig);
+    // A moving skeleton leaves the bounds its meshes were loaded with.
+    model.traverse([](Object3D& o) { o.frustumCulled = false; });
+    return out;
+}
+
+void HumanoidAnimator::setGround(GroundProbe probe) { pimpl_->probe = std::move(probe); }
+
+std::optional<HumanoidAnimator::Ground> HumanoidAnimator::ground(const Vector3& from, float distance) const {
+    return pimpl_->probe ? pimpl_->probe(from, distance) : std::nullopt;
+}
+
+void HumanoidAnimator::lookAt(const std::optional<Vector3>& target) { pimpl_->look = target; }
+
+void HumanoidAnimator::onFootstep(std::function<void(bool, const Vector3&, float)> callback) {
+    pimpl_->footstep = std::move(callback);
+}
+
+void HumanoidAnimator::update(float dt, const Motion& motion) { pimpl_->update(dt, motion); }
+
+void HumanoidAnimator::reset(const Motion& motion) {
+    pimpl_->begin(motion);
+    pimpl_->update(0.f, motion);
+}
+
+const HumanoidRig& HumanoidAnimator::rig() const { return *pimpl_->rig; }
+
+HumanoidAnimator::Foot HumanoidAnimator::foot(bool left) const {
+    const auto& f = pimpl_->feet[left ? 0 : 1];
+    return {f.base, f.planted, f.pitch};
+}
+
+float HumanoidAnimator::phase() const { return pimpl_->phase; }

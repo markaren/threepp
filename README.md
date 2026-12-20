@@ -78,6 +78,8 @@ controls, material fixes, the newer post-processing passes).
 * Audio via [miniaudio](https://miniaud.io/docs/manual/index.html), with ray-traced occlusion and reverb (`AcousticScene`)
 * [Plotting](doc/plot.md): lines, bars, distributions, fields, spectrograms and lit 3D surfaces, saved as PNG, SVG or
   PDF without a GPU, shown live in a window or a panel, or standing in the scene
+* A playable [character](doc/character.md): a built-in android whose steps are planned on the actual ground, stairs
+  and slopes included, and a controller that needs no physics engine
 * A native [user interface](doc/ui.md): panels, controls, plots and labels styled with CSS, over the
   picture or on an object in the scene; and [Dear ImGui](https://github.com/ocornut/imgui) integration
 * Builds on Windows, Linux, macOS, MinGW and with Emscripten

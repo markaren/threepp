@@ -8,6 +8,7 @@
 #include "threepp/animation/AnimationClip.hpp"
 #include "threepp/cameras/OrthographicCamera.hpp"
 #include "threepp/extras/DataUtils.hpp"
+#include "threepp/extras/character/HumanoidModel.hpp"
 #include "threepp/cameras/PerspectiveCamera.hpp"
 #include "threepp/geometries/geometries.hpp"
 #include "threepp/geometries/LatheGeometry.hpp"
@@ -1814,7 +1815,10 @@ namespace {
     // textures are deliberately not here — those come back from the asset file,
     // which is the whole point of referencing it. Everything a scene editor
     // routinely changes about an imported node without touching its mesh is.
-    json writeAssetOverrides(Object3D& root, Meta& meta) {
+    //
+    // The built-in model is the exception for materials: it is linked to without
+    // the user asking for links, so a recoloured one has to come back recoloured.
+    json writeAssetOverrides(Object3D& root, Meta& meta, bool withMaterials) {
 
         json nodes = json::array();
 
@@ -1838,11 +1842,34 @@ namespace {
             if (node.renderOrder != 0) entry["renderOrder"] = node.renderOrder;
             if (node.layers.mask() != 1) entry["layers"] = node.layers.mask();
             if (!node.userData.empty()) entry["userData"] = writeUserData(node.userData, meta);
+            if (withMaterials && node.is<Mesh>()) {
+                if (const auto material = node.material()) entry["material"] = writeMaterial(*material, meta);
+            }
 
             nodes.push_back(entry);
         });
 
         return nodes;
+    }
+
+    // Whether a copy of the built-in model still has the nodes it came with. With
+    // something hung on a hand, or a part taken off, a link would lose the edit.
+    bool builtinIntact(Object3D& root) {
+
+        static const std::vector<std::string> names = [] {
+            std::vector<std::string> out;
+            const auto original = HumanoidModel::create();
+            forEachDescendant(*original, [&](Object3D& node) { out.push_back(node.name); });
+            return out;
+        }();
+
+        std::size_t i = 0;
+        bool same = true;
+        forEachDescendant(root, [&](Object3D& node) {
+            same = same && i < names.size() && node.name == names[i];
+            ++i;
+        });
+        return same && i == names.size();
     }
 
     // ------------------------------------------------------- articulation
@@ -2051,8 +2078,10 @@ namespace {
 
         // A linked subtree writes a path and a table of edits where its
         // geometry, materials and children would otherwise go.
-        const auto asset = meta.modelStorage == ModelStorage::Reference
-                                   ? assetSource(object)
+        const auto marked = assetSource(object);
+        const bool builtin = isBuiltinAsset(marked) && builtinIntact(object);
+        const auto asset = builtin || (meta.modelStorage == ModelStorage::Reference && !isBuiltinAsset(marked))
+                                   ? marked
                                    : std::filesystem::path{};
         const auto source = utils::pathToUtf8(asset);
 
@@ -2067,7 +2096,7 @@ namespace {
             }
         }
 
-        const bool linked = !asset.empty() && (!meta.archive || !archiveEntry.empty());
+        const bool linked = builtin || (!asset.empty() && (!meta.archive || !archiveEntry.empty()));
 
         // A subtree the archive could not carry is written out in full instead —
         // which the binary sections make cheap, and which is what the archive is
@@ -2132,10 +2161,11 @@ namespace {
             // A mark is written as it stands: it names an archive elsewhere on
             // this machine, and making it relative to the document would leave a
             // path that no longer splits into an archive and an entry.
-            ref["path"] = !archiveEntry.empty()              ? archiveEntry
+            ref["path"] = builtin                            ? source
+                          : !archiveEntry.empty()            ? archiveEntry
                           : source.find(archiveAssetMark) != std::string::npos ? source
                                                              : meta.reference(asset);
-            ref["nodes"] = writeAssetOverrides(object, meta);
+            ref["nodes"] = writeAssetOverrides(object, meta, builtin);
             data["threeppAsset"] = ref;
 
             return data;

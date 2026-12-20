@@ -34,6 +34,11 @@ std::filesystem::path threepp::assetSource(const Object3D& object) {
     return utils::pathFromUtf8(text);
 }
 
+bool threepp::isBuiltinAsset(const std::filesystem::path& source) {
+
+    return utils::pathToUtf8(source) == builtinHumanoid;
+}
+
 void threepp::clearAssetSource(Object3D& object) {
 
     object.userData.erase(assetSourceKey);
