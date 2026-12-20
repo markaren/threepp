@@ -473,8 +473,8 @@ EditorApp::EditorApp(const Options& options)
         // frame's dominant cost — it scales with pixels. 0.8 is 64% of them for
         // a difference TAA reconstructs most of the way back, which is the
         // trade a viewport should default to; a final frame is what --screenshot
-        // and the Render scale slider are for. Deliberately editor-only: the
-        // renderer itself still defaults to 1.0 for every example and test.
+        // and the Render scale slider are for. Finer than the renderer's own
+        // default (0.67).
         vk->setRenderScale(0.8f);
     }
 #endif

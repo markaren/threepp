@@ -1119,7 +1119,9 @@ namespace threepp_py {
                      "Render ONCE and read every requested AOV from that same frame, each as "
                      "its natural dtype: depth (H,W) f32 · normals (H,W,3) f32 · instance_ids "
                      "(H,W) u32 · motion (H,W,2) f32 · rgb (H,W,3) u8 · albedo (H,W,4) u8 "
-                     "(linear rgb + metalness). The efficient multi-AOV entry point.")
+                     "(linear rgb + metalness). The efficient multi-AOV entry point. rgb has the canvas's "
+                     "size and the others the render size: set render_scale = 1.0 first for arrays of "
+                     "one shape.")
                 .def("set_clear_color", &PyVulkanRenderer::set_clear_color, py::arg("color"), py::arg("alpha") = 1.f)
                 // No-op shadow toggle for GLRenderer API parity: Vulkan analytic
                 // lights always cast ray-traced shadows, so this is stored but
@@ -1139,8 +1141,9 @@ namespace threepp_py {
                               [](PyVulkanRenderer& r) { return r.native().toneMappingExposure; },
                               [](PyVulkanRenderer& r, float e) { r.native().toneMappingExposure = e; })
                 // Internal render scale: the deferred G-buffer + ray-traced channels
-                // run at (extent * scale) and TAA upsamples to full resolution. 1.0 =
-                // none; 0.5 quarters the shaded pixel count (quadratic perf lever).
+                // run at (extent * scale) and TAA upsamples to full resolution. 0.67 is
+                // the default; 1.0 = none; 0.5 quarters the shaded pixel count
+                // (quadratic perf lever).
                 // Valid range [0.25, 1.0]: the C++ setter clamps, the Python setter
                 // raises instead so a typo (2.0, 0.1) is not silently a different
                 // resolution. Reallocates + resets accumulation, so don't set it
@@ -1154,7 +1157,9 @@ namespace threepp_py {
                                   r.native().setRenderScale(s);
                               },
                               "Internal render scale in [0.25, 1.0]: the G-buffer and ray-traced passes run at "
-                              "extent * scale and the temporal upscaler restores full resolution. 1.0 = none. "
+                              "extent * scale and the temporal upscaler restores full resolution. Default 0.67; 1.0 = none. "
+                              "The AOVs and camera_intrinsics have the scaled size: set 1.0 to pair them pixel for "
+                              "pixel with the picture. "
                               "Raises ValueError outside the range (supersampling above 1 is not supported).")
                 .def_property("orthographic_scene_rendering",
                               [](PyVulkanRenderer& r) { return r.native().orthographicSceneRendering(); },
@@ -1245,7 +1250,7 @@ namespace threepp_py {
                      "the frame renders: every frame drawn while the session is active adds "
                      "samples_per_frame camera paths per pixel (this render() draws flush_frames "
                      "frames per call, 3 by default), read back with path_trace_read(). "
-                     "width, height: the picture's own extent (0 = the render extent), which may be larger "
+                     "width, height: the picture's own extent (0 = the canvas's, whatever the render scale), which may be larger "
                      "than the window or the screen; a picture of another shape keeps the camera's vertical "
                      "field. A frame traces a band of rows no larger than the frame, so path_trace_samples "
                      "counts whole passes and path_trace_progress the rows of the pass in progress too. "

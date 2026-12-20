@@ -25,6 +25,7 @@ def vk_canvas():
 @pytest.fixture(scope="module")
 def vk_renderer(vk_canvas):
     r = tp.VulkanRenderer(vk_canvas)
+    r.render_scale = 1.0
     r.auto_exposure = False
     r.tone_mapping = tp.ToneMapping.NoToneMapping
     r.tone_mapping_exposure = 1.0
@@ -74,6 +75,23 @@ def test_capture_path_trace(vk_renderer):
     # sRGB of linear 1.0 is 255; of ~0.5 is ~188
     assert int(frame.image[4, 4, 0]) == 255
     assert 170 < int(frame.image[H // 2, W // 2, 0]) < 205
+
+
+def test_path_trace_covers_the_canvas_at_a_lower_render_scale(vk_renderer):
+    """The render scale is the frame's: the picture keeps the canvas's size and framing, traced in bands."""
+    skip_without_ray_tracing(vk_renderer)
+    from threepp import capture
+
+    scene, cam = furnace_scene()
+    full = capture.path_trace(scene, cam, samples=64, samples_per_frame=8, backend=vk_renderer)
+    vk_renderer.render_scale = 0.67
+    try:
+        scaled = capture.path_trace(scene, cam, samples=64, samples_per_frame=8, backend=vk_renderer)
+    finally:
+        vk_renderer.render_scale = 1.0
+    assert scaled.image.shape == full.image.shape == (H, W, 3)
+    # the white surround against the grey sphere: the same silhouette, to a pixel along its edge
+    assert ((scaled.hdr[..., 0] > 0.8) != (full.hdr[..., 0] > 0.8)).mean() < 0.005
 
 
 def test_path_trace_own_extent(vk_renderer):

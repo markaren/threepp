@@ -13,6 +13,7 @@ assert tp.vulkan_available(), "this machine has no Vulkan runtime — run on the
 
 canvas = tp.Canvas("vk_verify", width=320, height=240, headless=True, vsync=False)
 renderer = tp.VulkanRenderer(canvas)
+renderer.render_scale = 1.0  # every AOV the size of the picture
 
 scene = tp.Scene()
 scene.add(tp.AmbientLight())

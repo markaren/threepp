@@ -1468,6 +1468,7 @@ int main(int argc, char** argv) {
     auto gpu = vktest::openHeadlessVulkan("VulkanGridSmoke_test", 96, 96);
     if (!gpu) return kSkipCode;
     VulkanRenderer& renderer = *gpu.renderer;
+    renderer.setRenderScale(1.f);
     renderer.setDlss(false);
     renderer.setFsr(false);
     renderer.setAutoExposure(false);

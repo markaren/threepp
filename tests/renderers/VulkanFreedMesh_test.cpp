@@ -156,6 +156,7 @@ int main(int argc, char** argv) {
     if (!vk) return kSkipCode;
     Canvas& canvas           = *vk.canvas;
     VulkanRenderer& renderer = *vk.renderer;
+    renderer.setRenderScale(1.f);
     renderer.setDlss(false);
     renderer.setFsr(false);
 

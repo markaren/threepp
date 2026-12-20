@@ -109,6 +109,7 @@ int main() {
     auto gpu = vktest::openHeadlessVulkan("VulkanInstanceExpand_test", kW, kH);
     if (!gpu) return kSkipCode;
     VulkanRenderer& renderer = *gpu.renderer;
+    renderer.setRenderScale(1.f);
 
     // OFF by default: the pass is a measured regression whose output no
     // consumer reads yet, so every app in the tree would pay for nothing.

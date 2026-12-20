@@ -332,6 +332,7 @@ int main() {
     try {
         Canvas vkCanvas(Canvas::Parameters().title("SensorParity-vk").size(kW, kH).vsync(false).headless(true));
         VulkanRenderer vkRenderer(vkCanvas);
+        vkRenderer.setRenderScale(1.f);// the GL side draws every pixel
 
         vkLidar = scanLidar(vkRenderer, *scene, *camera);
         vkDepth = scanDepth(vkRenderer, *scene, *camera);

@@ -115,7 +115,10 @@ def renderer(request):
     if request.param == "vulkan" and not tp.HAS_VULKAN:
         pytest.skip("built without the Vulkan backend")
     canvas = tp.Canvas("vision-labels", width=W, height=H, headless=True, vsync=False)
-    yield (tp.VulkanRenderer if request.param == "vulkan" else tp.GLRenderer)(canvas)
+    renderer = (tp.VulkanRenderer if request.param == "vulkan" else tp.GLRenderer)(canvas)
+    if request.param == "vulkan":
+        renderer.render_scale = 1.0
+    yield renderer
 
 
 def labelled_scene():

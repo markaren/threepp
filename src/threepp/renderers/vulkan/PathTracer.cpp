@@ -564,23 +564,22 @@ namespace threepp::vulkan {
         ++seed_;
     }
 
-    void PathTracer::prepare(uint32_t frame, uint32_t renderWidth, uint32_t renderHeight, bool photons,
+    void PathTracer::prepare(uint32_t frame, VkExtent2D render, VkExtent2D output, bool photons,
                              bool sunPhotons) {
         if (!available() || !active_) return;
-        if (renderWidth == 0 || renderHeight == 0) return;
+        if (render.width == 0 || render.height == 0 || output.width == 0 || output.height == 0) return;
         const bool     own    = params_.width > 0 && params_.height > 0;
-        const uint32_t width  = own ? params_.width : renderWidth;
-        const uint32_t height = std::min(own ? params_.height : renderHeight, 65535u);
-        renderWidth_  = renderWidth;
-        renderHeight_ = renderHeight;
-        // A band no larger than the frame: the dispatch the samples-per-frame
-        // count was chosen against.
-        bandRows_ = std::clamp<uint32_t>(uint32_t((uint64_t(renderWidth) * renderHeight) / width), 1u, height);
+        const uint32_t width  = own ? params_.width : output.width;
+        const uint32_t height = std::min(own ? params_.height : output.height, 65535u);
+        frameExtent_ = output;
+        // A band no larger than the rendered frame: the dispatch the
+        // samples-per-frame count was chosen against.
+        bandRows_ = std::clamp<uint32_t>(uint32_t((uint64_t(render.width) * render.height) / width), 1u, height);
         if (width != width_ || height != height_ || accum_.handle == VK_NULL_HANDLE) {
             if (accum_.handle != VK_NULL_HANDLE) retire_(std::move(accum_));
             accum_ = Buffer{};
             const VkDeviceSize bytes = VkDeviceSize(width) * height * 16;
-            // The session ends here, with a log, where the buffer cannot be had (the render extent past the
+            // The session ends here, with a log, where the buffer cannot be had (the output extent past the
             // device's range, or no memory left): the frame in progress records nothing for it.
             try {
                 if (!accumulatorFits(ctx_, width, height)) throw std::runtime_error("more than a storage buffer holds");
@@ -687,7 +686,7 @@ namespace threepp::vulkan {
         // its horizontal NDC span is the aspect ratio of the two, and the
         // normalised intrinsics of the lens follow (fx/W and the principal
         // point's offset from the centre over it).
-        const double frameAspect = renderHeight_ ? double(renderWidth_) / renderHeight_ : 1.0;
+        const double frameAspect = frameExtent_.height ? double(frameExtent_.width) / frameExtent_.height : 1.0;
         const float  k = (height_ && frameAspect > 0.0) ? float((double(width_) / height_) / frameAspect) : 1.f;
         pc.aspectScale    = k;
         pc.lensK[0]       = in.lensK[0] / k;

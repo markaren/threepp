@@ -76,6 +76,7 @@ int main(int argc, char** argv) {
     if (!gpu) return kSkipCode;
     Canvas& canvas = *gpu.canvas;
     VulkanRenderer& renderer = *gpu.renderer;
+    renderer.setRenderScale(1.f);
     renderer.setOrthographicSceneRendering(true);
 
     const std::string outDir = argc > 1 ? argv[1] : "";

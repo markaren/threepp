@@ -51,7 +51,7 @@ namespace threepp::vulkan {
             uint32_t samplesPerFrame = 8; // camera paths per pixel per render()
             uint32_t maxBounces      = 6; // scattering events after the primary hit
             float    fireflyClamp    = 0.f;// per-sample luminance cap, 0 = off
-            uint32_t width           = 0;  // the picture's extent, 0 = the render extent
+            uint32_t width           = 0;  // the picture's extent, 0 = the frame's output extent
             uint32_t height          = 0;  // (at most 65535 rows)
             float    domePort        = 0.f;// a dome port's radius about the lens (m), 0 = none
         };
@@ -173,13 +173,14 @@ namespace threepp::vulkan {
 
         // ── Frame graph ─────────────────────────────────────────────────────
         // Size the accumulator for the picture (params' extent, or this
-        // frame's render extent; a change restarts the session) and bind it
-        // in frame `frame`'s set. Photons (path_trace.comp), their buffers and
+        // frame's output extent; a change restarts the session) and bind it
+        // in frame `frame`'s set. A band holds no more pixels than the render
+        // extent. Photons (path_trace.comp), their buffers and
         // pipeline made and bound when wanted: `photons` for the emitters'
         // caustics (a scene with emitters and glass), `sunPhotons` for the
         // sun's through the ocean (a scene with an ocean and a sun).
         // Call at graph build, before declare().
-        void prepare(uint32_t frame, uint32_t renderWidth, uint32_t renderHeight, bool photons, bool sunPhotons);
+        void prepare(uint32_t frame, VkExtent2D render, VkExtent2D output, bool photons, bool sunPhotons);
         void declare(rg::RenderGraph& graph, rg::PassBuilder& pass, uint32_t frame) const;
         // Trace the next band of rows.
         void recordDispatch(VkCommandBuffer cb, uint32_t frame, const FrameInputs& in);
@@ -228,12 +229,11 @@ namespace threepp::vulkan {
         Buffer   accum_{};
         uint32_t width_  = 0;
         uint32_t height_ = 0;
-        // The render extent the picture is framed against and the band size
-        // it allows; the next row to trace.
-        uint32_t renderWidth_  = 0;
-        uint32_t renderHeight_ = 0;
-        uint32_t bandRows_     = 0;
-        uint32_t rowCursor_    = 0;
+        // The output extent the picture is framed against; the band size the
+        // render extent allows; the next row to trace.
+        VkExtent2D frameExtent_{};
+        uint32_t   bandRows_  = 0;
+        uint32_t   rowCursor_ = 0;
         // Which accumulator each frame's set names (binding 8); 0 = none.
         std::vector<uint64_t> boundAccum_;
         uint64_t              accumSerial_ = 0;

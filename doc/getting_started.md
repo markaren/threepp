@@ -806,7 +806,7 @@ for backend-specific features:
 VulkanRenderer renderer(canvas);
 renderer.setDenoise(true);
 renderer.setRestirDIEnabled(true);
-renderer.setRenderScale(0.9f);   // trace below native res; TAA upsamples
+renderer.setRenderScale(1.f);    // trace at native res (default 0.67, upsampled by DLSS, FSR or TAA)
 renderer.setFireflyClamp(6.0f);
 renderer.setShadowMode(VulkanRenderer::ShadowMode::ShadowMaps);  // cascaded maps instead of shadow rays
 if (!renderer.rayTracingSupported()) { /* raster fallback: shadow maps, no traced GI, no lidar */ }

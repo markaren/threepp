@@ -798,9 +798,12 @@ namespace threepp {
         [[nodiscard]] bool underwaterSpriteForeshortening() const;
 
         // Render scale. The scene shade + hybrid raster G-buffer run at (swapchain
-        // extent × scale); TAA reconstructs full resolution. Clamped to
-        // [0.25, 1.0]. Default 1.0. Issues a vkDeviceWaitIdle internally — not
-        // callable from inside render().
+        // extent × scale); the temporal upscaler (DLSS, FSR or TAA) reconstructs
+        // full resolution. Clamped to [0.25, 1.0]. Default 0.67. The G-buffer
+        // readbacks (readGBufferAOV, cameraIntrinsics, frame interop) have the
+        // scaled extent: set 1.0 to pair them pixel for pixel with the picture.
+        // Issues a vkDeviceWaitIdle internally — not callable from inside
+        // render().
         void setRenderScale(float scale);
         [[nodiscard]] float renderScale() const;
 
@@ -2142,14 +2145,16 @@ namespace threepp {
         //   renderer.pathTraceRead(hdr, w, h);   // averaged linear floats
         //   renderer.pathTraceStop();
         //
-        // The picture is the render extent unless PathTraceParams gives it
-        // a width and height of its own, which may be larger than the
-        // window or the screen can be (a 4K still from a 1080p window). A
-        // picture of another shape keeps the camera's vertical field. One
-        // render() then traces a band of rows no larger than the frame, so a
-        // pass over a picture four times the frame takes four render() calls
-        // and pathTraceSamples() counts whole passes (pathTraceProgress()
-        // counts the rows of the pass in progress too).
+        // The picture is the window's extent, whatever the render scale,
+        // unless PathTraceParams gives it a width and height of its own,
+        // which may be larger than the window or the screen can be (a 4K
+        // still from a 1080p window). A picture of another shape keeps the
+        // camera's vertical field. One render() traces a band of rows with no
+        // more pixels than the render extent, so a pass over a picture of four
+        // times those pixels takes four render() calls (three for the window's
+        // at the default render scale) and pathTraceSamples() counts whole
+        // passes (pathTraceProgress() counts the rows of the pass in progress
+        // too).
         //
         // Sky light through openings: the trace learns from its own bounce
         // rays that reach the sky where each part of the scene sees it, and
@@ -2168,7 +2173,7 @@ namespace threepp {
         //
         // The picture converges only over a still scene: pin the sim time and
         // keep the camera and the lights where they are. A
-        // change of the render extent restarts the accumulation (with no
+        // change of the window's extent restarts the accumulation (with no
         // extent of the session's own). The samples average over whatever
         // the scene does between render() calls, so motion blur is the
         // scene stepped through the shutter interval while it accumulates
@@ -2212,7 +2217,7 @@ namespace threepp {
             uint32_t samplesPerFrame = 8;  // camera paths per pixel per render()
             uint32_t maxBounces      = 6;  // scattering events after the primary hit (<= 64)
             float    fireflyClamp    = 0.f;// per-sample luminance cap, 0 = off (biased, quieter)
-            uint32_t width           = 0;  // the picture's extent; 0 = the render extent
+            uint32_t width           = 0;  // the picture's extent; 0 = the window's extent
             uint32_t height          = 0;  // (at most 65535 rows)
             // A dome port about the lens (radius in m; 0 = none): a glass
             // hemisphere centred on it, as an underwater camera housing has,

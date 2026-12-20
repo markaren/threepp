@@ -35,6 +35,7 @@ W, H = 512, 384
 # A headless Vulkan surface. vsync=False suits the off-screen MAILBOX readback.
 canvas = tp.Canvas("aovs", width=W, height=H, headless=True, vsync=False)
 renderer = tp.VulkanRenderer(canvas)
+renderer.render_scale = 1.0  # every AOV the size of the picture
 
 scene = tp.Scene()
 scene.background = 0x202830

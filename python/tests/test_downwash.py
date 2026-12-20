@@ -99,6 +99,7 @@ def _renderer():
         r = tp.VulkanRenderer(canvas)
     except Exception as e:  # no Vulkan GPU
         pytest.skip(f"no Vulkan renderer: {e}")
+    r.render_scale = 1.0
     r.starfield = 0.0
     return canvas, r
 

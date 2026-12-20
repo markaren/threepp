@@ -53,6 +53,7 @@ int main() {
     if (!vk) return vktest::kSkipCode;
     Canvas& canvas = *vk.canvas;
     VulkanRenderer& r = *vk.renderer;
+    r.setRenderScale(1.f);
 
     Scene scene;
     scene.background = Color(0, 0, 0);

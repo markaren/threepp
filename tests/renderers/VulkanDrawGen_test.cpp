@@ -95,6 +95,7 @@ int main() {
     if (!gpu) return kSkipCode;
     Canvas& canvas = *gpu.canvas;
     VulkanRenderer& renderer = *gpu.renderer;
+    renderer.setRenderScale(1.f);
     renderer.setDlss(false);
     renderer.setFsr(false);
     renderer.setAutoExposure(false);

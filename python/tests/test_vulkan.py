@@ -29,7 +29,9 @@ def vk_canvas():
 
 @pytest.fixture(scope="module")
 def vk_renderer(vk_canvas):
-    return tp.VulkanRenderer(vk_canvas)
+    r = tp.VulkanRenderer(vk_canvas)
+    r.render_scale = 1.0  # the AOVs have the shape of the picture
+    return r
 
 
 def skip_without_ray_tracing(renderer):
@@ -152,7 +154,9 @@ def _renderer_without_presents(title):
     os.environ["THREEPP_VULKAN_SUPPRESS_PRESENT"] = "1"
     try:
         canvas = tp.Canvas(title, width=W, height=H, headless=True, vsync=False)
-        return tp.VulkanRenderer(canvas)
+        r = tp.VulkanRenderer(canvas)
+        r.render_scale = 1.0
+        return r
     finally:
         if prev is None:
             del os.environ["THREEPP_VULKAN_SUPPRESS_PRESENT"]
@@ -1299,6 +1303,7 @@ FW, FH = 320, 240
 def vk_frames():
     canvas = tp.Canvas("vk-frames", width=FW, height=FH, headless=True, vsync=False)
     renderer = tp.VulkanRenderer(canvas)
+    renderer.render_scale = 1.0
     scene = tp.Scene()
     scene.background = 0x202830
     mat = tp.MeshStandardMaterial()

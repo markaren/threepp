@@ -301,7 +301,8 @@ def run(args):
     # or from a third-party temporal black box. `--resolve fsr` lifts exactly
     # one pin, FSR, and renames the frame row so the two claims stay apart.
     renderer.auto_exposure = False
-    pins = {"auto_exposure": False}
+    renderer.render_scale = 1.0
+    pins = {"auto_exposure": False, "render_scale": 1.0}
     want = {"fsr": args.resolve == "fsr", "dlss": False}
     for name, on in want.items():
         if hasattr(renderer, name):

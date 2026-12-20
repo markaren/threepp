@@ -137,6 +137,7 @@ def test_grid_smoke_fire_settings_default_to_an_open_flame_and_round_trip():
 def test_headless_render_with_rain_under_a_float_sky():
     canvas = tp.Canvas("particles-test", width=W, height=H, headless=True, vsync=False)
     renderer = tp.VulkanRenderer(canvas)
+    renderer.render_scale = 1.0
     renderer.starfield = 0.0
 
     scene = tp.Scene()
@@ -162,6 +163,7 @@ def test_headless_soft_billboard_fades_into_the_ground():
     most of the sprite."""
     canvas = tp.Canvas("particles-soft", width=W, height=H, headless=True, vsync=False)
     renderer = tp.VulkanRenderer(canvas)
+    renderer.render_scale = 1.0
     renderer.starfield = 0.0
     renderer.auto_exposure = False
 

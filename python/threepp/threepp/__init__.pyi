@@ -16413,7 +16413,7 @@ class VulkanRenderer:
         """
     def path_trace_begin(self, samples_per_frame: typing.SupportsInt | typing.SupportsIndex = 8, max_bounces: typing.SupportsInt | typing.SupportsIndex = 6, firefly_clamp: typing.SupportsFloat | typing.SupportsIndex = 0.0, width: typing.SupportsInt | typing.SupportsIndex = 0, height: typing.SupportsInt | typing.SupportsIndex = 0, dome_port: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         """
-        Start (or restart) a progressive path trace of the primary view over the scene the frame renders: every frame drawn while the session is active adds samples_per_frame camera paths per pixel (this render() draws flush_frames frames per call, 3 by default), read back with path_trace_read(). width, height: the picture's own extent (0 = the render extent), which may be larger than the window or the screen; a picture of another shape keeps the camera's vertical field. A frame traces a band of rows no larger than the frame, so path_trace_samples counts whole passes and path_trace_progress the rows of the pass in progress too. dome_port: a dome port's radius about the lens (m, 0 = none): every camera ray starts where it leaves the dome, so a camera at the waterline traces the over-under picture. The frame on screen is untouched. Converges over a still scene only (pin the sim time); stepping the scene between frames averages over what it does (motion blur). A renderer's first session compiles the trace's pipeline: about 10 s where the driver has not cached it, a fraction of a second afterwards. Raises RuntimeError without ray_tracing.
+        Start (or restart) a progressive path trace of the primary view over the scene the frame renders: every frame drawn while the session is active adds samples_per_frame camera paths per pixel (this render() draws flush_frames frames per call, 3 by default), read back with path_trace_read(). width, height: the picture's own extent (0 = the canvas's, whatever the render scale), which may be larger than the window or the screen; a picture of another shape keeps the camera's vertical field. A frame traces a band of rows no larger than the frame, so path_trace_samples counts whole passes and path_trace_progress the rows of the pass in progress too. dome_port: a dome port's radius about the lens (m, 0 = none): every camera ray starts where it leaves the dome, so a camera at the waterline traces the over-under picture. The frame on screen is untouched. Converges over a still scene only (pin the sim time); stepping the scene between frames averages over what it does (motion blur). A renderer's first session compiles the trace's pipeline: about 10 s where the driver has not cached it, a fraction of a second afterwards. Raises RuntimeError without ray_tracing.
         """
     def path_trace_read(self) -> numpy.typing.NDArray[numpy.float32]:
         """
@@ -16439,7 +16439,7 @@ class VulkanRenderer:
         ...
     def read_aovs_typed(self, scene: Object3D, camera: Camera, aovs: collections.abc.Sequence[str] = ['rgb', 'depth', 'normals', 'instance_ids']) -> dict:
         """
-        Render ONCE and read every requested AOV from that same frame, each as its natural dtype: depth (H,W) f32 · normals (H,W,3) f32 · instance_ids (H,W) u32 · motion (H,W,2) f32 · rgb (H,W,3) u8 · albedo (H,W,4) u8 (linear rgb + metalness). The efficient multi-AOV entry point.
+        Render ONCE and read every requested AOV from that same frame, each as its natural dtype: depth (H,W) f32 · normals (H,W,3) f32 · instance_ids (H,W) u32 · motion (H,W,2) f32 · rgb (H,W,3) u8 · albedo (H,W,4) u8 (linear rgb + metalness). The efficient multi-AOV entry point. rgb has the canvas's size and the others the render size: set render_scale = 1.0 first for arrays of one shape.
         """
     def read_class_ids(self, scene: Object3D, camera: Camera) -> numpy.typing.NDArray[numpy.uint32]:
         """
@@ -17180,7 +17180,7 @@ class VulkanRenderer:
     @property
     def render_scale(self) -> float:
         """
-        Internal render scale in [0.25, 1.0]: the G-buffer and ray-traced passes run at extent * scale and the temporal upscaler restores full resolution. 1.0 = none. Raises ValueError outside the range (supersampling above 1 is not supported).
+        Internal render scale in [0.25, 1.0]: the G-buffer and ray-traced passes run at extent * scale and the temporal upscaler restores full resolution. Default 0.67; 1.0 = none. The AOVs and camera_intrinsics have the scaled size: set 1.0 to pair them pixel for pixel with the picture. Raises ValueError outside the range (supersampling above 1 is not supported).
         """
     @render_scale.setter
     def render_scale(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:

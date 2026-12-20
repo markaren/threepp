@@ -125,10 +125,10 @@ namespace threepp::vulkan::impl {
         // renderExtent() instead of the swapchain extent. The TAA pass then
         // upsamples to full resolution (it dispatches at the swapchain extent
         // with a full-res history — see taa_resolve.comp); with TAA off a
-        // bilinear blit upscales the low-res denoise output instead. 1.0 →
-        // renderExtent() equals the swapchain extent and every pass behaves
-        // exactly as before.
-        float renderScale_ = 1.0f;
+        // bilinear blit upscales the low-res denoise output instead. At 1.0
+        // renderExtent() equals the swapchain extent. The default is the
+        // upscalers' Quality ratio (2/3 per axis, 45 % of the pixels).
+        float renderScale_ = 0.67f;
     };
 
 }// namespace threepp::vulkan::impl

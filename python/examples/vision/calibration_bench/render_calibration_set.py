@@ -87,7 +87,9 @@ def make_renderer(canvas, backend):
     """The renderer ``--backend`` asks for: auto = Vulkan when available, else GL."""
     if backend in ("auto", "vulkan") and tp.HAS_VULKAN:
         try:
-            return tp.VulkanRenderer(canvas), "vulkan"
+            renderer = tp.VulkanRenderer(canvas)
+            renderer.render_scale = 1.0  # camera_intrinsics in the picture's pixels
+            return renderer, "vulkan"
         except Exception as e:  # no Vulkan GPU on this machine
             if backend == "vulkan":
                 sys.exit(f"--backend vulkan: no Vulkan renderer here ({e})")

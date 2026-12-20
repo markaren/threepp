@@ -215,6 +215,7 @@ int main() {
     auto vk = vktest::openHeadlessVulkan("VulkanDownwash_test", kW, kH);
     if (!vk) return vktest::kSkipCode;
     VulkanRenderer& renderer = *vk.renderer;
+    renderer.setRenderScale(1.f);
     renderer.setDlss(false);
     renderer.setFsr(false);
     const std::uint32_t errorsBefore = vulkan::validationErrorCount();

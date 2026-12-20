@@ -397,6 +397,7 @@ def main(script=None):
     picture = load_picture(args.image, args.cells)
     canvas = tp.Canvas("magic window", width=width, height=height, vsync=False, headless=bool(args.shot or script))
     renderer = tp.VulkanRenderer(canvas)
+    renderer.render_scale = 1.0                             # the trace covers the window once a frame
     renderer.tone_mapping = tp.ToneMapping.Linear
     renderer.sim_time = 0.0                                 # nothing here runs on the clock
     ui = tp.ImguiContext(canvas, renderer)

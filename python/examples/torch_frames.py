@@ -124,6 +124,7 @@ def animate(movers, i):
 def demo():
     canvas = tp.Canvas("torch frames", width=W, height=H, headless=True, vsync=False)
     renderer = tp.VulkanRenderer(canvas)
+    renderer.render_scale = 1.0   # depth and ids the size of the colour
     scene, cam, movers = build_scene()
     renderer.render(scene, cam)          # the exports are sized from a real frame
 
@@ -169,6 +170,7 @@ def demo():
 def bench(n=60):
     canvas = tp.Canvas("torch frames bench", width=W, height=H, headless=True, vsync=False)
     renderer = tp.VulkanRenderer(canvas)
+    renderer.render_scale = 1.0   # depth and ids the size of the colour
     scene, cam, movers = build_scene()
     renderer.render(scene, cam)
 

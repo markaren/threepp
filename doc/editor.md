@@ -558,7 +558,7 @@ authoring `SensorConfig` already carries.
 On Vulkan the editor's baseline sets **render scale 0.8** — the deferred shade
 is the frame's dominant cost and it scales with pixels, so an authoring viewport
 takes 64% of them for a difference TAA reconstructs most of the way back. The
-renderer's own default is still 1.0 for every example and test, and the Render
+renderer's own default, for a program that sets nothing, is 0.67; the Render
 scale slider (or a saved `renderscale=`) overrides it per document.
 
 ### Physics in `userData`

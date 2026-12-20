@@ -152,6 +152,7 @@ def vk():
         pytest.skip("built without the Vulkan backend")
     canvas = tp.Canvas("vision-targets", width=W, height=H, headless=True, vsync=False)
     r = tp.VulkanRenderer(canvas)
+    r.render_scale = 1.0
     yield r
 
 

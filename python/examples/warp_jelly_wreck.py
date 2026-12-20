@@ -455,6 +455,7 @@ headless = VIDEO > 0
 canvas = tp.Canvas("threepp x warp - jelly wreck", width=RW, height=RH,
                    antialiasing=4, vsync=False, headless=headless)
 renderer = tp.VulkanRenderer(canvas)
+renderer.render_scale = 1.0  # the depth and ids of the composite are the picture's size
 renderer.tone_mapping = tp.ToneMapping.ACESFilmic
 renderer.tone_mapping_exposure = cli_arg("--exposure", {"studio": 1.1, "stage": 1.0, "sunset": 0.55}.get(LOOK, 1.0), float)
 

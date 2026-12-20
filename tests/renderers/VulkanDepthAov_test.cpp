@@ -62,6 +62,7 @@ TEST_CASE("Depth AOV: a ground 100 m below reads 100 m from either camera") {
         SKIP("no Vulkan ray tracing device: nothing to render");
     }
     VulkanRenderer& renderer = *gpu.renderer;
+    renderer.setRenderScale(1.f);
     renderer.setOrthographicSceneRendering(true);// the ortho camera takes the deferred path
 
     Scene scene;
