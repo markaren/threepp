@@ -19,14 +19,19 @@
 #include <dlfcn.h>
 #endif
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <optional>
 #include <stdexcept>
 #include <string_view>
 
 #include "threepp/utils/Log.hpp"
+
+// stb_image_write - implementation is compiled in utils/StbImageWrite.cpp.
+#include "stb_image_write.h"
 using namespace threepp;
 
 #ifdef __EMSCRIPTEN__
@@ -477,6 +482,10 @@ struct Canvas::Impl {
     std::vector<std::function<void(int monitor)>> monitorChangesListener;
     std::function<void()> frameEndCallback_;
     std::function<bool()> closeRequestCallback_;
+    // THREEPP_SHOT: the picture to take of an OpenGL frame, and after how many frames.
+    std::string shot_;
+    int shotAfter_{90};
+    int frames_{0};
     // Frame functions running: animateOnce() can be entered from inside one.
     int animateDepth_{0};
     // Content-area position and size (x, y, w, h) when setFullscreen(true)
@@ -487,7 +496,13 @@ struct Canvas::Impl {
         : scope(scope),
           params_(params) {
 
-        initGLfw(params.headless_);
+        // A program that was made with a window can be run without one, to be checked.
+        if (const char* headless = std::getenv("THREEPP_HEADLESS"); headless && *headless && std::string_view{headless} != "0") params_.headless_ = true;
+        if (const char* shot = std::getenv("THREEPP_SHOT"); shot && *shot) {
+            shot_ = shot;
+            if (const char* after = std::getenv("THREEPP_SHOT_FRAMES"); after && *after) shotAfter_ = std::max(1, std::atoi(after));
+        }
+        initGLfw(params_.headless_);
 
         // Fullscreen takes the monitor's size and ignores any requested one.
         // Headless wins over it: there is no window to make borderless, and a
@@ -841,6 +856,29 @@ struct Canvas::Impl {
         return params_.position_.value_or(std::pair<int, int>{0, 0});
     }
 
+    // The OpenGL frame that is about to be shown, to the file THREEPP_SHOT names.
+    void takeShot() {
+        int width = 0, height = 0;
+        glfwGetFramebufferSize(window, &width, &height);
+        if (width <= 0 || height <= 0) return;
+        std::vector<unsigned char> rows(static_cast<size_t>(width) * height * 3);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+        glReadBuffer(GL_BACK);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, rows.data());
+        const std::filesystem::path path = shot_;
+        if (path.has_parent_path()) {
+            std::error_code ignored;
+            std::filesystem::create_directories(path.parent_path(), ignored);
+        }
+        // OpenGL counts rows from the bottom.
+        stbi_flip_vertically_on_write(1);
+        const bool written = stbi_write_png(path.string().c_str(), width, height, 3, rows.data(), width * 3) != 0;
+        stbi_flip_vertically_on_write(0);
+        if (written) THREEPP_LOG(kLog, Info) << "THREEPP_SHOT: wrote " << path.string() << " after " << frames_ << " frames";
+        else THREEPP_LOG(kLog, Error) << "THREEPP_SHOT: cannot write " << path.string();
+    }
+
     bool animateOnce(const std::function<void()>& f) {
 
         if (!window) initWindow(params_.graphicsApi_);
@@ -869,6 +907,10 @@ struct Canvas::Impl {
         }
 
         if (params_.graphicsApi_ == GraphicsAPI::OpenGL) {
+            if (!shot_.empty() && ++frames_ == shotAfter_) {
+                takeShot();
+                close_ = true;
+            }
             glfwSwapBuffers(window);
         } else if (frameEndCallback_) {
             frameEndCallback_();

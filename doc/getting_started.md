@@ -841,6 +841,10 @@ auto pixels = renderer.readRGBPixels();     // std::vector<unsigned char>, RGB
 renderer.writeFramebuffer("frame.png");     // .png/.jpg/.bmp by extension
 ```
 
+`THREEPP_HEADLESS=1` in the environment makes every canvas headless, so a program written for a window
+runs without one. With OpenGL, `THREEPP_SHOT=frame.png` writes what the window would have shown after
+`THREEPP_SHOT_FRAMES` frames (90 if unset), interface and all, and closes the canvas.
+
 `CubeCamera` renders the six faces of a cube map in one call — for dynamic reflections.
 
 ## Beyond three.js

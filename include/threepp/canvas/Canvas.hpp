@@ -197,6 +197,10 @@ namespace threepp {
 
             Parameters& exitOnKeyEscape(bool flag);
 
+            /// The environment variable THREEPP_HEADLESS=1 makes every canvas headless,
+            /// for a program that was written with a window to be checked without one.
+            /// THREEPP_SHOT=picture.png then writes the OpenGL frame shown after
+            /// THREEPP_SHOT_FRAMES frames (90 if unset) and closes the canvas.
             Parameters& headless(bool flag);
 
             /// Leave the Vulkan device to process exit (the default). An app's
