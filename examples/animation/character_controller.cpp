@@ -9,6 +9,9 @@
 #include "threepp/extras/character/HumanoidAnimator.hpp"
 #include "threepp/extras/character/HumanoidModel.hpp"
 #include "threepp/threepp.hpp"
+#ifdef THREEPP_WITH_VULKAN
+#include "threepp/renderers/VulkanRenderer.hpp"
+#endif
 
 #include <cmath>
 #include <iostream>
@@ -24,7 +27,6 @@ int main() {
 
     Scene scene;
     scene.background = Color(0xbfd1df);
-    scene.fog = Fog(0xbfd1df, 25.f, 70.f);
 
     scene.add(HemisphereLight::create(0xdfeaf2, 0x8a8378, 1.1f));
     auto sun = DirectionalLight::create(0xfff1dc, 2.8f);
@@ -42,6 +44,16 @@ int main() {
     auto model = HumanoidModel::create();
     scene.add(model);
     sun->setTarget(*model);
+
+#ifdef THREEPP_WITH_VULKAN
+    // Vulkan samples every emissive mesh as a lamp. His eyes and chest light add nothing to
+    // daylight, and would cost a shadow ray at every pixel within reach of them.
+    if (auto* vk = dynamic_cast<VulkanRenderer*>(renderer.get())) {
+        model->traverseType<Mesh>([&](Mesh& mesh) {
+            if (mesh.material()->name == "glow") vk->setEmissiveCastsLight(mesh, false);
+        });
+    }
+#endif
 
     CharacterController controller;
     controller.addCollider(*course);
@@ -79,9 +91,12 @@ int main() {
 
     const auto held = [&](Key key) { return canvas.isKeyDown(key) ? 1.f : 0.f; };
 
+    // Steps of an even length. The screen shows the frames evenly, but the time measured from one to
+    // the next is not even when the renderer waits for the screen: 13, 13, 24 ms at 60 Hz on Vulkan.
     Clock clock;
+    float dt = 1.f / 60;
     canvas.animate([&] {
-        const float dt = std::min(clock.getDelta(), 0.1f);
+        dt += 0.1f * (std::min(clock.getDelta(), 0.1f) - dt);
 
         Vector3 view = orbit.target - camera.position;
         CharacterController::Input input;

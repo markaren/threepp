@@ -42,7 +42,7 @@ inline std::shared_ptr<threepp::Group> createCharacterCourse() {
         course->add(mesh);
     };
 
-    box(floor, 0.f, -0.5f, 0.f, 60.f, 0.5f, 60.f);
+    box(floor, 0.f, -0.5f, 0.f, 400.f, 0.5f, 400.f);// to the far plane: no edge in sight
 
     // Stairs up to a landing, and down the other side.
     constexpr int kSteps = 8;
