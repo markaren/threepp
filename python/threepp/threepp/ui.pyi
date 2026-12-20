@@ -449,7 +449,7 @@ class Fields(Element):
         """
         Rows under a heading that folds them away.
         """
-    def select(self, name: str, target: typing.Any, attribute: typing.Any = None, *, options: collections.abc.Sequence[str], on_change: typing.Any = None) -> Select:
+    def select(self, name: str, target: typing.Any, attribute: typing.Any = None, options: collections.abc.Sequence[str] | None = None, on_change: typing.Any = None) -> Select:
         """
         One of `options`, by its index. Bound: target is an object (or a dict) and attribute the name in it, which the control shows every frame and writes when used. Otherwise target is the first value, and attribute is left out.
         """

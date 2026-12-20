@@ -52,7 +52,8 @@ def animate():
 canvas.animate(animate)
 ```
 
-An attribute that holds an int gets ints for whole numbers.
+An attribute that holds an int gets ints for whole numbers. [In Python](#in-python) has the calls that differ from
+the C++ ones below.
 
 What the pointer does over the interface stays there. `OrbitControls` and your own listeners on
 the canvas do not hear of it, nor of the keys while a text field is being typed in, and a drag that
@@ -102,6 +103,41 @@ filled again when it does (`clear()`, then `add`). For a debug window that is re
 shorter. For an interface that has to look designed, follow things in the scene, stand in it, or be laid out for
 any window, this one has the styles and the layout.
 
+### In Python
+
+ImGui is given a value and hands back a new one. Here a control is given the object and the name of the attribute, or a dict
+and the key, and changes it itself. With `s` for the object:
+
+| `tp.imgui`, every frame | `tp.ui`, once |
+|---|---|
+| `_, s.speed = slider_float("Speed", s.speed, 0, 10)` | `panel.slider("Speed", s, "speed", 0, 10)` |
+| `_, s.gain = drag_float("Gain", s.gain, 0.1)` | `panel.number("Gain", s, "gain", 0.1)` |
+| `_, s.lights = checkbox("Lights", s.lights)` | `panel.checkbox("Lights", s, "lights")` |
+| `_, s.mode = combo("Mode", s.mode, ["Idle", "Follow"])` | `panel.select("Mode", s, "mode", ["Idle", "Follow"])` |
+| `_, s.paint = color_edit3("Paint", s.paint)` | `panel.color("Paint", s, "paint")` |
+| `if button("Stop"): s.stop()` | `panel.button("Stop", s.stop)` |
+| `text(f"{fps:.1f} fps")` | `panel.value("Rate", lambda: f"{fps():.1f} fps")` |
+| `if collapsing_header("View"):` | `view = panel.section("View")`, then `view.slider(...)` |
+
+There are also `panel.text_field("Name", s, "name")` and `panel.vector("Position", mesh, "position")`.
+
+`panel.checkbox("Lights", s.lights)` is allowed too, but it is another thing: a control with a first value and no variable. It
+changes nothing of yours. Read its `value`, or give it `on_change`.
+
+The names are those of the C++ with underscores. Where C++ has a chain of setters or an enum, Python has arguments and
+words:
+
+```python
+panel = ui.add(tp.ui.Panel("Vehicle", movable=True, resizable=True, collapsible=True))
+panel.slider("Speed", vehicle, "speed", 0, 10, on_change=lambda v: print(v))
+
+dock = ui.add(tp.ui.Dock())
+joints = dock.add_panel("Joints")                          # "left"; also "right", "bottom", or None to float
+errors = dock.add_panel("Tracking error", "bottom")
+errors.plot(y_label="error [mm]", window=10).set_style("flex: 1")
+dock.set_side_size("bottom", 240)
+```
+
 ## Panels
 
 `Panel` and `Section` have a method per kind of row. Each returns the control.
@@ -126,6 +162,9 @@ panel.row("Axis 1", joint);
 ```
 
 `onChange` hears what the user does and never what the program sets.
+
+A variable that is beyond the range of its slider or number is shown as it is, with the thumb at that end. It is left alone
+until the user chooses something, which is in the range. In Python a slider goes from 0 to 1 unless it is given a range.
 
 ### Plots
 

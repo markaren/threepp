@@ -26,6 +26,7 @@
 #include "threepp/textures/Texture.hpp"
 #include "threepp/ui/FontFace.hpp"
 #include "threepp/ui/ui.hpp"
+#include "threepp/utils/Log.hpp"
 
 #include <algorithm>
 #include <any>
@@ -47,6 +48,8 @@ using namespace threepp;
 namespace {
 
     namespace py = pybind11;
+
+    constinit log::Category kLog{"python.ui"};
 
     constexpr const char* kPlotDoc =
             "window > 0 shows the last `window` units of x and drops older samples. legend_values puts each series' "
@@ -141,6 +144,42 @@ namespace {
         return [f = keep(f)](T value) { guarded("threepp.ui handler", [&] { (*f)(python(value)); }); };
     }
 
+    // As Python writes it, for an error, and not all of something long.
+    std::string shown(const py::object& o) {
+        const py::str text = py::repr(o);
+        if (py::len(text) <= 60) return text.cast<std::string>();
+        return py::str(text[py::slice(0, 57, 1)]).cast<std::string>() + "...";
+    }
+
+    // How a control is added, for the error when it was done another way.
+    struct Call {
+
+        const char* control;
+        const std::string& row;
+        const char* bound;// to a variable
+        const char* alone;// with a value and no variable
+
+        [[nodiscard]] std::string name() const { return std::string(control) + " '" + row + "'"; }
+
+        // Dear ImGui's slider("Speed", car.speed, 0, 10) ends here: a value where the variable should be.
+        [[noreturn]] void refuse(const py::object& target, const py::object& attribute) const {
+            throw py::type_error(name() + " was given " + shown(target) + (attribute.is_none() ? "" : " and " + shown(attribute)) +
+                                 ". It takes an object and the name of its attribute, as in " + bound +
+                                 ", or a value and the rest by name, as in " + alone);
+        }
+    };
+
+    template<class T>
+    constexpr const char* kWanted = "a number";
+    template<>
+    constexpr const char* kWanted<bool> = "True or False";
+    template<>
+    constexpr const char* kWanted<int> = "the index of an option";
+    template<>
+    constexpr const char* kWanted<std::string> = "a str";
+    template<>
+    constexpr const char* kWanted<Color> = "a Color";
+
     // What a control is bound to: an attribute of an object, an entry of a dict,
     // or nothing, when `target` is the value itself.
     template<class T>
@@ -149,18 +188,28 @@ namespace {
         T value;
         std::optional<ui::Binding<T>> binding;
 
-        Target(const py::object& target, const py::object& name) {
+        Target(const Call& call, const py::object& target, const py::object& name) {
             if (name.is_none()) {
-                value = target.cast<T>();
+                try {
+                    value = target.cast<T>();
+                } catch (const py::cast_error&) {
+                    call.refuse(target, name);
+                }
                 return;
             }
             const bool item = py::isinstance<py::dict>(target);
+            if (!item && !py::isinstance<py::str>(name)) call.refuse(target, name);
             const auto object = keep(target), key = keep(name);
             const auto get = [object, key, item]() -> py::object {
                 if (item) return (*object)[*key];
                 return object->attr(key->cast<std::string>().c_str());
             };
-            value = get().template cast<T>();
+            const py::object first = get();
+            try {
+                value = first.template cast<T>();
+            } catch (const py::cast_error&) {
+                throw py::type_error(call.name() + ": " + shown(name) + " is " + shown(first) + ", and not " + kWanted<T>);
+            }
             const auto last = std::make_shared<T>(value);
             binding.emplace(
                     [get, last]() -> T {
@@ -771,7 +820,7 @@ namespace threepp_py {
                      py::arg("text"), py::arg("on_click") = py::none(), py::arg("shortcut") = "", py::arg("icon") = py::none(), py::arg("disabled") = false, ref,
                      "The shortcut is only shown.")
                 .def("check", [](Menu& menu, const std::string& text, const py::object& target, const py::object& attribute, const py::object& on_change, const std::string& shortcut) -> MenuItem& {
-                         const Target<bool> t(target, attribute);
+                         const Target<bool> t({"check", text, "check('Lights', car, 'lights')", "check('Lights', True, on_change=heard)"}, target, attribute);
                          return menu.check(text, t.value, [binding = t.binding, heard = listener<bool>(on_change)](bool on) {
                              if (binding) binding->write(on);
                              if (heard) heard(on);
@@ -838,8 +887,14 @@ namespace threepp_py {
                      },
                      py::arg("name"), py::arg("control"), "A row with a control of your own, which it returns.")
                 .def("slider", [](Fields& f, const std::string& name, const py::object& target, const py::object& attribute, float min, float max, float step, const py::object& on_change) {
-                         const Target<float> t(target, attribute);
+                         const Call call{"slider", name, "slider('Speed', car, 'speed', 0, 10)", "slider('Speed', 4.2, min=0, max=10)"};
+                         const Target<float> t(call, target, attribute);
                          auto control = std::make_shared<Slider>(min, max, t.value, step);
+                         // A variable keeps its value, and the slider shows it. A value alone goes into the range.
+                         if (!t.binding && control->value() != t.value) {
+                             THREEPP_LOG(kLog, Warn) << call.name() << ": " << shown(python(t.value)) << " is outside its range, " << shown(python(min))
+                                                     << " to " << shown(python(max)) << ", and becomes " << shown(python(control->value()));
+                         }
                          if (t.binding) control->bind(*t.binding);
                          if (auto l = listener<float>(on_change)) control->onChange(std::move(l));
                          f.row(name, control);
@@ -848,7 +903,7 @@ namespace threepp_py {
                      py::arg("name"), py::arg("target"), py::arg("attribute") = py::none(), py::arg("min") = 0.f, py::arg("max") = 1.f, py::arg("step") = 0.f, py::arg("on_change") = py::none(),
                      (std::string("A slider with its number next to it.") + kBoundDoc).c_str())
                 .def("number", [](Fields& f, const std::string& name, const py::object& target, const py::object& attribute, double step, const py::object& on_change) {
-                         const Target<double> t(target, attribute);
+                         const Target<double> t({"number", name, "number('Gain', car, 'gain')", "number('Gain', 1.5, step=0.1)"}, target, attribute);
                          auto control = std::make_shared<NumberField>(t.value, step);
                          if (t.binding) control->bind(*t.binding);
                          if (auto l = listener<double>(on_change)) control->onChange(std::move(l));
@@ -858,6 +913,9 @@ namespace threepp_py {
                      py::arg("name"), py::arg("target"), py::arg("attribute") = py::none(), py::arg("step") = 0.1, py::arg("on_change") = py::none(),
                      (std::string("A number to type in.") + kBoundDoc).c_str())
                 .def("vector", [](Fields& f, const std::string& name, const py::object& target, const py::object& attribute, double step, bool degrees, const py::object& on_change) {
+                         if (!attribute.is_none() && !py::isinstance<py::str>(attribute)) {
+                             Call{"vector", name, "vector('Position', mesh, 'position')", "vector('Position', mesh.position, step=0.1)"}.refuse(target, attribute);
+                         }
                          const Axes axes{keep(target), keep(attribute), degrees ? math::RAD2DEG : 1.f};
                          auto control = std::make_shared<VectorField>(axes.read(), step);
                          control->bind({[axes] { return axes.read(); }, [axes](const Vector3& v) { axes.write(v); }});
@@ -868,7 +926,7 @@ namespace threepp_py {
                      py::arg("name"), py::arg("target"), py::arg("attribute") = py::none(), py::arg("step") = 0.1, py::arg("degrees") = false, py::arg("on_change") = py::none(),
                      "X, Y and Z of something that has them, written in place: vector('Position', mesh, 'position'), or with degrees vector('Rotation', mesh, 'rotation', degrees=True).")
                 .def("checkbox", [](Fields& f, const std::string& name, const py::object& target, const py::object& attribute, const py::object& on_change) {
-                         const Target<bool> t(target, attribute);
+                         const Target<bool> t({"checkbox", name, "checkbox('Lights', car, 'lights')", "checkbox('Lights', True, on_change=heard)"}, target, attribute);
                          auto control = std::make_shared<Checkbox>("", t.value);
                          if (t.binding) control->bind(*t.binding);
                          if (auto l = listener<bool>(on_change)) control->onChange(std::move(l));
@@ -877,18 +935,20 @@ namespace threepp_py {
                      },
                      py::arg("name"), py::arg("target") = false, py::arg("attribute") = py::none(), py::arg("on_change") = py::none(),
                      (std::string("On or off.") + kBoundDoc).c_str())
-                .def("select", [](Fields& f, const std::string& name, const py::object& target, const py::object& attribute, std::vector<std::string> options, const py::object& on_change) {
-                         const Target<int> t(target, attribute);
-                         auto control = std::make_shared<Select>(std::move(options), t.value);
+                .def("select", [](Fields& f, const std::string& name, const py::object& target, const py::object& attribute, std::optional<std::vector<std::string>> options, const py::object& on_change) {
+                         constexpr const char* bound = "select('Mode', car, 'mode', ['Idle', 'Drive'])";
+                         const Target<int> t({"select", name, bound, "select('Mode', 0, options=['Idle', 'Drive'])"}, target, attribute);
+                         if (!options) throw py::type_error("select '" + name + "' was given no options, as in " + bound);
+                         auto control = std::make_shared<Select>(std::move(*options), t.value);
                          if (t.binding) control->bind(*t.binding);
                          if (auto l = listener<int>(on_change)) control->onChange(std::move(l));
                          f.row(name, control);
                          return control;
                      },
-                     py::arg("name"), py::arg("target"), py::arg("attribute") = py::none(), py::kw_only(), py::arg("options"), py::arg("on_change") = py::none(),
+                     py::arg("name"), py::arg("target"), py::arg("attribute") = py::none(), py::arg("options") = py::none(), py::arg("on_change") = py::none(),
                      (std::string("One of `options`, by its index.") + kBoundDoc).c_str())
                 .def("text_field", [](Fields& f, const std::string& name, const py::object& target, const py::object& attribute, const py::object& on_change) {
-                         const Target<std::string> t(target, attribute);
+                         const Target<std::string> t({"text_field", name, "text_field('Name', car, 'name')", "text_field('Name', 'Otter', on_change=heard)"}, target, attribute);
                          auto control = std::make_shared<TextField>(t.value);
                          if (t.binding) control->bind(*t.binding);
                          if (auto l = listener<const std::string&>(on_change)) control->onChange(std::move(l));
@@ -898,7 +958,7 @@ namespace threepp_py {
                      py::arg("name"), py::arg("target") = py::str(""), py::arg("attribute") = py::none(), py::arg("on_change") = py::none(),
                      (std::string("Text to type in.") + kBoundDoc).c_str())
                 .def("color", [](Fields& f, const std::string& name, const py::object& target, const py::object& attribute, const py::object& on_change) {
-                         const Target<Color> t(target, attribute);
+                         const Target<Color> t({"color", name, "color('Paint', material, 'color')", "color('Paint', tp.Color('red'), on_change=heard)"}, target, attribute);
                          auto control = std::make_shared<ColorField>(t.value);
                          if (t.binding) control->bind(*t.binding);
                          if (auto l = listener<const Color&>(on_change)) control->onChange(std::move(l));

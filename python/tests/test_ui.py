@@ -59,6 +59,52 @@ def test_bound_to_attributes_and_dict_entries():
     assert settings["gain"] == pytest.approx(0.6)
 
 
+def test_options_come_in_order_or_by_name():
+    v = Vehicle()
+    v.mode = 1
+    panel = tp.ui.Document(400, 300).add(tp.ui.Panel("Vehicle"))
+    in_order = panel.select("Mode", v, "mode", ["Idle", "Dock"])
+    by_name = panel.select("Mode", v, "mode", options=["Idle", "Dock"])
+    alone = panel.select("Mode", 0, options=["Idle", "Dock"])
+    assert (in_order.text, by_name.text, alone.text) == ("Dock", "Dock", "Idle")
+
+
+@pytest.mark.parametrize("add, says", [
+    # as with Dear ImGui: the value where the object belongs
+    (lambda p, v: p.slider("Speed", v.speed, 0, 10), r"slider 'Speed' was given 2\.0 and 0\. .*slider\('Speed', car, 'speed', 0, 10\)"),
+    (lambda p, v: p.number("Speed", v.speed, 1), r"number 'Speed' was given 2\.0 and 1\."),
+    (lambda p, v: p.vector("At", tp.Vector3(), 0.1), r"vector 'At' was given .* and 0\.1\."),
+    (lambda p, v: p.select("Mode", v.mode, ["Idle", "Dock"]), r"select 'Mode' was given 0 and \['Idle', 'Dock'\]\."),
+    (lambda p, v: p.select("Mode", v, "mode"), "select 'Mode' was given no options"),
+    (lambda p, v: p.slider("Speed", v), "slider 'Speed' was given .*Vehicle.*takes an object and the name"),
+    (lambda p, v: p.slider("Speed", v, "name"), "slider 'Speed': 'name' is 'Otter', and not a number"),
+    (lambda p, v: p.select("Mode", v, "name", ["Otter"]), "'name' is 'Otter', and not the index of an option"),
+    (lambda p, v: p.color("Paint", v, "speed"), r"'speed' is 2\.0, and not a Color"),
+])
+def test_a_control_added_the_wrong_way_says_what_is_right(add, says):
+    panel = tp.ui.Document(400, 300).add(tp.ui.Panel("Vehicle"))
+    with pytest.raises(TypeError, match=says):
+        add(panel, Vehicle())
+
+
+def test_a_slider_shows_a_variable_beyond_its_range_and_limits_a_value_alone(capfd):
+    v = Vehicle()
+    ui = tp.ui.Document(400, 300)
+    panel = ui.add(tp.ui.Panel("Vehicle"))
+    speed = panel.slider("Speed", v, "speed")  # 0 to 1
+    ui.update()
+    assert speed.value == 2.0 and v.speed == 2.0
+    assert [c.text for c in speed.parent.children if isinstance(c, tp.ui.NumberField)] == ["2.00"]
+    x, y, w, h = speed.bounds
+    ui.click(x + w - 1, y + h / 2)
+    assert v.speed == 1.0
+
+    assert panel.slider("Backwards", 2, min=10, max=0).value == 2.0
+    assert "range" not in capfd.readouterr().err
+    assert panel.slider("Alone", 2).value == 1.0
+    assert "slider 'Alone': 2.0 is outside its range, 0.0 to 1.0, and becomes 1.0" in capfd.readouterr().err
+
+
 def test_elements_keep_their_python_identity():
     ui = tp.ui.Document(400, 300)
     button = ui.add(tp.ui.Button("Go"))
