@@ -69,7 +69,7 @@ single panel.
 |---|---|
 | `TextOverlay` | A line of text in a corner, added to the scene like an object |
 | `ui::Panel` | Controls for what you are working on, a line of code each |
-| `ui::Dock` | The frame of an application: panels at the sides that the user resizes and moves |
+| `ui::Dock` | The frame of an application: panels at the sides that the user resizes, moves and stacks as tabs |
 | `ui::Document` with elements and CSS | An interface of your own design |
 | `ui::Surface` | The same, on an object in the scene |
 | `ImguiContext` | You have Dear ImGui code, or want its immediate mode. Both can be open at once |
@@ -135,7 +135,9 @@ dock = ui.add(tp.ui.Dock())
 joints = dock.add_panel("Joints")                          # "left"; also "right", "bottom", or None to float
 errors = dock.add_panel("Tracking error", "bottom")
 errors.plot(y_label="error [mm]", window=10).set_style("flex: 1")
+log = dock.add_panel("Log", onto=errors)                   # a tab behind it
 dock.set_side_size("bottom", 240)
+dock.remember_in("layout.json")
 ```
 
 ## Panels
@@ -300,7 +302,9 @@ auto& dock = ui.add<ui::Dock>();                           // fills what it is i
 auto& joints = dock.addPanel("Joints");                    // at the left
 auto& errors = dock.addPanel("Tracking error", ui::Dock::Side::Bottom);
 errors.plot({.yLabel = "error [mm]", .window = 10}).setStyle("flex: 1");
+auto& log = dock.addPanel("Log", errors);                  // a tab behind "Tracking error"
 dock.setSideSize(ui::Dock::Side::Bottom, 240);
+dock.rememberIn("layout.json");                            // as the user left it, the next time too
 ...
 const auto view = dock.center().bounds();                  // what the panels leave
 ```
@@ -311,8 +315,24 @@ floats and is resized by its edges. A double click on the title folds it. A side
 From the program, `dock.dock(panel, side, index)` and `dock.undock(panel, {x, y})` do the same.
 In a smaller window the sides give way to the view, down to their `min-width`, and a floating panel stays in reach.
 
-There are no tabs of docked panels, and the arrangement is not saved between runs; `panels(side)` and the
-`bounds()` of the panels are what a program would store.
+Dropped on the middle of another panel, or on its title, a panel shares the place of that one, and each has a tab.
+One that floats takes others by its title only. A tab is dragged along the bar to change the order, and off it to
+take the panel out; the empty part of the bar moves all of them. `dock.dock(panel, onto)` does it from the program,
+`dock.select(panel)` brings one to the front, and `dock.sharing(panel)` are those in its place. What is hidden with
+`setVisible(false)` has no tab meanwhile. What a panel has in its title besides the text is not seen in a tab.
+
+`rememberIn(file)` arranges the panels as they were when the program last ran, and writes the file when the user has
+changed something. Call it when the panels are there. To keep the layout elsewhere, or to have several:
+
+```cpp
+const auto original = dock.layout();                       // text, before rememberIn()
+dock.rememberIn(settingsFolder / "layout.json");
+menu.item("Reset the layout", [&] { dock.setLayout(original); });
+```
+
+It has the side, the order, the tabs, the sizes, what floats where and what is folded; not which panels are hidden.
+A panel goes by its `id()`, or by its title if it has none: give it an id if the title changes, or if two have the same.
+One that the file does not know, after an update say, stays where the program put it.
 
 The border is an element of its own. In any row or column, `ui::Divider` between two elements lets the user resize
 them: the one that does not grow if there is one, else both. It stops at their `min-width` or `min-height`.

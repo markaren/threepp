@@ -338,6 +338,44 @@ def test_dragged_from_one_to_another():
     assert ui.drop("image", {"file": "b.png"}) and not ui.drop("image", {"file": "b.obj"})
 
 
+def test_panels_share_a_place_and_the_layout_is_kept(tmp_path):
+    def build():
+        ui = tp.ui.Document(800, 600)
+        dock = ui.add(tp.ui.Dock())
+        joints = dock.add_panel("Joints")
+        errors = dock.add_panel("Errors", onto=joints)
+        log = dock.add_panel("Log", "bottom")
+        for panel in (joints, errors, log):
+            panel.label("text")
+        ui.update()
+        ui.update()
+        return ui, dock, joints, errors, log
+
+    ui, dock, joints, errors, log = build()
+    assert dock.sharing(joints) == [joints, errors]
+    assert dock.is_selected(joints) and not dock.is_selected(errors)
+    dock.select(errors)
+    assert dock.is_selected(errors)
+    original = dock.layout()
+
+    file = tmp_path / "layout.json"
+    dock.remember_in(file)
+    dock.dock(joints, log, index=0)
+    assert dock.side_of(joints) == "bottom" and dock.sharing(log) == [joints, log]
+    for _ in range(4):
+        ui.update(0.2)
+    assert file.exists()
+
+    _, again, joints, errors, log = build()
+    again.remember_in(str(file))
+    assert again.sharing(log) == [joints, log] and again.panels("left") == [errors]
+    assert again.set_layout(original)
+    assert again.panels("left") == [joints, errors] and again.is_selected(errors)
+    assert not again.set_layout("no layout")
+    with pytest.raises(TypeError):
+        again.dock(joints, 3)
+
+
 def test_rendered_over_the_scene(renderer):
     scene = tp.Scene()
     camera = tp.PerspectiveCamera(60, 200 / 150, 0.1, 100)

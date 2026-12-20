@@ -11,6 +11,8 @@
 
 #include <any>
 #include <clocale>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <limits>
 #include <map>
@@ -1817,4 +1819,463 @@ TEST_CASE("a tab is closed by its cross, if it may") {
     click(doc, cross(1));
     CHECK(tabs.count() == 1);
     CHECK(tabs.selected() == 0);
+}
+
+// ---- Docked panels that share a place, and the layout as text -----------------------------------
+
+namespace {
+
+    using At = ui::Dock::Side;
+    using Panels = std::vector<ui::Panel*>;
+
+    // The tab with that text; there is one.
+    ui::Element& tabOf(ui::Element& in, const std::string& text) {
+        ui::Element* found = nullptr;
+        const std::function<void(ui::Element&)> look = [&](ui::Element& e) {
+            if (e.type() == "tab" && e.visible() && e.text() == text) found = &e;
+            for (const auto& c : e.children()) {
+                if (c->visible()) look(*c);
+            }
+        };
+        look(in);
+        REQUIRE(found);
+        return *found;
+    }
+
+    // In steps, as a hand does it, with the button still down at the end.
+    void pull(ui::Document& doc, const Vector2& from, const std::vector<Vector2>& through) {
+        doc.pointerMove(from);
+        doc.pointerDown(0);
+        settle(doc);
+        Vector2 at = from;
+        for (const auto& to : through) {
+            for (int i = 1; i <= 4; ++i) {
+                const float t = static_cast<float>(i) / 4.f;
+                doc.pointerMove({at.x + (to.x - at.x) * t, at.y + (to.y - at.y) * t});
+                settle(doc, 2);
+            }
+            at = to;
+        }
+    }
+
+    void drop(ui::Document& doc) {
+        doc.pointerUp(0);
+        settle(doc);
+        doc.update(0.25f);
+        doc.update(0.25f);
+    }
+
+    // Three panels at the left, one at the right and one below.
+    struct Desk {
+        ui::Document doc{1000, 600};
+        ui::Dock& dock{doc.add<ui::Dock>()};
+        ui::Panel &a{dock.addPanel("A")}, &b{dock.addPanel("B")}, &c{dock.addPanel("C")};
+        ui::Panel &r{dock.addPanel("R", At::Right)}, &low{dock.addPanel("Low", At::Bottom)};
+
+        Desk() {
+            for (auto* p : {&a, &b, &c, &r, &low}) p->label("in " + p->title().text());
+            settle(doc);
+        }
+        // What is shown of a panel, if it is.
+        [[nodiscard]] bool seen(ui::Panel& p) {
+            for (const ui::Element* e = &p; e; e = e->parent()) {
+                if (!e->visible()) return false;
+            }
+            const auto& text = *p.body().children().front();
+            return p.bounds().contains(text.bounds().center()) && doc.elementAt(p.bounds().center());
+        }
+        static Vector2 title(ui::Panel& p) { return {p.bounds().x + 40, p.bounds().y + 18}; }
+    };
+
+}// namespace
+
+TEST_CASE("a panel put on another shares its place, with a tab for each") {
+
+    Desk d;
+    auto& [doc, dock, a, b, c, r, low] = d;
+    const ui::Rect place = b.bounds();
+
+    dock.dock(a, b);
+    settle(doc);
+    CHECK(dock.sharing(a) == Panels{&b, &a});
+    CHECK(dock.panels(At::Left) == Panels{&b, &a, &c});
+    CHECK(dock.sideOf(a) == At::Left);
+    CHECK(dock.selected(a));// what was moved is in front
+    CHECK_FALSE(dock.selected(b));
+    CHECK(d.seen(a));
+    CHECK_FALSE(d.seen(b));
+    CHECK(dock.sharing(c) == Panels{&c});
+    CHECK(dock.selected(c));
+
+    // A press on the other tab. The place keeps its height, whatever is in it.
+    const float height = a.parent()->parent()->parent()->bounds().h;
+    CHECK(height == Approx(place.h).margin(1));
+    for (int i = 0; i < 5; ++i) b.label("more");
+    int told = 0;
+    dock.onChange([&] { ++told; });
+    click(doc, tabOf(dock, "B"));
+    CHECK(told == 1);
+    CHECK(d.seen(b));
+    CHECK_FALSE(d.seen(a));
+    CHECK(b.parent()->parent()->parent()->bounds().h == Approx(height));
+    click(doc, tabOf(dock, "B"));
+    CHECK(told == 1);// it was in front already
+
+    // A title that changes, and a panel that is hidden and shown.
+    b.setText("Beta");
+    settle(doc);
+    CHECK(tabOf(dock, "Beta").bounds().w > 0);
+    b.setVisible(false);
+    settle(doc);
+    CHECK(d.seen(a));
+    b.setVisible(true);
+    settle(doc);
+    CHECK_FALSE(dock.selected(b));// it does not push itself to the front
+    a.setVisible(false);
+    b.setVisible(false);
+    settle(doc);
+    CHECK(c.bounds().y == Approx(0));// nothing to show, no place
+    a.setVisible(true);
+    b.setVisible(true);
+    settle(doc);
+
+    // With the keys.
+    tabOf(dock, "Beta").focus();
+    press(doc, Key::ENTER);
+    CHECK(dock.selected(b));
+}
+
+TEST_CASE("a place with one panel left has no tabs") {
+
+    Desk d;
+    auto& [doc, dock, a, b, c, r, low] = d;
+    const ui::Rect before = b.bounds();
+
+    dock.dock(a, b);
+    settle(doc);
+    dock.dock(a, At::Right);
+    settle(doc);
+    CHECK(dock.panels(At::Left) == Panels{&b, &c});
+    CHECK(dock.panels(At::Right) == Panels{&r, &a});
+    CHECK(b.title().bounds().h > 20);
+    CHECK(b.bounds().h == Approx(before.h).margin(1));
+
+    // One that the program takes away.
+    auto& extra = dock.addPanel("Extra", b);
+    auto& other = dock.addPanel("Other", b);
+    CHECK(dock.selected(b));// a new one does not come to the front
+    CHECK(dock.sharing(b) == Panels{&b, &extra, &other});
+    settle(doc);
+    extra.remove();
+    other.remove();
+    settle(doc);
+    CHECK(dock.sharing(b) == Panels{&b});
+    CHECK(dock.panels(At::Left) == Panels{&b, &c});
+    CHECK(d.seen(b));
+
+    dock.addPanel("Extra", b);
+    dock.clear();
+    settle(doc);
+    CHECK(dock.panels(At::Left).empty());
+}
+
+TEST_CASE("panels are dragged into tabs, along them and out again") {
+
+    Desk d;
+    auto& [doc, dock, a, b, c, r, low] = d;
+
+    // On the middle of another one, and on a title.
+    pull(doc, Desk::title(a), {{600, 250}, r.bounds().center()});
+    CHECK(dock.sideOf(a) == At::None);
+    drop(doc);
+    CHECK(dock.sharing(r) == Panels{&r, &a});
+    CHECK(d.seen(a));
+    CHECK(dock.center().bounds().w == Approx(400));
+
+    pull(doc, Desk::title(b), {{600, 250}, tabOf(dock, "R").bounds().center()});
+    drop(doc);
+    // Left of the middle of R's tab or right of it; here it is the middle.
+    CHECK(dock.sharing(r).size() == 3);
+    dock.dock(b, r, 2);
+    settle(doc);
+    REQUIRE(dock.sharing(r) == Panels{&r, &a, &b});
+
+    // Along the bar the tabs change places, and nothing floats.
+    const auto at = [&](const char* name) { return tabOf(dock, name).bounds().center(); };
+    pull(doc, at("B"), {{tabOf(dock, "R").bounds().x + 2, at("R").y}});
+    CHECK(dock.sharing(r) == Panels{&b, &r, &a});
+    CHECK(dock.sideOf(b) == At::Right);
+    drop(doc);
+    CHECK(dock.sharing(r) == Panels{&b, &r, &a});
+    CHECK(dock.selected(b));
+
+    // Pulled off it, the panel comes along, and the others stay.
+    pull(doc, at("R"), {{500, 250}});
+    CHECK(dock.sideOf(r) == At::None);
+    CHECK(r.hasClass("ui-moving"));
+    CHECK(r.bounds().contains({500, 250}));
+    pull(doc, {500, 250}, {{520, 260}});// the same press goes on
+    CHECK(r.bounds().contains({520, 260}));
+    drop(doc);
+    CHECK(dock.sideOf(r) == At::None);
+    CHECK_FALSE(r.hasClass("ui-moving"));
+    CHECK(dock.sharing(a) == Panels{&b, &a});
+    CHECK(d.seen(r));
+
+    // Back between the two tabs.
+    const ui::Rect second = tabOf(dock, "A").bounds();
+    pull(doc, Desk::title(r), {{600, 300}, {second.x + 3, second.center().y}});
+    drop(doc);
+    CHECK(dock.sharing(a) == Panels{&b, &r, &a});
+
+    // By the empty part of the bar, all of them.
+    const ui::Rect last = tabOf(dock, "A").bounds();
+    pull(doc, {last.right() + 30, last.center().y}, {{500, 250}});
+    drop(doc);
+    CHECK(dock.sideOf(a) == At::None);
+    CHECK(dock.sharing(a) == Panels{&b, &r, &a});
+    CHECK(dock.panels(At::Right).empty());
+    CHECK(dock.panels(At::None) == Panels{&b, &r, &a});
+
+    // And on another panel they are all its neighbours.
+    const ui::Rect end = tabOf(dock, "A").bounds();
+    pull(doc, {end.right() + 30, end.center().y}, {{500, 300}, low.bounds().center()});
+    drop(doc);
+    CHECK(dock.sharing(low) == Panels{&low, &b, &r, &a});
+    CHECK(dock.selected(r));// the one that was in front is still
+    CHECK(dock.panels(At::None).empty());
+    settle(doc);
+}
+
+TEST_CASE("near its border a panel is next to another, and over one that floats it only lies") {
+
+    Desk d;
+    auto& [doc, dock, a, b, c, r, low] = d;
+
+    pull(doc, Desk::title(a), {{600, 250}, {150, 3}});// B has moved to the top meanwhile
+    drop(doc);
+    CHECK(dock.panels(At::Left) == Panels{&a, &b, &c});
+    CHECK(dock.sharing(a) == Panels{&a});
+    pull(doc, Desk::title(a), {{600, 250}, {150.f, c.bounds().bottom() - 20}});
+    drop(doc);
+    CHECK(dock.panels(At::Left) == Panels{&b, &c, &a});
+    CHECK(dock.sharing(a) == Panels{&a});
+
+    // One that floats takes another by its title.
+    dock.undock(b, {400, 100});
+    dock.undock(c, {320, 250});
+    settle(doc);
+    pull(doc, Desk::title(c), {{b.bounds().center().x, b.bounds().bottom() - 8}});
+    drop(doc);
+    CHECK(dock.sharing(b) == Panels{&b});
+    pull(doc, Desk::title(c), {{600, 350}, Desk::title(b)});
+    drop(doc);
+    CHECK(dock.sharing(b) == Panels{&b, &c});
+    CHECK(dock.sideOf(b) == At::None);
+
+    // It is pulled larger and folded as one panel is.
+    ui::Element& place = *b.parent()->parent()->parent();
+    const ui::Rect box = place.bounds();
+    pull(doc, {box.right() - 1, box.center().y}, {{box.right() + 59, box.center().y}});
+    drop(doc);
+    CHECK(place.bounds().w == Approx(box.w + 60));
+    const auto bar = tabOf(dock, "B").bounds();
+    doc.pointerMove({bar.right() + 60, bar.center().y});
+    for (int i = 0; i < 2; ++i) {
+        doc.pointerDown(0);
+        doc.pointerUp(0);
+    }
+    settle(doc);
+    CHECK(place.bounds().h < 45);
+    CHECK_FALSE(d.seen(c));
+}
+
+TEST_CASE("a double click in a panel that has a tab does not fold it") {
+
+    Desk d;
+    auto& [doc, dock, a, b, c, r, low] = d;
+    // Where A's title was is the content of R now.
+    dock.dock(r, a);
+    settle(doc);
+    doc.pointerMove({a.bounds().x + 200, a.bounds().y + 60});
+    for (int i = 0; i < 2; ++i) {
+        doc.pointerDown(0);
+        doc.pointerUp(0);
+    }
+    settle(doc);
+    CHECK_FALSE(r.collapsed());
+    CHECK(d.seen(r));
+}
+
+TEST_CASE("the layout of a dock is written and read") {
+
+    const auto arranged = [](Desk& d) {
+        d.dock.dock(d.a, d.b);
+        d.dock.dock(d.r, d.b, 0);
+        d.dock.select(d.b);
+        d.dock.undock(d.c, {350, 120});
+        d.dock.setSideSize(At::Left, 260);
+        settle(d.doc);
+    };
+    Desk first;
+    arranged(first);
+    // A border dragged, and a panel pulled larger.
+    const ui::Rect side = first.b.bounds();
+    pull(first.doc, {side.right(), 200.f}, {{side.right() + 70, 200.f}});
+    drop(first.doc);
+    const ui::Rect box = first.c.bounds();
+    pull(first.doc, {box.right() - 3, box.bottom() - 3}, {{box.right() + 37, box.bottom() + 57}});
+    drop(first.doc);
+    CHECK(first.b.bounds().w == Approx(330).margin(1));
+
+    const std::string text = first.dock.layout();
+    INFO(text);
+
+    Desk second;
+    REQUIRE(second.dock.setLayout(text));
+    settle(second.doc);
+    CHECK(second.dock.sharing(second.b) == Panels{&second.r, &second.b, &second.a});
+    CHECK(second.dock.selected(second.b));
+    CHECK(second.dock.panels(At::Right).empty());
+    CHECK(second.dock.panels(At::None) == Panels{&second.c});
+    for (const auto& [was, is] : {std::pair{&first.b, &second.b}, std::pair{&first.c, &second.c}, std::pair{&first.low, &second.low}}) {
+        CHECK(is->bounds().x == Approx(was->bounds().x).margin(0.2));
+        CHECK(is->bounds().y == Approx(was->bounds().y).margin(0.2));
+        CHECK(is->bounds().w == Approx(was->bounds().w).margin(0.2));
+        CHECK(is->bounds().h == Approx(was->bounds().h).margin(0.2));
+    }
+    CHECK(second.dock.layout() == text);
+    REQUIRE(second.dock.setLayout(text));// onto itself
+    CHECK(second.dock.layout() == text);
+
+    // Back to what the program began with.
+    Desk third;
+    const std::string original = third.dock.layout();
+    arranged(third);
+    CHECK(third.dock.layout() != original);
+    REQUIRE(third.dock.setLayout(original));
+    settle(third.doc);
+    const Desk fresh;
+    for (const auto& [is, as] : {std::pair{&third.a, &fresh.a}, std::pair{&third.b, &fresh.b}, std::pair{&third.c, &fresh.c}, std::pair{&third.low, &fresh.low}}) {
+        CHECK(is->bounds().y == Approx(as->bounds().y));
+        CHECK(is->bounds().h == Approx(as->bounds().h));
+    }
+}
+
+TEST_CASE("a layout keeps what is folded, and the sizes for when it unfolds") {
+
+    Desk d;
+    auto& [doc, dock, a, b, c, r, low] = d;
+    const ui::Rect border = a.bounds();
+    pull(doc, {150.f, border.bottom()}, {{150.f, border.bottom() + 60}});
+    drop(doc);
+    const float height = a.bounds().h;
+    CHECK(height == Approx(border.h + 60).margin(1));
+    a.setCollapsed(true);
+    settle(doc);
+
+    Desk other;
+    REQUIRE(other.dock.setLayout(dock.layout()));
+    settle(other.doc);
+    CHECK(other.a.collapsed());
+    CHECK(other.a.bounds().h < 45);
+    other.a.setCollapsed(false);
+    settle(other.doc);
+    CHECK(other.a.bounds().h == Approx(height).margin(0.2));
+
+    // A double click on the border goes back to what it was without the file.
+    const ui::Rect now = other.a.bounds();
+    other.doc.pointerMove({150.f, now.bottom()});
+    for (int i = 0; i < 2; ++i) {
+        other.doc.pointerDown(0);
+        other.doc.pointerUp(0);
+    }
+    settle(other.doc);
+    CHECK(other.a.bounds().h == Approx(border.h));
+}
+
+TEST_CASE("a layout from another version of the program, or that is none") {
+
+    Desk old;
+    old.dock.dock(old.a, old.low);
+    const std::string text = old.dock.layout();
+
+    // B is gone, and there are two that the text does not know, one in a tab.
+    Desk d;
+    auto& [doc, dock, a, b, c, r, low] = d;
+    b.remove();
+    auto& added = dock.addPanel("New", At::Right);
+    auto& beside = dock.addPanel("Beside C", c);
+    settle(doc);
+    REQUIRE(dock.setLayout(text));
+    settle(doc);
+    CHECK(dock.sharing(a) == Panels{&low, &a});
+    CHECK(dock.panels(At::Right) == Panels{&r, &added});
+    CHECK(dock.sharing(c) == Panels{&c, &beside});
+    CHECK(dock.selected(c));
+
+    const std::string before = dock.layout();
+    for (const char* bad : {"", "{", "[]", "3", "{}", R"({"version": 1, "left": 5})", R"({"version": 1, "left": {"places": [{"panels": "A"}]}})",
+                            R"({"version": 1, "floating": [{"x": 4}]})"}) {
+        INFO(bad);
+        CHECK_FALSE(dock.setLayout(bad));
+        CHECK(dock.layout() == before);
+    }
+    // Numbers out of all reason do no harm.
+    CHECK(dock.setLayout(R"({"version": 1, "left": {"size": -9, "places": [{"panels": ["C", "C", "none"], "size": 1e30}]},
+                             "floating": [{"panels": ["R"], "x": 1e9, "y": -1e9, "width": 0}]})"));
+    settle(doc);
+    CHECK(dock.sideOf(r) == At::None);
+    CHECK(dock.center().bounds().w >= 100);
+
+    // Two panels of one name are told apart by an id.
+    auto& one = dock.addPanel("Camera", At::Right);
+    auto& two = dock.addPanel("Camera", At::Right);
+    one.setId("front");
+    two.setId("rear");
+    dock.dock(two, At::Right, 0);
+    const std::string named = dock.layout();
+    dock.dock(one, At::Right, 0);
+    REQUIRE(dock.setLayout(named));
+    const auto right = dock.panels(At::Right);
+    CHECK(right.front() == &two);
+}
+
+TEST_CASE("a dock remembers its layout in a file") {
+
+    const auto folder = std::filesystem::temp_directory_path() / "threepp_dock_test";
+    const auto file = folder / "deeper" / "layout.json";
+    std::filesystem::remove_all(folder);
+    {
+        Desk d;
+        d.dock.rememberIn(file);
+        for (int i = 0; i < 4; ++i) d.doc.update(0.3f);
+        CHECK_FALSE(std::filesystem::exists(file));// nothing has been changed
+        pull(d.doc, Desk::title(d.a), {{600, 250}});
+        for (int i = 0; i < 4; ++i) d.doc.update(0.3f);
+        CHECK_FALSE(std::filesystem::exists(file));// not in the middle of it
+        drop(d.doc);
+        d.doc.update(0.3f);
+        CHECK(std::filesystem::exists(file));
+    }
+    {
+        Desk d;
+        d.dock.rememberIn(file);
+        settle(d.doc);
+        CHECK(d.dock.sideOf(d.a) == At::None);
+        d.dock.dock(d.a, d.low);// and the program ends right after
+    }
+    {
+        Desk d;
+        d.dock.rememberIn(file);
+        CHECK(d.dock.sharing(d.low) == Panels{&d.low, &d.a});
+    }
+    {
+        std::ofstream(file) << "not a layout";
+        Desk d;
+        const auto original = d.dock.layout();
+        d.dock.rememberIn(file);
+        CHECK(d.dock.layout() == original);
+    }
+    std::filesystem::remove_all(folder);
 }

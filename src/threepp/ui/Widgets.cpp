@@ -1416,13 +1416,18 @@ void Panel::update(float dt) {
     if (!ownStyle("top").empty() && box.y > in.bottom() - title_->bounds().h + 1.f) setStyle("top", pixels(std::max(0.f, in.h - box.h)));
 }
 
+bool Panel::onTitle(const Vector2& point) const {
+    // In a tab it has none, and the bounds are those of when it had.
+    return title_->visible() && title_->style().layout.display != Display::None && title_->bounds().contains(point);
+}
+
 void Panel::handle(InputEvent& event) {
 
-    if (event.type == InputEvent::Type::DoubleClick && collapsible_ && title_->bounds().contains(event.position)) {
+    if (event.type == InputEvent::Type::DoubleClick && collapsible_ && onTitle(event.position)) {
         setCollapsed(!collapsed_);
     } else if (event.type == InputEvent::Type::PointerDown && event.button == 0) {
         const Rect box = bounds();
-        moving_ = movable_ && (event.target == this || event.target == title_) && title_->bounds().contains(event.position);
+        moving_ = movable_ && (event.target == this || event.target == title_) && onTitle(event.position);
         grab_ = {event.position.x - box.x, event.position.y - box.y};
     } else if (event.type == InputEvent::Type::PointerMove && moving_ && is(Active) && parent()) {
         const Rect in = parent()->bounds(), box = bounds(), handle = title_->bounds();

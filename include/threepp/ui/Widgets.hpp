@@ -441,6 +441,8 @@ namespace threepp::ui {
     // says otherwise.
     class Panel: public Fields {
 
+        friend class Dock;
+
     public:
         explicit Panel(std::string title = "");
 
@@ -467,6 +469,8 @@ namespace threepp::ui {
         Vector2 grab_;
         std::vector<std::shared_ptr<Element>> grips_;
         std::vector<Declaration> folded_;// the sizes it had, for when it unfolds
+
+        [[nodiscard]] bool onTitle(const Vector2& point) const;
     };
 
     class Section: public Fields {

@@ -58,25 +58,61 @@ class Divider(Element):
         ...
 class Dock(Element):
     """
-    The frame of an application: panels at the sides of a view, resized by the borders between them and dragged by their titles to another side, or into the open. A side is 'left', 'right', 'bottom', or None for floating.
+    The frame of an application: panels at the sides of a view, resized by the borders between them and dragged by their titles to another side, into the open, or onto another panel, to share its place with a tab for each. A side is 'left', 'right', 'bottom', or None for floating.
     """
     def __init__(self) -> None:
         ...
+    @typing.overload
     def add_panel(self, title: str, side: str | None = 'left') -> Panel:
         """
         A new panel, after those already at that side.
         """
+    @typing.overload
+    def add_panel(self, title: str, onto: Panel) -> Panel:
+        """
+        A new panel in the place of another, as the last tab there and not in front.
+        """
+    @typing.overload
     def dock(self, panel: Panel, side: str, index: typing.SupportsInt | typing.SupportsIndex = -1) -> None:
         """
-        Puts a panel at a side, as number `index` there (below 0: last).
+        Puts a panel at a side, as number `index` there (below 0: last). Panels that share a place count as one.
+        """
+    @typing.overload
+    def dock(self, panel: Panel, onto: Panel, index: typing.SupportsInt | typing.SupportsIndex = -1) -> None:
+        """
+        Puts a panel in the place of another, docked or floating, as tab number `index` (below 0: last), and in front.
+        """
+    def is_selected(self, panel: Panel) -> bool:
+        """
+        Whether it is in front of those that share its place. Alone it is.
+        """
+    def layout(self) -> str:
+        """
+        Where every panel is and how large, as text to keep: which side, the order, the tabs, the sizes, what floats where, what is folded. A panel goes by its id, or by its title if it has none.
         """
     def panels(self, side: str | None) -> list[Panel]:
         """
         Those at a side, in order.
         """
+    def remember_in(self, file: os.PathLike | str | bytes) -> None:
+        """
+        Arranges the panels as they were when the program last ran, and keeps the file up to date from now on. Call it when the panels are there.
+        """
+    def select(self, panel: Panel) -> None:
+        """
+        Brings a panel to the front, of those that share its place and of what floats.
+        """
+    def set_layout(self, text: str) -> bool:
+        """
+        Arranges the panels as that text says. What it names and is not there is skipped, and a panel it does not name stays where it is. False, and nothing changed, if it cannot be read.
+        """
     def set_side_size(self, side: str, size: typing.SupportsFloat | typing.SupportsIndex) -> None:
         """
         The width of the left or right side, the height of the bottom one.
+        """
+    def sharing(self, panel: Panel) -> list[Panel]:
+        """
+        The panels that share its place, itself among them, in the order of the tabs.
         """
     def side_of(self, panel: Panel) -> str | None:
         ...

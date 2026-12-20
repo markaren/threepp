@@ -973,7 +973,15 @@ region.ui-bottom > panel { flex: 1 1 0; min-width: 120px }
 dock > panel { position: absolute; width: 320px; max-height: 80% }
 region > panel > .ui-title, dock > panel > .ui-title { cursor: move }
 dock > panel.ui-moving { opacity: 0.8 }
-drop { position: absolute; pointer-events: none; background: var(--accent); opacity: 0.4; border-radius: 3px }
+panel.ui-stack > .ui-title { align-items: stretch; gap: 0; padding: 0; font-weight: normal; border-bottom: 1px solid var(--line); overflow: hidden }
+panel.ui-stack > .ui-title > tab { flex: 0 1 auto; min-width: 36px; padding: 2px 12px 0 12px; text-overflow: ellipsis }
+panel.ui-stack > .ui-body { padding: 0; overflow: hidden }
+panel.ui-stack > .ui-body > .ui-page { flex: 1 1 auto; min-height: 0 }
+.ui-page > panel { flex: 1 1 auto; min-height: 0; background: transparent; border: none; border-radius: 0; box-shadow: none }
+.ui-page > panel > .ui-title { display: none }
+.ui-page > panel > .ui-body { padding-top: 10px }
+drop { position: absolute; pointer-events: none; background: var(--accent); opacity: 0.3; border-radius: 3px }
+drop.ui-line { opacity: 0.9 }
 
 section { gap: 6px; flex-shrink: 0 }
 section > .ui-header { display: flex; align-items: center; gap: 6px; min-height: 28px; cursor: pointer; font-weight: bold; white-space: nowrap }

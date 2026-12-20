@@ -1018,20 +1018,38 @@ namespace threepp_py {
         py::class_<Dock, Element, std::shared_ptr<Dock>>(
                 m, "Dock",
                 "The frame of an application: panels at the sides of a view, resized by the borders between them and "
-                "dragged by their titles to another side, or into the open. A side is 'left', 'right', 'bottom', or "
-                "None for floating.")
+                "dragged by their titles to another side, into the open, or onto another panel, to share its place with "
+                "a tab for each. A side is 'left', 'right', 'bottom', or None for floating.")
                 .def(py::init<>())
                 .def_property_readonly("center", &Dock::center, ref, "What the panels leave; its bounds are where the scene shows.")
                 .def("add_panel", [](Dock& d, const std::string& title, const std::optional<std::string>& at) -> Panel& { return d.addPanel(title, side(at)); },
                      py::arg("title"), py::arg("side") = "left", ref, "A new panel, after those already at that side.")
+                .def("add_panel", [](Dock& d, const std::string& title, Panel& onto) -> Panel& { return d.addPanel(title, onto); },
+                     py::arg("title"), py::arg("onto"), ref, "A new panel in the place of another, as the last tab there and not in front.")
                 .def("dock", [](Dock& d, Panel& panel, const std::string& at, int index) { d.dock(panel, side(at), index); },
-                     py::arg("panel"), py::arg("side"), py::arg("index") = -1, "Puts a panel at a side, as number `index` there (below 0: last).")
+                     py::arg("panel"), py::arg("side"), py::arg("index") = -1,
+                     "Puts a panel at a side, as number `index` there (below 0: last). Panels that share a place count as one.")
+                .def("dock", [](Dock& d, Panel& panel, Panel& onto, int index) { d.dock(panel, onto, index); },
+                     py::arg("panel"), py::arg("onto"), py::arg("index") = -1,
+                     "Puts a panel in the place of another, docked or floating, as tab number `index` (below 0: last), and in front.")
                 .def("undock", [](Dock& d, Panel& panel, float x, float y) { d.undock(panel, {x, y}); }, py::arg("panel"), py::arg("x"), py::arg("y"),
                      "Lets a panel float, its upper left corner there, counted from that of the dock.")
+                .def("select", &Dock::select, py::arg("panel"), "Brings a panel to the front, of those that share its place and of what floats.")
+                .def("is_selected", &Dock::selected, py::arg("panel"), "Whether it is in front of those that share its place. Alone it is.")
+                .def("sharing", &Dock::sharing, py::arg("panel"), ref, "The panels that share its place, itself among them, in the order of the tabs.")
                 .def("side_of", [](const Dock& d, const Panel& panel) { return name(d.sideOf(panel)); }, py::arg("panel"))
                 .def("panels", [](const Dock& d, const std::optional<std::string>& at) { return d.panels(side(at)); }, py::arg("side"), ref, "Those at a side, in order.")
                 .def("set_side_size", [](Dock& d, const std::string& at, float size) { d.setSideSize(side(at), size); }, py::arg("side"), py::arg("size"),
-                     "The width of the left or right side, the height of the bottom one.");
+                     "The width of the left or right side, the height of the bottom one.")
+                .def("layout", &Dock::layout,
+                     "Where every panel is and how large, as text to keep: which side, the order, the tabs, the sizes, what floats "
+                     "where, what is folded. A panel goes by its id, or by its title if it has none.")
+                .def("set_layout", &Dock::setLayout, py::arg("text"),
+                     "Arranges the panels as that text says. What it names and is not there is skipped, and a panel it does not name "
+                     "stays where it is. False, and nothing changed, if it cannot be read.")
+                .def("remember_in", &Dock::rememberIn, py::arg("file"),
+                     "Arranges the panels as they were when the program last ran, and keeps the file up to date from now on. Call it "
+                     "when the panels are there.");
 
         py::class_<Tabs, Element, std::shared_ptr<Tabs>>(m, "Tabs")
                 .def(py::init<>())

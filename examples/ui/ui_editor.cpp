@@ -2,7 +2,8 @@
 // inspector whose every edit can be undone, a log, a page for a script, and a dialog.
 //
 // Drag things in the tree into each other, or a colour from the bottom onto a thing in
-// the tree. Drag a number sideways. Right click in the tree.
+// the tree. Drag a number sideways. Right click in the tree. Drag the panels by their
+// titles and tabs: the next time they are where you left them.
 //
 //   ui_editor [--api gl|vulkan] [--shot file.png]
 
@@ -13,6 +14,7 @@
 
 #include <any>
 #include <cstdio>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <optional>
@@ -233,6 +235,8 @@ int main(int argc, char** argv) {
          }).setIcon(groupIcon);
     };
 
+    std::function<void()> resetLayout;
+
     auto& bar = ui.add<ui::MenuBar>();
     bar.menu("File", [&](ui::Menu& m) {
         m.item("New scene", [&] {
@@ -266,6 +270,8 @@ int main(int argc, char** argv) {
         m.item("Look at the selection", [&] {
             if (selected) selected->getWorldPosition(controls.target);
         }).setDisabled(!selected);
+        m.separator();
+        m.item("Reset the layout", [&] { resetLayout(); });
     });
     bar.add<ui::Label>([&] { return std::to_string(history.done) + (history.done == 1 ? " step" : " steps") + " to undo"; }).addClass("state");
 
@@ -351,22 +357,14 @@ int main(int argc, char** argv) {
         if (auto* light = o.as<Light>()) inspector.section("Light").slider("Intensity", light->intensity, 0, 10);
     };
 
-    auto& bottom = dock.addPanel("Output", ui::Dock::Side::Bottom);
-    auto& tabs = bottom.body().add<ui::Tabs>();
-    tabs.addClass("fill");
-    auto& lines = tabs.addPage("Log").addClass("fill").add<ui::List>(0, [&](size_t i, ui::Element& row) { row.add<ui::Label>(log[i]).addClass("mono"); });
+    // Three panels in one place.
+    auto& logPanel = dock.addPanel("Log", ui::Dock::Side::Bottom);
+    auto& lines = logPanel.body().add<ui::List>(0, [&](size_t i, ui::Element& row) { row.add<ui::Label>(log[i]).addClass("mono"); });
     lines.setRowHeight(20);
     lines.setFollowing(true);
-    tabs.addPage("spin.py", [&] {
-            say("spin.py is the only script there is.");
-            return false;
-        })
-            .addClass("fill")
-            .add<ui::TextArea>()
-            .bind(script)
-            .setCode()
-            .addClass("fill");
-    auto& swatches = tabs.addPage("Colours").add<ui::Element>().addClass("swatches");
+    lines.addClass("fill");
+    dock.addPanel("spin.py", logPanel).body().add<ui::TextArea>().bind(script).setCode().addClass("fill");
+    auto& swatches = dock.addPanel("Colours", logPanel).body().add<ui::Element>().addClass("swatches");
     for (const int hex : {0xe5534b, 0xd9632a, 0xe3b341, 0x57ab5a, 0x539bf5, 0x986ee2, 0xf0f2f5}) {
         const Color color(hex);
         auto& swatch = swatches.add<ui::Element>().addClass("swatch");
@@ -375,6 +373,9 @@ int main(int argc, char** argv) {
         swatch.setStyle("background", css);
         swatch.setDraggable([color] { return ui::DragData{"colour", color, "Paint"}; });
     }
+
+    resetLayout = [&dock, original = dock.layout()] { dock.setLayout(original); };
+    if (shot.empty()) dock.rememberIn(std::filesystem::temp_directory_path() / "threepp_ui_editor.json");
 
     auto lattice = GridHelper::create(16, 16, 0x555a63, 0x3a3e46);
     scene->add(lattice);

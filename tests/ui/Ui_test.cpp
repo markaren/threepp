@@ -1345,8 +1345,8 @@ TEST_CASE("a panel is dragged out, across and back in between") {
     checkBox(a, 700, 0, 300, 600);
     checkBox(dock.center(), 300, 0, 400, 600);
 
-    // Back between the other two: above the middle of the second.
-    drag(doc, title(a), {150.f, c.bounds().y + 20});
+    // Back between the other two: near the border, and not on the title below it.
+    drag(doc, title(a), {150.f, c.bounds().y + 4});
     CHECK(dock.panels(Side::Left) == std::vector<ui::Panel*>{&b, &a, &c});
     CHECK(dock.panels(Side::Right).empty());
 
