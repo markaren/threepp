@@ -268,6 +268,7 @@ namespace threepp::ui {
         int pressedWith_{0};// the button
         std::weak_ptr<Element> focused_;
         std::weak_ptr<Element> scrolling_;// its thumb is being dragged
+        bool scrollingX_{false};          // the one for the right and left
         float scrollGrab_{0.f};
         Cursor cursor_{Cursor::Default};
         double lastClick_{-1.0};

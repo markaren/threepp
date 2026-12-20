@@ -75,7 +75,7 @@ bool List::isRow(const Element* element) const {
 
 void List::sync() {
 
-    if (const float room = contentBox().h; wanted_ && count_ > 0 && room > 0.f) {
+    if (const float room = rowsHeight(); wanted_ && count_ > 0 && room > 0.f) {
         const float top = static_cast<float>(std::min(*wanted_, count_ - 1)) * rowHeight_;
         const float to = std::clamp(scrollOffset(), std::max(0.f, top + rowHeight_ - room), top);
         if (to != scrollOffset()) scrollTo(to);
@@ -85,7 +85,7 @@ void List::sync() {
     }
 
     // Before it has been laid out, its height is a guess.
-    const float height = contentBox().h > 0.f ? contentBox().h : 600.f;
+    const float height = rowsHeight() > 0.f ? rowsHeight() : 600.f;
     const float offset = std::min(scrollOffset(), std::max(0.f, static_cast<float>(count_) * rowHeight_ - height));
     const auto top = static_cast<size_t>(offset / rowHeight_);
     const size_t first = std::min(top > kMore ? top - kMore : 0, count_);
@@ -106,11 +106,12 @@ void List::sync() {
         rows_.back()->remove();
         rows_.pop_back();
     }
+    const auto begin = static_cast<size_t>(std::ranges::find_if(children(), [this](const auto& c) { return c.get() == before_; }) - children().begin()) + 1;
     const auto make = [&](size_t index, size_t at) {
         auto row = std::make_shared<Element>("entry");
         row->setStyle("height", px(rowHeight_));
         Element* r = row.get();
-        insert(1 + at, std::move(row));
+        insert(begin + at, std::move(row));
         rows_.insert(rows_.begin() + static_cast<std::ptrdiff_t>(at), r);
         if (fill_) fill_(index, *r);
     };
@@ -126,7 +127,7 @@ void List::sync() {
 
 void List::update(float) {
 
-    const float all = static_cast<float>(count_) * rowHeight_, room = contentBox().h;
+    const float all = static_cast<float>(count_) * rowHeight_, room = rowsHeight();
     if (following_ && room > 0.f) {
         if (scrollOffset() < lastOffset_ - 0.5f) atEnd_ = false;// the user has gone up
         if (scrollOffset() + room >= all - 1.f) atEnd_ = true;

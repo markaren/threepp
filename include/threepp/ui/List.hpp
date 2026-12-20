@@ -15,6 +15,7 @@
 
 #include "threepp/ui/Widgets.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -66,6 +67,10 @@ namespace threepp::ui {
         [[nodiscard]] bool isRow(const Element* element) const;
         // Scrolls where it was asked to, and makes and takes away rows for that place.
         void sync();
+        // Of what lies over the first rows and stays when they are scrolled.
+        [[nodiscard]] virtual float headHeight() const { return 0.f; }
+        // The height there is for rows; 0 before it has been laid out.
+        [[nodiscard]] float rowsHeight() const { return std::max(0.f, contentBox().h - headHeight()); }
 
     private:
         size_t count_;

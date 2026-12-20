@@ -10,6 +10,7 @@
 #include "threepp/ui/Menu.hpp"
 #include "threepp/ui/Surface.hpp"
 #include "threepp/ui/Svg.hpp"
+#include "threepp/ui/Table.hpp"
 #include "threepp/ui/TextArea.hpp"
 #include "threepp/ui/Widgets.hpp"
 

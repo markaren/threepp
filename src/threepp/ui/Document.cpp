@@ -442,9 +442,15 @@ bool Document::pointerMove(const Vector2& position, int mods) {
     }
     if (const auto e = scrolling_.lock()) {
         const Rect box = e->bounds();
+        if (scrollingX_) {
+            const Rect thumb = e->scrollThumbX(box);
+            const float track = box.w - 6.f - (e->maxScroll() > 0.5f ? 8.f : 0.f) - thumb.w;
+            if (track > 0.f) e->scrollToX((position.x - scrollGrab_ - box.x - 3.f) / track * e->maxScrollX());
+            return true;
+        }
         const Rect thumb = e->scrollThumb(box);
-        const float track = box.h - 6.f - thumb.h;
-        if (track > 0.f) e->scrollTo((position.y - scrollGrab_ - box.y - 3.f) / track * e->maxScroll());
+        const float track = box.h - e->stuck_ - 6.f - thumb.h;
+        if (track > 0.f) e->scrollTo((position.y - scrollGrab_ - box.y - e->stuck_ - 3.f) / track * e->maxScroll());
         return true;
     }
 
@@ -514,7 +520,15 @@ bool Document::pointerDown(int button, int mods) {
             const Rect thumb = e->scrollThumb(e->bounds());
             if (thumb.h > 0.f && Rect{thumb.x - 3.f, thumb.y, thumb.w + 6.f, thumb.h}.contains(pointer_)) {
                 scrolling_ = e->weak_from_this();
+                scrollingX_ = false;
                 scrollGrab_ = pointer_.y - thumb.y;
+                return true;
+            }
+            const Rect across = e->scrollThumbX(e->bounds());
+            if (across.w > 0.f && Rect{across.x, across.y - 3.f, across.w, across.h + 6.f}.contains(pointer_)) {
+                scrolling_ = e->weak_from_this();
+                scrollingX_ = true;
+                scrollGrab_ = pointer_.x - across.x;
                 return true;
             }
         }
@@ -612,6 +626,17 @@ bool Document::wheel(const Vector2& delta, int mods) {
     dispatch(event, *keep);
     if (event.handled || event.stopped) return true;
 
+    // To the side with Shift, or with what can be tilted or swiped that way.
+    const bool shift = (mods & InputEvent::Shift) && delta.x == 0.f;
+    const float across = shift ? delta.y : delta.x;
+    bool side = false;
+    for (Element* e = keep.get(); e && across != 0.f; e = e->parent()) {
+        if (e->style_.layout.overflow != Overflow::Scroll || e->maxScrollX() <= 0.f) continue;
+        side = true;// this is the one, at its end or not
+        e->scrollToX(e->sideTarget_ - across * kWheelStep, true);
+        break;
+    }
+    if (shift && side) return true;
     for (Element* e = keep.get(); e; e = e->parent()) {
         if (e->style_.layout.overflow != Overflow::Scroll) continue;
         const float to = std::clamp(e->scrollTarget_ - delta.y * kWheelStep, 0.f, e->maxScroll());

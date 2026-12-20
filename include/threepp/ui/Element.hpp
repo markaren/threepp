@@ -207,6 +207,9 @@ namespace threepp::ui {
 
         [[nodiscard]] float scrollOffset() const { return scroll_; }
         void scrollTo(float offset, bool smooth = false);
+        // To the right, where the style has overflow-x: auto.
+        [[nodiscard]] float scrollOffsetX() const { return side_; }
+        void scrollToX(float offset, bool smooth = false);
         void scrollIntoView();
 
         // ---- For widgets and elements of your own ----
@@ -309,6 +312,8 @@ namespace threepp::ui {
         Size content_;// of the children, for scrolling
         std::array<float, 4> pad_{};   // border and padding together
         float scroll_{0.f}, scrollTarget_{0.f};
+        float side_{0.f}, sideTarget_{0.f};// the same to the right
+        float stuck_{0.f};                 // the height of what is sticky at its top
 
         struct Measured {
             float w{}, h{}, pw{}, ph{};
@@ -331,7 +336,9 @@ namespace threepp::ui {
         [[nodiscard]] float maxScroll() const;
         [[nodiscard]] std::vector<Element*> paintOrder() const;
         void paintTree(Painter& painter, const Vector2& shift);
+        [[nodiscard]] float maxScrollX() const;
         [[nodiscard]] Rect scrollThumb(const Rect& box) const;
+        [[nodiscard]] Rect scrollThumbX(const Rect& box) const;
     };
 
 }// namespace threepp::ui

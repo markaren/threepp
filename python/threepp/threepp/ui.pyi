@@ -16,7 +16,7 @@ import numpy.typing
 import os
 import typing
 from . import Camera as _Camera, Canvas as _Canvas, Color as _Color, Font as _Font, Mesh as _Mesh, Plot as _Plot, Texture as _Texture, Vector3 as _Vector3
-__all__: list[str] = ['Button', 'Checkbox', 'ColorField', 'Dialog', 'Divider', 'Dock', 'Document', 'Drawing', 'Element', 'Event', 'Fields', 'ImageView', 'Label', 'List', 'Menu', 'MenuBar', 'MenuItem', 'NumberField', 'Painter', 'Panel', 'Plot', 'Progress', 'Section', 'Select', 'Slider', 'Sparkline', 'Surface', 'Svg', 'Switch', 'Tabs', 'TextArea', 'TextField', 'TextInput', 'Tree', 'VectorField', 'light_theme']
+__all__: list[str] = ['Button', 'Checkbox', 'ColorField', 'Dialog', 'Divider', 'Dock', 'Document', 'Drawing', 'Element', 'Event', 'Fields', 'ImageView', 'Label', 'List', 'Menu', 'MenuBar', 'MenuItem', 'NumberField', 'Painter', 'Panel', 'Plot', 'Progress', 'Section', 'Select', 'Slider', 'Sparkline', 'Surface', 'Svg', 'Switch', 'Table', 'Tabs', 'TextArea', 'TextField', 'TextInput', 'Tree', 'VectorField', 'light_theme']
 class Button(Element):
     def __init__(self, text: str = '', on_click: typing.Any = None) -> None:
         ...
@@ -808,6 +808,118 @@ class Switch(Checkbox):
     """
     def __init__(self, text: str = '', value: bool = False) -> None:
         ...
+class Table(Element):
+    """
+    Things in rows, with a column for each of what there is to say about them. rows is a list, or any sequence, of objects or dicts; it may change, and is looked at every frame, for what is seen. range(n) is for rows that are only a number. A press on the name of a column sorts by it, the border behind the name makes it wider, and Control+C copies the rows that are selected.
+    """
+    def __init__(self, rows: typing.Any) -> None:
+        ...
+    def add_column(self, name: str, value: typing.Any, *, width: typing.SupportsFloat | typing.SupportsIndex | None = None, decimals: typing.SupportsInt | typing.SupportsIndex = -1, align: str | None = None, grow: typing.SupportsFloat | typing.SupportsIndex = 0.0, sortable: bool = True, class_name: typing.Any = None, content: typing.Any = None, tooltip: str = '') -> Table:
+        """
+        value is the name of an attribute (or a key) of the rows, or a function of a row; what it gives may be a number, shown with that many decimals, or a text. class_name(row) gives classes for the stylesheet, and content(row, cell) puts something else than the text into the cell. The room that is left goes to the columns that grow, or to the first one of text. Returns self.
+        """
+    def clear_columns(self) -> None:
+        ...
+    def column_width(self, column: typing.Any) -> float:
+        """
+        Of a column by its name or number.
+        """
+    def on_activate(self, handler: collections.abc.Callable) -> Table:
+        """
+        A double click or Enter. Returns self.
+        """
+    def on_select(self, handler: collections.abc.Callable) -> Table:
+        """
+        Calls handler(row) when the user selects one. Returns self.
+        """
+    def on_selection(self, handler: collections.abc.Callable) -> Table:
+        """
+        Calls handler(rows) with all that are selected. Returns self.
+        """
+    def refresh(self) -> None:
+        """
+        Sorts, filters and fills anew: what the order hangs on has changed.
+        """
+    def row(self, index: typing.SupportsInt | typing.SupportsIndex) -> Element:
+        """
+        The element of a row, or None if it is not one that is seen.
+        """
+    def scroll_to_row(self, index: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def set_column_width(self, column: typing.Any, width: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    def set_filter(self, filter: typing.Any) -> None:
+        """
+        Shows only the rows for which filter(row) is true; None: all. Asked again at refresh().
+        """
+    def set_live(self, live: bool) -> None:
+        """
+        False: asks only after refresh(), and not every frame.
+        """
+    def set_menu(self, fill: collections.abc.Callable) -> Table:
+        """
+        fill(row, menu) for the right mouse button; row is None for the space under the rows. Returns self.
+        """
+    def set_multiple(self, multiple: bool = True) -> None:
+        """
+        Several rows can be selected, with Control and Shift.
+        """
+    def set_row_class(self, class_name: typing.Any) -> None:
+        """
+        class_name(row) gives classes for the stylesheet.
+        """
+    def sort_by(self, column: typing.Any, descending: bool = False) -> None:
+        """
+        By a column, its name or number.
+        """
+    def unsort(self) -> None:
+        """
+        In the order of the rows again.
+        """
+    @property
+    def count(self) -> int:
+        ...
+    @property
+    def descending(self) -> bool:
+        ...
+    @property
+    def rows(self) -> typing.Any:
+        ...
+    @rows.setter
+    def rows(self, arg1: typing.Any) -> None:
+        ...
+    @property
+    def selected(self) -> typing.Any:
+        """
+        The row chosen last, or None.
+        """
+    @selected.setter
+    def selected(self, arg1: typing.Any) -> None:
+        ...
+    @property
+    def selected_index(self) -> int | None:
+        ...
+    @selected_index.setter
+    def selected_index(self, arg1: typing.SupportsInt | typing.SupportsIndex | None) -> None:
+        ...
+    @property
+    def selected_text(self) -> str:
+        """
+        What Control+C copies: a line for each row, with a tab between the columns.
+        """
+    @property
+    def selection(self) -> list:
+        ...
+    @property
+    def shown_count(self) -> int:
+        """
+        Those that the filter lets through.
+        """
+    @property
+    def sorted_by(self) -> str | None:
+        """
+        The name of a column, or None.
+        """
 class Tabs(Element):
     def __init__(self) -> None:
         ...

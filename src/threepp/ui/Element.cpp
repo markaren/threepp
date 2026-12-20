@@ -387,7 +387,7 @@ bool Element::stopsPointer() const {
     for (int i = 0; i < 4; ++i) {
         if (style_.layout.border[i] > 0.f && looks.border(i).a > 0.f) return true;
     }
-    if (style_.layout.overflow == Overflow::Scroll && maxScroll() > 0.f) return true;
+    if (style_.layout.overflow == Overflow::Scroll && (maxScroll() > 0.f || maxScrollX() > 0.f)) return true;
     return std::ranges::any_of(listeners_, [](const Listener& l) {
         return l.type <= InputEvent::Type::Wheel;// the pointer's
     });
@@ -443,6 +443,17 @@ float Element::maxScroll() const {
     return std::max(0.f, content_.h + pad_[0] + pad_[2] - box_.h);
 }
 
+float Element::maxScrollX() const {
+    return style_.layout.sideways ? std::max(0.f, content_.w + pad_[1] + pad_[3] - box_.w) : 0.f;
+}
+
+void Element::scrollToX(float offset, bool smooth) {
+    sideTarget_ = std::clamp(offset, 0.f, maxScrollX());
+    if (smooth || side_ == sideTarget_) return;
+    side_ = sideTarget_;
+    markForLayout();
+}
+
 void Element::scrollTo(float offset, bool smooth) {
     scrollTarget_ = std::clamp(offset, 0.f, maxScroll());
     if (smooth || scroll_ == scrollTarget_) return;
@@ -451,15 +462,26 @@ void Element::scrollTo(float offset, bool smooth) {
 }
 
 void Element::scrollIntoView() {
-    for (Element* up = parent_; up; up = up->parent_) {
+    // Where to, along one way, for what lies from `low` to `high` in what is scrolled.
+    const auto nearest = [](float low, float high, float offset, float room) {
+        const bool before = low < offset, after = high > offset + room;
+        if (before == after) return offset;// all of it is seen, or all that is seen is of it
+        // The shorter way, and of what is too large the nearer end.
+        return before == (high - low <= room) ? low : high - room;
+    };
+    bool down = false, across = false;
+    for (Element* up = parent_; up && !(down && across); up = up->parent_) {
         if (up->style_.layout.overflow != Overflow::Scroll) continue;
-        const float top = box_.y - up->box_.y - up->pad_[0] + up->scroll_, bottom = top + box_.h;
-        const float room = up->box_.h - up->pad_[0] - up->pad_[2];
-        const bool above = top < up->scroll_, below = bottom > up->scroll_ + room;
-        if (above == below) return;// all of it is seen, or all that is seen is of it
-        // The shorter way, and of what is too tall the nearer end.
-        up->scrollTo(above == (box_.h <= room) ? top : bottom - room);
-        return;
+        if (!down) {
+            const float top = box_.y - up->box_.y - up->pad_[0] + up->scroll_;
+            if (const float to = nearest(top, top + box_.h, up->scroll_, up->box_.h - up->pad_[0] - up->pad_[2]); to != up->scroll_) up->scrollTo(to);
+            down = true;
+        }
+        if (!across && up->style_.layout.sideways) {
+            const float left = box_.x - up->box_.x - up->pad_[3] + up->side_;
+            if (const float to = nearest(left, left + box_.w, up->side_, up->box_.w - up->pad_[1] - up->pad_[3]); to != up->side_) up->scrollToX(to);
+            across = true;
+        }
     }
 }
 
@@ -467,9 +489,18 @@ Rect Element::scrollThumb(const Rect& box) const {
     const float range = maxScroll();
     if (style_.layout.overflow != Overflow::Scroll || range <= 0.5f) return {};
     constexpr float kWidth = 5.f, kMargin = 3.f;
-    const float track = box.h - 2.f * kMargin;
+    const float track = box.h - stuck_ - 2.f * kMargin;
     const float length = std::min(track, std::max(20.f, track * box.h / (box.h + range)));
-    return {box.right() - kWidth - kMargin, box.y + kMargin + (track - length) * scroll_ / range, kWidth, length};
+    return {box.right() - kWidth - kMargin, box.y + stuck_ + kMargin + (track - length) * scroll_ / range, kWidth, length};
+}
+
+Rect Element::scrollThumbX(const Rect& box) const {
+    const float range = maxScrollX();
+    if (style_.layout.overflow != Overflow::Scroll || range <= 0.5f) return {};
+    constexpr float kWidth = 5.f, kMargin = 3.f;
+    const float track = box.w - 2.f * kMargin - (maxScroll() > 0.5f ? kWidth + kMargin : 0.f);// the corner is the other one's
+    const float length = std::min(track, std::max(20.f, track * box.w / (box.w + range)));
+    return {box.x + kMargin + (track - length) * side_ / range, box.bottom() - kWidth - kMargin, length, kWidth};
 }
 
 // ---- Invalidation ------------------------------------------------------------------------
@@ -548,6 +579,7 @@ void Element::restyle(const ComputedStyle& parent) {
         }
         if (basic) next.looks.borderColor = next.looks.color;
     }
+    if (next.layout.sideways && next.layout.overflow == Overflow::Visible) next.layout.overflow = Overflow::Scroll;// as in CSS
     if (next.layout.linePixels > 0.f) next.layout.lineHeight = next.layout.linePixels / next.layout.fontSize;
 
     if (next.layout != style_.layout || !styled_) markForLayout();
@@ -588,9 +620,10 @@ void Element::advance(float dt) {
         markForPaint();
     }
 
-    if (scroll_ != scrollTarget_) {
-        const float step = (scrollTarget_ - scroll_) * (1.f - std::exp(-dt * 22.f));
-        scroll_ = std::abs(scrollTarget_ - scroll_ - step) < 0.5f ? scrollTarget_ : scroll_ + step;
+    for (const auto& [at, target] : {std::pair<float&, float&>{scroll_, scrollTarget_}, std::pair<float&, float&>{side_, sideTarget_}}) {
+        if (at == target) continue;
+        const float step = (target - at) * (1.f - std::exp(-dt * 22.f));
+        at = std::abs(target - at - step) < 0.5f ? target : at + step;
         markForLayout();
     }
 
@@ -747,8 +780,8 @@ void Element::paintTree(Painter& painter, const Vector2& outer) {
     for (Element* child : paintOrder()) {
         if (!apart || !child->onTop_) child->paintTree(painter, shift);
     }
-    if (const Rect thumb = scrollThumb(box); thumb.h > 0.f) {
-        painter.fill(thumb, shown_.color.faded(flags_ & Hover ? 0.38f : 0.18f), thumb.w * 0.5f);
+    for (const Rect& thumb : {scrollThumb(box), scrollThumbX(box)}) {
+        if (thumb.h > 0.f) painter.fill(thumb, shown_.color.faded(flags_ & Hover ? 0.38f : 0.18f), std::min(thumb.w, thumb.h) * 0.5f);
     }
     if (clips) painter.popClip();
 

@@ -284,6 +284,49 @@ class `ui-current`. (C++ only.)
 `TextArea` is for text of many lines, and `setCode()` makes it one for a program: a font of one width (`font-family:
 monospace`, JetBrains Mono), line numbers, and Tab to indent. Give all of these a height, or `flex: 1`.
 
+## Tables
+
+```cpp
+auto& table = panel.body().add<ui::Table>();
+table.addColumn("Sensor", [&](size_t i) { return sensors[i].name; });
+table.addColumn("Rate [Hz]", [&](size_t i) { return sensors[i].rate; }, 1);       // a number, with one decimal
+table.addColumn("State", [&](size_t i) { return sensors[i].state; }).setClass([&](size_t i) { return sensors[i].late ? "late" : ""; });
+table.setCount(sensors.size());                            // when there are more
+table.onSelect([&](size_t i) { show(sensors[i]); });
+```
+
+A press on the name of a column sorts by it, the next one the other way, and the third goes back to the order of the
+program. Numbers in a text count as numbers, so `Axis 2` comes before `Axis 10`. The border behind a name is dragged to make
+the column wider, and a double click there fits it to what is in it. Columns that are wider than the table together are
+scrolled sideways, with Shift and the wheel too. Control+C copies the rows that are selected, as a spreadsheet takes them.
+
+A row goes by its number in your data, wherever it is shown. The columns are asked every frame for the rows that are
+seen, so values that change are up to date, but the rows do not change places under the pointer: `refresh()` sorts and
+filters anew. `setFilter(...)` shows some of the rows, for a search field say. `setMultiple(true)` lets several be selected.
+
+A column is as wide as its first rows need, unless it has a `setWidth()`. The room that is left goes to those with a
+`setGrow()`, or to the first one of text. `setContent(...)` puts something of your own into a cell, a button or a progress:
+
+```cpp
+table.addColumn("", [](size_t) { return ""; }).setContent([&](size_t i, ui::Element& cell) {
+    cell.add<ui::Button>("Restart").onClick([&, i] { sensors[i].restart(); });
+});
+```
+
+For the stylesheet a table is a `head` of `heading`s and an `entry` for each row with `cell`s in it, as in
+`table > entry > cell.late { color: var(--danger) }`. `setRowClass(...)` gives classes to a row, and every other one
+has `ui-odd`.
+
+In Python the rows are the items of a list, and a column is the name of an attribute, or a function of an item:
+
+```python
+table = panel.body.add(tp.ui.Table(sensors))               # follows the list as it changes
+table.add_column("Sensor", "name")
+table.add_column("Rate [Hz]", "rate", decimals=1)
+table.add_column("State", lambda s: s.state.upper(), class_name=lambda s: "late" if s.late else "")
+table.on_select(show)                                      # show(sensor)
+```
+
 ## Dragging things
 
 ```cpp
@@ -384,12 +427,13 @@ ui.find<ui::Slider>("gain")->bind(gain);
   `var(--name, fallback)`.
 - Rules that begin with `@` are left out, with all that is in them.
 - **Units**: `px` (or none), `%`, `em`, `rem`, `vw`, `vh`, `auto`.
-- **Colours**: `#rgb` to `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()`, `transparent`, `currentColor`, the names of CSS.
+- **Colours**: `#rgb` to `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()`, `color-mix(in srgb, var(--accent) 35%, transparent)`,
+  `transparent`, `currentColor`, the names of CSS.
 
 | | Properties |
 |---|---|
 | Layout | `display` (`block` `flex` `grid` `none`), `flex-direction`, `flex-wrap`, `justify-content`, `align-items`, `align-self`, `flex`, `flex-grow`, `flex-shrink`, `flex-basis`, `gap`, `row-gap`, `column-gap`, `grid-template-columns`, `grid-column: span n` |
-| Box | `width`, `height`, `min-` and `max-` of both, `margin`, `padding`, `border`, `border-width`, `border-color` and each side of them (`border-left`, `border-left-color`), `position` (`absolute` or not), `top` `right` `bottom` `left` `inset`, `overflow` (`hidden`; `auto` scrolls up and down), `z-index` |
+| Box | `width`, `height`, `min-` and `max-` of both, `margin`, `padding`, `border`, `border-width`, `border-color` and each side of them (`border-left`, `border-left-color`), `position` (`absolute`, `sticky` with a `top`, or neither), `top` `right` `bottom` `left` `inset`, `overflow` (`hidden`; `auto` scrolls up and down), `overflow-x` (`auto` scrolls sideways too), `z-index` |
 | Text | `color`, `font-size`, `font-weight` (regular or bold), `font-family`, `line-height`, `letter-spacing`, `text-align`, `text-transform: uppercase`, `white-space: nowrap`, `text-overflow: ellipsis` |
 | Looks | `background` (a colour or a `linear-gradient` of two, from one end to the other), `border-radius`, `box-shadow` (one), `opacity`, `translate`, `transition` (a time), `cursor`, `pointer-events` |
 
@@ -404,6 +448,7 @@ Where it differs from a browser:
 - An absolutely placed element is placed in its parent, whatever the parent's `position`. It is drawn
   in its turn among the parent's children, unless a `z-index` lifts it, and stays where it is when
   the parent is scrolled.
+- `position: sticky` keeps an element at its `top` while its parent is scrolled down, and only its parent.
 - A border without a colour has the colour of the text.
 - Only a row wraps: `flex-wrap` does nothing in a column. Its lines share the height it has, as with
   `align-content: stretch`.
@@ -528,4 +573,4 @@ private:
   `key` and `text`, and look at the elements, or at `update(0).rasterize(...)`.
 
 Not there: text in several styles on one line, rich text and text to select outside a field,
-right-to-left scripts, kerning, `@media`, keyframe animations, and scrolling sideways.
+right-to-left scripts, kerning, `@media` and keyframe animations.

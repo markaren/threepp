@@ -63,7 +63,7 @@ namespace threepp::ui {
         // 0xRRGGBB
         static Rgba hex(std::uint32_t rgb, float alpha = 1.f);
         // "#rgb", "#rgba", "#rrggbb", "#rrggbbaa", "rgb(..)", "rgba(..)",
-        // "hsl(..)", "transparent" or a CSS colour name.
+        // "hsl(..)", "color-mix(in srgb, a 30%, b)", "transparent" or a CSS colour name.
         static std::optional<Rgba> parse(std::string_view text);
 
         [[nodiscard]] Rgba withAlpha(float alpha) const { return {r, g, b, alpha}; }

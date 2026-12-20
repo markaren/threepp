@@ -368,7 +368,8 @@ Size Layout::flex(Element& e, Room w, Room h, bool commit, float x, float y) {
     // ---- Place ----
 
     e.content_ = row ? Size{longest, crossSum} : Size{crossSum, longest};
-    const float left = x + e.pad_[3], top = y + e.pad_[0] - e.scroll_;
+    const float left = x + e.pad_[3] - e.side_, top = y + e.pad_[0] - e.scroll_;
+    e.stuck_ = 0.f;
     // In reverse the line begins at the far end: of the room, or of what is scrolled.
     const bool reverse = isReverse(l);
     const float extent = scrolls ? std::max(mainRoom.size, longest) : mainRoom.size;
@@ -439,8 +440,15 @@ Size Layout::flex(Element& e, Room w, Room h, bool commit, float x, float y) {
             }
 
             const float along = reverse ? extent - at - it.main : at;
-            const Rect box = row ? Rect{left + along, top + acrossAt + across, it.main, it.cross}
-                                 : Rect{left + acrossAt + across, top + along, it.cross, it.main};
+            Rect box = row ? Rect{left + along, top + acrossAt + across, it.main, it.cross}
+                           : Rect{left + acrossAt + across, top + along, it.cross, it.main};
+            // Wider than the room there is for it: that far it can be scrolled.
+            if (l.sideways) e.content_.w = std::max(e.content_.w, box.right() + it.margin[1] - left);
+            if (cl.sticky && !cl.inset[0].isAuto()) {
+                const float down = e.pad_[0] + resolveOr(cl.inset[0], c, ph, 0.f);
+                box.y = std::max(box.y, y + down);
+                e.stuck_ = std::max(e.stuck_, down + box.h);
+            }
             place(c, box);
             at += it.main + it.margin[after] + (it.autoMargins >> after & 1u ? autoMargin : 0.f) + between;
         }
@@ -560,7 +568,7 @@ Size Layout::grid(Element& e, Room w, Room h, bool commit, float x, float y) {
         if (align == Align::Stretch && cell.element->style_.layout.height.isAuto()) s.h = clampHeight(room, *cell.element, kUnknown);
         const float down = align == Align::Center ? (room - s.h) * 0.5f : align == Align::End ? room - s.h
                                                                                              : 0.f;
-        place(*cell.element, {x + e.pad_[3] + lefts[cell.column] + cell.margin[3], top + cell.margin[0] + down, s.w, s.h});
+        place(*cell.element, {x + e.pad_[3] - e.side_ + lefts[cell.column] + cell.margin[3], top + cell.margin[0] + down, s.w, s.h});
     }
     return size;
 }
@@ -617,8 +625,10 @@ void Layout::place(Element& e, const Rect& box) {
     else e.content_ = text ? e.measure(std::max(0.f, box.w - e.pad_[1] - e.pad_[3])) : Size{};
 
     // The content may have become shorter than where it was scrolled to.
-    if (e.scroll_ > 0.f && e.scroll_ > e.maxScroll()) {
-        e.scroll_ = e.scrollTarget_ = e.maxScroll();
+    const bool down = e.scroll_ > 0.f && e.scroll_ > e.maxScroll(), across = e.side_ > 0.f && e.side_ > e.maxScrollX();
+    if (down || across) {
+        if (down) e.scroll_ = e.scrollTarget_ = e.maxScroll();
+        if (across) e.side_ = e.sideTarget_ = e.maxScrollX();
         if (children) content(e, Room::exact(box.w), Room::exact(box.h), true, box.x, box.y);
     }
     for (const auto& child : e.children_) {

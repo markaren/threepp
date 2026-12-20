@@ -504,11 +504,17 @@ namespace {
                 t["border-" + names[i] + "-color"] = [i](Context& c) { return borderColor(c, i); };
                 t["border-" + names[i] + "-width"] = [i](Context& c) { return parsePixels(c.value, c.em(), c.rootFontSize, c.style.layout.border[i]); };
             }
-            t["position"] = keyword<bool>({{"absolute", true}, {"fixed", true}, {"relative", false}, {"static", false}},
-                                          [](ComputedStyle& s) -> bool& { return s.layout.absolute; });
+            t["position"] = [](Context& c) {
+                const bool absolute = c.value == "absolute" || c.value == "fixed", sticky = c.value == "sticky";
+                if (!absolute && !sticky && c.value != "relative" && c.value != "static") return false;
+                c.style.layout.absolute = absolute;
+                c.style.layout.sticky = sticky;
+                return true;
+            };
             const std::vector<std::pair<std::string_view, Overflow>> overflows{{"visible", Overflow::Visible}, {"hidden", Overflow::Hidden}, {"scroll", Overflow::Scroll}, {"auto", Overflow::Scroll}};
             t["overflow"] = keyword<Overflow>(overflows, [](ComputedStyle& s) -> Overflow& { return s.layout.overflow; });
             t["overflow-y"] = t["overflow"];
+            t["overflow-x"] = keyword<bool>({{"visible", false}, {"hidden", false}, {"scroll", true}, {"auto", true}}, [](ComputedStyle& s) -> bool& { return s.layout.sideways; });
 
             t["font-size"] = fontSize;
             t["font-weight"] = fontWeight;
@@ -935,6 +941,21 @@ tree > entry:hover { background: var(--control) }
 tree > entry.ui-selected { background: var(--accent); color: var(--accent-text) }
 tree > entry.ui-selected > .ui-note { color: inherit }
 tree > entry.ui-drop { background: var(--drop) }
+
+table { overflow: auto; overflow-x: auto; min-height: 60px; flex: 1 1 auto; background: var(--field); border-radius: var(--radius) }
+table > space { flex-shrink: 0 }
+table > head { display: flex; position: sticky; top: 0; z-index: 1; height: 28px; flex-shrink: 0; background: var(--raised); border-bottom: 1px solid var(--line); pointer-events: all }
+table > head > heading { display: flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 0 10px; color: var(--muted); white-space: nowrap; pointer-events: all }
+table > head > heading > .ui-label { min-width: 0; text-overflow: ellipsis }
+table > head > heading.ui-sortable { cursor: pointer }
+table > head > heading.ui-sortable:hover { color: var(--text) }
+table > head > heading > arrow { flex-shrink: 0; color: var(--accent) }
+table > head > heading > edge { position: absolute; right: 0; top: 0; bottom: 0; width: 8px; pointer-events: all; cursor: ew-resize; color: var(--line) }
+table > head > heading > edge:hover, table > head > heading > edge:active { color: var(--accent) }
+table > entry { align-items: stretch; gap: 0; padding: 0 }
+table > entry:hover { background: var(--control) }
+table > entry.ui-selected { background: color-mix(in srgb, var(--accent) 35%, transparent) }
+table > entry > cell { display: flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 0 10px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; pointer-events: all }
 
 option { padding: 5px 10px; border-radius: 4px; white-space: nowrap; cursor: pointer; flex-shrink: 0 }
 option:hover { background: var(--control-hover) }

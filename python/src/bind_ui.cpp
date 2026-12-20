@@ -334,6 +334,102 @@ namespace {
         }
     };
 
+    // The rows are the items of a sequence of Python's, and a column an attribute of
+    // them, a key or what a function says of one.
+    class PyTable: public ui::Table {
+
+    public:
+        explicit PyTable(const py::object& rows) { setRows(rows); }
+
+        void setRows(const py::object& rows) {
+            if (!py::isinstance<py::sequence>(rows) || py::isinstance<py::str>(rows)) {
+                throw py::type_error("a Table takes the things it has rows for, in a list say, or range(n), and not " + shown(rows));
+            }
+            rows_ = keep(rows);
+            setCount(py::len(rows));
+            refresh();
+        }
+
+        [[nodiscard]] py::object rows() const { return *rows_; }
+        [[nodiscard]] py::object item(size_t row) const { return (*rows_)[py::int_(row)]; }
+        [[nodiscard]] py::object item(std::optional<size_t> row) const { return row ? item(*row) : py::object(py::none()); }
+        [[nodiscard]] py::list items(const std::vector<size_t>& rows) const {
+            py::list out;
+            for (const size_t row : rows) out.append(item(row));
+            return out;
+        }
+
+        [[nodiscard]] size_t indexOf(const py::object& column) {
+            if (py::isinstance<py::int_>(column)) {
+                const auto i = column.cast<py::ssize_t>();
+                if (i < 0 || i >= static_cast<py::ssize_t>(columnCount())) throw py::index_error("the table has " + std::to_string(columnCount()) + " columns");
+                return static_cast<size_t>(i);
+            }
+            for (size_t i = 0; i < columnCount(); ++i) {
+                if (py::isinstance<py::str>(column) && this->column(i).name() == column.cast<std::string>()) return i;
+            }
+            throw py::key_error("the table has no column " + shown(column));
+        }
+
+        Column& add(const std::string& name, const py::object& value, int decimals) {
+            const bool key = py::isinstance<py::str>(value);
+            if (!key && !PyCallable_Check(value.ptr())) {
+                throw py::type_error("column '" + name + "' was given " + shown(value) + ". It takes the name of an attribute (or a key) of the rows, "
+                                     "as in add_column(\"Rate\", \"rate\"), or a function of a row, as in add_column(\"Rate\", lambda sensor: sensor.rate)");
+            }
+            auto ask = [this, key, value = keep(value)](size_t row) -> Value {
+                const py::object thing = item(row);
+                if (!key) return said((*value)(thing));
+                if (py::isinstance<py::dict>(thing)) return said(thing[*value]);
+                return said(thing.attr(value->cast<std::string>().c_str()));
+            };
+            if (count() > 0) ask(0);// what is wrong with it is said here, and not in every frame
+            return addValues(name, [ask = std::move(ask), told = std::make_shared<bool>(false)](size_t row) {
+                Value out;
+                const auto call = [&] { out = ask(row); };
+                const py::gil_scoped_acquire gil;
+                if (!*told) guarded("threepp.ui table", [&] {
+                    *told = true;
+                    call();
+                    *told = false;
+                });
+                else try {
+                    call();
+                } catch (const std::exception&) {// once is enough
+                }
+                return out;
+            }, decimals);
+        }
+
+        template<class T>
+        [[nodiscard]] std::function<T(size_t)> of(const py::object& f, T otherwise) {
+            if (f.is_none()) return {};
+            return [this, f = keep(f), otherwise](size_t row) {
+                T out = otherwise;
+                guarded("threepp.ui table", [&] {
+                    const py::object said = (*f)(item(row));
+                    if constexpr (std::is_same_v<T, bool>) out = py::bool_(said);
+                    else out = said.is_none() ? std::string() : py::str(said).cast<std::string>();
+                });
+                return out;
+            };
+        }
+
+        void update(float dt) override {
+            guarded("threepp.ui table", [&] { setCount(py::len(*rows_)); });
+            Table::update(dt);
+        }
+
+    private:
+        std::shared_ptr<py::object> rows_;
+
+        static Value said(const py::object& o) {
+            if (o.is_none()) return {};
+            if (!py::isinstance<py::str>(o) && !py::isinstance<py::bool_>(o) && py::hasattr(o, "__float__")) return {"", py::float_(o).cast<double>(), true};
+            return {py::str(o).cast<std::string>()};
+        }
+    };
+
     class PyTree: public ui::Tree {
 
     public:
@@ -759,6 +855,80 @@ namespace threepp_py {
                 .def("refresh", &List::refresh, "Fills the rows that are seen anew.")
                 .def("scroll_to_row", &List::scrollToRow, py::arg("index"))
                 .def("row", &List::row, py::arg("index"), ref, "The element of a row, or None if it is not one that is seen.");
+
+        py::class_<PyTable, Element, std::shared_ptr<PyTable>>(
+                m, "Table",
+                "Things in rows, with a column for each of what there is to say about them. rows is a list, or any sequence, of objects or "
+                "dicts; it may change, and is looked at every frame, for what is seen. range(n) is for rows that are only a number. A press on "
+                "the name of a column sorts by it, the border behind the name makes it wider, and Control+C copies the rows that are selected.")
+                .def(py::init<const py::object&>(), py::arg("rows"))
+                .def_property("rows", &PyTable::rows, &PyTable::setRows)
+                .def("add_column", [](PyTable& t, const std::string& name, const py::object& value, const std::optional<float>& width, int decimals, const std::optional<std::string>& align,
+                                      float grow, bool sortable, const py::object& class_name, const py::object& content, const std::string& tooltip) -> PyTable& {
+                         std::optional<TextAlign> at;
+                         if (align) {
+                             if (*align == "left") at = TextAlign::Left;
+                             else if (*align == "center") at = TextAlign::Center;
+                             else if (*align == "right") at = TextAlign::Right;
+                             else throw py::value_error("a column is aligned 'left', 'center' or 'right', not '" + *align + "'");
+                         }
+                         auto& column = t.add(name, value, decimals);
+                         if (width) column.setWidth(*width);
+                         if (at) column.setAlign(*at);
+                         if (grow > 0.f) column.setGrow(grow);
+                         if (!class_name.is_none()) column.setClass(t.of<std::string>(class_name, ""));
+                         if (!content.is_none()) column.setContent([&t, f = keep(content)](size_t row, Element& cell) {
+                             guarded("threepp.ui table", [&] { (*f)(t.item(row), cell.shared_from_this()); });
+                         });
+                         column.setSortable(sortable).setTooltip(tooltip);
+                         return t;
+                     },
+                     py::arg("name"), py::arg("value"), py::kw_only(), py::arg("width") = py::none(), py::arg("decimals") = -1, py::arg("align") = py::none(), py::arg("grow") = 0.f,
+                     py::arg("sortable") = true, py::arg("class_name") = py::none(), py::arg("content") = py::none(), py::arg("tooltip") = "", ref,
+                     "value is the name of an attribute (or a key) of the rows, or a function of a row; what it gives may be a number, shown with that many "
+                     "decimals, or a text. class_name(row) gives classes for the stylesheet, and content(row, cell) puts something else than the text into "
+                     "the cell. The room that is left goes to the columns that grow, or to the first one of text. Returns self.")
+                .def("clear_columns", &PyTable::clearColumns)
+                .def("column_width", [](PyTable& t, const py::object& column) { return t.column(t.indexOf(column)).width(); }, py::arg("column"), "Of a column by its name or number.")
+                .def("set_column_width", [](PyTable& t, const py::object& column, float width) { t.column(t.indexOf(column)).setWidth(width); }, py::arg("column"), py::arg("width"))
+                .def("sort_by", [](PyTable& t, const py::object& column, bool descending) { t.sortBy(t.indexOf(column), descending); }, py::arg("column"), py::arg("descending") = false,
+                     "By a column, its name or number.")
+                .def("unsort", &PyTable::unsort, "In the order of the rows again.")
+                .def_property_readonly("sorted_by", [](PyTable& t) { return t.sortedBy() ? std::optional(t.column(*t.sortedBy()).name()) : std::nullopt; }, "The name of a column, or None.")
+                .def_property_readonly("descending", &PyTable::descending)
+                .def("set_filter", [](PyTable& t, const py::object& f) { t.setFilter(t.of<bool>(f, true)); }, py::arg("filter"),
+                     "Shows only the rows for which filter(row) is true; None: all. Asked again at refresh().")
+                .def("refresh", &PyTable::refresh, "Sorts, filters and fills anew: what the order hangs on has changed.")
+                .def("set_live", &PyTable::setLive, py::arg("live"), "False: asks only after refresh(), and not every frame.")
+                .def("set_row_class", [](PyTable& t, const py::object& f) { t.setRowClass(t.of<std::string>(f, "")); }, py::arg("class_name"), "class_name(row) gives classes for the stylesheet.")
+                .def("set_multiple", &PyTable::setMultiple, py::arg("multiple") = true, "Several rows can be selected, with Control and Shift.")
+                .def_property("selected", [](const PyTable& t) { return t.item(t.selected()); }, [](PyTable& t, const py::object& row) {
+                         if (row.is_none()) return t.setSelected(std::nullopt);
+                         t.setSelected(t.rows().attr("index")(row).cast<size_t>());
+                     }, "The row chosen last, or None.")
+                .def_property("selected_index", &PyTable::selected, &PyTable::setSelected)
+                .def_property_readonly("selection", [](const PyTable& t) { return t.items(t.selection()); })
+                .def_property_readonly("selected_text", &PyTable::selectedText, "What Control+C copies: a line for each row, with a tab between the columns.")
+                .def("on_select", [](PyTable& t, const py::function& f) -> PyTable& {
+                         t.onSelect([&t, f = keep(f)](size_t row) { guarded("threepp.ui table", [&] { (*f)(t.item(row)); }); });
+                         return t;
+                     }, py::arg("handler"), ref, "Calls handler(row) when the user selects one. Returns self.")
+                .def("on_selection", [](PyTable& t, const py::function& f) -> PyTable& {
+                         t.onSelection([&t, f = keep(f)](const std::vector<size_t>& rows) { guarded("threepp.ui table", [&] { (*f)(t.items(rows)); }); });
+                         return t;
+                     }, py::arg("handler"), ref, "Calls handler(rows) with all that are selected. Returns self.")
+                .def("on_activate", [](PyTable& t, const py::function& f) -> PyTable& {
+                         t.onActivate([&t, f = keep(f)](size_t row) { guarded("threepp.ui table", [&] { (*f)(t.item(row)); }); });
+                         return t;
+                     }, py::arg("handler"), ref, "A double click or Enter. Returns self.")
+                .def("set_menu", [](PyTable& t, const py::function& f) -> PyTable& {
+                         t.setMenu([&t, f = keep(f)](std::optional<size_t> row, Menu& menu) { guarded("threepp.ui menu", [&] { (*f)(t.item(row), py::cast(&menu, py::return_value_policy::reference)); }); });
+                         return t;
+                     }, py::arg("fill"), ref, "fill(row, menu) for the right mouse button; row is None for the space under the rows. Returns self.")
+                .def("scroll_to_row", &PyTable::scrollToRow, py::arg("index"))
+                .def("row", [](const PyTable& t, size_t index) { return t.row(index); }, py::arg("index"), ref, "The element of a row, or None if it is not one that is seen.")
+                .def_property_readonly("count", [](const PyTable& t) { return t.count(); })
+                .def_property_readonly("shown_count", [](const PyTable& t) { return t.shownCount(); }, "Those that the filter lets through.");
 
         py::class_<PyTree, Element, std::shared_ptr<PyTree>>(
                 m, "Tree",

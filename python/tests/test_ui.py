@@ -338,6 +338,79 @@ def test_dragged_from_one_to_another():
     assert ui.drop("image", {"file": "b.png"}) and not ui.drop("image", {"file": "b.obj"})
 
 
+class Sensor:
+    def __init__(self, name, rate, late=False):
+        self.name, self.rate, self.late = name, rate, late
+
+
+def shown_names(table):
+    """The first column from top to bottom."""
+    rows = [table.row(i) for i in range(table.count)]
+    return [r.children[0].text for r in sorted((r for r in rows if r), key=lambda r: r.bounds[1])]
+
+
+def test_a_table_follows_a_list():
+    sensors = [Sensor("Lidar 10", 20), Sensor("Camera", 30, late=True), Sensor("Lidar 2", np.float32(10)), Sensor("GPS", None)]
+    ui = tp.ui.Document(500, 300)
+    table = ui.add(tp.ui.Table(sensors))
+    table.set_style("width: 500px; height: 300px")
+    heard = []
+    table.add_column("Sensor", "name").add_column("Rate [Hz]", "rate", decimals=1)
+    table.add_column("State", lambda s: "late" if s.late else "ok", class_name=lambda s: "late" if s.late else "")
+    table.on_select(heard.append)
+    for _ in range(3):
+        ui.update()
+    assert shown_names(table) == ["Lidar 10", "Camera", "Lidar 2", "GPS"]
+    assert [table.row(i).children[1].text for i in range(4)] == ["20.0", "30.0", "10.0", ""]
+    assert table.row(1).children[2].has_class("late")
+
+    table.sort_by("Rate [Hz]", descending=True)
+    ui.update()
+    ui.update()
+    assert shown_names(table) == ["Camera", "Lidar 10", "Lidar 2", "GPS"]
+    assert (table.sorted_by, table.descending) == ("Rate [Hz]", True)
+    ui.click(*center(table.row(2).children[0]))
+    assert heard == [sensors[2]] and table.selected is sensors[2] and table.selected_index == 2
+    assert table.selected_text == "Lidar 2\t10.0\tok\n"
+
+    table.unsort()
+    table.set_filter(lambda s: not s.late)
+    sensors.append(Sensor("Sonar", 5))
+    ui.update()
+    ui.update()
+    assert shown_names(table) == ["Lidar 10", "Lidar 2", "GPS", "Sonar"]
+    assert (table.count, table.shown_count) == (5, 4)
+    del sensors[:]
+    ui.update()
+    assert table.count == 0 and table.selected is None
+
+
+def test_a_table_of_dicts_or_numbers_and_what_is_wrong():
+    ui = tp.ui.Document(400, 200)
+    table = ui.add(tp.ui.Table([{"id": 7, "ok": True}]))
+    table.add_column("Id", "id").add_column("Fine", "ok")
+    squares = ui.add(tp.ui.Table(range(1000000)))
+    pressed = []
+    squares.add_column("n", lambda n: n).add_column("", lambda n: "", content=lambda n, cell: cell.add(tp.ui.Button("Go", lambda: pressed.append(n))))
+    for _ in range(3):
+        ui.update()
+    assert [c.text for c in table.row(0).children] == ["7", "True"]
+    ui.click(*center(squares.row(1).children[1].children[0]))
+    assert pressed == [1]
+
+    with pytest.raises(AttributeError):
+        squares.add_column("Wrong", "no_such_thing")
+    with pytest.raises(KeyError):
+        table.add_column("Wrong", "no_such_key")
+    with pytest.raises(TypeError, match=r"column 'Rate' was given 5\. It takes the name"):
+        table.add_column("Rate", 5)
+    with pytest.raises(TypeError, match=r"range\(n\), and not 5"):
+        tp.ui.Table(5)
+    with pytest.raises(KeyError):
+        table.sort_by("No such column")
+    assert table.count == 1
+
+
 def test_panels_share_a_place_and_the_layout_is_kept(tmp_path):
     def build():
         ui = tp.ui.Document(800, 600)

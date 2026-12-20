@@ -1,5 +1,6 @@
 // What an editor is made of, in threepp::ui: a menu bar, the scene as a tree, an
-// inspector whose every edit can be undone, a log, a page for a script, and a dialog.
+// inspector whose every edit can be undone, a table of all there is, a log, a page for a
+// script, and a dialog.
 //
 // Drag things in the tree into each other, or a colour from the bottom onto a thing in
 // the tree. Drag a number sideways. Right click in the tree. Drag the panels by their
@@ -12,6 +13,7 @@
 #include "threepp/threepp.hpp"
 #include "threepp/ui/ui.hpp"
 
+#include <algorithm>
 #include <any>
 #include <cstdio>
 #include <filesystem>
@@ -357,8 +359,27 @@ int main(int argc, char** argv) {
         if (auto* light = o.as<Light>()) inspector.section("Light").slider("Intensity", light->intensity, 0, 10);
     };
 
-    // Three panels in one place.
+    // Four panels in one place. The table has a row for every mesh, and a field that finds some.
+    std::vector<Mesh*> meshes;
+    std::string wanted;
     auto& logPanel = dock.addPanel("Log", ui::Dock::Side::Bottom);
+    auto& meshPanel = dock.addPanel("Meshes", logPanel);
+    auto& find = meshPanel.textField("Find", wanted);
+    auto& meshTable = meshPanel.body().add<ui::Table>();
+    meshTable.addColumn("Name", [&](size_t i) { return meshes[i]->name; });
+    meshTable.addColumn("In", [&](size_t i) { return meshes[i]->parent == world.get() ? std::string() : meshes[i]->parent->name; });
+    meshTable.addColumn("Triangles", [&](size_t i) {
+        const auto geometry = meshes[i]->geometry();
+        const auto* index = geometry->getIndex();
+        return (index ? index->count() : geometry->getAttribute("position")->count()) / 3;
+    });
+    meshTable.addColumn("X", [&](size_t i) { return meshes[i]->position.x; }, 2);
+    meshTable.addColumn("Y", [&](size_t i) { return meshes[i]->position.y; }, 2);
+    meshTable.addColumn("Z", [&](size_t i) { return meshes[i]->position.z; }, 2);
+    meshTable.addColumn("Roughness", [&](size_t i) { return materialOf(*meshes[i])->roughness; }, 2);
+    meshTable.onSelect([&](size_t i) { selected = meshes[i]; });
+    meshTable.setFilter([&](size_t i) { return meshes[i]->name.find(wanted) != std::string::npos; });
+    find.onChange([&](const std::string&) { meshTable.refresh(); });
     auto& lines = logPanel.body().add<ui::List>(0, [&](size_t i, ui::Element& row) { row.add<ui::Label>(log[i]).addClass("mono"); });
     lines.setRowHeight(20);
     lines.setFollowing(true);
@@ -393,6 +414,17 @@ int main(int argc, char** argv) {
         // A thing that was undone out of the scene is not selected any more.
         if (selected && !held(selected)) selected = nullptr;
         tree.setSelected(ui::Tree::idOf(selected));
+        std::vector<Mesh*> now;
+        world->traverse([&](Object3D& o) {
+            if (auto* m = o.as<Mesh>(); m && materialOf(o)) now.push_back(m);
+        });
+        if (now != meshes) {
+            meshes = std::move(now);
+            meshTable.setCount(meshes.size());
+            meshTable.refresh();
+        }
+        const auto at = std::ranges::find(meshes, selected);
+        meshTable.setSelected(at == meshes.end() ? std::nullopt : std::optional(static_cast<size_t>(at - meshes.begin())));
         if (inspected != selected || (!selected && inspector.body().children().empty())) inspect();
         attic = {};
         old.clear();

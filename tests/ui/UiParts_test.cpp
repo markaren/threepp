@@ -11,6 +11,7 @@
 
 #include <any>
 #include <clocale>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -2278,4 +2279,368 @@ TEST_CASE("a dock remembers its layout in a file") {
         CHECK(d.dock.layout() == original);
     }
     std::filesystem::remove_all(folder);
+}
+
+// ---- Scrolling sideways, and tables -------------------------------------------------------------
+
+TEST_CASE("a colour mixed of two") {
+
+    const auto is = [](const char* text, const ui::Rgba& wanted) {
+        INFO(text);
+        const auto c = ui::Rgba::parse(text);
+        REQUIRE(c);
+        CHECK(c->r == Approx(wanted.r).margin(0.002));
+        CHECK(c->g == Approx(wanted.g).margin(0.002));
+        CHECK(c->b == Approx(wanted.b).margin(0.002));
+        CHECK(c->a == Approx(wanted.a).margin(0.002));
+    };
+    is("color-mix(in srgb, red, blue)", {0.5f, 0, 0.5f, 1});
+    is("color-mix(in srgb, #ff0000 30%, rgb(0, 0, 255))", {0.3f, 0, 0.7f, 1});
+    is("color-mix(in srgb, red, blue 30%)", {0.7f, 0, 0.3f, 1});
+    is("color-mix(in srgb, rgba(255, 0, 0, 1) 35%, transparent)", {1, 0, 0, 0.35f});
+    is("color-mix(in srgb, red 20%, blue 20%)", {0.5f, 0, 0.5f, 0.4f});
+    for (const char* bad : {"color-mix()", "color-mix(in srgb, red)", "color-mix(in hsl, red, blue)", "color-mix(in srgb, red 120%, blue)", "color-mix(in srgb, 30%, blue)",
+                            "color-mix(in srgb, red 0%, blue 0%)", "color-mix(in srgb, what, blue)"}) {
+        INFO(bad);
+        CHECK_FALSE(ui::Rgba::parse(bad));
+    }
+
+    ui::Document doc(100, 100);
+    auto& e = doc.add<ui::Element>();
+    e.setStyle("--mine: #00ff00; background: color-mix(in srgb, var(--mine) 50%, black)");
+    settle(doc);
+    CHECK(e.style().looks.background.g == Approx(0.5).margin(0.002));
+}
+
+TEST_CASE("what is wider than its place is scrolled sideways") {
+
+    ui::Document doc(400, 300);
+    auto& box = doc.add<ui::Element>();
+    box.setStyle("position: absolute; left: 0; top: 0; width: 200px; height: 100px; padding: 10px; overflow-x: auto");
+    auto& head = box.add<ui::Element>();
+    head.setStyle("position: sticky; top: 0; height: 20px; width: 500px; flex-shrink: 0; z-index: 1; background: red");
+    auto& wide = box.add<ui::Element>();
+    wide.setStyle("width: 500px; height: 300px; background: blue");
+    settle(doc);
+    const float left = wide.bounds().x, top = wide.bounds().y;
+
+    // With Shift, or with a wheel that goes that way; down without.
+    doc.pointerMove({100, 60});
+    doc.wheel({0, -1}, ui::InputEvent::Shift);
+    settle(doc, 60, 0.05f);
+    CHECK(wide.bounds().x < left - 20);
+    CHECK(wide.bounds().y == Approx(top));
+    doc.wheel({100, 0});
+    settle(doc, 60, 0.05f);
+    CHECK(box.scrollOffsetX() == Approx(0));
+    doc.wheel({-100, 0});
+    settle(doc, 60, 0.05f);
+    CHECK(box.scrollOffsetX() == Approx(320));// to the end: 500 and the padding, less 200
+    CHECK(wide.bounds().right() == Approx(190));
+
+    // Down, what is sticky stays at the top, and goes along to the side.
+    doc.wheel({0, -1});
+    settle(doc, 60, 0.05f);
+    CHECK(wide.bounds().y < top - 20);
+    CHECK(head.bounds().y == Approx(10));
+    CHECK(head.bounds().x == Approx(wide.bounds().x));
+    CHECK(doc.elementAt({100, 15}) == &head);
+
+    // Its thumb is dragged.
+    doc.pointerMove({180, 95});
+    doc.pointerDown(0);
+    doc.pointerMove({20, 95});
+    doc.pointerUp(0);
+    settle(doc);
+    CHECK(box.scrollOffsetX() < 20);
+
+    // Into sight, both ways; and when there is room again it goes back.
+    box.scrollTo(0);
+    auto& far = wide.add<ui::Element>();
+    far.setStyle("position: absolute; left: 400px; top: 200px; width: 20px; height: 20px");
+    settle(doc);
+    far.scrollIntoView();
+    settle(doc);
+    CHECK(far.bounds().right() <= 190.5f);
+    CHECK(far.bounds().bottom() <= 90.5f);
+    CHECK(far.bounds().x >= 10);
+    box.setStyle("width", "600px");
+    settle(doc);
+    CHECK(box.scrollOffsetX() == 0);
+
+    // Where nothing goes sideways, Shift does not stop the wheel.
+    auto& tall = doc.add<ui::Element>();
+    tall.setStyle("position: absolute; left: 0; top: 150px; width: 100px; height: 100px; overflow: auto");
+    tall.add<ui::Element>().setStyle("height: 500px; background: green");
+    settle(doc);
+    doc.pointerMove({50, 200});
+    doc.wheel({0, -1}, ui::InputEvent::Shift);
+    settle(doc, 60, 0.05f);
+    CHECK(tall.scrollOffset() > 20);
+}
+
+namespace {
+
+    struct Sensor {
+        std::string name;
+        double rate;
+        std::string state;
+    };
+
+    struct Bench {
+        ui::Document doc{500, 300};
+        std::vector<Sensor> sensors{{"Lidar 10", 20, "ok"}, {"Camera", 30, "late"}, {"lidar 2", 10, "ok"}, {"IMU", 400, "ok"}, {"GPS", std::nan(""), ""}};
+        ui::Table& table{doc.add<ui::Table>()};
+        std::vector<size_t> told;
+
+        Bench() {
+            table.setStyle("position: absolute; left: 0; top: 0; width: 500px; height: 300px");
+            table.addColumn("Sensor", [this](size_t i) { return sensors[i].name; });
+            table.addColumn("Rate [Hz]", [this](size_t i) { return sensors[i].rate; }, 1);
+            table.addColumn("State", [this](size_t i) { return sensors[i].state; }).setClass([this](size_t i) { return sensors[i].state; });
+            table.setCount(sensors.size());
+            table.onSelect([this](size_t row) { told.push_back(row); });
+            settle(doc);
+        }
+        [[nodiscard]] ui::Element& heading(size_t column) const { return *table.children()[0]->children()[column]; }
+        [[nodiscard]] ui::Element& cell(size_t row, size_t column) const {
+            REQUIRE(table.row(row));
+            return *table.row(row)->children()[column];
+        }
+        // The first column from top to bottom, as it is shown.
+        [[nodiscard]] std::string order() const {
+            std::map<float, std::string> at;
+            for (size_t i = 0; i < table.count(); ++i) {
+                if (const auto* row = table.row(i)) at[row->bounds().y] = sensors[i].name;
+            }
+            std::string out;
+            for (const auto& [y, name] : at) out += (out.empty() ? "" : ", ") + name;
+            return out;
+        }
+    };
+
+}// namespace
+
+TEST_CASE("a table shows a column for each thing there is to say") {
+
+    Bench b;
+    CHECK(b.cell(0, 0).text() == "Lidar 10");
+    CHECK(b.cell(0, 1).text() == "20.0");
+    CHECK(b.cell(4, 1).text().empty());
+    CHECK(b.cell(1, 2).hasClass("late"));
+    CHECK(b.order() == "Lidar 10, Camera, lidar 2, IMU, GPS");
+    // Under their headings, and as wide as the table together.
+    for (size_t i = 0; i < 3; ++i) {
+        CHECK(b.cell(2, i).bounds().x == Approx(b.heading(i).bounds().x));
+        CHECK(b.cell(2, i).bounds().w == Approx(b.heading(i).bounds().w));
+    }
+    CHECK(b.cell(0, 2).bounds().right() == Approx(500));
+    CHECK(b.table.row(0)->bounds().y == Approx(b.heading(0).bounds().bottom() + 1));
+
+    // It is asked every frame, and a change is no new layout.
+    b.doc.update(0.f);
+    b.sensors[0].rate = 25;
+    b.sensors[0].state = "late";
+    settle(b.doc, 2);
+    CHECK(b.cell(0, 1).text() == "25.0");
+    CHECK(b.cell(0, 2).hasClass("late"));
+    CHECK_FALSE(b.cell(0, 2).hasClass("ok"));
+
+    b.sensors.push_back({"Sonar", 5, "ok"});
+    b.table.setCount(b.sensors.size());
+    settle(b.doc);
+    CHECK(b.cell(5, 0).text() == "Sonar");
+    b.sensors.resize(1);
+    b.table.setCount(1);
+    settle(b.doc);
+    CHECK(b.order() == "Lidar 10");
+    b.table.clear();
+    settle(b.doc);
+    CHECK(b.table.count() == 0);
+}
+
+TEST_CASE("a press on a heading sorts by it, the other way, and not at all") {
+
+    Bench b;
+    click(b.doc, b.heading(0).bounds().center());
+    CHECK(b.order() == "Camera, GPS, IMU, lidar 2, Lidar 10");// numbers in a name count as numbers
+    CHECK(b.table.sortedBy() == 0u);
+    click(b.doc, b.heading(0).bounds().center());
+    CHECK(b.order() == "Lidar 10, lidar 2, IMU, GPS, Camera");
+    CHECK(b.table.descending());
+    click(b.doc, b.heading(0).bounds().center());
+    CHECK(b.order() == "Lidar 10, Camera, lidar 2, IMU, GPS");
+    CHECK_FALSE(b.table.sortedBy());
+
+    // What has no number is last both ways.
+    b.table.sortBy(1);
+    settle(b.doc);
+    CHECK(b.order() == "lidar 2, Lidar 10, Camera, IMU, GPS");
+    b.table.sortBy(1, true);
+    settle(b.doc);
+    CHECK(b.order() == "IMU, Camera, Lidar 10, lidar 2, GPS");
+
+    // The values change under it: at refresh() the rows do.
+    b.sensors[3].rate = 1;
+    settle(b.doc);
+    CHECK(b.order() == "IMU, Camera, Lidar 10, lidar 2, GPS");
+    CHECK(b.cell(3, 1).text() == "1.0");
+    b.table.refresh();
+    settle(b.doc);
+    CHECK(b.order() == "Camera, Lidar 10, lidar 2, IMU, GPS");
+
+    b.table.column(2).setSortable(false);
+    settle(b.doc);
+    click(b.doc, b.heading(2).bounds().center());
+    CHECK(b.table.sortedBy() == 1u);
+
+    b.table.setFilter([&](size_t i) { return b.sensors[i].state == "ok"; });
+    settle(b.doc);
+    CHECK(b.order() == "Lidar 10, lidar 2, IMU");
+    CHECK(b.table.shownCount() == 3);
+    CHECK(b.table.count() == 5);
+    CHECK_FALSE(b.table.row(1));
+    b.table.setFilter({});
+    b.table.unsort();
+    settle(b.doc);
+    CHECK(b.order() == "Lidar 10, Camera, lidar 2, IMU, GPS");
+}
+
+TEST_CASE("a column is dragged wider, and the table scrolls sideways") {
+
+    Bench b;
+    const float first = b.heading(0).bounds().w, second = b.heading(1).bounds().w;
+    const auto edge = [&](size_t i) { return Vector2(b.heading(i).bounds().right() - 3, 14.f); };
+
+    // The first one takes what is left, so it gives way.
+    pull(b.doc, edge(1), {{edge(1).x - 30, 14.f}});
+    drop(b.doc);
+    CHECK(b.heading(1).bounds().w == Approx(second - 30).margin(1));
+    CHECK(b.heading(0).bounds().w == Approx(first + 30).margin(1));
+    CHECK_FALSE(b.table.sortedBy());// a drag is no press
+
+    // Once it has been dragged itself it stays as it is.
+    pull(b.doc, edge(0), {{100.f, 14.f}});
+    drop(b.doc);
+    CHECK(b.heading(0).bounds().w == Approx(103).margin(1));
+    CHECK(b.cell(0, 0).bounds().w == Approx(103).margin(1));
+    CHECK(b.table.row(0)->bounds().w == Approx(500));
+    pull(b.doc, edge(0), {{-300.f, 14.f}});
+    drop(b.doc);
+    CHECK(b.heading(0).bounds().w >= 30);
+
+    // Wider than there is room for.
+    b.table.column(0).setWidth(450);
+    settle(b.doc);
+    b.doc.pointerMove({250, 150});
+    b.doc.wheel({0, -100}, ui::InputEvent::Shift);
+    settle(b.doc, 60, 0.05f);
+    CHECK(b.heading(2).bounds().right() == Approx(500));
+    CHECK(b.cell(0, 2).bounds().right() == Approx(500));
+    CHECK(b.heading(0).bounds().x < -50);
+    CHECK(b.heading(0).bounds().y == Approx(0));
+
+    // A double click fits it to what is in it.
+    b.table.scrollToX(0);
+    b.table.column(0).setWidth(300);
+    settle(b.doc);
+    b.doc.pointerMove(edge(0));
+    for (int i = 0; i < 2; ++i) {
+        b.doc.pointerDown(0);
+        b.doc.pointerUp(0);
+    }
+    settle(b.doc);
+    CHECK(b.heading(0).bounds().w < 120);
+    CHECK(b.heading(0).bounds().w > 50);
+    CHECK_FALSE(b.table.sortedBy());
+}
+
+TEST_CASE("rows of a table are selected where they are shown") {
+
+    Bench b;
+    b.table.sortBy(0);// Camera 1, GPS 4, IMU 3, lidar 2 2, Lidar 10 0
+    settle(b.doc);
+    click(b.doc, b.cell(3, 1));
+    CHECK(b.table.selected() == 3u);
+    CHECK(b.told == std::vector<size_t>{3});
+    CHECK(b.table.row(3)->hasClass("ui-selected"));
+    press(b.doc, Key::DOWN);
+    CHECK(b.table.selected() == 2u);
+    press(b.doc, Key::HOME);
+    CHECK(b.table.selected() == 1u);
+    press(b.doc, Key::END);
+    CHECK(b.table.selected() == 0u);
+    press(b.doc, Key::DOWN);
+    CHECK(b.table.selected() == 0u);
+
+    // The row stays the one it is when the order changes.
+    b.table.sortBy(1);
+    settle(b.doc);
+    CHECK(b.table.selected() == 0u);
+    CHECK(b.table.row(0)->hasClass("ui-selected"));
+
+    // Several.
+    b.table.sortBy(0);
+    b.table.setMultiple(true);
+    settle(b.doc);
+    click(b.doc, b.cell(4, 0));
+    click(b.doc, b.cell(2, 0).bounds().center(), 0, ui::InputEvent::Shift);
+    CHECK(b.table.selection() == std::vector<size_t>{4, 3, 2});
+    CHECK(b.table.selectedText() == "GPS\t\t\nIMU\t400.0\tok\nlidar 2\t10.0\tok\n");
+    click(b.doc, b.cell(3, 0).bounds().center(), 0, ui::InputEvent::Control);
+    CHECK(b.table.selection() == std::vector<size_t>{4, 2});
+    press(b.doc, Key::A, ui::InputEvent::Control);
+    CHECK(b.table.selection().size() == 5);
+    b.told.clear();
+    b.table.setSelected(1);
+    CHECK(b.told.empty());
+    b.sensors.resize(1);
+    b.table.setCount(1);
+    CHECK_FALSE(b.table.selected());
+
+    size_t opened = 99;
+    b.table.onActivate([&](size_t row) { opened = row; });
+    click(b.doc, b.cell(0, 0));
+    press(b.doc, Key::ENTER);
+    CHECK(opened == 0);
+}
+
+TEST_CASE("a table of very many rows makes those that are seen") {
+
+    ui::Document doc(400, 300);
+    auto& table = doc.add<ui::Table>();
+    table.setStyle("position: absolute; left: 0; top: 0; width: 400px; height: 300px");
+    size_t asked = 0;
+    int buttons = 0;
+    table.addColumn("Row", [&](size_t i) { ++asked; return static_cast<double>(i); }, 0);
+    table.addColumn("", [](size_t) { return ""; }).setContent([&](size_t row, ui::Element& cell) {
+        ++buttons;
+        cell.add<ui::Button>("Open " + std::to_string(row));
+    });
+    table.setCount(1'000'000);
+    settle(doc);
+    CHECK(asked < 1000);
+    CHECK(buttons < 40);
+    table.scrollToRow(500'000);
+    settle(doc);
+    REQUIRE(table.row(500'000));
+    const ui::Rect at = table.row(500'000)->bounds();
+    CHECK(at.y >= 28);// not under the headings
+    CHECK(at.bottom() <= 300.5f);
+    CHECK(table.row(500'000)->children()[1]->children()[0]->text() == "Open 500000");
+    table.scrollToRow(0);
+    settle(doc);
+    CHECK(table.row(0)->bounds().y == Approx(28));
+    table.scrollToRow(999'999);
+    settle(doc);
+    CHECK(table.row(999'999)->bounds().bottom() <= 300.5f);
+
+    // A column that comes later, and all others gone.
+    table.addColumn("Twice", [](size_t i) { return 2.0 * static_cast<double>(i); }, 0);
+    settle(doc);
+    CHECK(table.row(999'999)->children()[2]->text() == "1999998");
+    table.sortBy(2);
+    table.clearColumns();
+    settle(doc);
+    CHECK(table.columnCount() == 0);
 }

@@ -145,7 +145,9 @@ namespace threepp::ui {
             std::array<float, 4> border{};
             std::array<Length, 4> inset;
             bool absolute{false};
+            bool sticky{false};// stays at `top` of its parent while that is scrolled down
             Overflow overflow{Overflow::Visible};
+            bool sideways{false};// overflow-x: scrolls to the left and right as well
 
             float fontSize{14.f};// resolved, in UI units
             bool bold{false};

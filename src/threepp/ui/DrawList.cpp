@@ -6,9 +6,12 @@
 #include "threepp/utils/NumberText.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <numbers>
+#include <optional>
+#include <string_view>
 #include <unordered_map>
 #include <variant>
 
@@ -258,6 +261,62 @@ std::uint32_t Rgba::packed() const {
     return byte(r) | byte(g) << 8 | byte(b) << 16 | byte(a) << 24;
 }
 
+namespace {
+
+    std::string_view trimmed(std::string_view s) {
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+        return s;
+    }
+
+    // "in srgb, red 30%, rgb(0, 0, 255)": what is in a color-mix().
+    std::optional<Rgba> mixed(std::string_view text) {
+
+        std::vector<std::string_view> parts;
+        int depth = 0;
+        size_t from = 0;
+        for (size_t i = 0; i <= text.size(); ++i) {
+            if (i < text.size() && text[i] == '(') ++depth;
+            else if (i < text.size() && text[i] == ')') --depth;
+            else if (i == text.size() || (text[i] == ',' && depth == 0)) {
+                parts.push_back(trimmed(text.substr(from, i - from)));
+                from = i + 1;
+            }
+        }
+        if (parts.size() != 3 || parts[0] != "in srgb") return std::nullopt;
+
+        std::array<Rgba, 2> colors;
+        std::array<std::optional<float>, 2> shares;
+        for (size_t i = 0; i < 2; ++i) {
+            auto part = parts[i + 1];
+            if (!part.empty() && part.back() == '%') {
+                const auto space = part.find_last_of(" \t)");
+                if (space == std::string_view::npos) return std::nullopt;
+                std::string_view number = part.substr(space + 1);
+                float share = 0.f;
+                if (!utils::readNumber(number, share) || number != "%" || share < 0.f || share > 100.f) return std::nullopt;
+                shares[i] = share / 100.f;
+                part = part.substr(0, space + 1);
+            }
+            const auto color = Rgba::parse(part);
+            if (!color) return std::nullopt;
+            colors[i] = *color;
+        }
+        float a = shares[0].value_or(shares[1] ? 1.f - *shares[1] : 0.5f), b = shares[1].value_or(1.f - a);
+        const float sum = a + b;
+        if (sum <= 0.f) return std::nullopt;
+        // Less than all of it is so much less opaque.
+        const float all = std::min(1.f, sum);
+        a /= sum;
+        b /= sum;
+        const float alpha = colors[0].a * a + colors[1].a * b;
+        if (alpha <= 0.f) return Rgba{0.f, 0.f, 0.f, 0.f};
+        const auto channel = [&](float x, float y) { return (x * colors[0].a * a + y * colors[1].a * b) / alpha; };
+        return Rgba{channel(colors[0].r, colors[1].r), channel(colors[0].g, colors[1].g), channel(colors[0].b, colors[1].b), alpha * all};
+    }
+
+}// namespace
+
 std::optional<Rgba> Rgba::parse(std::string_view text) {
 
     while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
@@ -284,6 +343,7 @@ std::optional<Rgba> Rgba::parse(std::string_view text) {
 
     if (const auto open = text.find('('); open != std::string_view::npos && text.back() == ')') {
         const auto name = text.substr(0, open);
+        if (name == "color-mix") return mixed(text.substr(open + 1, text.size() - open - 2));
         const auto args = arguments(text.substr(open + 1, text.size() - open - 2));
         if (args.size() < 3) return std::nullopt;
         const float alpha = args.size() > 3 ? (args[3].percent ? args[3].value / 100.f : args[3].value) : 1.f;
