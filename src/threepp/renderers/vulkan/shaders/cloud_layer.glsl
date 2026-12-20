@@ -76,6 +76,16 @@ float cloudDensityFiltered(vec3 p, float time, float filterLen, out float gap) {
     const float grad   = smoothstep(foot, foot + 0.12, h01) * (1.0 - smoothstep(crown - 0.45, crown, h01));
     const float shape  = clamp((base - threshold) / max(1.0 - threshold, 1e-5), 0.0, 1.0) * grad;
     if (shape <= 0.0) return 0.0;
+    // A lone small peak of the noise hangs in clear air as a hard little ball. The
+    // field's mean over 700 m is far under the threshold there, and over it wherever
+    // a cloud of any size stands. (From a coverage of 0.65 on there is no clear air left
+    // for one to hang in.)
+    float around = 1.0;
+    if (threshold > 0.35) {
+        const float wide = coarse * textureLod(cloudShapeTex, q, max(cloudNoiseLod(kCloudShapeFreq, filterLen), 2.0)).r + 0.5 * fine;
+        around = smoothstep(-0.02, 0.03, wide - threshold);
+        if (around <= 0.0) return 0.0;
+    }
     // Detail erosion at the edges (~120 m features), scrolling faster than the base.
     const vec3  d   = (p + wind * 2.0 + evo * 0.5) * kCloudDetailFreq;
     float det = 0.45 * textureLod(cloudDetailTex, d, cloudNoiseLod(kCloudDetailFreq, filterLen)).r;
@@ -85,7 +95,7 @@ float cloudDensityFiltered(vec3 p, float time, float filterLen, out float gap) {
     if (nearBy > 0.0 && shape > 0.5 * det) {
         det += 0.2 * nearBy * (textureLod(cloudDetailTex, d * 4.3 + 0.71, cloudNoiseLod(nearFreq, filterLen)).r - 0.48);
     }
-    return clamp((shape - det) / max(1.0 - det, 1e-5), 0.0, 1.0) * clouds.density;
+    return clamp((shape - det) / max(1.0 - det, 1e-5), 0.0, 1.0) * around * clouds.density;
 }
 float cloudDensity(vec3 p, float time) {
     float gap;
