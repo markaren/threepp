@@ -76,6 +76,25 @@ struct CharacterController::Impl {
         return HumanoidAnimator::Ground{hit->point, hit->normal};
     }
 
+    // The ground on both sides of a gap that `at` is over, such as the one between two planks: the lower of
+    // the two, where both are over `height`. Nothing where it is no gap but an edge.
+    [[nodiscard]] std::optional<HumanoidAnimator::Ground> bridge(const Vector3& at, float half, float up, float reach,
+                                                                 float height, float walkable) const {
+
+        std::optional<HumanoidAnimator::Ground> best;
+        for (int k = 0; k < 4; ++k) {
+            const float a = math::PI * static_cast<float>(k) / 4.f;
+            const Vector3 out = Vector3(std::cos(a), 0.f, std::sin(a)) * half;
+            const auto one = below(at + out + Vector3(0.f, up, 0.f), reach);
+            if (!one || one->point.y < height || one->normal.y < walkable) continue;
+            const auto two = below(at - out + Vector3(0.f, up, 0.f), reach);
+            if (!two || two->point.y < height || two->normal.y < walkable) continue;
+            const auto& lower = one->point.y < two->point.y ? one : two;
+            if (!best || lower->point.y > best->point.y) best = lower;
+        }
+        return best;
+    }
+
     // Moves a ball out of everything it touches; `contact` is told the direction of every push.
     template<class F>
     bool pushOut(Vector3& centre, float radius, F&& contact) const {
@@ -326,7 +345,12 @@ void CharacterController::update(float dt, const Input& input) {
             for (int k = 0; k < 9; ++k) {
                 const float a = math::TWO_PI * static_cast<float>(k - 1) / 8.f;
                 const Vector3 out = k == 0 ? Vector3() : Vector3(std::cos(a), 0.f, std::sin(a)) * (0.5f * radius);
-                const auto hit = d.below(d.position + out + Vector3(0.f, settings.stepHeight, 0.f), reach);
+                auto hit = d.below(d.position + out + Vector3(0.f, settings.stepHeight, 0.f), reach);
+                if (k == 0 && d.grounded && (!hit || hit->point.y < d.position.y - 0.02f)) {
+                    // a ray falls through a gap that a foot does not: open treads, the planks of a pier
+                    const float height = hit ? hit->point.y + 0.02f : d.position.y - settings.stepHeight;
+                    if (const auto sides = d.bridge(d.position, 0.2f * radius, settings.stepHeight, reach, height, walkable)) hit = sides;
+                }
                 if (!hit) continue;
                 if (k == 0) {
                     ground = hit;

@@ -553,6 +553,42 @@ TEST_CASE("running down the stairs, feet land on treads too") {
     CHECK(w.controller.position().y < 0.01f);
 }
 
+TEST_CASE("the body does not fall through the gaps between planks") {
+
+    // Treads of two planks with a gap between them and nothing under them but a slope close below, as a
+    // stair up a rock has.
+    constexpr float rise = 0.178f, tread = 0.265f, gap = 0.009f, thick = 0.045f;
+    constexpr int steps = 20;
+    auto level = floorOnly();
+    for (int i = 0; i < steps; ++i) {
+        for (const float at : {0.f, 0.5f * tread}) {
+            box(*level, 0, rise * static_cast<float>(i + 1) - thick, 3.f + tread * static_cast<float>(i) + at + 0.25f * tread,
+                1.05f, thick, 0.5f * tread - gap);
+        }
+    }
+    box(*level, 0, rise * steps - thick, 3.f + tread * steps + 5.f, 4, thick, 10);
+    const float length = std::hypot(rise, tread) * steps, slope = std::atan2(rise, tread);
+    auto rock = Mesh::create(BoxGeometry::create(6, 0.1f, length));
+    rock->position.set(0, 0.5f * rise * steps - 0.30f, 3.f + 0.5f * tread * steps);
+    rock->rotation.x = -slope;
+    level->add(rock);
+
+    for (const bool fast : {false, true}) {
+        Walker walker(*level, {0, 0, 0.5f});
+        float y = 0.f, slowest = 10.f, drop = 0.f;
+        walker.run(9.f, forward(fast), [&] {
+            const Vector3 p = walker.controller.position();
+            if (p.z < 5.f + tread * steps) drop = std::max(drop, y - p.y);// (then the top ends)
+            y = p.y;
+            if (p.z > 3.6f && p.z < 3.f + tread * steps) slowest = std::min(slowest, walker.controller.velocity().length());
+        });
+        INFO((fast ? "running" : "walking"));
+        CHECK(walker.controller.position().z > 3.f + tread * steps);
+        CHECK(drop < 0.01f);
+        CHECK(slowest > (fast ? 1.7f : 0.7f));
+    }
+}
+
 TEST_CASE("at an edge the foot is not stretched down to the ground far below") {
 
     const auto level = floorOnly();
