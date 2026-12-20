@@ -47,8 +47,10 @@ lights.
   in between;
 - in a turn, a stop or a change of direction the foothold follows the path ahead, which the controller
   works out from the input (`Motion::ahead`): in front of the body to brake, outside it in a bend;
-- pelvis, spine, arms and head are solved around the two feet, with lean and follow-through from the
-  acceleration.
+- the legs do not cross: in a bend a foot follows the body around instead of cutting the corner, its shin
+  passes the other leg with room between them, and it lands on its own side of the foot on the ground;
+- pelvis, spine, arms and head are solved around the two feet. The body leans into a run, the more the
+  faster it goes, into a start and into a bend, and follows through from the acceleration.
 
 Walking, running, sidestepping, walking backwards, crouching, turning on the spot, starting, stopping,
 jumping and landing all come from that. `lookAt()` turns the head to a point; `onFootstep()` reports every

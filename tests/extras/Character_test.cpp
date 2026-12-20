@@ -20,6 +20,7 @@
 
 #include <cmath>
 #include <random>
+#include <utility>
 
 using namespace threepp;
 using Catch::Matchers::WithinAbs;
@@ -272,6 +273,94 @@ TEST_CASE("a change of direction holds up at any moment of the stride") {
         INFO((change.fast ? "run, then " : "walk, then ") << change.name << ": hips down to " << lowest << " m, slip " << slip << " m per frame");
         CHECK(lowest > 0.80f);// standing they are at 0.97
         CHECK(slip < 0.05f);
+    }
+}
+
+TEST_CASE("in a bend the legs pass each other without crossing") {
+
+    const auto level = floorOnly();
+    // the smallest distance between the two shins' centre lines
+    const auto gap = [](const Walker& w) {
+        const Vector3 kneeL = worldOf(*w.animator, HumanoidRig::CalfL), ankleL = worldOf(*w.animator, HumanoidRig::FootL);
+        const Vector3 kneeR = worldOf(*w.animator, HumanoidRig::CalfR), ankleR = worldOf(*w.animator, HumanoidRig::FootR);
+        float closest = 1e9f;
+        for (int i = 0; i <= 10; ++i) {
+            for (int k = 0; k <= 10; ++k) {
+                const Vector3 l = kneeL + (ankleL - kneeL) * (0.1f * static_cast<float>(i));
+                const Vector3 r = kneeR + (ankleR - kneeR) * (0.1f * static_cast<float>(k));
+                closest = std::min(closest, l.distanceTo(r));
+            }
+        }
+        return closest;
+    };
+    for (const bool fast : {false, true}) {
+        for (const bool slalom : {false, true}) {
+            Walker w(*level, {0.f, 0.f, -8.f});
+            float closest = 1e9f;
+            for (int i = 0; i < 480; ++i) {
+                const float t = static_cast<float>(i) * dt - 1.f;
+                auto input = forward(fast);
+                if (t > 0.f) input.viewYaw = slalom ? std::sin(2.6f * t) : 1.2f * t;
+                w.step(input);
+                if (i > 30) closest = std::min(closest, gap(w));
+            }
+            INFO((fast ? "run" : "walk") << (slalom ? " slalom" : " circle") << ": shins " << closest << " m apart");
+            CHECK(closest > (slalom ? 0.055f : 0.09f));
+        }
+    }
+}
+
+TEST_CASE("running, the trunk leans into it") {
+
+    const auto level = floorOnly();
+    box(*level, 4.f, 0.f, 0.f, 0.5f, 3.f, 70.f);
+    // degrees from upright: forward, and to the left
+    const auto lean = [](const Walker& w) {
+        const Vector3 up = worldOf(*w.animator, HumanoidRig::Neck) - worldOf(*w.animator, HumanoidRig::Pelvis);
+        const float yaw = w.controller.yaw(), s = std::sin(yaw), c = std::cos(yaw);
+        return std::pair{std::atan2(up.x * s + up.z * c, up.y) * math::RAD2DEG, std::atan2(up.x * c - up.z * s, up.y) * math::RAD2DEG};
+    };
+    const auto mean = [&](Walker& w, float seconds, const CharacterController::Input& input) {
+        float ahead = 0.f, left = 0.f, n = 0.f;
+        w.run(seconds, input, [&] {
+            const auto [a, l] = lean(w);
+            ahead += a;
+            left += l;
+            n += 1.f;
+        });
+        return std::pair{ahead / n, left / n};
+    };
+    {
+        Walker w(*level, {0.f, 0.f, -20.f});
+        w.run(1.f, forward());
+        CHECK(std::abs(mean(w, 2.f, forward()).first) < 3.f);
+    }
+    Walker w(*level, {0.f, 0.f, -20.f});
+    w.run(0.4f, forward(true));
+    CHECK(lean(w).first > 8.f);// from the first step
+    w.run(1.f, forward(true));
+    const auto straight = mean(w, 2.f, forward(true));
+    CHECK(straight.first > 11.f);
+    CHECK(straight.first < 20.f);
+    CHECK(std::abs(straight.second) < 2.f);
+    {// along a wall the path ahead ends at every moment, but the run does not
+        Walker along(*level, {3.4f, 0.f, -20.f});
+        auto into = forward(true);
+        into.strafe = 0.6f;
+        along.run(1.5f, into);
+        CHECK(mean(along, 2.f, into).first > 7.f);
+    }
+    {// and into a bend
+        Walker bend(*level, {-6.f, 0.f, -10.f});
+        bend.run(1.5f, forward(true));
+        float left = 0.f;
+        for (int i = 0; i < 90; ++i) {
+            auto input = forward(true);
+            input.viewYaw = 1.5f * static_cast<float>(i) * dt;
+            bend.step(input);
+            if (i > 30) left += lean(bend).second / 59.f;
+        }
+        CHECK(left > 5.f);
     }
 }
 
