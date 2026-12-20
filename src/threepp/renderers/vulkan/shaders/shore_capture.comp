@@ -22,6 +22,13 @@
 //   HIGH  where UP met nothing, on up to kHigh: ground is often a single surface
 //         with nothing under it, or a sea floor far below, and a hill taller than
 //         UP reaches would read as deep open sea, with the wind blowing through it.
+//   ROUND where these leave a doubt: out along the level from the point to what
+//         stands there, eight ways, and up again from there. Nothing lies between, so
+//         both ends are in the water or both in the ground, and under open sky it is
+//         the water. A count of what lies over one point trusts every mesh to be
+//         closed, and they are not: a road, the lines painted on it and its kerbs lie
+//         on a bridge as sheets with no underside (gone in at once, out of twice: a
+//         hill, from below), and a scanned boulder is open where it was not seen.
 //   FOUR  level rays to the texel's edges (+-x, +-z): any surface they meet
 //         crosses the water's plane inside this texel, a pile's side or a
 //         quay's face, which neither vertical ray can see.
@@ -90,6 +97,7 @@ const float kDeep       = 60.0;
 // any hill or fjord side, and short of a sky dome.
 const float kHigh       = 1500.0;
 const float kHill       = 200.0;// ... and over one with a sea floor far below it
+const float kRound      = 48.0; // how far ROUND looks (m): out from under a bridge or a quay
 const uint  kNoSeed     = 0xffffffffu;
 
 // The first solid, still surface along a ray: t (< 0 = none) and whether it was
@@ -115,10 +123,11 @@ float traceSolid(vec3 o, vec3 d, float tMax, out bool front) {
 
 // Straight up from a point that has something over it: how high the ray comes out
 // of more than it has gone into (m), which is the top of the ground it started
-// inside of; -1 if it never does. All that lies on the way is gathered at once and
-// counted in order: walked step by step, two beams that touch (out of one, into the
-// next, at one height) were taken for one.
-float groundOver(vec3 o) {
+// inside of; -1 if it never does. `back` is the lowest surface met from behind, -1
+// with none: the ground's, where the count goes wrong. All that lies on the way is
+// gathered at once and counted in order: walked step by step, two beams that touch
+// (out of one, into the next, at one height) were taken for one.
+float groundOver(vec3 o, out float back) {
     const int kMost = 40;
     float at[kMost];
     float sgn[kMost];
@@ -134,7 +143,9 @@ float groundOver(vec3 o) {
         ++n;
     }
     float top = -1.0;
+    back = -1.0;
     for (int i = 0; i < n; ++i) {
+        if (sgn[i] < 0.0 && (back < 0.0 || at[i] < back)) back = at[i];
         if (sgn[i] > 0.0 || (top >= 0.0 && at[i] >= top)) continue;
         float within = 0.0;
         for (int j = 0; j < n; ++j)
@@ -142,6 +153,24 @@ float groundOver(vec3 o) {
         if (within < 0.0) top = at[i];
     }
     return top;
+}
+
+// ROUND (above): of the ends of eight level lines from a point, those with ground
+// first over them less those under open sky, no further than it takes to tell. `clear`
+// is how far up from o nothing is met: the lines go out within that, over the waves.
+int lookRound(vec3 o, float clear) {
+    const vec3 from = o + vec3(0.0, min(0.5 * clear, 3.0), 0.0);
+    int lead = 0;
+    for (int k = 0; k < 8 && abs(lead) < 3; ++k) {
+        const float a   = (float(3 * k) + 0.37) * 0.78539816;// (one way, then nearly the other; along no wall)
+        const vec3  dir = vec3(cos(a), 0.0, sin(a));
+        bool front;
+        const float t  = traceSolid(from, dir, kRound, front);
+        const float up = traceSolid(from + dir * (0.9 * (t < 0.0 ? kRound : t)), vec3(0.0, 1.0, 0.0), kHill, front);
+        if (up < 0.0) --lead;
+        else if (!front) ++lead;
+    }
+    return lead;
 }
 
 // This texel's slice; true where it is a seed, or its bed is shallow (kShallow).
@@ -172,7 +201,8 @@ bool capture(uvec2 px) {
     }
     bool        roofed = tUp >= 0.0 && front;
     const float tDown = traceSolid(o, vec3(0.0, -1.0, 0.0), kDeep, front);
-    if (tDown >= 0.0 && !front) inside = true;
+    const bool  within = tDown >= 0.0 && !front;
+    float clear = tUp;// m: up to what is met first over the point
     // High ground (HIGH above): from under, its surface faces away. Where DOWN met
     // something (under a hill there may be a sea floor laid below everything) not
     // so far up: a dome of sky faces away too.
@@ -182,6 +212,7 @@ bool capture(uvec2 px) {
             inside = true;
             stands = 6.0 + t;
         }
+        clear  = 6.0 + t;
         roofed = t >= 0.0 && front;
     }
     // Something above, met from outside: a deck over the water, a boulder half
@@ -191,12 +222,21 @@ bool capture(uvec2 px) {
     // a deck is gone in at and out of again, and so is everything else that stands
     // over the water; who comes out of more than was gone in at started inside the
     // ground. All the way: a house is many things, and its floor may be the tenth.
-    if (!inside && roofed) {
-        const float top = groundOver(o);
-        if (top >= 0.0) {
-            inside = true;
-            stands = top;
-        }
+    // In doubt: ground with a bed under it (a hill over a sea floor, or a sheet over the
+    // water), whatever was counted, and a count that comes out even over no bed at all.
+    bool doubt = inside && tDown >= 0.0;
+    if (!inside && !within && roofed) {
+        float back;
+        const float top = groundOver(o, back);
+        inside = top >= 0.0;
+        stands = inside ? top : back;
+        doubt  = inside || (tDown < 0.0 && back >= 0.0);
+    }
+    if (within) {
+        inside = true;
+    } else if (doubt) {
+        const int lead = lookRound(o, clear);
+        if (lead != 0) inside = lead > 0;
     }
     const float bed = inside ? stands : (tDown >= 0.0 ? -tDown : -kDeep);
 

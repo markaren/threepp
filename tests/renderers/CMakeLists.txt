@@ -438,6 +438,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # their lives' formulas, at 60, 240 and 960 steps a second.
     add_vulkan_test(VulkanWakeFade_test)
 
+    # What the sea takes for ground: decks and sheets over the water are none, open
+    # hills are, and boulders with no top make no holes in one.
+    add_vulkan_test(VulkanShoreGround_test)
+
     # Camera-model geometry: film gauge / focal length round-trip and the
     # reported cameraIntrinsics() checked against the renderer's own
     # projection. Numeric (not pixel) claims, so unlike the goldens this is
