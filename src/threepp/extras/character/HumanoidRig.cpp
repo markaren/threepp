@@ -142,7 +142,7 @@ std::unique_ptr<HumanoidRig> HumanoidRig::find(Object3D& root, std::string* prob
         if (!d.bones[joint].node) return fail(std::string("no bone found for the ") + what);
     }
 
-    // --- the rest pose, in the root's frame
+    // --- the rest pose, in the body's frame
     root.updateWorldMatrix(true, true);
     Matrix4 toRoot(*root.matrixWorld);
     toRoot.invert();
@@ -178,6 +178,18 @@ std::unique_ptr<HumanoidRig> HumanoidRig::find(Object3D& root, std::string* prob
         }
         return rest.emplace(&node, m).first->second;
     };
+    {// Which way it faces, by its hips, to the nearest quarter turn.
+        Vector3 l, r;
+        l.setFromMatrixPosition(inRoot(*d.bones[ThighL].node));
+        r.setFromMatrixPosition(inRoot(*d.bones[ThighR].node));
+        const float quarters = std::round(std::atan2(r.z - l.z, l.x - r.x) / (0.5f * math::PI));
+        if (quarters != 0.f) {
+            d.facing = Quat::aboutY(quarters * 0.5f * math::PI);
+            toRoot = d.world();
+            toRoot.invert();
+            rest.clear();
+        }
+    }
     for (int j = 0; j < JointCount; ++j) {
         auto& b = d.bones[j];
         if (!b.node) continue;

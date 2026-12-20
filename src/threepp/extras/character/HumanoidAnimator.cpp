@@ -1106,8 +1106,8 @@ struct HumanoidAnimator::Impl {
             }
         }
 
-        // --- legs, in the root's frame
-        Matrix4 toRootM(*root.matrixWorld);
+        // --- legs, in the body's frame at rest
+        Matrix4 toRootM = data().world();
         toRootM.invert();
         const auto toRoot = [&](Vector3 w) {
             w.applyMatrix4(toRootM);
@@ -1116,7 +1116,7 @@ struct HumanoidAnimator::Impl {
         // The root's own heading, so that a model placed by someone else still fits.
         Vector3 rp, rs;
         Quaternion rq;
-        Matrix4(*root.matrixWorld).decompose(rp, rq, rs);
+        data().world().decompose(rp, rq, rs);
         const Quat rootInv = Quat::from(rq).normalized().inverse();
         const Quat body = rootInv * heading;// heading frame -> root frame
         for (auto& joint : q) joint = body * joint;

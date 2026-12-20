@@ -131,6 +131,31 @@ TEST_CASE("a Mixamo skeleton is recognised by its names") {
     CHECK(animator->rig().node(HumanoidRig::UpperArmL)->name.find("LeftArm") != std::string::npos);
     CHECK(animator->rig().node(HumanoidRig::CalfR)->name.find("RightLeg") != std::string::npos);
     CHECK(animator->rig().node(HumanoidRig::Spine3) != nullptr);
+
+    // It faces -Z. Walked towards +Z it goes there face first, with its left arm on its left.
+    const auto level = floorOnly();
+    CharacterController controller;
+    controller.addCollider(*level);
+    controller.teleport({0.f, 0.f, 0.f});
+    animator->setGround(controller.groundProbe());
+    CharacterController::Input input;
+    input.forward = 1.f;
+    for (int i = 0; i < 90; ++i) {
+        controller.update(dt, input);
+        controller.place(*soldier->scene);
+        animator->update(dt, controller.motion());
+        if (i < 20) continue;
+        const auto at = [&](HumanoidRig::Joint joint) { return worldOf(*animator, joint); };
+        CHECK(at(HumanoidRig::HandL).x > at(HumanoidRig::HandR).x + 0.3f);
+        for (const int o : {0, HumanoidRig::ThighR - HumanoidRig::ThighL}) {
+            const auto joint = [&](HumanoidRig::Joint j) { return at(static_cast<HumanoidRig::Joint>(j + o)); };
+            // the knee is in front of the line from the hip to the ankle
+            const Vector3 hip = joint(HumanoidRig::ThighL), knee = joint(HumanoidRig::CalfL), ankle = joint(HumanoidRig::FootL);
+            const float share = (hip.y - knee.y) / (hip.y - ankle.y);
+            CHECK(knee.z > hip.z + (ankle.z - hip.z) * share - 0.005f);
+        }
+        if (const auto foot = animator->foot(true); foot.planted && foot.pitch > -0.5f) CHECK(at(HumanoidRig::ToeL).z > at(HumanoidRig::FootL).z);
+    }
 }
 
 TEST_CASE("the rest pose is the skin's, not the one the model is in") {

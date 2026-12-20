@@ -1,5 +1,6 @@
 // What HumanoidRig knows about a skeleton, and the pose the character code solves before writing it
-// to the bones. Everything is in the root node's frame: +Y up, +Z forward, +X the character's left.
+// to the bones. Everything is in the body's frame, which is the root node's turned to the front:
+// +Y up, +Z forward, +X the character's left.
 
 #ifndef THREEPP_HUMANOIDRIGDATA_HPP
 #define THREEPP_HUMANOIDRIGDATA_HPP
@@ -13,6 +14,13 @@
 namespace threepp {
 
     struct HumanoidRig::Data {
+
+        // The body's frame in the scene, the root where it is now.
+        [[nodiscard]] Matrix4 world() const {
+            Matrix4 turn;
+            turn.makeRotationFromQuaternion(Quaternion(facing.x, facing.y, facing.z, facing.w));
+            return Matrix4(*root->matrixWorld).multiply(turn);
+        }
 
         struct Bone {
             Object3D* node = nullptr;
@@ -34,10 +42,11 @@ namespace threepp {
         };
 
         Object3D* root = nullptr;
+        character::Quat facing;// the body's frame in the root's: some models face -Z
         std::array<Bone, JointCount> bones;
         std::array<Finger, kFingerBones> fingers;
 
-        // The pelvis' parent node: position in the root's frame -> the node's own units.
+        // The pelvis' parent node: position in the body's frame -> the node's own units.
         Matrix4 pelvisParentInverse;
 
         float thigh = 0.f, calf = 0.f, hipHeight = 0.f, ankleHeight = 0.f;

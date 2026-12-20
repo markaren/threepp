@@ -57,7 +57,8 @@ jumping and landing all come from that. `lookAt()` turns the head to a point; `o
 landing, for sound or dust.
 
 It drives any skeleton `HumanoidRig` recognises by its bone names: game-engine names (`upperarm_l`) and
-Mixamo's (`mixamorig:LeftArm`). The pose its skin was bound in has to be a T or A pose facing +Z.
+Mixamo's (`mixamorig:LeftArm`). The pose its skin was bound in has to be a T or A pose; which way
+it faces does not matter.
 
 ## The controller
 
