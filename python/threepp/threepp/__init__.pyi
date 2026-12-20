@@ -6089,9 +6089,12 @@ class ImagingSonarModel:
     def wavelength(self) -> float:
         ...
 class ImguiContext:
+    """
+    Dear ImGui on the canvas. Deprecated: tp.ui draws panels on either renderer without it.
+    """
     def __init__(self, canvas: Canvas, renderer: typing.Any) -> None:
         """
-        Dear ImGui UI. Pass the renderer (GLRenderer or VulkanRenderer); create the context AFTER the renderer. The same call works on both backends.
+        Dear ImGui UI. Pass the renderer (GLRenderer or VulkanRenderer); create the context AFTER the renderer. The same call works on both backends. Raises a DeprecationWarning.
         """
     def render(self, draw: collections.abc.Callable[[], None]) -> None:
         """

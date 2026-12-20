@@ -81,7 +81,7 @@ controls, material fixes, the newer post-processing passes).
 * A playable [character](doc/character.md): a built-in android whose steps are planned on the actual ground, stairs
   and slopes included, and a controller that needs no physics engine
 * A native [user interface](doc/ui.md): panels, controls, plots and labels styled with CSS, over the
-  picture or on an object in the scene; and [Dear ImGui](https://github.com/ocornut/imgui) integration
+  picture or on an object in the scene. The [Dear ImGui](https://github.com/ocornut/imgui) helpers are deprecated
 * Builds on Windows, Linux, macOS, MinGW and with Emscripten
 
 ![Terrain with a flight path, a sonar beam, streamlines, a position error, a spectrogram and a histogram in one figure](doc/screenshots/plot_showcase.jpg)<br>
@@ -248,7 +248,7 @@ Some headers need extra packages when you consume them:
 
 | Header                                                  | Dependency | Notes                                          |
 |---------------------------------------------------------|------------|------------------------------------------------|
-| ImguiContext                                            | imgui      | Dear ImGui utility                             |
+| ImguiContext                                            | imgui      | Dear ImGui utility; deprecated, use `threepp::ui` |
 | Physx\*, ConvexDecomposition                            | physx, v-hacd | Physics simulation and concave colliders    |
 | Vulkan\*, SonarSensor, and others                      | Vulkan SDK | Linked only under `THREEPP_WITH_VULKAN`, which the `threepp` target propagates |
 

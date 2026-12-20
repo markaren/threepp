@@ -72,7 +72,7 @@ single panel.
 | `ui::Dock` | The frame of an application: panels at the sides that the user resizes, moves and stacks as tabs |
 | `ui::Document` with elements and CSS | An interface of your own design |
 | `ui::Surface` | The same, on an object in the scene |
-| `ImguiContext` | You have Dear ImGui code, or want its immediate mode. Both can be open at once |
+| `ImguiContext` | Deprecated, and goes in a later release. For Dear ImGui code meanwhile; both can be open at once |
 
 ## Coming from Dear ImGui
 

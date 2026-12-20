@@ -1,3 +1,6 @@
+// Deprecated with ImguiContext: ui::RendererSettings (threepp/ui/RendererSettings.hpp) is the
+// same panel in threepp::ui.
+//
 // Reusable ImGui panel for the generic runtime settings of a threepp
 // Renderer — the knobs every example otherwise hand-rolls (exposure, tone
 // map, upscaler, MSAA, denoiser, bloom, ...). The panel adapts to the
@@ -57,7 +60,7 @@
 #include <functional>
 #include <string>
 
-class RendererSettings {
+class THREEPP_IMGUI_DEPRECATED("the ImGui RendererSettings is deprecated: use threepp::ui::RendererSettings") RendererSettings {
 
 public:
     explicit RendererSettings(threepp::Renderer& renderer)
@@ -726,7 +729,8 @@ private:
 // Turn-key bundle: ImGui context/backends + one window + ImGui input capture
 // on the canvas. `extra` widgets (optional) appear between the FPS line and
 // the collapsed renderer-settings row.
-class RendererSettingsUi: public ImguiContext {
+THREEPP_IMGUI_QUIET_BEGIN
+class THREEPP_IMGUI_DEPRECATED("RendererSettingsUi is deprecated: use a ui::Panel with a ui::RendererSettings") RendererSettingsUi: public ImguiContext {
 
 public:
     RendererSettingsUi(threepp::Canvas& canvas, threepp::Renderer& renderer,
@@ -764,5 +768,6 @@ private:
     std::string title_;
     threepp::IOCapture ioCapture_;
 };
+THREEPP_IMGUI_QUIET_END
 
 #endif// THREEPP_IMGUI_RENDERER_SETTINGS_HPP

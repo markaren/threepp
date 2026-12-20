@@ -92,7 +92,9 @@ endif ()
 # that has moved away from its source tree is put right with the environment
 # variable THREEPP_PYTHON_STUBS, which wins over this.
 target_compile_definitions(threepp_editor
-        PRIVATE THREEPP_EDITOR_PYTHON_STUBS="${PROJECT_SOURCE_DIR}/python/threepp")
+        PRIVATE THREEPP_EDITOR_PYTHON_STUBS="${PROJECT_SOURCE_DIR}/python/threepp"
+        # The editor is built on the deprecated Dear ImGui helpers until it has its own.
+        THREEPP_IMGUI_NO_DEPRECATION)
 
 # PhysX is an optional vcpkg dependency (feature "physx"). Found here rather
 # than relying on the examples having looked for it, so the editor configures

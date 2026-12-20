@@ -14,7 +14,8 @@ def gl():
     canvas = tp.Canvas("imgui-test", width=W, height=H, headless=True)
     renderer = tp.GLRenderer(canvas)
     renderer.set_clear_color(0x202830)
-    ui = tp.ImguiContext(canvas, renderer)  # after the renderer
+    with pytest.deprecated_call():
+        ui = tp.ImguiContext(canvas, renderer)  # after the renderer
     return canvas, renderer, ui
 
 

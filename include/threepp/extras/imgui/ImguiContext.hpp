@@ -1,6 +1,28 @@
 
+// Dear ImGui on a threepp canvas, on OpenGL or Vulkan.
+//
+// Deprecated: threepp::ui (threepp/ui/ui.hpp) draws panels on either renderer without
+// Dear ImGui, and the examples use it; ui::RendererSettings is the settings panel. These
+// classes stay for code written for ImGui and go in a later release. Defining
+// THREEPP_IMGUI_NO_DEPRECATION keeps the compiler quiet about them meanwhile.
 #ifndef THREEPP_IMGUI_HELPER_HPP
 #define THREEPP_IMGUI_HELPER_HPP
+
+#ifdef THREEPP_IMGUI_NO_DEPRECATION
+#define THREEPP_IMGUI_DEPRECATED(message)
+#else
+#define THREEPP_IMGUI_DEPRECATED(message) [[deprecated(message)]]
+#endif
+
+// The classes here are built on each other: what they use of each other is no use of
+// the user's to warn about.
+#if defined(_MSC_VER)
+#define THREEPP_IMGUI_QUIET_BEGIN __pragma(warning(push)) __pragma(warning(disable : 4996))
+#define THREEPP_IMGUI_QUIET_END __pragma(warning(pop))
+#else
+#define THREEPP_IMGUI_QUIET_BEGIN _Pragma("GCC diagnostic push") _Pragma("GCC diagnostic ignored \"-Wdeprecated-declarations\"")
+#define THREEPP_IMGUI_QUIET_END _Pragma("GCC diagnostic pop")
+#endif
 
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
@@ -16,7 +38,7 @@
 #include <threepp/canvas/Canvas.hpp>
 #include <threepp/renderers/Renderer.hpp>
 
-class ImguiContext {
+class THREEPP_IMGUI_DEPRECATED("Dear ImGui helpers are deprecated: use threepp::ui (threepp/ui/ui.hpp)") ImguiContext {
 
 public:
     explicit ImguiContext(void* window, bool useOpenGL = true) {
@@ -218,7 +240,8 @@ private:
 #endif
 };
 
-class ImguiFunctionalContext: public ImguiContext {
+THREEPP_IMGUI_QUIET_BEGIN
+class THREEPP_IMGUI_DEPRECATED("Dear ImGui helpers are deprecated: use threepp::ui (threepp/ui/ui.hpp)") ImguiFunctionalContext: public ImguiContext {
 
 public:
     explicit ImguiFunctionalContext(void* window, std::function<void()> f)
@@ -241,5 +264,6 @@ protected:
 private:
     std::function<void()> f_;
 };
+THREEPP_IMGUI_QUIET_END
 
 #endif//THREEPP_IMGUI_HELPER_HPP

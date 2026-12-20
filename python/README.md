@@ -345,10 +345,10 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   on both renderers. Also HTML (`ui.load`), tags that follow an object (`ui.anchor`) and panels that
   stand in the scene (`tp.ui.Surface`). The guide is
   [doc/ui.md](https://github.com/markaren/threepp/blob/master/doc/ui.md).
-- **Dear ImGui**: `ImguiContext` + the `threepp.imgui` submodule — Dear ImGui
+- **Dear ImGui** (deprecated): `ImguiContext` + the `threepp.imgui` submodule — Dear ImGui
   immediate-mode widgets (window/text/button/slider/checkbox/color/combo/…), for
   code written for ImGui. Works on **both** the GL and Vulkan renderers (`tp.HAS_IMGUI`).
-  The examples use `tp.ui`.
+  Making an `ImguiContext` warns (`DeprecationWarning`); it goes in a later release. Use `tp.ui`.
 - **3D Gaussian Splatting**: `SplatLoader.load_ply()` reads the `.ply` files
   3DGS optimisers emit (any SH degree, header-driven), `SogLoader` reads
   PlayCanvas SOG scans, and `SplatCloud` puts the result in the scene graph like
@@ -702,9 +702,10 @@ canvas keeps a hidden window and renders into its own images the same way.
 Set `THREEPP_GLFW_PLATFORM=null` to force the window-system-free path on any
 OS (useful for reproducing the cloud setup locally).
 
-## In-window UI (Dear ImGui)
+## In-window UI (Dear ImGui, deprecated)
 
-threepp integrates Dear ImGui; the binding exposes it as `ImguiContext` plus the
+Deprecated in favour of `tp.ui`, and removed in a later release; making an `ImguiContext` raises a
+`DeprecationWarning`. threepp integrates Dear ImGui; the binding exposes it as `ImguiContext` plus the
 `threepp.imgui` submodule of immediate-mode widgets. Issue widgets each frame
 inside a draw callback, and call `ui.render(draw)` in the animate loop after
 `renderer.render(...)`:

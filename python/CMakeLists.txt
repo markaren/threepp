@@ -189,7 +189,8 @@ if (EXISTS ${IMGUI_DIR}/imgui.cpp)
             target_link_libraries(threepp_py PRIVATE Vulkan::Vulkan)
         endif ()
     endif ()
-    target_compile_definitions(threepp_py PRIVATE THREEPP_PY_HAS_IMGUI)
+    # tp.ImguiContext warns at run time; the C++ deprecation is not the binding's to hear.
+    target_compile_definitions(threepp_py PRIVATE THREEPP_PY_HAS_IMGUI THREEPP_IMGUI_NO_DEPRECATION)
     message(STATUS "threepp_py: Dear ImGui UI enabled")
 endif ()
 

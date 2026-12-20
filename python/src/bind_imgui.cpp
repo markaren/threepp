@@ -82,8 +82,15 @@ namespace threepp_py {
     void init_imgui(py::module_& m) {
         m.attr("HAS_IMGUI") = true;
 
-        py::class_<PyImgui>(m, "ImguiContext")
+        py::class_<PyImgui>(m, "ImguiContext", "Dear ImGui on the canvas. Deprecated: tp.ui draws panels on either renderer without it.")
                 .def(py::init([](Canvas& canvas, const py::object& renderer) -> std::unique_ptr<PyImgui> {
+                    // Where the script makes it, as a DeprecationWarning shows by default in __main__.
+                    if (PyErr_WarnEx(PyExc_DeprecationWarning,
+                                     "tp.ImguiContext and tp.imgui are deprecated and go in a later release: "
+                                     "tp.ui draws panels on either renderer (tp.ui.Document, tp.ui.Panel, tp.ui.RendererSettings).",
+                                     1) < 0) {
+                        throw py::error_already_set();
+                    }
                     // A renderer is required on every backend so the same construction
                     // call is portable. The Vulkan backend needs it to attach the ImGui
                     // overlay; we require it on GL too rather than offer a GL-only
