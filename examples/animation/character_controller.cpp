@@ -8,6 +8,7 @@
 #include "threepp/extras/character/CharacterController.hpp"
 #include "threepp/extras/character/HumanoidAnimator.hpp"
 #include "threepp/extras/character/HumanoidModel.hpp"
+#include "threepp/input/KeyFromName.hpp"
 #include "threepp/threepp.hpp"
 #ifdef THREEPP_WITH_VULKAN
 #include "threepp/renderers/VulkanRenderer.hpp"
@@ -15,8 +16,19 @@
 
 #include <cmath>
 #include <iostream>
+#include <utility>
 
 using namespace threepp;
+
+namespace {
+
+    constexpr std::pair<Key, const char*> kGestures[] = {
+            {Key::NUM_1, "wave"}, {Key::NUM_2, "point"}, {Key::NUM_3, "beckon"}, {Key::NUM_4, "thumbs up"}, {Key::NUM_5, "clap"},
+            {Key::NUM_6, "cheer"}, {Key::NUM_7, "shrug"}, {Key::NUM_8, "bow"}, {Key::NUM_9, "salute"}, {Key::NUM_0, "dance"},
+            {Key::T, "talk"}, {Key::H, "hands on hips"}, {Key::X, "cross arms"}, {Key::Q, "think"}, {Key::K, "kneel"},
+            {Key::P, "pick up"}, {Key::Y, "stretch"}, {Key::N, "nod"}, {Key::M, "shake head"}};
+
+}// namespace
 
 int main() {
 
@@ -77,17 +89,31 @@ int main() {
         camera.updateProjectionMatrix();
         renderer->setSize(size);
     });
+    auto facing = CharacterController::Facing::Movement;
+    bool toBench = false;// on its way there to sit down
     canvas.onKeyPressed([&](KeyEvent e) {
         if (e.key == Key::F) {// face the view, and step sideways, or turn to where it walks
-            auto& facing = controller.settings.facing;
             facing = facing == CharacterController::Facing::View ? CharacterController::Facing::Movement
                                                                  : CharacterController::Facing::View;
         }
         if (e.key == Key::R) controller.teleport({0.f, 0.f, 0.f});
+        if (e.key == Key::B) {
+            toBench = animator->playing() != "sit" && !toBench;
+            animator->stop();
+        }
+        for (const auto& [key, name] : kGestures) {
+            if (e.key != key) continue;
+            // the same key ends the ones that go on
+            if (animator->playing() == name) animator->stop();
+            else animator->play(*HumanoidGesture::named(name));
+        }
     });
 
     std::cout << "WASD walk, SHIFT run, SPACE jump, C crouch, F strafe mode, R back to the start\n"
-                 "Drag to look around, scroll to zoom\n";
+                 "Drag to look around, scroll to zoom\n"
+                 "B sit on the bench";
+    for (const auto& [key, name] : kGestures) std::cout << ", " << keyName(key) << " " << name;
+    std::cout << "\n";
 
     const auto held = [&](Key key) { return canvas.isKeyDown(key) ? 1.f : 0.f; };
 
@@ -106,6 +132,26 @@ int main() {
         input.jump = canvas.isKeyDown(Key::SPACE);
         input.crouch = canvas.isKeyDown(Key::C);
         input.viewYaw = std::atan2(view.x, view.z);
+        controller.settings.facing = facing;
+
+        if (input.forward != 0.f || input.strafe != 0.f || input.jump) toBench = false;
+        if (toBench) {
+            // Walk there, turn round over the last step, and sit down.
+            const Vector3 way = kBenchPlace - controller.position();
+            const float far = std::hypot(way.x, way.z);
+            const float turn = std::abs(std::remainder(controller.yaw() - kBenchYaw, math::TWO_PI));
+            if (far < 0.04f && turn < 0.05f) {
+                toBench = false;
+                animator->play(HumanoidGesture::sit());
+            } else {
+                if (far < 0.7f) controller.settings.facing = CharacterController::Facing::View;
+                input.viewYaw = kBenchYaw;
+                const float pace = std::min(1.f, 2.2f * far) / std::max(far, 1e-3f);
+                input.forward = pace * (way.x * std::sin(kBenchYaw) + way.z * std::cos(kBenchYaw));
+                input.strafe = pace * (way.x * std::cos(kBenchYaw) - way.z * std::sin(kBenchYaw));
+                input.run = false;
+            }
+        }
 
         controller.update(dt, input);
         controller.place(*model);

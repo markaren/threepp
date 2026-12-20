@@ -16,6 +16,7 @@
 #ifndef THREEPP_HUMANOIDANIMATOR_HPP
 #define THREEPP_HUMANOIDANIMATOR_HPP
 
+#include "threepp/extras/character/HumanoidGesture.hpp"
 #include "threepp/extras/character/HumanoidRig.hpp"
 #include "threepp/math/Vector3.hpp"
 
@@ -74,6 +75,13 @@ namespace threepp {
 
         // The head, and a little of the chest, turn to a point in world space.
         void lookAt(const std::optional<Vector3>& target);
+
+        // Blends a gesture over whatever the body does, in place of the one before it.
+        void play(HumanoidGesture gesture);
+        // Ends it.
+        void stop();
+        // Its name; empty once it ends or is let go.
+        [[nodiscard]] const std::string& playing() const;
 
         // Called when a foot comes down; `strength` is 0 to 1.
         void onFootstep(std::function<void(bool left, const Vector3& position, float strength)> callback);

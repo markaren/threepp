@@ -6,6 +6,7 @@
 
 #include "threepp/extras/character/CharacterController.hpp"
 #include "threepp/extras/character/HumanoidAnimator.hpp"
+#include "threepp/extras/character/HumanoidGesture.hpp"
 #include "threepp/extras/character/HumanoidModel.hpp"
 #include "threepp/extras/character/HumanoidRig.hpp"
 
@@ -18,6 +19,7 @@
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/scenes/Scene.hpp"
 
+#include <array>
 #include <cmath>
 #include <random>
 #include <utility>
@@ -386,6 +388,123 @@ TEST_CASE("running, the trunk leans into it") {
             if (i > 30) left += lean(bend).second / 59.f;
         }
         CHECK(left > 5.f);
+    }
+}
+
+TEST_CASE("gestures go there and back as an arm does") {
+
+    const auto level = floorOnly();
+    CHECK(HumanoidGesture::names().size() == 20);
+    CHECK_FALSE(HumanoidGesture::named("fly"));
+
+    const auto idle = [&] {
+        Walker w(*level);
+        w.run(1.f, {});
+        return std::array{worldOf(*w.animator, HumanoidRig::HandL), worldOf(*w.animator, HumanoidRig::HandR)};
+    }();
+    for (const auto& name : HumanoidGesture::names()) {
+        Walker w(*level);
+        w.run(0.2f, {});
+        const auto gesture = HumanoidGesture::named(name);
+        REQUIRE(gesture);
+        CHECK(gesture->name == name);
+        w.animator->play(*gesture);
+        CHECK(w.animator->playing() == name);
+
+        Vector3 before[2][2];
+        float fastest = 0.f, moved = 0.f, under = 0.f;
+        bool finite = true;
+        const int frames = static_cast<int>((gesture->length > 0.f ? gesture->length + 0.3f : 4.f) / dt);
+        for (int i = 0; i < frames; ++i) {
+            if (gesture->length == 0.f && i == static_cast<int>(2.6f / dt)) w.animator->stop();
+            w.step({});
+            for (const int side : {0, 1}) {
+                const int o = side * (HumanoidRig::ClavicleR - HumanoidRig::ClavicleL);
+                const auto at = [&](HumanoidRig::Joint j) { return worldOf(*w.animator, static_cast<HumanoidRig::Joint>(j + o)); };
+                const Vector3 shoulder = at(HumanoidRig::UpperArmL), elbow = at(HumanoidRig::LowerArmL), hand = at(HumanoidRig::HandL);
+                finite = finite && std::isfinite(hand.x + hand.y + hand.z);
+                if (i > 1) fastest = std::max(fastest, (hand - before[0][side] * 2.f + before[1][side]).length() / (dt * dt));
+                before[1][side] = before[0][side];
+                before[0][side] = hand;
+                moved = std::max(moved, hand.distanceTo(idle[side]));
+                // The hand leads: the forearm does not hang from an elbow that is up already.
+                if (elbow.y > shoulder.y - 0.10f && hand.y < elbow.y - 0.06f) under += dt;
+            }
+        }
+        INFO(name << ": moves the hands " << moved << " m, at most " << fastest << " m/s2, forearm under a raised elbow for " << under << " s");
+        CHECK(finite);
+        CHECK(fastest < 200.f);
+        if (name != "pick up") CHECK(under < 0.06f);// bent down, the arms hang
+        if (name != "nod" && name != "shake head") CHECK(moved > 0.15f);
+        // over, and as before
+        CHECK(w.animator->playing().empty());
+        w.run(0.6f, {});
+        CHECK(worldOf(*w.animator, HumanoidRig::HandL).distanceTo(idle[0]) < 0.03f);
+        CHECK(worldOf(*w.animator, HumanoidRig::HandR).distanceTo(idle[1]) < 0.03f);
+    }
+}
+
+TEST_CASE("gestures reach what they are about") {
+
+    const auto level = floorOnly();
+    {// the palms meet, and the hands do not pass through each other
+        Walker w(*level);
+        w.animator->play(HumanoidGesture::clap());
+        float closest = 1.f, widest = 0.f;
+        w.run(0.5f, {});
+        w.run(1.2f, {}, [&] {
+            const float gap = worldOf(*w.animator, HumanoidRig::HandL).distanceTo(worldOf(*w.animator, HumanoidRig::HandR));
+            closest = std::min(closest, gap);
+            widest = std::max(widest, gap);
+        });
+        CHECK(closest > 0.045f);
+        CHECK(closest < 0.075f);
+        CHECK(widest > 0.18f);
+    }
+    for (const Vector3 target : {Vector3(3.f, 0.3f, 2.f), Vector3(-2.f, 3.f, 1.f), Vector3(-0.5f, 1.4f, 5.f)}) {// the arm points at it
+        Walker w(*level);
+        w.animator->play(HumanoidGesture::point(target));
+        w.run(1.f, {});
+        const bool left = target.x > 1.f;
+        const Vector3 shoulder = worldOf(*w.animator, left ? HumanoidRig::UpperArmL : HumanoidRig::UpperArmR);
+        const Vector3 hand = worldOf(*w.animator, left ? HumanoidRig::HandL : HumanoidRig::HandR);
+        Vector3 arm = hand - shoulder, way = target - shoulder;
+        CHECK(arm.angleTo(way) * math::RAD2DEG < 3.f);
+        CHECK(arm.length() > 0.5f);
+    }
+    for (const float seat : {0.40f, 0.52f}) {// it sits on the bench there is, and gets up to walk
+        const auto room = floorOnly();
+        box(*room, 0.f, 0.f, -0.52f, 1.5f, seat, 0.45f);
+        Walker w(*room);
+        const auto hips = [&] { return worldOf(*w.animator, HumanoidRig::ThighL); };
+        const float standing = hips().y;
+        w.animator->play(HumanoidGesture::sit());
+        w.run(1.6f, {});
+        INFO("seat " << seat << ", hips at " << hips().y << ", " << hips().z);
+        CHECK_THAT(hips().y - seat, WithinAbs(0.116f, 0.02f));
+        CHECK(hips().z < -0.35f);
+        for (const bool left : {true, false}) CHECK_THAT(w.animator->foot(left).position.y, WithinAbs(0.f, 1e-3f));
+        w.run(1.f, forward());
+        CHECK(w.animator->playing().empty());
+        CHECK(hips().y > standing - 0.08f);
+    }
+    {// one that leaves the legs alone goes on at a run
+        Walker w(*level, {0.f, 0.f, -10.f}), other(*level, {0.f, 0.f, -10.f});
+        w.run(1.f, forward(true));
+        other.run(1.f, forward(true));
+        w.animator->play(HumanoidGesture::wave());
+        for (int i = 0; i < 90; ++i) {
+            w.step(forward(true));
+            other.step(forward(true));
+            CHECK(w.animator->foot(true).position.distanceTo(other.animator->foot(true).position) < 1e-5f);
+        }
+        CHECK(w.animator->playing() == "wave");
+        CHECK(worldOf(*w.animator, HumanoidRig::HandR).y > worldOf(*w.animator, HumanoidRig::UpperArmR).y + 0.1f);
+        // and a new one takes its place
+        w.animator->play(HumanoidGesture::crossArms());
+        CHECK(w.animator->playing() == "cross arms");
+        w.animator->reset(w.controller.motion());
+        CHECK(w.animator->playing().empty());
     }
 }
 

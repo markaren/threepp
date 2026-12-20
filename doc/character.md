@@ -60,6 +60,42 @@ It drives any skeleton `HumanoidRig` recognises by its bone names: game-engine n
 Mixamo's (`mixamorig:LeftArm`). The pose its skin was bound in has to be a T or A pose; which way
 it faces does not matter.
 
+## Gestures
+
+```cpp
+animator->play(HumanoidGesture::wave());
+animator->play(HumanoidGesture::point(door->position));
+animator->play(*HumanoidGesture::named("cross arms"));
+animator->stop();
+```
+
+| once, then over | until `stop()` |
+| --- | --- |
+| wave, point, beckon, thumbs up, salute, clap, cheer, shrug, nod, shake head, bow\*, stretch\*, pick up\* | think, cross arms, hands on hips, talk, dance\*, kneel\*, sit\* |
+
+A gesture blends over whatever the body does, so he waves while he runs. The ones marked \* need the hips
+or the feet, and end when the body moves off. `sit()` takes the height of the seat, or looks for one behind
+the feet with the animator's ground probe. `playing()` is the name of the one under way.
+
+They are computed like the steps. A `HumanoidGesture` is a function of time that says where the wrists are,
+which way the fingers and the palms point, and how the trunk, the head, the hips and the feet differ from
+what they do anyway; the limbs are solved to fit. Places are given from the shoulders, the head, the hips or
+the thighs, or in the scene, and follow the size of the model. Your own:
+
+```cpp
+HumanoidGesture halt;
+halt.name = "halt";
+halt.length = 1.5f;                          // 0: until stop()
+halt.pose = [](const HumanoidGesture::Moment&) {
+    HumanoidGesture::Pose p;
+    auto& hand = p.right.emplace(HumanoidGesture::Hand::arm({0.1f, 0.f, 1.f}, {0.f, 0.f, 1.f}));
+    hand.fingers.set(0.f, 1.f, 0.2f);
+    hand.palm.set(0.f, 0.f, 1.f);
+    return p;
+};
+animator->play(halt);
+```
+
 ## The controller
 
 `CharacterController` moves an upright capsule through the meshes it was given. It walks up steps of

@@ -73,6 +73,10 @@ inline std::shared_ptr<threepp::Group> createCharacterCourse() {
     box(stone, 8.f, 0.f, 6.5f, 2.f, 0.50f, 1.2f);
     box(stone, 8.f, 0.f, 8.5f, 2.f, 0.78f, 1.2f);
 
+    // A bench, for kBenchPlace below.
+    box(wood, 2.6f, 0.40f, 0.3f, 0.45f, 0.06f, 1.7f);
+    for (const float z : {-0.35f, 0.95f}) box(dark, 2.6f, 0.f, z, 0.36f, 0.40f, 0.08f);
+
     // A tunnel that has to be crouched through.
     box(wood, 6.35f, 0.f, -5.f, 0.2f, 1.5f, 4.f);
     box(wood, 8.15f, 0.f, -5.f, 0.2f, 1.5f, 4.f);
@@ -90,5 +94,9 @@ inline std::shared_ptr<threepp::Group> createCharacterCourse() {
     }
     return course;
 }
+
+// Where to stand, and which way to face, to sit down on the bench.
+inline const threepp::Vector3 kBenchPlace{2.08f, 0.f, 0.3f};
+inline constexpr float kBenchYaw = -threepp::math::PI / 2;
 
 #endif//THREEPP_EXAMPLE_CHARACTER_COURSE_HPP
