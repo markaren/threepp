@@ -15428,11 +15428,11 @@ class TransformBatch:
         """
     def __len__(self) -> int:
         ...
-    def get(self, out: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> None:
+    def get(self, out: numpy.typing.NDArray[numpy.float64]) -> None:
         """
         Fill out ((len(batch), 7) float64, C order) with each object's LOCAL [px, py, pz, qx, qy, qz, qw]: the rows set() takes. Releases the GIL while it reads.
         """
-    def get_world(self, out: typing.Annotated[numpy.typing.ArrayLike, numpy.float64]) -> None:
+    def get_world(self, out: numpy.typing.NDArray[numpy.float64]) -> None:
         """
         Fill out ((len(batch), 7) float64, C order) with each object's WORLD position and rotation, decomposed from its matrix_world as it stands (update the roots' matrix_world first). Releases the GIL while it reads.
         """
