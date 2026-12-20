@@ -16214,7 +16214,7 @@ class VulkanRenderer:
     @property
     def fog_march_steps(self) -> int:
         """
-        Shadow-traced steps of the sun's volumetric fog march (the shafts through height fog), one ray each per pixel: 1 to 64, default 16.
+        The most shadow-traced steps a pixel takes in the sun's volumetric fog march (the shafts through height fog), one ray each: 1 to 64, default 12. They stand where the haze is, and a pixel with little haze before it takes fewer.
         """
     @fog_march_steps.setter
     def fog_march_steps(self, arg1: typing.SupportsInt | typing.SupportsIndex) -> None:

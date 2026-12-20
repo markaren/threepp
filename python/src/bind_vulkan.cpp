@@ -2337,8 +2337,9 @@ namespace threepp_py {
                 .def_property("fog_march_steps",
                               [](PyVulkanRenderer& r) { return r.native().fogMarchSteps(); },
                               [](PyVulkanRenderer& r, unsigned int v) { r.native().setFogMarchSteps(v); },
-                              "Shadow-traced steps of the sun's volumetric fog march (the shafts through "
-                              "height fog), one ray each per pixel: 1 to 64, default 16.")
+                              "The most shadow-traced steps a pixel takes in the sun's volumetric fog march "
+                              "(the shafts through height fog), one ray each: 1 to 64, default 12. They stand "
+                              "where the haze is, and a pixel with little haze before it takes fewer.")
                 .def_property("fog_march_half_res",
                               [](PyVulkanRenderer& r) { return r.native().fogMarchHalfRes(); },
                               [](PyVulkanRenderer& r, bool v) { r.native().setFogMarchHalfRes(v); },

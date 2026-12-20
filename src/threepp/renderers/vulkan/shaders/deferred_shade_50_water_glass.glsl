@@ -972,7 +972,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     // both vanished from the mirror (rg_ab outdoor).
     //
     // Two terms of the opaque block are left out on purpose. The sun's
-    // in-scatter march (volumetricDirScatter) is 16 shadow rays a pixel, and an
+    // in-scatter march (volumetricDirScatter) is up to 12 shadow rays a pixel, and an
     // ocean is most of a frame. The ParticleField media have their own leg
     // below (pdEmissiveLeg); applyParticleFog here would count them twice.
     //

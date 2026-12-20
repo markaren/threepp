@@ -440,7 +440,7 @@ namespace threepp {
         // The ray-budget knobs that are on pick the shade permutation that
         // compiles their code; at their defaults the kernel has none of it.
         shadeParams.rayBudget = (countRays_ ? kRayBudgetCount : 0u) |
-                                (fogMarchSteps_ != 16u || fogMarchRtRange_ > 0.f ? kRayBudgetFog : 0u) |
+                                (fogMarchSteps_ != kFogMarchSteps || fogMarchRtRange_ > 0.f ? kRayBudgetFog : 0u) |
                                 (shadeParams.fogHalf ? kRayBudgetFogHalf : 0u) |
                                 (sunSoftDistance_ > 0.f ? kRayBudgetSoftSun : 0u);
         // DLSS Ray Reconstruction denoises this frame (the primary view only,

@@ -154,10 +154,12 @@
 // and the kernel is the one these features were added to. The shade is at the
 // register cap, where code it never runs still costs spills.
 #define kRayBudgetCount   1u// setCountRays: rayCountSlot's atomics
-#define kRayBudgetFog     2u// setFogMarchSteps != 16 or setFogMarchRtRange > 0: the UBO-driven march and its tail
+#define kRayBudgetFog     2u// setFogMarchSteps != kFogMarchSteps or setFogMarchRtRange > 0: the UBO-driven march and its tail
 #define kRayBudgetFogHalf 4u// the half-res march this frame (pc.flags bit 30): fogDirPrimary's taps
 #define kRayBudgetSoftSun 8u// setSunSoftDistance > 0: sunShadowVis's coarse probe
 #define kRayBudgetAll     15u
+// setFogMarchSteps' default: the most shadow-traced steps of the sun's fog march.
+#define kFogMarchSteps    12u
 
 // Packed vertex data — BlasRecord::packedMask. Static geometry narrows its
 // attribute and index buffers when its BLAS is built, and this word says

@@ -930,7 +930,7 @@ float lampShadowVis(vec3 origin, vec3 dir, float tMax, bool cheapHit) {
 // FOG-ONLY shadow ray (setFogShadowOpaqueCutouts, pc.flags bit 29): the same
 // ray with every candidate taken as a blocker, so an alpha-tested crown is an
 // opaque blob to the volumetric march. The march is low-frequency and
-// jittered over 16 steps, so the cards' holes buy it nothing a gap between
+// jittered over its steps, so the cards' holes buy it nothing a gap between
 // crowns does not already give, while each hole costs the full material read,
 // UV fetch and texture sample above, for every step of every pixel that
 // looks through foliage. One traversal, no shader round trips: the hardware

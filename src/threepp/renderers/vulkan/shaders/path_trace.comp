@@ -1187,7 +1187,7 @@ vec3 ambientRadiance(vec3 d) {
 // optical depth): ∫ σ_s(t) T(t) Σ sun · phase · visibility dt, estimated
 // with one distance drawn in proportion to σ(t) T(t), so the estimate is
 // (1 − T(tEnd)) · albedo · Σ sun · phase · visibility there. The deferred
-// shade marches the same integral in 16 steps a pixel; here every sample
+// shade marches the same integral in a few steps a pixel; here every sample
 // draws its own point and shadow ray, so the shafts between trunks and
 // through the crowns converge to their exact shape. The sun reaches the
 // point unattenuated by the air, as in the deferred march.

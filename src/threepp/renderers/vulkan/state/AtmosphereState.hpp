@@ -88,7 +88,7 @@ namespace threepp::vulkan::impl {
         float heightFogTopNoiseScale_ = 150.0f;
         float heightFogTopNoiseSpeed_ = 4.0f;
 
-        uint32_t fogMarchSteps_   = 16u;
+        uint32_t fogMarchSteps_   = kFogMarchSteps;
         float    fogMarchRtRange_ = 0.f;
         // setFogMarchHalfRes: fog_march.comp at half res.
         bool     fogMarchHalfRes_ = false;

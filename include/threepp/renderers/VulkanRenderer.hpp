@@ -1111,10 +1111,11 @@ namespace threepp {
         // smooths the coarser penumbra. Nearer penumbrae are refined as before.
         void setSunSoftDistance(float metres);
         [[nodiscard]] float sunSoftDistance() const;
-        // The sun's volumetric fog march (shafts through height fog): its
-        // number of shadow-traced steps (1 to 64, default 16) and the range
-        // (metres from the eye, 0 = the whole leg, the default) they cover.
-        // With a range, the steps sit within it, where the shafts between
+        // The sun's volumetric fog march (shafts through height fog): the most
+        // shadow-traced steps a pixel takes (1 to 64, default 12) and the range
+        // (metres from the eye, 0 = the whole leg, the default) they cover. The
+        // steps stand where the haze is, and a pixel with little haze before it
+        // takes fewer. With a range, the steps sit within it, where the shafts between
         // near trunks are, and 8 untraced steps take the rest of the leg,
         // lit through the shadow maps where they cover it, else unshadowed.
         void setFogMarchSteps(unsigned int steps);
@@ -2437,7 +2438,7 @@ namespace threepp {
         [[nodiscard]] bool unlitFogScatter() const;
 
         // The volumetric sun march (shafts, aerial glow) traces a shadow ray at
-        // each of its 16 steps. ON by default, a fog shadow ray commits on its
+        // each of its steps. ON by default, a fog shadow ray commits on its
         // first hit, so an alpha-tested crown is an opaque blob to the fog; gaps
         // between crowns still make the shafts, and surface shadows keep their
         // exact leaf shapes (80 card spruces in fog: 23.8 -> 11.8 ms per frame).

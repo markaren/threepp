@@ -1226,7 +1226,7 @@ vec3 volumetricSpotScatter(vec3 ro, vec3 rd, float tMax, ivec2 px) {
 
 // How far volumetricDirScatter marches a leg of length tMax from ro along rd:
 // to its end, or to the nearest of two limits past which nothing is left to
-// gather, so a sky pixel's huge tMax doesn't spend its 16 steps there:
+// gather, so a sky pixel's huge tMax doesn't spend its steps there:
 //  * the air's optical-depth horizon (~6/σ ⇒ e^-6 ≈ 0.25% left). σ at the ray
 //    origin (camera height, small floor) is the near-end density that
 //    dominates the leg;
@@ -1293,7 +1293,7 @@ vec3 volumetricDirScatter(vec3 ro, vec3 rd, float tMax, ivec2 px, float dustAt, 
     // March the whole ray from the camera. The first sample sits at jitter·dt > 0
     // (never exactly at ro), so no epsilon is needed; heightFogOpticalDepth(ro,ro)
     // is 0 (T=1) anyway.
-    const float tStart = 0.0;
+    float tStart = 0.0;
     // The per-step `trCam` break below is the exact cutoff; airMarchLength only
     // sizes dt.
     const float tEnd = airMarchLength(ro, rd, tMax);
@@ -1311,20 +1311,21 @@ vec3 volumetricDirScatter(vec3 ro, vec3 rd, float tMax, ivec2 px, float dustAt, 
     vec3 trWater = vec3(1.0);
     if (murkLive() && ro.y < fog.waterSurfaceY) {
         if (rd.y <= 1e-6) return vec3(0.0);
-        trWater = exp(-fog.murkSigma * (fog.waterSurfaceY - ro.y) / rd.y);
-        if (max(max(trWater.r, trWater.g), trWater.b) < 0.003) return vec3(0.0);
+        tStart  = (fog.waterSurfaceY - ro.y) / rd.y;// no air before it
+        trWater = exp(-fog.murkSigma * tStart);
+        if (tStart >= tEnd || max(max(trWater.r, trWater.g), trWater.b) < 0.003) return vec3(0.0);
     }
 
     // Ray budget (setFogMarchSteps / setFogMarchRtRange; the lights UBO's
-    // tail): STEPS traced steps over the first fogMarchRtRange metres (0 = the
-    // whole leg, as before), then TAIL_STEPS untraced ones over the rest, lit
+    // tail): MAX_STEPS traced steps at most over the first fogMarchRtRange metres
+    // (0 = the whole leg), then TAIL_STEPS untraced ones over the rest, lit
     // through the shadow maps where they cover the step and else unshadowed.
     // The near steps then sit metres apart, where the shafts between trunks
     // are; the far haze keeps its brightness but not its per-step shadows.
-    // Without kRayBudgetFog (both knobs at their defaults) this is the fixed
-    // 16-step march over the whole leg, at compile time.
+    // Without kRayBudgetFog (both knobs at their defaults) the march has
+    // kFogMarchSteps at most and covers the whole leg, at compile time.
     const bool  budget = (kRayBudget & kRayBudgetFog) != 0u;
-    const int   STEPS  = budget ? int(clamp(lights.fogMarchSteps, 1u, 64u)) : 16;
+    const int   MAX_STEPS = budget ? int(clamp(lights.fogMarchSteps, 1u, 64u)) : int(kFogMarchSteps);
     const float tRt    = budget && lights.fogMarchRtRange > 0.0 ? min(tEnd, tStart + lights.fogMarchRtRange) : tEnd;
     const int   TAIL_STEPS = budget && tRt < tEnd ? 8 : 0;
 #ifdef FOG_MARCH_HISTORY
@@ -1336,6 +1337,42 @@ vec3 volumetricDirScatter(vec3 ro, vec3 rd, float tMax, ivec2 px, float dustAt, 
     uint        seed   = pcgHash(uint(px.x) * 7919u + pcgHash(uint(px.y) * 104729u + pc.frame * 6271u));
     const float jitter = rnd(seed);
 #endif
+
+    // The phase depends on the ray alone: once per light, not once per step.
+    float phase[8];// lights.dirLights
+    float phaseMax = 0.0;
+    for (uint i = 0u; i < lights.dirCount; ++i) {
+        phase[i] = hgPhase(dot(normalize(lights.dirLights[i].direction), rd), hgG);// forward glow toward the sun
+        phaseMax = max(phaseMax, phase[i]);
+    }
+
+    // WHERE the traced steps stand. What a step can add is its density times the
+    // transmittance back to the camera, w(t). Spread evenly over a sky leg (six
+    // optical depths), half the rays stood where that is under 5 %. They are spread
+    // evenly over the integral of w instead, w taken as the exponential through its
+    // values at the stretch's two ends (exact along level air), so each step stands
+    // for about as much light as the next. With u in [0, 1] even and T = tRt - tStart:
+    //     t = tStart - T ln(1 - u K) / lam,   K = 1 - exp(-lam),   lam = ln(w(start) / w(end)),
+    // and the step weighs 1/pdf = T K / (lam (1 - u K)): the estimate stays unbiased
+    // wherever the exponential is off. lam is capped at the six optical depths of
+    // the march's end, either way (a camera over a ground mist looks into rising w).
+    const vec3  xRt    = ro + rd * tRt;
+    const float baseRt = heightFogBaseYAt(xRt);
+    const vec3  xStart = ro + rd * tStart;
+    const float tauRt  = heightFogLegOpticalDepth(ro, xRt, clouds.hfDensity, clouds.hfFalloff, baseRt,
+                                                  clouds.hfAir, fog.waterSurfaceY);
+    const float lam    = clamp((max(xRt.y - baseRt, 0.0) - max(xStart.y - heightFogBaseYAt(xStart), 0.0)) / H + tauRt, -6.0, 6.0);
+    const bool  even   = abs(lam) < 1e-3;// the limit of the formulas, which divide by lam
+    const float K      = 1.0 - exp(-lam);
+
+    // HOW MANY. Each step is a shadow ray, and what its ray can get wrong is the
+    // step's share of the leg's glow: the unshadowed in-scatter per unit of sun,
+    // (1 - T) times the phase. A wall 20 m off in clear air has next to none of it, a
+    // sky by the sun all there is. The count saturates with it: half at 0.02 (for
+    // scale, a sunlit grey surface is about 0.1), all of them toward a low sun
+    // through mist, one where the haze cannot be seen.
+    const float glow   = (1.0 - exp(-tauRt)) * phaseMax;
+    const int   STEPS  = clamp(int(ceil(float(max(MAX_STEPS, int(kFogMarchSteps))) * glow / (glow + 0.02))), 1, MAX_STEPS);
     const float dtRt   = (tRt - tStart) / float(STEPS);
     const float dtTail = (tEnd - tRt) / float(max(TAIL_STEPS, 1));
     const uint rayCatWas = rayCatSet(kRayCatFog);
@@ -1343,7 +1380,16 @@ vec3 volumetricDirScatter(vec3 ro, vec3 rd, float tMax, ivec2 px, float dustAt, 
     vec3 sum = vec3(0.0), sumTail = vec3(0.0);
     for (int s = 0; s < STEPS + TAIL_STEPS; ++s) {
         const bool  traced = !budget || s < STEPS;
-        const float t  = traced ? tStart + (float(s) + jitter) * dtRt : tRt + (float(s - STEPS) + jitter) * dtTail;
+        float t, w = 1.0;// w: the step's weight over an even one's
+        if (!traced) {
+            t = tRt + (float(s - STEPS) + jitter) * dtTail;
+        } else if (even) {
+            t = tStart + (float(s) + jitter) * dtRt;
+        } else {
+            const float q = 1.0 - K * (float(s) + jitter) / float(STEPS);
+            t = tStart - (tRt - tStart) * log(q) / lam;
+            w = K / (lam * q);
+        }
         const vec3  x = ro + rd * t;
         // Local height-fog σ (smooth analytic mean — the noise modulation is a
         // near-field froxel concern; the march wants the mean). Same profile as
@@ -1382,13 +1428,12 @@ vec3 volumetricDirScatter(vec3 ro, vec3 rd, float tMax, ivec2 px, float dustAt, 
                 vis = m >= 0.0 ? m : 1.0;
             }
             if (vis <= 0.0) continue;
-            const float phase = hgPhase(dot(L, rd), hgG);// forward glow toward the sun
-            stepSum += lights.dirLights[i].color * (phase * vis);
+            stepSum += lights.dirLights[i].color * (phase[i] * vis);
         }
         // σ_s = σ_t · albedo (albedo applied once below); cloud shadow overhead
         // dims the shafts exactly like the (now-deleted) froxel sun term did.
         const vec3 add = stepSum * (trCam * sigmaX * cloudShadowSample(x) * (t > dustAt ? dustTr : 1.0));
-        if (traced) sum += add;
+        if (traced) sum += add * w;
         else sumTail += add;
     }
     rayCatSet(rayCatWas);
