@@ -1094,6 +1094,8 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
         const bool murkColumn = murkLive() && fog.murkDensity >= kMurkIsWater;
         bool  bottomHit = false;// the probe met something that is not a wave crest
         gShoreThick     = 1.0e3;
+        float washDeep  = 1.0e3;// m: how deep the wash is here, where it is a thin sheet
+        float led       = 0.0;  // m: of the way to the bottom that is not through water
         vec3  uwOrigin  = vec3(0.0);
         vec3  dRef      = vec3(0.0);
         float dBot      = 0.0;
@@ -1245,24 +1247,45 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
         // deep water along every edge. There (and only on a miss over the
         // shallows) look back up the ray from a little way down it: what stands
         // between is the ground the water lies on.
+        if (maxVis > 0.0 && fog.shoreAddr != uvec2(0u)) {
+            // (in a thin sheet on a rock the ray may start inside the rock and come out at the sea floor far below: the
+            // wash knows how deep the water is there)
+            const OceanShoreWash ws = oceanShoreWashAt(packUint2x32(fog.shoreAddr), P.xz);
+            if (ws.share > 0.5 && ws.depth < 0.4) {
+                if (bottomHit && dBot * max(-dRef.y, 0.0) > ws.depth + 0.4) bottomHit = false;
+                washDeep = ws.depth;
+            }
+        }
         if (!bottomHit && maxVis > 0.0 && fog.shoreAddr != uvec2(0u)) {
             float wgt;
             const float d = oceanShoreDepthAt(packUint2x32(fog.shoreAddr), P.xz, wgt);
-            if (wgt > 0.0 && d < 0.4) {
+            float at;// (a face is as deep as the water before it: there the ground is told by what it keeps wet)
+            const bool ground = oceanShoreWetTops(packUint2x32(fog.shoreAddr), 0u, P.xz, at).x > 0.2 * kNoGround && at > 0.0;
+            if ((wgt > 0.0 && d < 0.4) || ground) {
                 const float back = 0.2;
                 rayQueryEXT rq;
-                rayQueryInitializeEXT(rq, topAS, gl_RayFlagsOpaqueEXT, kRayMaskAll,
+                // (past the water itself: the surface the rays see is coarser than the
+                // one drawn, and where it lay under the ground it was met first and
+                // ended the search: black slits along the edge)
+                rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoOpaqueEXT, kRayMaskAll,
                                       P + dRef * back, 0.0, -dRef, back + 0.02);
-                while (rayQueryProceedEXT(rq)) {}
-                if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT &&
-                    geoms[rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true)].foamAddress == 0ul) {
+                while (rayQueryProceedEXT(rq)) {
+                    if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
+                        geoms[rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false)].foamAddress == 0ul)
+                        rayQueryConfirmIntersectionEXT(rq);
+                }
+                if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
                     const float t = rayQueryGetIntersectionTEXT(rq, true);
-                    uwOrigin  = P + dRef * (back - t - 0.03);
+                    // (from well clear of the ground: started a few centimetres off it, the trace slipped by it too, and a
+                    // sheet's rim was a bright line, the light of a deep sea)
+                    led       = 0.22;
+                    uwOrigin  = P + dRef * (back - t - 0.03 - led);
                     dBot      = 0.03;
                     bottomHit = true;
                 }
             }
         }
+        gShoreThick = min(gShoreThick, washDeep);
         vec3 bottom = vec3(0.0);// what the refracted ray shows under the surface
         if (bottomHit) {
             // doShadows=false in both media: water is opaque-masked for occlusion
@@ -1275,11 +1298,17 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
             gWetSubmerged   = true;
             gTraceSkipWater = true;
             gTraceDeferMiss = true;
+            if (washDeep < 0.6 && doShadows && lights.dirCount > 0u) {
+                const vec3 L = normalize(lights.dirLights[0].direction);
+                gSunThrough  = dot(N, L) > 0.0 ? primarySunVis(0u, P, N, P + N * SHADOW_EPS, L, false) : 1.0;
+                if (dot(N, L) > 0.0) gWaterSunVis0 = gSunThrough;
+            }
             bottom = traceRadiance(uwOrigin, dRef, /*doShadows=*/false,
                                    maxLod, 0.12 * maxLod, seed,
                                    /*cheapHits=*/false,
                                    /*probeHitFill=*/false,
                                    /*envInt=*/1.0);// transmitted, not IBL
+            gSunThrough     = 1.0;
             gWetSubmerged   = false;
             gTraceSkipWater = false;
             gTraceDeferMiss = false;
@@ -1291,12 +1320,12 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
             // and meets nothing sees the column go on, not the sky under the
             // horizon: transmitColor holds that column's light here, whichever
             // the medium.
-            dBot    = max(dBot, gTraceHitT);
+            dBot    = max(dBot, gTraceHitT - led);
             bottom += gTraceMissTput * transmitColor;
             if (gTraceHitT < 0.0 && any(greaterThan(gTraceMissTput, vec3(0.0)))) bottomHit = false;
         }
         if (bottomHit) {
-            gShoreThick = dBot * max(-dRef.y, 0.0);
+            gShoreThick = min(dBot * max(-dRef.y, 0.0), washDeep);
             if (murkColumn) {
                 // murkSunCaustic on the hit's direct light is what the from-below
                 // primary gets too.
@@ -1451,19 +1480,22 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
         // under the foam, a third as thick in the gaps.
         float plumes = 1.0;
         if (kOceanCrestFoam != 0u && gWakeLace > 0.0) {
-            const vec2  qA = wP - gCrestDisp;
+            const vec2  qA = wP - gCrestDisp + gFoamShift;
             const float dA = length(P - gPrimaryOrigin);
             const float pxA = (cam.camAux.x > 0.5 ? 1.0 : dA) * 2.0 * cam.projInverse[1][1] / max(float(pc.height), 1.0);
             // 13 m across one tile: the plumes are larger than the lace on them
             const float lodA = log2(max(1.0, pxA / max(dot(Nmacro, V), 0.05) * 512.0 / 13.0));
             plumes = mix(0.33, 1.0, smoothstep(0.15, 0.85, textureLod(oceanCrestFoamPattern, qA / 13.0 + 0.37, lodA + 1.5).r));
         }
+        // (a sheet of water a few centimetres deep over rock holds few of them: it is clear)
+        plumes *= 1.0 - exp(-gShoreThick / 0.35);
         // (the cover's mean over the pixel, as a thickness, thinned by the plumes)
         transmitColor = mix(transmitColor, aerLit, 1.0 - pow(max(1.0 - gWakeDrawn.y, 1e-4), plumes));
     }
 
     if (!below) reflectColor += max(lobeAll - lobeW, 0.0) * mix(transmitColor, reflectOpen, F);// THE NEXT WAVE
-    vec3 col = mix(transmitColor, reflectColor, F);
+    // (the last of a sheet has no surface of its own left to shine: the wet ground under it goes on from there)
+    vec3 col = mix(transmitColor, reflectColor, F * smoothstep(0.0, 0.06, gShoreThick));
 
     // ── Sun/light specular GLINTS ─────────────────────────────────────────────
     // Sharp analytic GGX highlights of the scene lights across the FFT-perturbed
@@ -1587,7 +1619,8 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     // Broken off the beaches' surf wave itself, and the thin white rim where the
     // water runs out over the ground.
     float surfF = 0.0, surfFresh = 0.0;
-    vec2  surfDrift = vec2(0.0);
+    vec3  heap = vec3(0.0);// the roller's (oceanShoreHeap), where there is one
+    float rolls = 0.0;     // m: how thick it lies
     if (!below && geoms[instIdx].foamAddress > 1ul) {
         const uvec2 sa = WakeTable(geoms[instIdx].foamAddress).shoreDepth;
         if (sa != uvec2(0u)) {
@@ -1597,13 +1630,25 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
             if (wgt > 0.0) {
                 const vec3 clim = (kOceanClimate & 2u) != 0u ? oceanClimate(oceanClimateMap, qs).xyz : vec3(1.0);
                 const OceanSurfFoam sfm = oceanSurfFoam(packUint2x32(sa), qs, gShoreAmp * clim, dFar);
-                surfF     = sfm.cover;
-                surfFresh = sfm.fresh;
-                surfDrift = sfm.drift;
-                if (sfm.env > 0.0 && gShoreThick < 0.15) {
+                // (in the wash the white is its water's own, carried in the shore's windows: shore_wash.comp)
+                const OceanShoreWash ws = oceanShoreWashAt(packUint2x32(sa), wP);
+                const float sfs = 1.0 - ws.share;
+                // (at its very edge the surface lies in the ground, and no ray from it finds how deep the water is)
+                if (ws.share > 0.5) gShoreThick = min(gShoreThick, ws.depth);
+                rolls = ws.share * ws.roller * smoothstep(0.02, 0.07, ws.depth);
+                if (rolls > 0.012) heap = oceanShoreHeap(oceanShoreHeapAt(wP, ws), ws.u, oceanShoreWashClock(packUint2x32(sa)), 4);
+                surfF     = sfs * sfm.cover;
+                surfFresh = sfs * sfm.fresh;
+                // The lip of the run-up: white where the water's edge climbs
+                // (it stands as high as it has of late), torn, and left behind
+                // as it drains: an edge that only drains has next to none.
+                if (sfs * sfm.env > 0.0 && gShoreThick < 0.15) {
+                    float       nearW;
+                    const float film   = oceanShoreWetTops(packUint2x32(sa), 0u, wP, nearW).x;
+                    const float climbs = nearW > 0.0 ? 1.0 - smoothstep(0.02, 0.09, film - (P.y - fog.shoreRestY)) : 0.0;
                     const float edge = (0.035 + 0.06 * oceanSurfNoise(qs / 0.7 + 2.9)) * sfm.lip;
-                    const float rim  = sfm.env * (1.0 - smoothstep(0.4 * edge, edge, gShoreThick)) *
-                                       (0.55 + 0.4 * oceanSurfNoise(qs / 0.23));
+                    const float rim  = sfs * sfm.env * (1.0 - smoothstep(0.4 * edge, edge, gShoreThick)) *
+                                       mix(0.12, 1.0, climbs) * smoothstep(0.15, 0.75, oceanSurfNoise(qs / 0.23) + 0.35 * climbs);
                     surfF     = max(surfF, rim);
                     surfFresh = max(surfFresh, rim);
                 }
@@ -1618,9 +1663,9 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     // layers, lit as one: the sea's own whitecaps, and the wash, what the
     // vessels and the surf have left. Both open against a photograph of sea
     // foam (binding 92; rank-equalised, so foam of level F shows where
-    // photo > 1 - F) laid on the water's REST coordinates q, a pixel's
-    // position minus the displacement it was drawn with, so the foam rides
-    // and stretches with the water and never slides over it.
+    // photo > 1 - F) laid on the water's REST coordinates q, those of the
+    // parcel that lies at the pixel (gFoamShift), so the foam rides and
+    // stretches with the water and never slides over it.
     //
     // THE SAME FROM EVERY DISTANCE. What a pixel shows is the mean of what is
     // under it, and the foam's opacity is a curved function of its level and
@@ -1632,8 +1677,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     // Lit as foam is: a Lambertian reflector under water's own interface (F0 =
     // 0.02). From below it is a dull raft: foam seen from underneath.
     if (kOceanCrestFoam != 0u && pc.oceanFoamTileSize > 0.0 && geoms[instIdx].foamAddress != 0ul) {
-        // (the surf's foam has been carried on since it was laid: its photo with it)
-        const vec2  q        = wP - gCrestDisp - surfDrift;
+        const vec2  q        = wP - gCrestDisp + gFoamShift;
         const float distF    = length(P - gPrimaryOrigin);
         const float pixWorld = (cam.camAux.x > 0.5 ? 1.0 : distF) * 2.0 * cam.projInverse[1][1]
                              / max(float(pc.height), 1.0);// world m / pixel across the view
@@ -1788,7 +1832,11 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
         // Their covers add as covers do, so a whitecap running into a wash
         // joins it.
         const float both  = 1.0 - (1.0 - capCover) * (1.0 - washCover);
-        const float cover = both * (below ? 0.12 : 1.0);
+        // (it thins out with the last of the water, over the ground that shows there)
+        const float lap   = smoothstep(0.0, 0.015 + 0.06 * oceanSurfNoise(q / 0.12 + 4.1), gShoreThick);
+        // THE ROLLER covers what it lies on, with a ragged rim: where its domes stand high enough to hide the water.
+        const float heaped = rolls > 0.012 ? smoothstep(0.02, 0.07, rolls * (0.20 + heap.x)) : 0.0;
+        const float cover  = max(both * lap, heaped) * (below ? 0.12 : 1.0);
 #if CREST_FOAM_SCOUT == 2
         return vec3(cover);
 #endif
@@ -1816,7 +1864,9 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
         }
         if (cover > 1.0 / 512.0 || plume > 1.0 / 128.0) {
             const float capShare = cover > 1.0 / 512.0 ? capCover / max(capCover + washCover, 1e-4) : 1.0;
-            const float albedo   = mix(washAlbedo, 0.85, capShare);
+            // (light goes down into a heap's folds and comes back blue from the water in it)
+            const float fold     = smoothstep(0.22, 0.78, heap.x);
+            const vec3  albedo   = mix(vec3(mix(washAlbedo, 0.85, capShare)), mix(vec3(0.22, 0.38, 0.46), vec3(0.93), fold), heaped);
             // Thick foam is a heap of bubbles, not a coat of paint: its light
             // falls on the lumps the photo shows (its thick parts stand
             // highest), over the same footprint, so they fade out where a
@@ -1835,9 +1885,30 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
                 Nf = normalize(N - max(kCap, kSurf) * (hx * wAxisX + hz * wAxisZ));
             }
             if (nearW > 0.0) Nf = normalize(Nf - 1.2 * nearW * both * (nearG.x * wAxisX + nearG.y * wAxisZ));
+            if (heaped > 0.0) {
+                const vec2 g = clamp(max(rolls, 0.10) * heap.yz, vec2(-1.8), vec2(1.8));
+                Nf = normalize(mix(Nf, normalize(N - g.x * wAxisX - g.y * wAxisZ), heaped));
+            }
+            // Light goes round in a heap of bubbles before it comes out, so the
+            // side of a lump away from the sun is not dark (lit by the blue sky
+            // alone, it read as blue paint): no lump turns from the sun by more
+            // than to six tenths of what the water under it gets, and under a low
+            // sun, which would pick out every one, they stand less high.
+            if (lights.dirCount > 0u) {
+                const vec3  Ls = normalize(lights.dirLights[0].direction);
+                const float d0 = max(dot(N, Ls), 0.0);
+                Nf = normalize(mix(N, Nf, mix(0.3, 1.0, smoothstep(0.05, 0.55, d0))));
+                const float d1 = dot(Nf, Ls);
+                const float least = mix(0.6, 0.25, heaped) * d0;// (a heap's domes do shade each other)
+                if (d1 < least) Nf = normalize(mix(Nf, N, (least - d1) / max(d0 - d1, 1e-4)));
+                // ... and a face of the wave just turned from a low sun is lit
+                // through from the foam beside it, not cut off at a line.
+                const float d = dot(Nf, Ls);
+                Nf = normalize(Nf + Ls * (0.5 * (sqrt(d * d + 0.08) - d)));
+            }
             const vec3 cfAmb = sampleEnvDiffuse(Nf) + lights.ambient + hemiAmbient(Nf);
             // (no shadow ray for a thin veil: its shadow would not show)
-            const vec3 cfLit = shadeDiffuseDirect(P, Nf, V, vec3(albedo), 1.0, 0.0,
+            const vec3 cfLit = shadeDiffuseDirect(P, Nf, V, albedo, 1.0, 0.0,
                                                   vec3(0.0), doShadows && cover > 0.05, cfAmb,
                                                   vec3(0.0), 0.0,
                                                   vec3(0.02),
@@ -1848,7 +1919,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
                 // (under the surface: what the mirror on top takes is not theirs)
                 vec3 hue = max(pm.attenuationColor, vec3(1e-4));
                 hue = mix(vec3(1.0), pow(hue / max(max(hue.r, hue.g), hue.b), vec3(1.3)), 0.8);
-                col += (1.0 - F) * plume * (cfLit * (0.30 / max(albedo, 0.1)) * hue - transmitColor);
+                col += (1.0 - F) * plume * (cfLit * (0.30 / max(albedo.g, 0.1)) * hue - transmitColor);
             }
             col = mix(col, cfLit, cover);
         }

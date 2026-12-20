@@ -2312,6 +2312,7 @@ namespace threepp {
             // The ocean's shore (first displaced mesh only): its maps where a
             // window moved or the scene changed, and the foam it lays this step.
             float oceanShoreMs    = 0.f;
+            float oceanWashMs     = 0.f;// the water along the shores near the camera, ahead of the ocean's displacement
             // The ocean's wake field (first displaced mesh only): its step
             // (each producer's tiles, then advect, correct, settle over every
             // live layer: a producer's listed tiles, a shore window whole),

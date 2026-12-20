@@ -1645,6 +1645,8 @@ if (THREEPP_WITH_VULKAN)
     compile_vulkan_shader(threepp "${_vk_shaders}/shore_capture.comp" kShoreCaptureCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/shore_jfa.comp" kShoreJfaCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/shore_source.comp" kShoreSourceCompSpv)
+    # ... the water along them near the camera, worked out as water (the shallow-water equations).
+    compile_vulkan_shader(threepp "${_vk_shaders}/shore_wash.comp" kShoreWashCompSpv)
     # ... and the long waves' turn over the bed (the ray method, swept).
     compile_vulkan_shader(threepp "${_vk_shaders}/shore_refract.comp" kShoreRefractCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/grass_wind.comp" kGrassWindCompSpv)

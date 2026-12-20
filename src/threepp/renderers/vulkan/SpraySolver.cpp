@@ -132,14 +132,14 @@ std::unique_ptr<SpraySolver> SpraySolver::create(VulkanContext& ctx, const Spray
     mk(s->sources_, sizeof(SprayGpuSource) * kSprayMaxSources + sizeof(SprayGpuPanel) * kSprayMaxPanels +
                              sizeof(SprayGpuLamp) * kSprayMaxLamps);
     mk(s->state_, VkDeviceSize(capacity) * 48);
-    mk(s->weights_, VkDeviceSize(kWindow * kWindow + 256) * 4);
+    mk(s->weights_, VkDeviceSize(kWindow * kWindow + 256) * 4 * 3);// the crests', then each of the shore's windows'
     mk(s->density_, cells * 4);
     mk(s->sigma_, cells * 4);
     mk(s->light_, cells * 4);
     mk(s->keys_[0], VkDeviceSize(capacity) * 4);
     mk(s->keys_[1], VkDeviceSize(capacity) * 4);
     mk(s->hist_, VkDeviceSize(blocks) * 16 * 4);
-    mk(s->ring_, 16);
+    mk(s->ring_, 24);
     mk(s->attrs_, VkDeviceSize(capacity) * 16);
     // The count back to the host: mapped, one uint a frame slot.
     s->readback_ = createBuffer(ctx.allocator(), ctx.device(), 64, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO,
@@ -299,7 +299,10 @@ SprayPlan SpraySolver::plan(const ParticleField& field, const SprayView& view, c
 
     // The light grid: cubic voxels, its corner on whole ones so that it moves by them.
     {
-        const float span = std::max({sp.lightExtent.x, sp.lightExtent.y, sp.lightExtent.z, 1.f});
+        // Seen from afar it covers more, in voxels as much coarser: past it spray has no shade of its own, and is flat.
+        const float away = sp.focus ? std::hypot(sp.focus->x - view.eye[0], sp.focus->y - view.eye[1], sp.focus->z - view.eye[2]) : 0.f;
+        const float own  = std::max({sp.lightExtent.x, sp.lightExtent.y, sp.lightExtent.z, 1.f});
+        const float span = own * std::clamp(away / own, 1.f, 5.f);
         const std::uint32_t side = std::max({grid_[0], grid_[1], grid_[2]});
         const float h = span / static_cast<float>(side);
         Vector3     at(focus_[0], focus_[1], focus_[2]);
@@ -350,6 +353,7 @@ SprayPlan SpraySolver::plan(const ParticleField& field, const SprayView& view, c
         G.sea3[1] = sea.hulls;
         G.sea3[2] = 1;
         std::memcpy(G.hull, sea.hull, sizeof(G.hull));
+        G.shoreSea = sea.shore;
         // Spume is torn off the crests from about 9 m/s and grows fast: near the cube of what the wind is over that.
         const float gale = std::max(U - 7.f, 0.f) / 13.f;
         const float tear = std::pow(std::min(gale, 2.f), 2.2f);
@@ -370,6 +374,16 @@ SprayPlan SpraySolver::plan(const ParticleField& field, const SprayView& view, c
             G.window[1] = texel * std::floor((view.eye[2] + fz * lead * (1.f - down) - sea.at[2]) / texel);
             G.window[2] = w;
             G.window[3] = std::max(sp.crests.detail, 1.f);
+        }
+        if (sp.shore.enabled && sp.shore.rate > 0.f && sea.shore != 0u && dt > 0.f) {
+            out.shore      = std::min(sp.shore.maxPerFrame, capacity_ / 4u);
+            G.shore[0]     = sp.shore.rate;
+            G.shore[1]     = std::max(sp.shore.water, 0.f);
+            G.shore[2]     = std::max(sp.shore.reach, 0.f);
+            G.shore[3]     = std::max(sp.shore.detail, 1.f);
+            G.shoreMore[0] = std::max(sp.shore.drops, 0.01f);
+            G.shoreMore[1] = static_cast<float>(out.shore);
+            G.shoreMore[2] = std::max(sp.shore.radius, 1e-3f);
         }
     }
     G.pool[0] = capacity_;
@@ -517,6 +531,12 @@ void SpraySolver::record(VkCommandBuffer cb, const SprayPipelines& pl, const Spr
         run(pl.breaks, 0, 16, 16);
         computeBarrier(cb);
     }
+    if (plan.shore > 0) {// the rocks it strikes: counted before the ring moves on
+        for (pc.n = 0; pc.n < 2; ++pc.n) run(pl.breaks, 3, 16, 16);
+        computeBarrier(cb);
+        for (pc.n = 0; pc.n < 2; ++pc.n) run(pl.breaks, 4, 1);
+        computeBarrier(cb);
+    }
     run(pl.breaks, crests ? 1u : 2u, 1);
     computeBarrier(cb);
     if (!plan.sources.empty()) {
@@ -524,6 +544,8 @@ void SpraySolver::record(VkCommandBuffer cb, const SprayPipelines& pl, const Spr
         run(pl.spawn, 0, groups(plan.globals.pool[1], 64));
     }
     if (crests) run(pl.spawn, 1, groups(plan.crests, 64));
+    if (plan.shore > 0)
+        for (pc.n = 0; pc.n < 2; ++pc.n) run(pl.spawn, 2, groups(plan.shore, 64));
     computeBarrier(cb);
 
     // One step, the water on the grid, the light through it.

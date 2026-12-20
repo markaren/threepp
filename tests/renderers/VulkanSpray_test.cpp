@@ -160,21 +160,21 @@ int main() {
         scene.remove(*sun);
         const auto dark = again();// (a sun that has gone leaves its direction, which the drops' relief is drawn by)
         auto target = Object3D::create();
-        target->position.set(0.f, 2.f, 0.f);
+        target->position.set(0.f, 1.f, 0.f);
         auto spot = SpotLight::create(Color(1.f, 0.f, 0.f), 240.f, 0.f, 0.35f, 0.2f, 2.f);
-        spot->position.set(-5.f, 2.f, 0.f);
+        spot->position.set(-5.f, 1.f, 0.f);// (level with most of the jet, as the sun is)
         spot->setTarget(*target);
         scene.add(target);
         scene.add(spot);
         const auto   lit = again();
         const double red = more(lit, 0), green = more(lit, 1);
-        check(red > 15. && std::abs(green) < 2., "a red spot makes it redder (" + num(red) + ") and no greener (" + num(green) + ")");
+        check(red > 8. && std::abs(green) < 2., "a red spot makes it redder (" + num(red) + ") and no greener (" + num(green) + ")");
         check(std::abs(red - asSun) < 0.15 * asSun, "as much as a sun of the same light (" + num(asSun) + ")");
-        target->position.set(-10.f, 2.f, 0.f);
+        target->position.set(-10.f, 1.f, 0.f);
         check(differ(again(), dark) <= 2, "turned away it does nothing");
         scene.remove(*spot);
         auto point = PointLight::create(Color(0.f, 0.f, 1.f), 240.f, 3.f, 2.f);
-        point->position.set(-5.f, 2.f, 0.f);
+        point->position.set(-5.f, 1.f, 0.f);
         scene.add(point);
         check(differ(again(), dark) <= 2, "a point light whose range ends before it does nothing");
         point->distance = 0.f;

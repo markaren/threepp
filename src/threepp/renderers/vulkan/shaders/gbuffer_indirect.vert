@@ -143,6 +143,10 @@ void main() {
     vParticleId    = 0u;
     vUv            = inUv;
     vUv2           = (d.uv2Addr != 0ul) ? fetchVec2(d.uv2Addr, vid) : inUv;
+    if ((d.packedAttrs & kDrawRestUv) != 0u) {
+        vUv  = unpackHalf2x16(UintBuf(d.uvAddr).v[2u * vid]);
+        vUv2 = unpackHalf2x16(UintBuf(d.uvAddr).v[2u * vid + 1u]);
+    }
     vWorldPos      = worldPos.xyz;
     // Per-vertex color (material.vertexColors). gbuffer.frag multiplies albedo
     // by this; white when the mesh has no "color" attribute so the multiply is

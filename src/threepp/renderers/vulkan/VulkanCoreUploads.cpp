@@ -2746,6 +2746,7 @@ bool VulkanRenderer::Impl::describeSpraySea(const DisplacedMesh& dm, vulkan::Spr
             s.sampler[0] = waterDisplace_->sampler();
             s.sampler[1] = mips ? st.c1Mips->sampler() : waterDisplace_->sampler();
             s.mask       = st.cascadeMask & 3u;
+            s.shore      = st.wake ? st.wake->shoreDepthAddress() : 0u;
             const auto& p = dm.params;
             s.tile[0]     = p.tileSize0;
             s.tile[1]     = std::max(p.tileSize1, 1e-3f);

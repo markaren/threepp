@@ -1217,18 +1217,32 @@ namespace threepp {
             };
             struct Crests {
                 bool  enabled = true;
-                float rate    = 9000.f;// parcels a second from a square metre that breaks in full, in a gale (20 m/s)
-                float water   = 0.0003f;// m^2 each (many and thin: few and thick are puffs of smoke)
+                float rate    = 3000.f;// parcels a second from a square metre that breaks in full, in a gale (20 m/s)
+                float water   = 0.00016f;// m^2 each (many and thin: few and thick are puffs of smoke)
                 float lift    = 4.f;   // m/s, up off the lip of a high crest (three metres over the mean); its spurts go twice as fast
-                float drops   = 1.4f;  // a scale on dropSize
+                float drops   = 3.2f;  // a scale on dropSize (torn off as drops that streak down the wind; as mist it is a bank of fog)
                 float extent  = 360.f; // m: the side of the square round the view it looks for them in
                 float detail  = 26.f;  // m: past this it is drawn finer and thinner, until it is gone
                 std::uint32_t maxPerFrame = 10000;
+            };
+            // What the sea throws up where a wave runs into steep rock, a wall or a pile that stands in it (an ocean's
+            // shore: ray queries): along the line where the drawn water meets the rock, as a crest lands there, and by how
+            // high it stands. Harder in a gully. A beach throws none.
+            struct Shore {
+                bool  enabled = true;
+                float rate    = 9000.f;// parcels a second from a metre of rock struck by water that stands 1 m (with the square of that)
+                float water   = 0.030f;// m^2 each: many and small, a white mass together
+                float radius  = 0.095f;// m, a parcel as it leaves
+                float reach   = 1.4f;  // how many times as high as it stands the water is thrown
+                float drops   = 4.5f;  // a scale on dropSize: thrown as lumps, not as spume
+                float detail  = 45.f;  // m: past this it is drawn by fewer, larger parcels
+                std::uint32_t maxPerFrame = 24000;// from the rocks near the view, and again from those beyond
             };
             bool enabled = false;
             std::vector<Source> sources;// this frame's
             std::vector<Panel>  panels; // ... and what stands in their way: the first 16 count
             Crests crests;
+            Shore  shore;
             std::shared_ptr<DisplacedMesh> ocean;// the sea it leaves and falls back on; null: waterLevel
             float   waterLevel = -1e9f;// m, where there is no ocean
 
@@ -1253,7 +1267,7 @@ namespace threepp {
             float   minPixels      = 1.6f;// the least a sprite is drawn across
 
             std::optional<Vector3> focus;// the middle of the light grid, world; none: where the sources are, else ahead of the view
-            Vector3 lightExtent{44.f, 20.f, 44.f};// m, its sides
+            Vector3 lightExtent{44.f, 20.f, 44.f};// m, its sides (seen from further off than they are long: as many times more)
             std::uint32_t lightResolution = 112;  // voxels along the longest side (latched)
         };
 

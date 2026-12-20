@@ -28,11 +28,13 @@ void main() {
     const uint id = e & 0xfffffu;
     const vec4 s0 = S.v[3u * id], s1 = S.v[3u * id + 1u], s2 = S.v[3u * id + 2u];
     const float part = clamp(s1.w / s2.x, 0.0, 1.0);
+    const float kind = floor(s2.w);
 
     // Never drawn smaller than life.w pixels: the sprites go on top of the upscaled frame, with no anti-aliasing of
     // their own. A smaller one is drawn that size with its water spread over it.
     const float dist = max(dot(s0.xyz - G.eye.xyz, G.fwd.xyz), 0.1);
-    const float r    = max(s0.w, 0.5 * G.life.w * dist / G.eye.w);
+    // (a drop is a point: it goes down to a pixel and a half)
+    const float r    = max(s0.w, 0.5 * (kind == kSprayDrops ? min(G.life.w, 2.6) : G.life.w) * dist / G.eye.w);
     float fade = (1.0 - smoothstep(1.0 - G.life.z, 1.0, part)) * smoothstep(0.0, 0.035, s1.w);
     {
         // What stands behind the rest of its cloud is not seen, and not drawn: a burst against the bow is a hundred
@@ -62,7 +64,8 @@ void main() {
         if (all(greaterThanEqual(b, ivec3(0))) && all(lessThan(b, n - 1))) {
             // One parcel that has left all the others is a handful of drops too far apart to see, not the round cluster
             // its sprite would draw.
-            fade *= smoothstep(0.015, 0.090, dense);
+            // (a wave's single drops thin out instead, until the last of them are gone)
+            fade *= kind == kSprayDrops ? smoothstep(0.04, 0.40, dense) : smoothstep(0.015, 0.090, dense);
             onGrid = true;
             const vec3 f = g - vec3(b);
             for (int k = 0; k < 8; ++k) {
@@ -79,17 +82,18 @@ void main() {
     }
     P.v[i] = vec4(s0.xyz, r);
     Q.v[i] = vec4(s0.xyz - s1.xyz * max(G.clock.x, 1e-4),
-                  floor(clamp(s2.w, 0.0, 1.0) * 4095.0) + min(part, 0.9995));
+                  floor(clamp(s2.w - kind, 0.0, 1.0) * 4095.0) + min(part, 0.9995));
     // A parcel by itself in the wind is no sheet: what does not shelter in a cloud of its own kind is drops by now,
     // however much water the pool gave it.
-    const float own = min(s2.z / (3.14159265 * r * r), 0.035 + 0.9 * dense * dense);
+    const float own = min(s2.z / (3.14159265 * r * r), kind == kSprayDrops ? 2.0 : 0.02 + 1.1 * dense * dense * dense);
     A.v[i] = vec4(tau, fade * own,
-                  floor(dense * 255.0) + 0.999 * smoothstep(0.35, 1.1, s2.y));
+                  // (the body of a wave is drawn as the mist is, whatever it weighs)
+                  floor(dense * 255.0) + (kind == kSprayBody ? 0.25 : 0.999 * smoothstep(0.35, 1.1, s2.y)));
     if (lamps) {
         // Off the grid there is no telling what spray is in the way.
         if (!onGrid) sprayLampLight(G, s0.xyz, false, once, many);
         // The shares a thin veil and a dense sheet send on: the sun's, in particlefield_billboard.vert.
         const float thick = 1.0 - (1.0 - floor(dense * 255.0) / 255.0) * exp(-0.8 * fade * own);
-        SprayUint(G.lampLight).v[i] = sprayPack((once * (1.0 - 0.55 * thick) + many * (0.14 + 0.86 * thick)) / 3.14159265);
+        SprayUint(G.lampLight).v[i] = sprayPack((once * (1.0 - 0.35 * thick) + many * (0.04 + thick)) / 3.14159265);
     }
 }

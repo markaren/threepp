@@ -115,7 +115,10 @@
     // displacement (water_displace.comp).
     if (geoms[id - 1u].foamAddress != 0ul) {
         const vec4 crestTap = (msSampleIdx >= 0) ? texelFetch(gbufUvMS, px, msSampleIdx) : texelFetch(gbufUvTex, px, 0);
-        if (kOceanCrestFoam != 0u) gCrestDisp = crestTap.rg;
+        if (kOceanCrestFoam != 0u) {
+            gCrestDisp = crestTap.rg;
+            if (pm.occlusionTexIndex < 0) gFoamShift = crestTap.ba;
+        }
     }
 
     const vec3 V          = normalize(camPos - worldPos);
@@ -340,7 +343,7 @@
             // crest foam): what the field holds lies ON the water, foam, air
             // and churn, so it rides the waves' orbital motion as the sea's
             // own foam does and the two never slide over each other.
-            gWake = oceanWakeSample(geoms[id - 1u].foamAddress, wPos - gCrestDisp,
+            gWake = oceanWakeSample(geoms[id - 1u].foamAddress, wPos - gCrestDisp + gFoamShift,
                                     clamp(sqrt(pixWorld * pixAlong), pixWorld, 8.0 * pixWorld), gWakeDrawn);
             wakeCalm = 1.0 - 0.9 * oceanWakeLane(geoms[id - 1u].foamAddress, gWake.a, gWake.b);
             gKept      *= wakeCalm;
@@ -695,7 +698,7 @@
             // crest foam): what the field holds lies ON the water, foam, air
             // and churn, so it rides the waves' orbital motion as the sea's
             // own foam does and the two never slide over each other.
-            gWake = oceanWakeSample(geoms[id - 1u].foamAddress, wPos - gCrestDisp,
+            gWake = oceanWakeSample(geoms[id - 1u].foamAddress, wPos - gCrestDisp + gFoamShift,
                                     clamp(sqrt(pixWorld * pixAlong), pixWorld, 8.0 * pixWorld), gWakeDrawn);
             wakeCalm = 1.0 - 0.9 * oceanWakeLane(geoms[id - 1u].foamAddress, gWake.a, gWake.b);
             gKept *= wakeCalm;

@@ -4,7 +4,7 @@
 //   [0] xyz where the parcel is (world), w the radius it has spread to (m)
 //   [1] xyz its velocity (m/s), w its age (s); below 0: thrown that long ago within this frame, not moved yet
 //   [2] x its life (s; 0 = no parcel), y its drops' diameter once they have broken up (mm),
-//       z its water, as the area its drops hide from straight on (m^2), w its own random number (0..1)
+//       z its water, as the area its drops hide from straight on (m^2), w its kind and its own random number (the fraction)
 // A frame is: the breaking crests' map (spray_break), the new parcels (spray_spawn), one step of every parcel with
 // its water put on the light grid (spray_update), the light through that grid (spray_light), the parcels in order
 // from far to near (spray_sort_*) and, in that order, the field's positions and what its sprites are lit by
@@ -28,7 +28,12 @@ layout(push_constant, scalar) uniform SprayPc {
 } pc;
 
 // The ring's words: where the next frame's parcels start, where this one's do, how many its crests throw, parcels alive.
-const uint kRingHead = 0u, kRingBase = 1u, kRingCrest = 2u, kRingAlive = 3u;
+// Then what the shore throws, a word for each of its windows.
+const uint kRingHead = 0u, kRingBase = 1u, kRingCrest = 2u, kRingAlive = 3u, kRingShore = 4u;
+
+// The kinds: a handful of drops with the air between them (0), and what a wave thrown up a rock is made of: the milky
+// body of it, and the single drops in it and round its edge.
+const float kSprayBody = 1.0, kSprayDrops = 2.0;
 
 uvec3 sprayHash3(uvec3 v) {// pcg3d (Jarzynski and Olano 2020)
     v = v * 1664525u + 1013904223u;

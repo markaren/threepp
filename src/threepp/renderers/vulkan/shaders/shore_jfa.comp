@@ -30,8 +30,18 @@
 //           waterline moves); inside a solid the deepest water among its
 //           neighbours, so a pile or a footing standing in deep water does
 //           not calm the sea round it, and a beach's waterline is as shallow
-//           as the water before it. 0 where no water is near (inland). The
-//           first thread also writes the window's placement beside it.
+//           as the water before it. 0 where no water is near (inland).
+//           Left in the seeds' images (as float bits) for:
+//   mode 3  a round at step k of the depth AS THE WAVES FEEL IT: nowhere does
+//           it fall away from deeper water faster than kSurge. Waves break on
+//           a bed that rises gently (and, so long as it is nearer a slab than a
+//           wall, a breaker is what one looks for); up a face they SURGE, whole, and
+//           stand up the rock. Without it the depth under a steep face is
+//           nothing a step from deep water, and the swell lay down flat just
+//           before it struck. Each texel takes the most of its own and, of the
+//           eight texels k away, theirs less kSurge a metre.
+//   mode 4  the last such round (k = 1), into the depth buffer. The first
+//           thread also writes the window's placement beside it.
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -43,13 +53,13 @@ layout(set = 0, binding = 2, rgba16f) uniform image2DArray shoreMap;
 layout(push_constant, scalar) uniform Pc {
     uint     res;
     uint     layer;
-    uint     mode;     // 0 a round, 1 the map, 2 the depth
-    int      step;     // texels (mode 0)
-    float    texel;    // m (modes 1, 2)
-    float    originX;  // the window's world min corner (mode 2)
+    uint     mode;     // 0 a round, 1 the map, 2 the depth, 3 and 4 the depth the waves feel
+    int      step;     // texels (modes 0, 3, 4)
+    float    texel;    // m (modes 1 to 4)
+    float    originX;  // the window's world min corner (mode 4)
     float    originZ;
     uint     _pad;
-    uint64_t depthAddr;// OceanShoreDepth (mode 2)
+    uint64_t depthAddr;// OceanShoreDepth (mode 4)
     uint64_t landAddr; // OceanShoreLand (mode 2)
 } pc;
 
@@ -62,6 +72,7 @@ layout(buffer_reference, scalar, buffer_reference_align = 4) buffer OceanShoreLa
 
 const uint  kNoSeed = 0xffffffffu;
 const float kFar    = 1.0e4;// m: no seed within reach
+const float kSurge  = 1.5;  // a bed steeper than this lets the waves stand (modes 3, 4)
 const float kDepthReach = 1.5;// m: the depth's tent reaches this far either way (mode 2)
 
 ivec2 unpackSeed(uint s) { return ivec2(int(s & 0xffffu), int(s >> 16)); }
@@ -150,10 +161,33 @@ void main() {
                 }
             }
         }
-        OceanShoreDepth sd = OceanShoreDepth(pc.depthAddr);
         const uint at = (pc.layer * pc.res + uint(px.y)) * pc.res + uint(px.x);
-        sd.depth[at] = d;
         if (bed > 0.0) atomicOr(OceanShoreLand(pc.landAddr).bits[at >> 5u], 1u << (at & 31u));
+        // (below 0 where no bed was found: its depth is a guess, and a hole in the
+        // ground's surface that reads as bottomless must not flood the land round it)
+        imageStore(seedsOut, ivec3(px, li), uvec4(floatBitsToUint(bed > -kNoBed ? d : -d)));
+        return;
+    }
+
+    if (pc.mode >= 3u) {
+        const float own = uintBitsToFloat(imageLoad(seedsIn, ivec3(px, li)).r);
+        float d = abs(own);
+        const float fall = kSurge * pc.texel * float(pc.step);
+        for (int j = -1; j <= 1; ++j) {
+            for (int i = -1; i <= 1; ++i) {
+                if (i == 0 && j == 0) continue;
+                const ivec2 q = px + ivec2(i, j) * pc.step;
+                if (q.x < 0 || q.y < 0 || q.x >= res || q.y >= res) continue;
+                const float v = uintBitsToFloat(imageLoad(seedsIn, ivec3(q, li)).r);
+                if (v > 0.0) d = max(d, v - (i != 0 && j != 0 ? 1.41421356 : 1.0) * fall);
+            }
+        }
+        if (pc.mode == 3u) {
+            imageStore(seedsOut, ivec3(px, li), uvec4(floatBitsToUint(own < 0.0 ? -d : d)));
+            return;
+        }
+        OceanShoreDepth sd = OceanShoreDepth(pc.depthAddr);
+        sd.depth[(pc.layer * pc.res + uint(px.y)) * pc.res + uint(px.x)] = d;
         if (px == ivec2(0)) {
             sd.win[pc.layer] = OceanShoreWindow(pc.originX, pc.originZ, pc.texel, 1.0);
             sd.res           = pc.res;

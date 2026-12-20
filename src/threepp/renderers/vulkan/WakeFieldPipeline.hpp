@@ -138,8 +138,8 @@ namespace threepp::vulkan {
     constexpr uint32_t shoreBendRes(uint32_t res) {
         return res / ((res + kShoreBendRes - 1u) / kShoreBendRes);
     }
-    // The shore's depth buffer, whole: the header, each window's depths, the bend's table.
-    constexpr VkDeviceSize shoreDepthBytes(uint32_t res) {
+    // The shore's depth buffer up to what only the GPU reads: the header, each window's depths, the bend's tables.
+    constexpr VkDeviceSize shoreSeaBytes(uint32_t res) {
         const VkDeviceSize b = shoreBendRes(res);
         return VkDeviceSize(kShoreDepthHeader) + VkDeviceSize(kShoreLayers) * res * res * sizeof(float) +
                kShoreBendHeader + VkDeviceSize(kShoreLayers) * b * b * 4u * sizeof(float) +
@@ -147,6 +147,23 @@ namespace threepp::vulkan {
                kShoreSurfHeader + kShoreLayers * b * b * sizeof(float) +// the surf's
                b * b * sizeof(float);// the chop's shelter
     }
+    // ... and whole: each window's wet ground (the film's and the damp's tops) and how hard the sea strikes it
+    // (ocean_shore_depth.glsl's OceanShoreWetTable and OceanShoreDriveTable), 24 MB at 1024 a side.
+    constexpr VkDeviceSize shoreDepthBytes(uint32_t res) {
+        return shoreSeaBytes(res) + VkDeviceSize(res) * res * kShoreLayers * 12u;
+    }
+    // ... the wash's table after them (OceanShoreWashTable), the near window's: 16 MB; then the swash's, the far one's: 4 MB.
+    constexpr VkDeviceSize shoreTableBytes(uint32_t res) {
+        return shoreDepthBytes(res) + VkDeviceSize(res) * res * 20u + 16u;// (and the wash's clock)
+    }
+    // What the wash keeps from step to step (shore_wash.comp's State::wash): its dispatch, three words a tile of 8 x 8
+    // cells, 52 bytes a cell (52 MB at 1024 a side).
+    constexpr VkDeviceSize shoreWashBytes(uint32_t res) {
+        return 16u + VkDeviceSize(res / 8u) * (res / 8u) * 12u + VkDeviceSize(res) * res * 52u;
+    }
+    // Its longest step: a wave three metres deep crosses a fifth of a cell in it.
+    constexpr double   kShoreWashStep  = 1.0 / 120.0;// s
+    constexpr uint32_t kShoreWashSteps = 8;          // ... and the most of them in a frame
     // = OCEAN_WAKE_MAX_PATCHES
     constexpr uint32_t kWakeTablePatches = DisplacedMesh::kMaxWakePatches + kShoreLayers;
 
@@ -264,7 +281,23 @@ namespace threepp::vulkan {
             uint32_t fineLayer;
             VkDeviceAddress depthAddr;// State::shoreDepth
             float    surfPhase, surfSetPhase;// mode 1: the surf's phase at its beaches now, and its sets'
+                                             // (mode 0: State::wetX, wetZ)
         };
+
+        // shore_wash.comp's (88 bytes).
+        struct ShoreWashPush {
+            float    tileSize0, tileSize1, tileSize2, waveScale, choppiness;
+            uint32_t cascadeMask;
+            float    originX, originZ, texel;
+            uint32_t res;
+            float    dt, timeSec;
+            uint32_t mode, now;
+            float    lastX, lastZ;
+            VkDeviceAddress depthAddr;// State::shoreDepth
+            VkDeviceAddress washAddr; // State::wash
+            VkDeviceAddress nearAddr; // State::countBuf
+        };
+        static_assert(sizeof(ShoreWashPush) == 88, "ShoreWashPush must match shore_wash.comp's Pc");
 
         // shore_refract.comp's (88 bytes).
         struct ShoreRefractPush {
@@ -350,6 +383,7 @@ namespace threepp::vulkan {
             std::array<float, kShoreLayers> mapX{}, mapZ{};
             std::array<bool, kShoreLayers>  mapValid{};
             std::array<float, kShoreLayers> lastX{}, lastZ{};// the window lastSurface's parcels are of
+            std::array<float, kShoreLayers> wetX{}, wetZ{};  // ... and the one its wet ground was last kept for (NaN: none yet)
             VkAccelerationStructureKHR mapTlas = VK_NULL_HANDLE;
             uint32_t                   mapInstances = 0;
             std::array<VkImage, 4>       shoreImage{};// 0 map, 1 seedsA, 2 seedsB, 3 lastSurface
@@ -365,6 +399,14 @@ namespace threepp::vulkan {
             // waves over shallow water, in the geometry (water_displace.comp),
             // the shade and the source.
             Buffer shoreDepth{};
+            // The wash (shore_wash.comp), made with the first near window that has a shore.
+            Buffer   wash{};
+            double   washTime = -1.0;// when it last stepped
+            uint32_t washLaid = 0;   // the depthLaid its ground is of
+            float    washNear = std::numeric_limits<float>::infinity();// m: how far the nearest waterline was, two frames ago
+            uint32_t washNow  = 0;   // bit 0 which depths and speeds are the last ones, bit 1 which white
+            float    washX = std::numeric_limits<float>::quiet_NaN();// where its window stood (NaN: nowhere)
+            float    washZ = std::numeric_limits<float>::quiet_NaN();
             uint32_t depthLaid = 0;// windows' depths (and bends) laid since the State was made (a version)
             // The bend (shore_refract.comp): the solve's own lattice, a slot a
             // window (a cell's depth, and a cascade the phase's and the ray
@@ -467,6 +509,10 @@ namespace threepp::vulkan {
         // the source. Nothing when record() did not step this frame.
         void recordShore(VkCommandBuffer cb, State& st, const ShoreInputs& in, double nowSec);
 
+        // The water along the shores near the camera, stepped to this frame (shore_wash.comp): after the ocean's own
+        // waves, before its mesh is displaced, which draws it.
+        void recordWash(VkCommandBuffer cb, State& st, const ShoreInputs& in, double nowSec);
+
         // What a step leaves for recordRipples: the patches with ripples (none
         // when record() did not step), those of them that take the height, and
         // the field's push block.
@@ -519,6 +565,7 @@ namespace threepp::vulkan {
         VkDescriptorSetLayout sourceDsLayout_     = VK_NULL_HANDLE;
         VkPipelineLayout      sourcePipeLayout_   = VK_NULL_HANDLE;
         VkPipeline            sourcePipeline_     = VK_NULL_HANDLE;
+        VkPipeline            washPipeline_       = VK_NULL_HANDLE;// (with the source's layout)
         VkDescriptorSetLayout sourceDisplaceLayout_ = VK_NULL_HANDLE;// the layout sourcePipeline_ was made with
         VkPipelineLayout      refractPipeLayout_  = VK_NULL_HANDLE;// the bend (push constants only)
         VkPipeline            refractPipeline_    = VK_NULL_HANDLE;
@@ -530,6 +577,8 @@ namespace threepp::vulkan {
 
         void createPipeline();
         void createShorePipelines();
+        // The source's and the wash's, made with the ocean's displace set's layout on first use.
+        void createSourcePipelines(VkDescriptorSetLayout displaceLayout);
     };
 
 }// namespace threepp::vulkan

@@ -1,6 +1,7 @@
 #version 460
 #extension GL_GOOGLE_include_directive : enable
 #include "spray_sea.glsl"
+#include "spray_shore.glsl"
 
 // The parcels thrown this frame.
 //
@@ -10,6 +11,7 @@
 //   leaves in jets a hand's breadth to a metre wide that pull apart into strands.
 // mode 1: by the breaking crests: the parcel of rank r leaves the texel the r-th share of the break is in
 //   (spray_break.comp), off the crest's lip, going the way the crest goes.
+// mode 2: by the rocks the sea strikes (spray_shore.glsl), window pc.n's: found the same way, going up the rock.
 
 layout(local_size_x = 64) in;
 
@@ -79,6 +81,75 @@ void main() {
               G.puff.x * (0.7 + 0.6 * r1.z) * mix(1.0, 0.55, smoothstep(0.4, 1.6, drop)), sprayRnd3(uvec3(id, fr, 5u)).x);
         return;
     }
+    if (pc.mode == 2u) {
+        SprayUint  R     = SprayUint(G.ring);
+        const uint count = R.v[kRingShore + pc.n];
+        if (id >= count) return;
+        const vec3  r1 = sprayRnd3(uvec3(id, fr, 41u + 8u * pc.n)), r2 = sprayRnd3(uvec3(id, fr, 42u + 8u * pc.n)),
+                    r3 = sprayRnd3(uvec3(id, fr, 43u + 8u * pc.n)), r4 = sprayRnd3(uvec3(id, fr, 44u + 8u * pc.n));
+        SprayFloat  W    = SprayFloat(G.weights);
+        const uint  at   = sprayShoreBase(pc.n);
+        const float rank = (float(id) + r1.x) / float(count) * W.v[at + 65536u + 255u];
+        uint lo = 0u, hi = 255u;
+        while (lo < hi) {
+            const uint mid = (lo + hi) >> 1u;
+            if (W.v[at + 65536u + mid] < rank) lo = mid + 1u; else hi = mid;
+        }
+        const uint block = lo;
+        float      rest  = rank - (block > 0u ? W.v[at + 65536u + block - 1u] : 0.0);
+        lo = 0u; hi = 255u;
+        while (lo < hi) {
+            const uint mid = (lo + hi) >> 1u;
+            if (W.v[at + block * 256u + mid] < rest) lo = mid + 1u; else hi = mid;
+        }
+        rest -= lo > 0u ? W.v[at + block * 256u + lo - 1u] : 0.0;
+        const uint  c = sprayShoreCell(OceanShoreDepth(G.shoreSea).res);
+        const uvec2 o = uvec2(16u * (block % 16u) + lo % 16u, 16u * (block / 16u) + lo / 16u) * c;
+        SprayStrike s = kNoStrike;
+        for (uint j = 0u; j < c * c; ++j) {// the cell's texel the rest falls in (the last struck one if it rounds past)
+            const SprayStrike e = sprayStrike(G, pc.n, o + uvec2(j % c, j / c), vec2(0.5));
+            if (e.share <= 0.0) continue;
+            s = sprayStrike(G, pc.n, o + uvec2(j % c, j / c), r2.xy);
+            s.share = e.share;
+            rest -= e.share;
+            if (rest <= 0.0) break;
+        }
+        const uint g = G.pool.y + R.v[kRingCrest] + (pc.n == 1u ? R.v[kRingShore] : 0u) + id;
+        if (s.drive <= 0.0) {// (nothing there after all: an empty slot)
+            store(G, g, G.eye.xyz, vec3(0.0), 0.0, 0.0, 1.0, 0.0, 0.0, 0.0);
+            return;
+        }
+        // The front of the wave goes on the way it ran, turned up by the rock: one body of water as wide as the wave, its
+        // top uneven over a few metres and torn at the edge, of every speed from slow to its most, so it stands on the
+        // water it left and comes down there and on the rock behind.
+        const float ago   = r1.y * dt, beat = G.clock.y - ago;
+        const vec2  along = vec2(-s.n.y, s.n.x);
+        const float a     = dot(s.at.xz, along);
+        const float j1    = sprayNoise2(s.at.xz / 5.5, 201u), j2 = sprayNoise2(s.at.xz / 1.7 + 7.0, 202u);
+        const float j3    = sprayNoise2(vec2(a / 0.45, beat * 6.0) + 11.0, 205u);
+        const float lean  = sprayNoise2(s.at.xz / 2.6 + 23.0, 203u);
+        const float spd   = min(sqrt(2.0 * G.clock.w * G.shore.z * s.drive), 20.0) * exp(0.16 * j1 + 0.14 * j2 + 0.12 * j3) * (1.0 - 0.85 * r3.x);
+        // (a crest going over tears fine drops off its top and throws them on ahead of it: spray_shore.glsl's kCrestThrow)
+        const bool  crest = s.slope < 0.4;
+        const float rises = min((crest ? 0.95 : s.slope) + (crest ? 0.45 : 0.22) * (r2.z + r3.y - 1.0), 1.65);
+        vec3 dir = vec3(s.n.x, 0.0, s.n.y) * cos(rises) + vec3(0.0, sin(rises), 0.0) +
+                   vec3(along.x, 0.0, along.y) * (0.16 * lean + 0.34 * (r3.z - 0.5));
+        const vec3  v    = normalize(dir) * spd;
+        // Three things at once (the kinds: spray_common.glsl). The body of it, a milky mass in which nothing stands out;
+        // in it and all round its edge the drops, a hundred to every lump of that and too small to be anything but
+        // points; both keep their way and come down in arcs. And a little that is fine from the start and goes with
+        // the wind.
+        const bool  mist = r1.z < 0.02, body = !mist && !crest && r1.z < 0.055;
+        const float drop = dropSize(G, r4.yz, mist ? 0.5 : G.shoreMore.x);
+        // (it lives as long as the throw is up)
+        const float life = max(G.life.x, 2.2 * spd / G.clock.w) * (1.0 + G.life.y * (2.0 * r4.x - 1.0));
+        const float gain = exp(0.25 * j1 + 0.35 * j2 + 0.35 * j3 - 0.1) * (mist ? 0.4 : 1.0);
+        const float size = G.shoreMore.z * (0.6 + 0.9 * sprayRnd3(uvec3(id, fr, 46u)).x) * pow(s.far, 0.65);
+        const float kind = mist ? 0.0 : body ? kSprayBody : kSprayDrops;
+        store(G, g, s.at + vec3(0.0, 0.05, 0.0), v, ago, life, drop, G.shore.y * gain * pow(s.far, 1.3) * (body ? 4.0 : mist ? 1.0 : crest ? 0.03 : 0.11),
+              size * (body ? 2.6 : mist ? 1.0 : crest ? 0.05 : 0.16), kind + 0.999 * sprayRnd3(uvec3(id, fr, 45u)).x);
+        return;
+    }
     const uint count = SprayUint(G.ring).v[kRingCrest];
     if (id >= count) return;
     const vec3  r1 = sprayRnd3(uvec3(id, fr, 21u)), r2 = sprayRnd3(uvec3(id, fr, 22u)), r3 = sprayRnd3(uvec3(id, fr, 23u)),
@@ -100,9 +171,10 @@ void main() {
     const float texel = G.window.z / float(kSprayWindow);
     const vec2  px    = vec2(16u * (block % 16u) + lo % 16u, 16u * (block / 16u) + lo / 16u);
     const vec2  q     = G.window.xy + (px + r2.xy) * texel - 0.5 * G.window.z;
-    const vec3  p     = seaPoint(G, q);
+    const SeaShore shore = seaShore(G, q);
+    const vec3  p     = seaPoint(G, q, shore);
     float jxx, jzz, jxz;
-    seaGradD(G, q, jxx, jzz, jxz);
+    seaGradD(G, q, shore, jxx, jzz, jxz);
     // Across the crest: grad D's most compressive direction, turned the way the wind blows.
     const float mid2 = 0.5 * (jxx + jzz), rad = sqrt(0.25 * (jxx - jzz) * (jxx - jzz) + jxz * jxz);
     vec2 e = abs(jxz) > 1e-6 ? vec2(jxz, mid2 - rad - jxx) : (jxx < jzz ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
@@ -117,7 +189,9 @@ void main() {
     const vec2  n0    = vec2(along / 1.3, (G.clock.y - ago) * 1.9 + dot(q, e) * 0.35);
     const float j1 = sprayNoise2(n0, 101u), j2 = sprayNoise2(n0 * vec2(3.1, 1.7) + 9.0, 102u);
     const float gain = exp(1.0 * j1 + 0.9 * j2 - 0.35);
-    const float spd  = G.crest.w * (0.85 + 0.35 * r2.z + 0.2 * j1);
+    // (some of it hangs back and some outruns the crest, so it streams out along the wind; all at one speed it rode
+    // the wave as a ball of steam)
+    const float spd  = G.crest.w * (0.45 + 1.05 * r2.z + 0.25 * j1);
     const float up  = (0.12 + 0.88 * r3.x) * (0.40 + 0.75 * smoothstep(0.3, 2.8, p.y)) * exp(0.60 * j1 + 0.40 * j2);
     vec3 v = vec3(e.x * spd, G.crest.z * up, e.y * spd);
     v += 0.12 * G.crest.w * (r4 - 0.5);

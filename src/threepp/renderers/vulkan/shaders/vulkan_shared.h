@@ -170,6 +170,9 @@
 #define kPackedColor   0x4u// colours are unorm8x4, one word a vertex
 #define kPackedIndex16 0x8u// the index buffer is uint16, two indices to a word
 #define kPackedAll     0xFu
+// DrawInfo.packedAttrs only: the uvs are an ocean's two offsets, four half floats to a vertex (water_displace.comp):
+// the displacement it is drawn with and, past its rest point, the parcel of water that lies there (gFoamShift).
+#define kDrawRestUv    0x10u
 
 // DrawInfo.indexed: whether the draw goes through an index buffer, and which
 // corner of a triangle its first vertex counts as (a drawRange may start

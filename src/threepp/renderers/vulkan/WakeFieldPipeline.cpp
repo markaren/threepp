@@ -8,6 +8,7 @@
 #include "threepp/renderers/vulkan/shaders/shore_jfa.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/shore_refract.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/shore_source.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/shore_wash.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/wake_field.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/wake_ripple.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/wake_tiles.comp.spv.h"
@@ -40,6 +41,9 @@ namespace threepp::vulkan {
         constexpr VkFormat kShoreSeedFormat = VK_FORMAT_R32_UINT;
         // The flood's rounds: k = 32, 16, ..., 1, then 1 again (shore_jfa.comp).
         constexpr int32_t kShoreJfaSteps[7] = {32, 16, 8, 4, 2, 1, 1};
+        // ... and of the depth the waves feel (its modes 3 and 4): as far as 127
+        // texels, 32 m in the near window.
+        constexpr int32_t kShoreSurgeSteps[7] = {64, 32, 16, 8, 4, 2, 1};
         constexpr VkDeviceSize kTableBytes =
                 sizeof(WakeTableGpu) + DisplacedMesh::kMaxWakeSources * sizeof(DisplacedMesh::WakeSource);
         // The source lists follow (ocean_wake_lists.glsl's OCEAN_WAKE_LISTS_OFFSET is this offset).
@@ -249,6 +253,7 @@ namespace threepp::vulkan {
         if (jfaPipeLayout_)        vkDestroyPipelineLayout(d, jfaPipeLayout_, nullptr);
         if (jfaDsLayout_)          vkDestroyDescriptorSetLayout(d, jfaDsLayout_, nullptr);
         if (sourcePipeline_)       vkDestroyPipeline(d, sourcePipeline_, nullptr);
+        if (washPipeline_)         vkDestroyPipeline(d, washPipeline_, nullptr);
         if (sourcePipeLayout_)     vkDestroyPipelineLayout(d, sourcePipeLayout_, nullptr);
         if (sourceDsLayout_)       vkDestroyDescriptorSetLayout(d, sourceDsLayout_, nullptr);
         if (refractPipeline_)      vkDestroyPipeline(d, refractPipeline_, nullptr);
@@ -633,7 +638,7 @@ namespace threepp::vulkan {
             updateDescriptorSets(ctx_.device(), uint32_t(ws.size()), ws.data(), 0, nullptr);
 
             for (uint32_t f = 0; f < 2; ++f) {
-                st->countBuf[f] = createBuffer(ctx_.allocator(), ctx_.device(), kShoreLayers * sizeof(uint32_t),
+                st->countBuf[f] = createBuffer(ctx_.allocator(), ctx_.device(), (kShoreLayers + 1u) * sizeof(uint32_t),// (the last the wash's: State::washNear)
                                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
                                                        VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                                VMA_MEMORY_USAGE_AUTO,
@@ -642,11 +647,14 @@ namespace threepp::vulkan {
                 VmaAllocationInfo info{};
                 vmaGetAllocationInfo(ctx_.allocator(), st->countBuf[f].alloc, &info);
                 st->countPtr[f] = static_cast<uint32_t*>(info.pMappedData);
+                if (st->countPtr[f]) st->countPtr[f][kShoreLayers] = 0xffffffffu;
             }
             // The depth: the header, then a float a texel of each window
             // (8 MB at the default 1024 a side), then the bend's table (6
             // floats a cell of each window: 8.4 MB at 512 cells a side).
-            st->shoreDepth = createBuffer(ctx_.allocator(), ctx_.device(), shoreDepthBytes(st->res),
+            st->wetX.fill(std::numeric_limits<float>::quiet_NaN());
+            st->wetZ.fill(std::numeric_limits<float>::quiet_NaN());
+            st->shoreDepth = createBuffer(ctx_.allocator(), ctx_.device(), shoreTableBytes(st->res),
                                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
                                                   VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                                           VMA_MEMORY_USAGE_AUTO);
@@ -748,6 +756,7 @@ namespace threepp::vulkan {
             for (auto& b : st.countBuf) destroyBuffer(ctx_.allocator(), b);
             st.countPtr = {};
             destroyBuffer(ctx_.allocator(), st.shoreDepth);
+            destroyBuffer(ctx_.allocator(), st.wash);
             destroyBuffer(ctx_.allocator(), st.bendWork);
             destroyBuffer(ctx_.allocator(), st.bendTemp);
             destroyBuffer(ctx_.allocator(), st.bendFetch);
@@ -1290,6 +1299,123 @@ namespace threepp::vulkan {
         st.eyeZ = eyeZ;
     }
 
+    void WakeFieldPipeline::createSourcePipelines(VkDescriptorSetLayout displaceLayout) {
+        if (sourcePipeline_ != VK_NULL_HANDLE && sourceDisplaceLayout_ == displaceLayout) return;
+        if (sourcePipeline_)   vkDestroyPipeline(ctx_.device(), sourcePipeline_, nullptr);
+        if (washPipeline_)     vkDestroyPipeline(ctx_.device(), washPipeline_, nullptr);
+        if (sourcePipeLayout_) vkDestroyPipelineLayout(ctx_.device(), sourcePipeLayout_, nullptr);
+        const VkDescriptorSetLayout sets[2] = {displaceLayout, sourceDsLayout_};
+        VkPushConstantRange pcr{};
+        pcr.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        pcr.size       = sizeof(ShoreSourcePush);
+        static_assert(sizeof(ShoreWashPush) <= sizeof(ShoreSourcePush), "the wash shares the source's layout");
+        VkPipelineLayoutCreateInfo plci{};
+        plci.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        plci.setLayoutCount         = 2;
+        plci.pSetLayouts            = sets;
+        plci.pushConstantRangeCount = 1;
+        plci.pPushConstantRanges    = &pcr;
+        check(vkCreatePipelineLayout(ctx_.device(), &plci, nullptr, &sourcePipeLayout_),
+              "vkCreatePipelineLayout(shoreSource)");
+        queueFieldPipeline(ctx_, sourcePipeline_, sourcePipeLayout_, kShoreSourceCompSpv, "shoreSource");
+        queueFieldPipeline(ctx_, washPipeline_, sourcePipeLayout_, kShoreWashCompSpv, "shoreWash");
+        sourceDisplaceLayout_ = displaceLayout;
+    }
+
+    void WakeFieldPipeline::recordWash(VkCommandBuffer cb, State& st, const ShoreInputs& in, double nowSec) {
+        // Over the near window's map as it was last taken (recordShore takes the next one after this frame's mesh).
+        if (!st.shoreOn || !st.mapValid[0] || in.displaceSet == VK_NULL_HANDLE || st.res % 8u != 0u) return;
+        // How far the nearest waterline was when this frame's slot last came round (its fence has been waited).
+        const uint32_t f = in.frame % 2u;
+        if (st.countPtr[f]) {
+            invalidateHostReads(ctx_.allocator(), st.countBuf[f].alloc, 0, (kShoreLayers + 1u) * sizeof(uint32_t));
+            const uint32_t mm = st.countPtr[f][kShoreLayers];
+            st.washNear = mm == 0xffffffffu ? std::numeric_limits<float>::infinity() : 1e-3f * static_cast<float>(mm);
+        }
+        if (st.shoreEmpty[0]) {// nothing to run up: what it held is gone by the time there is
+            st.washTime = -1.0;
+            st.washX = st.washZ = std::numeric_limits<float>::quiet_NaN();
+            return;
+        }
+        const double passed = st.washTime < 0.0 ? 0.0 : nowSec - st.washTime;
+        const bool   laid   = st.washLaid == st.depthLaid && st.washTime >= 0.0;
+        if (laid && passed <= 0.0) return;// the same instant again
+        createSourcePipelines(in.displaceLayout);
+        if (st.wash.handle == VK_NULL_HANDLE) {
+            st.wash = createBuffer(ctx_.allocator(), ctx_.device(), shoreWashBytes(st.res),
+                                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                           VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                   VMA_MEMORY_USAGE_AUTO);
+            ctx_.setObjectName(st.wash.handle, "ocean.shore.wash");
+        }
+
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, washPipeline_);
+        const VkDescriptorSet sets[2] = {in.displaceSet, st.sourceDs};
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sourcePipeLayout_, 0, 2, sets, 0, nullptr);
+        ShoreWashPush pc{};
+        pc.tileSize0   = in.tileSize[0];
+        pc.tileSize1   = in.tileSize[1];
+        pc.tileSize2   = in.tileSize[2];
+        pc.waveScale   = in.waveScale;
+        pc.choppiness  = in.choppiness;
+        pc.cascadeMask = in.cascadeMask;
+        pc.originX     = st.mapX[0];
+        pc.originZ     = st.mapZ[0];
+        pc.texel       = st.shoreSize[0] / static_cast<float>(st.res);
+        pc.res         = st.res;
+        pc.timeSec     = static_cast<float>(std::fmod(nowSec, 4096.0));
+        pc.now         = st.washNow;
+        pc.lastX       = st.washX;
+        pc.lastZ       = st.washZ;
+        pc.depthAddr   = st.shoreDepth.address;
+        pc.washAddr    = st.wash.address;
+        pc.nearAddr    = st.countBuf[f].address;
+        const auto push = [&](uint32_t mode, float dt) {
+            pc.mode = mode;
+            pc.dt   = dt;
+            vkCmdPushConstants(cb, sourcePipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+        };
+
+        // This step's list of tiles starts from none.
+        const uint32_t none[4] = {0u, 1u, 1u, 0u};
+        vkCmdUpdateBuffer(cb, st.wash.handle, 0, sizeof(none), none);
+        vkCmdFillBuffer(cb, st.countBuf[f].handle, kShoreLayers * sizeof(uint32_t), sizeof(uint32_t), 0xffffffffu);
+        memoryBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                      VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+        if (!laid) {// the ground under a window just taken
+            push(0u, 0.f);
+            vkCmdDispatch(cb, st.res / 8u, st.res / 8u, 1);
+            computeBarrier(cb);
+            st.washLaid = st.depthLaid;
+            st.washX    = pc.originX;
+            st.washZ    = pc.originZ;
+        }
+        push(1u, 0.f);
+        vkCmdDispatch(cb, ((st.res / 8u) * (st.res / 8u) + 63u) / 64u, 1, 1);
+        memoryBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+        const auto run = [&](uint32_t mode, float dt) {
+            push(mode, dt);
+            vkCmdDispatchIndirect(cb, st.wash.handle, 0);
+            computeBarrier(cb);
+        };
+        run(2u, 0.f);
+        // (a frame longer than the steps there are: the water goes slow rather than wrong)
+        const uint32_t steps = passed > 0.0 ? std::clamp(static_cast<uint32_t>(std::ceil(passed / kShoreWashStep - 0.05)), 1u, kShoreWashSteps) : 0u;
+        const float    dt    = steps > 0u ? static_cast<float>(std::min(passed / steps, 1.2 * kShoreWashStep)) : 0.f;
+        for (uint32_t s = 0; s < steps; ++s) {
+            run(3u, dt);
+            run(4u, dt);
+            pc.now ^= 1u;
+        }
+        run(5u, std::max(dt * static_cast<float>(steps), 1e-4f));
+        pc.now ^= 2u;
+        st.washNow  = pc.now;
+        st.washTime = nowSec;
+    }
+
     void WakeFieldPipeline::recordShore(VkCommandBuffer cb, State& st, const ShoreInputs& in, double nowSec) {
         if (!st.shoreOn || !st.stepped || st.stepTime != nowSec) return;// the field did not step this frame
         // Nothing until the field has stepped a few frames: a thing that moves
@@ -1298,26 +1424,7 @@ namespace threepp::vulkan {
         if (st.steps < kShoreFirstStep) return;
         if (in.tlas == VK_NULL_HANDLE || in.geomAddr == 0u || in.displaceSet == VK_NULL_HANDLE) return;
 
-        // The source reads the ocean's cascades through its own displace set,
-        // so it is made with that set's layout, on first use.
-        if (sourcePipeline_ == VK_NULL_HANDLE || sourceDisplaceLayout_ != in.displaceLayout) {
-            if (sourcePipeline_)   vkDestroyPipeline(ctx_.device(), sourcePipeline_, nullptr);
-            if (sourcePipeLayout_) vkDestroyPipelineLayout(ctx_.device(), sourcePipeLayout_, nullptr);
-            const VkDescriptorSetLayout sets[2] = {in.displaceLayout, sourceDsLayout_};
-            VkPushConstantRange pcr{};
-            pcr.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-            pcr.size       = sizeof(ShoreSourcePush);
-            VkPipelineLayoutCreateInfo plci{};
-            plci.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-            plci.setLayoutCount         = 2;
-            plci.pSetLayouts            = sets;
-            plci.pushConstantRangeCount = 1;
-            plci.pPushConstantRanges    = &pcr;
-            check(vkCreatePipelineLayout(ctx_.device(), &plci, nullptr, &sourcePipeLayout_),
-                  "vkCreatePipelineLayout(shoreSource)");
-            queueFieldPipeline(ctx_, sourcePipeline_, sourcePipeLayout_, kShoreSourceCompSpv, "shoreSource");
-            sourceDisplaceLayout_ = in.displaceLayout;
-        }
+        createSourcePipelines(in.displaceLayout);
 
         // The counts of maps taken when this frame's slot last came round:
         // that frame's fence has been waited.
@@ -1325,7 +1432,7 @@ namespace threepp::vulkan {
         ++st.shoreCalls;
         for (uint32_t k = 0; k < kShoreLayers; ++k) {
             if (st.countSlot[k] != static_cast<int32_t>(f) || st.countCall[k] >= st.shoreCalls || !st.countPtr[f]) continue;
-            invalidateHostReads(ctx_.allocator(), st.countBuf[f].alloc, 0, kShoreLayers * sizeof(uint32_t));
+            invalidateHostReads(ctx_.allocator(), st.countBuf[f].alloc, 0, (kShoreLayers + 1u) * sizeof(uint32_t));
             st.shoreEmpty[k] = st.countPtr[f][k] == 0u;
             st.countSlot[k]  = -1;
         }
@@ -1435,10 +1542,30 @@ namespace threepp::vulkan {
                 jp.originZ   = oz[k];
                 jp.depthAddr = st.shoreDepth.address;
                 jp.landAddr  = st.landMask.address;
+                // (into seeds A, the map having been made from B; the rounds go A -> B -> A ...)
                 vkCmdPushConstants(cb, jfaPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(jp), &jp);
                 vkCmdDispatch(cb, groups, groups, 1);
             }
             computeBarrier(cb);
+            for (uint32_t r = 0; r < std::size(kShoreSurgeSteps); ++r) {
+                vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, jfaPipeLayout_, 0, 1, &st.jfaDs[r % 2u], 0, nullptr);
+                for (uint32_t k = 0; k < kShoreLayers; ++k) {
+                    if (!(captureMask & (1u << k))) continue;
+                    ShoreJfaPush jp{};
+                    jp.res       = st.res;
+                    jp.layer     = k;
+                    jp.mode      = r + 1u == std::size(kShoreSurgeSteps) ? 4u : 3u;
+                    jp.step      = kShoreSurgeSteps[r];
+                    jp.texel     = texel[k];
+                    jp.originX   = ox[k];
+                    jp.originZ   = oz[k];
+                    jp.depthAddr = st.shoreDepth.address;
+                    jp.landAddr  = st.landMask.address;
+                    vkCmdPushConstants(cb, jfaPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(jp), &jp);
+                    vkCmdDispatch(cb, groups, groups, 1);
+                }
+                computeBarrier(cb);
+            }
             ++st.depthLaid;
             for (uint32_t k = 0; k < kShoreLayers; ++k) {
                 if (!(captureMask & (1u << k))) continue;
@@ -1499,6 +1626,7 @@ namespace threepp::vulkan {
         for (uint32_t k = 0; k < kShoreLayers; ++k) {
             if (st.shoreEmpty[k]) {// nothing to lay foam on; nothing of its parcels to keep
                 st.lastX[k] = st.lastZ[k] = std::numeric_limits<float>::quiet_NaN();
+                st.wetX[k] = st.wetZ[k] = std::numeric_limits<float>::quiet_NaN();
                 continue;
             }
             ShoreSourcePush sp{};
@@ -1538,6 +1666,10 @@ namespace threepp::vulkan {
             sp.gain      = 1.0f;
             sp.mode      = 0u;
             sp.depthAddr = st.shoreDepth.address;
+            sp.surfPhase    = st.wetX[k];// where its wet ground's texels were held from
+            sp.surfSetPhase = st.wetZ[k];
+            st.wetX[k]      = ox[k];
+            st.wetZ[k]      = oz[k];
             vkCmdPushConstants(cb, sourcePipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(sp), &sp);
             vkCmdDispatch(cb, groups, groups, 1);
             st.lastX[k] = ox[k];

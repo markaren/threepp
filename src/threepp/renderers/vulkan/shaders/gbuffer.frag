@@ -878,13 +878,17 @@ void main() {
     }
 
     // The ground the sea wets (ocean_shore_wet.glsl): darker, and glossy where
-    // a film stands on it. Not the water itself, glass or an unlit surface, and
-    // metals keep their colour. Without an ocean the address is 0.
-    if (cam.shore.xy != uvec2(0u) && DECAL_PASS == 0u && roughness >= 0.0 && m.transmission <= 0.0) {
+    // a film stands on it. Not the water itself, glass or an unlit surface, nor
+    // what moves (a boat's side), and metals keep their colour. Without an ocean
+    // the address is 0.
+    if (cam.shore.xy != uvec2(0u) && (vFlags & kInstFlagMoving) == 0u && DECAL_PASS == 0u && roughness >= 0.0 && m.transmission <= 0.0) {
         const vec2 wet = oceanShoreWet(packUint2x32(cam.shore.xy), vWorldPos, uintBitsToFloat(cam.shore.z));
         if (wet.x > 0.0) {
             albedoOut *= mix(1.0, kWetAlbedo, wet.x * (1.0 - metalness));
-            roughness = mix(roughness, min(roughness, kWetRough), wet.y);
+            roughness = mix(roughness, oceanWetRough(roughness), wet.y);
+            // (the water fills the ground's fine grain: a third of it is gone under a film)
+            const vec3 ground = normalize(vWorldNormal);
+            N = normalize(mix(N, dot(ground, N) < 0.0 ? -ground : ground, 0.33 * wet.y));
         }
     }
 
@@ -990,6 +994,8 @@ void main() {
         occlusion = skinPackOcclusionCurvature(occlusion, kappa);
     }
     outUv = vec4(vUv, lodBias, occlusion);
+    // An ocean's: where its water lies (kDrawRestUv), in the place of a footprint and an occlusion it has no use for.
+    if ((vFlags & kInstFlagWater) != 0u && m.occlusionTexIndex < 0) outUv.ba = vUv2;
     // Running water: the deferred shade reads its foam coverage here (the material has no uv-mapped texture the
     // shade would sample with it)
     if (m.flow > 0.0) outUv.x = flowFoamVis;

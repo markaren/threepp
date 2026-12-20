@@ -52,7 +52,8 @@
     // A skin pixel keeps its curvature (1/m) beside the occlusion (skin_profile.glsl).
     float skinOcclusion = 0.0, skinKappa = 0.0;
     if (pm.skin > 0.0) skinUnpackOcclusionCurvature(primUvTap.a, skinOcclusion, skinKappa);
-    const float matAo     = pm.hair > 0.0 ? 1.0 : pm.skin > 0.0 ? 1.0 - skinOcclusion : 1.0 - primUvTap.a;
+    // (an ocean without one keeps where its water lies there: gFoamShift)
+    const float matAo     = pm.hair > 0.0 || (pm.occlusionTexIndex < 0 && geoms[id - 1u].foamAddress != 0ul) ? 1.0 : pm.skin > 0.0 ? 1.0 - skinOcclusion : 1.0 - primUvTap.a;
     const vec3  hairStrand = pm.hair > 0.0 ? hairDecodeStrand(Nraster, primUvTap.a) : vec3(0.0);
 
     const float NdotV = max(dot(N, V), 1e-4);

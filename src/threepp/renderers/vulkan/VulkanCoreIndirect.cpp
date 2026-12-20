@@ -1074,7 +1074,7 @@ namespace threepp {
             // STABLE per-object instance id -> outIds.y (survives visible-set
             // reordering, unlike instanceCustomIndex/.x).
             di.stableId    = memoStableId;
-            di.packedAttrs = rec->packedMask;
+            di.packedAttrs = rec->packedMask | (rec->restUv ? kDrawRestUv : 0u);
             di.polygonOffset = memoPolyOff;// per-mesh, derived once in the memo
             if (sinkExpected) {
                 // The reference for a GPU-written record (check mode).

@@ -275,6 +275,12 @@ float gWaterDrawnVar = 0.0;
 layout(set = 0, binding = 91) uniform sampler2D oceanCrestFoam;
 layout(set = 0, binding = 92) uniform sampler2D oceanCrestFoamPattern;
 vec2 gCrestDisp = vec2(0.0);
+// Where the water itself is. The drawn crests are sharper than the waves' first order, by a displacement of up to
+// three times the water's own (DisplacedMesh::Params::crestSharpness): a point of the MESH is swept to a crest and
+// off it again at several times the speed of the water, and what lay on the mesh was squeezed into a line there and
+// torn out of it like rubber. So what floats is laid on the parcel instead, the p of x = p + D(p) that is drawn here:
+// p = q + gFoamShift, and goes back and forth as the water does. 0 where the two are one.
+vec2 gFoamShift = vec2(0.0);
 // The wave climate (DisplacedMesh::WaveClimate; read only where kOceanClimate
 // is set, the foam dummy bound otherwise): the site's map of the cascades'
 // gains with its header row (ocean_climate.glsl), read at a pixel's rest point.

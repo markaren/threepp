@@ -61,7 +61,20 @@ layout(buffer_reference, scalar, buffer_reference_align = 16) buffer SprayGlobal
     uint64_t state, sources, weights, density, sigma, light, keysA, keysB, hist, ring, fieldPos, fieldPrev, attrs;
     uint64_t lampGrid; // a voxel's light of the lamps, two sprayPack: once scattered, many times (spray_light). 0: no lamps
     uint64_t lampLight;// a parcel's, as it leaves toward the eye, one sprayPack (spray_publish)
+    uint64_t shoreSea; // the ocean's OceanShoreDepth (spray_sea.glsl, spray_shore.glsl). 0: no shore
+    vec4     shore;    // x parcels a second from a metre of rock struck by water that stands 1 m, y each one's water (m^2),
+                       // z how many times as high as that it is thrown, w the range of full detail (m)
+    vec4     shoreMore;// x a scale on its drops, y the parcels a frame each window throws at most, z a parcel's first radius (m)
 };
+
+// What a parcel sends on of a light, for the sun (particlefield_billboard.vert) and the lamps (spray_lamps.glsl) alike.
+// Once scattered, of two lobes p1 (forward) and p2: a quarter of them is a sphere's worth; with more a thin veil glowed
+// the light's own colour where it stands behind the lens, and read as dust.
+float sprayOnce(float p1, float p2) { return 0.17 * p1 + 0.09 * p2; }
+// Many times scattered, in a dense sheet: as much as the foam on the water beside it gets, whose lumps lie about level,
+// of a light that stands `up` (the sine of its height). Given all of a low sun, as a wall that faces it, spray was beige
+// beside white foam.
+float sprayLie(float up) { return max(0.30 + 0.62 * up, 0.12); }
 
 // A colour as three 9-bit shares of one power of two (the layout of VK_FORMAT_E5B9G9R9_UFLOAT_PACK32).
 uint sprayPack(vec3 c) {

@@ -295,6 +295,18 @@ namespace threepp_py {
                 .def_readwrite("extent", &SP::Crests::extent, "m: the side of the square round the view it looks for them in.")
                 .def_readwrite("detail", &SP::Crests::detail, "m: past this it is drawn finer and thinner, until it is gone.")
                 .def_readwrite("max_per_frame", &SP::Crests::maxPerFrame);
+        py::class_<SP::Shore>(spray, "Shore", "What the sea throws up where a wave runs into steep rock, a wall or a pile that "
+                                              "stands in it: along the line where the drawn water meets it, as a crest lands "
+                                              "there, and by how high it stands. Harder in a gully. A beach throws none.")
+                .def_readwrite("enabled", &SP::Shore::enabled)
+                .def_readwrite("rate", &SP::Shore::rate,
+                               "Parcels a second from a metre of rock struck by water that stands 1 m (with the square of that).")
+                .def_readwrite("water", &SP::Shore::water, "m^2 each.")
+                .def_readwrite("radius", &SP::Shore::radius, "m, a parcel as it leaves.")
+                .def_readwrite("reach", &SP::Shore::reach, "How many times as high as it stands the water is thrown.")
+                .def_readwrite("drops", &SP::Shore::drops, "A scale on drop_size.")
+                .def_readwrite("detail", &SP::Shore::detail, "m: past this it is drawn by fewer, larger parcels.")
+                .def_readwrite("max_per_frame", &SP::Shore::maxPerFrame);
         spray.def_readwrite("enabled", &SP::enabled)
                 .def_readwrite("sources", &SP::sources, "This frame's lines (a copy: assign the list, or set_sources).")
                 .def("clear_sources", [](SP& s) { s.sources.clear(); })
@@ -348,6 +360,7 @@ namespace threepp_py {
                      "each: centre, u and v (from the centre to the middle of two edges), velocity (m/s), three each. What "
                      "comes against one stays on the side it came from and runs off.")
                 .def_property_readonly("crests", [](SP& s) { return &s.crests; }, py::return_value_policy::reference_internal)
+                .def_property_readonly("shore", [](SP& s) { return &s.shore; }, py::return_value_policy::reference_internal)
 #ifdef THREEPP_PY_HAS_VULKAN
                 .def_readwrite("ocean", &SP::ocean, "The sea it leaves and falls back on; None: water_level.")
 #endif

@@ -10023,6 +10023,65 @@ class ParticleField(Mesh):
             @water.setter
             def water(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
                 ...
+        class Shore:
+            """
+            What the sea throws up where a wave runs into steep rock, a wall or a pile that stands in it: along the line where the drawn water meets it, as a crest lands there, and by how high it stands. Harder in a gully. A beach throws none.
+            """
+            enabled: bool
+            @property
+            def detail(self) -> float:
+                """
+                m: past this it is drawn by fewer, larger parcels.
+                """
+            @detail.setter
+            def detail(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def drops(self) -> float:
+                """
+                A scale on drop_size.
+                """
+            @drops.setter
+            def drops(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def max_per_frame(self) -> int:
+                ...
+            @max_per_frame.setter
+            def max_per_frame(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def radius(self) -> float:
+                """
+                m, a parcel as it leaves.
+                """
+            @radius.setter
+            def radius(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def rate(self) -> float:
+                """
+                Parcels a second from a metre of rock struck by water that stands 1 m (with the square of that).
+                """
+            @rate.setter
+            def rate(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def reach(self) -> float:
+                """
+                How many times as high as it stands the water is thrown.
+                """
+            @reach.setter
+            def reach(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def water(self) -> float:
+                """
+                m^2 each.
+                """
+            @water.setter
+            def water(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
         class Source:
             """
             A line that throws water during one frame.
@@ -10282,6 +10341,9 @@ class ParticleField(Mesh):
             """
         @shelter.setter
         def shelter(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def shore(self) -> ParticleField.Spray.Shore:
             ...
         @property
         def shutter(self) -> float:

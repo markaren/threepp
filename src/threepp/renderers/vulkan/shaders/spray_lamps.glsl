@@ -40,8 +40,9 @@ void sprayLampLight(SprayGlobals G, vec3 x, bool through, out vec3 once, out vec
         const float ct = clamp(dot(rd, w), -1.0, 1.0), g1 = l.cone.z, g2 = 0.3;
         const float p1 = (1.0 - g1 * g1) / pow(max(1.0 + g1 * g1 - 2.0 * g1 * ct, 1e-3), 1.5);
         const float p2 = (1.0 - g2 * g2) / pow(max(1.0 + g2 * g2 - 2.0 * g2 * ct, 1e-3), 1.5);
-        once += E * ((0.30 * p1 + 0.40 * p2) * exp(-tau));
-        many += E / (1.0 + 0.45 * tau);
+        // (the sun's shares: sprayOnce, sprayLie in spray_globals.glsl)
+        once += E * (sprayOnce(p1, p2) * exp(-tau));
+        many += E * (sprayLie(w.y) / (1.0 + 0.45 * tau));
     }
 }
 

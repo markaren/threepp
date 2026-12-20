@@ -350,18 +350,28 @@ namespace threepp {
                 const float qx = fx - float(i0), qz = fz - float(j0);
                 const float* S = &v[surfBase + kSurfHeaderWords + (size_t(wk) * n + j0) * n + i0];
                 float c[4] = {S[0], S[1], S[n], S[n + 1]};
-                float sum = 0.f, cnt = 0.f;
-                for (float value : c) {
-                    if (value >= 0.f) {
-                        sum += value;
-                        cnt += 1.f;
+                // (on land S and the cells inland in one number below 0: oceanSurfCell)
+                constexpr float kInland = 5.f;
+                float sum = 0.f, cnt = 0.f, in[4] = {1.f, 1.f, 1.f, 1.f};
+                bool  has[4] = {};
+                for (int k = 0; k < 4; ++k) {
+                    has[k] = c[k] > -5.0e6f;// kSurfNone
+                    if (!has[k]) continue;
+                    in[k] = 0.f;
+                    if (c[k] < 0.f) {
+                        const float q = std::floor(-c[k] / 8192.f);
+                        in[k] = q < 40.5f ? 0.125f * q / kInland : (q - 41.f) / 22.f;
+                        c[k]  = -c[k] - 8192.f * q;
                     }
+                    sum += c[k];
+                    cnt += 1.f;
                 }
                 if (cnt < 0.5f) return 0.f;
-                for (float& value : c) {
-                    if (value < 0.f) value = sum / cnt;
+                for (int k = 0; k < 4; ++k) {
+                    if (!has[k]) c[k] = sum / cnt;
                 }
-                wgt = ww;
+                const float inLo = in[0] + (in[1] - in[0]) * qx, inHi = in[2] + (in[3] - in[2]) * qx;
+                wgt = ww * (1.f - smoothstepf(0.f, 1.f, inLo + (inHi - inLo) * qz));
                 gx = ((c[1] - c[0]) + ((c[3] - c[2]) - (c[1] - c[0])) * qz) / w[2];
                 gz = ((c[2] - c[0]) + ((c[3] - c[1]) - (c[2] - c[0])) * qx) / w[2];
                 const float lo = c[0] + (c[1] - c[0]) * qx, hi = c[2] + (c[3] - c[2]) * qx;
@@ -377,7 +387,8 @@ namespace threepp {
             const float n1 = surfNoise(x / s1, z / s1);
             const float n2 = surfNoise(x / s2 + 7.3f, z / s2 + 7.3f);
             const float sets = 0.8f + 0.2f * std::sin(v[19] + k0 * S / 6.3f + 5.f * n2);
-            const float hRaw = kGain * hin * sets * (0.75f + 0.5f * n1);
+            const float hRaw = std::min(kGain * hin * sets * (0.75f + 0.5f * n1),
+                                        0.12f * l0 / std::max(std::sqrt(gx * gx + gz * gz), 0.1f));
             const float h = std::min(hRaw, kBreak * depth);
             const float phi = v[18] + k0 * S + 4.f * (n2 - 0.5f);
             const float psi = phi + kSkew * (std::cos(phi) - 1.f);
@@ -389,27 +400,80 @@ namespace threepp {
             out.raw = env * hRaw * f;
             const float g2 = gx * gx + gz * gz;
             if (g2 > 1e-6f) {
-                const float len = env * h * kDraw * std::sin(psi) / std::sqrt(g2);
+                const float len = env * h * kDraw * std::sin(psi) / std::sqrt(g2) * smoothstepf(0.3f, 1.f, std::sqrt(g2));
                 out.dx = -gx * len;
                 out.dz = -gz * len;
             }
             return out;
         }
 
+        // ocean_shore_depth.glsl's oceanShoreEdge: from a spot on land the way to the water's edge, and the share of a
+        // run-up that gets that far.
+        std::array<float, 3> shoreEdge(const std::vector<float>& v, float x, float z) {
+            constexpr size_t kHeaderWords = 20, kBendHeaderWords = 12, kSurfHeaderWords = 4;
+            constexpr float  kInland = 5.f;
+            const std::array<float, 3> none{0.f, 0.f, 1.f};
+            if (v.size() < kHeaderWords) return none;
+            uint32_t res = 0, n = 0;
+            std::memcpy(&res, &v[16], sizeof(res));
+            std::memcpy(&n, &v[17], sizeof(n));
+            const size_t base = kHeaderWords + 2u * size_t(res) * res;
+            const size_t surfBase = base + kBendHeaderWords + 9u * size_t(n) * n;
+            if (n < 2u || v.size() < surfBase + kSurfHeaderWords + 2u * size_t(n) * n) return none;
+            const float* w = &v[base + 4u];
+            if (w[3] < 0.5f || !(v[surfBase] > 0.f)) return none;
+            const float fn = static_cast<float>(n);
+            const float fx = (x - w[0]) / w[2] - 0.5f, fz = (z - w[1]) / w[2] - 0.5f;
+            if (fx < 0.f || fz < 0.f || fx >= fn - 1.f || fz >= fn - 1.f) return none;
+            const uint32_t i0 = std::min(static_cast<uint32_t>(fx), n - 2u);
+            const uint32_t j0 = std::min(static_cast<uint32_t>(fz), n - 2u);
+            const float qx = fx - float(i0), qz = fz - float(j0);
+            const float* S = &v[surfBase + kSurfHeaderWords + (size_t(n) + j0) * n + i0];
+            const float  c[4] = {S[0], S[1], S[n], S[n + 1]};
+            float        d[4];
+            int          known = 0;
+            for (int k = 0; k < 4; ++k) {
+                d[k] = kInland;
+                if (c[k] <= -5.0e6f) continue;
+                ++known;
+                const float q = c[k] < 0.f ? std::floor(-c[k] / 8192.f) : 0.f;
+                d[k] = q < 40.5f ? 0.125f * q : 0.f;
+            }
+            const float lo = d[0] + (d[1] - d[0]) * qx, hi = d[2] + (d[3] - d[2]) * qx, in = lo + (hi - lo) * qz;
+            if (known == 0 || in <= 0.f) return none;
+            const float gx = (d[1] - d[0]) + ((d[3] - d[2]) - (d[1] - d[0])) * qz;
+            const float gz = (d[2] - d[0]) + ((d[3] - d[1]) - (d[2] - d[0])) * qx;
+            const float l  = std::hypot(gx, gz);
+            const float k  = -in * w[2] * smoothstepf(0.2f, 0.7f, l) / std::max(l, 1e-3f);
+            return {gx * k, gz * k, 1.f - smoothstepf(0.f, kInland, in)};
+        }
+
         // The swash at a rest point (m), water_displace.comp's: the waterline
         // climbs and drains with the long cascades' height the depth limit took
         // away (ocean_shore_depth.glsl, oceanShoreDepthAt and oceanSwashLevel).
         // gq: the gains the drawn cascades have there (climate times shore).
-        float swashAt(const DisplacedMesh& m, float x, float z, const DisplacedMesh::ShoreBend& b,
-                      const std::array<float, 3>& gq, uint32_t cascadeMask) {
-            constexpr float kUp = 0.85f, kDown = 0.45f, kSetup = 0.10f, kDeep0 = 0.10f, kDeep1 = 1.00f, kSpread = 2.5f;
+        float swashAt(const DisplacedMesh& m, float x, float z, DisplacedMesh::ShoreBend b,
+                      std::array<float, 3> gq, uint32_t cascadeMask) {
+            constexpr float kUp = 0.85f, kDown = 0.45f, kSetup = 0.10f, kDeep0 = 0.45f, kMost = 1.8f, kSpread = 2.5f;
             const std::vector<float>& v = m.shoreDepth.data;
             float wgt = 0.f;
             const float depth = farDepth(v, x, z, wgt);
-            if (wgt <= 0.f || depth >= kDeep1) return 0.f;
             const std::array<float, 3> cl = m.hasWaveClimate() ? m.waveClimateGain(x, z)
                                                                : std::array<float, 3>{1.f, 1.f, 1.f};
+            if (wgt <= 0.f) return 0.f;
+            const float hs0 = v[8] * cl[0], hs1 = v[9] * cl[1], hs2 = v[10] * cl[2];
+            const float hsLong = std::sqrt(hs0 * hs0 + hs1 * hs1 + hs2 * hs2);
+            const float reach  = std::clamp(0.6f * hsLong, 1.f, 2.5f);// oceanSwashReach
+            if (depth >= reach) return 0.f;
             float eta = 0.f;
+            const std::array<float, 3> edge = shoreEdge(v, x, z);
+            if (edge[0] != 0.f || edge[1] != 0.f) {// over land: all of it as it is at the water's edge
+                x += edge[0];
+                z += edge[1];
+                b  = m.shoreBend(x, z);
+                gq = m.shoreGainWith(x, z, b.amp);
+                for (int i = 0; i < 3; ++i) gq[i] *= cl[i];
+            }
             for (uint32_t i = 0; i < 2u; ++i) {
                 if ((cascadeMask & (1u << i)) == 0u) continue;
                 const DisplacedMesh::CascadeField& cf = m.heightFields[i];
@@ -427,12 +491,20 @@ namespace threepp {
             }
             eta *= m.params.waveScale;
             // ... and each of the surf's crests runs up as it arrives.
-            eta += surfAt(v, x, z, {b.amp[0] * cl[0], b.amp[1] * cl[1], b.amp[2] * cl[2]}, 0.35f).raw;
-            const float hs0 = v[8] * cl[0], hs1 = v[9] * cl[1], hs2 = v[10] * cl[2];
-            const float hsLong = std::sqrt(hs0 * hs0 + hs1 * hs1 + hs2 * hs2);
+            for (int t = 0; t < 4; ++t) {// oceanSurfRunup
+                constexpr float kStep = 1.5f;
+                eta += 0.25f * surfAt(v, x + (t == 0 ? kStep : t == 1 ? -kStep : 0.f), z + (t == 2 ? kStep : t == 3 ? -kStep : 0.f),
+                                      {b.amp[0] * cl[0], b.amp[1] * cl[1], b.amp[2] * cl[2]}, 0.35f).raw;
+            }
+            eta *= edge[2];
             const float k = std::max(0.1f * hsLong, 1e-3f);
             const float share = kDown + (kUp - kDown) * smoothstepf(-k, k, eta);
-            return wgt * (1.f - smoothstepf(kDeep0, kDeep1, depth)) * (share * eta + kSetup * hsLong);
+            // oceanShoreChurn (at the point itself, not at the water's edge)
+            const float px = x - edge[0], pz = z - edge[1];
+            const float ax = 1.7f * std::cos(v[18]), az = 1.7f * std::sin(v[18]), cx = 7.f * std::cos(v[19]), cz = 7.f * std::sin(v[19]);
+            const float churn = 1.f + 0.62f * (0.62f * surfNoise(px / 1.35f + ax + cx, pz / 1.35f + az + cz) +
+                                               0.38f * surfNoise(px / 0.55f - 1.9f * ax + cz, pz / 0.55f - 1.9f * az + cx) - 0.5f);
+            return wgt * (1.f - smoothstepf(kDeep0, reach, depth)) * (share * kMost * std::tanh(eta / kMost) + kSetup * hsLong) * churn;
         }
 
     }// namespace
@@ -928,6 +1000,7 @@ namespace threepp {
                 out.d[2 * c + 1]    = wz * P[c];
                 out.turn[2 * c]     = tc;
                 out.turn[2 * c + 1] = ts;
+                out.amp[c] *= std::min(1.f, 0.16f * 6.2831853f / std::max(l * out.amp[c] * v[8 + c] * v[12 + c], 1e-6f));// oceanShoreStands
             } else {
                 out.d2    = {wx * P[c], wz * P[c]};
                 out.turn2 = {tc, ts};

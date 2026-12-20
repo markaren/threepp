@@ -213,8 +213,10 @@ std::shared_ptr<ParticleField> ParticleField::createSpray(std::uint32_t capacity
 }
 
 // Drawn, not photographed. The columns are waters of their own: four of drops, four of mist. The rows are how much water
-// still stands in a parcel's way, its optical depth from 4 down to 0.01: a torn sheet, then filaments, then a score of
-// separate drops that get smaller in the picture as the parcel spreads, so that a drop keeps its size in the world.
+// still stands in a parcel's way, its optical depth from 4 down to 0.01. A column of drops is one sheet of water thrown
+// upward (+v, the way the parcel flies), fourteen thousand drops that each keep the way they were given: where those ways
+// cross they gather into threads and knots, where they part they leave holes, and each thread runs on as far as it was
+// thrown (the same sum that draws the web of the galaxies: Zel'dovich 1970). Down the rows it is later in the same throw.
 std::shared_ptr<Texture> ParticleField::sprayAtlas() {
 
     static std::weak_ptr<Texture> made;
@@ -301,6 +303,94 @@ std::shared_ptr<Texture> ParticleField::sprayAtlas() {
             const float away = 0.93f * std::sqrt(rnd()), to = 6.2831853f * rnd();
             drops.push_back({x, y, std::exp(0.62f * norm()), dropsColumn ? away * std::cos(to) : x, dropsColumn ? away * std::sin(to) : y});
             squares += double(drops.back().r) * drops.back().r;
+        }
+
+        if (dropsColumn) {
+            struct Thrown { float x, y, gx, gy, run, sx, sy, w; };
+            std::vector<Thrown> thrown;
+            const auto layered = [&](float a, float b) {// the sheet's unevenness, drawn out along the throw
+                return noise(3.1f * a + ox, b + oy) / 3.1f + 0.55f * noise(7.3f * a + oy, 2.4f * b + ox) / 7.3f +
+                       0.30f * noise(15.f * a + ox, 5.5f * b + oy) / 15.f;
+            };
+            while (thrown.size() < 14000) {
+                const float a = 0.56f * (2.f * rnd() - 1.f), b = 0.70f * (2.f * rnd() - 1.f);
+                const float in = 1.f - (a / 0.56f) * (a / 0.56f) - (b / 0.70f) * (b / 0.70f);
+                if (in < 0.f) continue;
+                constexpr float e = 1e-3f;
+                const float     r = std::exp(0.55f * norm());
+                thrown.push_back({a, b, (layered(a + e, b) - layered(a - e, b)) / (2.f * e), (layered(a, b + e) - layered(a, b - e)) / (2.f * e),
+                                  0.34f * noise(3.5f * a + oy, 0.9f * b + ox) + 0.20f * noise(9.f * a + ox, 1.6f * b + oy) +
+                                          0.10f * noise(21.f * a + oy, 3.f * b + ox),
+                                  norm(), norm(), r * r * std::sqrt(in)});
+            }
+            constexpr float kTime[kSide]  = {0.10f, 0.13f, 0.17f, 0.21f, 0.25f, 0.29f, 0.33f, 0.37f};
+            constexpr float kWide[kSide]  = {4.0f, 3.2f, 2.4f, 1.8f, 1.4f, 1.1f, 1.0f, 0.9f};// texels: how far it still holds together
+            constexpr float kShare[kSide] = {1.f, 1.f, 1.f, 1.f, 0.8f, 0.5f, 0.3f, 0.2f};
+            const auto blurred = [&](const std::vector<float>& in, float sigma) {
+                const int          n = std::max(1, static_cast<int>(std::ceil(3.f * sigma)));
+                std::vector<float> k(std::size_t(n) + 1), tmp(in.size(), 0.f), out(in.size(), 0.f);
+                float              sum = 0.f;
+                for (int i = 0; i <= n; ++i) sum += (k[i] = std::exp(-0.5f * float(i * i) / (sigma * sigma))) * (i ? 2.f : 1.f);
+                for (int pass = 0; pass < 2; ++pass) {
+                    const std::vector<float>& from = pass ? tmp : in;
+                    std::vector<float>&       to   = pass ? out : tmp;
+                    for (int j = 0; j < kTile; ++j)
+                        for (int i = 0; i < kTile; ++i) {
+                            float s = 0.f;
+                            for (int d = -n; d <= n; ++d) {
+                                const int p = pass ? i : i + d, q = pass ? j + d : j;
+                                if (p >= 0 && q >= 0 && p < kTile && q < kTile) s += k[std::abs(d)] * from[std::size_t(q) * kTile + p];
+                            }
+                            to[std::size_t(j) * kTile + i] = s / sum;
+                        }
+                }
+                return out;
+            };
+            for (int row = 0; row < kSide; ++row) {
+                const float tau = 4.f * std::pow(0.01f / 4.f, float(row) / float(kSide - 1)), t = kTime[row];
+                std::vector<float> g(std::size_t(kTile) * kTile, 0.f);
+                for (std::size_t k = 0; k < static_cast<std::size_t>(kShare[row] * float(thrown.size())); ++k) {
+                    const Thrown& d = thrown[k];
+                    const float   u = d.x + t * (1.15f * d.gx + 0.07f * d.sx);
+                    const float   v = d.y + t * (0.8f * d.gy + 1.5f * d.run + 0.12f * d.sy - 0.18f * (0.6f - d.y) * (0.6f - d.y));
+                    const float   far = std::max(std::abs(u), std::abs(v));
+                    if (far >= 0.96f) continue;
+                    const float px1 = (u + 1.f) * 0.5f * kTile - 0.5f, py1 = (v + 1.f) * 0.5f * kTile - 0.5f;
+                    const int   i = static_cast<int>(std::floor(px1)), j = static_cast<int>(std::floor(py1));
+                    const float fx = px1 - float(i), fy = py1 - float(j), w = d.w * std::min((0.96f - far) / 0.25f, 1.f);
+                    for (int c4 = 0; c4 < 4; ++c4) {
+                        const int p = i + (c4 & 1), q = j + (c4 >> 1);
+                        if (p >= 0 && q >= 0 && p < kTile && q < kTile)
+                            g[std::size_t(q) * kTile + p] += w * ((c4 & 1) ? fx : 1.f - fx) * ((c4 >> 1) ? fy : 1.f - fy);
+                    }
+                }
+                const std::vector<float> fine = blurred(g, 0.8f), wide = blurred(g, kWide[row]), veil = blurred(g, 11.f);
+                std::vector<float>       rho(g.size());
+                double                   veils = 0;
+                for (std::size_t k = 0; k < g.size(); ++k) {
+                    rho[k] = 0.45f * fine[k] + 0.55f * wide[k];
+                    veils += veil[k];
+                }
+                // What it hides in the mean is what its depth says, over the disc it stands for.
+                const double goal = 0.5 * 0.785 * std::min(1.0 - std::exp(-double(tau)), 0.88);
+                float        lo = 0.f, hi = 4000.f;
+                for (int it = 0; it < 26; ++it) {
+                    const float m = 0.5f * (lo + hi);
+                    double      s = 0;
+                    for (int j = 1; j < kTile; j += 3)
+                        for (int i = 1; i < kTile; i += 3) s += 1.0 - std::exp(-m * rho[std::size_t(j) * kTile + i]);
+                    (s * 9.0 / double(g.size()) < goal ? lo : hi) = m;
+                }
+                for (int j = 0; j < kTile; ++j)
+                    for (int i = 0; i < kTile; ++i) {
+                        const std::size_t k = std::size_t(j) * kTile + i;
+                        unsigned char*    o = &px[(std::size_t(row * kTile + j) * kSize + col * kTile + i) * 4];
+                        const float       m = veils > 0 ? static_cast<float>(veil[k] * 0.785 * double(g.size()) / veils) / 4.f : 0.f;
+                        o[0] = o[1] = o[2] = static_cast<unsigned char>(std::clamp(m, 0.f, 1.f) * 255.f + 0.5f);
+                        o[3] = static_cast<unsigned char>(std::clamp(1.f - std::exp(-hi * rho[k]), 0.f, 1.f) * 255.f + 0.5f);
+                    }
+            }
+            continue;
         }
 
         for (int row = 0; row < kSide; ++row) {

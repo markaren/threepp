@@ -346,6 +346,9 @@ uint gHitClusterCell = kNoClusterCell;
 // shade), not a primary surface: with lamps past the UBO's lists and no
 // cluster cell, its lamps come from the lamp grid (pickHitLights).
 bool gShadingHit = false;
+// What of the sun reaches a hit shaded without shadow rays (1: all of it): the rock under a thin sheet of water lies in
+// the shadow the sheet lies in (deferred_shade_50_water_glass.glsl).
+float gSunThrough = 1.0;
 
 vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                         float metalness, vec3 emissive, bool doShadows, vec3 diffuseIndirect,
@@ -424,7 +427,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                 ? smSunVis(P, N, vec2(gl_GlobalInvocationID.xy)) : -1.0;
         const float vis = (smV >= 0.0 ? smV
                 : doShadows ? sunShadowVis(skinWrapOrigin(shadowOrig, L), L, pc.sunTanHalfAngle, cheapHit)
-                : 1.0) * wDir;
+                : i == 0u ? gSunThrough : 1.0) * wDir;
         if (vis <= 0.0) continue;
         // The dapple, on the INLINE path (denoise off, dispatch B, glass/sheen)
         // and at every reflection/GI hit — the same multiplier analyticDirectSplit

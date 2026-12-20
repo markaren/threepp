@@ -3746,6 +3746,40 @@ void VulkanRenderer::Impl::recordDisplacedUpdate(VkCommandBuffer cb, DisplacedMe
                               offsetof(vulkan::WaterDisplacePipeline::PushConstants, planeSizeX) + 4u);
                 std::memcpy(&pc.planeSizeX, &lodTableAddr, sizeof(VkDeviceAddress));
             }
+            // What the shore's passes need of the ocean and the frame.
+            vulkan::WakeFieldPipeline::ShoreInputs si{};
+            si.tlas           = tlas;
+            si.tlasInstances  = tlasBuiltInstanceCount_;
+            si.geomAddr       = geometryDescsBuffers[currentFrame].address;
+            si.hullAddr       = hullAddr;
+            si.hullCount      = hullCount;
+            si.restY          = dm.matrixWorld->elements[13];
+            si.displaceSet    = st.displaceDS;
+            si.displaceLayout = waterDisplace_->layout();
+            si.tileSize[0]    = (st.cascadeMask & 1u) ? dm.params.tileSize0 : 1.f;
+            si.tileSize[1]    = (st.cascadeMask & 2u) ? dm.params.tileSize1 : 1.f;
+            si.tileSize[2]    = (st.cascadeMask & 4u) ? dm.params.tileSize2 : 1.f;
+            si.waveScale      = dm.params.waveScale;
+            si.choppiness     = dm.effectiveChoppiness();
+            si.cascadeMask    = st.cascadeMask;
+            si.windSpeed      = dm.params.windSpeed;
+            si.windTheta      = dm.params.windTheta;
+            // The beaches' surf comes at the swell's period, or without
+            // one the wind sea's peak (a fjord's short sea laps in short
+            // waves), held to a surf's range.
+            {
+                const float peak = DisplacedMesh::peakWavelength(dm.params.windSpeed, dm.params.fetch);
+                const float T    = dm.params.swellHeight > 0.f ? dm.params.swellPeriod
+                                                               : std::sqrt(6.2831853f * peak / 9.81f);
+                si.surfPeriod    = std::clamp(T, 1.5f, 14.f);
+            }
+            si.frame          = currentFrame;
+            // (4c) The water along the shores near the camera, worked out as water: ahead of the mesh, which draws it.
+            if (st.wake && st.wake->shoreOn) {
+                if (timed) gpuTimings_->begin(cb, vulkan::TP_OceanWash, currentFrame);
+                wakeField_->recordWash(cb, *st.wake, si, waterNowSec);
+                if (timed) gpuTimings_->end(cb, vulkan::TP_OceanWash, currentFrame);
+            }
             if (timed) gpuTimings_->begin(cb, vulkan::TP_OceanDisplace, currentFrame);
             waterDisplace_->recordDispatch(cb, st.chopOn ? st.displaceChopDS : st.displaceDS, pc, st.chopOn);
             if (timed) gpuTimings_->end(cb, vulkan::TP_OceanDisplace, currentFrame);
@@ -3864,33 +3898,6 @@ void VulkanRenderer::Impl::recordDisplacedUpdate(VkCommandBuffer cb, DisplacedMe
             // changed (ray queries against the TLAS as the last frame left it,
             // the still scene), then the foam the sea lays on it this step.
             if (st.wake && st.wake->shoreOn && tlas != VK_NULL_HANDLE) {
-                vulkan::WakeFieldPipeline::ShoreInputs si{};
-                si.tlas           = tlas;
-                si.tlasInstances  = tlasBuiltInstanceCount_;
-                si.geomAddr       = geometryDescsBuffers[currentFrame].address;
-                si.hullAddr       = hullAddr;
-                si.hullCount      = hullCount;
-                si.restY          = dm.matrixWorld->elements[13];
-                si.displaceSet    = st.displaceDS;
-                si.displaceLayout = waterDisplace_->layout();
-                si.tileSize[0]    = (st.cascadeMask & 1u) ? dm.params.tileSize0 : 1.f;
-                si.tileSize[1]    = (st.cascadeMask & 2u) ? dm.params.tileSize1 : 1.f;
-                si.tileSize[2]    = (st.cascadeMask & 4u) ? dm.params.tileSize2 : 1.f;
-                si.waveScale      = dm.params.waveScale;
-                si.choppiness     = dm.effectiveChoppiness();
-                si.cascadeMask    = st.cascadeMask;
-                si.windSpeed      = dm.params.windSpeed;
-                si.windTheta      = dm.params.windTheta;
-                // The beaches' surf comes at the swell's period, or without
-                // one the wind sea's peak (a fjord's short sea laps in short
-                // waves), held to a surf's range.
-                {
-                    const float peak = DisplacedMesh::peakWavelength(dm.params.windSpeed, dm.params.fetch);
-                    const float T    = dm.params.swellHeight > 0.f ? dm.params.swellPeriod
-                                                                   : std::sqrt(6.2831853f * peak / 9.81f);
-                    si.surfPeriod    = std::clamp(T, 1.5f, 14.f);
-                }
-                si.frame          = currentFrame;
                 if (timed) gpuTimings_->begin(cb, vulkan::TP_OceanShore, currentFrame);
                 wakeField_->recordShore(cb, *st.wake, si, waterNowSec);
                 if (timed) gpuTimings_->end(cb, vulkan::TP_OceanShore, currentFrame);
@@ -3910,7 +3917,7 @@ void VulkanRenderer::Impl::recordDisplacedUpdate(VkCommandBuffer cb, DisplacedMe
                 // else the header with the sea's statistics.
                 if (dm.wantsHeightReadback && st.wake->depthLaid > 0u) {
                     Buffer& rb = st.shoreReadback[currentFrame];
-                    const VkDeviceSize whole = vulkan::shoreDepthBytes(st.wake->res);
+                    const VkDeviceSize whole = vulkan::shoreSeaBytes(st.wake->res);
                     if (rb.handle == VK_NULL_HANDLE) {
                         rb = createBuffer(ctx->allocator(), ctx->device(), whole, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                                           VMA_MEMORY_USAGE_AUTO,
@@ -4122,6 +4129,13 @@ VkDeviceAddress VulkanRenderer::Impl::updateOceanLod(DisplacedMesh& dm, Displace
                 view.centerZ = dm.warp.centerZ;
             }
             view.finest = finest;
+            // Where a waterline is near, the water along it is drawn from cells of a quarter metre, and its breaking fronts
+            // are heaps of domes smaller than that (shore_wash.comp): two levels finer round the camera, while it is there.
+            // (Cells that fine reach 32 m: with the waterline further off than that they come and go unseen.)
+            if (st.wake && finest >= DisplacedMesh::kLodFinest) {
+                st.lodShore = st.wake->washNear < (st.lodShore ? 48.f : 40.f);
+                if (st.lodShore) view.finest = 0.25f * finest;
+            }
             view.foci = foci.data();
             view.focusCount = focusCount;
             const std::vector<Patch> selected = select(view, slots);
@@ -4188,7 +4202,7 @@ VkDeviceAddress VulkanRenderer::Impl::updateOceanLod(DisplacedMesh& dm, Displace
                     return true;
                 };
                 for (const Patch* p : pending) {
-                    const size_t own = p->spacing <= finest * 1.001f ? 0u : 1u;
+                    const size_t own = p->spacing <= view.finest * 1.001f ? 0u : 1u;
                     uint32_t slot = 0;
                     if (!take(pools[own], *p, slot)) take(pools[1u - own], *p, slot);// (selected never outnumbers the slots)
                     st.lodHome[slot] = {p->x, p->z, p->spacing, 0.f};
@@ -4331,7 +4345,7 @@ void VulkanRenderer::Impl::mirrorDisplacedHeightfields(DisplacedMesh& dm, Displa
                 Buffer& rb = st.shoreReadback[slot];
                 const uint32_t laid = st.shoreReadbackLaid[slot];
                 if (rb.handle != VK_NULL_HANDLE && laid > 0u && st.wake) {
-                    const size_t words = size_t(vulkan::shoreDepthBytes(st.wake->res) / sizeof(float));
+                    const size_t words = size_t(vulkan::shoreSeaBytes(st.wake->res) / sizeof(float));
                     const bool full = laid != st.shoreMirrorLaid || dm.shoreDepth.data.size() != words;
                     if (dm.shoreDepth.data.size() != words) dm.shoreDepth.data.assign(words, 0.f);
                     void* mapped = nullptr;
@@ -6008,6 +6022,7 @@ void VulkanRenderer::Impl::syncOceanCrestFoam(DisplacedMesh& dm, DisplacedMeshSt
                 }
             }
             st.crestFoamOn = want && st.crestFoam;
+            if (st.blas) st.blas->restUv = st.crestFoamOn;
             if (!st.crestFoam) return;
 
             // The shade's binding 91 is scene-global, like the foam

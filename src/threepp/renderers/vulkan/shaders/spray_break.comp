@@ -1,6 +1,7 @@
 #version 460
 #extension GL_GOOGLE_include_directive : enable
 #include "spray_sea.glsl"
+#include "spray_shore.glsl"
 
 // Where the sea breaks now, round the eye, and how many parcels its crests throw this frame.
 //
@@ -12,6 +13,8 @@
 //   ring moved on past everything this frame throws. So a parcel of rank r is found by two binary searches and every
 //   one thrown is thrown: no rejection, no atomics, the same parcels every run.
 // mode 2: no sea: the ring alone.
+// modes 3 and 4: the rocks the sea strikes (spray_shore.glsl), window pc.n's, summed the same two ways and before the
+//   ring is moved on: a cell of a few texels where the crests have one of theirs.
 
 layout(local_size_x = 16, local_size_y = 16) in;
 
@@ -35,13 +38,14 @@ void main() {
         const vec2  q     = G.window.xy + (vec2(px) + 0.5) * texel - 0.5 * G.window.z;
         float w = 0.0;
         float jxx, jzz, jxz;
-        seaGradD(G, q, jxx, jzz, jxz);
+        const SeaShore shore = seaShore(G, q);
+        seaGradD(G, q, shore, jxx, jzz, jxz);
         const float tr = (jxx + jzz) * G.sea0.z, det = (jxx * jzz - jxz * jxz) * G.sea0.z * G.sea0.z;
         const float mid = 0.5 * tr, kappa = max(sqrt(max(mid * mid - det, 0.0)) - mid, 0.0);
         const float l = seaCwmLimit(tr, det, 1.0 + G.sea0.w * smoothstep(0.055, 0.11, kappa));
         const float m = clamp((G.sea1.z - (1.0 + l * tr + l * l * det)) * G.sea1.w, 0.0, 1.0);
         if (m > 0.0) {
-            const vec3 p = seaPoint(G, q);
+            const vec3 p = seaPoint(G, q, shore);
             // (a high crest falls further, and on more: it throws several times what a low one of the same steepness does)
             w = m * smoothstep(-0.1, 0.35, p.y) * (0.35 + 1.5 * smoothstep(0.4, 3.0, p.y));
             for (uint k = 0u; k < G.sea3.y; ++k) {
@@ -66,6 +70,32 @@ void main() {
         if (t == 255u) SprayFloat(G.weights).v[65536u + block] = sW[255];
         return;
     }
+    if (pc.mode == 3u) {
+        const uint  c = sprayShoreCell(OceanShoreDepth(G.shoreSea).res);
+        const uvec2 o = (gl_WorkGroupID.xy * 16u + gl_LocalInvocationID.xy) * c;
+        float w = 0.0;
+        for (uint j = 0u; j < c * c; ++j) w += sprayStrike(G, pc.n, o + uvec2(j % c, j / c), vec2(0.5)).share;
+        sW[t] = w;
+        barrier();
+        sumShared(t);
+        const uint at = sprayShoreBase(pc.n), block = gl_WorkGroupID.x + 16u * gl_WorkGroupID.y;
+        SprayFloat(G.weights).v[at + block * 256u + t] = sW[t];
+        if (t == 255u) SprayFloat(G.weights).v[at + 65536u + block] = sW[255];
+        return;
+    }
+    if (pc.mode == 4u) {
+        const uint at = sprayShoreBase(pc.n) + 65536u;
+        sW[t] = SprayFloat(G.weights).v[at + t];
+        barrier();
+        sumShared(t);
+        SprayFloat(G.weights).v[at + t] = sW[t];
+        barrier();
+        if (t == 0u) {
+            const float want = sW[255] * G.shore.x * G.clock.x;
+            SprayUint(G.ring).v[kRingShore + pc.n] = min(uint(want + sprayRnd3(uvec3(G.pool.w, 19u, 5u + pc.n)).x), uint(G.shoreMore.y));
+        }
+        return;
+    }
     if (pc.mode == 1u) {
         sW[t] = SprayFloat(G.weights).v[65536u + t];
         barrier();
@@ -85,7 +115,8 @@ void main() {
         const uint head   = R.v[kRingHead];
         R.v[kRingBase]    = head;
         R.v[kRingCrest]   = crest;
-        R.v[kRingHead]    = (head + G.pool.y + crest) % cap;
+        const uint struck = G.shoreMore.y > 0.0 ? R.v[kRingShore] + R.v[kRingShore + 1u] : 0u;
+        R.v[kRingHead]    = (head + G.pool.y + crest + struck) % cap;
         R.v[kRingAlive]   = 0u;
     }
 }

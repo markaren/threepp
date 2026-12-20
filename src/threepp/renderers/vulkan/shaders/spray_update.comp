@@ -91,7 +91,8 @@ void main() {
     }
     // It spreads: mist quickly, heavy drops little; sheltered or not yet torn, hardly.
     const float torn = 1.0 - exp(-age / max(G.drops.w, 1e-3));
-    s0.w += dt * mix(G.puff.y, G.puff.z, big) * mix(0.25, 1.0, torn);
+    const float kind = floor(s2.w);
+    s0.w += dt * (kind == kSprayDrops ? 0.02 : kind == kSprayBody ? 0.42 : mix(G.puff.y, G.puff.z, big) * mix(0.25, 1.0, torn));
     if (age > s2.x || (x.y < sea - 0.25 * s0.w && age > 0.04)) {
         S.v[3u * id + 2u] = vec4(0.0);
         K.v[id] = 0xfff00000u | id;

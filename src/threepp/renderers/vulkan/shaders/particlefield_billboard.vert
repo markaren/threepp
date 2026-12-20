@@ -505,6 +505,7 @@ void main() {
     vec2 axisMajor = vec2(0.0, 1.0);
     float halfMinor = radius;
     float halfMajor = radius;
+    float pictureMajor = radius;// a spray's picture alone, without the shutter's smear
     if (P.stretchOverDt > 0.0 && !dead) {
         const vec4 pp = PosBuf(P.prevPosAddr).v[pi];
         // A slot reborn between the two samples has prevPos == pos by the
@@ -526,7 +527,14 @@ void main() {
                 const vec4  step3 = pw - pp;
                 const float went  = length(step3.xyz);
                 const float aged  = fract(pp.w), fine = 1.0 - fract(AttrBuf(P.attrAddr).v[pi].w);
-                halfMajor += radius * SprayGlobals(P.sprayAddr).puff.w * fine * smoothstep(0.02, 0.5, aged) * min(len / max(went * P.stretchOverDt, 1e-6), 1.0);
+                const float across = min(len / max(went * P.stretchOverDt, 1e-6), 1.0);
+                halfMajor += radius * SprayGlobals(P.sprayAddr).puff.w * fine * smoothstep(0.02, 0.5, aged) * across;
+                // Heavy water by itself flies as a finger: its picture is of one, its head the way it goes. In a wall of
+                // it there are no fingers but at the edge: drawn out there too, all one way, a breaking wave had fur.
+                const float finger = (1.0 - fine) * across * (1.0 - smoothstep(0.25, 0.75, floor(AttrBuf(P.attrAddr).v[pi].w) / 255.0));
+                pictureMajor = radius * mix(1.0, 2.0, finger);
+                halfMajor += pictureMajor - radius;
+                halfMinor *= mix(1.0, 0.8, finger);
             }
         }
     }
@@ -800,27 +808,29 @@ void main() {
         // Once scattered, and then many times: water takes next to nothing of the light, so what a dense sheet keeps
         // from its inside falls off as diffusion does (1 / (1 + 3/4 (1 - g) tau)), not as a shadow. Real spray has no
         // dark heart.
-        const float once  = (0.30 * p1 + 0.40 * p2) * exp(-A.x) * (1.0 - 0.55 * dense);
-        const float many  = (0.14 + 0.86 * dense) / (1.0 + 0.45 * A.x);
         SprayGlobals G    = SprayGlobals(P.sprayAddr);
+        const float once  = sprayOnce(p1, p2) * exp(-A.x) * (1.0 - 0.35 * dense);
+        const float many  = sprayLie(G.sun.y) * (0.04 + dense) / (1.0 + 0.45 * A.x);
         // A dense sheet has the sky's light as the foam on the water has it (deferred_shade_50_water_glass.glsl: the
         // same white under the same sky); a thin veil only scatters what comes from all round.
-        const vec3  sky   = mix(G.sky[1].rgb, G.sky[0].rgb, dense) * 1.30 / (1.0 + 0.22 * A.y);
+        const vec3  sky   = mix(G.sky[1].rgb, G.sky[0].rgb, dense) * 1.48 / (1.0 + 0.10 * A.y);// (it comes in from the sides too)
         // The lamps' light comes ready from the solver, which has their way through the spray (spray_publish.comp).
         const vec3  lamps = G.envRow[2].w > 0.5 ? sprayUnpack(SprayUint(G.lampLight).v[pi]) : vec3(0.0);
         const vec3  light = V.sunRadiance * (geo * (once + many) / 3.14159265) + V.ambient + vec3(P.litAmbient) + sky + lamps;
         // (no two handfuls alike: the light between neighbours is finer than the solver's grid holds)
-        vColor.rgb = P.colorHot * light * (P.intensity * outScale * (0.78 + 0.44 * fract(num * 0.61803399))) * murkTint;
+        vColor.rgb = P.colorHot * light * (P.intensity * outScale * mix(0.78 + 0.44 * fract(num * 0.61803399), mix(0.86 + 0.28 * fract(num * 0.61803399), 0.95 + 0.10 * fract(num * 0.61803399), smoothstep(0.25, 0.75, floor(A.w) / 255.0)), big)) * murkTint;
         // The water over its disc picks the picture's row (4 .. 0.01, ParticleField::sprayAtlas), and the mist it is
         // seen through; the smear of the shutter draws both out.
-        const float drawn = radius / max(halfMajor, 1e-6);
+        const float drawn = pictureMajor / max(halfMajor, 1e-6);
         vCover = P.opacity * distFade;
         vMode  = kModeAlphaOver | kModeSpray;
-        vSoft  = vec2(big, A.z);
+        // (in a wall of heavy water its own shade is its neighbours': each with one of its own they were a heap of balls)
+        vSoft  = vec2(big > 0.5 ? mix(1.0, 2.0, smoothstep(0.25, 0.75, floor(A.w) / 255.0)) * big : big, A.z);
         vRing  = drawn;
         const float row = clamp(7.0 * log(4.0 / max(A.z, 1e-4)) / log(400.0), 0.0, 7.0), row0 = min(floor(row), 6.0);
         vSpray = vec4(mod(num, 4.0) + (big > 0.5 ? 0.0 : 4.0), row0, row0 + 1.0, row - row0) * vec4(0.125, 0.125, 0.125, 1.0);
-        const float sa = (num / 4096.0 * 37.0 + 0.4 * part) * 6.2831853 * (mod(num, 2.0) < 0.5 ? 1.0 : -1.0);
+        const float sa = big > 0.5 ? mix(0.5, 6.2831853, smoothstep(0.25, 0.75, floor(A.w) / 255.0)) * (fract(num * 0.3819660) - 0.5)// (a finger keeps its head the way it flies)
+                                   : (num / 4096.0 * 37.0 + 0.4 * part) * 6.2831853 * (mod(num, 2.0) < 0.5 ? 1.0 : -1.0);
         vRot = vec2(cos(sa), sin(sa));
         // The sun's direction across the screen, in the quad's axes and then the picture's (turned as the picture is).
         const vec2 sl = vec2(dot(V.sunDir.xy, axisMinor), dot(V.sunDir.xy, axisMajor)) * 0.22;

@@ -17,13 +17,15 @@
 //
 // Where it is kept. The texture is laid over the water's REST coordinates: a
 // texel is a water parcel, named by the point q it sits at in still water.
-// The drawn sea is the Lagrangian map x = q + D(q, t), so a parcel keeps its q
-// for ever, and foam that stays on its water needs no transport at all:
+// The waves' own motion is the Lagrangian map x = q + D(q, t), so a parcel keeps
+// its q for ever, and foam that stays on its water needs no transport at all:
 // nothing here reads a neighbour, and the texture is updated in place. (A
 // texture fixed in the world leaves the foam standing where the crest was
-// while the water moves on under it.) The shade finds a pixel's q as P.xz
-// minus the displacement water_displace wrote into the UV channel (waveModel
-// bit 4), and reads this texture there.
+// while the water moves on under it.) The mesh is drawn with sharper crests
+// than that, so its vertices do not stay on their water: water_displace finds
+// the parcel that lies where each is drawn and writes it into the UV channel
+// (waveModel bit 4), and the shade reads this texture there (gFoamShift). On a
+// crest, where the foam is laid, the two are one.
 //
 // What "folds" is. The Jacobian of the map falls toward zero where the
 // surface is being squeezed, and the squeeze is the most compressive

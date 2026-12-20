@@ -150,15 +150,22 @@ void main() {
         const vec2  q   = sprayTurn(vec2(at.x, at.y - 0.5 * (t0 + t1) * s));
         const vec2  gx  = sprayTurn(vec2(px, 0.0)), gy = sprayTurn(vec2(0.0, max(px, way)));
         const vec2  w   = sprayWater(q, gx, gy) * seen;
-        const float big = vSoft.x, tau = vSoft.y;// heavy drops or mist; its water over its disc
+        const float big = min(vSoft.x, 1.0), tau = vSoft.y;// heavy drops or mist; its water over its disc
         // What hides the scene behind: the mist by its thickness, the drops where they are.
         float cv = 1.0 - (1.0 - w.y * mix(0.85, 0.95, big)) * exp(-tau * w.x * mix(0.22, 0.10, big));
+        // A few pixels wide it has no picture, only what it hides in the mean: a soft dot, or the streak of one. (The
+        // picture's smallest copies run into their neighbours', and each was a little empty frame.)
+        const float tiny = smoothstep(0.14, 0.30, max(abs(dFdx(vLocal.x)) + abs(dFdy(vLocal.x)), 1e-5));
+        if (tiny > 0.0) {
+            const float e = max(1.0 - dot(vLocal, vLocal), 0.0);
+            cv = mix(cv, (1.0 - exp(-1.3 * tau)) * vRing * min(2.0 * e * e, 1.0), tiny);
+        }
         cv *= vCover;
         if (vSoftInv > 0.0) cv *= softFade();
         if (!(cv > 1.0 / 1024.0)) discard;
         // The parcel's own shade: what of it stands between this point and the sun.
         const vec2  l   = textureLod(tex, vec2(vSpray.x, vSpray.y) + clamp((q + vSpraySun) * 0.5 + 0.5, 0.03, 0.97) * 0.125, 2.0).ra * vec2(4.0, 1.0);
-        const vec3  col = vColor.rgb * mix(1.0, exp(-0.5 * tau * l.x - 0.7 * l.y), 0.40);
+        const vec3  col = vColor.rgb * mix(1.0, exp(-0.5 * tau * l.x - 0.7 * l.y), mix(0.40, 0.60, big) * (1.0 - 0.72 * max(vSoft.x - 1.0, 0.0)));
 #ifdef BB_HDR_LAYER
         outColor = vec4(layerValue(col) * cv, cv);
         outAdd   = vec4(0.0, 0.0, 0.0, cv);

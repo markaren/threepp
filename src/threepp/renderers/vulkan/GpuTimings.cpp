@@ -165,6 +165,7 @@ namespace threepp::vulkan {
         lastTimings_.oceanDisplaceMs = 0.f;
         lastTimings_.oceanFoamMs     = 0.f;
         lastTimings_.oceanShoreMs    = 0.f;
+        lastTimings_.oceanWashMs     = 0.f;
         lastTimings_.oceanWakeMs     = 0.f;
         lastTimings_.oceanRipplesMs  = 0.f;
         lastTimings_.rtaoMs          = 0.f;
@@ -251,6 +252,7 @@ namespace threepp::vulkan {
         lastTimings_.oceanDisplaceMs = pairMs(TP_OceanDisplace);
         lastTimings_.oceanFoamMs     = pairMs(TP_OceanFoam);
         lastTimings_.oceanShoreMs    = pairMs(TP_OceanShore);
+        lastTimings_.oceanWashMs     = pairMs(TP_OceanWash);
         lastTimings_.oceanWakeMs     = pairMs(TP_OceanWake);
         lastTimings_.oceanRipplesMs  = pairMs(TP_OceanRipples);
         lastTimings_.sprayMs         = pairMs(TP_Spray);
@@ -281,7 +283,7 @@ namespace threepp::vulkan {
                 lastTimings_.particleDensityMs +
                 lastTimings_.particleEmitMs +
                 lastTimings_.oceanFftMs + lastTimings_.oceanDisplaceMs +
-                lastTimings_.oceanFoamMs + lastTimings_.oceanBlasMs + lastTimings_.oceanShoreMs +
+                lastTimings_.oceanFoamMs + lastTimings_.oceanBlasMs + lastTimings_.oceanShoreMs + lastTimings_.oceanWashMs +
                 lastTimings_.oceanWakeMs + lastTimings_.oceanRipplesMs +
                 lastTimings_.tlasRefitMs + lastTimings_.dynGeomRefitMs +
                 lastTimings_.rtaoMs + lastTimings_.probeGiMs + lastTimings_.fogMarchMs +

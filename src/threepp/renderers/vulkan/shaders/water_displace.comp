@@ -75,7 +75,7 @@ layout(buffer_reference, scalar) buffer PosBuf  { float v[]; };
 // corner (least x, least z), its spacing, and its state (0 park it, 1 kept
 // from the last dispatch, 2 new, 3 parked already).
 layout(buffer_reference, scalar) readonly buffer LodTable {
-    vec4     eye;       // x, z, height over the rest plane
+    vec4     eye;       // x, z, height over the rest plane, the water's own finest spacing
     vec4     prevEye;   // .w 1 once there was a last dispatch
     vec4     domain;    // the water's half extents (0 = none), its centre
     PosBuf   prevVertex;
@@ -86,7 +86,7 @@ layout(buffer_reference, scalar) readonly buffer LodTable {
     vec4     tiles[];
 };
 layout(buffer_reference, scalar) buffer NormBuf { float v[]; };
-layout(buffer_reference, scalar) buffer UvBuf   { vec2  v[]; };
+layout(buffer_reference, scalar) buffer UvBuf   { uvec2 v[]; };// half floats: the drawn displacement, the parcel's shift
 
 layout(buffer_reference, scalar) buffer OceanHullBuf { OceanHull h[]; };
 
@@ -116,7 +116,7 @@ layout(push_constant, scalar) uniform Pc {
     // The wave-model switches (DisplacedMesh::Params). waveModel 0 runs the
     // historical path below and reads nothing past here.
     uint    waveModel;      // bit 0 cwm, bit 1 boundWaves, bits 2 and 3 the holes (after the vessels in hullAddr),
-                            // bit 4 crestFoam (the drawn displacement into the UVs),
+                            // bit 4 crestFoam (the drawn displacement and the parcel's shift into the UVs),
                             // bit 5 cascade 1 is mipped: read it at the vertex spacing's level,
                             // bit 6 unused,
                             // bit 7 hullContact: the blend to a hull's waterline plane keeps to a narrow band,
@@ -124,7 +124,7 @@ layout(push_constant, scalar) uniform Pc {
     float   boundKm0;       // bound-harmonic mean wavenumber, cascades 0 / 1
     float   boundKm1;
     float   crestSharpness; // DisplacedMesh::Params::crestSharpness (bit 0 only): cascades 0+1 at choppiness 1 + s
-    UvBuf   uvOut;          // crestFoam: the drawn disp.xz per vertex
+    UvBuf   uvOut;          // crestFoam: the drawn disp.xz per vertex, and the parcel's shift
     uint64_t wakeTableAddr; // the wake field's table; 0 = no ripple heights (then cascadeMask's
                             // bits 8-15 hold the ray-tracing proxy's stride, grid lines it keeps one of)
     uint64_t shoreAddr;     // the shore's depth (OceanShoreDepth), or 0: the cascades' gains and bend over the bed
@@ -329,6 +329,16 @@ float sampleHeightSmooth(vec2 worldXZ) {
         h += c1R(height1, oceanC1Domain(bendW1(worldXZ)) * invTile) * invTile;
     }
     return h * pc.waveScale;
+}
+
+// The long cascades' own horizontal displacement at choppiness 1 (world m).
+vec2 waterDisplacement(vec2 worldXZ) {
+    vec2 d = vec2(0.0);
+    if ((pc.cascadeMask & 1u) != 0u)
+        d += bendV0(c0RG(displace0, bendW0(worldXZ) / pc.tileSize0)) / pc.tileSize0;
+    if ((pc.cascadeMask & 2u) != 0u)
+        d += bendV1(oceanC1World(c1RG(displace1, oceanC1Domain(bendW1(worldXZ)) / pc.tileSize1))) / pc.tileSize1;
+    return d;
 }
 
 vec3 sampleDisplacement(vec2 worldXZ) {
@@ -690,6 +700,9 @@ vec3 holeMapNormal(uint64_t addr, vec2 xz) {
 // What the holes did to this vertex's normal: blended toward gHoleN by gHoleW.
 float gHoleW = 0.0;
 vec3  gHoleN = vec3(0.0, 1.0, 0.0);
+// ... and the wash, whose own surface it then is (shore_wash.comp).
+float gWashW = 0.0;
+vec3  gWashN = vec3(0.0, 1.0, 0.0);
 
 void main() {
     const uint i = gl_GlobalInvocationID.x;
@@ -729,16 +742,18 @@ void main() {
                 pc.normOut.v[i * 3u + k] = k == 1u ? 1.0 : 0.0;
                 t.prevVertex.v[i * 3u + k] = park[k];
             }
-            if ((pc.waveModel & 16u) != 0u) pc.uvOut.v[i] = vec2(0.0);
+            if ((pc.waveModel & 16u) != 0u) pc.uvOut.v[i] = uvec2(0u);
             return;
         }
         gLodLattice = tile.xy + vec2(float(local % 17u), float(16u - local / 17u)) * tile.z;
         const vec3 r = lodRest(gLodLattice, tile.z, t.eye, t.focusCount, false);
         rest = vec3(r.x, 0.0, r.y);
         gSpacing = tile.z * (1.0 + r.z);
-        gC0Lod = lodLevel(gSpacing, pc.tileSize0, textureSize(height0, 0).x);
-        gC1Lod = lodLevel(gSpacing, pc.tileSize1, textureSize(height1, 0).x);
-        gC2Lod = lodLevel(gSpacing, pc.tileSize2, textureSize(height2, 0).x);
+        // (cells finer than the water's own finest are the shore's, for the wash: the sea's waves are drawn as there)
+        const float holds = max(gSpacing, t.eye.w);
+        gC0Lod = lodLevel(holds, pc.tileSize0, textureSize(height0, 0).x);
+        gC1Lod = lodLevel(holds, pc.tileSize1, textureSize(height1, 0).x);
+        gC2Lod = lodLevel(holds, pc.tileSize2, textureSize(height2, 0).x);
     } else if (pc.warpHalfRange > 0.0) {
         const float un = 2.0 * u - 1.0;
         const float vn = 2.0 * v - 1.0;
@@ -785,7 +800,6 @@ void main() {
     // arrives (a lee).
     gBend.on  = false;
     gBend.on2 = false;
-    vec2 swashTaken = vec2(0.0);// what the depth takes of the long cascades (their gains' shortfall)
     OceanSurf surf = OceanSurf(0.0, 0.0, vec2(0.0), vec2(0.0), 0.0);
     if (pc.shoreAddr != 0ul) {
         gBend     = oceanShoreBend(pc.shoreAddr, rest.xz);
@@ -794,7 +808,6 @@ void main() {
         // spacing its level was chosen for: read it that many times coarser.
         if (gBend.on2) gC2Lod += log2(max(gBend.n2, 1.0));
         const vec3 g = oceanShoreGainWith(pc.shoreAddr, rest.xz, gBend.amp);
-        swashTaken = vec2(gC0Gain, gC1Gain) * max(gBend.amp.xy - g.xy, vec2(0.0));
         gC0Gain *= g.x;
         gC1Gain *= g.y;
         gC2Gain *= g.z;
@@ -886,41 +899,76 @@ void main() {
     }
 
     vec3 disp;
+    float chopY = 0.0;// the fine cascade's share of the height
+    vec2 shift = vec2(0.0);// from this vertex's rest point to the rest point of the water that lies here (gFoamShift)
     if ((pc.waveModel & 3u) != 0u) {
         const vec3 f = sampleFineRaw(rest.xz);
+        chopY = f.y;
         if (pc.crestSharpness > 0.0) {
             const float lf = min(wmLambda, 1.0);
             disp = vec3(wmLambda * wmC.x + lf * f.x, wmC.y + f.y, wmLambda * wmC.z + lf * f.z);
         } else {
             disp = vec3(wmLambda * (wmC.x + f.x), wmC.y + f.y, wmLambda * (wmC.z + f.z));
         }
+        // p + D(p) = q + (the drawn displacement), D the waves' own: from the linear guess, two steps of the fixed
+        // point come within a centimetre or two of it (the squeeze of D alone is well under 1).
+        if ((pc.waveModel & 16u) != 0u) {
+            const vec2 far = disp.xz - f.xz;
+            shift = far - wmC.xz;
+            if (dot(shift, shift) > 1e-6)
+                for (int k = 0; k < 2; ++k) shift = far - waterDisplacement(rest.xz + shift);
+        }
     } else {
         disp = sampleDisplacement(rest.xz);
     }
 
-    // === The swash (ocean_shore_depth.glsl) ===
-    // The waterline climbs and drains with the long waves the depth took away.
-    if (pc.shoreAddr != 0ul) {
-        float wgt;
-        const float depth = oceanShoreFarDepth(pc.shoreAddr, rest.xz, wgt);
-        if (wgt > 0.0 && depth < kSwashDeep1) {
-            const vec2 keep = vec2(gC0Gain, gC1Gain);
-            gC0Gain = swashTaken.x;
-            gC1Gain = swashTaken.y;
-            float eta = 0.25 * (sampleHeightSmooth(rest.xz + vec2( kSwashSpread, 0.0)) +
-                                      sampleHeightSmooth(rest.xz + vec2(-kSwashSpread, 0.0)) +
-                                      sampleHeightSmooth(rest.xz + vec2(0.0,  kSwashSpread)) +
-                                      sampleHeightSmooth(rest.xz + vec2(0.0, -kSwashSpread)));
-            gC0Gain = keep.x;
-            gC1Gain = keep.y;
-            // ... and each of the surf's crests runs up as it arrives.
-            eta += oceanSurfAt(pc.shoreAddr, rest.xz, gBend.amp * gClimate, 0.35).raw;
-            const vec3 hsL = OceanShoreDepth(pc.shoreAddr).hs.xyz * gClimate;
-            disp.y += wgt * oceanSwashLevel(eta, length(hsL), depth);
-        }
-    }
     disp.y  += surf.eta;
     disp.xz += surf.d;
+
+    // === The wash (shore_wash.comp) ===
+    // Along the shores near the camera the surface is that of the water worked out there, read where this vertex is
+    // drawn, with the sea's chop on it where it is deep enough to carry it. The sharpened crests' pull toward them is
+    // the open sea's alone: it left the vertices metres apart up a rock.
+    OceanShoreWash wash = kNoWash;
+    if (pc.shoreAddr != 0ul) {
+        if (wmLambda > 1.0) {
+            const float near = oceanShoreWashAt(pc.shoreAddr, rest.xz).share;
+            const vec2  by   = near * (wmLambda - 1.0) * wmC.xz;
+            disp.xz -= by;
+            shift   -= by;
+        }
+        wash = oceanShoreWashAt(pc.shoreAddr, rest.xz + disp.xz);
+    }
+
+    // === The swash (ocean_shore_depth.glsl) ===
+    // The waterline climbs and drains with the long waves the depth took away: shore_source.comp works it out, the last
+    // step's here. (not where the wash has the water to itself)
+    if (pc.shoreAddr != 0ul && wash.share < 0.995) {
+        float wgt;
+        const float depth = oceanShoreFarDepth(pc.shoreAddr, rest.xz, wgt);
+        if (wgt > 0.0 && depth < kSwashDeep2) {
+            const float run = oceanShoreSwash(pc.shoreAddr, rest.xz);
+            if (run != 0.0) disp.y += wgt * run * oceanShoreChurn(pc.shoreAddr, rest.xz);
+        }
+    }
+    if (wash.share > 0.0) {
+        const vec2 x = rest.xz + disp.xz;
+        float level = gSpacing > 0.0 && gSpacing < 0.45 ? oceanShoreWashLevel(pc.shoreAddr, x, wash.level) : wash.level;
+        // (a roller is a heap on the water, its domes bulging the way it goes)
+        if (wash.roller > 0.01) {
+            const float heap = oceanShoreHeap(oceanShoreHeapAt(x, wash), wash.u, oceanShoreWashClock(pc.shoreAddr), gSpacing < 0.2 ? 2 : 1).x;
+            level += wash.roller * heap;
+            const float go = length(wash.u);
+            if (go > 0.1) {
+                const vec2 by = wash.u / go * (0.55 * wash.roller * heap * wash.share);
+                disp.xz += by;
+                shift   += by;
+            }
+        }
+        disp.y = mix(disp.y, level + chopY * smoothstep(0.1, 0.8, wash.depth), wash.share);
+        gWashW = wash.share;
+        gWashN = normalize(vec3(-wash.slope.x, 1.0, -wash.slope.y));
+    }
 
     OceanHullBuf hulls = OceanHullBuf(pc.hullAddr);
 
@@ -952,6 +1000,7 @@ void main() {
         disp.y  = mix(min(planeY, disp.y), disp.y, hl.z);
         disp.x *= hl.z;
         disp.z *= hl.z;
+        shift  *= hl.z;
     }
 
     // === The wake field's waves ===
@@ -1014,6 +1063,7 @@ void main() {
                     if (corner || dm != dx) e.y = d4.z <= d4.w ? lo.y + into : hi.y - into;
                     outPos = vec3(e.x, holeMapHeight(map, e) - 0.02 * cell, e.y);
                     drawnD = vec2(0.0);
+                    shift  = vec2(0.0);
                     gHoleW = 1.0;
                     gHoleN = holeMapNormal(map, e);
                 }
@@ -1026,6 +1076,7 @@ void main() {
             const vec2 xz = mix(outPos.xz, rest.xz, w);
             outPos        = vec3(xz.x, mix(outPos.y, holeMapHeight(map, xz), w), xz.y);
             drawnD        = xz - rest.xz;
+            shift        *= 1.0 - w;
             gHoleW        = w;
             gHoleN        = holeMapNormal(map, xz);
         }
@@ -1103,9 +1154,9 @@ void main() {
         // with, into the UV channel (the water material samples none).
         // Position and displacement both interpolate linearly over a
         // triangle, so a pixel's P.xz minus this, interpolated, is its rest
-        // point q exactly: the coordinate the foam texture lives on
-        // (foam_crest.comp).
-        pc.uvOut.v[i] = drawnD;
+        // point q exactly, and q plus the shift the parcel of water that lies
+        // there: the coordinate the foam texture lives on (foam_crest.comp).
+        pc.uvOut.v[i] = uvec2(packHalf2x16(drawnD), packHalf2x16(shift));
     }
 
 #ifdef OCEAN_CHOP
@@ -1129,6 +1180,7 @@ void main() {
         const vec2 sd = oceanChopSlope(sl * pc.waveScale + vec2(bGX, bGZ) + gSurfSlope,
                                        jxx * wmLambda, jzz * wmLambda, jxz * wmLambda).xy;
         vec3 nc = normalize(vec3(-sd.x, 1.0, -sd.y));
+        if (gWashW > 0.0) nc = normalize(mix(nc, gWashN, gWashW));
         if (gHoleW > 0.0) nc = normalize(mix(nc, gHoleN, gHoleW));
         pc.posOut.v[i * 3u + 0u]  = outPos.x;
         pc.posOut.v[i * 3u + 1u]  = outPos.y;
@@ -1168,6 +1220,7 @@ void main() {
                            1.0,
                            (hD - hU) / (2.0 * epsZ) - gSurfSlope.y));
     }
+    if (gWashW > 0.0) n = normalize(mix(n, gWashN, gWashW));
     if (gHoleW > 0.0) n = normalize(mix(n, gHoleN, gHoleW));
 
     pc.posOut.v[i * 3u + 0u] = outPos.x;

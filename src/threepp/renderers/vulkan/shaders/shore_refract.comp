@@ -735,11 +735,12 @@ void publishCell(uint id) {
             chop = vec2(P, A);
         }
     }
-    // The surf's S, smoothed over a cell either way; land takes the mean of the
-    // reached water beside it, so a bilinear read holds to the waterline.
+    // The surf's S, smoothed over a cell either way; land, and a pool no surf
+    // gets into, go on from the nearest reached water (ocean_shore_depth.glsl's oceanSurfLand), so a run-up is
+    // carried up the beach and over a low rock, and goes out with the water there.
     {
         const float own = tp.c[surfTempAt(id)];
-        float surfS = -1.0, sum = 0.0, sw = 0.0;
+        float surfS = kSurfNone, sum = 0.0, sw = 0.0;
         for (int b = -1; b <= 1; ++b) {
             for (int a = -1; a <= 1; ++a) {
                 const ivec2 nb = clamp(ivec2(i + a, j + b), ivec2(0), ivec2(pc.res - 1u));
@@ -750,7 +751,45 @@ void publishCell(uint id) {
                 sw  += ww;
             }
         }
-        if (sw > 0.0 && own != -1.0) surfS = sum / sw;
+        if (own >= 0.0) {
+            if (sw > 0.0) surfS = sum / sw;
+        } else if (pc.surfK0 > 0.0) {
+            const int r = int(kSurfInland) + 1;
+            float near2 = 1.0e9;
+            sum = 0.0;
+            sw  = 0.0;
+            for (int b = -r; b <= r; ++b) {
+                for (int a = -r; a <= r; ++a) {
+                    const ivec2 nb = ivec2(i + a, j + b);
+                    if (any(lessThan(nb, ivec2(0))) || any(greaterThanEqual(nb, ivec2(pc.res)))) continue;
+                    const float v = tp.c[surfTempAt(uint(nb.y) * pc.res + uint(nb.x))];
+                    if (v < 0.0) continue;
+                    const float d2 = float(a * a + b * b), ww = 1.0 / (d2 * d2 * d2);// (all but the nearest)
+                    sum += ww * v;
+                    sw  += ww;
+                    near2 = min(near2, d2);
+                }
+            }
+            if (sw > 0.0) surfS = oceanSurfLand(sum / sw, sqrt(near2) - 0.75);
+        }
+        // Where two ways in meet at different times (a gap between rocks, behind
+        // an islet) no one wave runs: the surf is as spent there as far inland.
+        // Told by an S that changes faster than any water over 0.3 m deep can make it.
+        if (surfS > 0.5 * kSurfNone) {
+            const vec3  here = oceanSurfCell(surfS);
+            const float most = pc.cell / sqrt(0.3 * max(pc.surfK0, 1e-4));// of S, a cell
+            float apart = 0.0;
+            for (int b = -3; b <= 3; ++b) {
+                for (int a = -3; a <= 3; ++a) {
+                    const ivec2 nb = ivec2(i + a, j + b);
+                    if ((a == 0 && b == 0) || any(lessThan(nb, ivec2(0))) || any(greaterThanEqual(nb, ivec2(pc.res)))) continue;
+                    const float v = tp.c[surfTempAt(uint(nb.y) * pc.res + uint(nb.x))];
+                    if (v >= 0.0) apart = max(apart, abs(v - here.x) / (most * length(vec2(a, b))));
+                }
+            }
+            const float spent = smoothstep(0.7, 1.4, apart);
+            if (here.y <= 0.0 && spent > 0.02) surfS = oceanSurfSpent(here.x, spent);
+        }
         oceanShoreSurfTable(pc.depthAddr, pc.depthRes, pc.res).s[(pc.window * pc.res + uint(j)) * pc.res + uint(i)] = surfS;
     }
     // The chop's deficit (the far window's), smoothed the same way; land takes

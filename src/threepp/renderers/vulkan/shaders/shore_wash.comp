@@ -1,0 +1,578 @@
+#version 460
+#extension GL_GOOGLE_include_directive                   : enable
+#extension GL_EXT_scalar_block_layout                    : require
+#extension GL_EXT_buffer_reference                       : require
+#extension GL_EXT_buffer_reference2                      : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+
+#include "ocean_cascade.glsl"    // oceanC1Domain / oceanC1World, sampleBicubicRG
+#include "ocean_shore_depth.glsl"// the windows, the sea's statistics, the cascades' gains and bend, the wash's table
+
+// THE WASH: the water along the shores near the camera, kept as water. The sea is a sum of waves that knows nothing
+// of a rock; what runs up one, drains down it, spills over its low side, stands in its hollows and comes back off it
+// is worked out here, with the shallow-water equations over the near shore window's own ground (a quarter of a metre a
+// cell), in a band along every waterline. Past the band, and over water too deep for the waves to feel the bed, it is
+// the sea itself, so what comes in is the sea's waves and what goes back out is taken up there.
+//
+// The scheme is the staggered one of Stelling and Duinmeijer (2003), as Chentanez and Mueller (2010) have it for wet
+// and dry ground: a cell holds a depth h over its ground b, a face between two cells a speed. A step is
+//   u' = u - dt (u . grad u + g d(b + h)/dx), slowed by the bed, 0 at a face whose dry side stands over the water;
+//   h' = h - dt div(h_up u'), h_up the depth upstream over the higher ground of the two.
+// A face passes at most a quarter of a cell a step, so no cell is ever emptied past nothing and no water is made.
+//
+//   mode 0  the GROUND (over the window, when its map was taken or it moved): each cell's bed and how much it is
+//           fed (0 by the shore .. 1 where it is the sea), what each tile of 8 x 8 may hold, and still water, or
+//           none, in the cells that have come in.
+//   mode 1  the TILES that step: those with water at rest, and those of the land beside water.
+//   mode 2  the SEA the band is fed with: its level, and the speed of the water in it.
+//   mode 3  the speeds.       mode 4  the depths.
+//   mode 5  the TABLE (OceanShoreWashTable): the surface as it is drawn, the white of it, how hard it strikes.
+// Modes 2 to 5 run a workgroup a listed tile; 3 and 4 once a substep.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+// The ocean's displace set (WaterDisplacePipeline's layout), as shore_source.comp has it.
+layout(set = 0, binding = 0) uniform sampler2D height0;
+layout(set = 0, binding = 1) uniform sampler2D displace0;
+layout(set = 0, binding = 2) uniform sampler2D height1;
+layout(set = 0, binding = 3) uniform sampler2D displace1;
+layout(set = 0, binding = 4) uniform sampler2D height2;
+layout(set = 0, binding = 5) uniform sampler2D displace2;
+layout(set = 0, binding = 11) uniform sampler2D waveClimate;
+#include "ocean_climate.glsl"
+// The shore map (distance m, direction to the solid, bed), a layer a window.
+layout(set = 1, binding = 0) uniform sampler2DArray shoreMap;
+
+// 88 bytes, mirrored by WakeFieldPipeline::ShoreWashPush.
+layout(push_constant, scalar) uniform Pc {
+    float tileSize0;
+    float tileSize1;
+    float tileSize2;
+    float waveScale;
+    float choppiness;
+    uint  cascadeMask;
+    float originX;    // the near window's world min corner, as its map was taken
+    float originZ;
+    float texel;
+    uint  res;
+    float dt;         // s: modes 3 and 4 the substep's, mode 5 the frame's
+    float timeSec;
+    uint  mode;
+    uint  now;        // bit 0 which depths and speeds are the last ones, bit 1 which white
+    float lastX;      // mode 0: where the window stood when its cells were last kept (NaN: nowhere)
+    float lastZ;
+    uint64_t depthAddr;// OceanShoreDepth
+    uint64_t washAddr; // State::wash
+    uint64_t nearAddr; // mode 1: State::countBuf, whose third word takes how far the nearest waterline is (mm)
+} pc;
+
+#include "shore_surface.glsl"// surfaceAt, swashAt
+
+// ── State::wash ───────────────────────────────────────────────────────────
+// A dispatch (uvec4), then a word a tile three times (what it may hold, whether it is wet, the list), then a cell's:
+// ground (bed, fed), sea (level, packHalf2x16 speed), depths twice, speeds twice, white twice, how far offshore. Cells and tiles are
+// kept by their place in the WORLD, wrapped round the window (oceanShoreWetIndex), so nothing moves when it does.
+layout(buffer_reference, scalar, buffer_reference_align = 4) buffer WashF  { float v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) buffer WashF2 { vec2 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) buffer WashU  { uint v[]; };
+struct SeaCell { float level; uint speed; };// m over the rest level, packHalf2x16 m/s
+layout(buffer_reference, scalar, buffer_reference_align = 4) buffer WashSea { SeaCell v[]; };
+const uint kSide  = 8u;
+const uint kHead  = 16u;
+uint     tileSide()  { return pc.res / kSide; }
+uint64_t tileWords() { return uint64_t(tileSide()) * uint64_t(tileSide()); }
+uint64_t cells()     { return uint64_t(pc.res) * uint64_t(pc.res); }
+WashU  tileHolds() { return WashU(pc.washAddr + kHead); }
+WashU  tileWet()   { return WashU(pc.washAddr + kHead + 4ul * tileWords()); }
+WashU  tileList()  { return WashU(pc.washAddr + kHead + 8ul * tileWords()); }
+uint64_t cellBase() { return pc.washAddr + kHead + 12ul * tileWords(); }
+WashF2 grounds()   { return WashF2(cellBase()); }
+WashSea seas()     { return WashSea(cellBase() + 8ul * cells()); }
+WashF  depths(uint k) { return WashF(cellBase() + (16ul + 4ul * uint64_t(k)) * cells()); }
+WashF2 speeds(uint k) { return WashF2(cellBase() + (24ul + 8ul * uint64_t(k)) * cells()); }
+WashU  whites(uint k) { return WashU(cellBase() + (40ul + 4ul * uint64_t(k)) * cells()); }
+WashF  offs()         { return WashF(cellBase() + 48ul * cells()); }
+
+const uint kHoldsSea  = 1u;// a tile with water at rest that the band steps
+const uint kHoldsLand = 2u;// ... and one of ground the water may come up on
+
+// ── Constants ─────────────────────────────────────────────────────────────
+const float kG        = 9.81;
+const float kFalse    = 3.0;  // m: the bed is felt no deeper than this, which holds the waves to a speed a step can carry
+const float kFed0     = 1.5;  // m from the waterline at rest: from here on the sea is fed in ...
+const float kFed1     = 8.0;  // m: ... and is all there is from here
+const float kFedDeep0 = 0.5;  // m of water: ... but only over water deeper than this,
+const float kFedDeep1 = 1.5;  // m: ... all of it from here (a shoal's waves are stepped right across it)
+const float kDeep0    = 4.0;  // m: over a bed further down than this the sea's waves pass unchanged, and the raised one
+const float kDeep1    = 8.0;  // m: ... they are stepped over would make them break (offshore): there it is the sea, right up
+                              // to what stands in it, and under a thing so small that there is such water all round
+const float kFeed     = 0.22; // s: how fast
+const float kInflow   = 1.3;  // the fed water's speed, against a deep-water wave's: over the raised bed it runs faster
+const float kHigh     = 8.0;  // m: ground over this is never wet
+const float kDry      = 1e-4; // m
+const float kBed      = 0.0157;// the bed's drag on a metre of water; by Manning's law (a rough rock's n = 0.04) on less of it
+                              // it goes with the cube root of the depth, so a film runs off slowly
+const float kThinDrag = 4e-4; // m^2/s: ... and what holds a thin film
+const float kRoll     = 2.5;  // a roller's stir: the water under one is slowed by its neighbours, by this times its thickness
+                              // and the speed of a wave there (m^2/s): a breaking front leans back to what water can hold
+const float kStirMost = 1.2;  // m^2/s: ... and no more than the longest step can carry (a fifth of a cell's area in it), at any rate
+const float kSteepest = 4.0;  // the steepest fall the speed takes from a step of ground
+
+ivec2 gOrigin = ivec2(0);// the window's corner, in texels from the world's
+uint  at(ivec2 p) { return oceanShoreWetIndex(gOrigin, clamp(p, ivec2(0), ivec2(int(pc.res) - 1)), int(pc.res)); }
+uint  tileAt(ivec2 t) { return oceanShoreWetIndex(gOrigin / int(kSide), t, int(tileSide())); }
+float depthOf(uint k, uint i) { return abs(depths(k).v[i]); }// (below 0: still water, not yet fed)
+
+// The capture's bed, a lone miss filled in (shore_jfa.comp's bedAt).
+float bedAt(ivec2 q) {
+    const ivec2 hi = ivec2(int(pc.res) - 1);
+    const float b = texelFetch(shoreMap, ivec3(q, 0), 0).a;
+    if (b > -59.5) return b;
+    float s = 0.0;
+    int   n = 0;
+    for (int k = 0; k < 4; ++k) {
+        const float c = texelFetch(shoreMap, ivec3(clamp(q + ivec2(k == 0 ? 1 : (k == 1 ? -1 : 0), k == 2 ? 1 : (k == 3 ? -1 : 0)), ivec2(0), hi), 0), 0).a;
+        if (c > -59.5) {
+            s += c;
+            ++n;
+        }
+    }
+    return n >= 3 ? s / float(n) : b;
+}
+
+// 0 where the waves feel the bed, 1 where it is too deep for that. By how deep the water is for a metre and a half round: at
+// the foot of a rock that falls away at once the stepped water met the sea in a step, and round a pile or a buoy, which the
+// sea goes past as if it were not there, it left a moat.
+float offshore(ivec2 px, float raw) {
+    const ivec2 hi = ivec2(int(pc.res) - 1);
+    const ivec2 way[8] = ivec2[8](ivec2(2, 0), ivec2(-2, 0), ivec2(0, 2), ivec2(0, -2), ivec2(1, 1), ivec2(-1, 1), ivec2(1, -1), ivec2(-1, -1));
+    float s = clamp(-raw, 0.0, 1.5 * kDeep1), n = raw < 0.0 ? 1.0 : 0.0;
+    for (int k = 0; k < 16; ++k) {
+        const float d = -texelFetch(shoreMap, ivec3(clamp(px + way[k & 7] * (k < 8 ? 3 : (k < 12 ? 1 : 2)), ivec2(0), hi), 0), 0).a;
+        if (d <= 0.0) continue;// (solid)
+        s += min(d, 1.5 * kDeep1);
+        n += 1.0;
+    }
+    return n > 0.0 ? smoothstep(kDeep0, kDeep1, s / n) : 0.0;
+}
+
+shared uint gHolds;
+
+// ── mode 0 ────────────────────────────────────────────────────────────────
+void ground() {
+    if (gl_LocalInvocationIndex == 0u) gHolds = 0u;
+    barrier();
+    const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    const uint  i  = at(px);
+    const float raw  = bedAt(px);
+    const float dist = texelFetch(shoreMap, ivec3(px, 0), 0).r;
+    // (the solid past the window's edge is not seen from in it: the sea there)
+    const ivec2 e    = min(px, ivec2(int(pc.res) - 1) - px);
+    const float rim  = 1.0 - smoothstep(2.0, 14.0, float(min(e.x, e.y)));
+    float fed = smoothstep(kFed0, kFed1, dist) * smoothstep(kFedDeep0, kFedDeep1, -raw);
+    const float off = dist < kFed1 ? offshore(px, raw) : smoothstep(kDeep0, kDeep1, -raw);// (a shoal may lie further off)
+    offs().v[i] = off;
+    fed = max(fed, off);
+    if (raw < -0.3) fed = max(fed, rim);
+    const float bed = max(raw, -kFalse), before = grounds().v[i].x;
+    grounds().v[i] = vec2(bed, fed);
+    const uint holds = (raw < 0.0 && fed < 0.999 ? kHoldsSea : 0u) | (raw >= 0.0 && raw < kHigh && fed < 0.999 ? kHoldsLand : 0u);
+    if (holds != 0u) atomicOr(gHolds, holds);
+    const vec2 was  = (vec2(pc.lastX, pc.lastZ) - vec2(pc.originX, pc.originZ)) / pc.texel;
+    const vec2 in_  = vec2(px) - was;
+    const bool held = all(greaterThanEqual(in_, vec2(-0.25))) && all(lessThan(in_, vec2(float(pc.res) - 0.25)));// (false for NaN)
+    if (!held) {
+        const float h = raw < 0.0 ? bed : 0.0;
+        depths(0u).v[i] = depths(1u).v[i] = h;
+        speeds(0u).v[i] = speeds(1u).v[i] = vec2(0.0);
+        whites(0u).v[i] = whites(1u).v[i] = 0u;
+    } else if (abs(bed - before) > 1e-3) {
+        // The ground is another than it was (a boat has left her berth, whose bed was not seen under her): the water keeps
+        // its level, not its depth. Kept as deep over a higher bed it stood up as a hill and broke on the shore.
+        for (uint k = 0u; k < 2u; ++k) {
+            const float d = depths(k).v[i];// (below 0: still water, not yet fed)
+            const float h = abs(d) > kDry ? max(before + abs(d) - bed, 0.0) : 0.0;
+            depths(k).v[i] = abs(d) > kDry ? (d < 0.0 ? -h : h) : (raw < 0.0 ? bed : 0.0);
+        }
+    }
+    barrier();
+    const uint t = tileAt(ivec2(gl_WorkGroupID.xy));
+    if (gl_LocalInvocationIndex == 0u) {
+        tileHolds().v[t] = gHolds;
+        if (!held) tileWet().v[t] = 0u;
+    }
+    // What the table says until a tile steps: still water, or dry ground.
+    oceanShoreWashTable(pc.depthAddr, pc.res).v[i] =
+            gHolds == 0u ? uvec4(0u) : uvec4(floatBitsToUint(min(raw - 0.4, 0.0) * (raw < 0.0 ? 0.0 : 1.0)), 0u, 0u, oceanShoreWashMeta(1.0 - fed, vec2(0.0)));
+}
+
+// ── mode 1 ────────────────────────────────────────────────────────────────
+void tiles() {
+    const uint  id = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+    const int   n  = int(tileSide());
+    if (id >= uint(n * n)) return;
+    const ivec2 t = ivec2(int(id) % n, int(id) / n);
+    const uint  holds = tileHolds().v[tileAt(t)];
+    bool on = (holds & kHoldsSea) != 0u;
+    if (!on && (holds & kHoldsLand) != 0u) {
+        for (int k = 0; k < 9 && !on; ++k) {
+            const ivec2 q = t + ivec2(k % 3 - 1, k / 3 - 1);
+            if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, ivec2(n)))) continue;
+            on = tileWet().v[tileAt(q)] != 0u;
+        }
+    }
+    if (!on) return;
+    if ((holds & kHoldsLand) != 0u) {// (a tile with a waterline in it, or beside one)
+        OceanShoreDepth sd = OceanShoreDepth(pc.depthAddr);
+        const vec2 eye = vec2(sd.win[0].originX, sd.win[0].originZ) + unpackHalf2x16(sd.eye);
+        const vec2 mid = vec2(pc.originX, pc.originZ) + (vec2(t) + 0.5) * float(kSide) * pc.texel;
+        atomicMin(WashU(pc.nearAddr).v[2], uint(1000.0 * length(mid - eye)));
+    }
+    const uint at_ = atomicAdd(WashU(pc.washAddr).v[0], 1u);
+    tileList().v[at_] = uint(t.x) | (uint(t.y) << 16u);
+}
+
+// The texel of this thread in its listed tile.
+ivec2 texelOf() {
+    const uint t = tileList().v[gl_WorkGroupID.x];
+    return ivec2(int(t & 0xffffu), int(t >> 16u)) * int(kSide) + ivec2(gl_LocalInvocationID.xy);
+}
+
+// ── mode 2 ────────────────────────────────────────────────────────────────
+void sea() {
+    const ivec2 px  = texelOf();
+    const uint  i   = at(px);
+    const vec2  gr  = grounds().v[i];
+    const uint  k   = pc.now & 1u;
+    const bool  new_ = depths(k).v[i] < 0.0;
+    if (gr.y <= 0.0 && !new_) return;
+    OceanShoreDepth sd = OceanShoreDepth(pc.depthAddr);
+    const vec2 x = vec2(pc.originX, pc.originZ) + (vec2(px) + 0.5) * pc.texel;
+    const OceanShoreBend bd = oceanShoreBend(pc.depthAddr, x);
+    const vec3 clim = textureSize(waveClimate, 0).y > 1 ? oceanClimate(waveClimate, x).xyz : vec3(1.0);
+    vec3       g    = oceanShoreGainWith(pc.depthAddr, x, bd.amp);
+    const vec2 taken = clim.xy * max(bd.amp.xy - g.xy, vec2(0.0));
+    g *= clim;
+    float wFar;
+    const float depthFar = oceanShoreFarDepth(pc.depthAddr, x, wFar);
+    const float df = wFar > 0.0 ? depthFar : 60.0;
+    const OceanSurf sf = oceanSurfAt(pc.depthAddr, x, bd.amp * clim, df);
+    g.xy *= 1.0 - kSurfCalm * sf.env;
+    vec3 s0;
+    // The parcel that is drawn HERE: from the one at rest here, one step back.
+    const vec3 a  = surfaceAt(x, g, bd, clim, s0);
+    const vec3 b  = surfaceAt(x - a.xz - sf.d, g, bd, clim, s0);
+    const float waves = b.y - gChopY;
+    float level = waves + sf.eta;
+    const float hsLong = length(sd.hs.xyz * clim);
+    if (wFar > 0.0 && depthFar < oceanSwashReach(hsLong)) level += wFar * swashAt(x, bd, taken, clim, hsLong, depthFar);
+    // Its speed: a wave's crest goes forward with the wave, its trough back.
+    const vec3  hs = sd.hs.xyz * g;
+    const float om = dot(hs * hs, sqrt(kG * max(sd.km, vec3(0.0)))) / max(dot(hs, hs), 1e-6);
+    const vec2  way = oceanShoreTurn(hs.x > hs.y ? bd.turn.xy : bd.turn.zw, oceanShoreBendTable(pc.depthAddr, sd.res).heading);
+    vec2 u = way * (kInflow * om * waves);
+    if (sf.env > 0.0) {
+        const vec2  gS = oceanSurfWave(pc.depthAddr, x, bd.amp * clim, df).gradS;
+        const float l  = length(gS);
+        if (l > 1e-3) u -= gS / l * (sf.eta * sqrt(kG / max(-gr.x, 0.5)));
+    }
+    u = clamp(u, vec2(-4.0), vec2(4.0));
+    seas().v[i] = SeaCell(level, packHalf2x16(u));
+    if (new_) {
+        const float h = max(level - gr.x, 0.0);
+        depths(0u).v[i] = depths(1u).v[i] = h;
+        speeds(0u).v[i] = speeds(1u).v[i] = u;
+    }
+}
+
+// ── mode 3 ────────────────────────────────────────────────────────────────
+// A face between the cells L and R: q its speed, qm and qp the next such faces' behind and ahead, tm and tp those beside,
+// w the speed along it, s how much it is fed and to what speed.
+// hm and hp the depths beside; stir how much it is mixed with the faces round it (m^2/s).
+// What runs in from a neighbour counts by how much water it is against the water here (momentum, as Stelling and Duinmeijer
+// have it): by its speed alone the film that drains off a rock stopped the next wave, which stood before it as a wall.
+float faceSpeed(float hL, float hR, float hm, float hp, float bL, float bR, float q, float qm, float qp, float tm, float tp, float w, float s, float fedU, float stir) {
+    const float eL = bL + hL, eR = bR + hR;
+    if ((hL <= kDry && hR <= kDry) || (hR <= kDry && bR >= eL) || (hL <= kDry && bL >= eR)) return 0.0;
+    const float h    = 0.5 * (hL + hR);
+    const vec4  by   = min(vec4(hL, hR, hm, hp) / max(h, 0.02), vec4(2.0));
+    const float adv  = by.x * max(0.5 * (qm + q), 0.0) * (q - qm) + by.y * min(0.5 * (q + qp), 0.0) * (qp - q) +
+                       by.z * max(w, 0.0) * (q - tm) + by.w * min(w, 0.0) * (tp - q);
+    const float fall = clamp((eR - eL) / pc.texel, -kSteepest, kSteepest);
+    float o = q - pc.dt * (adv / pc.texel + kG * fall) +
+              min(stir, kStirMost) * pc.dt / (pc.texel * pc.texel) * (qm + qp + tm + tp - 4.0 * q);
+    o /= 1.0 + pc.dt * (kBed * pow(max(h, 0.02), -1.0 / 3.0) * length(vec2(q, w)) / max(h, 0.01) + kThinDrag / max(h * h, 1e-4));
+    if (s > 0.0) o += (fedU - o) * (1.0 - exp(-pc.dt * s * s / kFeed));
+    const float most = 0.25 * pc.texel / pc.dt;
+    return clamp(o, -most, most);
+}
+void speed() {
+    const ivec2 px = texelOf();
+    const uint  k  = pc.now & 1u;
+    const uint  i  = at(px);
+    const ivec2 hi = ivec2(int(pc.res) - 2);
+    if (any(lessThan(px, ivec2(1))) || any(greaterThanEqual(px, hi))) {
+        speeds(1u - k).v[i] = vec2(0.0);
+        return;
+    }
+    const uint iE = at(px + ivec2(1, 0)), iS = at(px + ivec2(0, 1));
+    const vec2 gC = grounds().v[i], gE = grounds().v[iE], gS = grounds().v[iS];
+    const float hC = depthOf(k, i), hE = depthOf(k, iE), hS = depthOf(k, iS);
+    if (max(hC, max(hE, hS)) <= kDry) {
+        speeds(1u - k).v[i] = vec2(0.0);
+        return;
+    }
+    const uint iW = at(px - ivec2(1, 0)), iN = at(px - ivec2(0, 1));
+    const vec2 uC = speeds(k).v[i], uE = speeds(k).v[iE], uS = speeds(k).v[iS], uW = speeds(k).v[iW], uN = speeds(k).v[iN];
+    const vec2 uNE = speeds(k).v[at(px + ivec2(1, -1))], uSW = speeds(k).v[at(px + ivec2(-1, 1))];
+    vec2 fu = vec2(0.0);
+    const vec2 s = 0.5 * vec2(gC.y + gE.y, gC.y + gS.y);
+    if (s.x > 0.0 || s.y > 0.0) {
+        const vec2 c = unpackHalf2x16(seas().v[i].speed);
+        fu = vec2(gE.y > 0.0 ? 0.5 * (c.x + unpackHalf2x16(seas().v[iE].speed).x) : c.x,
+                  gS.y > 0.0 ? 0.5 * (c.y + unpackHalf2x16(seas().v[iS].speed).y) : c.y);
+    }
+    const uint  kw = (pc.now >> 1u) & 1u;
+    const vec3  rl = vec3(whites(kw).v[i] >> 16u, whites(kw).v[iE] >> 16u, whites(kw).v[iS] >> 16u) * (kRollerMost / 65535.0);
+    const vec2  stir = kRoll * 0.5 * (vec2(rl.x) + rl.yz) * sqrt(kG * max(0.5 * (vec2(hC) + vec2(hE, hS)), vec2(0.02)));
+    const float hW = depthOf(k, iW), hN = depthOf(k, iN);
+    speeds(1u - k).v[i] = vec2(
+            faceSpeed(hC, hE, hN, hS, gC.x, gE.x, uC.x, uW.x, uE.x, uN.x, uS.x, 0.25 * (uC.y + uE.y + uN.y + uNE.y), s.x, fu.x, stir.x),
+            faceSpeed(hC, hS, hW, hE, gC.x, gS.x, uC.y, uN.y, uS.y, uW.y, uE.y, 0.25 * (uC.x + uS.x + uW.x + uSW.x), s.y, fu.y, stir.y));
+}
+
+// ── mode 4 ────────────────────────────────────────────────────────────────
+// (m^2/s through a face of unit length, toward R)
+float flux(float hL, float hR, float bL, float bR, float q) {
+    const float top = max(bL, bR);
+    return q > 0.0 ? q * clamp(bL + hL - top, 0.0, hL) : q * clamp(bR + hR - top, 0.0, hR);
+}
+void depth() {
+    const ivec2 px = texelOf();
+    const uint  k  = pc.now & 1u;// (the speeds just taken are 1 - k's)
+    const uint  i  = at(px);
+    const ivec2 hi = ivec2(int(pc.res) - 2);
+    const float hC = depthOf(k, i);
+    if (any(lessThan(px, ivec2(1))) || any(greaterThanEqual(px, hi))) {
+        depths(1u - k).v[i] = hC;
+        return;
+    }
+    const uint iE = at(px + ivec2(1, 0)), iS = at(px + ivec2(0, 1)), iW = at(px - ivec2(1, 0)), iN = at(px - ivec2(0, 1));
+    const float hE = depthOf(k, iE), hS = depthOf(k, iS), hW = depthOf(k, iW), hN = depthOf(k, iN);
+    if (max(hC, max(max(hE, hS), max(hW, hN))) <= kDry) {
+        depths(1u - k).v[i] = 0.0;
+        return;
+    }
+    const vec2  gC = grounds().v[i];
+    const float bE = grounds().v[iE].x, bS = grounds().v[iS].x, bW = grounds().v[iW].x, bN = grounds().v[iN].x;
+    const vec2  uC = speeds(1u - k).v[i];
+    const float uW = speeds(1u - k).v[iW].x, vN = speeds(1u - k).v[iN].y;
+    float h = hC - pc.dt / pc.texel * (flux(hC, hE, gC.x, bE, uC.x) - flux(hW, hC, bW, gC.x, uW) +
+                                       flux(hC, hS, gC.x, bS, uC.y) - flux(hN, hC, bN, gC.x, vN));
+    if (gC.y > 0.0) h += (max(seas().v[i].level - gC.x, 0.0) - h) * (1.0 - exp(-pc.dt * gC.y * gC.y / kFeed));
+    const float off = offs().v[i];
+    if (off > 0.0) h = mix(h, max(seas().v[i].level - gC.x, 0.0), off * off);
+    // (the last film soaks in)
+    if (h < 0.003 && gC.x > 0.0) h *= exp(-pc.dt / 0.8);
+    depths(1u - k).v[i] = h > 2e-4 ? h : 0.0;
+}
+
+// ── mode 5 ────────────────────────────────────────────────────────────────
+const float kThin0 = 0.012;// m: a film thinner than this is drawn on the ground (gbuffer.frag), not as a surface ...
+const float kThin1 = 0.055;// m: ... and water from here on as one; between them the surface goes down into the ground
+const float kSink  = 0.07;// m: ... by this
+
+float washHash(uvec3 p) {
+    uint h = p.x * 0x8da6b343u ^ p.y * 0xd8163841u ^ p.z * 0xcb1ab31fu;
+    h ^= h >> 15; h *= 0x2c1b3c6du;
+    h ^= h >> 12; h *= 0x297a2d39u;
+    h ^= h >> 15;
+    return float(h) * (1.0 / 4294967296.0);
+}
+
+float washNoise(vec3 p) {
+    const ivec3 i = ivec3(floor(p));
+    const vec3  f = p - vec3(i), u = f * f * (3.0 - 2.0 * f);
+    float v[8];
+    for (int c = 0; c < 8; ++c) v[c] = washHash(uvec3(i + ivec3(c & 1, (c >> 1) & 1, c >> 2)));
+    return mix(mix(mix(v[0], v[1], u.x), mix(v[2], v[3], u.x), u.y), mix(mix(v[4], v[5], u.x), mix(v[6], v[7], u.x), u.y), u.z);
+}
+
+shared uint gWet;
+
+void table() {
+    if (gl_LocalInvocationIndex == 0u) gWet = 0u;
+    barrier();
+    const ivec2 px = texelOf();
+    const uint  k  = pc.now & 1u, kw = (pc.now >> 1u) & 1u;
+    const uint  i  = at(px);
+    const vec2  gC = grounds().v[i];
+    const float h  = depthOf(k, i);
+    const uint  iE = at(px + ivec2(1, 0)), iS = at(px + ivec2(0, 1)), iW = at(px - ivec2(1, 0)), iN = at(px - ivec2(0, 1));
+    const vec2  uC = speeds(k).v[i];
+    const float uW = speeds(k).v[iW].x, vN = speeds(k).v[iN].y;
+    const vec2  u  = h > kDry ? 0.5 * vec2(uC.x + uW, uC.y + vN) : vec2(0.0);
+    const float eta = gC.x + h;
+    const float spd = length(u);
+
+    // The surface's own fall here, over the neighbours that have water (or a lower ground).
+    vec4 e;
+    {
+        const uint ii[4] = uint[4](iE, iW, iS, iN);
+        for (int c = 0; c < 4; ++c) {
+            const float hn = depthOf(k, ii[c]), bn = grounds().v[ii[c]].x;
+            e[c] = hn > 0.003 ? bn + hn : (h > 0.05 ? eta : min(bn, eta));
+        }
+    }
+    const vec2 grad = vec2(e.x - e.y, e.z - e.w) / (2.0 * pc.texel);
+
+    // THE WHITE. Carried with the water; made where a front is steep and the water runs together into it, where it
+    // runs fast over the ground in a thin sheet, and where it drives at rock; it goes again in a second or three.
+    const vec2  from = clamp(vec2(px) - u * (pc.dt / pc.texel), vec2(0.0), vec2(float(pc.res) - 2.0));
+    const ivec2 f0   = ivec2(floor(from));
+    const vec2  ft   = from - vec2(f0);
+    #define W(o) unpackUnorm2x16(whites(kw).v[at(f0 + (o))])
+    const vec2 held = mix(mix(W(ivec2(0, 0)), W(ivec2(1, 0)), ft.x), mix(W(ivec2(0, 1)), W(ivec2(1, 1)), ft.x), ft.y);
+    // (a roller goes with the wave, faster than the water in it: down the face of it and over its toe)
+    const float hAll  = max(h, max(max(depthOf(k, iE), depthOf(k, iW)), max(depthOf(k, iS), depthOf(k, iN))));
+    const float steep_ = length(grad);
+    const vec2  down  = steep_ > 1e-3 ? -grad / steep_ : vec2(0.0);
+    const vec2  ahead_ = u + down * (smoothstep(0.12, 0.35, steep_) * 0.95 * sqrt(kG * hAll));
+    const vec2  rfrom  = clamp(vec2(px) - ahead_ * (pc.dt / pc.texel), vec2(0.0), vec2(float(pc.res) - 2.0));
+    const ivec2 r0 = ivec2(floor(rfrom));
+    const vec2  rt = rfrom - vec2(r0);
+    const float rheld = mix(mix(W(ivec2(0, 0) + r0 - f0).y, W(ivec2(1, 0) + r0 - f0).y, rt.x), mix(W(ivec2(0, 1) + r0 - f0).y, W(ivec2(1, 1) + r0 - f0).y, rt.x), rt.y);
+    #undef W
+    float white = held.x, roller = rheld * kRollerMost, rolls = 0.0;
+    float make = 0.0, struck = 0.0, bearing = 0.0, climbs = 0.0, from_ = eta, comes = 0.0;
+    if (h > 0.004) {
+        const float inshore = 1.0 - offs().v[i];// (over a bed that is not there nothing breaks on it)
+        const float run   = (uW - uC.x + vN - uC.y) / pc.texel;// 1/s: how fast the water here comes together
+        const float front = smoothstep(0.30, 0.80, length(grad)) * smoothstep(0.8, 3.5, run) * smoothstep(0.3, 1.2, spd) * inshore;
+        const float fr    = spd / sqrt(kG * max(h, 0.01));
+        const float sheet = smoothstep(1.4, 3.0, fr) * smoothstep(1.2, 2.8, spd) * smoothstep(0.02, 0.06, h) * (1.0 - smoothstep(0.15, 0.40, h));
+        make = max(front, 0.45 * sheet);
+        // IT BREAKS where the water rises faster than a wave there can carry it (Kennedy and others 2000: past 0.65 of
+        // sqrt(g h) to begin with, and on until it is down to 0.15): then a roller of foam tumbles before it, up to half as
+        // thick as the water is deep, and takes the steepness out of it (kRoll).
+        const float lifts = run * h / sqrt(kG * max(h, 0.03));
+        const float going = smoothstep(0.02, 0.10, roller);
+        const float breaks = smoothstep(mix(0.28, 0.10, going), mix(0.60, 0.30, going), lifts) * smoothstep(0.10, 0.35, length(grad)) * inshore;
+        // Coming in, that is: water running back off the shore into the sea only froths where they meet.
+        const vec3  solid = texelFetch(shoreMap, ivec3(px, 0), 0).rgb;
+        const vec2  rises_ = vec2(grounds().v[iE].x - grounds().v[iW].x, grounds().v[iS].x - grounds().v[iN].x) / (2.0 * pc.texel);
+        // (by the water's own way: where the run-off meets the sea a step stands that faces the shore too)
+        const float climb = length(rises_);
+        const float in_   = smoothstep(0.10, 0.60, dot(u, climb > 0.04 ? rises_ / climb : solid.yz));
+        rolls = breaks * min(0.60 * h, 0.85 * kRollerMost) * mix(0.25, 1.0, in_);
+        comes = in_;
+        make  = max(make, 0.75 * smoothstep(0.1, 0.5, breaks));
+        // Its lip: water that rises or falls against standing ground works up a little foam along it.
+        if (h > 0.03) {
+            float stands = 0.0;
+            for (int c = 0; c < 4; ++c) stands = max(stands, grounds().v[at(px + ivec2(c == 0 ? 1 : (c == 1 ? -1 : 0), c == 2 ? 1 : (c == 3 ? -1 : 0)))].x - eta);
+            make = max(make, 0.75 * smoothstep(0.0, 0.08, stands) * smoothstep(0.12, 0.8, max(abs(run) * h, 0.6 * spd)));
+        }
+        // Its tip: where it runs out over dry ground it rolls over itself, and is all foam.
+        if (h > 0.01 && spd > 0.4) {
+            const ivec2 q = px + ivec2(round(2.2 * u / spd));
+            const float b = grounds().v[at(q)].x;
+            make = max(make, (1.0 - smoothstep(0.005, 0.03, depthOf(k, at(q)))) * (1.0 - smoothstep(-0.05, 0.10, b - eta)) * smoothstep(0.4, 1.3, spd));
+        }
+        // Driven at rock: the ground ahead stands over the water.
+        if (h > 0.06 && spd > 0.25) {
+            const vec2 way = u / spd;
+            float rise = 0.0, ahead = 9.0;
+            for (int c = 1; c <= 5; ++c) {
+                const ivec2 q = px + ivec2(round(way * float(c)));
+                const float b = grounds().v[at(q)].x;
+                if (b > eta && ahead > 8.0) ahead = float(c) * pc.texel;
+                rise = max(rise, (b - eta) / (float(c) * pc.texel));
+            }
+            if (ahead < 8.0) {
+                const float steep = smoothstep(0.25, 0.9, rise);
+                // (the head of the water that is stopped, as a jet along the rock has it: several times its own)
+                struck  = 3.0 * spd * spd / (2.0 * kG) * steep * smoothstep(0.06, 0.30, h) * (1.0 - smoothstep(0.5, 1.25, ahead));
+                bearing = atan(way.y, way.x);
+                climbs  = min(atan(rise) + 0.35, 1.45);
+                make    = max(make, smoothstep(0.12, 0.90, struck));
+                rolls   = max(rolls, min(0.25 * struck, 0.35));
+            }
+        }
+    }
+    const float keeps = mix(0.35, 2.2, smoothstep(0.02, 0.20, h));// s
+    white *= exp(-pc.dt / keeps);
+    // (it breaks in gulps, here and not there, quick in time)
+    const vec2  w2  = vec2(pc.originX, pc.originZ) + vec2(px) * pc.texel;
+    const float gulp = 0.6 * washNoise(vec3(w2 / 0.8, 1.7 * pc.timeSec)) + 0.4 * washNoise(vec3(w2 / 2.6, 0.6 * pc.timeSec));
+    make *= smoothstep(0.25, 0.75, gulp + 0.55 * (make - 0.5));
+    white += max(make - white, 0.0) * (1.0 - exp(-pc.dt / 0.10));
+    roller *= exp(-pc.dt / 0.75);
+    roller += max(rolls - roller, 0.0) * (1.0 - exp(-pc.dt / 0.12));
+    // (over the toe it stands on less water than it is thick, but not on a film: along a sheet that drains off a rock it
+    // gathered into a white line)
+    roller  = min(roller, 0.8 * h + 0.12 * smoothstep(0.04, 0.11, h));
+    if (h <= kDry) white = roller = 0.0;
+    // ... and from the top of it, as it goes over, drops are torn and thrown on ahead.
+    // (told from what strikes a rock by how flat it is laid down: spray_spawn.comp)
+    if (struck <= 0.02 && rolls > 0.08 && spd > 0.4 && comes > 0.5) {
+        struck  = 1.6 * rolls;
+        bearing = atan(u.y, u.x);
+        climbs  = kCrestThrow;
+        from_   = eta + 0.7 * roller;
+    }
+    // (rounded by chance, or what is left of it never goes)
+    const float dither = washHash(uvec3(uvec2(px), floatBitsToUint(pc.timeSec)));
+    const vec2 keep = clamp(vec2(white, roller / kRollerMost), vec2(0.0), vec2(1.0)) * 65534.0 + dither;
+    whites(1u - kw).v[i] = uint(keep.x) | (uint(keep.y) << 16u);
+
+    // THE SURFACE AS IT IS DRAWN. Over water, the water's; a film goes down into the ground it lies on (the ground is
+    // drawn wet); on dry ground beside water that water's level carried on, so the line between them is where a level
+    // sheet meets the rock's own shape; on dry ground else, out of sight.
+    float level;
+    if (h > kThin0) {
+        // (a front stands as steep in the cells as they can hold, which is steeper than water rolls: let down there)
+        float s = 4.0 * eta;
+        for (int c = 0; c < 8; ++c) {
+            const ivec2 o = ivec2((c < 3) ? c - 1 : (c < 5 ? (c == 3 ? -1 : 1) : c - 6), (c < 3) ? -1 : (c < 5 ? 0 : 1));
+            const uint  n = at(px + o);
+            const float hn = depthOf(k, n), bn = grounds().v[n].x;
+            s += (o.x != 0 && o.y != 0 ? 1.0 : 2.0) * (hn > 0.003 ? bn + hn : min(bn, eta));
+        }
+        const float drawn = mix(eta, max(s / 16.0, gC.x), smoothstep(0.35, 1.0, length(grad)));
+        level = drawn - kSink * (1.0 - smoothstep(kThin0, kThin1, drawn - gC.x));
+    } else {
+        float s = 0.0, w = 0.0;
+        for (int c = 0; c < 8; ++c) {
+            const ivec2 o = ivec2((c < 3) ? c - 1 : (c < 5 ? (c == 3 ? -1 : 1) : c - 6), (c < 3) ? -1 : (c < 5 ? 0 : 1));
+            const uint  n = at(px + o);
+            const float hn = depthOf(k, n);
+            if (hn < kThin1) continue;
+            const float wn = min(hn, 0.5) * (o.x != 0 && o.y != 0 ? 0.5 : 1.0);
+            s += wn * (grounds().v[n].x + hn);
+            w += wn;
+        }
+        level = w > 0.0 ? min(s / w, gC.x - 0.03) : min(gC.x - 0.4, 0.0);
+    }
+    oceanShoreWashTable(pc.depthAddr, pc.res).v[i] =
+            uvec4(floatBitsToUint(level), oceanShoreWashHold(h, white, roller), packHalf2x16(u), oceanShoreWashMeta(1.0 - gC.y, grad));
+    oceanShoreDriveTable(pc.depthAddr, pc.res).v[i] = struck > 0.02 ? oceanShoreDrivePack(struck * (1.0 - gC.y), bearing, climbs, from_) : 0u;
+
+    if (h > kDry) atomicOr(gWet, 1u);
+    barrier();
+    if (gl_LocalInvocationIndex == 0u) tileWet().v[tileAt(px / int(kSide))] = gWet;
+    if (gl_GlobalInvocationID.x == 0u && gl_GlobalInvocationID.y == 0u)
+        oceanShoreWashTable(pc.depthAddr, pc.res).v[pc.res * pc.res] = uvec4(floatBitsToUint(pc.timeSec), 0u, 0u, 0u);
+}
+
+void main() {
+    gOrigin = ivec2(floor(vec2(pc.originX, pc.originZ) / pc.texel + 0.5));
+    switch (pc.mode) {
+        case 0u: ground(); break;
+        case 1u: tiles(); break;
+        case 2u: sea(); break;
+        case 3u: speed(); break;
+        case 4u: depth(); break;
+        default: table(); break;
+    }
+}

@@ -12,9 +12,11 @@
 
 #include "ocean_shore_depth.glsl"
 
-const float kWetRunup  = 0.75;// the wet band's top over the rest level, times the long waves' Hs
+const float kWetRunup  = 0.75;// how high a sea keeps its shores damp before it has been watched, times the long waves' Hs
 const float kWetAlbedo = 0.46;// a soaked porous surface's albedo, as a share of its dry one
-const float kWetRough  = 0.32;// the roughness a film of water leaves
+// The roughness a film of water leaves on ground this rough when dry: it lies flat on smooth stone, and follows the grain of
+// soil and gravel (as a mirror on them it read as torn foil).
+float oceanWetRough(float dry) { return min(dry, mix(0.16, 0.40, smoothstep(0.35, 0.95, dry))); }
 
 float oceanWetNoise(vec2 p) {
     const ivec2 i = ivec2(floor(p));
@@ -33,31 +35,45 @@ float oceanWetNoise(vec2 p) {
 }
 
 // At a world point p, the water's rest level restY: .x how soaked (0..1), .y
-// how much of a film stands on it (0..1: most just above the water, thinning up
-// the band; none under it, where there is no surface of its own to shine).
+// how much of a film stands on it (0..1). From what the waves have done there
+// (oceanShoreWetTops): under the film's top the ground still runs with the last
+// wave, and shines; from there to the damp's top it dries, from the top down.
 vec2 oceanShoreWet(uint64_t addr, vec3 p, float restY) {
     if (addr == 0ul) return vec2(0.0);
     const float h = p.y - restY;
     OceanShoreDepth b = OceanShoreDepth(addr);
     const float hsL = length(b.hs.xy);
-    if (hsL < 0.02) return vec2(0.0);
-    const float top = kWetRunup * hsL;
-    if (h > 1.5 * top + 0.1) return vec2(0.0);
-    float wgt;
-    const float d = oceanShoreDepthAt(addr, p.xz, wgt);
-    // Only at the shore: not a deck over deep water, nor a hull offshore.
-    wgt *= 1.0 - smoothstep(0.6, 1.8, d);
-    if (wgt <= 0.0) return vec2(0.0);
-    // The waves reach unevenly along a shore: the band's edge is scalloped.
-    const float n = 0.65 * oceanWetNoise(p.xz / 2.3) + 0.35 * oceanWetNoise(p.xz / 0.6 + 17.0);
-    const float t = top * (0.82 + 0.36 * n) + 0.04;
-    // Soaked as far as the waves come now and again; above that it dries from
-    // the top down, so the band has no edge of its own.
-    const float wet  = wgt * (0.45 * (1.0 - smoothstep(0.30 * t, 0.62 * t, h)) + 0.55 * (1.0 - smoothstep(0.45 * t, t + 0.04, h)));
-    // (graded over the whole band: a sharp level would cut every bump of the
-    // ground out as an island of dry shine)
-    const float film = wet * smoothstep(-0.08, 0.0, h) * (1.0 - smoothstep(0.0, 1.2 * t, h));
-    return vec2(wet, film);
+    // (the bed of deeper water is drawn as it is lit; and what always stands under water is soaked, whatever the table says)
+    const float bed = smoothstep(-2.0 * hsL - 1.8, -2.0 * hsL - 0.6, h);
+    if (hsL < 0.02 || h > 2.2 * hsL + 1.5 || bed <= 0.0) return vec2(0.0);
+    if (h < -1.2 * hsL - 0.6) {
+        float at;
+        oceanShoreFarDepth(addr, p.xz, at);
+        return vec2(bed * at, 0.0);
+    }
+    vec2  wet  = vec2(0.0);
+    float left = 1.0;// the near window's over the far one's
+    for (uint k = 0u; k < 2u && left > 0.0; ++k) {
+        float wgt;
+        const vec2 tops = oceanShoreWetTops(addr, k, p.xz, wgt);
+        if (wgt <= 0.0) continue;
+        const float share = left * wgt;
+        left -= share;
+        if (h > tops.y) {// (what lies under the rest level is soaked, out in open water too)
+            if (h < 0.0) wet.x += share;
+            continue;
+        }
+        // The waves reach unevenly along a shore: the damp's edge is scalloped.
+        const float n = 0.65 * oceanWetNoise(p.xz / 2.3) + 0.35 * oceanWetNoise(p.xz / 0.6 + 17.0);
+        const float x = (h - tops.x) / max(tops.y - tops.x, 0.06) + 0.5 * n * smoothstep(0.0, 0.1, h - tops.x);
+        const float s = 1.0 - smoothstep(0.30, 1.0, x);
+        // (the film thins before it goes; damp rock keeps a little of its shine)
+        wet += share * vec2(s, max(1.0 - smoothstep(-0.05, 0.05, h - tops.x), 0.35 * s));
+    }
+    // (no film stands on ground that stays under water: it has no surface of its own to shine)
+    wet.x *= bed;
+    wet.y *= smoothstep(-1.2 * hsL - 0.15, -0.8 * hsL - 0.05, h);
+    return wet;
 }
 
 #endif// THREEPP_OCEAN_SHORE_WET_GLSL

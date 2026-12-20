@@ -75,7 +75,8 @@ namespace threepp::vulkan {
         float         envRow[3][4];
         float         sky[2][4];// the device's own: the update stops before it
         std::uint64_t state, sources, weights, density, sigma, light, keysA, keysB, hist, ring, fieldPos, fieldPrev, attrs,
-                lampGrid, lampLight;
+                lampGrid, lampLight, shoreSea;
+        float shore[4], shoreMore[4];
     };
     static_assert(offsetof(SprayGpuGlobals, hull) == 320 && offsetof(SprayGpuGlobals, sky) == 320 + 16 * 24 + 48 &&
                           offsetof(SprayGpuGlobals, state) == 784,
@@ -92,6 +93,7 @@ namespace threepp::vulkan {
         float       peakSpeed = 8.f, highest = 6.f, wind[3]{0.f, 0.f, 0.f};
         std::uint32_t mask = 0, hulls = 0;
         float       hull[3 * kSprayMaxHulls][4]{};
+        std::uint64_t shore = 0;// WakeFieldPipeline::State::shoreDepthAddress()
     };
 
     // The view the parcels are ordered for, the sun and the environment map, this frame.
@@ -110,6 +112,7 @@ namespace threepp::vulkan {
         bool                        reset = false;
         std::uint32_t               frame = 0;// the frame in flight, whose descriptor set it binds
         std::uint32_t               crests = 0;// candidates at most; 0: no sea, or none asked for
+        std::uint32_t               shore = 0; // ... of each of the shore's windows
         std::vector<SprayGpuSource> sources;
         std::vector<SprayGpuPanel>  panels;
         std::vector<SprayGpuLamp>   lamps;// light()

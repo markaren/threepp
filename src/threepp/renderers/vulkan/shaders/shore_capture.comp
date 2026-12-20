@@ -19,9 +19,9 @@
 //         deck's or a cabin floor's underside) it is open water under a roof.
 //   DOWN  from the rest level, 60 m: the bed under the water (its height is
 //         kept for the surf on shallow beaches), or, met from behind, inside.
-//   HIGH  where neither met anything, on up to kHigh: ground is often a single
-//         surface with nothing under it, and a hill taller than UP reaches
-//         would read as deep open sea, with the wind blowing through it.
+//   HIGH  where UP met nothing, on up to kHigh: ground is often a single surface
+//         with nothing under it, or a sea floor far below, and a hill taller than
+//         UP reaches would read as deep open sea, with the wind blowing through it.
 //   FOUR  level rays to the texel's edges (+-x, +-z): any surface they meet
 //         crosses the water's plane inside this texel, a pile's side or a
 //         quay's face, which neither vertical ray can see.
@@ -50,8 +50,9 @@ layout(set = 0, binding = 0) uniform accelerationStructureEXT topAS;
 // The seeds: x | z << 16 of the texel's own coordinates where it is a seed,
 // 0xffffffff where not (shore_jfa.comp's input). One layer a window.
 layout(set = 0, binding = 1, r32ui) uniform writeonly uimage2DArray seeds;
-// The shore map: .a the bed's height over the rest level (m; +1 where the
-// texel is solid at the rest level, -60 where nothing lies under it). The
+// The shore map: .a the bed's height over the rest level (m; where the texel is
+// solid at the rest level how high the solid stands there, 1 where that was not
+// met, -60 where nothing lies under it). The
 // flood fills .rgb later.
 layout(set = 0, binding = 2, rgba16f) uniform writeonly image2DArray shoreMap;
 
@@ -88,6 +89,7 @@ const float kDeep       = 60.0;
 // How far up ground is looked for over a point with nothing below it (m): over
 // any hill or fjord side, and short of a sky dome.
 const float kHigh       = 1500.0;
+const float kHill       = 200.0;// ... and over one with a sea floor far below it
 const uint  kNoSeed     = 0xffffffffu;
 
 // The first solid, still surface along a ray: t (< 0 = none) and whether it was
@@ -111,6 +113,37 @@ float traceSolid(vec3 o, vec3 d, float tMax, out bool front) {
     return rayQueryGetIntersectionTEXT(rq, true);
 }
 
+// Straight up from a point that has something over it: how high the ray comes out
+// of more than it has gone into (m), which is the top of the ground it started
+// inside of; -1 if it never does. All that lies on the way is gathered at once and
+// counted in order: walked step by step, two beams that touch (out of one, into the
+// next, at one height) were taken for one.
+float groundOver(vec3 o) {
+    const int kMost = 40;
+    float at[kMost];
+    float sgn[kMost];
+    int   n = 0;
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoOpaqueEXT, kRayMaskOpaque, o, 0.0, vec3(0.0, 1.0, 0.0), kHill);
+    while (rayQueryProceedEXT(rq)) {
+        if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionTriangleEXT || n >= kMost) continue;
+        const GeometryDesc gd = GeomBuf(pc.geomAddr).g[rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false)];
+        if (gd.foamAddress != 0ul || (gd.flags & kGeomFlagMoved) != 0u) continue;
+        at[n]  = rayQueryGetIntersectionTEXT(rq, false);
+        sgn[n] = rayQueryGetIntersectionFrontFaceEXT(rq, false) ? 1.0 : -1.0;
+        ++n;
+    }
+    float top = -1.0;
+    for (int i = 0; i < n; ++i) {
+        if (sgn[i] > 0.0 || (top >= 0.0 && at[i] >= top)) continue;
+        float within = 0.0;
+        for (int j = 0; j < n; ++j)
+            if (at[j] < at[i] + (sgn[j] > 0.0 ? 1e-3 : 1e-5)) within += sgn[j];// (into the next as soon as out of this)
+        if (within < 0.0) top = at[i];
+    }
+    return top;
+}
+
 // This texel's slice; true where it is a seed, or its bed is shallow (kShallow).
 bool capture(uvec2 px) {
     const ivec3 dst = ivec3(px, int(pc.layer));
@@ -129,37 +162,43 @@ bool capture(uvec2 px) {
     }
 
     const vec3 o = vec3(xz.x, pc.restY, xz.y);
-    bool inside = false;
+    bool  inside = false;
+    float stands = 1.0;// m: the solid's own top over the point, where it is inside
     bool front;
     const float tUp = traceSolid(o, vec3(0.0, 1.0, 0.0), 6.0, front);
-    if (tUp >= 0.0 && !front) inside = true;
-    const bool  roofed = tUp >= 0.0 && front;
+    if (tUp >= 0.0 && !front) {
+        inside = true;
+        stands = max(tUp, 0.01);
+    }
+    bool        roofed = tUp >= 0.0 && front;
     const float tDown = traceSolid(o, vec3(0.0, -1.0, 0.0), kDeep, front);
     if (tDown >= 0.0 && !front) inside = true;
-    // High ground (HIGH above): from under, its surface faces away.
-    if (tUp < 0.0 && tDown < 0.0) {
-        const float t = traceSolid(o + vec3(0.0, 6.0 - 2e-3, 0.0), vec3(0.0, 1.0, 0.0), kHigh, front);
-        if (t >= 0.0 && !front) inside = true;
-    }
-    // Something above and nothing below: a deck over deep water, or a boulder
-    // half sunk in a beach, whose underside lies between the rest level and the
-    // ground over this point (it was read as the open sea). Walk on up and
-    // count: a deck is gone in at and out of again, under ground the ray
-    // leaves more solids than it enters.
-    if (!inside && roofed && tDown < 0.0) {
-        int   out_ = -1;// the roof, gone in at
-        float y = tUp;
-        for (int i = 0; i < 4; ++i) {
-            const float from = y + 2e-3;
-            bool f;
-            const float t = traceSolid(o + vec3(0.0, from, 0.0), vec3(0.0, 1.0, 0.0), 8.0, f);
-            if (t < 0.0) break;
-            out_ += f ? -1 : 1;
-            y = from + t;
+    // High ground (HIGH above): from under, its surface faces away. Where DOWN met
+    // something (under a hill there may be a sea floor laid below everything) not
+    // so far up: a dome of sky faces away too.
+    if (tUp < 0.0) {
+        const float t = traceSolid(o + vec3(0.0, 6.0 - 2e-3, 0.0), vec3(0.0, 1.0, 0.0), tDown < 0.0 ? kHigh : kHill, front);
+        if (t >= 0.0 && !front) {
+            inside = true;
+            stands = 6.0 + t;
         }
-        inside = out_ > 0;
+        roofed = t >= 0.0 && front;
     }
-    const float bed = inside ? 1.0 : (tDown >= 0.0 ? -tDown : -kDeep);
+    // Something above, met from outside: a deck over the water, a boulder half
+    // sunk in a beach, or a house whose foot goes down into the hill it stands on,
+    // its underside between the rest level and the ground over this point (it was
+    // read as the open sea, and waves broke inside the hill). Walk on up and count:
+    // a deck is gone in at and out of again, and so is everything else that stands
+    // over the water; who comes out of more than was gone in at started inside the
+    // ground. All the way: a house is many things, and its floor may be the tenth.
+    if (!inside && roofed) {
+        const float top = groundOver(o);
+        if (top >= 0.0) {
+            inside = true;
+            stands = top;
+        }
+    }
+    const float bed = inside ? stands : (tDown >= 0.0 ? -tDown : -kDeep);
 
     // A face crossing the water's plane in this texel.
     bool crossed = false;

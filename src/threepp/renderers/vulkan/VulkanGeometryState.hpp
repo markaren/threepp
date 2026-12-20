@@ -178,6 +178,8 @@ namespace threepp::vulkan::impl {
         // GeometryDesc::flags (shifted, see kGeomFlagPackedShift) and
         // DrawInfoGpu::packedAttrs; shaders branch per fetch.
         uint32_t packedMask = 0;
+        // An ocean's whose uv buffer holds where its water lies (kDrawRestUv; syncOceanCrestFoam).
+        bool restUv = false;
         // True for FFT-displaced ocean meshes — gates world-space foam +
         // thin-shell water shading downstream (surfaced to the shaders via
         // GeometryDesc::foamAddress, now a 0/1 flag). Replaces a per-vertex
@@ -739,6 +741,7 @@ namespace threepp::vulkan::impl {
         // of this dispatch and the last), then a vec4 a slot (x, z, spacing,
         // state: 0 park it, 1 kept, 2 new this frame, 3 parked already).
         uint32_t lodSlots = 0;
+        bool     lodShore = false;// a waterline is near: the finest levels are laid for it (updateOceanLod)
         struct LodKey {
             float x, z, s;
             bool operator==(const LodKey& o) const { return x == o.x && z == o.z && s == o.s; }
