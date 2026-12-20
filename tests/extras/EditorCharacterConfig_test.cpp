@@ -149,6 +149,20 @@ TEST_CASE("CharacterConfig round trips through userData", "[editor][character]")
     CHECK(config.encode() == CharacterConfig::decode(config.encode())->encode());
 }
 
+TEST_CASE("a gesture rides its own key, and none leaves none", "[editor][character]") {
+
+    Object3D node;
+    CharacterConfig config;
+    config.write(node);
+    CHECK_FALSE(node.userData.contains(CharacterConfig::gestureKey));
+    config.gesture = "hands on hips";
+    config.write(node);
+    REQUIRE(CharacterConfig::read(node));
+    CHECK(CharacterConfig::read(node)->gesture == "hands on hips");
+    CharacterConfig::erase(node);
+    CHECK_FALSE(node.userData.contains(CharacterConfig::gestureKey));
+}
+
 TEST_CASE("presence is what makes a node a character", "[editor][character]") {
 
     auto node = Group::create();

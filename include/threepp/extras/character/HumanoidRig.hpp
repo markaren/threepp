@@ -2,7 +2,8 @@
 //
 // find() reads the names used by the common rigs (game-engine style "upperarm_l", Mixamo's
 // "mixamorig:LeftArm", and the like) and measures the skeleton in the pose its skin was bound in, which
-// should be standing, arms out (T) or lowered (A), facing +Z.
+// should be standing, arms out (T) or lowered (A). It may face any of the four ways; a body is moved and
+// measured as if it faced +Z.
 
 #ifndef THREEPP_HUMANOIDRIG_HPP
 #define THREEPP_HUMANOIDRIG_HPP
@@ -60,7 +61,7 @@ namespace threepp {
         // The node of a joint, or null.
         [[nodiscard]] Object3D* node(Joint joint) const;
 
-        // Where a joint is in the rest pose, in the root's frame.
+        // Where a joint is in the rest pose, in the root's frame turned so that the body faces +Z.
         [[nodiscard]] const Vector3& restPosition(Joint joint) const;
 
         // Hip to ankle, hip height and height of the ankle over the sole, in the root's units.

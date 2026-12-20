@@ -376,6 +376,7 @@ std::optional<CharacterConfig> CharacterConfig::read(const Object3D& object) {
         for (std::size_t i = 0; i < kGaitCount; ++i) {
             config->clips[i] = readString(object, clipKeys[i]);
         }
+        config->gesture = readString(object, gestureKey);
     }
     return config;
 }
@@ -395,11 +396,17 @@ void CharacterConfig::write(Object3D& object) const {
             object.userData[clipKeys[i]] = clips[i];
         }
     }
+    if (gesture.empty()) {
+        object.userData.erase(gestureKey);
+    } else {
+        object.userData[gestureKey] = gesture;
+    }
 }
 
 void CharacterConfig::erase(Object3D& object) {
 
     object.userData.erase(userDataKey);
+    object.userData.erase(gestureKey);
     for (const auto* key : clipKeys) {
         object.userData.erase(key);
     }

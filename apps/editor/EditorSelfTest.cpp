@@ -8635,6 +8635,30 @@ int EditorApp::runSelfTest() {
         check(player && player->body.crouched, "C crouches");
         drive({}, 40);
         check(player && !player->body.crouched, "and letting go stands up again");
+        const auto hipsOf = [&] {
+            Vector3 at;
+            if (player && player->steps) player->steps->rig().node(HumanoidRig::Pelvis)->getWorldPosition(at);
+            return at.y;
+        };
+        const float tall = hipsOf();
+        check(sessions_.character->perform("sit") && !sessions_.character->perform("fly"), "it knows its gestures by name");
+        drive({}, 90);
+        check(tall - hipsOf() > 0.3f, "it sits down");
+        photo("sit");
+        drive({.forward = 1.f}, 60);
+        check(player && player->steps && player->steps->playing().empty() && tall - hipsOf() < 0.1f, "and gets up to walk");
+        stopPlay();
+        step(2);
+        if (auto* again = findByUuid(document_.scene(), uuid)) {
+            auto idle = CharacterConfig::read(*again).value_or(CharacterConfig{});
+            idle.gesture = "talk";
+            idle.write(*again);
+        }
+        startPlay();
+        stepFixed(30);
+        check(sessions_.character->player() && sessions_.character->player()->steps &&
+                      sessions_.character->player()->steps->playing() == "talk",
+              "the gesture it was given starts with Play");
         stopPlay();
         step(2);
         auto* restored = findByUuid(document_.scene(), uuid);

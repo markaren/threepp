@@ -138,6 +138,23 @@ namespace threepp::editor {
         // at least honest.
         void drive(const Input& input) { input_ = input; }
 
+        // Has every character on computed steps do a HumanoidGesture, or end it when it is
+        // the one it is doing. False for a name there is none of.
+        bool perform(const std::string& gesture) {
+
+            const auto made = HumanoidGesture::named(gesture);
+            if (!made) return false;
+            for (const auto& played : played_) {
+                if (!played->steps) continue;
+                if (played->steps->playing() == gesture) {
+                    played->steps->stop();
+                } else {
+                    played->steps->play(*made);
+                }
+            }
+            return true;
+        }
+
         // --- readouts --------------------------------------------------------
 
         [[nodiscard]] std::size_t characterCount() const { return played_.size(); }
@@ -241,6 +258,14 @@ namespace threepp::editor {
             }
 
             for (auto* root : roots) build(*root, *world, scene);
+            for (const auto& played : played_) {
+                if (!played->steps || played->config.gesture.empty()) continue;
+                if (const auto made = HumanoidGesture::named(played->config.gesture)) {
+                    played->steps->play(*made);
+                } else {
+                    logWarn("character: \"" + played->root->name + "\" - no gesture is called \"" + played->config.gesture + "\"");
+                }
+            }
         }
 
         void update(float dt) override {

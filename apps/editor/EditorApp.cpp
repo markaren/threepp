@@ -4547,6 +4547,16 @@ void EditorApp::updateCharacterTeleop(float dt) {
     input.crouch = down(ImGuiKey_C);
     input.viewYaw = viewYaw();
 
+    // The number keys have a character on computed steps do something; the list is in the
+    // Play section of doc/editor.md.
+    if (!suppressed && !io.KeyAlt && !io.KeyCtrl) {
+        static constexpr const char* kGestures[10] = {"dance", "wave", "point", "beckon", "thumbs up",
+                                                      "clap", "cheer", "shrug", "bow", "sit"};
+        for (int i = 0; i < 10; ++i) {
+            if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_0 + i), false)) sessions_.character->perform(kGestures[i]);
+        }
+    }
+
     // Write while keys are involved, plus ONE released frame — the vehicle's
     // rule and the vehicle's reason. The released frame is what decelerates
     // the character to Idle (the session keeps applying the zero demand from
