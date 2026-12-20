@@ -115,3 +115,26 @@ Colliders are copied when they are added: after moving one, remove it and add it
 
 With a physics engine moving the body, use `CharacterController::steer()` for the speed and heading,
 `foresee()` for the path ahead, and a ray into that engine's world as the animator's ground. The editor does that with PhysX.
+
+## In Python
+
+```python
+model = tp.HumanoidModel.create()
+scene.add(model)
+
+controller = tp.CharacterController()
+controller.add_collider(level)
+
+animator = tp.HumanoidAnimator.create(model)
+animator.set_ground(controller)
+animator.play(tp.HumanoidGesture.wave())
+
+# every frame
+controller.update(dt, forward=1.0, run=False, view_yaw=yaw)
+controller.place(model)
+animator.update(dt, controller.motion())
+```
+
+`animator.rig.node(tp.HumanoidRig.Joint.HandR)` is the node of a joint, to hang a lantern on.
+`tp.HumanoidGesture("halt", pose, length=1.5)` is a gesture of your own, from a function that takes the
+`Moment` and returns a `HumanoidGesture.Pose`.

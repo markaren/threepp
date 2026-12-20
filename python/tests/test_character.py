@@ -1,0 +1,128 @@
+import math
+
+import pytest
+import threepp as tp
+
+DT = 1 / 60
+
+
+def _floor():
+    level = tp.Group()
+    floor = tp.Mesh(tp.BoxGeometry(40, 1, 40), tp.MeshStandardMaterial())
+    floor.position.y = -0.5
+    level.add(floor)
+    step = tp.Mesh(tp.BoxGeometry(4, 0.3, 4), tp.MeshStandardMaterial())
+    step.position.set(0, 0.15, 5)
+    level.add(step)
+    return level
+
+
+def _character():
+    model = tp.HumanoidModel.create()
+    controller = tp.CharacterController()
+    controller.add_collider(_floor())
+    controller.teleport(tp.Vector3(0, 0, 0))
+    animator = tp.HumanoidAnimator.create(model)
+    animator.set_ground(controller)
+    controller.place(model)
+    animator.reset(controller.motion())
+    return model, controller, animator
+
+
+def _run(model, controller, animator, seconds, **keys):
+    for _ in range(round(seconds / DT)):
+        controller.update(DT, **keys)
+        controller.place(model)
+        animator.update(DT, controller.motion())
+
+
+def test_walks_onto_a_step():
+    model, controller, animator = _character()
+    feet = []
+    animator.on_footstep(lambda left, at, strength: feet.append((left, at.y)))
+    _run(model, controller, animator, 4.0, forward=1.0)
+    assert controller.position.z > 4.0
+    assert controller.position.y == pytest.approx(0.3, abs=0.02)
+    assert {left for left, _ in feet} == {True, False}
+    assert feet[0][1] == pytest.approx(0.0, abs=0.02)
+    assert feet[-1][1] == pytest.approx(0.3, abs=0.02)
+
+
+def test_ground_from_python():
+    model = tp.HumanoidModel.create()
+    animator = tp.HumanoidAnimator.create(model)
+    animator.set_ground(lambda start, distance: (tp.Vector3(start.x, 0.25, start.z), tp.Vector3(0, 1, 0)))
+    model.position.y = 0.25
+    motion = tp.HumanoidAnimator.Motion(tp.Vector3(0, 0.25, 0))
+    animator.reset(motion)
+    for _ in range(30):
+        animator.update(DT, motion)
+    assert animator.foot(True).position.y == pytest.approx(0.25, abs=0.02)
+
+
+def test_gestures():
+    model, controller, animator = _character()
+    Joint = tp.HumanoidRig.Joint
+    hand = animator.rig.node(Joint.HandR)
+    low = hand.get_world_position().y
+    animator.play(tp.HumanoidGesture.wave())
+    assert animator.playing == "wave"
+    _run(model, controller, animator, 1.0)
+    assert hand.get_world_position().y > low + 0.4
+    _run(model, controller, animator, 5.0)
+    assert animator.playing == ""
+    for name in tp.HumanoidGesture.names():
+        assert tp.HumanoidGesture.named(name).name == name
+    assert tp.HumanoidGesture.named("no such thing") is None
+
+
+def test_own_gesture():
+    model, controller, animator = _character()
+
+    def pose(moment):
+        p = tp.HumanoidGesture.Pose()
+        hand = tp.HumanoidGesture.Hand.arm(tp.Vector3(0, 0, 1), tp.Vector3(0, 0, 1))
+        hand.palm = tp.Vector3(0, -1, 0)
+        p.right = hand
+        return p
+
+    animator.play(tp.HumanoidGesture("halt", pose))
+    _run(model, controller, animator, 1.0)
+    hand = animator.rig.node(tp.HumanoidRig.Joint.HandR).get_world_position()
+    assert hand.z > 0.4
+    assert hand.x < 0.0                                       # his right, facing +Z
+    animator.stop()
+    _run(model, controller, animator, 1.0)
+    assert animator.playing == ""
+
+
+def test_build_on_a_gesture():
+    model, controller, animator = _character()
+    sit = tp.HumanoidGesture.sit(0.45)
+
+    def pose(moment):
+        p = sit.pose(moment)
+        hand = tp.HumanoidGesture.Hand()
+        hand.to = tp.HumanoidGesture.Hand.To.World
+        hand.at = tp.Vector3(-0.2, 0.85, 0.0)
+        p.right = hand
+        return p
+
+    animator.play(tp.HumanoidGesture("sit and write", pose, standing=True))
+    _run(model, controller, animator, 2.0)
+    Joint = tp.HumanoidRig.Joint
+    assert animator.rig.node(Joint.Pelvis).get_world_position().y < 0.7
+    hand = animator.rig.node(Joint.HandR).get_world_position()
+    assert (hand.x, hand.y, hand.z) == pytest.approx((-0.2, 0.85, 0.0), abs=0.03)
+
+
+def test_not_a_humanoid():
+    with pytest.raises(ValueError, match="not a humanoid"):
+        tp.HumanoidAnimator.create(tp.Group())
+
+
+def test_turns_to_the_view():
+    model, controller, animator = _character()
+    _run(model, controller, animator, 1.5, forward=1.0, view_yaw=math.pi / 2)
+    assert controller.yaw == pytest.approx(math.pi / 2, abs=0.1)
+    assert controller.position.x > 1.0

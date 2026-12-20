@@ -409,6 +409,9 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
 - **Cloth**: `ClothMesh` simulates a flag, a sail or a curtain on the CPU. It needs no PhysX.
 - **Outdoor scenes**: `Sky` (daylight from the sun's height), `TerrainGenerator`, `TreeGenerator`,
   `MountainBackdrop` for the horizon, `Flock` for birds, and `GeoScene` for real terrain.
+- **Characters**: `HumanoidModel` is an android, `HumanoidAnimator` computes its steps and gestures, and
+  `CharacterController` walks it through the scene's meshes. See
+  [`doc/character.md`](https://github.com/markaren/threepp/blob/master/doc/character.md).
 - **Sound**: `AudioListener`, `Audio` and `PositionalAudio`. The wheels are built without it (`tp.HAS_AUDIO`); a
   CMake build has it unless `THREEPP_WITH_AUDIO` is off.
 - **Pure-Python helpers** that ship in the package beside the native module:

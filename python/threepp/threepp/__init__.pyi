@@ -11,7 +11,7 @@ from . import editor
 from . import imgui
 from . import plot
 from . import ui
-__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PMREMGenerator', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tuft', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_needle_frond_texture', 'make_sensor_mesh', 'make_tree', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'write_wav']
+__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PMREMGenerator', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tuft', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_needle_frond_texture', 'make_sensor_mesh', 'make_tree', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'write_wav']
 class AcousticMaterial:
     """
     Backscatter per unit area: Lambert mu cos^2 plus a Kirchhoff facet glint.
@@ -1331,6 +1331,206 @@ class CatmullRomCurve3(Curve3):
         ...
     @tension.setter
     def tension(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+class CharacterController:
+    """
+    Moves an upright body through the meshes it is given: walking, running, crouching and jumping, up stairs and slopes, sliding along walls. No physics engine needed.
+    """
+    class Facing:
+        """
+        Members:
+        
+          Movement : Turns towards where it is going.
+        
+          View : Always faces along the view, and steps sideways and backwards.
+        """
+        Movement: typing.ClassVar[CharacterController.Facing]  # value = <Facing.Movement: 0>
+        View: typing.ClassVar[CharacterController.Facing]  # value = <Facing.View: 1>
+        __members__: typing.ClassVar[dict[str, CharacterController.Facing]]  # value = {'Movement': <Facing.Movement: 0>, 'View': <Facing.View: 1>}
+        def __eq__(self, other: typing.Any) -> bool:
+            ...
+        def __getstate__(self) -> int:
+            ...
+        def __hash__(self) -> int:
+            ...
+        def __index__(self) -> int:
+            ...
+        def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+            ...
+        def __int__(self) -> int:
+            ...
+        def __ne__(self, other: typing.Any) -> bool:
+            ...
+        def __repr__(self) -> str:
+            ...
+        def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+            ...
+        def __str__(self) -> str:
+            ...
+        @property
+        def name(self) -> str:
+            ...
+        @property
+        def value(self) -> int:
+            ...
+    class Settings:
+        """
+        Metres, seconds and radians.
+        """
+        facing: CharacterController.Facing
+        def __init__(self) -> None:
+            ...
+        @property
+        def acceleration(self) -> float:
+            ...
+        @acceleration.setter
+        def acceleration(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def air_control(self) -> float:
+            ...
+        @air_control.setter
+        def air_control(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def braking(self) -> float:
+            ...
+        @braking.setter
+        def braking(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def climb_slowdown(self) -> float:
+            """
+            Share of the speed lost on a stair or a 30 degree slope.
+            """
+        @climb_slowdown.setter
+        def climb_slowdown(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def crouch_speed(self) -> float:
+            ...
+        @crouch_speed.setter
+        def crouch_speed(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def crouched_height(self) -> float:
+            ...
+        @crouched_height.setter
+        def crouched_height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def gravity(self) -> float:
+            ...
+        @gravity.setter
+        def gravity(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def height(self) -> float:
+            ...
+        @height.setter
+        def height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def jump_height(self) -> float:
+            ...
+        @jump_height.setter
+        def jump_height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def momentum(self) -> float:
+            """
+            0: speed and direction change at once. 1: a run builds up, takes a few steps to stop and swings wide in a turn.
+            """
+        @momentum.setter
+        def momentum(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def radius(self) -> float:
+            ...
+        @radius.setter
+        def radius(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def run_speed(self) -> float:
+            ...
+        @run_speed.setter
+        def run_speed(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def slope_limit(self) -> float:
+            """
+            Steeper ground it slides down.
+            """
+        @slope_limit.setter
+        def slope_limit(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def step_height(self) -> float:
+            """
+            What it walks up without jumping.
+            """
+        @step_height.setter
+        def step_height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def turn_speed(self) -> float:
+            ...
+        @turn_speed.setter
+        def turn_speed(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def walk_speed(self) -> float:
+            ...
+        @walk_speed.setter
+        def walk_speed(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+    settings: CharacterController.Settings
+    @typing.overload
+    def __init__(self) -> None:
+        ...
+    @typing.overload
+    def __init__(self, settings: CharacterController.Settings) -> None:
+        ...
+    def add_collider(self, object: Object3D, recursive: bool = True) -> None:
+        """
+        Every mesh under `object`, where it is now, becomes ground and walls. The triangles are copied: remove it and add it again after moving it.
+        """
+    def clearance(self, a: Vector3, b: Vector3, margin: typing.SupportsFloat | typing.SupportsIndex = 0.20000000298023224) -> float:
+        """
+        The closest thing on the way from a to b, as a share of it: for a camera that must not go through walls.
+        """
+    def motion(self) -> HumanoidAnimator.Motion:
+        """
+        What HumanoidAnimator.update wants to know.
+        """
+    def place(self, node: Object3D) -> None:
+        """
+        Puts a node where the body is.
+        """
+    def remove_collider(self, object: Object3D) -> None:
+        ...
+    def teleport(self, position: Vector3, yaw: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        ...
+    def update(self, dt: typing.SupportsFloat | typing.SupportsIndex, forward: typing.SupportsFloat | typing.SupportsIndex = 0.0, strafe: typing.SupportsFloat | typing.SupportsIndex = 0.0, run: bool = False, jump: bool = False, crouch: bool = False, view_yaw: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        """
+        forward and strafe: -1 to 1, along the view and to its left. view_yaw: where the view looks, 0 along +Z.
+        """
+    @property
+    def crouched(self) -> bool:
+        ...
+    @property
+    def grounded(self) -> bool:
+        ...
+    @property
+    def position(self) -> Vector3:
+        """
+        Between the feet.
+        """
+    @property
+    def velocity(self) -> Vector3:
+        ...
+    @property
+    def yaw(self) -> float:
         ...
 class CircleGeometry(BufferGeometry):
     def __init__(self, radius: typing.SupportsFloat | typing.SupportsIndex = 1.0, segments: typing.SupportsInt | typing.SupportsIndex = 16, theta_start: typing.SupportsFloat | typing.SupportsIndex = 0.0, theta_length: typing.SupportsFloat | typing.SupportsIndex = 6.2831854820251465) -> None:
@@ -4530,6 +4730,587 @@ class HorizontalAlignment:
     @property
     def value(self) -> int:
         ...
+class HumanoidAnimator:
+    """
+    Walks, runs and stands a humanoid model from nothing but where it is going. There are no clips: every foothold is planned from the velocity and looked up on the ground.
+    """
+    class Foot:
+        @property
+        def pitch(self) -> float:
+            """
+            Toes up, radians.
+            """
+        @property
+        def planted(self) -> bool:
+            ...
+        @property
+        def position(self) -> Vector3:
+            """
+            On the sole, under the ankle.
+            """
+    class Motion:
+        """
+        What the body does this frame, in world space.
+        """
+        class Ahead:
+            position: Vector3
+            def __init__(self, time: typing.SupportsFloat | typing.SupportsIndex, position: Vector3, yaw: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def time(self) -> float:
+                ...
+            @time.setter
+            def time(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def yaw(self) -> float:
+                ...
+            @yaw.setter
+            def yaw(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+        grounded: bool
+        velocity: Vector3
+        def __init__(self, position: Vector3, yaw: typing.SupportsFloat | typing.SupportsIndex = 0.0, velocity: Vector3 = ..., grounded: bool = True, crouch: typing.SupportsFloat | typing.SupportsIndex = 0.0, ahead: collections.abc.Sequence[HumanoidAnimator.Motion.Ahead] = []) -> None:
+            ...
+        @property
+        def ahead(self) -> list[HumanoidAnimator.Motion.Ahead]:
+            """
+            Where the body will be over the next second, soonest first: without it the velocity is taken to last. Assign the whole list.
+            """
+        @ahead.setter
+        def ahead(self, arg0: collections.abc.Sequence[HumanoidAnimator.Motion.Ahead]) -> None:
+            ...
+        @property
+        def crouch(self) -> float:
+            """
+            0 upright, 1 a deep crouch.
+            """
+        @crouch.setter
+        def crouch(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def position(self) -> Vector3:
+            """
+            On the ground, between the feet.
+            """
+        @position.setter
+        def position(self, arg0: Vector3) -> None:
+            ...
+        @property
+        def yaw(self) -> float:
+            """
+            0 faces +Z, positive turns left.
+            """
+        @yaw.setter
+        def yaw(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+    @staticmethod
+    def create(model: Object3D) -> HumanoidAnimator:
+        """
+        Raises ValueError for a model without a human skeleton.
+        """
+    def foot(self, left: bool) -> HumanoidAnimator.Foot:
+        ...
+    def look_at(self, target: Vector3 | None) -> None:
+        """
+        The head, and a little of the chest, turn to a point in world space. None: straight ahead.
+        """
+    def on_footstep(self, callback: collections.abc.Callable[[bool, Vector3, typing.SupportsFloat | typing.SupportsIndex], None]) -> None:
+        """
+        callback(left, position, strength), when a foot comes down; strength is 0 to 1.
+        """
+    def play(self, gesture: HumanoidGesture) -> None:
+        """
+        Blends a gesture over whatever the body does, in place of the one before it.
+        """
+    def reset(self, motion: HumanoidAnimator.Motion) -> None:
+        """
+        Stand still here, forgetting every motion before.
+        """
+    @typing.overload
+    def set_ground(self, controller: ...) -> None:
+        """
+        Step on what the controller collides with.
+        """
+    @typing.overload
+    def set_ground(self, probe: collections.abc.Callable[[Vector3, typing.SupportsFloat | typing.SupportsIndex], tuple[Vector3, Vector3] | None]) -> None:
+        """
+        probe(start, distance) -> (point, normal) of the surface straight below `start`, at most `distance` down, or None over a drop. None: flat ground.
+        """
+    def stop(self) -> None:
+        """
+        Ends it.
+        """
+    def update(self, dt: typing.SupportsFloat | typing.SupportsIndex, motion: HumanoidAnimator.Motion) -> None:
+        """
+        Place the model first.
+        """
+    @property
+    def phase(self) -> float:
+        """
+        0 to 1 over a left and a right step; 0 is the left foot coming down.
+        """
+    @property
+    def playing(self) -> str:
+        """
+        Its name; empty once it ends or is let go.
+        """
+    @property
+    def rig(self) -> HumanoidRig:
+        ...
+class HumanoidGesture:
+    """
+    Something a HumanoidAnimator does besides walking. Lengths are those of a person of 1.78 m and follow the model's size; angles are degrees. Places and directions of a hand and a foot are given as for the left one, +X away from the body, +Y up, +Z forward, and mirrored for the right.
+    """
+    class Foot:
+        def __init__(self) -> None:
+            ...
+        @property
+        def at(self) -> Vector3:
+            """
+            The sole under the ankle, from the body's place on the ground.
+            """
+        @at.setter
+        def at(self, arg0: Vector3) -> None:
+            ...
+        @property
+        def out(self) -> float:
+            """
+            Turned outwards.
+            """
+        @out.setter
+        def out(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def pitch(self) -> float:
+            """
+            Toes up.
+            """
+        @pitch.setter
+        def pitch(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+    class Hand:
+        class To:
+            """
+            What the hand keeps its place to.
+            
+            Members:
+            
+              Shoulder
+            
+              Chest
+            
+              Head
+            
+              Hips
+            
+              Thigh
+            
+              World
+            """
+            Chest: typing.ClassVar[HumanoidGesture.Hand.To]  # value = <To.Chest: 1>
+            Head: typing.ClassVar[HumanoidGesture.Hand.To]  # value = <To.Head: 2>
+            Hips: typing.ClassVar[HumanoidGesture.Hand.To]  # value = <To.Hips: 3>
+            Shoulder: typing.ClassVar[HumanoidGesture.Hand.To]  # value = <To.Shoulder: 0>
+            Thigh: typing.ClassVar[HumanoidGesture.Hand.To]  # value = <To.Thigh: 4>
+            World: typing.ClassVar[HumanoidGesture.Hand.To]  # value = <To.World: 5>
+            __members__: typing.ClassVar[dict[str, HumanoidGesture.Hand.To]]  # value = {'Shoulder': <To.Shoulder: 0>, 'Chest': <To.Chest: 1>, 'Head': <To.Head: 2>, 'Hips': <To.Hips: 3>, 'Thigh': <To.Thigh: 4>, 'World': <To.World: 5>}
+            def __eq__(self, other: typing.Any) -> bool:
+                ...
+            def __getstate__(self) -> int:
+                ...
+            def __hash__(self) -> int:
+                ...
+            def __index__(self) -> int:
+                ...
+            def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+                ...
+            def __int__(self) -> int:
+                ...
+            def __ne__(self, other: typing.Any) -> bool:
+                ...
+            def __repr__(self) -> str:
+                ...
+            def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+                ...
+            def __str__(self) -> str:
+                ...
+            @property
+            def name(self) -> str:
+                ...
+            @property
+            def value(self) -> int:
+                ...
+        to: HumanoidGesture.Hand.To
+        @staticmethod
+        def arm(upper: Vector3, fore: Vector3) -> HumanoidGesture.Hand:
+            """
+            An arm given by the directions of its two halves.
+            """
+        def __init__(self) -> None:
+            ...
+        def fist(self, index: bool = False, thumb: bool = False) -> HumanoidGesture.Hand:
+            """
+            A fist; the index finger or the thumb may stay out.
+            """
+        @property
+        def at(self) -> Vector3:
+            """
+            The wrist.
+            """
+        @at.setter
+        def at(self, arg0: Vector3) -> None:
+            ...
+        @property
+        def curl(self) -> typing.Annotated[list[float], "FixedSize(5)"]:
+            """
+            Thumb to little finger: 0 straight, 1 closed. Assign the whole list.
+            """
+        @curl.setter
+        def curl(self, arg0: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(5)"]) -> None:
+            ...
+        @property
+        def elbow(self) -> Vector3:
+            """
+            The way the elbow points.
+            """
+        @elbow.setter
+        def elbow(self, arg0: Vector3) -> None:
+            ...
+        @property
+        def fingers(self) -> Vector3:
+            """
+            The way they point.
+            """
+        @fingers.setter
+        def fingers(self, arg0: Vector3) -> None:
+            ...
+        @property
+        def palm(self) -> Vector3:
+            """
+            The way it faces.
+            """
+        @palm.setter
+        def palm(self, arg0: Vector3) -> None:
+            ...
+        @property
+        def raised(self) -> float:
+            """
+            The shoulder, up.
+            """
+        @raised.setter
+        def raised(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def reach(self) -> float:
+            """
+            The shoulder, forward.
+            """
+        @reach.setter
+        def reach(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+    class Moment:
+        """
+        What a pose may depend on.
+        """
+        def ground(self, seen: Vector3) -> float | None:
+            """
+            How high over the feet the scene is below a point the body sees, or None.
+            """
+        def scene(self, seen: Vector3) -> Vector3:
+            """
+            And back.
+            """
+        def seen(self, world: Vector3) -> Vector3:
+            """
+            A point of the scene as the body sees it: left, up, forward.
+            """
+        @property
+        def position(self) -> Vector3:
+            ...
+        @property
+        def size(self) -> float:
+            """
+            Lengths in the scene for one here.
+            """
+        @property
+        def time(self) -> float:
+            """
+            Seconds since it began.
+            """
+        @property
+        def weight(self) -> float:
+            """
+            0 to 1 while it blends in and out.
+            """
+        @property
+        def yaw(self) -> float:
+            ...
+    class Pose:
+        """
+        How the body differs from what it does anyway.
+        """
+        head: Vector3
+        left: HumanoidGesture.Hand | None
+        left_foot: HumanoidGesture.Foot | None
+        pelvis: Vector3
+        right: HumanoidGesture.Hand | None
+        right_foot: HumanoidGesture.Foot | None
+        def __init__(self) -> None:
+            ...
+        @property
+        def chest(self) -> Vector3:
+            """
+            Forward, turned left, leaning left; as the head and the pelvis.
+            """
+        @chest.setter
+        def chest(self, arg0: Vector3) -> None:
+            ...
+        @property
+        def hips(self) -> Vector3:
+            """
+            Moved left, up, forward.
+            """
+        @hips.setter
+        def hips(self, arg0: Vector3) -> None:
+            ...
+    name: str
+    standing: bool
+    @staticmethod
+    def beckon() -> HumanoidGesture:
+        ...
+    @staticmethod
+    def bow() -> HumanoidGesture:
+        ...
+    @staticmethod
+    def cheer() -> HumanoidGesture:
+        ...
+    @staticmethod
+    def clap() -> HumanoidGesture:
+        ...
+    @staticmethod
+    def cross_arms() -> HumanoidGesture:
+        ...
+    @staticmethod
+    def dance() -> HumanoidGesture:
+        ...
+    @staticmethod
+    def hands_on_hips() -> HumanoidGesture:
+        ...
+    @staticmethod
+    def kneel() -> HumanoidGesture:
+        ...
+    @staticmethod
+    def named(name: str) -> HumanoidGesture | None:
+        """
+        One of the above as it is without arguments, or None.
+        """
+    @staticmethod
+    def names() -> list[str]:
+        """
+        The names named() knows.
+        """
+    @staticmethod
+    def nod() -> HumanoidGesture:
+        ...
+    @staticmethod
+    def pick_up() -> HumanoidGesture:
+        ...
+    @staticmethod
+    def point(target: Vector3 | None = None) -> HumanoidGesture:
+        """
+        Straight ahead, or at a point in the scene.
+        """
+    @staticmethod
+    def salute() -> HumanoidGesture:
+        ...
+    @staticmethod
+    def shake_head() -> HumanoidGesture:
+        ...
+    @staticmethod
+    def shrug() -> HumanoidGesture:
+        ...
+    @staticmethod
+    def sit(seat: typing.SupportsFloat | typing.SupportsIndex | None = None) -> HumanoidGesture:
+        """
+        On a seat of this height behind the feet, or on what the animator's ground has there.
+        """
+    @staticmethod
+    def stretch() -> HumanoidGesture:
+        ...
+    @staticmethod
+    def talk() -> HumanoidGesture:
+        ...
+    @staticmethod
+    def think() -> HumanoidGesture:
+        ...
+    @staticmethod
+    def thumbs_up() -> HumanoidGesture:
+        ...
+    @staticmethod
+    def wave() -> HumanoidGesture:
+        ...
+    def __init__(self, name: str, pose: collections.abc.Callable[[HumanoidGesture.Moment], HumanoidGesture.Pose], length: typing.SupportsFloat | typing.SupportsIndex = 0.0, blend_in: typing.SupportsFloat | typing.SupportsIndex = 0.3499999940395355, blend_out: typing.SupportsFloat | typing.SupportsIndex = 0.4000000059604645, standing: bool = False) -> None:
+        """
+        pose(moment) -> Pose, asked every frame. length 0: until stop(). standing: it needs the hips or the feet, and ends when the body moves off.
+        """
+    @property
+    def blend_in(self) -> float:
+        ...
+    @blend_in.setter
+    def blend_in(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def blend_out(self) -> float:
+        ...
+    @blend_out.setter
+    def blend_out(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def length(self) -> float:
+        ...
+    @length.setter
+    def length(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def pose(self) -> collections.abc.Callable[[HumanoidGesture.Moment], HumanoidGesture.Pose]:
+        """
+        The function of the Moment: call it in a pose of your own to build on a ready-made one.
+        """
+    @pose.setter
+    def pose(self, arg0: collections.abc.Callable[[HumanoidGesture.Moment], HumanoidGesture.Pose]) -> None:
+        ...
+class HumanoidModel:
+    """
+    threepp's own character: an android, 1.78 m tall.
+    """
+    @staticmethod
+    def create(shell: Color = ..., accent: Color = ..., glow: Color = ...) -> Group:
+        """
+        Standing at its origin, facing +Z. `glow` is the colour of the eyes, the ears and the light on the chest.
+        """
+class HumanoidRig:
+    """
+    Which bone of a skinned model is which part of a human body.
+    """
+    class Joint:
+        """
+        Members:
+        
+          Pelvis
+        
+          Spine1
+        
+          Spine2
+        
+          Spine3
+        
+          Neck
+        
+          Head
+        
+          ClavicleL
+        
+          UpperArmL
+        
+          LowerArmL
+        
+          HandL
+        
+          ThighL
+        
+          CalfL
+        
+          FootL
+        
+          ToeL
+        
+          ClavicleR
+        
+          UpperArmR
+        
+          LowerArmR
+        
+          HandR
+        
+          ThighR
+        
+          CalfR
+        
+          FootR
+        
+          ToeR
+        """
+        CalfL: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.CalfL: 11>
+        CalfR: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.CalfR: 19>
+        ClavicleL: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.ClavicleL: 6>
+        ClavicleR: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.ClavicleR: 14>
+        FootL: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.FootL: 12>
+        FootR: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.FootR: 20>
+        HandL: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.HandL: 9>
+        HandR: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.HandR: 17>
+        Head: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.Head: 5>
+        LowerArmL: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.LowerArmL: 8>
+        LowerArmR: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.LowerArmR: 16>
+        Neck: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.Neck: 4>
+        Pelvis: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.Pelvis: 0>
+        Spine1: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.Spine1: 1>
+        Spine2: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.Spine2: 2>
+        Spine3: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.Spine3: 3>
+        ThighL: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.ThighL: 10>
+        ThighR: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.ThighR: 18>
+        ToeL: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.ToeL: 13>
+        ToeR: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.ToeR: 21>
+        UpperArmL: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.UpperArmL: 7>
+        UpperArmR: typing.ClassVar[HumanoidRig.Joint]  # value = <Joint.UpperArmR: 15>
+        __members__: typing.ClassVar[dict[str, HumanoidRig.Joint]]  # value = {'Pelvis': <Joint.Pelvis: 0>, 'Spine1': <Joint.Spine1: 1>, 'Spine2': <Joint.Spine2: 2>, 'Spine3': <Joint.Spine3: 3>, 'Neck': <Joint.Neck: 4>, 'Head': <Joint.Head: 5>, 'ClavicleL': <Joint.ClavicleL: 6>, 'UpperArmL': <Joint.UpperArmL: 7>, 'LowerArmL': <Joint.LowerArmL: 8>, 'HandL': <Joint.HandL: 9>, 'ThighL': <Joint.ThighL: 10>, 'CalfL': <Joint.CalfL: 11>, 'FootL': <Joint.FootL: 12>, 'ToeL': <Joint.ToeL: 13>, 'ClavicleR': <Joint.ClavicleR: 14>, 'UpperArmR': <Joint.UpperArmR: 15>, 'LowerArmR': <Joint.LowerArmR: 16>, 'HandR': <Joint.HandR: 17>, 'ThighR': <Joint.ThighR: 18>, 'CalfR': <Joint.CalfR: 19>, 'FootR': <Joint.FootR: 20>, 'ToeR': <Joint.ToeR: 21>}
+        def __eq__(self, other: typing.Any) -> bool:
+            ...
+        def __getstate__(self) -> int:
+            ...
+        def __hash__(self) -> int:
+            ...
+        def __index__(self) -> int:
+            ...
+        def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+            ...
+        def __int__(self) -> int:
+            ...
+        def __ne__(self, other: typing.Any) -> bool:
+            ...
+        def __repr__(self) -> str:
+            ...
+        def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+            ...
+        def __str__(self) -> str:
+            ...
+        @property
+        def name(self) -> str:
+            ...
+        @property
+        def value(self) -> int:
+            ...
+    def node(self, joint: HumanoidRig.Joint) -> Object3D:
+        """
+        The node of a joint, or None: for its place, or to hang something on.
+        """
+    def rest_position(self, joint: HumanoidRig.Joint) -> Vector3:
+        """
+        Where a joint is in the rest pose, in the model's frame.
+        """
+    @property
+    def ankle_height(self) -> float:
+        """
+        Of the ankle over the sole.
+        """
+    @property
+    def hip_height(self) -> float:
+        ...
+    @property
+    def leg_length(self) -> float:
+        """
+        Hip to ankle.
+        """
 class IcosahedronGeometry(BufferGeometry):
     def __init__(self, radius: typing.SupportsFloat | typing.SupportsIndex = 1.0, detail: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
         ...
