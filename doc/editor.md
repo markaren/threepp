@@ -182,7 +182,10 @@ meshes, press Play, and drive it with `W`/`S`/`A`/`D` — chassis, wheels, track
 and wheelbase are derived from the picks, so no number needs typing. See
 [Vehicles in `userData`](#vehicles-in-userdata).
 
-**Characters.** Import a rigged character with a locomotion pack, tick
+**Characters.** **Add ▸ Character** puts threepp's own android in the scene:
+press Play and walk it with `W`/`S`/`A`/`D` (`Shift` runs, `Space` jumps, `C`
+crouches). Its steps are computed, not played from clips, so feet land on stairs
+and slopes; see [Characters](character.md). Or import a rigged character with a locomotion pack, tick
 Simulate as Character, press Play, and walk it with `W`/`S`/`A`/`D` (`Shift`
 runs, `Space` jumps). Which clip is the walk, which is the run and which way a
 strafe goes are read off each clip's own root motion, so a pack works with
@@ -427,7 +430,7 @@ file untouched and a diff is something somebody authored.
 | `Ctrl+Z` | undo |
 | `Ctrl+Y`, `Ctrl+Shift+Z` | redo |
 | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` | new / open / save |
-| `W`/`S`/`A`/`D`, `Shift`, `Space` | while playing: drive a vehicle, or walk a character |
+| `W`/`S`/`A`/`D`, `Shift`, `Space`, `C` | while playing: drive a vehicle, or walk a character (`C` crouches one on computed steps) |
 
 Shortcuts are suppressed while somebody is typing (a text field has focus) or a menu or a
 modal is open, and picking is suppressed whenever the pointer is over a panel.
@@ -1053,6 +1056,22 @@ while its keys are involved, so the two do not fight.
 
 ### Characters in `userData`
 
+**Add ▸ Character** needs nothing authored. The document stores the android as a
+link to the one compiled into threepp (`builtin:humanoid`) plus its materials and
+poses; with something parented to one of its bones, or a part deleted, it is
+written out in full so that the edit is kept.
+
+**Motion** in the Character section says what moves the limbs. *Clips* are the
+model's own, described below. *Computed Steps* (any humanoid skeleton) plans every
+step on the ground there is. *Auto*, the default, takes the clips when the model
+has a walk and computed steps otherwise. **Momentum** (computed steps only) is how
+much the body's weight shows at speed.
+
+A character on computed steps that has no physics collider below it at Play walks
+on the scene's visible meshes instead, and the console says so. With a collider
+below it, it has the PhysX capsule described here.
+
+
 Import a rigged character carrying a locomotion pack — **bring your own**;
 threepp_data ships none, because the obvious sources (Mixamo above all) licence
 their content for use in a project but not for redistribution as raw asset
@@ -1133,7 +1152,7 @@ the vehicle wheels and the sound file hit. An auto-matched gait writes no key
 at all, so an untouched character leaves the smaller document:
 
 ```
-userData["character"]            facing=camera;autogeom=1;height=1.8;radius=0.3;autospeeds=1;walkspeed=1.6;runspeed=4.4;mass=75;jump=0.9;gravity=18;step=0.35;slope=0.87;turnrate=14;accel=14;blend=0.18
+userData["character"]            facing=camera;motion=auto;momentum=1;autogeom=1;height=1.8;radius=0.3;autospeeds=1;walkspeed=1.6;runspeed=4.4;mass=75;jump=0.9;gravity=18;step=0.35;slope=0.87;turnrate=14;accel=14;blend=0.18
 userData["characterClipWalk"]    walking          (only when overridden)
 userData["characterClipRun"]     running
 ...

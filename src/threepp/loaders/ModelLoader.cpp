@@ -1,6 +1,8 @@
 
 #include "threepp/loaders/ModelLoader.hpp"
 
+#include "threepp/extras/character/HumanoidModel.hpp"
+#include "threepp/loaders/AssetSource.hpp"
 #include "threepp/loaders/ColladaLoader.hpp"
 #include "threepp/loaders/GLTFLoader.hpp"
 #include "threepp/loaders/OBJLoader.hpp"
@@ -23,6 +25,8 @@ namespace {
 using namespace threepp;
 
 std::shared_ptr<Group> ModelLoader::load(const std::filesystem::path& path) {
+    if (isBuiltinAsset(path)) return HumanoidModel::create();
+
     const auto ext = utils::toLower(path.extension().string());
 
     if (!exists(path)) {

@@ -118,6 +118,10 @@ namespace threepp::editor {
         // birds themselves only exist while playing (see FlockPlaySession).
         static std::shared_ptr<Group> createFlock(const Object3D& root);
 
+        // threepp's own android with a CharacterConfig that turns it towards where
+        // it walks: Play, and WASD moves it.
+        static std::shared_ptr<Group> createCharacter(const Object3D& root);
+
         // "Box" if free, else "Box 2", "Box 3", ... Matching is exact, so a
         // user-typed "Box copy" never blocks "Box".
         static std::string uniqueName(const Object3D& root, const std::string& base);

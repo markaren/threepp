@@ -221,6 +221,7 @@ namespace {
             "joints",
             "vehicle",
             "character",
+            "character-steps",
             "ortho-shading",
             "ortho-shadows",
             "collider-overlay",
@@ -8542,6 +8543,116 @@ int EditorApp::runSelfTest() {
                       << std::endl;
 #endif
         }
+    }
+
+    // --- the built-in character, on computed steps ---------------------------
+    //
+    // Add > Character in a fresh scene, Play, walk: nothing authored, and the floor of a
+    // fresh scene has no collider. Then the same character over PhysX stairs, and through
+    // a save.
+    if (section("character-steps")) {
+        newScene();
+        setFollowSelection(false);
+        step(2);
+
+        auto made = ObjectFactory::createCharacter(document_.scene());
+        const std::string uuid = made->uuid;
+        const Vector3 spot = made->position;
+        check(spot.length() > 0.5f, "it is put beside the fresh scene's box, not inside it");
+        addObject(made, document_.scene(), "Add Character");
+        step(2);
+        const auto config = CharacterConfig::read(*made).value_or(CharacterConfig{});
+        const auto geo = config.derived(*made);
+        check(geo.valid && geo.problem.empty(), "the built-in character needs nothing typed");
+        check(geo.steps, "and walks on computed steps");
+        check(geo.height > 1.7f && geo.height < 1.85f, "its capsule is as tall as it is");
+
+#ifdef THREEPP_EDITOR_WITH_PHYSX
+        const auto drive = [&](CharacterPlaySession::Input input, int frames) {
+            for (int i = 0; i < frames; ++i) {
+                sessions_.character->drive(input);
+                stepFixed(1);
+            }
+        };
+        const auto photo = [&](const char* tag) {
+            const auto* player = sessions_.character->player();
+            if (!player || !player->root) return;
+            const Vector3 at = player->root->position;
+            orbit_->target.set(at.x, at.y + 0.9f, at.z);
+            viewCamera().position.set(at.x + 3.2f, at.y + 1.7f, at.z + 1.9f);
+            stepFixed(1);
+            shootTo(std::filesystem::temp_directory_path() / (std::string("threepp_editor_steps_") + tag + ".png"));
+        };
+
+        startPlay();
+        stepFixed(2);
+        auto* hero = findByUuid(document_.scene(), uuid);
+        check(isPlaying() && hero, "Play starts with it in the scene");
+        check(sessions_.character->player() && sessions_.character->player()->walker,
+              "over a floor without a collider it walks on the visible meshes");
+        drive({.forward = 1.f}, 150);
+        check(hero && hero->position.z > 2.5f, "W walks it along the view");
+        check(hero && std::abs(hero->position.y) < 0.01f && sessions_.character->player()->grounded, "and the floor carries it");
+        drive({.forward = 1.f, .run = true}, 60);
+        photo("run");
+        stopPlay();
+        step(2);
+
+        // Stairs with colliders, up to a landing.
+        const auto block = [&](const char* name, float y, float z, float height, float depth) {
+            auto box = ObjectFactory::createPrimitive(Primitive::Box, document_.scene());
+            box->name = name;
+            box->scale.set(3.f, height, depth);
+            box->position.set(0.f, y + 0.5f * height, z);
+            PhysicsConfig physics;
+            physics.enabled = true;
+            physics.body = PhysicsConfig::Body::Static;
+            physics.shape = PhysicsConfig::Shape::Box;
+            physics.write(*box);
+            addObject(box, document_.scene(), "Add Step");
+        };
+        block("Ground", -0.5f, 0.f, 0.5f, 60.f);
+        for (int i = 0; i < 6; ++i) block("Step", 0.f, 2.15f + 0.3f * static_cast<float>(i), 0.165f * static_cast<float>(i + 1), 0.3f);
+        block("Landing", 0.f, 5.8f, 0.165f * 6.f, 4.f);
+        step(2);
+
+        startPlay();
+        stepFixed(2);
+        hero = findByUuid(document_.scene(), uuid);
+        const auto* player = sessions_.character->player();
+        check(hero && player && player->controller && !player->walker, "over a collider it has its PhysX capsule");
+        drive({.forward = 1.f}, 170);
+        photo("stairs");
+        drive({.forward = 1.f}, 70);
+        drive({}, 40);
+        check(hero && std::abs(hero->position.y - 0.99f) < 0.03f, "it climbs the stairs");
+        if (player && player->steps) {
+            check(std::abs(player->steps->foot(true).position.y - 0.99f) < 0.12f &&
+                          std::abs(player->steps->foot(false).position.y - 0.99f) < 0.12f,
+                  "and both feet are on the landing with it");
+        }
+        drive({.crouch = true}, 40);
+        check(player && player->body.crouched, "C crouches");
+        drive({}, 40);
+        check(player && !player->body.crouched, "and letting go stands up again");
+        stopPlay();
+        step(2);
+        auto* restored = findByUuid(document_.scene(), uuid);
+        check(restored && restored->position.distanceTo(spot) < 0.01f, "Stop puts it back");
+#endif
+
+        const auto file = std::filesystem::temp_directory_path() / "threepp_editor_character.json";
+        std::error_code ec;
+        saveSceneAs(file);
+        check(std::filesystem::exists(file, ec), "the scene saves");
+        check(std::filesystem::file_size(file, ec) < 400'000, "as a link to the built-in character, not its 56 000 vertices");
+        openScene(file);
+        step(2);
+        auto* reopened = findByUuid(document_.scene(), uuid);
+        check(reopened && CharacterConfig::isCharacter(*reopened) &&
+                      CharacterConfig::read(*reopened).value_or(CharacterConfig{}).derived(*reopened).steps,
+              "and opens again with the character ready to walk");
+        std::filesystem::remove(file, ec);
     }
 
     // --- the ortho view SHADES like the perspective one --------------------

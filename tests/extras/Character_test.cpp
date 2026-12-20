@@ -1,0 +1,599 @@
+// The character: HumanoidRig's reading of skeletons, the steps HumanoidAnimator takes, the
+// controller's collisions, and the built-in model in a saved scene.
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+
+#include "threepp/extras/character/CharacterController.hpp"
+#include "threepp/extras/character/HumanoidAnimator.hpp"
+#include "threepp/extras/character/HumanoidModel.hpp"
+#include "threepp/extras/character/HumanoidRig.hpp"
+
+#include "threepp/geometries/BoxGeometry.hpp"
+#include "threepp/loaders/AssetSource.hpp"
+#include "threepp/loaders/GLTFLoader.hpp"
+#include "threepp/loaders/ObjectExporter.hpp"
+#include "threepp/loaders/ObjectLoader.hpp"
+#include "threepp/materials/interfaces.hpp"
+#include "threepp/objects/Mesh.hpp"
+#include "threepp/scenes/Scene.hpp"
+
+#include <cmath>
+#include <random>
+#include <utility>
+
+using namespace threepp;
+using Catch::Matchers::WithinAbs;
+
+namespace {
+
+    constexpr float dt = 1.f / 60.f;
+
+    // A box with its bottom at y, as part of a level.
+    void box(Object3D& level, float x, float y, float z, float w, float h, float d, float pitch = 0.f) {
+
+        auto mesh = Mesh::create(BoxGeometry::create(w, h, d));
+        mesh->position.set(x, y + 0.5f * h, z);
+        mesh->rotation.x = pitch;
+        level.add(mesh);
+    }
+
+    std::shared_ptr<Group> floorOnly() {
+
+        auto level = Group::create();
+        box(*level, 0, -0.5f, 0, 80, 0.5f, 80);
+        return level;
+    }
+
+    constexpr float kRise = 0.165f, kTread = 0.3f;
+
+    std::shared_ptr<Group> stairs() {
+
+        auto level = floorOnly();
+        for (int i = 0; i < 8; ++i) {
+            box(*level, 0, 0, 3.15f + kTread * static_cast<float>(i), 3, kRise * static_cast<float>(i + 1), kTread);
+        }
+        box(*level, 0, 0, 8.4f, 3, 8 * kRise, 6);
+        return level;
+    }
+
+    Vector3 worldOf(const HumanoidAnimator& animator, HumanoidRig::Joint joint) {
+
+        Vector3 p;
+        animator.rig().node(joint)->getWorldPosition(p);
+        return p;
+    }
+
+    struct Walker {
+
+        std::shared_ptr<Group> model = HumanoidModel::create();
+        std::unique_ptr<HumanoidAnimator> animator = HumanoidAnimator::create(*model);
+        CharacterController controller;
+
+        explicit Walker(Object3D& level, const Vector3& at = {}, float yaw = 0.f) {
+            controller.addCollider(level);
+            animator->setGround(controller.groundProbe());
+            controller.teleport(at, yaw);
+            controller.place(*model);
+            animator->reset(controller.motion());
+        }
+
+        void step(const CharacterController::Input& input) {
+            controller.update(dt, input);
+            controller.place(*model);
+            animator->update(dt, controller.motion());
+        }
+
+        template<class F>
+        void run(float seconds, const CharacterController::Input& input, F&& each) {
+            for (int i = 0; i < static_cast<int>(seconds / dt); ++i) {
+                step(input);
+                each();
+            }
+        }
+
+        void run(float seconds, const CharacterController::Input& input) {
+            run(seconds, input, [] {});
+        }
+    };
+
+    CharacterController::Input forward(bool fast = false) {
+
+        CharacterController::Input input;
+        input.forward = 1.f;
+        input.run = fast;
+        return input;
+    }
+
+}// namespace
+
+TEST_CASE("the built-in model is a humanoid of a person's size") {
+
+    const auto model = HumanoidModel::create();
+    std::string problem;
+    const auto rig = HumanoidRig::find(*model, &problem);
+    INFO(problem);
+    REQUIRE(rig);
+    for (int j = 0; j < HumanoidRig::JointCount; ++j) CHECK(rig->node(static_cast<HumanoidRig::Joint>(j)) != nullptr);
+    CHECK_THAT(rig->legLength(), WithinAbs(0.855, 0.02));
+    CHECK(rig->restPosition(HumanoidRig::HandL).x > 0.3f);// its left is +X
+    CHECK(rig->restPosition(HumanoidRig::ToeL).z > rig->restPosition(HumanoidRig::FootL).z);
+}
+
+TEST_CASE("a Mixamo skeleton is recognised by its names") {
+
+    auto soldier = GLTFLoader().load(std::string(DATA_FOLDER) + "/models/gltf/Soldier.glb");
+    REQUIRE(soldier);
+    std::string problem;
+    auto animator = HumanoidAnimator::create(*soldier->scene, &problem);
+    INFO(problem);
+    REQUIRE(animator);
+    CHECK(animator->rig().node(HumanoidRig::UpperArmL)->name.find("LeftArm") != std::string::npos);
+    CHECK(animator->rig().node(HumanoidRig::CalfR)->name.find("RightLeg") != std::string::npos);
+    CHECK(animator->rig().node(HumanoidRig::Spine3) != nullptr);
+}
+
+TEST_CASE("the rest pose is the skin's, not the one the model is in") {
+
+    const auto level = floorOnly();
+    const auto walk = [&](const std::shared_ptr<Group>& model) {
+        model->position.set(0, 0, 0);
+        model->quaternion.identity();
+        auto animator = HumanoidAnimator::create(*model);
+        HumanoidAnimator::Motion motion;
+        motion.velocity.z = 1.4f;
+        for (int i = 0; i < 100; ++i) {
+            motion.position.z += 1.4f * dt;
+            model->position.copy(motion.position);
+            animator->update(dt, motion);
+        }
+        return worldOf(*animator, HumanoidRig::HandL);
+    };
+    const auto model = HumanoidModel::create();
+    const Vector3 first = walk(model), second = walk(model);// the second starts from a stride
+    CHECK(first.distanceTo(second) < 1e-3f);
+}
+
+TEST_CASE("a model without a skeleton is turned down with a reason") {
+
+    auto group = Group::create();
+    box(*group, 0, 0, 0, 1, 1, 1);
+    std::string problem;
+    CHECK(HumanoidAnimator::create(*group, &problem) == nullptr);
+    CHECK_FALSE(problem.empty());
+}
+
+TEST_CASE("a planted foot stays where it was put down") {
+
+    const auto level = floorOnly();
+    for (const bool fast : {false, true}) {
+        Walker w(*level, {0, 0, -20});
+        Vector3 last[2];
+        bool was[2] = {false, false};
+        float worst = 0.f;
+        int steps = 0;
+        w.animator->onFootstep([&](bool, const Vector3&, float) { ++steps; });
+        w.run(6.f, forward(fast), [&] {
+            for (const bool left : {true, false}) {
+                const auto foot = w.animator->foot(left);
+                const int i = left ? 0 : 1;
+                // the ball is what carries the weight from landing to push-off
+                const Vector3 ball = worldOf(*w.animator, left ? HumanoidRig::ToeL : HumanoidRig::ToeR);
+                if (foot.planted && was[i] && foot.pitch <= 0.f) worst = std::max(worst, std::hypot(ball.x - last[i].x, ball.z - last[i].z));
+                last[i] = ball;
+                was[i] = foot.planted && foot.pitch <= 0.f;
+            }
+        });
+        INFO("fast " << fast << " slip " << worst << " steps " << steps);
+        CHECK(worst < (fast ? 0.016f : 0.008f));// per frame, at the moment the toes leave
+        CHECK(steps > (fast ? 12 : 9));
+    }
+}
+
+TEST_CASE("changing direction, feet land where the body goes") {
+
+    // How far footholds are from the path the body then takes over them, in metres: the mean over the
+    // steps after the change. `ahead` off is a driver that does not say where it is going.
+    const auto level = floorOnly();
+    const auto miss = [&](bool fast, const CharacterController::Input& then, bool ahead) {
+        Walker w(*level);
+        struct Step {
+            Vector3 foot;
+            std::size_t at;
+        };
+        std::vector<Step> steps;
+        std::vector<Vector3> path;
+        w.animator->onFootstep([&](bool, const Vector3& p, float) { steps.push_back({p, path.size()}); });
+        for (int i = 0; i < 240; ++i) {
+            w.controller.update(dt, i < 110 ? forward(fast) : then);
+            w.controller.place(*w.model);
+            auto motion = w.controller.motion();
+            if (!ahead) motion.ahead.clear();
+            path.push_back(motion.position);
+            w.animator->update(dt, motion);
+        }
+        float sum = 0.f;
+        int n = 0;
+        for (const auto& s : steps) {
+            if (s.at < 110 || s.at > 200) continue;
+            float nearest = 1e9f;
+            for (std::size_t i = s.at; i < std::min(s.at + 30, path.size()); ++i) nearest = std::min(nearest, s.foot.distanceTo(path[i]));
+            sum += nearest;
+            ++n;
+        }
+        REQUIRE(n >= 2);
+        return sum / static_cast<float>(n);
+    };
+    for (const bool fast : {false, true}) {
+        auto left = forward(fast), back = forward(fast);
+        left.forward = 0.f;
+        left.strafe = 1.f;
+        back.forward = -1.f;
+        for (const auto& then : {left, back}) {
+            const float with = miss(fast, then, true), without = miss(fast, then, false);
+            INFO((fast ? "run" : "walk") << (then.strafe > 0.f ? " left" : " back") << ": " << with << " m, not knowing the path " << without << " m");
+            CHECK(with < 0.16f);
+            CHECK(with < without + 0.01f);
+        }
+    }
+}
+
+TEST_CASE("a change of direction holds up at any moment of the stride") {
+
+    const auto level = floorOnly();
+    struct Change {
+        const char* name;
+        bool fast, view;
+        float forward, strafe;
+    };
+    for (const auto& change : {Change{"left", true, false, 0, 1}, Change{"back", true, false, -1, 0}, Change{"back and left", true, false, -1, 1},
+                               Change{"to a sidestep", true, true, 0, 1}, Change{"back", false, false, -1, 0}}) {
+        float lowest = 1e9f, slip = 0.f;
+        for (int at = 100; at < 145; at += 5) {
+            Walker w(*level);
+            w.controller.settings.facing = change.view ? CharacterController::Facing::View : CharacterController::Facing::Movement;
+            auto then = forward(change.fast);
+            then.forward = change.forward;
+            then.strafe = change.strafe;
+            Vector3 last[2];
+            bool was[2] = {false, false};
+            for (int i = 0; i < at + 70; ++i) {
+                w.step(i < at ? forward(change.fast) : then);
+                for (const int f : {0, 1}) {
+                    const auto foot = w.animator->foot(f == 0);
+                    const Vector3 ball = worldOf(*w.animator, f == 0 ? HumanoidRig::ToeL : HumanoidRig::ToeR);
+                    const bool stands = foot.planted && foot.pitch <= 0.f;
+                    if (i > at && stands && was[f]) slip = std::max(slip, std::hypot(ball.x - last[f].x, ball.z - last[f].z));
+                    last[f] = ball;
+                    was[f] = stands;
+                }
+                if (i > at) lowest = std::min(lowest, worldOf(*w.animator, HumanoidRig::Pelvis).y);
+            }
+        }
+        INFO((change.fast ? "run, then " : "walk, then ") << change.name << ": hips down to " << lowest << " m, slip " << slip << " m per frame");
+        CHECK(lowest > 0.80f);// standing they are at 0.97
+        CHECK(slip < 0.05f);
+    }
+}
+
+TEST_CASE("in a bend the legs pass each other without crossing") {
+
+    const auto level = floorOnly();
+    // the smallest distance between the two shins' centre lines
+    const auto gap = [](const Walker& w) {
+        const Vector3 kneeL = worldOf(*w.animator, HumanoidRig::CalfL), ankleL = worldOf(*w.animator, HumanoidRig::FootL);
+        const Vector3 kneeR = worldOf(*w.animator, HumanoidRig::CalfR), ankleR = worldOf(*w.animator, HumanoidRig::FootR);
+        float closest = 1e9f;
+        for (int i = 0; i <= 10; ++i) {
+            for (int k = 0; k <= 10; ++k) {
+                const Vector3 l = kneeL + (ankleL - kneeL) * (0.1f * static_cast<float>(i));
+                const Vector3 r = kneeR + (ankleR - kneeR) * (0.1f * static_cast<float>(k));
+                closest = std::min(closest, l.distanceTo(r));
+            }
+        }
+        return closest;
+    };
+    for (const bool fast : {false, true}) {
+        for (const bool slalom : {false, true}) {
+            Walker w(*level, {0.f, 0.f, -8.f});
+            float closest = 1e9f;
+            for (int i = 0; i < 480; ++i) {
+                const float t = static_cast<float>(i) * dt - 1.f;
+                auto input = forward(fast);
+                if (t > 0.f) input.viewYaw = slalom ? std::sin(2.6f * t) : 1.2f * t;
+                w.step(input);
+                if (i > 30) closest = std::min(closest, gap(w));
+            }
+            INFO((fast ? "run" : "walk") << (slalom ? " slalom" : " circle") << ": shins " << closest << " m apart");
+            CHECK(closest > (slalom ? 0.055f : 0.09f));
+        }
+    }
+}
+
+TEST_CASE("running, the trunk leans into it") {
+
+    const auto level = floorOnly();
+    box(*level, 4.f, 0.f, 0.f, 0.5f, 3.f, 70.f);
+    // degrees from upright: forward, and to the left
+    const auto lean = [](const Walker& w) {
+        const Vector3 up = worldOf(*w.animator, HumanoidRig::Neck) - worldOf(*w.animator, HumanoidRig::Pelvis);
+        const float yaw = w.controller.yaw(), s = std::sin(yaw), c = std::cos(yaw);
+        return std::pair{std::atan2(up.x * s + up.z * c, up.y) * math::RAD2DEG, std::atan2(up.x * c - up.z * s, up.y) * math::RAD2DEG};
+    };
+    const auto mean = [&](Walker& w, float seconds, const CharacterController::Input& input) {
+        float ahead = 0.f, left = 0.f, n = 0.f;
+        w.run(seconds, input, [&] {
+            const auto [a, l] = lean(w);
+            ahead += a;
+            left += l;
+            n += 1.f;
+        });
+        return std::pair{ahead / n, left / n};
+    };
+    {
+        Walker w(*level, {0.f, 0.f, -20.f});
+        w.run(1.f, forward());
+        CHECK(std::abs(mean(w, 2.f, forward()).first) < 3.f);
+    }
+    Walker w(*level, {0.f, 0.f, -20.f});
+    w.run(0.4f, forward(true));
+    CHECK(lean(w).first > 8.f);// from the first step
+    w.run(1.f, forward(true));
+    const auto straight = mean(w, 2.f, forward(true));
+    CHECK(straight.first > 11.f);
+    CHECK(straight.first < 20.f);
+    CHECK(std::abs(straight.second) < 2.f);
+    {// along a wall the path ahead ends at every moment, but the run does not
+        Walker along(*level, {3.4f, 0.f, -20.f});
+        auto into = forward(true);
+        into.strafe = 0.6f;
+        along.run(1.5f, into);
+        CHECK(mean(along, 2.f, into).first > 7.f);
+    }
+    {// and into a bend
+        Walker bend(*level, {-6.f, 0.f, -10.f});
+        bend.run(1.5f, forward(true));
+        float left = 0.f;
+        for (int i = 0; i < 90; ++i) {
+            auto input = forward(true);
+            input.viewYaw = 1.5f * static_cast<float>(i) * dt;
+            bend.step(input);
+            if (i > 30) left += lean(bend).second / 59.f;
+        }
+        CHECK(left > 5.f);
+    }
+}
+
+TEST_CASE("feet land on the treads of a stair, and the body climbs with them") {
+
+    const auto level = stairs();
+    Walker w(*level);
+    float worst = 0.f;
+    int onTreads = 0;
+    w.animator->onFootstep([&](bool, const Vector3& p, float) {
+        const int step = p.z < 3.f ? 0 : std::min(8, static_cast<int>((p.z - 3.f) / kTread) + 1);
+        worst = std::max(worst, std::abs(p.y - kRise * static_cast<float>(step)));
+        if (step > 0 && step < 8) ++onTreads;
+    });
+    w.run(6.5f, forward());
+    INFO("off by " << worst << ", steps on treads " << onTreads);
+    CHECK(worst < 0.002f);
+    CHECK(onTreads >= 4);
+    CHECK_THAT(w.controller.position().y, WithinAbs(8 * kRise, 1e-3));
+    CHECK(worldOf(*w.animator, HumanoidRig::Pelvis).y > 8 * kRise + 0.85f);
+}
+
+TEST_CASE("running down the stairs, feet land on treads too") {
+
+    const auto level = stairs();
+    Walker w(*level, {0, 8 * kRise, 9.f}, math::PI);
+    float worst = 0.f;
+    int onTreads = 0;
+    w.animator->onFootstep([&](bool, const Vector3& p, float) {
+        const int step = p.z < 3.f ? 0 : std::min(8, static_cast<int>((p.z - 3.f) / kTread) + 1);
+        worst = std::max(worst, std::abs(p.y - kRise * static_cast<float>(step)));
+        if (step > 0 && step < 8) ++onTreads;
+    });
+    auto input = forward(true);
+    input.viewYaw = math::PI;
+    float was = 0.f, fastest = 0.f;
+    w.run(4.f, input, [&] {// the hips go down with the stair, 2.1 m/s at this speed, not in a plunge
+        const float y = worldOf(*w.animator, HumanoidRig::Pelvis).y;
+        if (was > 0.f) fastest = std::max(fastest, (was - y) / dt);
+        was = y;
+    });
+    INFO("off by " << worst << ", steps on treads " << onTreads << ", hips fall at up to " << fastest << " m/s");
+    CHECK(fastest < 4.f);
+    CHECK(worst < 0.002f);
+    CHECK(onTreads >= 1);// a running step spans more than half the stair
+    CHECK(w.controller.position().y < 0.01f);
+}
+
+TEST_CASE("at an edge the foot is not stretched down to the ground far below") {
+
+    const auto level = floorOnly();
+    box(*level, 0, 0, 0, 4, 2.5f, 4);
+    for (const float z : {1.80f, 1.95f, 2.05f}) {
+        Walker w(*level, {0, 2.5f, z});
+        w.run(1.f, {});
+        INFO("standing at " << z);
+        CHECK(worldOf(*w.animator, HumanoidRig::Pelvis).y > 2.5f + 0.9f);
+        for (const bool left : {true, false}) CHECK_THAT(w.animator->foot(left).position.y, WithinAbs(2.5, 0.01));
+    }
+}
+
+TEST_CASE("feet follow a slope") {
+
+    const auto level = floorOnly();
+    const float a = 20.f * math::DEG2RAD;
+    box(*level, 0, -0.05f - 3.f * std::sin(a) + 3.f * std::sin(a) * 2.f, 3.f + 3.f * std::cos(a), 4, 0.1f, 6, -a);
+    Walker w(*level, {0, 0, 0.5f});
+    w.run(4.f, forward());
+    const auto ground = w.controller.groundProbe();
+    for (const bool left : {true, false}) {
+        const auto foot = w.animator->foot(left);
+        if (!foot.planted) continue;
+        const auto hit = ground(foot.position + Vector3(0, 0.3f, 0), 1.f);
+        REQUIRE(hit);
+        CHECK_THAT(foot.position.y, WithinAbs(hit->point.y, 2e-3));
+        CHECK(hit->normal.z < -0.2f);
+    }
+}
+
+TEST_CASE("nothing an input does makes the pose fall apart") {
+
+    const auto level = stairs();
+    Walker w(*level, {0, 0, 1});
+    std::mt19937 random(3);
+    std::uniform_real_distribution<float> one(0.f, 1.f);
+    CharacterController::Input input;
+    float lowest = 1e9f, longest = 0.f;
+    for (int i = 0; i < 60 * 60; ++i) {
+        if (i % 20 == 0) {
+            input = {std::round(2.f * one(random) - 1.f), std::round(2.f * one(random) - 1.f), one(random) > 0.5f, one(random) > 0.8f,
+                     one(random) > 0.8f, math::TWO_PI * one(random)};
+            w.controller.settings.facing = one(random) > 0.5f ? CharacterController::Facing::View : CharacterController::Facing::Movement;
+        }
+        w.step(input);
+        const Vector3 pelvis = worldOf(*w.animator, HumanoidRig::Pelvis), head = worldOf(*w.animator, HumanoidRig::Head);
+        REQUIRE(std::isfinite(pelvis.x + pelvis.y + pelvis.z + head.x + head.y + head.z));
+        lowest = std::min(lowest, pelvis.y - w.controller.position().y);
+        for (const auto& [hip, ankle] : {std::pair{HumanoidRig::ThighL, HumanoidRig::FootL}, std::pair{HumanoidRig::ThighR, HumanoidRig::FootR}}) {
+            longest = std::max(longest, worldOf(*w.animator, hip).distanceTo(worldOf(*w.animator, ankle)));
+        }
+    }
+    INFO("lowest pelvis " << lowest << ", longest leg " << longest);
+    CHECK(lowest > 0.25f);
+    CHECK(longest < w.animator->rig().legLength() + 1e-3f);
+}
+
+TEST_CASE("the same inputs give the same pose") {
+
+    const auto level = stairs();
+    Walker a(*level), b(*level);
+    a.run(3.f, forward(true));
+    b.run(3.f, forward(true));
+    CHECK(worldOf(*a.animator, HumanoidRig::HandL) == worldOf(*b.animator, HumanoidRig::HandL));
+    CHECK(worldOf(*a.animator, HumanoidRig::FootR) == worldOf(*b.animator, HumanoidRig::FootR));
+}
+
+TEST_CASE("the controller: walls, low ceilings, steep slopes and jumps") {
+
+    const auto level = floorOnly();
+
+    SECTION("a wall stops it") {
+        box(*level, 0, 0, 3, 6, 3, 0.2f);
+        Walker w(*level);
+        w.run(4.f, forward(true));
+        CHECK(w.controller.position().z < 2.9f - 0.9f * w.controller.settings.radius);
+        CHECK(w.controller.velocity().length() < 0.1f);
+    }
+    SECTION("it goes under a low ceiling only crouched, and stays down there") {
+        box(*level, 0, 1.5f, 5, 4, 0.2f, 4);
+        Walker upright(*level);
+        upright.run(5.f, forward());
+        CHECK(upright.controller.position().z < 3.f);
+
+        Walker w(*level);
+        auto input = forward();
+        input.crouch = true;
+        w.run(5.f, input);
+        CHECK(w.controller.position().z > 3.5f);
+        w.run(0.3f, {});
+        CHECK(w.controller.crouched());
+        w.run(5.f, forward());
+        CHECK_FALSE(w.controller.crouched());
+    }
+    SECTION("55 degrees is too steep") {
+        const float a = 55.f * math::DEG2RAD;
+        box(*level, 0, 1.0f, 4.f, 4, 0.1f, 4, -a);
+        Walker w(*level);
+        w.run(4.f, forward(true));
+        CHECK(w.controller.position().y < 0.3f);
+    }
+    SECTION("a jump reaches the height it is set to, once per press") {
+        Walker w(*level);
+        CharacterController::Input input;
+        input.jump = true;
+        float top = 0.f;
+        int launches = 0;
+        bool grounded = true;
+        w.run(3.f, input, [&] {
+            top = std::max(top, w.controller.position().y);
+            if (grounded && !w.controller.grounded()) ++launches;
+            grounded = w.controller.grounded();
+        });
+        CHECK_THAT(top, WithinAbs(w.controller.settings.jumpHeight, 0.06));
+        CHECK(launches == 1);
+        CHECK(grounded);
+    }
+}
+
+TEST_CASE("momentum: a run takes steps to stop, and none at zero") {
+
+    const auto level = floorOnly();
+    const auto distance = [&](float momentum) {
+        CharacterController c;
+        c.settings.momentum = momentum;
+        c.addCollider(*level);
+        c.teleport({0, 0, -10});
+        for (int i = 0; i < 240; ++i) c.update(dt, forward(true));
+        CHECK_THAT(c.velocity().length(), WithinAbs(c.settings.runSpeed, 0.05));
+        const float z = c.position().z;
+        for (int i = 0; i < 180; ++i) c.update(dt, {});
+        CHECK(c.velocity().length() == 0.f);
+        return c.position().z - z;
+    };
+    const float heavy = distance(1.f), light = distance(0.f);
+    INFO("stops in " << heavy << " m, without momentum " << light << " m");
+    CHECK(heavy > 1.f);
+    CHECK(heavy < 2.f);
+    CHECK(light < 0.7f);
+}
+
+TEST_CASE("a scene stores the built-in model as a link and keeps what was done to it") {
+
+    auto scene = Scene::create();
+    auto model = HumanoidModel::create();
+    model->name = "Hero";
+    model->position.set(1, 2, 3);
+    model->traverseType<Mesh>([](Mesh& mesh) {
+        if (mesh.material()->name == "shell") mesh.material()->as<MaterialWithColor>()->color = Color(0x3366ff);
+    });
+    scene->add(model);
+
+    const auto find = [](Object3D& root, const std::string& name) { return root.getObjectByName(name); };
+
+    SECTION("untouched below the root: a short link") {
+        const auto text = ObjectExporter().toJson(*scene);
+        INFO(text.size() << " bytes");
+        CHECK(text.size() < 200'000);
+
+        ObjectLoader loader;
+        const auto back = loader.parse(text);
+        REQUIRE(back);
+        auto* hero = find(*back, "Hero");
+        REQUIRE(hero);
+        CHECK(hero->uuid == model->uuid);
+        CHECK(hero->position == model->position);
+        CHECK(isBuiltinAsset(assetSource(*hero)));
+        CHECK(HumanoidAnimator::create(*hero) != nullptr);
+        bool blue = false;
+        hero->traverseType<Mesh>([&](Mesh& mesh) {
+            if (mesh.material()->name == "shell") blue = mesh.material()->as<MaterialWithColor>()->color == Color(0x3366ff);
+        });
+        CHECK(blue);
+    }
+    SECTION("with a tool in its hand: written out, tool and all") {
+        auto tool = Mesh::create(BoxGeometry::create(0.1f, 0.1f, 0.4f));
+        tool->name = "Tool";
+        find(*model, "hand_l")->add(tool);
+
+        const auto back = ObjectLoader().parse(ObjectExporter().toJson(*scene));
+        REQUIRE(back);
+        auto* again = find(*back, "Tool");
+        REQUIRE(again);
+        CHECK(again->parent->name == "hand_l");
+        CHECK(HumanoidAnimator::create(*find(*back, "Hero")) != nullptr);
+    }
+}

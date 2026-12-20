@@ -175,6 +175,7 @@ namespace threepp::editor {
 
         sessions.character = std::make_shared<CharacterPlaySession>();
         sessions.character->setPhysics(sessions.physics.get());
+        sessions.character->setMeshFilter([&document](const Mesh& mesh) { return !document.isEditorOnly(mesh); });
         if (logger) sessions.character->setLogger(logger);
         play.addSession(sessions.character);
 #endif
