@@ -8,6 +8,7 @@
 #include "threepp/extras/editor/AcousticSurfaceConfig.hpp"
 #include "threepp/extras/editor/AnimationConfig.hpp"
 #include "threepp/extras/editor/ArticulationConfig.hpp"
+#include "threepp/extras/character/HumanoidGesture.hpp"
 #include "threepp/extras/editor/CharacterConfig.hpp"
 #include "threepp/extras/editor/ConveyorConfig.hpp"
 #include "threepp/extras/editor/FlockConfig.hpp"
@@ -2769,6 +2770,22 @@ void EditorApp::drawCharacterSection(Object3D& object) {
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("0 starts, stops and turns at once. 1 builds a run up, takes a few\n"
                               "steps to stop and swings wide in a fast turn.");
+        }
+        if (ImGui::BeginCombo("Gesture", config.gesture.empty() ? "(none)" : config.gesture.c_str(), ImGuiComboFlags_HeightLarge)) {
+            const auto choose = [&](const std::string& name) {
+                auto after = config;
+                after.gesture = name;
+                commit(after, "Character Gesture", "gesture");
+            };
+            if (ImGui::Selectable("(none)", config.gesture.empty())) choose("");
+            for (const auto& name : HumanoidGesture::names()) {
+                if (ImGui::Selectable(name.c_str(), name == config.gesture)) choose(name);
+            }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("What it does from Play until it walks off. It sits on what is\n"
+                              "behind its feet. While playing, the number keys have it do more.");
         }
     }
     floatField(

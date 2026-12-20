@@ -199,7 +199,12 @@ namespace threepp::editor {
         // silently falling back to a guess the user did not ask for.
         std::array<std::string, kGaitCount> clips{};
 
+        // What it does from Play until it walks off: a HumanoidGesture's name, such as
+        // "sit" or "talk". Computed steps only; empty is nothing.
+        std::string gesture;
+
         static constexpr const char* userDataKey = "character";
+        static constexpr const char* gestureKey = "characterGesture";
         static constexpr const char* clipKeys[kGaitCount] = {
                 "characterClipIdle", "characterClipWalk", "characterClipRun",
                 "characterClipWalkBack", "characterClipRunBack",

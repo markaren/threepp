@@ -431,6 +431,7 @@ file untouched and a diff is something somebody authored.
 | `Ctrl+Y`, `Ctrl+Shift+Z` | redo |
 | `Ctrl+N` / `Ctrl+O` / `Ctrl+S` | new / open / save |
 | `W`/`S`/`A`/`D`, `Shift`, `Space`, `C` | while playing: drive a vehicle, or walk a character (`C` crouches one on computed steps) |
+| `1` ... `0` | while playing: [gestures](#characters-in-userdata) of a character on computed steps |
 
 Shortcuts are suppressed while somebody is typing (a text field has focus) or a menu or a
 modal is open, and picking is suppressed whenever the pointer is over a panel.
@@ -1065,7 +1066,18 @@ written out in full so that the edit is kept.
 model's own, described below. *Computed Steps* (any humanoid skeleton) plans every
 step on the ground there is. *Auto*, the default, takes the clips when the model
 has a walk and computed steps otherwise. **Momentum** (computed steps only) is how
-much the body's weight shows at speed.
+much the body's weight shows at speed. **Gesture** (computed steps only) is what it
+does from Play until it walks off: *sit* (on what is behind its feet), *talk*, *dance*
+and the rest of [the list](character.md#gestures). While playing, the number keys have it
+do some of them:
+
+| key | gesture | key | gesture |
+| --- | --- | --- | --- |
+| `1` | wave | `6` | cheer |
+| `2` | point | `7` | shrug |
+| `3` | beckon | `8` | bow |
+| `4` | thumbs up | `9` | sit |
+| `5` | clap | `0` | dance |
 
 A character on computed steps that has no physics collider below it at Play walks
 on the scene's visible meshes instead, and the console says so. With a collider
@@ -1153,6 +1165,7 @@ at all, so an untouched character leaves the smaller document:
 
 ```
 userData["character"]            facing=camera;motion=auto;momentum=1;autogeom=1;height=1.8;radius=0.3;autospeeds=1;walkspeed=1.6;runspeed=4.4;mass=75;jump=0.9;gravity=18;step=0.35;slope=0.87;turnrate=14;accel=14;blend=0.18
+userData["characterGesture"]     sit              (only when given one)
 userData["characterClipWalk"]    walking          (only when overridden)
 userData["characterClipRun"]     running
 ...
