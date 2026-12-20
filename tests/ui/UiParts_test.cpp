@@ -608,6 +608,104 @@ TEST_CASE("the number beside a slider is one edit with it, and goes by its range
     CHECK(log.take() == Said{"begin 42", "end " + ui::format(v, 0)});
 }
 
+TEST_CASE("a variable beyond the range of its slider is shown as it is") {
+
+    ui::Document doc(400, 300);
+    auto& panel = doc.add<ui::Panel>();
+    float v = 4.2f;
+    auto& slider = panel.slider("Speed", v, 0.f, 1.f);
+    auto& number = dynamic_cast<ui::NumberField&>(*slider.parent()->children()[1]);
+    const auto thumb = [&] { return (slider.children()[1]->bounds().x - slider.bounds().x) / (slider.bounds().w - slider.children()[1]->bounds().w); };
+    settle(doc);
+    CHECK(slider.value() == 4.2f);
+    CHECK(number.text() == "4.20");
+    CHECK(thumb() == Approx(1.f).margin(0.01));
+    slider.setRange(0.f, 2.f);
+    CHECK(slider.value() == 4.2f);
+    slider.setRange(0.f, 1.f);
+    v = -3.f;
+    settle(doc);
+    doc.update(1.f);// the thumb takes its time
+    CHECK(number.text() == "-3.00");
+    CHECK(thumb() == Approx(0.f).margin(0.01));
+
+    // To look at it, or to write what it says, changes nothing.
+    v = 4.2f;
+    settle(doc);
+    Log log(panel, [&] { return ui::format(v, 2); });
+    click(doc, number);
+    press(doc, Key::ENTER);
+    doc.focus(nullptr);
+    settle(doc);
+    CHECK(v == 4.2f);
+    CHECK(log.take().empty());
+    click(doc, number);
+    type(doc, "4.2");
+    CHECK_FALSE(number.hasClass("ui-invalid"));
+    doc.focus(nullptr);
+    settle(doc);
+    CHECK(v == 4.2f);
+    log.take();
+
+    // Escape brings it back, from beyond the range as well.
+    click(doc, number);
+    type(doc, "0.5");
+    CHECK(v == 0.5f);
+    press(doc, Key::ESCAPE);
+    CHECK(v == 4.2f);
+    CHECK(log.take() == Said{"begin 4.20", "end 4.20"});
+
+    // What is chosen is in the range. A step does not go further out.
+    slider.focus();
+    press(doc, Key::RIGHT);
+    CHECK(v == 4.2f);
+    press(doc, Key::LEFT);
+    CHECK(v == 1.f);
+    v = 4.2f;
+    settle(doc);
+    doc.pointerMove({slider.bounds().x + slider.bounds().w - 1, slider.bounds().center().y});
+    doc.pointerDown();
+    doc.pointerUp();
+    CHECK(v == 1.f);
+    v = 4.2f;
+    settle(doc);
+    click(doc, number);
+    type(doc, "9");
+    press(doc, Key::ENTER);
+    CHECK(v == 1.f);
+
+    // There is no variable to be wrong about here.
+    CHECK(ui::Slider(0.f, 1.f, 4.2f).value() == 1.f);
+}
+
+TEST_CASE("a variable beyond the range of its number is shown as it is") {
+
+    ui::Document doc(400, 300);
+    double v = 7.0;
+    auto& field = doc.add<ui::NumberField>(0.0, 0.1);
+    field.bind(v);
+    field.setRange(0, 5);
+    settle(doc);
+    CHECK(field.text() == "7.0");
+    field.focus();
+    press(doc, Key::UP);
+    CHECK(v == 7.0);
+    press(doc, Key::DOWN);
+    CHECK(v == 5.0);
+
+    v = 7.0;
+    doc.focus(nullptr);
+    settle(doc);
+    const auto at = field.bounds().center();
+    doc.pointerMove(at);
+    doc.pointerDown();
+    for (int i = 1; i <= 20; ++i) doc.pointerMove({at.x + static_cast<float>(i), at.y});
+    CHECK(v == 7.0);
+    doc.pointerMove({at.x + 18, at.y});
+    CHECK(v == 5.0);
+    doc.pointerUp();
+}
+
 TEST_CASE("an edit ends also where no key and no button is let go of") {
 
     ui::Document doc(400, 400);

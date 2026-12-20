@@ -82,6 +82,8 @@ namespace threepp::ui {
         explicit Switch(std::string text = "", bool value = false);
     };
 
+    // Bound to a variable that is beyond the range it shows the value as it is, with its thumb at that end.
+    // What the user chooses is in the range.
     class Slider: public Element {
 
     public:
@@ -115,6 +117,8 @@ namespace threepp::ui {
         std::function<void()> ranged_;// tells that number
 
         void show();
+        void follow(float value);// shows it, in the range or not
+        void put(float value, bool begins);
         // Goes to the place nearest to `value`, and tells. It begins an edit, unless it is
         // part of one that has.
         void take(float value, bool begins);
@@ -154,7 +158,8 @@ namespace threepp::ui {
 
     // A number: dragged sideways to change it (with Shift ten times as fast, with Alt a
     // tenth), clicked to type it, or stepped with the arrow keys. One typed beyond its range
-    // becomes the end of that, at Enter or when the field is left.
+    // becomes the end of that, at Enter or when the field is left. A variable that is beyond it is
+    // shown as it is.
     class NumberField: public TextField {
 
     public:
@@ -195,6 +200,8 @@ namespace threepp::ui {
         std::optional<double> beyond_;// typed, and out of range
 
         void show();
+        void follow(double value);// shows it, in the range or not
+        void put(double value);
         void choose(double value);
     };
 

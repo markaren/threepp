@@ -36,6 +36,11 @@ namespace {
         return n;
     }
 
+    // Whether a step to `next` goes further from the range than `value` is already.
+    bool furtherOut(double next, double value, double min, double max) {
+        return (value > max && next >= value) || (value < min && next <= value);
+    }
+
     // A chevron about `c`: down, or to the right.
     void chevron(Painter& painter, const Vector2& c, bool down, const Rgba& color) {
         constexpr float a = 3.5f, b = 2.f;
@@ -182,7 +187,10 @@ void Slider::show() {
 }
 
 void Slider::setValue(float value) {
-    value = std::clamp(value, std::min(min_, max_), std::max(min_, max_));
+    follow(std::clamp(value, std::min(min_, max_), std::max(min_, max_)));
+}
+
+void Slider::follow(float value) {
     if (value == value_) return;
     value_ = value;
     show();
@@ -192,14 +200,14 @@ void Slider::setRange(float min, float max, float step) {
     min_ = min;
     max_ = max;
     step_ = step;
-    value_ = std::clamp(value_, std::min(min, max), std::max(min, max));
+    if (!bound_.read) value_ = std::clamp(value_, std::min(min, max), std::max(min, max));
     show();
     if (ranged_) ranged_();
 }
 
 Slider& Slider::bind(Binding<float> value) {
     bound_ = std::move(value);
-    setValue(bound_.read());
+    follow(bound_.read());
     return *this;
 }
 
@@ -217,9 +225,13 @@ void Slider::take(float value, bool begins) {
         const double n = std::min(std::round(std::abs(static_cast<double>(value) - min_) / step_), steps);
         value = std::clamp(static_cast<float>(min_ + (max_ < min_ ? -n : n) * step_), least, most);
     }
+    put(value, begins);
+}
+
+void Slider::put(float value, bool begins) {
     if (value == value_) return;
     if (begins) beginEdit();
-    setValue(value);
+    follow(value);
     if (bound_.write) bound_.write(value_);
     changed();
 }
@@ -242,8 +254,11 @@ void Slider::handle(InputEvent& event) {
         case InputEvent::Type::KeyDown: {
             // To the right is towards `max`, also where that is the smaller.
             const float step = (step_ > 0.f ? std::copysign(step_, max_ - min_) : (max_ - min_) / 100.f) * (event.mods & InputEvent::Shift ? 10.f : 1.f);
-            if (event.key == Key::RIGHT || event.key == Key::UP) take(value_ + step, true);
-            else if (event.key == Key::LEFT || event.key == Key::DOWN) take(value_ - step, true);
+            const auto by = [this](float d) {
+                if (!furtherOut(value_ + d, value_, std::min(min_, max_), std::max(min_, max_))) take(value_ + d, true);
+            };
+            if (event.key == Key::RIGHT || event.key == Key::UP) by(step);
+            else if (event.key == Key::LEFT || event.key == Key::DOWN) by(-step);
             else if (event.key == Key::HOME) take(min_, true);
             else if (event.key == Key::END) take(max_, true);
             else return;
@@ -258,7 +273,7 @@ void Slider::handle(InputEvent& event) {
 }
 
 void Slider::update(float) {
-    if (bound_.read) setValue(bound_.read());
+    if (bound_.read) follow(bound_.read());
 }
 
 // ---- TextField ------------------------------------------------------------------------------
@@ -390,7 +405,10 @@ void NumberField::show() {
 }
 
 void NumberField::setValue(double value) {
-    value = std::clamp(value, min_, max_);
+    follow(std::clamp(value, min_, max_));
+}
+
+void NumberField::follow(double value) {
     if (value == value_) return;
     value_ = value;
     show();
@@ -399,11 +417,14 @@ void NumberField::setValue(double value) {
 void NumberField::setRange(double min, double max) {
     min_ = std::min(min, max);
     max_ = std::max(min, max);
-    setValue(value_);
+    if (!number_.read) setValue(value_);
 }
 
 void NumberField::choose(double value) {
-    value = std::clamp(value, min_, max_);
+    put(std::clamp(value, min_, max_));
+}
+
+void NumberField::put(double value) {
     if (value == value_ || readOnly_) return;
     beginEdit();
     if (!before_) before_ = value_;
@@ -413,7 +434,7 @@ void NumberField::choose(double value) {
 
 NumberField& NumberField::bind(Binding<double> value) {
     number_ = std::move(value);
-    setValue(number_.read());
+    follow(number_.read());
     return *this;
 }
 
@@ -442,21 +463,24 @@ void NumberField::edited() {
     std::string_view rest = typed;
     double v = 0.0;
     const bool number = utils::readNumber(rest, v) && rest.empty();
-    const bool valid = number && v >= min_ && v <= max_;
+    const bool inside = number && v >= min_ && v <= max_;
+    // What it was already is no mistake, wherever that is.
+    const bool same = number && format(v, decimals_) == format(value_, decimals_);
     typing_ = true;
     beyond_.reset();
-    if (number && !valid) beyond_ = v;
-    setClass("ui-invalid", !valid);
-    if (valid) choose(v);
+    if (number && !inside && !same) beyond_ = v;
+    setClass("ui-invalid", !inside && !same);
+    if (inside) choose(v);
 }
 
 void NumberField::handle(InputEvent& event) {
 
     const auto finer = [&event] { return event.mods & InputEvent::Shift ? 10.0 : event.mods & InputEvent::Alt ? 0.1
                                                                                                               : 1.0; };
-    const auto to = [this](double value) {
+    const auto to = [this](double value, bool back = false) {
         const double was = value_;
-        choose(value);
+        if (back) put(value);
+        else choose(value);
         show();
         if (value_ != was) changed();
     };
@@ -490,7 +514,9 @@ void NumberField::handle(InputEvent& event) {
             {
                 // On from where the pointer would have it, and not from the rounded
                 // value: many small steps add up to one large.
-                dragged_ = std::clamp(dragged_ + event.delta.x * speed_.value_or(step_ * 0.5) * finer(), min_, max_);
+                const double on = dragged_ + event.delta.x * speed_.value_or(step_ * 0.5) * finer();
+                if (furtherOut(on, value_, min_, max_)) return;
+                dragged_ = std::clamp(on, min_, max_);
                 const double scale = std::pow(10.0, decimals_);
                 to(std::round(dragged_ * scale) / scale);
             }
@@ -501,13 +527,14 @@ void NumberField::handle(InputEvent& event) {
             break;
         case InputEvent::Type::KeyDown:
             if (event.key == Key::UP || event.key == Key::DOWN) {
-                if (number_.read) setValue(number_.read());// from what it is now
-                to(value_ + (event.key == Key::UP ? step_ : -step_) * finer());
+                if (number_.read) follow(number_.read());// from what it is now
+                const double next = value_ + (event.key == Key::UP ? step_ : -step_) * finer();
+                if (!furtherOut(next, value_, min_, max_)) to(next);
                 event.handled = true;
                 return;
             }
             if (event.key == Key::ESCAPE) {
-                to(before_.value_or(value_));
+                to(before_.value_or(value_), true);
                 endEdit();
                 return;
             }
@@ -517,7 +544,8 @@ void NumberField::handle(InputEvent& event) {
             }
             [[fallthrough]];
         case InputEvent::Type::Blur:
-            to(beyond_.value_or(value_));// as it was understood
+            if (beyond_) to(*beyond_);
+            else show();// as it was understood
             before_.reset();
             break;
         case InputEvent::Type::KeyUp:
@@ -533,7 +561,7 @@ void NumberField::update(float dt) {
     setClass("ui-dragging", dragging_);
     if (typing_ && !is(Focused)) show();// disabled meanwhile, it has heard no Blur
     // Not while it is being typed in: 1.50 would turn into 1.5 under the caret.
-    if (number_.read && !typing_) setValue(number_.read());
+    if (number_.read && !typing_) follow(number_.read());
     TextField::update(dt);
 }
 
@@ -1127,7 +1155,7 @@ std::shared_ptr<Element> Fields::withNumber(const std::shared_ptr<Slider>& slide
                                                                                                                    : 4;
         n->step_ = s->step_ > 0.f ? s->step_ : std::pow(10.0, -n->decimals_);
         n->setRange(s->min_, s->max_);
-        n->setValue(s->value_);
+        n->follow(s->value_);
         n->show();
     };
     slider->ranged_();
@@ -1139,7 +1167,12 @@ std::shared_ptr<Element> Fields::withNumber(const std::shared_ptr<Slider>& slide
                   },
                   [other, last](double v) {
                       *last = v;
-                      if (const auto s = other.lock()) s->take(static_cast<float>(v), false);// the edit is the number's
+                      const auto s = other.lock();
+                      if (!s) return;
+                      // The edit is the number's. Out of range is only what Escape brings back.
+                      const auto f = static_cast<float>(v);
+                      if (f < std::min(s->min_, s->max_) || f > std::max(s->min_, s->max_)) s->put(f, false);
+                      else s->take(f, false);
                   }});
     return both;
 }
