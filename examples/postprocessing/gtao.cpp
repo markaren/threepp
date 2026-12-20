@@ -16,13 +16,13 @@
 // are left). The AO output is the same image before the denoiser.
 
 #include "threepp/extras/environments/RoomEnvironment.hpp"
-#include "threepp/extras/imgui/ImguiContext.hpp"
 #include "threepp/geometries/TorusKnotGeometry.hpp"
 #include "threepp/input/KeyListener.hpp"
 #include "threepp/loaders/GLTFLoader.hpp"
 #include "threepp/postprocessing/postprocessing.hpp"
 #include "threepp/renderers/gl/PMREMGenerator.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <algorithm>
 #include <array>
@@ -30,6 +30,7 @@
 #include <filesystem>
 #include <iostream>
 #include <string>
+#include <vector>
 
 using namespace threepp;
 
@@ -209,58 +210,48 @@ int main(int argc, char** argv) {
 
     bool spin = true;
 
+    std::vector<std::string> outputNames;
+    for (const auto& [output, name] : outputs) outputNames.emplace_back(name);
+
     // Every field of the two parameter structs is set above, so the sliders
-    // edit them in place (&*field) and a change pushes the whole struct.
-    ImguiFunctionalContext ui(canvas, [&] {
-        ImGui::SetNextWindowPos({0, 0}, 0, {0, 0});
-        ImGui::SetNextWindowSize({0, 0}, 0);
-        ImGui::Begin("GTAO");
+    // edit them in place (*field) and a change pushes the whole struct.
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("GTAO");
+    panel.setStyle("left: 0px; top: 0px");
 
-        ImGui::Checkbox("AO (G)", &gtao->enabled);
-        if (ImGui::BeginCombo("output (M)", outputs[modeIndex].second)) {
-            for (int k = 0; k < static_cast<int>(outputs.size()); k++) {
-                if (ImGui::Selectable(outputs[k].second, k == modeIndex)) modeIndex = k;
-            }
-            ImGui::EndCombo();
-        }
-        ImGui::SliderFloat("blend intensity", &gtao->blendIntensity, 0.f, 1.f);
-        ImGui::Checkbox("spin the knot", &spin);
+    panel.checkbox("AO (G)", gtao->enabled);
+    panel.select("output (M)", modeIndex, outputNames);
+    panel.slider("blend intensity", gtao->blendIntensity, 0.f, 1.f);
+    panel.checkbox("spin the knot", spin);
 
-        ImGui::SeparatorText("AO");
-        bool ao = false;
-        ao |= ImGui::SliderFloat("radius", &*aoParameters.radius, 0.01f, 1.f);
-        ao |= ImGui::SliderFloat("distance exponent", &*aoParameters.distanceExponent, 1.f, 4.f);
-        ao |= ImGui::SliderFloat("thickness", &*aoParameters.thickness, 0.01f, 10.f, "%.2f", ImGuiSliderFlags_Logarithmic);
-        ao |= ImGui::SliderFloat("distance falloff", &*aoParameters.distanceFallOff, 0.f, 1.f);
-        ao |= ImGui::SliderFloat("scale", &*aoParameters.scale, 0.01f, 2.f);
-        ao |= ImGui::SliderInt("samples", &*aoParameters.samples, 2, 32);
-        ao |= ImGui::Checkbox("radius in screen space", &*aoParameters.screenSpaceRadius);
-        if (ao) gtao->updateGtaoMaterial(aoParameters);
+    auto& ao = panel.section("AO");
+    ao.slider("radius", *aoParameters.radius, 0.01f, 1.f);
+    ao.slider("distance exponent", *aoParameters.distanceExponent, 1.f, 4.f);
+    ao.slider("thickness", *aoParameters.thickness, 0.01f, 10.f).setLogarithmic();
+    ao.slider("distance falloff", *aoParameters.distanceFallOff, 0.f, 1.f);
+    ao.slider("scale", *aoParameters.scale, 0.01f, 2.f);
+    ao.slider("samples", *aoParameters.samples, 2, 32);
+    ao.checkbox("radius in screen space", *aoParameters.screenSpaceRadius);
+    ao.onChange([&] { gtao->updateGtaoMaterial(aoParameters); });
 
-        // What `samples` costs: it is rounded up to whole steps per slice
-        // direction, and every step reads the depth buffer on both sides.
+    // What `samples` costs: it is rounded up to whole steps per slice
+    // direction, and every step reads the depth buffer on both sides.
+    ao.body().add<ui::Label>([&] {
         const int directions = *aoParameters.samples < 30 ? 3 : 5;
         const int steps = (*aoParameters.samples + directions - 1) / directions;
-        ImGui::Text("%d directions x %d steps = %d depth reads", directions, steps, 2 * directions * steps);
-
-        ImGui::SeparatorText("Denoise");
-        bool pd = false;
-        pd |= ImGui::SliderFloat("luma phi", &*pdParameters.lumaPhi, 0.01f, 20.f);
-        pd |= ImGui::SliderFloat("depth phi", &*pdParameters.depthPhi, 0.01f, 20.f);
-        pd |= ImGui::SliderFloat("normal phi", &*pdParameters.normalPhi, 0.01f, 20.f);
-        pd |= ImGui::SliderFloat("radius##pd", &*pdParameters.radius, 0.f, 32.f, "%.0f px");
-        pd |= ImGui::SliderFloat("radius exponent", &*pdParameters.radiusExponent, 0.1f, 4.f);
-        pd |= ImGui::SliderFloat("rings", &*pdParameters.rings, 1.f, 16.f);
-        pd |= ImGui::SliderInt("samples##pd", &*pdParameters.samples, 2, 32);
-        if (pd) gtao->updatePdMaterial(pdParameters);
-
-        ImGui::End();
+        return std::to_string(directions) + " directions x " + std::to_string(steps) + " steps = " +
+               std::to_string(2 * directions * steps) + " depth reads";
     });
 
-    IOCapture ioCapture{};
-    ioCapture.preventMouseEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-    ioCapture.preventScrollEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-    canvas.setIOCapture(&ioCapture);
+    auto& pd = panel.section("Denoise");
+    pd.slider("luma phi", *pdParameters.lumaPhi, 0.01f, 20.f);
+    pd.slider("depth phi", *pdParameters.depthPhi, 0.01f, 20.f);
+    pd.slider("normal phi", *pdParameters.normalPhi, 0.01f, 20.f);
+    pd.slider("radius", *pdParameters.radius, 0.f, 32.f).setFormat("%.0f px");
+    pd.slider("radius exponent", *pdParameters.radiusExponent, 0.1f, 4.f);
+    pd.slider("rings", *pdParameters.rings, 1.f, 16.f);
+    pd.slider("samples", *pdParameters.samples, 2, 32);
+    pd.onChange([&] { gtao->updatePdMaterial(pdParameters); });
 
     canvas.onWindowResize([&](WindowSize size) {
         if (auto* p = dynamic_cast<PerspectiveCamera*>(camera.get())) {
@@ -287,7 +278,7 @@ int main(int argc, char** argv) {
         renderer.toneMapping = image ? ToneMapping::ACESFilmic : ToneMapping::None;
 
         composer.render(dt);
-        if (!capture || shotWithUi) ui.render();
+        if (!capture || shotWithUi) ui.render(renderer);
 
         // (the panel takes a few frames to settle on its size)
         if (capture && ++frame >= (shotWithUi ? 8 : 3)) {

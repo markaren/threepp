@@ -8,7 +8,6 @@
 
 #include "threepp/threepp.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/extras/physx/PhysxDebugRenderer.hpp"
 #include "threepp/extras/physx/PhysxVehicle.hpp"
 #include "threepp/extras/physx/PhysxWorld.hpp"
@@ -17,6 +16,7 @@
 #include "threepp/loaders/FontLoader.hpp"
 #include "threepp/objects/Points.hpp"
 #include "threepp/objects/TextSprite.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include "EvoqueRig.hpp"
 #include "LandRoverScene.hpp"
@@ -29,6 +29,9 @@
 #include <PxPhysicsAPI.h>
 
 #include <cmath>
+#include <functional>
+#include <memory>
+#include <string>
 
 using namespace threepp;
 using namespace ::physx;
@@ -124,7 +127,6 @@ int main() {
     };
 
     KeyAdapter pressAdapter(KeyAdapter::KEY_PRESSED, [&](KeyEvent evt) {
-        if (ImGui::GetIO().WantCaptureKeyboard) return;
         if (evt.key == Key::R) {
             vehicle.setGear(vehicle.gear() == PhysxVehicle::Gear::Forward
                                     ? PhysxVehicle::Gear::Reverse
@@ -140,52 +142,49 @@ int main() {
     canvas.addKeyListener(pressAdapter);
     canvas.addKeyListener(releaseAdapter);
 
-    IOCapture capture{};
-    capture.preventMouseEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-    capture.preventKeyboardEvent = [] { return ImGui::GetIO().WantCaptureKeyboard; };
-    canvas.setIOCapture(&capture);
-
     float steerCmd = 0.f, throttleCmd = 0.f, brakeCmd = 0.f;
 
-    RendererSettings rendererSettings(*renderer);
-    ImguiFunctionalContext ui(canvas, *renderer, [&] {
-        const float w = 280 * ui.dpiScale();
-        ImGui::SetNextWindowPos({static_cast<float>(canvas.size().width()) - w, 0}, 0, {0, 0});
-        ImGui::SetNextWindowSize({w, 0}, 0);
-        ImGui::Begin("PhysX Vehicle");
-        ImGui::Text("Drive  : W / S");
-        ImGui::Text("Steer  : A / D");
-        ImGui::Text("Gear   : R (toggle Fwd/Rev)");
-        ImGui::Text("Brake  : SPACE (handbrake)");
-        ImGui::Text("Horn   : H");
-        ImGui::Text("Respawn: BACKSPACE");
-        ImGui::Separator();
-        const float speedKmh = vehicle.forwardSpeed() * 3.6f;
-        ImGui::Text("Speed   : %.1f km/h", speedKmh);
-        const char* gearTxt = vehicle.gear() == PhysxVehicle::Gear::Forward   ? "Forward"
-                              : vehicle.gear() == PhysxVehicle::Gear::Reverse ? "Reverse"
-                                                                              : "Neutral";
-        ImGui::Text("Gear    : %s", gearTxt);
-        ImGui::ProgressBar(throttleCmd, {-1, 0}, "Throttle");
-        ImGui::ProgressBar(brakeCmd, {-1, 0}, "Brake");
-        ImGui::ProgressBar(sounds.rpm(), {-1, 0}, "RPM");
-        ImGui::ProgressBar(sounds.skidLevel(), {-1, 0}, "Tire slip");
-        ImGui::SliderFloat("Steer", &steerCmd, -1.f, 1.f, "%.2f");
-        if (ImGui::Button("Respawn")) respawnPressed = true;
-        ImGui::Separator();
-        ImGui::Checkbox("PhysX debug", &physxDebug->visible);
-        ImGui::Checkbox("Driver view (V)", &driverView);
-        if (sounds.ok) {
-            ImGui::Checkbox("Audio", &audioOn);
-            ImGui::SliderFloat("Volume", &audioVol, 0.f, 1.f, "%.2f");
-        } else {
-            ImGui::TextDisabled("Audio unavailable.");
-        }
-        ImGui::Separator();
-        rendererSettings.drawCollapsed();
-
-        ImGui::End();
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("PhysX Vehicle");
+    panel.setStyle("left: auto; right: 0; top: 0; width: 280px");
+    const auto line = [&](const std::string& name, const std::string& text) {
+        panel.value(name, [text] { return text; });
+    };
+    line("Drive", "W / S");
+    line("Steer", "A / D");
+    line("Gear", "R (toggle Fwd/Rev)");
+    line("Brake", "SPACE (handbrake)");
+    line("Horn", "H");
+    line("Respawn", "BACKSPACE");
+    panel.separator();
+    panel.value("Speed", [&] { return ui::format(vehicle.forwardSpeed() * 3.6f, 1) + " km/h"; });
+    panel.value("Gear", [&] {
+        return vehicle.gear() == PhysxVehicle::Gear::Forward   ? "Forward"
+               : vehicle.gear() == PhysxVehicle::Gear::Reverse ? "Reverse"
+                                                               : "Neutral";
     });
+    const auto bar = [&](const std::string& name, std::function<float()> value) {
+        auto progress = std::make_shared<ui::Progress>();
+        progress->bind(std::move(value));
+        panel.row(name, progress);
+    };
+    bar("Throttle", [&] { return throttleCmd; });
+    bar("Brake", [&] { return brakeCmd; });
+    bar("RPM", [&] { return sounds.rpm(); });
+    bar("Tire slip", [&] { return sounds.skidLevel(); });
+    panel.slider("Steer", steerCmd, -1.f, 1.f, 0.01f);
+    panel.button("Respawn", [&] { respawnPressed = true; });
+    panel.separator();
+    panel.checkbox("PhysX debug", physxDebug->visible);
+    panel.checkbox("Driver view (V)", driverView);
+    if (sounds.ok) {
+        panel.checkbox("Audio", audioOn);
+        panel.slider("Volume", audioVol, 0.f, 1.f, 0.01f);
+    } else {
+        panel.label("Audio unavailable.").addClass("muted");
+    }
+    panel.separator();
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();
@@ -219,7 +218,6 @@ int main() {
         OrbitMouse(float& y, float& p, float& d, bool& dr, Vector2& lp)
             : yaw(y), pitch(p), dist(d), dragging(dr), lastPos(lp) {}
         void onMouseDown(int button, const Vector2& pos) override {
-            if (ImGui::GetIO().WantCaptureMouse) return;
             if (button == 0) {
                 dragging = true;
                 lastPos = pos;
@@ -236,7 +234,6 @@ int main() {
             pitch = std::clamp(pitch + d.y * 0.01f, 0.05f, 1.4f);
         }
         void onMouseWheel(const Vector2& delta) override {
-            if (ImGui::GetIO().WantCaptureMouse) return;
             dist = std::clamp(dist - delta.y, 3.f, 40.f);
         }
     } orbitMouse(orbitYaw, orbitPitch, orbitDist, orbiting, lastMousePos);
@@ -406,6 +403,6 @@ int main() {
             renderer->setViewport(0, 0, canvasSize.width(), canvasSize.height());
         }
 
-        ui.render();
+        ui.render(*renderer);
     });
 }

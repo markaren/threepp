@@ -1,6 +1,6 @@
 // Procedural tree generator demo.
 //
-// One tree, or a wood of them, with a live ImGui panel that grows it again when
+// One tree, or a wood of them, with a live panel that grows it again when
 // parameters change. Five species presets (oak, spruce, birch, willow, pine)
 // plus full manual control. The tree is drawn at four levels of detail by
 // distance (TreeLod.hpp); the panel can hold one.
@@ -13,7 +13,6 @@
 
 #include "renderer_factory.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/extras/vegetation/TreeGenerator.hpp"
 #include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/extras/vegetation/TreeTextures.hpp"
@@ -21,6 +20,7 @@
 #include "threepp/loaders/RGBELoader.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -55,7 +55,7 @@ int main(int argc, char** argv) {
     float envIntArg = -1.f;// <0 → leave leaf envMapIntensity at its default
     // Canopy-outline knobs, overridable for the same reason --ao is: a scene
     // (vulkan_fjord) overrides them per species, so reproducing what the SCENE
-    // draws needs them on the command line, not just on the ImGui panel.
+    // draws needs them on the command line, not just on the panel.
     float clumpArg = -1.f;  // <0 → keep the preset's leafClumping
     float densityArg = -1.f;// <0 → keep the preset's leafDensity
     // --stats: build the skeleton, print its shape, exit. A canopy defect that
@@ -297,163 +297,186 @@ int main(int argc, char** argv) {
 
     // ── State ────────────────────────────────────────────────────────────
     bool regenRequested = false;
-    int crownShapeIdx = static_cast<int>(params.crownShape);
-    int leafStyleIdx = static_cast<int>(params.leafStyle);
+    bool editing = false;// a drag, a text typed, a key held: the tree grows again after it
 
-    auto markCustom = [&](bool changed) {
-        if (changed) {
-            preset = kTreePresetCount;
-            regenRequested = true;
-        }
+    auto markCustom = [&] {
+        preset = kTreePresetCount;
+        regenRequested = true;
     };
 
-    // ── ImGui ────────────────────────────────────────────────────────────
+    // ── Panel ────────────────────────────────────────────────────────────
     // Generic renderer settings (tone map, shadows, ...) come from the shared
     // panel; the tree parameters are the app-specific widgets below.
-    std::unique_ptr<RendererSettingsUi> ui;
-    if (!capturing) ui = std::make_unique<RendererSettingsUi>(canvas, *renderer, [&] {
+    ui::Document ui(canvas);
+    if (!capturing) {
+        auto& panel = ui.add<ui::Panel>("Tree Configurator");
+        panel.onEdit([&] { editing = true; }, [&] { editing = false; });
+        // A row with a select that goes through functions.
+        const auto choice = [](ui::Fields& into, const std::string& name, std::vector<std::string> options, ui::Binding<int> value) -> ui::Select& {
+            auto control = std::make_shared<ui::Select>(std::move(options));
+            control->bind(std::move(value));
+            into.row(name, control);
+            return *control;
+        };
+        // An enum of the parameters, as the index of a select.
+        const auto index = []<class E>(E& e) {
+            return ui::Binding<int>{[&e] { return static_cast<int>(e); }, [&e](const int& i) { e = static_cast<E>(i); }};
+        };
+        const auto color = [](std::array<float, 3>& c) {
+            return ui::Binding<Color>{[&c] { return Color(c[0], c[1], c[2]); }, [&c](const Color& v) { c = {v.r, v.g, v.b}; }};
+        };
+
         for (size_t i = 0; i < levels.size(); ++i) {
-            ImGui::Text("level %zu: %zu triangles, from %.0f m", i, levels[i].triangles(), levels[i].distance);
+            panel.body().add<ui::Label>([&, i] {
+                if (i >= levels.size()) return std::string();
+                return "level " + std::to_string(i) + ": " + std::to_string(levels[i].triangles()) + " triangles, from " +
+                       ui::format(levels[i].distance, 0) + " m";
+            });
         }
-        ImGui::SliderInt("Hold level", &heldLevel, -1, 3, heldLevel < 0 ? "by distance" : "%d");
-        ImGui::Separator();
+        panel.slider("Hold level", heldLevel, -1, 3).setFormat([](double level) { return level < 0.0 ? std::string("by distance") : ui::format(level, 0); });
+        panel.separator();
 
         // Preset.
-        if (ImGui::Combo("Preset", &preset, "Oak\0Spruce\0Birch\0Willow\0Pine\0Custom\0")) {
+        panel.select("Preset", preset, {"Oak", "Spruce", "Birch", "Willow", "Pine", "Custom"}).onChange([&](int) {
             if (preset < kTreePresetCount) {
                 species = preset;
                 scanned = !painted;
                 applyPreset(preset, params);
-                crownShapeIdx = static_cast<int>(params.crownShape);
-                leafStyleIdx = static_cast<int>(params.leafStyle);
                 regenRequested = true;
             }
-        }
+        });
 
         // Seed.
         {
-            int seedI = static_cast<int>(params.seed);
-            if (ImGui::InputInt("Seed", &seedI)) {
-                params.seed = static_cast<unsigned int>(std::max(seedI, 0));
-                regenRequested = true;
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Randomize")) {
+            auto seedRow = std::make_shared<ui::Element>();
+            seedRow->setStyle("display: flex; align-items: center; gap: 8px");
+            auto& seedField = seedRow->add<ui::NumberField>(params.seed, 1.0, 0);
+            seedField.setStyle("flex: 1");
+            seedField.setRange(0, std::numeric_limits<unsigned int>::max());
+            seedField.bind(ui::Binding<double>{[&] { return static_cast<double>(params.seed); },
+                                               [&](const double& v) { params.seed = static_cast<unsigned int>(std::max(v, 0.0)); }});
+            seedField.onChange([&](double) { regenRequested = true; });
+            seedRow->add<ui::Button>("Randomize", [&] {
                 params.seed = std::random_device{}();
                 regenRequested = true;
-            }
+            });
+            panel.row("Seed", seedRow);
         }
 
-        ImGui::SeparatorText("Trunk");
-        markCustom(ImGui::SliderFloat("Trunk height", &params.trunkHeight, 0.5f, 12.f, "%.1f"));
-        markCustom(ImGui::SliderFloat("Trunk radius", &params.trunkRadius, 0.02f, 0.5f, "%.3f"));
+        auto& trunk = panel.section("Trunk");
+        trunk.onChange(markCustom);
+        trunk.slider("Trunk height", params.trunkHeight, 0.5f, 12.f);
+        trunk.slider("Trunk radius", params.trunkRadius, 0.02f, 0.5f);
 
-        ImGui::SeparatorText("Crown");
-        if (ImGui::Combo("Shape", &crownShapeIdx, "Sphere\0Ellipsoid\0Cone\0Hemisphere\0Cylinder\0Ovoid\0")) {
-            params.crownShape = static_cast<CrownShape>(crownShapeIdx);
-            preset = kTreePresetCount;
-            regenRequested = true;
-        }
-        markCustom(ImGui::SliderFloat("Radius X", &params.crownRadiusX, 0.5f, 10.f, "%.1f"));
-        markCustom(ImGui::SliderFloat("Radius Z", &params.crownRadiusZ, 0.5f, 10.f, "%.1f"));
-        markCustom(ImGui::SliderFloat("Height", &params.crownHeight, 1.f, 15.f, "%.1f"));
-        markCustom(ImGui::SliderInt("Clumps", &params.crownClumps, 0, 100));
-        markCustom(ImGui::SliderFloat("Clump height", &params.clumpHeight, 0.2f, 1.2f, "%.2f"));
+        auto& crown = panel.section("Crown");
+        crown.onChange(markCustom);
+        choice(crown, "Shape", {"Sphere", "Ellipsoid", "Cone", "Hemisphere", "Cylinder", "Ovoid"}, index(params.crownShape));
+        crown.slider("Radius X", params.crownRadiusX, 0.5f, 10.f);
+        crown.slider("Radius Z", params.crownRadiusZ, 0.5f, 10.f);
+        crown.slider("Height", params.crownHeight, 1.f, 15.f);
+        crown.slider("Clumps", params.crownClumps, 0, 100);
+        crown.slider("Clump height", params.clumpHeight, 0.2f, 1.2f);
 
-        ImGui::SeparatorText("Limbs");
-        markCustom(ImGui::SliderFloat("Leader", &params.leaderFraction, 0.f, 1.f, "%.2f"));
-        markCustom(ImGui::SliderFloat("Limb spacing", &params.limbSpacing, 0.15f, 1.5f, "%.2f"));
-        markCustom(ImGui::SliderFloat("Limb pitch", &params.limbPitch, -0.3f, 1.4f, "%.2f"));
-        markCustom(ImGui::SliderFloat("Limb rise", &params.limbRise, -0.5f, 1.5f, "%.2f"));
-        markCustom(ImGui::SliderFloat("Limb sag", &params.limbSag, -0.1f, 0.3f, "%.3f"));
-        markCustom(ImGui::SliderInt("Dead limbs", &params.deadLimbs, 0, 30));
+        auto& limbs = panel.section("Limbs");
+        limbs.onChange(markCustom);
+        limbs.slider("Leader", params.leaderFraction, 0.f, 1.f);
+        limbs.slider("Limb spacing", params.limbSpacing, 0.15f, 1.5f);
+        limbs.slider("Limb pitch", params.limbPitch, -0.3f, 1.4f);
+        limbs.slider("Limb rise", params.limbRise, -0.5f, 1.5f);
+        limbs.slider("Limb sag", params.limbSag, -0.1f, 0.3f);
+        limbs.slider("Dead limbs", params.deadLimbs, 0, 30);
 
-        ImGui::SeparatorText("Colonisation");
-        markCustom(ImGui::SliderInt("Attractors", &params.attractorCount, 100, 10000));
-        markCustom(ImGui::SliderFloat("Influence dist", &params.influenceDistance, 1.f, 10.f, "%.1f"));
-        markCustom(ImGui::SliderFloat("Kill dist", &params.killDistance, 0.15f, 3.f, "%.2f"));
-        markCustom(ImGui::SliderFloat("Segment length", &params.segmentLength, 0.1f, 1.5f, "%.2f"));
-        markCustom(ImGui::SliderInt("Max iterations", &params.maxIterations, 50, 500));
-        markCustom(ImGui::SliderFloat("Randomness", &params.randomness, 0.f, 0.3f, "%.3f"));
-        markCustom(ImGui::SliderFloat("Tropism", &params.tropism, -0.2f, 0.1f, "%.3f"));
+        auto& colonisation = panel.section("Colonisation");
+        colonisation.onChange(markCustom);
+        colonisation.slider("Attractors", params.attractorCount, 100, 10000);
+        colonisation.slider("Influence dist", params.influenceDistance, 1.f, 10.f);
+        colonisation.slider("Kill dist", params.killDistance, 0.15f, 3.f);
+        colonisation.slider("Segment length", params.segmentLength, 0.1f, 1.5f);
+        colonisation.slider("Max iterations", params.maxIterations, 50, 500);
+        colonisation.slider("Randomness", params.randomness, 0.f, 0.3f);
+        colonisation.slider("Tropism", params.tropism, -0.2f, 0.1f);
 
-        ImGui::SeparatorText("Branch geometry");
-        markCustom(ImGui::SliderFloat("Radius exp", &params.radiusExponent, 1.5f, 4.f, "%.1f"));
-        markCustom(ImGui::SliderFloat("Min branch r", &params.minBranchRadius, 0.001f, 0.02f, "%.4f"));
-        markCustom(ImGui::SliderInt("Radial segs", &params.radialSegments, 3, 12));
+        auto& geometry = panel.section("Branch geometry");
+        geometry.onChange(markCustom);
+        geometry.slider("Radius exp", params.radiusExponent, 1.5f, 4.f);
+        geometry.slider("Min branch r", params.minBranchRadius, 0.001f, 0.02f);
+        geometry.slider("Radial segs", params.radialSegments, 3, 12);
 
-        ImGui::SeparatorText("Trunk & bark variation");
-        markCustom(ImGui::SliderFloat("Lean", &params.trunkLean, 0.f, 0.25f, "%.3f"));
-        markCustom(ImGui::SliderFloat("Bend", &params.trunkBend, 0.f, 3.f, "%.2f"));
-        markCustom(ImGui::SliderFloat("Twist", &params.trunkTwist, -1.5f, 1.5f, "%.2f"));
-        markCustom(ImGui::SliderFloat("Bark bump", &params.barkBumpAmp, 0.f, 0.3f, "%.3f"));
-        markCustom(ImGui::SliderInt("Bark lobes", &params.barkBumpLobes, 2, 12));
-        markCustom(ImGui::SliderFloat("Root flare", &params.rootFlareAsym, 0.f, 1.f, "%.2f"));
+        auto& variation = panel.section("Trunk & bark variation");
+        variation.onChange(markCustom);
+        variation.slider("Lean", params.trunkLean, 0.f, 0.25f);
+        variation.slider("Bend", params.trunkBend, 0.f, 3.f);
+        variation.slider("Twist", params.trunkTwist, -1.5f, 1.5f);
+        variation.slider("Bark bump", params.barkBumpAmp, 0.f, 0.3f);
+        variation.slider("Bark lobes", params.barkBumpLobes, 2, 12);
+        variation.slider("Root flare", params.rootFlareAsym, 0.f, 1.f);
 
-        ImGui::SeparatorText("Conifer (whorl mode)");
-        {
-            int modeIdx = static_cast<int>(params.branchingMode);
-            if (ImGui::Combo("Branching", &modeIdx, "Colonise\0Whorl\0")) {
-                params.branchingMode = static_cast<BranchingMode>(modeIdx);
-                preset = kTreePresetCount;
-                regenRequested = true;
-            }
-        }
-        markCustom(ImGui::SliderFloat("Whorl spacing", &params.whorlSpacing, 0.3f, 1.5f, "%.2f"));
-        markCustom(ImGui::SliderInt("Branches/whorl", &params.branchesPerWhorl, 2, 10));
-        markCustom(ImGui::SliderFloat("Whorl jitter", &params.whorlJitter, 0.f, 1.f, "%.2f"));
-        markCustom(ImGui::SliderFloat("Branch droop", &params.branchDroop, 0.f, 1.f, "%.2f"));
-        markCustom(ImGui::SliderFloat("Tip upturn", &params.branchTipUpturn, 0.f, 1.f, "%.2f"));
-        markCustom(ImGui::SliderFloat("Crown profile", &params.crownProfileExponent, 0.5f, 3.f, "%.2f"));
-        markCustom(ImGui::SliderFloat("Side twigs", &params.sideTwigDensity, 0.f, 1.f, "%.2f"));
-        markCustom(ImGui::SliderFloat("Bare inner", &params.bareInner, 0.f, 0.9f, "%.2f"));
+        auto& conifer = panel.section("Conifer (whorl mode)");
+        conifer.onChange(markCustom);
+        choice(conifer, "Branching", {"Colonise", "Whorl"}, index(params.branchingMode));
+        conifer.slider("Whorl spacing", params.whorlSpacing, 0.3f, 1.5f);
+        conifer.slider("Branches/whorl", params.branchesPerWhorl, 2, 10);
+        conifer.slider("Whorl jitter", params.whorlJitter, 0.f, 1.f);
+        conifer.slider("Branch droop", params.branchDroop, 0.f, 1.f);
+        conifer.slider("Tip upturn", params.branchTipUpturn, 0.f, 1.f);
+        conifer.slider("Crown profile", params.crownProfileExponent, 0.5f, 3.f);
+        conifer.slider("Side twigs", params.sideTwigDensity, 0.f, 1.f);
+        conifer.slider("Bare inner", params.bareInner, 0.f, 0.9f);
 
-        ImGui::SeparatorText("Leaves");
-        if (ImGui::Combo("Leaf style", &leafStyleIdx, "Quad\0Cluster\0CrossQuad\0Blob\0Frond\0Blade\0Tuft\0Needle\0")) {
-            params.leafStyle = static_cast<LeafStyle>(leafStyleIdx);
-            preset = kTreePresetCount;
-            scanned = false;// a scan is laid out for its species' own style
-            regenRequested = true;
-        }
-        markCustom(ImGui::SliderFloat("Leaf size", &params.leafSize, 0.02f, 1.0f, "%.3f"));
-        markCustom(ImGui::SliderFloat("Leaf density", &params.leafDensity, 0.f, 1.f, "%.2f"));
-        markCustom(ImGui::SliderFloat("Clumping", &params.leafClumping, 0.f, 0.9f, "%.2f"));
-        markCustom(ImGui::SliderInt("Per cluster", &params.leavesPerCluster, 1, 24));
-        markCustom(ImGui::SliderFloat("Leaf spread", &params.leafSpread, 0.f, 1.f, "%.2f"));
+        auto& leaves = panel.section("Leaves");
+        choice(leaves, "Leaf style", {"Quad", "Cluster", "CrossQuad", "Blob", "Frond", "Blade", "Tuft", "Needle"}, index(params.leafStyle))
+                .onChange([&](int) {
+                    preset = kTreePresetCount;
+                    scanned = false;// a scan is laid out for its species' own style
+                    regenRequested = true;
+                });
+        auto& leafRows = leaves.body().add<ui::Fields>("div");
+        leafRows.setStyle("gap: 6px");
+        leafRows.onChange(markCustom);
+        leafRows.slider("Leaf size", params.leafSize, 0.02f, 1.0f);
+        leafRows.slider("Leaf density", params.leafDensity, 0.f, 1.f);
+        leafRows.slider("Clumping", params.leafClumping, 0.f, 0.9f);
+        leafRows.slider("Per cluster", params.leavesPerCluster, 1, 24);
+        leafRows.slider("Leaf spread", params.leafSpread, 0.f, 1.f);
 
         // Light through the leaf (live, no regen). Vulkan only.
-        translucency = levels[0].foliageMaterial->translucency;
-        if (ImGui::SliderFloat("Translucency", &translucency, 0.f, 1.f, "%.2f")) {
-            for (auto& l : levels) l.foliageMaterial->translucency = translucency;
-        }
+        leaves.slider("Translucency", ui::Binding<float>{[&] { return levels[0].foliageMaterial->translucency; },
+                                                         [&](const float& v) {
+                                                             translucency = v;
+                                                             for (auto& l : levels) l.foliageMaterial->translucency = translucency;
+                                                         }},
+                      0.f, 1.f);
 
         // A scan has its own colours; these are for what is drawn in code.
-        ImGui::SeparatorText("Colors");
-        if (ImGui::Checkbox("Scanned bark and leaves", &scanned)) {
+        auto& colors = panel.section("Colors");
+        colors.body().add<ui::Checkbox>("Scanned bark and leaves").bind(scanned).onChange([&](bool) {
             if (scanned) {
                 TreeParams own;
                 applyPreset(species, own);
                 params.leafStyle = own.leafStyle;
-                leafStyleIdx = static_cast<int>(own.leafStyle);
             }
             regenRequested = true;
-        }
-        for (auto& [label, color] : {std::pair{"Bark", &params.barkColor}, std::pair{"Leaf", &params.leafColor}}) {
-            if (ImGui::ColorEdit3(label, color->data())) {
+        });
+        for (auto [label, c] : {std::pair{"Bark", &params.barkColor}, std::pair{"Leaf", &params.leafColor}}) {
+            auto control = std::make_shared<ui::ColorField>();
+            control->bind(color(*c));
+            control->onChange([&](const Color&) {
                 preset = kTreePresetCount;
                 scanned = false;
                 regenRequested = true;
-            }
+            });
+            colors.row(label, control);
         }
 
-        if (ImGui::Button("Generate", ImVec2(-1, 0))) regenRequested = true;
-    }, "Tree Configurator");
+        panel.button("Generate", [&] { regenRequested = true; });
+        panel.body().add<ui::RendererSettings>(*renderer);
+    }
 
     // ── Render loop ──────────────────────────────────────────────────────
     canvas.animate([&] {
         controls.update();
 
-        if (regenRequested && !ImGui::IsAnyItemActive()) {
+        if (regenRequested && !editing) {
             regenerate();
             regenRequested = false;
         }
@@ -461,7 +484,9 @@ int main(int argc, char** argv) {
         holdLevel();
         renderer->render(scene, camera);
         if (!capturing) {
-            ui->render();
+            // What the slider shows is what a tree grown again keeps.
+            translucency = levels[0].foliageMaterial->translucency;
+            ui.render(*renderer);
         } else if (++shotFrame >= shotFrames) {
             const std::filesystem::path out{shotPath};
             renderer->writeFramebuffer(out);

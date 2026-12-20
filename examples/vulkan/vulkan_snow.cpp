@@ -53,7 +53,6 @@
 
 #include "capture_util.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/geometries/CylinderGeometry.hpp"
 #include "threepp/geometries/IcosahedronGeometry.hpp"
 #include "threepp/geometries/OctahedronGeometry.hpp"
@@ -62,6 +61,7 @@
 #include "threepp/objects/ParticleField.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 #include "uniform_environment.hpp"
 
 #include <algorithm>
@@ -757,19 +757,20 @@ int main(int argc, char** argv) {
 
     bool falling = true;
     std::unique_ptr<OrbitControls> controls;
-    std::unique_ptr<RendererSettingsUi> ui;
+    std::unique_ptr<ui::Document> ui;
     std::unique_ptr<KeyAdapter> keys;
     if (shotPath.empty() && !bench && !benchLod && !benchRest && !benchBake &&
         !mvProbe && seqDir.empty()) {
         controls = std::make_unique<OrbitControls>(camera, canvas);
         controls->target.copy(target);
         controls->update();
-        ui = std::make_unique<RendererSettingsUi>(canvas, renderer, [&] {
-            ImGui::TextWrapped("One ParticleField, Ownership::Renderer: %u particles "
-                               "written on the device by particle_emit.comp from a "
-                               "closed-form trajectory. Per-frame CPU cost: two floats. "
-                               "SPACE stops it.", unsigned(count));
-        });
+        ui = std::make_unique<ui::Document>(canvas);
+        auto& panel = ui->add<ui::Panel>("Renderer");
+        panel.label("One ParticleField, Ownership::Renderer: " + std::to_string(unsigned(count)) + " particles "
+                    "written on the device by particle_emit.comp from a "
+                    "closed-form trajectory. Per-frame CPU cost: two floats. "
+                    "SPACE stops it.");
+        panel.body().add<ui::RendererSettings>(renderer);
         keys = std::make_unique<KeyAdapter>(KeyAdapter::Mode::KEY_PRESSED, [&](KeyEvent evt) {
             if (evt.key == Key::SPACE) {
                 falling = !falling;
@@ -1147,7 +1148,7 @@ int main(int argc, char** argv) {
         snow->setEmitterTime(t, dt);
         trackCamera();
         renderer.render(scene, camera);
-        if (ui) ui->render();
+        if (ui) ui->render(renderer);
     });
     return 0;
 }

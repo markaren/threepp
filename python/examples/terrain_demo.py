@@ -3,7 +3,7 @@ Procedural terrain generator — Python demo.
 
 Generates a heightfield via multifractal noise (fBm / Ridged / Hybrid)
 with optional hydraulic + thermal erosion, and bakes a slope/altitude
-splat texture (grass / scree / rock / snow). An ImGui panel exposes
+splat texture (grass / scree / rock / snow). A threepp.ui panel exposes
 four species presets and the key generation knobs.
 
     python terrain_demo.py
@@ -19,8 +19,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..', '..', 'python')
 import threepp as tp
 
 PRESET_NAMES = ["Alpine", "Rolling Hills", "Desert Mesa", "Volcanic"]
-NOISE_NAMES  = ["fBm", "Ridged", "Hybrid"]
-EROSION_NAMES = ["None", "Hydraulic", "Thermal", "Both"]
+NOISE_TYPES   = sorted(tp.NoiseType.__members__.values(), key=int)
+EROSION_TYPES = sorted(tp.ErosionType.__members__.values(), key=int)
+NOISE_NAMES   = [t.name for t in NOISE_TYPES]
+EROSION_NAMES = ["None" if t.name == "Off" else t.name for t in EROSION_TYPES]
 
 
 def main():
@@ -57,7 +59,7 @@ def main():
     controls.min_distance = 50
     controls.max_distance = 5000
 
-    ui = tp.ImguiContext(canvas, renderer) if (tp.HAS_IMGUI and not headless) else None
+    ui = tp.ui.Document(canvas) if not headless else None
 
     # ── terrain state ────────────────────────────────────────────────────────
     gen = tp.TerrainGenerator(1337)
@@ -135,89 +137,71 @@ def main():
             camera.aspect = w / max(h, 1); camera.update_projection_matrix(); renderer.set_size(w, h)
         canvas.on_window_resize(on_resize)
 
-    # ── ImGui ────────────────────────────────────────────────────────────────
-    imgui = tp.imgui  # widget functions must be called inside ui.render(callback)
+    # ── Panel ────────────────────────────────────────────────────────────────
+    class Choices:
+        """The two enums of params as the index of their name, for the selects."""
 
-    def draw_ui():
-        nonlocal params
+        @property
+        def noise(self):
+            return int(params.noise_type)
 
-        imgui.set_next_window_size(310, 620)
-        imgui.set_next_window_pos(10, 10)
-        imgui.begin("Terrain")
+        @noise.setter
+        def noise(self, i):
+            params.noise_type = NOISE_TYPES[i]
 
-        # Preset buttons
-        imgui.text("Preset")
-        imgui.separator()
-        for i, name in enumerate(PRESET_NAMES):
-            if imgui.button(name):
-                tp.apply_terrain_preset(i, params)
-                params.resolution  = 512
-                params.ao_strength = 1.0
-                trigger_rebuild()
-            if i < len(PRESET_NAMES) - 1:
-                imgui.same_line()
-        imgui.spacing()
+        @property
+        def erosion(self):
+            return int(params.erosion)
 
-        # Noise
-        imgui.text("Noise")
-        imgui.separator()
-        noise_idx = int(params.noise_type)
-        ch, noise_idx = imgui.combo("Type", noise_idx, NOISE_NAMES)
-        if ch:
-            params.noise_type = [tp.NoiseType.fBm, tp.NoiseType.Ridged, tp.NoiseType.Hybrid][noise_idx]
-        ch, v = imgui.slider_float("Amplitude (m)", params.amplitude, 50, 800)
-        if ch: params.amplitude = v
-        ch, v = imgui.slider_float("Feature scale", params.feature_scale, 100, 1000)
-        if ch: params.feature_scale = v
-        ch, v = imgui.slider_int("Octaves", params.octaves, 1, 10)
-        if ch: params.octaves = v
-        ch, v = imgui.slider_float("Warp", params.warp, 0, 1)
-        if ch: params.warp = v
-        ch, v = imgui.slider_float("Ridge sharp.", params.ridge_sharpness, 0, 1)
-        if ch: params.ridge_sharpness = v
-        ch, v = imgui.slider_float("Height exp.", params.height_exponent, 0.5, 2.5)
-        if ch: params.height_exponent = v
-        ch, v = imgui.slider_int("Terraces", params.terraces, 0, 20)
-        if ch: params.terraces = v
-        imgui.spacing()
+        @erosion.setter
+        def erosion(self, i):
+            params.erosion = EROSION_TYPES[i]
 
-        # Erosion
-        imgui.text("Erosion")
-        imgui.separator()
-        er_idx = int(params.erosion)
-        ch, er_idx = imgui.combo("Mode", er_idx, EROSION_NAMES)
-        if ch:
-            params.erosion = [tp.ErosionType.Off, tp.ErosionType.Hydraulic,
-                              tp.ErosionType.Thermal, tp.ErosionType.Both][er_idx]
-        ch, v = imgui.slider_float("River strength", params.river_strength, 0.0, 3.0)
-        if ch: params.river_strength = v
-        ch, v = imgui.slider_int("Age", params.erosion_age, 0, 400)
-        if ch: params.erosion_age = v
-        ch, v = imgui.slider_float("Talus angle", params.talus_angle, 15, 55)
-        if ch: params.talus_angle = v
-        ch, v = imgui.slider_float("Cliffs", params.cliff_amount, 0, 1)
-        if ch: params.cliff_amount = v
-        imgui.spacing()
+    def choose_preset(i):
+        tp.apply_terrain_preset(i, params)
+        params.resolution  = 512
+        params.ao_strength = 1.0
+        trigger_rebuild()
 
-        # Texturing
-        imgui.text("Texturing")
-        imgui.separator()
-        ch, v = imgui.slider_float("Snow line", params.snow_line, 0, 2.0)
-        if ch: params.snow_line = v
-        ch, v = imgui.slider_float("Forest line", params.forest_line, 0, 1.2)
-        if ch: params.forest_line = v
-        ch, v = imgui.slider_float("Turf slope", params.turf_slope, 10, 60)
-        if ch: params.turf_slope = v
-        imgui.spacing()
-
-        # Generate button
-        lbl = "Generating..." if rebuilding[0] else "Generate"
-        if imgui.button(lbl) and not rebuilding[0]:
+    def generate():
+        if not rebuilding[0]:
             trigger_rebuild()
-        if status[0]:
-            imgui.text(status[0])
 
-        imgui.end()
+    if ui:
+        choices = Choices()
+        panel = ui.add(tp.ui.Panel("Terrain"))
+        panel.set_style("left: 10px; top: 10px; width: 310px")
+
+        preset = panel.section("Preset")
+        buttons = preset.body.add(tp.ui.Element())
+        buttons.set_style("display: flex; flex-wrap: wrap; gap: 6px")
+        for i, name in enumerate(PRESET_NAMES):
+            buttons.add(tp.ui.Button(name, lambda i=i: choose_preset(i)))
+
+        noise = panel.section("Noise")
+        noise.select("Type", choices, "noise", NOISE_NAMES)
+        noise.slider("Amplitude (m)", params, "amplitude", 50, 800)
+        noise.slider("Feature scale", params, "feature_scale", 100, 1000)
+        noise.slider("Octaves", params, "octaves", 1, 10, 1)
+        noise.slider("Warp", params, "warp", 0, 1)
+        noise.slider("Ridge sharp.", params, "ridge_sharpness", 0, 1)
+        noise.slider("Height exp.", params, "height_exponent", 0.5, 2.5)
+        noise.slider("Terraces", params, "terraces", 0, 20, 1)
+
+        erosion = panel.section("Erosion")
+        erosion.select("Mode", choices, "erosion", EROSION_NAMES)
+        erosion.slider("River strength", params, "river_strength", 0.0, 3.0)
+        erosion.slider("Age", params, "erosion_age", 0, 400, 1)
+        erosion.slider("Talus angle", params, "talus_angle", 15, 55)
+        erosion.slider("Cliffs", params, "cliff_amount", 0, 1)
+
+        texturing = panel.section("Texturing")
+        texturing.slider("Snow line", params, "snow_line", 0, 2.0)
+        texturing.slider("Forest line", params, "forest_line", 0, 1.2)
+        texturing.slider("Turf slope", params, "turf_slope", 10, 60)
+
+        generate_button = panel.button("Generate", generate)
+        status_label = panel.body.add(tp.ui.Label(lambda: status[0]))
 
     # ── render loop ──────────────────────────────────────────────────────────
     trigger_rebuild()   # first build
@@ -227,8 +211,9 @@ def main():
         controls.update()
         renderer.render(scene, camera)
         if ui:
-            controls.enabled = not ui.want_capture_mouse
-            ui.render(draw_ui)
+            generate_button.text = "Generating..." if rebuilding[0] else "Generate"
+            status_label.visible = bool(status[0])
+            ui.render(renderer)
 
         if args.shot and terrain_mesh[0] is not None and not rebuilding[0]:
             renderer.save_frame(args.shot)

@@ -4,14 +4,19 @@
 // mesh NEE path. AmbientLight contributes a uniform diffuse fill that the
 // user can toggle to see the shadow falloff with no fill.
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/geometries/TorusGeometry.hpp"
 #include "threepp/lights/AmbientLight.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/lights/PointLight.hpp"
 #include "threepp/lights/RectAreaLight.hpp"
 #include "threepp/lights/SpotLight.hpp"
+#include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
+
+#include <functional>
+#include <memory>
+#include <string>
 
 using namespace threepp;
 
@@ -166,7 +171,7 @@ int main() {
     controls.target.set(0.f, 1.f, 0.f);
     controls.update();
 
-    // ── ImGui ───────────────────────────────────────────────────────────────
+    // ── UI ──────────────────────────────────────────────────────────────────
     bool dirOn = true, pointOn = true, spotOn = true, rectOn = true, neonOn = true;
     float dirIntensity = dirLight->intensity;
     float pointIntensity = pointLight->intensity;
@@ -187,72 +192,81 @@ int main() {
     spotLight->radius = localRadius;
 
     // Generic renderer settings (sun softness, ReSTIR, ...) come from the
-    // shared panel; the per-light widgets live in the extra lambda.
-    RendererSettingsUi ui(canvas, renderer, [&] {
-        ImGui::TextWrapped("Five sections, each lit by a different light type:"
-                           " directional, point, spot, rect-area, emissive mesh.");
-        ImGui::Separator();
+    // shared panel below the per-light widgets.
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Vulkan Deferred - Lights");
+    panel.label("Five sections, each lit by a different light type:"
+                " directional, point, spot, rect-area, emissive mesh.");
+    panel.separator();
 
-        if (ImGui::Checkbox("Directional (sun)", &dirOn))
-            dirLight->intensity = dirOn ? dirIntensity : 0.f;
-        ImGui::SameLine();
-        if (ImGui::SliderFloat("##diI", &dirIntensity, 0.f, 8.f, "%.1f") && dirOn)
-            dirLight->intensity = dirIntensity;
+    // A light's switch, with its intensity on the same row.
+    const auto light = [&](const std::string& name, bool& on, float& intensity, float max,
+                           std::function<void(bool)> toggled, std::function<void(float)> changed) {
+        auto slider = std::make_shared<ui::Slider>(0.f, max, intensity);
+        slider->bind(intensity);
+        slider->onChange(std::move(changed));
+        auto& row = panel.row("", slider);
+        auto toggle = std::make_shared<ui::Checkbox>(name, on);
+        toggle->bind(on);
+        toggle->onChange(std::move(toggled));
+        toggle->addClass("ui-name");
+        row.insert(0, toggle);
+    };
 
-        if (ImGui::Checkbox("Point", &pointOn))
-            pointLight->intensity = pointOn ? pointIntensity : 0.f;
-        ImGui::SameLine();
-        if (ImGui::SliderFloat("##plI", &pointIntensity, 0.f, 60.f, "%.1f") && pointOn)
-            pointLight->intensity = pointIntensity;
+    light("Directional (sun)", dirOn, dirIntensity, 8.f,
+          [&](bool) { dirLight->intensity = dirOn ? dirIntensity : 0.f; },
+          [&](float) { if (dirOn) dirLight->intensity = dirIntensity; });
 
-        if (ImGui::Checkbox("Spot", &spotOn))
-            spotLight->intensity = spotOn ? spotIntensity : 0.f;
-        ImGui::SameLine();
-        if (ImGui::SliderFloat("##slI", &spotIntensity, 0.f, 80.f, "%.1f") && spotOn)
-            spotLight->intensity = spotIntensity;
+    light("Point", pointOn, pointIntensity, 60.f,
+          [&](bool) { pointLight->intensity = pointOn ? pointIntensity : 0.f; },
+          [&](float) { if (pointOn) pointLight->intensity = pointIntensity; });
 
-        if (ImGui::Checkbox("Rect area", &rectOn)) {
-            rectLight->intensity = rectOn ? rectIntensity : 0.f;
-            rectPanel->visible = rectOn;// hide emissive panel so NEE can't sample it
-        }
-        ImGui::SameLine();
-        if (ImGui::SliderFloat("##rlI", &rectIntensity, 0.f, 30.f, "%.1f") && rectOn)
-            rectLight->intensity = rectIntensity;
+    light("Spot", spotOn, spotIntensity, 80.f,
+          [&](bool) { spotLight->intensity = spotOn ? spotIntensity : 0.f; },
+          [&](float) { if (spotOn) spotLight->intensity = spotIntensity; });
 
-        // Emissive torus is the only light here — toggling intensity to 0 alone
-        // doesn't bump the material version, so the GPU MaterialDesc keeps the
-        // old emissive and the torus still glows. Hide the mesh instead.
-        if (ImGui::Checkbox("Emissive mesh", &neonOn))
-            neon->visible = neonOn;
-        ImGui::SameLine();
-        if (ImGui::SliderFloat("##neI", &neonIntensity, 0.f, 60.f, "%.1f") && neonOn) {
-            neonMat->emissiveIntensity = neonIntensity;
-            neonMat->needsUpdate();// version bump so the renderer picks up the new value
-        }
+    light("Rect area", rectOn, rectIntensity, 30.f,
+          [&](bool) {
+              rectLight->intensity = rectOn ? rectIntensity : 0.f;
+              rectPanel->visible = rectOn;// hide emissive panel so NEE can't sample it
+          },
+          [&](float) { if (rectOn) rectLight->intensity = rectIntensity; });
 
-        ImGui::Separator();
-        if (ImGui::SliderFloat("Ambient fill", &ambIntensity, 0.0f, 1.0f, "%.2f"))
-            ambient->intensity = ambIntensity;
+    // Emissive torus is the only light here — toggling intensity to 0 alone
+    // doesn't bump the material version, so the GPU MaterialDesc keeps the
+    // old emissive and the torus still glows. Hide the mesh instead.
+    light("Emissive mesh", neonOn, neonIntensity, 60.f,
+          [&](bool) { neon->visible = neonOn; },
+          [&](float) {
+              if (!neonOn) return;
+              neonMat->emissiveIntensity = neonIntensity;
+              neonMat->needsUpdate();// version bump so the renderer picks up the new value
+          });
 
-        ImGui::Separator();
-        ImGui::TextDisabled("Shadow softness");
-        // Point (section 2) + Spot (section 3): source radius in world units.
-        // 0 = hard, larger = wider penumbra. RectArea/emissive are already soft.
-        if (ImGui::SliderFloat("Point/Spot radius", &localRadius, 0.0f, 1.0f, "%.2f")) {
-            pointLight->radius = localRadius;
-            spotLight->radius = localRadius;
-        }
-        ImGui::SameLine();
-        ImGui::TextDisabled("(?)");
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Physical source size of the point/spot light.\n"
-                              "The shadow ray is disc-sampled toward it, so\n"
-                              "shadows keep a sharp contact and soften with\n"
-                              "distance. 0 = single hard shadow ray.");
+    panel.separator();
+    panel.slider("Ambient fill", ambIntensity, 0.0f, 1.0f).onChange([&](float) {
+        ambient->intensity = ambIntensity;
+    });
 
-        ImGui::Separator();
-        ImGui::TextDisabled("Drag = orbit, scroll = zoom");
-    }, "Vulkan Deferred - Lights");
+    panel.separator();
+    panel.label("Shadow softness").addClass("muted");
+    // Point (section 2) + Spot (section 3): source radius in world units.
+    // 0 = hard, larger = wider penumbra. RectArea/emissive are already soft.
+    auto radius = std::make_shared<ui::Slider>(0.0f, 1.0f, localRadius);
+    radius->bind(localRadius);
+    radius->onChange([&](float) {
+        pointLight->radius = localRadius;
+        spotLight->radius = localRadius;
+    });
+    panel.row("Point/Spot radius", radius)
+            .setTooltip("Physical source size of the point/spot light. "
+                        "The shadow ray is disc-sampled toward it, so "
+                        "shadows keep a sharp contact and soften with "
+                        "distance. 0 = single hard shadow ray.");
+
+    panel.separator();
+    panel.label("Drag = orbit, scroll = zoom").addClass("muted");
+    panel.body().add<ui::RendererSettings>(renderer);
 
     canvas.onWindowResize([&](const WindowSize& ns) {
         renderer.setSize(ns);
@@ -263,7 +277,7 @@ int main() {
     canvas.animate([&] {
         controls.update();
         renderer.render(scene, camera);
-        ui.render();
+        ui.render(renderer);
     });
 
     return 0;

@@ -188,7 +188,7 @@ canvas = tp.Canvas(f"threepp - the {TITLE}", width=W, height=H, vsync=False, hea
 renderer = tp.VulkanRenderer(canvas)
 renderer.tone_mapping = tp.ToneMapping.ACESFilmic
 renderer.tone_mapping_exposure = 0.72
-ui = tp.ImguiContext(canvas, renderer) if (tp.HAS_IMGUI and not HEADLESS) else None
+ui = tp.ui.Document(canvas) if not HEADLESS else None
 
 SUN_DIR = np.array([0.55, 0.42, -0.72])
 SUN_DIR /= np.linalg.norm(SUN_DIR)
@@ -356,8 +356,6 @@ def pressed(key):
 
 def handle_keys(dt):
     global cam_mode, hull_excl_on
-    if ui is not None and ui.want_capture_keyboard:
-        return
     if canvas.is_key_down("W"):
         drive.throttle_cmd = min(1.0, drive.throttle_cmd + 0.5 * dt)
     if canvas.is_key_down("S"):
@@ -396,26 +394,24 @@ def camera_tick():
     controls.update()
 
 
-def draw_ui():
-    r = readout()
-    tp.imgui.set_next_window_pos(10, 10)
-    tp.imgui.set_next_window_size(330, 0)
-    tp.imgui.begin(TITLE)
-    tp.imgui.text(f"{r['kn']:5.1f} kn   heading {r['heading']:5.1f} deg")
-    tp.imgui.text(f"trim {r['trim']:+5.2f}  roll {r['roll']:+5.1f}  draft {r['draft']:.3f} m")
-    tp.imgui.text(drive.status())
-    tp.imgui.separator()
-    ch, v = tp.imgui.slider_float("throttle", drive.throttle_cmd, drive.throttle_min, 1.0)
-    if ch:
-        drive.throttle_cmd = v
-    ch, v = tp.imgui.slider_float("wave scale", ocean.params.wave_scale, 0.0, 2.5)
-    if ch:
-        ocean.params.wave_scale = v
-    tp.imgui.separator()
+shown = {"kn": 0.0, "heading": 0.0, "trim": 0.0, "roll": 0.0, "draft": 0.0, "fps": 0.0}
+
+
+def build_panel():
+    """The panel's lines read `shown`, which the loop fills from readout() every frame."""
+    r = shown
+    panel = ui.add(tp.ui.Panel(TITLE))
+    panel.set_style("left: 10px; top: 10px; width: 330px")
+    panel.body.add(tp.ui.Label(lambda: f"{r['kn']:5.1f} kn   heading {r['heading']:5.1f} deg"))
+    panel.body.add(tp.ui.Label(lambda: f"trim {r['trim']:+5.2f}  roll {r['roll']:+5.1f}  draft {r['draft']:.3f} m"))
+    panel.body.add(tp.ui.Label(drive.status))
+    panel.separator()
+    panel.slider("throttle", drive, "throttle_cmd", drive.throttle_min, 1.0)
+    panel.slider("wave scale", ocean.params, "wave_scale", 0.0, 2.5)
+    panel.separator()
     for line in HELP:
-        tp.imgui.text(line)
-    tp.imgui.text(f"{tp.imgui.get_framerate():.0f} fps   load: {hull.load} {hull.mass:.0f} kg")
-    tp.imgui.end()
+        panel.label(line)
+    panel.body.add(tp.ui.Label(lambda: f"{r['fps']:.0f} fps   load: {hull.load} {hull.mass:.0f} kg"))
 
 
 # --------------------------------------------------------------------------- #
@@ -509,22 +505,25 @@ if HEADLESS:
 else:
     clock = tp.Clock()
     wall = {"t": 0.0}
+    build_panel()
 
     def animate():
         global first_render_done
-        dt = min(clock.get_delta(), 0.05)
+        raw = clock.get_delta()
+        if raw > 0:
+            shown["fps"] += (1.0 / raw - shown["fps"]) * 0.05
+        dt = min(raw, 0.05)
         wall["t"] += dt
         handle_keys(dt)
         if CALM:
             autopilot(drive, wall["t"])
-        if ui is not None:
-            controls.enabled = (not ui.want_capture_mouse) and cam_mode == "chase"
+        controls.enabled = cam_mode == "chase"
         frame(dt)
         camera_tick()
         renderer.render(scene, camera)
         first_render_done = True
         telemetry(wall["t"])
-        if ui is not None:
-            ui.render(draw_ui)
+        shown.update(readout())
+        ui.render(renderer)
 
     canvas.animate(animate)

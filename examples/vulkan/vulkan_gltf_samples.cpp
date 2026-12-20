@@ -1,12 +1,12 @@
 
 #include "threepp/animation/AnimationMixer.hpp"
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/loaders/GLTFLoader.hpp"
 #include "threepp/loaders/RGBELoader.hpp"
 #include "threepp/renderers/GLRenderer.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/scenes/FogExp2.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 #include "threepp/utils/BufferGeometryUtils.hpp"
 
 #include <algorithm>
@@ -397,61 +397,71 @@ int main(int argc, char** argv) {
     bool dirLight = sun->visible;
     bool fogOn = fogOnCli;
     float fogDensity = fogOnCli ? fogDensityCli : 0.05f;
-    float fogColor[3] = {0.55f, 0.6f, 0.7f};
+    Color fogColor(0.55f, 0.6f, 0.7f);
     float fogG = 0.5f;// HG anisotropy: moderately forward-scattering by default
 
     // Generic renderer settings (exposure, tone map, denoiser, debug views,
     // ...) come from the shared panel; only the scene-specific widgets live
     // here. Interactive runs only — the headless capture paths must not draw
     // UI into the measured frames.
-    std::unique_ptr<RendererSettingsUi> ui;
-    if (shotPath.empty()) {
-        ui = std::make_unique<RendererSettingsUi>(canvas, *renderer, [&] {
-            ImGui::Text("Model: %s", currentModel >= 0 ? models[currentModel].name.c_str() : "none");
-            if (loadedModel && loadedModel->isLoading()) ImGui::Text("Loading...");
-            ImGui::Text("Left/Right arrows to browse");
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Vulkan Deferred - GLTF Samples");
+    panel.body().add<ui::Label>([&] {
+        return "Model: " + (currentModel >= 0 ? models[currentModel].name : std::string("none"));
+    });
+    auto& loading = panel.label("Loading...");
+    panel.label("Left/Right arrows to browse");
 
-            if (!clipNames.empty()) {
-                ImGui::Separator();
-                ImGui::Text("Animations (A cycles)");
-                bool all = soloClip < 0;
-                if (ImGui::RadioButton("All at once", all)) {
-                    soloClip = -1;
+    // The clips of the model that is shown: all at once, or one of them.
+    auto& animations = panel.body().add<ui::Fields>("div");
+    animations.setStyle("gap: 6px");
+    animations.separator();
+    animations.label("Animations (A cycles)");
+    auto clip = std::make_shared<ui::Select>(std::vector<std::string>{"All at once"});
+    clip->bind({[&] { return soloClip + 1; },
+                [&](const int& i) {
+                    soloClip = i - 1;
                     applyClipSelection();
-                }
-                for (int i = 0; i < static_cast<int>(clipNames.size()); ++i) {
-                    if (ImGui::RadioButton(clipNames[i].c_str(), soloClip == i)) {
-                        soloClip = i;
-                        applyClipSelection();
-                    }
-                }
-            }
+                }});
+    animations.row("", clip);
+    std::vector<std::string> clipsShown;
 
-            if (ImGui::CollapsingHeader("Models")) {
-                for (int i = 0; i < static_cast<int>(models.size()); i++) {
-                    const bool selected = (i == currentModel);
-                    if (ImGui::Selectable(models[i].name.c_str(), selected)) {
-                        loadModel(i);
-                    }
-                }
-            }
+    auto& modelList = panel.section("Models", false).body().add<ui::Table>();
+    modelList.setStyle("height: 240px");
+    modelList.addColumn("Model", [&](size_t i) { return models[i].name; });
+    modelList.setCount(models.size());
+    modelList.onSelect([&](size_t i) { loadModel(static_cast<int>(i)); });
 
-            ImGui::Separator();
+    panel.separator();
 
-            if (ImGui::Checkbox("DirLight", &dirLight))
-                sun->visible = dirLight;
+    panel.checkbox("DirLight", dirLight).onChange([&](bool) { sun->visible = dirLight; });
 
-            if (ImGui::CollapsingHeader("Fog (FogExp2 + HG)")) {
-                ImGui::Checkbox("Fog", &fogOn);
-                if (fogOn) {
-                    ImGui::SliderFloat("Density", &fogDensity, 0.001f, 0.5f, "%.3f",
-                                       ImGuiSliderFlags_Logarithmic);
-                    ImGui::ColorEdit3("Color", fogColor);
-                    ImGui::SliderFloat("Anisotropy g", &fogG, -0.9f, 0.9f, "%.2f");
-                }
-            }
-        }, "Vulkan Deferred - GLTF Samples");
-    }
+    auto& fogSection = panel.section("Fog (FogExp2 + HG)", false);
+    ui::Fields* fog = nullptr;
+    fogSection.checkbox("Fog", fogOn).onChange([&](bool on) { fog->setVisible(on); });
+    fog = &fogSection.body().add<ui::Fields>("div");
+    fog->setStyle("gap: 6px");
+    fog->setVisible(fogOn);
+    fog->slider("Density", fogDensity, 0.001f, 0.5f).setLogarithmic();
+    fog->color("Color", fogColor);
+    fog->slider("Anisotropy g", fogG, -0.9f, 0.9f);
+    panel.body().add<ui::RendererSettings>(*renderer);
+
+    // What follows the model: called every frame.
+    const auto showModel = [&] {
+        loading.setVisible(loadedModel && loadedModel->isLoading());
+        animations.setVisible(!clipNames.empty());
+        if (clipsShown != clipNames) {
+            clipsShown = clipNames;
+            std::vector<std::string> options{"All at once"};
+            options.insert(options.end(), clipNames.begin(), clipNames.end());
+            clip->setOptions(options);
+        }
+        if (currentModel >= 0 && modelList.selected() != static_cast<size_t>(currentModel)) {
+            modelList.setSelected(static_cast<size_t>(currentModel));
+        }
+    };
+    showModel();
 
     canvas.onWindowResize([&](const WindowSize& ns) {
         renderer->setSize(ns);
@@ -497,7 +507,7 @@ int main(int argc, char** argv) {
         }
 
         if (fogOn) {
-            scene.fog = FogExp2(Color(fogColor[0], fogColor[1], fogColor[2]), fogDensity);
+            scene.fog = FogExp2(fogColor, fogDensity);
             if (vk) vk->setFogAnisotropy(fogG);
         } else {
             scene.fog.reset();
@@ -548,7 +558,8 @@ int main(int argc, char** argv) {
         }
 
         if (shotPath.empty()) {
-            ui->render();
+            showModel();
+            ui.render(*renderer);
         } else if (modelReady && ++shotFrame >= shotFrames) {
             if (perfN > 0)
                 std::cout << "[perf] avg " << (perfSum / perfN * 1000.0) << " ms/frame ("

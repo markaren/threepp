@@ -1453,7 +1453,7 @@ renderer.set_auto_exposure_range(*AE_RANGE_DEFAULT)
 renderer.set_auto_exposure_speed(AE_SPEED)
 renderer.bloom_clamp = 12.0
 
-ui = tp.ImguiContext(canvas, renderer) if (tp.HAS_IMGUI and not HEADLESS) else None
+ui = tp.ui.Document(canvas) if not HEADLESS else None
 
 scene = tp.Scene()
 
@@ -2396,8 +2396,8 @@ _sun_hz = _sun_hz / max(float(np.linalg.norm(_sun_hz)), 1e-6)
 camera.position.set(-_sun_hz[0] * 21.0 + 12.0, 8.0, -_sun_hz[1] * 21.0 - 6.0)
 
 # --------------------------------------------------------------------------- #
-#  Live state. Everything an imgui slider owns lives in one dict, because the
-#  widgets are pure immediate mode: value in, (changed, value) out.
+#  Live state. Everything a slider of the panels owns lives in one dict, which
+#  the controls are bound to: they show it every frame and write what is chosen.
 # --------------------------------------------------------------------------- #
 knob = {
     "wind": weather["wind"],   # true wind speed, m/s -- driven by the weather
@@ -3181,8 +3181,6 @@ def pressed(key):
 def handle_keys(dt):
     global day_speed, drone_on, view_mode, hull_excl_on
     bs = boat_state
-    if ui is not None and ui.want_capture_keyboard:
-        return
     steer = 0.0
     if canvas.is_key_down("A"):
         steer -= 1.0
@@ -3477,128 +3475,149 @@ def jump_to_act(i):
     apply_sky(celestial(time_of_day), force=True)
 
 
-def draw_ui():
-    global time_of_day, day_speed
-    bs = boat_state
-    tp.imgui.set_next_window_pos(12, 12)
-    tp.imgui.set_next_window_size(322, 0)
-    tp.imgui.begin("Helm & rig")
+class Bound:
+    """A value behind a getter and a setter, as the attribute `value`, for a control to be bound to."""
 
-    kn = bs["u"] / 0.5144
-    tp.imgui.text(f"boat   {kn:5.2f} kn    heel {math.degrees(bs['heel']):+5.1f} deg")
-    tp.imgui.text(f"wind   {bs['aws'] / 0.5144:5.2f} kn apparent, "
-                  f"{abs(math.degrees(bs['awa'])):5.1f} deg "
-                  f"{'stbd' if bs['awa'] >= 0 else 'port'}")
-    tp.imgui.text(f"drive  {bs['drive']:7.0f} N     side {bs['side']:+7.0f} N")
-    tp.imgui.text(f"heading {math.degrees(bs['yaw']) % 360.0:5.1f} deg    "
-                  f"{tp.imgui.get_framerate():.0f} fps")
-    tp.imgui.text(f"trim   {math.degrees(bs['pitch']):+5.1f} deg    "
-                  f"draft {bs['draft'] * 100:+5.1f} cm  (marks {TRIM_DRAFT * 100:.0f})")
-    tp.imgui.separator()
+    def __init__(self, get, put):
+        self._get, self._put = get, put
 
-    ch, knob["wind"] = tp.imgui.slider_float("wind (m/s)", knob["wind"], 0.0, 22.0)
-    if ch and knob["sea_follows"]:
-        apply_ocean_wind()
-    ch, knob["wind_from"] = tp.imgui.slider_float("wind from (deg)", knob["wind_from"], 0.0, 360.0)
-    if ch:
-        apply_ocean_wind()
-    _, knob["sea_follows"] = tp.imgui.checkbox("sea state follows wind", knob["sea_follows"])
-    ch, _fk = tp.imgui.slider_float("fetch (km, 0 = open ocean)", knob["fetch"] * 1e-3, 0.0, 150.0)
-    if ch:
-        knob["fetch"] = _fk * 1e3
+    @property
+    def value(self):
+        return self._get()
+
+    @value.setter
+    def value(self, v):
+        self._put(v)
+
+
+_ui_rate = {"fps": 0.0}
+
+
+def build_panels():
+    """The two panels, made once; their controls are bound to knob, wtarget,
+    boat_state and the module's own globals, and their lines read them every frame."""
+    here = sys.modules[__name__]
+
+    def wind_changed(_):
+        if knob["sea_follows"]:
+            apply_ocean_wind()
+
+    def set_fetch_km(v):
+        knob["fetch"] = v * 1e3
         ocean.params.fetch = knob["fetch"]
-    tp.imgui.separator()
 
-    _, knob["auto_trim"] = tp.imgui.checkbox("auto-trim sheets", knob["auto_trim"])
-    _, knob["boom"] = tp.imgui.slider_float("mainsheet (deg)", knob["boom"], 0.0, 85.0)
-    _, knob["jib"] = tp.imgui.slider_float("jib sheet (deg)", knob["jib"], 0.0, 85.0)
-    tp.imgui.separator()
-
-    _, knob["autopilot"] = tp.imgui.checkbox("autopilot", knob["autopilot"])
-    _, knob["course"] = tp.imgui.slider_float("course (deg)", knob["course"], 0.0, 360.0)
-    _, bs["rudder"] = tp.imgui.slider_float("rudder (rad)", bs["rudder"],
-                                            -RUDDER_MAX, RUDDER_MAX)
-    tp.imgui.separator()
-
-    _, knob["cloth"] = tp.imgui.slider_float("cloth (g/m2)", knob["cloth"], 60.0, 900.0)
-    _, knob["stiff"] = tp.imgui.slider_float("cloth stiffness", knob["stiff"], 0.15, 1.0)
-    _, knob["rig_eff"] = tp.imgui.slider_float("rig efficiency", knob["rig_eff"], 0.5, 3.0)
-    ch, hx = tp.imgui.checkbox("hull displaces water (X)", hull_excl_on)
-    if ch:
-        globals()["hull_excl_on"] = hx
-        if not hx:
+    def set_hull(on):
+        globals()["hull_excl_on"] = on
+        if not on:
             wake_teleport()
-    tp.imgui.text("A/D steer  Q/E main  Z/C jib  T trim  P pilot  R reset")
-    tp.imgui.text("1-5 acts  N rain  K lapse  L strike  G drone  V FPV  X hull")
-    tp.imgui.end()
 
-    tp.imgui.set_next_window_pos(12, 470)
-    tp.imgui.set_next_window_size(322, 0)
-    tp.imgui.begin("Sea & sky")
-    _cs = celestial(time_of_day)
-    tp.imgui.text(f"{int(time_of_day):02d}:{int(time_of_day % 1.0 * 60):02d}   "
-                  f"sun {_cs.sun_elev_deg:+5.1f} deg   {weather_name}")
-    ch, time_of_day = tp.imgui.slider_float("time of day", time_of_day, 0.0, 24.0)
-    if ch:
-        apply_sky(celestial(time_of_day), force=True)
-    _, day_speed_on = tp.imgui.checkbox("time-lapse (K)", day_speed != 0.0)
-    day_speed = DAY_SPEED if day_speed_on else 0.0
-    for i, name in enumerate(("mist", "clear", "overcast", "storm", "clearing", "night")):
-        if i:
-            tp.imgui.same_line()
-        if tp.imgui.button(name):
-            set_weather(name)
-    ch, wtarget["rain"] = tp.imgui.slider_float("rain", wtarget["rain"], 0.0, 1.0)
-    tp.imgui.text(f"rain {int(rain.live_count / 1000)}k live   "
-                  f"wet {weather['wetness']:.2f}   bow {weather['rainbow']:.2f}")
-    tp.imgui.separator()
-    ch, knob["wave_scale"] = tp.imgui.slider_float("wave scale", knob["wave_scale"], 0.0, 2.0)
-    if ch:
-        weather["wave_scale"] = wtarget["wave_scale"] = knob["wave_scale"]
-        ocean.params.wave_scale = knob["wave_scale"]
-    ch, knob["choppy"] = tp.imgui.slider_float("choppiness", knob["choppy"], 0.0, 1.0)
-    if ch:
-        weather["choppy"] = wtarget["choppy"] = knob["choppy"]
-        ocean.params.choppiness = knob["choppy"]
-    tp.imgui.separator()
-    ch, knob["fog"] = tp.imgui.slider_float("fog density", knob["fog"], 0.0, 0.016)
-    if ch:
-        weather["fog"] = wtarget["fog"] = knob["fog"]
-    ch, knob["fog_h"] = tp.imgui.slider_float("mist height (m)", knob["fog_h"], 8.0, 400.0)
-    if ch:
-        weather["fog_h"] = wtarget["fog_h"] = knob["fog_h"]
-    ch, knob["fog_g"] = tp.imgui.slider_float("fog forward-scatter", knob["fog_g"], -0.9, 0.9)
-    if ch:
-        renderer.fog_anisotropy = knob["fog_g"]
-    ch, knob["cloud"] = tp.imgui.slider_float("cloud cover", knob["cloud"], 0.0, 1.0)
-    if ch:
-        weather["coverage"] = wtarget["coverage"] = knob["cloud"]
-    tp.imgui.separator()
-    tp.imgui.text(f"gulls: {gulls.flying_count()} flying, "
-                  f"{gulls.perched_count()} on the rock")
-    if tp.imgui.button("flush the flock"):
-        gulls.startle(tp.Vector3(boat_state["x"], 2.0, boat_state["z"]), 200.0, 1.0)
-    tp.imgui.separator()
-    if tp.imgui.button("strike (L)"):
-        fire_strike("hero", distance=780.0)
-    tp.imgui.same_line()
-    if tp.imgui.button("sheet"):
-        fire_strike("sheet")
-    tp.imgui.same_line()
-    if tp.imgui.button("fork"):
-        fire_strike("mid")
-    live = sum(1 for s in strikes if s["on"])
-    tp.imgui.text(f"lightning: {live} burning   flash {flash_level:.2f}   "
-                  f"next in {max(_next_strike, 0.0):4.1f} s")
-    ch, dr = tp.imgui.checkbox("drone (G)", drone_on)
-    if ch:
-        _set_drone(dr)
-    tp.imgui.same_line()
-    ch, fp = tp.imgui.checkbox("FPV (V)", view_mode == "fpv")
-    if ch and drone_on:
-        _set_view("fpv" if fp else "orbit")
-    tp.imgui.text("look toward the sun for shafts through the rig")
-    tp.imgui.end()
+    def set_lapse(on):
+        globals()["day_speed"] = DAY_SPEED if on else 0.0
+
+    def set_fpv(on):
+        if drone_on:
+            _set_view("fpv" if on else "orbit")
+
+    def sea(key, ocean_param):
+        def changed(v):
+            weather[key] = wtarget[key] = v
+            setattr(ocean.params, ocean_param, v)
+        return changed
+
+    def air(weather_key):
+        def changed(v):
+            weather[weather_key] = wtarget[weather_key] = v
+        return changed
+
+    # The two stand in a column at the left, and share its height when the
+    # window is short: each scrolls what it cannot show.
+    column = ui.add(tp.ui.Element())
+    column.set_style("position: absolute; left: 12px; top: 12px; bottom: 12px; width: 322px; gap: 8px")
+
+    helm = column.add(tp.ui.Panel("Helm & rig"))
+    bs = lambda: boat_state
+    helm.body.add(tp.ui.Label(lambda: f"boat   {bs()['u'] / 0.5144:5.2f} kn    "
+                                      f"heel {math.degrees(bs()['heel']):+5.1f} deg"))
+    helm.body.add(tp.ui.Label(lambda: f"wind   {bs()['aws'] / 0.5144:5.2f} kn apparent, "
+                                      f"{abs(math.degrees(bs()['awa'])):5.1f} deg "
+                                      f"{'stbd' if bs()['awa'] >= 0 else 'port'}"))
+    helm.body.add(tp.ui.Label(lambda: f"drive  {bs()['drive']:7.0f} N     side {bs()['side']:+7.0f} N"))
+    helm.body.add(tp.ui.Label(lambda: f"heading {math.degrees(bs()['yaw']) % 360.0:5.1f} deg    "
+                                      f"{_ui_rate['fps']:.0f} fps"))
+    helm.body.add(tp.ui.Label(lambda: f"trim   {math.degrees(bs()['pitch']):+5.1f} deg    "
+                                      f"draft {bs()['draft'] * 100:+5.1f} cm  (marks {TRIM_DRAFT * 100:.0f})"))
+    helm.separator()
+
+    helm.slider("wind (m/s)", knob, "wind", 0.0, 22.0, on_change=wind_changed)
+    helm.slider("wind from (deg)", knob, "wind_from", 0.0, 360.0, on_change=lambda _: apply_ocean_wind())
+    helm.checkbox("sea state follows wind", knob, "sea_follows")
+    helm.slider("fetch (km, 0 = open ocean)", Bound(lambda: knob["fetch"] * 1e-3, set_fetch_km), "value", 0.0, 150.0)
+    helm.separator()
+
+    helm.checkbox("auto-trim sheets", knob, "auto_trim")
+    helm.slider("mainsheet (deg)", knob, "boom", 0.0, 85.0)
+    helm.slider("jib sheet (deg)", knob, "jib", 0.0, 85.0)
+    helm.separator()
+
+    helm.checkbox("autopilot", knob, "autopilot")
+    helm.slider("course (deg)", knob, "course", 0.0, 360.0)
+    helm.slider("rudder (rad)", boat_state, "rudder", -RUDDER_MAX, RUDDER_MAX)
+    helm.separator()
+
+    helm.slider("cloth (g/m2)", knob, "cloth", 60.0, 900.0)
+    helm.slider("cloth stiffness", knob, "stiff", 0.15, 1.0)
+    helm.slider("rig efficiency", knob, "rig_eff", 0.5, 3.0)
+    helm.checkbox("hull displaces water (X)", here, "hull_excl_on", on_change=set_hull)
+    helm.label("A/D steer  Q/E main  Z/C jib  T trim  P pilot  R reset")
+    helm.label("1-5 acts  N rain  K lapse  L strike  G drone  V FPV  X hull")
+
+    sky = column.add(tp.ui.Panel("Sea & sky"))
+
+    def clock_line():
+        cs = celestial(time_of_day)
+        return (f"{int(time_of_day):02d}:{int(time_of_day % 1.0 * 60):02d}   "
+                f"sun {cs.sun_elev_deg:+5.1f} deg   {weather_name}")
+
+    sky.body.add(tp.ui.Label(clock_line))
+    sky.slider("time of day", here, "time_of_day", 0.0, 24.0,
+               on_change=lambda v: apply_sky(celestial(v), force=True))
+    sky.checkbox("time-lapse (K)", Bound(lambda: day_speed != 0.0, set_lapse), "value")
+    presets = sky.body.add(tp.ui.Element())
+    presets.set_style("display: flex; flex-wrap: wrap; gap: 6px")
+    for name in ("mist", "clear", "overcast", "storm", "clearing", "night"):
+        presets.add(tp.ui.Button(name, lambda name=name: set_weather(name)))
+    sky.slider("rain", wtarget, "rain", 0.0, 1.0)
+    sky.body.add(tp.ui.Label(lambda: f"rain {int(rain.live_count / 1000)}k live   "
+                                     f"wet {weather['wetness']:.2f}   bow {weather['rainbow']:.2f}"))
+    sky.separator()
+    sky.slider("wave scale", knob, "wave_scale", 0.0, 2.0, on_change=sea("wave_scale", "wave_scale"))
+    sky.slider("choppiness", knob, "choppy", 0.0, 1.0, on_change=sea("choppy", "choppiness"))
+    sky.separator()
+    sky.slider("fog density", knob, "fog", 0.0, 0.016, on_change=air("fog"))
+    sky.slider("mist height (m)", knob, "fog_h", 8.0, 400.0, on_change=air("fog_h"))
+    sky.slider("fog forward-scatter", knob, "fog_g", -0.9, 0.9,
+               on_change=lambda v: setattr(renderer, "fog_anisotropy", v))
+    sky.slider("cloud cover", knob, "cloud", 0.0, 1.0, on_change=air("coverage"))
+    sky.separator()
+    sky.body.add(tp.ui.Label(lambda: f"gulls: {gulls.flying_count()} flying, "
+                                     f"{gulls.perched_count()} on the rock"))
+    sky.button("flush the flock",
+               lambda: gulls.startle(tp.Vector3(boat_state["x"], 2.0, boat_state["z"]), 200.0, 1.0))
+    sky.separator()
+    strikes_row = sky.body.add(tp.ui.Element())
+    strikes_row.set_style("display: flex; gap: 8px")
+    strikes_row.add(tp.ui.Button("strike (L)", lambda: fire_strike("hero", distance=780.0)))
+    strikes_row.add(tp.ui.Button("sheet", lambda: fire_strike("sheet")))
+    strikes_row.add(tp.ui.Button("fork", lambda: fire_strike("mid")))
+    sky.body.add(tp.ui.Label(lambda: f"lightning: {sum(1 for s in strikes if s['on'])} burning   "
+                                     f"flash {flash_level:.2f}   next in {max(_next_strike, 0.0):4.1f} s"))
+    sky.checkbox("drone (G)", Bound(lambda: drone_on, _set_drone), "value")
+    sky.checkbox("FPV (V)", Bound(lambda: view_mode == "fpv", set_fpv), "value")
+    sky.label("look toward the sun for shafts through the rig")
+
+
+if ui is not None:
+    build_panels()
 
 
 def _set_drone(on):
@@ -5104,10 +5123,13 @@ elif SHOT:
 else:
     def animate():
         global first_render_done
-        dt = min(clock.get_delta(), 0.1)      # a pause must not teleport the boat
+        raw = clock.get_delta()
+        if raw > 0:
+            _ui_rate["fps"] += (1.0 / raw - _ui_rate["fps"]) * 0.05
+        dt = min(raw, 0.1)                    # a pause must not teleport the boat
         fpv = drone_on and view_mode == "fpv"
         if ui is not None:
-            controls.enabled = (not ui.want_capture_mouse) and not fpv
+            controls.enabled = not fpv
         frame(dt)
         if not fpv:
             controls.update()
@@ -5115,8 +5137,8 @@ else:
         first_render_done = True
         # The sensor views are a readout, not the app: the HUD stays off them
         # (and the depth view's AOV readback drives its own frame, which the
-        # ImGui overlay pass is not written against).
+        # overlay pass is not written against).
         if ui is not None and sensor_view == "rgb":
-            ui.render(draw_ui)                # overlay: after render(), same frame
+            ui.render(renderer)               # overlay: after render(), same frame
 
     canvas.animate(animate)

@@ -15,12 +15,12 @@
 
 #include "capture_util.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/lights/AmbientLight.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 #include "uniform_environment.hpp"
 
 #include <algorithm>
@@ -173,22 +173,22 @@ int main(int argc, char** argv) {
     controls.target.copy(args.camTarget.value_or(Vector3(0.f, 25.f, 0.f)));
     controls.update();
 
-    std::unique_ptr<RendererSettingsUi> ui;
-    if (shotPath.empty()) {
-        ui = std::make_unique<RendererSettingsUi>(canvas, renderer, [&] {
-            ImGui::TextWrapped("Valley fog. \"Top noise\" displaces the top of the layer with a "
-                               "drifting noise; at 0 the layer is flat.");
-            ImGui::Separator();
-            bool ch = false;
-            ch |= ImGui::SliderFloat("Density", &hf.density, 0.001f, 0.1f, "%.3f", ImGuiSliderFlags_Logarithmic);
-            ch |= ImGui::SliderFloat("Base Y (m)", &hf.baseY, -20.f, 120.f, "%.0f");
-            ch |= ImGui::SliderFloat("Falloff (m)", &hf.falloff, 1.f, 80.f, "%.1f");
-            ch |= ImGui::SliderFloat("Top noise (m)", &hf.topNoise, 0.f, 60.f, "%.1f");
-            ch |= ImGui::SliderFloat("Top noise scale (m)", &hf.topNoiseScale, 20.f, 600.f, "%.0f");
-            ch |= ImGui::SliderFloat("Top noise speed (m/s)", &hf.topNoiseSpeed, 0.f, 30.f, "%.1f");
-            if (ch) renderer.setHeightFog(hf);
-        }, "Vulkan Deferred - Ridge fog");
-    }
+    // Interactive runs only draw it: the capture path must not draw UI into its frames.
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Vulkan Deferred - Ridge fog");
+    panel.label("Valley fog. \"Top noise\" displaces the top of the layer with a "
+                "drifting noise; at 0 the layer is flat.");
+    panel.separator();
+    auto& fog = panel.body().add<ui::Fields>("div");
+    fog.setStyle("gap: 6px");
+    fog.onChange([&] { renderer.setHeightFog(hf); });
+    fog.slider("Density", hf.density, 0.001f, 0.1f).setLogarithmic();
+    fog.slider("Base Y (m)", hf.baseY, -20.f, 120.f);
+    fog.slider("Falloff (m)", hf.falloff, 1.f, 80.f);
+    fog.slider("Top noise (m)", hf.topNoise, 0.f, 60.f);
+    fog.slider("Top noise scale (m)", hf.topNoiseScale, 20.f, 600.f);
+    fog.slider("Top noise speed (m/s)", hf.topNoiseSpeed, 0.f, 30.f);
+    panel.body().add<ui::RendererSettings>(renderer);
 
     canvas.onWindowResize([&](const WindowSize& ns) {
         renderer.setSize(ns);
@@ -200,7 +200,7 @@ int main(int argc, char** argv) {
         controls.update();
         renderer.render(scene, camera);
         if (shotPath.empty()) {
-            ui->render();
+            ui.render(renderer);
         } else if (++shotFrame >= shotFrames) {
             capture::finishShot(renderer, shotPath);
         }

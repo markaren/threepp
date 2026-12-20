@@ -5,7 +5,7 @@
 #include "threepp/geometries/TorusKnotGeometry.hpp"
 #include "threepp/threepp.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <cmath>
 
@@ -77,44 +77,30 @@ int main() {
     renderer.localClippingEnabled = true;
 
     bool globalClipping = !renderer.clippingPlanes.empty();
-    RendererSettings settings(renderer);
-    ImguiFunctionalContext ui(canvas, renderer, [&] {
-        ImGui::SetNextWindowPos({0, 0}, 0, {0, 0});
-        ImGui::SetNextWindowSize({230 * ui.dpiScale(), 0}, 0);
+    ui::Document ui(canvas);
 
-        ImGui::Begin("Local clipping");
-        ImGui::Checkbox("Enabled", &renderer.localClippingEnabled);
-        ImGui::Checkbox("Shadows", &material->clipShadows);
-        ImGui::SliderFloat("Plane", &localPlane.constant, 0.3f, 1.25f);
-        ImGui::Separator();
-        settings.drawCollapsed();
-        ImGui::End();
+    auto& local = ui.add<ui::Panel>("Local clipping");
+    local.setStyle("left: 0px; top: 0px");
+    local.checkbox("Enabled", renderer.localClippingEnabled);
+    local.checkbox("Shadows", material->clipShadows);
+    local.slider("Plane", localPlane.constant, 0.3f, 1.25f);
+    local.separator();
+    local.body().add<ui::RendererSettings>(renderer);
 
-        ImGui::SetNextWindowPos({230*ui.dpiScale(), 0}, 0, {0, 0});
-        ImGui::SetNextWindowSize({}, 0);
-
-        ImGui::Begin("Global clipping");
-        ImGui::Checkbox("Enabled", &globalClipping);
-        if (ImGui::IsItemEdited()) {
-            if (globalClipping) {
-                renderer.clippingPlanes.emplace_back(globalPlane);
-            } else {
-                renderer.clippingPlanes.clear();
-            }
+    auto& global = ui.add<ui::Panel>("Global clipping");
+    global.setStyle("left: 300px; top: 0px");
+    global.checkbox("Enabled", globalClipping).onChange([&](bool on) {
+        if (on) {
+            renderer.clippingPlanes.emplace_back(globalPlane);
+        } else {
+            renderer.clippingPlanes.clear();
         }
-        ImGui::SliderFloat("Plane", &globalPlane.constant, -0.4f, 3.f);
-        if (!renderer.clippingPlanes.empty() && ImGui::IsItemEdited()) {
+    });
+    global.slider("Plane", globalPlane.constant, -0.4f, 3.f).onChange([&](float) {
+        if (!renderer.clippingPlanes.empty()) {
             renderer.clippingPlanes[0].copy(globalPlane);
         }
-        ImGui::End();
     });
-
-    IOCapture capture{};
-    capture.preventMouseEvent = [] {
-        return ImGui::GetIO().WantCaptureMouse;
-    };
-    capture.preventScrollEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-    canvas.setIOCapture(&capture);
 
     // Controls
 
@@ -139,6 +125,6 @@ int main() {
 
         renderer.render(*scene, *camera);
 
-        ui.render();
+        ui.render(renderer);
     });
 }

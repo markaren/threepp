@@ -1,9 +1,9 @@
 
 #include "renderer_factory.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/loaders/RGBELoader.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <cmath>
 
@@ -61,65 +61,27 @@ int main() {
     auto sphere = Mesh::create(sphereGeo, glassMat);
     scene->add(sphere);
 
-    // ImGui params (local copies for sliders)
-    float transmission = glassMat->transmission;
-    float roughness = glassMat->roughness;
-    float metalness = glassMat->metalness;
-    float ior = glassMat->ior;
-    float thickness = glassMat->thickness;
-    float attenuationDistance = glassMat->attenuationDistance;
-    std::array<float, 3> attenuationColor = {1.f, 1.f, 1.f};
-    float iridescence = glassMat->iridescence;
-    float iridescenceIOR = glassMat->iridescenceIOR;
-    float iridescenceThicknessNm = glassMat->iridescenceThicknessNm;
+    // The controls write the material itself.
+    const auto changed = [&](const auto&) { glassMat->needsUpdate(); };
 
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        if (ImGui::SliderFloat("Transmission", &transmission, 0.f, 1.f)) {
-            glassMat->transmission = transmission;
-            glassMat->needsUpdate();
-        }
-        if (ImGui::SliderFloat("Roughness", &roughness, 0.f, 1.f)) {
-            glassMat->roughness = roughness;
-            glassMat->needsUpdate();
-        }
-        if (ImGui::SliderFloat("Metalness", &metalness, 0.f, 1.f)) {
-            glassMat->metalness = metalness;
-            glassMat->needsUpdate();
-        }
-        if (ImGui::SliderFloat("IOR", &ior, 1.f, 2.333f)) {
-            glassMat->setIor(ior);
-            glassMat->needsUpdate();
-        }
-        if (ImGui::SliderFloat("Thickness", &thickness, 0.f, 5.f)) {
-            glassMat->thickness = thickness;
-            glassMat->needsUpdate();
-        }
-        if (ImGui::SliderFloat("Attenuation Dist.", &attenuationDistance, 0.f, 10.f)) {
-            glassMat->attenuationDistance = attenuationDistance;
-            glassMat->needsUpdate();
-        }
-        if (ImGui::ColorEdit3("Attenuation Color", attenuationColor.data())) {
-            glassMat->attenuationColor.setRGB(attenuationColor[0], attenuationColor[1], attenuationColor[2]);
-            glassMat->needsUpdate();
-        }
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Transmission");
+    panel.slider("Transmission", glassMat->transmission, 0.f, 1.f).onChange(changed);
+    panel.slider("Roughness", glassMat->roughness, 0.f, 1.f).onChange(changed);
+    panel.slider("Metalness", glassMat->metalness, 0.f, 1.f).onChange(changed);
+    panel.slider("IOR", ui::Binding<float>{[&] { return glassMat->ior; }, [&](const float& ior) { glassMat->setIor(ior); }}, 1.f, 2.333f).onChange(changed);
+    panel.slider("Thickness", glassMat->thickness, 0.f, 5.f).onChange(changed);
+    panel.slider("Attenuation Dist.", glassMat->attenuationDistance, 0.f, 10.f).onChange(changed);
+    panel.color("Attenuation Color", glassMat->attenuationColor).onChange(changed);
 
-        // KHR_materials_iridescence. Sweeping thickness is the interesting one:
-        // the hue cycles fastest in the 200-800 nm range and washes out to a
-        // flat achromatic tint above ~2000 nm, where the spectral terms die.
-        ImGui::SeparatorText("Iridescence");
-        if (ImGui::SliderFloat("Iridescence", &iridescence, 0.f, 1.f)) {
-            glassMat->iridescence = iridescence;
-            glassMat->needsUpdate();
-        }
-        if (ImGui::SliderFloat("Iridescence IOR", &iridescenceIOR, 1.f, 2.5f)) {
-            glassMat->iridescenceIOR = iridescenceIOR;
-            glassMat->needsUpdate();
-        }
-        if (ImGui::SliderFloat("Film Thickness (nm)", &iridescenceThicknessNm, 0.f, 1600.f)) {
-            glassMat->iridescenceThicknessNm = iridescenceThicknessNm;
-            glassMat->needsUpdate();
-        }
-    }, "Transmission");
+    // KHR_materials_iridescence. Sweeping thickness is the interesting one:
+    // the hue cycles fastest in the 200-800 nm range and washes out to a
+    // flat achromatic tint above ~2000 nm, where the spectral terms die.
+    auto& iridescence = panel.section("Iridescence");
+    iridescence.slider("Iridescence", glassMat->iridescence, 0.f, 1.f).onChange(changed);
+    iridescence.slider("Iridescence IOR", glassMat->iridescenceIOR, 1.f, 2.5f).onChange(changed);
+    iridescence.slider("Film Thickness (nm)", glassMat->iridescenceThicknessNm, 0.f, 1600.f).onChange(changed);
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     OrbitControls controls(*camera, canvas);
 
@@ -137,6 +99,6 @@ int main() {
             boxes[i]->position.set(std::cos(angle) * 3.0f, std::sin(angle) * 3.0f, -2.0f);
         }
         renderer->render(*scene, *camera);
-        ui.render();
+        ui.render(*renderer);
     });
 }

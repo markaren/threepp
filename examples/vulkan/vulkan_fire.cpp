@@ -58,7 +58,6 @@
 #include "capture_util.hpp"
 
 #include "threepp/extras/effects/FireEffect.hpp"
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/geometries/CylinderGeometry.hpp"
 #include "threepp/geometries/IcosahedronGeometry.hpp"
 #include "threepp/geometries/OctahedronGeometry.hpp"
@@ -68,6 +67,7 @@
 #include "threepp/objects/ParticleField.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -676,17 +676,18 @@ int main(int argc, char** argv) {
     camera.lookAt(target);
 
     std::unique_ptr<OrbitControls> controls;
-    std::unique_ptr<RendererSettingsUi> ui;
+    std::unique_ptr<ui::Document> ui;
     std::unique_ptr<KeyAdapter> keys;// the canvas keeps a reference, not a copy
     if (shotPath.empty() && !bench && seqDir.empty()) {
         controls = std::make_unique<OrbitControls>(camera, canvas);
         controls->target.copy(target);
         controls->update();
-        ui = std::make_unique<RendererSettingsUi>(canvas, renderer, [&] {
-            ImGui::TextWrapped("One FireEffect: an emissive ParticleField for the flame, "
-                               "a second field for the smoke, ember billboards, and one "
-                               "PointLight. SPACE toggles it, D toggles day/night.");
-        });
+        ui = std::make_unique<ui::Document>(canvas);
+        auto& panel = ui->add<ui::Panel>("Renderer");
+        panel.label("One FireEffect: an emissive ParticleField for the flame, "
+                    "a second field for the smoke, ember billboards, and one "
+                    "PointLight. SPACE toggles it, D toggles day/night.");
+        panel.body().add<ui::RendererSettings>(renderer);
         keys = std::make_unique<KeyAdapter>(KeyAdapter::Mode::KEY_PRESSED, [&](KeyEvent evt) {
             if (evt.key == Key::SPACE) {
                 if (fire->lit()) fire->extinguish();
@@ -839,7 +840,7 @@ int main(int argc, char** argv) {
         t += dt;
         tick(t, dt);
         renderer.render(scene, camera);
-        if (ui) ui->render();
+        if (ui) ui->render(renderer);
     });
     return 0;
 }

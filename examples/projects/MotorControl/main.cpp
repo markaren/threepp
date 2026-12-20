@@ -21,10 +21,10 @@
 #include "renderer_factory.hpp"
 #include "utility/Regulator.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/objects/Plot.hpp"
 #include "threepp/objects/TextSprite.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -341,37 +341,33 @@ int main() {
     float loadTorque = 0;
 
     auto& gains = servo.pid.params();
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        // Narrow widgets keep the panel clear of the dial and the charts.
-        ImGui::PushItemWidth(ImGui::GetFontSize() * 10);
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Motor control");
 
-        ImGui::SeparatorText("Setpoint");
-        ImGui::SliderFloat("target", &targetDeg, 0, 180, "%.0f deg");
+    auto& setpoint = panel.section("Setpoint");
+    setpoint.slider("target", targetDeg, 0, 180, 1).setFormat("%.0f deg");
 
-        ImGui::SeparatorText("PID gains");
-        ImGui::SliderFloat("kp", &gains.kp, 0, 20, "%.1f V/rad");
-        ImGui::SliderFloat("ki", &gains.ki, 0, 10, "%.2f V/(rad s)");
-        ImGui::SliderFloat("kd", &gains.kd, 0, 2, "%.2f V s/rad");
+    auto& pid = panel.section("PID gains");
+    pid.slider("kp", gains.kp, 0, 20, 0.1f).setFormat("%.1f V/rad");
+    pid.slider("ki", gains.ki, 0, 10, 0.01f).setFormat("%.2f V/(rad s)");
+    pid.slider("kd", gains.kd, 0, 2, 0.01f).setFormat("%.2f V s/rad");
 
-        ImGui::SeparatorText("Disturbance");
-        ImGui::SliderFloat("load", &loadTorque, -1, 1, "%.2f N m");
+    auto& disturbance = panel.section("Disturbance");
+    disturbance.slider("load", loadTorque, -1, 1, 0.01f).setFormat("%.2f N m");
 
-        ImGui::SeparatorText("Motor voltage");
-        const double volts = servo.motor.voltage();
-        char overlay[32];
-        std::snprintf(overlay, sizeof overlay, "%+.1f V", volts);
-        ImGui::ProgressBar(static_cast<float>(std::abs(volts) / servo.motor.params().maxVoltage),
-                           ImVec2(ImGui::CalcItemWidth(), 0), overlay);
+    auto& voltage = panel.section("Motor voltage");
+    voltage.body().add<ui::Progress>().bind([&] {
+                                         return static_cast<float>(std::abs(servo.motor.voltage()) / servo.motor.params().maxVoltage);
+                                     })
+            .bindText([&] { return format("%+.1f V", servo.motor.voltage()); });
 
-        if (ImGui::Button("Reset")) {
-            servo.reset();
-            for (const auto& plot : {anglePlot, voltagePlot}) {
-                for (const auto& series : plot->series()) series->clear();
-            }
+    panel.button("Reset", [&] {
+        servo.reset();
+        for (const auto& plot : {anglePlot, voltagePlot}) {
+            for (const auto& series : plot->series()) series->clear();
         }
-
-        ImGui::PopItemWidth();
-    }, "Motor control");
+    });
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     constexpr double kStep = 0.001;          // [s], the simulation's fixed step
     constexpr double kSampleInterval = 0.02;// [s] of simulated time between plotted samples
@@ -409,6 +405,6 @@ int main() {
 
         renderer->render(scene, camera);
         plots.render(*renderer);
-        ui.render();
+        ui.render(*renderer);
     });
 }

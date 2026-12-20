@@ -18,8 +18,8 @@
 #include "threepp/threepp.hpp"
 
 #include "threepp/core/Raycaster.hpp"
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/extras/physx/PhysxWorld.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <PxPhysicsAPI.h>
 
@@ -268,7 +268,7 @@ int main() {
         }
         void onMouseMove(const Vector2& pos) override { setNdc(pos); }
         void onMouseDown(int button, const Vector2& pos) override {
-            if (button == 0 && !ImGui::GetIO().WantCaptureMouse) {
+            if (button == 0) {
                 setNdc(pos);
                 down = true;
             }
@@ -280,18 +280,11 @@ int main() {
     canvas.addMouseListener(mouseListener);
 
     KeyAdapter keys(KeyAdapter::KEY_PRESSED, [&](KeyEvent evt) {
-        if (ImGui::GetIO().WantCaptureKeyboard) return;
         if (evt.key == Key::SPACE) shootPending = true;
         if (evt.key == Key::G) rainPending = true;
         if (evt.key == Key::R) resetPending = true;
     });
     canvas.addKeyListener(keys);
-
-    IOCapture capture{};
-    capture.preventMouseEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-    capture.preventScrollEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-    capture.preventKeyboardEvent = [] { return ImGui::GetIO().WantCaptureKeyboard; };
-    canvas.setIOCapture(&capture);
 
     auto clearProps = [&] {
         for (auto& b : props) {
@@ -306,27 +299,22 @@ int main() {
 
     Vector3 gravity{0, -9.81f, 0};
 
-    RendererSettings settings(*renderer);
-    ImguiFunctionalContext ui(canvas, *renderer, [&] {
-        const float w = 270 * ui.dpiScale();
-        ImGui::SetNextWindowPos({float(canvas.size().width()) - w, 0}, 0, {0, 0});
-        ImGui::SetNextWindowSize({w, 0}, 0);
-        ImGui::Begin("PhysX Playground");
-        ImGui::TextWrapped("Left-drag: grab & fling");
-        ImGui::Text("SPACE: shoot   G: rain   R: reset");
-        ImGui::Separator();
-        if (ImGui::SliderFloat("Gravity Y", &gravity.y, -30.f, 0.f)) world.setGravity(gravity);
-        ImGui::Checkbox("Paddle", &paddleOn);
-        ImGui::SameLine();
-        ImGui::SliderFloat("##spd", &paddleSpeed, 0.f, 5.f, "%.1f rad/s");
-        if (ImGui::Button("Rain burst (G)")) rainPending = true;
-        ImGui::SameLine();
-        if (ImGui::Button("Reset (R)")) resetPending = true;
-        ImGui::Text("Loose props: %zu", props.size());
-        ImGui::Separator();
-        settings.drawCollapsed();
-        ImGui::End();
-    });
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("PhysX Playground");
+    panel.setStyle("left: auto; right: 0; top: 0; width: 270px");
+    panel.label("Left-drag: grab & fling");
+    panel.label("SPACE: shoot   G: rain   R: reset");
+    panel.separator();
+    panel.slider("Gravity Y", gravity.y, -30.f, 0.f).onChange([&](float) { world.setGravity(gravity); });
+    panel.checkbox("Paddle", paddleOn);
+    panel.slider("Paddle speed", paddleSpeed, 0.f, 5.f, 0.1f).setFormat("%.1f rad/s");
+    auto& buttons = panel.body().add<ui::Element>();
+    buttons.setStyle("display: flex; gap: 8px");
+    buttons.add<ui::Button>("Rain burst (G)", [&] { rainPending = true; });
+    buttons.add<ui::Button>("Reset (R)", [&] { resetPending = true; });
+    panel.value("Loose props", [&] { return std::to_string(props.size()); });
+    panel.separator();
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();
@@ -437,6 +425,6 @@ int main() {
         }
 
         renderer->render(*scene, *camera);
-        ui.render();
+        ui.render(*renderer);
     });
 }

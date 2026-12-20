@@ -4,9 +4,7 @@
 #include "threepp/threepp.hpp"
 
 #include "threepp/audio/Audio.hpp"
-#include "threepp/extras/imgui/RendererSettings.hpp"
-
-#include <array>
+#include "threepp/ui/ui.hpp"
 
 
 using namespace threepp;
@@ -74,23 +72,21 @@ int main() {
 
     OrbitControls controls{camera, canvas};
 
-    std::array<float, 3> audioPos{};
     bool play = audio.isPlaying();
     float volume = listener.getMasterVolume();
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        ImGui::SliderFloat("Volume", &volume, 0.f, 1.f);
-        if (ImGui::IsItemEdited()) {
-            listener.setMasterVolume(volume);
-        }
-        ImGui::SliderFloat3("Position", audioPos.data(), -5.f, 5.f);
-        if (ImGui::IsItemEdited()) {
-            audioNode->position.set(audioPos[0], audioPos[1], audioPos[2]);
-        }
-        ImGui::Checkbox("Play", &play);
-        if (ImGui::IsItemEdited()) {
-            audio.togglePlay();
-        }
-    }, "Audio settings");
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Audio settings");
+    panel.slider("Volume", volume, 0.f, 1.f).onChange([&](float v) {
+        listener.setMasterVolume(v);
+    });
+    auto& position = panel.vector("Position", audioNode->position);
+    for (int axis = 0; axis < 3; ++axis) {
+        position.field(axis).setRange(-5, 5);
+    }
+    panel.checkbox("Play", play).onChange([&](bool) {
+        audio.togglePlay();
+    });
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     canvas.onWindowResize([&](WindowSize size) {
         camera.aspect = size.aspect();
@@ -101,6 +97,6 @@ int main() {
     canvas.animate([&] {
         renderer->render(scene, camera);
 
-        ui.render();
+        ui.render(*renderer);
     });
 }

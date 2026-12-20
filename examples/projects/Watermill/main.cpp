@@ -21,14 +21,13 @@
 
 #include "threepp/extras/terrain/MountainBackdrop.hpp"
 
-#include "threepp/extras/imgui/ImguiContext.hpp"
-
 #include "threepp/postprocessing/EffectComposer.hpp"
 #include "threepp/postprocessing/GTAOPass.hpp"
 #include "threepp/postprocessing/OutputPass.hpp"
 #include "threepp/postprocessing/RenderPass.hpp"
 #include "threepp/renderers/PlanarReflection.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include "Atmosphere.hpp"
 #include "Bridge.hpp"
@@ -435,25 +434,25 @@ int main(int argc, char** argv) {
         controls.update();
         lookFromCamera();
     };
-    std::unique_ptr<ImguiFunctionalContext> ui;
-    IOCapture capture{};
+    std::unique_ptr<ui::Document> ui;
     if (!headless) {
-        ui = std::make_unique<ImguiFunctionalContext>(canvas, renderer, [&] {
-            ImGui::SetNextWindowPos({10, 10}, 0, {0, 0});
-            ImGui::SetNextWindowSize({330, 0}, 0);
-            ImGui::Begin("Watermill");
-            ImGui::Text("wheel %.1f rpm, torque %.1f kN m", sim.omega * 60.f / 6.2831853f, sim.torque / 1000.f);
-            ImGui::Text("water on the wheel %.0f kg, spilling %.3f m3/s", sim.waterMass, sim.spillRate);
-            if (ImGui::SliderFloat("flume gate", &gate, 0.f, 1.5f, "%.2f")) sim.inflow = fullInflow * gate;
-            float creek = stream.inflow();
-            if (ImGui::SliderFloat("creek flow (m3/s)", &creek, 0.1f, 8.f, "%.1f", ImGuiSliderFlags_Logarithmic)) stream.setInflow(creek);
-            ImGui::Text("stream %.1f ms a frame", streamMsShown);
-            ImGui::Text(walking ? "walking: WASD, Q/E, Shift, drag to look; Tab: orbit" : "orbit; Tab: walk; 0-9: views; P: pause; [ ]: creek");
-            ImGui::End();
+        const auto printed = [](const char* format, auto... values) {
+            char text[96];
+            std::snprintf(text, sizeof text, format, values...);
+            return std::string(text);
+        };
+        ui = std::make_unique<ui::Document>(canvas);
+        auto& panel = ui->add<ui::Panel>("Watermill");
+        panel.setStyle("left: 10px; top: 10px; width: 330px");
+        panel.body().add<ui::Label>([&, printed] { return printed("wheel %.1f rpm, torque %.1f kN m", sim.omega * 60.f / 6.2831853f, sim.torque / 1000.f); });
+        panel.body().add<ui::Label>([&, printed] { return printed("water on the wheel %.0f kg, spilling %.3f m3/s", sim.waterMass, sim.spillRate); });
+        panel.slider("flume gate", gate, 0.f, 1.5f, 0.01f).onChange([&](float) { sim.inflow = fullInflow * gate; });
+        panel.slider("creek flow (m3/s)", ui::Binding<float>{[&] { return stream.inflow(); }, [&](const float& q) { stream.setInflow(q); }}, 0.1f, 8.f, 0.1f)
+                .setLogarithmic();
+        panel.body().add<ui::Label>([&, printed] { return printed("stream %.1f ms a frame", streamMsShown); });
+        panel.body().add<ui::Label>([&] {
+            return std::string(walking ? "walking: WASD, Q/E, Shift, drag to look; Tab: orbit" : "orbit; Tab: walk; 0-9: views; P: pause; [ ]: creek");
         });
-        capture.preventMouseEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-        capture.preventScrollEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-        canvas.setIOCapture(&capture);
     }
     canvas.onKeyPressed([&](KeyEvent e) {
         if (e.key == Key::TAB) {
@@ -512,14 +511,15 @@ int main(int argc, char** argv) {
     canvas.animate([&] {
         const float frameDt = headless ? 1.f / 60 : std::min(clock.getDelta(), 0.05f);
         if (walking) {
-            const float speed = (canvas.isKeyDown(Key::LEFT_SHIFT) ? 6.f : 1.8f) * frameDt;
+            const auto held = [&](Key key) { return canvas.isKeyDown(key); };
+            const float speed = (held(Key::LEFT_SHIFT) ? 6.f : 1.8f) * frameDt;
             const Vector3 forward(std::sin(yaw), 0, -std::cos(yaw)), right(std::cos(yaw), 0, std::sin(yaw));
-            if (canvas.isKeyDown(Key::W)) camera->position.add(Vector3(forward).multiplyScalar(speed));
-            if (canvas.isKeyDown(Key::S)) camera->position.sub(Vector3(forward).multiplyScalar(speed));
-            if (canvas.isKeyDown(Key::D)) camera->position.add(Vector3(right).multiplyScalar(speed));
-            if (canvas.isKeyDown(Key::A)) camera->position.sub(Vector3(right).multiplyScalar(speed));
-            if (canvas.isKeyDown(Key::E)) camera->position.y += speed;
-            if (canvas.isKeyDown(Key::Q)) camera->position.y -= speed;
+            if (held(Key::W)) camera->position.add(Vector3(forward).multiplyScalar(speed));
+            if (held(Key::S)) camera->position.sub(Vector3(forward).multiplyScalar(speed));
+            if (held(Key::D)) camera->position.add(Vector3(right).multiplyScalar(speed));
+            if (held(Key::A)) camera->position.sub(Vector3(right).multiplyScalar(speed));
+            if (held(Key::E)) camera->position.y += speed;
+            if (held(Key::Q)) camera->position.y -= speed;
             const Vector3 look(std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch));
             camera->lookAt(Vector3(camera->position).add(look));
         }
@@ -606,7 +606,7 @@ int main(int argc, char** argv) {
         }
         if (composer) composer->render(frameDt);
         else renderer.render(*scene, *camera);
-        if (ui) ui->render();
+        if (ui) ui->render(renderer);
         if (headless && simTime >= shotTime && benchDone < benchFrames) {
             if (benchDone == 0) benchStart = std::chrono::steady_clock::now();
             streamTotal += streamMs;

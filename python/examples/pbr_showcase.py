@@ -6,14 +6,14 @@
 A gold torus-knot ringed by metal spheres and orbiting emissive gems on a
 glossy floor, lit entirely by a *procedurally generated* HDR sky (so the demo
 needs no downloaded environment map). Everything reflects the sky via threepp's
-image-based lighting; an ImGui panel drives it live.
+image-based lighting; a threepp.ui panel drives it live.
 
 Shows off, all from Python:
   * RGBELoader + scene.environment  -> real HDR image-based lighting
   * ACESFilmic tone mapping         -> filmic highlights instead of clipping
   * MeshStandardMaterial metalness/roughness across a curated set of metals
   * Vector3.project(camera)         -> the hero's live screen-space position
-  * OrbitControls + ImGui           -> interactive camera and controls
+  * OrbitControls + threepp.ui      -> interactive camera and controls
 """
 import argparse
 import math
@@ -218,13 +218,9 @@ def main():
     controls.auto_rotate = True
     controls.auto_rotate_speed = 0.4
 
-    ui = tp.ImguiContext(canvas, renderer)
+    ui = tp.ui.Document(canvas)
     clock = tp.Clock()
-    state = {
-        "exposure": 1.0, "env_intensity": 1.0,
-        "hero_metal": 1.0, "hero_rough": 0.16, "preset": 0,
-        "auto_rotate": True, "spin": True, "wireframe": False, "sky": True,
-    }
+    state = {"env_intensity": 1.0, "preset": 0, "spin": True, "sky": True, "fps": 0.0}
 
     def on_resize(width, height):
         camera.aspect = width / max(height, 1)
@@ -233,65 +229,67 @@ def main():
 
     canvas.on_window_resize(on_resize)
 
-    def draw_ui():
-        tp.imgui.set_next_window_pos(12, 12)
-        tp.imgui.set_next_window_size(310, 0)
-        tp.imgui.begin("threepp - PBR showcase")
+    # A material edit is flushed so it reaches the GPU under Vulkan (no-op on GL).
+    def hero_edited(_):
+        tp.flush_material(renderer, hero.material)
 
-        tp.imgui.text("Lighting")
-        _, state["exposure"] = tp.imgui.slider_float("exposure", state["exposure"], 0.2, 3.0)
-        renderer.tone_mapping_exposure = state["exposure"]
-        _, state["env_intensity"] = tp.imgui.slider_float("IBL intensity", state["env_intensity"], 0.0, 3.0)
-        _, state["sky"] = tp.imgui.checkbox("show HDR sky", state["sky"])
-        scene.background = env if state["sky"] else tp.Background(0x0a0c12)
+    def choose_metal(index):
+        _, color, metal, rough = METALS[index]
+        hero.material.color = color
+        hero.material.metalness = metal
+        hero.material.roughness = rough
+        hero_edited(index)
 
-        tp.imgui.separator()
-        tp.imgui.text("Hero material")
-        # Edit inside the block; material_edits() flushes once on exit so the
-        # changes reach the GPU under Vulkan (no-op on GL).
-        with tp.material_edits(renderer, hero.material):
-            changed, state["preset"] = tp.imgui.combo("metal", state["preset"], [m[0] for m in METALS])
-            if changed:
-                _, color, metal, rough = METALS[state["preset"]]
-                hero.material.color = color
-                state["hero_metal"], state["hero_rough"] = metal, rough
-            _, state["hero_metal"] = tp.imgui.slider_float("metalness", state["hero_metal"], 0.0, 1.0)
-            _, state["hero_rough"] = tp.imgui.slider_float("roughness", state["hero_rough"], 0.0, 1.0)
-            hero.material.metalness = state["hero_metal"]
-            hero.material.roughness = state["hero_rough"]
-            _, state["wireframe"] = tp.imgui.checkbox("wireframe", state["wireframe"])
-            hero.material.wireframe = state["wireframe"]
+    def show_sky(on):
+        scene.background = env if on else tp.Background(0x0a0c12)
 
-        tp.imgui.separator()
-        tp.imgui.text("Camera")
-        _, state["auto_rotate"] = tp.imgui.checkbox("auto-orbit", state["auto_rotate"])
-        _, state["spin"] = tp.imgui.checkbox("animate objects", state["spin"])
-        if tp.imgui.button("reset view"):
-            camera.position.set(0.0, 3.0, 9.0)
-            controls.target = tp.Vector3(0, 0.8, 0)
+    def reset_view():
+        camera.position.set(0.0, 3.0, 9.0)
+        controls.target = tp.Vector3(0, 0.8, 0)
 
+    def hero_on_screen():
         # showcase Vector3.project: where the hero lands on screen
         p = hero.get_world_position().project(camera)
         sw, sh = canvas.size()
         px, py = (p.x * 0.5 + 0.5) * sw, (1 - (p.y * 0.5 + 0.5)) * sh
-        tp.imgui.separator()
-        tp.imgui.text(f"hero -> screen ({px:.0f}, {py:.0f})")
-        tp.imgui.text(f"{tp.imgui.get_framerate():.0f} fps")
-        tp.imgui.end()
+        return f"hero -> screen ({px:.0f}, {py:.0f})"
+
+    panel = ui.add(tp.ui.Panel("threepp - PBR showcase"))
+    panel.set_style("left: 12px; top: 12px; width: 310px")
+
+    lighting = panel.section("Lighting")
+    lighting.slider("exposure", renderer, "tone_mapping_exposure", 0.2, 3.0)
+    lighting.slider("IBL intensity", state, "env_intensity", 0.0, 3.0)
+    lighting.checkbox("show HDR sky", state, "sky", on_change=show_sky)
+
+    material = panel.section("Hero material")
+    material.select("metal", state, "preset", [m[0] for m in METALS], on_change=choose_metal)
+    material.slider("metalness", hero.material, "metalness", 0.0, 1.0, on_change=hero_edited)
+    material.slider("roughness", hero.material, "roughness", 0.0, 1.0, on_change=hero_edited)
+    material.checkbox("wireframe", hero.material, "wireframe", on_change=hero_edited)
+
+    view = panel.section("Camera")
+    view.checkbox("auto-orbit", controls, "auto_rotate")
+    view.checkbox("animate objects", state, "spin")
+    view.button("reset view", reset_view)
+
+    panel.separator()
+    panel.body.add(tp.ui.Label(hero_on_screen))
+    panel.body.add(tp.ui.Label(lambda: f"{state['fps']:.0f} fps"))
 
     def animate():
         dt = clock.get_delta()
         t = clock.get_elapsed_time()
+        if dt > 0:
+            state["fps"] += (1.0 / dt - state["fps"]) * 0.05
         if state["spin"]:
             step(t, dt)
         for s in spheres:
             s.material.env_map_intensity = state["env_intensity"]
         hero.material.env_map_intensity = state["env_intensity"]
-        controls.auto_rotate = state["auto_rotate"]
-        controls.enabled = not ui.want_capture_mouse
         controls.update()
         renderer.render(scene, camera)
-        ui.render(draw_ui)
+        ui.render(renderer)
 
     canvas.animate(animate)
 

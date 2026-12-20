@@ -2698,7 +2698,7 @@ def coupled_step(throttle, steer, brake):
 
 # --- UI ------------------------------------------------------------------------
 
-ui = tp.ImguiContext(canvas, renderer) if not (SHOT or BENCH or FILM) else None
+ui = tp.ui.Document(canvas) if not (SHOT or BENCH or FILM) else None
 fps_ema = 60.0
 shot_no = 0
 WHEEL_NAME = ("FR", "FL", "RR", "RL")
@@ -2710,55 +2710,78 @@ def bar(v, n=14):
     return "[" + "#" * k + "." * (n - k) + "]"
 
 
-def draw_ui():
-    tp.imgui.set_next_window_pos(8, 8)
-    tp.imgui.set_next_window_size(376, 0)
-    tp.imgui.begin("Soft ground drive")
-    tp.imgui.text(f"{vehicle.forward_speed * 3.6:6.1f} km/h   "
-                  f"{'REVERSE' if vehicle.gear == tp.PhysxVehicle.Gear.REVERSE else 'FORWARD'}"
-                  f"   {fps_ema:5.1f} fps")
-    tp.imgui.text(f"throttle {bar(throttle_cmd)}  brake {bar(brake_cmd)}")
-    tp.imgui.text(f"traction control {'ON ' if tc_on else 'OFF'} "
-                  f"{bar(tc_cut) if tc_on else '[ floor it and dig ]'}")
-    tp.imgui.text(f"steer    {bar(0.5 + 0.5 * steer_cmd)}")
-    tp.imgui.separator()
-    tp.imgui.text("wh lane  sink   load   mu   slip  drag  side")
-    for i in range(4):
-        n = hud["lane"][i]
-        tp.imgui.text(f"{WHEEL_NAME[i]} {(n or 'rigid'):5s} "
-                      f"{hud['z'][i] * 1000:5.1f} {hud['w'][i] / 1000:6.2f} "
-                      f"{(hud['mu'][i] if n else FALLBACK_MU):5.2f} "
-                      f"{hud['slip'][i]:6.2f} {hud['drag'][i] / 1000:5.2f} "
-                      f"{hud['side'][i] / 1000:+5.2f}")
-    tp.imgui.text("           mm     kN               kN    kN")
-    if (np.mean(hud["z"]) > 0.12 and abs(vehicle.forward_speed) < 0.5
-            and np.mean(np.abs(hud["slip"])) > 0.5):
-        tp.imgui.text("DUG IN -- ease off the throttle and creep out")
-    for i in range(4):
-        if hud["lane"][i] == "gravel":
-            tp.imgui.text(f"{WHEEL_NAME[i]} grains {hud['bek'][i]:7.0f} N   "
-                          f"PhysX {hud['w'][i]:7.0f} N  (+{M_UNSPRUNG * 9.81:.0f} unsprung)")
+on_gravel = []      # the wheels on the stone, which the gravel table lists
+panel_parts = {}
+
+
+def table_height(rows):
+    return f"height: {28 + 24 * rows + 2}px; flex: none"
+
+
+def build_panel():
+    """Made once; show_panel_state() shows and hides its parts every frame."""
+    panel = ui.add(tp.ui.Panel("Soft ground drive"))
+    panel.set_style("left: 8px; top: 8px; width: 376px")
+    panel.body.add(tp.ui.Label(lambda: f"{vehicle.forward_speed * 3.6:6.1f} km/h   "
+                               f"{'REVERSE' if vehicle.gear == tp.PhysxVehicle.Gear.REVERSE else 'FORWARD'}"
+                               f"   {fps_ema:5.1f} fps"))
+    panel.body.add(tp.ui.Label(lambda: f"throttle {bar(throttle_cmd)}  brake {bar(brake_cmd)}"))
+    panel.body.add(tp.ui.Label(lambda: f"traction control {'ON ' if tc_on else 'OFF'} "
+                               f"{bar(tc_cut) if tc_on else '[ floor it and dig ]'}"))
+    panel.body.add(tp.ui.Label(lambda: f"steer    {bar(0.5 + 0.5 * steer_cmd)}"))
+    panel.separator()
+    wheels = panel.body.add(tp.ui.Table(range(4)))
+    wheels.set_style(table_height(4))
+    wheels.add_column("wh", lambda i: WHEEL_NAME[i])
+    wheels.add_column("lane", lambda i: hud["lane"][i] or "rigid")
+    wheels.add_column("sink mm", lambda i: float(hud["z"][i]) * 1000, decimals=1)
+    wheels.add_column("load kN", lambda i: float(hud["w"][i]) / 1000, decimals=2)
+    wheels.add_column("mu", lambda i: float(hud["mu"][i] if hud["lane"][i] else FALLBACK_MU), decimals=2)
+    wheels.add_column("slip", lambda i: float(hud["slip"][i]), decimals=2)
+    wheels.add_column("drag kN", lambda i: float(hud["drag"][i]) / 1000, decimals=2)
+    wheels.add_column("side kN", lambda i: f"{float(hud['side'][i]) / 1000:+.2f}", align="right")
+    panel_parts["dug_in"] = panel.label("DUG IN -- ease off the throttle and creep out")
+    panel_parts["grains"] = [
+        panel.body.add(tp.ui.Label(lambda i=i: f"{WHEEL_NAME[i]} grains {hud['bek'][i]:7.0f} N   "
+                                               f"PhysX {hud['w'][i]:7.0f} N  (+{M_UNSPRUNG * 9.81:.0f} unsprung)"))
+        for i in range(4)]
     if gravel is not None:
-        tp.imgui.separator()
+        panel.separator()
         # The gravel lane is two-way: the grains carry these wheels (bearing
         # through the suspension, thrust through the tyre ceiling, resistance
         # through add_force -- one channel each; see "the gravel lane").
-        tp.imgui.text("gravel lane  MLS-MPM, TWO-WAY -- the grains carry the car")
-        on = [i for i in range(4) if hud["lane"][i] == "gravel"]
-        if on:
-            tp.imgui.text(f"  {gravel.nsub} substeps  {gravel.ms:5.1f} ms  "
-                          f"{gravel.ntris:,} tris")
-            tp.imgui.text("   wh  Fy/W   H/W    mu     R (N)")
-            for i in on:
-                tp.imgui.text(f"   {WHEEL_NAME[i]}  {gravel.fy[i]:5.2f}  "
-                              f"{gravel.thrust[i]:5.2f}  {gravel.mu[i]:5.2f}  "
-                              f"{gravel.R[i]:8.0f}")
-        else:
-            tp.imgui.text("   no wheel on the stone (grains not stepped)")
-    tp.imgui.separator()
-    tp.imgui.text("W/S drive  A/D steer  R gear  SPACE handbrake  X tc")
-    tp.imgui.text("V pov  C cinematic  BACKSPACE respawn  T reset  F frame")
-    tp.imgui.end()
+        panel.label("gravel lane  MLS-MPM, TWO-WAY -- the grains carry the car")
+        stepped = panel.body.add(tp.ui.Fields("div"))
+        stepped.set_style("gap: 6px")
+        stepped.body.add(tp.ui.Label(lambda: f"  {gravel.nsub} substeps  {gravel.ms:5.1f} ms  "
+                                             f"{gravel.ntris:,} tris"))
+        grains = stepped.body.add(tp.ui.Table(on_gravel))
+        grains.set_style(table_height(4))
+        grains.add_column("wh", lambda i: WHEEL_NAME[i])
+        grains.add_column("Fy/W", lambda i: float(gravel.fy[i]), decimals=2)
+        grains.add_column("H/W", lambda i: float(gravel.thrust[i]), decimals=2)
+        grains.add_column("mu", lambda i: float(gravel.mu[i]), decimals=2)
+        grains.add_column("R (N)", lambda i: float(gravel.R[i]), decimals=0)
+        panel_parts["stepped"] = stepped
+        panel_parts["idle"] = panel.label("   no wheel on the stone (grains not stepped)")
+    panel.separator()
+    panel.label("W/S drive  A/D steer  R gear  SPACE handbrake  X tc")
+    panel.label("V pov  C cinematic  BACKSPACE respawn  T reset  F frame")
+
+
+def show_panel_state():
+    panel_parts["dug_in"].visible = bool(np.mean(hud["z"]) > 0.12 and abs(vehicle.forward_speed) < 0.5
+                                         and np.mean(np.abs(hud["slip"])) > 0.5)
+    on_gravel[:] = [i for i in range(4) if hud["lane"][i] == "gravel"]
+    for i, label in enumerate(panel_parts["grains"]):
+        label.visible = i in on_gravel
+    if gravel is not None:
+        panel_parts["stepped"].visible = bool(on_gravel)
+        panel_parts["idle"].visible = not on_gravel
+
+
+if ui is not None:
+    build_panel()
 
 
 def save_shot(path):
@@ -2955,7 +2978,8 @@ def frame():
     renderer.render(scene, active_camera())
     t_rend = (time.perf_counter() - t_rend) * 1000.0
     if ui is not None:
-        ui.render(draw_ui)
+        show_panel_state()
+        ui.render(renderer)
     fps_ema += (1.0 / max(time.perf_counter() - t0, 1e-4) - fps_ema) * 0.05
     if FRAMES_LOG:
         _flog.append((time.perf_counter(), wall * 1000.0, n_steps, t_steps, gr_ms, gr_nsub,

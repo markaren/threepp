@@ -1,15 +1,16 @@
-"""In-window UI with Dear ImGui — sliders/buttons that drive the scene live.
+"""In-window UI with threepp.ui: sliders/buttons that drive the scene live.
 
     python ui_demo.py            # GLRenderer
     python ui_demo.py --vulkan   # VulkanRenderer (deferred RasterFirst)
 
-A torus knot you can orbit, with an ImGui control panel: tweak the material,
+A torus knot you can orbit, with a control panel: tweak the material,
 toggle spin/wireframe, reset the view. Drag the 3D view to orbit; the panel
 captures the mouse while you're over it. Needs a display.
 
-The ImGui code is the same on both backends. On Vulkan the overlay is recorded
-into the deferred frame after the scene, and a material edit is pushed to the
-GPU with mat.needs_update().
+The controls are made once and bound to the material and to a dict: they show
+the value every frame and write what you choose. The UI code is the same on both
+backends. On Vulkan the overlay is recorded into the deferred frame after the
+scene, and a material edit is pushed to the GPU with mat.needs_update().
 """
 import math
 import os
@@ -27,13 +28,13 @@ if VULKAN and not tp.HAS_VULKAN:
     sys.exit(0)
 
 if VULKAN:
-    canvas = tp.Canvas("threepp — Vulkan + ImGui", width=1000, height=700, vsync=False)
+    canvas = tp.Canvas("threepp - Vulkan + threepp.ui", width=1000, height=700, vsync=False)
     renderer = tp.VulkanRenderer(canvas)
 else:
-    canvas = tp.Canvas("threepp - ImGui UI", antialiasing=4)
+    canvas = tp.Canvas("threepp - threepp.ui", antialiasing=4)
     renderer = tp.GLRenderer(canvas)
     renderer.shadow_map_enabled = True
-ui = tp.ImguiContext(canvas, renderer)  # create AFTER the renderer
+ui = tp.ui.Document(canvas)  # create AFTER the renderer
 
 scene = tp.Scene()
 scene.background = 0x202830
@@ -65,51 +66,44 @@ scene.add(ground)
 
 canvas.on_window_resize(resize_handler(camera, renderer))
 
-state = {
-    "roughness": 0.4, "metalness": 0.1, "color": (1.0, 0.53, 0.0),
-    "wireframe": False, "spin": True, "speed": 0.6,
-}
+state = {"spin": True, "speed": 0.6, "fps": 0.0}
 clock = tp.Clock()
 
 
-def draw_ui():
-    tp.imgui.set_next_window_pos(10, 10)
-    tp.imgui.set_next_window_size(290, 0)
-    tp.imgui.begin("Material & Scene (Vulkan)" if VULKAN else "Material & Scene")
-
-    changed = False
-    ch, state["roughness"] = tp.imgui.slider_float("roughness", state["roughness"], 0.0, 1.0)
-    changed |= ch; mat.roughness = state["roughness"]
-    ch, state["metalness"] = tp.imgui.slider_float("metalness", state["metalness"], 0.0, 1.0)
-    changed |= ch; mat.metalness = state["metalness"]
-    ch, state["color"] = tp.imgui.color_edit3("color", state["color"])
-    changed |= ch; mat.color = tp.Color(*state["color"])
-    if not VULKAN:
-        _, state["wireframe"] = tp.imgui.checkbox("wireframe", state["wireframe"])
-        mat.wireframe = state["wireframe"]
-    if VULKAN and changed:
+def material_changed(_):
+    if VULKAN:
         mat.needs_update()   # the deferred renderer keeps materials in a GPU buffer
 
-    tp.imgui.separator()
-    _, state["spin"] = tp.imgui.checkbox("spin", state["spin"])
-    _, state["speed"] = tp.imgui.slider_float("speed", state["speed"], 0.0, 3.0)
-    if tp.imgui.button("reset view"):
-        camera.position.set(0, 2, 6)
-        controls.target = tp.Vector3(0, 0, 0)
 
-    tp.imgui.separator()
-    tp.imgui.text(f"{tp.imgui.get_framerate():.0f} fps")
-    tp.imgui.end()
+def reset_view():
+    camera.position.set(0, 2, 6)
+    controls.target = tp.Vector3(0, 0, 0)
+
+
+panel = ui.add(tp.ui.Panel("Material & Scene (Vulkan)" if VULKAN else "Material & Scene"))
+panel.set_style("left: 10px; top: 10px; width: 290px")
+panel.slider("roughness", mat, "roughness", 0.0, 1.0, on_change=material_changed)
+panel.slider("metalness", mat, "metalness", 0.0, 1.0, on_change=material_changed)
+panel.color("color", mat, "color", on_change=material_changed)
+if not VULKAN:
+    panel.checkbox("wireframe", mat, "wireframe")
+panel.separator()
+panel.checkbox("spin", state, "spin")
+panel.slider("speed", state, "speed", 0.0, 3.0)
+panel.button("reset view", reset_view)
+panel.separator()
+panel.body.add(tp.ui.Label(lambda: f"{state['fps']:.0f} fps"))
 
 
 def animate():
     dt = clock.get_delta()
+    if dt > 0:
+        state["fps"] += (1.0 / dt - state["fps"]) * 0.05
     if state["spin"]:
         knot.rotation.y += dt * state["speed"]
-    controls.enabled = not ui.want_capture_mouse   # don't orbit while using the panel
     controls.update()
     renderer.render(scene, camera)
-    ui.render(draw_ui)                              # draw the UI on top
+    ui.render(renderer)                             # draw the UI on top
 
 
 canvas.animate(animate)

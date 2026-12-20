@@ -14,10 +14,10 @@
 
 #include "renderer_factory.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/extras/sensors/RealSenseL515.hpp"
 #include "threepp/textures/DataTexture.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -128,21 +128,26 @@ int main(int argc, char** argv) {
     float depthFps = 0;
     double lastDepthTime = 0;
 
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        ImGui::Text("depth: %s, RGB: %s", cam.depthOpen() ? "streaming" : "closed",
-                    cam.colorOpen() ? "streaming" : "closed");
-        if (const auto err = cam.lastError(); !err.empty()) ImGui::TextWrapped("%s", err.c_str());
-        ImGui::Text("%d points, %.1f fps, %s calibration", validPoints, depthFps,
-                    cam.calibrated() ? "per-unit" : "nominal");
-        ImGui::SliderFloat("Point size", &pointsMaterial->size, 1.f, 6.f);
-        ImGui::SliderFloat("Max range [m]", &maxRange, 0.5f, 9.f);
-        ImGui::Checkbox(cam.calibrated() ? "Colour from RGB" : "Colour from RGB (unregistered)", &colourFromRgb);
-        ImGui::Checkbox("Show RGB plane", &rgbPlane->visible);
-        ImGui::SliderFloat("RGB plane distance [m]", &rgbDistance, 0.5f, 9.f);
-        if (ImGui::Button("Sensor view")) resetView(true);
-        ImGui::SameLine();
-        if (ImGui::Button("Orbit view")) resetView(false);
-    }, "L515");
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("L515");
+    panel.setStyle("width: 400px");
+    panel.body().add<ui::Label>([&] {
+        return std::string("depth: ") + (cam.depthOpen() ? "streaming" : "closed") + ", RGB: " + (cam.colorOpen() ? "streaming" : "closed");
+    });
+    auto& error = panel.body().add<ui::Label>([&] { return cam.lastError(); });
+    panel.body().add<ui::Label>([&] {
+        return std::to_string(validPoints) + " points, " + ui::format(depthFps, 1) + " fps, " + (cam.calibrated() ? "per-unit" : "nominal") + " calibration";
+    });
+    panel.slider("Point size", pointsMaterial->size, 1.f, 6.f);
+    panel.slider("Max range [m]", maxRange, 0.5f, 9.f);
+    panel.body().add<ui::Checkbox>(cam.calibrated() ? "Colour from RGB" : "Colour from RGB (unregistered)").bind(colourFromRgb);
+    panel.checkbox("Show RGB plane", rgbPlane->visible);
+    panel.slider("RGB plane distance [m]", rgbDistance, 0.5f, 9.f);
+    auto& views = panel.body().add<ui::Element>();
+    views.setStyle("display: flex; gap: 8px");
+    views.add<ui::Button>("Sensor view", [&] { resetView(true); });
+    views.add<ui::Button>("Orbit view", [&] { resetView(false); });
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     auto printIntrinsics = [](const char* name, const RealSenseL515::Intrinsics& k) {
         std::cout << name << " " << k.width << "x" << k.height << ": fx " << k.fx << " fy " << k.fy
@@ -241,6 +246,7 @@ int main(int argc, char** argv) {
             return;
         }
 
-        ui.render();
+        error.setVisible(!cam.lastError().empty());
+        ui.render(*renderer);
     });
 }

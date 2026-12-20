@@ -18,10 +18,10 @@
 
 #include "threepp/threepp.hpp"
 
-#include "threepp/extras/imgui/ImguiContext.hpp"
 #include "threepp/materials/ShaderMaterial.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/textures/DataTexture.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include "Course.hpp"
 #include "ShallowWater.hpp"
@@ -722,30 +722,28 @@ int main(int argc, char** argv) {
         return water.level(j * columns + i);
     };
 
-    std::unique_ptr<ImguiFunctionalContext> ui;
-    IOCapture capture{};
+    std::unique_ptr<ui::Document> ui;
+    ui::Button* pauseButton = nullptr;
     if (!headless) {
-        ui = std::make_unique<ImguiFunctionalContext>(canvas, renderer, [&] {
-            ImGui::SetNextWindowPos({10, 10}, 0, {0, 0});
-            ImGui::SetNextWindowSize({300, 0}, 0);
-            ImGui::Begin("Sluice dam");
-            ImGui::SliderFloat("gate (m)", &gateTarget, 0, gateMax, "%.2f");
-            if (ImGui::Button("Open")) gateTarget = gateMax;
-            ImGui::SameLine();
-            if (ImGui::Button("Shut")) gateTarget = 0;
-            ImGui::SameLine();
-            if (ImGui::Button(paused ? "Run" : "Pause")) paused = !paused;
-            ImGui::SameLine();
-            if (ImGui::Button("Start over")) start();
-            ImGui::Text("gate at %.2f m, %.2f m3/s under it", gate, water.gateFlux());
-            ImGui::Text("pond %+.2f m on the dam's top", pondLevel() - crest);
-            ImGui::Text("water %.0f m3, solver %.1f ms", water.volume(), solverMs);
-            ImGui::Text("G: open / shut, Up / Down: 10 cm");
-            ImGui::End();
-        });
-        capture.preventMouseEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-        capture.preventScrollEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-        canvas.setIOCapture(&capture);
+        const auto printed = [](const char* format, auto... values) {
+            char text[96];
+            std::snprintf(text, sizeof text, format, values...);
+            return std::string(text);
+        };
+        ui = std::make_unique<ui::Document>(canvas);
+        auto& panel = ui->add<ui::Panel>("Sluice dam");
+        panel.setStyle("left: 10px; top: 10px; width: 300px");
+        panel.slider("gate (m)", gateTarget, 0, gateMax, 0.01f);
+        auto& buttons = panel.body().add<ui::Element>();
+        buttons.setStyle("display: flex; flex-wrap: wrap; gap: 8px");
+        buttons.add<ui::Button>("Open", [&] { gateTarget = gateMax; });
+        buttons.add<ui::Button>("Shut", [&] { gateTarget = 0; });
+        pauseButton = &buttons.add<ui::Button>("Pause", [&] { paused = !paused; });
+        buttons.add<ui::Button>("Start over", [&] { start(); });
+        panel.body().add<ui::Label>([&, printed] { return printed("gate at %.2f m, %.2f m3/s under it", gate, water.gateFlux()); });
+        panel.body().add<ui::Label>([&, printed] { return printed("pond %+.2f m on the dam's top", pondLevel() - crest); });
+        panel.body().add<ui::Label>([&, printed] { return printed("water %.0f m3, solver %.1f ms", water.volume(), solverMs); });
+        panel.label("G: open / shut, Up / Down: 10 cm");
     }
     canvas.onKeyPressed([&](KeyEvent evt) {
         switch (evt.key) {
@@ -793,7 +791,10 @@ int main(int argc, char** argv) {
         dam.pose(gate);
 
         renderer.render(scene, camera);
-        if (ui) ui->render();
+        if (ui) {
+            pauseButton->setText(paused ? "Run" : "Pause");
+            ui->render(renderer);
+        }
         ++frames;
 
         if (headless && simTime >= shotTime) {

@@ -4,7 +4,7 @@
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/threepp.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -199,17 +199,16 @@ int main() {
 
     changeFunction(functions.begin()->first);
 
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        if (ImGui::BeginCombo("Functions", selectedFunction.c_str())) {
-            for (const auto& name : functions | std::views::keys) {
-                if (ImGui::Selectable(name.c_str())) {
+    std::vector<std::string> names;
+    for (const auto& name : functions | std::views::keys) {
+        names.emplace_back(name);
+    }
 
-                    changeFunction(name);
-                }
-            }
-            ImGui::EndCombo();
-        }
-    }, "Lut");
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Lut");
+    panel.select("Functions", 0, names, {}).bind({[&] { return static_cast<int>(std::ranges::find(names, selectedFunction) - names.begin()); },
+                                                  [&](const int& index) { changeFunction(names[index]); }});
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     canvas.onKeyPressed([&](KeyEvent evt) {
         std::optional<size_t> key;
@@ -254,6 +253,6 @@ int main() {
 
     canvas.animate([&] {
         renderer->render(scene, camera);
-        ui.render();
+        ui.render(*renderer);
     });
 }

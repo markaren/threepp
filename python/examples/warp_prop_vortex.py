@@ -153,7 +153,7 @@ not be, before: imgui does not draw headless, so the one picture a marine
 engineer reads a propeller by was visible only to somebody sitting at the
 window with a mouse. So the film composites it -- a 460 x 270 card in the
 lower right, drawn at 2x and downsampled, from the SAME open_water_marks()
-the imgui panel calls. One source of truth for the samples, the operating
+the window's panel calls. One source of truth for the samples, the operating
 point and the validity flag; two pieces of drawing code over it. It costs
 about 3 ms a frame and the static half is cached on P/D.
 
@@ -1056,7 +1056,7 @@ def open_water(j, pd):
 
 
 # ── THE OPEN-WATER DIAGRAM, SAMPLED ONCE FOR EVERYONE WHO DRAWS IT ──────────
-# Two things draw this diagram now -- the imgui panel in the window, and the
+# Two things draw this diagram now -- the panel in the window, and the
 # card the film composites onto every frame -- and there is exactly one place
 # the numbers come from. That is not tidiness for its own sake: a second copy
 # of "sample K_T over J at this P/D, mark the operating point, say whether the
@@ -2748,7 +2748,7 @@ renderer.tone_mapping_exposure = EXPOSURE
 # The helm. HEADLESS never builds one, which is what keeps --shot and --bench
 # free of UI pixels and reproducible: with no ui, advance() takes its pitch
 # from the scripted schedule instead of from a slider nobody is dragging.
-ui = tp.ImguiContext(canvas, renderer) if (tp.HAS_IMGUI and not HEADLESS) else None
+ui = tp.ui.Document(canvas) if not HEADLESS else None
 
 scene = tp.Scene()
 # ── THE STAGE IS UNDERWATER, AND IT IS THE ENGINE'S OWN ─────────────────────
@@ -4852,10 +4852,7 @@ else:
     # one of its frames and two copies of the sampling would be two chances to
     # disagree with the water. This function is drawing code and nothing else.
     #
-    # Explicit sizes, because Dummy(0, h) reserves a ZERO-width item and the
-    # rect comes back as a stub -- there is no content-region binding to ask
-    # the panel how wide it is, and hard-coding to the window width is honest
-    # enough for a panel that sets its own.
+    # The panel sets its own width, so the diagram is given it outright.
     OW_W, OW_H = 424.0, 132.0
     C_KT = OW_RGB[0] + (1.0,)
     C_KQ = OW_RGB[1] + (1.0,)
@@ -4863,62 +4860,99 @@ else:
     C_AX = (0.55, 0.60, 0.66, 0.85)
     C_GR = (0.35, 0.40, 0.46, 0.45)
     C_OP = (1.00, 1.00, 1.00, 1.0)
+    OW_TEXT = 12.0                            # the size of the diagram's own labels
 
-    def draw_open_water(st):
-        """The diagram, drawn straight onto the panel's own draw list."""
-        tp.imgui.dummy(OW_W, OW_H)
-        x0, y0, x1, y1 = tp.imgui.item_rect()
-        x1 = max(x1, x0 + 120.0)              # a collapsed panel still has axes
-        w, h = x1 - x0, y1 - y0
+    def draw_open_water(painter, rect):
+        """The diagram, drawn in the panel by a ui.Drawing; it reads the state
+        the wake was given, as the readouts under it do."""
+        st = state_now
+        x0, y0, w, h = rect
+        x1, y1 = x0 + w, y0 + h
 
         def px(j, v):
             return (x0 + w * min(max(j, 0.0), OW_J_MAX) / OW_J_MAX,
                     y1 - h * min(max(v, 0.0), OW_YMAX) / OW_YMAX)
 
-        tp.imgui.draw_rect(x0, y0, x1, y1, (0.06, 0.09, 0.11, 0.85), 1.0, True)
+        def text(x, y, words, col):            # (x, y) is the top left, as in the card
+            painter.text(words, (x, y + OW_TEXT - 1.0), OW_TEXT, col)
+
+        painter.fill(rect, (0.06, 0.09, 0.11, 0.85))
         for gv in (0.2, 0.4, 0.6, 0.8):
             gy = y1 - h * gv / OW_YMAX
-            tp.imgui.draw_line(x0, gy, x1, gy, C_GR, 1.0)
+            painter.line((x0, gy), (x1, gy), 1.0, C_GR)
         for gj in (0.5, 1.0):
             gx = x0 + w * gj / OW_J_MAX
-            tp.imgui.draw_line(gx, y0, gx, y1, C_GR, 1.0)
-        tp.imgui.draw_rect(x0, y0, x1, y1, C_AX, 1.0, False)
+            painter.line((gx, y0), (gx, y1), 1.0, C_GR)
+        painter.polyline([(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)], 1.0, C_AX)
 
         js, curves, jc, vals, _ = open_water_marks(st)
         for ys, col in zip(curves, (C_KT, C_KQ, C_ET)):
-            tp.imgui.draw_polyline([px(j, v) for j, v in zip(js, ys)],
-                                   col, 1.8)
+            painter.polyline([px(j, v) for j, v in zip(js, ys)], 1.8, col)
         opx = x0 + w * jc / OW_J_MAX
-        tp.imgui.draw_line(opx, y0, opx, y1, (1.0, 1.0, 1.0, 0.35), 1.0)
+        painter.line((opx, y0), (opx, y1), 1.0, (1.0, 1.0, 1.0, 0.35))
         for v, col in zip(vals, (C_KT, C_KQ, C_ET)):
             cx, cy = px(jc, v)
-            tp.imgui.draw_circle(cx, cy, 3.5, col, 1.0, True)
-            tp.imgui.draw_circle(cx, cy, 5.0, C_OP, 1.2, False)
-        tp.imgui.draw_text(x0 + 5.0, y0 + 3.0,
-                           f"B{BLADES}-{EAR * 100:.0f}  P/D {st.pd:.3f}", C_AX)
-        tp.imgui.draw_text(x0 + 5.0, y0 + 17.0, OW_LABELS[0], C_KT)
-        tp.imgui.draw_text(x0 + 38.0, y0 + 17.0, OW_LABELS[1], C_KQ)
-        tp.imgui.draw_text(x0 + 96.0, y0 + 17.0, OW_LABELS[2], C_ET)
-        tp.imgui.draw_text(x1 - 46.0, y1 - 15.0, f"J {OW_J_MAX:g}", C_AX)
+            painter.fill((cx - 3.5, cy - 3.5, 7.0, 7.0), col, 3.5)
+            painter.arc((cx, cy), 5.0, 1.2, 0.0, TWO_PI, C_OP)
+        text(x0 + 5.0, y0 + 3.0, f"B{BLADES}-{EAR * 100:.0f}  P/D {st.pd:.3f}", C_AX)
+        text(x0 + 5.0, y0 + 17.0, OW_LABELS[0], C_KT)
+        text(x0 + 38.0, y0 + 17.0, OW_LABELS[1], C_KQ)
+        text(x0 + 96.0, y0 + 17.0, OW_LABELS[2], C_ET)
+        text(x1 - 46.0, y1 - 15.0, f"J {OW_J_MAX:g}", C_AX)
 
-    def draw_ui():
-        """The helm. Three levers, and everything else is a readout of what
-        they have already done -- there is nothing here to configure, only the
-        pitch, the throttle, the ship's speed and the consequences to watch."""
-        global beta_now, rpm_now, vs_now, va_now
-        tp.imgui.set_next_window_pos(12, 12)
-        tp.imgui.set_next_window_size(452, 0)
-        tp.imgui.begin("Helm")
-        _, beta_now = tp.imgui.slider_float("blade pitch (deg)", beta_now,
-                                            BETA_MIN, BETA_MAX)
-        _, rpm_now = tp.imgui.slider_float("shaft speed (rpm)", rpm_now,
-                                           RPM_MIN, RPM_MAX)
-        # THE SLIDER IS THE SHIP and the model's input is the ADVANCE. There is
-        # a hull now, so the two are no longer the same number and the panel
-        # has to say which one it is quoting.
-        _, vs_now = tp.imgui.slider_float("ship speed (m/s)", vs_now,
-                                          VA_MIN, VA_MAX)
-        va_now = vs_now * (1.0 - W_MEAN)
+    class Lines:
+        """Labels for text worked out every frame, one for each of its lines;
+        those it does not use this frame are hidden."""
+
+        def __init__(self, fields, count):
+            self.labels = [fields.body.add(tp.ui.Label("")) for _ in range(count)]
+
+        def show(self, texts):
+            for i, label in enumerate(self.labels):
+                label.visible = i < len(texts)
+                if i < len(texts):
+                    label.text = texts[i]
+
+    def set_ship_speed(v):
+        global va_now
+        va_now = v * (1.0 - W_MEAN)
+
+    # The helm. Three levers, and everything else is a readout of what they
+    # have already done -- there is nothing here to configure, only the pitch,
+    # the throttle, the ship's speed and the consequences to watch. The levers
+    # are the module's own beta_now, rpm_now and vs_now.
+    here = sys.modules[__name__]
+    va_now = vs_now * (1.0 - W_MEAN)
+    helm = ui.add(tp.ui.Panel("Helm"))
+    helm.set_style("left: 12px; top: 12px; width: 452px")
+    helm.slider("blade pitch (deg)", here, "beta_now", BETA_MIN, BETA_MAX)
+    helm.slider("shaft speed (rpm)", here, "rpm_now", RPM_MIN, RPM_MAX)
+    # THE SLIDER IS THE SHIP and the model's input is the ADVANCE. There is
+    # a hull now, so the two are no longer the same number and the panel
+    # has to say which one it is quoting.
+    helm.slider("ship speed (m/s)", here, "vs_now", VA_MIN, VA_MAX, on_change=set_ship_speed)
+    diagram = helm.body.add(tp.ui.Drawing(draw_open_water))
+    diagram.set_style(f"width: {OW_W:g}px; height: {OW_H:g}px; flex-shrink: 0")
+    model_lines = Lines(helm, 9)
+    helm.separator()
+    cavitation_lines = Lines(helm, 9)
+    helm.separator()
+    # The one thing to say about the lag, because it is the feature and it
+    # looks like a bug for the seconds it takes to convect away.
+    helm.label("K_T, K_Q and eta_0 are the Wageningen B5-75 regression")
+    helm.label("(Oosterveld & van Oossanen 1975), and the wake is what")
+    helm.label("the thrust they give does to the water. NOTHING below")
+    helm.label("the diagram is tuned separately from it.")
+    helm.label("water carries no tracer. what you see is VAPOUR, and")
+    helm.label("it only exists above the bar. push any lever.")
+    helm.label(f"{LIFETIME:.1f} s of old slipstream keeps the pitch, the")
+    helm.label(f"speed AND the cavitation it was shed under ({HIST_N}-frame")
+    helm.label("ring), and the boundary convects away. the inflow does")
+    helm.label("not lag: a pressure field is not convected.")
+    frame_rate = {"fps": 0.0, "last": time.perf_counter()}
+
+    def helm_text():
+        """What the helm reads out, worked out once a frame."""
         # Read the ACTUAL shaft state back out of the integrator rather than
         # recomputing it from the sliders: during the spin-up the two differ,
         # and the number that means anything is the one the wake was given.
@@ -4926,69 +4960,66 @@ else:
         st = state_now
         rpm = omega_now * 60.0 / TWO_PI
         _, uw = st.creep()
-        draw_open_water(st)
-        tp.imgui.text(f"J {st.j:5.3f}   K_T {st.kt:6.4f}   "
-                      f"10 K_Q {10 * st.kq:6.4f}   eta_0 {st.eta:5.3f}")
+        a = [f"J {st.j:5.3f}   K_T {st.kt:6.4f}   "
+             f"10 K_Q {10 * st.kq:6.4f}   eta_0 {st.eta:5.3f}"]
         # ── R1: SAY WHICH SPEED THE DIAGRAM IS BEING READ AT ────────────────
         # J is the advance ratio and advance is not the ship's speed once there
         # is a hull in front of the disc. Every number above this line belongs
         # to V_a = V_ship (1 - w_mean); the once-per-rev swing below belongs to
         # the peak term, and it is spent on the vapour alone.
         lk = wake_lobe_k(st)
-        tp.imgui.text(f"J = V_a / nD,  V_a {st.va:4.2f} = V_ship {vs_now:4.2f} "
-                      f"x (1 - w_mean {W_MEAN:4.2f})")
-        tp.imgui.text(f"wake shadow  w {W_MEAN - W_PEAK * W_LOBE_MEAN:4.2f} at "
-                      f"6 o'clock -> {W_MEAN + W_PEAK * (1.0 - W_LOBE_MEAN):4.2f} "
-                      f"at 12   loading "
-                      + (f"{100.0 * lk * (1.0 - W_LOBE_MEAN):+.0f}% at TDC: "
-                         "the ropes BREATHE" if lk > 0.005 else
-                         "steady (no way on: no boundary layer)"))
-        tp.imgui.text(f"T {st.thrust / 1e3:7.2f} kN   Q {st.torque / 1e3:6.2f} kNm"
-                      f"   P_D {st.power / 1e3:7.1f} kW")
+        a.append(f"J = V_a / nD,  V_a {st.va:4.2f} = V_ship {vs_now:4.2f} "
+                 f"x (1 - w_mean {W_MEAN:4.2f})")
+        a.append(f"wake shadow  w {W_MEAN - W_PEAK * W_LOBE_MEAN:4.2f} at "
+                 f"6 o'clock -> {W_MEAN + W_PEAK * (1.0 - W_LOBE_MEAN):4.2f} "
+                 f"at 12   loading "
+                 + (f"{100.0 * lk * (1.0 - W_LOBE_MEAN):+.0f}% at TDC: "
+                    "the ropes BREATHE" if lk > 0.005 else
+                    "steady (no way on: no boundary layer)"))
+        a.append(f"T {st.thrust / 1e3:7.2f} kN   Q {st.torque / 1e3:6.2f} kNm"
+                 f"   P_D {st.power / 1e3:7.1f} kW")
         # ── R5: SAY IT, DO NOT HIDE IT ──────────────────────────────────────
         # The polynomials are a regression over J in [0, 1.5] and P/D in
         # [0.5, 1.4]. Both sliders leave that box at their ends, and a panel
         # that kept quoting four decimals there would be lying with precision.
         if st.extrapolated:
-            tp.imgui.text("*** outside B-series validity -- EXTRAPOLATED ***")
-            tp.imgui.text(f"    P/D {st.pd:5.3f} (box {PD_LO:g}-{PD_HI:g})   "
-                          f"J {st.j:5.3f} (box {J_LO:g}-{J_HI:g})")
+            a.append("*** outside B-series validity -- EXTRAPOLATED ***")
+            a.append(f"    P/D {st.pd:5.3f} (box {PD_LO:g}-{PD_HI:g})   "
+                     f"J {st.j:5.3f} (box {J_LO:g}-{J_HI:g})")
         else:
-            tp.imgui.text(f"beta {beta_now:5.1f} deg at 0.7R -> P/D {st.pd:5.3f}"
-                          f"   (design {BETA_DESIGN:.0f} deg / {PD_DESIGN:.3f})")
-        tp.imgui.text(f"shaft  {rpm:5.0f} rpm   tip {omega_now * R_TIP:5.1f} m/s"
-                      f"   v_i {st.vi:5.2f} m/s")
+            a.append(f"beta {beta_now:5.1f} deg at 0.7R -> P/D {st.pd:5.3f}"
+                     f"   (design {BETA_DESIGN:.0f} deg / {PD_DESIGN:.3f})")
+        a.append(f"shaft  {rpm:5.0f} rpm   tip {omega_now * R_TIP:5.1f} m/s"
+                 f"   v_i {st.vi:5.2f} m/s")
         ud, _ = st.creep()
-        tp.imgui.text(f"wake   {uw:5.2f} m/s   advance "
-                      f"{(ud / (rpm / 60.0) if rpm > 1.0 else 0.0):4.2f}-"
-                      f"{(uw / (rpm / 60.0) if rpm > 1.0 else 0.0):4.2f} m/rev"
-                      f"   reach {wake_reach(ud, uw, LIFETIME):4.1f} m")
-        tp.imgui.separator()
+        a.append(f"wake   {uw:5.2f} m/s   advance "
+                 f"{(ud / (rpm / 60.0) if rpm > 1.0 else 0.0):4.2f}-"
+                 f"{(uw / (rpm / 60.0) if rpm > 1.0 else 0.0):4.2f} m/rev"
+                 f"   reach {wake_reach(ud, uw, LIFETIME):4.1f} m")
         # ── THE CAVITATION INDICATOR, NOW BURRILL'S ─────────────────────────
         # The one readout this demo exists for, and it finally quotes the pair
         # a naval architect would ask for: the cavitation number at 0.7 R and
         # the thrust-loading coefficient, against Burrill's own 5% line. The
         # bar is how far the loading has come toward INCEPTION, which sits at
-        # BURRILL_INC of that line. imgui here has no coloured text and no
-        # progress bar, so the bar is ASCII -- which costs nothing and is
+        # BURRILL_INC of that line. The bar is ASCII, which costs nothing and is
         # legible in a 1:1 crop, which is where it actually gets read.
         sg, tc, l5, cr = burrill(st)
         fill = int(round(min(cr, 1.0) * 24))
-        tp.imgui.text(f"cav    [{'#' * fill}{'-' * (24 - fill)}] "
-                      f"{cr:4.2f} x inception")
-        tp.imgui.text(f"       sigma_0.7R {sg:6.2f}   tau_c {tc:5.3f}   "
-                      f"Burrill 5% {l5:5.3f}")
-        tp.imgui.text(f"       {DEPTH:.1f} m down, margin {CAV_MARGIN:.0f} m2/s2"
-                      f"   ({RHO:.0f} kg/m3)")
+        b = [f"cav    [{'#' * fill}{'-' * (24 - fill)}] "
+             f"{cr:4.2f} x inception"]
+        b.append(f"       sigma_0.7R {sg:6.2f}   tau_c {tc:5.3f}   "
+                 f"Burrill 5% {l5:5.3f}")
+        b.append(f"       {DEPTH:.1f} m down, margin {CAV_MARGIN:.0f} m2/s2"
+                 f"   ({RHO:.0f} kg/m3)")
         if cr > 1.0:
-            tp.imgui.text(f"CAVITATING   tips +{100.0 * (cr - 1.0):.0f}%   "
-                          f"hub +{100.0 * (cr * HUB_CAV - 1.0):.0f}%")
+            b.append(f"CAVITATING   tips +{100.0 * (cr - 1.0):.0f}%   "
+                     f"hub +{100.0 * (cr * HUB_CAV - 1.0):.0f}%")
         elif cr * HUB_CAV > 1.0:
-            tp.imgui.text(f"HUB ROPE ONLY   hub +{100.0 * (cr * HUB_CAV - 1.0):.0f}%"
-                          f"   tips {100.0 * (1.0 - cr):.0f}% short")
+            b.append(f"HUB ROPE ONLY   hub +{100.0 * (cr * HUB_CAV - 1.0):.0f}%"
+                     f"   tips {100.0 * (1.0 - cr):.0f}% short")
         else:
-            tp.imgui.text(f"clear water   tips {100.0 * (1.0 - cr):.0f}% short, "
-                          f"hub {100.0 * (1.0 - cr * HUB_CAV):.0f}% short")
+            b.append(f"clear water   tips {100.0 * (1.0 - cr):.0f}% short, "
+                     f"hub {100.0 * (1.0 - cr * HUB_CAV):.0f}% short")
         # ── R4: THE SHEET'S OWN LINE ────────────────────────────────────────
         # State, extent and -- when the hull's shadow is driving anything --
         # the once-per-rev pulse, as the two ends of the same expression rather
@@ -4996,47 +5027,39 @@ else:
         # coincide and the line says so.
         lo6, mid, hi12 = sheet_pulse(st)
         sfill = int(round(min(cr / SHEET_CAV_INC, 1.0) * 24))
-        tp.imgui.text(f"sheet  [{'#' * sfill}{'-' * (24 - sfill)}] "
-                      f"{cr / SHEET_CAV_INC:4.2f} x back-cav inception")
+        b.append(f"sheet  [{'#' * sfill}{'-' * (24 - sfill)}] "
+                 f"{cr / SHEET_CAV_INC:4.2f} x back-cav inception")
         if mid > 0.0:
-            tp.imgui.text(f"       SHEET ON THE BACKS   extent {mid:4.2f} "
-                          f"of the blade")
-            tp.imgui.text(f"       once per rev: {lo6:4.2f} at 6 o'clock -> "
-                          f"{hi12:4.2f} at 12" if hi12 - lo6 > 1e-3 else
-                          "       steady (no way on: no boundary layer)")
+            b.append(f"       SHEET ON THE BACKS   extent {mid:4.2f} "
+                     f"of the blade")
+            b.append(f"       once per rev: {lo6:4.2f} at 6 o'clock -> "
+                     f"{hi12:4.2f} at 12" if hi12 - lo6 > 1e-3 else
+                     "       steady (no way on: no boundary layer)")
         else:
-            tp.imgui.text(f"       no back cavitation   "
-                          f"{100.0 * (1.0 - cr / SHEET_CAV_INC):.0f}% short "
-                          f"({SHEET_CAV_INC:.2f} x the tips')")
-        tp.imgui.text(f"       inception here: hub "
-                      f"{inception_rpm(beta_now, va_now, HUB_CAV):.0f}, tips "
-                      f"{inception_rpm(beta_now, va_now, 1.0):.0f}, sheet "
-                      f"{inception_rpm(beta_now, va_now, 1.0 / SHEET_CAV_INC):.0f}"
-                      f" rpm")
-        tp.imgui.text(f"{tp.imgui.get_framerate():5.0f} fps   "
-                      f"{N / 1e6:.1f} M parcels   t={sim_time:6.2f} s")
-        tp.imgui.separator()
-        # The one thing to say about the lag, because it is the feature and it
-        # looks like a bug for the seconds it takes to convect away.
-        tp.imgui.text("K_T, K_Q and eta_0 are the Wageningen B5-75 regression")
-        tp.imgui.text("(Oosterveld & van Oossanen 1975), and the wake is what")
-        tp.imgui.text("the thrust they give does to the water. NOTHING below")
-        tp.imgui.text("the diagram is tuned separately from it.")
-        tp.imgui.text("water carries no tracer. what you see is VAPOUR, and")
-        tp.imgui.text("it only exists above the bar. push any lever.")
-        tp.imgui.text(f"{LIFETIME:.1f} s of old slipstream keeps the pitch, the")
-        tp.imgui.text(f"speed AND the cavitation it was shed under ({HIST_N}-frame")
-        tp.imgui.text("ring), and the boundary convects away. the inflow does")
-        tp.imgui.text("not lag: a pressure field is not convected.")
-        tp.imgui.end()
+            b.append(f"       no back cavitation   "
+                     f"{100.0 * (1.0 - cr / SHEET_CAV_INC):.0f}% short "
+                     f"({SHEET_CAV_INC:.2f} x the tips')")
+        b.append(f"       inception here: hub "
+                 f"{inception_rpm(beta_now, va_now, HUB_CAV):.0f}, tips "
+                 f"{inception_rpm(beta_now, va_now, 1.0):.0f}, sheet "
+                 f"{inception_rpm(beta_now, va_now, 1.0 / SHEET_CAV_INC):.0f}"
+                 f" rpm")
+        b.append(f"{frame_rate['fps']:5.0f} fps   "
+                 f"{N / 1e6:.1f} M parcels   t={sim_time:6.2f} s")
+        return a, b
 
     def animate():
+        now = time.perf_counter()
+        if now > frame_rate["last"]:
+            frame_rate["fps"] += (1.0 / (now - frame_rate["last"]) - frame_rate["fps"]) * 0.05
+        frame_rate["last"] = now
         step_frame()
-        if ui is not None:
-            controls.enabled = not ui.want_capture_mouse
         controls.update()
         renderer.render(scene, camera)
-        if ui is not None:
-            ui.render(draw_ui)               # overlay: after render(), same frame
+        a, b = helm_text()
+        model_lines.show(a)
+        cavitation_lines.show(b)
+        diagram.mark_for_paint()
+        ui.render(renderer)                  # overlay: after render(), same frame
 
     canvas.animate(animate)

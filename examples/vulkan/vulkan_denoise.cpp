@@ -10,13 +10,14 @@
 // renderer. An AAA post stack (HDR bloom, RCAS sharpen, motion blur) rides on
 // top — surfaced below for completeness.
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/geometries/TorusKnotGeometry.hpp"
 #include "threepp/lights/PointLight.hpp"
 #include "threepp/lights/SpotLight.hpp"
 #include "threepp/materials/MeshPhysicalMaterial.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
+#include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 #include "uniform_environment.hpp"
 
 #include <cstdlib>
@@ -242,15 +243,13 @@ int main(int argc, char** argv) {
     // Runtime renderer settings (shared panel: denoiser, bloom, sharpen,
     // motion blur, timings, ...). Interactive runs only — the headless capture
     // path must not draw UI into the measured frames.
-    std::unique_ptr<RendererSettingsUi> ui;
-    if (shotPath.empty()) {
-        ui = std::make_unique<RendererSettingsUi>(canvas, renderer, [&] {
-            ImGui::Checkbox("Rotate object", &rotating);
-            if (rotating) {
-                ImGui::SliderFloat("Speed", &rotSpeed, 0.0f, 3.0f);
-            }
-        }, "Vulkan Deferred - Denoiser");
-    }
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Vulkan Deferred - Denoiser");
+    ui::Fields* rotation = nullptr;
+    panel.checkbox("Rotate object", rotating).onChange([&](bool on) { rotation->setVisible(on); });
+    rotation = &panel.body().add<ui::Fields>("div");
+    rotation->slider("Speed", rotSpeed, 0.0f, 3.0f);
+    panel.body().add<ui::RendererSettings>(renderer);
 
     canvas.onWindowResize([&](const WindowSize& ns) {
         renderer.setSize(ns);
@@ -277,7 +276,7 @@ int main(int argc, char** argv) {
         controls.update();
         renderer.render(scene, camera);
         if (shotPath.empty()) {
-            ui->render();
+            ui.render(renderer);
         } else if (++shotFrame >= shotFrames) {
             auto path = std::filesystem::path(PROJECT_FOLDER) / "aaa_caps" / shotPath;
             if (seqN > 0) {// --seqn: consecutive frames stem_000.png … (settle-churn metric)

@@ -25,10 +25,10 @@
 
 #include "threepp/threepp.hpp"
 
-#include "threepp/extras/imgui/ImguiContext.hpp"
 #include "threepp/helpers/SonarSensor.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/textures/DataTexture.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <algorithm>
 #include <array>
@@ -324,44 +324,43 @@ int main(int argc, char** argv) {
     float lastScanMs = 0.f;
     int lastEchoes = 0, lastHits = 0;
 
-    std::optional<ImguiFunctionalContext> ui;
-    if (!headless) ui.emplace(canvas, renderer, [&] {
-        ImGui::SetNextWindowPos({0, 0});
-        ImGui::SetNextWindowSize({360, 430});
-        ImGui::Begin("Imaging sonar");
-        ImGui::TextWrapped("Rays through the renderer's TLAS, folded into an echogram. "
-                           "The net is a wireframe to the camera and a sensor-only membrane to the sonar.");
-        ImGui::Separator();
-        ImGui::Combo("Sonar", &currentModel, modelNames.data(), static_cast<int>(modelNames.size()));
-        ImGui::Checkbox("ROV orbits", &orbit);
-        ImGui::SliderFloat("Orbit speed", &orbitSpeed, 0.f, 0.6f);
-        ImGui::Separator();
-        ImGui::Text("Echo model");
-        float atten = sonar->model().attenuation;
-        if (ImGui::SliderFloat("Attenuation (1/m)", &atten, 0.f, 0.2f, "%.3f")) sonar->setAttenuation(atten);
-        float floor = sonar->model().incidenceFloor;
-        if (ImGui::SliderFloat("Incidence floor", &floor, 0.f, 1.f)) sonar->setIncidenceFloor(floor);
-        ImGui::SliderFloat("Speckle", &speckle, 0.f, 0.6f);
-        ImGui::SliderInt("Returns per ray", &maxReturns, 1, 3);
-        ImGui::Separator();
-        ImGui::Text("Scene");
-        ImGui::Checkbox("Sonar sees proxies (net)", &sonarSeesProxies);
-        ImGui::Separator();
-        ImGui::Text("Display");
-        ImGui::SliderFloat("Gain", &gain, 1.f, 12.f);
-        ImGui::Checkbox("3-frame persistence", &persistence);
-        ImGui::Checkbox("Show hit cloud", &showHits);
-        ImGui::Separator();
-        ImGui::Text("%u rays, %u beams x %u bins", sonar->rayCount(), sonar->model().beams, sonar->model().rangeBins);
-        ImGui::Text("scan %.2f ms, %d hits, %d echo bins", double(lastScanMs), lastHits, lastEchoes);
-        ImGui::End();
+    ui::Document ui(canvas);
+    auto& gui = ui.add<ui::Panel>("Imaging sonar");
+    gui.setStyle("left: 0px; top: 0px; width: 360px");
+    gui.label("Rays through the renderer's TLAS, folded into an echogram. "
+              "The net is a wireframe to the camera and a sensor-only membrane to the sonar.");
+    gui.separator();
+    gui.select("Sonar", currentModel, {modelNames.begin(), modelNames.end()});
+    gui.checkbox("ROV orbits", orbit);
+    gui.slider("Orbit speed", orbitSpeed, 0.f, 0.6f);
+    gui.separator();
+    gui.label("Echo model");
+    // The sensor is made anew for another model, so these go through the pointer.
+    gui.slider("Attenuation (1/m)",
+               ui::Binding<float>{[&] { return sonar->model().attenuation; }, [&](const float& v) { sonar->setAttenuation(v); }},
+               0.f, 0.2f);
+    gui.slider("Incidence floor",
+               ui::Binding<float>{[&] { return sonar->model().incidenceFloor; }, [&](const float& v) { sonar->setIncidenceFloor(v); }},
+               0.f, 1.f);
+    gui.slider("Speckle", speckle, 0.f, 0.6f);
+    gui.slider("Returns per ray", maxReturns, 1, 3);
+    gui.separator();
+    gui.label("Scene");
+    gui.checkbox("Sonar sees proxies (net)", sonarSeesProxies);
+    gui.separator();
+    gui.label("Display");
+    gui.slider("Gain", gain, 1.f, 12.f);
+    gui.checkbox("3-frame persistence", persistence);
+    gui.checkbox("Show hit cloud", showHits);
+    gui.separator();
+    gui.body().add<ui::Label>([&] {
+        return std::to_string(sonar->rayCount()) + " rays, " + std::to_string(sonar->model().beams) + " beams x " +
+               std::to_string(sonar->model().rangeBins) + " bins";
     });
-
-    // Clicks, drags and wheel over the panel go to ImGui, not the OrbitControls.
-    IOCapture capture{};
-    capture.preventMouseEvent = [&] { return ui && ImGui::GetIO().WantCaptureMouse; };
-    capture.preventScrollEvent = [&] { return ui && ImGui::GetIO().WantCaptureMouse; };
-    canvas.setIOCapture(&capture);
+    gui.body().add<ui::Label>([&] {
+        return "scan " + ui::format(lastScanMs, 2) + " ms, " + std::to_string(lastHits) + " hits, " +
+               std::to_string(lastEchoes) + " echo bins";
+    });
 
     SonarImage image;
     std::array<std::vector<float>, 3> history;
@@ -483,6 +482,6 @@ int main(int argc, char** argv) {
         }
         if (!sonar->scanFired()) sonar->scanBegin(renderer);
 
-        if (ui) ui->render();
+        ui.render(renderer);
     });
 }

@@ -6,7 +6,7 @@
 #include "threepp/objects/Sky.hpp"
 #include "threepp/threepp.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
+#include "threepp/ui/ui.hpp"
 #include <cmath>
 
 using namespace threepp;
@@ -83,22 +83,23 @@ int main() {
 
     auto& waterUniforms = water->materialAs<ShaderMaterial>()->uniforms;
 
-    RendererSettingsUi ui(canvas, renderer, [&] {
-        ImGui::SliderFloat("wind speed", &waterUniforms.at("windSpeed").value<float>(), 0, 18);
-        ImGui::SliderFloat("wind direction", &waterUniforms.at("windDirection").value<float>(), -math::PI, math::PI);
-        ImGui::SliderFloat("choppiness", &waterUniforms.at("choppiness").value<float>(), 0, 1);
-        ImGui::SliderFloat("visibility", &waterUniforms.at("visibility").value<float>(), 0, 60);
-        ImGui::SliderFloat("turbidity", &shaderUniforms.at("turbidity").value<float>(), 0, 20);
-        ImGui::SliderFloat("rayleigh", &shaderUniforms.at("rayleigh").value<float>(), 0, 4);
-        ImGui::SliderFloat("mieCoefficient", &shaderUniforms.at("mieCoefficient").value<float>(), 0, 0.1);
-        ImGui::SliderFloat("mieDirectionalG", &shaderUniforms.at("mieDirectionalG").value<float>(), 0, 1);
-        if (ImGui::SliderFloat("elevation", &elevation, 0, 90)) {
-            computeSunPosition();
-        }
-        if (ImGui::SliderFloat("azimuth", &azimuth, -180, 180)) {
-            computeSunPosition();
-        }
-    }, "Controls");
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Controls");
+    panel.slider("wind speed", waterUniforms.at("windSpeed").value<float>(), 0, 18);
+    panel.slider("wind direction", waterUniforms.at("windDirection").value<float>(), -math::PI, math::PI);
+    panel.slider("choppiness", waterUniforms.at("choppiness").value<float>(), 0, 1);
+    panel.slider("visibility", waterUniforms.at("visibility").value<float>(), 0, 60);
+    panel.slider("turbidity", shaderUniforms.at("turbidity").value<float>(), 0, 20);
+    panel.slider("rayleigh", shaderUniforms.at("rayleigh").value<float>(), 0, 4);
+    panel.slider("mieCoefficient", shaderUniforms.at("mieCoefficient").value<float>(), 0, 0.1);
+    panel.slider("mieDirectionalG", shaderUniforms.at("mieDirectionalG").value<float>(), 0, 1);
+    panel.slider("elevation", elevation, 0, 90).onChange([&](float) {
+        computeSunPosition();
+    });
+    panel.slider("azimuth", azimuth, -180, 180).onChange([&](float) {
+        computeSunPosition();
+    });
+    panel.body().add<ui::RendererSettings>(renderer);
 
     Clock clock;
     auto& timeUniform = waterUniforms.at("time");
@@ -113,6 +114,6 @@ int main() {
 
         renderer.render(*scene, *camera);
 
-        ui.render();
+        ui.render(renderer);
     });
 }

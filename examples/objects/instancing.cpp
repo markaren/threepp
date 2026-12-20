@@ -4,7 +4,7 @@
 #include "threepp/objects/LOD.hpp"
 #include "threepp/threepp.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <cmath>
 
@@ -65,13 +65,13 @@ int main() {
 
     std::unordered_map<int, bool> colorMap;
 
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        ImGui::SliderInt("Amount", &amount, 2, maxAmount);
-        if (ImGui::IsItemEdited()) {
-            colorMap.clear();
-            setupInstancedMesh(*mesh, amount);
-        }
-    }, "Settings");
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Settings");
+    panel.slider("Amount", amount, 2, maxAmount).onChange([&](float) {
+        colorMap.clear();
+        setupInstancedMesh(*mesh, amount);
+    });
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();
@@ -103,6 +103,6 @@ int main() {
         }
 
         renderer->render(*scene, *camera);
-        ui.render();
+        ui.render(*renderer);
     });
 }

@@ -3,10 +3,12 @@
 #include "threepp/math/Lut.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/threepp.hpp"
-
-#include "threepp/extras/imgui/RendererSettings.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <algorithm>
+#include <memory>
+#include <string>
+#include <vector>
 
 #include "functions.hpp"
 #include "optimization/DifferentialEvolution.hpp"
@@ -168,43 +170,26 @@ int main() {
 
 
     float searchSpeed = 0.7;
-    RendererSettings settings(*renderer);
-    ImguiFunctionalContext ui(canvas, *renderer, [&] {
-        ImGui::SetNextWindowPos({0, 0}, 0, {0, 0});
-        ImGui::SetNextWindowSize({0, 0}, 0);
 
-        ImGui::Begin("Optimization");
-        ImGui::SliderFloat("Search speed", &searchSpeed, 0.1, 1);
-        if (ImGui::BeginCombo("Algorithm", selectedAlgorithm.c_str())) {
-            for (const auto& [name, algorithm] : algorithms) {
-                if (ImGui::Selectable(name.c_str())) {
-
-                    changeAlgorithm(name);
-                }
-            }
-            ImGui::EndCombo();
-        }
-        if (ImGui::BeginCombo("Functions", selectedFunction.c_str())) {
-            for (const auto& [name, functor] : functions) {
-                if (ImGui::Selectable(name.c_str())) {
-
-                    changeFunction(name);
-                }
-            }
-            ImGui::EndCombo();
-        }
-        settings.drawCollapsed();
-        ImGui::End();
-    });
-
-    IOCapture capture{};
-    capture.preventMouseEvent = [] {
-        return ImGui::GetIO().WantCaptureMouse;
+    std::vector<std::string> algorithmNames, functionNames;
+    for (const auto& [name, algorithm] : algorithms) algorithmNames.push_back(name);
+    for (const auto& [name, functor] : functions) functionNames.push_back(name);
+    const auto indexOf = [](const std::vector<std::string>& names, const std::string& name) {
+        return static_cast<int>(std::find(names.begin(), names.end(), name) - names.begin());
     };
-    capture.preventScrollEvent = [] {
-        return ImGui::GetIO().WantCaptureMouse;
-    };
-    canvas.setIOCapture(&capture);
+
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Optimization");
+    panel.slider("Search speed", searchSpeed, 0.1f, 1);
+    auto algorithmSelect = std::make_shared<ui::Select>(algorithmNames);
+    algorithmSelect->bind({[&] { return indexOf(algorithmNames, selectedAlgorithm); },
+                           [&](const int& i) { changeAlgorithm(algorithmNames[i]); }});
+    panel.row("Algorithm", algorithmSelect);
+    auto functionSelect = std::make_shared<ui::Select>(functionNames);
+    functionSelect->bind({[&] { return indexOf(functionNames, selectedFunction); },
+                          [&](const int& i) { changeFunction(functionNames[i]); }});
+    panel.row("Functions", functionSelect);
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     canvas.onKeyPressed([&](KeyEvent evt) {
         std::optional<int> key;
@@ -251,7 +236,7 @@ int main() {
     Clock clock;
     canvas.animate([&] {
         renderer->render(scene, camera);
-        ui.render();
+        ui.render(*renderer);
 
         if (clock.getElapsedTime() > (1 - searchSpeed)) {
             auto& algorithm = algorithms[selectedAlgorithm];

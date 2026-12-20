@@ -1,7 +1,7 @@
 """Procedural tree generator — Python demo.
 
 Grows a trunk and its foliage (TreeGenerator) with bark and leaf textures drawn
-in code (no external files). An ImGui panel exposes the main TreeParams knobs and
+in code (no external files). A threepp.ui panel exposes the main TreeParams knobs and
 five species presets. For a tree with levels of detail, see tp.make_tree.
 
     python tree_demo.py
@@ -91,7 +91,7 @@ def main():
         "preset":      0,
         "dirty":       True,   # rebuild on first frame
         "rebuilding":  False,
-        # mirror a few TreeParams for the ImGui sliders
+        # mirror a few TreeParams for the panel's sliders
         "trunk_height": params.trunk_height,
         "trunk_radius": params.trunk_radius,
         "crown_shape":  int(params.crown_shape),
@@ -108,6 +108,7 @@ def main():
         "leaf_clump":   params.leaf_clumping,
         "seed":         params.seed,
         "node_count":   0,
+        "fps":          0.0,
     }
 
     pending = [None]   # (trunk_geo, trunk_mat, leaf_geo, leaf_mat) when ready
@@ -185,105 +186,97 @@ def main():
         renderer.set_size(w, h)
     canvas.on_window_resize(on_resize)
 
-    ui = tp.ImguiContext(canvas, renderer) if tp.HAS_IMGUI else None
     CROWN_NAMES  = ["Sphere", "Ellipsoid", "Cone", "Hemisphere", "Cylinder", "Ovoid"]
     LEAF_NAMES   = ["Quad", "Cluster", "CrossQuad", "Blob", "Frond", "Blade", "Tuft", "Needle"]
 
-    def draw_ui():
-        tp.imgui.set_next_window_pos(12, 12)
-        tp.imgui.set_next_window_size(300, 0)
-        tp.imgui.begin("Tree Generator")
+    def choose_preset(i):
+        state["preset"] = i
+        p = tp.TreeParams()
+        p.seed = state["seed"]
+        tp.apply_tree_preset(i, p)
+        state["trunk_height"] = p.trunk_height
+        state["trunk_radius"] = p.trunk_radius
+        state["crown_shape"]  = int(p.crown_shape)
+        state["crown_rx"]     = p.crown_radius_x
+        state["crown_rz"]     = p.crown_radius_z
+        state["crown_h"]      = p.crown_height
+        state["attractors"]   = p.attractor_count
+        state["seg_len"]      = p.segment_length
+        state["randomness"]   = p.randomness
+        state["tropism"]      = p.tropism
+        state["leaf_style"]   = int(p.leaf_style)
+        state["leaf_size"]    = p.leaf_size
+        state["leaf_density"] = p.leaf_density
+        state["leaf_clump"]   = p.leaf_clumping
+        state["dirty"]        = True
 
-        # ── Presets ────────────────────────────────────────────────────────
-        tp.imgui.text("Species preset")
-        for i, name in enumerate(PRESETS[:-1]):
-            if tp.imgui.button(name):
-                state["preset"] = i
-                p = tp.TreeParams()
-                p.seed = state["seed"]
-                tp.apply_tree_preset(i, p)
-                state["trunk_height"] = p.trunk_height
-                state["trunk_radius"] = p.trunk_radius
-                state["crown_shape"]  = int(p.crown_shape)
-                state["crown_rx"]     = p.crown_radius_x
-                state["crown_rz"]     = p.crown_radius_z
-                state["crown_h"]      = p.crown_height
-                state["attractors"]   = p.attractor_count
-                state["seg_len"]      = p.segment_length
-                state["randomness"]   = p.randomness
-                state["tropism"]      = p.tropism
-                state["leaf_style"]   = int(p.leaf_style)
-                state["leaf_size"]    = p.leaf_size
-                state["leaf_density"] = p.leaf_density
-                state["leaf_clump"]   = p.leaf_clumping
-                state["dirty"]        = True
-            if i < len(PRESETS) - 2:
-                tp.imgui.same_line()
+    def changed(_):
+        state["dirty"] = True
 
-        tp.imgui.separator()
+    def rebuild():
+        if not state["rebuilding"]:
+            state["dirty"] = False
+            trigger_rebuild()
 
-        ch, v = tp.imgui.slider_int("seed", state["seed"], 1, 9999)
-        if ch: state["seed"] = v; state["dirty"] = True
+    ui = tp.ui.Document(canvas)
+    panel = ui.add(tp.ui.Panel("Tree Generator"))
+    panel.set_style("left: 12px; top: 12px; width: 300px")
 
-        tp.imgui.text("Trunk")
-        ch, v = tp.imgui.slider_float("height",  state["trunk_height"], 1.0, 12.0)
-        if ch: state["trunk_height"] = v; state["dirty"] = True
-        ch, v = tp.imgui.slider_float("radius",  state["trunk_radius"], 0.02, 0.5)
-        if ch: state["trunk_radius"] = v; state["dirty"] = True
+    # ── Presets ────────────────────────────────────────────────────────
+    presets = panel.section("Species preset")
+    buttons = presets.body.add(tp.ui.Element())
+    buttons.set_style("display: flex; flex-wrap: wrap; gap: 6px")
+    for i, name in enumerate(PRESETS[:-1]):
+        buttons.add(tp.ui.Button(name, lambda i=i: choose_preset(i)))
 
-        tp.imgui.text("Crown")
-        ch, v = tp.imgui.combo("shape", state["crown_shape"], CROWN_NAMES)
-        if ch: state["crown_shape"] = v; state["dirty"] = True
-        ch, v = tp.imgui.slider_float("radius X", state["crown_rx"], 0.5, 8.0)
-        if ch: state["crown_rx"] = v; state["dirty"] = True
-        ch, v = tp.imgui.slider_float("radius Z", state["crown_rz"], 0.5, 8.0)
-        if ch: state["crown_rz"] = v; state["dirty"] = True
-        ch, v = tp.imgui.slider_float("height##c", state["crown_h"], 1.0, 12.0)
-        if ch: state["crown_h"] = v; state["dirty"] = True
+    panel.separator()
+    panel.slider("seed", state, "seed", 1, 9999, 1, on_change=changed)
 
-        tp.imgui.text("Growth")
-        ch, v = tp.imgui.slider_int("attractors", state["attractors"], 100, 10000)
-        if ch: state["attractors"] = v; state["dirty"] = True
-        ch, v = tp.imgui.slider_float("seg length", state["seg_len"], 0.1, 0.8)
-        if ch: state["seg_len"] = v; state["dirty"] = True
-        ch, v = tp.imgui.slider_float("randomness", state["randomness"], 0.0, 0.3)
-        if ch: state["randomness"] = v; state["dirty"] = True
-        ch, v = tp.imgui.slider_float("tropism", state["tropism"], -0.2, 0.2)
-        if ch: state["tropism"] = v; state["dirty"] = True
+    trunk = panel.section("Trunk")
+    trunk.slider("height", state, "trunk_height", 1.0, 12.0, on_change=changed)
+    trunk.slider("radius", state, "trunk_radius", 0.02, 0.5, on_change=changed)
 
-        tp.imgui.text("Leaves")
-        ch, v = tp.imgui.combo("style", state["leaf_style"], LEAF_NAMES)
-        if ch: state["leaf_style"] = v; state["dirty"] = True
-        ch, v = tp.imgui.slider_float("size",    state["leaf_size"],    0.02, 1.5)
-        if ch: state["leaf_size"] = v; state["dirty"] = True
-        ch, v = tp.imgui.slider_float("density", state["leaf_density"], 0.1, 1.0)
-        if ch: state["leaf_density"] = v; state["dirty"] = True
-        ch, v = tp.imgui.slider_float("clumping",state["leaf_clump"],   0.0, 0.9)
-        if ch: state["leaf_clump"] = v; state["dirty"] = True
+    crown = panel.section("Crown")
+    crown.select("shape", state, "crown_shape", CROWN_NAMES, on_change=changed)
+    crown.slider("radius X", state, "crown_rx", 0.5, 8.0, on_change=changed)
+    crown.slider("radius Z", state, "crown_rz", 0.5, 8.0, on_change=changed)
+    crown.slider("height", state, "crown_h", 1.0, 12.0, on_change=changed)
 
-        tp.imgui.separator()
-        busy = state["rebuilding"]
-        if tp.imgui.button("Rebuild" if not busy else "Building..."):
-            if not busy:
-                state["dirty"] = False
-                trigger_rebuild()
-        if state["dirty"] and not busy:
-            tp.imgui.same_line()
-            tp.imgui.text("(params changed)")
+    growth = panel.section("Growth")
+    growth.slider("attractors", state, "attractors", 100, 10000, 1, on_change=changed)
+    growth.slider("seg length", state, "seg_len", 0.1, 0.8, on_change=changed)
+    growth.slider("randomness", state, "randomness", 0.0, 0.3, on_change=changed)
+    growth.slider("tropism", state, "tropism", -0.2, 0.2, on_change=changed)
 
-        tp.imgui.text(f"{tp.imgui.get_framerate():.0f} fps")
-        tp.imgui.end()
+    leaves = panel.section("Leaves")
+    leaves.select("style", state, "leaf_style", LEAF_NAMES, on_change=changed)
+    leaves.slider("size", state, "leaf_size", 0.02, 1.5, on_change=changed)
+    leaves.slider("density", state, "leaf_density", 0.1, 1.0, on_change=changed)
+    leaves.slider("clumping", state, "leaf_clump", 0.0, 0.9, on_change=changed)
+
+    panel.separator()
+    line = panel.body.add(tp.ui.Element())
+    line.set_style("display: flex; gap: 8px; align-items: center")
+    rebuild_button = line.add(tp.ui.Button("Rebuild", rebuild))
+    changed_label = line.add(tp.ui.Label("(params changed)"))
+    panel.body.add(tp.ui.Label(lambda: f"{state['fps']:.0f} fps"))
+
+    clock = tp.Clock()
 
     def frame():
+        dt = clock.get_delta()
+        if dt > 0:
+            state["fps"] += (1.0 / dt - state["fps"]) * 0.05
         apply_pending()
         if state["dirty"] and not state["rebuilding"]:
             state["dirty"] = False
             trigger_rebuild()
+        busy = state["rebuilding"]
+        rebuild_button.text = "Building..." if busy else "Rebuild"
+        changed_label.visible = state["dirty"] and not busy
         controls.update()
         renderer.render(scene, camera)
-        if ui:
-            controls.enabled = not ui.want_capture_mouse
-            ui.render(draw_ui)
+        ui.render(renderer)
 
     print(__doc__)
     canvas.animate(frame)

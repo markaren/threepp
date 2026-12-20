@@ -1,11 +1,11 @@
 
 #include "renderer_factory.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/lights/LightShadow.hpp"
 #include "threepp/loaders/FontLoader.hpp"
 #include "threepp/objects/Text.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 using namespace threepp;
 
@@ -111,26 +111,19 @@ int main() {
     });
 
 
-    // Font picker rides in the shared renderer-settings window (which also
-    // exposes tone map + shadow controls for the GL renderer).
+    // Font picker, above the renderer settings (which also expose tone map
+    // + shadow controls for the GL renderer).
     int selectedIndex = 4;
     int lastSelectedIndex = selectedIndex;
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        if (ImGui::BeginCombo("Select Font", fonts[selectedIndex].c_str())) {
-            for (unsigned i = 0; i < fonts.size(); ++i) {
-                const auto isSelected = (selectedIndex == i);
-                if (ImGui::Selectable(fonts[i].c_str(), isSelected)) {
-                    selectedIndex = i;
-                }
-            }
-            ImGui::EndCombo();
-        }
-    }, "Font");
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Font");
+    panel.select("Select Font", selectedIndex, fonts);
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     canvas.animate([&] {
         renderer->render(*scene, *camera);
 
-        ui.render();
+        ui.render(*renderer);
 
         if (lastSelectedIndex != selectedIndex) {
             lastSelectedIndex = selectedIndex;

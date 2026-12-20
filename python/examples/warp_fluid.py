@@ -1278,7 +1278,7 @@ if VULKAN and not tp.vulkan_available():
 WIDTH, HEIGHT = parse_size(cli_arg("--size", "1280x800", str))
 # On a compute node there is no window system at all, so the GL context comes
 # from the driver through EGL and `canvas` is None. Everything below that needs
-# a window -- OrbitControls, ImGui, resize -- lives in the interactive branch,
+# a window -- OrbitControls, the panel, resize -- lives in the interactive branch,
 # which a headless run never reaches.
 display = open_display("threepp x warp - fluid", WIDTH, HEIGHT,
                        vulkan=VULKAN, egl=EGL,
@@ -2205,41 +2205,41 @@ else:
     controls.enable_damping = True
     canvas.on_window_resize(resize_handler(camera, renderer))
 
-    ui = tp.ImguiContext(canvas, renderer) if tp.HAS_IMGUI else None
+    ui = tp.ui.Document(canvas)
     route = vk_route if VULKAN else ("host copy" if POINTS else "zero-copy CUDA -> GL")
-    # The window is vsync'd, so the frame rate imgui reports is capped at the
+    # The window is vsync'd, so the frame rate the panel reports is capped at the
     # display and only tells the whole story once the sim is slower than a refresh.
     # The phase columns are the uncapped truth, so they are worth the two syncs it
     # takes to attribute them -- but a sync per frame would serialize the very
     # pipeline being measured, so only every SAMPLE_EVERY-th frame is sampled.
     SAMPLE_EVERY = 30
-    prof = {"sim": 0.0, "surface": 0.0, "render": 0.0, "tris": 0, "n": 0}
+    prof = {"sim": 0.0, "surface": 0.0, "render": 0.0, "tris": 0, "n": 0,
+            "fps": 0.0, "last": time.perf_counter()}
 
-    def draw_hud():
-        tp.imgui.set_next_window_pos(10, 10)
-        tp.imgui.set_next_window_size(272, 0)
-        tp.imgui.begin("Warp PBF fluid")
-        tp.imgui.text(f"{N:,} particles   {prof['tris']:,} tris")
-        tp.imgui.text(f"{BACKEND}  |  {route}")
-        tp.imgui.separator()
-        tp.imgui.text(f"{tp.imgui.get_framerate():6.1f} fps   (vsync capped)")
-        tp.imgui.separator()
+    def uncapped():
         total = prof["sim"] + prof["surface"] + prof["render"]
-        for name in ("sim", "surface", "render"):
-            tp.imgui.text(f"  {name:<8}{prof[name]:6.2f} ms")
-        if total > 0.0:
-            tp.imgui.text(f"  {'uncapped':<8}{total:6.2f} ms  = {1000.0 / total:.0f} fps")
-        tp.imgui.separator()
-        tp.imgui.text(f"solver: {SUBSTEPS} substeps x {ITERATIONS} iters, rho {RHO_CHEB:g}")
-        tp.imgui.text("drag = orbit, scroll = zoom")
-        tp.imgui.end()
+        return f"{total:6.2f} ms  = {1000.0 / total:.0f} fps" if total > 0.0 else ""
+
+    hud = ui.add(tp.ui.Panel("Warp PBF fluid"))
+    hud.set_style("left: 10px; top: 10px; width: 272px")
+    hud.body.add(tp.ui.Label(lambda: f"{N:,} particles   {prof['tris']:,} tris"))
+    hud.label(f"{BACKEND}  |  {route}")
+    hud.separator()
+    hud.body.add(tp.ui.Label(lambda: f"{prof['fps']:6.1f} fps   (vsync capped)"))
+    hud.separator()
+    for name in ("sim", "surface", "render"):
+        hud.value(name, lambda name=name: f"{prof[name]:6.2f} ms")
+    total_row = hud.value("uncapped", uncapped)
+    hud.separator()
+    hud.label(f"solver: {SUBSTEPS} substeps x {ITERATIONS} iters, rho {RHO_CHEB:g}")
+    hud.label("drag = orbit, scroll = zoom")
 
     def animate():
         prof["n"] += 1
-        if ui is not None:
-            # Don't orbit while the pointer is over the panel -- a drag that starts
-            # on a widget belongs to imgui, not to the camera.
-            controls.enabled = not ui.want_capture_mouse
+        now = time.perf_counter()
+        if now > prof["last"]:
+            prof["fps"] += (1.0 / (now - prof["last"]) - prof["fps"]) * 0.05
+        prof["last"] = now
         if prof["n"] % SAMPLE_EVERY:
             prof["tris"] = frame()
             controls.update()
@@ -2263,6 +2263,7 @@ else:
 
     def animate_with_ui():
         animate()
-        ui.render(draw_hud)
+        total_row.parent.visible = prof["sim"] + prof["surface"] + prof["render"] > 0.0
+        ui.render(renderer)
 
-    canvas.animate(animate if ui is None else animate_with_ui)
+    canvas.animate(animate_with_ui)

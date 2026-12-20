@@ -42,13 +42,13 @@
 #include "renderer_factory.hpp"
 
 #include "threepp/extras/fauna/Flock.hpp"
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/extras/vegetation/TreeGenerator.hpp"
 #include "threepp/extras/vegetation/TreeTextures.hpp"
 #include "threepp/lights/AmbientLight.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/materials/MeshPhongMaterial.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <algorithm>
 #include <array>
@@ -638,60 +638,56 @@ int main(int argc, char** argv) {
 
     // ── Panel ────────────────────────────────────────────────────────────
     bool rebuildRequested = false;
-    const auto touched = [&](bool changed) { rebuildRequested = rebuildRequested || changed; };
+    bool editing = false;// a drag, a text typed, a key held: the rebuild waits for its end
+    std::array<int, 6> counts{};
 
-    std::unique_ptr<RendererSettingsUi> ui;
+    ui::Document ui(canvas);
+    ui::Element* baking = nullptr;
     if (!capturing && !options.noUi) {
-        ui = std::make_unique<RendererSettingsUi>(canvas, *renderer, [&] {
-            const auto counts = stateHistogram(*flock);
+        auto& panel = ui.add<ui::Panel>("Ambient Flock");
+        panel.setStyle("width: 360px");
+        panel.onEdit([&] { editing = true; }, [&] { editing = false; });
+        panel.body().add<ui::Label>([&] {
+            return "birds " + std::to_string(flock->birdCount()) + "   perched " + std::to_string(flock->perchedCount()) +
+                   "   flying " + std::to_string(flock->flyingCount());
+        });
+        panel.body().add<ui::Label>([&] { return "perches " + std::to_string(flock->perchCount()); });
+        baking = &panel.body().add<ui::Progress>().bind([&] { return flock->bakeProgress(); });
+        baking->setText("baking");
+        panel.body().add<ui::Label>([&] {
+            return "updates " + std::to_string(flock->updateCount()) + "   stalled " + std::to_string(flock->stalledUpdates());
+        });
 
-            ImGui::Text("birds %d   perched %d   flying %d",
-                        flock->birdCount(), flock->perchedCount(), flock->flyingCount());
-            ImGui::Text("perches %llu", static_cast<unsigned long long>(flock->perchCount()));
-            if (!flock->bakeComplete()) {
-                ImGui::ProgressBar(flock->bakeProgress(), ImVec2(-1, 0), "baking");
-            }
-            ImGui::Text("updates %llu   stalled %llu",
-                        static_cast<unsigned long long>(flock->updateCount()),
-                        static_cast<unsigned long long>(flock->stalledUpdates()));
+        auto& states = panel.section("States");
+        for (std::size_t s = 0; s < counts.size(); ++s) {
+            auto bar = std::make_shared<ui::Progress>();
+            bar->bind([&, s] { return flock->birdCount() > 0 ? static_cast<float>(counts[s]) / static_cast<float>(flock->birdCount()) : 0.f; })
+                    .bindText([&, s] { return std::to_string(counts[s]); });
+            states.row(stateName(static_cast<Flock::BirdState>(s)), bar);
+        }
 
-            ImGui::SeparatorText("States");
-            for (std::size_t s = 0; s < counts.size(); ++s) {
-                const float frac = flock->birdCount() > 0
-                                           ? static_cast<float>(counts[s]) / static_cast<float>(flock->birdCount())
-                                           : 0.f;
-                char label[32];
-                std::snprintf(label, sizeof(label), "%d", counts[s]);
-                ImGui::ProgressBar(frac, ImVec2(-120, 0), label);
-                ImGui::SameLine();
-                ImGui::TextUnformatted(stateName(static_cast<Flock::BirdState>(s)));
-            }
+        auto& population = panel.section("Population (rebuilds)");
+        population.onChange([&] { rebuildRequested = true; });
+        population.slider("Birds", params.birdCount, 0, 256);
+        auto seed = std::make_shared<ui::NumberField>(params.seed, 1.0, 0);
+        seed->setRange(0, std::numeric_limits<unsigned int>::max());
+        seed->bind(ui::Binding<double>{[&] { return static_cast<double>(params.seed); },
+                                       [&](const double& v) { params.seed = static_cast<unsigned int>(std::max(v, 0.0)); }});
+        population.row("Seed", seed);
+        population.slider("Cruise speed", params.cruiseSpeed, 2.f, 16.f).setFormat("%.1f m/s");
+        population.slider("Wingbeat", params.wingbeatHz, 0.f, 20.f).setFormat([](double hz) { return hz == 0.0 ? std::string("allometric") : ui::format(hz, "%.1f Hz"); });
+        population.slider("Perch interval min", params.perchIntervalMin, 1.f, 120.f).setFormat("%.0f s");
+        population.slider("Perch interval max", params.perchIntervalMax, 1.f, 180.f).setFormat("%.0f s");
+        population.slider("Rest interval min", params.restIntervalMin, 1.f, 120.f).setFormat("%.0f s");
+        population.slider("Rest interval max", params.restIntervalMax, 1.f, 180.f).setFormat("%.0f s");
 
-            ImGui::SeparatorText("Population (rebuilds)");
-            touched(ImGui::SliderInt("Birds", &params.birdCount, 0, 256));
-            {
-                int seed = static_cast<int>(params.seed);
-                if (ImGui::InputInt("Seed", &seed)) {
-                    params.seed = static_cast<unsigned int>(std::max(seed, 0));
-                    rebuildRequested = true;
-                }
-            }
-            touched(ImGui::SliderFloat("Cruise speed", &params.cruiseSpeed, 2.f, 16.f, "%.1f m/s"));
-            touched(ImGui::SliderFloat("Wingbeat", &params.wingbeatHz, 0.f, 20.f, "%.1f Hz (0 = allometric)"));
-            touched(ImGui::SliderFloat("Perch interval min", &params.perchIntervalMin, 1.f, 120.f, "%.0f s"));
-            touched(ImGui::SliderFloat("Perch interval max", &params.perchIntervalMax, 1.f, 180.f, "%.0f s"));
-            touched(ImGui::SliderFloat("Rest interval min", &params.restIntervalMin, 1.f, 120.f, "%.0f s"));
-            touched(ImGui::SliderFloat("Rest interval max", &params.restIntervalMax, 1.f, 180.f, "%.0f s"));
+        auto& disturb = panel.section("Disturb");
+        disturb.button("Scare", [&] { flock->startle(params.home, 1e9f); });
+        disturb.checkbox("Perch markers", showMarkers).onChange([&](bool) {
+            if (markers) markers->visible = showMarkers;
+        });
 
-            ImGui::SeparatorText("Disturb");
-            if (ImGui::Button("Scare", ImVec2(-1, 0))) {
-                flock->startle(params.home, 1e9f);
-            }
-            if (ImGui::Checkbox("Perch markers", &showMarkers) && markers) {
-                markers->visible = showMarkers;
-            }
-        },
-                                                   "Ambient Flock");
+        panel.body().add<ui::RendererSettings>(*renderer);
     }
 
     if (!capturing) {
@@ -783,7 +779,7 @@ int main(int argc, char** argv) {
 
         controls.update();
 
-        if (rebuildRequested && !ImGui::IsAnyItemActive()) {
+        if (rebuildRequested && !editing) {
             rebuild();
             rebuildRequested = false;
         }
@@ -794,6 +790,8 @@ int main(int argc, char** argv) {
 
         flock->update(clock.getDelta());
         renderer->render(scene, camera);
-        if (ui) ui->render();
+        counts = stateHistogram(*flock);
+        if (baking) baking->setVisible(!flock->bakeComplete());
+        ui.render(*renderer);
     });
 }

@@ -49,7 +49,7 @@ class Display:
     from the driver through EGL instead, and `canvas` is None.
 
     Demos that only render (a --video or --shot run) need nothing else. Demos
-    that want OrbitControls, ImGui or resize callbacks must guard on `canvas`,
+    that want OrbitControls, a panel or resize callbacks must guard on `canvas`,
     which is exactly the set of things a headless run has no use for anyway.
     """
 

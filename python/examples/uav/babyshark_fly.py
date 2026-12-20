@@ -204,101 +204,109 @@ class Follow:
 # --------------------------------------------------------------------------- #
 INK, DIM, RULE = (0.93, 0.95, 0.97, 1.0), (0.56, 0.62, 0.68, 1.0), (1.0, 1.0, 1.0, 0.16)
 CYAN, AMBER, RED, DARK = (0.38, 0.84, 1.0, 1.0), (1.0, 0.76, 0.28, 1.0), (1.0, 0.42, 0.36, 1.0), (0.05, 0.07, 0.09, 1.0)
-CH, ROW = 7.0, 17.0            # the UI font's advance and the panel's line, px
+CH, ROW = 7.0, 17.0            # the panel's column step and its line, px
+FONT = 13.0                    # the size of its text, px
 
 
-def panel(ig, s, follow, keys, track, height):
-    """Draws the panel with tp.imgui inside ImguiContext.render: what it is doing, the flight's
-    numbers against their setpoints, the motors and the batteries, the keys (lit while held)
-    and a chart of where it is. `track`: the flown track's world points, thinned."""
+def draw_panel(p, rect, s, follow, keys, track):
+    """Draws the panel with a tp.ui.Painter, inside the Drawing that fills it: what it is doing,
+    the flight's numbers against their setpoints, the motors and the batteries, the keys (lit
+    while held) and a chart of where it is. `track`: the flown track's world points, thinned."""
     ac, ap, pilot = s.aircraft, s.ap, s.pilot
-    ig.set_next_window_pos(0.0, 0.0)
-    ig.set_next_window_size(float(PANEL), float(height))
-    if ig.begin("Babyshark 260 VTOL"):
-        ig.dummy(PANEL - 16.0, height - 44.0)
-        x0, y0, x1, y1 = ig.item_rect()
-        x, o = ac.x, ac.out
-        vg = ac.ground_velocity()
-        wing = ap.mode in ("fw", "front")
-        y = [y0 + 2.0]
+    x0, y0, w, h = rect
+    x1, y1 = x0 + w, y0 + h
+    x, o = ac.x, ac.out
+    vg = ac.ground_velocity()
+    wing = ap.mode in ("fw", "front")
+    y = [y0 + 2.0]
 
-        def rule():
-            ig.draw_line(x0, y[0] + 3.0, x1, y[0] + 3.0, RULE, 1.0)
-            y[0] += 10.0
+    def rule():
+        p.line((x0, y[0] + 3.0), (x1, y[0] + 3.0), 1.0, RULE)
+        y[0] += 10.0
 
-        def row(label, value, note="", color=INK):
-            ig.draw_text(x0, y[0], label, DIM)
-            ig.draw_text(x0 + 13 * CH, y[0], value, color)
-            if note:
-                ig.draw_text(x0 + 25 * CH, y[0], note, DIM)
-            y[0] += ROW
-
-        def bar(label, fraction, color):
-            ig.draw_text(x0, y[0], label, DIM)
-            bx, bw = x0 + 13 * CH, 11 * CH
-            f = min(max(fraction, 0.0), 1.0)
-            ig.draw_rect(bx, y[0] + 2.0, bx + bw, y[0] + 11.0, RULE, 1.0, True)
-            ig.draw_rect(bx, y[0] + 2.0, bx + bw * f, y[0] + 11.0, RED if f < 0.2 else color, 1.0, True)
-            ig.draw_text(x0 + 25 * CH, y[0], f"{100.0 * f:3.0f} %", INK if f >= 0.2 else RED)
-            y[0] += ROW
-
-        def caps(names, text):
-            cx = x0
-            for name in names:
-                held = keys.is_key_down(name)
-                wd = CH * len(name) + 8.0
-                ig.draw_rect(cx, y[0] - 2.0, cx + wd, y[0] + 14.0, CYAN if held else RULE, 1.0, held)
-                if not held:
-                    ig.draw_rect(cx, y[0] - 2.0, cx + wd, y[0] + 14.0, DIM, 1.0, False)
-                ig.draw_text(cx + 4.0, y[0], name, DARK if held else INK)
-                cx += wd + 4.0
-            ig.draw_text(x0 + 14 * CH, y[0], text, DIM)
-            y[0] += ROW + 3.0
-
-        state = pilot.phase.upper()
-        ig.draw_text(x0, y[0], state, {"down": RED, "auto": AMBER}.get(pilot.state, CYAN))
+    def row(label, value, note="", color=INK):
+        text(p, x0, y[0], label, DIM)
+        text(p, x0 + 13 * CH, y[0], value, color)
+        if note:
+            text(p, x0 + 25 * CH, y[0], note, DIM)
         y[0] += ROW
-        hint = {"ground": "SPACE starts the rotors", "down": "it is on the ground: R resets", "landed": "the rotors stop",
-                "auto": "any stick takes it back"}.get(pilot.state, "")
-        ig.draw_text(x0, y[0], hint, DIM)
+
+    def bar(label, fraction, color):
+        text(p, x0, y[0], label, DIM)
+        bx, bw = x0 + 13 * CH, 11 * CH
+        f = min(max(fraction, 0.0), 1.0)
+        p.fill((bx, y[0] + 2.0, bw, 9.0), RULE)
+        p.fill((bx, y[0] + 2.0, bw * f, 9.0), RED if f < 0.2 else color)
+        text(p, x0 + 25 * CH, y[0], f"{100.0 * f:3.0f} %", INK if f >= 0.2 else RED)
         y[0] += ROW
+
+    def caps(names, words):
+        cx = x0
+        for name in names:
+            held = keys.is_key_down(name)
+            wd = p.text_width(name, FONT) + 8.0
+            if held:
+                p.fill((cx, y[0] - 2.0, wd, 16.0), CYAN)
+            else:
+                p.fill((cx, y[0] - 2.0, wd, 16.0), RULE)
+                outline(p, cx, y[0] - 2.0, cx + wd, y[0] + 14.0, DIM)
+            text(p, cx + 4.0, y[0], name, DARK if held else INK)
+            cx += wd + 4.0
+        text(p, x0 + 14 * CH, y[0], words, DIM)
+        y[0] += ROW + 3.0
+
+    state = pilot.phase.upper()
+    text(p, x0, y[0], state, {"down": RED, "auto": AMBER}.get(pilot.state, CYAN))
+    y[0] += ROW
+    hint = {"ground": "SPACE starts the rotors", "down": "it is on the ground: R resets", "landed": "the rotors stop",
+            "auto": "any stick takes it back"}.get(pilot.state, "")
+    text(p, x0, y[0], hint, DIM)
+    y[0] += ROW
+    rule()
+    V = o.get("Va", 0.0)
+    row("airspeed", f"{V:5.1f} m/s", f"set {ap.va_c:4.1f}" if wing else "")
+    row("ground speed", f"{math.hypot(vg[0], vg[1]):5.1f} m/s")
+    row("height", f"{ac.h:5.1f} m", f"set {ap.h_c if wing else ap.pos_c[2]:5.1f}" if pilot.state in ("fly", "auto") else "")
+    row("climb", f"{-vg[2]:+5.1f} m/s", f"can {ap.fw_cfg['altitude']['climb_fraction'] * ap.climb_max * V:+4.1f}" if ap.mode == "fw" else "")
+    row("heading", f"{x[11] * DEG % 360.0:5.0f} deg")
+    row("bank, pitch", f"{x[9] * DEG:+4.0f} {x[10] * DEG:+4.0f} deg")
+    wn, we, _ = ac.wind_ned()
+    row("wind", f"{math.hypot(wn, we):5.1f} m/s", f"from {math.atan2(-we, -wn) * DEG % 360.0:3.0f}")
+    row("the pad", f"{math.hypot(x[0], x[1]):5.0f} m", f"at {math.atan2(-x[1], -x[0]) * DEG % 360.0:3.0f}")
+    rule()
+    row("lift rev/s", " ".join(f"{v:3.0f}" for v in x[16:20]))
+    bar("lift battery", ac.lift_fraction, CYAN)
+    row("pusher rev/s", f"{x[15]:3.0f}")
+    bar("cruise batt.", ac.cruise_fraction, CYAN)
+    rule()
+    caps(("W", "S"), "faster, slower" if wing else "forward, back")
+    caps(("A", "D"), "bank" if wing else "turn")
+    caps(("Q", "E"), "-" if wing else "sideways")
+    caps(("SPACE", "SHIFT"), "up, down")
+    caps(("T",), "to the hover" if wing else "to the wing")
+    caps(("M",), "fly the circuit")
+    caps(("H",), "home and land")
+    caps(("V",), "weathervane " + ("on" if pilot.weathervane else "off"))
+    caps(("C",), "camera: " + follow.mode)
+    caps(("R",), "back on the pad")
+    text(p, x0, y[0], "mouse", INK)
+    text(p, x0 + 14 * CH, y[0], "look, wheel zooms", DIM)
+    y[0] += ROW
+    if y1 - y[0] > 90.0:
         rule()
-        V = o.get("Va", 0.0)
-        row("airspeed", f"{V:5.1f} m/s", f"set {ap.va_c:4.1f}" if wing else "")
-        row("ground speed", f"{math.hypot(vg[0], vg[1]):5.1f} m/s")
-        row("height", f"{ac.h:5.1f} m", f"set {ap.h_c if wing else ap.pos_c[2]:5.1f}" if pilot.state in ("fly", "auto") else "")
-        row("climb", f"{-vg[2]:+5.1f} m/s", f"can {ap.fw_cfg['altitude']['climb_fraction'] * ap.climb_max * V:+4.1f}" if ap.mode == "fw" else "")
-        row("heading", f"{x[11] * DEG % 360.0:5.0f} deg")
-        row("bank, pitch", f"{x[9] * DEG:+4.0f} {x[10] * DEG:+4.0f} deg")
-        wn, we, _ = ac.wind_ned()
-        row("wind", f"{math.hypot(wn, we):5.1f} m/s", f"from {math.atan2(-we, -wn) * DEG % 360.0:3.0f}")
-        row("the pad", f"{math.hypot(x[0], x[1]):5.0f} m", f"at {math.atan2(-x[1], -x[0]) * DEG % 360.0:3.0f}")
-        rule()
-        row("lift rev/s", " ".join(f"{v:3.0f}" for v in x[16:20]))
-        bar("lift battery", ac.lift_fraction, CYAN)
-        row("pusher rev/s", f"{x[15]:3.0f}")
-        bar("cruise batt.", ac.cruise_fraction, CYAN)
-        rule()
-        caps(("W", "S"), "faster, slower" if wing else "forward, back")
-        caps(("A", "D"), "bank" if wing else "turn")
-        caps(("Q", "E"), "-" if wing else "sideways")
-        caps(("SPACE", "SHIFT"), "up, down")
-        caps(("T",), "to the hover" if wing else "to the wing")
-        caps(("M",), "fly the circuit")
-        caps(("H",), "home and land")
-        caps(("V",), "weathervane " + ("on" if pilot.weathervane else "off"))
-        caps(("C",), "camera: " + follow.mode)
-        caps(("R",), "back on the pad")
-        ig.draw_text(x0, y[0], "mouse", INK)
-        ig.draw_text(x0 + 14 * CH, y[0], "look, wheel zooms", DIM)
-        y[0] += ROW
-        if y1 - y[0] > 90.0:
-            rule()
-            chart(ig, s, track, x0, y[0], x1, y1)
-    ig.end()
+        chart(p, s, track, x0, y[0], x1, y1)
 
 
-def chart(ig, s, track, x0, y0, x1, y1):
+def text(p, x, y, words, color):
+    """Text from its top left corner, as the panel's rows are laid out."""
+    p.text(words, (x, y + FONT - 2.0), FONT, color)
+
+
+def outline(p, x0, y0, x1, y1, color):
+    p.polyline([(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)], 1.0, color)
+
+
+def chart(p, s, track, x0, y0, x1, y1):
     """North up: the pad, the circuit, the flown track and the aircraft, to a scale that keeps
     the aircraft on it."""
     ac = s.aircraft
@@ -310,19 +318,19 @@ def chart(ig, s, track, x0, y0, x1, y1):
 
     def at(pn, pe):
         return (cx + k * pe, cy - k * pn)
-    ig.draw_rect(x0, y0, x1, y1, RULE, 1.0, False)
-    ig.draw_polyline([at(pn, pe) for pn, pe in [(0.0, 0.0)] + list(s.route) + [(0.0, 0.0)]], DIM, 1.0)
+    outline(p, x0, y0, x1, y1, RULE)
+    p.polyline([at(pn, pe) for pn, pe in [(0.0, 0.0)] + list(s.route) + [(0.0, 0.0)]], 1.0, DIM)
     if len(track) > 1:
-        ig.draw_polyline([(cx + k * float(p[0]), cy + k * float(p[2])) for p in track], CYAN, 1.0)
+        p.polyline([(cx + k * float(q[0]), cy + k * float(q[2])) for q in track], 1.0, CYAN)
     px, py = at(0.0, 0.0)
-    ig.draw_circle(px, py, 3.0, INK, 1.0, True)
+    p.fill((px - 3.0, py - 3.0, 6.0, 6.0), INK, 3.0)
     ax, ay = at(n, e)
     fx, fy = math.sin(psi), -math.cos(psi)                   # the nose, on the chart
-    ig.draw_polyline([(ax + 9.0 * fx, ay + 9.0 * fy), (ax - 5.0 * fx - 5.0 * fy, ay - 5.0 * fy + 5.0 * fx),
-                      (ax - 5.0 * fx + 5.0 * fy, ay - 5.0 * fy - 5.0 * fx), (ax + 9.0 * fx, ay + 9.0 * fy)], AMBER, 1.5)
-    ig.draw_text(x0 + 4.0, y0 + 3.0, "N up", DIM)
+    p.polyline([(ax + 9.0 * fx, ay + 9.0 * fy), (ax - 5.0 * fx - 5.0 * fy, ay - 5.0 * fy + 5.0 * fx),
+                (ax - 5.0 * fx + 5.0 * fy, ay - 5.0 * fy - 5.0 * fx), (ax + 9.0 * fx, ay + 9.0 * fy)], 1.5, AMBER)
+    text(p, x0 + 4.0, y0 + 3.0, "N up", DIM)
     label = f"{2.0 * reach / 1000.0:.1f} km"
-    ig.draw_text(x1 - 4.0 - CH * len(label), y0 + 3.0, label, DIM)
+    text(p, x1 - 4.0 - p.text_width(label, FONT), y0 + 3.0, label, DIM)
 
 
 # --------------------------------------------------------------------------- #
@@ -334,8 +342,15 @@ class Cockpit:
         w, h = (int(v) for v in a.size.lower().split("x"))
         self.s = Session(a, spec)
         self.sc = sc = Scene(tp, self.s, a, w, h, headless)
-        self.ui = tp.ImguiContext(sc.canvas, sc.r) if tp.HAS_IMGUI else None
-        self.left = PANEL if self.ui else 0
+        self.ui = tp.ui.Document(sc.canvas)
+        self.ui.set_scale(1.0)                             # in pixels, as the view's viewport beside it
+        self.left = PANEL
+        self.track = []
+        frame = self.ui.add(tp.ui.Panel("Babyshark 260 VTOL"))
+        frame.set_style(f"left: 0; top: 0; width: {PANEL}px; height: 100%; max-height: 100%; border-radius: 0")
+        self.drawing = frame.body.add(tp.ui.Drawing(
+            lambda p, rect: draw_panel(p, rect, self.s, self.follow, self.keys, self.track)))
+        self.drawing.set_style("flex: 1; min-height: 0")
         beam = math.radians(a.from_deg + 90.0)             # the spectator stands 60 m off the pad, across the wind
         self.follow = Follow(tp, sc.cam, sc.canvas, a.cam, (60.0 * math.cos(beam), 60.0 * math.sin(beam)))
         self.script = Script(DEMO) if a.demo else None
@@ -377,21 +392,22 @@ class Cockpit:
         s.advance(dt)
         self.t += dt
         sc.sync()
-        self.follow.update(s.aircraft, dt, mouse=not (self.ui and self.ui.want_capture_mouse))
+        self.follow.update(s.aircraft, dt, mouse=True)     # the interface keeps the pointer it uses
 
     def draw(self):
         sc = self.sc
         sc.render()
-        if self.ui:
-            n = sc.track_n
-            track = sc.track_buf[:n:max(1, n // 400)]
-            self.ui.render(lambda: panel(self.tp.imgui, self.s, self.follow, self.keys, track, self.size[1]))
+        n = sc.track_n
+        self.track = sc.track_buf[:n:max(1, n // 400)]
+        self.drawing.mark_for_paint()
+        w, h = self.size
+        sc.r.set_viewport(0, 0, w, h)                      # the panel is laid over the whole window
+        self.ui.render(sc.r)
+        sc.r.set_viewport(self.left, 0, max(w - self.left, 1), h)
 
 
 def window(tp, a, spec):
     c = Cockpit(tp, a, spec, headless=False)
-    if not c.ui:
-        print(__doc__)
     clock = tp.Clock()
 
     def animate():

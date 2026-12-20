@@ -14,7 +14,7 @@
 // Tonemap=None + outputColorSpace=Linear → readback bytes are raw linear, so
 // 1.0 ↔ 255. Readback uses the renderer's scene-capture buffer
 // (setSceneCaptureEnabled / readSceneRGBPixels): the post-TAA, *pre-overlay*
-// swapchain image, so the measurement is never contaminated by the ImGui HUD.
+// swapchain image, so the measurement is never contaminated by the UI.
 //
 // Notes on the deferred VulkanRenderer:
 //   • No `frameCount()` accessor — we track accumulated frames ourselves
@@ -26,20 +26,34 @@
 //     renderer re-uploads on a material->version() bump) — Vulkan has no
 //     markDirty() and needs none.
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/textures/Texture.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <string>
 #include <vector>
 
 using namespace threepp;
 
 namespace {
+
+    template<class... Args>
+    std::string format(const char* fmt, Args... args) {
+        char buf[256];
+        std::snprintf(buf, sizeof(buf), fmt, args...);
+        return buf;
+    }
+
+    // Green within 1 %, yellow within 5 %, red beyond.
+    std::string deviationColor(float devPct) {
+        return std::abs(devPct) < 1.f ? "#66ff66" : std::abs(devPct) < 5.f ? "#ffff66" : "#ff6666";
+    }
 
     // Tiny equirect HDR texture with every texel = (1,1,1,1). scene.environment
     // feeds the IBL sampling path at full strength, so final L_env = 1.0.
@@ -218,93 +232,103 @@ int main() {
     // The Denoiser/ReSTIR toggles stay here (not the panel's copies) because
     // they must requestReset() the measurement; the generic renderer settings
     // ride along in the shared collapsed panel below them.
-    RendererSettingsUi ui(canvas, renderer, [&] {
-        ImGui::Text("Frames accumulated: %d", accumFrames);
-        if (!fresh) ImGui::Text("(measured @ frame %d, fg pixels=%d)", statsFrame, stats.samples);
-        ImGui::Separator();
+    constexpr float tgt = 1.0f;
+    const auto deviation = [&](float value) { return 100.f * (value - tgt) / tgt; };
 
-        ImGui::Text("Target: every sphere pixel = 1.000");
-        if (fresh) {
-            ImGui::TextDisabled("(accumulating... stats update every %d frames)", measureEveryN);
-        } else {
-            constexpr float tgt = 1.0f;
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("White Furnace - Env-Only");
+    panel.body().add<ui::Label>([&] { return format("Frames accumulated: %d", accumFrames); });
+    auto& measuredAt = panel.body().add<ui::Label>([&] { return format("(measured @ frame %d, fg pixels=%d)", statsFrame, stats.samples); });
+    panel.separator();
 
-            // ── Center pixel (single unambiguous sphere sample) ──
-            if (stats.centerLum >= 0.f) {
-                const float cDev = 100.f * (stats.centerLum - tgt) / tgt;
-                const ImVec4 cc = (std::abs(cDev) < 1.f)   ? ImVec4(0.4f, 1.f, 0.4f, 1.f)
-                                  : (std::abs(cDev) < 5.f) ? ImVec4(1.f, 1.f, 0.4f, 1.f)
-                                                           : ImVec4(1.f, 0.4f, 0.4f, 1.f);
-                ImGui::Text("Center pixel lum: %.4f", stats.centerLum);
-                ImGui::TextColored(cc, "  Deviation: %+.2f%%", cDev);
-            }
+    panel.label("Target: every sphere pixel = 1.000");
+    auto& accumulating = panel.body().add<ui::Label>([&] { return format("(accumulating... stats update every %d frames)", measureEveryN); });
+    accumulating.addClass("muted");
 
-            ImGui::Separator();
+    auto& measured = panel.body().add<ui::Fields>("div");
+    measured.setStyle("gap: 6px");
 
-            // ── Center-crop (15%% radius, sphere-only, uncontaminated) ──
-            ImGui::Text("Center-crop mean (sphere-only, n=%d):", stats.cropSamples);
-            if (stats.cropSamples > 0) {
-                const float crDev = 100.f * (stats.cropMean - tgt) / tgt;
-                const ImVec4 crc = (std::abs(crDev) < 1.f)   ? ImVec4(0.4f, 1.f, 0.4f, 1.f)
-                                   : (std::abs(crDev) < 5.f) ? ImVec4(1.f, 1.f, 0.4f, 1.f)
-                                                             : ImVec4(1.f, 0.4f, 0.4f, 1.f);
-                ImGui::Text("  Lum %.4f  stddev %.4f", stats.cropMean, stats.cropStddev);
-                ImGui::TextColored(crc, "  Deviation: %+.2f%%", crDev);
-            }
+    // ── Center pixel (single unambiguous sphere sample) ──
+    auto& center = measured.add<ui::Fields>("div");
+    center.setStyle("gap: 6px");
+    center.add<ui::Label>([&] { return format("Center pixel lum: %.4f", stats.centerLum); });
+    auto& centerDev = center.add<ui::Label>([&] { return format("  Deviation: %+.2f%%", deviation(stats.centerLum)); });
 
-            ImGui::Separator();
+    measured.separator();
 
-            // ── All-pixel mean (contaminated by bg env at 1.0; reference only) ──
-            const float devPct = 100.f * (stats.mean - tgt) / tgt;
-            ImGui::TextDisabled("All-pixel mean (bg-contaminated, n=%d): %.4f  (%+.2f%%)",
-                                stats.samples, stats.mean, devPct);
-            ImGui::TextDisabled("Mean RGB: (%.4f, %.4f, %.4f)", stats.meanR, stats.meanG, stats.meanB);
-            ImGui::TextDisabled("Stddev: %.4f", stats.stddev);
-        }
-        ImGui::Separator();
+    // ── Center-crop (15% radius, sphere-only, uncontaminated) ──
+    measured.add<ui::Label>([&] { return format("Center-crop mean (sphere-only, n=%d):", stats.cropSamples); });
+    auto& crop = measured.add<ui::Fields>("div");
+    crop.setStyle("gap: 6px");
+    crop.add<ui::Label>([&] { return format("  Lum %.4f  stddev %.4f", stats.cropMean, stats.cropStddev); });
+    auto& cropDev = crop.add<ui::Label>([&] { return format("  Deviation: %+.2f%%", deviation(stats.cropMean)); });
 
-        // ── Render-path toggles (energy conservation should hold for all) ──
-        if (ImGui::Checkbox("Denoiser", &denoiserOn)) {
-            renderer.setDenoise(denoiserOn);
-            requestReset();
-        }
-        if (ImGui::Checkbox("ReSTIR DI", &restirOn)) {
-            renderer.setRestirDIEnabled(restirOn);
-            requestReset();
-        }
+    measured.separator();
 
-        ImGui::Separator();
-        ImGui::Text("Material preset");
-        const char* presets[] = {"rough dielectric (1.0 / 0.0)",
+    // ── All-pixel mean (contaminated by bg env at 1.0; reference only) ──
+    measured.add<ui::Label>([&] {
+        return format("All-pixel mean (bg-contaminated, n=%d): %.4f  (%+.2f%%)", stats.samples, stats.mean, deviation(stats.mean));
+    }).addClass("muted");
+    measured.add<ui::Label>([&] { return format("Mean RGB: (%.4f, %.4f, %.4f)", stats.meanR, stats.meanG, stats.meanB); }).addClass("muted");
+    measured.add<ui::Label>([&] { return format("Stddev: %.4f", stats.stddev); }).addClass("muted");
+
+    // Which readouts show, and their colours, follow the measurement: called every frame.
+    const auto showMeasurement = [&] {
+        measuredAt.setVisible(!fresh);
+        accumulating.setVisible(fresh);
+        measured.setVisible(!fresh);
+        center.setVisible(stats.centerLum >= 0.f);
+        centerDev.setStyle("color", deviationColor(deviation(stats.centerLum)));
+        crop.setVisible(stats.cropSamples > 0);
+        cropDev.setStyle("color", deviationColor(deviation(stats.cropMean)));
+    };
+    showMeasurement();
+    panel.separator();
+
+    // ── Render-path toggles (energy conservation should hold for all) ──
+    panel.checkbox("Denoiser", denoiserOn).onChange([&](bool) {
+        renderer.setDenoise(denoiserOn);
+        requestReset();
+    });
+    panel.checkbox("ReSTIR DI", restirOn).onChange([&](bool) {
+        renderer.setRestirDIEnabled(restirOn);
+        requestReset();
+    });
+
+    panel.separator();
+    panel.label("Material preset");
+    panel.select("", presetIdx, {"rough dielectric (1.0 / 0.0)",
                                  "mirror metal (0.02 / 1.0)",
                                  "rough metal (1.0 / 1.0)",
-                                 "glossy dielectric (0.1 / 0.0)"};
-        if (ImGui::Combo("##preset", &presetIdx, presets, IM_ARRAYSIZE(presets))) {
-            switch (presetIdx) {
-                case 0: roughness = 1.0f;  metalness = 0.0f; break;
-                case 1: roughness = 0.02f; metalness = 1.0f; break;
-                case 2: roughness = 1.0f;  metalness = 1.0f; break;
-                case 3: roughness = 0.1f;  metalness = 0.0f; break;
-            }
-            applyMaterial();
-        }
-        ImGui::SliderFloat("roughness", &roughness, 0.0f, 1.0f);
-        ImGui::SliderFloat("metalness", &metalness, 0.0f, 1.0f);
-        if (ImGui::Button("Apply material")) applyMaterial();
+                                 "glossy dielectric (0.1 / 0.0)"})
+            .onChange([&](int) {
+                switch (presetIdx) {
+                    case 0: roughness = 1.0f;  metalness = 0.0f; break;
+                    case 1: roughness = 0.02f; metalness = 1.0f; break;
+                    case 2: roughness = 1.0f;  metalness = 1.0f; break;
+                    case 3: roughness = 0.1f;  metalness = 0.0f; break;
+                }
+                applyMaterial();
+            });
+    panel.slider("roughness", roughness, 0.0f, 1.0f);
+    panel.slider("metalness", metalness, 0.0f, 1.0f);
+    panel.button("Apply material", applyMaterial);
 
-        ImGui::Separator();
-        ImGui::SliderInt("Measure every N frames", &measureEveryN, 1, 256);
-        if (ImGui::Button("Reset accumulation")) requestReset();
+    panel.separator();
+    panel.slider("Measure every N frames", measureEveryN, 1, 256);
+    panel.button("Reset accumulation", requestReset);
 
-        ImGui::Separator();
-        ImGui::TextDisabled("Method");
-        ImGui::TextDisabled("  Env = constant (1,1,1) equirect");
-        ImGui::TextDisabled("  Sphere: albedo=1, rough=1, metal=0");
-        ImGui::TextDisabled("  Tonemap=None, Encoding=Linear, clamp off");
-        ImGui::TextDisabled("Interpretation");
-        ImGui::TextDisabled("  mean != 1.0 -> BRDF/throughput bug");
-        ImGui::TextDisabled("  (one-bounce; metals/glossy stress other lobes)");
-    }, "White Furnace - Env-Only");
+    panel.separator();
+    for (const char* line : {"Method",
+                             "  Env = constant (1,1,1) equirect",
+                             "  Sphere: albedo=1, rough=1, metal=0",
+                             "  Tonemap=None, Encoding=Linear, clamp off",
+                             "Interpretation",
+                             "  mean != 1.0 -> BRDF/throughput bug",
+                             "  (one-bounce; metals/glossy stress other lobes)"}) {
+        panel.label(line).addClass("muted");
+    }
+    panel.body().add<ui::RendererSettings>(renderer);
 
     canvas.onWindowResize([&](const WindowSize& ns) {
         renderer.setSize(ns);
@@ -346,7 +370,8 @@ int main() {
             fresh = false;
         }
 
-        ui.render();
+        showMeasurement();
+        ui.render(renderer);
     });
 
     return 0;

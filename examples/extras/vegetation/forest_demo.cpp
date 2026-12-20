@@ -17,7 +17,6 @@
 #include "forest_floor.hpp"
 #include "renderer_factory.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/extras/terrain/RockGeometry.hpp"
 #include "threepp/extras/terrain/TerrainGenerator.hpp"
 #include "threepp/extras/vegetation/TreeGenerator.hpp"
@@ -30,6 +29,7 @@
 #include "threepp/math/ImprovedNoise.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #ifdef THREEPP_WITH_VULKAN
 #include "threepp/renderers/VulkanRenderer.hpp"
@@ -647,19 +647,21 @@ int main(int argc, char** argv) {
     // come from the shared panel; only the forest knobs live here.
     bool regen = false;
     float windStrength = 0.18f;
-    std::unique_ptr<RendererSettingsUi> ui;
-    if (!capturing) ui = std::make_unique<RendererSettingsUi>(canvas, *renderer, [&] {
-        ImGui::Text("trees: %d", treeCount);
-        ImGui::Separator();
-        ImGui::SliderFloat("Spacing", &spacing, 6.f, 24.f, "%.1f");
-        ImGui::SliderFloat("Fill", &fillProb, 0.1f, 1.0f, "%.2f");
-        if (ImGui::Button("Re-scatter", ImVec2(-1, 0))) {
+    ui::Document ui(canvas);
+    if (!capturing) {
+        auto& panel = ui.add<ui::Panel>("Forest");
+        panel.body().add<ui::Label>([&] { return "trees: " + std::to_string(treeCount); });
+        panel.separator();
+        panel.slider("Spacing", spacing, 6.f, 24.f);
+        panel.slider("Fill", fillProb, 0.1f, 1.0f);
+        panel.button("Re-scatter", [&] {
             ++scatterSeed;
             regen = true;
-        }
-        ImGui::SeparatorText("Wind");
-        ImGui::SliderFloat("Strength", &windStrength, 0.f, 0.5f, "%.2f");
-    }, "Forest");
+        });
+        auto& wind = panel.section("Wind");
+        wind.slider("Strength", windStrength, 0.f, 0.5f);
+        panel.body().add<ui::RendererSettings>(*renderer);
+    }
 
     Clock clock;
     float tElapsed = 0.f;
@@ -675,14 +677,14 @@ int main(int argc, char** argv) {
         scene.wind = {windDir2, windStrength / 0.18f, tElapsed};
         floorPlants->update(camera.position);
 
-        if (regen && !ImGui::IsAnyItemActive()) {
+        if (regen && !ui.holdsPointer()) {
             buildForest(scatterSeed, spacing, fillProb);
             regen = false;
         }
 
         renderer->render(scene, camera);
         if (!capturing) {
-            ui->render();
+            ui.render(*renderer);
         } else if (++shotFrame >= shotFrames) {
             const std::filesystem::path out{shotPath};
             renderer->writeFramebuffer(out);

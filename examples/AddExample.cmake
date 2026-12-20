@@ -1,7 +1,7 @@
 
 function(add_example)
 
-    set(flags LINK_IMGUI LINK_XML LINK_PHYSX LINK_MESHOPT WEB)
+    set(flags LINK_XML LINK_PHYSX LINK_MESHOPT WEB)
     set(oneValueArgs NAME)
     set(multiValueArgs SOURCES WEB_EMBED)
 
@@ -24,10 +24,6 @@ function(add_example)
 
     target_link_libraries("${arg_NAME}" PRIVATE threepp)
     target_include_directories("${arg_NAME}" PRIVATE "${PROJECT_SOURCE_DIR}/examples/libs")
-
-    if (arg_LINK_IMGUI)
-        target_link_libraries("${arg_NAME}" PRIVATE imgui::imgui)
-    endif ()
 
     if (arg_LINK_PHYSX)
         target_link_libraries("${arg_NAME}" PRIVATE unofficial::omniverse-physx-sdk::sdk)

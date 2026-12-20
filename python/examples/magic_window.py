@@ -400,7 +400,7 @@ def main(script=None):
     renderer.render_scale = 1.0                             # the trace covers the window once a frame
     renderer.tone_mapping = tp.ToneMapping.Linear
     renderer.sim_time = 0.0                                 # nothing here runs on the clock
-    ui = tp.ImguiContext(canvas, renderer)
+    ui = tp.ui.Document(canvas)
     scene, centre_y, wall, panes, leds = build(picture, args.mono)
 
     # a long lens from behind the LEDs, off to the side: lamp, panes and picture line up in one frame
@@ -453,32 +453,43 @@ def main(script=None):
         state["rgba"][..., :3] = work[::-1]                 # a texture's first row is its bottom one
         paper.map.update_data(state["rgba"])
 
-    def panel():
-        im = tp.imgui
-        im.set_next_window_pos(10, 10)
-        im.set_next_window_size(330, 0)
-        im.begin("magic window")
-        im.text(f"{renderer.path_trace_samples} samples per pixel, {im.get_framerate():.0f} fps")
-        _, state["trace"] = im.checkbox("path trace (off: the realtime frame)", state["trace"])
-        for k, (name, _, _) in enumerate(leds):
-            hit, state["on"][k] = im.checkbox(f"{name} LED", state["on"][k])
-            state["changed"] |= hit
-        for key, label, low, high in (("relief", "relief", 0.0, 1.6), ("wall", "wall (m)", -0.5, 0.5)):
-            hit, state[key] = im.slider_float(label, state[key], low, high)
-            if hit:
-                state.update(changed=True, carving=False)
-        _, state["exposure"] = im.slider_float("exposure", state["exposure"], 0.25, 4.0)
-        if im.button("carve again"):
-            state.update(carving=True, t0=time.time() - 1.0)
-        im.end()
+    class Led:
+        """One LED's switch in state["on"], as the attribute `on`, for its checkbox."""
+
+        def __init__(self, k):
+            self.k = k
+
+        @property
+        def on(self):
+            return state["on"][self.k]
+
+        @on.setter
+        def on(self, value):
+            state["on"][self.k] = value
+            state["changed"] = True
+
+    rate = dict(fps=0.0, last=time.perf_counter())
+    panel = ui.add(tp.ui.Panel("magic window"))
+    panel.set_style("left: 10px; top: 10px; width: 330px")
+    panel.body.add(tp.ui.Label(lambda: f"{renderer.path_trace_samples} samples per pixel, {rate['fps']:.0f} fps"))
+    panel.checkbox("path trace (off: the realtime frame)", state, "trace")
+    for k, (name, _, _) in enumerate(leds):
+        panel.checkbox(f"{name} LED", Led(k), "on")
+    for key, label, low, high in (("relief", "relief", 0.0, 1.6), ("wall", "wall (m)", -0.5, 0.5)):
+        panel.slider(label, state, key, low, high, on_change=lambda _: state.update(changed=True, carving=False))
+    panel.slider("exposure", state, "exposure", 0.25, 4.0)
+    panel.button("carve again", lambda: state.update(carving=True, t0=time.time() - 1.0))
 
     def frame():
+        now = time.perf_counter()
+        if now > rate["last"]:
+            rate["fps"] += (1.0 / (now - rate["last"]) - rate["fps"]) * 0.05
+        rate["last"] = now
         if script:
             script(state, renderer, canvas, camera)
         if state["carving"]:                                # the relief rises over a few seconds
             t = float(np.clip((time.time() - state["t0"] - 1.5) / 6.0, 0, 1))
             state.update(relief=t * t * (3 - 2 * t), carving=t < 1, changed=True)
-        controls.enabled = not ui.want_capture_mouse
         controls.update()
         view = (camera.position.x, camera.position.y, camera.position.z,
                 camera.quaternion.x, camera.quaternion.y, camera.quaternion.z)
@@ -518,7 +529,7 @@ def main(script=None):
         if state["trace"] and state["fade"] > 0:
             paper.opacity = state["fade"]
             renderer.render(layer, lens)
-        ui.render(panel)
+        ui.render(renderer)
         if args.shot and renderer.path_trace_samples >= args.spp:
             show(renderer.path_trace_read(), blend=False)
             capture.write_png(args.shot, state["rgba"][::-1, :, :3])

@@ -1,10 +1,7 @@
 
-# The imgui static library is declared under examples/external. The editor is
-# not an example, so pull that directory in on its own when the examples are not
-# being built — nothing else about the examples tree is needed.
-if (NOT TARGET imgui)
-    add_subdirectory("${PROJECT_SOURCE_DIR}/examples/external" "${CMAKE_BINARY_DIR}/imgui")
-endif ()
+# The imgui static library is declared under examples/external; the editor is
+# the one C++ target that uses it.
+add_subdirectory("${PROJECT_SOURCE_DIR}/examples/external" "${CMAKE_BINARY_DIR}/imgui")
 
 # <output>.cpp with a function <name>Script() in `namespace` for every <name>.py of
 # `directory`: the file's text. In pieces, since MSVC takes no string literal over

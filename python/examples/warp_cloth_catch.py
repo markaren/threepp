@@ -193,7 +193,7 @@ observations instead of 59.
 
 The sensors are bolted to tripods you can see, and the view camera is now free:
 orbit it during flight, fire from anywhere, it changes nothing the tracker sees.
-Secondary views also run no overlay pass, so the aim arc, the reticles and ImGui
+Secondary views also run no overlay pass, so the aim arc, the reticles and the panel
 are structurally incapable of leaking into a sensor frame.
 
 In the window the cannon carries its aim visibly and draws the arc the shot will
@@ -235,6 +235,7 @@ second catch can each be judged separately.
 import math
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -258,7 +259,7 @@ SPLIT = "--split" in sys.argv          # show both sensor feeds inset in the fra
 FILM = "--film" in sys.argv
 ORACLE = "--oracle" in sys.argv        # bypass the sensors; use true ball state
 TRACE = "--trace" in sys.argv
-# Bounded interactive run: drives the real window loop -- ImGui, HUD, orbit
+# Bounded interactive run: drives the real window loop -- panel, HUD, orbit
 # controls and all -- for N frames and exits, so the interactive path can be
 # exercised rather than assumed. --autofire shoots as soon as it reads READY.
 FRAMES = int(cli_arg("--frames", 0, float))
@@ -4161,13 +4162,13 @@ if (CLIP or SEQ) and not FRAMES:
 # and its "tracking degraded" warning are gone.
 #
 # Secondary views also run no overlay pass at all, so the aim arc, the amber and
-# cyan rings and ImGui are STRUCTURALLY incapable of reaching a sensor frame --
+# cyan rings and the panel are STRUCTURALLY incapable of reaching a sensor frame --
 # they are unlit/transparent and land in a pass the views never run. The debug
 # picture-in-picture cannot perturb the measurement it is showing.
 controls = tp.OrbitControls(camera, canvas)
 controls.enable_damping = True
 controls.target.set(*[float(x) for x in TGT])
-ui = tp.ImguiContext(canvas, renderer)
+ui = tp.ui.Document(canvas)
 
 QUIET_SHEET = cli_arg("--quiet-sheet", 0.08, float)   # m/s, max particle speed
 
@@ -4237,43 +4238,76 @@ def arm():
     fire()
 
 
-def draw_ui():
-    tp.imgui.set_next_window_pos(14, 14)
-    tp.imgui.set_next_window_size(420, 0)
-    tp.imgui.begin("cloth catch")
-    tp.imgui.text(f"{tp.imgui.get_framerate():.0f} fps   2 x {SENSOR_W}x{SENSOR_H} "
-                  f"sensors at {SENSOR_HZ:.0f} Hz")
-    tp.imgui.separator()
-    tp.imgui.text(f"azimuth    {aim['az']:+6.1f} deg      A / D")
-    tp.imgui.text(f"elevation  {aim['el']:6.1f} deg      W / S")
-    tp.imgui.text(f"muzzle     {aim['speed']:6.2f} m/s      Q / E")
-    tp.imgui.separator()
-    if state == "flight":
-        n = len(tracker.obs)
-        if plan is None:
-            tp.imgui.text(f"TRACKING   {n} obs, no confident fit yet")
-        else:
-            tp.imgui.text(f"TRACKING   {n} obs")
-            tp.imgui.text(f"intercept  x {plan[1][0]:+.2f}  z {plan[1][2]:+.2f}"
-                          f"   in {max(plan[0] - sim_time, 0.0) * 1000:.0f} ms")
-        if tracker.gap:
-            tp.imgui.text(f"stereo gap {tracker.gap[-1] * 1000:.0f} mm")
-    elif ready():
-        tp.imgui.text("READY - SPACE to fire")
-    else:
-        why = []
-        if sheet_speed >= QUIET_SHEET:
-            why.append(f"sheet settling ({sheet_speed:.2f} m/s)")
-        if state in ("catch", "recover"):
-            why.append("catching")
-        tp.imgui.text("WAIT - " + ", ".join(why or ["..."]))
-        tp.imgui.text("frame differencing needs one moving thing, not two")
-    if last_result:
-        tp.imgui.separator()
-        tp.imgui.text(last_result)
-    tp.imgui.separator()
-    tp.imgui.text("mouse orbits freely, mid-flight too - R resets")
-    tp.imgui.end()
+frame_rate = {"fps": 0.0, "last": time.perf_counter()}
+
+
+def tracking_text():
+    n = len(tracker.obs)
+    return f"TRACKING   {n} obs, no confident fit yet" if plan is None else f"TRACKING   {n} obs"
+
+
+def intercept_text():
+    if plan is None:
+        return ""
+    return (f"intercept  x {plan[1][0]:+.2f}  z {plan[1][2]:+.2f}"
+            f"   in {max(plan[0] - sim_time, 0.0) * 1000:.0f} ms")
+
+
+def wait_text():
+    why = []
+    if sheet_speed >= QUIET_SHEET:
+        why.append(f"sheet settling ({sheet_speed:.2f} m/s)")
+    if state in ("catch", "recover"):
+        why.append("catching")
+    return "WAIT - " + ", ".join(why or ["..."])
+
+
+def group(parent):
+    """Rows that are shown and hidden together."""
+    rows = parent.body.add(tp.ui.Fields("div"))
+    rows.set_style("gap: 6px")
+    return rows
+
+
+panel = ui.add(tp.ui.Panel("cloth catch"))
+panel.set_style("left: 14px; top: 14px; width: 420px")
+panel.body.add(tp.ui.Label(lambda: f"{frame_rate['fps']:.0f} fps   2 x {SENSOR_W}x{SENSOR_H} "
+                                   f"sensors at {SENSOR_HZ:.0f} Hz"))
+panel.separator()
+panel.body.add(tp.ui.Label(lambda: f"azimuth    {aim['az']:+6.1f} deg      A / D"))
+panel.body.add(tp.ui.Label(lambda: f"elevation  {aim['el']:6.1f} deg      W / S"))
+panel.body.add(tp.ui.Label(lambda: f"muzzle     {aim['speed']:6.2f} m/s      Q / E"))
+panel.separator()
+flight_rows = group(panel)
+flight_rows.body.add(tp.ui.Label(tracking_text))
+intercept_label = flight_rows.body.add(tp.ui.Label(intercept_text))
+gap_label = flight_rows.body.add(tp.ui.Label(lambda: f"stereo gap {tracker.gap[-1] * 1000:.0f} mm"))
+ready_label = panel.label("READY - SPACE to fire")
+wait_rows = group(panel)
+wait_rows.body.add(tp.ui.Label(wait_text))
+wait_rows.label("frame differencing needs one moving thing, not two")
+result_rows = group(panel)
+result_rows.separator()
+result_rows.body.add(tp.ui.Label(lambda: last_result))
+panel.separator()
+panel.label("mouse orbits freely, mid-flight too - R resets")
+
+
+def show_panel_state():
+    """What the panel says depends on the state of the shot: shown and hidden here, every frame."""
+    now = time.perf_counter()
+    if now > frame_rate["last"]:
+        frame_rate["fps"] += (1.0 / (now - frame_rate["last"]) - frame_rate["fps"]) * 0.05
+    frame_rate["last"] = now
+    flying = state == "flight"
+    flight_rows.visible = flying
+    if flying:
+        intercept_label.visible = plan is not None
+        gap_label.visible = bool(tracker.gap)
+    is_ready = not flying and ready()
+    ready_label.visible = is_ready
+    wait_rows.visible = not flying and not is_ready
+    result_rows.visible = bool(last_result)
 
 
 def animate():
@@ -4342,7 +4376,8 @@ def animate():
     # inside the frame's own command buffer (show_sensor_pip), so the panel that
     # used to cost a readback, an overlay draw and a texture upload per frame
     # now costs nothing per frame at all.
-    ui.render(draw_ui)
+    show_panel_state()
+    ui.render(renderer)
 
 
 print("cloth catch:  A/D aim   W/S elevation   Q/E power   SPACE fire   R reset"

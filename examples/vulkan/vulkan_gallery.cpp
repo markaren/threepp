@@ -7,12 +7,13 @@
 // which gives crisper soft shadows in this scene and is one of the
 // renderer's ReSTIR DI candidate types.
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/geometries/TorusKnotGeometry.hpp"
 #include "threepp/lights/RectAreaLight.hpp"
 #include "threepp/loaders/GLTFLoader.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
+#include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 using namespace threepp;
 
@@ -350,26 +351,27 @@ int main() {
 
     // Generic renderer settings (denoiser, ReSTIR, ...) come from the shared
     // panel; only the scene-specific widgets are added here.
-    RendererSettingsUi ui(canvas, renderer, [&] {
-        if (ImGui::Checkbox("Window", &showWindow)) {
-            windowGroup->visible = showWindow;
-            solidWall->visible = !showWindow;
-            // RectAreaLight stays on regardless — toggling the window only
-            // swaps the wall geometry. The light is invisible by itself, so
-            // with the solid wall it just lights from "outside" through the
-            // wall (room goes dark since wall blocks shadow rays).
-        }
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Vulkan Deferred - Gallery");
+    panel.checkbox("Window", showWindow).onChange([&](bool) {
+        windowGroup->visible = showWindow;
+        solidWall->visible = !showWindow;
+        // RectAreaLight stays on regardless — toggling the window only
+        // swaps the wall geometry. The light is invisible by itself, so
+        // with the solid wall it just lights from "outside" through the
+        // wall (room goes dark since wall blocks shadow rays).
+    });
 
-        ImGui::Separator();
-        ImGui::TextUnformatted("RectAreaLight (window)");
+    panel.separator();
+    panel.label("RectAreaLight (window)");
 
-        if (ImGui::SliderFloat("Intensity", &rectIntensity, 0.f, 60.f, "%.1f") && rectOn) {
-            rectLight->intensity = rectIntensity;
-        }
+    panel.slider("Intensity", rectIntensity, 0.f, 60.f).onChange([&](float) {
+        if (rectOn) rectLight->intensity = rectIntensity;
+    });
 
-        ImGui::Separator();
-        ImGui::TextDisabled("Drag = orbit, scroll = zoom");
-    }, "Vulkan Deferred - Gallery");
+    panel.separator();
+    panel.label("Drag = orbit, scroll = zoom").addClass("muted");
+    panel.body().add<ui::RendererSettings>(renderer);
 
     canvas.onWindowResize([&](const WindowSize& ns) {
         renderer.setSize(ns);
@@ -380,7 +382,7 @@ int main() {
     canvas.animate([&] {
         controls.update();
         renderer.render(scene, camera);
-        ui.render();
+        ui.render(renderer);
     });
 
     return 0;

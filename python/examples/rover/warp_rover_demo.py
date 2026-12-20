@@ -1483,7 +1483,7 @@ def inset(d, x0, y0, w, h):
 
 
 def caption(img, labels=(), legend=False):
-    """HUD burned into a recorded frame (no ImGui headless)."""
+    """HUD burned into a recorded frame, with PIL."""
     from PIL import Image, ImageDraw
     f0, f1, f2 = _fonts()
     r = rover
@@ -1982,7 +1982,7 @@ if BENCH:
 
 # --- interactive ---------------------------------------------------------------
 
-ui = tp.ImguiContext(canvas, renderer)
+ui = tp.ui.Document(canvas)
 edge = {}
 wall_prev = None
 sim_debt = 0.0
@@ -1997,24 +1997,30 @@ def pressed(k):
     return down and not was
 
 
-def draw_ui():
-    r = rover
-    tp.imgui.set_next_window_pos(8, 8)
-    tp.imgui.set_next_window_size(360, 0)
-    tp.imgui.begin("TP-1 tilt bed")
-    tp.imgui.text(f"slope {sand.theta:5.1f} deg (target {state['target']:4.1f})   fps {fps_ema:5.1f}")
-    tp.imgui.text(f"speed {r.forward_speed() * 100:6.1f} cm/s  omega_cmd {state['w_cmd']:4.2f} rad/s")
-    tp.imgui.text(f"slip  {100 * r.slip():6.1f} %   (1 - v / (omega r_eff))")
-    tp.imgui.text(f"sand  {sand.ms:5.1f} ms/frame  ({sand.nsub} substeps)")
-    tp.imgui.separator()
-    tp.imgui.text("wheel  sink mm  load N  omega  tau Nm")
-    sk = r.sinkage()
-    for i, k in enumerate(WN):
-        tp.imgui.text(f"  {k}   {1000 * sk[i]:6.1f}  {r.W[i]:6.0f}  {r.spin[i]:5.2f}  {r.tau[i]:6.1f}")
-    tp.imgui.separator()
-    tp.imgui.text("W/S speed  A/D steer  SPACE stop  UP/DOWN tilt")
-    tp.imgui.text("C camera  V x-ray  T tilt target  R reset  F frame")
-    tp.imgui.end()
+sink = {"mm": np.zeros(len(WN))}     # the sinkage of each wheel, once a frame for the table
+
+
+def build_panel():
+    panel = ui.add(tp.ui.Panel("TP-1 tilt bed"))
+    panel.set_style("left: 8px; top: 8px; width: 360px")
+    panel.body.add(tp.ui.Label(lambda: f"slope {sand.theta:5.1f} deg (target {state['target']:4.1f})   fps {fps_ema:5.1f}"))
+    panel.body.add(tp.ui.Label(lambda: f"speed {rover.forward_speed() * 100:6.1f} cm/s  omega_cmd {state['w_cmd']:4.2f} rad/s"))
+    panel.body.add(tp.ui.Label(lambda: f"slip  {100 * rover.slip():6.1f} %   (1 - v / (omega r_eff))"))
+    panel.body.add(tp.ui.Label(lambda: f"sand  {sand.ms:5.1f} ms/frame  ({sand.nsub} substeps)"))
+    panel.separator()
+    wheels = panel.body.add(tp.ui.Table(range(len(WN))))
+    wheels.set_style(f"height: {28 + 24 * len(WN) + 2}px; flex: none")
+    wheels.add_column("wheel", lambda i: WN[i])
+    wheels.add_column("sink mm", lambda i: float(sink["mm"][i]), decimals=1)
+    wheels.add_column("load N", lambda i: float(rover.W[i]), decimals=0)
+    wheels.add_column("omega", lambda i: float(rover.spin[i]), decimals=2)
+    wheels.add_column("tau Nm", lambda i: float(rover.tau[i]), decimals=1)
+    panel.separator()
+    panel.label("W/S speed  A/D steer  SPACE stop  UP/DOWN tilt")
+    panel.label("C camera  V x-ray  T tilt target  R reset  F frame")
+
+
+build_panel()
 
 
 AUTO_FRAMES = cli_arg("--frames", 0, int)     # windowed timing: autopilot N frames, then exit
@@ -2080,7 +2086,8 @@ def frame():
         _ft["steps"] += 1
     present(sim_debt / DT, dt, 6 if LOOK["xray"] else view)
     renderer.render(scene, camera)
-    ui.render(draw_ui)
+    sink["mm"] = 1000 * rover.sinkage()
+    ui.render(renderer)
     fps_ema += (1.0 / max(time.perf_counter() - t0, 1e-4) - fps_ema) * 0.05
 
 

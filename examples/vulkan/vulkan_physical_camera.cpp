@@ -13,11 +13,17 @@
 // AgX/ACES tone mapping and a lift-less saturation/contrast grade round
 // out the camera/display pipeline (PostComposite).
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/lights/HemisphereLight.hpp"
 #include "threepp/lights/PointLight.hpp"
+#include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
+
+#include <cmath>
+#include <memory>
+#include <string>
+#include <vector>
 
 using namespace threepp;
 
@@ -148,86 +154,88 @@ int main() {
     // EV comp, auto exposure, DoF, tone map, white balance) come from the
     // shared panel's Camera + Display sections; only the presets, the lens
     // (which also drives camera.fov) and the colour grade live here.
-    RendererSettingsUi ui(canvas, renderer, [&] {
-        ImGui::TextWrapped("Lights are authored in real units (sun 100k lux, lamp "
-                           "16k lm, display 2k nits); the camera exposes them.");
-        if (ImGui::Button("Day (sunny 16)")) dayPreset();
-        ImGui::SameLine();
-        if (ImGui::Button("Night (f/2, 1/30, ISO 1600)")) nightPreset();
+    ui::Document ui(canvas);
+    auto& gui = ui.add<ui::Panel>("Physical camera");
+    gui.label("Lights are authored in real units (sun 100k lux, lamp "
+                "16k lm, display 2k nits); the camera exposes them.");
+    auto& presets = gui.body().add<ui::Element>();
+    presets.setStyle("display: flex; gap: 8px");
+    presets.add<ui::Button>("Day (sunny 16)", dayPreset);
+    presets.add<ui::Button>("Night (f/2, 1/30, ISO 1600)", nightPreset);
 
-        // Live EV100 readout from the renderer's camera-exposure state, so it
-        // tracks edits made through the panel and the presets alike.
-        {
-            const auto ce = renderer.cameraExposure();
-            const float ev100 = std::log2(ce.aperture * ce.aperture / ce.shutterSeconds * 100.f / ce.iso) -
-                                renderer.exposureCompensation();
-            ImGui::TextDisabled("EV100 %.1f", ev100);
-        }
+    // Live EV100 readout from the renderer's camera-exposure state, so it
+    // tracks edits made through the panel and the presets alike.
+    gui.body().add<ui::Label>([&] {
+        const auto ce = renderer.cameraExposure();
+        const float ev100 = std::log2(ce.aperture * ce.aperture / ce.shutterSeconds * 100.f / ce.iso) -
+                            renderer.exposureCompensation();
+        return "EV100 " + ui::format(ev100, 1);
+    }).addClass("muted");
 
-        ImGui::Separator();
-        // Sensor + lens, specified the way a real camera is. filmGauge is the
-        // sensor WIDTH in mm and setFocalLength derives the FOV from it, so
-        // the framing, the depth-of-field CoC and the reported intrinsics all
-        // come from ONE description of the camera.
-        struct SensorPreset {
-            const char* label;
-            float widthMm;
-        };
-        static constexpr SensorPreset kSensors[] = {
-                {"Full frame (36 mm)", 36.f},
-                {"APS-C (23.6 mm)", 23.6f},
-                {"Micro 4/3 (17.3 mm)", 17.3f},
-                {"1/2.3\" robot cam (6.17 mm)", 6.17f},
-        };
-        const char* sensorPreview = "Custom";
-        for (const auto& s : kSensors) {
-            if (std::abs(camera.filmGauge - s.widthMm) < 0.01f) sensorPreview = s.label;
-        }
-        if (ImGui::BeginCombo("Sensor", sensorPreview)) {
-            for (const auto& s : kSensors) {
-                if (ImGui::Selectable(s.label, std::abs(camera.filmGauge - s.widthMm) < 0.01f)) {
-                    camera.filmGauge = s.widthMm;
-                    camera.setFocalLength(lensMm);// re-derive the FOV on the new sensor
-                }
-            }
-            ImGui::EndCombo();
-        }
-        // Focal length drives BOTH the framing and the CoC — the photographic
-        // control that makes depth of field readable.
-        if (ImGui::SliderFloat("Lens (mm)", &lensMm, 3.f, 135.f, "%.1f mm",
-                               ImGuiSliderFlags_Logarithmic)) {
-            camera.setFocalLength(lensMm);
-        }
-        ImGui::SameLine();
-        ImGui::TextDisabled("(?)");
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Thin-lens bokeh from the SAME camera:\n"
-                              "shallow depth of field needs a LONG lens\n"
-                              "AND a wide aperture, exactly like real\n"
-                              "photography — at 24 mm nothing blurs, at\n"
-                              "85 mm f/2 the background melts. Shrink the\n"
-                              "SENSOR at the same framing and the blur goes\n"
-                              "away too, which is why a phone has to fake\n"
-                              "it. Opening the aperture also brightens the\n"
-                              "exposure (re-expose with EV comp / shutter /\n"
-                              "ISO, or enable auto exposure). Enable depth\n"
-                              "of field in the renderer settings below —\n"
-                              "along with Lens distortion and Sensor noise,\n"
-                              "which model the rest of a real camera.");
-        {
-            const auto k = renderer.cameraIntrinsics();
-            if (k.width > 0u)
-                ImGui::TextDisabled("intrinsics fx %.0f  cx %.0f  cy %.0f", k.fx, k.cx, k.cy);
-        }
+    gui.separator();
+    // Sensor + lens, specified the way a real camera is. filmGauge is the
+    // sensor WIDTH in mm and setFocalLength derives the FOV from it, so
+    // the framing, the depth-of-field CoC and the reported intrinsics all
+    // come from ONE description of the camera.
+    struct SensorPreset {
+        const char* label;
+        float widthMm;
+    };
+    static constexpr SensorPreset kSensors[] = {
+            {"Full frame (36 mm)", 36.f},
+            {"APS-C (23.6 mm)", 23.6f},
+            {"Micro 4/3 (17.3 mm)", 17.3f},
+            {"1/2.3\" robot cam (6.17 mm)", 6.17f},
+    };
+    std::vector<std::string> sensorNames;
+    for (const auto& s : kSensors) sensorNames.emplace_back(s.label);
+    // None of them is chosen while the gauge is another.
+    auto sensor = std::make_shared<ui::Select>(sensorNames);
+    sensor->bind({[&] {
+                      for (int i = 0; i < static_cast<int>(std::size(kSensors)); ++i) {
+                          if (std::abs(camera.filmGauge - kSensors[i].widthMm) < 0.01f) return i;
+                      }
+                      return -1;
+                  },
+                  [&](const int& i) {
+                      camera.filmGauge = kSensors[i].widthMm;
+                      camera.setFocalLength(lensMm);// re-derive the FOV on the new sensor
+                  }});
+    gui.row("Sensor", sensor);
+    // Focal length drives BOTH the framing and the CoC — the photographic
+    // control that makes depth of field readable.
+    auto lens = std::make_shared<ui::Slider>(3.f, 135.f, lensMm);
+    lens->bind(lensMm);
+    lens->setLogarithmic().setFormat("%.1f mm");
+    lens->onChange([&](float) { camera.setFocalLength(lensMm); });
+    gui.row("Lens", lens)
+            .setTooltip("Thin-lens bokeh from the SAME camera: "
+                        "shallow depth of field needs a LONG lens "
+                        "AND a wide aperture, exactly like real "
+                        "photography — at 24 mm nothing blurs, at "
+                        "85 mm f/2 the background melts. Shrink the "
+                        "SENSOR at the same framing and the blur goes "
+                        "away too, which is why a phone has to fake "
+                        "it. Opening the aperture also brightens the "
+                        "exposure (re-expose with EV comp / shutter / "
+                        "ISO, or enable auto exposure). Enable depth "
+                        "of field in the renderer settings below — "
+                        "along with Lens distortion and Sensor noise, "
+                        "which model the rest of a real camera.");
+    auto& intrinsics = gui.body().add<ui::Label>([&] {
+        const auto k = renderer.cameraIntrinsics();
+        return "intrinsics fx " + ui::format(k.fx, 0) + "  cx " + ui::format(k.cx, 0) + "  cy " + ui::format(k.cy, 0);
+    });
+    intrinsics.addClass("muted");
 
-        ImGui::Separator();
-        ImGui::TextDisabled("Colour grade");
-        if (ImGui::SliderFloat("Saturation", &gradeSat, 0.f, 2.f, "%.2f")) applyGrade();
-        if (ImGui::SliderFloat("Contrast", &gradeContrast, 0.5f, 1.5f, "%.2f")) applyGrade();
+    gui.separator();
+    gui.label("Colour grade").addClass("muted");
+    gui.slider("Saturation", gradeSat, 0.f, 2.f).onChange([&](float) { applyGrade(); });
+    gui.slider("Contrast", gradeContrast, 0.5f, 1.5f).onChange([&](float) { applyGrade(); });
 
-        ImGui::Separator();
-        ImGui::TextDisabled("Drag = orbit, scroll = zoom");
-    }, "Physical camera");
+    gui.separator();
+    gui.label("Drag = orbit, scroll = zoom").addClass("muted");
+    gui.body().add<ui::RendererSettings>(renderer);
 
     canvas.onWindowResize([&](const WindowSize& ns) {
         renderer.setSize(ns);
@@ -238,7 +246,8 @@ int main() {
     canvas.animate([&] {
         controls.update();
         renderer.render(scene, camera);
-        ui.render();
+        intrinsics.setVisible(renderer.cameraIntrinsics().width > 0u);
+        ui.render(renderer);
     });
 
     return 0;

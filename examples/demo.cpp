@@ -2,11 +2,9 @@
 #include "renderer_factory.hpp"
 
 #include "threepp/canvas/Monitor.hpp"
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/objects/TextSprite.hpp"
 #include "threepp/threepp.hpp"
-
-#include <array>
+#include "threepp/ui/ui.hpp"
 
 using namespace threepp;
 
@@ -109,20 +107,23 @@ int main() {
         renderer->setSize(size);
     });
 
-    // Plane-transform widgets ride in the shared renderer-settings window;
-    // the panel dispatches on the runtime-selected renderer (GL/Vulkan)
-    // and falls back to tone-map-only controls otherwise.
-    std::array<float, 3> posBuf{};
-    std::array<float, 3> eulerBuf{};
-    std::array<float, 4> colorBuf{planeMaterial->color.r, planeMaterial->color.g,
-                                  planeMaterial->color.b, planeMaterial->opacity};
-    bool colorChanged = false;
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        ImGui::SliderFloat3("position", posBuf.data(), -5.f, 5.f);
-        ImGui::SliderFloat3("rotation", eulerBuf.data(), -180.f, 180.f);
-        ImGui::ColorEdit4("Color", colorBuf.data());
-        colorChanged = ImGui::IsItemEdited();
-    }, "Plane transform");
+    // Plane-transform widgets, with the settings of the runtime-selected
+    // renderer (GL/Vulkan) below them.
+    Vector3 position;
+    Vector3 euler;// degrees
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Plane transform");
+    auto& positionField = panel.vector("position", position);
+    auto& rotationField = panel.vector("rotation", euler, 1);
+    for (int axis = 0; axis < 3; ++axis) {
+        positionField.field(axis).setRange(-5, 5);
+        rotationField.field(axis).setRange(-180, 180);
+    }
+    panel.color("Color", planeMaterial->color);
+    panel.slider("Opacity", planeMaterial->opacity, 0.f, 1.f).onChange([&](float opacity) {
+        planeMaterial->transparent = opacity != 1;
+    });
+    panel.body().add<ui::RendererSettings>(*renderer);
 
 
     Clock clock;
@@ -134,15 +135,9 @@ int main() {
         hudText2->setText("Delta=" + std::to_string(dt));
 
         renderer->render(*scene, *camera);
-        ui.render();
+        ui.render(*renderer);
 
-        plane->position.set(posBuf[0], posBuf[1], posBuf[2]);
-        plane->rotation.set(math::DEG2RAD * eulerBuf[0], math::DEG2RAD * eulerBuf[1], math::DEG2RAD * eulerBuf[2]);
-
-        if (colorChanged) {
-            planeMaterial->color.fromArray(colorBuf);
-            planeMaterial->opacity = colorBuf[3];
-            planeMaterial->transparent = colorBuf[3] != 1;
-        }
+        plane->position.copy(position);
+        plane->rotation.set(math::DEG2RAD * euler.x, math::DEG2RAD * euler.y, math::DEG2RAD * euler.z);
     });
 }

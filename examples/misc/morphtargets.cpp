@@ -1,8 +1,8 @@
 
 #include "renderer_factory.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <cmath>
 
@@ -86,10 +86,11 @@ int main() {
 
     OrbitControls controls{*camera, canvas};
 
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        ImGui::SliderFloat("sphere", &mesh->morphTargetInfluences().at(0), 0, 1);
-        ImGui::SliderFloat("twist", &mesh->morphTargetInfluences().at(1), 0, 1);
-    }, "Morphing");
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Morphing");
+    panel.slider("sphere", mesh->morphTargetInfluences().at(0), 0, 1);
+    panel.slider("twist", mesh->morphTargetInfluences().at(1), 0, 1);
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();
@@ -134,6 +135,6 @@ int main() {
 
         renderer->render(*scene, *camera);
 
-        ui.render();
+        ui.render(*renderer);
     });
 }

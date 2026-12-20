@@ -12,13 +12,13 @@
 
 #include "capture_util.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/lights/SpotLight.hpp"
 #include "threepp/materials/MeshPhysicalMaterial.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/scenes/FogExp2.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <cstdlib>
 #include <filesystem>
@@ -165,31 +165,26 @@ int main(int argc, char** argv) {
 
     bool fogOn = true;
     float fogDensity = 0.08f;
-    float fogColor[3] = {0.55f, 0.55f, 0.62f};
+    Color fogColor(0.55f, 0.55f, 0.62f);
     float fogG = 0.6f;// HG anisotropy: forward-scattering god rays by default
 
-    // Fog widgets ride in the extra lambda; the generic renderer settings come
-    // from the shared panel. Interactive runs only — the headless capture path
-    // must not draw UI into the measured frames.
-    std::unique_ptr<RendererSettingsUi> ui;
-    if (shotPath.empty()) {
-        ui = std::make_unique<RendererSettingsUi>(canvas, renderer, [&] {
-            ImGui::TextWrapped("FogExp2 single-scattering volumetrics. Toggle off "
-                               "to compare. Anisotropy g sweeps the HG phase from "
-                               "backscatter (-) to forward god rays (+).");
-            ImGui::Separator();
-
-            ImGui::Checkbox("Fog", &fogOn);
-            if (fogOn) {
-                ImGui::SliderFloat("Density", &fogDensity, 0.001f, 0.5f, "%.3f", ImGuiSliderFlags_Logarithmic);
-                ImGui::ColorEdit3("Color", fogColor);
-                ImGui::SliderFloat("Anisotropy g", &fogG, -0.9f, 0.9f, "%.2f");
-            }
-
-            ImGui::Separator();
-            ImGui::TextDisabled("Drag = orbit, scroll = zoom");
-        }, "Vulkan Deferred - Fog");
-    }
+    // Fog controls, and the generic renderer settings below them. Interactive runs
+    // only: the headless capture path must not draw UI into the measured frames.
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Vulkan Deferred - Fog");
+    panel.label("FogExp2 single-scattering volumetrics. Toggle off to compare. Anisotropy g sweeps the HG phase from "
+                "backscatter (-) to forward god rays (+).");
+    panel.separator();
+    ui::Fields* fog = nullptr;
+    panel.checkbox("Fog", fogOn).onChange([&](bool on) { fog->setVisible(on); });
+    fog = &panel.body().add<ui::Fields>("div");
+    fog->setStyle("gap: 6px");
+    fog->slider("Density", fogDensity, 0.001f, 0.5f).setLogarithmic();
+    fog->color("Color", fogColor);
+    fog->slider("Anisotropy g", fogG, -0.9f, 0.9f);
+    panel.separator();
+    panel.label("Drag = orbit, scroll = zoom").addClass("muted");
+    panel.body().add<ui::RendererSettings>(renderer);
 
     canvas.onWindowResize([&](const WindowSize& ns) {
         renderer.setSize(ns);
@@ -201,7 +196,7 @@ int main(int argc, char** argv) {
         controls.update();
 
         if (fogOn) {
-            scene.fog = FogExp2(Color(fogColor[0], fogColor[1], fogColor[2]), fogDensity);
+            scene.fog = FogExp2(fogColor, fogDensity);
             renderer.setFogAnisotropy(fogG);
         } else {
             scene.fog.reset();
@@ -209,7 +204,7 @@ int main(int argc, char** argv) {
 
         renderer.render(scene, camera);
         if (shotPath.empty()) {
-            ui->render();
+            ui.render(renderer);
         } else if (++shotFrame >= shotFrames) {
             capture::finishShot(renderer, shotPath);
         }

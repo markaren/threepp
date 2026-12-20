@@ -1,13 +1,11 @@
 
-#include "../../external/imgui/imgui.h"
 #include "renderer_factory.hpp"
-
 
 #include <threepp/controls/OrbitControls.hpp>
 #include <threepp/controls/TransformControls.hpp>
 #include <threepp/extras/curves/CatmullRomCurve3.hpp>
-#include <threepp/extras/imgui/RendererSettings.hpp>
 #include <threepp/threepp.hpp>
+#include <threepp/ui/ui.hpp>
 
 #include <map>
 
@@ -178,43 +176,29 @@ int main() {
     canvas.addMouseListener(mouseListener);
 
 
-    // Editor mouse interaction is the app here, so keep the custom UI/input
-    // wiring and just embed the shared renderer-settings row in the window.
-    RendererSettings settings(*renderer);
-    ImguiFunctionalContext ui(canvas, *renderer, [&] {
-        ImGui::SetNextWindowPos({0, 0}, 0, {0, 0});
-        ImGui::SetNextWindowSize({0, 0}, 0);
-        ImGui::Begin("Spline Editor");
-        ImGui::Checkbox("uniform", &splines["uniform"]->visible);
-        if (ImGui::SliderFloat("tension", &uniformCurve->tension, 0, 1)) {
-            updateSplines();
-        }
-        ImGui::Checkbox("centripetal", &splines["centripetal"]->visible);
-        ImGui::Checkbox("chordal", &splines["chordal"]->visible);
-        if (ImGui::Button("addPoint")) {
-            positions.emplace_back(math::randFloat() * 1000 - 500, math::randFloat() * 600, math::randFloat() * 800 - 400);
-            createSplineHelper(positions.back());
-            updateSplines();
-        }
-        if (ImGui::Button("removePoint")) {
-            if (positions.size() > 2) {
-                positions.pop_back();
-                scene->remove(*splineHelpers.back());
-                splineHelpers.pop_back();
-                updateSplines();
-            }
-        }
-        ImGui::Separator();
-        settings.drawCollapsed();
-        ImGui::End();
+    // A press on the panel does not reach the listener above, nor the controls.
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Spline Editor");
+    panel.setStyle("left: 0; top: 0");
+    panel.checkbox("uniform", splines["uniform"]->visible);
+    panel.slider("tension", uniformCurve->tension, 0, 1).onChange([&](float) { updateSplines(); });
+    panel.checkbox("centripetal", splines["centripetal"]->visible);
+    panel.checkbox("chordal", splines["chordal"]->visible);
+    panel.button("addPoint", [&] {
+        positions.emplace_back(math::randFloat() * 1000 - 500, math::randFloat() * 600, math::randFloat() * 800 - 400);
+        createSplineHelper(positions.back());
+        updateSplines();
     });
-
-    IOCapture capture{};
-    capture.preventMouseEvent = [&] {
-        return ImGui::GetIO().WantCaptureMouse;
-    };
-    capture.preventScrollEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-    canvas.setIOCapture(&capture);
+    panel.button("removePoint", [&] {
+        if (positions.size() > 2) {
+            positions.pop_back();
+            scene->remove(*splineHelpers.back());
+            splineHelpers.pop_back();
+            updateSplines();
+        }
+    });
+    panel.separator();
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     canvas.onWindowResize([&](WindowSize size) {
         renderer->setSize(size);
@@ -227,6 +211,6 @@ int main() {
         controls.update();
         renderer->render(*scene, *camera);
 
-        ui.render();
+        ui.render(*renderer);
     });
 }

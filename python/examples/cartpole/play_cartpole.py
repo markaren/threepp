@@ -120,9 +120,16 @@ scene.add(pivot)
 
 
 canvas.on_window_resize(resize_handler(camera, renderer))
-ui = tp.ImguiContext(canvas, renderer) if tp.HAS_IMGUI else None
 clock = tp.Clock()
 st = {"accum": 0.0, "key_p": False, "key_r": False, "up": -1.0, "rng": np.random.default_rng(0)}
+
+ui = tp.ui.Document(canvas)
+panel = ui.add(tp.ui.Panel("Cart-pole swing-up"))
+panel.set_style("left: 12px; top: 12px; width: 300px")
+panel.label("GPU-trained  |  PhysX direct-GPU PPO (~1.5 min)")
+panel.body.add(tp.ui.Label(lambda: "uprightness: %+.2f   (-1 down  ->  +1 up)" % st["up"]))
+panel.label("mouse: orbit / zoom")
+panel.label("R = drop & swing up    P = shove    Esc = quit")
 
 
 def observation():
@@ -150,17 +157,6 @@ def sync_visuals():
     bob_mat.emissive = lerp_color(0x2a0d06, 0x10401e, t)
 
 
-def draw_ui():
-    tp.imgui.set_next_window_pos(12, 12)
-    tp.imgui.set_next_window_size(300, 0)
-    tp.imgui.begin("Cart-pole swing-up")
-    tp.imgui.text("GPU-trained  |  PhysX direct-GPU PPO (~1.5 min)")
-    tp.imgui.text("uprightness: %+.2f   (-1 down  ->  +1 up)" % st["up"])
-    tp.imgui.text("mouse: orbit / zoom")
-    tp.imgui.text("R = drop & swing up    P = shove    Esc = quit")
-    tp.imgui.end()
-
-
 def animate():
     if canvas.is_key_down("ESCAPE"):
         canvas.close(); return
@@ -179,12 +175,9 @@ def animate():
         control_step()
     sync_visuals()
 
-    if ui:
-        controls.enabled = not ui.want_capture_mouse
     controls.update()
     renderer.render(scene, camera)
-    if ui:
-        ui.render(draw_ui)
+    ui.render(renderer)
 
 
 print(__doc__)

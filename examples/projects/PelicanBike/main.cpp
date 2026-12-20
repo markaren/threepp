@@ -16,13 +16,13 @@
 #include "threepp/threepp.hpp"
 
 #include "threepp/extras/curves/CatmullRomCurve3.hpp"
-#include "threepp/extras/imgui/ImguiContext.hpp"
 #include "threepp/extras/terrain/MountainBackdrop.hpp"
 #include "threepp/postprocessing/EffectComposer.hpp"
 #include "threepp/postprocessing/GTAOPass.hpp"
 #include "threepp/postprocessing/OutputPass.hpp"
 #include "threepp/postprocessing/RenderPass.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include "Bicycle.hpp"
 #include "Pelican.hpp"
@@ -266,26 +266,20 @@ int main(int argc, char** argv) {
         controls.update();
     };
 
-    std::unique_ptr<ImguiFunctionalContext> ui;
-    IOCapture capture{};
+    std::unique_ptr<ui::Document> ui;
     if (!headless) {
-        ui = std::make_unique<ImguiFunctionalContext>(canvas, renderer, [&] {
-            ImGui::SetNextWindowPos({10, 10}, 0, {0, 0});
-            ImGui::SetNextWindowSize({320, 0}, 0);
-            ImGui::Begin("Pelican on a bicycle");
-            ImGui::SliderFloat("cadence (rpm)", &cadence, 0.f, 110.f, "%.0f");
-            ImGui::Text("%.1f km/h, %.0f m ridden", cadence * 2.f * pb::PI / 60.f * gearing * rolling * 3.6f, riderX);
-            ImGui::Checkbox("pause", &paused);
-            if (gtao) {
-                bool ao = gtao->enabled;
-                if (ImGui::Checkbox("ambient occlusion", &ao)) gtao->enabled = ao;
-            }
-            ImGui::Text("orbit; 1-9: views; space: pause");
-            ImGui::End();
+        ui = std::make_unique<ui::Document>(canvas);
+        auto& panel = ui->add<ui::Panel>("Pelican on a bicycle");
+        panel.setStyle("left: 10px; top: 10px; width: 320px");
+        panel.slider("cadence (rpm)", cadence, 0.f, 110.f, 1.f);
+        panel.body().add<ui::Label>([&] {
+            char text[64];
+            std::snprintf(text, sizeof text, "%.1f km/h, %.0f m ridden", cadence * 2.f * pb::PI / 60.f * gearing * rolling * 3.6f, riderX);
+            return std::string(text);
         });
-        capture.preventMouseEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-        capture.preventScrollEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-        canvas.setIOCapture(&capture);
+        panel.checkbox("pause", paused);
+        if (gtao) panel.checkbox("ambient occlusion", gtao->enabled);
+        panel.label("orbit; 1-9: views; space: pause");
     }
     canvas.onKeyPressed([&](KeyEvent e) {
         if (e.key == Key::SPACE || e.key == Key::P) paused = !paused;
@@ -381,7 +375,7 @@ int main(int argc, char** argv) {
         }
         if (composer) composer->render(dt);
         else renderer.render(*scene, *camera);
-        if (ui) ui->render();
+        if (ui) ui->render(renderer);
         if (film) {
             char name[64];
             std::snprintf(name, sizeof name, "/f_%05d.jpg", filmFrame * filmSub + filmSubIndex);

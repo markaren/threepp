@@ -1,63 +1,18 @@
 #include "renderer_factory.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/loaders/SVGLoader.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 using namespace threepp;
 
 namespace {
 
-    class MyUI: public ImguiContext {
-
-    public:
-        explicit MyUI(const Canvas& canvas, Renderer& renderer)
-            : ImguiContext(canvas, renderer), settings_(renderer) {}
-
-        [[nodiscard]] bool newSelection() const {
-            return lastSelectedIndex != selectedIndex;
-        }
-
-        [[nodiscard]] std::string selected() const {
-            return names[selectedIndex];
-        }
-
-    protected:
-        void onRender() override {
-
-            lastSelectedIndex = selectedIndex;
-
-            ImGui::SetNextWindowPos({}, 0, {});
-            ImGui::SetNextWindowSize({250 * dpiScale(), 0}, 0);
-
-            ImGui::Begin("SVGLoader");
-
-            if (ImGui::BeginCombo("SVG file", names[selectedIndex].c_str())) {
-                for (int i = 0; i < names.size(); ++i) {
-                    const bool isSelected = (selectedIndex == i);
-                    if (ImGui::Selectable(names[i].c_str(), isSelected)) {
-                        selectedIndex = i;
-                    }
-                }
-                ImGui::EndCombo();
-            }
-
-            ImGui::Separator();
-            settings_.drawCollapsed();
-
-            ImGui::End();
-        }
-
-    private:
-        RendererSettings settings_;
-        int lastSelectedIndex = -1;
-        int selectedIndex = 0;
-        std::vector<std::string> names{
-                "tiger.svg", "threejs.svg", "OpenBridge_Heading.svg",
-                "hexagon.svg", "lineJoinsAndCaps.svg", "energy.svg",
-                "style-css-inside-defs.svg", "ordering.svg",
-                "styles.svg", "units.svg", "ellipseTransform.svg"};
-    };
+    const std::vector<std::string> svgNames{
+            "tiger.svg", "threejs.svg", "OpenBridge_Heading.svg",
+            "hexagon.svg", "lineJoinsAndCaps.svg", "energy.svg",
+            "style-css-inside-defs.svg", "ordering.svg",
+            "styles.svg", "units.svg", "ellipseTransform.svg"};
 
     auto loadSvg(const std::string& name = "tiger.svg") {
 
@@ -195,16 +150,14 @@ int main(int argc, char** argv) {
 
     OrbitControls controls{*camera, canvas};
 
-    MyUI ui(canvas, *renderer);
-
-    IOCapture capture{};
-    capture.preventMouseEvent = [] {
-        return ImGui::GetIO().WantCaptureMouse;
-    };
-    capture.preventScrollEvent = [] {
-        return ImGui::GetIO().WantCaptureMouse;
-    };
-    canvas.setIOCapture(&capture);
+    int selectedIndex = 0;
+    int lastSelectedIndex = -1;
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("SVGLoader");
+    panel.setStyle("left: 0px; top: 0px; width: 250px");
+    panel.select("SVG file", selectedIndex, svgNames);
+    panel.separator();
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     Box3 bb;
     auto box3Helper = Box3Helper::create(bb, Color::grey);
@@ -229,12 +182,13 @@ int main(int argc, char** argv) {
                 std::cout << "wrote " << shotPath << std::endl;
                 std::exit(0);
             }
-        } else if (ui.newSelection()) {
+        } else if (selectedIndex != lastSelectedIndex) {
+            lastSelectedIndex = selectedIndex;
             if (svg) {
                 svg->removeFromParent();
             }
 
-            svg = loadSvg(ui.selected());
+            svg = loadSvg(svgNames[selectedIndex]);
             bb.setFromObject(*svg);
 
 
@@ -261,6 +215,6 @@ int main(int argc, char** argv) {
             rotateAround(*sp, {0, 0, 1}, center, 0.1f * dt);
         }
 
-        if (shotPath.empty()) ui.render();
+        if (shotPath.empty()) ui.render(*renderer);
     });
 }

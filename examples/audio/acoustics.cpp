@@ -5,7 +5,7 @@
 
 #include "threepp/audio/Acoustics.hpp"
 #include "threepp/audio/Audio.hpp"
-#include "threepp/extras/imgui/RendererSettings.hpp"
+#include "threepp/ui/ui.hpp"
 #include "threepp/utils/BufferGeometryUtils.hpp"
 
 #include <algorithm>
@@ -339,23 +339,20 @@ int main(int argc, char** argv) {
     float volume = listener.getMasterVolume();
     float occlusion = 0;
 
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        const auto& env = system.environment();
-        ImGui::Text("Occlusion: %.2f", occlusion);
-        ImGui::Text("RT60: %.2f s", env.rt60);
-        ImGui::Text("Escape: %.2f", env.escapeFraction);
-        ImGui::Text("Wet: %.2f", env.wetLevel);
-        ImGui::Checkbox("Acoustics", &acousticsEnabled);
-        if (ImGui::IsItemEdited()) {
-            system.setEnabled(acousticsEnabled);
-        }
-        ImGui::Checkbox("Show hit markers", &showMarkers);
-        ImGui::SliderFloat("Volume", &volume, 0.f, 1.f);
-        if (ImGui::IsItemEdited()) {
-            listener.setMasterVolume(volume);
-        }
-    },
-                          "Acoustics");
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Acoustics");
+    panel.value("Occlusion", [&] { return ui::format(occlusion, 2); });
+    panel.value("RT60", [&] { return ui::format(system.environment().rt60, 2) + " s"; });
+    panel.value("Escape", [&] { return ui::format(system.environment().escapeFraction, 2); });
+    panel.value("Wet", [&] { return ui::format(system.environment().wetLevel, 2); });
+    panel.checkbox("Acoustics", acousticsEnabled).onChange([&](bool on) {
+        system.setEnabled(on);
+    });
+    panel.checkbox("Show hit markers", showMarkers);
+    panel.slider("Volume", volume, 0.f, 1.f).onChange([&](float v) {
+        listener.setMasterVolume(v);
+    });
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();
@@ -385,6 +382,6 @@ int main(int argc, char** argv) {
 
         renderer->render(*scene, *camera);
 
-        ui.render();
+        ui.render(*renderer);
     });
 }

@@ -661,6 +661,20 @@ def paint_cloud(geom, capacity, cloud, det):
     geom.set_draw_range(0, n)
 
 
+class FrameRate:
+    """Frames per second, smoothed over the last few dozen frames."""
+
+    def __init__(self):
+        self.fps = 0.0
+        self._last = time.perf_counter()
+
+    def tick(self):
+        now = time.perf_counter()
+        dt, self._last = now - self._last, now
+        if dt > 0:
+            self.fps += (1.0 / dt - self.fps) * 0.05
+
+
 def build_scene(shape):
     global SCENE, CAMERA
     scene = tp.Scene()
@@ -798,37 +812,39 @@ def main():
         controls.enable_damping = True
     else:
         controls = None
-    ui = tp.ImguiContext(canvas, renderer) if (tp.HAS_IMGUI and not HEADLESS) else None
+    ui = tp.ui.Document(canvas) if not HEADLESS else None
+    rate = FrameRate()
 
-    def draw_ui():
-        tp.imgui.set_next_window_pos(12, 12)
-        tp.imgui.set_next_window_size(380, 0)
-        tp.imgui.begin("the sensor is the loss")
-        r = state["run"]
-        if r is not None:
-            tp.imgui.text(f"{r.mode.upper()}   generation {r.gen} / {GENS}")
-            tp.imgui.text(f"score  {r.score:8.1f}   =  {r.ratio:5.3f} x sphere")
-            tp.imgui.text(f"detected returns   {r.best_hard}  "
-                          f"(sphere {base_hard})")
-            tp.imgui.text(f"volume error   {100.0 * r.best_verr:.3f} %")
-            tp.imgui.text(f"{det.eval_ms:.1f} ms / evaluation   "
-                          f"{det.evals} evaluations")
-        else:
-            tp.imgui.text(state["label"])
-        tp.imgui.separator()
-        tp.imgui.text(f"{len(det.offsets)} poses  |  threshold {THRESH:.3f}")
-        tp.imgui.text("orange = detected   blue = under threshold")
-        tp.imgui.text(f"{tp.imgui.get_framerate():.0f} fps   drag to orbit")
-        tp.imgui.end()
+    if ui is not None:
+        def about_run(line):
+            return lambda: line(state["run"]) if state["run"] is not None else ""
+
+        panel = ui.add(tp.ui.Panel("the sensor is the loss"))
+        panel.set_style("left: 12px; top: 12px; width: 380px")
+        running = panel.body.add(tp.ui.Element())
+        running.set_style("gap: 6px")
+        running.add(tp.ui.Label(about_run(lambda r: f"{r.mode.upper()}   generation {r.gen} / {GENS}")))
+        running.add(tp.ui.Label(about_run(lambda r: f"score  {r.score:8.1f}   =  {r.ratio:5.3f} x sphere")))
+        running.add(tp.ui.Label(about_run(lambda r: f"detected returns   {r.best_hard}  "
+                                                    f"(sphere {base_hard})")))
+        running.add(tp.ui.Label(about_run(lambda r: f"volume error   {100.0 * r.best_verr:.3f} %")))
+        running.add(tp.ui.Label(about_run(lambda r: f"{det.eval_ms:.1f} ms / evaluation   "
+                                                    f"{det.evals} evaluations")))
+        waiting = panel.body.add(tp.ui.Label(lambda: state["label"]))
+        panel.separator()
+        panel.label(f"{len(det.offsets)} poses  |  threshold {THRESH:.3f}")
+        panel.label("orange = detected   blue = under threshold")
+        panel.body.add(tp.ui.Label(lambda: f"{rate.fps:.0f} fps   drag to orbit"))
 
     def draw():
+        rate.tick()
         if controls is not None:
             controls.update()
         renderer.render(scene, camera)
         if ui is not None:
-            if controls is not None:
-                controls.enabled = not ui.want_capture_mouse
-            ui.render(draw_ui)
+            running.visible = state["run"] is not None
+            waiting.visible = state["run"] is None
+            ui.render(renderer)
 
     alive = [True]
 
@@ -1079,26 +1095,25 @@ def finale(shape, det, renderer, canvas, scene, camera, results, base_soft,
     # the far side of its own body, where the body then hides it -- which is
     # exactly what the first version of this shot did.
     live = dict(az=AZ0, counts={b["name"]: 0 for b in bodies})
+    rate = FrameRate()
 
-    def draw_ui():
-        tp.imgui.set_next_window_pos(12, 12)
-        tp.imgui.set_next_window_size(400, 0)
-        tp.imgui.begin("same pose, three shapes")
-        tp.imgui.text(f"scanner at {ORBIT_R:.0f} m on each body, "
-                      f"azimuth {live['az'] % 360.0:5.1f} deg")
-        tp.imgui.text(f"equal volume {shape.v_target:.3f} m^3, equal material")
-        tp.imgui.separator()
-        tp.imgui.text("detected returns, this instant:")
+    if ui is not None:
+        ui.root.clear()      # the optimisation's panel goes with its mesh
+        panel = ui.add(tp.ui.Panel("same pose, three shapes"))
+        panel.set_style("left: 12px; top: 12px; width: 400px")
+        panel.body.add(tp.ui.Label(lambda: f"scanner at {ORBIT_R:.0f} m on each body, "
+                                           f"azimuth {live['az'] % 360.0:5.1f} deg"))
+        panel.label(f"equal volume {shape.v_target:.3f} m^3, equal material")
+        panel.separator()
+        panel.label("detected returns, this instant:")
         for b in bodies:
-            tp.imgui.text(f"   {b['name']:<12}{live['counts'][b['name']]:5d}")
-        tp.imgui.separator()
-        tp.imgui.text("pose-set score (the objective):")
+            panel.value(b["name"], lambda name=b["name"]: f"{live['counts'][name]:5d}")
+        panel.separator()
+        panel.label("pose-set score (the objective):")
         for b in bodies:
             s = results[b["name"]][0]
-            tp.imgui.text(f"   {b['name']:<12}{s:8.1f}   "
-                          f"{s / base_soft:5.3f} x sphere")
-        tp.imgui.text(f"{tp.imgui.get_framerate():.0f} fps   drag to orbit")
-        tp.imgui.end()
+            panel.value(b["name"], lambda s=s: f"{s:8.1f}   {s / base_soft:5.3f} x sphere")
+        panel.body.add(tp.ui.Label(lambda: f"{rate.fps:.0f} fps   drag to orbit"))
 
     t0 = time.perf_counter()
     frames = 0
@@ -1129,12 +1144,12 @@ def finale(shape, det, renderer, canvas, scene, camera, results, base_soft,
                     np.concatenate(allp) if allp else np.zeros((0, 3), np.float32),
                     np.concatenate(alld) if alld else np.zeros(0, bool))
 
+        rate.tick()
         if controls is not None:
             controls.update()
         renderer.render(scene, camera)
         if ui is not None:
-            controls.enabled = not ui.want_capture_mouse
-            ui.render(draw_ui)
+            ui.render(renderer)
 
         frames += 1
         if not shot_written and frames >= 12:

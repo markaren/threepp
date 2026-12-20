@@ -1,5 +1,5 @@
 
-add_example(NAME "instancing" LINK_IMGUI WEB WEB_EMBED
+add_example(NAME "instancing" WEB WEB_EMBED
         "${THREEPP_DATA_DIR}/fonts@data/fonts"
 )
 
@@ -10,7 +10,7 @@ add_example(NAME "sprite" WEB WEB_EMBED
 add_example(NAME "lod" WEB WEB_EMBED
         "${THREEPP_DATA_DIR}/fonts@data/fonts"
 )
-add_example(NAME "points" LINK_IMGUI WEB)
+add_example(NAME "points" WEB)
 add_example(NAME "plot" WEB)
 
 # Not WEB: SplatCloud's material is a RawShaderMaterial carrying its own
@@ -21,18 +21,18 @@ add_example(NAME "gaussian_splats")
 # own: THREEPP_WITH_VULKAN is PUBLIC on the threepp target, so linking it is
 # what tells a consumer which backends this build has.
 
-add_example(NAME "bones" LINK_IMGUI)
-add_example(NAME "decal" LINK_IMGUI)
-add_example(NAME "water" LINK_IMGUI WEB WEB_EMBED
+add_example(NAME "bones")
+add_example(NAME "decal")
+add_example(NAME "water" WEB WEB_EMBED
         "${THREEPP_DATA_DIR}/textures/waternormals.jpg@data/textures/waternormals.jpg"
 )
 
-add_example(NAME "particle_system" LINK_IMGUI WEB WEB_EMBED
+add_example(NAME "particle_system" WEB WEB_EMBED
         "${THREEPP_DATA_DIR}/textures/star.png@data/textures/"
         "${THREEPP_DATA_DIR}/textures/spark.png@data/textures/"
         "${THREEPP_DATA_DIR}/textures/smokeparticle.png@data/textures/"
 )
 
-add_example(NAME "text_sprite" LINK_IMGUI WEB WEB_EMBED
+add_example(NAME "text_sprite" WEB WEB_EMBED
         "${THREEPP_DATA_DIR}/fonts@data/fonts"
 )

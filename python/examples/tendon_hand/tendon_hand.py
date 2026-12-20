@@ -1273,6 +1273,21 @@ class HandController:
 
 
 
+class Bound:
+    """A value behind a getter and a setter, as the attribute `value`, for a control to be bound to."""
+
+    def __init__(self, get, put):
+        self._get, self._put = get, put
+
+    @property
+    def value(self):
+        return self._get()
+
+    @value.setter
+    def value(self, v):
+        self._put(v)
+
+
 def _scene(width, height, headless):
     canvas = tp.Canvas("tendon hand", width=width, height=height, headless=headless)
     renderer = tp.GLRenderer(canvas)
@@ -1408,84 +1423,95 @@ def visual(shots=None, poses=None, width=1280, height=800, obj="ball", tension=3
     # and mutating that silently leaves the camera orbiting the origin.
     controls.target = tp.Vector3(*tgt)
     controls.enable_damping = True
-    ui = tp.ImguiContext(canvas, renderer)
     ctl = HandController(hand)
     rest = {n: hand.cables[n].length for n in hand.cables}
     clock = tp.Clock()
-    ui_state = {"advanced": False, "skin": SKIN_OPACITY, "ropes": True, "readout": True}
+    ui_state = {"advanced": False, "skin": SKIN_OPACITY, "ropes": True, "readout": True, "fps": 0.0}
     start = None
     if obj != "none":
         start = (mesh.position.x, mesh.position.y, mesh.position.z)
 
-    def draw_ui():
-        tp.imgui.set_next_window_pos(10, 10)
-        tp.imgui.set_next_window_size(330, 0)
-        tp.imgui.begin("Tendon drive")
-        tp.imgui.text("Every slider is NEWTONS on a real cord.")
-        tp.imgui.text("There is no joint target anywhere in this hand.")
-        tp.imgui.separator()
+    def target(d, i):
+        def put(v):
+            ctl.target[d][i] = v
+        return Bound(lambda: ctl.target[d][i], put)
 
-        for i, name in enumerate(("open", "fist", "pinch", "point", "spread", "relax")):
-            if i % 3:
-                tp.imgui.same_line()
-            if tp.imgui.button(f"{name:>6}"):
-                ctl.preset(name)
-        tp.imgui.separator()
-        _, ctl.master = tp.imgui.slider_float("grip x", ctl.master, 0.0, 1.5)
+    def override(c):
+        def put(v):
+            ctl.manual[c] = v
+        return Bound(lambda: ctl.manual.get(c, hand.cables[c].tension), put)
 
-        for d in DIGITS:
-            if tp.imgui.collapsing_header(d):
-                t = ctl.target[d]
-                _, t[0] = tp.imgui.slider_float(f"flex##{d}", t[0], 0.0, 1.0)
-                _, t[1] = tp.imgui.slider_float(f"extend##{d}", t[1], 0.0, 1.0)
-                _, t[2] = tp.imgui.slider_float(f"spread##{d}", t[2], -1.0, 1.0)
-                fl, ex, sp, sm = digit_cables(d)
-                for c in fl + ex + [sp, sm]:
-                    tp.imgui.text(f"  {c.replace(d + '_', ''):<8} "
-                                  f"{hand.cables[c].tension:5.1f} N  "
-                                  f"{ctl.excursion(c, rest):+6.1f} mm")
+    def set_skin(v):
+        for m in hand.meshes:
+            m.material.opacity = v
 
-        tp.imgui.separator()
-        _, ui_state["advanced"] = tp.imgui.checkbox("per-cable override", ui_state["advanced"])
-        if ui_state["advanced"]:
-            for c in hand.cables:
-                cur = ctl.manual.get(c, hand.cables[c].tension)
-                changed, v = tp.imgui.slider_float(c, cur, 0.0, 60.0)
-                if changed:
-                    ctl.manual[c] = v
-            if tp.imgui.button("clear overrides"):
-                ctl.manual.clear()
+    def reset_object():
+        body.set_pose(tp.Vector3(*start))
+        body.set_linear_velocity(tp.Vector3(0, 0, 0))
+        body.set_angular_velocity(tp.Vector3(0, 0, 0))
 
-        tp.imgui.separator()
-        ch, ui_state["skin"] = tp.imgui.slider_float("skin opacity", ui_state["skin"], 0.0, 1.0)
-        if ch:
-            for m in hand.meshes:
-                m.material.opacity = ui_state["skin"]
-        ch2, ui_state["ropes"] = tp.imgui.checkbox("show rope", ui_state["ropes"])
-        if ch2:
-            view.set_visible(ui_state["ropes"])
-        if start and tp.imgui.button("reset object"):
-            body.set_pose(tp.Vector3(*start))
-            body.set_linear_velocity(tp.Vector3(0, 0, 0))
-            body.set_angular_velocity(tp.Vector3(0, 0, 0))
-        tp.imgui.same_line()
-        if tp.imgui.button("reset view"):
-            cam.position.set(*pos)
-            controls.target = tp.Vector3(*tgt)
-        tp.imgui.text(f"{tp.imgui.get_framerate():.0f} fps")
-        tp.imgui.end()
+    def reset_view():
+        cam.position.set(*pos)
+        controls.target = tp.Vector3(*tgt)
+
+    ui = tp.ui.Document(canvas)
+    panel = ui.add(tp.ui.Panel("Tendon drive"))
+    panel.set_style("left: 10px; top: 10px; width: 330px")
+    panel.label("Every slider is NEWTONS on a real cord.")
+    panel.label("There is no joint target anywhere in this hand.")
+    panel.separator()
+
+    presets = panel.body.add(tp.ui.Element())
+    presets.set_style("display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px")
+    for name in ("open", "fist", "pinch", "point", "spread", "relax"):
+        presets.add(tp.ui.Button(name, lambda name=name: ctl.preset(name)))
+    panel.separator()
+    panel.slider("grip x", ctl, "master", 0.0, 1.5)
+
+    for d in DIGITS:
+        digit = panel.section(d, open=False)
+        digit.slider("flex", target(d, 0), "value", 0.0, 1.0)
+        digit.slider("extend", target(d, 1), "value", 0.0, 1.0)
+        digit.slider("spread", target(d, 2), "value", -1.0, 1.0)
+        fl, ex, sp, sm = digit_cables(d)
+        for c in fl + ex + [sp, sm]:
+            digit.value(c.replace(d + '_', ''),
+                        lambda c=c: f"{hand.cables[c].tension:5.1f} N  {ctl.excursion(c, rest):+6.1f} mm")
+
+    panel.separator()
+    overrides = tp.ui.Fields("div")
+    overrides.set_style("gap: 6px")
+    overrides.visible = ui_state["advanced"]
+    panel.checkbox("per-cable override", ui_state, "advanced",
+                   on_change=lambda on: setattr(overrides, "visible", on))
+    panel.body.add(overrides)
+    for c in hand.cables:
+        overrides.slider(c, override(c), "value", 0.0, 60.0)
+    overrides.button("clear overrides", ctl.manual.clear)
+
+    panel.separator()
+    panel.slider("skin opacity", ui_state, "skin", 0.0, 1.0, on_change=set_skin)
+    panel.checkbox("show rope", ui_state, "ropes", on_change=view.set_visible)
+    buttons = panel.body.add(tp.ui.Element())
+    buttons.set_style("display: flex; gap: 8px")
+    if start:
+        buttons.add(tp.ui.Button("reset object", reset_object))
+    buttons.add(tp.ui.Button("reset view", reset_view))
+    panel.body.add(tp.ui.Label(lambda: f"{ui_state['fps']:.0f} fps"))
 
     def loop():
-        dt = min(0.05, clock.get_delta())
+        raw = clock.get_delta()
+        if raw > 0:
+            ui_state["fps"] += (1.0 / raw - ui_state["fps"]) * 0.05
+        dt = min(0.05, raw)
         ctl.step(dt)
         n = max(1, min(8, int(round(dt / DT))))
         for _ in range(n):
             world.step(DT)
         view.update(arm.update())
-        controls.enabled = not ui.want_capture_mouse
         controls.update()
         renderer.render(scene, cam)
-        ui.render(draw_ui)
+        ui.render(renderer)
 
     canvas.animate(loop)
 

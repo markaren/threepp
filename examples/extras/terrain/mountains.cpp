@@ -15,7 +15,6 @@
 #include "capture_util.hpp"
 #include "renderer_factory.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/extras/terrain/MountainBackdrop.hpp"
 #include "threepp/extras/terrain/TerrainGenerator.hpp"
 #include "threepp/loaders/RGBELoader.hpp"
@@ -23,6 +22,7 @@
 #include "threepp/scenes/FogExp2.hpp"
 #include "threepp/textures/DataTexture.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <algorithm>
 #include <array>
@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <random>
@@ -56,92 +57,6 @@ namespace {
     std::filesystem::path configDirectory() {
         return std::filesystem::path(PROJECT_FOLDER) / "terrain_configs";
     }
-
-    // Minimal, dependency-free ImGui file selector (owned — no native-dialog
-    // lib). Browses directories and *.json files under a start folder; used for
-    // both Save (editable filename) and Load (pick/double-click a file). Call
-    // draw() every frame inside the ImGui frame; it returns true once when the
-    // user confirms, with `result` holding the full path.
-    struct FileDialog {
-        bool active = false;     // popup is open
-        bool justOpened = false; // fire ImGui::OpenPopup once
-        bool saveMode = false;
-        std::filesystem::path dir;
-        char filename[80] = "";
-        std::string result;
-
-        void open(const std::filesystem::path& startDir, bool save, const char* initialName = "") {
-            std::error_code ec;
-            dir = std::filesystem::exists(startDir, ec) ? startDir : std::filesystem::current_path(ec);
-            saveMode = save;
-            std::snprintf(filename, sizeof(filename), "%s", initialName ? initialName : "");
-            active = true;
-            justOpened = true;
-        }
-
-        bool draw(const char* title) {
-            if (justOpened) {
-                ImGui::OpenPopup(title);
-                justOpened = false;
-            }
-            bool chosen = false;
-            ImGui::SetNextWindowSize({480, 360}, ImGuiCond_Appearing);
-            if (ImGui::BeginPopupModal(title, &active)) {
-                ImGui::TextDisabled("%s", dir.string().c_str());
-                ImGui::Separator();
-
-                ImGui::BeginChild("##list", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() * 2.1f), true);
-                std::error_code ec;
-                if (dir.has_parent_path() && dir != dir.root_path()) {
-                    if (ImGui::Selectable("../")) dir = dir.parent_path();
-                }
-                std::vector<std::filesystem::path> dirs, files;
-                if (std::filesystem::is_directory(dir, ec)) {
-                    for (const auto& e : std::filesystem::directory_iterator(
-                                 dir, std::filesystem::directory_options::skip_permission_denied, ec)) {
-                        if (e.is_directory(ec)) dirs.push_back(e.path());
-                        else if (e.path().extension() == ".json") files.push_back(e.path());
-                    }
-                }
-                std::ranges::sort(dirs);
-                std::ranges::sort(files);
-                for (const auto& d : dirs) {
-                    if (ImGui::Selectable(("[D] " + d.filename().string()).c_str())) dir = d;
-                }
-                for (const auto& f : files) {
-                    const std::string stem = f.stem().string();
-                    if (ImGui::Selectable(f.filename().string().c_str(), stem == filename))
-                        std::snprintf(filename, sizeof(filename), "%s", stem.c_str());
-                    if (!saveMode && ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
-                        result = f.string();
-                        chosen = true;
-                        ImGui::CloseCurrentPopup();
-                    }
-                }
-                ImGui::EndChild();
-
-                ImGui::SetNextItemWidth(-260);
-                ImGui::InputText("##fname", filename, sizeof(filename),
-                                 saveMode ? 0 : ImGuiInputTextFlags_ReadOnly);
-                ImGui::SameLine();
-                ImGui::TextDisabled(".json");
-
-                ImGui::BeginDisabled(filename[0] == '\0');
-                if (ImGui::Button(saveMode ? "Save" : "Load", ImVec2(110, 0))) {
-                    result = (dir / (std::string(filename) + ".json")).string();
-                    chosen = true;
-                    ImGui::CloseCurrentPopup();
-                }
-                ImGui::EndDisabled();
-                ImGui::SameLine();
-                if (ImGui::Button("Cancel", ImVec2(110, 0))) ImGui::CloseCurrentPopup();
-
-                ImGui::EndPopup();
-            }
-            if (chosen) active = false;
-            return chosen;
-        }
-    };
 
     // Where each landscape type is looked at from, in shares of the world size
     // (x, z) and of the amplitude (height above the water, or above zero).
@@ -552,7 +467,6 @@ int main(int argc, char** argv) {
     }
 
     // ---- Configurator state ----
-    FileDialog fileDlg;
     bool regenRequested = false;
     bool regenErode = false;// also run the (slow) erosion pass
     bool redressRequested = false;
@@ -560,113 +474,136 @@ int main(int argc, char** argv) {
     float fps = 0.f, fpsAccum = 0.f;
     int fpsFrames = 0;
 
-    // Shape edits preview the raw field; Generate erodes it.
-    const auto reshaped = [&](bool changed) { regenRequested |= changed; };
     const auto full = [&] { regenRequested = regenErode = true; };
 
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        ImGui::Text("fps: %.0f", fps);
-        ImGui::Separator();
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Mountain Configurator");
+    panel.setStyle("width: 340px");
+    // Rebuild once the user lets go of the control: an edit is a drag, a text typed, a key held.
+    bool editing = false;
+    panel.onEdit([&] { editing = true; }, [&] { editing = false; });
+    // A row with a select that goes through functions.
+    const auto choice = [](ui::Fields& into, const std::string& name, std::vector<std::string> options, ui::Binding<int> value) -> ui::Select& {
+        auto control = std::make_shared<ui::Select>(std::move(options));
+        control->bind(std::move(value));
+        into.row(name, control);
+        return *control;
+    };
+    const auto color = [](std::array<float, 3>& c) {
+        return ui::Binding<Color>{[&c] { return Color(c[0], c[1], c[2]); }, [&c](const Color& v) { c = {v.r, v.g, v.b}; }};
+    };
 
-        if (ImGui::Combo("Preset", &preset, "Alpine\0Rolling Hills\0Desert Mesa\0Volcanic\0")) {
-            applyPreset(preset, params);
-            viewIndex = preset;
-            reframe = true;
+    panel.body().add<ui::Label>([&] { return "fps: " + ui::format(fps, 0); });
+    panel.separator();
+
+    panel.select("Preset", preset, {"Alpine", "Rolling Hills", "Desert Mesa", "Volcanic"}).onChange([&](int) {
+        applyPreset(preset, params);
+        viewIndex = preset;
+        reframe = true;
+        full();
+    });
+    {
+        auto seedRow = std::make_shared<ui::Element>();
+        seedRow->setStyle("display: flex; align-items: center; gap: 8px");
+        auto& seedField = seedRow->add<ui::NumberField>(params.seed, 1.0, 0);
+        seedField.setStyle("flex: 1");
+        seedField.setRange(0, std::numeric_limits<unsigned int>::max());
+        seedField.bind(ui::Binding<double>{[&] { return static_cast<double>(params.seed); },
+                                           [&](const double& v) { params.seed = static_cast<unsigned int>(std::max(v, 0.0)); }});
+        // Taken at Enter, or when the field is left.
+        seedField.onEdit({}, [&] {
+            if (params.seed != gen.seed()) full();
+        });
+        seedRow->add<ui::Button>("Randomize", [&] {
+            params.seed = std::random_device{}() % 100000u;
             full();
-        }
-        {
-            int s = static_cast<int>(params.seed);
-            if (ImGui::InputInt("Seed", &s, 1, 100, ImGuiInputTextFlags_EnterReturnsTrue)) {
-                params.seed = static_cast<unsigned int>(std::max(s, 0));
-                full();
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Randomize")) {
-                params.seed = std::random_device{}() % 100000u;
-                full();
-            }
-        }
+        });
+        panel.row("Seed", seedRow);
+    }
 
-        ImGui::SeparatorText("Config");
-        if (ImGui::Button("Save...##cfg")) fileDlg.open(configDirectory(), true, "my_terrain");
-        ImGui::SameLine();
-        if (ImGui::Button("Load...##cfg")) fileDlg.open(configDirectory(), false);
+    auto& config = panel.section("Config");
+    auto& files = config.body().add<ui::Element>();
+    files.setStyle("display: flex; gap: 8px");
+    files.add<ui::Button>("Save...", [&] {
+        std::error_code ec;
+        std::filesystem::create_directories(configDirectory(), ec);
+        ui::FileDialog::open(ui, "Save terrain config",
+                             {.mode = ui::FileDialog::Mode::Save, .folder = configDirectory(), .extensions = {".json"}, .name = "my_terrain"},
+                             [&](const std::filesystem::path& file) {
+                                 if (saveConfig(file.string(), params)) std::cout << "[config] saved " << file.string() << std::endl;
+                                 else std::cerr << "[config] save failed: " << file.string() << std::endl;
+                             });
+    });
+    files.add<ui::Button>("Load...", [&] {
+        ui::FileDialog::open(ui, "Load terrain config", {.folder = configDirectory(), .extensions = {".json"}},
+                             [&](const std::filesystem::path& file) {
+                                 if (loadConfig(file.string(), params)) {
+                                     full();
+                                     std::cout << "[config] loaded " << file.string() << std::endl;
+                                 } else {
+                                     std::cerr << "[config] load failed: " << file.string() << std::endl;
+                                 }
+                             });
+    });
 
-        ImGui::SeparatorText("Detail");
-        {
-            int res = params.resolution >= 2048 ? 2 : params.resolution >= 1024 ? 1
-                                                                                : 0;
-            if (ImGui::Combo("Mesh", &res, "512\0" "1024\0" "2048\0")) {
-                params.resolution = 512 << res;
-                full();
-            }
-            int tex = textureSize >= 4096 ? 1 : 0;
-            if (ImGui::Combo("Texture", &tex, "2048\0" "4096\0")) {
-                textureSize = 2048 << tex;
-                redressRequested = true;
-            }
-        }
+    auto& detail = panel.section("Detail");
+    choice(detail, "Mesh", {"512", "1024", "2048"},
+           {[&] { return params.resolution >= 2048 ? 2 : params.resolution >= 1024 ? 1 : 0; },
+            [&](const int& res) { params.resolution = 512 << res; }})
+            .onChange([&](int) { full(); });
+    choice(detail, "Texture", {"2048", "4096"},
+           {[&] { return textureSize >= 4096 ? 1 : 0; }, [&](const int& tex) { textureSize = 2048 << tex; }})
+            .onChange([&](int) { redressRequested = true; });
 
-        ImGui::SeparatorText("Shape");
-        {
-            int noise = static_cast<int>(params.noiseType);
-            if (ImGui::Combo("Type", &noise, "fBm\0Ridged\0Hybrid\0Ranges\0Mesas\0")) {
-                params.noiseType = static_cast<NoiseType>(noise);
-                regenRequested = true;
-            }
-        }
-        reshaped(ImGui::SliderFloat("World size (m)", &params.worldSize, 500.f, 40000.f, "%.0f", ImGuiSliderFlags_Logarithmic));
-        reshaped(ImGui::SliderFloat("Amplitude (m)", &params.amplitude, 10.f, 4000.f, "%.0f", ImGuiSliderFlags_Logarithmic));
-        reshaped(ImGui::SliderFloat("Feature scale (m)", &params.featureScale, 100.f, 8000.f, "%.0f", ImGuiSliderFlags_Logarithmic));
-        reshaped(ImGui::SliderInt("Octaves", &params.octaves, 1, 10));
-        reshaped(ImGui::SliderFloat("Domain warp", &params.warp, 0.f, 1.f, "%.2f"));
-        reshaped(ImGui::SliderFloat("Height exponent", &params.heightExponent, 0.3f, 3.0f, "%.2f"));
-        reshaped(ImGui::SliderInt("Terraces", &params.terraces, 0, 16));
+    // Shape edits preview the raw field; Generate erodes it.
+    auto& shape = panel.section("Shape");
+    shape.onChange([&] { regenRequested = true; });
+    choice(shape, "Type", {"fBm", "Ridged", "Hybrid", "Ranges", "Mesas"},
+           {[&] { return static_cast<int>(params.noiseType); }, [&](const int& noise) { params.noiseType = static_cast<NoiseType>(noise); }});
+    shape.slider("World size (m)", params.worldSize, 500.f, 40000.f).setLogarithmic();
+    shape.slider("Amplitude (m)", params.amplitude, 10.f, 4000.f).setLogarithmic();
+    shape.slider("Feature scale (m)", params.featureScale, 100.f, 8000.f).setLogarithmic();
+    shape.slider("Octaves", params.octaves, 1, 10);
+    shape.slider("Domain warp", params.warp, 0.f, 1.f);
+    shape.slider("Height exponent", params.heightExponent, 0.3f, 3.0f);
+    shape.slider("Terraces", params.terraces, 0, 16);
 
-        ImGui::SeparatorText("Erosion");
-        {
-            int erosion = static_cast<int>(params.erosion);
-            if (ImGui::Combo("Erosion type", &erosion, "None\0Rivers\0Rock\0Both\0"))
-                params.erosion = static_cast<ErosionType>(erosion);
-        }
-        ImGui::SliderFloat("River strength", &params.riverStrength, 0.f, 3.f, "%.2f");
-        ImGui::SliderInt("Age", &params.erosionAge, 0, 400);
-        ImGui::SliderFloat("Carve", &params.carve, 0.f, 1.f, "%.2f");
-        ImGui::SliderFloat("Talus angle", &params.talusAngle, 15.f, 55.f, "%.0f");
-        ImGui::SliderFloat("Cliff angle", &params.cliffAngle, 25.f, 85.f, "%.0f");
-        ImGui::SliderFloat("Cliffs", &params.cliffAmount, 0.f, 1.f, "%.2f");
-        ImGui::SliderFloat("Soil creep", &params.soilCreep, 0.f, 1.f, "%.2f");
-        ImGui::SliderFloat("Valley fill", &params.valleyFill, 0.f, 1.f, "%.2f");
-        if (ImGui::Button("Generate (erode)")) full();
+    auto& erosion = panel.section("Erosion");
+    choice(erosion, "Erosion type", {"None", "Rivers", "Rock", "Both"},
+           {[&] { return static_cast<int>(params.erosion); }, [&](const int& e) { params.erosion = static_cast<ErosionType>(e); }});
+    erosion.slider("River strength", params.riverStrength, 0.f, 3.f);
+    erosion.slider("Age", params.erosionAge, 0, 400);
+    erosion.slider("Carve", params.carve, 0.f, 1.f);
+    erosion.slider("Talus angle", params.talusAngle, 15.f, 55.f);
+    erosion.slider("Cliff angle", params.cliffAngle, 25.f, 85.f);
+    erosion.slider("Cliffs", params.cliffAmount, 0.f, 1.f);
+    erosion.slider("Soil creep", params.soilCreep, 0.f, 1.f);
+    erosion.slider("Valley fill", params.valleyFill, 0.f, 1.f);
+    erosion.button("Generate (erode)", full);
 
-        ImGui::SeparatorText("Surface");
-        redressRequested |= ImGui::SliderFloat("Snow line", &params.snowLine, 0.f, 2.f, "%.2f");
-        redressRequested |= ImGui::SliderFloat("Forest line", &params.forestLine, 0.f, 1.2f, "%.2f");
-        redressRequested |= ImGui::SliderFloat("Forest cover", &params.forestCover, 0.f, 1.f, "%.2f");
-        redressRequested |= ImGui::SliderFloat("Turf line", &params.turfLine, 0.f, 2.f, "%.2f");
-        redressRequested |= ImGui::ColorEdit3("Rock", params.rockColor.data());
-        redressRequested |= ImGui::ColorEdit3("Rock bands", params.rockBandColor.data());
-        redressRequested |= ImGui::ColorEdit3("Turf", params.grassColor.data());
-        redressRequested |= ImGui::ColorEdit3("Scree", params.screeColor.data());
-        redressRequested |= ImGui::ColorEdit3("Snow", params.snowColor.data());
-        if (ImGui::Checkbox("Trees", &showTrees) && trees) trees->visible = showTrees;
-        if (ImGui::SliderFloat("Haze", &haze, 0.f, 3.f, "%.2f"))
-            scene.fog = FogExp2(Color(0.52f, 0.64f, 0.82f), 2.6e-5f * haze * std::sqrt(24000.f / params.worldSize));
+    auto& surface = panel.section("Surface");
+    auto& dressing = surface.body().add<ui::Fields>("div");
+    dressing.setStyle("gap: 6px");
+    dressing.onChange([&] { redressRequested = true; });
+    dressing.slider("Snow line", params.snowLine, 0.f, 2.f);
+    dressing.slider("Forest line", params.forestLine, 0.f, 1.2f);
+    dressing.slider("Forest cover", params.forestCover, 0.f, 1.f);
+    dressing.slider("Turf line", params.turfLine, 0.f, 2.f);
+    for (auto [name, c] : {std::pair{"Rock", &params.rockColor}, std::pair{"Rock bands", &params.rockBandColor},
+                           std::pair{"Turf", &params.grassColor}, std::pair{"Scree", &params.screeColor},
+                           std::pair{"Snow", &params.snowColor}}) {
+        auto control = std::make_shared<ui::ColorField>();
+        control->bind(color(*c));
+        dressing.row(name, control);
+    }
+    surface.checkbox("Trees", showTrees).onChange([&](bool) {
+        if (trees) trees->visible = showTrees;
+    });
+    surface.slider("Haze", haze, 0.f, 3.f).onChange([&](float) {
+        scene.fog = FogExp2(Color(0.52f, 0.64f, 0.82f), 2.6e-5f * haze * std::sqrt(24000.f / params.worldSize));
+    });
 
-        if (fileDlg.draw("Terrain config")) {
-            if (fileDlg.saveMode) {
-                if (saveConfig(fileDlg.result, params))
-                    std::cout << "[config] saved " << fileDlg.result << std::endl;
-                else
-                    std::cerr << "[config] save failed: " << fileDlg.result << std::endl;
-            } else if (loadConfig(fileDlg.result, params)) {
-                full();
-                std::cout << "[config] loaded " << fileDlg.result << std::endl;
-            } else {
-                std::cerr << "[config] load failed: " << fileDlg.result << std::endl;
-            }
-        }
-    }, "Mountain Configurator");
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     canvas.onWindowResize([&](const WindowSize& ns) {
         renderer->setSize(ns);
@@ -686,7 +623,7 @@ int main(int argc, char** argv) {
         }
 
         // Rebuild once the user lets go of the control.
-        const bool uiBusy = shotPath.empty() && ImGui::IsAnyItemActive();
+        const bool uiBusy = shotPath.empty() && editing;
         if (regenRequested && !uiBusy) {
             rebuild(regenErode);
             if (reframe) frameView();
@@ -703,7 +640,7 @@ int main(int argc, char** argv) {
             static int shotFrame = 0;
             if (++shotFrame >= shotFrames) capture::finishShot(*renderer, shotPath);
         } else {
-            ui.render();
+            ui.render(*renderer);
         }
     });
 

@@ -12,10 +12,10 @@
 #include "renderer_factory.hpp"
 
 #include "threepp/extras/cloth/Cloth.hpp"
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/lights/HemisphereLight.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -205,27 +205,31 @@ int main(int argc, char** argv) {
         renderer->setSize(size);
     });
 
-    std::unique_ptr<RendererSettingsUi> ui;
     float stepMs = 0.f;
     bool paused = false;
+    ui::Document ui(canvas);
     if (!capturing) {
-        ui = std::make_unique<RendererSettingsUi>(canvas, *renderer, [&] {
-            ImGui::Text("%zu particles   %zu + %zu constraints", cloth.particleCount(),
-                        cloth.stretchConstraintCount(), cloth.bendConstraintCount());
-            ImGui::Text("cloth step %.2f ms", stepMs);
-            ImGui::Checkbox("Paused", &paused);
-
-            ImGui::SeparatorText("Wind");
-            ImGui::SliderFloat("Speed", &windSpeed, 0.f, 20.f, "%.1f m/s");
-            ImGui::SliderFloat("Heading", &windHeading, -180.f, 180.f, "%.0f deg");
-            ImGui::SliderFloat("Gustiness", &cloth.params.gustiness, 0.f, 1.f);
-
-            ImGui::SeparatorText("Cloth");
-            ImGui::SliderInt("Substeps", &cloth.params.substeps, 1, 32);
-            ImGui::SliderFloat("Bend compliance", &cloth.params.bendCompliance, 0.f, 5.f, "%.2f m/N");
-            ImGui::SliderFloat("Stretch compliance", &cloth.params.stretchCompliance, 0.f, 0.01f, "%.4f m/N");
-            ImGui::SliderFloat("Damping", &cloth.params.damping, 0.f, 2.f, "%.2f /s");
+        auto& panel = ui.add<ui::Panel>("Renderer");
+        panel.setStyle("width: 360px");
+        panel.body().add<ui::Label>([&] {
+            return std::to_string(cloth.particleCount()) + " particles   " + std::to_string(cloth.stretchConstraintCount()) +
+                   " + " + std::to_string(cloth.bendConstraintCount()) + " constraints";
         });
+        panel.body().add<ui::Label>([&] { return "cloth step " + ui::format(stepMs, 2) + " ms"; });
+        panel.checkbox("Paused", paused);
+
+        auto& wind = panel.section("Wind");
+        wind.slider("Speed", windSpeed, 0.f, 20.f).setFormat("%.1f m/s");
+        wind.slider("Heading", windHeading, -180.f, 180.f).setFormat("%.0f deg");
+        wind.slider("Gustiness", cloth.params.gustiness, 0.f, 1.f);
+
+        auto& clothRows = panel.section("Cloth");
+        clothRows.slider("Substeps", cloth.params.substeps, 1, 32);
+        clothRows.slider("Bend compliance", cloth.params.bendCompliance, 0.f, 5.f).setFormat("%.2f m/N");
+        clothRows.slider("Stretch compliance", cloth.params.stretchCompliance, 0.f, 0.01f).setFormat("%.4f m/N");
+        clothRows.slider("Damping", cloth.params.damping, 0.f, 2.f).setFormat("%.2f /s");
+
+        panel.body().add<ui::RendererSettings>(*renderer);
     }
 
     Clock clock;
@@ -256,6 +260,6 @@ int main(int argc, char** argv) {
         }
 
         renderer->render(scene, camera);
-        if (ui) ui->render();
+        ui.render(*renderer);
     });
 }

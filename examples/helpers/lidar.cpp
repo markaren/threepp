@@ -19,12 +19,12 @@
 #include "capture_util.hpp"
 
 #include "threepp/animation/AnimationMixer.hpp"
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/helpers/LidarSensor.hpp"
 #include "threepp/loaders/GLTFLoader.hpp"
 #include "threepp/loaders/RGBELoader.hpp"
 #include "threepp/loaders/TextureLoader.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <algorithm>
 #include <array>
@@ -291,27 +291,27 @@ int main(int argc, char** argv) {
     controls.target.copy(args.camTarget.value_or(Vector3(0.8f, 0.7f, 0)));
     controls.update();
 
-    std::vector<const char*> sensorNames;
-    for (const auto& s : sensors) sensorNames.push_back(s.name);
-    const char* colourNames[] = {"Height", "Range", "Intensity"};
+    std::vector<std::string> sensorNames;
+    for (const auto& s : sensors) sensorNames.emplace_back(s.name);
     int colourBy = 0;
     std::vector<LidarReturn> returns;
     float scanMs = 0;
 
-    RendererSettingsUi ui(canvas, renderer, [&] {
-        if (ImGui::Combo("Sensor", &sensorIndex, sensorNames.data(), static_cast<int>(sensorNames.size()))) {
-            auto next = sensors[sensorIndex].make();
-            next->position.copy(lidar->position);
-            next->rangeNoise = lidar->rangeNoise;
-            scene->remove(*lidar);
-            lidar = std::move(next);
-            scene->addRef(*lidar);
-        }
-        ImGui::SliderFloat("Range noise (m)", &lidar->rangeNoise.stddev, 0.f, 0.1f);
-        ImGui::Combo("Colour by", &colourBy, colourNames, 3);
-        ImGui::Checkbox("Returns only", &returnsOnly);
-        ImGui::Text("%zu returns, scan %.1f ms", returns.size(), scanMs);
-    }, "Lidar");
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Lidar");
+    panel.select("Sensor", sensorIndex, sensorNames).onChange([&](int) {
+        auto next = sensors[sensorIndex].make();
+        next->position.copy(lidar->position);
+        next->rangeNoise = lidar->rangeNoise;
+        scene->remove(*lidar);
+        lidar = std::move(next);
+        scene->addRef(*lidar);
+    });
+    panel.slider("Range noise (m)", ui::Binding<float>{[&] { return lidar->rangeNoise.stddev; }, [&](const float& v) { lidar->rangeNoise.stddev = v; }}, 0.f, 0.1f);
+    panel.select("Colour by", colourBy, {"Height", "Range", "Intensity"});
+    panel.checkbox("Returns only", returnsOnly);
+    panel.body().add<ui::Label>([&] { return std::to_string(returns.size()) + " returns, scan " + ui::format(scanMs, 1) + " ms"; });
+    panel.body().add<ui::RendererSettings>(renderer);
 
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();
@@ -353,7 +353,7 @@ int main(int argc, char** argv) {
         }
 
         renderer.render(*scene, *camera);
-        ui.render();
+        ui.render(renderer);
 
         if (shot && ++frame == args.frames.value_or(120)) {
             renderer.writeFramebuffer(*args.out);

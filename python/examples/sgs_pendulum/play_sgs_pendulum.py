@@ -86,7 +86,6 @@ def main():
             scene.add(pivot); pivots.append(pivot); bob_mats.append(bm)
 
     canvas.on_window_resize(resize_handler(camera, renderer))
-    ui = tp.ImguiContext(canvas, renderer) if tp.HAS_IMGUI else None
     clock = tp.Clock()
     st = {"obs": obs, "accum": 0.0, "key_r": False, "t": 0.0, "succ": [0] * len(cells), "eps": [0] * len(cells)}
     zax = tp.Vector3(0, 0, 1)
@@ -99,18 +98,19 @@ def main():
         for i in torch.nonzero(done).flatten().tolist():
             st["eps"][i] += 1; st["succ"][i] += int(env.last_success[i])
 
-    def draw_ui():
-        tp.imgui.set_next_window_pos(12, 12); tp.imgui.set_next_window_size(360, 0)
-        tp.imgui.begin("Pendulum pool")
-        tp.imgui.text(f"policy: {os.path.basename(args.policy)}")
-        tp.imgui.text("columns: torque limit  " + "  ".join(f"{t:g}" for t in TAUS))
-        tp.imgui.text("rows (front to back): " + ", ".join(n for _, n in ROWS))
-        tp.imgui.text(f"episode {EPISODE_S:.0f} s, success = upright through the last 1.5 s")
-        for r, (_, name) in enumerate(ROWS):
-            row = [f"{st['succ'][r * len(TAUS) + k]}/{st['eps'][r * len(TAUS) + k]}" for k in range(len(TAUS))]
-            tp.imgui.text(f"{name:>9}: " + "  ".join(row))
-        tp.imgui.text("R = restart all    Esc = quit")
-        tp.imgui.end()
+    def successes(r):
+        return "  ".join(f"{st['succ'][r * len(TAUS) + k]}/{st['eps'][r * len(TAUS) + k]}" for k in range(len(TAUS)))
+
+    ui = tp.ui.Document(canvas)
+    panel = ui.add(tp.ui.Panel("Pendulum pool"))
+    panel.set_style("left: 12px; top: 12px; width: 360px")
+    panel.label(f"policy: {os.path.basename(args.policy)}")
+    panel.label("columns: torque limit  " + "  ".join(f"{t:g}" for t in TAUS))
+    panel.label("rows (front to back): " + ", ".join(n for _, n in ROWS))
+    panel.label(f"episode {EPISODE_S:.0f} s, success = upright through the last 1.5 s")
+    for r, (_, name) in enumerate(ROWS):
+        panel.value(name, lambda r=r: successes(r))
+    panel.label("R = restart all    Esc = quit")
 
     def animate():
         if canvas.is_key_down("ESCAPE") or (args.seconds and st["t"] > args.seconds):
@@ -129,12 +129,9 @@ def main():
             pv.quaternion.set_from_axis_angle(zax, th[i])
             up = math.cos(th[i]) > UP_COS and abs(w[i]) < UP_W
             bob_mats[i].color = 0x3ad36a if up else 0xff5a3c
-        if ui:
-            controls.enabled = not ui.want_capture_mouse
         controls.update()
         renderer.render(scene, camera)
-        if ui:
-            ui.render(draw_ui)
+        ui.render(renderer)
 
     print(__doc__)
     canvas.animate(animate)

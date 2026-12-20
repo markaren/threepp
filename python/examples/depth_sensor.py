@@ -218,55 +218,61 @@ def main():
     canvas.on_window_resize(on_resize)
 
     clock = tp.Clock()
-    ui = tp.ImguiContext(canvas, renderer) if tp.HAS_IMGUI else None
+    state["fps"] = 0.0
 
-    def draw_ui():
-        tp.imgui.set_next_window_pos(12, 12)
-        tp.imgui.set_next_window_size(310, 0)
-        tp.imgui.begin("DepthSensor + map")
+    def set_accumulate(on):
+        state["accumulate"] = on
 
-        tp.imgui.text(f"{SENSOR_W}x{SENSOR_H}  ->  {state['npts']} pts/frame")
-        _, state["rgbd"]  = tp.imgui.checkbox("RGB-D colors", state["rgbd"])
-        _, state["props"] = tp.imgui.checkbox("show props",   state["props"])
-        _, state["sweep"] = tp.imgui.checkbox("sweep",        state["sweep"])
-        _, state["noise"] = tp.imgui.slider_float("range noise (m)", state["noise"], 0.0, 0.15)
-        changed, state["size"] = tp.imgui.slider_float("point size", state["size"], 0.01, 0.15)
-        if changed:
-            pmat.size = state["size"]
+    def clear_map():
+        map_grid.clear()
+        state["surf_verts"] = 0
+        if surface_ref[0] is not None:
+            scene.remove(surface_ref[0])
+            surface_ref[0] = None
 
-        tp.imgui.separator()
-        tp.imgui.text("— Map & surface —")
-        _, state["accumulate"] = tp.imgui.checkbox("accumulate map", state["accumulate"])
-        tp.imgui.same_line()
-        if tp.imgui.button("clear"):
-            map_grid.clear()
-            state["surf_verts"] = 0
-            if surface_ref[0] is not None:
-                scene.remove(surface_ref[0])
-                surface_ref[0] = None
-        tp.imgui.text(f"map: {map_grid.voxel_count} voxels  ({map_grid.size} pts)")
+    def rebuild():
+        if not rebuild_busy[0]:
+            trigger_rebuild()
 
-        busy = rebuild_busy[0]
-        if tp.imgui.button("rebuild surface" if not busy else "rebuilding..."):
-            if not busy:
-                trigger_rebuild()
-        tp.imgui.same_line()
-        ch, state["show_surface"] = tp.imgui.checkbox("show", state["show_surface"])
-        if ch and surface_ref[0] is not None:
-            if state["show_surface"]:
+    def show_surface(on):
+        state["show_surface"] = on
+        if surface_ref[0] is not None:
+            if on:
                 scene.add(surface_ref[0])
             else:
                 scene.remove(surface_ref[0])
-        if state["surf_verts"]:
-            tp.imgui.text(f"surface: {state['surf_verts']} tris")
 
-        tp.imgui.separator()
-        tp.imgui.text(f"{tp.imgui.get_framerate():.0f} fps   drag to orbit")
-        tp.imgui.end()
+    ui = tp.ui.Document(canvas)
+    panel = ui.add(tp.ui.Panel("DepthSensor + map"))
+    panel.set_style("left: 12px; top: 12px; width: 310px")
+    panel.body.add(tp.ui.Label(lambda: f"{SENSOR_W}x{SENSOR_H}  ->  {state['npts']} pts/frame"))
+    panel.checkbox("RGB-D colors", state, "rgbd")
+    panel.checkbox("show props", state, "props")
+    panel.checkbox("sweep", state, "sweep")
+    panel.slider("range noise (m)", state, "noise", 0.0, 0.15)
+    panel.slider("point size", pmat, "size", 0.01, 0.15)
+
+    maps = panel.section("Map & surface")
+    line = maps.body.add(tp.ui.Element())
+    line.set_style("display: flex; gap: 8px; align-items: center")
+    line.add(tp.ui.Checkbox("accumulate map", state["accumulate"])).on_change(set_accumulate)
+    line.add(tp.ui.Button("clear", clear_map))
+    maps.body.add(tp.ui.Label(lambda: f"map: {map_grid.voxel_count} voxels  ({map_grid.size} pts)"))
+    line = maps.body.add(tp.ui.Element())
+    line.set_style("display: flex; gap: 8px; align-items: center")
+    rebuild_button = line.add(tp.ui.Button("rebuild surface", rebuild))
+    line.add(tp.ui.Checkbox("show", state["show_surface"])).on_change(show_surface)
+    surface_label = maps.body.add(tp.ui.Label(lambda: f"surface: {state['surf_verts']} tris"))
+
+    panel.separator()
+    panel.body.add(tp.ui.Label(lambda: f"{state['fps']:.0f} fps   drag to orbit"))
 
     AUTO_REBUILD_FRAMES = 90  # auto-rebuild surface every N frames while accumulating
 
     def frame():
+        dt = clock.get_delta()
+        if dt > 0:
+            state["fps"] += (1.0 / dt - state["fps"]) * 0.05
         if state["sweep"]:
             state["yaw"] = clock.get_elapsed_time() * 0.6
         do_scan()
@@ -281,11 +287,12 @@ def main():
                 map_grid.voxel_count > 50):
             trigger_rebuild()
 
+        rebuild_button.text = "rebuilding..." if rebuild_busy[0] else "rebuild surface"
+        surface_label.visible = bool(state["surf_verts"])
+
         controls.update()
         renderer.render(scene, camera)
-        if ui is not None:
-            controls.enabled = not ui.want_capture_mouse
-            ui.render(draw_ui)
+        ui.render(renderer)
 
     print(__doc__)
     canvas.animate(frame)

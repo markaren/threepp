@@ -1,10 +1,12 @@
 
 #include "renderer_factory.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/loaders/GLTFLoader.hpp"
 #include "threepp/loaders/RGBELoader.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
+
+#include <vector>
 
 using namespace threepp;
 
@@ -48,41 +50,39 @@ int main() {
     int selectedVariant = -1;// -1 = default (no variant applied)
 
     // -------------------------------------------------------------------------
-    //  ImGui panel
+    //  Variant panel
     // -------------------------------------------------------------------------
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        if (variants.empty()) {
-            ImGui::TextDisabled("No variants in this file.");
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Material Variants");
+
+    // One button per variant, "Default" first; the one applied is highlighted.
+    std::vector<ui::Button*> buttons;
+    const auto select = [&](int variant) {
+        if (variant == selectedVariant) return;
+        if (variant == -1) {
+            variants.reset(*result->scene);
         } else {
-            ImGui::Text("Variants:");
-            ImGui::Spacing();
-
-            // "Default" button
-            bool isDefault = selectedVariant == -1;
-            if (isDefault) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyle().Colors[ImGuiCol_ButtonActive]);
-            if (ImGui::Button("Default", {-1, 0})) {
-                if (!isDefault) {
-                    variants.reset(*result->scene);
-                    selectedVariant = -1;
-                }
-            }
-            if (isDefault) ImGui::PopStyleColor();
-
-            ImGui::Spacing();
-
-            for (int i = 0; i < static_cast<int>(variants.names.size()); ++i) {
-                bool isSelected = selectedVariant == i;
-                if (isSelected) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyle().Colors[ImGuiCol_ButtonActive]);
-                if (ImGui::Button(variants.names[i].c_str(), {-1, 0})) {
-                    if (!isSelected) {
-                        variants.apply(variants.names[i], *result->scene);
-                        selectedVariant = i;
-                    }
-                }
-                if (isSelected) ImGui::PopStyleColor();
-            }
+            variants.apply(variants.names[variant], *result->scene);
         }
-    }, "Material Variants");
+        selectedVariant = variant;
+        for (size_t i = 0; i < buttons.size(); ++i) {
+            buttons[i]->setClass("primary", static_cast<int>(i) - 1 == selectedVariant);
+        }
+    };
+
+    if (variants.empty()) {
+        panel.label("No variants in this file.").addClass("muted");
+    } else {
+        panel.label("Variants:");
+
+        buttons.push_back(&panel.button("Default", [&] { select(-1); }));
+        buttons.front()->addClass("primary");
+
+        for (int i = 0; i < static_cast<int>(variants.names.size()); ++i) {
+            buttons.push_back(&panel.button(variants.names[i], [&, i] { select(i); }));
+        }
+    }
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     canvas.onWindowResize([&](WindowSize size) {
         renderer->setSize(size);
@@ -92,6 +92,6 @@ int main() {
 
     canvas.animate([&] {
         renderer->render(*scene, *camera);
-        ui.render();
+        ui.render(*renderer);
     });
 }

@@ -20,7 +20,6 @@
 //   --shot <path.png> [--frames N] [--seq K] [--animate 0|1] [--restir 0|1]
 //   [--denoise 0|1] [--dlss 0|1] [--taa 0|1] [--fixed-dt]
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/geometries/OctahedronGeometry.hpp"
 #include "threepp/geometries/TorusGeometry.hpp"
 #include "threepp/geometries/TorusKnotGeometry.hpp"
@@ -29,6 +28,7 @@
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <array>
 #include <cmath>
@@ -495,28 +495,28 @@ int main(int argc, char** argv) {
     });
     canvas.addKeyListener(keys);
 
-    // ── ImGui overlay ──────────────────────────────────────────────────────────
+    // ── UI overlay ─────────────────────────────────────────────────────────────
     // Generic renderer settings (exposure, ReSTIR, denoiser, ...) come from
     // the shared panel; only the scene-specific widgets are added here.
     // Interactive runs only: the capture path must not draw UI into the frame.
-    std::unique_ptr<RendererSettingsUi> ui;
-    if (shotPath.empty()) {
-        ui = std::make_unique<RendererSettingsUi>(canvas, renderer, [&] {
-            ImGui::TextDisabled("[R] ReSTIR DI");
-            ImGui::TextDisabled("[A] animate  [D] denoise");
-            ImGui::Separator();
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("The Jewel Room");
+    panel.label("[R] ReSTIR DI").addClass("muted");
+    panel.label("[A] animate  [D] denoise").addClass("muted");
+    panel.separator();
 
-            ImGui::Checkbox("Animate (A)", &animating);
+    panel.checkbox("Animate (A)", animating);
 
-            ImGui::Separator();
-            ImGui::TextDisabled("Ring (L to R):");
-            ImGui::TextDisabled("  Gold mirror / Rough copper");
-            ImGui::TextDisabled("  Crystal (dispersion) / Amber glass");
-            ImGui::TextDisabled("  Piano black (clearcoat) / Emerald glass");
-            ImGui::TextDisabled("  Chrome / Red velvet (sheen)");
-            ImGui::TextDisabled("Centre: Sapphire glass");
-        }, "The Jewel Room");
+    panel.separator();
+    for (const char* line : {"Ring (L to R):",
+                             "  Gold mirror / Rough copper",
+                             "  Crystal (dispersion) / Amber glass",
+                             "  Piano black (clearcoat) / Emerald glass",
+                             "  Chrome / Red velvet (sheen)",
+                             "Centre: Sapphire glass"}) {
+        panel.label(line).addClass("muted");
     }
+    panel.body().add<ui::RendererSettings>(renderer);
 
     canvas.onWindowResize([&](const WindowSize& ns) {
         renderer.setSize(ns);
@@ -548,7 +548,7 @@ int main(int argc, char** argv) {
         renderer.render(scene, camera);
 
         if (shotPath.empty()) {
-            ui->render();
+            ui.render(renderer);
         } else if (++shotFrame >= shotFrames) {
             auto path = std::filesystem::path(shotPath);
             if (seqN > 0) {// --seq: consecutive frames <stem>_00.png ...

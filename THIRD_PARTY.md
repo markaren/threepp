@@ -111,7 +111,7 @@ down the same way, as its `monospace`. Copyright 2020 The JetBrains Mono Project
 
 Each library's own license text is retained inside the vendored files; the paths below point at
 where it sits. Everything under `src/external/` is compiled **into the threepp library itself**;
-Dear ImGui, under `examples/external/`, builds only the examples and the editor — a project
+Dear ImGui, under `examples/external/`, builds only the editor and the Python module — a project
 consuming threepp as a library does not link it.
 
 | Library | License | Copyright | Notice location |
@@ -127,7 +127,7 @@ consuming threepp as a library does not link it.
 | [pugixml](src/external/pugixml/pugixml.hpp) | MIT | © 2006-2023 Arseny Kapoulkine; based on work © 2003 Kristen Wegner | end of file |
 | [quickhull](src/external/quickhull/quickhull.hpp) | BSD-style (single retain-notice condition) | © 2014-2015 Anatoliy V. Tomilov | file header |
 | [stb](src/external/stb) (`stb_image`, `stb_image_write`, `stb_truetype`) | your choice of public domain (Unlicense) or MIT | © Sean Barrett and contributors | end of each file |
-| [Dear ImGui](examples/external/imgui) v1.92.6 — examples + editor only | MIT | © 2014-2024 Omar Cornut | [LICENSE.txt](examples/external/imgui/LICENSE.txt) |
+| [Dear ImGui](examples/external/imgui) v1.92.6 — editor + Python module only | MIT | © 2014-2024 Omar Cornut | [LICENSE.txt](examples/external/imgui/LICENSE.txt) |
 
 ---
 

@@ -898,7 +898,7 @@ def main():
     assert tp.HAS_PHYSX, "needs a PhysX-enabled threepp build"
     headless = bool(args.shot) or bool(args.trip_probe) or bool(args.film)
     bench    = int(args.bench)
-    # SPOT_BENCH_HEADLESS=1 runs the bench loop on a hidden canvas, no ImGui: the same frame() as the
+    # SPOT_BENCH_HEADLESS=1 runs the bench loop on a hidden canvas, no panel: the same frame() as the
     # live window, without a window taking the keyboard (a debugging run, not a measurement).
     bench_headless = bool(bench) and bool(os.environ.get("SPOT_BENCH_HEADLESS"))
 
@@ -1017,7 +1017,7 @@ def main():
     print("[spot] standing")
 
     # ── canvas + renderer ─────────────────────────────────────────────────────
-    # --bench profiles the REAL interactive frame (window + ImGui); only vsync goes,
+    # --bench profiles the REAL interactive frame (window + panel); only vsync goes,
     # so the measured period is the frame's own cost rather than the display's.
     _bw, _bh = (FILM_W, FILM_H) if args.film else (1200, 720)
     # Interactive runs go fullscreen (--windowed opts out); --shot stays at the fixed
@@ -1797,7 +1797,7 @@ def main():
         return
 
     # ── interactive ───────────────────────────────────────────────────────────
-    ui = tp.ImguiContext(canvas, rend) if (tp.HAS_IMGUI and not bench_headless) else None
+    ui = tp.ui.Document(canvas) if not bench_headless else None
 
     def on_resize(w, h):
         camera.aspect = w / max(h, 1)
@@ -1808,49 +1808,55 @@ def main():
     def down(*keys):
         return any(canvas.is_key_down(k) for k in keys)
 
-    def draw_ui():
-        tp.imgui.set_next_window_pos(12, 12)
-        tp.imgui.set_next_window_size(300, 0)
-        tp.imgui.begin("Spot SLAM")
+    rate = {"fps": 0.0, "last": time.perf_counter()}
 
-        rs = art.root_state()
-        tp.imgui.text(f"pos  x={rs[0]:+.1f}  y={rs[1]:+.1f}  z={rs[2]:.2f} m")
-        if rec is not None or walk_jump:
-            tp.imgui.text(f"control: {mode[0]}   (F shove, G trip{', J jump' if walk_jump else ''})")
-        _, vx_hi[0] = tp.imgui.slider_float("forward speed vx (VX_HI)", vx_hi[0], 0.0, VX_HI)
-        tp.imgui.separator()
-        tp.imgui.text("Depth camera")
-        chg, v = tp.imgui.slider_float("range noise (m)", scanner.sensor.range_noise, 0.0, 0.10)
-        if chg: scanner.sensor.range_noise = v
-        if scanner.cloud is not None:
-            chg, v = tp.imgui.slider_float("point size", scanner.cloud.material.size, 0.02, 0.12)
-            if chg: scanner.cloud.material.size = v
-        _, scanner.show_cloud = tp.imgui.checkbox("show cloud", scanner.show_cloud)
-        _, scanner.show_grid  = tp.imgui.checkbox("show scan grid", scanner.show_grid)
-        tp.imgui.separator()
-        tp.imgui.text(f"SLAM  voxels: {slam.voxels}  {'[rebuilding]' if slam.busy else ''}")
-        _, slam.visible  = tp.imgui.checkbox("show SLAM mesh", slam.visible)
-        _, trail.visible = tp.imgui.checkbox("show path trail", trail.visible)
-        if tp.imgui.button("rebuild surface now") and not slam.busy:
+    def set_vx_hi(v):
+        vx_hi[0] = v
+
+    def rebuild_now():
+        if not slam.busy:
             slam.trigger_rebuild()
-        if tp.imgui.button("reset (R)"):
-            reset()
-        tp.imgui.separator()
-        tp.imgui.text("Fog (volumetric on Vulkan)")
-        chg, v = tp.imgui.slider_float("density", _fog_density[0], 0.002, 0.15)
-        if chg:
-            _fog_density[0] = v
-            scene.set_fog_exp2(_fog_color, v)
+
+    def set_fog_density(v):
+        _fog_density[0] = v
+        scene.set_fog_exp2(_fog_color, v)
+
+    def where():
+        rs = art.root_state()
+        return f"pos  x={rs[0]:+.1f}  y={rs[1]:+.1f}  z={rs[2]:.2f} m"
+
+    if ui:
+        panel = ui.add(tp.ui.Panel("Spot SLAM"))
+        panel.set_style("left: 12px; top: 12px; width: 300px")
+        panel.body.add(tp.ui.Label(where))
+        if rec is not None or walk_jump:
+            panel.body.add(tp.ui.Label(lambda: f"control: {mode[0]}   (F shove, G trip{', J jump' if walk_jump else ''})"))
+        panel.slider("forward speed vx (VX_HI)", vx_hi[0], min=0.0, max=VX_HI, on_change=set_vx_hi)
+
+        depth = panel.section("Depth camera")
+        depth.slider("range noise (m)", scanner.sensor, "range_noise", 0.0, 0.10)
+        if scanner.cloud is not None:
+            depth.slider("point size", scanner.cloud.material, "size", 0.02, 0.12)
+        depth.checkbox("show cloud", scanner, "show_cloud")
+        depth.checkbox("show scan grid", scanner, "show_grid")
+
+        panel.separator()
+        panel.body.add(tp.ui.Label(lambda: f"SLAM  voxels: {slam.voxels}  {'[rebuilding]' if slam.busy else ''}"))
+        panel.checkbox("show SLAM mesh", slam, "visible")
+        panel.checkbox("show path trail", trail, "visible")
+        panel.button("rebuild surface now", rebuild_now)
+        panel.button("reset (R)", reset)
+
+        fog = panel.section("Fog (volumetric on Vulkan)")
+        fog.slider("density", _fog_density[0], min=0.002, max=0.15, on_change=set_fog_density)
         if is_vulkan:
             # Sun shafts are automatic with the fog medium now (the old
-            # "sun shafts" toggle was a deprecated no-op — removed). The density
+            # "sun shafts" toggle was a deprecated no-op, removed). The density
             # slider above is the shaft on/off knob; anisotropy shapes the glow.
-            chg, v = tp.imgui.slider_float("anisotropy g", rend.fog_anisotropy, -0.9, 0.9)
-            if chg:
-                rend.fog_anisotropy = v
-        tp.imgui.separator()
-        tp.imgui.text(f"{tp.imgui.get_framerate():.0f} fps   |   WASD+QE  F shove  G trip  J jump  mouse=orbit/zoom")
-        tp.imgui.end()
+            fog.slider("anisotropy g", rend, "fog_anisotropy", -0.9, 0.9)
+
+        panel.separator()
+        panel.body.add(tp.ui.Label(lambda: f"{rate['fps']:.0f} fps   |   WASD+QE  F shove  G trip  J jump  mouse=orbit/zoom"))
 
     def frame():
         fc[0] += 1
@@ -1949,7 +1955,6 @@ def main():
         cp = camera.position
         camera.position.set(cp.x + delta[0], cp.y + delta[1], cp.z + delta[2])
         controls.target.set(float(new_tgt[0]), float(new_tgt[1]), float(new_tgt[2]))
-        controls.enabled = not (ui and ui.want_capture_mouse)
         controls.update()
         if bench: _mark("camera")
 
@@ -2009,7 +2014,11 @@ def main():
 
         if ui:
             if bench: _tm[0] = time.perf_counter()
-            ui.render(draw_ui)
+            _now = time.perf_counter()
+            if _now > rate["last"]:
+                rate["fps"] += (1.0 / (_now - rate["last"]) - rate["fps"]) * 0.05
+            rate["last"] = _now
+            ui.render(rend)
             if bench: _mark("ui")
         elif bench:
             bench_t["ui"].append(0.0)

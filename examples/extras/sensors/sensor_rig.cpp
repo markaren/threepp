@@ -25,8 +25,8 @@
 #include "renderer_factory.hpp"
 
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
-#include "threepp/extras/imgui/ImguiContext.hpp"
 #include "threepp/extras/physx/Articulation.hpp"
 #include "threepp/extras/physx/PhysxWorld.hpp"
 #include "threepp/extras/sensors/ContactSensor.hpp"
@@ -39,6 +39,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <deque>
 #include <memory>
 #include <string>
@@ -68,51 +69,41 @@ namespace {
         return mesh;
     }
 
-    // Fixed-length scrolling history for ImGui::PlotLines, which wants a flat
-    // float array. A deque plus a scratch buffer keeps the copy trivial.
+    // Fixed-length scrolling history, shown in a ui::Sparkline.
     class Trace {
     public:
-        explicit Trace(std::size_t capacity = 400) : cap_(capacity) { flat_.reserve(cap_); }
+        explicit Trace(std::size_t capacity = 400) : cap_(capacity) {}
 
         void push(float v) {
             v_.push_back(v);
             while (v_.size() > cap_) v_.pop_front();
         }
-        void clear() {
-            v_.clear();
-            flat_.clear();
-        }
+        void clear() { v_.clear(); }
 
-        // Flattened view, plus the range to plot against. A fixed range would
-        // hide small signals; an auto range makes the shape readable.
-        const float* data() {
-            flat_.assign(v_.begin(), v_.end());
-            return flat_.empty() ? nullptr : flat_.data();
-        }
-        [[nodiscard]] int size() const { return static_cast<int>(v_.size()); }
         [[nodiscard]] float min() const { return v_.empty() ? 0.f : *std::min_element(v_.begin(), v_.end()); }
         [[nodiscard]] float max() const { return v_.empty() ? 1.f : *std::max_element(v_.begin(), v_.end()); }
+
+        // The range to plot against, with a little headroom so a flat line does
+        // not fill the whole box. A fixed range would hide small signals; an auto
+        // range makes the shape readable.
+        void show(ui::Sparkline& line) const {
+            const float lo = min(), hi = max();
+            const float pad = std::max(1e-3f, (hi - lo) * 0.15f);
+            line.setValues({v_.begin(), v_.end()});
+            line.setRange(lo - pad, hi + pad);
+        }
 
     private:
         std::size_t cap_;
         std::deque<float> v_;
-        std::vector<float> flat_;
     };
 
-    // Plot with a little headroom so a flat line does not fill the whole box.
-    // The label goes ABOVE rather than in PlotLines' own slot, which sits to the
-    // right and would eat a third of an already narrow panel.
-    void plot(const char* label, Trace& t, float height = 40.f) {
-        const float lo = t.min(), hi = t.max();
-        const float pad = std::max(1e-3f, (hi - lo) * 0.15f);
-        ImGui::TextUnformatted(label);
-        // The plot's own label is hidden ("##"), so every call would otherwise
-        // land on the same ImGui ID and the plots would share hover state.
-        // Scope each one by its visible label instead.
-        ImGui::PushID(label);
-        ImGui::PlotLines("##p", t.data(), t.size(), 0, nullptr, lo - pad, hi + pad,
-                         ImVec2(-1, height));
-        ImGui::PopID();
+    // A line of text as printf writes it.
+    template<class... Args>
+    std::string formatted(const char* format, Args... args) {
+        char text[128];
+        std::snprintf(text, sizeof(text), format, args...);
+        return text;
     }
 
 }// namespace
@@ -319,95 +310,109 @@ int main() {
     };
 
     KeyAdapter keys(KeyAdapter::Mode::KEY_PRESSED, [&](KeyEvent evt) {
-        if (ImGui::GetIO().WantCaptureKeyboard) return;
         if (evt.key == Key::SPACE) paused = !paused;
         if (evt.key == Key::R) resetEpisode();
     });
     canvas.addKeyListener(keys);
 
-    ImguiFunctionalContext ui(canvas, *renderer, [&] {
-        const float w = 330 * ui.dpiScale();
-        ImGui::SetNextWindowPos({float(canvas.size().width()) - w, 0}, 0, {0, 0});
-        // Full window height rather than auto-fit: the panel is taller than most
-        // windows, and auto-fit silently clips the bottom section instead of
-        // giving it a scrollbar.
-        ImGui::SetNextWindowSize({w, float(canvas.size().height())}, 0);
-        ImGui::Begin("Sensor Rig");
+    ui::Document ui(canvas);
+    ui.addStyleSheet(".reading { font-family: monospace; font-size: 12px; white-space: nowrap }");
+    auto& panel = ui.add<ui::Panel>("Sensor Rig");
+    // Full window height: the panel is taller than most windows, and scrolls.
+    panel.setStyle("left: auto; right: 0; top: 0; bottom: 0; width: 330px; max-height: 100%");
 
-        ImGui::TextWrapped("One leg, four sensors. SPACE pause, R reset.");
-        ImGui::Separator();
+    // Lines that are there while `text` has something to say, and the traces with
+    // the sparklines they are drawn in.
+    std::vector<std::pair<ui::Label*, std::function<std::optional<std::string>()>>> readings;
+    const auto reading = [&](std::function<std::optional<std::string>()> text) {
+        auto& line = panel.body().add<ui::Label>();
+        line.addClass("reading");
+        readings.emplace_back(&line, std::move(text));
+    };
+    std::vector<std::pair<const Trace*, ui::Sparkline*>> plots;
+    const auto plot = [&](const std::string& label, const Trace& trace, float height = 40.f) {
+        auto& line = panel.sparkline(label, 400);
+        line.setStyle("height", ui::format(height, 0) + "px");
+        plots.emplace_back(&trace, &line);
+    };
 
-        ImGui::SliderFloat("stride", &strideHz, 0.1f, 1.5f, "%.2f Hz");
-        ImGui::SliderFloat("reach", &reach, 0.1f, 1.0f, "%.2f rad");
-        ImGui::SliderFloat("tuck", &tuck, 0.2f, 1.4f, "%.2f rad");
-        if (ImGui::Button(paused ? "Resume (SPACE)" : "Pause (SPACE)")) paused = !paused;
-        ImGui::SameLine();
-        if (ImGui::Button("Reset (R)")) resetEpisode();
+    panel.label("One leg, four sensors. SPACE pause, R reset.");
+    panel.separator();
 
-        // --- contact ---
-        ImGui::Separator();
-        const bool down = foot.inContact();
-        ImGui::TextColored(down ? ImVec4(0.4f, 0.9f, 0.4f, 1.f) : ImVec4(0.6f, 0.6f, 0.6f, 1.f),
-                           "ContactSensor: %s", down ? "FOOT DOWN" : "airborne");
-        if (const auto c = foot.latest()) {
-            ImGui::Text("  force %.0f N   points %u/%u", c->force.length(),
-                        c->pointCount, c->observedPoints);
-        }
-        plot("foot down (0 / 1)", trContact, 30.f);
-        ImGui::TextDisabled("latched: stays true when the pair sleeps");
+    panel.slider("stride", strideHz, 0.1f, 1.5f).setFormat("%.2f Hz");
+    panel.slider("reach", reach, 0.1f, 1.0f).setFormat("%.2f rad");
+    panel.slider("tuck", tuck, 0.2f, 1.4f).setFormat("%.2f rad");
+    auto& buttons = panel.body().add<ui::Element>();
+    buttons.setStyle("display: flex; gap: 8px");
+    auto& pauseButton = buttons.add<ui::Button>("Pause (SPACE)", [&] { paused = !paused; });
+    buttons.add<ui::Button>("Reset (R)", [&] { resetEpisode(); });
 
-        // --- imu ---
-        ImGui::Separator();
-        ImGui::Text("Imu (200 Hz, shin frame)");
-        if (ImGui::Checkbox("MEMS noise", &noisy)) applyNoise();
-        if (const auto s = imu.latest()) {
-            ImGui::Text("  accel %6.2f %6.2f %6.2f  m/s2", s->linearAcceleration.x,
-                        s->linearAcceleration.y, s->linearAcceleration.z);
-            ImGui::Text("  gyro  %6.2f %6.2f %6.2f  rad/s", s->angularVelocity.x,
-                        s->angularVelocity.y, s->angularVelocity.z);
-        }
-        plot("|accel| (spikes = footfalls)", trAccel);
-
-        // --- encoders ---
-        ImGui::Separator();
-        ImGui::Text("JointEncoder (100 Hz)");
-        if (ImGui::Combo("resolution", &cprChoice, kCprLabels.data(),
-                         static_cast<int>(kCprLabels.size()))) {
-            applyEncoderRes();
-        }
-        if (const auto h = hipEnc.latest()) {
-            ImGui::Text("  hip  %+.4f rad   (true %+.4f)", h->position, thigh.jointPosition());
-            ImGui::Text("  hip  %+.3f rad/s (differentiated)", h->velocity);
-        }
-        if (const auto k = kneeEnc.latest()) {
-            ImGui::Text("  knee %+.4f rad   (true %+.4f)", k->position, shin.jointPosition());
-        }
-        plot("hip: encoder reading", trHip);
-        plot("hip: true joint angle", trHipTrue);
-        plot("knee: encoder reading", trKnee);
-        ImGui::TextDisabled("drop to 32 cpr: the read trace stair-steps");
-        ImGui::TextDisabled("while the true one stays smooth");
-
-        // --- force/torque ---
-        ImGui::Separator();
-        ImGui::Text("ForceTorqueSensor (hip joint)");
-        if (const auto f = hipFt.latest()) {
-            ImGui::Text("  |F| %7.1f N    |T| %7.1f Nm", f->force.length(), f->torque.length());
-        }
-        plot("|F|", trForce);
-        plot("|T|", trTorque);
-
-        ImGui::End();
+    // --- contact ---
+    panel.separator();
+    auto& contact = panel.body().add<ui::Label>([&] {
+        return std::string("ContactSensor: ") + (foot.inContact() ? "FOOT DOWN" : "airborne");
     });
+    reading([&]() -> std::optional<std::string> {
+        const auto c = foot.latest();
+        if (!c) return std::nullopt;
+        return formatted("  force %.0f N   points %u/%u", c->force.length(), c->pointCount, c->observedPoints);
+    });
+    plot("foot down (0 / 1)", trContact, 30.f);
+    panel.label("latched: stays true when the pair sleeps").addClass("muted");
 
-    IOCapture cap;
-    cap.preventMouseEvent = []{
-        return ImGui::GetIO().WantCaptureMouse;
-    };
-    cap.preventScrollEvent = []{
-        return ImGui::GetIO().WantCaptureMouse;
-    };
-    canvas.setIOCapture(&cap);
+    // --- imu ---
+    panel.separator();
+    panel.label("Imu (200 Hz, shin frame)");
+    panel.checkbox("MEMS noise", noisy).onChange([&](bool) { applyNoise(); });
+    reading([&]() -> std::optional<std::string> {
+        const auto s = imu.latest();
+        if (!s) return std::nullopt;
+        return formatted("  accel %6.2f %6.2f %6.2f  m/s2", s->linearAcceleration.x,
+                         s->linearAcceleration.y, s->linearAcceleration.z);
+    });
+    reading([&]() -> std::optional<std::string> {
+        const auto s = imu.latest();
+        if (!s) return std::nullopt;
+        return formatted("  gyro  %6.2f %6.2f %6.2f  rad/s", s->angularVelocity.x,
+                         s->angularVelocity.y, s->angularVelocity.z);
+    });
+    plot("|accel| (spikes = footfalls)", trAccel);
+
+    // --- encoders ---
+    panel.separator();
+    panel.label("JointEncoder (100 Hz)");
+    panel.select("resolution", cprChoice, {kCprLabels.begin(), kCprLabels.end()}).onChange([&](int) { applyEncoderRes(); });
+    reading([&]() -> std::optional<std::string> {
+        const auto h = hipEnc.latest();
+        if (!h) return std::nullopt;
+        return formatted("  hip  %+.4f rad   (true %+.4f)", h->position, thigh.jointPosition());
+    });
+    reading([&]() -> std::optional<std::string> {
+        const auto h = hipEnc.latest();
+        if (!h) return std::nullopt;
+        return formatted("  hip  %+.3f rad/s (differentiated)", h->velocity);
+    });
+    reading([&]() -> std::optional<std::string> {
+        const auto k = kneeEnc.latest();
+        if (!k) return std::nullopt;
+        return formatted("  knee %+.4f rad   (true %+.4f)", k->position, shin.jointPosition());
+    });
+    plot("hip: encoder reading", trHip);
+    plot("hip: true joint angle", trHipTrue);
+    plot("knee: encoder reading", trKnee);
+    panel.label("drop to 32 cpr: the read trace stair-steps").addClass("muted");
+    panel.label("while the true one stays smooth").addClass("muted");
+
+    // --- force/torque ---
+    panel.separator();
+    panel.label("ForceTorqueSensor (hip joint)");
+    reading([&]() -> std::optional<std::string> {
+        const auto f = hipFt.latest();
+        if (!f) return std::nullopt;
+        return formatted("  |F| %7.1f N    |T| %7.1f Nm", f->force.length(), f->torque.length());
+    });
+    plot("|F|", trForce);
+    plot("|T|", trTorque);
 
     Clock clock;
     canvas.animate([&] {
@@ -425,8 +430,17 @@ int main() {
         }
         trContact.push(foot.inContact() ? 1.f : 0.f);
 
+        pauseButton.setText(paused ? "Resume (SPACE)" : "Pause (SPACE)");
+        contact.setStyle("color", foot.inContact() ? "#66e666" : "#999999");
+        for (const auto& [line, text] : readings) {
+            const auto t = text();
+            line->setVisible(t.has_value());
+            if (t) line->setText(*t);
+        }
+        for (const auto& [trace, line] : plots) trace->show(*line);
+
         renderer->render(*scene, *camera);
-        ui.render();
+        ui.render(*renderer);
     });
 
     // Sensors are non-owning observers of the world; unhook before either dies.

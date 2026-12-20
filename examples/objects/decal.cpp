@@ -1,11 +1,11 @@
 
 #include "renderer_factory.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include <threepp/core/Raycaster.hpp>
 #include <threepp/geometries/DecalGeometry.hpp>
 #include <threepp/loaders/ModelLoader.hpp>
 #include <threepp/threepp.hpp>
+#include <threepp/ui/ui.hpp>
 
 
 using namespace threepp;
@@ -127,9 +127,10 @@ int main() {
     });
 
     bool clear = false;
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        ImGui::Checkbox("Clear", &clear);
-    }, "Options");
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Options");
+    panel.checkbox("Clear", clear);
+    panel.body().add<ui::RendererSettings>(*renderer);
     std::vector<Mesh*> decals;
 
     Matrix4 mouseHelper;
@@ -182,6 +183,6 @@ int main() {
             decals.clear();
             clear = false;
         }
-        ui.render();
+        ui.render(*renderer);
     });
 }

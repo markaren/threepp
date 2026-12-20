@@ -1,9 +1,9 @@
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/materials/RawShaderMaterial.hpp"
 #include "threepp/math/ImprovedNoise.hpp"
 #include "threepp/textures/DataTexture3D.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 using namespace threepp;
 
@@ -98,19 +98,24 @@ int main() {
     int steps = 100;
     bool autoRotate = true;
 
-    RendererSettingsUi ui(canvas, renderer, [&] {
-        if (ImGui::SliderFloat("Threshold", &threshold, 0.0f, 1.0f))
-            material->uniforms.at("threshold").setValue(threshold);
-        if (ImGui::SliderFloat("Opacity", &opacity, 0.0f, 1.0f))
-            material->uniforms.at("opacity").setValue(opacity);
-        if (ImGui::SliderFloat("Range", &range, 0.0f, 0.5f))
-            material->uniforms.at("range").setValue(range);
-        if (ImGui::SliderInt("Steps", &steps, 1, 300))
-            material->uniforms.at("steps").setValue(steps);
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Volume controls");
+    panel.slider("Threshold", threshold, 0.0f, 1.0f).onChange([&](float) {
+        material->uniforms.at("threshold").setValue(threshold);
+    });
+    panel.slider("Opacity", opacity, 0.0f, 1.0f).onChange([&](float) {
+        material->uniforms.at("opacity").setValue(opacity);
+    });
+    panel.slider("Range", range, 0.0f, 0.5f).onChange([&](float) {
+        material->uniforms.at("range").setValue(range);
+    });
+    panel.slider("Steps", steps, 1, 300).onChange([&](float) {
+        material->uniforms.at("steps").setValue(steps);
+    });
 
-        ImGui::Separator();
-        ImGui::Checkbox("Auto-rotate", &autoRotate);
-    }, "Volume controls");
+    panel.separator();
+    panel.checkbox("Auto-rotate", autoRotate);
+    panel.body().add<ui::RendererSettings>(renderer);
 
     Clock clock;
     canvas.animate([&] {
@@ -125,7 +130,7 @@ int main() {
         }
 
         renderer.render(scene, camera);
-        ui.render();
+        ui.render(renderer);
     });
 }
 

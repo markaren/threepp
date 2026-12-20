@@ -17,13 +17,13 @@
 
 #include "capture_util.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/lights/AmbientLight.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/loaders/RGBELoader.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <cmath>
 #include <cstdlib>
@@ -233,18 +233,17 @@ int main(int argc, char** argv) {
     // panel's Effects section) come from the shared panel; only the demo's
     // hotkey-coupled toggles + the evolve-speed slider (not in the panel) stay
     // here. Interactive runs only — capture frames stay UI-free.
-    std::unique_ptr<RendererSettingsUi> ui;
-    if (shotPath.empty()) {
-        ui = std::make_unique<RendererSettingsUi>(canvas, renderer, [&] {
-            if (ImGui::Checkbox("Clouds (C)", &cloudsOn))
-                renderer.setClouds(cloudsOn ? std::optional{cloudCfg} : std::nullopt);
-            ImGui::Checkbox("Scripted flight (F)", &flightOn);
-            if (ImGui::SliderFloat("Evolve", &cloudCfg.evolveSpeed, 0.f, 4.f)) {
-                if (cloudsOn) renderer.setClouds(cloudCfg);
-            }
-            ImGui::TextDisabled("F: flight  C: clouds  H: height fog  drag: orbit");
-        }, "Volumetric Clouds");
-    }
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Volumetric Clouds");
+    panel.checkbox("Clouds (C)", cloudsOn).onChange([&](bool) {
+        renderer.setClouds(cloudsOn ? std::optional{cloudCfg} : std::nullopt);
+    });
+    panel.checkbox("Scripted flight (F)", flightOn);
+    panel.slider("Evolve", cloudCfg.evolveSpeed, 0.f, 4.f).onChange([&](float) {
+        if (cloudsOn) renderer.setClouds(cloudCfg);
+    });
+    panel.label("F: flight  C: clouds  H: height fog  drag: orbit").addClass("muted");
+    panel.body().add<ui::RendererSettings>(renderer);
 
     KeyAdapter keyAdapter(KeyAdapter::KEY_PRESSED, [&](KeyEvent evt) {
         if (evt.key == Key::C) { cloudsOn = !cloudsOn; renderer.setClouds(cloudsOn ? std::optional{cloudCfg} : std::nullopt); }
@@ -277,7 +276,7 @@ int main(int argc, char** argv) {
 
         renderer.render(scene, camera);
         if (shotPath.empty()) {
-            ui->render();
+            ui.render(renderer);
         } else if (++shotFrame >= shotFrames) {
             const auto tm = renderer.lastFrameTimings();
             std::ostringstream stats;

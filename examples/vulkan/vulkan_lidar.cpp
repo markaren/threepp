@@ -31,16 +31,17 @@
 //
 // Headless: vulkan_lidar --shot out.png [--frames N] [--dust 1.5] [--range r.png]
 
-#include "threepp/extras/imgui/ImguiContext.hpp"
 #include "threepp/helpers/LidarModel.hpp"
 #include "threepp/helpers/PathTracedLidarSensor.hpp"
 #include "threepp/objects/ParticleField.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/textures/DataTexture.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -48,7 +49,7 @@
 #include <random>
 #include <string>
 
-// Linked in through imgui's stb copy; the scratch harnesses declare it the
+// Linked in from threepp's stb copy; the scratch harnesses declare it the
 // same way rather than pulling the header into every translation unit.
 extern "C" int stbi_write_png(char const* filename, int w, int h, int comp,
                               const void* data, int stride_in_bytes);
@@ -352,57 +353,55 @@ int main(int argc, char** argv) {
     int  lastSpurious = 0;
     float lastMeanShortening = 0.f;
 
-    std::optional<ImguiFunctionalContext> ui;
-    if (!headless) ui.emplace(canvas, renderer, [&] {
-        ImGui::SetNextWindowPos({0, 0});
-        ImGui::SetNextWindowSize({340, 460});
-        ImGui::Begin("Vulkan LIDAR");
-        ImGui::TextWrapped("Beams traced via a dedicated VK_KHR_ray_tracing_pipeline; "
-                           "intensity computed from the same MaterialDesc the renderer uses.");
+    ui::Document ui(canvas);
+    auto& gui = ui.add<ui::Panel>("Vulkan LIDAR");
+    gui.setStyle("left: 0px; top: 0px; width: 340px");
+    gui.label("Beams traced via a dedicated VK_KHR_ray_tracing_pipeline; "
+              "intensity computed from the same MaterialDesc the renderer uses.");
 
-        ImGui::Separator();
-        ImGui::Combo("Sensor model", &currentModel, modelNames.data(),
-                     static_cast<int>(modelNames.size()));
-        ImGui::Checkbox("Animate yaw", &animateYaw);
-        ImGui::SliderFloat("Yaw rate", &yawRate, -2.f, 2.f);
-        ImGui::SliderFloat("Pitch", &pitch, -0.6f, 0.6f);
+    gui.separator();
+    gui.select("Sensor model", currentModel, {modelNames.begin(), modelNames.end()});
+    gui.checkbox("Animate yaw", animateYaw);
+    gui.slider("Yaw rate", yawRate, -2.f, 2.f);
+    gui.slider("Pitch", pitch, -0.6f, 0.6f);
 
-        ImGui::Separator();
-        ImGui::Text("LIDAR equation");
-        ImGui::SliderFloat("Max range (m)", &sensor->params.maxRange, 1.f, 50.f);
-        ImGui::SliderFloat("Reference range (m)", &sensor->params.referenceRange, 0.5f, 20.f);
-        ImGui::SliderFloat("Laser power", &sensor->params.laserPower, 0.1f, 10.f);
-        ImGui::SliderFloat("Atmospheric ext (1/m)", &sensor->params.atmosphericExtinction, 0.f, 0.2f, "%.3f");
-        ImGui::SliderFloat("Detector threshold", &sensor->params.detectorThreshold, 0.f, 0.05f, "%.4f");
+    // The sensor is made anew for another model, so these go through the pointer.
+    const auto param = [&](float LidarParams::* member) {
+        return ui::Binding<float>{[&, member] { return sensor->params.*member; },
+                                  [&, member](const float& v) { sensor->params.*member = v; }};
+    };
+    gui.separator();
+    gui.label("LIDAR equation");
+    gui.slider("Max range (m)", param(&LidarParams::maxRange), 1.f, 50.f);
+    gui.slider("Reference range (m)", param(&LidarParams::referenceRange), 0.5f, 20.f);
+    gui.slider("Laser power", param(&LidarParams::laserPower), 0.1f, 10.f);
+    gui.slider("Atmospheric ext (1/m)", param(&LidarParams::atmosphericExtinction), 0.f, 0.2f);
+    gui.slider("Detector threshold", param(&LidarParams::detectorThreshold), 0.f, 0.05f);
 
-        ImGui::Separator();
-        ImGui::Text("Visualisation");
-        ImGui::Checkbox("Show point cloud only", &showSceneVsCloudOnly);
-        ImGui::SliderFloat("Point size (px)", &pointSize, 1.f, 12.f);
-        ImGui::SliderFloat("Colour gain", &colorGain, 1.f, 10.f);
+    gui.separator();
+    gui.label("Visualisation");
+    gui.checkbox("Show point cloud only", showSceneVsCloudOnly);
+    gui.slider("Point size (px)", pointSize, 1.f, 12.f);
+    gui.slider("Colour gain", colorGain, 1.f, 10.f);
 
-        if (showStats) {
-            ImGui::Separator();
-            ImGui::Text("Beams:    %d", lastBeams);
-            ImGui::Text("Returns:  %d", lastReturns);
-            const float ratio = lastBeams > 0 ? 100.f * static_cast<float>(lastReturns) / static_cast<float>(lastBeams) : 0.f;
-            ImGui::Text("Yield:    %.1f %%", static_cast<double>(ratio));
-            ImGui::Text("Scan:     %.2f ms", static_cast<double>(lastScanMs));
-        }
-        if (dust) {
-            ImGui::Separator();
-            ImGui::Text("Dust curtain (paired ground truth)");
-            ImGui::Text("Dropped:  %d", lastDropped);
-            ImGui::Text("Spurious: %d", lastSpurious);
-            ImGui::Text("Mean shortening: %.2f m", static_cast<double>(lastMeanShortening));
-        }
-        ImGui::End();
+    auto& stats = gui.body().add<ui::Fields>("div");
+    stats.setStyle("gap: 6px");
+    stats.setVisible(showStats);
+    stats.separator();
+    stats.value("Beams", [&] { return std::to_string(lastBeams); });
+    stats.value("Returns", [&] { return std::to_string(lastReturns); });
+    stats.value("Yield", [&] {
+        const float ratio = lastBeams > 0 ? 100.f * static_cast<float>(lastReturns) / static_cast<float>(lastBeams) : 0.f;
+        return ui::format(ratio, 1) + " %";
     });
-
-    IOCapture capture;
-    capture.preventMouseEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-    capture.preventScrollEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-    canvas.setIOCapture(&capture);
+    stats.value("Scan", [&] { return ui::format(lastScanMs, 2) + " ms"; });
+    if (dust) {
+        gui.separator();
+        gui.label("Dust curtain (paired ground truth)");
+        gui.value("Dropped", [&] { return std::to_string(lastDropped); });
+        gui.value("Spurious", [&] { return std::to_string(lastSpurious); });
+        gui.value("Mean shortening", [&] { return ui::format(lastMeanShortening, 2) + " m"; });
+    }
 
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();
@@ -621,6 +620,6 @@ int main(int argc, char** argv) {
             panelTex->needsUpdate();
         }
 
-        if (ui) ui->render();
+        ui.render(renderer);
     });
 }

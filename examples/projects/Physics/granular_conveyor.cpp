@@ -51,9 +51,9 @@
 #include "threepp/threepp.hpp"
 
 #include "threepp/extras/conveyor/ConveyorPhysics.hpp"
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/extras/physx/PhysxParticles.hpp"
 #include "threepp/objects/ParticleField.hpp"
+#include "threepp/ui/ui.hpp"
 
 #ifdef THREEPP_WITH_VULKAN
 #include "threepp/renderers/VulkanRenderer.hpp"
@@ -1481,7 +1481,7 @@ int main(int argc, char** argv) {
     // `total` is body-local.
 
     // ── Live HUD (interactive only) ──────────────────────────────────────────
-    // RendererSettingsUi draws the FPS row itself; these add the sim-vs-render
+    // ui::RendererSettings draws the FPS row itself; these add the sim-vs-render
     // split the --bench table reports, because that split is the whole question
     // this demo raises: at 300k grains, is the wall PhysX or the renderer?
     // Smoothed over 0.5 s — a per-frame readout of either number is unreadable.
@@ -1500,15 +1500,17 @@ int main(int argc, char** argv) {
     // Headless paths build no UI at all: --shot frames are the deliverable and
     // must not have a panel painted into them, and --bench/--selftest measure a
     // frame that the panel would otherwise be part of.
-    std::unique_ptr<RendererSettingsUi> ui;
+    std::unique_ptr<ui::Document> ui;
+    ui::Element* hudFrameRow = nullptr;
+    ui::Element* hudGbufRow = nullptr;
     if (!offscreen) {
-        ui = std::make_unique<RendererSettingsUi>(canvas, *renderer, [&] {
-            ImGui::Text("grains    %8u", hudGrains);
-            ImGui::Text("sim       %8.2f ms", hudSimMs);
-            if (hudFrameMs > 0.0) ImGui::Text("renderer  %8.2f ms", hudFrameMs);
-            if (hudGbufMs > 0.0) ImGui::Text("gbuf      %8.2f ms", hudGbufMs);
-        },
-        "Granular");
+        ui = std::make_unique<ui::Document>(canvas);
+        auto& panel = ui->add<ui::Panel>("Granular");
+        panel.value("grains", [&] { return std::to_string(hudGrains); });
+        panel.value("sim", [&] { return ui::format(hudSimMs, 2) + " ms"; });
+        hudFrameRow = panel.value("renderer", [&] { return ui::format(hudFrameMs, 2) + " ms"; }).parent();
+        hudGbufRow = panel.value("gbuf", [&] { return ui::format(hudGbufMs, 2) + " ms"; }).parent();
+        panel.body().add<ui::RendererSettings>(*renderer);
     }
 
     using Clk = std::chrono::high_resolution_clock;
@@ -1600,7 +1602,11 @@ int main(int argc, char** argv) {
         const auto tRend = Clk::now();
         renderer->render(scene, camera);
         rendAccum += msSince(tRend);
-        if (ui) ui->render();
+        if (ui) {
+            hudFrameRow->setVisible(hudFrameMs > 0.0);
+            hudGbufRow->setVisible(hudGbufMs > 0.0);
+            ui->render(*renderer);
+        }
         ++frame;
 
 #ifdef THREEPP_WITH_VULKAN

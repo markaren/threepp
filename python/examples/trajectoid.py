@@ -764,7 +764,7 @@ def headless(show, args):
 def live(show):
     canvas, camera = show.canvas, show.camera
     state = {"stroke": None, "paused": False, "note": ""}
-    ui = tp.ImguiContext(canvas, show.renderer) if tp.HAS_IMGUI else None
+    ui = tp.ui.Document(canvas)       # a press on its panel never reaches on_down below
 
     def on_table(x, y):
         """The table point (x, z) under a window pixel, or None."""
@@ -786,7 +786,7 @@ def live(show):
 
     # Registered before OrbitControls, so a press in the drawing lane can switch it off first.
     def on_down(button, x, y):
-        if button != 0 or (ui is not None and ui.want_capture_mouse):
+        if button != 0:
             return
         p = on_table(x, y)
         if p and abs(p[1] - lane_z(DRAWN)) < 0.5 * LANE and START < p[0] < END:
@@ -841,26 +841,20 @@ def live(show):
     canvas.on_window_resize(resize_handler(camera, show.renderer))
     clock = tp.Clock()
 
-    def panel():
-        im = tp.imgui
-        # top right, where the table leaves the picture empty; sized to its text
-        width = 0.8 * im.calc_text_size("drag across the violet lane to draw")[0] + 24
-        im.set_next_window_pos(canvas.size()[0] - width - 10, 10, always=True)
-        im.set_next_window_size(width, 0, always=True)
-        im.begin("trajectoid")
-        im.set_window_font_scale(0.8)
-        im.text("drag across the violet lane to draw")
-        if state["note"]:
-            im.text(state["note"])
-        im.separator()
-        im.text(f"{'mm off line':<11}{'rms':>5}{'worst':>7}")
-        for (name, _, _, _), trace in zip(LANES, show.traces):
-            im.text(f"{name:<11}{1000 * trace.rms:5.0f}{1000 * trace.worst:7.0f}")
-        im.separator()
-        if im.button("roll again (R)"):
-            show.restart()
-        _, state["paused"] = im.checkbox("pause (space)", state["paused"])
-        im.end()
+    # top right, where the table leaves the picture empty, in a smaller type
+    panel = ui.add(tp.ui.Panel("trajectoid"))
+    panel.set_style("left: auto; right: 10px; top: 10px; width: 260px; font-size: 11px")
+    panel.label("drag across the violet lane to draw")
+    note = panel.body.add(tp.ui.Label(lambda: state["note"]))
+    panel.separator()
+    lanes = panel.body.add(tp.ui.Table(range(len(LANES))))
+    lanes.set_style(f"height: {28 + 24 * len(LANES) + 2}px; flex: none")
+    lanes.add_column("mm off line", lambda i: LANES[i][0])
+    lanes.add_column("rms", lambda i: 1000 * show.traces[i].rms, decimals=0)
+    lanes.add_column("worst", lambda i: 1000 * show.traces[i].worst, decimals=0)
+    panel.separator()
+    panel.button("roll again (R)", show.restart)
+    panel.checkbox("pause (space)", state, "paused")
 
     def frame():
         dt = min(clock.get_delta(), 1.0 / 30.0)
@@ -868,8 +862,8 @@ def live(show):
             show.advance(PACE * dt)
         controls.update()
         show.render()
-        if ui is not None:
-            ui.render(panel)
+        note.visible = bool(state["note"])
+        ui.render(show.renderer)
 
     canvas.animate(frame)
 

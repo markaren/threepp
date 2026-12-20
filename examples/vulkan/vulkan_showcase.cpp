@@ -5,11 +5,12 @@
 // motion — an animated torus knot exercises the motion-gated temporal
 // accumulation while the static walls keep converging.
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/geometries/TorusKnotGeometry.hpp"
 #include "threepp/loaders/GLTFLoader.hpp"
 #include "threepp/loaders/TextureLoader.hpp"
+#include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <iostream>
 #include <string>
@@ -200,19 +201,19 @@ int main() {
 
     bool spin = true;
 
-    // Generic renderer settings come from the shared panel; scene-specific
-    // widgets are appended below it.
-    RendererSettingsUi ui(canvas, renderer, [&] {
-        ImGui::TextWrapped("Cornell-style stage: red/green walls bleed "
-                           "colour onto neighbouring surfaces, ceiling panel "
-                           "drives NEE, glass refracts via transmission, "
-                           "the torus knot animates to demo per-pixel motion "
-                           "gating, and the three.js cutout exercises the "
-                           "any-hit alpha test.");
-        ImGui::Separator();
-        ImGui::Checkbox("Animate torus knot", &spin);
-        ImGui::TextDisabled("Drag = orbit, scroll = zoom");
-    }, "Vulkan - Showcase");
+    // Scene-specific widgets, and the generic renderer settings below them.
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Vulkan - Showcase");
+    panel.label("Cornell-style stage: red/green walls bleed "
+                "colour onto neighbouring surfaces, ceiling panel "
+                "drives NEE, glass refracts via transmission, "
+                "the torus knot animates to demo per-pixel motion "
+                "gating, and the three.js cutout exercises the "
+                "any-hit alpha test.");
+    panel.separator();
+    panel.checkbox("Animate torus knot", spin);
+    panel.label("Drag = orbit, scroll = zoom").addClass("muted");
+    panel.body().add<ui::RendererSettings>(renderer);
 
     canvas.onWindowResize([&](const WindowSize& ns) {
         renderer.setSize(ns);
@@ -233,7 +234,7 @@ int main() {
 
         controls.update();
         renderer.render(scene, camera);
-        ui.render();
+        ui.render(renderer);
     });
 
     return 0;

@@ -89,8 +89,8 @@ renderer = tp.VulkanRenderer(canvas)
 renderer.tone_mapping = tp.ToneMapping.ACESFilmic
 renderer.tone_mapping_exposure = 0.7
 
-# Optional in-window control panel (skipped on a build without imgui).
-ui = tp.ImguiContext(canvas, renderer) if tp.HAS_IMGUI else None
+# In-window control panel.
+ui = tp.ui.Document(canvas)
 
 hdr_path = os.path.join(tempfile.gettempdir(), "threepp_ocean_sky.hdr")
 env = tp.RGBELoader().load(make_sky_hdr(hdr_path))
@@ -134,36 +134,38 @@ canvas.on_window_resize(resize_handler(camera, renderer))
 # Phillips spectrum once at build time, so they are NOT live-tunable (same as
 # the C++ showcase) — left out on purpose.
 wave = {"scale": ocean.params.wave_scale, "choppiness": ocean.params.choppiness}
+frame = {"fps": 0.0}
+clock = tp.Clock()
 
 
-def draw_ui():
-    tp.imgui.set_next_window_pos(10, 10)
-    tp.imgui.set_next_window_size(300, 0)
-    tp.imgui.begin("Ocean")
-    changed, wave["scale"] = tp.imgui.slider_float("wave scale", wave["scale"], 0.0, 3.0)
-    if changed:
-        ocean.params.wave_scale = wave["scale"]
-    changed, wave["choppiness"] = tp.imgui.slider_float("choppiness", wave["choppiness"], 0.0, 1.0)
-    if changed:
-        ocean.params.choppiness = wave["choppiness"]
-    tp.imgui.separator()
-    tp.imgui.text("wind is fixed at build time (spectrum seed)")
-    tp.imgui.text("drag = orbit, scroll = zoom")
-    tp.imgui.text(f"{tp.imgui.get_framerate():.0f} fps")
-    tp.imgui.end()
+def set_scale(v):
+    ocean.params.wave_scale = v
+
+
+def set_choppiness(v):
+    ocean.params.choppiness = v
+
+
+panel = ui.add(tp.ui.Panel("Ocean"))
+panel.set_style("left: 10px; top: 10px; width: 300px")
+panel.slider("wave scale", wave, "scale", 0.0, 3.0, on_change=set_scale)
+panel.slider("choppiness", wave, "choppiness", 0.0, 1.0, on_change=set_choppiness)
+panel.separator()
+panel.label("wind is fixed at build time (spectrum seed)")
+panel.label("drag = orbit, scroll = zoom")
+panel.body.add(tp.ui.Label(lambda: f"{frame['fps']:.0f} fps"))
 
 
 def animate():
-    # Don't orbit while interacting with the panel.
-    if ui is not None:
-        controls.enabled = not ui.want_capture_mouse
+    dt = clock.get_delta()
+    if dt > 0:
+        frame["fps"] += (1.0 / dt - frame["fps"]) * 0.05
     controls.update()
     # Pack vertex density toward where the camera is looking. The focus is just
     # a world coordinate — the same warp the showcase points at a boat.
     ocean.warp_toward(controls.target.x, controls.target.z, 0.3)
     renderer.render(scene, camera)
-    if ui is not None:
-        ui.render(draw_ui)
+    ui.render(renderer)
 
 
 canvas.animate(animate)

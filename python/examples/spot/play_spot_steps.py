@@ -14,7 +14,7 @@ DRIVE (body frame, +x fwd / +y left):
     forward  UP / KP8        back     DOWN / KP2
     strafe L LEFT / KP4      strafe R RIGHT / KP6
     turn  L  N / KP7         turn  R  M / KP9
-    R = reset    (ImGui: level slider = which riser band to spawn at, auto-forward, heading-hold)
+    R = reset    (panel: level slider = which riser band to spawn at, auto-forward, heading-hold)
 """
 import argparse
 import math
@@ -221,36 +221,40 @@ def main():
         print("SPOTV2 STEPS PLAY HEADLESS CHECK: OK")
         return
 
-    ui = tp.ImguiContext(canvas, rend)
     def on_resize(w, h):
         cam.aspect = w / max(h, 1); cam.update_projection_matrix(); rend.set_size(w, h)
     canvas.on_window_resize(on_resize)
     nf = [0]; r_down = [False]; prev_lvl = [state["level"]]
+    clock = tp.Clock(); rate = {"fps": 0.0}
 
-    def draw_ui():
-        tp.imgui.set_next_window_pos(12, 12); tp.imgui.set_next_window_size(300, 0)
-        tp.imgui.begin("spotv2 climb stairs")
-        tp.imgui.text(f"policy: {os.path.basename(model)}  (reloads {pol['reloads']})")
-        vx, vy, wz = state["cmd"]
-        tp.imgui.text(f"cmd  vx {vx:+.2f}  vy {vy:+.2f}  wz {wz:+.2f}")
+    def climbed():
         rs = art.root_state(); h = terr_h(float(rs[0]), float(rs[1]))
-        tp.imgui.text(f"climbed {h:.2f} m   clearance {float(rs[2]) - h:.2f} m")
-        _, state["auto_fwd"] = tp.imgui.checkbox("auto-forward (idle)", state["auto_fwd"])
-        _, state["vx_hi"] = tp.imgui.slider_float("forward speed vx (VX_HI)", state["vx_hi"], 0.0, 2.5)
-        _, state["hdg_hold"] = tp.imgui.checkbox("heading-hold (no-turn)", state["hdg_hold"])
-        if scanner is not None:
-            tp.imgui.text("scan: forward DepthSensor + elevation map")
-            _, scanner.show_grid = tp.imgui.checkbox("show scan grid (policy input)", scanner.show_grid)
-            _, scanner.show_cloud = tp.imgui.checkbox("show depth point cloud", scanner.show_cloud)
-            _, scanner.sensor.range_noise = tp.imgui.slider_float("range noise (m)", scanner.sensor.range_noise, 0.0, 0.15)
-        else:
-            tp.imgui.text("scan: analytic oracle (privileged)")
-        _, state["level"] = tp.imgui.slider_int("spawn riser band", int(state["level"]), 0, N_LEVELS - 1)
-        tp.imgui.text(f"band {int(state['level'])} riser = {RISERS[int(state['level'])]:.02f} m")
-        tp.imgui.text(f"{tp.imgui.get_framerate():.0f} fps   |   R = reset")
-        tp.imgui.end()
+        return f"climbed {h:.2f} m   clearance {float(rs[2]) - h:.2f} m"
+
+    ui = tp.ui.Document(canvas)
+    panel = ui.add(tp.ui.Panel("spotv2 climb stairs"))
+    panel.set_style("left: 12px; top: 12px; width: 300px")
+    panel.body.add(tp.ui.Label(lambda: f"policy: {os.path.basename(model)}  (reloads {pol['reloads']})"))
+    panel.body.add(tp.ui.Label(lambda: "cmd  vx {:+.2f}  vy {:+.2f}  wz {:+.2f}".format(*state["cmd"])))
+    panel.body.add(tp.ui.Label(climbed))
+    panel.checkbox("auto-forward (idle)", state, "auto_fwd")
+    panel.slider("forward speed vx (VX_HI)", state, "vx_hi", 0.0, 2.5)
+    panel.checkbox("heading-hold (no-turn)", state, "hdg_hold")
+    if scanner is not None:
+        panel.label("scan: forward DepthSensor + elevation map")
+        panel.checkbox("show scan grid (policy input)", scanner, "show_grid")
+        panel.checkbox("show depth point cloud", scanner, "show_cloud")
+        panel.slider("range noise (m)", scanner.sensor, "range_noise", 0.0, 0.15)
+    else:
+        panel.label("scan: analytic oracle (privileged)")
+    panel.slider("spawn riser band", state, "level", 0, N_LEVELS - 1, 1)
+    panel.body.add(tp.ui.Label(lambda: f"band {int(state['level'])} riser = {RISERS[int(state['level'])]:.02f} m"))
+    panel.body.add(tp.ui.Label(lambda: f"{rate['fps']:.0f} fps   |   R = reset"))
 
     def frame():
+        dt = clock.get_delta()
+        if dt > 0:
+            rate["fps"] += (1.0 / dt - rate["fps"]) * 0.05
         if canvas.is_key_down("R"):
             if not r_down[0]:
                 reset_spot(); print("[reset]")
@@ -262,7 +266,7 @@ def main():
             prev_lvl[0] = int(state["level"]); reset_spot()
         if nf[0] % 40 == 0:
             poll_reload(pol, model, dev, on_reload=reset_spot)
-        control_tick(use_keys=True); render_chase(); ui.render(draw_ui)
+        control_tick(use_keys=True); render_chase(); ui.render(rend)
 
     print(__doc__)
     canvas.animate(frame)

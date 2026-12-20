@@ -3,9 +3,9 @@
 
 #include "renderer_factory.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/objects/ParticleSprites.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <cmath>
 #include <functional>
@@ -239,14 +239,14 @@ int main() {
     };
     start(0);
 
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        if (ImGui::BeginCombo("Demos", demos[selected].name.c_str())) {
-            for (size_t i = 0; i < demos.size(); ++i) {
-                if (ImGui::Selectable(demos[i].name.c_str(), i == selected)) start(i);
-            }
-            ImGui::EndCombo();
-        }
-    }, "Make selection");
+    std::vector<std::string> names;
+    for (const auto& demo : demos) names.emplace_back(demo.name);
+
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Make selection");
+    panel.select("Demos", 0, names, {}).bind({[&] { return static_cast<int>(selected); },
+                                              [&](const int& index) { start(index); }});
+    panel.body().add<ui::RendererSettings>(*renderer);
 
 
     Clock clock;
@@ -256,6 +256,6 @@ int main() {
         emitter->update(dt * 0.5f);
         renderer->render(scene, camera);
 
-        ui.render();
+        ui.render(*renderer);
     });
 }

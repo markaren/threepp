@@ -1,6 +1,6 @@
 
-add_example(NAME "physx_demo" SOURCES main.cpp LINK_IMGUI LINK_PHYSX WEB)
-add_example(NAME "physx_softbody" SOURCES softbody.cpp LINK_IMGUI LINK_PHYSX)
+add_example(NAME "physx_demo" SOURCES main.cpp LINK_PHYSX WEB)
+add_example(NAME "physx_softbody" SOURCES softbody.cpp LINK_PHYSX)
 
 if (THREEPP_WITH_USD)
     add_example(NAME "usd_articulation" SOURCES usd_articulation.cpp LINK_PHYSX)
@@ -12,7 +12,7 @@ endif ()
 # has no CUDA backend at all (PX_SUPPORT_GPU_PHYSX is 0: macOS) this demo and
 # physx_softbody compile to a main() that says so; see THREEPP_PHYSX_GPU in
 # PhysxWorld.hpp.
-add_example(NAME "physx_granular_conveyor" SOURCES granular_conveyor.cpp LINK_IMGUI LINK_PHYSX)
+add_example(NAME "physx_granular_conveyor" SOURCES granular_conveyor.cpp LINK_PHYSX)
 
 # This demo reaches VulkanRenderer's own knobs (pin auto-exposure for a
 # repeatable capture, read per-pass frame timings for the perf table) behind

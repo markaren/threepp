@@ -38,9 +38,9 @@
 #include "renderer_factory.hpp"
 
 #include "threepp/threepp.hpp"
-#include "threepp/extras/imgui/ImguiContext.hpp"
 #include "threepp/input/KeyFromName.hpp"
 #include "threepp/loaders/RGBELoader.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <algorithm>
 #include <array>
@@ -384,10 +384,10 @@ namespace {
         controls.target.set(0, 0, 0.5f);
         controls.update();
 
-        // Keys, and the panel's hold buttons for mouse and touch.
+        // The keys held down.
         struct Held {
             bool fwd = false, back = false, left = false, right = false, sl = false, sr = false, run = false;
-        } keys, ui;
+        } keys;
         bool respawnRequested = false;
         auto setKey = [&](Key key, bool down) {
             switch (key) {
@@ -414,71 +414,54 @@ namespace {
         canvas.addKeyListener(pressAdapter);
         canvas.addKeyListener(releaseAdapter);
 
-        IOCapture capture{};
-        capture.preventMouseEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-        capture.preventScrollEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-        capture.preventKeyboardEvent = [] { return ImGui::GetIO().WantCaptureKeyboard; };
-        canvas.setIOCapture(&capture);
-
         float physicsMs = 0.f;// smoothed cost of world.step (physics + policy)
         float speed = 0.f;
         bool fallen = false;
 
-        constexpr ImGuiWindowFlags kOverlay = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                                              ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
-        ImguiFunctionalContext gui(canvas, *renderer, [&] {
-            const float s = gui.dpiScale();
-            const ImVec2 view = ImGui::GetIO().DisplaySize;
-            const float pad = 8 * s;
+        ui::Document gui(canvas);
 
-            ImGui::SetNextWindowPos({pad, pad}, ImGuiCond_Always);
-            ImGui::SetNextWindowBgAlpha(0.55f);
-            ImGui::Begin("info", nullptr, kOverlay);
-            ImGui::TextUnformatted("Spot, a learned walking policy on PhysX");
-            ImGui::TextDisabled("W/S walk  A/D sidestep  Q/E turn  Shift x2  R restart");
-            ImGui::TextDisabled("drag to look around, scroll to zoom");
-            ImGui::SetNextItemWidth(160 * s);
-            ImGui::SliderFloat("walk speed", &pilot.speed, 0.1f, Pilot::MAX_WALK, "%.2f m/s");
-            ImGui::Text("%4.2f m/s   physics + policy %.2f ms/frame", speed, physicsMs);
-            ImGui::Checkbox("Height scan (H)", &showScan);
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Restart (R)")) respawnRequested = true;
-            if (fallen) ImGui::TextColored({1.f, 0.75f, 0.4f, 1.f}, "Spot is down: press R");
-            ImGui::End();
-
-            ImGui::SetNextWindowPos({view.x - pad, view.y - pad}, ImGuiCond_Always, {1, 1});
-            ImGui::SetNextWindowBgAlpha(0.3f);
-            ImGui::Begin("drive", nullptr, kOverlay);
-            // Laid out as the keys are: Q W E above A S D.
-            const ImVec2 b{46 * s, 34 * s};
-            ImGui::Button("Left", b);
-            ui.left = ImGui::IsItemActive();
-            ImGui::SameLine();
-            ImGui::Button("Walk", b);
-            ui.fwd = ImGui::IsItemActive();
-            ImGui::SameLine();
-            ImGui::Button("Right", b);
-            ui.right = ImGui::IsItemActive();
-            ImGui::Button("<<", b);
-            ui.sl = ImGui::IsItemActive();
-            ImGui::SameLine();
-            ImGui::Button("Back", b);
-            ui.back = ImGui::IsItemActive();
-            ImGui::SameLine();
-            ImGui::Button(">>", b);
-            ui.sr = ImGui::IsItemActive();
-            ImGui::End();
-
-            ImGui::SetNextWindowPos({pad, view.y - pad}, ImGuiCond_Always, {0, 1});
-            ImGui::SetNextWindowSizeConstraints({0, 0}, {view.x * 0.6f, view.y});
-            ImGui::SetNextWindowBgAlpha(0.35f);
-            ImGui::Begin("credit", nullptr, kOverlay | ImGuiWindowFlags_NoInputs);
-            ImGui::PushTextWrapPos(view.x * 0.6f - 2 * pad);
-            ImGui::TextUnformatted("Spot model: Boston Dynamics SDK, under its own licence (see its NOTICE). "
-                                   "Ground, stone, rocks and sky: Poly Haven, CC0.");
-            ImGui::PopTextWrapPos();
-            ImGui::End();
+        auto& info = gui.add<ui::Panel>();
+        info.setStyle("left: 8px; top: 8px; width: auto; background: color-mix(in srgb, var(--surface) 55%, transparent)");
+        info.label("Spot, a learned walking policy on PhysX");
+        info.label("W/S walk  A/D sidestep  Q/E turn  Shift x2  R restart").addClass("muted");
+        info.label("drag to look around, scroll to zoom").addClass("muted");
+        info.slider("walk speed", pilot.speed, 0.1f, Pilot::MAX_WALK, 0.01f).setFormat("%.2f m/s");
+        info.body().add<ui::Label>([&] {
+            char text[96];
+            std::snprintf(text, sizeof text, "%4.2f m/s   physics + policy %.2f ms/frame", speed, physicsMs);
+            return std::string(text);
         });
+        auto& scanRow = info.body().add<ui::Element>();
+        scanRow.setStyle("display: flex; align-items: center; gap: 8px");
+        scanRow.add<ui::Checkbox>("Height scan (H)").bind(showScan);
+        scanRow.add<ui::Button>("Restart (R)", [&] { respawnRequested = true; });
+        auto& fallenNote = info.label("Spot is down: press R");
+        fallenNote.setStyle("color: #ffbf66");
+        fallenNote.setVisible(false);
+
+        // Laid out as the keys are: Q W E above A S D. Held down, a button walks as its key does.
+        auto& drive = gui.add<ui::Panel>();
+        drive.setStyle("left: auto; top: auto; right: 8px; bottom: 8px; width: auto; background: color-mix(in srgb, var(--surface) 30%, transparent)");
+        auto& pad = drive.body().add<ui::Element>();
+        pad.setStyle("display: grid; grid-template-columns: repeat(3, 46px); gap: 4px");
+        const auto holdButton = [&](const char* name) -> const ui::Element& {
+            auto& button = pad.add<ui::Button>(name);
+            button.setStyle("height: 34px; padding: 0");
+            return button;
+        };
+        const ui::Element& turnLeftButton = holdButton("Left");
+        const ui::Element& walkButton = holdButton("Walk");
+        const ui::Element& turnRightButton = holdButton("Right");
+        const ui::Element& stepLeftButton = holdButton("<<");
+        const ui::Element& backButton = holdButton("Back");
+        const ui::Element& stepRightButton = holdButton(">>");
+        const auto pressed = [](const ui::Element& button) { return button.is(ui::Element::Active); };
+
+        auto& credit = gui.add<ui::Panel>();
+        credit.setStyle("left: 8px; top: auto; bottom: 8px; width: auto; max-width: 60%; pointer-events: none; "
+                        "background: color-mix(in srgb, var(--surface) 35%, transparent)");
+        credit.label("Spot model: Boston Dynamics SDK, under its own licence (see its NOTICE). "
+                     "Ground, stone, rocks and sky: Poly Haven, CC0.");
 
         canvas.onWindowResize([&](WindowSize size) {
             camera->aspect = size.aspect();
@@ -520,12 +503,12 @@ namespace {
                 respawn();
                 downFor = 0.f;
             }
-            pilot.forward = keys.fwd || ui.fwd;
-            pilot.back = keys.back || ui.back;
-            pilot.turnLeft = keys.left || ui.left;
-            pilot.turnRight = keys.right || ui.right;
-            pilot.stepLeft = keys.sl || ui.sl;
-            pilot.stepRight = keys.sr || ui.sr;
+            pilot.forward = keys.fwd || pressed(walkButton);
+            pilot.back = keys.back || pressed(backButton);
+            pilot.turnLeft = keys.left || pressed(turnLeftButton);
+            pilot.turnRight = keys.right || pressed(turnRightButton);
+            pilot.stepLeft = keys.sl || pressed(stepLeftButton);
+            pilot.stepRight = keys.sr || pressed(stepRightButton);
             pilot.run = keys.run;
 
             const auto t0 = std::chrono::steady_clock::now();
@@ -599,7 +582,8 @@ namespace {
                 std::cout << "[spot] sun aligned to the sky: (" << d.x << ", " << d.y << ", " << d.z << "), disc energy ("
                           << e.x << ", " << e.y << ", " << e.z << ")\n";
             }
-            gui.render();
+            fallenNote.setVisible(fallen);
+            gui.render(*renderer);
 
             if (shot.active()) {
                 if (simTime >= nextLog) {// the command sent, and what the body does with it

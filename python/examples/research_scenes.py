@@ -8,9 +8,8 @@
     python research_scenes.py --fetch kitchen crown    # just fill the cache
     python research_scenes.py --gl                     # GLRenderer instead of Vulkan
 
-Scenes are picked in an ImGui panel. A threepp build without ImGui (tp.HAS_IMGUI
-False) opens the first scene and steps through the rest with LEFT / RIGHT; V
-switches core / extended and C returns to the file's camera.
+Scenes are picked in a panel, or stepped through with LEFT / RIGHT; V switches
+core / extended and C returns to the file's camera.
 
 The scenes are Erfan Momeni's glTF 2.0 conversions of the classic PBRT research
 scenes (https://github.com/ErfanMo77/gltf-research-scenes). Every release of
@@ -599,6 +598,10 @@ class Viewer:
         self.pick = 0               # panel state
         self.variant = 0
         self.exposure = 1.0
+        self.fps = 0.0
+        self.last_frame = time.perf_counter()
+        if ui is not None:
+            self.build_panel()
 
     # --- loading ---------------------------------------------------------------
 
@@ -716,8 +719,8 @@ class Viewer:
             self.controls.update()
 
     def on_key(self, key, mods=0):
-        """Keys for a build without ImGui: LEFT / RIGHT step through the scenes,
-        V switches core / extended, C goes back to the file's camera."""
+        """LEFT / RIGHT step through the scenes, V switches core / extended, C goes
+        back to the file's camera."""
         if key in ("LEFT", "RIGHT"):
             if self.fetching:
                 print(f"[research-scenes] still downloading {self.fetching}")
@@ -737,54 +740,82 @@ class Viewer:
     # --- per frame -------------------------------------------------------------
 
     def frame(self):
+        now = time.perf_counter()
+        if now > self.last_frame:
+            self.fps += (1.0 / (now - self.last_frame) - self.fps) * 0.05
+        self.last_frame = now
         self.pump()
         if self.controls:
-            self.controls.enabled = not (self.ui and self.ui.want_capture_mouse)
             self.controls.update()
         self.renderer.render(self.scene, self.camera)
         if self.ui:
-            self.ui.render(self.draw_ui)
+            self.sync_panel()
+            self.ui.render(self.renderer)
 
-    def draw_ui(self):
-        im = self.tp.imgui
-        rs = self.rs
-        im.set_next_window_pos(10, 10)
-        im.set_next_window_size(360, 0, True)    # height 0 + always: fit the content every frame
-        im.begin(f"Research scenes {rs.release['tag']}")
+    # --- the panel -------------------------------------------------------------
+
+    def build_panel(self):
+        """Made once; sync_panel() keeps what it lists and shows up to date every frame."""
+        tp, rs, w = self.tp, self.rs, {}
+        panel = self.ui.add(tp.ui.Panel(f"Research scenes {rs.release['tag']}"))
+        panel.set_style("left: 10px; top: 10px; width: 360px")
+
+        def picked(index):
+            s = self.scenes[index]
+            self.variant = list(s.variants).index(s.default_variant)
+
+        def open_picked():
+            s = self.scenes[self.pick]
+            self.request(s.id, list(s.variants)[self.variant])
+
+        def set_exposure(v):
+            self.renderer.tone_mapping_exposure = v
+
+        w["scene"] = panel.select("scene", self, "pick", [s.id for s in self.scenes], on_change=picked)
+        w["variant"] = panel.select("variant", self, "variant", list(self.scenes[self.pick].variants))
+        w["downloading"] = panel.body.add(tp.ui.Label(""))
+        w["amount"] = panel.body.add(tp.ui.Label(""))
+        w["on screen"] = panel.label("on screen")
+        w["open"] = panel.button("open", open_picked)
+        w["error"] = panel.body.add(tp.ui.Label(lambda: (self.error or "")[:120]))
+        panel.separator()
+        panel.slider("exposure", self, "exposure", 0.05, 8.0, on_change=set_exposure)
+        w["camera"] = panel.button("reference camera", self.reset_camera)
+        w["loaded"] = panel.body.add(tp.ui.Label(lambda: f"{self.loaded[0]} / {self.loaded[1]}" if self.loaded else ""))
+        w["environment"] = panel.body.add(tp.ui.Label(lambda: f"environment {self.env_name}"))
+        w["mirrored"] = panel.label("mirrored file camera: L/R flipped vs ref")
+        panel.label("* = cached")
+        panel.body.add(tp.ui.Label(lambda: f"{self.fps:.0f} fps"))
+        self.widgets = w
+
+    def sync_panel(self):
+        rs, w = self.rs, self.widgets
         labels = [f"{s.id}{'  *' if rs.is_cached(s.id) else ''}" for s in self.scenes]
-        changed, self.pick = im.combo("scene", self.pick, labels)
+        if w["scene"].options != labels:
+            w["scene"].options = labels
         s = self.scenes[self.pick]
         variants = list(s.variants)
-        if changed:
-            self.variant = variants.index(s.default_variant)
+        if w["variant"].options != variants:
+            w["variant"].options = variants
         self.variant = min(self.variant, len(variants) - 1)
-        _, self.variant = im.combo("variant", self.variant, variants)
         variant = variants[self.variant]
-        if self.fetching:
+        fetching = self.fetching
+        shown = not fetching and self.loaded == (s.id, variant)
+        w["downloading"].visible = w["amount"].visible = bool(fetching)
+        if fetching:
             name, done, total = self.progress
-            im.text(f"downloading {name or self.fetching}")
-            im.text(f"  {mb(done)} / {mb(total)}")
-        elif self.loaded == (s.id, variant):
-            im.text("on screen")
-        elif im.button("open" if rs.is_cached(s.id, variant) else f"download {mb(rs.size(s.id, variant))} and open"):
-            self.request(s.id, variant)
-        if self.error:
-            im.text(self.error[:120])
-        im.separator()
-        changed, self.exposure = im.slider_float("exposure", self.exposure, 0.05, 8.0)
-        if changed:
-            self.renderer.tone_mapping_exposure = self.exposure
-        if self.home and im.button("reference camera"):
-            self.reset_camera()
-        if self.loaded:
-            im.text(f"{self.loaded[0]} / {self.loaded[1]}")
-            if self.env_name:
-                im.text(f"environment {self.env_name}")
-            if self.home[0] and self.home[0]["mirrored"]:
-                im.text("mirrored file camera: L/R flipped vs ref")
-        im.text("* = cached")
-        im.text(f"{im.get_framerate():.0f} fps")
-        im.end()
+            w["downloading"].text = f"downloading {name or fetching}"
+            w["amount"].text = f"  {mb(done)} / {mb(total)}"
+        w["on screen"].visible = shown
+        w["open"].visible = not fetching and not shown
+        if w["open"].visible:
+            w["open"].text = ("open" if rs.is_cached(s.id, variant)
+                              else f"download {mb(rs.size(s.id, variant))} and open")
+        w["error"].visible = bool(self.error)
+        w["camera"].visible = bool(self.home)
+        w["loaded"].visible = bool(self.loaded)
+        w["environment"].visible = bool(self.loaded and self.env_name)
+        w["mirrored"].visible = bool(self.loaded and self.home[0] and self.home[0]["mirrored"])
 
 
 def run_viewer(rs, args):
@@ -818,19 +849,14 @@ def run_viewer(rs, args):
 
     canvas = tp.Canvas("threepp - research scenes", width=1280, height=800, vsync=False)
     renderer = tp.VulkanRenderer(canvas) if vulkan else tp.GLRenderer(canvas)
-    ui = tp.ImguiContext(canvas, renderer) if tp.HAS_IMGUI else None   # after the renderer
+    ui = tp.ui.Document(canvas)        # after the renderer
     v = Viewer(tp, rs, canvas, renderer, vulkan, ui=ui)
     canvas.on_window_resize(resize_handler(v.camera, renderer))
     v.pick = ids.index(first)
     s = rs.scene(first)
     v.variant = list(s.variants).index(args.variant or s.default_variant)
-    if ui is None:
-        # Without the panel the keys pick scenes, so open one to start from.
-        print("[research-scenes] this threepp build has no ImGui: LEFT / RIGHT = previous / next scene, "
-              "V = core / extended, C = the file's camera")
-        canvas.on_key_pressed(v.on_key)
-        v.request(first, args.variant)
-    elif args.scene:
+    canvas.on_key_pressed(v.on_key)
+    if args.scene:
         v.request(first, args.variant)
     canvas.animate(v.frame)
 

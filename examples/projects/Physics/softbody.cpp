@@ -13,9 +13,9 @@
 
 #include "threepp/threepp.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/extras/physx/PhysxDebugRenderer.hpp"
 #include "threepp/extras/physx/PhysxWorld.hpp"
+#include "threepp/ui/ui.hpp"
 
 #ifdef THREEPP_PHYSX_CUDA_VK_INTEROP
 #include "threepp/renderers/VulkanRenderer.hpp"
@@ -165,21 +165,21 @@ int main() {
 
     bool spawnPending = false;
     KeyAdapter spaceKey(KeyAdapter::KEY_PRESSED, [&](KeyEvent evt) {
-        if (ImGui::GetIO().WantCaptureKeyboard) return;
         if (evt.key == Key::SPACE) spawnPending = true;
     });
     canvas.addKeyListener(spaceKey);
 
     bool showDebug = false;
 
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        ImGui::Text("Press SPACE to drop a soft body");
-        ImGui::Separator();
-        if (ImGui::Checkbox("Show PhysX debug", &showDebug)) {
-            debugRenderer.visible = showDebug;
-            if (showDebug) debugRenderer.enableDefaults();
-        }
-    }, "Soft Body Demo");
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Soft Body Demo");
+    panel.label("Press SPACE to drop a soft body");
+    panel.separator();
+    panel.checkbox("Show PhysX debug", showDebug).onChange([&](bool on) {
+        debugRenderer.visible = on;
+        if (on) debugRenderer.enableDefaults();
+    });
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();
@@ -216,7 +216,7 @@ int main() {
 
         renderer->clear();
         renderer->render(*scene, *camera);
-        ui.render();
+        ui.render(*renderer);
 
 #ifdef THREEPP_PHYSX_CUDA_VK_INTEROP
         // Zero-copy registration — polled because the renderer only builds a

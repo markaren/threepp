@@ -12,9 +12,9 @@
 
 #include "threepp/threepp.hpp"
 
-#include "threepp/extras/imgui/ImguiContext.hpp"
 #include "threepp/extras/physx/PhysxVehicle.hpp"
 #include "threepp/extras/physx/PhysxWorld.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include "EvoqueRig.hpp"
 
@@ -22,6 +22,8 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <string>
 #include <vector>
 
 using namespace threepp;
@@ -271,63 +273,52 @@ int main() {
     canvas.addKeyListener(pressAdapter);
     canvas.addKeyListener(releaseAdapter);
 
-    IOCapture capture{};
-    capture.preventMouseEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-    capture.preventKeyboardEvent = [] { return ImGui::GetIO().WantCaptureKeyboard; };
-    canvas.setIOCapture(&capture);
-
     float steerCmd = 0.f;
     bool braking = false;
     float physicsMs = 0.f;// smoothed cost of world.step + the rig update
 
-    constexpr ImGuiWindowFlags kOverlay = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings;
-    ImguiFunctionalContext ui(canvas, *renderer, [&] {
-        const float s = ui.dpiScale();
-        const ImVec2 view = ImGui::GetIO().DisplaySize;
-        const float pad = 6 * s;
+    ui::Document ui(canvas);
 
-        ImGui::SetNextWindowPos({pad, pad}, ImGuiCond_Always);
-        ImGui::SetNextWindowBgAlpha(0.6f);
-        ImGui::Begin("info", nullptr, kOverlay);
-        ImGui::TextUnformatted("PhysX Vehicle2");
-        ImGui::TextDisabled("W/S drive, A/D steer, SPACE brake");
-        ImGui::Text("%5.1f km/h%s", std::abs(vehicle.forwardSpeed()) * 3.6f,
-                    vehicle.gear() == PhysxVehicle::Gear::Reverse ? "  reverse" : "");
-        ImGui::Text("physics %.2f ms/frame", physicsMs);
-        if (ImGui::SmallButton("Back to start (R)")) respawnRequested = true;
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Reset course")) resetCourseRequested = true;
-        ImGui::End();
-
-        // Hold buttons for mouse and touch: active while pressed.
-        ImGui::SetNextWindowPos({view.x - pad, view.y - pad}, ImGuiCond_Always, {1, 1});
-        ImGui::SetNextWindowBgAlpha(0.3f);
-        ImGui::Begin("pedals", nullptr, kOverlay);
-        const ImVec2 b{44 * s, 30 * s};
-        ImGui::Dummy({b.x, b.y});
-        ImGui::SameLine();
-        ImGui::Button("Gas", b);
-        uiForward = ImGui::IsItemActive();
-        ImGui::Button("<", b);
-        uiLeft = ImGui::IsItemActive();
-        ImGui::SameLine();
-        ImGui::Button("Brake", b);
-        uiBack = ImGui::IsItemActive();
-        ImGui::SameLine();
-        ImGui::Button(">", b);
-        uiRight = ImGui::IsItemActive();
-        ImGui::End();
-
-        ImGui::SetNextWindowPos({pad, view.y - pad}, ImGuiCond_Always, {0, 1});
-        ImGui::SetNextWindowSizeConstraints({0, 0}, {view.x * 0.55f, view.y});
-        ImGui::SetNextWindowBgAlpha(0.f);
-        ImGui::Begin("credit", nullptr, kOverlay | ImGuiWindowFlags_NoInputs);
-        ImGui::PushTextWrapPos(view.x * 0.55f - 2 * pad);
-        ImGui::TextDisabled("%s", evoque::kCredit);
-        ImGui::PopTextWrapPos();
-        ImGui::End();
+    auto& info = ui.add<ui::Panel>();
+    info.setStyle("left: 6px; top: 6px; width: auto; background: color-mix(in srgb, var(--surface) 60%, transparent)");
+    info.label("PhysX Vehicle2");
+    info.label("W/S drive, A/D steer, SPACE brake").addClass("muted");
+    info.body().add<ui::Label>([&] {
+        char text[48];
+        std::snprintf(text, sizeof text, "%5.1f km/h%s", std::abs(vehicle.forwardSpeed()) * 3.6f,
+                      vehicle.gear() == PhysxVehicle::Gear::Reverse ? "  reverse" : "");
+        return std::string(text);
     });
+    info.body().add<ui::Label>([&] {
+        char text[48];
+        std::snprintf(text, sizeof text, "physics %.2f ms/frame", physicsMs);
+        return std::string(text);
+    });
+    auto& buttons = info.body().add<ui::Element>();
+    buttons.setStyle("display: flex; gap: 8px");
+    buttons.add<ui::Button>("Back to start (R)", [&] { respawnRequested = true; });
+    buttons.add<ui::Button>("Reset course", [&] { resetCourseRequested = true; });
+
+    // Hold buttons for mouse and touch: active while pressed.
+    auto& pedals = ui.add<ui::Panel>();
+    pedals.setStyle("left: auto; top: auto; right: 6px; bottom: 6px; width: auto; background: color-mix(in srgb, var(--surface) 30%, transparent)");
+    auto& pad = pedals.body().add<ui::Element>();
+    pad.setStyle("display: grid; grid-template-columns: repeat(3, 44px); gap: 4px");
+    const auto holdButton = [&](const char* name) -> const ui::Element& {
+        auto& button = pad.add<ui::Button>(name);
+        button.setStyle("height: 30px; padding: 0");
+        return button;
+    };
+    pad.add<ui::Element>();
+    const ui::Element& gasButton = holdButton("Gas");
+    pad.add<ui::Element>();
+    const ui::Element& leftButton = holdButton("<");
+    const ui::Element& brakeButton = holdButton("Brake");
+    const ui::Element& rightButton = holdButton(">");
+
+    auto& credit = ui.add<ui::Label>(std::string(evoque::kCredit));
+    credit.addClass("muted");
+    credit.setStyle("position: absolute; left: 6px; bottom: 6px; max-width: 55%; pointer-events: none");
 
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();
@@ -352,6 +343,10 @@ int main() {
             course.reset();
         }
 
+        uiForward = gasButton.is(ui::Element::Active);
+        uiBack = brakeButton.is(ui::Element::Active);
+        uiLeft = leftButton.is(ui::Element::Active);
+        uiRight = rightButton.is(ui::Element::Active);
         const bool forward = keyForward || uiForward;
         const bool back = keyBack || uiBack;
         const float speed = vehicle.forwardSpeed();
@@ -407,6 +402,6 @@ int main() {
         sun->position.copy(carPos).add(sunOffset);
 
         renderer->render(*scene, *camera);
-        ui.render();
+        ui.render(*renderer);
     });
 }

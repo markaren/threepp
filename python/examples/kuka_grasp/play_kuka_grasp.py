@@ -287,19 +287,16 @@ def main():
         camera.update_projection_matrix()
         renderer.set_size(w, h)
     canvas.on_window_resize(on_resize)
-    ui = tp.ImguiContext(canvas, renderer) if tp.HAS_IMGUI else None
     clock = tp.Clock()
 
-    def draw_ui():
-        tp.imgui.set_next_window_pos(12, 12)
-        tp.imgui.set_next_window_size(380, 0)
-        tp.imgui.begin("KUKA friction grasp")
-        tp.imgui.text(f"policy: {os.path.basename(args.policy)} ({meta.get('sampler', '?')})")
-        tp.imgui.text("success: cube 0.12 m up, between the fingers, for 0.5 s")
-        for i, f in enumerate(families):
-            tp.imgui.text(f"{FAMILIES[f]:>13}: {env.successes[i]} of {env.episodes[i]} episodes")
-        tp.imgui.text("R = new cells    Esc = quit")
-        tp.imgui.end()
+    ui = tp.ui.Document(canvas)
+    panel = ui.add(tp.ui.Panel("KUKA friction grasp"))
+    panel.set_style("left: 12px; top: 12px; width: 380px")
+    panel.label(f"policy: {os.path.basename(args.policy)} ({meta.get('sampler', '?')})")
+    panel.label("success: cube 0.12 m up, between the fingers, for 0.5 s")
+    for i, f in enumerate(families):
+        panel.value(FAMILIES[f], lambda i=i: f"{env.successes[i]} of {env.episodes[i]} episodes")
+    panel.label("R = new cells    Esc = quit")
 
     def animate():
         if canvas.is_key_down("ESCAPE") or (args.seconds and st["t"] > args.seconds):
@@ -320,12 +317,9 @@ def main():
             control_step()
             n += 1
         sync_meshes(env)
-        if ui:
-            controls.enabled = not ui.want_capture_mouse
         controls.update()
         renderer.render(scene, camera)
-        if ui:
-            ui.render(draw_ui)
+        ui.render(renderer)
 
     print(__doc__)
     canvas.animate(animate)

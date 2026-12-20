@@ -1,11 +1,11 @@
 
 #include "renderer_factory.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/helpers/AxesHelper.hpp"
 #include "threepp/helpers/DepthSensor.hpp"
 #include "threepp/objects/Points.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <cmath>
 #include <cstdlib>
@@ -114,12 +114,13 @@ int main() {
 
     bool sensorOnly = false;
     bool withColors = false;
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        ImGui::SliderFloat("Range noise", &lidar.rangeNoise.stddev, 0.f, 0.1f);
-        ImGui::Checkbox("Show sensor helper", &helper->visible);
-        ImGui::Checkbox("Sample colors", &withColors);
-        ImGui::Checkbox("Show sensor data only", &sensorOnly);
-    }, "Settings");
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Settings");
+    panel.slider("Range noise", lidar.rangeNoise.stddev, 0.f, 0.1f);
+    panel.body().add<ui::Checkbox>("Show sensor helper").bind(helper->visible);
+    panel.body().add<ui::Checkbox>("Sample colors").bind(withColors);
+    panel.body().add<ui::Checkbox>("Show sensor data only").bind(sensorOnly);
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();
@@ -164,6 +165,6 @@ int main() {
         }
 
         renderer->render(*scene, *camera);
-        ui.render();
+        ui.render(*renderer);
     });
 }

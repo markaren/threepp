@@ -1075,30 +1075,31 @@ else:
     controls.enable_damping = True
     controls.target.set(0.0, 0.055, 0.0)
     canvas.on_window_resize(resize_handler(camera, renderer))
-    ui = tp.ImguiContext(canvas, renderer) if tp.HAS_IMGUI else None
-    state = {"speed": 1.0, "tris": 0}
+    ui = tp.ui.Document(canvas)
+    state = {"speed": 1.0, "tris": 0, "fps": 0.0, "last": time.perf_counter()}
 
-    def draw_hud():
-        tp.imgui.set_next_window_pos(10, 10)
-        tp.imgui.set_next_window_size(320, 0)
-        tp.imgui.begin("Warp water balloon")
-        tp.imgui.text(f"{N:,} water particles   {state['tris']:,} tris")
-        tp.imgui.text(f"rubber {n_faces - faces_dead:,}/{n_faces:,} faces")
-        tp.imgui.text(f"sim t {sim_t:7.3f} s   playback {state['speed']:.2f}x")
-        tp.imgui.text(f"{tp.imgui.get_framerate():6.1f} fps")
-        tp.imgui.separator()
-        tp.imgui.text("drag = orbit, scroll = zoom")
-        tp.imgui.end()
+    def tick():
+        now = time.perf_counter()
+        if now > state["last"]:
+            state["fps"] += (1.0 / (now - state["last"]) - state["fps"]) * 0.05
+        state["last"] = now
+
+    hud = ui.add(tp.ui.Panel("Warp water balloon"))
+    hud.set_style("left: 10px; top: 10px; width: 320px")
+    hud.body.add(tp.ui.Label(lambda: f"{N:,} water particles   {state['tris']:,} tris"))
+    hud.body.add(tp.ui.Label(lambda: f"rubber {n_faces - faces_dead:,}/{n_faces:,} faces"))
+    hud.body.add(tp.ui.Label(lambda: f"sim t {sim_t:7.3f} s   playback {state['speed']:.2f}x"))
+    hud.body.add(tp.ui.Label(lambda: f"{state['fps']:6.1f} fps"))
+    hud.separator()
+    hud.label("drag = orbit, scroll = zoom")
 
     def animate():
-        if ui is not None:
-            controls.enabled = not ui.want_capture_mouse
+        tick()
         state["speed"] = advance_frame()
         state["tris"] = refresh_geometry()
         controls.update()
         renderer.render(scene, camera)
-        if ui is not None:
-            ui.render(draw_hud)
+        ui.render(renderer)
 
     if FRAMES:
         t0 = time.perf_counter()
@@ -1118,8 +1119,8 @@ else:
             controls.update()
             renderer.render(scene, camera)
             d = time.perf_counter()
-            if ui is not None:
-                ui.render(draw_hud)
+            tick()
+            ui.render(renderer)
             acc["sim"] += b - a
             acc["geo"] += c - b
             acc["render"] += d - c

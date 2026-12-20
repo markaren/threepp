@@ -1,13 +1,13 @@
 // URDF loader demo — loads a robot description and drives its joints from an
-// ImGui panel. Defaults to the bundled KUKA iiwa; pass any .urdf as the first
+// on-screen panel. Defaults to the bundled KUKA iiwa; pass any .urdf as the first
 // argument. The data pack bundles two more to try: urdf/crane3r.urdf (OBJ
 // visual meshes) and urdf/model.urdf (primitives only).
 
 #include "renderer_factory.hpp"
 
-#include <threepp/extras/imgui/RendererSettings.hpp>
 #include <threepp/loaders/URDFLoader.hpp>
 #include <threepp/threepp.hpp>
+#include <threepp/ui/ui.hpp>
 
 #include <cmath>
 
@@ -67,24 +67,25 @@ int main(int argc, char** argv) {
         labels.emplace_back("j" + std::to_string(i + 1));
     }
 
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        ImGui::Checkbox("Animate", &animate);
-        if (ImGui::Checkbox("Show Colliders", &showColliders)) {
-            robot->showColliders(showColliders);
-        }
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Settings");
+    panel.checkbox("Animate", animate);
+    panel.checkbox("Show Colliders", showColliders).onChange([&](bool show) {
+        robot->showColliders(show);
+    });
 
-        for (auto i = 0; i < robot->numDOF(); i++) {
-            const auto type = info[i].type;
-            const auto minmax = robot->getJointRange(i, true);
-            const bool isRevolute = type == Robot::JointType::Revolute;
-            const float min = minmax.min > (isRevolute ? -360.f : -1.f) ? minmax.min : (isRevolute ? -360.f : -1.f);
-            const float max = minmax.max < (isRevolute ? 360.f : 1.f) ? minmax.max : (isRevolute ? 360.f : 1.f);
-            if (ImGui::SliderFloat(labels[i].c_str(), &jointValues[i], min, max)) {
-                robot->setJointValue(i, jointValues[i], isRevolute);
-                animate = false;
-            }
-        }
-    }, "Settings");
+    for (auto i = 0; i < robot->numDOF(); i++) {
+        const auto type = info[i].type;
+        const auto minmax = robot->getJointRange(i, true);
+        const bool isRevolute = type == Robot::JointType::Revolute;
+        const float min = minmax.min > (isRevolute ? -360.f : -1.f) ? minmax.min : (isRevolute ? -360.f : -1.f);
+        const float max = minmax.max < (isRevolute ? 360.f : 1.f) ? minmax.max : (isRevolute ? 360.f : 1.f);
+        panel.slider(labels[i], jointValues[i], min, max).onChange([&, i, isRevolute](float value) {
+            robot->setJointValue(i, value, isRevolute);
+            animate = false;
+        });
+    }
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();
@@ -107,6 +108,6 @@ int main(int argc, char** argv) {
         axis->quaternion.setFromRotationMatrix(m);
 
         renderer->render(*scene, *camera);
-        ui.render();
+        ui.render(*renderer);
     });
 }

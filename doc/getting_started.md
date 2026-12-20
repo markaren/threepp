@@ -890,8 +890,10 @@ samples in memory (`AudioBuffer`), and `AcousticScene` for ray-traced occlusion 
 **Tooling**
 - `ui/ui.hpp`: the native user interface, from a panel of sliders to a whole application's screen,
   styled with CSS. [ui.md](ui.md) is the guide.
+- `ui/RendererSettings.hpp` — the frame time and every setting of the renderer, OpenGL or Vulkan,
+  in a folding section to put in a panel. The examples use it.
 - `extras/imgui/ImguiContext` — a few lines to get a Dear ImGui overlay on either backend, plus
-  a prebuilt `RendererSettings` panel.
+  the same settings as an ImGui panel. Dear ImGui is not shipped for this: bring your own.
 - **Serialization** — `loaders/ObjectLoader.hpp` and `ObjectExporter.hpp` read and write three.js
   Object JSON and the single-file `.tpz` archive. The scene editor and the headless player
   ([editor.md](editor.md), [player.md](player.md)) build on them.

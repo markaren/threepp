@@ -17,21 +17,32 @@
 // a frame of zero events — handy for spotting whether the detection
 // pipeline is alive.
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/lights/AmbientLight.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/textures/DataTexture.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <memory>
+#include <string>
 
 using namespace threepp;
 
 namespace {
+
+    template<class... Args>
+    std::string format(const char* fmt, Args... args) {
+        char buf[256];
+        std::snprintf(buf, sizeof(buf), fmt, args...);
+        return buf;
+    }
 
     struct Pendulum {
         std::shared_ptr<Object3D> pivot;    // attached to the scene; rotates
@@ -242,63 +253,61 @@ int main() {
     });
 
     float smoothedFps = 0.f;
-    // App-specific sensor widgets ride in the extra lambda; the generic
-    // renderer settings (tone map, timings, ...) come from the shared panel.
-    RendererSettingsUi ui(canvas, renderer, [&] {
-        ImGui::TextWrapped(
-                "Three pendulums swing in front of a striped wall. "
+    // App-specific sensor widgets come first; the generic renderer
+    // settings (tone map, timings, ...) come from the shared panel below.
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Vulkan Deferred - event camera (DVS)");
+    panel.label("Three pendulums swing in front of a striped wall. "
                 "A GPU compute pass detects per-pixel log-intensity "
                 "changes against a persistent reference; events fire "
                 "where |Δlog I| exceeds the threshold.");
-        ImGui::Separator();
-        ImGui::Checkbox("Animate pendulums", &animatePendulums);
+    panel.separator();
+    panel.checkbox("Animate pendulums", animatePendulums);
 
-        // What the detector looks at: the deterministic G-buffer Lambert
-        // proxy (noise- and jitter-free; silhouettes + diffuse texture
-        // fire) or the presented frame (everything the picture shows fires,
-        // incl. the striped wall's shading and any specular; inherits the
-        // picture's temporal residue). Switching re-latches the reference,
-        // so no burst. Events-only mode forces the proxy.
-        if (ImGui::Combo("Source", &evSource, "Shaded G-buffer proxy\0Final frame\0")) {
-            renderer.setEventCameraSource(evSource == 1
-                                                  ? VulkanRenderer::EventCameraSource::Final
-                                                  : VulkanRenderer::EventCameraSource::Shaded);
-        }
+    // What the detector looks at: the deterministic G-buffer Lambert
+    // proxy (noise- and jitter-free; silhouettes + diffuse texture
+    // fire) or the presented frame (everything the picture shows fires,
+    // incl. the striped wall's shading and any specular; inherits the
+    // picture's temporal residue). Switching re-latches the reference,
+    // so no burst. Events-only mode forces the proxy.
+    panel.select("Source", evSource, {"Shaded G-buffer proxy", "Final frame"}).onChange([&](int) {
+        renderer.setEventCameraSource(evSource == 1
+                                              ? VulkanRenderer::EventCameraSource::Final
+                                              : VulkanRenderer::EventCameraSource::Shaded);
+    });
 
-        // Events-only mode: when on, the renderer skips shading/denoise/TAA
-        // entirely — only the raster gbuf prepass + event_shade +
-        // event_detect run. The pendulums no longer appear in the
-        // swapchain (just a black clear), but the event camera readout
-        // covers the full window so the sensor is still observable.
-        if (ImGui::Checkbox("Events-only render (~500 Hz path)", &eventsOnly)) {
-            renderer.setEventsOnlyMode(eventsOnly);
-            applySpriteLayout(eventsOnly, canvas.size());
-        }
-        ImGui::SameLine();
-        ImGui::TextDisabled("(?)");
-        if (ImGui::IsItemHovered()) {
-            ImGui::BeginTooltip();
-            ImGui::TextWrapped("Skips deferred shading entirely. The accumulator "
-                               "fills the window; the rendered scene is not "
-                               "drawn. Use to maximise the event rate.");
-            ImGui::EndTooltip();
-        }
-        bool changed = false;
-        changed |= ImGui::SliderFloat("Contrast threshold (log)", &evParams.threshold,
-                                      0.05f, 0.6f, "%.3f");
-        changed |= ImGui::SliderFloat("Viz decay / frame", &evParams.decay,
-                                      0.f, 0.995f, "%.3f");
-        int maxEv = static_cast<int>(evParams.maxEventsPerPixel);
-        if (ImGui::SliderInt("Max events / pixel / frame", &maxEv, 1, 20)) {
-            evParams.maxEventsPerPixel = static_cast<uint32_t>(std::max(1, maxEv));
-            changed = true;
-        }
-        if (changed) renderer.setEventCameraParams(evParams);
-        ImGui::Separator();
-        ImGui::Text("Readback cost:  %.2f ms", static_cast<double>(lastCaptureMs));
-        ImGui::Text("Sensor res:     %u × %u",
-                    static_cast<unsigned>(eventVizTex->image().width()),
-                    static_cast<unsigned>(eventVizTex->image().height()));
+    // Events-only mode: when on, the renderer skips shading/denoise/TAA
+    // entirely — only the raster gbuf prepass + event_shade +
+    // event_detect run. The pendulums no longer appear in the
+    // swapchain (just a black clear), but the event camera readout
+    // covers the full window so the sensor is still observable.
+    auto eventsOnlyBox = std::make_shared<ui::Checkbox>("", eventsOnly);
+    eventsOnlyBox->bind(eventsOnly);
+    eventsOnlyBox->onChange([&](bool) {
+        renderer.setEventsOnlyMode(eventsOnly);
+        applySpriteLayout(eventsOnly, canvas.size());
+    });
+    panel.row("Events-only render (~500 Hz path)", eventsOnlyBox)
+            .setTooltip("Skips deferred shading entirely. The accumulator "
+                        "fills the window; the rendered scene is not "
+                        "drawn. Use to maximise the event rate.");
+    auto& params = panel.body().add<ui::Fields>("div");
+    params.setStyle("gap: 6px");
+    params.onChange([&] { renderer.setEventCameraParams(evParams); });
+    params.slider("Contrast threshold (log)", evParams.threshold, 0.05f, 0.6f);
+    params.slider("Viz decay / frame", evParams.decay, 0.f, 0.995f);
+    params.slider("Max events / pixel / frame",
+                  ui::Binding<float>{[&] { return static_cast<float>(evParams.maxEventsPerPixel); },
+                                     [&](const float& v) { evParams.maxEventsPerPixel = static_cast<uint32_t>(std::max(1L, std::lround(v))); }},
+                  1, 20, 1);
+    panel.separator();
+    panel.value("Readback cost", [&] { return format("%.2f ms", static_cast<double>(lastCaptureMs)); });
+    panel.value("Sensor res", [&] {
+        return format("%u × %u",
+                      static_cast<unsigned>(eventVizTex->image().width()),
+                      static_cast<unsigned>(eventVizTex->image().height()));
+    });
+    panel.value("Events / frame", [&] {
         // Sparse event stream stats. Counts of bright vs dark events
         // computed by walking the host buffer — costs ~10 µs for typical
         // counts so safe to do inline; switch to a GPU-side polarity
@@ -308,19 +317,19 @@ int main() {
             if (events[i].polarity > 0) ++nPos;
             else                        ++nNeg;
         }
-        ImGui::Text("Events / frame: %zu  (+%zu / -%zu)",
-                    lastEventCount, nPos, nNeg);
-        ImGui::Text("Event rate:     %.1f kHz",
-                    static_cast<double>(lastEventCount) *
-                            static_cast<double>(smoothedFps) / 1000.0);
-        if (lastOverflowed) {
-            ImGui::TextColored(ImVec4(1.f, 0.4f, 0.4f, 1.f),
-                               "OVERFLOW — events dropped this frame");
-        }
-        ImGui::TextWrapped("Detection runs on GPU; only the visualisation "
-                           "memcpy is host-side. 2-frame display latency "
-                           "due to the readback ring.");
-    }, "Vulkan Deferred - event camera (DVS)");
+        return format("%zu  (+%zu / -%zu)", lastEventCount, nPos, nNeg);
+    });
+    panel.value("Event rate", [&] {
+        return format("%.1f kHz", static_cast<double>(lastEventCount) *
+                                          static_cast<double>(smoothedFps) / 1000.0);
+    });
+    auto& overflow = panel.label("OVERFLOW — events dropped this frame");
+    overflow.setStyle("color: #ff6666");
+    overflow.setVisible(false);
+    panel.label("Detection runs on GPU; only the visualisation "
+                "memcpy is host-side. 2-frame display latency "
+                "due to the readback ring.");
+    panel.body().add<ui::RendererSettings>(renderer);
 
     Clock clock;
     auto frameTp = std::chrono::steady_clock::now();
@@ -382,6 +391,7 @@ int main() {
                                                 : 0.9f * smoothedFps + 0.1f * inst;
         }
 
-        ui.render();
+        overflow.setVisible(lastOverflowed);
+        ui.render(renderer);
     });
 }

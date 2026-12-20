@@ -430,31 +430,27 @@ controls = tp.OrbitControls(camera, canvas)
 controls.target = tp.Vector3(TARGET.x, TARGET.y, TARGET.z)
 controls.enable_damping = True
 controls.max_distance = 220.0
-ui = tp.ImguiContext(canvas, renderer) if tp.HAS_IMGUI else None
 canvas.on_window_resize(resize_handler(camera, renderer))
 clock = tp.Clock()
-live = {"orbit": True}
+live = {"orbit": True, "fps": 0.0}
 
-
-def draw_ui():
-    tp.imgui.set_next_window_pos(10, 10)
-    tp.imgui.set_next_window_size(270, 0)
-    tp.imgui.begin("Demolition")
-    tp.imgui.text(f"{N_BRICKS} bricks, one draw call")
-    tp.imgui.text(f"t = {state['t']:5.2f} s   x{time_scale(state['t']):.2f}")
-    if tp.imgui.button("Again"):
-        reset()
-    _, state["slow"] = tp.imgui.checkbox("slow motion at impact", state["slow"])
-    _, live["orbit"] = tp.imgui.checkbox("orbit the camera", live["orbit"])
-    tp.imgui.text(f"{tp.imgui.get_framerate():.0f} fps")
-    tp.imgui.end()
+ui = tp.ui.Document(canvas)
+panel = ui.add(tp.ui.Panel("Demolition"))
+panel.set_style("left: 10px; top: 10px; width: 270px")
+panel.label(f"{N_BRICKS} bricks, one draw call")
+panel.body.add(tp.ui.Label(lambda: f"t = {state['t']:5.2f} s   x{time_scale(state['t']):.2f}"))
+panel.button("Again", reset)
+panel.checkbox("slow motion at impact", state, "slow")
+panel.checkbox("orbit the camera", live, "orbit")
+panel.body.add(tp.ui.Label(lambda: f"{live['fps']:.0f} fps"))
 
 
 def animate():
-    dt = min(clock.get_delta(), 1.0 / 60.0)     # never more than the world's four substeps
+    raw = clock.get_delta()
+    if raw > 0:
+        live["fps"] += (1.0 / raw - live["fps"]) * 0.05
+    dt = min(raw, 1.0 / 60.0)     # never more than the world's four substeps
     advance(dt)
-    if ui is not None:
-        controls.enabled = not ui.want_capture_mouse
     if live["orbit"]:
         # Turn the camera about the target; OrbitControls reads the new position.
         x, z = camera.position.x - controls.target.x, camera.position.z - controls.target.z
@@ -463,8 +459,7 @@ def animate():
         camera.position.z = controls.target.z + s * x + c * z
     controls.update()
     renderer.render(scene, camera)
-    if ui is not None:
-        ui.render(draw_ui)
+    ui.render(renderer)
 
 
 canvas.animate(animate)

@@ -1,8 +1,9 @@
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/loaders/ModelLoader.hpp"
 #include "threepp/loaders/RGBELoader.hpp"
+#include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 #include "threepp/utils/BufferGeometryUtils.hpp"
 
 #include <algorithm>
@@ -134,11 +135,10 @@ int main(int argc, char** argv) {
     // ---- UI ----
     // Generic renderer settings (exposure, tone map, upscaler, GI, ...) come
     // from the shared panel; only the scene-specific button is added here.
-    RendererSettingsUi ui(canvas, renderer, [&] {
-        if (ImGui::Button("Toggle bistro lights")) {
-            toggleBistroLights();
-        }
-    }, "Bistro scene");
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Bistro scene");
+    panel.button("Toggle bistro lights", toggleBistroLights);
+    panel.body().add<ui::RendererSettings>(renderer);
 
     canvas.onWindowResize([&](const WindowSize& ns) {
         renderer.setSize(ns);
@@ -153,7 +153,7 @@ int main(int argc, char** argv) {
         renderer.render(scene, camera);
 
         if (!capturing) {
-            ui.render();
+            ui.render(renderer);
         } else if (interior->isLoaded() && exterior->isLoaded() && ++shotFrame >= shotFrames) {
             const fs::path out{shotPath};
             renderer.writeFramebuffer(out);

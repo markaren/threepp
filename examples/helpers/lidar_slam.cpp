@@ -26,8 +26,8 @@
 // this file is the application glue (scene, motion, the constant-velocity
 // frame-to-map front-end, and visualisation) around them.
 //
-// Everything uses only threepp + the standard library + dear imgui (already
-// vendored), so there are no new dependencies.
+// Everything uses only threepp + the standard library, so there are no new
+// dependencies.
 //
 // `--bench` runs the whole thing non-interactively at a fixed timestep and
 // prints trajectory error, so a front-end change is an A/B measurement rather
@@ -37,7 +37,6 @@
 
 #include "renderer_factory.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/extras/pointcloud/Icp.hpp"
 #include "threepp/extras/pointcloud/MarchingCubes.hpp"
 #include "threepp/extras/pointcloud/VoxelGrid.hpp"
@@ -51,6 +50,7 @@
 #include "threepp/objects/Line.hpp"
 #include "threepp/objects/Points.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <algorithm>
 #include <array>
@@ -516,10 +516,8 @@ int main(int argc, char** argv) {
 
     // LIDAR model (and, on the raster backend, scan resolution) are live-
     // selectable; changing either rebuilds the sensor.
-    const char* modelNames[] = {"OS1-64", "OS0-128", "HDL-32E", "VLP-16"};
     int currentModel = 0;
     const int faceSizeOptions[] = {192, 256, 384, 512};
-    const char* faceSizeNames[] = {"192", "256", "384", "512"};
     int currentFaceIdx = 2;// 384
     auto makeModel = [&]() -> LidarModel {
         switch (currentModel) {
@@ -734,50 +732,47 @@ int main(int argc, char** argv) {
     float drift = 0.f;
     float scanMs = 0.f;
     float slamMs = 0.f;
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        ImGui::Text("Left: ground truth   Right: reconstruction");
-        ImGui::Text("Sensor: %s", isVulkan ? "path-traced (Vulkan)" : "raster (cube-face)");
-        ImGui::Separator();
-        ImGui::Checkbox("Pause robot", &paused);
-        ImGui::SameLine();
-        ImGui::Checkbox("Show live scan", &showLive);
-        ImGui::SliderFloat("Speed (m/s)", &speed, 0.2f, 2.5f);
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("SLAM");
+    panel.label("Left: ground truth   Right: reconstruction");
+    panel.label(std::string("Sensor: ") + (isVulkan ? "path-traced (Vulkan)" : "raster (cube-face)"));
+    panel.separator();
+    auto& toggles = panel.body().add<ui::Element>();
+    toggles.setStyle("display: flex; gap: 16px");
+    toggles.add<ui::Checkbox>("Pause robot").bind(paused);
+    toggles.add<ui::Checkbox>("Show live scan").bind(showLive);
+    panel.slider("Speed (m/s)", speed, 0.2f, 2.5f);
 
-        int prevModel = currentModel;
-        ImGui::Combo("LIDAR", &currentModel, modelNames, 4);
-        if (currentModel != prevModel) rebuildSensor();
+    panel.select("LIDAR", currentModel, {"OS1-64", "OS0-128", "HDL-32E", "VLP-16"}).onChange([&](int) { rebuildSensor(); });
 
-        if (rasterLidar) {
-            int prevFace = currentFaceIdx;
-            ImGui::Combo("Scan res", &currentFaceIdx, faceSizeNames, 4);
-            if (currentFaceIdx != prevFace) rebuildSensor();
-            ImGui::SliderFloat("Range noise (m)", &rasterLidar->rangeNoise.stddev, 0.f, 0.1f);
-        }
-        // On GL the raster sensor's depth far plane is fixed at kSensorFar, so
-        // there is nothing to see past it; only the ray-traced backend can be
-        // pushed further out.
-        if (ImGui::SliderFloat("Max range (m)", &detectorRange, 5.f, isVulkan ? 50.f : kSensorFar)) {
+    if (rasterLidar) {
+        panel.select("Scan res", currentFaceIdx, {"192", "256", "384", "512"}).onChange([&](int) { rebuildSensor(); });
+        panel.slider("Range noise (m)", ui::Binding<float>{[&] { return rasterLidar->rangeNoise.stddev; }, [&](const float& v) { rasterLidar->rangeNoise.stddev = v; }}, 0.f, 0.1f);
+    }
+    // On GL the raster sensor's depth far plane is fixed at kSensorFar, so
+    // there is nothing to see past it; only the ray-traced backend can be
+    // pushed further out.
+    panel.slider("Max range (m)", detectorRange, 5.f, isVulkan ? 50.f : kSensorFar).onChange([&](float) {
 #ifdef THREEPP_WITH_VULKAN
-            if (ptLidar) ptLidar->params.maxRange = detectorRange;
+        if (ptLidar) ptLidar->params.maxRange = detectorRange;
 #endif
-        }
+    });
 
-        if (isVulkan) {
-            // The path-traced backend can't draw the dynamic occupancy/surface
-            // meshes in the reconstruction scene; it shows the point cloud.
-            ImGui::TextWrapped("Map view: point cloud (occupancy/surface meshing needs a raster backend)");
-        } else {
-            const char* viewNames[] = {"Point cloud", "Occupancy cubes", "Surface (marching cubes)"};
-            ImGui::Combo("Map view", &viewMode, viewNames, 3);
-        }
+    if (isVulkan) {
+        // The path-traced backend can't draw the dynamic occupancy/surface
+        // meshes in the reconstruction scene; it shows the point cloud.
+        panel.label("Map view: point cloud (occupancy/surface meshing needs a raster backend)");
+    } else {
+        panel.select("Map view", viewMode, {"Point cloud", "Occupancy cubes", "Surface (marching cubes)"});
+    }
 
-        if (ImGui::Button("Reset SLAM")) resetReconstruction();
-        ImGui::Separator();
-        ImGui::Text("Map points : %d", mapCount);
-        ImGui::Text("Drift      : %.3f m", drift);
-        ImGui::Text("Scan  : %.1f ms", scanMs);
-        ImGui::Text("SLAM  : %.1f ms", slamMs);
-    }, "SLAM");
+    panel.button("Reset SLAM", [&] { resetReconstruction(); });
+    panel.separator();
+    panel.value("Map points", [&] { return std::to_string(mapCount); });
+    panel.value("Drift", [&] { return ui::format(drift, 3) + " m"; });
+    panel.value("Scan", [&] { return ui::format(scanMs, 1) + " ms"; });
+    panel.value("SLAM", [&] { return ui::format(slamMs, 1) + " ms"; });
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     canvas.onWindowResize([&](WindowSize size) {
         renderer->setSize(size);
@@ -1047,6 +1042,6 @@ int main(int argc, char** argv) {
         // UI spans the whole window.
         renderer->setViewport(0, 0, w, h);
         renderer->setScissor(0, 0, w, h);
-        ui.render();
+        ui.render(*renderer);
     });
 }

@@ -23,10 +23,10 @@
 
 #include "Youbot.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/extras/kinematics/InverseKinematics.hpp"
 #include "threepp/objects/Robot.hpp"
 #include "threepp/objects/TextSprite.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <string>
 #include <vector>
@@ -108,7 +108,7 @@ namespace {
         return robot;
     }
 
-    struct YoubotUI: ImguiContext {
+    struct YoubotUI {
 
         bool jointMode = true;
         bool posMode = false;
@@ -116,48 +116,42 @@ namespace {
         Vector3 pos;
         std::vector<Robot::JointRange> limits;
         std::vector<float> values;
-        RendererSettings settings;
+        ui::Document document;
 
-        YoubotUI(const Canvas& canvas, Renderer& renderer, const Robot& robot)
-            : ImguiContext(canvas, renderer),
-              limits(robot.getJointRanges()),
+        YoubotUI(Canvas& canvas, Renderer& renderer, const Robot& robot)
+            : limits(robot.getJointRanges()),
               values(robot.numDOF(), 0.f),
-              settings(renderer) {
+              document(canvas) {
 
             pos.setFromMatrixPosition(robot.computeEndEffectorTransform(values));
-        }
 
-    protected:
-        void onRender() override {
+            auto& panel = document.add<ui::Panel>("Youbot");
 
-            ImGui::SetNextWindowPos({}, 0, {});
-            ImGui::SetNextWindowSize({}, 0);
-            ImGui::Begin("Youbot");
-
-            // The values are radians; SliderAngle shows them as degrees.
-            ImGui::Text("Target angles");
+            // The values are radians; the sliders show them as degrees.
+            panel.label("Target angles (deg)");
             for (size_t i = 0; i < values.size(); ++i) {
                 const auto label = "j" + std::to_string(i + 1);
-                ImGui::SliderAngle(label.c_str(), &values[i],
-                                   math::radToDeg(limits[i].min), math::radToDeg(limits[i].max));
-                jointMode = jointMode || ImGui::IsItemEdited();
+                panel.slider(label, ui::Binding<float>{[this, i] { return math::radToDeg(values[i]); }, [this, i](const float& degrees) { values[i] = math::degToRad(degrees); }},
+                             math::radToDeg(limits[i].min), math::radToDeg(limits[i].max), 1.f)
+                        .onChange([this](float) { setJointMode(true); });
             }
 
-            posMode = !jointMode;
+            panel.label("Target pos");
+            panel.slider("px", pos.x, -10, 10).onChange([this](float) { setJointMode(false); });
+            panel.slider("py", pos.y, -10, 10).onChange([this](float) { setJointMode(false); });
+            panel.slider("pz", pos.z, -10, 10).onChange([this](float) { setJointMode(false); });
 
-            ImGui::Text("Target pos");
-            ImGui::SliderFloat("px", &pos.x, -10, 10);
-            posMode = posMode || ImGui::IsItemEdited();
-            ImGui::SliderFloat("py", &pos.y, -10, 10);
-            posMode = posMode || ImGui::IsItemEdited();
-            ImGui::SliderFloat("pz", &pos.z, -10, 10);
-            posMode = posMode || ImGui::IsItemEdited();
+            panel.body().add<ui::RendererSettings>(renderer);
+        }
 
-            jointMode = !posMode;
+        void render(Renderer& renderer) {
+            document.render(renderer);
+        }
 
-            settings.drawCollapsed();
-
-            ImGui::End();
+    private:
+        void setJointMode(bool joints) {
+            jointMode = joints;
+            posMode = !joints;
         }
     };
 
@@ -268,13 +262,6 @@ int main() {
 
     YoubotUI ui(canvas, *renderer, *arm);
 
-    IOCapture capture{};
-    capture.preventMouseEvent = [] {
-        return ImGui::GetIO().WantCaptureMouse;
-    };
-    capture.preventScrollEvent = [] { return ImGui::GetIO().WantCaptureMouse; };
-    canvas.setIOCapture(&capture);
-
     Clock clock;
     canvas.animate([&] {
         const auto dt = clock.getDelta();
@@ -283,7 +270,7 @@ int main() {
 
         if (youbot) {
 
-            ui.render();
+            ui.render(*renderer);
 
             // The target is a point in the WORLD, while the arm model — and so
             // the solver — works in the robot's own frame. Converting between

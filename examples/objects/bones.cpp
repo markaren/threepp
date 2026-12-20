@@ -1,10 +1,10 @@
 
 #include "renderer_factory.hpp"
 
-#include "threepp/extras/imgui/RendererSettings.hpp"
 #include "threepp/helpers/SkeletonHelper.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/ui/ui.hpp"
 
 #include <cmath>
 
@@ -173,16 +173,17 @@ int main() {
     });
 
     bool animate{false};
-    RendererSettingsUi ui(canvas, *renderer, [&] {
-        ImGui::Checkbox("animate", &animate);
-    }, "Options");
+    ui::Document ui(canvas);
+    auto& panel = ui.add<ui::Panel>("Options");
+    panel.checkbox("animate", animate);
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     Clock clock;
     canvas.animate([&] {
         const auto time = clock.getElapsedTime();
 
         renderer->render(scene, camera);
-        ui.render();
+        ui.render(*renderer);
 
         if (animate) {
             for (unsigned i = 0; i < bones->skeleton->bones.size(); i++) {
