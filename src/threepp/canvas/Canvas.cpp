@@ -856,8 +856,10 @@ struct Canvas::Impl {
         return params_.position_.value_or(std::pair<int, int>{0, 0});
     }
 
-    // The OpenGL frame that is about to be shown, to the file THREEPP_SHOT names.
+    // The OpenGL frame that is about to be shown, to the file THREEPP_SHOT names. Not in a
+    // browser, which has no environment to name one.
     void takeShot() {
+#ifndef __EMSCRIPTEN__
         int width = 0, height = 0;
         glfwGetFramebufferSize(window, &width, &height);
         if (width <= 0 || height <= 0) return;
@@ -877,6 +879,7 @@ struct Canvas::Impl {
         stbi_flip_vertically_on_write(0);
         if (written) THREEPP_LOG(kLog, Info) << "THREEPP_SHOT: wrote " << path.string() << " after " << frames_ << " frames";
         else THREEPP_LOG(kLog, Error) << "THREEPP_SHOT: cannot write " << path.string();
+#endif
     }
 
     bool animateOnce(const std::function<void()>& f) {
