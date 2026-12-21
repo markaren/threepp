@@ -1322,12 +1322,18 @@ std::shared_ptr<Object3D> ObjectLoader::parse(const std::string& jsonText) {
         const DocumentSource source{resourcePath_, archive_.get()};
         BufferCache buffers{source};
 
-        const auto animations = parseAnimations(j.contains("animations") ? j["animations"] : json(), warnings);
-        const auto geometries = parseGeometries(j.contains("geometries") ? j["geometries"] : json(), buffers, warnings);
-        const auto images = parseImages(j.contains("images") ? j["images"] : json(),
-                                        j.contains("textures") ? j["textures"] : json(), source, warnings);
-        const auto textures = parseTextures(j.contains("textures") ? j["textures"] : json(), images);
-        const auto materials = parseMaterials(j.contains("materials") ? j["materials"] : json(), textures, warnings);
+        // By reference: together the sections are the whole document.
+        const json none;
+        const auto section = [&](const char* key) -> const json& {
+            const auto it = j.find(key);
+            return it != j.end() ? *it : none;
+        };
+
+        const auto animations = parseAnimations(section("animations"), warnings);
+        const auto geometries = parseGeometries(section("geometries"), buffers, warnings);
+        const auto images = parseImages(section("images"), section("textures"), source, warnings);
+        const auto textures = parseTextures(section("textures"), images);
+        const auto materials = parseMaterials(section("materials"), textures, warnings);
 
         std::vector<std::pair<std::shared_ptr<Object3D>, std::string>> skinned, aimed;
         const ParseContext ctx{geometries, materials, textures, animations, warnings,
@@ -1336,7 +1342,7 @@ std::shared_ptr<Object3D> ObjectLoader::parse(const std::string& jsonText) {
         auto object = parseObject(j["object"], ctx);
 
         if (object) {
-            const auto skeletons = parseSkeletons(j.contains("skeletons") ? j["skeletons"] : json(), *object, warnings);
+            const auto skeletons = parseSkeletons(section("skeletons"), *object, warnings);
             bindSkeletons(skinned, skeletons, warnings);
             bindLightTargets(*object, aimed);
         }

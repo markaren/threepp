@@ -44,6 +44,7 @@
 #include "threepp/loaders/SplatLoader.hpp"
 #include "threepp/objects/SplatCloud.hpp"
 #include "threepp/utils/Base64.hpp"
+#include "threepp/utils/TypeCast.hpp"
 #include "threepp/utils/ZipReader.hpp"
 #include "threepp/utils/ZipWriter.hpp"
 
@@ -1025,39 +1026,42 @@ namespace {
 
     json materialEntry(Material& material, Meta& meta) {
 
-        json data;
+        json data = json::object();
+        // An ordered object that grows copies every entry it has so far. A physical
+        // material writes 88 before its textures, the most of any.
+        data.get_ref<json::object_t&>().reserve(96);
         data["uuid"] = material.uuid();
         data["type"] = material.type();
         if (!material.name.empty()) data["name"] = material.name;
 
-        if (auto* m = dynamic_cast<MaterialWithColor*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithColor>(&material)) {
             writeColor(data, "color", m->color);
         }
-        if (auto* m = dynamic_cast<MaterialWithRoughness*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithRoughness>(&material)) {
             data["roughness"] = m->roughness;
             writeTextureSlot(data, "roughnessMap", m->roughnessMap, meta);
         }
-        if (auto* m = dynamic_cast<MaterialWithMetalness*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithMetalness>(&material)) {
             data["metalness"] = m->metalness;
             writeTextureSlot(data, "metalnessMap", m->metalnessMap, meta);
         }
-        if (auto* m = dynamic_cast<MaterialWithSheen*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithSheen>(&material)) {
             // r129 wrote a single `sheen` colour. threepp only carries the split
             // sheenColor/sheenRoughness pair of later revisions, so that key is
             // neither written here nor read back by ObjectLoader.
             writeColor(data, "sheenColor", m->sheenColor);
             data["sheenRoughness"] = m->sheenRoughness;
         }
-        if (auto* m = dynamic_cast<MaterialWithEmissive*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithEmissive>(&material)) {
             writeColor(data, "emissive", m->emissive);
             data["emissiveIntensity"] = m->emissiveIntensity;
             writeTextureSlot(data, "emissiveMap", m->emissiveMap, meta);
         }
-        if (auto* m = dynamic_cast<MaterialWithSpecular*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithSpecular>(&material)) {
             writeColor(data, "specular", m->specular);
             data["shininess"] = m->shininess;
         }
-        if (auto* m = dynamic_cast<MaterialWithClearcoat*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithClearcoat>(&material)) {
             data["clearcoat"] = m->clearcoat;
             data["clearcoatRoughness"] = m->clearcoatRoughness;
             writeTextureSlot(data, "clearcoatMap", m->clearcoatMap, meta);
@@ -1067,65 +1071,65 @@ namespace {
                 data["clearcoatNormalScale"] = toArray(m->clearcoatNormalScale);
             }
         }
-        if (auto* m = dynamic_cast<MaterialWithTransmission*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithTransmission>(&material)) {
             data["transmission"] = m->transmission;
             data["ior"] = m->ior;
             data["dispersion"] = m->dispersion;
             writeTextureSlot(data, "transmissionMap", m->transmissionMap, meta);
         }
-        if (auto* m = dynamic_cast<MaterialWithThickness*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithThickness>(&material)) {
             data["thickness"] = m->thickness;
             writeTextureSlot(data, "thicknessMap", m->thicknessMap, meta);
         }
-        if (auto* m = dynamic_cast<MaterialWithAttenuation*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithAttenuation>(&material)) {
             data["attenuationDistance"] = m->attenuationDistance;
             writeColor(data, "attenuationColor", m->attenuationColor);
             data["scatterDistance"] = m->scatterDistance;
             writeColor(data, "scatterColor", m->scatterColor);
         }
-        if (auto* m = dynamic_cast<MaterialWithIridescence*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithIridescence>(&material)) {
             data["iridescence"] = m->iridescence;
             data["iridescenceIOR"] = m->iridescenceIOR;
             data["iridescenceThicknessNm"] = m->iridescenceThicknessNm;
         }
-        if (auto* m = dynamic_cast<MaterialWithPbrSpecular*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithPbrSpecular>(&material)) {
             data["specularIntensity"] = m->specularIntensity;
             writeColor(data, "specularColor", m->specularColor);
         }
-        if (auto* m = dynamic_cast<MaterialWithMap*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithMap>(&material)) {
             writeTextureSlot(data, "map", m->map, meta);
         }
-        if (auto* m = dynamic_cast<MaterialWithMatCap*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithMatCap>(&material)) {
             writeTextureSlot(data, "matcap", m->matcap, meta);
         }
-        if (auto* m = dynamic_cast<MaterialWithAlphaMap*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithAlphaMap>(&material)) {
             writeTextureSlot(data, "alphaMap", m->alphaMap, meta);
         }
-        if (auto* m = dynamic_cast<MaterialWithLightMap*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithLightMap>(&material)) {
             writeTextureSlot(data, "lightMap", m->lightMap, meta);
             data["lightMapIntensity"] = m->lightMapIntensity;
         }
-        if (auto* m = dynamic_cast<MaterialWithAoMap*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithAoMap>(&material)) {
             writeTextureSlot(data, "aoMap", m->aoMap, meta);
             data["aoMapIntensity"] = m->aoMapIntensity;
         }
-        if (auto* m = dynamic_cast<MaterialWithBumpMap*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithBumpMap>(&material)) {
             writeTextureSlot(data, "bumpMap", m->bumpMap, meta);
             data["bumpScale"] = m->bumpScale;
         }
-        if (auto* m = dynamic_cast<MaterialWithNormalMap*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithNormalMap>(&material)) {
             writeTextureSlot(data, "normalMap", m->normalMap, meta);
             data["normalMapType"] = as_integer(m->normalMapType);
             data["normalScale"] = toArray(m->normalScale);
         }
-        if (auto* m = dynamic_cast<MaterialWithDisplacementMap*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithDisplacementMap>(&material)) {
             writeTextureSlot(data, "displacementMap", m->displacementMap, meta);
             data["displacementScale"] = m->displacementScale;
             data["displacementBias"] = m->displacementBias;
         }
         // threepp extensions with no three.js counterpart. Namespaced so a
         // three.js reader ignores them and a threepp round-trip stays lossless.
-        if (auto* m = dynamic_cast<MaterialWithDetailMap*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithDetailMap>(&material)) {
             writeTextureSlot(data, "threeppDetailMap", m->detailMap, meta);
             data["threeppDetailRepeat"] = m->detailRepeat;
             data["threeppDetailStrength"] = m->detailStrength;
@@ -1133,7 +1137,7 @@ namespace {
             data["threeppDetailNormalScale"] = m->detailNormalScale;
             data["threeppDetailRoughStrength"] = m->detailRoughStrength;
         }
-        if (auto* m = dynamic_cast<MaterialWithTerrainMaps*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithTerrainMaps>(&material)) {
             writeTextureSlot(data, "threeppTerrainWeightMap", m->terrainWeightMap, meta);
             writeTextureSlot(data, "threeppTerrainNormalMap", m->terrainNormalMap, meta);
             for (int i = 0; i < MaterialWithTerrainMaps::kTerrainBands; i++) {
@@ -1157,87 +1161,87 @@ namespace {
             data["threeppTerrainFarStart"] = m->terrainFarStart;
             data["threeppTerrainFarEnd"] = m->terrainFarEnd;
         }
-        if (auto* m = dynamic_cast<MaterialWithTranslucency*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithTranslucency>(&material)) {
             data["threeppTranslucency"] = m->translucency;
             writeColor(data, "threeppTranslucencyColor", m->translucencyColor);
         }
-        if (auto* m = dynamic_cast<MaterialWithHair*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithHair>(&material)) {
             if (m->hair != 0) data["threeppHair"] = m->hair;
         }
-        if (auto* m = dynamic_cast<MaterialWithSkin*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithSkin>(&material)) {
             if (m->skin != 0) data["threeppSkin"] = m->skin;
             if (m->skinScatter != 1) data["threeppSkinScatter"] = m->skinScatter;
         }
-        if (auto* m = dynamic_cast<MaterialWithPlanarReflection*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithPlanarReflection>(&material)) {
             if (m->planarReflectionDistortion != 2) data["threeppPlanarReflectionDistortion"] = m->planarReflectionDistortion;
         }
-        if (auto* m = dynamic_cast<MaterialWithSpecularMap*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithSpecularMap>(&material)) {
             writeTextureSlot(data, "specularMap", m->specularMap, meta);
         }
-        if (auto* m = dynamic_cast<MaterialWithEnvMap*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithEnvMap>(&material)) {
             writeTextureSlot(data, "envMap", m->envMap, meta);
             data["envMapIntensity"] = m->envMapIntensity;
         }
-        if (auto* m = dynamic_cast<MaterialWithReflectivity*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithReflectivity>(&material)) {
             data["reflectivity"] = m->reflectivity;
         }
-        if (auto* m = dynamic_cast<MaterialWithRefractionRatio*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithRefractionRatio>(&material)) {
             data["refractionRatio"] = m->refractionRatio;
         }
-        if (auto* m = dynamic_cast<MaterialWithCombine*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithCombine>(&material)) {
             data["combine"] = as_integer(m->combine);
         }
-        if (auto* m = dynamic_cast<MaterialWithGradientMap*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithGradientMap>(&material)) {
             writeTextureSlot(data, "gradientMap", m->gradientMap, meta);
         }
-        if (auto* m = dynamic_cast<MaterialWithSize*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithSize>(&material)) {
             data["size"] = m->size;
             data["sizeAttenuation"] = m->sizeAttenuation;
         }
-        if (auto* m = dynamic_cast<MaterialWithLineWidth*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithLineWidth>(&material)) {
             data["linewidth"] = m->linewidth;
         }
-        if (auto* m = dynamic_cast<LineDashedMaterial*>(&material)) {
+        if (auto* m = utils::typeCast<LineDashedMaterial>(&material)) {
             data["dashSize"] = m->dashSize;
             data["gapSize"] = m->gapSize;
             data["scale"] = m->scale;
         }
-        if (auto* m = dynamic_cast<MaterialWithRotation*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithRotation>(&material)) {
             data["rotation"] = m->rotation;
         }
-        if (auto* m = dynamic_cast<MaterialWithWireframe*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithWireframe>(&material)) {
             data["wireframe"] = m->wireframe;
             data["wireframeLinewidth"] = m->wireframeLinewidth;
         }
-        if (auto* m = dynamic_cast<MaterialWithFlatShading*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithFlatShading>(&material)) {
             data["flatShading"] = m->flatShading;
         }
-        if (auto* m = dynamic_cast<MaterialWithMorphTargets*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithMorphTargets>(&material)) {
             // r129 keys. The GL program compiles morph support from these
             // flags, so losing them freezes a morphing mesh on reload.
             data["morphTargets"] = m->morphTargets;
             data["morphNormals"] = m->morphNormals;
         }
-        if (auto* m = dynamic_cast<MaterialWithVertexTangents*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithVertexTangents>(&material)) {
             data["vertexTangents"] = m->vertexTangents;
         }
-        if (auto* m = dynamic_cast<MaterialWithDepthPacking*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithDepthPacking>(&material)) {
             data["depthPacking"] = as_integer(m->depthPacking);
         }
-        if (auto* m = dynamic_cast<MaterialWithClipping*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithClipping>(&material)) {
             data["clipping"] = m->clipping;
         }
-        if (auto* m = dynamic_cast<MaterialWithLights*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithLights>(&material)) {
             data["lights"] = m->lights;
         }
-        if (auto* m = dynamic_cast<MaterialWithDefines*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithDefines>(&material)) {
             if (!m->defines.empty()) {
                 json defines = json::object();
                 for (const auto& k : sortedKeys(m->defines)) defines[k] = m->defines.at(k);
                 data["defines"] = defines;
             }
         }
-        if (auto* m = dynamic_cast<ShaderMaterial*>(&material)) {
+        if (auto* m = utils::typeCast<ShaderMaterial>(&material)) {
             data["vertexShader"] = m->vertexShader;
             data["fragmentShader"] = m->fragmentShader;
         }

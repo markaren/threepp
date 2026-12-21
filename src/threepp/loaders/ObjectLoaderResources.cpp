@@ -64,6 +64,7 @@
 
 #include "ObjectJsonConstants.hpp"
 #include "threepp/utils/Base64.hpp"
+#include "threepp/utils/TypeCast.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -385,29 +386,29 @@ namespace {
             if (auto texture = lookupTexture(j, key, textures, warnings)) values[key] = texture;
         };
 
-        if (dynamic_cast<MaterialWithColor*>(&material)) setColor("color");
-        if (dynamic_cast<MaterialWithRoughness*>(&material)) {
+        if (utils::typeCast<MaterialWithColor>(&material)) setColor("color");
+        if (utils::typeCast<MaterialWithRoughness>(&material)) {
             setFloat("roughness");
             setTexture("roughnessMap");
         }
-        if (dynamic_cast<MaterialWithMetalness*>(&material)) {
+        if (utils::typeCast<MaterialWithMetalness>(&material)) {
             setFloat("metalness");
             setTexture("metalnessMap");
         }
-        if (dynamic_cast<MaterialWithSheen*>(&material)) {
+        if (utils::typeCast<MaterialWithSheen>(&material)) {
             setColor("sheenColor");
             setFloat("sheenRoughness");
         }
-        if (dynamic_cast<MaterialWithEmissive*>(&material)) {
+        if (utils::typeCast<MaterialWithEmissive>(&material)) {
             setColor("emissive");
             setFloat("emissiveIntensity");
             setTexture("emissiveMap");
         }
-        if (dynamic_cast<MaterialWithSpecular*>(&material)) {
+        if (utils::typeCast<MaterialWithSpecular>(&material)) {
             setColor("specular");
             setFloat("shininess");
         }
-        if (dynamic_cast<MaterialWithClearcoat*>(&material)) {
+        if (utils::typeCast<MaterialWithClearcoat>(&material)) {
             setFloat("clearcoat");
             setFloat("clearcoatRoughness");
             setTexture("clearcoatMap");
@@ -415,90 +416,90 @@ namespace {
             setTexture("clearcoatNormalMap");
             if (j.contains("clearcoatNormalScale")) setVector2("clearcoatNormalScale");
         }
-        if (dynamic_cast<MaterialWithTransmission*>(&material)) {
+        if (utils::typeCast<MaterialWithTransmission>(&material)) {
             setFloat("transmission");
             setFloat("ior");
             setFloat("dispersion");
             setTexture("transmissionMap");
         }
-        if (dynamic_cast<MaterialWithThickness*>(&material)) {
+        if (utils::typeCast<MaterialWithThickness>(&material)) {
             setFloat("thickness");
             setTexture("thicknessMap");
         }
-        if (dynamic_cast<MaterialWithAttenuation*>(&material)) {
+        if (utils::typeCast<MaterialWithAttenuation>(&material)) {
             setFloat("attenuationDistance");
             setColor("attenuationColor");
             setFloat("scatterDistance");
             setColor("scatterColor");
         }
-        if (dynamic_cast<MaterialWithIridescence*>(&material)) {
+        if (utils::typeCast<MaterialWithIridescence>(&material)) {
             setFloat("iridescence");
             setFloat("iridescenceIOR");
             setFloat("iridescenceThicknessNm");
         }
-        if (dynamic_cast<MaterialWithPbrSpecular*>(&material)) {
+        if (utils::typeCast<MaterialWithPbrSpecular>(&material)) {
             setFloat("specularIntensity");
             setColor("specularColor");
         }
-        if (dynamic_cast<MaterialWithMap*>(&material)) setTexture("map");
-        if (dynamic_cast<MaterialWithMatCap*>(&material)) setTexture("matcap");
-        if (dynamic_cast<MaterialWithAlphaMap*>(&material)) setTexture("alphaMap");
-        if (dynamic_cast<MaterialWithLightMap*>(&material)) {
+        if (utils::typeCast<MaterialWithMap>(&material)) setTexture("map");
+        if (utils::typeCast<MaterialWithMatCap>(&material)) setTexture("matcap");
+        if (utils::typeCast<MaterialWithAlphaMap>(&material)) setTexture("alphaMap");
+        if (utils::typeCast<MaterialWithLightMap>(&material)) {
             setTexture("lightMap");
             setFloat("lightMapIntensity");
         }
-        if (dynamic_cast<MaterialWithAoMap*>(&material)) {
+        if (utils::typeCast<MaterialWithAoMap>(&material)) {
             setTexture("aoMap");
             setFloat("aoMapIntensity");
         }
-        if (dynamic_cast<MaterialWithBumpMap*>(&material)) {
+        if (utils::typeCast<MaterialWithBumpMap>(&material)) {
             setTexture("bumpMap");
             setFloat("bumpScale");
         }
-        if (dynamic_cast<MaterialWithNormalMap*>(&material)) {
+        if (utils::typeCast<MaterialWithNormalMap>(&material)) {
             setTexture("normalMap");
             if (j.contains("normalMapType")) values["normalMapType"] = static_cast<NormalMapType>(j["normalMapType"].get<int>());
             if (j.contains("normalScale")) setVector2("normalScale");
         }
-        if (dynamic_cast<MaterialWithDisplacementMap*>(&material)) {
+        if (utils::typeCast<MaterialWithDisplacementMap>(&material)) {
             setTexture("displacementMap");
             setFloat("displacementScale");
             setFloat("displacementBias");
         }
-        if (dynamic_cast<MaterialWithSpecularMap*>(&material)) setTexture("specularMap");
-        if (dynamic_cast<MaterialWithEnvMap*>(&material)) {
+        if (utils::typeCast<MaterialWithSpecularMap>(&material)) setTexture("specularMap");
+        if (utils::typeCast<MaterialWithEnvMap>(&material)) {
             setTexture("envMap");
             setFloat("envMapIntensity");
         }
-        if (dynamic_cast<MaterialWithReflectivity*>(&material)) setFloat("reflectivity");
-        if (dynamic_cast<MaterialWithRefractionRatio*>(&material)) setFloat("refractionRatio");
-        if (dynamic_cast<MaterialWithCombine*>(&material) && j.contains("combine")) {
+        if (utils::typeCast<MaterialWithReflectivity>(&material)) setFloat("reflectivity");
+        if (utils::typeCast<MaterialWithRefractionRatio>(&material)) setFloat("refractionRatio");
+        if (utils::typeCast<MaterialWithCombine>(&material) && j.contains("combine")) {
             values["combine"] = static_cast<CombineOperation>(j["combine"].get<int>());
         }
-        if (dynamic_cast<MaterialWithGradientMap*>(&material)) setTexture("gradientMap");
-        if (dynamic_cast<MaterialWithSize*>(&material)) {
+        if (utils::typeCast<MaterialWithGradientMap>(&material)) setTexture("gradientMap");
+        if (utils::typeCast<MaterialWithSize>(&material)) {
             setFloat("size");
             setBool("sizeAttenuation");
         }
-        if (dynamic_cast<MaterialWithLineWidth*>(&material)) setFloat("linewidth");
-        if (dynamic_cast<LineDashedMaterial*>(&material)) {
+        if (utils::typeCast<MaterialWithLineWidth>(&material)) setFloat("linewidth");
+        if (utils::typeCast<LineDashedMaterial>(&material)) {
             setFloat("dashSize");
             setFloat("gapSize");
             setFloat("scale");
         }
-        if (dynamic_cast<MaterialWithRotation*>(&material)) setFloat("rotation");
-        if (dynamic_cast<MaterialWithWireframe*>(&material)) {
+        if (utils::typeCast<MaterialWithRotation>(&material)) setFloat("rotation");
+        if (utils::typeCast<MaterialWithWireframe>(&material)) {
             setBool("wireframe");
             setFloat("wireframeLinewidth");
         }
-        if (dynamic_cast<MaterialWithFlatShading*>(&material)) setBool("flatShading");
-        if (dynamic_cast<MaterialWithVertexTangents*>(&material)) setBool("vertexTangents");
-        if (dynamic_cast<MaterialWithDepthPacking*>(&material) && j.contains("depthPacking")) {
+        if (utils::typeCast<MaterialWithFlatShading>(&material)) setBool("flatShading");
+        if (utils::typeCast<MaterialWithVertexTangents>(&material)) setBool("vertexTangents");
+        if (utils::typeCast<MaterialWithDepthPacking>(&material) && j.contains("depthPacking")) {
             values["depthPacking"] = static_cast<DepthPacking>(j["depthPacking"].get<int>());
         }
-        if (dynamic_cast<MaterialWithClipping*>(&material)) setBool("clipping");
-        if (dynamic_cast<MaterialWithLights*>(&material)) setBool("lights");
-        if (dynamic_cast<ShaderMaterial*>(&material)) {
+        if (utils::typeCast<MaterialWithClipping>(&material)) setBool("clipping");
+        if (utils::typeCast<MaterialWithLights>(&material)) setBool("lights");
+        if (utils::typeCast<ShaderMaterial>(&material)) {
             if (j.contains("vertexShader")) values["vertexShader"] = j["vertexShader"].get<std::string>();
             if (j.contains("fragmentShader")) values["fragmentShader"] = j["fragmentShader"].get<std::string>();
         }
@@ -562,7 +563,7 @@ namespace {
             material.textureAnimatedHint = j["threeppTextureAnimatedHint"].get<bool>();
         }
 
-        if (auto* m = dynamic_cast<MaterialWithDetailMap*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithDetailMap>(&material)) {
             getTexture("threeppDetailMap", m->detailMap);
             getFloat("threeppDetailRepeat", m->detailRepeat);
             getFloat("threeppDetailStrength", m->detailStrength);
@@ -573,12 +574,12 @@ namespace {
 
         // Three.js r129 keys, but with no setValue() entry on the concrete
         // materials — applied directly like the threepp-only fields above.
-        if (auto* m = dynamic_cast<MaterialWithMorphTargets*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithMorphTargets>(&material)) {
             if (j.contains("morphTargets") && j["morphTargets"].is_boolean()) m->morphTargets = j["morphTargets"].get<bool>();
             if (j.contains("morphNormals") && j["morphNormals"].is_boolean()) m->morphNormals = j["morphNormals"].get<bool>();
         }
 
-        if (auto* m = dynamic_cast<MaterialWithTerrainMaps*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithTerrainMaps>(&material)) {
             getTexture("threeppTerrainWeightMap", m->terrainWeightMap);
             getTexture("threeppTerrainNormalMap", m->terrainNormalMap);
             for (int i = 0; i < MaterialWithTerrainMaps::kTerrainBands; i++) {
@@ -612,18 +613,18 @@ namespace {
             getFloat("threeppTerrainFarStart", m->terrainFarStart);
             getFloat("threeppTerrainFarEnd", m->terrainFarEnd);
         }
-        if (auto* m = dynamic_cast<MaterialWithTranslucency*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithTranslucency>(&material)) {
             getFloat("threeppTranslucency", m->translucency);
             if (j.contains("threeppTranslucencyColor") && j["threeppTranslucencyColor"].is_number()) {
                 m->translucencyColor.copy(colorFrom(j, "threeppTranslucencyColor"));
             }
         }
-        if (auto* m = dynamic_cast<MaterialWithHair*>(&material)) getFloat("threeppHair", m->hair);
-        if (auto* m = dynamic_cast<MaterialWithSkin*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithHair>(&material)) getFloat("threeppHair", m->hair);
+        if (auto* m = utils::typeCast<MaterialWithSkin>(&material)) {
             getFloat("threeppSkin", m->skin);
             getFloat("threeppSkinScatter", m->skinScatter);
         }
-        if (auto* m = dynamic_cast<MaterialWithPlanarReflection*>(&material)) {
+        if (auto* m = utils::typeCast<MaterialWithPlanarReflection>(&material)) {
             getFloat("threeppPlanarReflectionDistortion", m->planarReflectionDistortion);
         }
 
@@ -1202,7 +1203,7 @@ namespace threepp::objectjson {
             material->setValues(collectMaterialValues(*material, entry, textures, warnings));
             applyThreeppMaterialExtensions(*material, entry, textures, warnings);
 
-            if (auto* withDefines = dynamic_cast<MaterialWithDefines*>(material.get())) {
+            if (auto* withDefines = utils::typeCast<MaterialWithDefines>(material.get())) {
                 if (entry.contains("defines") && entry["defines"].is_object()) {
                     for (auto it = entry["defines"].begin(); it != entry["defines"].end(); ++it) {
                         if (it.value().is_string()) withDefines->defines[it.key()] = it.value().get<std::string>();
