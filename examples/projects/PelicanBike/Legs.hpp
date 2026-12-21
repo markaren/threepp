@@ -12,7 +12,9 @@ namespace pb {
     struct Leg {
         float side = 1.f;
         Vector3 hip;
-        float femur = 0.23f, tibia = 0.31f, tarsus = 0.115f;
+        // the thigh is short and stays inside the belly's plumage with the knee; what shows is the shank, and the ankle, which
+        // bends backward
+        float femur = 0.17f, tibia = 0.35f, tarsus = 0.17f;
 
         std::shared_ptr<Group> root = Group::create();
         std::shared_ptr<Group> femurGroup = Group::create(), tibiaGroup = Group::create(), tarsusGroup = Group::create(), footGroup = Group::create();
@@ -53,7 +55,7 @@ namespace pb {
 
         // set up: the meshes; `thighFeathers` is a feather instance mesh to hang on the tibia, in its frame
         void build(const std::shared_ptr<Material>& skin, const std::shared_ptr<Material>& orange, const std::shared_ptr<Material>& web, const std::shared_ptr<Material>& ballMat, const std::shared_ptr<Material>& whiteMat) {
-            const V3 white = srgb(247, 243, 234), leg = srgb(232, 128, 44), legDark = srgb(206, 100, 36);
+            const V3 white = srgb(214, 209, 199), leg = srgb(232, 128, 44), legDark = srgb(206, 100, 36);
             // the tibiotarsus: a feathered drumstick over the top two thirds, the bare shank below
             auto tib = unitRod({{0.f, 0.040f}, {0.18f, 0.043f}, {0.40f, 0.030f}, {0.50f, 0.0155f}, {1.f, 0.0115f}}, [&](float y) { return mill::mix(white, leg, smooth(0.44f, 0.52f, y)); }, skin, 0.92f, tibia);
             tibiaGroup->add(tib);
@@ -79,7 +81,7 @@ namespace pb {
             Rng rng(seed);
             FeatherSet fs;
             const float zone = 0.5f * tibia;
-            const int count = 520;
+            const int count = 760;
             for (int i = 0; i < count; ++i) {
                 const float y = std::pow(rng(), 0.8f) * zone;
                 const float a = rng.range(0.f, TAU);
@@ -89,20 +91,20 @@ namespace pb {
                 const Vector3 n(std::cos(a), 0.f, std::sin(a));
                 const Vector3 dir = Vector3(0.f, 1.f, 0.f);
                 const float len = 0.05f * (1.f - 0.45f * y / zone) * rng.range(0.85f, 1.2f);
-                fs.add(Vector3(n.x * (rr - 0.004f), y, n.z * (rr - 0.004f)), dir, n, len, 0.03f * rng.range(0.85f, 1.15f), 0.28f + 0.3f * rng(), rng.range(-0.25f, 0.25f), V3(0.97f, 0.97f, 0.97f));
+                fs.add(Vector3(n.x * (rr - 0.004f), y, n.z * (rr - 0.004f)), dir, n, len, 0.03f * rng.range(0.85f, 1.15f), 0.13f + 0.08f * rng(), rng.range(-0.10f, 0.10f), V3(0.73f, 0.73f, 0.72f));
             }
             tibiaGroup->add(fs.build(geo, mat));
             // and over the thigh, in its own frame (+Y from inside the belly down to the knee)
             FeatherSet ft;
             const float zl = femur + femurInside;
-            for (int i = 0; i < 420; ++i) {
+            for (int i = 0; i < 640; ++i) {
                 const float y = femurInside * 0.5f + rng() * (zl - femurInside * 0.5f);
                 const float a = rng.range(0.f, TAU);
                 const float f = y / zl;
                 const float r = f < 0.45f ? 0.050f + 0.008f * f / 0.45f : 0.058f - 0.015f * (f - 0.45f) / 0.55f;
                 const Vector3 n(std::cos(a), 0.f, std::sin(a));
                 const float len = 0.055f * rng.range(0.85f, 1.2f);
-                ft.add(Vector3(n.x * (r - 0.004f), y, n.z * (r - 0.004f)), Vector3(0.f, 1.f, 0.f), n, len, 0.034f * rng.range(0.85f, 1.15f), 0.28f + 0.3f * rng(), rng.range(-0.25f, 0.25f), V3(0.97f, 0.97f, 0.97f));
+                ft.add(Vector3(n.x * (r - 0.004f), y, n.z * (r - 0.004f)), Vector3(0.f, 1.f, 0.f), n, len, 0.034f * rng.range(0.85f, 1.15f), 0.13f + 0.08f * rng(), rng.range(-0.10f, 0.10f), V3(0.73f, 0.73f, 0.72f));
             }
             femurGroup->add(ft.build(geo, mat));
         }
@@ -198,7 +200,7 @@ namespace pb {
             const float x = (femur * femur - tibia * tibia + d * d) / (2.f * d);
             const float h = std::sqrt(std::max(femur * femur - x * x, 0.f));
             // the knee points forward and out under the plumage, never up through the back
-            Vector3 pole = forward * 1.0f - up * 0.25f + Vector3(0, 0, side * 0.55f);
+            Vector3 pole = forward * 1.0f - up * 0.25f + Vector3(0, 0, side * 0.35f);
             pole = (pole - u * pole.dot(u)).normalize();
             knee = hip + u * x + pole * h;
             // orient the parts: +Y along each bone

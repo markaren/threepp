@@ -1,7 +1,10 @@
-// The wings, folded with the wrist on the handlebar grip: an arm in a Z (the humerus back and down from the shoulder,
-// the forearm forward to the wrist on the grip, the hand folded back along it), found by two-bone inverse
-// kinematics from the shoulder and the grip; along the bones, the secondaries and primaries trail back over the
-// flank, the coverts shingle over their bases, the tertials lie along the upper arm.
+// The wings: an arm of three bones each, and the feathers that grow out of it, worked out afresh for every pose between
+// two: the hands on the bars, and out wide in the wind.
+//
+// A feather keeps its place on its bone and its angle to it, as a bird's do; only those angles differ between the poses.
+// Folded, the flight feathers lie back along the forearm in a tidy stack; opened, the secondaries stand off the forearm
+// and the primaries fan out from the hand. The coverts lie in rows over their roots, above and below, and point the way
+// the feathers under them point, so the wing is shingled whatever it does.
 
 #ifndef THREEPP_EXAMPLE_PELICANBIKE_WINGS_HPP
 #define THREEPP_EXAMPLE_PELICANBIKE_WINGS_HPP
@@ -11,28 +14,19 @@
 
 namespace pb {
 
-    struct WingPose {
-        Vector3 S, E, W, H;   // shoulder, elbow, wrist, the hand's tip
-        float side = 1.f;
-    };
-
     // the torso's skin at (x, y): where a ray along z first meets it, and the outward normal there; false if the spot
     // is off the body
     inline bool bodySurfaceAt(const PelicanBody& a, float x, float y, float side, Vector3& p, Vector3& n) {
         const Loft& L = a.body;
         // the spine sample nearest in x among the torso
-        size_t best = 0;
+        std::size_t best = 0;
         float bd = 1e9f;
-        for (size_t i = 0; i < L.spine.p.size(); ++i) {
+        for (std::size_t i = 0; i < L.spine.p.size(); ++i) {
             if (L.spine.s[i] > a.tNeckBase) break;
             const float d = std::abs(L.spine.p[i].x - x);
-            if (d < bd) {
-                bd = d;
-                best = i;
-            }
+            if (d < bd) bd = d, best = i;
         }
-        const float t = L.spine.s[best];
-        const Station st = stationAt(L.stations, t);
+        const Station st = stationAt(L.stations, L.spine.s[best]);
         const float dy = (y - L.spine.p[best].y - st.shift) / std::max(L.spine.N[best].y, 0.2f);
         const float h = dy >= 0 ? st.up : st.down;
         if (std::abs(dy) >= h * 0.999f) return false;
@@ -46,125 +40,244 @@ namespace pb {
     }
 
     struct Wings {
-        FeatherSet primaries, secondaries, tertials, covertsGreater, covertsMedian, covertsLesser, wristDown;
-        WingPose pose[2];   // 0: the right wing (+z), 1: the left
-        MeshBuild arms;
+        enum Kind { Primary, Secondary, Long, Short, kinds };
 
-        static Vector3 inPlane(const Vector3& dir, const Vector3& normal) { return (dir - normal * dir.dot(normal)).normalize(); }
+        struct Quill {
+            Kind kind;
+            int wing;
+            float q;             // along the arm: -1 .. 0 shoulder to elbow, 0 .. 1 elbow to wrist, 1 .. 2 wrist to the hand's tip
+            float back, over;    // off the bone, toward the trailing edge and out of the upper side (m)
+            float length, width, lift, roll;
+            float side;          // 1 an upper one, -1 one of the underside
+            float beat, turn;    // its own quiver, and a slip off its neighbours' line
+            V3 tint;
+        };
 
-        void build(const PelicanBody& a, const Vector3& gripRight, const Vector3& gripLeft, uint32_t seed) {
+        static constexpr float humerus = 0.225f, forearm = 0.275f, hand = 0.175f;
+        // closed, the elbow is bent within the plumage and the arm reads shorter
+        static constexpr float closedHumerus = 0.185f, closedForearm = 0.225f;
+
+        std::vector<Quill> quills;
+        std::array<std::shared_ptr<InstancedMesh>, kinds> mesh;
+        std::array<std::vector<float>, kinds> now;
+        std::array<std::array<std::shared_ptr<Mesh>, 3>, 2> bones;
+        std::array<Vector3, 2> shoulder;
+        std::shared_ptr<Group> root = Group::create();
+
+        void build(const PelicanBody& a, uint32_t seed) {
             for (int w = 0; w < 2; ++w) {
                 const float s = w == 0 ? 1.f : -1.f;
-                WingPose& P = pose[w];
-                P.side = s;
-                Rng rng(seed + static_cast<uint32_t>(w) * 977u);
-                // shoulder: on the flank, high and forward of the middle
-                Vector3 sp, sn;
-                bodySurfaceAt(a, 0.115f, 0.085f, s, sp, sn);
-                P.S = sp + sn * 0.012f;
-                P.W = (w == 0 ? gripRight : gripLeft);
-                // two bones
-                const float la = 0.255f, lb = 0.30f;
-                const Vector3 sw = P.W - P.S;
-                const float d = std::min(sw.length(), la + lb - 0.01f);
-                const Vector3 u = Vector3(sw).normalize();
-                const float xx = (la * la - lb * lb + d * d) / (2.f * d);
-                const float hh = std::sqrt(std::max(la * la - xx * xx, 0.f));
-                Vector3 pole(-0.55f, -1.0f, 0.75f * s);
-                pole = (pole - u * pole.dot(u)).normalize();
-                P.E = P.S + u * xx + pole * hh;
-                // the elbow must stand clear of the flank
-                {
-                    Vector3 ep, en;
-                    if (bodySurfaceAt(a, P.E.x, P.E.y, s, ep, en) && std::abs(P.E.z) < std::abs(ep.z) + 0.02f) P.E.z = ep.z + s * 0.025f;
-                }
-                // the hand folds back along the forearm, a little outside it
-                const Vector3 fore = (P.E - P.W).normalize();
-                P.H = P.W + fore * 0.115f + Vector3(0.f, 0.f, s * 0.012f);
-
-                // bones as thick skin sleeves
-                {
-                    std::vector<Vector3> pts;
-                    for (int i = 0; i <= 8; ++i) pts.push_back(lerp3(P.S, P.E, static_cast<float>(i) / 8.f));
-                    for (int i = 1; i <= 8; ++i) pts.push_back(lerp3(P.E, P.W, static_cast<float>(i) / 8.f));
-                    for (int i = 1; i <= 4; ++i) pts.push_back(lerp3(P.W, P.H, static_cast<float>(i) / 4.f));
-                    const auto sm = splinePoints(pts, 3);
-                    SweepOptions o;
-                    o.seg = 12;
-                    o.colour = srgb(244, 238, 228);
-                    appendSweep(arms, sm, radiiAlong(static_cast<int>(sm.size()), {{0.f, 0.03f}, {0.35f, 0.032f}, {0.45f, 0.028f}, {0.82f, 0.02f}, {1.f, 0.012f}}), o);
-                }
-
-                const Vector3 back = Vector3(-0.97f, -0.14f, 0.16f * s).normalize();
-                const auto planeNormal = [&](const Vector3& at) {
-                    Vector3 pp, nn;
-                    if (bodySurfaceAt(a, at.x, at.y, s, pp, nn)) return nn;
-                    return Vector3(0.f, 0.35f, 0.94f * s).normalize();
+                Vector3 p, n;
+                bodySurfaceAt(a, 0.075f, 0.095f, s, p, n);
+                shoulder[w] = p - n * 0.012f;
+                Rng rng(seed);// both wings alike
+                const auto add = [&](Kind k, float q, float back, float over, float length, float width, float lift, float side, const V3& tint, float loose = 1.f) {
+                    quills.push_back({k, w, q, back, over, length, width, lift, 0.075f + 0.012f * loose * rng.normal(), side, rng.range(0.f, TAU), 0.018f * loose * rng.normal(), tint});
                 };
-                // lay one feather: its root on the skin (or on the arm where it leaves the body), pointing `back` turned by `fan`
-                const auto lay = [&](FeatherSet& set, const Vector3& at, float push, float fan, float len, float wid, float lift, float jitter, const V3& tint = V3(1, 1, 1)) {
-                    Vector3 root = at, n;
-                    Vector3 sp, sn;
-                    if (bodySurfaceAt(a, at.x, at.y, s, sp, sn)) {
-                        // the bone's height above the skin: close to it the feathers lie on the skin
-                        const float gap = std::abs(at.z) - std::abs(sp.z);
-                        const float k = smooth(0.03f, 0.10f, gap);
-                        root = lerp3(sp, at, k);
-                        n = lerp3(sn, planeNormal(at), k).normalize();
-                    } else {
-                        n = planeNormal(at);
-                    }
-                    const Vector3 bx = inPlane(back, n);
-                    Vector3 up = Vector3(0, 1, 0);
-                    up = (up - n * up.dot(n) - bx * up.dot(bx));
-                    if (up.lengthSq() < 1e-6f) up = Vector3(0, 1, 0);
-                    up.normalize();
-                    const Vector3 dir = (bx * std::cos(fan) + up * std::sin(fan)).normalize();
-                    set.add(root + n * push, dir, n, len, wid, lift, jitter, tint);
+                const auto white = [&] {
+                    const float v = 0.70f + 0.06f * rng();
+                    return V3(v, v, v);
                 };
-
-                // secondaries along the forearm, elbow to wrist
-                const int nSec = 34;
-                for (int i = 0; i < nSec; ++i) {
-                    const float u = (static_cast<float>(i) + 0.5f) / static_cast<float>(nSec);
-                    const Vector3 at = lerp3(P.E, P.W, 0.04f + 0.9f * u);
-                    const float len = (0.20f + 0.075f * std::sin(PI * std::pow(u, 0.8f))) * rng.range(0.96f, 1.04f);
-                    lay(secondaries, at, 0.016f + 0.0003f * static_cast<float>(i), -0.16f + 0.26f * u, len, 0.046f, 0.05f + 0.03f * rng(), rng.range(-0.05f, 0.05f), V3(0.85f + 0.3f * rng(), 0.85f + 0.3f * rng(), 0.85f + 0.3f * rng()));
+                // flight feathers: ten primaries on the hand, the secondaries along the forearm, the tertials that close the gap to the body
+                for (int i = 0; i < 10; ++i) {
+                    const float u = float(i) / 9.f, v = rng.range(0.85f, 1.1f);
+                    add(Primary, 1.03f + 0.97f * u, 0.004f, -0.0035f * u, i == 9 ? 0.440f : mill::lerpf(0.300f, 0.465f, std::sin(0.5f * PI * std::min(1.12f * u, 1.f))), mill::lerpf(0.058f, 0.047f, u), 0.02f, 1.f, V3(0.72f * v, 0.75f * v, 0.84f * v), 0.4f);
                 }
-                // tertials along the upper arm
-                for (int i = 0; i < 6; ++i) {
-                    const float u = (static_cast<float>(i) + 0.5f) / 6.f;
-                    const Vector3 at = lerp3(P.E, P.S, 0.1f + 0.7f * u);
-                    lay(tertials, at, 0.026f + 0.001f * static_cast<float>(i), -0.2f + 0.2f * u, 0.24f - 0.03f * u, 0.07f, 0.05f, rng.range(-0.05f, 0.05f));
+                for (int i = 0; i < 24; ++i) {
+                    const float u = (float(i) + 0.5f) / 24.f, v = rng.range(0.9f, 1.25f);
+                    add(Secondary, u, 0.004f, 0.0045f * (1.f - u), mill::lerpf(0.235f, 0.285f, u) * rng.range(0.985f, 1.015f), 0.056f, 0.02f, 1.f, V3(0.80f * v, 0.82f * v, 0.90f * v), 0.4f);
                 }
-                // primaries on the hand, ten, the outer ones longest
-                const int nPri = 11;
-                for (int i = 0; i < nPri; ++i) {
-                    const float u = (static_cast<float>(i) + 0.5f) / static_cast<float>(nPri);
-                    const Vector3 at = lerp3(P.W, P.H, 0.1f + 0.9f * u);
-                    const float len = (0.30f + 0.13f * std::sin(PI * 0.5f * std::min(u * 1.25f, 1.f))) * (i == nPri - 1 ? 0.93f : 1.f);
-                    lay(primaries, at, 0.030f + 0.0004f * static_cast<float>(i), 0.06f - 0.16f * u, len, 0.040f, 0.04f + 0.03f * rng(), rng.range(-0.04f, 0.04f), V3(0.85f + 0.3f * rng(), 0.85f + 0.3f * rng(), 0.85f + 0.3f * rng()));
-                }
-
-                // coverts: three rows along the forearm and the hand, shingled toward the leading edge
-                const auto rows = [&](FeatherSet& set, const Vector3& a0, const Vector3& a1, int n, float push, float len, float wid, float lead, float lift) {
-                    const Vector3 n0 = planeNormal(lerp3(a0, a1, 0.5f));
-                    const Vector3 bx = inPlane(back, n0);
-                    for (int i = 0; i < n; ++i) {
-                        const float u = (static_cast<float>(i) + rng()) / static_cast<float>(n);
-                        // toward the leading edge: forward of the bone, against the feathers' direction
-                        const Vector3 at = lerp3(a0, a1, u) - bx * lead;
-                        lay(set, at, push + 0.0006f * static_cast<float>(i % 5), -0.35f + 0.5f * u + rng.range(-0.05f, 0.05f), len * rng.range(0.9f, 1.1f), wid, lift + 0.06f * rng(), rng.range(-0.1f, 0.1f), V3(0.98f, 0.98f, 0.98f));
-                    }
+                for (int i = 0; i < 9; ++i) add(Long, -0.04f - 0.10f * float(i), 0.0f, 0.008f + 0.0015f * float(i), 0.245f - 0.008f * float(i), 0.078f, 0.03f, 1.f, white());
+                // the coverts: rows from the feathers' roots to the leading edge, each over the last
+                struct Row {
+                    Kind kind;
+                    int n;
+                    float back, over, length, width, lift;
                 };
-                rows(covertsGreater, P.E, P.W, 30, 0.036f, 0.21f, 0.064f, 0.0f, 0.06f);
-                rows(covertsMedian, P.E, P.W, 36, 0.044f, 0.15f, 0.054f, 0.02f, 0.09f);
-                rows(covertsLesser, P.E, P.W, 44, 0.052f, 0.10f, 0.046f, 0.045f, 0.12f);
-                rows(covertsGreater, P.W, P.H, 10, 0.050f, 0.15f, 0.055f, 0.0f, 0.06f);
-                rows(covertsMedian, P.W, P.H, 12, 0.062f, 0.105f, 0.048f, 0.02f, 0.09f);
-                rows(covertsLesser, P.S, P.E, 22, 0.050f, 0.1f, 0.052f, 0.03f, 0.1f);
-                rows(covertsMedian, P.S, P.E, 20, 0.04f, 0.13f, 0.06f, 0.0f, 0.07f);
+                const std::array<Row, 6> above{{{Long, 50, 0.004f, 0.0080f, 0.155f, 0.050f, 0.035f}, {Long, 54, -0.004f, 0.0110f, 0.110f, 0.044f, 0.05f}, {Short, 58, -0.012f, 0.0135f, 0.080f, 0.040f, 0.06f}, {Short, 62, -0.019f, 0.0150f, 0.062f, 0.036f, 0.07f}, {Short, 70, -0.026f, 0.0130f, 0.054f, 0.032f, 0.16f}, {Short, 80, -0.031f, 0.0030f, 0.050f, 0.030f, 0.42f}}};
+                const std::array<Row, 4> below{{{Long, 46, 0.004f, 0.007f, 0.150f, 0.050f, 0.035f}, {Long, 50, -0.006f, 0.013f, 0.095f, 0.044f, 0.05f}, {Short, 56, -0.017f, 0.0145f, 0.064f, 0.038f, 0.08f}, {Short, 74, -0.030f, 0.0020f, 0.052f, 0.032f, 0.40f}}};
+                const auto lay = [&](const auto& rows, float side) {
+                    for (const auto& r : rows)
+                        for (int i = 0; i < r.n; ++i) {
+                            const float q = mill::lerpf(-0.95f, 1.97f, (float(i) + 0.5f + (r.kind == Short ? 0.34f : 0.16f) * rng.normal()) / float(r.n));
+                            const float out = smooth(1.3f, 2.f, q);// smaller toward the tip
+                            add(r.kind, q, r.back * (1.f - 0.4f * out), r.over * (1.f - 0.45f * out), r.length * (1.f - 0.28f * out) * (r.kind == Short ? rng.range(0.78f, 1.20f) : rng.range(0.94f, 1.06f)), r.width * (1.f - 0.15f * out), r.lift, side, white());
+                        }
+                };
+                lay(above, 1.f);
+                lay(below, -1.f);
             }
+        }
+
+        void meshes(const std::array<std::shared_ptr<Material>, kinds>& mat, const std::shared_ptr<Material>& skin) {
+            const auto flight = featherCard(0.06f, 0.05f, 4, 16), cover = featherCard(0.06f, 0.24f, 6, 8);
+            for (int k = 0; k < kinds; ++k) {
+                std::vector<float> rgb;
+                for (const auto& q : quills)
+                    if (q.kind == k) rgb.insert(rgb.end(), {q.tint.r, q.tint.g, q.tint.b});
+                mesh[k] = InstancedMesh::create(k < Long ? flight : cover, mat[k], rgb.size() / 3);
+                mesh[k]->setColors(0, rgb.size() / 3, rgb.data());
+                mesh[k]->castShadow = mesh[k]->receiveShadow = true;
+                mesh[k]->frustumCulled = false;
+                now[k].resize(rgb.size() / 3 * 16);
+                root->add(mesh[k]);
+            }
+            const std::array<std::array<float, 3>, 3> taper{{{humerus, 0.019f, 0.013f}, {forearm, 0.013f, 0.010f}, {hand, 0.009f, 0.004f}}};
+            for (auto& wing : bones)
+                for (int i = 0; i < 3; ++i) {
+                    const auto [length, r0, r1] = taper[i];
+                    MeshBuild mb;
+                    std::vector<Vector3> p;
+                    std::vector<float> r;
+                    for (int k = -4; k <= 16; ++k) {// round at both ends, so that the joints close
+                        const float y = k < 0 ? -r0 * std::sin(0.5f * PI * float(-k) / 4.2f) : length * float(k) / 16.f;
+                        p.emplace_back(0.f, y, 0.f);
+                        r.push_back(k < 0 ? r0 * std::cos(0.5f * PI * float(-k) / 4.2f) : mill::lerpf(r0, r1, float(k) / 16.f));
+                    }
+                    SweepOptions o;
+                    o.seg = 14;
+                    o.colour = srgb(226, 221, 210);
+                    appendSweep(mb, p, r, o);
+                    wing[i] = mb.mesh(skin);
+                    wing[i]->frustumCulled = false;
+                    root->add(wing[i]);
+                }
+        }
+
+        struct Pose {
+            Vector3 a, h;           // the upper arm's way from the shoulder, and the hand's from the wrist
+            Vector3 f;              // the forearm's from the elbow
+            Vector3 back;           // the trailing side of the forearm
+            Vector3 atElbow, atWrist;// where the feathers there point
+            float tip;              // and the last one's angle to the hand (rad)
+            Vector3 stub;           // where those nearest the shoulder point
+        };
+
+        // the hand on the bar at `grip`
+        [[nodiscard]] Pose holding(int w, const Vector3& grip) const {
+            const float s = w == 0 ? 1.f : -1.f;
+            const Vector3& S = shoulder[w];
+            const Vector3 sw = grip - S;
+            const float d = std::min(sw.length(), closedHumerus + closedForearm - 0.004f);
+            const Vector3 u = Vector3(sw).normalize();
+            const float x = (closedHumerus * closedHumerus - closedForearm * closedForearm + d * d) / (2.f * d), h = std::sqrt(std::max(closedHumerus * closedHumerus - x * x, 0.f));
+            Vector3 pole(-0.30f, 0.80f, 0.55f * s);
+            pole = (pole - u * pole.dot(u)).normalize();
+            const Vector3 E = S + u * x + pole * h;
+            Pose p;
+            p.a = Vector3(E - S).normalize();
+            p.f = Vector3(S + u * d - E).normalize();
+            // closed over the flank: everything points to the tail, the hand folded back along the forearm
+            const Vector3 W = S + u * d;
+            const auto to = [&](float x, float y, float z, const Vector3& from) { return Vector3(Vector3(x, y, z * s) - from).normalize(); };
+            p.atElbow = to(-0.42f, 0.01f, 0.15f, E), p.atWrist = to(-0.46f, -0.06f, 0.16f, W);
+            p.back = Vector3(p.atElbow - p.f * p.atElbow.dot(p.f)).normalize();
+            p.h = to(-0.46f, -0.04f, 0.17f, W);
+            p.tip = 0.09f;
+            p.stub = to(-0.44f, 0.03f, 0.12f, S);
+            return p;
+        }
+
+        // out in the wind; `up`: raised (rad), `sweep`: drawn back (rad)
+        [[nodiscard]] static Pose spread(int w, float up, float sweep) {
+            const float s = w == 0 ? 1.f : -1.f;
+            const auto out = [&](float dihedral, float forward) {
+                const float e = dihedral + up, b = forward - sweep;
+                return Vector3(std::sin(b) * std::cos(e), std::sin(e), s * std::cos(b) * std::cos(e));
+            };
+            Pose p;
+            p.a = out(0.34f, -0.36f);
+            p.f = out(0.10f, 0.30f);
+            p.h = out(0.02f, -0.10f);
+            const Vector3 aft(-1.f, -0.05f, 0.f);
+            p.back = Vector3(aft - p.f * aft.dot(p.f)).normalize();
+            p.atElbow = p.f * std::cos(1.62f) + p.back * std::sin(1.62f), p.atWrist = p.f * std::cos(1.36f) + p.back * std::sin(1.36f);
+            p.tip = 0.10f;
+            p.stub = Vector3(-1.f, -0.04f, 0.04f * s).normalize();
+            return p;
+        }
+
+        // `open` 0 on the bars .. 1 spread; `air` the wind over the wings (m/s)
+        void pose(const std::array<Vector3, 2>& grip, const std::array<float, 2>& open, float up, const std::array<float, 2>& bank, float air, float time) {
+            struct Arm {
+                Vector3 S, E, W, H, f, h, a, back, handBack, stub, atElbow, atWrist, atTip;
+                float open;
+            };
+            std::array<Arm, 2> arm;
+            for (int w = 0; w < 2; ++w) {
+                const Pose A = holding(w, grip[w]), B = spread(w, up + bank[w], 0.f);
+                // the elbow leads and the hand follows
+                const float k = smooth(0.f, 0.85f, open[w]), j = smooth(0.12f, 1.f, open[w]);
+                const auto between = [](const Vector3& a, const Vector3& b, float t) {
+                    Quaternion q, r;
+                    q.setFromUnitVectors(a, b);
+                    r.slerp(q, t);
+                    return Vector3(a).applyQuaternion(r).normalize();
+                };
+                Arm& m = arm[w];
+                m.open = open[w];
+                m.S = shoulder[w];
+                m.a = between(A.a, B.a, k), m.f = between(A.f, B.f, k);
+                // the hand swings out in the wing's own plane, on the far side of the forearm: never through the body
+                const Vector3 mid = Vector3(m.f * 0.1f + between(A.back, B.back, k) * -0.3f + Vector3(0.f, 0.25f, w == 0 ? 1.f : -1.f)).normalize();
+                m.h = j < 0.5f ? between(A.h, mid, 2.f * j) : between(mid, B.h, 2.f * j - 1.f);
+                const auto square = [](Vector3 v, const Vector3& n) { return (v - n * v.dot(n)).normalize(); };
+                m.back = square(between(A.back, B.back, k), m.f);
+                m.handBack = Vector3(m.h).cross(Vector3(m.back).cross(m.f)).normalize();
+                m.stub = between(A.stub, B.stub, k);
+                m.E = m.S + m.a * mill::lerpf(closedHumerus, humerus, k), m.W = m.E + m.f * mill::lerpf(closedForearm, forearm, k), m.H = m.W + m.h * hand;
+                m.atElbow = between(A.atElbow, B.atElbow, k), m.atWrist = between(A.atWrist, B.atWrist, k);
+                const float tip = mill::lerpf(A.tip, B.tip, j);
+                m.atTip = m.h * std::cos(tip) + m.handBack * std::sin(tip);
+                const std::array<std::pair<Vector3, Vector3>, 3> set{{{m.S, m.a}, {m.E, m.f}, {m.W, m.h}}};
+                for (int i = 0; i < 3; ++i) {
+                    bones[w][i]->position.copy(set[i].first);
+                    alignY(*bones[w][i], set[i].second);
+                    if (i < 2) bones[w][i]->scale.y = i == 0 ? mill::lerpf(closedHumerus / humerus, 1.f, k) : mill::lerpf(closedForearm / forearm, 1.f, k);
+                }
+            }
+            std::array<std::size_t, kinds> n{};
+            for (const auto& q : quills) {
+                const Arm& m = arm[q.wing];
+                const float s = q.wing == 0 ? 1.f : -1.f;
+                Vector3 at, dir, along, aft;
+                const auto turn = [](const Vector3& a, const Vector3& b, float t) { return Vector3(a * (1.f - t) + b * t).normalize(); };
+                if (q.q < 0.f) at = lerp3(m.E, m.S, -q.q), dir = turn(m.atElbow, m.stub, smooth(0.f, 0.55f, -q.q)), along = turn(m.f, m.a, smooth(0.f, 0.25f, -q.q));
+                else if (q.q < 1.f) at = lerp3(m.E, m.W, q.q), dir = turn(m.atElbow, m.atWrist, q.q), along = m.f;
+                else at = lerp3(m.W, m.H, q.q - 1.f), dir = turn(m.atWrist, m.atTip, std::pow(q.q - 1.f, 0.85f)), along = m.h;
+                const Vector3 back = q.q < 1.f ? m.back : m.handBack;
+                // out of the wing's upper side, smoothly round the wrist and in to the shoulder
+                Vector3 up = Vector3(back).cross(along).multiplyScalar(s);
+                if (q.q >= 1.f) {
+                    const Vector3 of = Vector3(m.back).cross(m.f).multiplyScalar(s);
+                    up = turn(of, up, smooth(1.f, 1.35f, q.q));
+                }
+                up = Vector3(up - dir * up.dot(dir)).normalize();
+                const float sideways = q.turn * (0.4f + 0.6f * m.open);
+                dir = Vector3(dir + Vector3(up).cross(dir) * sideways).normalize();
+                // the bone's own leading side, which the rows step toward
+                const Vector3 fore = Vector3(dir * -1.f);
+                const float folded = 1.f - m.open;
+                // folded, the hand's feathers lie outside the forearm's
+                const float stack = q.q > 1.f ? -0.006f * folded * smooth(1.f, 1.2f, q.q) : 0.f;
+                at += fore * -q.back + up * (q.side * q.over + stack);
+                // the air bends them up and makes them shiver, the long ones most
+                // tucked in under the coverts when the wing is closed
+                const float length = q.length * (q.kind == Secondary ? mill::lerpf(0.70f, 1.f, m.open) : q.kind == Primary ? mill::lerpf(mill::lerpf(0.66f, 0.94f, q.q - 1.f), 1.f, m.open) : 1.f);// folded, their tips step
+                const float flex = length * length * 6.f, wind = m.open * air / 8.f;
+                float lift = q.lift * (q.lift < 0.1f ? mill::lerpf(0.8f, 1.f, m.open) : 1.f) + q.side * (wind * flex * 0.13f + 0.010f * wind * flex * std::sin(17.f * time + q.beat)) + 0.05f * folded * flex * 0.2f * std::sin(5.f * time + q.beat) * air / 8.f;
+                Vector3 nrm = up * q.side;
+                const Vector3 dl = (dir * std::cos(lift) + nrm * std::sin(lift)).normalize(), nl = (nrm * std::cos(lift) - dir * std::sin(lift)).normalize();
+                const Vector3 across = Vector3(dl).cross(nl);
+                const float cr = std::cos(q.roll), sr = s * std::sin(q.roll);
+                const Vector3 x = (across * cr + nl * sr) * (q.width * (q.kind < Long && s < 0.f ? -1.f : 1.f)), y = dl * length, z = (nl * cr - across * sr) * length;
+                float* e = &now[q.kind][16 * n[q.kind]++];
+                e[0] = x.x, e[1] = x.y, e[2] = x.z, e[3] = 0.f;
+                e[4] = y.x, e[5] = y.y, e[6] = y.z, e[7] = 0.f;
+                e[8] = z.x, e[9] = z.y, e[10] = z.z, e[11] = 0.f;
+                e[12] = at.x, e[13] = at.y, e[14] = at.z, e[15] = 1.f;
+            }
+            for (int k = 0; k < kinds; ++k) mesh[k]->setMatrices(0, n[k], now[k].data());
         }
     };
 

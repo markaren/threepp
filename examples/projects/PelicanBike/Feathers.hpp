@@ -166,6 +166,12 @@ namespace pb {
                 // greying toward the edge of the vane (and the tip for secondaries)
                 c = mix(c, st.edge, smooth(0.6f, 1.f, ax / std::max(hw, 1e-5f)) * 0.5f + smooth(0.86f, 1.f, v) * (kind == FeatherKind::Secondary ? 0.9f : 0.f));
                 c = mix(c, st.shaft, onShaft);
+                // the white ones lie like shingles: dark where the next one covers them, bright at the tip that stands clear
+                if (kind == FeatherKind::Contour || kind == FeatherKind::Covert) {
+                    const float clear = smooth(0.42f, 0.93f, v) * (1.f - 0.30f * smooth(0.70f, 1.f, ax / std::max(hw, 1e-5f)));
+                    const float k = kind == FeatherKind::Contour ? 0.70f : 0.56f;
+                    c = mix(V3(c.r * k, c.g * (k + 0.025f), c.b * (k + 0.06f)), c, clear);
+                }
                 m.albedo[i] = c;
                 m.alpha[i] = clamp01(alpha);
                 m.height[i] = 0.000055f * ridge * (1.f - onShaft) + 0.00028f * onShaft;

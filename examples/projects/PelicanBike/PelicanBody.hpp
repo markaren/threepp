@@ -29,7 +29,7 @@ namespace pb {
         std::vector<Vector3> eyeAt;  // both eyes
 
         // pouch: samples of the surface, in the bird frame, (u along, v across)
-        int pouchU = 56, pouchV = 18;
+        int pouchU = 84, pouchV = 36;
 
         PelicanBody() {
             ctrl = {
@@ -94,7 +94,7 @@ namespace pb {
             const float a = headAngle - billDrop;
             billAxis = Vector3(std::cos(a), std::sin(a), 0.f);
             billRot.setFromAxisAngle(Vector3(0, 0, 1), a);
-            billOrigin = headEnd - billAxis * 0.022f;
+            billOrigin = headEnd - billAxis * 0.034f;
             // the upper mandible: straight, flat below and ridged above, the tip hooked down
             const float L = billLength;
             const std::vector<Vector3> c = {{0.f, 0.f, 0.f}, {0.10f * L, 0.f, 0.f}, {0.4f * L, -0.003f, 0.f}, {0.72f * L, -0.010f, 0.f}, {0.92f * L, -0.020f, 0.f}, {L, -0.040f, 0.f}};
@@ -113,8 +113,8 @@ namespace pb {
                 return bs;
             };
             upper.stations = {
-                    {sOf(c[0]), 0.034f, 0.026f, 0.012f, 2.6f, 0.f},
-                    {sOf(c[1]), 0.036f, 0.020f, 0.006f, 3.0f, -0.001f},
+                    {sOf(c[0]), 0.027f, 0.0245f, 0.012f, 2.2f, 0.f},
+                    {sOf(c[1]), 0.0335f, 0.0275f, 0.007f, 2.5f, -0.001f},
                     {sOf(c[2]), 0.032f, 0.014f, 0.004f, 3.2f, -0.002f},
                     {sOf(c[3]), 0.024f, 0.010f, 0.004f, 3.0f, -0.003f},
                     {sOf(c[4]), 0.015f, 0.009f, 0.005f, 2.6f, -0.003f},
@@ -125,6 +125,8 @@ namespace pb {
 
         [[nodiscard]] Vector3 toBird(const Vector3& billLocal) const { return billOrigin + Vector3(billLocal).applyQuaternion(billRot); }
 
+        [[nodiscard]] Vector3 toBill(const Vector3& bird) const { return Vector3(bird - billOrigin).applyQuaternion(Quaternion(billRot).invert()); }
+
         // the bill's half width and the height of the lower edge at a distance x along it
         [[nodiscard]] float billHalfWidth(float x) const {
             const float t = clamp01(x / billLength);
@@ -134,7 +136,7 @@ namespace pb {
 
         // the skin colours of the body: white feather down with bare orange skin at the face
         static V3 skinColour(float t, float a, float tHead) {
-            const V3 white = srgb(247, 243, 234), cream = srgb(246, 232, 190), orange = srgb(236, 150, 52);
+            const V3 white = srgb(214, 209, 199), cream = srgb(214, 200, 164), orange = srgb(236, 150, 52);
             V3 c = white;
             // a creamy-yellow wash across the breast and the nape
             c = mill::mix(c, cream, 0.35f * smooth(0.4f, 0.62f, t) * (1.f - smooth(0.62f, 0.7f, t)));
@@ -154,12 +156,15 @@ namespace pb {
         void buildUpperMesh(MeshBuild& out) const {
             MeshBuild mb;
             upper.build(mb, [](float t, float a) {
-                const V3 orange = srgb(238, 144, 40), yellow = srgb(246, 188, 70), dark = srgb(205, 110, 40);
-                const float ridge = smooth(0.2f, 0.9f, std::sin(a));
-                V3 c = mill::mix(orange, yellow, 0.4f * ridge);
-                c = mill::mix(c, dark, 0.35f * smooth(0.6f, 1.f, t) * (std::sin(a) < 0 ? 1.f : 0.f));
-                // the nail at the tip: paler horn
-                c = mill::mix(c, srgb(230, 205, 150), smooth(0.90f, 0.985f, t));
+                // orange at the face, paling to horn along the ridge, a redder cutting edge
+                const V3 orange = srgb(236, 138, 44), horn = srgb(240, 190, 104), red = srgb(208, 88, 38);
+                const float ridge = smooth(0.35f, 0.95f, std::sin(a)), edge = smooth(0.25f, -0.15f, std::sin(a)) * smooth(-0.8f, -0.2f, std::sin(a));
+                V3 c = mill::mix(orange, horn, (0.25f + 0.55f * ridge) * smooth(0.0f, 0.5f, t));
+                // a cold grey along the sides, as the old birds have
+                c = mill::mix(c, srgb(176, 160, 156), 0.55f * smooth(0.12f, 0.5f, t) * (1.f - ridge) * (1.f - edge) * smooth(1.f, 0.8f, t));
+                c = mill::mix(c, red, 0.55f * edge);
+                // the nail at the tip
+                c = mill::mix(c, srgb(214, 120, 48), smooth(0.90f, 0.96f, t));
                 return c;
             }, 6.f);
             // move into the bird frame
@@ -192,6 +197,11 @@ namespace pb {
             for (int s : {1, -1}) {
                 std::vector<Vector3> pts;
                 const int n = 60;
+                // it is hinged inside the cheek
+                {
+                    const Vector3 q = ramusPoint(0.f, static_cast<float>(s));
+                    pts.push_back(toBird(Vector3(q.x - 0.016f, q.y - 0.004f, 0.50f * q.z)));
+                }
                 for (int i = 0; i <= n; ++i) {
                     const float x = billLength * 0.985f * static_cast<float>(i) / static_cast<float>(n);
                     // the ramus converges a little near the tip
@@ -203,13 +213,13 @@ namespace pb {
                 o.seg = 12;
                 o.aspect = 1.6f;
                 o.up = Vector3(0, 0, 1);
-                std::vector<float> r = radiiAlong(n + 1, {{0.f, 0.0048f}, {0.5f, 0.0036f}, {1.f, 0.0022f}});
+                std::vector<float> r = radiiAlong(n + 2, {{0.f, 0.0044f}, {0.5f, 0.0036f}, {1.f, 0.0022f}});
                 appendSweep(mb, pts, r, o);
                 // colour: the lower bill is paler, pinker
                 for (size_t i = 0; i < mb.col.size(); i += 3) {
-                    mb.col[i] = 0.82f;
-                    mb.col[i + 1] = 0.46f;
-                    mb.col[i + 2] = 0.20f;
+                    mb.col[i] = 0.66f;
+                    mb.col[i + 1] = 0.29f;
+                    mb.col[i + 2] = 0.14f;
                 }
                 out.append(mb);
             }
@@ -219,7 +229,7 @@ namespace pb {
         // A skin hung between the two rami, back into the throat, where it joins the neck's front. (u: 0 at the throat,
         // 1 at the tip of the bill; v: -1 .. 1 across.) The pouch sags under its own weight and is a little slack.
         [[nodiscard]] Vector3 pouchPoint(float u, float v, Vector3* nrm = nullptr, float slack = 1.f) const {
-            const float throat = 0.07f;   // how far back from the bill's base the pouch reaches, in bill lengths
+            const float throat = 0.20f;   // how far back from the bill's base the pouch reaches, in bill lengths
             const float ub = u * (1.f + throat) - throat;   // along the bill, in bill lengths (negative = the throat)
             const float x = billLength * ub;
             // the two edges
@@ -230,17 +240,14 @@ namespace pb {
                 edge = lerp3(b, a, 0.5f + 0.5f * v);
                 const float uu = clamp01(ub);
                 // deepest a third of the way along the bill, ending at nothing at the tip
-                depth = 0.050f * std::pow(std::max(std::sin(PI * std::pow(uu, 0.7f)), 0.f), 0.8f) * (1.f - 0.15f * uu);
-                depth *= 1.f + 0.0f * slack;
+                depth = 0.062f * slack * std::sin(PI * (uu + 0.45f) / 1.45f);
             } else {
-                // behind the bill's base: the ramus lines run on straight back, closing into the neck
-                const Vector3 a = ramusPoint(0.f, 1.f), b = ramusPoint(0.f, -1.f);
+                // behind the bill's base the skin runs on down the front of the neck and grows into it
                 const float f = -ub / throat;   // 0 at the base .. 1 at the throat's end
-                Vector3 ea = a + Vector3(-1, 0.16f, 0) * (0.5f * f * billLength * throat * 0.7f), eb = b + Vector3(-1, 0.16f, 0) * (0.5f * f * billLength * throat * 0.7f);
-                ea.z *= 1.f - 0.55f * f;
-                eb.z *= 1.f - 0.55f * f;
-                edge = lerp3(eb, ea, 0.5f + 0.5f * v);
-                depth = 0.050f * (1.f - f) * (1.f - f) * 0.8f;
+                Vector3 n;
+                const Vector3 w = body.surface(tHead - 0.045f, -0.5f * PI + 1.0f * v, &n);
+                edge = lerp3(lerp3(ramusPoint(0.f, -1.f), ramusPoint(0.f, 1.f), 0.5f + 0.5f * v), toBill(w - n * 0.017f), f);
+                depth = 0.062f * slack * std::sin(PI * 0.45f / 1.45f) * (1.f - f) * (1.f - f);
             }
             const float sag = depth * std::pow(std::max(1.f - v * v, 0.f), 0.75f);
             Vector3 p = edge + Vector3(0, -sag, 0);
@@ -258,7 +265,7 @@ namespace pb {
                     q = toBird(q);
                     // pale pink-orange skin, veins toward the middle, a flush at the edge
                     const V3 skin = srgb(238, 156, 108), pale = srgb(246, 198, 150);
-                    out.vertex(q, Vector3(0, -1, 0), u * 2.f, (v * 0.5f + 0.5f) * 2.f, mill::mix(pale, skin, 0.5f + 0.5f * std::abs(v)));
+                    out.vertex(q, Vector3(0, -1, 0), u, v * 0.5f + 0.5f, mill::mix(pale, skin, 0.5f + 0.5f * std::abs(v)));
                 }
             const unsigned row = static_cast<unsigned>(pouchV + 1);
             for (int i = 0; i < pouchU; ++i)

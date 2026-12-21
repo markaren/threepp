@@ -9,7 +9,6 @@
 #define THREEPP_EXAMPLE_PELICANBIKE_BICYCLE_HPP
 
 #include "Parts.hpp"
-#include "Fish.hpp"
 #include "Surfaces.hpp"
 
 namespace pb {
@@ -67,6 +66,7 @@ namespace pb {
         std::shared_ptr<Group> root = Group::create();
         std::shared_ptr<Group> rearWheel = Group::create(), frontWheel = Group::create(), cranks = Group::create(), steering = Group::create();
         std::shared_ptr<Group> pedalR = Group::create(), pedalL = Group::create();
+        std::shared_ptr<Group> basket = Group::create();// what lies in it: Fish.hpp
         std::shared_ptr<InstancedMesh> chainOuter, chainInner;
         Vector3 gripR, gripL;     // where the hands go
         Vector3 saddlePoint;      // the middle of the saddle's top
@@ -76,12 +76,12 @@ namespace pb {
 
         // ---- the pose, set each frame -------------------------------------------------------------------------------
         // phase: the crank's angle, clockwise seen from the right, 0 with the right crank pointing forward
-        void pose(float phase, float steer) {
+        // wheel: how far the wheels have rolled, in radians; the hub lets them run ahead of the chain
+        void pose(float phase, float wheel, float steer) {
             const float a = -phase;
             cranks->rotation.z = a;
-            const float wheelAngle = -phase * static_cast<float>(ringTeeth) / static_cast<float>(cogTeeth);
-            rearWheel->rotation.z = wheelAngle;
-            frontWheel->rotation.z = wheelAngle;
+            rearWheel->rotation.z = -std::fmod(wheel, TAU);
+            frontWheel->rotation.z = -std::fmod(wheel, TAU);
             pedalR->rotation.z = -a;
             pedalL->rotation.z = -a;
             // the steering pivots about the fork axis
@@ -226,7 +226,7 @@ namespace pb {
             root->add(frontWheel);
             root->add(cranks);
             root->add(steering);
-            pose(0.f, 0.f);
+            pose(0.f, 0.f, 0.f);
         }
 
         // ---- the frame -------------------------------------------------------------------------------------------------
@@ -456,7 +456,6 @@ namespace pb {
         void buildBasket() {
             auto& g = *root_steering;
             const Vector3 at(barCentre.x + 0.075f, barCentre.y - 0.035f, 0.f);   // the middle of its bottom
-            auto basket = Group::create();
             basket->position.copy(at);
             // the shell: a rounded box widening upward, woven
             Loft L;
@@ -500,21 +499,6 @@ namespace pb {
                 appendSweep(st, pts, std::vector<float>(pts.size(), 0.0042f), o);
                 basket->add(st.mesh(wick, false));
             }
-            // the catch: a mackerel with its nose on the floor, leaning back against the rear rim with its tail out over it,
-            // so it is held at two points (the floor and the cane) and the tail points toward the bird
-            auto fish = makeFish(0.34f);
-            {
-                const Vector3 head(0.0f, 0.032f, -0.05f), contact(-0.116f, 0.231f, 0.045f);
-                const Vector3 dx = (contact - head).normalize();
-                Vector3 dy = Vector3(0.f, 1.f, 0.f) - dx * dx.y;   // its back toward the sky
-                dy.normalize();
-                const Vector3 dz = Vector3(dx).cross(dy);
-                Matrix4 m;
-                m.makeBasis(dx, dy, dz);
-                fish->quaternion.setFromRotationMatrix(m);
-                fish->position.copy(head);
-            }
-            basket->add(fish);
             g.add(basket);
             // fixings: a rod from the basket's back to the stem and two stays down to the lamp bracket
             const Vector3 backMid = at + Vector3(-0.095f, 0.09f, 0.f);
