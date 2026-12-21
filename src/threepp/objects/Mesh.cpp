@@ -12,6 +12,7 @@
 #include "threepp/math/Triangle.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 
 
@@ -182,6 +183,45 @@ namespace {
         return intersection;
     }
 
+    // Whether the ray clearly passes a triangle by, or meets a face its side does not
+    // show. This is the test of Ray::intersectTriangle, widened by more than the
+    // rounding of either, so it loses no hit: anything near an edge is still decided
+    // there. Most triangles of a mesh end here, at a fraction of the cost.
+    bool clearlyMisses(const Ray& ray, const FloatBufferAttribute& position, Side side,
+                       unsigned int a, unsigned int b, unsigned int c) {
+
+        constexpr float rounding = 4e-6f;// relative to the size of the terms summed
+
+        const Vector3& o = ray.origin;
+        const Vector3& d = ray.direction;
+
+        const float ax = position.getX(a), ay = position.getY(a), az = position.getZ(a);
+        const float ux = position.getX(b) - ax, uy = position.getY(b) - ay, uz = position.getZ(b) - az;
+        const float vx = position.getX(c) - ax, vy = position.getY(c) - ay, vz = position.getZ(c) - az;
+
+        const float sizeD = std::abs(d.x) + std::abs(d.y) + std::abs(d.z);
+        const float sizeU = std::abs(ux) + std::abs(uy) + std::abs(uz);
+        const float sizeV = std::abs(vx) + std::abs(vy) + std::abs(vz);
+
+        // Seen edge-on (or not a number), it is not decided here.
+        const float facing = d.x * (uy * vz - uz * vy) + d.y * (uz * vx - ux * vz) + d.z * (ux * vy - uy * vx);
+        if (!(std::abs(facing) > rounding * sizeD * sizeU * sizeV)) return false;
+
+        if (side == Side::Front && facing > 0.f) return true;
+        if (side == Side::Back && facing < 0.f) return true;
+
+        // The barycentric coordinates of where it meets the plane, times |facing|.
+        const float qx = o.x - ax, qy = o.y - ay, qz = o.z - az;
+        const float sign = facing > 0.f ? 1.f : -1.f;
+        const float s = sign * (d.x * (qy * vz - qz * vy) + d.y * (qz * vx - qx * vz) + d.z * (qx * vy - qy * vx));
+        const float t = sign * (d.x * (uy * qz - uz * qy) + d.y * (uz * qx - ux * qz) + d.z * (ux * qy - uy * qx));
+
+        const float sizeQ = std::abs(qx) + std::abs(qy) + std::abs(qz);
+        const float margin = rounding * sizeD * (sizeQ + sizeU + sizeV) * (sizeU + sizeV);
+
+        return s < -margin || t < -margin || s + t > std::abs(facing) + margin;
+    }
+
     // The end of the whole triangles in [start, end): one or two entries after
     // the last would make a triangle read past the index, or the positions.
     int wholeTriangles(int start, int end) {
@@ -250,6 +290,9 @@ void Mesh::raycast(const Raycaster& raycaster, std::vector<Intersection>& inters
     // Asked once here, not per triangle: a failed cast costs more than the
     // ray-triangle test it would precede.
     auto* const skinned = as<SkinnedMesh>();
+    // Bones and morph targets move the vertices first, which only the full test does.
+    const bool rigid = !skinned && !morphPosition;
+    const auto side = material()->side;
     const auto groups = geometry_->groups;
     const auto drawRange = geometry_->drawRange;
 
@@ -271,6 +314,8 @@ void Mesh::raycast(const Raycaster& raycaster, std::vector<Intersection>& inters
                     const auto a = index->getX(j);
                     const auto b = index->getX(j + 1);
                     const auto c = index->getX(j + 2);
+
+                    if (rigid && clearlyMisses(_ray, *position, groupMaterial->side, a, b, c)) continue;
 
                     intersection = checkBufferGeometryIntersection(
                             *this, *groupMaterial, raycaster, _ray, *position,
@@ -295,6 +340,8 @@ void Mesh::raycast(const Raycaster& raycaster, std::vector<Intersection>& inters
                 const auto a = index->getX(i);
                 const auto b = index->getX(i + 1);
                 const auto c = index->getX(i + 2);
+
+                if (rigid && clearlyMisses(_ray, *position, side, a, b, c)) continue;
 
                 intersection = checkBufferGeometryIntersection(
                         *this, *material(), raycaster, _ray, *position,
@@ -327,6 +374,8 @@ void Mesh::raycast(const Raycaster& raycaster, std::vector<Intersection>& inters
                     const auto b = j + 1;
                     const auto c = j + 2;
 
+                    if (rigid && clearlyMisses(_ray, *position, groupMaterial->side, a, b, c)) continue;
+
                     intersection = checkBufferGeometryIntersection(
                             *this, *groupMaterial, raycaster, _ray, *position,
                             morphPosition, morphTargetsRelative, uv, uv2, skinned, a, b, c);
@@ -350,6 +399,8 @@ void Mesh::raycast(const Raycaster& raycaster, std::vector<Intersection>& inters
                 const int a = i;
                 const int b = i + 1;
                 const int c = i + 2;
+
+                if (rigid && clearlyMisses(_ray, *position, side, a, b, c)) continue;
 
                 intersection = checkBufferGeometryIntersection(
                         *this, *material(), raycaster, _ray, *position,

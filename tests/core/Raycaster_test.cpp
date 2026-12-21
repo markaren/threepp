@@ -7,6 +7,7 @@
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/core/Raycaster.hpp"
 #include "threepp/geometries/SphereGeometry.hpp"
+#include "threepp/geometries/TorusKnotGeometry.hpp"
 #include "threepp/materials/MeshBasicMaterial.hpp"
 #include "threepp/objects/Line.hpp"
 #include "threepp/objects/Mesh.hpp"
@@ -15,6 +16,8 @@
 
 #include <cmath>
 #include <limits>
+#include <random>
+#include <vector>
 
 using namespace threepp;
 using Catch::Matchers::WithinAbs;
@@ -353,4 +356,79 @@ TEST_CASE("an indexed mesh without a position attribute is skipped") {
     std::vector<Intersection> hits;
     REQUIRE_NOTHROW(hits = raycaster.intersectObject(*mesh));
     CHECK(hits.empty());
+}
+
+TEST_CASE("a mesh is hit where testing every triangle says it is") {
+    // raycast() turns most triangles away by a quicker test, which must not cost a
+    // hit: not at a corner or on an edge, where rounding decides, nor from afar.
+    std::mt19937 random{7};
+    std::uniform_real_distribution<float> within{-1.f, 1.f};
+    const auto anywhere = [&] { return Vector3{within(random), within(random), within(random)}; };
+
+    const auto indexed = TorusKnotGeometry::create(0.7f, 0.25f, 48, 8);
+
+    size_t total = 0;
+    for (const auto& geometry : {std::shared_ptr<BufferGeometry>(indexed), indexed->toNonIndexed()}) {
+
+        const auto* position = geometry->getAttribute<float>("position");
+        const auto* index = geometry->getIndex();
+        const int entries = index ? index->count() : position->count();
+        const int half = entries / 6 * 3;
+        geometry->addGroup(0, half, 0);// for the pair of materials
+        geometry->addGroup(half, entries - half, 1);
+
+        const auto corner = [&](int entry) {
+            Vector3 v;
+            position->setFromBufferAttribute(v, index ? index->getX(entry) : entry);
+            return v;
+        };
+
+        for (const auto& sides : std::vector<std::vector<Side>>{{Side::Front}, {Side::Back}, {Side::Double}, {Side::Front, Side::Back}}) {
+
+            std::vector<std::shared_ptr<Material>> materials;
+            for (const auto side : sides) {
+                materials.emplace_back(MeshBasicMaterial::create());
+                materials.back()->side = side;
+            }
+            auto mesh = Mesh::create(geometry, materials);
+            mesh->rotation.set(0.4f, 1.1f, -0.3f);
+            mesh->scale.set(1.f, 2.f, 0.5f);
+            mesh->updateMatrixWorld();
+            const Matrix4 toLocal = Matrix4().copy(*mesh->matrixWorld).invert();
+
+            for (int i = 0; i < 300; ++i) {
+
+                // at a corner, at the middle of an edge, or anywhere
+                const int entry = static_cast<int>(random() % static_cast<unsigned>(entries / 3)) * 3;
+                Vector3 target = i % 3 == 0 ? anywhere() : corner(entry);
+                if (i % 3 == 2) target.add(corner(entry + 1)).multiplyScalar(0.5f);
+                target.applyMatrix4(*mesh->matrixWorld);
+                const Vector3 origin = target + anywhere().normalize() * (i % 2 == 0 ? 3.f : 3000.f);
+
+                Raycaster raycaster(origin, (target - origin).normalize());
+                Ray ray;
+                ray.copy(raycaster.ray).applyMatrix4(toLocal);
+
+                std::vector<int> expected;
+                for (int face = 0; face < entries / 3; ++face) {
+                    const auto a = corner(face * 3), b = corner(face * 3 + 1), c = corner(face * 3 + 2);
+                    const auto side = sides.size() > 1 && face * 3 >= half ? sides[1] : sides[0];
+                    Vector3 point;
+                    const bool hit = (side == Side::Back ? ray.intersectTriangle(c, b, a, true, point)
+                                                         : ray.intersectTriangle(a, b, c, side == Side::Front, point))
+                                             .has_value();
+                    if (hit) expected.emplace_back(face);
+                }
+
+                std::vector<Intersection> hits;
+                mesh->raycast(raycaster, hits);
+                std::vector<int> found;
+                for (const auto& hit : hits) found.emplace_back(hit.faceIndex.value());
+
+                REQUIRE(found == expected);
+                total += found.size();
+            }
+        }
+    }
+    CHECK(total > 2000);// the rays did meet something
 }
