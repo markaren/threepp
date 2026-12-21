@@ -210,7 +210,8 @@ void CharacterController::steer(Body& d, const Settings& settings, const Input& 
         aim = std::atan2(facing.x, facing.z);
     }
     const float off = wrapPi(aim - d.yaw);
-    const float fastest = settings.turnSpeed * mix(1.f, 0.72f, momentum);
+    // On the spot no faster than the feet can step round.
+    const float fastest = settings.turnSpeed * mix(1.f, mix(0.50f, 0.72f, smooth(0.1f, 0.9f, speed)), momentum);
     const float rate = std::clamp(off * 12.f, -fastest, fastest);
     d.turning += (rate - d.turning) * approach(22.f, dt);
     const float turn = std::abs(d.turning * dt) > std::abs(off) ? off : d.turning * dt;
@@ -341,7 +342,7 @@ void CharacterController::update(float dt, const Input& input) {
         const bool rising = !d.grounded && d.velocity.y > 0.f;
         std::optional<HumanoidAnimator::Ground> ground;
         if (!rising) {
-            const float reach = d.grounded ? 2.f * settings.stepHeight : settings.stepHeight + std::max(0.f, -d.velocity.y * h) + 0.02f;
+            const float reach = d.grounded ? 2.f * settings.stepHeight + 0.02f : settings.stepHeight + std::max(0.f, -d.velocity.y * h) + 0.02f;
             for (int k = 0; k < 9; ++k) {
                 const float a = math::TWO_PI * static_cast<float>(k - 1) / 8.f;
                 const Vector3 out = k == 0 ? Vector3() : Vector3(std::cos(a), 0.f, std::sin(a)) * (0.5f * radius);

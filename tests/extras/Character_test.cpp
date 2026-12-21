@@ -19,10 +19,12 @@
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/scenes/Scene.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <random>
 #include <utility>
+#include <vector>
 
 using namespace threepp;
 using Catch::Matchers::WithinAbs;
@@ -551,6 +553,125 @@ TEST_CASE("running down the stairs, feet land on treads too") {
     CHECK(worst < 0.002f);
     CHECK(onTreads >= 1);// a running step spans more than half the stair
     CHECK(w.controller.position().y < 0.01f);
+}
+
+TEST_CASE("a ledge as high as the controller steps is stepped down, not fallen off") {
+
+    const float ledge = CharacterController::Settings{}.stepHeight;
+    const auto level = floorOnly();
+    box(*level, 0, 0, -12, 4, ledge, 30);// ends at z = 3
+    for (const bool fast : {false, true}) {
+        Walker w(*level, {0, ledge, 0});
+        w.run(0.5f, forward(fast));
+        Vector3 before[2];
+        const auto ankles = [&](Vector3 (&at)[2]) {
+            w.model->updateMatrixWorld(true);
+            at[0] = worldOf(*w.animator, HumanoidRig::FootL);
+            at[1] = worldOf(*w.animator, HumanoidRig::FootR);
+            return worldOf(*w.animator, HumanoidRig::Pelvis).y;
+        };
+        float hips = ankles(before), quickest = 0.f, fall = 0.f;
+        bool flew = false;
+        w.run(fast ? 2.5f : 4.f, forward(fast), [&] {
+            Vector3 now[2];
+            const float y = ankles(now);
+            for (int i = 0; i < 2; ++i) {
+                quickest = std::max(quickest, now[i].distanceTo(before[i]) / dt);
+                before[i] = now[i];
+            }
+            fall = std::max(fall, (hips - y) / dt);
+            hips = y;
+            flew = flew || !w.controller.grounded();
+        });
+        INFO((fast ? "running" : "walking") << ": a foot moves at up to " << quickest << " m/s, the hips fall at " << fall << " m/s");
+        CHECK(w.controller.position().z > 4.f);
+        CHECK_FALSE(flew);
+        CHECK(quickest < (fast ? 12.f : 10.f));
+        CHECK(fall < (fast ? 1.8f : 1.5f));
+    }
+}
+
+TEST_CASE("a steep flight is climbed and descended tread by tread") {
+
+    constexpr float rise = 0.30f, tread = 0.34f;
+    constexpr int steps = 6;
+    for (const bool up : {true, false}) {
+        const auto level = floorOnly();
+        for (int i = 0; i < steps; ++i) {
+            box(*level, 0, 0, 3.f + tread * (static_cast<float>(i) + 0.5f), 4, rise * static_cast<float>(up ? i + 1 : steps - 1 - i) + 0.001f, tread);
+        }
+        if (up) {
+            box(*level, 0, 0, 3.f + tread * steps + 10.f, 4, rise * steps, 20);
+        } else {
+            box(*level, 0, 0, -12, 4, rise * steps, 30);
+        }
+        Walker w(*level, {0, up ? 0.f : rise * steps, 0});
+        const HumanoidRig::Joint joints[2] = {HumanoidRig::FootL, HumanoidRig::FootR};
+        w.model->updateMatrixWorld(true);
+        Vector3 before[2] = {worldOf(*w.animator, joints[0]), worldOf(*w.animator, joints[1])};
+        float quickest = 0.f, widest = 0.f;
+        w.run(5.5f, forward(), [&] {
+            w.model->updateMatrixWorld(true);
+            for (int i = 0; i < 2; ++i) {
+                const auto now = worldOf(*w.animator, joints[i]);
+                quickest = std::max(quickest, now.distanceTo(before[i]) / dt);
+                before[i] = now;
+            }
+            const auto l = w.animator->foot(true), r = w.animator->foot(false);
+            if (l.planted && r.planted) widest = std::max(widest, std::abs(l.position.y - r.position.y));
+        });
+        INFO((up ? "up" : "down") << ": a foot moves at up to " << quickest << " m/s, the feet stand up to " << widest << " m apart in height");
+        CHECK(std::abs(w.controller.position().y - (up ? rise * steps : 0.f)) < 0.02f);
+        CHECK(widest < 1.5f * rise);// no tread is skipped
+        CHECK(quickest < 10.f);
+    }
+}
+
+TEST_CASE("walking, the leg that carries is nearly straight") {
+
+    const auto level = floorOnly();
+    Walker w(*level);
+    w.run(2.f, forward());
+    std::vector<float> bends;
+    w.run(3.f, forward(), [&] {
+        w.model->updateMatrixWorld(true);
+        for (const bool left : {true, false}) {
+            if (!w.animator->foot(left).planted) continue;
+            const auto hip = worldOf(*w.animator, left ? HumanoidRig::ThighL : HumanoidRig::ThighR);
+            const auto knee = worldOf(*w.animator, left ? HumanoidRig::CalfL : HumanoidRig::CalfR);
+            const auto ankle = worldOf(*w.animator, left ? HumanoidRig::FootL : HumanoidRig::FootR);
+            bends.push_back((knee - hip).angleTo(ankle - knee) * math::RAD2DEG);
+        }
+    });
+    REQUIRE(!bends.empty());
+    std::nth_element(bends.begin(), bends.begin() + static_cast<long>(bends.size() / 2), bends.end());
+    const float median = bends[bends.size() / 2];
+    INFO("the knee is bent by " << median << " degrees");
+    CHECK(median < 31.f);
+}
+
+TEST_CASE("turning round on the spot, the feet step round with the body") {
+
+    const auto level = floorOnly();
+    Walker w(*level);
+    w.run(0.5f, {});
+    CharacterController::Input input;
+    w.controller.settings.facing = CharacterController::Facing::View;
+    input.viewYaw = 3.1f;
+    w.model->updateMatrixWorld(true);
+    Vector3 before[2] = {worldOf(*w.animator, HumanoidRig::FootL), worldOf(*w.animator, HumanoidRig::FootR)};
+    float quickest = 0.f;
+    w.run(2.f, input, [&] {
+        w.model->updateMatrixWorld(true);
+        const Vector3 now[2] = {worldOf(*w.animator, HumanoidRig::FootL), worldOf(*w.animator, HumanoidRig::FootR)};
+        for (int i = 0; i < 2; ++i) {
+            quickest = std::max(quickest, now[i].distanceTo(before[i]) / dt);
+            before[i] = now[i];
+        }
+    });
+    INFO("a foot moves at up to " << quickest << " m/s");
+    CHECK(quickest < 4.f);
+    CHECK(std::abs(std::remainder(w.controller.yaw() - 3.1f, math::TWO_PI)) < 0.05f);
 }
 
 TEST_CASE("the body does not fall through the gaps between planks") {
