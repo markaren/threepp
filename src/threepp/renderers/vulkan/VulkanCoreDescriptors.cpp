@@ -61,9 +61,9 @@ void VulkanRenderer::Impl::rewriteBloomDescriptors() {
                 taaInViews[f] = view().taa_->inputView(f);
                 // HDR-mode (FSR/DLSS upscaler path): PostComposite's binding 6
                 // reads whichever history slot THIS frame-in-flight's upscaler
-                // dispatch just wrote its upscaled linear-HDR output into (FSR/
-                // DLSS run no McGuire motion blur, so this is always the plain
-                // history write slot).
+                // dispatch just wrote its upscaled linear-HDR output into (the
+                // motion blur comes after the tone map, in recordPostFinalize,
+                // so this is always the plain history write slot).
                 hdrSceneViews[f] = view().taa_->historyView(vulkan::TaaResolve::writeSlotFor(f));
             }
             // The same views feed the bloom's source pass on that path.

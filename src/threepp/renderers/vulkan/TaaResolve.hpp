@@ -142,6 +142,8 @@ namespace threepp::vulkan {
         // previous ids, previous depth) and the output target; this declares
         // the TAA input, both history slots and the motion-blur scratch.
         void declareResolve(rg::RenderGraph& graph, rg::PassBuilder& pass, uint32_t frame) const;
+        // The motion-blur scratch alone, for a recordPostFinalize that blurs.
+        void declareMotionBlur(rg::RenderGraph& graph, rg::PassBuilder& pass, uint32_t frame) const;
 
         // Denoise writes its output here when TAA is active (replaces the
         // direct-to-swapchain write of non-TAA mode).
@@ -232,16 +234,25 @@ namespace threepp::vulkan {
         // bgra8 — PostComposite ran the tone map at display res but can't
         // write the swapchain itself, see PostComposite.hpp) and either
         // RCAS-sharpens it into the swapchain (sharpen) or plain-copies it
-        // (!sharpen). Reuses this pass's existing swapchain-indexed RCAS
+        // (!sharpen), after the motion blur when `blur` has a shutter: the
+        // same stage, on the same tone-mapped picture, as recordResolve's.
+        // The blur reads hdrOut_ and never the history slot or an upscaler's
+        // output, so nothing temporal sees it. Reuses this pass's existing swapchain-indexed RCAS
         // descriptor infrastructure — the same shape a downstream RCAS
         // already reads the (LDR-mode) history slot through. Call must be
         // preceded by rewritePostFinalizeDescriptors (after PostComposite's
         // resizeHdrOutput) so hdrOutView is valid. `denoised`: the picture is
         // DLSS Ray Reconstruction's; the sharpen leaves its flat, faint pixel-scale
         // contrast as it is (rcas.comp).
+        struct MotionBlur {
+            float        shutter   = 0.f;    // recordResolve's mblurShutter; 0 = no blur
+            const float* skyReproj = nullptr;// mat4: prevVP * inverse(currVP), unjittered
+            const float* depthLin  = nullptr;// recordResolve's
+        };
         void recordPostFinalize(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex,
                                 uint32_t width, uint32_t height,
-                                bool sharpen, float sharpenAmount, bool denoised = false);
+                                bool sharpen, float sharpenAmount, bool denoised,
+                                const MotionBlur& blur);
 
         // Rewrite the descriptor sets recordPostFinalize uses. `hdrOutPerFrame`
         // / `hdrOutImagePerFrame` are PostComposite::hdrOutView / hdrOutImage
@@ -310,9 +321,11 @@ namespace threepp::vulkan {
         // hdrOut_ and writes the swapchain — reuses rcasDsLayout_/rcasPipe_,
         // just a different descriptor-set family (a different sampled
         // source than rcasSets_/rcasMbSets_, which read the history slot).
-        // The !sharpen path is a plain vkCmdCopyImage — no pipeline needed,
+        // Without either, a plain vkCmdCopyImage — no pipeline needed,
         // hence the raw image handles cached alongside the descriptor sets.
         std::vector<VkDescriptorSet> postFinalizeRcasSets_;// [frame×image]: hdrOut → swapchain
+        std::vector<VkDescriptorSet> postFinalizeMblurSwapSets_;// [frame×image]: hdrOut+motion+tileMax → swapchain
+        std::vector<VkDescriptorSet> postFinalizeMblurOutSets_; // [frame]: hdrOut+motion+tileMax → mblurOut
         std::vector<VkImage> postFinalizeSrcImage_;// [framesInFlight]
         std::vector<VkImage> postFinalizeDstImage_;// [imageCount]
 
@@ -339,6 +352,12 @@ namespace threepp::vulkan {
         void    transitionFreshImage(VkImage img);
         void    createPipeline();
         void    createDescriptorPool();
+        // The motion blur's two dispatches: the tile max, then the gather from
+        // the picture `pictureSet` (an mblurDsLayout_ set) reads into the image
+        // it writes. The caller makes the picture visible, or leaves it to the
+        // barrier between the two when its own dispatch wrote it.
+        void    recordMotionBlur(VkCommandBuffer cb, uint32_t frame, VkDescriptorSet pictureSet,
+                                 uint32_t width, uint32_t height, const MotionBlur& blur);
     };
 
 }// namespace threepp::vulkan
