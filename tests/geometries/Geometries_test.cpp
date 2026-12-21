@@ -460,3 +460,24 @@ TEST_CASE("LatheGeometry normals follow the profile") {
         }
     }
 }
+
+TEST_CASE("ConvexGeometry containsPoint honours a negative tolerance") {
+
+    const std::vector<Vector3> cube{{-1, -1, -1}, {1, -1, -1}, {-1, 1, -1}, {1, 1, -1},
+                                    {-1, -1, 1}, {1, -1, 1}, {-1, 1, 1}, {1, 1, 1}};
+    const auto hull = ConvexGeometry::create(cube);
+
+    // without a tolerance, the corners and the centre are in
+    CHECK(hull->containsPoint({1, 1, 1}));
+    CHECK(hull->containsPoint({0, 0, 0}));
+    CHECK_FALSE(hull->containsPoint({1.1f, 0, 0}));
+
+    // a positive one lets a point lie that far out
+    CHECK(hull->containsPoint({1.1f, 0, 0}, 0.2f));
+
+    // a negative one asks for the point to lie that far in
+    CHECK_FALSE(hull->containsPoint({1, 1, 1}, -0.3f));
+    CHECK_FALSE(hull->containsPoint({0.8f, 0, 0}, -0.3f));
+    CHECK(hull->containsPoint({0.6f, 0, 0}, -0.3f));
+    CHECK(hull->containsPoint({0, 0, 0}, -0.3f));
+}

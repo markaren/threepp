@@ -2046,7 +2046,7 @@ class ContactSensor(Sensor):
 class ConvexGeometry(BufferGeometry):
     def __init__(self, points: collections.abc.Sequence[Vector3]) -> None:
         ...
-    def contains_point(self, point: Vector3, tolerance: typing.SupportsFloat | typing.SupportsIndex = -1.0) -> bool:
+    def contains_point(self, point: Vector3, tolerance: typing.SupportsFloat | typing.SupportsIndex | None = None) -> bool:
         ...
 class ConvexShape:
     """

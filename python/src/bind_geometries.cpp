@@ -135,14 +135,14 @@ namespace threepp_py {
 
         // ---- ConvexGeometry --------------------------------------------------
         // Convex hull of an input point set (pass a list of Vector3).
-        // contains_point() is a cheap point-in-hull test; tolerance < 0 uses the
-        // geometry's default.
+        // contains_point() is a cheap point-in-hull test; a negative tolerance asks
+        // for the point to lie that far inside, None uses the geometry's own.
         py::class_<ConvexGeometry, BufferGeometry, std::shared_ptr<ConvexGeometry>>(m, "ConvexGeometry")
                 .def(py::init([](const std::vector<Vector3>& points) {
                     return ConvexGeometry::create(points);
                 }),
                      py::arg("points"))
-                .def("contains_point", &ConvexGeometry::containsPoint, py::arg("point"), py::arg("tolerance") = -1.f);
+                .def("contains_point", &ConvexGeometry::containsPoint, py::arg("point"), py::arg("tolerance") = py::none());
 
         // ---- TubeGeometry ----------------------------------------------------
         // `path` is kept alive by the geometry. radial_segments defaults to 8 as in

@@ -117,10 +117,10 @@ struct ConvexGeometry::Impl {
         return {(v.x - middle[0]) / size, (v.y - middle[1]) / size, (v.z - middle[2]) / size};
     }
 
-    [[nodiscard]] bool containsPoint(const Vector3& v, float tolerance) const {
+    [[nodiscard]] bool containsPoint(const Vector3& v, std::optional<float> tolerance) const {
 
         const auto p = unit(v);
-        const double limit = tolerance < 0 ? ownTolerance : tolerance / size;
+        const double limit = tolerance ? *tolerance / size : ownTolerance;
 
         return std::ranges::none_of(facets, [&](const auto& f) { return f.distance(p.begin()) > limit; });
     }
@@ -170,7 +170,7 @@ std::shared_ptr<ConvexGeometry> ConvexGeometry::create(const std::vector<Vector3
     return std::shared_ptr<ConvexGeometry>(new ConvexGeometry(points));
 }
 
-bool ConvexGeometry::containsPoint(const Vector3& v, float tolerance) const {
+bool ConvexGeometry::containsPoint(const Vector3& v, std::optional<float> tolerance) const {
 
     return pimpl_->containsPoint(v, tolerance);
 }

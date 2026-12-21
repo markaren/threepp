@@ -6,6 +6,7 @@
 #include "threepp/core/BufferGeometry.hpp"
 
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace threepp {
@@ -14,9 +15,10 @@ namespace threepp {
 
     public:
         // True if `v` lies in the hull, or outside by no more than `tolerance`.
-        // A negative tolerance stands for the hull's own, the rounding of its
-        // points: a millionth of its size, or more far from the origin.
-        [[nodiscard]] bool containsPoint(const Vector3& v, float tolerance = -1) const;
+        // A negative tolerance asks for `v` to lie at least that far inside.
+        // Without one, the hull's own is used, the rounding of its points: a
+        // millionth of its size, or more far from the origin.
+        [[nodiscard]] bool containsPoint(const Vector3& v, std::optional<float> tolerance = std::nullopt) const;
 
         [[nodiscard]] const std::string& type() const override;
 
