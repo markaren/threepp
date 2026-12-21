@@ -578,6 +578,9 @@ void VulkanRenderer::Impl::releaseDeviceObjects() {
                 if (p) vkDestroyPipeline(d, p, nullptr);
             if (overlayBasicAdditivePipeline)     vkDestroyPipeline(d, overlayBasicAdditivePipeline, nullptr);
             if (overlayWireframeColoredPipeline)  vkDestroyPipeline(d, overlayWireframeColoredPipeline, nullptr);
+            for (auto& byMode : overlayWireframeBlendPipelines)
+                for (VkPipeline p : byMode)
+                    if (p) vkDestroyPipeline(d, p, nullptr);
             if (overlayPointListPipeline)         vkDestroyPipeline(d, overlayPointListPipeline, nullptr);
             if (overlayDepthPrepassPipeline)      vkDestroyPipeline(d, overlayDepthPrepassPipeline, nullptr);
             // The prepass's G-buffer depth import (created alongside it).

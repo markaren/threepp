@@ -71,6 +71,12 @@ namespace threepp::vulkan::impl {
         // the flat wireframe pipeline drew them in the material colour
         // (default white) instead.
         VkPipeline       overlayWireframeColoredPipeline = VK_NULL_HANDLE;
+        // Blended counterparts to the two wireframe pipelines above, chosen
+        // as the line ones are (overlayBlendMode), so a transparent
+        // wireframe's opacity and an additive one's blending reach the
+        // hardware as on GL. Indexed [colored][mode], mode 0 = alpha,
+        // 1 = additive.
+        VkPipeline       overlayWireframeBlendPipelines[2][2] = {};
         // Points pipeline — POINT_LIST topology. Always vertex-coloured;
         // a Points object without a "color" attribute renders as plain
         // material colour (vertex colour defaults to white in that case

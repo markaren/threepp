@@ -2059,6 +2059,21 @@ void VulkanRenderer::Impl::createOverlayPipeline() {
                       "vkCreateGraphicsPipelines(overlayWireframeColored)");
             }
 
+            // Blended wireframes: the two above with the line variants'
+            // alpha and additive blend states.
+            for (int colored = 0; colored < 2; ++colored)
+                for (int mode = 0; mode < 2; ++mode) {
+                    VkGraphicsPipelineCreateInfo g = gpci;
+                    if (colored) {
+                        g.pStages           = cStages;
+                        g.pVertexInputState = &cvi;
+                    }
+                    g.pColorBlendState = lineBlends[mode];
+                    check(vkCreateGraphicsPipelines(ctx->device(), ctx->pipelineCache(), 1, &g, nullptr,
+                                                    &overlayWireframeBlendPipelines[colored][mode]),
+                          "vkCreateGraphicsPipelines(overlayWireframeBlend)");
+                }
+
             // ── Point list pipeline ─────────────────────────────────────────
             // POINT_LIST topology. Uses overlay_point.vert/.frag which write
             // gl_PointSize from the push constant's color.w slot and discard

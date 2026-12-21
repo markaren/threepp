@@ -3206,11 +3206,12 @@ void VulkanRenderer::Impl::recordHybridOverlay(VkCommandBuffer cb, uint32_t imag
                                 }
                             }
                         }
-                        // Wireframe takes precedence — wireframe lines are
-                        // typically opaque even when material.transparent
-                        // is incidentally true.
+                        // A wireframe blends as its material says, as on GL:
+                        // a transparent one shows its opacity.
                         VkPipeline want;
-                        if (wireframe)           want = crec ? overlayWireframeColoredPipeline
+                        if (wireframe && blendMode > 0)
+                            want = overlayWireframeBlendPipelines[crec ? 1 : 0][blendMode - 1];
+                        else if (wireframe)      want = crec ? overlayWireframeColoredPipeline
                                                             : overlayWireframePipeline;
                         else if (crec)           want = overlayMeshColoredPipelines[blendMode];
                         else if (blendMode == 2) want = overlayBasicAdditivePipeline;
@@ -3505,13 +3506,8 @@ void VulkanRenderer::Impl::recordHybridOverlay(VkCommandBuffer cb, uint32_t imag
                         // dedicated billboard loop below — their un-expanded
                         // quads would render as zero-area triangles here.
                         if (en.isParticle) continue;
-                        bool tr = false;
-                        if (auto* m = en.mesh->material().get()) {
-                            // Wireframe draws opaque regardless (see drawOverlayMesh).
-                            auto* mw = dynamic_cast<MaterialWithWireframe*>(m);
-                            tr = m->transparent && !(mw && mw->wireframe);
-                        }
-                        overlayItems.push_back({false, i, tr,
+                        const Material* m = en.mesh->material().get();
+                        overlayItems.push_back({false, i, m && m->transparent,
                                                 en.mesh->layers.isEnabled(kSplatUnoccludedOverlayLayer),
                                                 en.mesh->renderOrder,
                                                 viewZOf(en.worldMatrix)});
