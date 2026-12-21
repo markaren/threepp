@@ -10,6 +10,7 @@
 #include "threepp/core/Object3D.hpp"
 #include "threepp/lights/AmbientLight.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
+#include "threepp/lights/HemisphereLight.hpp"
 #include "threepp/materials/MeshLambertMaterial.hpp"
 #include "threepp/materials/MeshPhongMaterial.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
@@ -77,6 +78,11 @@ struct OverlayRecordScratch {
         // pipeline. Meshes without one (HUD art, narrowed geometry) keep
         // the flat unlit path even inside a pane.
         bool    lit = false;
+        // The material's wireframe flag: the lit pane's line-mode pipelines.
+        bool    wireframe = false;
+        // The material takes light (materialTakesLight); the lit pane draws
+        // any other (MeshBasicMaterial, ...) in its plain colour, as GL does.
+        bool    shaded = false;
     };
     struct OrthoPointDraw {
         Points* points = nullptr;
@@ -169,6 +175,8 @@ OverlayPass::~OverlayPass() {
     if (orthoLinePipelineLayout_)   vkDestroyPipelineLayout(d, orthoLinePipelineLayout_, nullptr);
     if (litMeshPipeline_)            vkDestroyPipeline(d, litMeshPipeline_, nullptr);
     if (litMeshTransparentPipeline_) vkDestroyPipeline(d, litMeshTransparentPipeline_, nullptr);
+    if (litWirePipeline_)            vkDestroyPipeline(d, litWirePipeline_, nullptr);
+    if (litWireTransparentPipeline_) vkDestroyPipeline(d, litWireTransparentPipeline_, nullptr);
     if (litMeshPipelineLayout_)      vkDestroyPipelineLayout(d, litMeshPipelineLayout_, nullptr);
     if (paneLightSetLayout_)         vkDestroyDescriptorSetLayout(d, paneLightSetLayout_, nullptr);
     if (paneLightDescPool_)          vkDestroyDescriptorPool(d, paneLightDescPool_, nullptr);
@@ -507,9 +515,10 @@ void OverlayPass::createLitMeshPipelines() {
     if (litMeshPipeline_ != VK_NULL_HANDLE) return;
 
     // ── Per-FIF light UBO + descriptor set ──────────────────────────
-    // One 48-byte UBO per frame-in-flight slot: sun direction+intensity,
-    // sun color, summed ambient. Written each pane record (the frame's
-    // fence wait guarantees the slot is free), bound once here.
+    // One 96-byte UBO per frame-in-flight slot: sun direction+intensity,
+    // sun color, summed ambient, hemisphere sky, ground and up. Written each
+    // pane record (the frame's fence wait guarantees the slot is free),
+    // bound once here.
     {
         VkDescriptorSetLayoutBinding b{};
         b.binding         = 0;
@@ -536,7 +545,7 @@ void OverlayPass::createLitMeshPipelines() {
         paneLightSets_.resize(framesInFlight_, VK_NULL_HANDLE);
         for (uint32_t f = 0; f < framesInFlight_; ++f) {
             paneLightUbos_[f] = createBuffer(
-                    ctx_.allocator(), ctx_.device(), 3 * 4 * sizeof(float),
+                    ctx_.allocator(), ctx_.device(), 6 * 4 * sizeof(float),
                     VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
                     VMA_MEMORY_USAGE_AUTO,
                     VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
@@ -702,6 +711,22 @@ void OverlayPass::createLitMeshPipelines() {
                                     &litMeshTransparentPipeline_),
           "vkCreateGraphicsPipelines(litMeshTransparent)");
 
+    // Wireframe variants: the same two, rasterizing triangle edges. Every
+    // edge, front and back (CULL_NONE), as GL draws a wireframe: as lines,
+    // which nothing culls. The deferred path's wireframe overlay does too.
+    VkPipelineRasterizationStateCreateInfo rsW = rs;
+    rsW.polygonMode = VK_POLYGON_MODE_LINE;
+    VkGraphicsPipelineCreateInfo gpciW = gpci;
+    gpciW.pRasterizationState = &rsW;
+    check(vkCreateGraphicsPipelines(ctx_.device(), ctx_.pipelineCache(), 1, &gpciW, nullptr,
+                                    &litWirePipeline_),
+          "vkCreateGraphicsPipelines(litWire)");
+    VkGraphicsPipelineCreateInfo gpciWT = gpciT;
+    gpciWT.pRasterizationState = &rsW;
+    check(vkCreateGraphicsPipelines(ctx_.device(), ctx_.pipelineCache(), 1, &gpciWT, nullptr,
+                                    &litWireTransparentPipeline_),
+          "vkCreateGraphicsPipelines(litWireTransparent)");
+
     vkDestroyShaderModule(ctx_.device(), vertModule, nullptr);
     vkDestroyShaderModule(ctx_.device(), fragModule, nullptr);
 }
@@ -712,15 +737,24 @@ void OverlayPass::setPaneEnvironment(VkImageView view, VkSampler sampler, float 
     paneEnvExposure_ = exposure;
 }
 
+void OverlayPass::setPaneShading(uint32_t toneMapMode, float lightScale) {
+    paneToneMapMode_ = toneMapMode;
+    paneLightScale_  = lightScale;
+}
+
+namespace {
+    // The materials GL lights; any other draws in its own colour.
+    bool materialTakesLight(const Material* mat) {
+        return dynamic_cast<const MeshStandardMaterial*>(mat) ||
+               dynamic_cast<const MeshPhongMaterial*>(mat) ||
+               dynamic_cast<const MeshLambertMaterial*>(mat) ||
+               dynamic_cast<const MeshToonMaterial*>(mat);
+    }
+}// namespace
+
 const Mesh* OverlayPass::litMeshInLastRecord() const {
     for (const auto& md : scratch_->meshes) {
-        const Material* mat = md.mesh->material().get();
-        if (dynamic_cast<const MeshStandardMaterial*>(mat) ||
-            dynamic_cast<const MeshPhongMaterial*>(mat) ||
-            dynamic_cast<const MeshLambertMaterial*>(mat) ||
-            dynamic_cast<const MeshToonMaterial*>(mat)) {
-            return md.mesh;
-        }
+        if (materialTakesLight(md.mesh->material().get())) return md.mesh;
     }
     return nullptr;
 }
@@ -1638,6 +1672,8 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
             md.opacity     = mat->opacity;
             md.transparent = mat->transparent;
             md.lit         = g->getAttribute<float>("normal") != nullptr;
+            if (auto* wf = dynamic_cast<const MaterialWithWireframe*>(mat.get())) md.wireframe = wf->wireframe;
+            md.shaded = materialTakesLight(mat.get());
             meshDraws.push_back(md);
         });
     }
@@ -1808,17 +1844,43 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
         ensurePaneDepth(cb);
 
         // Scene light rig, reduced to what a Lambert preview can carry: the
-        // first visible sun + the summed ambient. Deliberately an
-        // approximation — the pane says "same scene, same sun", not "final
-        // pixels" (that is the multi-view roadmap's job).
-        float lightData[12];
+        // first visible sun, the first hemisphere light (sky and ground
+        // colours along its direction, as GL lights it) + the summed ambient,
+        // which also takes the average of any further hemisphere lights.
+        // Deliberately an approximation — the pane says "same scene, same
+        // sun", not "final pixels" (that is the multi-view roadmap's job) —
+        // but in GL's units (paneLightScale_) and through the main view's
+        // tone map (the .w slots), so a surface reads as bright as there.
+        float lightData[24];
         {
             Vector3 sunDir(0.577f, 0.577f, 0.577f);
             Color   sunColor(0xffffff);
             float   sunIntensity = 0.f;
             Color   ambient(0x000000);
             bool    haveSun = false;
+            Vector3 hemiUp(0.f, 1.f, 0.f);
+            Color   hemiSky(0x000000);
+            Color   hemiGround(0x000000);
+            bool    haveHemi = false;
             scene.traverseVisible([&](Object3D& o) {
+                if (auto* hl = o.as<HemisphereLight>()) {
+                    if (!haveHemi) {
+                        // Toward the sky: the light's world position from the
+                        // origin (its default position is straight up).
+                        Vector3 up;
+                        up.setFromMatrixPosition(*hl->matrixWorld);
+                        if (up.lengthSq() > 1e-12f) hemiUp = up.normalize();
+                        hemiSky.setRGB(hl->color.r * hl->intensity, hl->color.g * hl->intensity, hl->color.b * hl->intensity);
+                        hemiGround.setRGB(hl->groundColor.r * hl->intensity, hl->groundColor.g * hl->intensity,
+                                          hl->groundColor.b * hl->intensity);
+                        haveHemi = true;
+                    } else {
+                        ambient.r += 0.5f * (hl->color.r + hl->groundColor.r) * hl->intensity;
+                        ambient.g += 0.5f * (hl->color.g + hl->groundColor.g) * hl->intensity;
+                        ambient.b += 0.5f * (hl->color.b + hl->groundColor.b) * hl->intensity;
+                    }
+                    return;
+                }
                 if (!haveSun) {
                     if (auto* dl = o.as<DirectionalLight>()) {
                         Vector3 lp, tp;
@@ -1841,29 +1903,45 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
                     ambient.b += al->color.b * al->intensity;
                 }
             });
+            const float k = paneLightScale_;
             lightData[0]  = sunDir.x;
             lightData[1]  = sunDir.y;
             lightData[2]  = sunDir.z;
-            lightData[3]  = sunIntensity;
+            lightData[3]  = sunIntensity * k;
             lightData[4]  = sunColor.r;
             lightData[5]  = sunColor.g;
             lightData[6]  = sunColor.b;
-            lightData[7]  = 0.f;
-            lightData[8]  = ambient.r;
-            lightData[9]  = ambient.g;
-            lightData[10] = ambient.b;
-            lightData[11] = 0.f;
+            lightData[7]  = static_cast<float>(paneToneMapMode_);
+            lightData[8]  = ambient.r * k;
+            lightData[9]  = ambient.g * k;
+            lightData[10] = ambient.b * k;
+            lightData[11] = paneEnvExposure_;
+            lightData[12] = hemiSky.r * k;
+            lightData[13] = hemiSky.g * k;
+            lightData[14] = hemiSky.b * k;
+            lightData[15] = 0.f;
+            lightData[16] = hemiGround.r * k;
+            lightData[17] = hemiGround.g * k;
+            lightData[18] = hemiGround.b * k;
+            lightData[19] = 0.f;
+            lightData[20] = hemiUp.x;
+            lightData[21] = hemiUp.y;
+            lightData[22] = hemiUp.z;
+            lightData[23] = 0.f;
         }
         uploadHostVisible(ctx_.allocator(), paneLightUbos_[frame], lightData, sizeof(lightData));
 
         // Background = the scene's solid color, written display-referred like
         // the deferred path's own solid-bg bypass (the clear color is restored
         // verbatim there, so the two views agree on what "empty" looks like).
+        // The colour is linear (working space) and the swapchain UNORM, so it
+        // is encoded to sRGB here, as the shaders do for what they write.
         VkClearValue bgClear{};
         bgClear.color = {{0.f, 0.f, 0.f, 1.f}};
         if (auto* sc3 = dynamic_cast<Scene*>(&scene)) {
             if (!sc3->background.empty() && sc3->background.isColor()) {
-                const Color& bg = sc3->background.color();
+                Color bg = sc3->background.color();
+                ColorManagement::workingToColorSpace(bg, SRGBColorSpace);
                 bgClear.color = {{bg.r, bg.g, bg.b, 1.f}};
             }
         }
@@ -1957,6 +2035,7 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
             spc.params[0] = paneEnvExposure_;
             spc.params[1] = knobs.bgIntensity;
             spc.params[2] = knobs.bgBlurriness;
+            spc.params[3] = static_cast<float>(paneToneMapMode_);
 
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, paneSkyPipeline_);
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, paneSkyPipelineLayout_,
@@ -1979,16 +2058,18 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
         // Opaque first, transparent after (blend needs everything opaque
         // already in the depth buffer; within transparent, scene order).
         for (const int wantTransparent : {0, 1}) {
-            VkPipeline pipeline = wantTransparent ? litMeshTransparentPipeline_ : litMeshPipeline_;
-            bool bound = false;
+            VkPipeline bound = VK_NULL_HANDLE;
             for (const auto& md : meshDraws) {
                 if (!md.lit || static_cast<int>(md.transparent) != wantTransparent) continue;
                 const LineRec* rec = ensureLineGeometryUploaded(md.mesh->geometry().get());
                 if (!rec || rec->vertex.handle == VK_NULL_HANDLE ||
                     rec->normal.handle == VK_NULL_HANDLE) continue;
-                if (!bound) {
+                const VkPipeline pipeline =
+                        md.wireframe ? (wantTransparent ? litWireTransparentPipeline_ : litWirePipeline_)
+                                     : (wantTransparent ? litMeshTransparentPipeline_ : litMeshPipeline_);
+                if (pipeline != bound) {
                     vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-                    bound = true;
+                    bound = pipeline;
                 }
 
                 Matrix4 mvp;
@@ -2004,6 +2085,11 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
                     pc.nrm[c * 4 + 3] = 0.f;
                 }
                 pc.nrm[3] = md.world.determinant() < 0.f ? -1.f : 0.f;// mirrored: the winding is turned round
+                // A wireframe keeps its normals as they are: GL lights its lines
+                // unflipped (a line is always front-facing), so the back edges
+                // read darker than the front ones.
+                pc.nrm[7] = md.wireframe ? 1.f : 0.f;
+                pc.nrm[11] = md.shaded ? 0.f : 1.f;// unlit: the plain colour
                 pc.color[0] = md.color.r;
                 pc.color[1] = md.color.g;
                 pc.color[2] = md.color.b;

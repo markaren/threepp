@@ -462,7 +462,7 @@ namespace threepp {
     }
 
     bool VulkanRenderer::Impl::twoPhaseRasterReady() const {
-        if (view().secondary || scissorTest || !occl_ || !occlHiz_ || !occlHiz_->valid()) return false;
+        if (view().secondary || paneActive() || !occl_ || !occlHiz_ || !occlHiz_->valid()) return false;
         const auto& g = view().rasterGbufs[currentFrame];
         const bool msaa = gbufMsaaSamples_ > 1 && g.framebufferMS != VK_NULL_HANDLE;
         return (msaa ? g.framebufferMS : g.framebuffer) != VK_NULL_HANDLE &&

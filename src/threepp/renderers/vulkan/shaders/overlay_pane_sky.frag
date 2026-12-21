@@ -9,8 +9,8 @@
 // path's solid-bg bypass restores that colour display-referred and the two
 // views must agree on what "empty" looks like.
 //
-// Same output conventions as overlay_mesh_lit.frag: exposure scale, ACES
-// fit, then the linear→sRGB OETF (UNORM swapchain, display-referred values).
+// Same output conventions as overlay_mesh_lit.frag: the renderer's tone map
+// and exposure, then the linear→sRGB OETF (UNORM swapchain, display-referred values).
 // The deferred sky goes through the full post chain (pre-exposure,
 // auto-exposure, composite tone map), so under a driven exposure the pane
 // sky can sit a stop off the main view — a preview, not a calibration.
@@ -19,7 +19,8 @@ layout(push_constant) uniform Pc {
     mat4 invVP; // inverse(proj · view), GL clip conventions
     vec4 rect;  // pane rect in framebuffer pixels: x, y, w, h (top-left origin)
     vec4 params;// .x = exposure (toneMappingExposure), .y = scene.backgroundIntensity,
-                // .z = scene.backgroundBlurriness (invVP carries backgroundRotation), .w unused
+                // .z = scene.backgroundBlurriness (invVP carries backgroundRotation),
+                // .w = the renderer's ToneMapping (tonemap.glsl mode)
 } pc;
 
 layout(set = 0, binding = 0) uniform sampler2D envTex;
@@ -51,7 +52,6 @@ void main() {
     const float v = 0.5 + asin(clamp(dir.y, -1.0, 1.0)) / PI;
 
     const float lod = pc.params.z * float(max(textureQueryLevels(envTex), 1) - 1);
-    vec3 c = textureLod(envTex, vec2(u, v), lod).rgb * pc.params.y * pc.params.x;
-    c = odAcesNarkowicz(c);
-    outColor = vec4(linearToSRGB(c), 1.0);
+    const vec3 c = textureLod(envTex, vec2(u, v), lod).rgb * pc.params.y;
+    outColor = vec4(odDisplay(c, uint(pc.params.w + 0.5), pc.params.x), 1.0);
 }

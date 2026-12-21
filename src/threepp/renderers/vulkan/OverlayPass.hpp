@@ -115,6 +115,14 @@ namespace threepp::vulkan {
         // env swaps go through the retire queue).
         void setPaneEnvironment(VkImageView view, VkSampler sampler, float exposure);
 
+        // The lit pane's display transform and light units, the main view's:
+        // toneMapMode is the renderer's ToneMapping (tonemap.glsl's modes),
+        // applied with setPaneEnvironment's exposure; lightScale turns a
+        // light's colour x intensity into what a Lambert surface reflects
+        // (1/pi, as GL's lights; 1 with Renderer::useLegacyLights). Call
+        // before record().
+        void setPaneShading(uint32_t toneMapMode, float lightScale);
+
         // A mesh the last record() drew whose material responds to lights
         // (Lambert, Phong, Standard/Physical, Toon), or nullptr. The flat path
         // ignores lighting, so such a mesh in a standalone ortho render means
@@ -231,10 +239,14 @@ namespace threepp::vulkan {
         VkDescriptorSetLayout        paneLightSetLayout_ = VK_NULL_HANDLE;
         VkDescriptorPool             paneLightDescPool_  = VK_NULL_HANDLE;
         std::vector<VkDescriptorSet> paneLightSets_;// per FIF, written once
-        std::vector<Buffer>          paneLightUbos_;// per FIF, 48 B host-visible
+        std::vector<Buffer>          paneLightUbos_;// per FIF, 96 B host-visible
         VkPipelineLayout litMeshPipelineLayout_      = VK_NULL_HANDLE;
         VkPipeline       litMeshPipeline_            = VK_NULL_HANDLE;
         VkPipeline       litMeshTransparentPipeline_ = VK_NULL_HANDLE;
+        // The same two drawing triangle edges (POLYGON_MODE_LINE), for
+        // materials with wireframe set.
+        VkPipeline       litWirePipeline_            = VK_NULL_HANDLE;
+        VkPipeline       litWireTransparentPipeline_ = VK_NULL_HANDLE;
         // The pane's own depth image (D32, swapchain extent). The rect in use
         // is cleared each pane record; a dedicated image because the main
         // frame's depth attachments all carry meaning across passes.
@@ -250,6 +262,8 @@ namespace threepp::vulkan {
         VkImageView   paneEnvView_    = VK_NULL_HANDLE;
         VkSampler     paneEnvSampler_ = VK_NULL_HANDLE;
         float         paneEnvExposure_ = 1.f;
+        uint32_t      paneToneMapMode_ = 0u;
+        float         paneLightScale_  = 1.f;
         VkDescriptorSetLayout        paneSkySetLayout_ = VK_NULL_HANDLE;
         VkDescriptorPool             paneSkyDescPool_  = VK_NULL_HANDLE;
         std::vector<VkDescriptorSet> paneSkySets_;       // per FIF

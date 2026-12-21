@@ -11,8 +11,7 @@
 // too bright and too saturated against the frame behind it.
 //
 // The curves are tonemap.glsl's, the ones post_composite.comp (the authority)
-// and particle.frag's lit path include; odAcesNarkowicz has no counterpart
-// there.
+// and particle.frag's lit path include.
 //
 // White balance and the grading LUT are omitted by odDisplay: the old
 // approximation for small translucent/additive overlay content, same as
@@ -21,12 +20,6 @@
 // both when VulkanRenderer::setOverlayColorGrade is on (OverlayGrade.flags).
 
 #include "tonemap.glsl"
-
-// Narkowicz ACES fit — close enough to the main pipeline's filmic curve for a
-// preview pane, and a single fma chain rather than the full RRT/ODT.
-vec3 odAcesNarkowicz(vec3 x) {
-    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-}
 
 // Linear HDR radiance -> the swapchain's display-referred, sRGB-encoded domain.
 vec3 odDisplay(vec3 hdr, uint mode, float exposure) {

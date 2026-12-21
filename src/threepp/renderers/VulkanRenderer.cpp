@@ -642,8 +642,7 @@ namespace threepp {
         // frame, and a pass after that one belongs to it.
         if (core()->frameClosed_ != Impl::FrameClosed::No &&
             core()->frameState_ == Impl::FrameState::Idle &&
-            (camera.is<OrthographicCamera>() ||
-             (core()->scissorTest && core()->scissor.z >= 1.f && core()->scissor.w >= 1.f))) {
+            (camera.is<OrthographicCamera>() || core()->paneActive())) {
             if (core()->frameClosed_ == Impl::FrameClosed::ByReadback) {
                 THREEPP_LOG_ONCE(vulkan::kLogOverlay, Warn)
                         << "render() of an overlay pass (HUD camera or scissored pane) after a readback "
@@ -652,6 +651,63 @@ namespace threepp {
                            "Render it before the readback.";
             }
             return;
+        }
+
+        // An empty pane draws nothing, as in GL: an empty scissor rect
+        // (multiple_scenes with its slider at the window's edge) or a viewport
+        // off the frame. The pane code reads them as "no pane", so they used
+        // to draw this scene over the whole frame.
+        Impl::PaneRect paneNow;
+        const Impl::Pane paneKind = core()->framePane(paneNow);
+        if (paneKind == Impl::Pane::Empty) return;
+
+        // ── Viewport crop ───────────────────────────────────────────────────
+        // A scissored render() draws into a pane the size of the scissor rect,
+        // but the camera maps the VIEWPORT, as in GL: the scissor only cuts a
+        // piece out of that picture. When the two differ (multiple_scenes: a
+        // whole-window viewport, a half-window scissor at a slider), narrow the
+        // projection to the pane's part of the viewport for this render, or the
+        // pane shows the whole view squeezed into it. The usual split screen
+        // (setViewport and setScissor to one rect, the camera's aspect the
+        // pane's) leaves the projection as it is, and so does a viewport pane
+        // (the scissor test off) unless it runs off the frame. Before the
+        // overscan below, which widens the pane's own frustum, and restored
+        // after it. Not for the HUD pass: it is drawn over the frame, not into
+        // a pane.
+        struct ProjectionRestore {
+            Camera* cam = nullptr;
+            Matrix4 proj, projInv;
+            ~ProjectionRestore() {
+                if (!cam) return;
+                cam->projectionMatrix        = proj;
+                cam->projectionMatrixInverse = projInv;
+            }
+        } cropRestore;
+        if (paneKind == Impl::Pane::Rect && !(camera.is<OrthographicCamera>() && !core()->orthoSceneRender(camera))) {
+            const VkExtent2D       ext  = core()->ctx->swapchainExtent();
+            const Impl::PaneRect&  pane = paneNow;
+            Vector4 vp = core()->viewport;
+            if (!(vp.z >= 1.f && vp.w >= 1.f)) {
+                vp.set(0.f, 0.f, static_cast<float>(ext.width), static_cast<float>(ext.height));
+            }
+            // The pane's centre in the viewport's NDC, and its size there.
+            const float cx = (static_cast<float>(pane.x) + 0.5f * static_cast<float>(pane.w) - vp.x) / vp.z * 2.f - 1.f;
+            const float cy = (static_cast<float>(pane.yBottom) + 0.5f * static_cast<float>(pane.h) - vp.y) / vp.w * 2.f - 1.f;
+            const float sx = vp.z / static_cast<float>(pane.w);
+            const float sy = vp.w / static_cast<float>(pane.h);
+            constexpr float eps = 1e-5f;
+            if (std::abs(sx - 1.f) > eps || std::abs(sy - 1.f) > eps || std::abs(cx) > eps || std::abs(cy) > eps) {
+                Matrix4 crop;
+                crop.set(sx, 0.f, 0.f, -cx * sx,
+                         0.f, sy, 0.f, -cy * sy,
+                         0.f, 0.f, 1.f, 0.f,
+                         0.f, 0.f, 0.f, 1.f);
+                cropRestore.cam     = &camera;
+                cropRestore.proj    = camera.projectionMatrix;
+                cropRestore.projInv = camera.projectionMatrixInverse;
+                camera.projectionMatrix.premultiply(crop);
+                camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+            }
         }
 
         // ── Lens overscan ───────────────────────────────────────────────────
@@ -729,9 +785,7 @@ namespace threepp {
         // at the next buildTlas one-shot. OverlayPass::record updates the
         // scene/camera matrices itself, so skipping the build here is matrix-safe.
         const bool secondaryOverlayPane =
-                core()->frameState_ != Impl::FrameState::Idle &&
-                core()->scissorTest &&
-                core()->scissor.z >= 1.f && core()->scissor.w >= 1.f;
+                core()->frameState_ != Impl::FrameState::Idle && paneKind == Impl::Pane::Rect;
         // Only the deferred-render-bound (perspective-camera) primary
         // render() call needs the scene-build pass — it populates
         // lastVisibleEntries_, the BLAS cache, motion bits and the per-mesh
@@ -816,6 +870,7 @@ namespace threepp {
     void VulkanRenderer::setSize(const std::pair<int, int>& s) {
         core()->size = WindowSize{s.first, s.second};
         core()->needsResize = true;
+        core()->viewport.set(0.f, 0.f, 0.f, 0.f);// the whole frame, as GL's setSize resets it
     }
 
     // Pixel ratio is a GL/canvas concept (logical-pixel → device-pixel scale).
@@ -829,14 +884,24 @@ namespace threepp {
                 << "setPixelRatio is ignored: the swapchain is native-pixel; use setRenderScale for resolution scaling";
     }
 
-    // Accepted and ignored: the pane follows the scissor rect alone.
-    void VulkanRenderer::setViewport(const Vector4&) {}
-    void VulkanRenderer::setViewport(int, int, int, int) {}
+    // The rect the camera maps. With the scissor test off the picture lands in
+    // it, as in GL (the rest of the frame takes the background colour); with
+    // the test on it lands in the scissor rect, and a viewport that differs
+    // from that rect narrows the projection in render() to the rect's part of it.
+    void VulkanRenderer::setViewport(const Vector4& v) { core()->viewport = vulkan::finiteOr(v, core()->viewport, "setViewport"); }
+    void VulkanRenderer::setViewport(int x, int y, int w, int h) {
+        core()->viewport.set(static_cast<float>(x), static_cast<float>(y),
+                             static_cast<float>(w), static_cast<float>(h));
+    }
 
-    void VulkanRenderer::setScissor(const Vector4& v) { core()->scissor = vulkan::finiteOr(v, core()->scissor, "setScissor"); }
+    void VulkanRenderer::setScissor(const Vector4& v) {
+        core()->scissor    = vulkan::finiteOr(v, core()->scissor, "setScissor");
+        core()->scissorSet = true;
+    }
     void VulkanRenderer::setScissor(int x, int y, int w, int h) {
         core()->scissor.set(static_cast<float>(x), static_cast<float>(y),
                             static_cast<float>(w), static_cast<float>(h));
+        core()->scissorSet = true;
     }
     void VulkanRenderer::setScissorTest(bool b) { core()->scissorTest = b; }
 

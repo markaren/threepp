@@ -232,7 +232,7 @@ namespace threepp {
         // view" and, when the counts mismatch, garbage compacted into
         // indirect draws — a GPU hang → watchdog → device lost.
         const bool wantOcclMeta = occlusionCullingEnabled_ && occl_ &&
-                                  occlHiz_ && occlHiz_->valid() && !scissorTest &&
+                                  occlHiz_ && occlHiz_->valid() && !paneActive() &&
                                   !vc.secondary;
         // Virtualized geometry (ClusterPass, plans/virtualized-geometry.md): the primary view's records of a mesh whose
         // cluster hierarchy is ready are written as ever but get no command (a plain mesh a zero-vertex one, as a

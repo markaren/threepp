@@ -2062,8 +2062,9 @@ void VulkanRenderer::Impl::renderFrame(Object3D& scene, Camera& camera) {
 
             // Frame already in flight from a prior render() call this iteration.
             if (!isOrtho) {
-                // Split-screen secondary pane: when a scissor sub-rect is set, a
-                // second perspective render() composes THIS scene+camera into
+                // Split-screen secondary pane: when there is a pane (a scissor
+                // rect, or a viewport smaller than the frame with the scissor
+                // test off), a second perspective render() composes THIS scene+camera into
                 // that region of the open frame, beside the primary
                 // deferred-render pane — without touching the accumulation/TLAS
                 // state of that pane. The pane is a LIT PANE (OverlayPass): rect
@@ -2072,15 +2073,14 @@ void VulkanRenderer::Impl::renderFrame(Object3D& scene, Camera& camera) {
                 // not the deferred pipeline — the editor's camera dock and
                 // multiple_scenes' second view read as the same scene under the
                 // same sun, but shadows/GI/fog stay a multi-view feature.
-                // Without a scissor, fall back to the old behavior (finalize
+                // Without a pane, fall back to the old behavior (finalize
                 // the prior frame, restart for this one).
-                if (scissorTest && scissor.z >= 1.f && scissor.w >= 1.f) {
-                    const VkExtent2D full = ctx->swapchainExtent();
-                    const uint32_t rx = static_cast<uint32_t>(std::clamp(static_cast<int>(scissor.x), 0, static_cast<int>(full.width)));
-                    const uint32_t rw = static_cast<uint32_t>(std::clamp(static_cast<int>(scissor.z), 1, static_cast<int>(full.width) - static_cast<int>(rx)));
-                    const uint32_t rh = static_cast<uint32_t>(std::clamp(static_cast<int>(scissor.w), 1, static_cast<int>(full.height)));
-                    const int      syB = std::clamp(static_cast<int>(scissor.y), 0, static_cast<int>(full.height) - static_cast<int>(rh));
-                    const uint32_t ry = static_cast<uint32_t>(static_cast<int>(full.height) - (syB + static_cast<int>(rh)));
+                const VkExtent2D full = ctx->swapchainExtent();
+                if (PaneRect sp; paneRect(full.width, full.height, sp) == Pane::Rect) {
+                    const uint32_t rx = static_cast<uint32_t>(sp.x);
+                    const uint32_t rw = static_cast<uint32_t>(sp.w);
+                    const uint32_t rh = static_cast<uint32_t>(sp.h);
+                    const uint32_t ry = static_cast<uint32_t>(static_cast<int>(full.height) - (sp.yBottom + sp.h));
                     // Hand the pane the scene's equirect environment so its sky
                     // matches the deferred primary miss. Only a REAL texture:
                     // a background colour (or no env at all) keeps the pane's
@@ -2090,6 +2090,12 @@ void VulkanRenderer::Impl::renderFrame(Object3D& scene, Camera& camera) {
                     overlayPass_->setPaneEnvironment(
                             (!envIsDefault && !envIsBgColor && !bgSolid_) ? envImage.view : VK_NULL_HANDLE,
                             envImage.sampler, currentExposure());
+                    // The main view's tone map, and lights in GL's units: a
+                    // Lambert surface reflects 1/pi of a light's colour x
+                    // intensity (Renderer::useLegacyLights: all of it), as
+                    // the deferred shade takes ambient light (ambientScale).
+                    overlayPass_->setPaneShading(static_cast<uint32_t>(toneMapping_),
+                                                 useLegacyLights_ ? 1.f : 1.f / math::PI);
                     overlayPass_->record(frameCb(), currentFrame, frameImageIndex_,
                                          scene, sceneCensus(scene).sprites, camera, /*screenSpaceOnly=*/false, rx, ry, rw, rh);
                     return;

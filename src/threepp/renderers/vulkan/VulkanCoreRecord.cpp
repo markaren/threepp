@@ -11,31 +11,26 @@ namespace threepp {
 
 void VulkanRenderer::Impl::updatePaneRegion() {
             // ── Split-screen pane region ───────────────────────────────────
-            // When scissorTest is on, clip the deferred-render pane to the
-            // scissor sub-rect: render region-sized at the image origin
-            // (gbuf/shade/denoise/bloom all read the view's region), and
-            // offset only the final TAA write to the scissor position.
-            // Defaults to the full frame (byte-identical single-scene path)
-            // when scissorTest is off.
+            // When there is a pane (the scissor rect, or with the scissor test
+            // off a viewport smaller than the frame; CoreState::paneRect),
+            // clip the deferred-render pane to it: render region-sized at the
+            // image origin (gbuf/shade/denoise/bloom all read the view's
+            // region), and offset only the final TAA write to the pane's
+            // position. Defaults to the full frame (byte-identical
+            // single-scene path) without one.
             {
                 const VkExtent2D fullSwap   = ctx->swapchainExtent();
                 const VkExtent2D fullRender = renderExtent();
                 PaneRegion& pane = primaryView().region;
                 pane = {fullRender, fullSwap, 0, 0};
-                if (scissorTest && scissor.z >= 1.f && scissor.w >= 1.f &&
-                    fullSwap.width > 0 && fullSwap.height > 0) {
-                    // Cap sx at width-1 (not width) so the sw clamp below always
-                    // has hi = width-sx >= 1; a degenerate scissor.x >= width
-                    // would otherwise make std::clamp(.., 1, 0) — lo > hi is UB.
-                    const int sx  = std::clamp(static_cast<int>(scissor.x), 0, static_cast<int>(fullSwap.width) - 1);
-                    const int sw  = std::clamp(static_cast<int>(scissor.z), 1, static_cast<int>(fullSwap.width) - sx);
-                    const int sh  = std::clamp(static_cast<int>(scissor.w), 1, static_cast<int>(fullSwap.height));
-                    const int syB = std::clamp(static_cast<int>(scissor.y), 0, static_cast<int>(fullSwap.height) - sh);
+                if (PaneRect sp; paneRect(fullSwap.width, fullSwap.height, sp) == Pane::Rect) {
+                    const int sw = sp.w;
+                    const int sh = sp.h;
                     pane.swapExt = {static_cast<uint32_t>(sw), static_cast<uint32_t>(sh)};
-                    pane.dstX    = sx;
+                    pane.dstX    = sp.x;
                     // GL scissor y is from the bottom; the swapchain image is
                     // top-left origin → flip. Full-height panes map to 0.
-                    pane.dstY    = static_cast<int>(fullSwap.height) - (syB + sh);
+                    pane.dstY    = static_cast<int>(fullSwap.height) - (sp.yBottom + sh);
                     pane.renderExt = {
                             std::max(1u, static_cast<uint32_t>(std::lround(
                                                  static_cast<double>(sw) * fullRender.width / fullSwap.width))),
@@ -1368,14 +1363,18 @@ void VulkanRenderer::Impl::addSwapchainPasses(rg::RenderGraph& g, uint32_t image
             const VkImage img = ctx->swapchainImages()[imageIndex];
             const auto swap   = importSwapchain(g, imageIndex);
 
-            // Split-screen: clear the whole frame to clearColor once so the
-            // area outside the deferred-render pane's scissor shows the clear
-            // colour. Gated on scissorTest so the default full-screen path is
-            // byte-identical (the TAA write covers the whole frame there
-            // anyway).
-            if (autoClear_ && scissorTest) {
+            // Split-screen: clear the whole frame once so the area outside the
+            // deferred-render pane shows a clear colour. Outside a scissor rect,
+            // the renderer's clear colour. Outside a viewport (the scissor test
+            // off), what GL fills it with: GL's clear is not held to the
+            // viewport, so it paints the whole frame in the scene's background
+            // colour (the clear colour without one, or behind a texture or
+            // Sky) before the scene draws into the viewport. Gated on a pane
+            // so the default full-screen path is byte-identical (the TAA write
+            // covers the whole frame there anyway).
+            if (autoClear_ && (scissorTest || paneActive())) {
                 Color cc;
-                cc.copy(clearColor);
+                cc.copy(!scissorTest && bgSolid_ ? bgSolidColor_ : clearColor);
                 ColorManagement::workingToColorSpace(cc, SRGBColorSpace);
                 VkClearColorValue cv{};
                 cv.float32[0] = cc.r;
