@@ -8,6 +8,7 @@
 #include "threepp/math/Matrix4.hpp"
 #include "threepp/math/Quaternion.hpp"
 #include "threepp/objects/Group.hpp"
+#include "threepp/utils/ThreadPool.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -95,6 +96,20 @@ namespace {
         const float u1 = std::max(nextUniform(s), 1e-7f), u2 = nextUniform(s);
         const float z  = std::sqrt(-2.f * std::log(u1)) * std::cos(2.f * kPi * u2);
         return std::max(0, static_cast<int>(std::lround(lambda + std::sqrt(lambda) * z)));
+    }
+
+    // fn(first, last, out) over [0, count) on the pool, in blocks of a fixed
+    // size: what the blocks put out is handed back in the drops' own order, so
+    // the water never depends on how many threads there are.
+    template<class Out, class Fn>
+    std::vector<std::vector<Out>> inBlocks(std::size_t count, const Fn& fn) {
+        constexpr std::size_t kBlock = 1024;
+        std::vector<std::vector<Out>> out((count + kBlock - 1) / kBlock);
+        ThreadPool::shared().parallelFor(0, static_cast<int>(out.size()), [&](int k) {
+            const std::size_t first = static_cast<std::size_t>(k) * kBlock;
+            fn(first, std::min(first + kBlock, count), out[k]);
+        }, 1);
+        return out;
     }
 
 }// namespace
@@ -470,48 +485,53 @@ void Windscreen::move(float dt, const Vector3& vLocal, const Vector3& gLocal, co
     Vector3 air = windLocal.clone().sub(vLocal).multiplyScalar(surface.airflow);
     const float evap = 1.7e-9f * std::max(0.f, 1.f - surface.humidity);// m^2/s
 
-    const std::size_t count = bodies_.size();
-    for (std::size_t i = 0; i < count; ++i) {
-        Body& b = bodies_[i];
-        if (!b.alive) continue;
-        b.age += dt;
-        const float a    = b.radius = std::cbrt(3.f * b.volume / (kPi * cap));
-        const float mass = kRhoWater * b.volume;
+    struct Shed {
+        float x, y, volume;
+    };
+    const auto shed = inBlocks<Shed>(bodies_.size(), [&](std::size_t first, std::size_t last, std::vector<Shed>& out) {
+        for (std::size_t i = first; i < last; ++i) {
+            Body& b = bodies_[i];
+            if (!b.alive) continue;
+            b.age += dt;
+            const float a    = b.radius = std::cbrt(3.f * b.volume / (kPi * cap));
+            const float mass = kRhoWater * b.volume;
 
-        Vector3     nrm(-kx * b.x, -ky * b.y, 1.f);
-        nrm.normalize();
-        const float gn = gLocal.dot(nrm);
-        const float an = air.dot(nrm);
-        const float gx = gLocal.x - gn * nrm.x, gy = gLocal.y - gn * nrm.y;
-        const float ux = air.x - an * nrm.x, uy = air.y - an * nrm.y;
-        const float u  = std::sqrt(ux * ux + uy * uy);
-        const float frontal = 4.f / 3.f * a * a * hOverA;
-        const float drag    = 0.5f * kRhoAir * 1.0f * frontal * u;// times (ux, uy)
-        const float fx      = mass * gx + drag * ux;
-        const float fy      = mass * gy + drag * uy;
-        const float f       = std::sqrt(fx * fx + fy * fy);
-        const float hold    = kGamma * 2.f * a * surface.hysteresis;
-        if (f <= hold) {
-            b.vx = b.vy = 0.f;
-        } else {
-            const float speed = std::min((f - hold) / (kSlide * kMuWater * std::max(a, 1e-5f)), 2.f);
-            b.vx = speed * fx / f;
-            b.vy = speed * fy / f;
-            const float stepLen = speed * dt;
-            b.x += b.vx * dt;
-            b.y += b.vy * dt;
-            b.travel += stepLen;
-            if (b.travel > kShedEvery * a) {
-                b.travel = 0.f;
-                const float shed = kShedShare * b.volume;
-                b.volume -= shed;
-                const float bx = b.x - b.vx / speed * 1.3f * a, by = b.y - b.vy / speed * 1.3f * a;
-                addBody(bx, by, shed, 0.f);// may reallocate: b is re-fetched below
+            Vector3     nrm(-kx * b.x, -ky * b.y, 1.f);
+            nrm.normalize();
+            const float gn = gLocal.dot(nrm);
+            const float an = air.dot(nrm);
+            const float gx = gLocal.x - gn * nrm.x, gy = gLocal.y - gn * nrm.y;
+            const float ux = air.x - an * nrm.x, uy = air.y - an * nrm.y;
+            const float u  = std::sqrt(ux * ux + uy * uy);
+            const float frontal = 4.f / 3.f * a * a * hOverA;
+            const float drag    = 0.5f * kRhoAir * 1.0f * frontal * u;// times (ux, uy)
+            const float fx      = mass * gx + drag * ux;
+            const float fy      = mass * gy + drag * uy;
+            const float f       = std::sqrt(fx * fx + fy * fy);
+            const float hold    = kGamma * 2.f * a * surface.hysteresis;
+            if (f <= hold) {
+                b.vx = b.vy = 0.f;
+            } else {
+                const float speed = std::min((f - hold) / (kSlide * kMuWater * std::max(a, 1e-5f)), 2.f);
+                b.vx = speed * fx / f;
+                b.vy = speed * fy / f;
+                const float stepLen = speed * dt;
+                b.x += b.vx * dt;
+                b.y += b.vy * dt;
+                b.travel += stepLen;
+                if (b.travel > kShedEvery * a) {
+                    b.travel = 0.f;
+                    const float left = kShedShare * b.volume;
+                    b.volume -= left;
+                    out.push_back({b.x - b.vx / speed * 1.3f * a, b.y - b.vy / speed * 1.3f * a, left});
+                }
             }
+            b.volume -= evap * a * dt;
+            if (b.volume < sphereVolume(kVanishD) || outline(b.x, b.y) > 0.f) b.alive = false;
         }
-        Body& bb = bodies_[i];
-        bb.volume -= evap * a * dt;
-        if (bb.volume < sphereVolume(kVanishD) || outline(bb.x, bb.y) > 0.f) bb.alive = false;
+    });
+    for (const auto& block : shed) {
+        for (const auto& d : block) addBody(d.x, d.y, d.volume, 0.f);
     }
 }
 
@@ -537,18 +557,24 @@ void Windscreen::wipe(float dt) {
 
         if (std::abs(d1) > 1e-7f) {
             const float rIn = w.length - w.bladeLength, rOut = w.length;
-            for (auto& b : bodies_) {
-                if (!b.alive) continue;
-                const float dx = b.x - w.pivot.x, dy = b.y - w.pivot.y;
-                const float r  = std::sqrt(dx * dx + dy * dy);
-                const float a  = b.radius;
-                if (r < rIn - a || r > rOut + a || r < 1e-3f) continue;
-                const float m  = (a + 0.004f) / r;
-                const float d  = wrapPi(std::atan2(dy, dx) - a0);
-                if (d >= std::min(0.f, d1) - m && d <= std::max(0.f, d1) + m) {
-                    b.alive = false;
-                    ws.gathered += b.volume;
+            const auto wiped = inBlocks<float>(bodies_.size(), [&](std::size_t first, std::size_t last, std::vector<float>& out) {
+                for (std::size_t k = first; k < last; ++k) {
+                    Body& b = bodies_[k];
+                    if (!b.alive) continue;
+                    const float dx = b.x - w.pivot.x, dy = b.y - w.pivot.y;
+                    const float r  = std::sqrt(dx * dx + dy * dy);
+                    const float a  = b.radius;
+                    if (r < rIn - a || r > rOut + a || r < 1e-3f) continue;
+                    const float m  = (a + 0.004f) / r;
+                    const float d  = wrapPi(std::atan2(dy, dx) - a0);
+                    if (d >= std::min(0.f, d1) - m && d <= std::max(0.f, d1) + m) {
+                        b.alive = false;
+                        out.push_back(b.volume);
+                    }
                 }
+            });
+            for (const auto& block : wiped) {
+                for (const float volume : block) ws.gathered += volume;
             }
         }
 
@@ -598,12 +624,62 @@ void Windscreen::merge() {
         next_[i] = grid_[c];
         grid_[c] = static_cast<int>(i);
     }
+    // First, which drops touch another at all: few do, and looking changes
+    // nothing, so it is shared among threads. Nearly every drop is small, and
+    // two of those meet only from neighbouring cells; the cells a larger one
+    // can reach a small one in are marked, for a wider look.
+    constexpr float           kSmall = 0.5f * kMergeCell;
+    std::vector<std::uint8_t> marked(grid_.size(), 0);
+    auto mark = [&](const Body& b, float reach) {
+        int cx, cy;
+        cellOf(b.x, b.y, cx, cy);
+        const int k = static_cast<int>(std::ceil(reach / kMergeCell));
+        for (int y = std::max(cy - k, 0); y <= std::min(cy + k, ny - 1); ++y) {
+            const auto row = marked.begin() + static_cast<std::ptrdiff_t>(y) * nx;
+            std::fill(row + std::max(cx - k, 0), row + std::min(cx + k, nx - 1) + 1, std::uint8_t{1});
+        }
+    };
+    for (std::size_t i = 0; i < bodies_.size(); ++i) {
+        if (bodies_[i].alive && radius[i] > kSmall) mark(bodies_[i], radius[i] + kSmall);
+    }
+    const auto touching = inBlocks<std::size_t>(bodies_.size(), [&](std::size_t first, std::size_t last, std::vector<std::size_t>& out) {
+        for (std::size_t i = first; i < last; ++i) {
+            const Body& b = bodies_[i];
+            if (!b.alive) continue;
+            int cx, cy;
+            cellOf(b.x, b.y, cx, cy);
+            const bool wide = radius[i] > kSmall || marked[static_cast<std::size_t>(cy) * nx + cx];
+            const int  k    = wide ? static_cast<int>(std::ceil((radius[i] + aMax) / kMergeCell)) : 1;
+            bool       hit  = false;
+            for (int y = std::max(cy - k, 0); y <= std::min(cy + k, ny - 1) && !hit; ++y) {
+                for (int x = std::max(cx - k, 0); x <= std::min(cx + k, nx - 1) && !hit; ++x) {
+                    for (int j = grid_[static_cast<std::size_t>(y) * nx + x]; j >= 0 && !hit; j = next_[j]) {
+                        const Body& o  = bodies_[j];
+                        const float dx = o.x - b.x, dy = o.y - b.y;
+                        const float touch = 0.9f * (radius[i] + radius[j]);
+                        hit = static_cast<std::size_t>(j) != i && o.alive && dx * dx + dy * dy < touch * touch;
+                    }
+                }
+            }
+            if (hit) out.push_back(i);
+        }
+    });
+    std::vector<std::uint8_t> touches(bodies_.size(), 0);
+    for (const auto& block : touching) {
+        for (const std::size_t i : block) touches[i] = 1;
+    }
+
+    // Then the merging itself, one drop after the other. A merged drop is
+    // larger and sits elsewhere, so the drops round it look again.
+    const float aLargest = aMax;
+    std::fill(marked.begin(), marked.end(), std::uint8_t{0});
     for (std::size_t i = 0; i < bodies_.size(); ++i) {
         Body& b = bodies_[i];
         if (!b.alive) continue;
-        const int reach = static_cast<int>(std::ceil((radius[i] + aMax) / kMergeCell));
-        int       cx, cy;
+        int cx, cy;
         cellOf(b.x, b.y, cx, cy);
+        if (!touches[i] && !marked[static_cast<std::size_t>(cy) * nx + cx]) continue;
+        const int reach = static_cast<int>(std::ceil((radius[i] + aMax) / kMergeCell));
         for (int oy = -reach; oy <= reach; ++oy) {
             const int y = cy + oy;
             if (y < 0 || y >= ny) continue;
@@ -630,6 +706,7 @@ void Windscreen::merge() {
                     o.alive   = false;
                     radius[i] = b.radius = std::cbrt(3.f * v / (kPi * cap));
                     aMax      = std::max(aMax, radius[i]);
+                    mark(b, radius[i] + aLargest);
                 }
             }
         }
