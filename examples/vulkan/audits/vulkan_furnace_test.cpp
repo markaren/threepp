@@ -353,6 +353,10 @@ int main() {
 
         renderer.render(scene, camera);
         ++accumFrames;
+        // Before the readback, which finishes the frame: an interface drawn after it is
+        // skipped. What is read back is the scene without it.
+        showMeasurement();
+        ui.render(renderer);
 
         // Clean (overlay-free) scene readback; measure periodically.
         pixels = renderer.readSceneRGBPixels();
@@ -369,9 +373,6 @@ int main() {
             statsFrame = accumFrames;
             fresh = false;
         }
-
-        showMeasurement();
-        ui.render(renderer);
     });
 
     return 0;

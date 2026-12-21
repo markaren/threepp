@@ -510,6 +510,12 @@ int main(int argc, char** argv) {
     auto benchStart = std::chrono::steady_clock::now();
     canvas.animate([&] {
         const float frameDt = headless ? 1.f / 60 : std::min(clock.getDelta(), 0.05f);
+        // A slider that was pressed keeps the focus, and Tab would then walk the panel's
+        // controls and not toggle walking: once it is let go of, the keys are the scene's
+        // again. A field that is typed in keeps them until Escape or a click in the scene.
+        if (ui && !ui->holdsPointer()) {
+            if (const auto* focused = ui->focused(); focused && !focused->takesText()) ui->focus(nullptr);
+        }
         if (walking) {
             const auto held = [&](Key key) { return canvas.isKeyDown(key); };
             const float speed = (held(Key::LEFT_SHIFT) ? 6.f : 1.8f) * frameDt;
