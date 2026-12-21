@@ -10,7 +10,7 @@ using namespace threepp;
 int main() {
 
     Canvas canvas("Cubemap");
-    auto renderer = createRenderer(canvas);
+    auto renderer = createRenderer(canvas, GraphicsAPI::OpenGL);
 
     PerspectiveCamera camera(50, canvas.aspect(), 0.1, 1000);
     camera.position.z = 10;
