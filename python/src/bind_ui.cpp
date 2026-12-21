@@ -367,10 +367,14 @@ namespace {
 
         [[nodiscard]] py::object rows() const { return *rows_; }
         [[nodiscard]] py::object item(size_t row) const { return (*rows_)[py::int_(row)]; }
-        [[nodiscard]] py::object item(std::optional<size_t> row) const { return row ? item(*row) : py::object(py::none()); }
+        // A row that the list has lost since the last frame is none: the table hears of it at its next update.
+        [[nodiscard]] bool there(size_t row) const { return row < py::len(*rows_); }
+        [[nodiscard]] py::object item(std::optional<size_t> row) const { return row && there(*row) ? item(*row) : py::object(py::none()); }
         [[nodiscard]] py::list items(const std::vector<size_t>& rows) const {
             py::list out;
-            for (const size_t row : rows) out.append(item(row));
+            for (const size_t row : rows) {
+                if (there(row)) out.append(item(row));
+            }
             return out;
         }
 
@@ -933,7 +937,8 @@ namespace threepp_py {
                 .def_property("selected", [](const PyTable& t) { return t.item(t.selected()); }, [](PyTable& t, const py::object& row) {
                          if (row.is_none()) return t.setSelected(std::nullopt);
                          t.setSelected(t.rows().attr("index")(row).cast<size_t>());
-                     }, "The row chosen last, or None.")
+                     }, "The row chosen last, or None. It is kept by its place in the rows: after one is put in or taken out before it, "
+                        "set it again.")
                 .def_property("selected_index", &PyTable::selected, &PyTable::setSelected)
                 .def_property_readonly("selection", [](const PyTable& t) { return t.items(t.selection()); })
                 .def_property_readonly("selected_text", &PyTable::selectedText, "What Control+C copies: a line for each row, with a tab between the columns.")

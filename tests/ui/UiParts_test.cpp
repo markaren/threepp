@@ -542,8 +542,12 @@ TEST_CASE("a number is dragged, typed, stepped and taken back") {
     CHECK(v == 3.25f);
     press(doc, Key::ENTER);
     CHECK(log.take() == Said{"begin 4.00", "end 3.25"});
+    // Enter is the end of it: the keys are the scene's again.
+    CHECK(doc.focused() == nullptr);
+    CHECK_FALSE(doc.wantsKeyboard());
 
     // Escape takes back what was typed since.
+    click(doc, at);
     type(doc, "7");
     press(doc, Key::ESCAPE);
     CHECK(v == 3.25f);// and not what there was room to show of it
@@ -786,6 +790,7 @@ TEST_CASE("a number field shows its variable when it is not being typed in, and 
     v = 0.1;
     settle(doc);
     CHECK(field.text() == "0.1");
+    click(doc, field);// Enter gave the keys back
     field.selectAll();
     type(doc, "7");
     CHECK(v == 7.0);

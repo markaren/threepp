@@ -963,6 +963,8 @@ TEST_CASE("a number field takes what is a number in range") {
     CHECK(field.hasClass("ui-invalid"));
     doc.key(Key::ENTER, true);
     CHECK(field.text() == "2.5");
+    CHECK(doc.focused() == nullptr);// Enter is the end of it
+    field.focus();
     doc.key(Key::UP, true);
     CHECK(gain == Approx(2.6f));
     doc.key(Key::DOWN, true, ui::InputEvent::Shift);

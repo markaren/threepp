@@ -380,6 +380,11 @@ def test_a_table_follows_a_list():
     ui.update()
     assert shown_names(table) == ["Lidar 10", "Lidar 2", "GPS", "Sonar"]
     assert (table.count, table.shown_count) == (5, 4)
+    # A row taken out of the list before the table has heard of it is not selected any more.
+    table.selected = sensors[-1]
+    assert table.selected is sensors[-1]
+    sensors.pop()
+    assert table.selected is None and table.selection == []
     del sensors[:]
     ui.update()
     assert table.count == 0 and table.selected is None

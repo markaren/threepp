@@ -960,7 +960,7 @@ class Table(Element):
     @property
     def selected(self) -> typing.Any:
         """
-        The row chosen last, or None.
+        The row chosen last, or None. It is kept by its place in the rows: after one is put in or taken out before it, set it again.
         """
     @selected.setter
     def selected(self, arg1: typing.Any) -> None:

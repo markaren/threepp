@@ -659,7 +659,11 @@ void NumberField::handle(InputEvent& event) {
                 typing_ = true;
                 break;
             }
-            [[fallthrough]];
+            // Enter is the end of it: the number is taken, and the keys are the scene's again,
+            // which a field that kept the focus would go on taking from it.
+            TextField::handle(event);
+            blur();
+            return;
         case InputEvent::Type::Blur:
             if (beyond_) to(*beyond_);
             else show();// as it was understood
