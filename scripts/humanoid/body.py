@@ -157,12 +157,12 @@ def suit(p):
 COLLAR_C, COLLAR_AX, COLLAR_R = np.array([0, 1.487, -0.0225]), np.array([0, 0.972, 0.235]), 0.0690
 
 CHEST = Loft([0, 0, 0], X, Y, Z, [
-    (1.160, 0, -0.001, 0.139, 0.093, 2.5),
-    (1.220, 0, -0.002, 0.154, 0.102, 2.7),
-    (1.290, 0, -0.004, 0.171, 0.109, 2.9),
-    (1.350, 0, -0.007, 0.182, 0.111, 3.0),
-    (1.395, 0, -0.011, 0.185, 0.105, 3.0),
-    (1.435, 0, -0.017, 0.170, 0.092, 2.8),
+    (1.160, 0, -0.004, 0.134, 0.093, 2.4),
+    (1.220, 0, -0.006, 0.147, 0.100, 2.5),
+    (1.290, 0, -0.007, 0.164, 0.104, 2.6),
+    (1.350, 0, -0.007, 0.179, 0.101, 2.7),
+    (1.395, 0, -0.011, 0.184, 0.097, 2.7),
+    (1.435, 0, -0.017, 0.170, 0.087, 2.6),
     (1.466, 0, -0.022, 0.132, 0.080, 2.5),
     (1.495, 0, -0.024, 0.094, 0.072, 2.2),
     (1.520, 0, -0.024, 0.078, 0.068, 2.0),
@@ -170,11 +170,13 @@ CHEST = Loft([0, 0, 0], X, Y, Z, [
 
 
 def chest_form(p):
-    """A flat breastplate; the relief is in the back: trapezius, shoulder blades, spine."""
+    """A flat breastplate; the relief is in the back: trapezius, shoulder blades and the furrow between them."""
     d = CHEST(p)
-    d = smin(d, ellipsoid(p, [0.034, 1.450, -0.064], [0.088, 0.056, 0.048]), 0.045)
+    neck = [ellipsoid(p, [side * 0.034, 1.450, -0.064], [0.088, 0.056, 0.048]) for side in (1, -1)]
+    d = smin(d, smin(*neck, 0.030), 0.045)
     d = smin(d, ellipsoid(p, [0.082, 1.365, -0.070], [0.070, 0.085, 0.050]), 0.045)
-    d = smax(d, -capsule(p, [0, 1.14, -0.158], [0, 1.52, -0.136], 0.034), 0.035)
+    d = smin(d, ellipsoid(p, [0, 1.400, -0.064], [0.060, 0.120, 0.044]), 0.045)
+    d = smax(d, -capsule(p, [0, 1.24, -0.174], [0, 1.41, -0.158], 0.034), 0.035)            # ends below the collar
     return smax(d, (p - T(COLLAR_C)) @ T(COLLAR_AX) - 0.0035, 0.018)     # level with the collar
 
 
@@ -194,16 +196,16 @@ def plate_edge(p):
     return (p[:, 0].abs() - c) / torch.sqrt(1 + slope ** 2)
 
 
-SOCKET = 0.0745
+SOCKET = 0.0700
 
 
-def chest_region(p):
-    """What the torso shell leaves out: arm sockets, neck, waist."""
+def chest_region(p, neck=0.060):
+    """What the torso shell leaves out: arm sockets, neck (that deep), waist."""
     x, y, z = p[:, 0], p[:, 1], p[:, 2]
     d = chest_form(p)
     # The socket is a ball around the shoulder joint, so the round shoulder turns in it freely.
     d = cut(d, capsule(p, R.SHOULDER, R.SHOULDER + [0.12, -0.075, 0], SOCKET, SOCKET + 0.012), EDGE)
-    d = cut(d, disc(p, COLLAR_C, COLLAR_AX, COLLAR_R + 0.0095, 0.060, 0.002), EDGE)
+    d = cut(d, disc(p, COLLAR_C, COLLAR_AX, COLLAR_R + 0.0095, neck, 0.002), EDGE)
     front = torch.clamp((z + 0.02) / 0.08, 0, 1)
     low = 1.196 + front * 0.034 * torch.clamp(1 - (x / 0.125) ** 2, min=0) ** 1.5 + 0.012 * torch.clamp(x / 0.14, 0, 1) ** 2
     return rmax(d, (low - y) * 0.95, EDGE)
@@ -219,6 +221,7 @@ def side_plane(p):
 
 
 SEAM = 0.0012     # half a seam between two plates of one shell
+INLAY = 0.0019    # half of one with a strip of metal in it
 
 
 def chest_front(p):
@@ -228,35 +231,29 @@ def chest_front(p):
 
 def chest_side(p):
     """The left side plate."""
-    return rmax(chest_front(p), -plate_edge(p) + SEAM, 0.0024)
+    return rmax(chest_front(p), -plate_edge(p) + INLAY, 0.0016)
 
 
 def chest_plate(p):
     """The breastplate between the side plates, a little proud of them."""
-    d = rmax(chest_front(p) - 0.0012, plate_edge(p) + SEAM, 0.0024)
-    return cut(d, light_slot(p, 0.0030), 0.0020)
+    d = rmax(chest_front(p) - 0.0008, plate_edge(p) + INLAY, 0.0016)
+    return cut(d, light_slot(p, 0.0018), 0.0014)
+
+
+def chest_inlay(p):
+    """The strips of metal in the two seams of the breast."""
+    return rmax(chest_front(p) + 0.0006, plate_edge(p).abs() - INLAY + 0.0002, 0.0005)
 
 
 def chest_back(p):
-    """The left half; the spine lies between the two."""
-    d = rmax(chest_region(p), side_plane(p) + 0.008, EDGE)
-    return rmax(d, 0.0175 - p[:, 0], EDGE)
-
-
-def spine(p):
-    """Vertebrae between the halves of the back."""
-    y = p[:, 1]
-    groove = 0.0032 * (0.5 + 0.5 * torch.cos(2 * math.pi * (y - 1.215) / 0.030)) ** 4
-    d = smin(chest_form(p) + 0.0045, TORSO(p) - 0.0060, 0.010) + groove
-    d = rmax(d, p[:, 0].abs() - 0.0148, 0.0040)
-    d = rmax(d, torch.maximum(1.200 - y, (p - T(COLLAR_C)) @ T(COLLAR_AX) + 0.0140), 0.0030)
-    return rmax(d, p[:, 2] + 0.045, 0.002)
+    """The back, one plate from flank to flank."""
+    return rmax(chest_region(p, 0.013), side_plane(p) + 0.008, EDGE)
 
 
 def light_slot(p, grow=0.0):
     """A short horizontal bar high on the chest."""
     x, y, z = p[:, 0], p[:, 1], p[:, 2]
-    q = torch.sqrt(torch.clamp(x.abs() - 0.0225, min=0) ** 2 + (y - 1.400) ** 2 + 1e-12) - 0.0038 - grow
+    q = torch.sqrt(torch.clamp(x.abs() - 0.0190, min=0) ** 2 + (y - 1.400) ** 2 + 1e-12) - 0.0024 - grow
     return torch.maximum(q, 0.04 - z)
 
 
@@ -272,7 +269,7 @@ def collar(p):
 def abs_plate(y0, y1, half):
     def f(p):
         x, y, z = p[:, 0], p[:, 1], p[:, 2]
-        d = TORSO(p, grow=0.0065)
+        d = TORSO(p, grow=0.0042)
         half_y = half + 0.10 * (y - (y0 + y1) / 2)      # wider at the top
         m = (y1 - y0) / 2
         # a rounded tile, seen from the front
@@ -306,6 +303,20 @@ def pelvis(p):
     leg = capsule(p, R.HIP + [0.012, -0.030, 0.0], R.HIP + [0.060, -0.200, 0.0], 0.0905, 0.135)
     d = cut(d, leg, EDGE)
     return rmax(d, 0.852 - y, EDGE)
+
+
+def hip_edge(p):
+    """Distance to the seam between the middle of the hips and their sides, positive outside."""
+    t = torch.clamp((p[:, 1] - 0.852) / 0.175, 0, 1)
+    return (p[:, 0].abs() - (0.052 + 0.042 * t ** 1.4)) * 0.93
+
+
+def hip_side(p):
+    return rmax(pelvis(p), -hip_edge(p) + INLAY, 0.0016)
+
+
+def hip_middle(p):
+    return rmax(pelvis(p) + 0.0022, hip_edge(p) + INLAY, 0.0016)
 
 
 # ========================================================================================= head
@@ -367,7 +378,7 @@ def visor(p):
 def eye(p):
     """One eye, left: an upright rounded bar, flush with the glass."""
     x, y, z = p[:, 0], p[:, 1], p[:, 2]
-    q = torch.sqrt((x - 0.0235) ** 2 + torch.clamp((y - 1.700).abs() - 0.0075, min=0) ** 2 + 1e-12) - 0.0056
+    q = torch.sqrt((x - 0.0235) ** 2 + torch.clamp((y - 1.700).abs() - 0.0085, min=0) ** 2 + 1e-12) - 0.0036
     return rmax(head_form(p) + 0.0008, torch.maximum(q, 0.02 - z), 0.0010)
 
 
@@ -386,22 +397,22 @@ def shoulder_cap(p):
     """A ball in the chest's socket that runs out into the upper arm."""
     u, v, w = UPPER.coords(p)
     ball = sphere(p, R.SHOULDER, SOCKET - 0.0035)
-    d = smin(ball, rmax(UPPER(p, grow=0.0115), -v, 0.01), 0.030)
-    d = rmax(d, v - 0.092 - 0.10 * u, EDGE)                  # lower edge, lower on the outside
-    armpit = capsule(p, arm(0.030, -0.120), arm(0.120, -0.095), 0.072, 0.062)
-    return cut(d, armpit, EDGE)
+    # Only the sleeve makes room for the ribs. The ball stays whole: raised, the arm shows all of it.
+    armpit = capsule(p, arm(0.030, -0.120), arm(0.120, -0.095), 0.066, 0.056)
+    sleeve = cut(rmax(UPPER(p, grow=0.0085), -v, 0.01), armpit, EDGE)
+    return rmax(smin(ball, sleeve, 0.024), v - 0.092 - 0.10 * u, EDGE)      # lower edge, lower on the outside
 
 
 def arm_band(p):
-    """The coloured band under the shoulder."""
+    """The metal ring under the shoulder."""
     u, v, w = UPPER.coords(p)
-    return rmax(UPPER(p, grow=0.0068), (v - 0.0985 - 0.10 * u).abs() - 0.0060, 0.0015)
+    return rmax(UPPER(p, grow=0.0072), (v - 0.0955 - 0.10 * u).abs() - 0.0022, 0.0008)
 
 
 def arm_shell(p):
     u, v, w = UPPER.coords(p)
-    d = UPPER(p, grow=0.0090)
-    d = rmax(d, -(v - 0.105 - 0.10 * u), EDGE)
+    d = UPPER(p, grow=0.0070)
+    d = rmax(d, -(v - 0.099 - 0.10 * u), EDGE)
     # the lower edge rises in front, where the forearm folds up
     return rmax(d, v - 0.236 + 0.30 * torch.clamp(w, min=0), EDGE)
 
@@ -414,7 +425,7 @@ def elbow_disc(p):
 
 def fore_shell(p):
     u, v, w = FORE.coords(p)
-    d = FORE(p, grow=0.0080)
+    d = FORE(p, grow=0.0065)
     d = rmax(d, 0.040 + 0.52 * torch.clamp(w + 0.010, min=-0.02) - v, EDGE)
     d = rmax(d, v - 0.222, EDGE)
     return d
@@ -651,8 +662,8 @@ def parts():
     P = []
 
     def add(name, mat, bone, f, lo, hi, mirror=False, **kw):
-        kw.setdefault("h", 0.00125 if mat == "shell" else 0.0015)
-        if mat in ("shell", "accent", "metal") and bone != "head" and not (bone or "").startswith(("hand", "foot", "ball")):
+        kw.setdefault("h", 0.00125 if mat in ("shell", "frame") else 0.0015)
+        if mat in ("shell", "frame", "accent", "metal") and bone != "head" and not (bone or "").startswith(("hand", "foot", "ball")):
             kw.setdefault("keep", lambda p: inside_suit(p) + 0.010)
         P.append(dict(name=name, mat=mat, bone=bone, f=f, lo=lo, hi=hi, mirror=mirror, **kw))
 
@@ -662,13 +673,14 @@ def parts():
     sym = symmetric
     add("chest_plate", "shell", "spine_03", sym(chest_plate), [-0.12, 1.17, -0.03], [0.12, 1.52, 0.13])
     add("chest_side", "shell", "spine_03", chest_side, [0.02, 1.17, -0.06], [0.20, 1.52, 0.13], True)
-    add("chest_back", "shell", "spine_03", chest_back, [-0.005, 1.17, -0.17], [0.20, 1.52, 0.05], True)
-    add("spine", "metal", "spine_03", sym(spine), [-0.03, 1.17, -0.17], [0.03, 1.52, -0.02], h=0.0015)
-    add("abs_upper", "shell", "spine_02", sym(abs_plate(1.122, 1.196, 0.084)), [-0.10, 1.11, 0.0], [0.10, 1.21, 0.13], h=0.0016)
-    add("abs_lower", "shell", "spine_01", sym(abs_plate(1.042, 1.116, 0.076)), [-0.10, 1.03, 0.0], [0.10, 1.13, 0.13], h=0.0016)
-    add("chest_light", "glow", "spine_03", sym(chest_light), [-0.035, 1.385, 0.02], [0.035, 1.415, 0.14], h=0.0010)
+    add("chest_back", "shell", "spine_03", sym(chest_back), [-0.20, 1.17, -0.17], [0.20, 1.52, 0.05])
+    add("chest_inlay", "accent", "spine_03", sym(chest_inlay), [-0.12, 1.17, 0.0], [0.12, 1.52, 0.13], h=0.0009, error=0.00015)
+    for name, bone, y, half in (("abs_upper", "spine_02", 1.150, 0.082), ("abs_middle", "spine_02", 1.096, 0.075), ("abs_lower", "spine_01", 1.042, 0.068)):
+        add(name, "frame", bone, sym(abs_plate(y, y + 0.048, half)), [-0.10, y - 0.01, 0.0], [0.10, y + 0.06, 0.13], h=0.0014)
+    add("chest_light", "glow", "spine_03", sym(chest_light), [-0.035, 1.385, 0.02], [0.035, 1.415, 0.14], h=0.0007, error=0.00006)
     add("collar", "metal", "spine_03", sym(collar), [-0.08, 1.46, -0.11], [0.08, 1.53, 0.07], h=0.0016)
-    add("pelvis", "shell", "pelvis", sym(pelvis), [-0.20, 0.83, -0.16], [0.20, 1.05, 0.14])
+    add("hip_side", "shell", "pelvis", hip_side, [0.0, 0.83, -0.16], [0.20, 1.05, 0.14], True, h=0.0013, error=0.00012, normal_dev=0.006)
+    add("hip_middle", "frame", "pelvis", sym(hip_middle), [-0.20, 0.83, -0.16], [0.20, 1.05, 0.14], h=0.0013, error=0.00012, normal_dev=0.006)
 
     up = [0, HEAD_DY, 0]
 
@@ -678,24 +690,24 @@ def parts():
     def hadd(name, mat, f, lo, hi, mirror=False, **kw):
         add(name, mat, "head", on_head(f), np.add(lo, up), np.add(hi, up), mirror, **kw)
 
-    hadd("head_front", "shell", sym(head_front), [-0.09, 1.56, -0.12], [0.09, 1.82, 0.11], h=0.00125, error=0.00030)
-    hadd("head_back", "shell", sym(head_back), [-0.09, 1.56, -0.12], [0.09, 1.82, 0.11], h=0.00125, error=0.00030)
+    hadd("head_front", "shell", sym(head_front), [-0.09, 1.56, -0.12], [0.09, 1.82, 0.11], h=0.0011, error=0.00014)
+    hadd("head_back", "shell", sym(head_back), [-0.09, 1.56, -0.12], [0.09, 1.82, 0.11], h=0.0011, error=0.00014)
     hadd("head_core", "suit", sym(head_core), [-0.08, 1.57, -0.11], [0.08, 1.80, 0.10], h=0.0025, error=0.0005)
     hadd("visor", "glass", sym(visor), [-0.08, 1.61, -0.01], [0.08, 1.76, 0.11], h=0.0014, error=0.00022)
     hadd("eye", "glow", eye, [0.012, 1.68, 0.01], [0.035, 1.72, 0.11], True, h=0.0008)
-    hadd("ear", "metal", ear, [0.06, 1.66, -0.04], [0.085, 1.72, 0.02], True, h=0.0010)
+    hadd("ear", "metal", ear, [0.06, 1.66, -0.04], [0.085, 1.72, 0.02], True, h=0.0007, error=0.00006)
     hadd("ear_light", "glow", ear_light, [0.07, 1.675, -0.03], [0.082, 1.712, 0.01], True, h=0.0007)
 
     def box(*pts, pad):
         q = np.stack([np.asarray(x, float) for x in pts])
         return q.min(0) - pad, q.max(0) + pad
 
-    add("shoulder", "shell", "upperarm_l", shoulder_cap, *box(S, arm(0.10), pad=0.085), True)
+    add("shoulder", "shell", "upperarm_l", shoulder_cap, *box(S, arm(0.10), pad=0.085), True, keep=None)
     add("upperarm", "shell", "upperarm_l", arm_shell, *box(arm(0.08), arm(0.24), pad=0.065), True)
-    add("arm_band", "accent", "upperarm_l", arm_band, *box(arm(0.10), pad=0.070), True, h=0.0014)
+    add("arm_band", "accent", "upperarm_l", arm_band, *box(arm(0.10), pad=0.070), True, h=0.0009, error=0.00015)
     add("elbow", "metal", "upperarm_l", elbow_disc, *box(E, pad=0.060), True, h=0.0016)
     add("forearm", "shell", "lowerarm_l", fore_outer, *box(fore(0.0), fore(0.23), pad=0.060), True)
-    add("forearm_in", "shell", "lowerarm_l", fore_inner, *box(fore(0.0), fore(0.23), pad=0.060), True)
+    add("forearm_in", "frame", "lowerarm_l", fore_inner, *box(fore(0.0), fore(0.23), pad=0.060), True)
     add("wrist", "metal", "lowerarm_l", wrist_ring, *box(fore(0.233), pad=0.045), True, h=0.0014)
     add("palm", "suit", "hand_l", palm, *box(W, hand(0.10), pad=0.055), True, h=0.0015, error=0.0003)
     add("hand_plate", "shell", "hand_l", hand_plate, *box(hand(0.02), hand(0.09), pad=0.050), True, h=0.0014, error=0.0002)
@@ -706,10 +718,10 @@ def parts():
                 add(bone + "_joint", "metal", bone + "_l", joint, lo, hi, True, h=0.0013, error=0.0004)
 
     add("thigh", "shell", "thigh_l", thigh_front, *box(H + [0, 0.05, 0], K + [0, 0.04, 0], pad=0.115), True)
-    add("hamstring", "shell", "thigh_l", thigh_back, *box(H + [0, 0.05, 0], K + [0, 0.04, 0], pad=0.115), True)
+    add("hamstring", "frame", "thigh_l", thigh_back, *box(H + [0, 0.05, 0], K + [0, 0.04, 0], pad=0.115), True)
     add("knee", "metal", "thigh_l", knee_disc, *box(K, pad=0.065), True, h=0.0016)
     add("shin", "shell", "calf_l", shin_front, *box(K, N, pad=0.085), True)
-    add("calf", "shell", "calf_l", shin_back, *box(K, N, pad=0.085), True)
+    add("calf", "frame", "calf_l", shin_back, *box(K, N, pad=0.085), True)
     add("foot", "shell", "foot_l", foot_shell, [0.04, -0.005, -0.10], [0.17, 0.13, 0.14], True, h=0.0016)
     add("toe", "shell", "ball_l", toe_shell, [0.04, -0.005, 0.08], [0.17, 0.06, 0.22], True, h=0.0016)
     add("sole", "suit", "foot_l", sole_back, [0.04, -0.006, -0.10], [0.17, 0.03, 0.14], True, h=0.0016)

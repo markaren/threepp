@@ -19,8 +19,8 @@ namespace threepp {
 
     public:
         struct Look {
-            Color shell{0xdfe1e3};
-            Color accent{0xff6a1f};
+            Color shell{0x383a3d}; // lacquered graphite
+            Color accent{0xe7c89b};// the inlays of the chest and the rings of the arms, a metal: gold
             Color glow{0x8fe6ff};// eyes, ears and chest light
         };
 

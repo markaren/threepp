@@ -26,16 +26,17 @@ The next build of threepp embeds the new file by itself.
 | --- | --- |
 | `rig.py` | 53 bones: names, joints, axes |
 | `sdf.py` | signed distance shapes on the GPU and their meshing |
-| `body.py` | the parts: white shells, each fixed to one bone, over a dark under-body that bends |
+| `body.py` | the parts: lacquered shells, each fixed to one bone, over a dark under-body that bends |
 | `build_body.py` | meshes every part and weights the under-body |
-| `pack.py` | one skinned mesh, six materials, compressed with `EXT_meshopt_compression` |
+| `pack.py` | one skinned mesh, seven materials, compressed with `EXT_meshopt_compression` |
 
 ## How it is made
 
 A shell is a limb drawn by its cross-sections (`Loft`), cut to size with bevelled edges. Every vertex is
 moved onto the exact surface and takes its normal from the distance gradient, so the shading follows the
 shape and not the triangles. Simplification stops at 0.3 mm or at 0.016 radians of shading error; without
-the second limit, long triangles carry a bevel's normal into the flat panel beside it.
+the second limit, long triangles carry a bevel's normal into the flat panel beside it. The lacquer
+mirrors its surroundings, so the head and the hips have tighter limits.
 
-101,250 triangles, 56,373 vertices, 769 KB. Materials by name: `shell`, `suit`, `metal`, `glass`,
-`accent`, `glow`.
+120,970 triangles, 65,761 vertices, 901 KB. Materials by name: `shell`, `frame` (the darker panels),
+`suit`, `metal`, `glass`, `accent`, `glow`. `shell` and `frame` have a clear coat.

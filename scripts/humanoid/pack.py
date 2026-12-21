@@ -16,13 +16,16 @@ from sdf import meshopt
 
 MATERIALS = {
     # name: (base colour (linear), metalness, roughness, emissive, strength)
-    "shell": ((0.74, 0.75, 0.76), 0.0, 0.42, None, 1),
+    "shell": ((0.040, 0.042, 0.047), 0.0, 0.38, None, 1),
+    "frame": ((0.012, 0.012, 0.014), 0.55, 0.36, None, 1),
     "suit": ((0.0125, 0.0135, 0.0165), 0.0, 0.68, None, 1),
-    "metal": ((0.26, 0.28, 0.31), 1.0, 0.34, None, 1),
-    "glass": ((0.0016, 0.0018, 0.0024), 0.0, 0.08, None, 1),
-    "accent": ((1.0, 0.145, 0.014), 0.0, 0.45, None, 1),
+    "metal": ((0.33, 0.33, 0.34), 1.0, 0.24, None, 1),
+    "glass": ((0.0016, 0.0018, 0.0024), 0.0, 0.05, None, 1),
+    "accent": ((0.80, 0.58, 0.33), 1.0, 0.20, None, 1),
     "glow": ((0.0, 0.0, 0.0), 0.0, 0.5, (0.27, 0.79, 1.0), 2.2),
 }
+# A coat of clear lacquer over the colour: (strength, roughness)
+LACQUER = {"shell": (1.0, 0.04), "frame": (0.5, 0.10)}
 
 
 class Writer:
@@ -140,6 +143,9 @@ def main(src, dst):
         if emis:
             m["emissiveFactor"] = list(emis)
             m["extensions"] = {"KHR_materials_emissive_strength": {"emissiveStrength": strength}}
+        if mat in LACQUER:
+            coat, coat_rough = LACQUER[mat]
+            m.setdefault("extensions", {})["KHR_materials_clearcoat"] = {"clearcoatFactor": coat, "clearcoatRoughnessFactor": coat_rough}
         materials.append(m)
         prims.append({"attributes": {
             "POSITION": w.vertices(quantized(pos), 5126, "VEC3", minmax=True),
@@ -167,7 +173,7 @@ def main(src, dst):
     body = len(nodes)
     nodes.append({"name": "Body", "mesh": 0, "skin": 0})
 
-    used = ["EXT_meshopt_compression", "KHR_mesh_quantization", "KHR_materials_emissive_strength"]
+    used = ["EXT_meshopt_compression", "KHR_mesh_quantization", "KHR_materials_emissive_strength", "KHR_materials_clearcoat"]
     doc = {
         "asset": {"version": "2.0", "generator": "threepp scripts/humanoid", "copyright": "threepp contributors, MIT licence"},
         "extensionsUsed": used, "extensionsRequired": used[:2],
