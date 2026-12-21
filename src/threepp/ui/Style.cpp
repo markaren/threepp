@@ -743,6 +743,11 @@ void StyleSheet::add(std::string_view css) {
             Rule rule;
             if (parseSelector(selector, rule)) {
                 rule.declarations = declarations;
+                const Simple& last = rule.selector.back();
+                const size_t index = rules_.size();
+                if (!last.type.empty()) byType_[last.type].push_back(index);
+                else if (!last.classes.empty()) byClass_[last.classes.front()].push_back(index);
+                else others_.push_back(index);
                 rules_.push_back(std::move(rule));
             } else {
                 warnOnce("stylesheet: the selector '" + std::string(selector) + "' is not understood");
@@ -774,14 +779,29 @@ bool StyleSheet::matches(const std::vector<Simple>& selector, size_t last, const
     return false;
 }
 
+void StyleSheet::clear() {
+    rules_.clear();
+    byType_.clear();
+    byClass_.clear();
+    others_.clear();
+}
+
 void StyleSheet::collect(const Element& element, std::vector<Match>& out) const {
 
-    for (size_t i = 0; i < rules_.size(); ++i) {
-        const Rule& rule = rules_[i];
-        if (matches(rule.selector, rule.selector.size() - 1, element)) {
-            out.push_back({rule.specificity, i, rule.declarations.get()});
+    // In no order: the caller sorts by specificity and then by `order`.
+    const auto among = [&](const std::vector<size_t>& indices) {
+        for (const size_t i : indices) {
+            const Rule& rule = rules_[i];
+            if (matches(rule.selector, rule.selector.size() - 1, element)) {
+                out.push_back({rule.specificity, i, rule.declarations.get()});
+            }
         }
+    };
+    if (const auto it = byType_.find(element.type()); it != byType_.end()) among(it->second);
+    for (const auto& name : element.classes()) {
+        if (const auto it = byClass_.find(name); it != byClass_.end()) among(it->second);
     }
+    among(others_);
 }
 
 // ---- The default look ------------------------------------------------------------

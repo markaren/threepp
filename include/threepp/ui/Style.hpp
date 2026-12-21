@@ -25,6 +25,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace threepp::ui {
@@ -199,7 +200,7 @@ namespace threepp::ui {
 
         // Appends rules. Later rules win over earlier ones of the same specificity.
         void add(std::string_view css);
-        void clear() { rules_.clear(); }
+        void clear();
         [[nodiscard]] bool empty() const { return rules_.empty(); }
 
         struct Match {
@@ -223,6 +224,10 @@ namespace threepp::ui {
             std::shared_ptr<std::vector<Declaration>> declarations;
         };
         std::vector<Rule> rules_;
+        // Where an element's rules can be: under the type of the last compound, else under
+        // its first class, else among the rest. Only those are tried.
+        std::unordered_map<std::string, std::vector<size_t>> byType_, byClass_;
+        std::vector<size_t> others_;
 
         static bool matches(const Simple& simple, const Element& element);
         static bool matches(const std::vector<Simple>& selector, size_t last, const Element& element);

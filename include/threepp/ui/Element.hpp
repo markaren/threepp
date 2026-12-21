@@ -169,6 +169,7 @@ namespace threepp::ui {
         // Shown next to the pointer after it has rested on the element.
         Element& setTooltip(std::string text);
         [[nodiscard]] const std::string& tooltip() const { return tooltip_; }
+        [[nodiscard]] const std::vector<std::string>& classes() const { return classes_; }
         // Its text did not fit where it was drawn last and ends in "\u2026": resting the
         // pointer on it shows all of it, where it has no tooltip of its own.
         [[nodiscard]] bool cut() const { return cut_; }

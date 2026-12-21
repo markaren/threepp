@@ -207,6 +207,7 @@ namespace threepp::ui {
 
         std::function<std::string(double)> format_;
         std::vector<std::string> fits_;// beside a slider: the texts it is wide enough for
+        float fitsWidth_{-1.f}, fitsSize_{0.f};// their widest, at that font size
 
         double value_, step_;
         double min_{-std::numeric_limits<double>::infinity()}, max_{std::numeric_limits<double>::infinity()};

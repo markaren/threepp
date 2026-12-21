@@ -554,9 +554,13 @@ NumberField& NumberField::onChange(std::function<void(double)> handler) {
 Size NumberField::measure(float maxWidth) {
     if (fits_.empty()) return TextField::measure(maxWidth);
     const auto& l = style().layout;
-    float widest = 0.f;
-    for (const auto& text : fits_) widest = std::max(widest, font().width(text, l.fontSize, l.letterSpacing));
-    return {std::min(maxWidth, std::ceil(widest) + 2.f), l.lineHeight * l.fontSize};// and the caret
+    // Laid out again whenever its number changes; what it is wide enough for changes only with the range.
+    if (fitsWidth_ < 0.f || fitsSize_ != l.fontSize) {
+        fitsWidth_ = 0.f;
+        for (const auto& text : fits_) fitsWidth_ = std::max(fitsWidth_, font().width(text, l.fontSize, l.letterSpacing));
+        fitsSize_ = l.fontSize;
+    }
+    return {std::min(maxWidth, std::ceil(fitsWidth_) + 2.f), l.lineHeight * l.fontSize};// and the caret
 }
 
 NumberField& NumberField::setFormat(std::string printfFormat) {
@@ -1292,6 +1296,7 @@ std::shared_ptr<Element> Fields::withNumber(const std::shared_ptr<Slider>& slide
         // jump while the slider is pulled.
         const auto text = [&](double v) { return n->format_ ? n->format_(v) : format(v, n->decimals_); };
         n->fits_ = {text(s->min_), text(s->max_), text(s->value_)};
+        n->fitsWidth_ = -1.f;
         n->markForLayout();
         n->setRange(s->min_, s->max_);
         n->follow(s->value_);
