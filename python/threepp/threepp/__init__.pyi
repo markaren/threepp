@@ -11,7 +11,7 @@ from . import editor
 from . import imgui
 from . import plot
 from . import ui
-__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PMREMGenerator', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tuft', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_needle_frond_texture', 'make_sensor_mesh', 'make_tree', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'write_wav']
+__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PMREMGenerator', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tuft', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_needle_frond_texture', 'make_sensor_mesh', 'make_tree', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'write_wav']
 class AcousticMaterial:
     """
     Backscatter per unit area: Lambert mu cos^2 plus a Kirchhoff facet glint.
@@ -13657,6 +13657,187 @@ class SoftBody:
         """
         Collision-mesh vertex count (the length of sim_positions()).
         """
+class SoftMesh(Mesh):
+    """
+    A mesh of soft, elastic flesh: its surface is filled with a cage of tetrahedra (or, hollow, a skin of them) and simulated, on the GPU inside the frame by VulkanRenderer and on the CPU by the others. The geometry is the shape at rest; its float attribute "part" numbers separate bodies. The simulation runs in the mesh's own frame: leave the mesh at identity, say where the body starts with place(), hold it with pin(), and call step(dt) every frame before rendering.
+    """
+    class Muscle:
+        """
+        Makes the body bend itself: the curvature u metres along `axis` from `origin` is curvature * cos(phase - wave_number * u), toward `side`. In the geometry's own coordinates.
+        """
+        axis: Vector3
+        origin: Vector3
+        side: Vector3
+        @property
+        def curvature(self) -> float:
+            ...
+        @curvature.setter
+        def curvature(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def phase(self) -> float:
+            ...
+        @phase.setter
+        def phase(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def wave_number(self) -> float:
+            ...
+        @wave_number.setter
+        def wave_number(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+    gravity: Vector3
+    def __init__(self, geometry: BufferGeometry, material: typing.Any, cells: typing.SupportsInt | typing.SupportsIndex = 12, hollow: bool = False, youngs_modulus: typing.SupportsFloat | typing.SupportsIndex = 25000.0, poisson_ratio: typing.SupportsFloat | typing.SupportsIndex = 0.4699999988079071, density: typing.SupportsFloat | typing.SupportsIndex = 1000.0, viscosity: typing.SupportsFloat | typing.SupportsIndex = 0.0020000000949949026, damping: typing.SupportsFloat | typing.SupportsIndex = 2.0, drag: typing.SupportsFloat | typing.SupportsIndex = 0.0, iterations: typing.SupportsInt | typing.SupportsIndex = 3, max_substep: typing.SupportsFloat | typing.SupportsIndex = 0.0020833334419876337, part_contact: bool = False) -> None:
+        ...
+    def add_box(self, center: Vector3, half_extents: Vector3, radius: typing.SupportsFloat | typing.SupportsIndex = 0.0, friction: typing.SupportsFloat | typing.SupportsIndex = 0.4000000059604645, frame: typing.SupportsInt | typing.SupportsIndex = -1) -> None:
+        """
+        `radius` rounds its edges.
+        """
+    def add_capsule(self, a: Vector3, b: Vector3, radius: typing.SupportsFloat | typing.SupportsIndex, friction: typing.SupportsFloat | typing.SupportsIndex = 0.4000000059604645, frame: typing.SupportsInt | typing.SupportsIndex = -1) -> None:
+        ...
+    def add_frame(self, pose: Matrix4 = None) -> int:
+        """
+        A rigid frame for pins and colliders to be attached to; returns its number.
+        """
+    def add_plane(self, point: Vector3, normal: Vector3, friction: typing.SupportsFloat | typing.SupportsIndex = 0.4000000059604645, frame: typing.SupportsInt | typing.SupportsIndex = -1) -> None:
+        """
+        Keeps the body on the side of a plane its normal points to. As for every collider: `frame` is what it is attached to (add_frame), in whose coordinates it is given.
+        """
+    def add_sphere(self, center: Vector3, radius: typing.SupportsFloat | typing.SupportsIndex, friction: typing.SupportsFloat | typing.SupportsIndex = 0.4000000059604645, frame: typing.SupportsInt | typing.SupportsIndex = -1) -> None:
+        ...
+    def clear_colliders(self) -> None:
+        ...
+    def nodes(self) -> numpy.typing.NDArray[numpy.float32]:
+        """
+        Where the cage's nodes were last known to be, a numpy array of shape (N, 3); drawn by Vulkan, a few frames late.
+        """
+    def pin(self, where: collections.abc.Callable[[Vector3], bool], pose: Matrix4 = None) -> int:
+        """
+        Holds the material where where(point at rest) is true, in a new frame at `pose`; returns the frame.
+        """
+    def place(self, pose: Matrix4, part: typing.SupportsInt | typing.SupportsIndex = -1, velocity: Vector3 = ...) -> None:
+        """
+        Puts the body (one part of it, if given) unstrained at `pose`, moving at `velocity` (m/s).
+        """
+    def release(self, frame: typing.SupportsInt | typing.SupportsIndex) -> None:
+        """
+        Lets go of what the frame holds.
+        """
+    def set_frame(self, frame: typing.SupportsInt | typing.SupportsIndex, pose: Matrix4) -> None:
+        """
+        Where the frame is at the end of the next step().
+        """
+    def solve(self) -> None:
+        """
+        Runs what step() asked for now, on the CPU, and writes the geometry.
+        """
+    def step(self, dt: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        """
+        Asks for dt seconds more (0.1 at most), run when the mesh is next drawn. step(0) says that the frames start from where they are.
+        """
+    @property
+    def cells(self) -> int:
+        ...
+    @property
+    def center(self) -> Vector3:
+        ...
+    @property
+    def collider_count(self) -> int:
+        ...
+    @property
+    def damping(self) -> float:
+        """
+        1/s, of the motion about the body's own rigid motion.
+        """
+    @damping.setter
+    def damping(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def density(self) -> float:
+        """
+        kg/m^3.
+        """
+    @density.setter
+    def density(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def drag(self) -> float:
+        """
+        1/s, toward `wind`.
+        """
+    @drag.setter
+    def drag(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def hollow(self) -> bool:
+        ...
+    @property
+    def iterations(self) -> int:
+        """
+        Elastic sweeps a substep.
+        """
+    @iterations.setter
+    def iterations(self, arg1: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def max_substep(self) -> float:
+        """
+        step(dt) is cut into substeps no longer than this (s).
+        """
+    @max_substep.setter
+    def max_substep(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def muscle(self) -> SoftMesh.Muscle:
+        """
+        Live: soft.muscle.curvature = 3.
+        """
+    @property
+    def node_count(self) -> int:
+        ...
+    @property
+    def part_contact(self) -> bool:
+        """
+        Whether the parts push on one another.
+        """
+    @part_contact.setter
+    def part_contact(self, arg1: bool) -> None:
+        ...
+    @property
+    def poisson_ratio(self) -> float:
+        """
+        0.5 would be incompressible.
+        """
+    @poisson_ratio.setter
+    def poisson_ratio(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def tet_count(self) -> int:
+        ...
+    @property
+    def viscosity(self) -> float:
+        """
+        The material's own relaxation time (s).
+        """
+    @viscosity.setter
+    def viscosity(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def wind(self) -> Vector3:
+        """
+        The air's velocity (m/s), which `drag` pulls the body toward.
+        """
+    @wind.setter
+    def wind(self, arg0: Vector3) -> None:
+        ...
+    @property
+    def youngs_modulus(self) -> float:
+        """
+        Pa: 2e3 a jelly, 2.5e4 a fish, 1e6 soft rubber.
+        """
+    @youngs_modulus.setter
+    def youngs_modulus(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
 class SogLoader:
     @staticmethod
     def describe(path: os.PathLike | str | bytes) -> dict:

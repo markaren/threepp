@@ -443,7 +443,8 @@ void VulkanRenderer::Impl::recordSkinnedDeforms(VkCommandBuffer cb) {
 
 // ── Tet-skinning (PhysX soft bodies) — same structure as the skinned pass:
 // prevVertex snapshot → barrier → tet_skinning dispatch → barrier → BLAS refit.
-// Separate pipeline + pending list.
+// Separate pipeline + pending list. A SoftMesh goes the same way, with its
+// solver (SoftMeshSolver) in the dispatch's place.
 void VulkanRenderer::Impl::recordTetDeforms(VkCommandBuffer cb) {
             for (auto* st : pendingTetRebuilds_) {
                 if (st->blas->prevVertex.handle == VK_NULL_HANDLE) continue;
@@ -468,9 +469,14 @@ void VulkanRenderer::Impl::recordTetDeforms(VkCommandBuffer cb) {
                 vkCmdPipelineBarrier2(cb, &dep);
             }
 
+            std::vector<vulkan::SoftMeshState*> soft;
+            for (auto* st : pendingTetRebuilds_) {
+                if (st->soft) soft.push_back(st->soft.get());
+            }
+            if (!soft.empty()) softMeshes_->record(cb, soft);
             tetSkinning_->bindPipeline(cb);
             for (auto* st : pendingTetRebuilds_) {
-                tetSkinning_->recordDispatch(cb, st->tetDescSet[st->tetPosSlot], st->vertexCount);
+                if (!st->soft) tetSkinning_->recordDispatch(cb, st->tetDescSet[st->tetPosSlot], st->vertexCount);
             }
 
             {

@@ -1,0 +1,317 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// Every pass of a SoftMesh but the rigid fit, one a dispatch (soft_mesh_common.glsl lists them): pc.mode says which.
+// The method and the reasons for it are in objects/SoftMesh.cpp, function for function.
+
+#include "soft_mesh_common.glsl"
+
+layout(local_size_x = 64) in;
+
+const float kEdge = 1.0e-9;
+
+// p + d, and what float32 rounded away of it kept for the node's next one. Exact arithmetic or nothing.
+vec3 carried(vec3 p, vec3 d, inout vec3 carry) {
+    precise vec3 s = d + carry;
+    precise vec3 q = p + s;
+    precise vec3 back = q - p;
+    precise vec3 rest = s - back;
+    carry = rest;
+    return q;
+}
+
+void placeNode(SoftGlobals G, uint i) {
+    SoftVec4In   at = SoftVec4In(G.placements);// five a placement: the rows, the rotation, the part and its last displacement
+    const uint   k  = pc.flag * 5u;
+    const vec4   r  = SoftVec4In(G.rest).v[i];
+    const float  part = at.v[k + 4u].x;
+    if (part >= 0.0 && r.w != part) return;
+    const vec4 p = vec4(posePoint(SoftPose(at.v[k], at.v[k + 1u], at.v[k + 2u]), r.xyz), 0.0);
+    SoftVec4(G.x).v[i]     = p;
+    SoftVec4(G.prev).v[i]  = vec4(p.xyz - at.v[k + 4u].yzw, 0.0);
+    SoftVec4(G.carry).v[i] = vec4(0.0);
+}
+
+void placeTet(SoftGlobals G, uint t) {
+    SoftVec4In  at = SoftVec4In(G.placements);
+    const uint  k  = pc.flag * 5u;
+    const float part = at.v[k + 4u].x;
+    if (part >= 0.0 && SoftVec4In(G.rest).v[SoftUvec4(G.tets).v[t].x].w != part) return;
+    SoftVec4(G.rot).v[t * 2u]      = at.v[k + 3u];
+    SoftVec4(G.rot).v[t * 2u + 1u] = vec4(0.0);
+}
+
+void predict(SoftGlobals G, SoftStep s, uint i) {
+    SoftVec4   X = SoftVec4(G.x), P = SoftVec4(G.prev), K = SoftVec4(G.carry), B = SoftVec4(G.body);
+    const vec3 p = X.v[i].xyz;
+    const int  held = int(SoftVec4In(G.info).v[i].w);
+    const vec4 rest = SoftVec4In(G.rest).v[i];
+    const vec3 before = P.v[i].xyz;
+    P.v[i] = vec4(p, 0.0);
+    if (held >= 0) {
+        const SoftPose at = softPose(G, s.frameBase + uint(held), float(pc.substep + 1u) / float(s.substeps));
+        X.v[i] = vec4(posePoint(at, rest.xyz), 0.0);
+        K.v[i] = vec4(0.0);
+        return;
+    }
+    const float was = pc.substep == 0u ? s.was : 1.0;
+    const uint  b   = uint(rest.w) * 3u;
+    const vec3  u     = (p - before) * was;
+    const vec3  rigid = (B.v[b + 1u].xyz + cross(B.v[b + 2u].xyz, p - B.v[b].xyz)) * was;
+    const vec3  go    = (rigid + (u - rigid) * (1.0 - s.damp) + s.wind * (s.drag * s.h)) / (1.0 + s.drag);
+    vec3 carry = K.v[i].xyz;
+    X.v[i] = vec4(carried(p, go + s.gravity * (s.h * s.h), carry), 0.0);
+    K.v[i] = vec4(carry, 0.0);
+}
+
+vec4 rotationStep(vec3 f0, vec3 f1, vec3 f2, vec4 q) {
+    const vec3  r0 = quatRotate(q, vec3(1.0, 0.0, 0.0)), r1 = quatRotate(q, vec3(0.0, 1.0, 0.0)), r2 = quatRotate(q, vec3(0.0, 0.0, 1.0));
+    const vec3  om = (cross(r0, f0) + cross(r1, f1) + cross(r2, f2)) / (abs(dot(r0, f0) + dot(r1, f1) + dot(r2, f2)) + 1e-9);
+    const float w  = length(om);
+    if (w > 1e-7) q = normalize(quatMul(vec4(om * (sin(0.5 * w) / w), cos(0.5 * w)), q));
+    return q;
+}
+
+void solveTet(SoftGlobals G, SoftStep s, uint t) {
+    SoftVec4   X = SoftVec4(G.x), P = SoftVec4(G.prev), Q = SoftVec4(G.rot), O = SoftVec4(G.corr);
+    SoftVec4In I = SoftVec4In(G.info), DM = SoftVec4In(G.dmInv);
+    const uvec4 T = SoftUvec4(G.tets).v[t];
+    const vec3  x0 = X.v[T.x].xyz, x1 = X.v[T.y].xyz, x2 = X.v[T.z].xyz, x3 = X.v[T.w].xyz;
+    const vec3  u0 = x0 - P.v[T.x].xyz, u1 = x1 - P.v[T.y].xyz, u2 = x2 - P.v[T.z].xyz, u3 = x3 - P.v[T.w].xyz;
+    const vec4  i0 = I.v[T.x], i1 = I.v[T.y], i2 = I.v[T.z], i3 = I.v[T.w];
+    const vec4  held = vec4(i0.w, i1.w, i2.w, i3.w);
+    const vec4  w  = mix(1.0 / (vec4(i0.x, i1.x, i2.x, i3.x) * s.density), vec4(0.0), greaterThanEqual(held, vec4(0.0)));
+    const vec4  ws = w * vec4(i0.y, i1.y, i2.y, i3.y);
+    const vec3  e1 = x1 - x0, e2 = x2 - x0, e3 = x3 - x0;
+    const vec4  d0 = DM.v[t * 3u], d1 = DM.v[t * 3u + 1u], d2 = DM.v[t * 3u + 2u];
+    const vec3  f0 = e1 * d0.x + e2 * d0.y + e3 * d0.z;
+    const vec3  f1 = e1 * d1.x + e2 * d1.y + e3 * d1.z;
+    const vec3  f2 = e1 * d2.x + e2 * d2.y + e3 * d2.z;
+    const vec4  q  = rotationStep(f0, f1, f2, Q.v[t * 2u]);
+    Q.v[t * 2u]    = q;
+    vec2        lam = pc.flag != 0u ? vec2(0.0) : Q.v[t * 2u + 1u].xy;
+    const float volume = SoftFloat(G.tetVolume).v[t], h2 = s.h * s.h;
+    vec3 a0 = vec3(0.0), a1 = vec3(0.0), a2 = vec3(0.0), a3 = vec3(0.0);
+
+    // What the muscle asks for.
+    const float along = float(pc.substep + 1u) / float(s.substeps);
+    const float bend  = mix(s.curvature0, s.curvature1, along);
+    float stretch = 1.0, across = 1.0;
+    if (bend != 0.0) {
+        const vec3 at = vec3(d0.w, d1.w, d2.w) - s.origin;
+        stretch = 1.0 - clamp(bend * cos(mix(s.phase0, s.phase1, along) - s.waveNumber * dot(at, s.axis)) * dot(at, s.side), -0.4, 0.4);
+        across  = 1.0 / sqrt(stretch);
+    }
+    const vec3  toward = quatRotate(q, s.axis) * (stretch - across);
+
+    // The shape.
+    const vec3  D0 = f0 - quatRotate(q, vec3(across, 0.0, 0.0)) - toward * s.axis.x;
+    const vec3  D1 = f1 - quatRotate(q, vec3(0.0, across, 0.0)) - toward * s.axis.y;
+    const vec3  D2 = f2 - quatRotate(q, vec3(0.0, 0.0, across)) - toward * s.axis.z;
+    const float C  = sqrt(dot(D0, D0) + dot(D1, D1) + dot(D2, D2));
+    if (C > kEdge) {
+        const vec3  g1 = (D0 * d0.x + D1 * d1.x + D2 * d2.x) / C;
+        const vec3  g2 = (D0 * d0.y + D1 * d1.y + D2 * d2.y) / C;
+        const vec3  g3 = (D0 * d0.z + D1 * d1.z + D2 * d2.z) / C;
+        const vec3  g0 = -(g1 + g2 + g3);
+        const float alpha = 1.0 / (2.0 * s.mu * volume * h2);
+        const float gg    = dot(ws, vec4(dot(g0, g0), dot(g1, g1), dot(g2, g2), dot(g3, g3)));
+        const float rate  = dot(g0, u0) + dot(g1, u1) + dot(g2, u2) + dot(g3, u3);
+        const float dl    = (-C - alpha * lam.x - s.gamma * rate) / ((1.0 + s.gamma) * gg + alpha);
+        lam.x += dl;
+        a0 = g0 * (w.x * dl); a1 = g1 * (w.y * dl); a2 = g2 * (w.z * dl); a3 = g3 * (w.w * dl);
+    } else {
+        lam.x = 0.0;
+    }
+
+    // The volume.
+    const vec3  c0 = cross(f1, f2), c1 = cross(f2, f0), c2 = cross(f0, f1);
+    const vec3  h1 = c0 * d0.x + c1 * d1.x + c2 * d2.x;
+    const vec3  H2 = c0 * d0.y + c1 * d1.y + c2 * d2.y;
+    const vec3  h3 = c0 * d0.z + c1 * d1.z + c2 * d2.z;
+    const vec3  h0 = -(h1 + H2 + h3);
+    const float alpha = 1.0 / (s.lambda * volume * h2);
+    const float gg    = dot(ws, vec4(dot(h0, h0), dot(h1, h1), dot(H2, H2), dot(h3, h3)));
+    const float rate  = dot(h0, u0) + dot(h1, u1) + dot(H2, u2) + dot(h3, u3);
+    const float dl    = (1.0 - dot(f0, c0) - alpha * lam.y - s.gamma * rate) / ((1.0 + s.gamma) * gg + alpha);
+    lam.y += dl;
+    Q.v[t * 2u + 1u] = vec4(lam, 0.0, 0.0);
+    O.v[t * 4u]      = vec4(a0 + h0 * (w.x * dl), 0.0);
+    O.v[t * 4u + 1u] = vec4(a1 + h1 * (w.y * dl), 0.0);
+    O.v[t * 4u + 2u] = vec4(a2 + H2 * (w.z * dl), 0.0);
+    O.v[t * 4u + 3u] = vec4(a3 + h3 * (w.w * dl), 0.0);
+}
+
+void applyNode(SoftGlobals G, uint i) {
+    if (SoftVec4In(G.info).v[i].w >= 0.0) return;
+    SoftUint   start = SoftUint(G.nodeStart), list = SoftUint(G.nodeTets);
+    SoftVec4   X = SoftVec4(G.x), K = SoftVec4(G.carry), O = SoftVec4(G.corr);
+    vec3       sum = vec3(0.0);
+    const uint end = start.v[i + 1u];
+    for (uint j = start.v[i]; j < end; ++j) sum += O.v[list.v[j]].xyz;
+    vec3 carry = K.v[i].xyz;
+    X.v[i] = vec4(carried(X.v[i].xyz, sum, carry), 0.0);
+    K.v[i] = vec4(carry, 0.0);
+}
+
+float outside(SoftCollider c, vec3 p, out vec3 n) {
+    if (c.shape == 0) {// Plane
+        n = c.b;
+        return dot(p - c.a, c.b);
+    }
+    if (c.shape == 3) {// Box
+        const vec3  q = p - c.a, d = abs(q) - c.b, o = max(d, vec3(0.0));
+        const vec3  s = mix(vec3(1.0), vec3(-1.0), lessThan(q, vec3(0.0)));
+        const float l = length(o);
+        if (l > 0.0) {
+            n = o * s / l;
+            return l - c.radius;
+        }
+        if (d.x >= d.y && d.x >= d.z) { n = vec3(s.x, 0.0, 0.0); return d.x - c.radius; }
+        if (d.y >= d.z)               { n = vec3(0.0, s.y, 0.0); return d.y - c.radius; }
+        n = vec3(0.0, 0.0, s.z);
+        return d.z - c.radius;
+    }
+    vec3 q = c.a;
+    if (c.shape == 2) {// Capsule
+        const vec3 e = c.b - c.a;
+        q = c.a + e * clamp(dot(p - c.a, e) / max(dot(e, e), 1e-12), 0.0, 1.0);
+    }
+    const vec3  d = p - q;
+    const float l = length(d);
+    n = l > 1e-9 ? d / l : vec3(0.0, 1.0, 0.0);
+    return l - c.radius;
+}
+
+void collideNode(SoftGlobals G, SoftStep s, uint i) {
+    SoftVec4   X = SoftVec4(G.x);
+    SoftVec4In I = SoftVec4In(G.info), R = SoftVec4In(G.rest);
+    vec3       p = X.v[i].xyz;
+    const vec4 me = I.v[i];
+    if (me.w < 0.0) {
+        vec3 before = SoftVec4(G.prev).v[i].xyz;
+        if (s.partContact != 0u) {
+            // No node comes closer to one of another body than the two distances to their surfaces allow: a node inside
+            // is the middle of a ball that fits in its body, one outside is that much further off.
+            SoftVec4    B    = SoftVec4(G.body);
+            const float part = R.v[i].w;
+            const float was  = pc.substep == 0u ? s.was : 1.0;
+            vec3  push = vec3(0.0), theirs = vec3(0.0);
+            float n = 0.0;
+            for (uint j = 0u; j < G.nodes; ++j) {
+                const vec4  it  = I.v[j];
+                const float gap = -(me.z + it.z);
+                if (!(gap > 0.0)) continue;
+                const vec3  d  = p - X.v[j].xyz;
+                const float l2 = dot(d, d);
+                if (l2 >= gap * gap || l2 < 1e-14) continue;
+                const float other = R.v[j].w;
+                if (other == part) continue;
+                const float l = sqrt(l2);
+                const uint  b = uint(other) * 3u;
+                push += d * ((it.w >= 0.0 ? 1.0 : 0.5) * (gap - l) / l);
+                theirs += (B.v[b + 1u].xyz + cross(B.v[b + 2u].xyz, X.v[j].xyz - B.v[b].xyz)) * was;
+                n += 1.0;
+            }
+            const float far = length(push) / max(n, 1.0);
+            if (far > 1e-9) {
+                const vec3 N = push / (n * far);
+                p += N * far;
+                before += N * clamp(dot(p - before - theirs / n, N), 0.0, far);// as for the colliders below
+            }
+        }
+        const float from = float(pc.substep) / float(s.substeps), to = float(pc.substep + 1u) / float(s.substeps);
+        for (uint k = 0u; k < s.colliders; ++k) {
+            const SoftCollider c = SoftColliders(G.colliders).c[s.colliderBase + k];
+            SoftPose was = SoftPose(vec4(1, 0, 0, 0), vec4(0, 1, 0, 0), vec4(0, 0, 1, 0)), now = was;
+            if (c.frame >= 0) {
+                was = softPose(G, s.frameBase + uint(c.frame), from);
+                now = softPose(G, s.frameBase + uint(c.frame), to);
+            }
+            const vec3  l = poseLocal(now, p);
+            vec3        n;
+            const float in_ = -me.z - outside(c, l, n);
+            if (!(in_ > 0.0)) continue;
+            const float push = min(in_, 0.5 * s.cell);
+            const vec3  N    = poseDirection(now, n);
+            p += N * push;
+            const vec3  rel  = (p - before) - (posePoint(now, l) - posePoint(was, l));
+            const vec3  slip = rel - N * dot(rel, N);
+            const float far  = length(slip);
+            if (far > 1e-9) p -= slip * min(1.0, c.friction * push / far);
+            // Pushed out, not thrown out: what the push alone would leave the node with as speed is taken back.
+            before += N * clamp(dot(rel, N), 0.0, push);
+        }
+        SoftVec4(G.prev).v[i] = vec4(before, 0.0);
+    }
+    SoftVec4(G.moved).v[i] = vec4(p, 0.0);
+}
+
+void deformNode(SoftGlobals G, uint i) {
+    SoftUint   start = SoftUint(G.nodeStart), list = SoftUint(G.nodeTets);
+    SoftVec4   X = SoftVec4(G.x), F = SoftVec4(G.deform);
+    SoftVec4In DM = SoftVec4In(G.dmInv);
+    vec3       f0 = vec3(0.0), f1 = vec3(0.0), f2 = vec3(0.0);
+    float      all = 0.0;
+    const uint end = start.v[i + 1u];
+    for (uint j = start.v[i]; j < end; ++j) {
+        const uint  t  = list.v[j] >> 2u;
+        const uvec4 T  = SoftUvec4(G.tets).v[t];
+        const vec3  x0 = X.v[T.x].xyz;
+        const vec3  e1 = X.v[T.y].xyz - x0, e2 = X.v[T.z].xyz - x0, e3 = X.v[T.w].xyz - x0;
+        const vec3  d0 = DM.v[t * 3u].xyz, d1 = DM.v[t * 3u + 1u].xyz, d2 = DM.v[t * 3u + 2u].xyz;
+        const float w  = SoftFloat(G.tetVolume).v[t];
+        f0 += (e1 * d0.x + e2 * d0.y + e3 * d0.z) * w;
+        f1 += (e1 * d1.x + e2 * d1.y + e3 * d1.z) * w;
+        f2 += (e1 * d2.x + e2 * d2.y + e3 * d2.z) * w;
+        all += w;
+    }
+    F.v[i * 3u]      = vec4(f0 / all, 0.0);
+    F.v[i * 3u + 1u] = vec4(f1 / all, 0.0);
+    F.v[i * 3u + 2u] = vec4(f2 / all, 0.0);
+}
+
+void skinVertex(SoftGlobals G, uint v) {
+    SoftVec4    X = SoftVec4(G.x), D = SoftVec4(G.deform);
+    const vec4  at = SoftVec4In(G.skin).v[v];
+    const uint  id = floatBitsToUint(at.w) * 2u;
+    const uvec4 lo = SoftUvec4(G.cells).v[id], hi = SoftUvec4(G.cells).v[id + 1u];
+    vec3 p = vec3(0.0), f0 = vec3(0.0), f1 = vec3(0.0), f2 = vec3(0.0);
+    for (uint k = 0u; k < 8u; ++k) {
+        const uint  n = k < 4u ? lo[k] : hi[k - 4u];
+        const vec3  o = vec3(k & 1u, (k >> 1u) & 1u, k >> 2u);
+        const vec3  a = mix(vec3(1.0) - at.xyz, at.xyz, o);
+        const float w = a.x * a.y * a.z;
+        const vec3  c0 = D.v[n * 3u].xyz, c1 = D.v[n * 3u + 1u].xyz, c2 = D.v[n * 3u + 2u].xyz;
+        const vec3  d = (at.xyz - o) * G.cell;
+        p  += (X.v[n].xyz + c0 * d.x + c1 * d.y + c2 * d.z) * w;
+        f0 += c0 * w;
+        f1 += c1 * w;
+        f2 += c2 * w;
+    }
+    const vec3  r = SoftVec4In(G.skinNormal).v[v].xyz;
+    vec3        n = cross(f1, f2) * r.x + cross(f2, f0) * r.y + cross(f0, f1) * r.z;
+    const float l = length(n);
+    n = l > 1e-20 ? n / l : r;
+    SoftOut P = SoftOut(G.outPos), N = SoftOut(G.outNrm);
+    P.v[v * 3u] = p.x; P.v[v * 3u + 1u] = p.y; P.v[v * 3u + 2u] = p.z;
+    N.v[v * 3u] = n.x; N.v[v * 3u + 1u] = n.y; N.v[v * 3u + 2u] = n.z;
+}
+
+void main() {
+    SoftGlobals G = SoftGlobals(pc.globals);
+    const uint  i = gl_GlobalInvocationID.x;
+    const uint  n = pc.mode == kTets || pc.mode == kPlaceTets ? G.tetCount : pc.mode == kSkin ? G.vertices : G.nodes;
+    if (i >= n) return;
+    switch (pc.mode) {
+        case kPlaceNodes: placeNode(G, i); break;
+        case kPlaceTets:  placeTet(G, i); break;
+        case kPredict:    predict(G, SoftSteps(G.steps).s[pc.step], i); break;
+        case kTets:       solveTet(G, SoftSteps(G.steps).s[pc.step], i); break;
+        case kApply:      applyNode(G, i); break;
+        case kCollide:    collideNode(G, SoftSteps(G.steps).s[pc.step], i); break;
+        case kCommit:     SoftVec4(G.x).v[i] = SoftVec4(G.moved).v[i]; break;
+        case kDeform:     deformNode(G, i); break;
+        case kSkin:       skinVertex(G, i); break;
+    }
+}

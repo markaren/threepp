@@ -15,6 +15,7 @@
 #include "VulkanImplCommon.hpp"
 #include "VulkanResources.hpp"
 #include "SkinningPipeline.hpp"
+#include "SoftMeshSolver.hpp"
 #include "TetSkinningPipeline.hpp"
 #include "WakeFieldPipeline.hpp"
 
@@ -568,6 +569,9 @@ namespace threepp::vulkan::impl {
         uint32_t primitiveCount = 0;
         bool     indexed        = false;
         std::array<VkDescriptorSet, kTetPosSlots> tetDescSet {};
+        // A SoftMesh: its solver's state. It writes blas->vertex and ->normal
+        // itself (SoftMeshSolver), and none of the tet inputs above exist.
+        std::unique_ptr<vulkan::SoftMeshState> soft;
         Buffer blasScratch {};
         VkDeviceSize blasScratchSize = 0;
         uint32_t blasRefitCounter = 0;

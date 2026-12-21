@@ -30,6 +30,7 @@
 #include "threepp/objects/Points.hpp"
 #include "threepp/objects/Skeleton.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
+#include "threepp/objects/SoftMesh.hpp"
 #include "threepp/objects/Sprite.hpp"
 #include "threepp/scenes/Downwash.hpp"
 #include "threepp/scenes/Fog.hpp"
@@ -598,6 +599,111 @@ namespace threepp_py {
                               [](GrassMesh& g, float v) { g.params.bladeHeight = v; },
                               "The blades' height (local m) the rotor downwash bends them by (VulkanRenderer."
                               "downwash). 0 (default) = estimated from the geometry, the slope of y over heightFrac.");
+
+        // ---- SoftMesh --------------------------------------------------------
+        // A Mesh of soft flesh (objects/SoftMesh.hpp). The colliders are added one by one: a list handed to Python
+        // would be a copy, and writing into it would do nothing.
+        auto soft = py::class_<SoftMesh, Mesh, std::shared_ptr<SoftMesh>>(m, "SoftMesh",
+                "A mesh of soft, elastic flesh: its surface is filled with a cage of tetrahedra (or, hollow, a skin of "
+                "them) and simulated, on the GPU inside the frame by VulkanRenderer and on the CPU by the others. The "
+                "geometry is the shape at rest; its float attribute \"part\" numbers separate bodies. The simulation "
+                "runs in the mesh's own frame: leave the mesh at identity, say where the body starts with place(), "
+                "hold it with pin(), and call step(dt) every frame before rendering.");
+        py::class_<SoftMesh::Muscle>(soft, "Muscle",
+                "Makes the body bend itself: the curvature u metres along `axis` from `origin` is "
+                "curvature * cos(phase - wave_number * u), toward `side`. In the geometry's own coordinates.")
+                .def_readwrite("origin", &SoftMesh::Muscle::origin)
+                .def_readwrite("axis", &SoftMesh::Muscle::axis)
+                .def_readwrite("side", &SoftMesh::Muscle::side)
+                .def_readwrite("curvature", &SoftMesh::Muscle::curvature)
+                .def_readwrite("wave_number", &SoftMesh::Muscle::waveNumber)
+                .def_readwrite("phase", &SoftMesh::Muscle::phase);
+        const auto addCollider = [](SoftMesh& s, SoftMesh::Collider::Shape shape, const Vector3& a, const Vector3& b, float radius, float friction, int frame) {
+            SoftMesh::Collider c;
+            c.shape    = shape;
+            c.a        = a;
+            c.b        = b;
+            c.radius   = radius;
+            c.friction = friction;
+            c.frame    = frame;
+            s.colliders.push_back(c);
+        };
+        const auto param = [&soft](const char* name, auto field, const char* doc) {
+            using T = std::remove_reference_t<decltype(std::declval<SoftMesh::Params&>().*field)>;
+            soft.def_property(name, [field](const SoftMesh& s) { return s.params.*field; }, [field](SoftMesh& s, T v) { s.params.*field = v; }, doc);
+        };
+        soft.def(py::init([](std::shared_ptr<BufferGeometry> g, const py::object& mat, int cells, bool hollow, float youngsModulus, float poissonRatio,
+                             float density, float viscosity, float damping, float drag, int iterations, float maxSubstep, bool partContact) {
+                     SoftMesh::Params p;
+                     p.cells         = cells;
+                     p.hollow        = hollow;
+                     p.youngsModulus = youngsModulus;
+                     p.poissonRatio  = poissonRatio;
+                     p.density       = density;
+                     p.viscosity     = viscosity;
+                     p.damping       = damping;
+                     p.drag          = drag;
+                     p.iterations    = iterations;
+                     p.maxSubstep    = maxSubstep;
+                     p.partContact   = partContact;
+                     return SoftMesh::create(g, as_material(mat), p);
+                 }),
+                 py::arg("geometry"), py::arg("material"), py::arg("cells") = 12, py::arg("hollow") = false, py::arg("youngs_modulus") = 2.5e4f,
+                 py::arg("poisson_ratio") = 0.47f, py::arg("density") = 1000.f, py::arg("viscosity") = 0.002f, py::arg("damping") = 2.f,
+                 py::arg("drag") = 0.f, py::arg("iterations") = 3, py::arg("max_substep") = 1.f / 480.f, py::arg("part_contact") = false)
+                .def_readwrite("gravity", &SoftMesh::gravity)
+                .def_readwrite("wind", &SoftMesh::wind, "The air's velocity (m/s), which `drag` pulls the body toward.")
+                .def_readonly("muscle", &SoftMesh::muscle, "Live: soft.muscle.curvature = 3.")
+                .def_property_readonly("cells", [](const SoftMesh& s) { return s.params.cells; })
+                .def_property_readonly("hollow", [](const SoftMesh& s) { return s.params.hollow; })
+                .def("add_plane", [addCollider](SoftMesh& s, const Vector3& point, const Vector3& normal, float friction, int frame) { addCollider(s, SoftMesh::Collider::Shape::Plane, point, normal, 0.f, friction, frame); },
+                     py::arg("point"), py::arg("normal"), py::arg("friction") = 0.4f, py::arg("frame") = -1,
+                     "Keeps the body on the side of a plane its normal points to. As for every collider: `frame` is what it is attached to (add_frame), in whose coordinates it is given.")
+                .def("add_sphere", [addCollider](SoftMesh& s, const Vector3& center, float radius, float friction, int frame) { addCollider(s, SoftMesh::Collider::Shape::Sphere, center, {0.f, 1.f, 0.f}, radius, friction, frame); },
+                     py::arg("center"), py::arg("radius"), py::arg("friction") = 0.4f, py::arg("frame") = -1)
+                .def("add_capsule", [addCollider](SoftMesh& s, const Vector3& a, const Vector3& b, float radius, float friction, int frame) { addCollider(s, SoftMesh::Collider::Shape::Capsule, a, b, radius, friction, frame); },
+                     py::arg("a"), py::arg("b"), py::arg("radius"), py::arg("friction") = 0.4f, py::arg("frame") = -1)
+                .def("add_box", [addCollider](SoftMesh& s, const Vector3& center, const Vector3& halfExtents, float radius, float friction, int frame) { addCollider(s, SoftMesh::Collider::Shape::Box, center, halfExtents, radius, friction, frame); },
+                     py::arg("center"), py::arg("half_extents"), py::arg("radius") = 0.f, py::arg("friction") = 0.4f, py::arg("frame") = -1, "`radius` rounds its edges.")
+                .def("clear_colliders", [](SoftMesh& s) { s.colliders.clear(); })
+                .def_property_readonly("collider_count", [](const SoftMesh& s) { return s.colliders.size(); })
+                .def("add_frame", [](SoftMesh& s, const Matrix4* pose) { return s.addFrame(pose ? *pose : Matrix4()); }, py::arg("pose") = py::none(),
+                     "A rigid frame for pins and colliders to be attached to; returns its number.")
+                .def("set_frame", [](SoftMesh& s, int frame, const Matrix4& pose) {
+                         try {
+                             s.setFrame(frame, pose);
+                         } catch (const std::out_of_range& e) {
+                             throw py::index_error(e.what());
+                         }
+                     }, py::arg("frame"), py::arg("pose"), "Where the frame is at the end of the next step().")
+                .def("pin", [](SoftMesh& s, const std::function<bool(const Vector3&)>& where, const Matrix4* pose) { return s.pin(where, pose ? *pose : Matrix4()); },
+                     py::arg("where"), py::arg("pose") = py::none(),
+                     "Holds the material where where(point at rest) is true, in a new frame at `pose`; returns the frame.")
+                .def("release", &SoftMesh::release, py::arg("frame"), "Lets go of what the frame holds.")
+                .def("place", &SoftMesh::place, py::arg("pose"), py::arg("part") = -1, py::arg("velocity") = Vector3(),
+                     "Puts the body (one part of it, if given) unstrained at `pose`, moving at `velocity` (m/s).")
+                .def("step", &SoftMesh::step, py::arg("dt"),
+                     "Asks for dt seconds more (0.1 at most), run when the mesh is next drawn. step(0) says that the frames start from where they are.")
+                .def("solve", &SoftMesh::solve, py::call_guard<py::gil_scoped_release>(), "Runs what step() asked for now, on the CPU, and writes the geometry.")
+                .def_property_readonly("node_count", &SoftMesh::nodeCount)
+                .def_property_readonly("tet_count", &SoftMesh::tetCount)
+                .def_property_readonly("center", &SoftMesh::center)
+                .def("nodes", [](const SoftMesh& s) {
+                         const auto& n = s.nodes();
+                         py::array_t<float> out({static_cast<py::ssize_t>(n.size()), py::ssize_t(3)});
+                         auto a = out.mutable_unchecked<2>();
+                         for (py::ssize_t i = 0; i < a.shape(0); ++i) a(i, 0) = n[i].x, a(i, 1) = n[i].y, a(i, 2) = n[i].z;
+                         return out;
+                     }, "Where the cage's nodes were last known to be, a numpy array of shape (N, 3); drawn by Vulkan, a few frames late.");
+        param("youngs_modulus", &SoftMesh::Params::youngsModulus, "Pa: 2e3 a jelly, 2.5e4 a fish, 1e6 soft rubber.");
+        param("poisson_ratio", &SoftMesh::Params::poissonRatio, "0.5 would be incompressible.");
+        param("density", &SoftMesh::Params::density, "kg/m^3.");
+        param("viscosity", &SoftMesh::Params::viscosity, "The material's own relaxation time (s).");
+        param("damping", &SoftMesh::Params::damping, "1/s, of the motion about the body's own rigid motion.");
+        param("drag", &SoftMesh::Params::drag, "1/s, toward `wind`.");
+        param("iterations", &SoftMesh::Params::iterations, "Elastic sweeps a substep.");
+        param("max_substep", &SoftMesh::Params::maxSubstep, "step(dt) is cut into substeps no longer than this (s).");
+        param("part_contact", &SoftMesh::Params::partContact, "Whether the parts push on one another.");
 
         // ---- Downwash --------------------------------------------------------
         // The rotor downwash's sources (scenes/Downwash.hpp): jets and ring

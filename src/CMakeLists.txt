@@ -253,6 +253,7 @@ set(publicHeaders
         "threepp/objects/Water.hpp"
         "threepp/objects/GrassMesh.hpp"
         "threepp/objects/ParticleField.hpp"
+        "threepp/objects/SoftMesh.hpp"
         "threepp/objects/SplatCloud.hpp"
 
         "threepp/splats/PointSurface.hpp"
@@ -784,6 +785,8 @@ set(sources
         "threepp/objects/WaterWake.cpp"
         "threepp/objects/GrassMesh.cpp"
         "threepp/objects/ParticleField.cpp"
+        "threepp/objects/SoftMesh.cpp"
+        "threepp/objects/SoftMeshModel.hpp"
         "threepp/objects/SplatCloud.cpp"
 
         "threepp/splats/PointSurface.cpp"
@@ -986,6 +989,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/EventCameraDetector.hpp"
             "threepp/renderers/vulkan/SkinningPipeline.hpp"
             "threepp/renderers/vulkan/TetSkinningPipeline.hpp"
+            "threepp/renderers/vulkan/SoftMeshSolver.hpp"
             "threepp/renderers/vulkan/GpuTimings.hpp"
             "threepp/renderers/vulkan/OverlayPass.hpp"
             "threepp/renderers/vulkan/UiPass.hpp"
@@ -1081,6 +1085,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/EventCameraDetector.cpp"
             "threepp/renderers/vulkan/SkinningPipeline.cpp"
             "threepp/renderers/vulkan/TetSkinningPipeline.cpp"
+            "threepp/renderers/vulkan/SoftMeshSolver.cpp"
             "threepp/renderers/vulkan/GpuTimings.cpp"
             "threepp/renderers/vulkan/OverlayPass.cpp"
             "threepp/renderers/vulkan/UiPass.cpp"
@@ -1635,6 +1640,9 @@ if (THREEPP_WITH_VULKAN)
     compile_vulkan_shader(threepp "${_vk_shaders}/particle_height_bake.comp" kParticleHeightBakeCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/skinning.comp" kSkinningCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/tet_skinning.comp" kTetSkinningCompSpv)
+    # SoftMesh: SoftMeshSolver.{hpp,cpp} and shaders/soft_mesh_common.glsl.
+    compile_vulkan_shader(threepp "${_vk_shaders}/soft_mesh.comp" kSoftMeshCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/soft_mesh_fit.comp" kSoftMeshFitCompSpv)
     # FFT-based ocean (DisplacedMesh): Phillips spectrum, time-evolution,
     # IFFT (twiddle table + horizontal/vertical butterflies + permute) and
     # a vertex-displacement compute that writes into the BLAS vertex buffer.

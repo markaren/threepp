@@ -1,0 +1,57 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// The rigid motion that best fits each part's last substep (Mueller et al. 2007, section 3.5): its centre of mass, that
+// centre's displacement and the angular one, omega = I^-1 L. One workgroup a part: every invocation sums a strided
+// share of the nodes and the first adds the shares up, always in the same order.
+
+#include "soft_mesh_common.glsl"
+
+layout(local_size_x = 64) in;
+
+shared vec4 sMr[64];// sum m r, sum m
+shared vec3 sMu[64];// sum m u
+shared vec3 sMl[64];// sum m r x u
+shared vec3 sDiag[64];// sum m (xx, yy, zz)
+shared vec3 sOff[64]; // sum m (xy, xz, yz)
+
+void main() {
+    SoftGlobals     G    = SoftGlobals(pc.globals);
+    const SoftStep  s    = SoftSteps(G.steps).s[pc.step];
+    const uvec4     part = SoftUvec4(G.parts).v[gl_WorkGroupID.x];
+    SoftVec4        X = SoftVec4(G.x), P = SoftVec4(G.prev);
+    SoftVec4In      info = SoftVec4In(G.info);
+    const uint      lane = gl_LocalInvocationIndex;
+    const vec3      ref  = X.v[part.x].xyz;
+
+    vec4 mr = vec4(0.0);
+    vec3 mu = vec3(0.0), ml = vec3(0.0), dg = vec3(0.0), of = vec3(0.0);
+    for (uint i = part.x + lane; i < part.x + part.y; i += 64u) {
+        const float w = info.v[i].x * s.density;
+        const vec3  r = X.v[i].xyz - ref, u = X.v[i].xyz - P.v[i].xyz;
+        mr += vec4(r, 1.0) * w;
+        mu += u * w;
+        ml += cross(r, u) * w;
+        dg += r * r * w;
+        of += r.xxy * r.yzz * w;
+    }
+    sMr[lane] = mr; sMu[lane] = mu; sMl[lane] = ml; sDiag[lane] = dg; sOff[lane] = of;
+    memoryBarrierShared();
+    barrier();
+    if (lane != 0u) return;
+    for (uint i = 1u; i < 64u; ++i) { mr += sMr[i]; mu += sMu[i]; ml += sMl[i]; dg += sDiag[i]; of += sOff[i]; }
+
+    const float m = mr.w;
+    const vec3  c = mr.xyz / m, v = mu / m, l = ml - cross(c, mu);
+    dg -= c * c * m;
+    of -= c.xxy * c.yzz * m;
+    const float tr = dg.x + dg.y + dg.z;
+    const vec3  i0 = vec3(tr - dg.x, -of.x, -of.y), i1 = vec3(-of.x, tr - dg.y, -of.z), i2 = vec3(-of.y, -of.z, tr - dg.z);
+    const vec3  c0 = cross(i1, i2), c1 = cross(i2, i0), c2 = cross(i0, i1);
+    const float det = dot(i0, c0);
+    SoftVec4    B = SoftVec4(G.body);
+    const uint  b = gl_WorkGroupID.x * 3u;
+    B.v[b]      = vec4(ref + c, 0.0);
+    B.v[b + 1u] = vec4(v, 0.0);
+    B.v[b + 2u] = vec4(abs(det) > 1e-30 ? (c0 * l.x + c1 * l.y + c2 * l.z) / det : vec3(0.0), 0.0);
+}

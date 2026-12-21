@@ -882,7 +882,7 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
 
 **Rendering extras** — `Ocean` (Vulkan: FFT water with foam), `ParticleField` (GPU
 particles; OpenGL draws the sprites of its emitters and marches the smoke and flame of CPU-driven fields), `SplatCloud` (Gaussian splats; `splats/` bakes a scan into a triangle surface), `Sky`,
-`Water`, `Reflector`, `ParticleSprites`, `GrassMesh`, `DisplacedMesh`, `extras/effects/FireEffect`
+`Water`, `Reflector`, `ParticleSprites`, `GrassMesh`, `SoftMesh` (elastic flesh, solved on the GPU by the Vulkan renderer), `DisplacedMesh`, `extras/effects/FireEffect`
 and `extras/environments/RoomEnvironment`.
 
 **Audio** — `audio/`: `Audio`, `PositionalAudio` and `AudioListener` on miniaudio, playing a file or

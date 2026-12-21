@@ -58,6 +58,7 @@
 #include "threepp/objects/ParticleSprites.hpp"
 #include "threepp/objects/Points.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
+#include "threepp/objects/SoftMesh.hpp"
 #include "threepp/objects/Sky.hpp"
 #include "threepp/objects/SplatCloud.hpp"
 #include "threepp/objects/Sprite.hpp"
@@ -902,6 +903,9 @@ struct GLRenderer::Impl {
                         skinned->skeleton->frame = _info.render.frame;
                     }
                 }
+
+                // what its step() asked for since it was last drawn, on the CPU
+                if (auto soft = utils::typeCast<SoftMesh>(object)) soft->solve();
 
                 if (!object->frustumCulled || _frustum.intersectsObject(*object)) {
 

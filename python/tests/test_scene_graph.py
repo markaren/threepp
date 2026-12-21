@@ -265,6 +265,38 @@ def test_vectors_handed_out_by_sky_and_grass_are_live():
     assert grass.wind_dir == tp.Vector2(0.5, 0.25)
 
 
+def test_soft_mesh_hangs_falls_and_lands():
+    np = pytest.importorskip("numpy")
+    bar = tp.SoftMesh(tp.BoxGeometry(0.4, 0.05, 0.05, 16, 2, 2), tp.MeshBasicMaterial(), cells=8, youngs_modulus=2e4)
+    assert bar.cells == 8 and bar.youngs_modulus == pytest.approx(2e4)
+    hand = bar.pin(lambda p: p.x < -0.19)
+    nodes = bar.nodes()
+    assert nodes.shape == (bar.node_count, 3) and nodes.dtype == np.float32
+    for _ in range(30):
+        bar.step(1 / 60)
+    bar.solve()
+    assert bar.center.y < -0.005  # it sags from the held end
+    bar.release(hand)
+    bar.add_plane(tp.Vector3(0, -0.3, 0), tp.Vector3(0, 1, 0))
+    assert bar.collider_count == 1
+    for _ in range(60):
+        bar.step(1 / 60)
+    bar.solve()
+    assert bar.center.y == pytest.approx(-0.275, abs=0.01)
+    bar.muscle.curvature = 2.0
+    bar.gravity.set(0, 0, 0)
+    assert bar.muscle.curvature == 2.0 and bar.gravity == tp.Vector3(0, 0, 0)
+    bar.clear_colliders()
+    bar.muscle.curvature = 0.0
+    bar.place(tp.Matrix4(), velocity=tp.Vector3(2, 0, 0))
+    for _ in range(30):
+        bar.step(1 / 60)
+    bar.solve()
+    assert bar.center.x == pytest.approx(1.0, abs=0.01)
+    with pytest.raises(IndexError):
+        bar.set_frame(7, tp.Matrix4())
+
+
 def test_instances_past_the_capacity_raise():
     np = pytest.importorskip("numpy")
     inst = tp.InstancedMesh(tp.BoxGeometry(), tp.MeshBasicMaterial(), 4)

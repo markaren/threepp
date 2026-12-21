@@ -102,6 +102,7 @@ namespace {
         kNodeLight = 1u << 13,
         kNodeSprite = 1u << 14,
         kNodeWindscreen = 1u << 15,
+        kNodeSoft = 1u << 16,
     };
     // Kinds that hold no entry, shown or hidden: the passes that draw them, or
     // are lit by them, take them from the scene census every frame.
@@ -128,6 +129,7 @@ namespace {
             if (dynamic_cast<GrassMesh*>(m)) k |= kNodeGrass;
             if (dynamic_cast<ParticleField*>(m)) k |= kNodeField;
             if (dynamic_cast<Windscreen*>(m)) k |= kNodeWindscreen;
+            if (dynamic_cast<SoftMesh*>(m)) k |= kNodeSoft;
         }
         if (dynamic_cast<Camera*>(&o)) k |= kNodeCamera;
         if (dynamic_cast<Light*>(&o)) k |= kNodeLight;
@@ -252,7 +254,7 @@ namespace {
 // own their vertex buffers and are left as they are.
 bool VulkanRenderer::Impl::displacementSpecOf(Mesh& m, bool morphed, DisplacementSpec& d) const {
             if (morphed) return false;
-            if (nodeKind(m) & (kNodeSkinned | kNodeDisplaced | kNodeGrass | kNodeField | kNodeSplat | kNodeSky))
+            if (nodeKind(m) & (kNodeSkinned | kNodeDisplaced | kNodeGrass | kNodeField | kNodeSplat | kNodeSky | kNodeSoft))
                 return false;
             const auto mat = m.material();
             if (!mat || !(materialKind(*mat) & kMatDisplacement) || mat->tetSkinning) return false;
@@ -643,10 +645,12 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
             // Tet-skinned PhysX soft body — detected via the material flag set by
             // SoftBody::enableGpuSkinning() (which also carries the per-frame tet
             // texture and the static tetIndex/tetWeight/tetRestInv* attributes).
-            // Mutually exclusive with the other deformers.
+            // Mutually exclusive with the other deformers. A SoftMesh takes the
+            // same path, with its own solver in place of the skinning.
             const bool isTet = !isSkinned && !isDisplaced && !isGrass && !isMorphed &&
-                               m->material() && m->material()->tetSkinning &&
-                               m->material()->tetTexture != nullptr;
+                               ((kind & kNodeSoft) != 0u ||
+                                (m->material() && m->material()->tetSkinning &&
+                                 m->material()->tetTexture != nullptr));
             // Zero-copy vertex interop (enableVertexInterop). One blasCache
             // probe per MESH, not per instance — the same budget the type
             // probes above spend, and for the same payoff: the two
@@ -4455,6 +4459,7 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                         destroyBuffer(ctx->allocator(), it->second->restInv2);
                         for (auto& slot : it->second->tetPos) destroyBuffer(ctx->allocator(), slot);
                         vulkan::destroyExternalBuffer(ctx->device(), it->second->tetPosExt);
+                        if (it->second->soft) softMeshes_->destroy(*it->second->soft);
                         destroyBuffer(ctx->allocator(), it->second->blasScratch);
                         // destroyBlasRecord, not a hand-rolled subset — the
                         // manual copy here missed rec->color + rec->blasScratch.
