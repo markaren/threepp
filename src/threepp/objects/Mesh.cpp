@@ -483,5 +483,7 @@ const Box3* Mesh::raycastBoundingBox() {
 }
 
 std::shared_ptr<Object3D> Mesh::createDefault() {
-    return create();
+    // copy() puts the source's geometry and materials in place of these; a pair
+    // of defaults would only be built to be thrown away.
+    return create(geometry_, materials_);
 }

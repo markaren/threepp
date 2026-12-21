@@ -711,6 +711,50 @@ TEST_CASE("re-adding an owned child does not duplicate ownership") {
     CHECK(child.use_count() == 2);// this local + kept; a third would be a leaked duplicate
 }
 
+TEST_CASE("a child its listener takes out and adds again is owned once") {
+
+    auto parent = Object3D::create();
+    auto child = Object3D::create();
+
+    bool again = false;
+    LambdaEventListener readds([&](Event&) {
+        if (again) return;
+        again = true;
+        parent->remove(*child);
+        parent->add(child);
+    });
+    child->addEventListener("added", readds);
+
+    parent->add(child);
+
+    REQUIRE(again);
+    REQUIRE(parent->children.size() == 1);
+    CHECK(child->parent == parent.get());
+
+    auto kept = child->removeFromParent();
+    CHECK(kept != nullptr);
+    CHECK(child.use_count() == 2);// this local + kept
+}
+
+TEST_CASE("a child whose listener adds another one is owned as well") {
+
+    auto parent = Object3D::create();
+    std::weak_ptr<Object3D> weak;
+    {
+        auto child = Object3D::create();
+        weak = child;
+        LambdaEventListener brings([&](Event&) { parent->add(Object3D::create()); });
+        child->addEventListener("added", brings);
+        parent->add(child);
+        child->removeEventListener("added", brings);
+    }
+
+    REQUIRE(parent->children.size() == 2);
+    CHECK_FALSE(weak.expired());// the parent keeps it
+    parent->clear();
+    CHECK(weak.expired());
+}
+
 TEST_CASE("addRef reparenting a solely-owned child keeps it alive") {
 
     auto oldParent = Object3D::create();
@@ -1208,4 +1252,24 @@ TEST_CASE("copy onto an attached mesh, line or points moves the structure versio
           Line::create(BufferGeometry::create(), LineBasicMaterial::create()));
     check(Points::create(BufferGeometry::create(), PointsMaterial::create()),
           Points::create(BufferGeometry::create(), PointsMaterial::create()));
+}
+
+TEST_CASE("a cloned mesh has the geometry and all the materials of its source, or none") {
+
+    const auto geometry = BufferGeometry::create();
+    const std::shared_ptr<Material> a = MeshBasicMaterial::create(), b = MeshBasicMaterial::create();
+
+    for (const auto& materials : std::vector<std::vector<std::shared_ptr<Material>>>{{a}, {a, b}, {}}) {
+
+        const auto source = Mesh::create(geometry, materials);
+        const auto clone = source->clone<Mesh>();
+        REQUIRE(clone);
+        CHECK(clone->geometry() == geometry);
+        CHECK(clone->materials() == materials);
+        CHECK(clone->uuid != source->uuid);
+    }
+
+    const auto bare = Mesh::create(geometry, a);
+    bare->setGeometry(nullptr);
+    CHECK(bare->clone<Mesh>()->geometry() == nullptr);
 }

@@ -277,6 +277,9 @@ void Object3D::add(const std::shared_ptr<Object3D>& object) {
         return;
     }
 
+    const bool hadParent = object->parent != nullptr;
+    const auto owned = children_.size();
+
     addRef(*object);
 
     // addRef() validates the insertion; only take ownership when the link was
@@ -285,11 +288,14 @@ void Object3D::add(const std::shared_ptr<Object3D>& object) {
     if (object->parent != this) return;
 
     // Reparenting a child its old parent owned: addRef() already moved that
-    // owning reference into children_ - don't own it twice.
-    if (std::ranges::none_of(children_, [&object](const auto& c) { return c == object; })) {
+    // owning reference into children_ - don't own it twice. A child without a
+    // parent brings none, and unless a listener added or removed something there
+    // is nothing to look for: filling a parent must not go through all the
+    // children it has for each one it gets. A reference just moved stands last.
+    const bool mayBeOwned = hadParent || children_.size() != owned;
+    if (mayBeOwned && std::find(children_.rbegin(), children_.rend(), object) != children_.rend()) return;
 
-        this->children_.emplace_back(object);
-    }
+    this->children_.emplace_back(object);
 }
 
 void Object3D::addRef(Object3D& object) {
