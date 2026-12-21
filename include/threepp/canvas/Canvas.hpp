@@ -160,6 +160,10 @@ namespace threepp {
     private:
         void initWindow(GraphicsAPI api);
 
+        // THREEPP_SHOT for a frame the canvas cannot read itself (Vulkan): the renderer
+        // writes the frame it has just rendered to the given file.
+        void setShotWriter(std::function<void(const std::filesystem::path&)> writer);
+
         friend class GLRenderer;
         friend class VulkanRenderer;
 
@@ -199,7 +203,7 @@ namespace threepp {
 
             /// The environment variable THREEPP_HEADLESS=1 makes every canvas headless,
             /// for a program that was written with a window to be checked without one.
-            /// THREEPP_SHOT=picture.png then writes the OpenGL frame shown after
+            /// THREEPP_SHOT=picture.png then writes the frame shown after
             /// THREEPP_SHOT_FRAMES frames (90 if unset) and closes the canvas.
             Parameters& headless(bool flag);
 

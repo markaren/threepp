@@ -580,6 +580,13 @@ namespace threepp {
             // loop is running all the same, so the window is not kept back.
             pimpl_->revealWindow();
         });
+        // THREEPP_SHOT: the canvas cannot read a Vulkan frame itself. Called after the
+        // animate body and before the frame-end callback, so writeFramebuffer finishes the
+        // open frame and reads what was just rendered, overlays included.
+        canvas.setShotWriter([this, link = std::weak_ptr<void>(pimpl_->frameEndLink)](const std::filesystem::path& path) {
+            if (link.expired() || !pimpl_) throw std::runtime_error("its Vulkan renderer is gone");
+            writeFramebuffer(path);
+        });
 
         // The window was created hidden (Canvas::initWindow, Vulkan branch) so
         // the device and pipeline setup does not stand in the taskbar as a

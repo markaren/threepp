@@ -842,8 +842,9 @@ renderer.writeFramebuffer("frame.png");     // .png/.jpg/.bmp by extension
 ```
 
 `THREEPP_HEADLESS=1` in the environment makes every canvas headless, so a program written for a window
-runs without one. With OpenGL, `THREEPP_SHOT=frame.png` writes what the window would have shown after
-`THREEPP_SHOT_FRAMES` frames (90 if unset), interface and all, and closes the canvas.
+runs without one. `THREEPP_SHOT=frame.png` then writes what the window would have shown after
+`THREEPP_SHOT_FRAMES` frames (90 if unset), interface and all, and closes the canvas. It works with
+OpenGL and Vulkan, but not in the browser.
 
 `CubeCamera` renders the six faces of a cube map in one call — for dynamic reflections.
 

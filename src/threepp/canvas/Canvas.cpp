@@ -482,8 +482,10 @@ struct Canvas::Impl {
     std::vector<std::function<void(int monitor)>> monitorChangesListener;
     std::function<void()> frameEndCallback_;
     std::function<bool()> closeRequestCallback_;
-    // THREEPP_SHOT: the picture to take of an OpenGL frame, and after how many frames.
+    // THREEPP_SHOT: the picture to take of a frame, and after how many frames.
     std::string shot_;
+    // Writes a frame only its renderer can read (Vulkan); set by that renderer.
+    std::function<void(const std::filesystem::path&)> shotWriter_;
     int shotAfter_{90};
     int frames_{0};
     // Frame functions running: animateOnce() can be entered from inside one.
@@ -882,6 +884,21 @@ struct Canvas::Impl {
 #endif
     }
 
+    // A frame only its renderer can read (Vulkan), through the writer it left here.
+    void takeRendererShot() {
+        const std::filesystem::path path = shot_;
+        if (!shotWriter_) {
+            THREEPP_LOG(kLog, Error) << "THREEPP_SHOT: no renderer on this canvas can write " << path.string();
+            return;
+        }
+        try {
+            shotWriter_(path);
+            THREEPP_LOG(kLog, Info) << "THREEPP_SHOT: wrote " << path.string() << " after " << frames_ << " frames";
+        } catch (const std::exception& e) {
+            THREEPP_LOG(kLog, Error) << "THREEPP_SHOT: cannot write " << path.string() << ": " << e.what();
+        }
+    }
+
     bool animateOnce(const std::function<void()>& f) {
 
         if (!window) initWindow(params_.graphicsApi_);
@@ -909,15 +926,18 @@ struct Canvas::Impl {
             f();
         }
 
+        const bool shoot = !shot_.empty() && ++frames_ == shotAfter_;
         if (params_.graphicsApi_ == GraphicsAPI::OpenGL) {
-            if (!shot_.empty() && ++frames_ == shotAfter_) {
-                takeShot();
-                close_ = true;
-            }
+            if (shoot) takeShot();
             glfwSwapBuffers(window);
-        } else if (frameEndCallback_) {
-            frameEndCallback_();
+        } else {
+            // Before the frame end, with the frame still open: the renderer finishes it and
+            // reads it, as an application's own writeFramebuffer() after render() would.
+            if (shoot) takeRendererShot();
+            if (frameEndCallback_) frameEndCallback_();
         }
+        // Closed with or without a picture, so a run without a window always ends.
+        if (shoot) close_ = true;
         glfwPollEvents();
 
         return true;
@@ -1284,6 +1304,10 @@ bool Canvas::fastExit() const {
 
 void Canvas::setFrameEndCallback(std::function<void()> callback) {
     pimpl_->frameEndCallback_ = std::move(callback);
+}
+
+void Canvas::setShotWriter(std::function<void(const std::filesystem::path&)> writer) {
+    pimpl_->shotWriter_ = std::move(writer);
 }
 
 void Canvas::setCloseRequestCallback(std::function<bool()> callback) {
