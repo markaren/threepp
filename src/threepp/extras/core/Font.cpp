@@ -275,25 +275,37 @@ Image Font::rasterize(const std::string& text, float pixelHeight, const Color& c
 
     std::vector<unsigned char> mask(static_cast<size_t>(hiW * hiH), 0);
 
+    // Where the edges of the ring being filled cross each row; emptied again by every ring.
+    std::vector<std::vector<float>> crossings(static_cast<size_t>(hiH));
+
     // Scanline-fill one polygon ring into `mask` at high resolution.
     // Font y-axis goes up; image rows go down, so y is flipped.
     auto rasterRing = [&](const std::vector<Vector2>& ring, unsigned char val) {
         const int n = static_cast<int>(ring.size());
         if (n < 3) return;
-        std::vector<float> xs;
-        xs.reserve(16);
-        for (int row = 0; row < hiH; row++) {
-            xs.clear();
-            const float fy = originY + static_cast<float>(/*hiH - 1 -*/ row - padY) + 0.5f;
-            for (int i = 0; i < n; i++) {
-                const Vector2& a = ring[i];
-                const Vector2& b = ring[(i + 1) % n];
-                if (a.y == b.y) continue;
-                const float lo = std::min(a.y, b.y), hi = std::max(a.y, b.y);
+
+        // Each edge visits the rows it spans, which are few: a glyph is made of many short ones.
+        int top = hiH, bottom = -1;
+        for (int i = 0; i < n; i++) {
+            const Vector2& a = ring[i];
+            const Vector2& b = ring[(i + 1) % n];
+            if (a.y == b.y) continue;
+            const float lo = std::min(a.y, b.y), hi = std::max(a.y, b.y);
+            // One row more on either side than it takes: the test below decides.
+            const auto from = static_cast<int>(std::max(0.f, std::floor(lo - originY) + static_cast<float>(padY - 1)));
+            const auto to = static_cast<int>(std::min(static_cast<float>(hiH - 1), std::ceil(hi - originY) + static_cast<float>(padY + 1)));
+            for (int row = from; row <= to; row++) {
+                const float fy = originY + static_cast<float>(/*hiH - 1 -*/ row - padY) + 0.5f;
                 if (fy < lo || fy >= hi) continue;
                 const float t = (fy - a.y) / (b.y - a.y);
-                xs.push_back(a.x + t * (b.x - a.x));
+                crossings[row].push_back(a.x + t * (b.x - a.x));
             }
+            top = std::min(top, from);
+            bottom = std::max(bottom, to);
+        }
+
+        for (int row = top; row <= bottom; row++) {
+            auto& xs = crossings[row];
             std::ranges::sort(xs);
             for (size_t k = 0; k + 1 < xs.size(); k += 2) {
                 const int x0 = std::max(0, static_cast<int>(xs[k] - mnX) + pad);
@@ -302,6 +314,7 @@ Image Font::rasterize(const std::string& text, float pixelHeight, const Color& c
                     mask[row * hiW + col] = val;
                 }
             }
+            xs.clear();
         }
     };
 
@@ -335,5 +348,5 @@ Image Font::rasterize(const std::string& text, float pixelHeight, const Color& c
         }
     }
 
-    return {rgba, static_cast<unsigned int>(imgW), static_cast<unsigned int>(imgH)};
+    return {std::move(rgba), static_cast<unsigned int>(imgW), static_cast<unsigned int>(imgH)};
 }
