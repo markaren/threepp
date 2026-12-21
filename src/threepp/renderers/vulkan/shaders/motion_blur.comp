@@ -1,20 +1,26 @@
 #version 460
 #extension GL_GOOGLE_include_directive : enable
 
-// Motion blur — RECONSTRUCTION (McGuire et al. 2012). Runs on the RESOLVED
-// post-TAA frame (LDR, output extent): for each pixel, gathers ~15 samples
-// along the tile neighborhood's dominant velocity and weights them by the
-// scatter-as-gather classification —
-//   • a blurry FOREGROUND sample streaks over this pixel (cone in the
-//     sample's own velocity),
-//   • a blurry CENTER pixel lets the BACKGROUND show through (cone in the
-//     center's velocity),
-//   • two mutually-blurry surfaces share energy (cylinder × cylinder) —
-// which is what produces real object streaks with intact backgrounds
-// instead of a screen-space directional smear. Foreground/background is
-// decided with a soft depth compare on the motion buffer's .b channel (the
-// surface's own previous NDC depth — consistent between center and samples,
-// no extra depth bind).
+// Motion blur — RECONSTRUCTION (after McGuire et al. 2012 and Guertin et al.
+// 2014). Runs on the RESOLVED post-TAA frame (LDR, output extent). A surface
+// passes over a pixel for the part of the shutter's time that its streak spends
+// there, so each sample counts for exactly that part, and three layers share
+// the pixel's time, nearest first:
+//   • what lies IN FRONT of the pixel's own surface and streaks over it,
+//   • the pixel's OWN surface: all the time if it stands still, otherwise the
+//     part its streak covers,
+//   • what lies BEHIND it, for the time left: what the surface uncovers.
+// So a moving thing's outline dissolves into an intact background, and the
+// parts always add up to the whole exposure. The layers are told apart with a
+// soft depth compare on the motion buffer's .b channel (the surface's own
+// previous NDC depth — consistent between center and samples, no extra depth
+// bind).
+//
+// The samples lie along the longest velocity in reach, as far to either side as
+// it goes in half the shutter time, and closest together near the pixel: with
+// equal steps too few would meet the short streak of a slow surface beside a
+// fast one, and its edge would be dotted. Where the pixel's own surface moves
+// another way, some of them follow that.
 //
 // The 3×3 tile neighbor-max is folded in here (9 cached texel fetches per
 // pixel — every pixel of a tile reads the same 9, so this replaces the
@@ -52,34 +58,24 @@ layout(push_constant) uniform Pc {
 
 #include "motion_blur_velocity.glsl"// kTilePx + blurVelocityPx, shared with motion_tilemax.comp
 
-const int kSamples = 15;// odd — center tap sits between the two half-lines
+const int kSamples    = 15;
+const int kOwnSamples = 6;// of them, along the pixel's own way where it is another
 
 // Linear view distance from the motion buffer's prev-NDC reversed-Z depth.
 // abs() makes the result convention-agnostic (the projection's view Z may
 // come out negative); smaller = closer either way. Sky stores 0 (reversed-Z
 // far) and maps to the largest distance, as it must.
-float viewDist(vec2 uv) {
-    const float d = motionPrevDepth(texture(gbufMotionTex, uv));
+float viewDist(vec4 motion) {
+    const float d = motionPrevDepth(motion);
     if (pc.depthLin.z == 0.0 && pc.depthLin.w == 0.0)
         return (1.0 - d) * 1e4;// no camera terms → monotonic pseudo-depth
     return abs((pc.depthLin.x * d + pc.depthLin.y) /
                (pc.depthLin.z * d + pc.depthLin.w));
 }
 
-// McGuire's soft classification helpers. front(a,b) → 1 when surface a is
-// clearly in front of surface b, 0 when clearly behind, ramp between. The
-// softness scales with distance so kilometre scenes classify as well as
-// interiors.
-float front(float za, float zb) {
-    const float soft = max(0.10 * min(za, zb), 0.25);
-    return clamp(1.0 - (za - zb) / soft, 0.0, 1.0);
-}
-float cone(float dist, float v) {
-    return clamp(1.0 - dist / max(v, 0.01), 0.0, 1.0);
-}
-float cylinder(float dist, float v) {
-    return 1.0 - smoothstep(0.95 * v, 1.05 * v, dist);
-}
+// Where along the way (-1 to 1) a step u of it lies: the steps are 0.4 of the
+// mean at the pixel and 1.6 of it at the ends.
+float place(float u) { return u * (0.4 + 0.6 * abs(u)); }
 
 void main() {
     const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
@@ -103,46 +99,86 @@ void main() {
         }
     }
     const float lN = sqrt(lN2);
-    if (lN < 0.75) {// nothing in reach moves → passthrough
+    if (lN < 0.5) {// no streak in reach is a pixel long → passthrough
         imageStore(outImage, px, center);
         return;
     }
 
     const vec2 sz = vec2(float(pc.width), float(pc.height));
     const vec2 uv = (vec2(px) + 0.5) / sz;
-    const vec2 vC = blurVelocityPx(uv);
-    const float lC = max(length(vC), 0.01);
-    const float zC = viewDist(uv);
+    const vec4 mC = texture(gbufMotionTex, uv);
+    const vec2 vC = blurVelocityPx(mC, uv);
+    const float lC = length(vC);
+    const float zC = viewDist(mC);
 
-    // Static interleaved-gradient-noise jitter: turns the 15-tap banding into
-    // an unstructured (and temporally STABLE) dither.
+    // Static interleaved-gradient-noise jitter: turns the banding into an
+    // unstructured (and temporally STABLE) dither.
     const float ign = fract(52.9829189 *
                             fract(dot(vec2(px), vec2(0.06711056, 0.00583715))));
     const float j = ign - 0.5;
 
-    // Center tap: weighted by the inverse of its own blur (a sharp center
-    // dominates its pixel; a fast-moving one hands over to the gather).
-    float totalW = 1.0 / lC;
-    vec3  sum    = center.rgb * totalW;
+    // Whether the pixel's own surface moves another way than the longest
+    // velocity (the streak is the same both ways).
+    const int nOwn = lC >= 0.5 && abs(dot(vC, vN)) < 0.95 * lC * lN ? kOwnSamples : 0;
 
-    for (int i = 0; i < kSamples; ++i) {
-        if (i == kSamples / 2) continue;// center handled above
-        const float t    = mix(-1.0, 1.0, (float(i) + j + 1.0) / (float(kSamples) + 1.0));
-        const float dist = abs(t) * lN;
-        const vec2  sUv  = clamp((vec2(px) + 0.5 + vN * t) / sz, vec2(0.0), vec2(1.0));
+    vec4 inFront = vec4(0.0);// rgb weighted by a, a = part of the time
+    vec4 level   = vec4(0.0);
+    vec4 back    = vec4(0.0);// a = weight only: it fills what time is left
 
-        const vec3  cS = texture(resolvedTex, sUv).rgb;
-        const float lS = max(length(blurVelocityPx(sUv)), 0.01);
-        const float zS = viewDist(sUv);
+    // Two ways at most: the pixel's own first, then the longest.
+    for (int i = nOwn > 0 ? 0 : 1; i < 2; ++i) {
+        const bool  mine  = i == 0;
+        const vec2  way   = mine ? vC : vN;
+        const float reach = mine ? lC : lN;
+        const vec2  dir   = way / reach;
+        const int   n     = mine ? nOwn : kSamples - nOwn;
+        const float du    = 2.0 / float(n - 1);
+        const float u0    = -1.0 + j * du;
 
-        const float f = front(zS, zC);// sample in front of center
-        const float b = front(zC, zS);// center in front of sample
-        const float w = f * cone(dist, lS)                      // foreground streaks over us
-                      + b * cone(dist, lC)                      // our blur reveals background
-                      + cylinder(dist, lS) * cylinder(dist, lC) * 2.0;// both blurry
-        totalW += w;
-        sum    += cS * w;
+        // Each sample stands for a stretch of the way, from `from` to `to`;
+        // together they cover all of it, whatever the jitter.
+        float from = place(u0 - 0.5 * du) * reach;
+        for (int k = 0; k < n; ++k) {
+            const float u  = u0 + float(k) * du;
+            const float at = place(u) * reach;
+            const float to = place(u + 0.5 * du) * reach;
+
+            const vec2  sUv = clamp(uv + dir * at / sz, vec2(0.0), vec2(1.0));
+            const vec3  cS  = texture(resolvedTex, sUv).rgb;
+            const vec4  mS  = texture(gbufMotionTex, sUv);
+            const vec2  vS  = blurVelocityPx(mS, sUv);
+            const float iS  = min(inversesqrt(max(dot(vS, vS), 1e-6)), 2.0);// 1 / its streak's reach, at least half a pixel
+            const float lS  = 1.0 / iS;
+            const float zS  = viewDist(mS);
+
+            // The part of the time that stretch of the sample's surface spends
+            // on this pixel: as much of it as is within reach of its own
+            // streak, over the streak's length, if that runs this way.
+            const float part = abs(dot(vS, dir)) * iS * max(min(to, lS) - max(from, -lS), 0.0) * 0.5 * iS;
+
+            // In front of the pixel's surface (-1) to behind it (1). The
+            // softness scales with distance so kilometre scenes classify as
+            // well as interiors.
+            const float depth   = clamp((zS - zC) / max(0.10 * min(zS, zC), 0.25), -1.0, 1.0);
+            const float nearer  = max(-depth, 0.0);
+            const float farther = max(depth, 0.0);
+            if (!mine) inFront += vec4(cS, 1.0) * (nearer * part);
+            if (mine || nOwn == 0) level += vec4(cS, 1.0) * ((1.0 - abs(depth)) * part);
+            back += vec4(cS, 1.0) * (farther * (to - from) / (1.0 + abs(at) * iS));
+            from = to;
+        }
     }
 
-    imageStore(outImage, px, vec4(sum / totalW, center.a));
+    // A surface that stands still is there all the time, with its own colour.
+    const float moves = smoothstep(0.25, 0.75, lC);
+    level = mix(vec4(center.rgb, 1.0), level.a > 0.0 ? level : vec4(center.rgb, 1.0) * 1e-3, moves);
+
+    const float front = min(inFront.a, 1.0);
+    float mid = min(level.a, 1.0 - front);
+    if (back.a <= 0.0) mid = 1.0 - front;// nothing seen behind it
+    vec3 col = level.rgb / level.a * mid;
+    if (inFront.a > 0.0) col += inFront.rgb / inFront.a * front;
+    if (back.a > 0.0) col += back.rgb / back.a * (1.0 - front - mid);
+
+    imageStore(outImage, px, vec4(col, center.a));
 }

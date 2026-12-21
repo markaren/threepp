@@ -52,7 +52,8 @@ void main() {
         for (int x = 0; x < 4; ++x) {
             const ivec2 px = base + ivec2(x, y);
             if (px.x >= int(pc.width) || px.y >= int(pc.height)) continue;
-            const vec2  v = blurVelocityPx((vec2(px) + 0.5) / sz);
+            const vec2  uv = (vec2(px) + 0.5) / sz;
+            const vec2  v = blurVelocityPx(texture(gbufMotionTex, uv), uv);
             const float l = dot(v, v);
             if (l > lMax) { lMax = l; vMax = v; }
         }

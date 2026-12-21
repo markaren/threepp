@@ -4,7 +4,9 @@
 // The camera turns past a ring of checks, unlit, so the picture holds nothing
 // but edges and the turn moves them all sideways by nearly the same amount. The
 // width of the edges is measured across the turn and along it:
-//   * across it the blur widens them, by as much as it does on the TAA path;
+//   * across it the blur widens them, by as much as it does on the TAA path,
+//     and by as much as the shutter says: of the means of sharp pictures taken
+//     all through the time a shutter is open, it is closest to that one's;
 //   * along it they come out as they do on the TAA path;
 //   * a still camera's picture is the same byte for byte (on the TAA path to
 //     two levels: with the blur on, its 8-bit rounding is done elsewhere);
@@ -156,15 +158,16 @@ namespace {
             return available(m);
         }
 
-        // Ends at the same heading whatever the turn, so captures compare.
-        Shot capture(const Resolver& m, float shutter, float sharpen, float turn, uint32_t view = 0) {
+        // Ends at the same heading whatever the turn, so captures compare
+        // (`past` moves that heading).
+        Shot capture(const Resolver& m, float shutter, float sharpen, float turn, uint32_t view = 0, float past = 0.f) {
             (void) use(m);
             r_.setMotionBlur(shutter);
             r_.setSharpenStrength(sharpen);
             r_.resetTemporalHistory();
             Shot out;
             for (int i = 0; i < kFrames; ++i) {
-                frame(kEnd - turn * static_cast<float>(kFrames - 1 - i), i);
+                frame(kEnd + past - turn * static_cast<float>(kFrames - 1 - i), i);
                 if (i < kFrames - kReads) continue;
                 out.primary = r_.readRGBPixels();
                 if (view) out.view = r_.readViewRGBPixels(view);
@@ -238,6 +241,53 @@ namespace {
             check(std::abs(xOn / taaOn - 1.f) < 0.15f, name + ": as wide across the turn as on the TAA path");
             check(std::abs(yOn / taaAlong - 1.f) < 0.15f, name + ": and along it");
             check(!b.view.empty() && diff(a.view, b.view).max == 0, name + ": the secondary view is not blurred");
+        }
+    }
+
+    // The blur against what it stands for: the mean of sharp pictures, the camera
+    // still in each, at headings spread evenly over the time the shutter is open
+    // (half of it to either side of the frame's own).
+    void gateLength(Rig& rig) {
+        std::printf("\n[length] the shutter whose mean of sharp pictures the blur is closest to\n");
+        constexpr int kPerFrame = 32, kParts = kPerFrame * 3 / 2;// over a frame and a half, evenly around the frame's own time
+        const size_t bytes = static_cast<size_t>(kW) * kH * 3;
+        // Sums over the middle 2, 4, 6 ... of the pictures.
+        std::vector<std::vector<int>> sums(kParts / 2);
+        std::vector<int> sum(bytes, 0);
+        for (int half = 1; half <= kParts / 2; ++half) {
+            for (const float side : {-1.f, 1.f}) {
+                const float at = side * (static_cast<float>(half) - 0.5f) / kPerFrame;
+                const Pixels part = rig.capture(kTaa, 0.f, 0.f, 0.f, 0, kTurn * at).primary;
+                for (size_t i = 0; i < bytes; ++i) sum[i] += part[i];
+            }
+            sums[half - 1] = sum;
+        }
+        const auto off = [&](const Pixels& p, int half) {
+            double d = 0;
+            for (size_t i = 0; i < bytes; ++i) d += std::abs(p[i] - static_cast<double>(sums[half - 1][i]) / (2 * half));
+            return d / static_cast<double>(bytes);
+        };
+        std::vector<Resolver> all{kTaa};
+        all.insert(all.end(), std::begin(kUpscalers), std::end(kUpscalers));
+        for (const float shutter : {0.5f, 1.f}) {
+            const int own = static_cast<int>(std::lround(shutter * kPerFrame / 2));
+            const std::string tag = shutter < 1.f ? "_half" : "_full";
+            Pixels mean(bytes);
+            for (size_t i = 0; i < bytes; ++i) mean[i] = static_cast<unsigned char>((sums[own - 1][i] + own) / (2 * own));
+            shot("length_mean" + tag, mean);
+            for (const auto& m : all) {
+                if (!rig.use(m)) continue;
+                const Pixels blurred = rig.capture(m, shutter, 0.f, kTurn).primary;
+                shot("length_" + std::string(m.name) + tag, blurred);
+                int best = 1;
+                for (int half = 2; half <= kParts / 2; ++half) {
+                    if (off(blurred, half) < off(blurred, best)) best = half;
+                }
+                const float like = 2.f * static_cast<float>(best) / kPerFrame;
+                std::printf("  %-8s shutter %.2f   like %.2f   off by %.2f there, %.2f at its own\n", m.name, shutter, like,
+                            off(blurred, best), off(blurred, own));
+                check(std::abs(like / shutter - 1.f) < 0.15f, std::string(m.name) + ": the blur is as long as the shutter says");
+            }
         }
     }
 
@@ -328,6 +378,13 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--bench") == 0) benchOnly = true;
     }
 
+    // Every pass here once more under the validation layer, where it is
+    // installed: an error it reports fails the run.
+    if (!benchOnly) {
+        vktest::setEnv("THREEPP_VULKAN_VALIDATION", "1");
+        vktest::setEnv("THREEPP_VULKAN_STRICT_VALIDATION", "1");
+    }
+
     auto vk = vktest::openHeadlessVulkan("VulkanMotionBlur_test", kW, kH);
     if (!vk) return vktest::kSkipCode;
     auto& r = *vk.renderer;
@@ -345,6 +402,7 @@ int main(int argc, char** argv) {
     check(view != 0, "addView returned a handle");
     for (const float sharpen : {0.f, 0.5f}) gateTurn(rig, sharpen, view);
     (void) r.removeView(view);
+    gateLength(rig);
     for (const float sharpen : {0.f, 0.5f}) gateStill(rig, sharpen);
     gateFisheye(rig);
     (void) r.readRGBPixels();
