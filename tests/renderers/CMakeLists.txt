@@ -449,6 +449,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # renderer, hence the same skip code.
     add_vulkan_test(VulkanCameraModel_test SRC)
 
+    # setMotionBlur widens the edges of a turning picture by the same amount
+    # whether DLSS, FSR or the TAA resolves the frame, leaves a still one byte
+    # for byte as it is, and stays out of secondary views.
+    add_vulkan_test(VulkanMotionBlur_test)
+
     # The sensor pass's camera realism: vignetting (cos^4 + mechanical), lateral
     # chromatic aberration (red/blue magnification, green bit-identical) and the
     # rolling shutter (row lean = motion x readout, labels lean with it), each

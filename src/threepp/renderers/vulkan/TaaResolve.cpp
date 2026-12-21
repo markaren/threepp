@@ -33,6 +33,27 @@ namespace threepp::vulkan {
                 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                 VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
 
+        // Between two of this pass's own dispatches, on GENERAL-layout images:
+        // the producers write storage images; the consumers read them as storage
+        // images or SAMPLE them (the reconstruction and RCAS read the resolved
+        // picture through a combined image sampler), so the sampled read is a
+        // destination access too.
+        void computeBarrier(VkCommandBuffer cb) {
+            VkMemoryBarrier2 mb{};
+            mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+            mb.srcStageMask  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            mb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            mb.dstStageMask  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+            mb.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT |
+                               VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
+                               VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+            VkDependencyInfo di{};
+            di.sType              = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            di.memoryBarrierCount = 1;
+            di.pMemoryBarriers    = &mb;
+            vkCmdPipelineBarrier2(cb, &di);
+        }
+
     }// namespace
 
     TaaResolve::TaaResolve(VulkanContext& ctx,
@@ -406,16 +427,17 @@ namespace threepp::vulkan {
         // Main resolve set: 6 sampled + 2 storage. RCAS set: 1 sampled + 1
         // storage (× 2 families: history-slot RCAS + FSR/DLSS postFinalize
         // RCAS). Motion blur: tilemax (1+1) + mblur→out (3+1) per frame,
-        // mblur→swap (3+1) + rcas-from-mblur (1+1) per frame×image. The RR
+        // mblur→swap (3+1) + rcas-from-mblur (1+1) per frame×image; the two
+        // mblur families twice, for the upscaler path's picture. The RR
         // temporal average: (3+3) per frame. All families share this pool.
         sizes[0].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        sizes[0].descriptorCount = totalSets * (6 + 1 + 3 + 1 + 1) + framesInFlight_ * (1 + 3 + 3);
+        sizes[0].descriptorCount = totalSets * (6 + 1 + 3 + 3 + 1 + 1) + framesInFlight_ * (1 + 3 + 3 + 3);
         sizes[1].type            = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        sizes[1].descriptorCount = totalSets * (2 + 1 + 1 + 1 + 1) + framesInFlight_ * (1 + 1 + 3);
+        sizes[1].descriptorCount = totalSets * (2 + 1 + 1 + 1 + 1 + 1) + framesInFlight_ * (1 + 1 + 1 + 3);
 
         VkDescriptorPoolCreateInfo dpci{};
         dpci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        dpci.maxSets       = totalSets * 5 + framesInFlight_ * 3;// main + rcas + mblurSwap + rcasMb + postFinalizeRcas + tilemax + mblurOut + rr.settle
+        dpci.maxSets       = totalSets * 6 + framesInFlight_ * 4;// main + rcas + mblurSwap ×2 + rcasMb + postFinalizeRcas + tilemax + mblurOut ×2 + rr.settle
         dpci.poolSizeCount = 2;
         dpci.pPoolSizes    = sizes;
         check(vkCreateDescriptorPool(ctx_.device(), &dpci, nullptr, &descPool_),
@@ -439,6 +461,8 @@ namespace threepp::vulkan {
         allocSets(mblurDsLayout_, framesInFlight_, mblurOutSets_,  "vkAllocateDescriptorSets(mblur.out)");
         allocSets(rcasDsLayout_,  totalSets,       rcasMbSets_,    "vkAllocateDescriptorSets(rcas.mblur)");
         allocSets(rcasDsLayout_,  totalSets,       postFinalizeRcasSets_, "vkAllocateDescriptorSets(rcas.postFinalize)");
+        allocSets(mblurDsLayout_, totalSets,       postFinalizeMblurSwapSets_, "vkAllocateDescriptorSets(mblur.postFinalize.swap)");
+        allocSets(mblurDsLayout_, framesInFlight_, postFinalizeMblurOutSets_,  "vkAllocateDescriptorSets(mblur.postFinalize.out)");
         allocSets(settleDsLayout_, framesInFlight_, settleSets_,   "vkAllocateDescriptorSets(rr.settle)");
     }
 
@@ -627,6 +651,10 @@ namespace threepp::vulkan {
                 mw[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
                 mw[3].pImageInfo     = &swapI;
                 vulkan::updateDescriptorSets(ctx_.device(), 4, mw, 0, nullptr);
+                // The upscaler path's: the same but for the picture (binding
+                // 0), which rewritePostFinalizeDescriptors writes.
+                for (auto& w : mw) w.dstSet = postFinalizeMblurSwapSets_[idx];
+                vulkan::updateDescriptorSets(ctx_.device(), 3, mw + 1, 0, nullptr);
 
                 VkDescriptorImageInfo mbOutReadI{};
                 mbOutReadI.sampler     = sampler_;
@@ -696,6 +724,8 @@ namespace threepp::vulkan {
                 mw[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
                 mw[3].pImageInfo     = &mbOutWriteI;
                 vulkan::updateDescriptorSets(ctx_.device(), 4, mw, 0, nullptr);
+                for (auto& w : mw) w.dstSet = postFinalizeMblurOutSets_[f];// as above
+                vulkan::updateDescriptorSets(ctx_.device(), 3, mw + 1, 0, nullptr);
             }
         }
     }
@@ -787,73 +817,19 @@ namespace threepp::vulkan {
         const uint32_t gy = (outHeight + 7u) / 8u;
         vkCmdDispatch(cb, gx, gy, 1);
 
-        // Reused by every downstream stage, on GENERAL-layout images: the
-        // producers write storage images; the consumers read them as storage
-        // images or SAMPLE them (the reconstruction and RCAS read the resolved
-        // history through a combined image sampler), so the sampled read is a
-        // destination access too.
-        auto computeBarrier = [&] {
-            VkMemoryBarrier2 mb{};
-            mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
-            mb.srcStageMask  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            mb.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-            mb.dstStageMask  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-            mb.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT |
-                               VK_ACCESS_2_SHADER_STORAGE_READ_BIT |
-                               VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-            VkDependencyInfo di{};
-            di.sType              = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-            di.memoryBarrierCount = 1;
-            di.pMemoryBarriers    = &mb;
-            vkCmdPipelineBarrier2(cb, &di);
-        };
-
         if (mblur) {
-            // TileMax: dominant velocity per 32px tile. Independent of the
-            // resolve's output (reads only the G-buffer motion), so no
-            // barrier before it — the GPU may overlap the two dispatches.
-            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, tilemaxPipe_);
-            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                    tilemaxPipeLayout_, 0, 1,
-                                    &tilemaxSets_[frame], 0, nullptr);
-            float tpc[24] = {};
-            const uint32_t tdims[4] = {outWidth, outHeight, tilesX_, tilesY_};
-            std::memcpy(&tpc[0], tdims, 16);
-            tpc[4] = mblurShutter;
-            std::memcpy(&tpc[8], skyReproj, 64);// mat4 @32
-            vkCmdPushConstants(cb, tilemaxPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
-                               0, sizeof(tpc), tpc);
-            vkCmdDispatch(cb, tilesX_, tilesY_, 1);// one workgroup per tile
-
-            // Resolve's history write + tilemax's velocity write → the
-            // reconstruction's reads.
-            computeBarrier();
-
-            // Reconstruction: gathers the resolved frame along the tile
-            // neighborhood's dominant velocity. Writes the swapchain, or the
-            // pre-sharpen intermediate when RCAS runs after us.
-            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, mblurPipe_);
-            const VkDescriptorSet* mblurTargetSet =
-                    sharpenHere ? &mblurOutSets_[frame]
-                                : &mblurSwapSets_[descIdx];
-            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
-                                    mblurPipeLayout_, 0, 1,
-                                    mblurTargetSet, 0, nullptr);
-            float mpc[28] = {};
-            std::memcpy(&mpc[0], tdims, 16);
-            mpc[4] = mblurShutter;
-            std::memcpy(&mpc[8], skyReproj, 64);// mat4 @32
-            if (depthLin) std::memcpy(&mpc[24], depthLin, 16);// vec4 @96
-            vkCmdPushConstants(cb, mblurPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
-                               0, sizeof(mpc), mpc);
-            vkCmdDispatch(cb, gx, gy, 1);
+            // Writes the swapchain, or the pre-sharpen intermediate when RCAS
+            // runs after us. No barrier before it: its first dispatch does not
+            // read the resolve's output, so the GPU may overlap the two.
+            recordMotionBlur(cb, frame, sharpenHere ? mblurOutSets_[frame] : mblurSwapSets_[descIdx],
+                             outWidth, outHeight, {mblurShutter, skyReproj, depthLin});
         }
 
         if (sharpenHere) {
             // Make the upstream write (resolve's history slot, or the motion
             // blur's intermediate) visible, then RCAS-sharpen it into the
             // swapchain.
-            computeBarrier();
+            computeBarrier(cb);
 
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rcasPipe_);
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -871,6 +847,41 @@ namespace threepp::vulkan {
 
         if (historyInvalidResolves_ > 0) --historyInvalidResolves_;
         historyValid_ = (historyInvalidResolves_ == 0);
+    }
+
+    void TaaResolve::recordMotionBlur(VkCommandBuffer cb, uint32_t frame, VkDescriptorSet pictureSet,
+                                      uint32_t width, uint32_t height, const MotionBlur& blur) {
+        // TileMax: dominant velocity per 32px tile, from the G-buffer motion.
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, tilemaxPipe_);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                tilemaxPipeLayout_, 0, 1,
+                                &tilemaxSets_[frame], 0, nullptr);
+        float tpc[24] = {};
+        const uint32_t tdims[4] = {width, height, tilesX_, tilesY_};
+        std::memcpy(&tpc[0], tdims, 16);
+        tpc[4] = blur.shutter;
+        std::memcpy(&tpc[8], blur.skyReproj, 64);// mat4 @32
+        vkCmdPushConstants(cb, tilemaxPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
+                           0, sizeof(tpc), tpc);
+        vkCmdDispatch(cb, tilesX_, tilesY_, 1);// one workgroup per tile
+
+        // The picture (when a dispatch of this pass wrote it) + tilemax's
+        // velocity write → the reconstruction's reads.
+        computeBarrier(cb);
+
+        // Reconstruction: gathers the picture along the tile neighborhood's
+        // dominant velocity.
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, mblurPipe_);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                mblurPipeLayout_, 0, 1, &pictureSet, 0, nullptr);
+        float mpc[28] = {};
+        std::memcpy(&mpc[0], tdims, 16);
+        mpc[4] = blur.shutter;
+        std::memcpy(&mpc[8], blur.skyReproj, 64);// mat4 @32
+        if (blur.depthLin) std::memcpy(&mpc[24], blur.depthLin, 16);// vec4 @96
+        vkCmdPushConstants(cb, mblurPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
+                           0, sizeof(mpc), mpc);
+        vkCmdDispatch(cb, (width + 7u) / 8u, (height + 7u) / 8u, 1);
     }
 
     void TaaResolve::rewritePostFinalizeDescriptors(const VkImageView* hdrOutPerFrame,
@@ -919,6 +930,14 @@ namespace threepp::vulkan {
                 w[1].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
                 w[1].pImageInfo      = &dstI;
                 vulkan::updateDescriptorSets(ctx_.device(), 2, w, 0, nullptr);
+                // The motion blur's picture (rewriteDescriptors writes the
+                // other bindings of both sets).
+                w[0].dstSet = postFinalizeMblurSwapSets_[idx];
+                vulkan::updateDescriptorSets(ctx_.device(), 1, w, 0, nullptr);
+                if (i == 0) {
+                    w[0].dstSet = postFinalizeMblurOutSets_[f];
+                    vulkan::updateDescriptorSets(ctx_.device(), 1, w, 0, nullptr);
+                }
             }
         }
     }
@@ -936,6 +955,10 @@ namespace threepp::vulkan {
                                               VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_GENERAL);
         pass.use(hWrite, rg::storageReadWrite());
         pass.use(hWrite, rg::sampled(VK_IMAGE_LAYOUT_GENERAL));
+        declareMotionBlur(graph, pass, frame);
+    }
+
+    void TaaResolve::declareMotionBlur(rg::RenderGraph& graph, rg::PassBuilder& pass, uint32_t frame) const {
         for (const auto* v : {&tileMax_, &mblurOut_}) {
             if (frame >= v->size() || (*v)[frame].image == VK_NULL_HANDLE) continue;
             const auto h = graph.importImage("taa.mblur", (*v)[frame].image, VK_IMAGE_ASPECT_COLOR_BIT, 1,
@@ -947,13 +970,24 @@ namespace threepp::vulkan {
 
     void TaaResolve::recordPostFinalize(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex,
                                         uint32_t width, uint32_t height,
-                                        bool sharpen, float sharpenAmount, bool denoised) {
+                                        bool sharpen, float sharpenAmount, bool denoised,
+                                        const MotionBlur& blur) {
         const uint32_t descIdx = frame * imageCount_ + imageIndex;
+        const bool     mblur   = blur.shutter > 0.f;
+        if (mblur) {
+            // Into the swapchain, or the intermediate the sharpen reads.
+            recordMotionBlur(cb, frame, sharpen ? postFinalizeMblurOutSets_[frame] : postFinalizeMblurSwapSets_[descIdx],
+                             width, height, blur);
+            if (!sharpen) return;
+            computeBarrier(cb);
+        }
         if (sharpen) {
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rcasPipe_);
             vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                                     rcasPipeLayout_, 0, 1,
-                                    &postFinalizeRcasSets_[descIdx], 0, nullptr);
+                                    mblur ? &rcasMbSets_[descIdx]
+                                          : &postFinalizeRcasSets_[descIdx],
+                                    0, nullptr);
             uint32_t amountBits;
             std::memcpy(&amountBits, &sharpenAmount, sizeof(amountBits));
             const uint32_t rpc[5] = {width, height, amountBits, 0u, denoised ? 1u : 0u};

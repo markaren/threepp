@@ -1839,7 +1839,8 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
 
             // Tonemap at DISPLAY res, reading the upscaler output (history slot
             // via PostComposite's HDR-mode binding 6), ADDING bloom, into
-            // hdrOut_; then hdrOut_ → swapchain (display-referred RCAS or copy).
+            // hdrOut_; then hdrOut_ → swapchain (motion blur, display-referred
+            // RCAS, or a copy with neither).
             const auto addHdrPostAndFinalize = [&](rg::ImageHandle history, bool denoised = false) {
                 const auto hdrOut = g.importImage("post.hdrOut", view().post_->hdrOutImage(f), kColor, 1, kGeneral);
                 // ── The billboard HDR layer, into the scene before the tone map.
@@ -1886,13 +1887,21 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                          rg::storageWrite());
                 view().post_->declare(g, post);
 
-                const bool sharpen = sharpenStrength_ > 0.0f;
-                auto fin = g.addPass("finalize", [this, f, imageIndex, sharpen, denoised](VkCommandBuffer c) {
+                // Display-stage choices, as on the TAA path below: only the
+                // primary and its fisheye side views come here.
+                const bool  sharpen = sharpenStrength_ > 0.0f;
+                const float mblur   = motionBlurAmount_;
+                auto fin = g.addPass("finalize", [this, f, imageIndex, sharpen, denoised, mblur](VkCommandBuffer c) {
                     view().taa_->recordPostFinalize(c, f, imageIndex,
                                                     region().swapExt.width, region().swapExt.height,
-                                                    sharpen, sharpenStrength_, denoised);
+                                                    sharpen, sharpenStrength_, denoised,
+                                                    {mblur, view().taaSkyReproj_.data(), view().taaDepthLin_.data()});
                 });
-                if (sharpen) {
+                if (mblur > 0.f) {
+                    fin.use(motion, rg::sampled(kShaderRO));
+                    view().taa_->declareMotionBlur(g, fin, f);
+                }
+                if (sharpen || mblur > 0.f) {
                     fin.use(hdrOut, rg::sampled(kGeneral)).use(swap, rg::storageWrite());
                 } else {
                     fin.use(hdrOut, rg::transferSrc(kGeneral)).use(swap, rg::transferDst(kGeneral));
