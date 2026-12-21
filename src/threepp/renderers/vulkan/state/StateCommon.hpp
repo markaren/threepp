@@ -46,6 +46,7 @@
 #include "../PostComposite.hpp"
 #include "../DofPass.hpp"
 #include "../SensorPass.hpp"
+#include "../WindscreenPass.hpp"
 #include "../SplatPass.hpp"
 #include "../DeferredShade.hpp"
 #include "../HiZPyramid.hpp"

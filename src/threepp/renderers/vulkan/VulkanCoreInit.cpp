@@ -274,6 +274,11 @@ VulkanRenderer::Impl::Impl(Canvas& c) : CoreState(c) {
                     },
                     [this](Image2D&& img) { retire(std::move(img)); },
                     [this](Buffer&& b) { retire(std::move(b)); });
+            // threepp::Windscreen: no pipelines or images until a scene shows one.
+            windscreenPass_ = std::make_unique<vulkan::WindscreenPass>(
+                    *ctx, kFramesInFlight,
+                    [this](Image2D&& img) { retire(std::move(img)); },
+                    [this](Buffer&& b) { retire(std::move(b)); });
             vulkan::startupMark("timings, overlay pass");
             ctx->pipelineJobs().finish();
             vulkan::startupMark("pipeline jobs");
@@ -678,6 +683,7 @@ void VulkanRenderer::Impl::releaseDeviceObjects() {
             }
             morphedPointsCache_.clear();
             overlayPass_.reset();// destroy sprite/line pipelines + caches while device is alive
+            windscreenPass_.reset();
             uiPass_.reset();
             et.mark("particle and line caches, overlay pass");
             if (gbufSampler_)           vkDestroySampler(d, gbufSampler_, nullptr);

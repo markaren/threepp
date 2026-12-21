@@ -194,7 +194,7 @@ class Shell:
         self.node, self.hull = tp.Group(), tp.Group()     # the hull: what hangs under a chassis that rides above the road
         self.node.add(self.hull)
         self.rigs, self.hubs = [], []
-        self.tail = self.reverse = self.glass = self.eye = None
+        self.tail = self.reverse = self.glass = self.eye = self.screen = None
         self.lamps, self.head, self.spots, self.windows = [], [], [], []
         self._lens = []
         self._braking = self._reversing = False
@@ -412,11 +412,75 @@ class Shell:
 
     def glaze(self, on=True):
         """The window glass and its border shown, or taken out (a camera in the cabin: see
-        ride()). Touched only when the state flips."""
+        ride()). A windscreen (windscreen()) stands in for the glass while it is out. Touched
+        only when the state flips."""
         if on != self._glazed:
             self._glazed = on
             for o in self.windows:
                 o.visible = on
+            if self.screen is not None:
+                self.screen.visible = not on
+
+    def windscreen(self, rain=2.0):
+        """The front glass as a tp.Windscreen, for a camera in the cabin: rain on it (`rain` mm/h)
+        and two wipers, drawn by tp.VulkanRenderer over the finished picture, so the road seen
+        through it stays clean in motion. Fitted to the model's glass and hung in the hull; it
+        shows while the model's glass is out (glaze(False), which ride() does). Built once.
+        Step it every frame: self.screen.step(dt, velocity)."""
+        if self.screen is not None or not self.model:
+            return self.screen
+        pts = []
+        for o in self.windows:
+            if PANES[0] not in o.name:
+                continue
+            a = in_frame(o)
+            idx = o.geometry.get_index()
+            tri = np.arange(len(a)).reshape(-1, 3) if idx is None else np.asarray(idx).reshape(-1, 3)
+            p = a[tri]
+            n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+            n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+            keep = (np.abs(n[:, 2]) > 0.4) & (p.mean(1)[:, 2] > 0.2)     # facing ahead, in the front half
+            pts.append(p[keep].reshape(-1, 3))
+        v = np.concatenate(pts) if pts else np.zeros((0, 3))
+        if len(v) < 3:
+            return None
+        mid = v[np.abs(v[:, 0]) < 0.08]                                 # the middle line (hull +x is the car's left)
+        bottom, top = mid[np.argmin(mid[:, 1])], mid[np.argmax(mid[:, 1])]
+        lo, hi = v[v[:, 1] < bottom[1] + 0.04], v[v[:, 1] > top[1] - 0.04]
+        shape = tp.Windscreen.Shape()
+        shape.width = float(np.ptp(lo[:, 0]))
+        shape.top_width = float(np.ptp(hi[:, 0]))
+        shape.height = float(np.linalg.norm(top - bottom))
+        shape.corner_radius = 0.08
+        # The bow across the glass at mid height: z_pane = x^2 / (2 R).
+        up = (top - bottom) / shape.height
+        normal = np.cross(np.array([-1.0, 0.0, 0.0]), up)                # toward the seat
+        normal /= np.linalg.norm(normal)
+        centre = 0.5 * (top + bottom)
+        rel = v - centre
+        band = np.abs(rel @ up) < 0.1 * shape.height
+        x, z = rel[band, 0], rel[band] @ normal
+        z -= z[np.argmin(np.abs(x))]
+        k = float(np.dot(x ** 2, z) / max(np.dot(x ** 2, x ** 2), 1e-9))
+        shape.bend_radius = 0.5 / k if k > 1e-3 else 0.0
+        self.screen = tp.Windscreen(shape)
+        self.screen.place(tp.Vector3(*map(float, bottom)), tp.Vector3(*map(float, top)), tp.Vector3(-1.0, 0.0, 0.0))
+        self.screen.rain.rate = rain
+        # Two wipers parked along the bottom, tips to the passenger's side, sweeping up: the
+        # driver's ends its stroke along the left pillar (a left-hand-drive car's tandem pair).
+        h, k = shape.height, shape.width / 1.4
+        wipers = []
+        for px, length, sweep in ((-0.42, 0.62, 2.0), (0.12, 0.56, 1.75)):
+            w = tp.Windscreen.Wiper()
+            w.pivot = tp.Vector2(px * k, -0.5 * h - 0.03)
+            w.length, w.blade_length = length * k, 0.78 * length * k
+            w.park_angle, w.sweep, w.period = 0.04, sweep, 1.2
+            wipers.append(w)
+        self.screen.wipers = wipers
+        self.screen.shape = shape                                       # rebuilds the wiper meshes
+        self.screen.visible = not self._glazed
+        self.hull.add(self.screen)
+        return self.screen
 
     def ride(self, camera):
         """Put a camera in the seat (seat()), where the shell is drawn now: call it every

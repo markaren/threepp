@@ -511,8 +511,9 @@ namespace threepp {
         // path that compares against the record.
         static uint32_t materialStateBits(const Material* mat, const MaterialWithWireframe* wf,
                                           const MeshBasicMaterial* basic);
-        // `skinned`: o is a SkinnedMesh (kSnapSkinned).
-        uint32_t nodeStateBits(const Object3D& o, const Mesh* mesh, bool skinned) const;
+        // `kinds`: flags holding what kind of mesh o is (kSnapSkinned,
+        // kSnapWindscreen), as snapMeshFlags recorded them.
+        uint32_t nodeStateBits(const Object3D& o, const Mesh* mesh, uint32_t kinds) const;
         // The replay's test of one node against its record: false = the node
         // changed. A mesh with entries hidden or shown is no change: `flip`
         // says so, applied once the walk is accepted.
@@ -1460,6 +1461,19 @@ namespace threepp {
             }
             return false;
         }
+        // As sceneHasOverlayMeshes, without the windscreens: a pane in front of
+        // the scene is what the prepass's cheap G-buffer import serves (its
+        // edge against the dash at render resolution is a tint's edge), so a
+        // car's glass alone does not cost a second drawing of the whole scene.
+        bool sceneHasOverlayMeshesBesideWindscreens() const {
+            if (!lastVisibleLines_.empty()) return true;
+            if (!lastVisibleSprites_.empty()) return true;
+            for (const auto& sp : entrySpans_) {
+                const MeshEntry& e0 = lastVisibleEntries_[sp.first];
+                if (e0.isOverlay && !(e0.mesh && dynamic_cast<const Windscreen*>(e0.mesh))) return true;
+            }
+            return false;
+        }
         bool sceneHasOverlayContent() const {
             if (sceneHasOverlayMeshes()) return true;
             // ParticleField billboards draw in the overlay pass too, and they
@@ -1496,7 +1510,7 @@ namespace threepp {
         // resampled (render-scale, jittered) depth they would flicker in and
         // out of it; a pane or a sprite in front of the scene does not.
         bool overlayDepthNeedsSceneDraw() const {
-            if (!overlayDepthFromGbuffer_) return sceneHasOverlayMeshes();
+            if (!overlayDepthFromGbuffer_) return sceneHasOverlayMeshesBesideWindscreens();
             if (!lastVisibleLines_.empty()) return true;
             for (const auto& sp : entrySpans_) {
                 const MeshEntry& e0 = lastVisibleEntries_[sp.first];
@@ -4215,6 +4229,10 @@ namespace threepp {
         // The overlay depth attachment: the MSAA overlay depth, or unjitDepth.
         [[nodiscard]] const Image2D& overlayDepthImage();
         void recordHybridOverlay(VkCommandBuffer cb, uint32_t imageIndex, bool stampActive);
+        // The visible threepp::Windscreen panes into windscreenPanes_ and the
+        // pass's water buffer; sets windscreensThisFrame_. Before the overlay
+        // pass is added to the graph.
+        bool prepareWindscreens();
         // The primary view's passes, from the frame head to the sensor stage
         // (or, in the hybrid debug view / events-only mode, the head, the
         // G-buffer and that mode's swapchain pass).

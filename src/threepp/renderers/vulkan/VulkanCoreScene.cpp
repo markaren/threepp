@@ -7,6 +7,7 @@
 #include "threepp/core/Assert.hpp"
 #include "threepp/lights/HemisphereLight.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
+#include "threepp/objects/Windscreen.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -100,6 +101,7 @@ namespace {
         kNodeCamera = 1u << 12,
         kNodeLight = 1u << 13,
         kNodeSprite = 1u << 14,
+        kNodeWindscreen = 1u << 15,
     };
     // Kinds that hold no entry, shown or hidden: the passes that draw them, or
     // are lit by them, take them from the scene census every frame.
@@ -125,6 +127,7 @@ namespace {
             if (dynamic_cast<DisplacedMesh*>(m)) k |= kNodeDisplaced;
             if (dynamic_cast<GrassMesh*>(m)) k |= kNodeGrass;
             if (dynamic_cast<ParticleField*>(m)) k |= kNodeField;
+            if (dynamic_cast<Windscreen*>(m)) k |= kNodeWindscreen;
         }
         if (dynamic_cast<Camera*>(&o)) k |= kNodeCamera;
         if (dynamic_cast<Light*>(&o)) k |= kNodeLight;
@@ -413,11 +416,14 @@ uint32_t VulkanRenderer::Impl::materialStateBits(const Material* mat, const Mate
             return bits;
         }
 
-uint32_t VulkanRenderer::Impl::nodeStateBits(const Object3D& o, const Mesh* mesh, bool skinned) const {
+uint32_t VulkanRenderer::Impl::nodeStateBits(const Object3D& o, const Mesh* mesh, uint32_t kinds) const {
             uint32_t bits = 0u;
             if (overlayLayer_ >= 0 && o.layers.isEnabled(static_cast<unsigned>(overlayLayer_))) bits |= kSnapOverlay;
+            // A windscreen is never traced or rasterized into the G-buffer: the
+            // overlay pass draws it over the finished picture (WindscreenPass).
+            if ((kinds & kSnapWindscreen) != 0u) bits |= kSnapOverlay;
             if (o.layers.isEnabled(VulkanRenderer::kSensorOnlyLayer)) bits |= kSnapSensorOnly;
-            if (skinned && hasSkeletonBones(static_cast<const SkinnedMesh&>(*mesh))) bits |= kSnapPosed;
+            if ((kinds & kSnapSkinned) != 0u && hasSkeletonBones(static_cast<const SkinnedMesh&>(*mesh))) bits |= kSnapPosed;
             return bits;
         }
 
@@ -427,9 +433,10 @@ uint32_t VulkanRenderer::Impl::snapMeshFlags(Mesh& m, const SnapNode& sn) const 
                 if (sn.geomB->hasAttribute("position")) fl |= kSnapHasPos;
                 if (sn.geomB->hasAttribute("normal")) fl |= kSnapHasNorm;
             }
-            const bool skinned = (nodeKind(m) & kNodeSkinned) != 0u;
-            if (skinned) fl |= kSnapSkinned;
-            return fl | materialStateBits(sn.mat, sn.wf, sn.basic) | nodeStateBits(m, &m, skinned);
+            const uint32_t kind = nodeKind(m);
+            if ((kind & kNodeSkinned) != 0u) fl |= kSnapSkinned;
+            if ((kind & kNodeWindscreen) != 0u) fl |= kSnapWindscreen;
+            return fl | materialStateBits(sn.mat, sn.wf, sn.basic) | nodeStateBits(m, &m, fl);
         }
 
 bool VulkanRenderer::Impl::hadEntriesBefore(SceneWalkOut& w, const Mesh& mesh) {
@@ -822,7 +829,7 @@ bool VulkanRenderer::Impl::snapNodeUnchanged(const SnapNode& sn, Object3D& o, bo
             // pointed-to material is alive (the mesh holding it just
             // compared equal) and its dynamic type is fixed. A material
             // hidden or shown is a flip, below; anything else is a change.
-            const uint32_t state = materialStateBits(sn.mat, sn.wf, sn.basic) | nodeStateBits(o, sn.mesh, (sn.flags & kSnapSkinned) != 0u);
+            const uint32_t state = materialStateBits(sn.mat, sn.wf, sn.basic) | nodeStateBits(o, sn.mesh, sn.flags);
             if (((state ^ sn.flags) & ((kSnapMaterialState & ~kSnapMatHidden) | kSnapNodeState)) != 0u)
                 return false;
             if (sn.instCount >= 0 &&
@@ -1270,7 +1277,7 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                         return false;
                     continue;
                 }
-                if (((nodeStateBits(o, sn.mesh, (sn.flags & kSnapSkinned) != 0u) ^ sn.flags) & kSnapNodeState) != 0u) return false;
+                if (((nodeStateBits(o, sn.mesh, sn.flags) ^ sn.flags) & kSnapNodeState) != 0u) return false;
                 if (sn.instCount >= 0 && sn.inst->count() != static_cast<size_t>(sn.instCount)) return false;
                 const bool matHidden = sn.mat && !sn.mat->visible;
                 if (!visFlip && matHidden == ((sn.flags & kSnapMatHidden) != 0u)) continue;
@@ -2183,7 +2190,7 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                     return false;
                 if (!geom || geom->attributesVersion() != sn.attrVer || !geom->boundingBox) return false;
                 // The state no version covers, as the replay reads it.
-                const uint32_t state = materialStateBits(sn.mat, sn.wf, sn.basic) | nodeStateBits(o, sn.mesh, (sn.flags & kSnapSkinned) != 0u);
+                const uint32_t state = materialStateBits(sn.mat, sn.wf, sn.basic) | nodeStateBits(o, sn.mesh, sn.flags);
                 if (((state ^ sn.flags) & (kSnapMaterialState | kSnapNodeState)) != 0u) return false;
                 const bool matHidden = (state & kSnapMatHidden) != 0u;
                 InstancedMesh* inst = sn.inst;

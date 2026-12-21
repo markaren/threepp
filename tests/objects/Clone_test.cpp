@@ -51,6 +51,7 @@
 #include "threepp/objects/Text.hpp"
 #include "threepp/objects/TextSprite.hpp"
 #include "threepp/objects/Water.hpp"
+#include "threepp/objects/Windscreen.hpp"
 #include "threepp/splats/SplatData.hpp"
 
 #include <cmath>
@@ -97,6 +98,7 @@ TEST_CASE("clone keeps the concrete type") {
             Scene::create(),
             Sky::create(),
             GrassMesh::create(geometry, MeshBasicMaterial::create()),
+            Windscreen::create(),
     };
 
     for (const auto& object : objects) {

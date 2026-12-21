@@ -98,6 +98,9 @@ namespace threepp::vulkan::impl {
         static constexpr uint32_t kSnapPosed      = 65536u;
         // SnapNode::flags bit: the mesh is a SkinnedMesh (bones or not).
         static constexpr uint32_t kSnapSkinned    = 131072u;
+        // SnapNode::flags bit: the mesh is a Windscreen, which the overlay pass
+        // draws whatever its layers say.
+        static constexpr uint32_t kSnapWindscreen = 262144u;
         // The bits of a mesh node that a plain field write can change with no
         // version moving, by where they are read from (Impl::materialStateBits,
         // Impl::nodeStateBits). Every path that asks whether a recorded mesh

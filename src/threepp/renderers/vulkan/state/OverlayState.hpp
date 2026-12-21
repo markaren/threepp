@@ -12,6 +12,13 @@
 namespace threepp::vulkan::impl {
 
     struct OverlayState {
+        // threepp::Windscreen panes: drawn at the end of the overlay pass from
+        // a copy of the finished picture (WindscreenPass.hpp). The panes found
+        // this frame, gathered by prepareWindscreens() before the graph is built.
+        std::unique_ptr<vulkan::WindscreenPass> windscreenPass_;
+        std::vector<vulkan::WindscreenPass::Pane> windscreenPanes_;
+        bool windscreensThisFrame_ = false;
+
         bool     overlayColorGrade_ = false;          // setOverlayColorGrade
         bool     overlayDepthFromGbuffer_ = false;    // setOverlayDepthFromGbuffer
 

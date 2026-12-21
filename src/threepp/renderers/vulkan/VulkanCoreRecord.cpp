@@ -2950,6 +2950,79 @@ void VulkanRenderer::Impl::addFieldBillboardFrontPasses(rg::RenderGraph& g) {
             useParticleFields(g, lp, true);
         }
 
+bool VulkanRenderer::Impl::prepareWindscreens() {
+            windscreensThisFrame_ = false;
+            windscreenPanes_.clear();
+            if (!windscreenPass_ || view().secondary) return false;
+
+            Matrix4 vp, invVp, viewInv;
+            std::memcpy(vp.elements.data(), view().currVPunjit_.data(), 64);
+            invVp.copy(vp).invert();
+            std::memcpy(viewInv.elements.data(), view().currViewUnjit_.data(), 64);
+            viewInv.invert();
+            const VkExtent2D ext = ctx->swapchainExtent();
+            const auto&      reg = region();
+
+            for (const auto& sp : entrySpans_) {
+                if (sp.count == 0u || sp.first >= lastVisibleEntries_.size()) continue;
+                const MeshEntry& en = lastVisibleEntries_[sp.first];
+                if (!en.isOverlay || !en.mesh || en.hidden) continue;
+                const auto* ws = dynamic_cast<const Windscreen*>(en.mesh);
+                if (!ws) continue;
+                if (windscreenPanes_.size() >= vulkan::WindscreenPass::kMaxPanes) break;
+
+                vulkan::WindscreenPass::Pane pane{};
+                auto& g = pane.gpu;
+                Matrix4 model, invModel;
+                std::memcpy(model.elements.data(), en.worldMatrix.data(), 64);
+                invModel.copy(model).invert();
+                std::memcpy(g.model, model.elements.data(), 64);
+                std::memcpy(g.invModel, invModel.elements.data(), 64);
+                std::memcpy(g.viewProj, vp.elements.data(), 64);
+                std::memcpy(g.invViewProj, invVp.elements.data(), 64);
+                g.eye[0] = viewInv.elements[12];
+                g.eye[1] = viewInv.elements[13];
+                g.eye[2] = viewInv.elements[14];
+                const auto& sh = ws->shape();
+                g.shape[0] = sh.width;
+                g.shape[1] = sh.topWidth;
+                g.shape[2] = sh.height;
+                g.shape[3] = sh.cornerRadius;
+                g.bend[0]  = sh.bendRadius > 0.f ? 0.5f / sh.bendRadius : 0.f;
+                g.bend[1]  = sh.bendRadiusY > 0.f ? 0.5f / sh.bendRadiusY : 0.f;
+                g.bend[2]  = std::clamp(ws->surface.contactAngle, 5.f, 170.f) * 3.14159265f / 180.f;
+                g.bend[3]  = std::max(ws->dropBlur, 0.f);
+                g.tint[0]  = ws->tint.r;
+                g.tint[1]  = ws->tint.g;
+                g.tint[2]  = ws->tint.b;
+                g.tint[3]  = 1.f;
+                g.cabin[0] = ws->cabin.r;
+                g.cabin[1] = ws->cabin.g;
+                g.cabin[2] = ws->cabin.b;
+                g.viewport[0] = static_cast<float>(reg.dstX);
+                g.viewport[1] = static_cast<float>(reg.dstY);
+                g.viewport[2] = static_cast<float>(reg.swapExt.width);
+                g.viewport[3] = static_cast<float>(reg.swapExt.height);
+                g.outSize[0]  = static_cast<float>(ext.width);
+                g.outSize[1]  = static_cast<float>(ext.height);
+                g.outSize[2]  = ext.width ? 1.f / static_cast<float>(ext.width) : 0.f;
+                g.outSize[3]  = ext.height ? 1.f / static_cast<float>(ext.height) : 0.f;
+                // Focal length in output pixels: proj[1][1] spans half the height.
+                g.misc[0] = view().currProjUnjit_[5] * 0.5f * static_cast<float>(reg.swapExt.height);
+                pane.drops = &ws->drops();
+                windscreenPanes_.push_back(pane);
+            }
+            if (windscreenPanes_.empty()) return false;
+
+            windscreenPass_->ensurePipelines(ctx->swapchainFormat(), overlaySampleBits());
+            windscreenPass_->resize(ext.width, ext.height);
+            if (!windscreenPass_->prepare(currentFrame, windscreenPanes_,
+                                          view().rasterGbufs[currentFrame].depth.view))
+                return false;
+            windscreensThisFrame_ = true;
+            return true;
+}
+
 void VulkanRenderer::Impl::recordHybridOverlay(VkCommandBuffer cb, uint32_t imageIndex, bool stampActive) {
             const VkImage img    = ctx->swapchainImages()[imageIndex];
             const VkExtent2D ext = ctx->swapchainExtent();
@@ -3506,6 +3579,8 @@ void VulkanRenderer::Impl::recordHybridOverlay(VkCommandBuffer cb, uint32_t imag
                         // dedicated billboard loop below — their un-expanded
                         // quads would render as zero-area triangles here.
                         if (en.isParticle) continue;
+                        // Windscreens draw last, from the backdrop (below).
+                        if (dynamic_cast<const Windscreen*>(en.mesh)) continue;
                         const Material* m = en.mesh->material().get();
                         overlayItems.push_back({false, i, m && m->transparent,
                                                 en.mesh->layers.isEnabled(kSplatUnoccludedOverlayLayer),
@@ -3884,6 +3959,18 @@ void VulkanRenderer::Impl::recordHybridOverlay(VkCommandBuffer cb, uint32_t imag
                     }
                     profFieldBb.stop();
 
+                    // ── Windscreens ────────────────────────────────────────
+                    // Last, over everything above: the glass's tint, then each
+                    // drop as a lens over the picture as it stood before this
+                    // pass (the backdrop, copied by the windscreen.backdrop
+                    // pass). Depth-tested like the rest, so the cabin in front
+                    // of the glass hides it.
+                    if (windscreensThisFrame_) {
+                        vkCmdSetViewport(cb, 0, 1, &vpDyn);
+                        vkCmdSetScissor(cb, 0, 1, &scDyn);
+                        windscreenPass_->recordDraw(cb, currentFrame);
+                    }
+
                     vkCmdEndRendering(cb);
                     // The swapchain is left in COLOR_ATTACHMENT_OPTIMAL; the
                     // graph carries it to its next use (the sensor stage) or
@@ -3953,6 +4040,26 @@ void VulkanRenderer::Impl::addTailPasses(rg::RenderGraph& g, uint32_t imageIndex
                 useParticleFields(g, pass, true);
             }
 
+            // ── Windscreens: the finished picture, with mips, for the drops ──
+            // Copied before the overlay pass draws into the swapchain; the
+            // drops are drawn at the end of that pass and read it.
+            windscreensThisFrame_ = false;
+            if (hybridOverlayActive() && prepareWindscreens()) {
+                const auto&      bd      = windscreenPass_->backdrop();
+                const auto       backImg = g.importImage("windscreen.backdrop", bd.image, kColor, bd.mipLevels,
+                                                         VK_IMAGE_LAYOUT_UNDEFINED);
+                const VkImage    swapImg = ctx->swapchainImages()[imageIndex];
+                const VkExtent2D sext    = ctx->swapchainExtent();
+                g.addPass("windscreen.backdrop", [this, swapImg, sext](VkCommandBuffer c) {
+                     windscreenPass_->recordBackdrop(c, swapImg, sext.width, sext.height);
+                 })
+                        .use(swap, rg::transferSrc())
+                        .use(backImg, rg::Access{VK_PIPELINE_STAGE_2_TRANSFER_BIT,
+                                                 VK_ACCESS_2_TRANSFER_WRITE_BIT | VK_ACCESS_2_TRANSFER_READ_BIT,
+                                                 VK_IMAGE_LAYOUT_UNDEFINED, true,
+                                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
+            }
+
             // ── Post-TAA wireframe / line / particle / sprite overlays ──────
             // The splat depth stamp records INSIDE this pass (recordSplatStampDraw),
             // between the overlays kSplatUnoccludedOverlayLayer exempts and
@@ -4020,6 +4127,19 @@ void VulkanRenderer::Impl::addTailPasses(rg::RenderGraph& g, uint32_t imageIndex
                 // composite instead).
                 if (billboardHdrLayerThisFrame_ && !bbLayerInPost_)
                     billboardHdrLayerPass_->declareRead(g, pass, f, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+                // The windscreens' drops: the backdrop, and the G-buffer depth
+                // that tells the view out from the cabin.
+                if (windscreensThisFrame_) {
+                    const auto& bd = windscreenPass_->backdrop();
+                    pass.use(g.importImage("windscreen.backdrop", bd.image, kColor, bd.mipLevels,
+                                           VK_IMAGE_LAYOUT_UNDEFINED),
+                             rg::sampled(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                                         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT));
+                    pass.use(g.importImage("gbuf.depth", view().rasterGbufs[f].depth.image, kDepth, 1,
+                                           VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL),
+                             rg::sampled(VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                                         VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT));
+                }
             }
 
             // ── Camera image formation: lens distortion + sensor noise ─────────

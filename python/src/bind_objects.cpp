@@ -7,6 +7,7 @@
 #include <pybind11/typing.h>
 
 #include <algorithm>
+#include <cstring>
 #include <memory>
 #include <optional>
 #include <string>
@@ -24,6 +25,7 @@
 #include "threepp/materials/ShaderMaterial.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/Sky.hpp"
+#include "threepp/objects/Windscreen.hpp"
 #include "threepp/objects/Bone.hpp"
 #include "threepp/objects/Points.hpp"
 #include "threepp/objects/Skeleton.hpp"
@@ -192,6 +194,107 @@ namespace threepp_py {
                             py::return_value_policy::reference_internal,
                             "Where the sun stands, as a direction from the origin (its length does not matter); "
                             "copy a DirectionalLight's position here to keep the two in step.");
+        }
+
+        // ---- Windscreen ----------------------------------------------------------
+        {
+            py::class_<Windscreen, Mesh, std::shared_ptr<Windscreen>> ws(
+                    m, "Windscreen",
+                    "A car's windscreen seen from the seat: the glass, the rain on it and the wipers. "
+                    "VulkanRenderer draws the pane after the temporal filter as a tint and each drop as a small "
+                    "water lens over the finished picture (nothing behind the glass is traced, so the view out "
+                    "stays as clean as with no glass); GLRenderer draws the pane only. The rain is simulated: "
+                    "call step(dt, velocity) every frame before render(). Pane frame: +x right from the seat, "
+                    "+y up the glass, +z toward the seat; place() puts it on the car's glass.");
+
+            py::class_<Windscreen::Shape>(ws, "Shape", "The glass's outline and curvature, metres.")
+                    .def(py::init<>())
+                    .def_readwrite("width", &Windscreen::Shape::width, "The bottom edge.")
+                    .def_readwrite("top_width", &Windscreen::Shape::topWidth, "The top edge.")
+                    .def_readwrite("height", &Windscreen::Shape::height, "Bottom edge to top edge, along the glass.")
+                    .def_readwrite("corner_radius", &Windscreen::Shape::cornerRadius)
+                    .def_readwrite("bend_radius", &Windscreen::Shape::bendRadius, "Across the glass; 0 = flat.")
+                    .def_readwrite("bend_radius_y", &Windscreen::Shape::bendRadiusY, "Along the glass; 0 = flat.");
+
+            py::class_<Windscreen::Rain>(ws, "Rain")
+                    .def(py::init<>())
+                    .def_readwrite("rate", &Windscreen::Rain::rate,
+                                   "mm/h at the ground: 1 drizzle, 4 moderate, 10+ heavy; 0 = dry.")
+                    .def_readwrite("wind", &Windscreen::Rain::wind, "World m/s the rain drifts with.")
+                    .def_readwrite("smallest", &Windscreen::Rain::smallest,
+                                   "mm: lighter drops are not simulated.")
+                    .def_readwrite("drip", &Windscreen::Rain::drip,
+                                   "Canopy drip, mm/h: rain that reaches the road as drops shed from the branches "
+                                   "overhead, far larger than raindrops. 0 in the open.")
+                    .def_readwrite("drip_size", &Windscreen::Rain::dripSize, "The drips' median diameter, mm.");
+
+            py::class_<Windscreen::Surface>(ws, "Surface")
+                    .def(py::init<>())
+                    .def_readwrite("contact_angle", &Windscreen::Surface::contactAngle,
+                                   "Degrees a resting drop meets the glass at: clean ~30, road film 60-80, "
+                                   "rain repellent 100+.")
+                    .def_readwrite("hysteresis", &Windscreen::Surface::hysteresis,
+                                   "cos(receding) - cos(advancing): how hard the glass pins a drop.")
+                    .def_readwrite("airflow", &Windscreen::Surface::airflow,
+                                   "Share of the car's speed the air keeps at the glass.")
+                    .def_readwrite("humidity", &Windscreen::Surface::humidity, "How slowly the glass dries.");
+
+            py::class_<Windscreen::Wiper>(ws, "Wiper",
+                                          "An arm turning about `pivot` (pane-local metres); the blade is its "
+                                          "outer blade_length. Angles in radians, 0 along +x, CCW positive.")
+                    .def(py::init<>())
+                    .def_readwrite("pivot", &Windscreen::Wiper::pivot)
+                    .def_readwrite("length", &Windscreen::Wiper::length)
+                    .def_readwrite("blade_length", &Windscreen::Wiper::bladeLength)
+                    .def_readwrite("park_angle", &Windscreen::Wiper::parkAngle)
+                    .def_readwrite("sweep", &Windscreen::Wiper::sweep, "Negative = clockwise.")
+                    .def_readwrite("period", &Windscreen::Wiper::period, "Seconds per stroke out and back.")
+                    .def_readwrite("pause", &Windscreen::Wiper::pause, "Seconds parked between strokes.")
+                    .def_readwrite("on", &Windscreen::Wiper::on)
+                    .def_readwrite("drawn", &Windscreen::Wiper::drawn,
+                                   "Build a blade and arm mesh (False for a car model that animates its own "
+                                   "from wiper_angle()).");
+
+            ws.def(py::init([](const Windscreen::Shape& s) { return Windscreen::create(s); }),
+                   py::arg("shape") = Windscreen::Shape{})
+                    .def("place", &Windscreen::place, py::arg("bottom_centre"), py::arg("top_centre"),
+                         py::arg("right"),
+                         "Put the pane's frame on the car's glass: the middle of its bottom edge, the middle of "
+                         "its top edge and the car's right, in the coordinates of the object it is added to.")
+                    .def_property(
+                            "shape", [](const Windscreen& w) { return w.shape(); }, &Windscreen::setShape,
+                            "Assign a whole Shape to change it (rebuilds the glass and the wipers).")
+                    .def_readwrite("rain", &Windscreen::rain)
+                    .def_readwrite("surface", &Windscreen::surface)
+                    .def_property(
+                            "wipers", [](const Windscreen& w) { return w.wipers; },
+                            [](Windscreen& w, const std::vector<Windscreen::Wiper>& v) { w.wipers = v; },
+                            "A copy: change it and assign it back.")
+                    .def_readwrite("tint", &Windscreen::tint, "What the glass lets through (a factor on the picture).")
+                    .def_readwrite("cabin", &Windscreen::cabin,
+                                   "What a drop's rim shows past the critical angle (a picture value).")
+                    .def_readwrite("drop_blur", &Windscreen::dropBlur, "Extra blur on what drops show, mip levels.")
+                    .def_readwrite("max_drops", &Windscreen::maxDrops)
+                    .def("step", &Windscreen::step, py::arg("dt"), py::arg("velocity"),
+                         "Advance the water and wipers by dt seconds; velocity = the glass's world velocity "
+                         "(the car's), m/s. Call after the car is moved for the frame.")
+                    .def("clear", &Windscreen::clear, "Dry glass, wipers parked.")
+                    .def("set_seed", &Windscreen::setSeed, py::arg("seed"))
+                    .def("wiper_angle", &Windscreen::wiperAngle, py::arg("i"))
+                    .def("surface_z", &Windscreen::surfaceZ, py::arg("x"), py::arg("y"))
+                    .def("outline", &Windscreen::outline, py::arg("x"), py::arg("y"),
+                         "Signed distance to the outline, metres (negative inside).")
+                    .def_property_readonly("drop_count", [](const Windscreen& w) { return w.drops().size(); })
+                    .def_property_readonly("water", &Windscreen::water, "Litres on the glass.")
+                    .def_property_readonly(
+                            "drops",
+                            [](const Windscreen& w) {
+                                const auto& d = w.drops();
+                                py::array_t<float> a({static_cast<py::ssize_t>(d.size()), py::ssize_t(8)});
+                                if (!d.empty()) std::memcpy(a.mutable_data(), d.data(), d.size() * sizeof(Windscreen::Drop));
+                                return a;
+                            },
+                            "(N, 8) float32: x, y, radius, elongation, dir_x, dir_y, speed, age (metres, m/s, s).");
         }
 
         // ---- Bone / Skeleton / SkinnedMesh -----------------------------------

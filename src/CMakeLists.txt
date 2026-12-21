@@ -248,6 +248,7 @@ set(publicHeaders
         "threepp/objects/Reflector.hpp"
         "threepp/objects/Text.hpp"
         "threepp/objects/TextOverlay.hpp"
+        "threepp/objects/Windscreen.hpp"
         "threepp/objects/TextSprite.hpp"
         "threepp/objects/Water.hpp"
         "threepp/objects/GrassMesh.hpp"
@@ -774,6 +775,7 @@ set(sources
         "threepp/objects/Skeleton.cpp"
         "threepp/objects/SkinnedMesh.cpp"
         "threepp/objects/Sky.cpp"
+        "threepp/objects/Windscreen.cpp"
         "threepp/objects/Sprite.cpp"
         "threepp/objects/Reflector.cpp"
         "threepp/objects/TextOverlay.cpp"
@@ -1093,6 +1095,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/PostComposite.cpp"
             "threepp/renderers/vulkan/DofPass.cpp"
             "threepp/renderers/vulkan/SensorPass.cpp"
+            "threepp/renderers/vulkan/WindscreenPass.cpp"
             "threepp/renderers/vulkan/SplatPass.cpp"
             "threepp/renderers/vulkan/DeferredShade.cpp"
             "threepp/renderers/vulkan/ShadowMapPass.cpp"
@@ -1842,6 +1845,12 @@ if (THREEPP_WITH_VULKAN)
     # the same envImage the deferred primary miss shows (over
     # overlay_fullscreen.vert).
     compile_vulkan_shader(threepp "${_vk_shaders}/overlay_pane_sky.frag" kOverlayPaneSkyFragSpv)
+    # threepp::Windscreen (WindscreenPass): the glass's tint and its drops,
+    # drawn at the end of the overlay pass over a copy of the finished picture.
+    compile_vulkan_shader(threepp "${_vk_shaders}/windscreen_pane.vert" kWindscreenPaneVertSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/windscreen_pane.frag" kWindscreenPaneFragSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/windscreen_drop.vert" kWindscreenDropVertSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/windscreen_drop.frag" kWindscreenDropFragSpv)
     # HUD sprite (TextSprite + Sprite) — alpha-blended quad with per-sprite
     # combined-image-sampler binding. Walked from the user's HUD scene during
     # the ortho overlay pass, after TAA, depth disabled.
