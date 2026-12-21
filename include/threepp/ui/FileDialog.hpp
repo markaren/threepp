@@ -8,6 +8,12 @@
 // The folders of the path are along the top, each a button to go back to. A double click
 // or Enter goes into a folder or takes a file, and so does a name or a path typed below.
 // Saving over a file that is there asks first. Escape and Cancel close it and call nothing.
+//
+// In a browser the files it shows are the page's own, in its memory, gone with the page.
+// Opening there also offers "Upload from your computer...": the visitor's files are copied
+// into the folder shown, and one that fits is taken at once. A file the function called
+// on Save writes before it returns is then downloaded to the visitor; a program that
+// writes it later hands it over itself (threepp/utils/WebDownload.hpp).
 #ifndef THREEPP_UI_FILEDIALOG_HPP
 #define THREEPP_UI_FILEDIALOG_HPP
 
@@ -80,6 +86,8 @@ namespace threepp::ui {
 
         void handle(InputEvent& event) override;
 
+        void update(float dt) override;
+
         // The folders in `folder`, then the files with one of `extensions` (all when it is
         // empty), each in the order of their names, "2" before "10". `error` says why a
         // folder cannot be read; a file that cannot be is left out.
@@ -96,6 +104,7 @@ namespace threepp::ui {
         std::filesystem::path folder_;
         std::vector<Entry> entries_;
         bool all_{false};// every file, whatever the extensions
+        int upload_{0};  // in a browser: the upload being waited for, if any
 
         Element* crumbs_;
         Table* table_;
@@ -108,6 +117,8 @@ namespace threepp::ui {
         void path();
         void fill();
         void up();
+        // In a browser: the visitor's files, arrived in the folder shown.
+        void uploaded(const std::vector<std::filesystem::path>& files);
         // A file named or chosen: for Save, asked about first when it is there.
         void take(std::filesystem::path file);
         void done(const std::filesystem::path& file);

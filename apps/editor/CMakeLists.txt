@@ -306,8 +306,6 @@ if (DEFINED EMSCRIPTEN)
     # every dropped .glb was "not a SOG asset". Only in a build that asked for
     # the editor, so the examples' pages keep the lighter no-exceptions code.
     target_compile_options(threepp PRIVATE -fexceptions)
-    # File ▸ Open and Save move files through the browser (WebFiles).
-    target_sources(threepp_editor PRIVATE WebFiles.cpp)
     target_link_options(threepp_editor PRIVATE -sFORCE_FILESYSTEM)
     set_target_properties(threepp_editor PROPERTIES SUFFIX ".html")
 endif ()

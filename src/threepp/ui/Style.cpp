@@ -1000,6 +1000,7 @@ panel.ui-file-dialog table { height: 320px; flex: none; border: 1px solid var(--
 .ui-name-row { display: flex; align-items: center; gap: 8px; flex-shrink: 0 }
 .ui-name-row > input { flex: 1 1 auto; min-width: 0 }
 .ui-name-row > select { width: 150px; flex-shrink: 0 }
+.ui-upload-row { display: flex; align-items: center; gap: 8px; flex-shrink: 0 }
 table > entry > cell > img.ui-icon { width: 16px; height: 16px; flex-shrink: 0; opacity: 0.8 }
 root > panel { position: absolute; left: 16px; top: 16px; width: 300px; max-height: 92% }
 panel > .ui-body { flex: 1 1 auto; min-height: 0; padding: 4px 12px 12px 12px; gap: 6px; overflow: auto }

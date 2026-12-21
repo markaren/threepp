@@ -12,6 +12,14 @@
 #include <ctime>
 #include <limits>
 
+#ifdef __EMSCRIPTEN__
+#include "threepp/utils/WebDownload.hpp"
+#include "threepp/utils/WebUpload.hpp"
+
+#include <optional>
+#include <utility>
+#endif
+
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -82,7 +90,19 @@ namespace {
         return text;
     }
 
-    const char* kFolderIcon = R"(<svg viewBox="0 0 16 16"><path d="M1.5 3.5h4.2l1.6 1.6h7.2v8.4h-13z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>)";
+#ifdef __EMSCRIPTEN__
+    // When a file was last written and how large it is, to tell whether it just was.
+    std::optional<std::pair<fs::file_time_type, std::uintmax_t>> stamp(const fs::path& file) {
+        std::error_code ec;
+        const auto size = fs::file_size(file, ec);
+        if (ec) return std::nullopt;
+        const auto time = fs::last_write_time(file, ec);
+        if (ec) return std::nullopt;
+        return std::pair{time, size};
+    }
+#endif
+
+    const char* kFolderIcon =R"(<svg viewBox="0 0 16 16"><path d="M1.5 3.5h4.2l1.6 1.6h7.2v8.4h-13z" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>)";
     const char* kFileIcon = R"(<svg viewBox="0 0 16 16"><path d="M3.5 1.5h6l3 3v10h-9z M9.5 1.5v3h3" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/></svg>)";
 
 }// namespace
@@ -150,6 +170,17 @@ FileDialog::FileDialog(std::string title, Options options, std::function<void(co
     }
 
     auto& rows = body();
+#ifdef __EMSCRIPTEN__
+    // The page's disk is in its memory and starts empty: what there is to open comes
+    // from the visitor's computer, and what is saved goes back to it.
+    if (options_.mode == Mode::Open) {
+        auto& upload = rows.add<Element>().addClass("ui-upload-row");
+        upload.add<Button>("Upload from your computer...", [this] { upload_ = web::requestUpload(folder_); });
+        upload.add<Label>("Files are kept in this page until it is closed").addClass("muted");
+    } else {
+        rows.add<Label>("Saving also downloads the file to your computer").addClass("muted");
+    }
+#endif
     crumbs_ = &rows.add<Element>().addClass("ui-crumbs");
     table_ = &rows.add<Table>();
     table_->addColumn("Name", [this](size_t i) { return utf8(entries_[i].name); })
@@ -305,6 +336,35 @@ void FileDialog::up() {
     }
 }
 
+void FileDialog::uploaded(const std::vector<fs::path>& files) {
+
+    show(files.front().parent_path());
+    static const std::vector<std::string> every;
+    std::vector<fs::path> fitting;
+    for (const auto& file : files) {
+        if (hasExtension(file, all_ ? every : options_.extensions)) fitting.push_back(file);
+    }
+    // One file, of the kind asked for: what was meant, taken as a double click would.
+    if (files.size() == 1 && fitting.size() == 1) {
+        take(fitting.front());
+        return;
+    }
+    if (fitting.empty()) {
+        say(files.size() == 1 ? utf8(files.front().filename()) + " is not of the kind shown"
+                              : "None of the files uploaded is of the kind shown");
+        return;
+    }
+    // Several, such as a .gltf with its .bin: the first that fits is chosen, to open.
+    const auto name = fitting.front().filename();
+    for (size_t i = 0; i < entries_.size(); ++i) {
+        if (!entries_[i].folder && entries_[i].name == name) {
+            table_->setSelected(i);
+            table_->scrollToRow(i);
+        }
+    }
+    name_->setText(utf8(name));
+}
+
 void FileDialog::accept() {
 
     const std::string typed = trimmed(name_->text());
@@ -373,7 +433,17 @@ void FileDialog::done(const fs::path& file) {
     const auto keep = shared_from_this();
     lastFolder() = file.parent_path();
     close();
+#ifdef __EMSCRIPTEN__
+    // A file saved before the program returns goes to the visitor as a download. One
+    // it writes later, it hands over itself.
+    const auto before = stamp(file);
     if (chosen_) chosen_(file);
+    if (options_.mode == Mode::Save) {
+        if (const auto after = stamp(file); after && after != before) web::offerDownload(file);
+    }
+#else
+    if (chosen_) chosen_(file);
+#endif
 }
 
 void FileDialog::say(const std::string& text) {
@@ -393,4 +463,17 @@ void FileDialog::handle(InputEvent& event) {
         }
     }
     Dialog::handle(event);
+}
+
+void FileDialog::update(float dt) {
+
+    Dialog::update(dt);
+#ifdef __EMSCRIPTEN__
+    if (upload_ != 0) {
+        if (const auto files = web::takeUploaded(upload_); !files.empty()) {
+            upload_ = 0;
+            uploaded(files);
+        }
+    }
+#endif
 }

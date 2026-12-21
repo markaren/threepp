@@ -310,6 +310,12 @@ extension to a name without one and asks before it replaces a file. The list bes
 asked. It begins in `.folder`, else where the last one was left, else the working directory; given a file, it begins
 in its folder with the file chosen. `FileDialog::list(folder, extensions, hidden, error)` is the listing on its own.
 
+In a browser the files listed are the page's own, in its memory, and gone when the page closes. Opening there has
+"Upload from your computer...", which copies the visitor's files into the folder shown; a single file of the kind
+asked for is opened at once, and of several (a .gltf with its .bin) the first that fits is chosen. A file that the
+function given to a Save dialog writes before it returns is then downloaded to the visitor. A program that writes it
+later hands it over with `threepp::web::offerDownload(file)` (`threepp/utils/WebDownload.hpp`).
+
 ### Over Dear ImGui
 
 ImGui draws last, so a menu that opens over one of its windows would end up beneath it. Ask for what lies over everything

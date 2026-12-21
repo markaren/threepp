@@ -5,7 +5,6 @@
 #include "ExampleScenes.hpp"
 #include "ImportFormats.hpp"
 #include "PanelLayout.hpp"
-#include "WebFiles.hpp"
 
 #include "threepp/extras/editor/AnimationPlaySession.hpp"
 #include "threepp/extras/editor/ConveyorConfig.hpp"
@@ -81,6 +80,7 @@
 #include "threepp/scenes/Scene.hpp"
 #include "threepp/ui/ui.hpp"
 #include "threepp/utils/PathText.hpp"
+#include "threepp/utils/WebDownload.hpp"
 #ifdef THREEPP_WITH_VULKAN
 #include "threepp/renderers/VulkanRenderer.hpp"
 #endif
@@ -1714,7 +1714,7 @@ void EditorApp::saveSceneAs(const std::filesystem::path& path) {
     log("saved " + toUtf8(path.filename()));
 #ifdef __EMSCRIPTEN__
     // Written to the page's in-memory disk; the visitor's copy is the download.
-    web::offerDownload(path);
+    if (!web::offerDownload(path)) logError("download of " + toUtf8(path.filename()) + " failed");
 #endif
 }
 
@@ -1734,7 +1734,7 @@ void EditorApp::exportSceneJson(const std::filesystem::path& path) {
     logWarnings();
     log("exported " + toUtf8(path.filename()));
 #ifdef __EMSCRIPTEN__
-    web::offerDownload(path);
+    if (!web::offerDownload(path)) logError("download of " + toUtf8(path.filename()) + " failed");
 #endif
 }
 
@@ -3150,7 +3150,7 @@ void EditorApp::savePrefab(Object3D& object, const std::filesystem::path& path) 
     logWarnings();
     log("saved prefab " + toUtf8(path.filename()));
 #ifdef __EMSCRIPTEN__
-    web::offerDownload(path);
+    if (!web::offerDownload(path)) logError("download of " + toUtf8(path.filename()) + " failed");
 #endif
 }
 
