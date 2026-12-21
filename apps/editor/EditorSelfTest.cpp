@@ -2195,11 +2195,12 @@ int EditorApp::runSelfTest() {
         check(selection_.empty(), "the next one does");
         selectObject(box);
 
-        // ImGui's dialogs lie over the bar.
+        // A file dialog lies over the bar.
         click(title("File"));
         click(item("Save As..."));
         step(3);
         check(fileBrowser_.isOpen(), "Save As asks where to");
+        check(dynamic_cast<ui::FileDialog*>(native_->dialog()) != nullptr, "in a ui::FileDialog");
         click(title("Edit"));
         check(!native_->popup(), "and while it does no menu opens");
         fileBrowser_.close();

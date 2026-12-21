@@ -31,8 +31,9 @@ void EditorApp::buildNativeUi() {
 
     native_ = std::make_unique<ui::Document>(canvas_);
     native_->addStyleSheet(theme::nativeStyle());
-    // A menu hangs over the panels that are ImGui's.
+    // A menu hangs over the panels that are ImGui's, and so does a dialog.
     native_->setPopupsApart(true);
+    fileBrowser_.setDocument(*native_);
 
 #ifdef THREEPP_EDITOR_WITH_PYTHON
     // First, so that everything else is in front of it.
@@ -87,8 +88,9 @@ void EditorApp::hostNative(const char* id, float x, float y, float width, float 
 
 bool EditorApp::nativeOwnsMouse() const {
 
-    // All of it while a menu is open: a press beside the menu closes it.
-    if (native_->holdsPointer() || native_->popup()) return true;
+    // All of it while a menu is open: a press beside the menu closes it. And while a
+    // dialog is up, which keeps everything else from being used.
+    if (native_->holdsPointer() || native_->popup() || native_->dialog()) return true;
     // Not wantsPointer(): a menu of ImGui's that has come up over a row since is in
     // front of it.
     const auto& mouse = canvas_.mousePosition();
@@ -101,8 +103,9 @@ void EditorApp::shareInputWithNativeUi() {
     if (native_->popup() && imguiPopupIsOpen()) native_->closePopup();
 
     // Until the button is let go of, too, that was pressed beside the menu. The right
-    // one opens the next menu then, if it is over the viewport.
-    const bool menu = native_->popup() ||
+    // one opens the next menu then, if it is over the viewport. A dialog, a file
+    // dialog say, is in front of everything as a menu is.
+    const bool menu = native_->popup() || native_->dialog() ||
                       (nativeMenuShown_ && native_->holdsPointer() && !ImGui::IsMouseDown(ImGuiMouseButton_Right));
     nativeMenuShown_ = menu;
     if (menu) {
