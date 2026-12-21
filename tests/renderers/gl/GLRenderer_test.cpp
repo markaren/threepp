@@ -4,6 +4,7 @@
 #include "gl_test_helpers.hpp"
 #include "threepp/materials/MeshDepthMaterial.hpp"
 #include "threepp/textures/DepthTexture.hpp"
+#include "threepp/ui/DrawList.hpp"
 
 #include <array>
 #include <iostream>
@@ -705,6 +706,37 @@ TEST_CASE("GL: setScissorTest confines the render to the scissor box") {
 
     renderer.setScissorTest(false);
     renderer.setRenderTarget(nullptr);
+    renderer.dispose();
+}
+
+TEST_CASE("GL: drawing the interface leaves the window's scissor test on") {
+    // A split screen with an interface over it (multiple_scenes): renderUi
+    // turns the scissor test off for itself, and has to turn it back to what
+    // setScissorTest said for the window. It turned it off for good, so from
+    // the second frame each half was cleared over the whole window.
+    GLRenderer renderer(glCanvas());
+    renderer.setRenderTarget(nullptr);
+
+    auto scene = Scene::create();
+    scene->background = Color(0x000000);
+    auto camera = PerspectiveCamera::create(75, 1.0f, 0.1f, 100);
+    camera->position.z = 3;
+
+    renderer.setClearColor(Color(0xff0000));
+    renderer.clear();
+
+    renderer.setScissorTest(true);
+    renderer.setScissor(0, 0, RT_WIDTH / 2, RT_HEIGHT);
+    renderer.renderUi(ui::DrawList{});
+    renderer.render(*scene, *camera);// its background clears the scissor box only
+
+    const auto pixels = renderer.readRGBPixels();
+    REQUIRE(pixels.size() == DATA_SIZE);
+    const auto redAt = [&](int x, int y) { return static_cast<int>(pixels[(y * RT_WIDTH + x) * 3]); };
+    CHECK(redAt(RT_WIDTH / 4, RT_HEIGHT / 2) < 10);     // the scene's half
+    CHECK(redAt(RT_WIDTH * 3 / 4, RT_HEIGHT / 2) > 245);// left alone
+
+    renderer.setScissorTest(false);
     renderer.dispose();
 }
 

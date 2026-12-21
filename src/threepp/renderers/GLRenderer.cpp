@@ -211,6 +211,15 @@ struct GLRenderer::Impl {
     Vector4 _currentViewport;
     Vector4 _currentScissor;
     std::optional<bool> _currentScissorTest;
+    // The scissor test the bound target asks for: a render target's own, or
+    // setScissorTest's for the window. What a pass that turns the test off for
+    // itself (the interface, a blit) turns it back to. _currentScissorTest is
+    // only filled by setRenderTarget, so for a window that never had a target
+    // bound it is unset (and was read as false: a split screen with an
+    // interface over it lost its scissor after the first frame).
+    [[nodiscard]] bool scissorTestNow() const {
+        return _currentRenderTarget ? _currentScissorTest.value_or(false) : _scissorTest;
+    }
 
     //
 
@@ -1101,7 +1110,7 @@ struct GLRenderer::Impl {
         const GLuint color = withColor ? sized(*colorCopy_) : 0;
         state.unbindTexture();
 
-        const bool scissorWas = _currentScissorTest.value_or(false);
+        const bool scissorWas = scissorTestNow();
         state.setScissorTest(false);// the blit is scissored like a draw
         if (!frameCopyFbo_) glGenFramebuffers(1, &frameCopyFbo_);
         // Past GLState, which has no word for a split read and draw, and whole again
@@ -2723,7 +2732,7 @@ struct GLRenderer::Impl {
             glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, *glTex, 0);
             sensorFboTex_ = *glTex;
         }
-        const bool scissorWas = _currentScissorTest.value_or(false);
+        const bool scissorWas = scissorTestNow();
         state.setScissorTest(false);// the blit is scissored like a draw
         state.bindFramebuffer(GL_READ_FRAMEBUFFER, 0);
         state.bindFramebuffer(GL_DRAW_FRAMEBUFFER, sensorFbo_);
@@ -2849,7 +2858,7 @@ struct GLRenderer::Impl {
         state.depthBuffer.setTest(true);
         state.depthBuffer.setMask(true);
         state.viewport(_currentViewport);
-        state.setScissorTest(_currentScissorTest.value_or(false));
+        state.setScissorTest(scissorTestNow());
         _currentMaterialId = std::nullopt;
 
         if (_currentRenderTarget) {
