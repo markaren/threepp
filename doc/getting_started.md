@@ -873,11 +873,12 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
 - `extras/cloth/` — `ClothMesh`: flags, banners, sails and curtains, simulated on the CPU.
 
 **World building**
-- `extras/terrain/` — `TerrainGenerator`, quadtree-LOD `TileTerrain`, splat maps, and real-world
+- `extras/terrain/` — `TerrainGenerator`, quadtree-LOD `TileTerrain`, splat maps, `makeRock` / `createRock` (bodies: `RockPhysics.hpp`), and real-world
   terrain and buildings from Norwegian open data (`GeoTerrain.hpp`, `GeoBuildings.hpp`, `GeoScene`).
-- `extras/vegetation/` — `TreeGenerator`, `GrassField`, `buildGrassTiles`, `buildCanopyForest`.
+- `extras/vegetation/` — `TreeGenerator`, `GrassField`, `buildGrassTiles`, `buildCanopyForest`, and the low
+  plants of `Undergrowth.hpp`.
 - `extras/road/` — `RoadNetwork`, `RoadGenerator`.
-- `extras/fauna/` (`Flock`, bird flocks), `extras/conveyor/`.
+- `extras/fauna/` (`Flock`, bird flocks), `extras/conveyor/`, `extras/industrial/` (`PalletRack`, loaded pallets).
 - `extras/pointcloud/` — `VoxelGrid`, marching cubes (`IsoMesh`), ICP registration.
 
 **Rendering extras** — `Ocean` (Vulkan: FFT water with foam), `ParticleField` (GPU

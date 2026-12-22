@@ -11,10 +11,10 @@ The native user interface: panels, controls and labels over the picture, styled 
 """
 from __future__ import annotations
 import collections.abc
-import pathlib
 import numpy
 import numpy.typing
 import os
+import pathlib
 import typing
 from . import Camera as _Camera, Canvas as _Canvas, Color as _Color, Font as _Font, Mesh as _Mesh, Plot as _Plot, Texture as _Texture, Vector3 as _Vector3
 __all__: list[str] = ['Button', 'Checkbox', 'ColorField', 'Dialog', 'Divider', 'Dock', 'Document', 'Drawing', 'Element', 'Event', 'Fields', 'FileDialog', 'ImageView', 'Label', 'List', 'Menu', 'MenuBar', 'MenuItem', 'NumberField', 'Painter', 'Panel', 'Plot', 'Progress', 'RendererSettings', 'Section', 'Select', 'Slider', 'Sparkline', 'Surface', 'Svg', 'Switch', 'Table', 'Tabs', 'TextArea', 'TextField', 'TextInput', 'Tree', 'VectorField', 'light_theme']
@@ -50,31 +50,6 @@ class Dialog(Panel):
     def on_cancel(self, handler: collections.abc.Callable) -> Dialog:
         """
         Called when Escape closes it.
-        """
-class FileDialog(Dialog):
-    """
-    Folders and files to choose one from, to open or to save. Made by Document.open_file_dialog().
-    """
-    def accept(self) -> None:
-        """
-        What Enter and the Open or Save button do: into the folder named or chosen, or done with the file.
-        """
-    def show(self, folder: os.PathLike | str) -> None:
-        """
-        Shows what is in another folder.
-        """
-    @property
-    def folder(self) -> pathlib.Path:
-        ...
-    @property
-    def name_field(self) -> TextField:
-        """
-        Where the name is typed.
-        """
-    @property
-    def names(self) -> list[str]:
-        """
-        What is shown: the folders, then the files.
         """
 class Divider(Element):
     """
@@ -211,7 +186,7 @@ class Document:
         """
         A window in the middle that keeps the rest from being used. Fill it as any panel.
         """
-    def open_file_dialog(self, title: str, on_chosen: collections.abc.Callable[[pathlib.Path], typing.Any], save: bool = False, folder: os.PathLike | str | None = None, extensions: collections.abc.Sequence[str] = [], name: str = '', hidden: bool = False) -> FileDialog:
+    def open_file_dialog(self, title: str, on_chosen: collections.abc.Callable, save: bool = False, folder: os.PathLike | str | bytes | None = None, extensions: collections.abc.Sequence[str] = [], name: str = '', hidden: bool = False) -> FileDialog:
         """
         Folders and files to choose one from; on_chosen(path) with a pathlib.Path. save: the name is typed, a file that is there is asked about, and the first of extensions ('.json') is added to a name without one. folder: where it starts; None: where the last one was left. hidden: also what begins with a dot.
         """
@@ -339,7 +314,7 @@ class Element:
         ...
     def clear(self) -> None:
         """
-        Removes all children.
+        Removes all children: of a Panel, Section, Tabs, List or Dock what was put into it, of a TextArea the text.
         """
     def find(self, id: str) -> Element:
         """
@@ -499,7 +474,7 @@ class Fields(Element):
         """
     def label(self, text: str) -> Label:
         ...
-    def number(self, name: str, target: typing.Any, attribute: typing.Any = None, step: typing.SupportsFloat | typing.SupportsIndex = 0.1, on_change: typing.Any = None, format: str | collections.abc.Callable[[float], str] | None = None) -> NumberField:
+    def number(self, name: str, target: typing.Any, attribute: typing.Any = None, step: typing.SupportsFloat | typing.SupportsIndex = 0.1, on_change: typing.Any = None, format: typing.Any = None) -> NumberField:
         """
         A number to type in. format: how it reads, '%.1f m/s', or format(value) -> str. Bound: target is an object (or a dict) and attribute the name in it, which the control shows every frame and writes when used. Otherwise target is the first value, and attribute is left out.
         """
@@ -521,7 +496,7 @@ class Fields(Element):
         """
     def separator(self) -> Element:
         ...
-    def slider(self, name: str, target: typing.Any, attribute: typing.Any = None, min: typing.SupportsFloat | typing.SupportsIndex = 0.0, max: typing.SupportsFloat | typing.SupportsIndex = 1.0, step: typing.SupportsFloat | typing.SupportsIndex = 0.0, on_change: typing.Any = None, logarithmic: bool = False, format: str | collections.abc.Callable[[float], str] | None = None) -> Slider:
+    def slider(self, name: str, target: typing.Any, attribute: typing.Any = None, min: typing.SupportsFloat | typing.SupportsIndex = 0.0, max: typing.SupportsFloat | typing.SupportsIndex = 1.0, step: typing.SupportsFloat | typing.SupportsIndex = 0.0, on_change: typing.Any = None, logarithmic: bool = False, format: typing.Any = None) -> Slider:
         """
         A slider with its number next to it. logarithmic: equal steps are equal factors, for what spans orders of magnitude. format: how the number reads, '%.1f m/s', or format(value) -> str. Bound: target is an object (or a dict) and attribute the name in it, which the control shows every frame and writes when used. Otherwise target is the first value, and attribute is left out.
         """
@@ -543,6 +518,31 @@ class Fields(Element):
     def body(self) -> Element:
         """
         Where the rows go.
+        """
+class FileDialog(Dialog):
+    """
+    Folders and files to choose one from, to open or to save. Made by Document.open_file_dialog().
+    """
+    def accept(self) -> None:
+        """
+        What Enter and the Open or Save button do: into the folder named or chosen, or done with the file.
+        """
+    def show(self, folder: os.PathLike | str | bytes) -> None:
+        """
+        Shows what is in another folder.
+        """
+    @property
+    def folder(self) -> pathlib.Path:
+        ...
+    @property
+    def name_field(self) -> TextField:
+        """
+        Where the name is typed.
+        """
+    @property
+    def names(self) -> list[str]:
+        """
+        What is shown: the folders, then the files.
         """
 class ImageView(Element):
     """
@@ -636,7 +636,7 @@ class NumberField(TextField):
         """
         Calls handler(value) when the user changes it. Returns self.
         """
-    def set_format(self, format: str | collections.abc.Callable[[float], str]) -> NumberField:
+    def set_format(self, format: typing.Any) -> NumberField:
         """
         How it reads while it is not typed in: '%.1f m/s', or format(value) -> str, which may give a word. Returns self.
         """
@@ -723,11 +723,11 @@ class Progress(Element):
         """
         text: words on the bar, which is then tall enough for them: '+3.2 V'.
         """
-    def bind(self, value: collections.abc.Callable[[], float]) -> Progress:
+    def bind(self, value: collections.abc.Callable) -> Progress:
         """
         Asks value() for how far along every frame. Returns self.
         """
-    def bind_text(self, text: collections.abc.Callable[[], str]) -> Progress:
+    def bind_text(self, text: collections.abc.Callable) -> Progress:
         """
         Asks text() for the words on the bar every frame. Returns self.
         """
@@ -781,7 +781,7 @@ class Slider(Element):
         """
         Calls handler(value) when the user changes it. Returns self.
         """
-    def set_format(self, format: str | collections.abc.Callable[[float], str]) -> Slider:
+    def set_format(self, format: typing.Any) -> Slider:
         """
         How the number beside it reads: '%.1f m/s', or format(value) -> str, which may give a word. Returns self.
         """
@@ -881,6 +881,7 @@ class Table(Element):
     """
     Things in rows, with a column for each of what there is to say about them. rows is a list, or any sequence, of objects or dicts; it may change, and is looked at every frame, for what is seen. range(n) is for rows that are only a number. A press on the name of a column sorts by it, the border behind the name makes it wider, and Control+C copies the rows that are selected.
     """
+    rows: typing.Any
     def __init__(self, rows: typing.Any) -> None:
         ...
     def add_column(self, name: str, value: typing.Any, *, width: typing.SupportsFloat | typing.SupportsIndex | None = None, decimals: typing.SupportsInt | typing.SupportsIndex = -1, align: str | None = None, grow: typing.SupportsFloat | typing.SupportsIndex = 0.0, sortable: bool = True, class_name: typing.Any = None, content: typing.Any = None, tooltip: str = '') -> Table:
@@ -950,12 +951,6 @@ class Table(Element):
         ...
     @property
     def descending(self) -> bool:
-        ...
-    @property
-    def rows(self) -> typing.Any:
-        ...
-    @rows.setter
-    def rows(self, arg1: typing.Any) -> None:
         ...
     @property
     def selected(self) -> typing.Any:

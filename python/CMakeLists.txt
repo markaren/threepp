@@ -37,6 +37,7 @@ pybind11_add_module(threepp_py
         src/bind_vegetation.cpp
         src/bind_fauna.cpp
         src/bind_character.cpp
+        src/bind_industrial.cpp
         src/bind_cloth.cpp
         src/bind_particles.cpp
         src/bind_splats.cpp

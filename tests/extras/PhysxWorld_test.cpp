@@ -132,6 +132,44 @@ TEST_CASE("addStaticTrimesh under a transformed parent", "[physx]") {
     CHECK_THAT(size.x, WithinAbs(2.f, 0.1f));
 }
 
+TEST_CASE("instances under a moved parent are simulated, and drawn, where they stand", "[physx]") {
+
+    Scene scene;
+    auto group = Group::create();
+    group->position.set(10.f, 2.f, -4.f);
+    group->rotation.y = 0.6f;
+    scene.add(group);
+    auto mesh = InstancedMesh::create(BoxGeometry::create(1.f, 1.f, 1.f), MeshBasicMaterial::create(), 2);
+    mesh->setMatrixAt(0, Matrix4().makeScale(1.f, 2.f, 1.f));
+    mesh->setMatrixAt(1, Matrix4().setPosition(3.f, 0.f, 0.f));
+    group->add(mesh);
+
+    PhysxWorld::Settings settings;
+    settings.gravity = {0.f, 0.f, 0.f};
+    PhysxWorld world(settings);
+    const auto bodies = world.add(*mesh, 1.f);
+    REQUIRE(bodies.size() == 2);
+    const auto drawn = [&](std::size_t i) {
+        Matrix4 m;
+        mesh->getMatrixAt(i, m);
+        return Vector3(m[12], m[13], m[14]).applyMatrix4(*mesh->matrixWorld);
+    };
+    const auto body = [&](std::size_t i) { return fromPxVec3(bodies[i]->getGlobalPose().p); };
+    CHECK(body(0).distanceTo({10.f, 2.f, -4.f}) < 1e-4f);
+    CHECK(body(1).distanceTo({10.f + 3.f * std::cos(0.6f), 2.f, -4.f - 3.f * std::sin(0.6f)}) < 1e-4f);
+
+    static_cast<::physx::PxRigidDynamic*>(bodies[1])->setLinearVelocity({0.f, 0.f, 2.f});
+    for (int i = 0; i < 60; ++i) world.step(1.f / 60.f);
+    CHECK(body(1).z > -4.f);
+    for (std::size_t i = 0; i < 2; ++i) CHECK(drawn(i).distanceTo(body(i)) < 1e-3f);
+    Matrix4 m;
+    Vector3 position, scale;
+    Quaternion rotation;
+    mesh->getMatrixAt(0, m);
+    m.decompose(position, rotation, scale);
+    CHECK(scale.distanceTo({1.f, 2.f, 1.f}) < 1e-3f);
+}
+
 TEST_CASE("add(InstancedMesh) carries per-instance scale into the collider", "[physx]") {
 
     auto mesh = InstancedMesh::create(BoxGeometry::create(1.f, 1.f, 1.f),

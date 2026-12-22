@@ -189,6 +189,7 @@ namespace threepp_py {
     void init_vegetation(py::module_& m); // TreeGenerator, TreeTextures
     void init_fauna(py::module_& m);      // Flock (extras/fauna ambient birds)
     void init_character(py::module_& m);  // HumanoidModel, HumanoidAnimator, HumanoidGesture, CharacterController
+    void init_industrial(py::module_& m); // PalletRack, pallets and their goods
     void init_cloth(py::module_& m);      // Cloth + ClothMesh (extras/cloth; needs BufferGeometry, Vector3)
     // ParticleField (weather / granular fields; Vulkan-only at render time).
     // Needs Mesh from init_objects, Material from init_materials, BufferGeometry

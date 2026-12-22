@@ -401,6 +401,12 @@ namespace threepp::editor {
         // exist while playing (FlockPlaySession), so this section is the
         // territory and the species knobs and nothing else.
         void drawFlockSection(Object3D& object);
+        // Shown for a group carrying PalletRackConfig. Edits write the config
+        // only; syncPalletRacks rebuilds the meshes from it.
+        void drawPalletRackSection(Object3D& object);
+        // Shown for a group carrying RockConfig. Edits write the config only;
+        // syncRocks makes the rock from it.
+        void drawRockSection(Object3D& object);
         // `owner` is the object the material hangs off; the slot is identified
         // by (owner uuid, label) whenever it has to outlive the frame.
         void drawTextureSlot(const Object3D& owner, Material& material, const char* label,
@@ -804,6 +810,14 @@ namespace threepp::editor {
         // above, everything a tree has to show IS the generated geometry.
         void syncTreeOverlays();
         void clearTreeOverlays();
+        // --- pallet racks (apps/editor/PalletRackOverlay.cpp) ----------------
+        // Rebuilds the meshes under each rack whose PalletRackConfig changed.
+        void syncPalletRacks();
+        void clearPalletRacks();
+        // --- rocks (apps/editor/RockOverlay.cpp) -----------------------------
+        // Makes each rock whose RockConfig changed anew, once no widget is held.
+        void syncRocks();
+        void clearRocks();
         // The corner-radius handle: a draggable ball on the selected corner's
         // arc midpoint. Interaction runs in the ImGui frame (it reads the same
         // mouse state picking does); placement rides syncConveyorOverlays.
@@ -1368,6 +1382,20 @@ namespace threepp::editor {
             std::string wantedTextureKey;
         };
         std::vector<TreeOverlay> treeOverlays_;
+
+        // The userData entry each rack's meshes were last built from.
+        struct PalletRackRecord {
+            Object3D* owner = nullptr;
+            std::string encoded;
+        };
+        std::vector<PalletRackRecord> palletRacks_;
+
+        // The userData entry each rock's meshes were last made from.
+        struct RockRecord {
+            Object3D* owner = nullptr;
+            std::string encoded;
+        };
+        std::vector<RockRecord> rocks_;
         std::shared_ptr<Group> conveyors_;
 
         // Particle-field previews, keyed by the AUTHORED NODE'S uuid rather

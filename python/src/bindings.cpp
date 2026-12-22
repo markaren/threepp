@@ -80,6 +80,7 @@ PYBIND11_MODULE(threepp, m) {
     tp::init_vegetation(m); // TreeGenerator, TreeTextures
     tp::init_fauna(m);      // Flock (needs Mesh from init_objects, Camera from init_cameras)
     tp::init_character(m);  // HumanoidModel, HumanoidAnimator, CharacterController (needs Group from init_objects)
+    tp::init_industrial(m); // PalletRack (needs Group from init_objects); before physx, which takes ColliderBox
     tp::init_cloth(m);      // Cloth + ClothMesh (needs BufferGeometry from init_geometries)
     tp::init_particles(m);  // ParticleField (needs Mesh, Material, BufferGeometry, Texture)
     tp::init_splats(m);     // SplatLoader + SplatCloud (needs Mesh from init_objects, Camera from init_cameras)

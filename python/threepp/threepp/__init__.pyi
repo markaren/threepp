@@ -11,7 +11,7 @@ from . import editor
 from . import imgui
 from . import plot
 from . import ui
-__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PMREMGenerator', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tuft', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_needle_frond_texture', 'make_sensor_mesh', 'make_tree', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'write_wav']
+__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'LOD', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tuft', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_bilberry', 'make_fern', 'make_flower_texture', 'make_flowers', 'make_foliage_texture', 'make_grass_tuft', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_undergrowth_material', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'write_wav']
 class AcousticMaterial:
     """
     Backscatter per unit area: Lambert mu cos^2 plus a Kirchhoff facet glint.
@@ -1806,6 +1806,23 @@ class ClothMesh:
         """
     @property
     def cloth(self) -> Cloth:
+        ...
+class ColliderBox:
+    """
+    A box that stands in for a part in collisions, in the frame of the object it belongs to.
+    """
+    center: Vector3
+    rotation: Quaternion
+    size: Vector3
+    def __init__(self, center: Vector3, size: Vector3, rotation: Quaternion = ..., density: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        ...
+    @property
+    def density(self) -> float:
+        """
+        kg/m3 of the box, for a body that moves.
+        """
+    @density.setter
+    def density(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
 class Color:
     __hash__: typing.ClassVar[None] = None
@@ -6103,7 +6120,7 @@ class ImguiContext:
     """
     def __init__(self, canvas: Canvas, renderer: typing.Any) -> None:
         """
-        Dear ImGui UI. Pass the renderer (GLRenderer or VulkanRenderer); create the context AFTER the renderer. The same call works on both backends. Raises a DeprecationWarning.
+        Dear ImGui UI. Pass the renderer (GLRenderer or VulkanRenderer); create the context AFTER the renderer. The same call works on both backends.
         """
     def render(self, draw: collections.abc.Callable[[], None]) -> None:
         """
@@ -6794,6 +6811,29 @@ class KeyframeTrack:
     @property
     def values(self) -> list[float]:
         ...
+class LOD(Object3D):
+    """
+    Shows one of its levels by the distance to the camera. The renderers choose it, unless auto_update is off.
+    """
+    auto_update: bool
+    def __init__(self) -> None:
+        ...
+    def add_level(self, object: typing.Any, distance: typing.SupportsFloat | typing.SupportsIndex = 0.0, hysteresis: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        """
+        Show `object` from `distance` on. hysteresis, a fraction of that distance, keeps the level until the camera is that much nearer than where it came in.
+        """
+    def update(self, camera: typing.Any) -> None:
+        """
+        Choose the level for this camera now.
+        """
+    @property
+    def current_level(self) -> int:
+        ...
+    @property
+    def distances(self) -> list[float]:
+        """
+        Where each level begins; children holds their objects.
+        """
 class Layers:
     def __init__(self) -> None:
         ...
@@ -7391,6 +7431,54 @@ class LineCurve3(Curve3):
         ...
 class LineSegments(Line):
     def __init__(self, geometry: BufferGeometry = None, material: typing.Any = None) -> None:
+        ...
+class LoadKind:
+    """
+    What stands on a pallet.
+    
+    Members:
+    
+      Empty
+    
+      Cartons
+    
+      Crates
+    
+      Sacks
+    
+      EmptyPallets
+    """
+    Cartons: typing.ClassVar[LoadKind]  # value = <LoadKind.Cartons: 1>
+    Crates: typing.ClassVar[LoadKind]  # value = <LoadKind.Crates: 2>
+    Empty: typing.ClassVar[LoadKind]  # value = <LoadKind.Empty: 0>
+    EmptyPallets: typing.ClassVar[LoadKind]  # value = <LoadKind.EmptyPallets: 4>
+    Sacks: typing.ClassVar[LoadKind]  # value = <LoadKind.Sacks: 3>
+    __members__: typing.ClassVar[dict[str, LoadKind]]  # value = {'Empty': <LoadKind.Empty: 0>, 'Cartons': <LoadKind.Cartons: 1>, 'Crates': <LoadKind.Crates: 2>, 'Sacks': <LoadKind.Sacks: 3>, 'EmptyPallets': <LoadKind.EmptyPallets: 4>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
         ...
 class LogLevel:
     """
@@ -9704,6 +9792,163 @@ class PMREMGenerator:
         """
         Render `scene` into a cube from `position` and return it as an equirectangular HalfFloat environment Texture, for scene.environment (or scene.background). `sigma` is a Gaussian blur in radians (0.04 suits RoomEnvironment); `size` is the cube face edge. The texture lives on the GPU of the renderer that made it and stays valid while referenced, independent of this generator.
         """
+class PalletRack(Group):
+    """
+    A run of selective pallet racking with loaded EUR pallets, along x with its aisle side towards +z. Its origin is on the floor, in the middle. Drawn instanced; the same params give the same rack.
+    """
+    @staticmethod
+    def pallets_per_bay(bay_width: typing.SupportsFloat | typing.SupportsIndex) -> int:
+        ...
+    def __init__(self, params: PalletRackParams = ...) -> None:
+        ...
+    def colliders(self) -> list[ColliderBox]:
+        """
+        ColliderBoxes for the steel: uprights, bracing, beams and guards.
+        """
+    @property
+    def height(self) -> float:
+        ...
+    @property
+    def length(self) -> float:
+        """
+        Over the uprights.
+        """
+    @property
+    def params(self) -> PalletRackParams:
+        """
+        A copy: a rack does not change.
+        """
+    @property
+    def places(self) -> list[PalletRackPlace]:
+        ...
+class PalletRackParams:
+    """
+    Lengths in metres.
+    """
+    beam_color: Color
+    guard_color: Color
+    upright_color: Color
+    def __init__(self) -> None:
+        ...
+    @property
+    def bay_width(self) -> float:
+        """
+        Clear width between uprights: 2.7 holds three pallets, 1.8 two.
+        """
+    @bay_width.setter
+    def bay_width(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def bays(self) -> int:
+        ...
+    @bays.setter
+    def bays(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def depth(self) -> float:
+        """
+        Over the uprights. The pallets reach 50 mm out on both sides of 1.1.
+        """
+    @depth.setter
+    def depth(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def fill(self) -> float:
+        """
+        Share of the places that hold a pallet.
+        """
+    @fill.setter
+    def fill(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def floor_pallets(self) -> bool:
+        """
+        Pallets under the first beam too.
+        """
+    @floor_pallets.setter
+    def floor_pallets(self, arg0: bool) -> None:
+        ...
+    @property
+    def guards(self) -> bool:
+        """
+        Column guards on the aisle side.
+        """
+    @guards.setter
+    def guards(self, arg0: bool) -> None:
+        ...
+    @property
+    def headroom(self) -> float:
+        """
+        Uprights above the last beam.
+        """
+    @headroom.setter
+    def headroom(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def level_height(self) -> float:
+        """
+        Floor to the top of the first beam, and from beam to beam.
+        """
+    @level_height.setter
+    def level_height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def levels(self) -> int:
+        """
+        Pairs of beams above each other.
+        """
+    @levels.setter
+    def levels(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def seed(self) -> int:
+        ...
+    @seed.setter
+    def seed(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+class PalletRackPlace:
+    """
+    A place for a pallet, in the rack's frame.
+    """
+    @property
+    def bay(self) -> int:
+        ...
+    @property
+    def colliders(self) -> list[ColliderBox]:
+        """
+        The pallet and its goods, in the frame of position and yaw.
+        """
+    @property
+    def column(self) -> int:
+        """
+        Along the bay, from -x.
+        """
+    @property
+    def level(self) -> int:
+        """
+        0 is the floor.
+        """
+    @property
+    def load(self) -> LoadKind:
+        ...
+    @property
+    def load_height(self) -> float:
+        """
+        Of the goods, without the pallet.
+        """
+    @property
+    def occupied(self) -> bool:
+        ...
+    @property
+    def position(self) -> Vector3:
+        """
+        Under the middle of the pallet.
+        """
+    @property
+    def yaw(self) -> float:
+        """
+        About y, of a pallet with its length along x.
+        """
 class ParticleField(Mesh):
     class BillboardRepr:
         enabled: bool
@@ -11852,6 +12097,10 @@ class PhysxWorld:
         """
         Add a dynamic body whose shape is inferred from the mesh's Box/Sphere/Capsule geometry; the mesh is bound so it follows the sim. `material` (from create_material) overrides the contact friction/restitution. Returns a RigidBody.
         """
+    def add_collider_boxes(self, object: typing.Any, boxes: collections.abc.Sequence[ColliderBox], dynamic: bool = False, material: typing.Any = None) -> RigidBody:
+        """
+        Add one body of ColliderBoxes that are in the object's frame, e.g. create_pallet() and pallet_colliders() of the same arguments. A dynamic one has the mass of the boxes' densities and moves the object. Returns a RigidBody.
+        """
     def add_dynamic_convex(self, mesh: Mesh, density: typing.SupportsFloat | typing.SupportsIndex = 1000.0) -> RigidBody:
         """
         Add a dynamic body as the convex hull of the mesh's vertices (arbitrary shapes).
@@ -11859,6 +12108,18 @@ class PhysxWorld:
     def add_instanced(self, mesh: InstancedMesh, density: typing.SupportsFloat | typing.SupportsIndex = 1000.0) -> list[RigidBody]:
         """
         Add one dynamic body per instance of an InstancedMesh. Returns a list of RigidBody.
+        """
+    def add_pallet_rack(self, rack: PalletRack, loose: bool = False, material: typing.Any = None) -> tuple[RigidBody, list[RigidBody | None]]:
+        """
+        Add a PalletRack where it stands. Returns (steel, pallets): one static body, and a body or None for each of rack.places. With loose, a pallet and its goods are one dynamic body that moves the rack's meshes, asleep until something touches it; without, it is static. Do not move the rack afterwards.
+        """
+    def add_rock(self, rock: Rock, object: typing.Any, dynamic: bool = False, material: typing.Any = None) -> RigidBody:
+        """
+        Add a body for a Rock where `object`, e.g. create_rock(rock), shows it. A static one has the rock's triangles. A dynamic one is its convex hull with the mass of its stone, and moves the object. A rock reaches below its origin: lift one that is to lie on the ground by -rock.min.y.
+        """
+    def add_rocks(self, rock: Rock, mesh: InstancedMesh, dynamic: bool = False, material: typing.Any = None) -> list[RigidBody | None]:
+        """
+        add_rock for every instance of an InstancedMesh that draws one of the rock's levels, as a list. An instance scaled to nothing has None, and cannot be dynamic.
         """
     def add_soft_body(self, mesh: Mesh, material: typing.Any = None, voxel_resolution: typing.SupportsInt | typing.SupportsIndex = 10, solver_iterations: typing.SupportsInt | typing.SupportsIndex = 20, self_collision: bool = False, cache_key: str = '', mass: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> SoftBody:
         """
@@ -13096,6 +13357,198 @@ class Robot(Object3D):
         """
     @property
     def num_dof(self) -> int:
+        ...
+class Rock:
+    """
+    The meshes and the material of one generated rock. Its origin is on the ground in the middle of its footprint, and what is below y = 0 is the part in the soil.
+    """
+    @property
+    def density(self) -> float:
+        """
+        Of its stone (kg/m3).
+        """
+    @property
+    def levels(self) -> list[BufferGeometry]:
+        """
+        Geometries from the finest, each with a quarter of the triangles of the one before.
+        """
+    @property
+    def material(self) -> typing.Any:
+        ...
+    @property
+    def max(self) -> Vector3:
+        """
+        Corner of the bounds.
+        """
+    @property
+    def min(self) -> Vector3:
+        """
+        Corner of the bounds.
+        """
+class RockLook:
+    """
+    What has happened to a rock since it broke loose; see RockParams.dress.
+    
+    Members:
+    
+      Broken : Sharp edges, clean stone.
+    
+      Weathered : A worn, grey-brown skin with rust and runs of water.
+    
+      Textured : Eaten coarse: pits, crests and beds that stand proud.
+    
+      Lichened : Crusted over.
+    
+      Mossy : Under a cover of moss.
+    """
+    Broken: typing.ClassVar[RockLook]  # value = <RockLook.Broken: 0>
+    Lichened: typing.ClassVar[RockLook]  # value = <RockLook.Lichened: 3>
+    Mossy: typing.ClassVar[RockLook]  # value = <RockLook.Mossy: 4>
+    Textured: typing.ClassVar[RockLook]  # value = <RockLook.Textured: 2>
+    Weathered: typing.ClassVar[RockLook]  # value = <RockLook.Weathered: 1>
+    __members__: typing.ClassVar[dict[str, RockLook]]  # value = {'Broken': <RockLook.Broken: 0>, 'Weathered': <RockLook.Weathered: 1>, 'Textured': <RockLook.Textured: 2>, 'Lichened': <RockLook.Lichened: 3>, 'Mossy': <RockLook.Mossy: 4>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
+class RockParams:
+    shape: RockShape
+    stone: Stone
+    def __init__(self) -> None:
+        ...
+    def dress(self, look: RockLook) -> RockParams:
+        """
+        Set wear, weathering, coarseness, moss and lichen for a look. Returns self.
+        """
+    @property
+    def coarseness(self) -> float:
+        """
+        0 smooth, 1 pitted and ridged all over.
+        """
+    @coarseness.setter
+    def coarseness(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def lichen(self) -> float:
+        """
+        0 none, 1 crusted over.
+        """
+    @lichen.setter
+    def lichen(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def moss(self) -> float:
+        """
+        0 none, 1 all but the steepest sides.
+        """
+    @moss.setter
+    def moss(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def seed(self) -> int:
+        ...
+    @seed.setter
+    def seed(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def size(self) -> float:
+        """
+        Its longest side on the ground (m).
+        """
+    @size.setter
+    def size(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def texture_size(self) -> int:
+        """
+        Texels a side.
+        """
+    @texture_size.setter
+    def texture_size(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def wear(self) -> float:
+        """
+        0 sharp, 1 worn round.
+        """
+    @wear.setter
+    def wear(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def weathering(self) -> float:
+        """
+        Of its colour: 0 the clean stone, 1 an old skin.
+        """
+    @weathering.setter
+    def weathering(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+class RockShape:
+    """
+    Members:
+    
+      Boulder : Carried and rounded by ice.
+    
+      Block : Broken along its joints, as under a cliff.
+    
+      Slab : Split along its bedding: wide and flat.
+    
+      Cobble : Worn smooth by water.
+    
+      Outcrop : Bedrock coming out of the ground.
+    """
+    Block: typing.ClassVar[RockShape]  # value = <RockShape.Block: 1>
+    Boulder: typing.ClassVar[RockShape]  # value = <RockShape.Boulder: 0>
+    Cobble: typing.ClassVar[RockShape]  # value = <RockShape.Cobble: 3>
+    Outcrop: typing.ClassVar[RockShape]  # value = <RockShape.Outcrop: 4>
+    Slab: typing.ClassVar[RockShape]  # value = <RockShape.Slab: 2>
+    __members__: typing.ClassVar[dict[str, RockShape]]  # value = {'Boulder': <RockShape.Boulder: 0>, 'Block': <RockShape.Block: 1>, 'Slab': <RockShape.Slab: 2>, 'Cobble': <RockShape.Cobble: 3>, 'Outcrop': <RockShape.Outcrop: 4>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
         ...
 class RoomEnvironment(Scene):
     """
@@ -14732,6 +15185,49 @@ class StencilOp:
     Replace: typing.ClassVar[StencilOp]  # value = <StencilOp.Replace: 7681>
     Zero: typing.ClassVar[StencilOp]  # value = <StencilOp.Zero: 0>
     __members__: typing.ClassVar[dict[str, StencilOp]]  # value = {'Zero': <StencilOp.Zero: 0>, 'Keep': <StencilOp.Keep: 7680>, 'Replace': <StencilOp.Replace: 7681>, 'Increment': <StencilOp.Increment: 7682>, 'Decrement': <StencilOp.Decrement: 7683>, 'IncrementWrap': <StencilOp.IncrementWrap: 34055>, 'DecrementWrap': <StencilOp.DecrementWrap: 34056>, 'Invert': <StencilOp.Invert: 5386>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
+class Stone:
+    """
+    Members:
+    
+      Gneiss
+    
+      Granite
+    
+      Basalt
+    
+      Sandstone
+    """
+    Basalt: typing.ClassVar[Stone]  # value = <Stone.Basalt: 2>
+    Gneiss: typing.ClassVar[Stone]  # value = <Stone.Gneiss: 0>
+    Granite: typing.ClassVar[Stone]  # value = <Stone.Granite: 1>
+    Sandstone: typing.ClassVar[Stone]  # value = <Stone.Sandstone: 3>
+    __members__: typing.ClassVar[dict[str, Stone]]  # value = {'Gneiss': <Stone.Gneiss: 0>, 'Granite': <Stone.Granite: 1>, 'Basalt': <Stone.Basalt: 2>, 'Sandstone': <Stone.Sandstone: 3>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -18069,6 +18565,18 @@ def capture_log(enabled: bool = True, echo: bool = False) -> None:
     """
 def clamp(value: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex, high: typing.SupportsFloat | typing.SupportsIndex) -> float:
     ...
+def create_pallet(kind: LoadKind = LoadKind.Cartons, max_height: typing.SupportsFloat | typing.SupportsIndex = 1.2000000476837158, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> Group:
+    """
+    A pallet with its goods, a Group of the meshes 'pallet' and 'load'. max_height is that of the goods.
+    """
+@typing.overload
+def create_rock(rock: Rock) -> LOD:
+    """
+    The levels of a Rock under a LOD node, casting and receiving shadows.
+    """
+@typing.overload
+def create_rock(params: RockParams = ...) -> LOD:
+    ...
 def damp(x: typing.SupportsFloat | typing.SupportsIndex, y: typing.SupportsFloat | typing.SupportsIndex, lambda_: typing.SupportsFloat | typing.SupportsIndex, dt: typing.SupportsFloat | typing.SupportsIndex) -> float:
     ...
 def data_texture(data: typing.Any, srgb: bool = True) -> Texture:
@@ -18113,21 +18621,51 @@ def make_bark_textures(size: typing.SupportsInt | typing.SupportsIndex = 256, se
     """
     Returns (albedo, normal) tiling bark Textures. `style` selects furrowed (oak), plated (conifer) or papery-with-lenticels (birch).
     """
+def make_bilberry(seed: typing.SupportsInt | typing.SupportsIndex) -> BufferGeometry:
+    """
+    A bilberry bush.
+    """
+def make_fern(seed: typing.SupportsInt | typing.SupportsIndex) -> BufferGeometry:
+    ...
 def make_flower_texture(size: typing.SupportsInt | typing.SupportsIndex = 128, seed: typing.SupportsInt | typing.SupportsIndex = 1337) -> Texture:
     """
     RGBA wildflower alpha-cutout Texture. seed % 5 selects petal colour.
+    """
+def make_flowers(seed: typing.SupportsInt | typing.SupportsIndex, petal: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"]) -> BufferGeometry:
+    """
+    A few flowers on their stalks. petal is their (r, g, b), linear.
     """
 def make_foliage_texture(params: TreeParams, size: typing.SupportsInt | typing.SupportsIndex = 256) -> Texture:
     """
     The leaf map that matches params.leaf_style, shape, colour and atlas cells. Use it with mat.alpha_test = foliage_alpha_test(params). None for LeafStyle.Needle, whose needles are geometry with their colour in the vertices.
     """
+def make_grass_tuft(seed: typing.SupportsInt | typing.SupportsIndex, dry: bool = False) -> BufferGeometry:
+    """
+    A tuft of grass, its foot at the origin. Like the other plants of the forest floor it is a few hundred triangles with the colours in the vertices: make a few and instance them with make_undergrowth_material().
+    """
 def make_leaf_texture(size: typing.SupportsInt | typing.SupportsIndex = 256, seed: typing.SupportsInt | typing.SupportsIndex = 1337, base_color: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [0.25999999046325684, 0.44999998807907104, 0.14000000059604645], shape: LeafShape = LeafShape.Ovate, leaflets_per_twig: typing.SupportsInt | typing.SupportsIndex = 8, variants: typing.SupportsInt | typing.SupportsIndex = 2) -> Texture:
     """
     RGBA leaf-sprig alpha-cutout DataTexture: a branchlet of small leaflets with the given blade outline. `variants` is the atlas grid side and must match TreeParams.leaf_atlas_cells. Use mat.alpha_test = 0.4.
     """
+def make_load_geometry(kind: LoadKind, max_height: typing.SupportsFloat | typing.SupportsIndex = 1.2000000476837158, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> BufferGeometry:
+    """
+    The goods alone, standing on y = 0. None for LoadKind.Empty, and when nothing of the kind is low enough.
+    """
+def make_load_material(kind: LoadKind) -> typing.Any:
+    ...
 def make_needle_frond_texture(size: typing.SupportsInt | typing.SupportsIndex = 256, seed: typing.SupportsInt | typing.SupportsIndex = 1337, base_color: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [0.10999999940395355, 0.28999999165534973, 0.10000000149011612], variants: typing.SupportsInt | typing.SupportsIndex = 2) -> Texture:
     """
     RGBA conifer needle-frond alpha-cutout DataTexture. Pair with LeafStyle.Frond + BranchingMode.Whorl. `variants` is the atlas grid side and must match TreeParams.leaf_atlas_cells. Use mat.alpha_test = 0.5.
+    """
+def make_pallet_geometry(seed: typing.SupportsInt | typing.SupportsIndex = 0) -> BufferGeometry:
+    """
+    An EUR pallet, 1.2 m along x and 0.8 m along z, standing on y = 0. The colours are in the vertices.
+    """
+def make_pallet_material() -> typing.Any:
+    ...
+def make_rock(params: RockParams = ...) -> Rock:
+    """
+    Generate a rock. The same params give the same one. For a field of rocks, make a few and instance their levels.
     """
 def make_sensor_mesh(surface: SurfaceMesh) -> Mesh:
     """
@@ -18140,6 +18678,10 @@ def make_sensor_mesh(surface: SurfaceMesh) -> Mesh:
 def make_tree(params: TreeParams, skin_folder: str = '', skin_name: str = '') -> list:
     """
     One tree at four levels of detail, nearest first: the full mesh, a reduced one, a baked impostor of a few hundred triangles and a coarser one of about a hundred. Each is a dict with trunk, trunk_material, foliage, foliage_material, distance (metres from which to draw it) and triangles. skin_folder and skin_name take the textures from <folder>/<name>_bark.png, _bark_n.png, _leaf.png and _leaf_n.png; without them they are drawn in code.
+    """
+def make_undergrowth_material() -> typing.Any:
+    """
+    What make_grass_tuft() and the other plants are drawn with.
     """
 def map_linear(x: typing.SupportsFloat | typing.SupportsIndex, a1: typing.SupportsFloat | typing.SupportsIndex, a2: typing.SupportsFloat | typing.SupportsIndex, b1: typing.SupportsFloat | typing.SupportsIndex, b2: typing.SupportsFloat | typing.SupportsIndex) -> float:
     ...
@@ -18154,6 +18696,10 @@ def merge_vertices(geometry: BufferGeometry, tolerance: typing.SupportsFloat | t
 def nrl_sea_clutter_db(grazing_deg: typing.SupportsFloat | typing.SupportsIndex, frequency_ghz: typing.SupportsFloat | typing.SupportsIndex, sea_state: typing.SupportsFloat | typing.SupportsIndex, polarization: RadarPolarization = RadarPolarization.HH) -> float:
     """
     NRL sea clutter reflectivity sigma0 (dB m^2/m^2), Gregers-Hansen & Mital 2012.
+    """
+def pallet_colliders(kind: LoadKind = LoadKind.Empty, max_height: typing.SupportsFloat | typing.SupportsIndex = 1.2000000476837158, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> list[ColliderBox]:
+    """
+    The ColliderBoxes of create_pallet() with the same arguments. Forks go in from all four sides. PhysxWorld.add_collider_boxes makes a body of them.
     """
 def rad_to_deg(radians: typing.SupportsFloat | typing.SupportsIndex) -> float:
     ...
@@ -18291,6 +18837,9 @@ NONE: AudioDistanceModel  # value = <AudioDistanceModel.NONE: 0>
 Needle: LeafStyle  # value = <LeafStyle.Needle: 7>
 Ovate: LeafShape  # value = <LeafShape.Ovate: 0>
 Ovoid: CrownShape  # value = <CrownShape.Ovoid: 5>
+PALLET_HEIGHT: float = 0.14399999380111694
+PALLET_LENGTH: float = 1.2000000476837158
+PALLET_WIDTH: float = 0.800000011920929
 Papery: BarkStyle  # value = <BarkStyle.Papery: 2>
 Perched: BirdState  # value = <BirdState.Perched: 3>
 Plated: BarkStyle  # value = <BarkStyle.Plated: 1>
