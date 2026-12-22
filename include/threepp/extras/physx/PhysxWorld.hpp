@@ -1229,8 +1229,9 @@ namespace threepp {
                     associations_.end());
         }
 
-        // Each instance i mirrors the pose of actors[i]. Per-instance scale is preserved
-        // by decomposing the existing matrix; rotation/translation come from the actor.
+        // Each instance i mirrors the pose of actors[i], wherever the mesh itself stands.
+        // Per-instance scale is preserved by decomposing the existing matrix;
+        // rotation/translation come from the actor.
         void bind(InstancedMesh& mesh, std::vector<::physx::PxRigidActor*> actors) {
             instBindings_.push_back({&mesh, std::move(actors)});
         }
@@ -1760,8 +1761,10 @@ namespace threepp {
             Matrix4 m;
             Vector3 pos, scale;
             Quaternion rot;
+            mesh.updateWorldMatrix(true, false);
             for (size_t i = 0; i < mesh.count(); ++i) {
                 mesh.getMatrixAt(i, m);
+                m.premultiply(*mesh.matrixWorld);
                 m.decompose(pos, rot, scale);
                 // Per-instance shape: the mirror preserves per-instance scale
                 // (see bind), so the collider must carry it too.
@@ -1987,15 +1990,26 @@ namespace threepp {
             }
             for (auto& b : instBindings_) {
                 Matrix4 m;
-                Vector3 pos, scale;
+                Vector3 pos, scale, unusedScale;
                 Quaternion rot;
+                // The poses are the world's, the instance matrices the mesh's.
+                b.mesh->updateWorldMatrix(true, false);
+                const bool placed = b.mesh->matrixWorld->elements != Matrix4().elements;
+                Matrix4 toMesh;
+                if (placed) toMesh.copy(*b.mesh->matrixWorld).invert();
                 for (size_t i = 0; i < b.actors.size(); ++i) {
                     if (!b.actors[i]) continue;// removeActor() nulled this slot
                     b.mesh->getMatrixAt(i, m);
                     m.decompose(pos, rot, scale);
                     const auto cur = b.actors[i]->getGlobalPose();
                     const auto t = b.hasPrev ? lerpPxTransform(b.prevPoses[i], cur, alpha) : cur;
-                    m.compose(fromPxVec3(t.p), fromPxQuat(t.q), scale);
+                    pos = fromPxVec3(t.p);
+                    rot = fromPxQuat(t.q);
+                    if (placed) {
+                        m.compose(pos, rot, Vector3(1.f, 1.f, 1.f)).premultiply(toMesh);
+                        m.decompose(pos, rot, unusedScale);
+                    }
+                    m.compose(pos, rot, scale);
                     b.mesh->setMatrixAt(i, m);
                 }
                 b.mesh->instanceMatrix()->needsUpdate();
