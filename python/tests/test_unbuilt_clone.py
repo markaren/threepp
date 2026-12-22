@@ -73,7 +73,8 @@ def test_an_unbuilt_clone_alone_says_what_is_missing(fresh, tmp_path):
     p = run("import threepp", fresh, clone(tmp_path))    # (two of them must not hand the import to each other)
     assert p.returncode != 0
     assert "ImportError" in p.stderr and "pip install threepp" in p.stderr and "threepp_py" in p.stderr, p.stderr
-    p = run("sys.path[1:1] = [None, 3, b'x']\nimport threepp", fresh)
+    # (os first, as in any Python started without -S: 3.10 imports it to look at a bytes entry, and never gets there)
+    p = run("import os; sys.path[1:1] = [None, 3, b'x']\nimport threepp", fresh)
     assert "ImportError" in p.stderr, "a sys.path entry that is not a string hides the message: " + p.stderr
 
 

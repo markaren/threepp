@@ -319,11 +319,12 @@ TEMPLATE_TEST_CASE("Guarding configs: a saved one loads with its meshes", "", Sa
     });
     REQUIRE(found);
     CHECK(TestType::read(*found) == config);
-    REQUIRE(TestType::derivedGroup(*found));
-    CHECK(names(*TestType::derivedGroup(*found)) == names(*TestType::derivedGroup(*owner)));
+    Object3D* group = TestType::derivedGroup(*found);
+    REQUIRE(group);
+    CHECK(names(*group) == names(*TestType::derivedGroup(*owner)));
 
     std::size_t nets = 0;
-    TestType::derivedGroup(*found)->children.front()->parent->traverseType<LOD>([&](LOD& lod) {
+    group->traverseType<LOD>([&](LOD& lod) {
         ++nets;
         CHECK(lod.getLevels().size() == 2);
     });

@@ -235,7 +235,10 @@ void FactoryHallConfig::syncLight(Object3D& hall) const {
     if (!group) return;
     const auto p = params();
     for (auto* child : std::vector(group->children)) {
-        if (child->name == kLightsName) child->removeFromParent();
+        if (child->name == kLightsName) {
+            child->removeFromParent();// frees it
+            continue;
+        }
         const bool lamps = child->name == "lamps";
         auto* mesh = lamps || child->name == "rooflights" ? child->as<Mesh>() : nullptr;
         const auto material = mesh ? std::dynamic_pointer_cast<MeshStandardMaterial>(mesh->material()) : nullptr;
