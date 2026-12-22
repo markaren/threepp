@@ -28,9 +28,6 @@ def _renderer():
     r.fsr = False
     r.auto_exposure = False
     r.gbuffer_msaa = 2
-    # One frame per render(): the rolling shutter reads the motion of the
-    # frame it forms, and repeated frames of a still scene carry none.
-    r.set_flush_frames(1)
     return canvas, r
 
 

@@ -505,15 +505,13 @@ DIFF_THRESHOLD = cli_arg("--diff-threshold", 9.0, float)
 # Render is ~65% of the loop, so this is the lever that matters. The worry was
 # that it would cost accuracy -- the detector samples the post-TAA frame, so a
 # lower scale softens the edges it fires on -- but measured across 0.5..1.0 the
-# bearing stays at 2.4-2.6 px and every scale still catches. Interleaved A/B
-# (the run-to-run spread is ~15%, so singles are not worth quoting): 25.8 ms at
-# 1.0 against 18.7 ms at 0.6.
+# bearing stays at 2.4-2.6 px and every scale still catches.
 RENDER_SCALE = cli_arg("--render-scale", 1.0 if FILM else 0.8, float)
 PROFILE = "--profile" in sys.argv
 # The GI machinery is built for many-light and emissive-geometry scenes. This
 # one has two lights and no emitters, so it was paying for convergence it does
-# not need: measured, probe GI + deferred AO + ReSTIR DI cost 1.6 ms/tick of an
-# 11.2 ms render here and change the look of a matte floor and four white arms
+# not need: measured, probe GI + deferred AO + ReSTIR DI cost about a seventh of
+# the render here and change the look of a matte floor and four white arms
 # very little. So they are OFF by default and opt-back-in per feature; the film
 # pass keeps them, because there the look is the point.
 GI = "--gi" in sys.argv or FILM
@@ -1559,13 +1557,7 @@ if not tp.HAS_VULKAN:
 
 canvas = tp.Canvas("threepp - cloth catch", width=VIEW_W, height=VIEW_H,
                    headless=HEADLESS, vsync=False)
-# Outside the window loop, render() drives `flush_frames` full GPU frames per
-# call. Three of them exist to make a readback off the MAILBOX SWAPCHAIN
-# deterministic -- and --tune never touches the swapchain: the sensors are
-# secondary views read from their own images. So the perception run pays for one
-# frame instead of three, which is worth 7.5 ms/tick of a 15.9 ms tick. The clip
-# path does read the swapchain and keeps all three.
-renderer = tp.VulkanRenderer(canvas, 1 if TUNE else 3)
+renderer = tp.VulkanRenderer(canvas)
 
 scene = tp.Scene()
 # Dusk, not void. The range is lit by a low warm sun and four lamp poles, and a

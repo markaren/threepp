@@ -513,7 +513,7 @@ class Show:
         self.canvas = tp.Canvas("threepp - trajectoid", width=width, height=height,
                                 antialiasing=0 if self.vulkan else 8, vsync=not headless, headless=headless)
         if self.vulkan:
-            self.renderer = tp.VulkanRenderer(self.canvas, flush_frames=1 if headless else 3)
+            self.renderer = tp.VulkanRenderer(self.canvas)
             self.renderer.sun_angular_radius = 1.6
             self.renderer.bloom_intensity = 0.2
             self.renderer.bloom_threshold = 1.3

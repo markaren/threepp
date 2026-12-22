@@ -170,7 +170,6 @@ def main():
 
     wind = tp.Vector2(1.0, 0.35)                    # the way it blows, over the ground (x, z)
     if args.shot:
-        renderer.set_flush_frames(1)
         for i in range(48):
             scene.wind = tp.SceneWind(wind, 1.0, 3.0 + i / 60.0)
             cover.update(camera)

@@ -870,7 +870,7 @@ def main():
     ap.add_argument("--variant", help="core, extended, or glb (classroom2); default extended")
     ap.add_argument("--release", default="latest", help="release tag, e.g. v1.1.0 (default: latest)")
     ap.add_argument("--shot", metavar="PNG", help="render one headless frame of `scene` and exit")
-    ap.add_argument("--frames", type=int, default=48, help="frames rendered before --shot saves (default 48)")
+    ap.add_argument("--frames", type=int, default=144, help="frames rendered before --shot saves (default 144)")
     ap.add_argument("--gl", action="store_true", help="use the GLRenderer even when Vulkan is available")
     args = ap.parse_args()
 

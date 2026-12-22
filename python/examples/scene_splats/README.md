@@ -27,8 +27,8 @@ py -3.14 python/examples/scene_splats/compare.py
 
 - **Hold each pose.** TAA, the SVGF denoiser and probe GI are temporal, so the first
   frames after a camera jump are not the picture yet. `make_dataset.py --convergence`
-  measures it on this scene: after 24 frames 7.5 % of pixels are still more than two
-  8-bit levels off the settled frame, after 48 frames 0.7 %. The default is 48.
+  measures it on this scene: after 72 frames 7.5 % of pixels are still more than two
+  8-bit levels off the settled frame, after 144 frames 0.7 %. The default is 144.
 - **No upscaler, no auto exposure, a pinned clock** (`common.setup_renderer`): every
   view is the same picture each run, and every view has the same exposure.
 - **A background colour nothing in the scene has**, so the trainer cannot explain a

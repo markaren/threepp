@@ -32,7 +32,7 @@ from common import tp
 ap = argparse.ArgumentParser()
 ap.add_argument("--data", default=common.DEFAULT_OUT)
 ap.add_argument("--splats", default=None, help="default <data>/splats_7000/splats.ply")
-ap.add_argument("--frames", type=int, default=48, help="frames each pose is held, as in the dataset")
+ap.add_argument("--frames", type=int, default=144, help="frames each pose is held, as in the dataset")
 ap.add_argument("--voxel", type=float, default=0.02, help="bake voxel size, metres")
 ap.add_argument("--bake-every", type=int, default=4, help="bake from every Nth training camera")
 args = ap.parse_args()

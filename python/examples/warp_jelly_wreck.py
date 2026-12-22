@@ -23,7 +23,8 @@ and refracts the blocks behind it.
 
 The film is a 3x3 sensor mosaic by default: the RGB view in the top-left 2x2,
 and depth, instance ids, optical flow, event camera and lidar tiles, all from
-the same simulated instant. --size is the mosaic size; the RGB view renders
+the same simulated instant but the event tile, which is two film frames late.
+--size is the mosaic size; the RGB view renders
 at 2/3 of it and the depth and id tiles are that same render's AOVs.
 """
 import colorsys
@@ -1002,8 +1003,8 @@ def overlay(rgb, spd):
 # (right column), optical flow, event camera, lidar (bottom row). Depth and
 # ids are AOVs of the RGB render itself (read_aovs_typed: one render),
 # coloured at render resolution and box-filtered 2:1. Flow is computed from
-# the sim state and the depth: render() drives 3 GPU frames of the same state
-# (flush_frames), so the renderer's own motion AOV reads ~0.
+# the sim state and the depth, not read from the motion AOV: the tile shows the
+# bodies at 1x film speed, and the AOV holds body and camera motion together.
 
 DEPTH_RANGE = (0.5, 14.0)                    # m, near = bright
 FLOW_FULL = 28.0                             # px per 1/60 s (at 1280 wide) that saturates
@@ -1261,7 +1262,7 @@ enc = Encoder(mp4, W, H, 60, crf=16, preset="slow", faststart=True,
 master = (Encoder(os.path.join(OUT_DIR, f"{TAG}_master.mkv"), W, H, 60, crf=0, preset="veryfast",
                   pix_fmt="yuv444p") if "--master" in sys.argv else None)
 if SENSORS:
-    ev_panel = Panel("event camera", EventPanel, renderer, TW, TH)
+    ev_panel = Panel("event camera", EventPanel, renderer, TW, TH, 0.16, 0.51)
     lidar_panel = Panel("lidar", LidarPanel, renderer, scene, TW, TH)
     # meshes the panels added (the lidar post): one muted id, clear of the blocks
     known = {m_.id for m_, _, _ in groups} | {m_.id for m_ in set_meshes} | {ball_mesh.id, chain.id}

@@ -262,13 +262,54 @@ def test_readback_inside_the_frame_returns_that_frame(vk_canvas, vk_renderer):
     assert _dominant(got["hud"][5, 5]) == "g", f"scene beside the HUD: {got['hud'][5, 5]}"
 
 
+def test_one_call_draws_one_frame(vk_renderer):
+    """render() and the reads that render draw one frame each, outside the canvas
+    loop too: the box's step between two calls is the motion of the second, and a
+    path trace gains one frame's samples a call."""
+    scene, cam = make_scene()
+    box = scene.children[0]
+    r = vk_renderer
+    for _ in range(3):
+        r.render(scene, cam)
+    assert np.abs(r.last_motion()).max() < 0.01        # nothing moves
+
+    def stepped(call):
+        box.position.x += 0.1
+        call()
+        return float(np.abs(r.last_motion()).max())
+
+    calls = {
+        "render": lambda: r.render(scene, cam),
+        "read_depth": lambda: r.read_depth(scene, cam),
+        "read_normals_float": lambda: r.read_normals_float(scene, cam),
+        "read_instance_ids": lambda: r.read_instance_ids(scene, cam),
+        "read_class_ids": lambda: r.read_class_ids(scene, cam),
+        "read_motion": lambda: r.read_motion(scene, cam),
+        "read_aovs_typed": lambda: r.read_aovs_typed(scene, cam, ["rgb", "motion"]),
+        "render_aov": lambda: r.render_aov(scene, cam, "rgb"),
+    }
+    for name, call in calls.items():
+        assert stepped(call) > 3.0, f"{name}() drew the moved box more than once"
+    r.render(scene, cam)
+    assert np.abs(r.last_motion()).max() < 0.01        # drawn again where it stood
+
+    if r.ray_tracing:
+        r.path_trace_begin(samples_per_frame=2)
+        try:
+            for i in range(1, 4):
+                r.render(scene, cam)
+                assert r.path_trace_samples == 2 * i
+        finally:
+            r.path_trace_stop()
+
+
 def test_deferred_read_pixels_gives_the_same_frames_one_call_late():
     """read_pixels(deferred=True) returns the frame the call before queued, without waiting for
     the one just rendered. The frames are the ones read_pixels() gives, bit for bit: a new
     renderer each time, a box that turns and the clock set, so every frame is its own."""
     def frames(read):
         canvas = tp.Canvas("vk-deferred", width=W, height=H, headless=True, vsync=False)
-        r = tp.VulkanRenderer(canvas, flush_frames=1)
+        r = tp.VulkanRenderer(canvas)
         scene, cam = make_scene()
         box = scene.children[0]
         out = []
@@ -508,7 +549,7 @@ def test_a_sea_is_not_shaded_by_the_one_before_it(vk_renderer):
         cam = tp.PerspectiveCamera(50, W / H, 0.1, 1000)
         cam.position.set(0, 28, 1)
         cam.look_at(0, 0, 0)
-        for i in range(20):
+        for i in range(60):
             vk_renderer.sim_time = 30.0 + i / 60
             vk_renderer.render(scene, cam)
         return vk_renderer.read_pixels()[..., :3].astype(np.float64).mean(axis=2), ocean
@@ -603,10 +644,9 @@ def test_sample_height_mirror_is_pacing_independent():
     mirror must sit a FIXED number of frames behind the render, not "whatever the
     GPU had finished copying when the host looked": the same pinned sim_time
     sequence, sampled after every frame, gives the same heights flat out and with
-    wall time between frames. Runs one renderer frame per render() with presents
-    suppressed (the film/bench mode), where the frames in flight really overlap;
-    with the binding's default 3 flush frames per render(), or a presenting hidden
-    window, the pipeline drains every call and the race cannot show. Before the
+    wall time between frames. Runs with presents suppressed (the film/bench mode),
+    where the frames in flight really overlap; with a presenting hidden window the
+    pipeline drains every call and the race cannot show. Before the
     per-frame-in-flight readback ring (2026-08) this differed in ~95% of frames
     at this sea (max ~3 cm; torn mixes of two frames' fields). It then still
     differed in 1-2 frames of 40 (a few mm, run to run, fast-vs-fast too) from
@@ -619,7 +659,7 @@ def test_sample_height_mirror_is_pacing_independent():
     os.environ["THREEPP_VULKAN_SUPPRESS_PRESENT"] = "1"  # read once, at context creation
     try:
         canvas = tp.Canvas("vk-test-height-mirror", width=W, height=H, headless=True, vsync=False)
-        renderer = tp.VulkanRenderer(canvas, flush_frames=1)
+        renderer = tp.VulkanRenderer(canvas)
     finally:
         if prev is None:
             del os.environ["THREEPP_VULKAN_SUPPRESS_PRESENT"]
@@ -666,7 +706,7 @@ def test_instance_colours_set_in_bulk_reach_the_gpu(vk_renderer):
     # The renderer's own TAA for this test: nothing moves when the tones are
     # swapped, so an upscaler has no motion to tell it its history is stale,
     # and DLSS (the default where the GPU has it) still carries up to 28/255
-    # of the swapped tones 24 frames on. This test is about the upload.
+    # of the swapped tones 72 frames on. This test is about the upload.
     upscalers = {k: getattr(vk_renderer, k) for k in ("dlss_ray_reconstruction", "dlss", "fsr")}
     for k in upscalers:
         setattr(vk_renderer, k, False)
@@ -777,7 +817,7 @@ def test_imgui_over_vulkan():
         tp.imgui.slider_float("v", 0.5, 0.0, 1.0)
         tp.imgui.end()
 
-    for _ in range(3):  # flush MAILBOX
+    for _ in range(2):  # ImGui lays a new window out in one frame and shows it in the next
         canvas.animate_once(lambda: (renderer.render(scene, cam), ui.render(draw)))
     img = renderer.read_pixels()
     panel = img[8:128, 8:188]
@@ -1515,7 +1555,7 @@ def _probe_cascades_follow_the_camera(r):
     assert max(fit["spacing"]) > 10.0, f"without cascades a 2 km ground is one scene-fit grid; spacing {fit['spacing']}"
     r.probe_cascades = 3
     assert r.probe_cascades == 3
-    for _ in range(40):  # five full sweeps of the finest window
+    for _ in range(120):  # the grid's warm-up (ProbeGI::kWarmupFrames)
         r.render(scene, camera)
     g0 = r.probe_grid()
     assert g0 is not None
@@ -1523,7 +1563,7 @@ def _probe_cascades_follow_the_camera(r):
     assert np.allclose(sp, 1.0), f"a 2 km ground is far beyond the scene fit; finest cascade spacing {sp}"
     origin0, sh0 = np.array(g0["origin"]), np.array(g0["sh"])
     hist0 = sh0[:, 1, 3]
-    assert (hist0 > 0).all(), "every slot of the finest window updated at least once in 40 frames"
+    assert (hist0 > 0).all(), "every slot of the finest window updated at least once in 120 frames"
 
     # A step inside the middle cell does not move the window.
     camera.position.x += 0.3
@@ -1576,7 +1616,7 @@ def _shadow_scene():
     return scene, cam, box
 
 
-def _settled_rgb(renderer, scene, cam, frames=10):
+def _settled_rgb(renderer, scene, cam, frames=30):
     img = None
     for _ in range(frames):
         img = renderer.render_aov(scene, cam, "rgb")

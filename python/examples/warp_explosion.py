@@ -190,7 +190,7 @@ first cut of this had three pristine drums).
     python warp_explosion.py --no-puff                  # no impact dust
     python warp_explosion.py --no-drums                 # no shells at all
     python warp_explosion.py --no-gas                   # phase 1 only
-    python warp_explosion.py --no-ao                    # RT AO/GI off (~6.5 ms/frame back)
+    python warp_explosion.py --no-ao                    # RT AO/GI off (the largest render knob)
     python warp_explosion.py --msaa 1                   # the other render knob
 
 Vulkan only: the fireball renders with tp.ParticleField, which draws nothing on
@@ -1105,9 +1105,8 @@ FSTOP = cli_arg("--fstop", 2.4, float)
 if DOF:
     renderer.set_camera_exposure(FSTOP, 1.0 / 125.0, 100.0)   # f-number: the CoC
     renderer.depth_of_field = True
-# The two knobs that actually move the frame time here (measured, --bench):
-# ray-traced AO/GI ~6.5 ms and the fog march ~2.5 ms at 1280x720. The body
-# count is not the lever -- PhysX is under 2 ms of a 22 ms frame.
+# The two knobs that actually move the frame time here (--bench): ray-traced
+# AO/GI first, the fog march second. The body count is not the lever.
 NO_AO = "--no-ao" in sys.argv
 NO_FOG = "--no-fog" in sys.argv
 if NO_AO:

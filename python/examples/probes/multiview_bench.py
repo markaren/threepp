@@ -108,7 +108,7 @@ def figure(tp, out):
     for i, c in enumerate(cams):
         renderer.sim_time = t
         place(t0 + i * DT)
-        for _ in range(3):  # let the primary's temporal resolve settle on this camera
+        for _ in range(9):  # let the primary's temporal resolve settle on this camera
             renderer.render(scene, c)
         seq.append(renderer.read_pixels())
         t += DT
@@ -171,7 +171,7 @@ def film(tp, out, nframes, fps=30):
     # converges on it), so what separates the rows is the instant, not a
     # history trail: the same-instant row holds one pose for all three views,
     # the sequential row advances the world by DT between the cameras.
-    settle = 8
+    settle = 24
     font = None
     from PIL import ImageFont
     candidates = ["DejaVuSans.ttf", "C:/Windows/Fonts/arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]

@@ -75,6 +75,8 @@ camera.position.set(0, 2.5, 6.5)
 camera.look_at(0, 0, 0)
 
 names = ["rgb", "normals", "segmentation", "albedo"]
+for _ in range(8):  # labels are exact from the first frame; the rgb anti-aliases over a few
+    renderer.render(scene, camera)
 aovs = renderer.render_aovs(scene, camera, names)
 for name in names:
     img = aovs[name]

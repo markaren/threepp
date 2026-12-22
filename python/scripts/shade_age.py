@@ -68,7 +68,6 @@ W, H = (int(q) for q in a.size.split("x"))
 rng = np.random.default_rng(1)
 canvas = tp.Canvas("shade_age", width=W, height=H, vsync=False, headless=True)
 r = tp.VulkanRenderer(canvas)
-r.set_flush_frames(1)
 
 scene = tp.Scene()
 scene.background = tp.Color(0x88aacc)
