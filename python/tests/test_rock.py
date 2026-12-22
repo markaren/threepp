@@ -1,4 +1,4 @@
-"""Generated rocks and undergrowth, and the rocks' PhysX bodies."""
+"""Generated rocks and wild plants, and the rocks' PhysX bodies."""
 import numpy as np
 import pytest
 import threepp as tp
@@ -70,20 +70,6 @@ def test_lod_takes_levels():
     lod.add_level(far, 10, 0.1)
     assert lod.distances == [0, 10]
     assert far.parent is lod
-
-
-def test_plants_stand_on_their_foot():
-    plants = [
-        tp.make_grass_tuft(1),
-        tp.make_grass_tuft(1, dry=True),
-        tp.make_bilberry(1),
-        tp.make_fern(1),
-        tp.make_flowers(1, (0.8, 0.6, 0.02)),
-    ]
-    for geometry in plants:
-        y = np.asarray(geometry.get_attribute("position")).reshape(-1, 3)[:, 1]
-        assert -0.05 < y.min() < 0.05 < y.max() < 1.5
-    assert tp.make_undergrowth_material().vertex_colors
 
 
 @pytest.mark.parametrize("plant", list(tp.WildPlant.__members__.values()), ids=lambda p: p.name)

@@ -7,25 +7,29 @@
 // and mossy, from left to right, and `--view stones` the four stones. `--view scans` puts a row of
 // generated boulders in front of scanned ones (Poly Haven's Rock Moss Set 02, CC0). `--view boulder`,
 // `block`, `slab`, `cobble` and `outcrop` show one rock up close. `--view field` stands instanced rocks
-// of every kind in a clearing, with undergrowth round them. `--level` shows one level of detail, 0 the
+// of every kind in a clearing, with wild plants round them. `--level` shows one level of detail, 0 the
 // finest. `--bare` leaves the colour off, for the shape alone. The android is 1.78 m tall.
 
 #include "renderer_factory.hpp"
 
 #include "threepp/extras/character/HumanoidModel.hpp"
 #include "threepp/extras/terrain/Rock.hpp"
-#include "threepp/extras/vegetation/Undergrowth.hpp"
+#include "threepp/extras/vegetation/WildPlants.hpp"
 #include "threepp/loaders/GLTFLoader.hpp"
 #include "threepp/loaders/RGBELoader.hpp"
+#include "threepp/materials/MeshPhysicalMaterial.hpp"
 #include "threepp/math/ImprovedNoise.hpp"
 #include "threepp/math/Rng.hpp"
 #include "threepp/threepp.hpp"
 #include "threepp/ui/ui.hpp"
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -47,6 +51,13 @@ namespace {
         return 1.1f * noise.noise(x * 0.055f, 0.3f, z * 0.055f) + 0.16f * noise.noise(x * 0.31f, 4.1f, z * 0.31f) - 0.045f * z;
     }
 
+    // How much turf covers the soil, 0..1.
+    float turfAt(float x, float z) {
+
+        static const math::ImprovedNoise noise;
+        return std::clamp(0.62f + 1.1f * noise.noise(x * 0.21f, 7.f, z * 0.21f) + 0.5f * noise.noise(x * 0.9f, 2.f, z * 0.9f), 0.f, 1.f);
+    }
+
     std::shared_ptr<Mesh> makeClearing() {
 
         static const math::ImprovedNoise noise;
@@ -57,7 +68,7 @@ namespace {
         for (int i = 0; i < p->count(); ++i) {
             const float x = p->getX(i), z = p->getZ(i);
             p->setY(i, groundHeight(x, z) + 0.015f * noise.noise(x * 2.3f, 1.f, z * 2.3f));
-            const float turf = std::clamp(0.62f + 1.1f * noise.noise(x * 0.21f, 7.f, z * 0.21f) + 0.5f * noise.noise(x * 0.9f, 2.f, z * 0.9f), 0.f, 1.f);
+            const float turf = turfAt(x, z);
             const float grain = 1.f + 0.35f * noise.noise(x * 4.1f, 3.f, z * 4.1f);
             const Vector3 soil(0.062f, 0.045f, 0.028f), grass(0.062f, 0.080f, 0.022f);
             for (int c = 0; c < 3; ++c) colours.push_back(grain * (soil[c] + (grass[c] - soil[c]) * turf));
@@ -72,8 +83,142 @@ namespace {
         return ground;
     }
 
+    // One kind of plant: its four levels of detail, an InstancedMesh each, which hold the plants that stand at their
+    // distance from the camera. Two levels share the plants between them, each drawing the pixels the other leaves.
+    // `packed`: draw only the rows in use, for OpenGL, where every row costs its vertices. On Vulkan the meshes keep
+    // their size and the other rows are parked, so that a step of the camera changes a few rows and not the scene.
+    class Plants: public Group {
+
+    public:
+        Plants(vegetation::WildPlant plant, int seed, const std::shared_ptr<Material>& material, std::vector<Matrix4> places, bool packed)
+            : hands_(vegetation::wildPlantDistances(plant)), places_(std::move(places)) {
+
+            for (std::size_t l = 0; l < levels_.size(); ++l) {
+                levels_[l].init(vegetation::makeWildPlant(plant, seed, static_cast<int>(l)), material, places_.size(), l < hands_.size() ? most((1.f + kBand) * hands_[l]) : places_.size(), packed);
+                add(levels_[l].mesh);
+            }
+        }
+
+        void update(const Vector3& camera) {
+
+            if (seen_ && *seen_ == camera) return;
+            seen_ = camera;
+            // Those that leave a level first: their rows are there for those that come.
+            for (const bool coming : {false, true}) {
+                for (std::size_t i = 0; i < places_.size(); ++i) {
+                    const auto& e = places_[i].elements;
+                    const float away = camera.distanceTo({e[12], e[13], e[14]});
+                    for (std::size_t l = 0; l < levels_.size(); ++l) {
+                        // How far the level before has handed over to this one, and this one to the next.
+                        const float in = l > 0 ? passed(away, hands_[l - 1]) : 1.f, out = l < hands_.size() ? passed(away, hands_[l]) : 0.f;
+                        const float fade = in < 1.f ? in : 1.f - out;
+                        if (coming == (fade > 0.f)) levels_[l].put(i, places_, fade, in < 1.f);
+                    }
+                }
+            }
+            for (auto& level : levels_) level.send();
+        }
+
+    private:
+        static constexpr float kBand = 0.3f;// of the distance, to either side
+
+        // In 32nds, so that a camera standing nearly still sends nothing.
+        static float passed(float away, float hand) {
+            return std::round(32.f * std::clamp((away / hand - 1.f + kBand) / (2.f * kBand), 0.f, 1.f)) / 32.f;
+        }
+
+        // The most plants within `reach` of the camera, wherever it stands: counted from the points of a grid on the ground.
+        [[nodiscard]] std::size_t most(float reach) const {
+            constexpr float step = 1.f, slack = 0.71f * step;
+            std::size_t found = 1;
+            for (float z = -20.f; z <= 10.f; z += step) {
+                for (float x = -16.f; x <= 16.f; x += step) {
+                    std::size_t held = 0;
+                    for (const auto& place : places_) {
+                        if (std::hypot(place.elements[12] - x, place.elements[14] - z) < reach + slack) ++held;
+                    }
+                    found = std::max(found, held);
+                }
+            }
+            return found;
+        }
+
+        struct Level {
+            std::shared_ptr<InstancedMesh> mesh;
+
+            void init(const std::shared_ptr<BufferGeometry>& geometry, const std::shared_ptr<Material>& material, std::size_t places, std::size_t room, bool packed) {
+                packed_ = packed;
+                room_ = room;
+                rowOf_.assign(places, -1);
+                parked_.makeScale(1e-4f, 1e-4f, 1e-4f);
+                mesh = InstancedMesh::create(geometry, material, room);
+                for (std::size_t row = 0; row < room; ++row) {
+                    mesh->setMatrixAt(row, parked_);
+                    mesh->setFadeAt(row, 0.f);
+                }
+                mesh->castShadow = mesh->receiveShadow = true;
+                mesh->sway = InstanceSway{0.22f, 0.05f, 1.7f, {}};
+                mesh->frustumCulled = false;// it goes round the camera
+            }
+
+            void put(std::size_t plant, const std::vector<Matrix4>& places, float fade, bool incoming) {
+                int& row = rowOf_[plant];
+                if (fade > 0.f) {
+                    if (row < 0) {
+                        if (plants_.size() == room_) return;
+                        row = static_cast<int>(plants_.size());
+                        plants_.push_back(plant);
+                        write(static_cast<std::size_t>(row), places[plant]);
+                    }
+                    const auto r = static_cast<std::size_t>(row);
+                    if (mesh->getFadeAt(r) != fade || mesh->getFadeComplementAt(r) != incoming) mesh->setFadeAt(r, fade, incoming);
+                } else if (row >= 0) {
+                    // The last row in use moves into the one it leaves.
+                    const auto r = static_cast<std::size_t>(row), last = plants_.size() - 1;
+                    row = -1;
+                    if (r != last) {
+                        plants_[r] = plants_[last];
+                        rowOf_[plants_[r]] = static_cast<int>(r);
+                        write(r, places[plants_[r]]);
+                        mesh->setFadeAt(r, mesh->getFadeAt(last), mesh->getFadeComplementAt(last));
+                    }
+                    plants_.pop_back();
+                    write(last, parked_);
+                    mesh->setFadeAt(last, 0.f);
+                }
+            }
+
+            void send() {
+                // The rows hold other plants now: none has moved.
+                if (lo_ < hi_) mesh->markMatrixRows(lo_, hi_ - lo_, true);
+                lo_ = hi_ = 0;
+                if (!packed_) return;
+                mesh->setCount(plants_.size());
+                mesh->visible = !plants_.empty();
+            }
+
+        private:
+            bool packed_ = false;
+            std::size_t room_ = 0;
+            std::vector<int> rowOf_;         // of each plant, or -1
+            std::vector<std::size_t> plants_;// of each row in use
+            Matrix4 parked_;
+            std::size_t lo_ = 0, hi_ = 0;
+
+            void write(std::size_t row, const Matrix4& m) {
+                mesh->setMatrixAt(row, m);
+                lo_ = lo_ < hi_ ? std::min(lo_, row) : row;
+                hi_ = std::max(hi_, row + 1);
+            }
+        };
+        std::array<float, 3> hands_;
+        std::vector<Matrix4> places_;
+        std::array<Level, vegetation::kWildPlantLevels> levels_;
+        std::optional<Vector3> seen_;
+    };
+
     // A few rocks of every kind, instanced over the clearing, and plants where no rock stands.
-    std::shared_ptr<Group> makeField(int seed, int textureSize, Stone stone) {
+    std::shared_ptr<Group> makeField(int seed, int textureSize, Stone stone, std::vector<std::shared_ptr<Plants>>& plants, bool packed) {
 
         auto field = Group::create();
         field->add(makeClearing());
@@ -135,41 +280,62 @@ namespace {
             field->add(mesh);
         }
 
-        const auto material = vegetation::makeUndergrowthMaterial();
-        const std::pair<std::shared_ptr<BufferGeometry>, int> plants[] = {
-                {vegetation::makeGrassTuft(11), 5200}, {vegetation::makeGrassTuft(23), 5200}, {vegetation::makeGrassTuft(37, true), 2600},
-                {vegetation::makeBilberry(41), 1500}, {vegetation::makeFern(53), 420}, {vegetation::makeFern(54), 420},
-                {vegetation::makeFlowers(61, {0.80f, 0.80f, 0.72f}), 130}};
-        static const math::ImprovedNoise noise;
-        float salt = 0.f;
-        for (const auto& [geometry, count] : plants) {
-            auto mesh = InstancedMesh::create(geometry, material, static_cast<std::size_t>(count));
-            mesh->receiveShadow = true;
-            mesh->sway = InstanceSway{0.22f, 0.05f, 1.7f, {}};
-            salt += 3.7f;
-            const bool fern = count < 500 && count > 200;
-            std::size_t put = 0;
-            for (int tries = 0; tries < 12 * count && put < static_cast<std::size_t>(count); ++tries) {
-                float x = rng.nextFloat(-15.f, 15.f), z = rng.nextFloat(-19.f, 9.f);
-                if (fern && rng.nextFloat() < 0.8f) {// ferns keep to the rocks' feet
-                    const auto& by = taken[static_cast<std::size_t>(rng.nextInt(0, static_cast<int>(taken.size()) - 1))];
-                    const float a = rng.nextFloat(0.f, 2.f * math::PI);
-                    x = by.x + (by.z + 0.35f * rng.nextFloat()) * std::cos(a);
-                    z = by.y + (by.z + 0.35f * rng.nextFloat()) * std::sin(a);
-                }
-                if (noise.noise(x * 0.35f, salt, z * 0.35f) + (fern ? 0.4f : 0.05f) < 0.35f * rng.nextFloat()) continue;
-                bool room = true;
-                for (const auto& t : taken) room = room && std::hypot(t.x - x, t.y - z) > 0.72f * t.z;
-                if (!room) continue;
-                const float s = rng.nextFloat(0.6f, 1.25f);
-                Quaternion q;
-                q.setFromAxisAngle({0.f, 1.f, 0.f}, rng.nextFloat(0.f, 2.f * math::PI));
-                Matrix4 m;
-                m.compose({x, groundHeight(x, z), z}, q, {s, s, s});
-                mesh->setMatrixAt(put++, m);
+        using vegetation::WildPlant;
+        const auto material = vegetation::makeWildPlantMaterial();
+        const auto place = [&](std::vector<Matrix4>& places, float x, float z, float smallest, float largest) {
+            for (const auto& t : taken) {
+                if (std::hypot(t.x - x, t.y - z) < 0.72f * t.z) return;
             }
-            mesh->setCount(put);
-            field->add(mesh);
+            const float s = rng.nextFloat(smallest, largest);
+            Quaternion q;
+            q.setFromAxisAngle({0.f, 1.f, 0.f}, rng.nextFloat(0.f, 2.f * math::PI));
+            Matrix4 m;
+            m.compose({x, groundHeight(x, z), z}, q, {s, s, s});
+            places.push_back(m);
+        };
+        const auto grow = [&](WildPlant plant, int s, std::vector<Matrix4> places) {
+            plants.push_back(std::make_shared<Plants>(plant, s, material, std::move(places), packed));
+            field->add(plants.back());
+        };
+
+        // Turf, a patch to each cell of a grid, moved about in it: strewn anyhow it would leave holes.
+        constexpr float cell = 0.42f;
+        std::array<std::vector<Matrix4>, 3> turf;
+        for (float z0 = -19.f; z0 < 9.f; z0 += cell) {
+            for (float x0 = -15.f; x0 < 15.f; x0 += cell) {
+                const float x = x0 + cell * rng.nextFloat(), z = z0 + cell * rng.nextFloat(), chance = rng.nextFloat();
+                const auto k = static_cast<std::size_t>(rng.nextInt(0, 2));
+                if (turfAt(x, z) > 0.25f + 0.35f * chance) place(turf[k], x, z, 0.65f, 1.1f);
+            }
+        }
+        for (int k = 0; k < 3; ++k) grow(WildPlant::Grass, 11 + k, std::move(turf[static_cast<std::size_t>(k)]));
+
+        struct Strewn {
+            WildPlant plant;
+            int seed, count;
+            float smallest, largest;
+            float patchy;// how much of the clearing they keep to: higher, smaller patches
+            float byRocks;// the share at the rocks' feet
+        };
+        const Strewn strewn[] = {{WildPlant::HairGrass, 23, 420, 0.7f, 1.1f, 0.12f, 0.f}, {WildPlant::Bilberry, 41, 260, 0.75f, 1.15f, 0.12f, 0.35f},
+                                 {WildPlant::Bilberry, 42, 260, 0.75f, 1.15f, 0.12f, 0.35f}, {WildPlant::Moss, 47, 260, 0.8f, 1.6f, -0.2f, 0.9f},
+                                 {WildPlant::Bracken, 53, 45, 0.5f, 0.8f, -0.1f, 0.8f}, {WildPlant::Bracken, 54, 45, 0.5f, 0.8f, -0.1f, 0.8f},
+                                 {WildPlant::Daisy, 61, 110, 0.7f, 1.f, 0.1f, 0.f}};
+        static const math::ImprovedNoise noise;
+        for (const auto& kind : strewn) {
+            std::vector<Matrix4> places;
+            for (int tries = 0; tries < 12 * kind.count && static_cast<int>(places.size()) < kind.count; ++tries) {
+                float x = rng.nextFloat(-15.f, 15.f), z = rng.nextFloat(-19.f, 9.f);
+                if (rng.nextFloat() < kind.byRocks) {
+                    const auto& by = taken[static_cast<std::size_t>(rng.nextInt(0, static_cast<int>(taken.size()) - 1))];
+                    const float a = rng.nextFloat(0.f, 2.f * math::PI), d = by.z * rng.nextFloat(0.85f, 1.f) + 0.5f * rng.nextFloat();
+                    x = by.x + d * std::cos(a);
+                    z = by.y + d * std::sin(a);
+                }
+                if (noise.noise(x * 0.35f, 0.37f * static_cast<float>(kind.seed), z * 0.35f) < kind.patchy) continue;
+                place(places, x, z, kind.smallest, kind.largest);
+            }
+            grow(kind.plant, kind.seed, std::move(places));
         }
         return field;
     }
@@ -220,6 +386,10 @@ int main(int argc, char** argv) {
 
     Canvas canvas("Rocks", {{"aa", 4}});
     auto renderer = createRenderer(canvas, api);
+    bool vulkanBackend = false;
+#ifdef THREEPP_WITH_VULKAN
+    vulkanBackend = dynamic_cast<VulkanRenderer*>(renderer.get()) != nullptr;
+#endif
     renderer->toneMapping = ToneMapping::ACESFilmic;
     renderer->toneMappingExposure = 1.f;
     renderer->shadowMap().enabled = true;
@@ -252,6 +422,7 @@ int main(int argc, char** argv) {
     auto rocks = Group::create();
     scene.add(rocks);
 
+    std::vector<std::shared_ptr<Plants>> plants;
     double made = 0.0;
     int count = 0;
     const auto put = [&](RockParams p, float x, float z, float yaw) {
@@ -278,6 +449,7 @@ int main(int argc, char** argv) {
 
     const auto build = [&] {
         rocks->clear();
+        plants.clear();
         made = 0.0;
         count = 0;
         params.stone = static_cast<Stone>(stone);
@@ -318,7 +490,7 @@ int main(int argc, char** argv) {
             }
         } else if (view == "field") {
             const auto start = std::chrono::steady_clock::now();
-            rocks->add(makeField(seed, params.textureSize, params.stone));
+            rocks->add(makeField(seed, params.textureSize, params.stone, plants, !vulkanBackend));
             made = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
             count = 8;
         } else if (view == "looks") {
@@ -419,6 +591,7 @@ int main(int argc, char** argv) {
             build();
             changed = false;
         }
+        for (const auto& kind : plants) kind->update(camera.position);
         renderer->render(scene, camera);
         if (!shot) ui.render(*renderer);
     });

@@ -3,7 +3,6 @@
 #include "threepp/extras/vegetation/TreeGenerator.hpp"
 #include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/extras/vegetation/TreeTextures.hpp"
-#include "threepp/extras/vegetation/Undergrowth.hpp"
 #include "threepp/extras/vegetation/WildPlants.hpp"
 #include "threepp/textures/DataTexture.hpp"
 #include "threepp/textures/Texture.hpp"
@@ -327,17 +326,6 @@ namespace threepp_py {
               },
               py::arg("size") = 128u, py::arg("seed") = 1337u,
               "RGBA wildflower alpha-cutout Texture. seed % 5 selects petal colour.");
-
-        // ── Undergrowth ──────────────────────────────────────────────────
-        m.def("make_grass_tuft", &makeGrassTuft, py::arg("seed"), py::arg("dry") = false,
-              "A tuft of grass, its foot at the origin. Like the other plants of the forest floor it is a few hundred "
-              "triangles with the colours in the vertices: make a few and instance them with make_undergrowth_material().");
-        m.def("make_bilberry", &makeBilberry, py::arg("seed"), "A bilberry bush.");
-        m.def("make_fern", &makeFern, py::arg("seed"));
-        m.def("make_flowers", &makeFlowers, py::arg("seed"), py::arg("petal"),
-              "A few flowers on their stalks. petal is their (r, g, b), linear.");
-        m.def("make_undergrowth_material", [] { return material_to_py(makeUndergrowthMaterial()); },
-              "What make_grass_tuft() and the other plants are drawn with.");
 
         // ── Wild plants ──────────────────────────────────────────────────
         py::enum_<WildPlant>(m, "WildPlant")

@@ -102,7 +102,6 @@ set(publicHeaders
         "threepp/extras/industrial/SafetyFence.hpp"
         "threepp/extras/marine/VesselWash.hpp"
         "threepp/extras/terrain/Rock.hpp"
-        "threepp/extras/vegetation/Undergrowth.hpp"
         "threepp/extras/vegetation/WildPlants.hpp"
         "threepp/extras/curves/CatmullRomCurve3.hpp"
         "threepp/extras/curves/CubicBezierCurve.hpp"

@@ -3,7 +3,6 @@
 
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/extras/terrain/Rock.hpp"
-#include "threepp/extras/vegetation/Undergrowth.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/textures/Texture.hpp"
@@ -258,26 +257,5 @@ TEST_CASE("createRock puts the levels under a LOD node") {
         CHECK(mesh->castShadow);
         if (i > 0) CHECK(mesh->material().get() == material);
         material = mesh->material().get();
-    }
-}
-
-TEST_CASE("undergrowth stands on its foot, a tuft of its own for every seed") {
-
-    const std::pair<const char*, std::shared_ptr<BufferGeometry> (*)(int)> kinds[] = {
-            {"grass", [](int s) { return vegetation::makeGrassTuft(s); }},
-            {"dry grass", [](int s) { return vegetation::makeGrassTuft(s, true); }},
-            {"bilberry", [](int s) { return vegetation::makeBilberry(s); }},
-            {"fern", [](int s) { return vegetation::makeFern(s); }},
-            {"flowers", [](int s) { return vegetation::makeFlowers(s, {0.8f, 0.6f, 0.02f}); }}};
-    for (const auto& [name, make] : kinds) {
-        INFO(name);
-        const auto a = make(1), b = make(2);
-        CHECK(a->getAttribute<float>("position")->array() == make(1)->getAttribute<float>("position")->array());
-        CHECK(a->getAttribute<float>("position")->array() != b->getAttribute<float>("position")->array());
-        a->computeBoundingBox();
-        CHECK(a->boundingBox->min().y > -0.05f);
-        CHECK(a->boundingBox->max().y > 0.12f);
-        CHECK(a->boundingBox->max().y < 0.7f);
-        CHECK(a->hasAttribute("color"));
     }
 }
