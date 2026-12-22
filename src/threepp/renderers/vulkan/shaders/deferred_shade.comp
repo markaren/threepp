@@ -524,11 +524,14 @@ void shadeMain() {
         // rationale as the retrace fill: a partially-valid interior
         // neighbourhood is trusted outright; a starved one (conf → 0) means
         // "unmeasured", not "dark" — fall back to the env fill, never black.
-        diffInd = sampleEnvDiffuse(N) + lights.ambient + hemiAmbient(N);
+        // The ambient lights are in no probe: added times the sky openness the
+        // probes measured, as dispatch A adds them times RT AO's (ambientShare).
+        const vec3 ambient = lights.ambient + hemiAmbient(N);
+        diffInd = sampleEnvDiffuse(N) + ambient;
         if (probesEnabled()) {
-            float bConf;
-            const vec3 bFill = probeIrradianceConf(worldPos, N, Ng, bConf) * (1.0 / PI);
-            diffInd = mix(diffInd, bFill, smoothstep(0.0, 0.25, bConf));
+            float bConf, bVis;
+            const vec3 bFill = probeIrradianceOpen(worldPos, N, Ng, bConf, bVis) * (1.0 / PI);
+            diffInd = mix(diffInd, bFill + ambient * ambientShare(bVis), smoothstep(0.0, 0.25, bConf));
         }
     } else if (giSkip) {
         diffInd = vec3(0.0);// unused — the accumulation below carries history

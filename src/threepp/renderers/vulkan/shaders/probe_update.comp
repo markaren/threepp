@@ -81,7 +81,7 @@ struct EmTri {
 };
 layout(set = 0, binding = 7, scalar) readonly buffer EmissiveTriBuf { EmTri emissiveTris[]; };
 
-// SH-L1 probe store, WRITE side (4 vec4/probe — see probe_common.glsl for the
+// SH-L1 probe store, WRITE side (kProbeShVecs vec4/probe — see probe_common.glsl for the
 // layout). This dispatch writes ONLY its round-robin window here; every read —
 // the feedback tap, the EMA history, sHist — goes through the prev snapshot
 // below, so the update is race-free and bit-reproducible (the replay-audit
@@ -299,8 +299,9 @@ void traceProbe(rayQueryEXT rq, vec3 origin, vec3 dir, float tMax) {
 // shaded normally and costs nothing by itself; main() only uses it to recognise
 // a probe that is sealed inside a closed double-sided mesh.
 vec3 probeRayRadiance(vec3 origin, vec3 dir, bool doShadows, inout uint seed,
-                      out float backface, out float sealedDark, out float hitDist) {
+                      out float backface, out float sealedDark, out float hitDist, out float open) {
     backface   = 0.0;
+    open       = 0.0;
     sealedDark = 0.0;
     hitDist  = 1e30;
     rayQueryEXT rq;
@@ -320,7 +321,10 @@ vec3 probeRayRadiance(vec3 origin, vec3 dir, bool doShadows, inout uint seed,
     for (int leg = 0;; ++leg) {
         traceProbe(rq, o, dir, tMax);
         const bool hit = rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
-        if (!hit && sea != kSeaDown) return tput * sampleEnvLod(dir, skyLod);// sky (sun-free)
+        if (!hit && sea != kSeaDown) {
+            open = sea == kSeaNone ? 1.0 : 0.0;// (the sky a sea mirrors is not overhead)
+            return tput * sampleEnvLod(dir, skyLod);// sky (sun-free)
+        }
         const int   id    = hit ? rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true) : 0;
         const bool  water = hit && seaSheet(id);
         const float t     = hit ? rayQueryGetIntersectionTEXT(rq, true) : tMax;
@@ -340,7 +344,10 @@ vec3 probeRayRadiance(vec3 origin, vec3 dir, bool doShadows, inout uint seed,
             tput *= through;
             break;
         }
-        if (!water) break;
+        if (!water) {
+            if (first && t > kSkyReach) open = 1.0;// a sky dome, not a roof: as rtao.comp has it
+            break;
+        }
         if (leg == 0) hitDist = t;
         const int    seaPrim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
         const mat4x3 seaW2o  = rayQueryGetIntersectionWorldToObjectEXT(rq, true);
@@ -444,6 +451,7 @@ shared vec3  sZ[kRays];
 shared float sBack[kRays];
 shared float sSealedDark[kRays];// back of a double-sided surface, no first-order light
 shared vec3  sDir[kRays]; // ray directions — the depth texels gather over these
+shared float sOpen[kRays];// 1 = the ray escaped to the sky
 shared float sDist[kRays];// ray-hit distances (Chebyshev depth)
 shared float sHist;       // EMA history snapshot — read once BEFORE thread 0
                           // bumps it, so every depth texel blends with the
@@ -472,10 +480,7 @@ void main() {
         const ivec2 st = ivec2(int(gl_LocalInvocationID.x) % kProbeDepthRes, int(gl_LocalInvocationID.x) / kProbeDepthRes);
         storeDepthTexel(p, st, vec2(1.0));
         if (gl_LocalInvocationID.x == 0u) {
-            probeShOut[p * 4u + 0u] = vec4(0.0);
-            probeShOut[p * 4u + 1u] = vec4(0.0);
-            probeShOut[p * 4u + 2u] = vec4(0.0);
-            probeShOut[p * 4u + 3u] = vec4(0.0);
+            for (uint k = 0u; k < kProbeShVecs; ++k) probeShOut[p * kProbeShVecs + k] = vec4(0.0);
         }
         return;
     }
@@ -506,13 +511,13 @@ void main() {
     const vec3  dir    = vec3(r * cos(phi), r * sin(phi), z);
 
     uint seed = pcgHash(pIdx * 9781u + pc.frame * 26699u + ri * 40009u + 0x9e3779b9u);
-    float back, hitDist;
+    float back, hitDist, open;
     float sealedDark;
     // Uncapped, as the gather's rays are: a fixed cap of 6 took much of the light
     // from every ray that saw a sunlit floor or a bright sky, the probes' main
     // source in a room lit through windows. The probe's average over its rays and
     // frames carries a lone bright ray.
-    vec3 L = probeRayRadiance(probePos, dir, (pc.flags & 1u) != 0u, seed, back, sealedDark, hitDist);
+    vec3 L = probeRayRadiance(probePos, dir, (pc.flags & 1u) != 0u, seed, back, sealedDark, hitDist, open);
     // A ray that measured NaN or infinity would make the probe's radiance, its second moment and its running mean
     // NaN through the blend below, and the blend keeps them NaN. It counts as a hit on a back face does: no
     // light, the distance at 0.2x, flagged in sBack. A few such rays then leave the update as it is, and an
@@ -527,7 +532,8 @@ void main() {
     sSealedDark[ri] = sealedDark;
     sDir[ri]  = dir;
     sDist[ri] = hitDist;
-    if (ri == 0u) sHist = probeSh[pIdx * 4u + 1u].a;
+    sOpen[ri] = open;
+    if (ri == 0u) sHist = probeSh[pIdx * kProbeShVecs + 1u].a;
     barrier();
 
     // HISTORY RAMP. The blend used to be the plain average of every
@@ -657,7 +663,7 @@ void main() {
     // or off the probe takes it from one end of its range to the other. A probe
     // at a wall hovers mid-range (one update's σ ≈ 0.25 there), and its
     // running value stays away from the ends, so its noise does not trip this.
-    const float vOld       = probeSh[pIdx * 4u + 0u].a;
+    const float vOld       = probeSh[pIdx * kProbeShVecs + 0u].a;
     const bool  geomStep   = (validity < 0.1 && vOld > 0.6) || (validity > 0.9 && vOld < 0.4);
     const float alphaValid = geomStep ? max(alpha, 0.75) : alpha;
 
@@ -666,10 +672,10 @@ void main() {
     // while multi-bounce feedback converges in a few grid sweeps. (alpha was
     // computed above from the sHist snapshot — the depth texels share it.)
     const float hist = sHist;
-    const vec4 o0 = probeSh[pIdx * 4u + 0u];
-    const vec4 o1 = probeSh[pIdx * 4u + 1u];
-    const vec4 o2 = probeSh[pIdx * 4u + 2u];
-    const vec4 o3 = probeSh[pIdx * 4u + 3u];
+    const vec4 o0 = probeSh[pIdx * kProbeShVecs + 0u];
+    const vec4 o1 = probeSh[pIdx * kProbeShVecs + 1u];
+    const vec4 o2 = probeSh[pIdx * kProbeShVecs + 2u];
+    const vec4 o3 = probeSh[pIdx * kProbeShVecs + 3u];
 
     // LIGHTING CHANGE: the radiance coefficients take a faster blend when this
     // update's mean ray luminance differs from the stored one by several
@@ -743,8 +749,24 @@ void main() {
                               : max(smoothstep(2.0, 3.5, zSingle), smoothstep(4.0, 7.0, zRun));
     const float alphaSh = replace ? trust : max(alpha, mix(alpha, kAlphaFast, fastW)) * trust;
 
-    probeShOut[pIdx * 4u + 0u] = vec4(mix(o0.rgb, c0, alphaSh), mix(o0.a, validity, alphaValid));
-    probeShOut[pIdx * 4u + 1u] = vec4(mix(o1.rgb, cx, alphaSh), min(hist + 1.0, 4096.0));
-    probeShOut[pIdx * 4u + 2u] = vec4(mix(o2.rgb, cy, alphaSh), mix(semSqOld, semSq, alphaSh));
-    probeShOut[pIdx * 4u + 3u] = vec4(mix(o3.rgb, cz, alphaSh), mRun);
+    probeShOut[pIdx * kProbeShVecs + 0u] = vec4(mix(o0.rgb, c0, alphaSh), mix(o0.a, validity, alphaValid));
+    probeShOut[pIdx * kProbeShVecs + 1u] = vec4(mix(o1.rgb, cx, alphaSh), min(hist + 1.0, 4096.0));
+    probeShOut[pIdx * kProbeShVecs + 2u] = vec4(mix(o2.rgb, cy, alphaSh), mix(semSqOld, semSq, alphaSh));
+    probeShOut[pIdx * kProbeShVecs + 3u] = vec4(mix(o3.rgb, cz, alphaSh), mRun);
+
+    // SKY OPENNESS takes 1/8 per update: the test above watches the light, and under
+    // ambient light alone there is none to watch. At 1/32 a room whose door had shut
+    // still glowed behind a pane 80 frames on; at 1/8 it settles with the directly
+    // seen wall's own sky visibility (rtao.comp). One update of 64 rays is off by
+    // 0.02 to 0.05 (standard deviation, in shares of the sphere; half a sky, windows,
+    // a canopy's holes), little enough for that. A step of a quarter of the sphere
+    // is taken nearly outright.
+    vec4 sky = vec4(0.0);
+    for (uint i = 0u; i < kRays; ++i) sky += sOpen[i] * vec4(1.0, sDir[i]);
+    sky *= vec4(w00, vec3(w1));
+    const vec4  skyOld   = probeSh[pIdx * kProbeShVecs + 4u];
+    const vec4  skyStep  = abs(sky - skyOld) * (1.0 / 3.5449077);// 4 PI * Y00: L00 -> share
+    const float stepMax  = max(max(skyStep.x, skyStep.y), max(skyStep.z, skyStep.w));
+    const float alphaSky = replace ? trust : max(max(alpha, 0.125), kAlphaFast * smoothstep(0.12, 0.25, stepMax)) * trust;
+    probeShOut[pIdx * kProbeShVecs + 4u] = mix(skyOld, sky, alphaSky);
 }

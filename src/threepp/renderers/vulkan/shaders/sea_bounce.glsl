@@ -89,7 +89,7 @@ float seaOpenSky(vec3 P, float openSky, vec2 xi) {
     if (any(lessThan(g, vec3(-1.0))) || any(greaterThan(g, vec3(probeGrid.dims)))) return 1.0;
     const ivec3 w = clamp(ivec3(floor(vec3(g.x + xi.x, ceil(g.y + 0.1), g.z + xi.y))), ivec3(0), probeGrid.dims - 1);
     const uint  p = probeSlotIndex(c, probeGrid.cBase[c].xyz + w);
-    if (probeSh[p * 4u].a < 0.5) return 1.0;
+    if (probeSh[p * kProbeShVecs].a < 0.5) return 1.0;
     const float got = dot(probeShIrradiance(p, vec3(0.0, 1.0, 0.0)), vec3(0.2126, 0.7152, 0.0722)) * (1.0 / PI);
     return clamp(got / max(openSky, 1e-5), 0.0, 1.0);
 }

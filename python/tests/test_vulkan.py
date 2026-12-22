@@ -1721,6 +1721,70 @@ def test_what_lies_close_behind_solid_glass_is_seen(vk_renderer):
     assert np.abs(seen - clear).max() < 10, (seen, clear)
 
 
+def test_ambient_light_is_the_same_through_glass_and_in_a_mirror(vk_renderer):
+    """The probes hold no ambient light, so a hit seen through glass or in a mirror adds it by
+    how open the sky is there. That was the ratio of the probes' light to the environment's, 0
+    without an environment (black behind every glass), and in a mirror nothing was added at all."""
+    r = vk_renderer
+    skip_without_ray_tracing(r)
+
+    def wall(seen, place):
+        """The wall's mean colour, seen directly, through a pane, through a solid slab or in a mirror."""
+        scene = tp.Scene()
+        scene.background = 0x000000
+        scene.add(tp.AmbientLight(0xffffff, 1.0))
+
+        def box(size, pos, color=0x909090, rough=0.9, metal=0.0):
+            m = tp.MeshStandardMaterial()
+            m.color, m.roughness, m.metalness = color, rough, metal
+            b = tp.Mesh(tp.BoxGeometry(*size), m)
+            b.position.set(*pos)
+            scene.add(b)
+
+        box((6.0, 6.0, 0.4), (0.0, 0.0, -0.2), 0xb08b63)
+        if place == "porch":
+            box((6.0, 0.2, 2.5), (0.0, 1.0, 1.25))
+        if place == "room":
+            for size, pos in (((8.0, 0.3, 12.0), (0.0, 3.2, 5.0)), ((8.0, 0.3, 12.0), (0.0, -3.2, 5.0)),
+                              ((0.3, 7.0, 12.0), (3.2, 0.0, 5.0)), ((0.3, 7.0, 12.0), (-3.2, 0.0, 5.0)),
+                              ((8.0, 8.0, 0.3), (0.0, 0.0, 10.2))):
+                box(size, pos)
+        cam = tp.PerspectiveCamera(30, W / H, 0.1, 100)
+        cam.position.set(0.0, 0.0, 6.0)
+        cam.look_at(0.0, 0.0, 0.0)
+        if seen in ("pane", "slab"):
+            g = tp.MeshPhysicalMaterial()
+            g.color, g.roughness, g.transmission, g.ior = 0xffffff, 0.0, 1.0, 1.333
+            g.thickness = 0.0 if seen == "pane" else 0.3
+            pane = tp.Mesh(tp.BoxGeometry(4.0, 4.0, 0.02 if seen == "pane" else 0.3), g)
+            pane.position.z = 4.0
+            scene.add(pane)
+        if seen == "mirror":
+            box((4.0, 4.0, 0.1), (0.0, 0.0, 7.05), 0xffffff, 0.0, 1.0)
+            cam.position.set(0.0, 0.0, 4.0)
+            cam.look_at(0.0, 0.0, 7.0)
+        for _ in range(32):
+            r.render(scene, cam)
+        return r.read_pixels()[112:128, 152:168, :3].reshape(-1, 3).mean(0)
+
+    lit = {}
+    for place in ("open", "porch", "room"):
+        direct = lit[place] = wall("bare", place)
+        for seen in ("pane", "slab", "mirror"):
+            got = wall(seen, place)
+            assert np.abs(got - direct).max() < 6, (place, seen, got, direct)
+    assert lit["open"].min() > 40, lit                       # lit in the open,
+    assert 10 < (lit["open"] - lit["porch"])[0], lit         # less so under a roof,
+    assert lit["room"].max() < 3, lit                        # and not in a closed room
+    r.deferred_ao = False                                    # but for ambient occlusion off: lit there too
+    try:
+        for seen in ("bare", "pane", "mirror"):
+            got = wall(seen, "room")
+            assert np.abs(got - lit["open"]).max() < 6, (seen, got, lit)
+    finally:
+        r.deferred_ao = True
+
+
 def test_half_res_fog_march_lights_the_haze_as_the_full_res_one(vk_renderer):
     """fog_march_half_res changes the cost of the sun's glow in the haze, not its
     brightness: in thin haze under a low sun ahead, the sky, distant land, the sea

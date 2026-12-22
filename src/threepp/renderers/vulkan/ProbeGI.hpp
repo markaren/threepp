@@ -46,9 +46,12 @@ namespace threepp::vulkan {
     class ProbeGI {
 
     public:
-        // Grid resolution (probes per axis) — 16384 probes, 64 B each = 1 MB.
+        // Grid resolution (probes per axis) — 16384 probes.
         static constexpr uint32_t kDimX = 32, kDimY = 16, kDimZ = 32;
         static constexpr uint32_t kProbeCount = kDimX * kDimY * kDimZ;
+        // vec4 per probe in the SH store: 4 of SH-L1 irradiance, 1 of sky openness.
+        // Must match probe_common.glsl's kProbeShVecs.
+        static constexpr uint32_t kShVecs = 5;
         // Rays per probe — must match probe_update.comp's local_size_x.
         static constexpr uint32_t kRaysPerProbe = 64;
         // Chebyshev depth map: kDepthRes² octahedral texels per probe, each
@@ -292,7 +295,7 @@ namespace threepp::vulkan {
         VulkanContext& ctx_;
         uint32_t       framesInFlight_;
 
-        // kProbeCount × 4 × vec4 SH-L1 store per cascade.
+        // kProbeCount × kShVecs × vec4 SH-L1 store per cascade.
         Buffer                shBuf_{};
         Buffer                depthBuf_{};// kProbeCount × kDepthTexels × uint Chebyshev depth
         // Start-of-dispatch snapshots (recordDispatch copies canonical → prev

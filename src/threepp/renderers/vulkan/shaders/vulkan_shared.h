@@ -50,6 +50,12 @@
 #define kFroxelGridY 72u
 #define kFroxelGridZ 64u
 
+// How far a ray looks for something in the way of the sky (world units): what is
+// farther off is a sky dome or a horizon, and the ambient lights pass it. One
+// distance for the surfaces seen directly (rtao.comp) and for the probes, which
+// answer for what is seen through glass and in mirrors.
+#define kSkyReach 1.0e4
+
 // TLAS instance visibility groups (VkAccelerationStructureInstanceKHR.mask).
 // Opaque + alpha-CUTOUT instances carry kRayMaskOpaque; alpha-BLEND and
 // transmissive instances (text decals, alpha quads, glass — anything whose

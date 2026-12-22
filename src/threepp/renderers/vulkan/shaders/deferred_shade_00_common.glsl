@@ -563,6 +563,9 @@ layout(push_constant) uniform Pc { ShadePush pc; };
 // Every pc.flags read in the shade goes through these (see kSpecMask above).
 uint effFlags() { return (pc.flags & ~kSpecMask) | (kSpecFlags & kSpecMask); }
 bool flagOn(uint bits) { return (effFlags() & bits) != 0u; }
+// The share of the ambient lights that reaches a point the probes light. All of
+// it with RT AO off, as main() then gives the surfaces seen directly.
+float ambientShare(float open) { return flagOn(2u) ? open : 1.0; }
 
 // The geometric normal for the probe lookups (depth_normal.glsl): the MSAA
 // sample the centre came from, or the resolved G-buffer.
