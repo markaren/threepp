@@ -104,6 +104,41 @@ namespace threepp_py {
                 .def("__repr__", [](const T& mat) { return "<threepp." + mat.type() + ">"; });
     }
 
+    // Set the properties `keywords` names on `self`, for a material's constructor.
+    // Through the bound property, so a keyword converts exactly as an assignment
+    // does, and a property bound tomorrow is a keyword with no second list to keep.
+    static void set_properties(const py::object& self, const py::kwargs& keywords) {
+        const py::handle cls = py::type::handle_of(self);
+        for (const auto& [key, value] : keywords) {
+            const auto name = py::cast<std::string>(key);
+            // Looked up on the class: a method (dispose) is an attribute but no property.
+            const py::object property = py::getattr(cls, key, py::none());
+            if (!PyObject_TypeCheck(property.ptr(), &PyProperty_Type)) {
+                throw py::type_error(type_name(self) + "() got an unexpected keyword argument '" + name + "'");
+            }
+            if (PyObject_SetAttr(self.ptr(), key.ptr(), value.ptr()) != 0) {
+                // The setter's own error lists the types it takes but not which keyword it is about.
+                py::raise_from(PyExc_TypeError,
+                               (type_name(self) + "(): bad value for '" + name + "', got " + type_name(value)).c_str());
+                throw py::error_already_set();
+            }
+        }
+    }
+
+    // The constructor of a concrete material: every property is a keyword.
+    template<class Cls>
+    static void bind_material_init(Cls& c) {
+        using T = typename Cls::type;
+        c.def(py::init([](const py::kwargs& keywords) {
+                  auto mat = T::create();
+                  if (!keywords.empty()) set_properties(py::cast(mat), keywords);
+                  return mat;
+              }),
+              "The keyword arguments set the properties of the same name: "
+              "MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; "
+              "a name that is no property raises TypeError.");
+    }
+
     void init_materials(py::module_& m) {
 
         // ---- Enums -----------------------------------------------------------
@@ -200,8 +235,8 @@ namespace threepp_py {
         // ---- MeshBasicMaterial ----------------------------------------------
         auto basic = py::class_<MeshBasicMaterial, Material, std::shared_ptr<MeshBasicMaterial>>(m, "MeshBasicMaterial");
         bind_material_base_fields(basic);
-        basic.def(py::init([] { return MeshBasicMaterial::create(); }))
-                .def_readwrite("color", &MeshBasicMaterial::color)
+        bind_material_init(basic);
+        basic.def_readwrite("color", &MeshBasicMaterial::color)
                 .def_readwrite("wireframe", &MeshBasicMaterial::wireframe)
                 .def_readwrite("wireframe_linewidth", &MeshBasicMaterial::wireframeLinewidth)
                 .def_readwrite("reflectivity", &MeshBasicMaterial::reflectivity)
@@ -216,8 +251,8 @@ namespace threepp_py {
         // ---- MeshStandardMaterial -------------------------------------------
         auto standard = py::class_<MeshStandardMaterial, Material, std::shared_ptr<MeshStandardMaterial>>(m, "MeshStandardMaterial");
         bind_material_base_fields(standard);
-        standard.def(py::init([] { return MeshStandardMaterial::create(); }))
-                .def_readwrite("color", &MeshStandardMaterial::color)
+        bind_material_init(standard);
+        standard.def_readwrite("color", &MeshStandardMaterial::color)
                 .def_readwrite("roughness", &MeshStandardMaterial::roughness)
                 .def_readwrite("metalness", &MeshStandardMaterial::metalness)
                 .def_readwrite("emissive", &MeshStandardMaterial::emissive)
@@ -379,8 +414,8 @@ namespace threepp_py {
         // (ior is a property: the C++ setter keeps reflectivity in sync.)
         auto physical = py::class_<MeshPhysicalMaterial, MeshStandardMaterial,
                                    std::shared_ptr<MeshPhysicalMaterial>>(m, "MeshPhysicalMaterial");
-        physical.def(py::init([] { return MeshPhysicalMaterial::create(); }))
-                .def_property("ior",
+        bind_material_init(physical);
+        physical.def_property("ior",
                               [](const MeshPhysicalMaterial& self) { return self.ior; },
                               &MeshPhysicalMaterial::setIor)
                 .def_readwrite("transmission", &MeshPhysicalMaterial::transmission,
@@ -442,8 +477,8 @@ namespace threepp_py {
         // ---- MeshPhongMaterial ----------------------------------------------
         auto phong = py::class_<MeshPhongMaterial, Material, std::shared_ptr<MeshPhongMaterial>>(m, "MeshPhongMaterial");
         bind_material_base_fields(phong);
-        phong.def(py::init([] { return MeshPhongMaterial::create(); }))
-                .def_readwrite("color", &MeshPhongMaterial::color)
+        bind_material_init(phong);
+        phong.def_readwrite("color", &MeshPhongMaterial::color)
                 .def_readwrite("specular", &MeshPhongMaterial::specular)
                 .def_readwrite("shininess", &MeshPhongMaterial::shininess)
                 .def_readwrite("emissive", &MeshPhongMaterial::emissive)
@@ -464,8 +499,8 @@ namespace threepp_py {
         // ---- MeshLambertMaterial --------------------------------------------
         auto lambert = py::class_<MeshLambertMaterial, Material, std::shared_ptr<MeshLambertMaterial>>(m, "MeshLambertMaterial");
         bind_material_base_fields(lambert);
-        lambert.def(py::init([] { return MeshLambertMaterial::create(); }))
-                .def_readwrite("color", &MeshLambertMaterial::color)
+        bind_material_init(lambert);
+        lambert.def_readwrite("color", &MeshLambertMaterial::color)
                 .def_readwrite("emissive", &MeshLambertMaterial::emissive)
                 .def_readwrite("emissive_intensity", &MeshLambertMaterial::emissiveIntensity)
                 .def_readwrite("wireframe", &MeshLambertMaterial::wireframe)
@@ -479,8 +514,8 @@ namespace threepp_py {
         // ---- MeshNormalMaterial ---------------------------------------------
         auto normal = py::class_<MeshNormalMaterial, Material, std::shared_ptr<MeshNormalMaterial>>(m, "MeshNormalMaterial");
         bind_material_base_fields(normal);
-        normal.def(py::init([] { return MeshNormalMaterial::create(); }))
-                .def_readwrite("flat_shading", &MeshNormalMaterial::flatShading)
+        bind_material_init(normal);
+        normal.def_readwrite("flat_shading", &MeshNormalMaterial::flatShading)
                 .def_readwrite("wireframe", &MeshNormalMaterial::wireframe)
                 .def_readwrite("normal_scale", &MeshNormalMaterial::normalScale)
                 .def_readwrite("normal_map", &MeshNormalMaterial::normalMap)
@@ -494,8 +529,8 @@ namespace threepp_py {
         // scene.override_material to produce a depth pass on the GL path.
         auto depth = py::class_<MeshDepthMaterial, Material, std::shared_ptr<MeshDepthMaterial>>(m, "MeshDepthMaterial");
         bind_material_base_fields(depth);
-        depth.def(py::init([] { return MeshDepthMaterial::create(); }))
-                .def_readwrite("depth_packing", &MeshDepthMaterial::depthPacking)
+        bind_material_init(depth);
+        depth.def_readwrite("depth_packing", &MeshDepthMaterial::depthPacking)
                 .def_readwrite("wireframe", &MeshDepthMaterial::wireframe)
                 .def_readwrite("wireframe_linewidth", &MeshDepthMaterial::wireframeLinewidth)
                 .def_readwrite("displacement_scale", &MeshDepthMaterial::displacementScale)
@@ -507,8 +542,8 @@ namespace threepp_py {
         // ---- PointsMaterial --------------------------------------------------
         auto pointsMat = py::class_<PointsMaterial, Material, std::shared_ptr<PointsMaterial>>(m, "PointsMaterial");
         bind_material_base_fields(pointsMat);
-        pointsMat.def(py::init([] { return PointsMaterial::create(); }))
-                .def_readwrite("color", &PointsMaterial::color)
+        bind_material_init(pointsMat);
+        pointsMat.def_readwrite("color", &PointsMaterial::color)
                 .def_readwrite("size", &PointsMaterial::size)
                 .def_readwrite("size_attenuation", &PointsMaterial::sizeAttenuation)
                 .def_readwrite("map", &PointsMaterial::map)
@@ -517,15 +552,15 @@ namespace threepp_py {
         // ---- LineBasicMaterial ----------------------------------------------
         auto lineMat = py::class_<LineBasicMaterial, Material, std::shared_ptr<LineBasicMaterial>>(m, "LineBasicMaterial");
         bind_material_base_fields(lineMat);
-        lineMat.def(py::init([] { return LineBasicMaterial::create(); }))
-                .def_readwrite("color", &LineBasicMaterial::color)
+        bind_material_init(lineMat);
+        lineMat.def_readwrite("color", &LineBasicMaterial::color)
                 .def_readwrite("linewidth", &LineBasicMaterial::linewidth);
 
         // ---- SpriteMaterial --------------------------------------------------
         auto spriteMat = py::class_<SpriteMaterial, Material, std::shared_ptr<SpriteMaterial>>(m, "SpriteMaterial");
         bind_material_base_fields(spriteMat);
-        spriteMat.def(py::init([] { return SpriteMaterial::create(); }))
-                .def_readwrite("color", &SpriteMaterial::color)
+        bind_material_init(spriteMat);
+        spriteMat.def_readwrite("color", &SpriteMaterial::color)
                 .def_readwrite("rotation", &SpriteMaterial::rotation)
                 .def_readwrite("size", &SpriteMaterial::size)
                 .def_readwrite("size_attenuation", &SpriteMaterial::sizeAttenuation)
@@ -535,8 +570,8 @@ namespace threepp_py {
         // ---- ShadowMaterial --------------------------------------------------
         auto shadow = py::class_<ShadowMaterial, Material, std::shared_ptr<ShadowMaterial>>(m, "ShadowMaterial");
         bind_material_base_fields(shadow);
-        shadow.def(py::init([] { return ShadowMaterial::create(); }))
-                .def_readwrite("color", &ShadowMaterial::color);
+        bind_material_init(shadow);
+        shadow.def_readwrite("color", &ShadowMaterial::color);
     }
 
 }// namespace threepp_py

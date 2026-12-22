@@ -13,7 +13,7 @@ render-to-numpy** for ML data generation, robotics cameras and machine vision.
 import threepp as tp
 
 scene = tp.Scene()
-scene.add(tp.Mesh(tp.BoxGeometry(), tp.MeshStandardMaterial()))
+scene.add(tp.Mesh(tp.BoxGeometry(), tp.MeshStandardMaterial(color=0x00aaff)))
 scene.add(tp.AmbientLight())
 
 camera = tp.PerspectiveCamera(75, 1.0, 0.1, 100)
@@ -269,7 +269,9 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   `MeshBasic`, `MeshNormal`, `MeshDepth`, `Points`, `LineBasic`, `Sprite`, `Shadow` — concrete fields, the
   shared base fields (`opacity`, `transparent`, `side`, …), and texture-map slots
   (`map`, `normal_map`, `roughness_map`, `metalness_map`, `emissive_map`,
-  `ao_map`, `alpha_map`, …).
+  `ao_map`, `alpha_map`, …). Every property is also a keyword of the constructor:
+  `MeshStandardMaterial(color=0xff8800, roughness=0.4, map=texture)`. A name the
+  material does not have raises `TypeError`.
 - **Cameras**: `PerspectiveCamera`, `OrthographicCamera`.
 - **Lights**: `Ambient`, `Directional`, `Point`, `Spot`, `Hemisphere`,
   `RectArea`.

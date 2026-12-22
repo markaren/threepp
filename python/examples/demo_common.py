@@ -219,13 +219,5 @@ def resize_handler(camera, renderer):
 
 
 def standard_material(color, roughness=1.0, metalness=0.0, **props):
-    """MeshStandardMaterial with the common knobs set (the defaults are the
-    material's own); extra keywords are assigned as attributes (side=,
-    emissive=, ...)."""
-    m = tp.MeshStandardMaterial()
-    m.color = color
-    m.roughness = roughness
-    m.metalness = metalness
-    for k, v in props.items():
-        setattr(m, k, v)
-    return m
+    """MeshStandardMaterial(...) with the three common knobs by position."""
+    return tp.MeshStandardMaterial(color=color, roughness=roughness, metalness=metalness, **props)

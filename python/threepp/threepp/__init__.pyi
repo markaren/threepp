@@ -7310,8 +7310,10 @@ class LineBasicMaterial(Material):
     transparent: bool
     vertex_colors: bool
     visible: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., fog: bool = ..., force_single_pass: bool = ..., linewidth: typing.SupportsFloat | typing.SupportsIndex = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., side: Side = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -8124,8 +8126,10 @@ class MeshBasicMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., ao_map: Texture = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., combine: CombineOperation = ..., depth_test: bool = ..., depth_write: bool = ..., env_map: Texture = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., reflectivity: typing.SupportsFloat | typing.SupportsIndex = ..., refraction_ratio: typing.SupportsFloat | typing.SupportsIndex = ..., side: Side = ..., specular_map: Texture = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ..., wireframe_linewidth: typing.SupportsFloat | typing.SupportsIndex = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -8218,8 +8222,10 @@ class MeshDepthMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., color_write: bool = ..., depth_packing: DepthPacking = ..., depth_test: bool = ..., depth_write: bool = ..., displacement_bias: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_map: Texture = ..., displacement_scale: typing.SupportsFloat | typing.SupportsIndex = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., side: Side = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ..., wireframe_linewidth: typing.SupportsFloat | typing.SupportsIndex = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -8315,8 +8321,10 @@ class MeshLambertMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., ao_map: Texture = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., emissive: Color | int | str = ..., emissive_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., emissive_map: Texture = ..., env_map: Texture = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., reflectivity: typing.SupportsFloat | typing.SupportsIndex = ..., side: Side = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -8404,8 +8412,10 @@ class MeshNormalMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., bump_map: Texture = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., displacement_bias: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_map: Texture = ..., displacement_scale: typing.SupportsFloat | typing.SupportsIndex = ..., flat_shading: bool = ..., fog: bool = ..., force_single_pass: bool = ..., name: str = ..., normal_map: Texture = ..., normal_scale: Vector2 = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., side: Side = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -8501,8 +8511,10 @@ class MeshPhongMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., ao_map: Texture = ..., blending: Blending = ..., bump_map: Texture = ..., color: Color | int | str = ..., color_write: bool = ..., combine: CombineOperation = ..., depth_test: bool = ..., depth_write: bool = ..., emissive: Color | int | str = ..., emissive_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., emissive_map: Texture = ..., env_map: Texture = ..., flat_shading: bool = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., normal_map: Texture = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., reflectivity: typing.SupportsFloat | typing.SupportsIndex = ..., shininess: typing.SupportsFloat | typing.SupportsIndex = ..., side: Side = ..., specular: Color | int | str = ..., specular_map: Texture = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -8570,8 +8582,10 @@ class MeshPhongMaterial(Material):
     def stencil_write_mask(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
 class MeshPhysicalMaterial(MeshStandardMaterial):
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., ao_map: Texture = ..., ao_map_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., attenuation_color: Color | int | str = ..., attenuation_distance: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., bump_map: Texture = ..., clearcoat: typing.SupportsFloat | typing.SupportsIndex = ..., clearcoat_roughness: typing.SupportsFloat | typing.SupportsIndex = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., detail_map: Texture = ..., detail_normal_map: Texture = ..., detail_normal_scale: typing.SupportsFloat | typing.SupportsIndex = ..., detail_repeat: typing.SupportsFloat | typing.SupportsIndex = ..., detail_rough_strength: typing.SupportsFloat | typing.SupportsIndex = ..., detail_strength: typing.SupportsFloat | typing.SupportsIndex = ..., dispersion: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_bias: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_map: Texture = ..., displacement_scale: typing.SupportsFloat | typing.SupportsIndex = ..., emissive: Color | int | str = ..., emissive_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., emissive_map: Texture = ..., env_map: Texture = ..., env_map_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., flat_shading: bool = ..., flow: typing.SupportsFloat | typing.SupportsIndex = ..., flow_foam: typing.SupportsFloat | typing.SupportsIndex = ..., flow_foam_albedo: typing.SupportsFloat | typing.SupportsIndex = ..., flow_period: typing.SupportsFloat | typing.SupportsIndex = ..., flow_tile: typing.SupportsFloat | typing.SupportsIndex = ..., flow_time: typing.SupportsFloat | typing.SupportsIndex = ..., fog: bool = ..., force_single_pass: bool = ..., hair: typing.SupportsFloat | typing.SupportsIndex = ..., ior: typing.SupportsFloat | typing.SupportsIndex = ..., iridescence: typing.SupportsFloat | typing.SupportsIndex = ..., iridescence_ior: typing.SupportsFloat | typing.SupportsIndex = ..., iridescence_thickness_nm: typing.SupportsFloat | typing.SupportsIndex = ..., map: Texture = ..., metalness: typing.SupportsFloat | typing.SupportsIndex = ..., metalness_map: Texture = ..., name: str = ..., normal_map: Texture = ..., normal_scale: Vector2 = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., planar_reflection: Texture = ..., planar_reflection_distortion: typing.SupportsFloat | typing.SupportsIndex = ..., planar_reflection_matrix: Matrix4 = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., ripples: typing.SupportsFloat | typing.SupportsIndex = ..., roughness: typing.SupportsFloat | typing.SupportsIndex = ..., roughness_map: Texture = ..., scatter_color: Color | int | str = ..., scatter_distance: typing.SupportsFloat | typing.SupportsIndex = ..., sheen_color: Color | int | str = ..., sheen_roughness: typing.SupportsFloat | typing.SupportsIndex = ..., side: Side = ..., skin: typing.SupportsFloat | typing.SupportsIndex = ..., skin_scatter: typing.SupportsFloat | typing.SupportsIndex = ..., specular_color: Color | int | str = ..., specular_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., terrain_band_normal_scale: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_band_rough_strength: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_band_strength: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_far_end: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_far_start: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_height_blend: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_normal_map: Texture = ..., terrain_weight_map: Texture = ..., thickness: typing.SupportsFloat | typing.SupportsIndex = ..., tone_mapped: bool = ..., translucency: typing.SupportsFloat | typing.SupportsIndex = ..., translucency_color: Color | int | str = ..., transmission: typing.SupportsFloat | typing.SupportsIndex = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ..., wireframe_linewidth: typing.SupportsFloat | typing.SupportsIndex = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     @property
     def attenuation_color(self) -> Color:
         """
@@ -8754,8 +8768,10 @@ class MeshStandardMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., ao_map: Texture = ..., ao_map_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., bump_map: Texture = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., detail_map: Texture = ..., detail_normal_map: Texture = ..., detail_normal_scale: typing.SupportsFloat | typing.SupportsIndex = ..., detail_repeat: typing.SupportsFloat | typing.SupportsIndex = ..., detail_rough_strength: typing.SupportsFloat | typing.SupportsIndex = ..., detail_strength: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_bias: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_map: Texture = ..., displacement_scale: typing.SupportsFloat | typing.SupportsIndex = ..., emissive: Color | int | str = ..., emissive_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., emissive_map: Texture = ..., env_map: Texture = ..., env_map_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., flat_shading: bool = ..., flow: typing.SupportsFloat | typing.SupportsIndex = ..., flow_foam: typing.SupportsFloat | typing.SupportsIndex = ..., flow_foam_albedo: typing.SupportsFloat | typing.SupportsIndex = ..., flow_period: typing.SupportsFloat | typing.SupportsIndex = ..., flow_tile: typing.SupportsFloat | typing.SupportsIndex = ..., flow_time: typing.SupportsFloat | typing.SupportsIndex = ..., fog: bool = ..., force_single_pass: bool = ..., hair: typing.SupportsFloat | typing.SupportsIndex = ..., map: Texture = ..., metalness: typing.SupportsFloat | typing.SupportsIndex = ..., metalness_map: Texture = ..., name: str = ..., normal_map: Texture = ..., normal_scale: Vector2 = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., ripples: typing.SupportsFloat | typing.SupportsIndex = ..., roughness: typing.SupportsFloat | typing.SupportsIndex = ..., roughness_map: Texture = ..., side: Side = ..., skin: typing.SupportsFloat | typing.SupportsIndex = ..., skin_scatter: typing.SupportsFloat | typing.SupportsIndex = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., terrain_band_normal_scale: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_band_rough_strength: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_band_strength: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_far_end: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_far_start: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_height_blend: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_normal_map: Texture = ..., terrain_weight_map: Texture = ..., tone_mapped: bool = ..., translucency: typing.SupportsFloat | typing.SupportsIndex = ..., translucency_color: Color | int | str = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ..., wireframe_linewidth: typing.SupportsFloat | typing.SupportsIndex = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -12375,8 +12391,10 @@ class PointsMaterial(Material):
     transparent: bool
     vertex_colors: bool
     visible: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., side: Side = ..., size: typing.SupportsFloat | typing.SupportsIndex = ..., size_attenuation: bool = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -13335,8 +13353,10 @@ class ShadowMaterial(Material):
     transparent: bool
     vertex_colors: bool
     visible: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., fog: bool = ..., force_single_pass: bool = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., side: Side = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -14577,8 +14597,10 @@ class SpriteMaterial(Material):
     transparent: bool
     vertex_colors: bool
     visible: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., rotation: typing.SupportsFloat | typing.SupportsIndex = ..., side: Side = ..., size: typing.SupportsFloat | typing.SupportsIndex = ..., size_attenuation: bool = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:

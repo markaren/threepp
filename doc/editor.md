@@ -2373,8 +2373,7 @@ from threepp import editor
 random.seed(7)                       # determinism is yours to declare
 
 geometry = threepp.BoxGeometry(0.5, 0.5, 0.5)
-material = threepp.MeshStandardMaterial()
-material.color = threepp.Color(0x88aa55)
+material = threepp.MeshStandardMaterial(color=0x88aa55)
 
 field = threepp.InstancedMesh(geometry, material, 400)
 for i in range(400):

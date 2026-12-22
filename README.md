@@ -185,8 +185,7 @@ scene = tp.Scene()
 camera = tp.PerspectiveCamera(75, 800 / 600, 0.1, 100)
 camera.position.z = 5
 
-mat = tp.MeshStandardMaterial()
-mat.color = 0x00aaff
+mat = tp.MeshStandardMaterial(color=0x00aaff, roughness=0.5)
 scene.add(tp.Mesh(tp.BoxGeometry(), mat))
 scene.add(tp.HemisphereLight())
 
