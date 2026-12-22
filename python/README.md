@@ -413,6 +413,8 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
 - **Characters**: `HumanoidModel` is an android, `HumanoidAnimator` computes its steps and gestures, and
   `CharacterController` walks it through the scene's meshes. See
   [`doc/character.md`](https://github.com/markaren/threepp/blob/master/doc/character.md).
+- **Warehouse**: `PalletRack` is a run of racking with loaded EUR pallets and `create_pallet` a single one.
+  `PhysxWorld.add_pallet_rack(rack, loose=True)` gives it colliders and makes its pallets bodies that forks can lift.
 - **Sound**: `AudioListener`, `Audio` and `PositionalAudio`. The wheels are built without it (`tp.HAS_AUDIO`); a
   CMake build has it unless `THREEPP_WITH_AUDIO` is off.
 - **Pure-Python helpers** that ship in the package beside the native module:

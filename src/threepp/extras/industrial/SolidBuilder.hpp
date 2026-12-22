@@ -1,0 +1,334 @@
+// Mesh building shared by the industrial props: bevelled boxes and bent sheet metal collected into
+// one indexed geometry with normals, uvs and vertex colours.
+
+#ifndef THREEPP_INDUSTRIAL_SOLIDBUILDER_HPP
+#define THREEPP_INDUSTRIAL_SOLIDBUILDER_HPP
+
+#include "threepp/core/BufferGeometry.hpp"
+#include "threepp/math/Color.hpp"
+#include "threepp/math/MathUtils.hpp"
+#include "threepp/math/Matrix4.hpp"
+#include "threepp/math/Vector2.hpp"
+#include "threepp/math/Vector3.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <memory>
+#include <vector>
+
+namespace threepp::industrial::build {
+
+    // A sheet's outer face seen along the axis it is extruded on: points in (x, z), each with the
+    // face's normal there. Consecutive points are joined; bends are arcs, so one normal per point
+    // is enough.
+    struct SheetPath {
+        std::vector<Vector2> points;
+        std::vector<Vector2> normals;
+        // The point each straight part of the input polyline starts at.
+        std::vector<std::size_t> straight;
+    };
+
+    // Rounds the corners of an open polyline with arcs of `radius`. The normal is to the left of
+    // the direction of travel in the (x, z) plane as seen with x right and z up.
+    inline SheetPath roundedPath(const std::vector<Vector2>& corners, float radius, int steps = 3) {
+
+        SheetPath out;
+        const auto dir = [&](std::size_t i) {
+            Vector2 d(corners[i + 1].x - corners[i].x, corners[i + 1].y - corners[i].y);
+            const float len = std::max(d.length(), 1e-9f);
+            return Vector2(d.x / len, d.y / len);
+        };
+        const auto left = [](const Vector2& d) { return Vector2(-d.y, d.x); };
+        const auto put = [&](const Vector2& p, const Vector2& n) {
+            out.points.push_back(p);
+            out.normals.push_back(n);
+        };
+
+        const std::size_t last = corners.size() - 1;
+        out.straight.push_back(0);
+        put(corners[0], left(dir(0)));
+        for (std::size_t i = 1; i < last; ++i) {
+            const auto a = dir(i - 1), b = dir(i);
+            const float cross = a.x * b.y - a.y * b.x;
+            const float turn = std::atan2(cross, a.x * b.x + a.y * b.y);
+            const float side = turn > 0 ? 1.f : -1.f;
+            const float cut = radius * std::tan(std::abs(turn) * 0.5f);
+            const Vector2 start(corners[i].x - a.x * cut, corners[i].y - a.y * cut);
+            const auto na = left(a);
+            const Vector2 centre(start.x + na.x * radius * side, start.y + na.y * radius * side);
+            for (int k = 0; k <= steps; ++k) {
+                const float t = turn * static_cast<float>(k) / static_cast<float>(steps);
+                const float c = std::cos(t), s = std::sin(t);
+                const Vector2 n(na.x * c - na.y * s, na.x * s + na.y * c);
+                put(Vector2(centre.x - n.x * radius * side, centre.y - n.y * radius * side), n);
+            }
+            out.straight.push_back(out.points.size() - 1);
+        }
+        put(corners[last], left(dir(last - 1)));
+        return out;
+    }
+
+    // Slots punched in a straight part of a sheet: a column of them, `width` across and `height`
+    // tall, one every `pitch`, the first one's lower edge at `first`.
+    struct Slots {
+        std::size_t straight = 0;// index into SheetPath::straight
+        float width = 0.012f;
+        float height = 0.03f;
+        float pitch = 0.05f;
+        float first = 0.03f;
+    };
+
+    class SolidBuilder {
+
+    public:
+        // Where the next solids go. Rigid: a rotation and a translation.
+        Matrix4 frame;
+        // Their colour, and their uvs' scale (texture repeats per metre) and offset.
+        Color colour{1.f, 1.f, 1.f};
+        Vector2 uvScale{1.f, 1.f};
+        Vector2 uvOffset;
+
+        // A box about `centre` with rounded-looking edges: the bevel's faces blend the normals of
+        // the two sides. uvs are metres times uvScale, u along `grain` (0 x, 1 y, 2 z). The two ends
+        // across the grain take a small piece of the texture, so its streaks do not show there.
+        void box(const Vector3& centre, const Vector3& size, float bevel = 0.f, int grain = 0) {
+
+            const std::array<float, 3> c{centre.x, centre.y, centre.z};
+            const std::array<float, 3> h{size.x * 0.5f, size.y * 0.5f, size.z * 0.5f};
+            const float r = std::min({bevel, h[0] * 0.9f, h[1] * 0.9f, h[2] * 0.9f});
+
+            // v[corner][axis]: the corner's vertex on the side facing along the axis.
+            std::array<std::array<unsigned int, 3>, 8> v{};
+            for (int corner = 0; corner < 8; ++corner) {
+                for (int axis = 0; axis < 3; ++axis) {
+                    std::array<float, 3> p{}, n{};
+                    for (int k = 0; k < 3; ++k) {
+                        const float sign = (corner >> k) & 1 ? 1.f : -1.f;
+                        p[k] = c[k] + sign * (k == axis ? h[k] : h[k] - r);
+                        n[k] = k == axis ? sign : 0.f;
+                    }
+                    const int along = axis == grain ? (grain + 1) % 3 : grain;
+                    const int across = 3 - axis - along;
+                    const float part = axis == grain ? 0.05f : 1.f;
+                    v[corner][axis] = vertex({p[0], p[1], p[2]}, {n[0], n[1], n[2]}, p[along] * part, p[across] * part);
+                }
+            }
+            for (int axis = 0; axis < 3; ++axis) {
+                const int a = 1 << ((axis + 1) % 3), b = 1 << ((axis + 2) % 3), s = 1 << axis;
+                for (const int side : {0, s}) {
+                    quad(v[side][axis], v[side | a][axis], v[side | a | b][axis], v[side | b][axis]);
+                }
+                if (r <= 0.f) continue;
+                // The four edges that run along this axis.
+                const int p = (axis + 1) % 3, q = (axis + 2) % 3;
+                for (const int e : {0, a, b, a | b}) quad(v[e][p], v[e | s][p], v[e | s][q], v[e][q]);
+            }
+            if (r > 0.f) {
+                for (const auto& corner : v) triangle(corner[0], corner[1], corner[2]);
+            }
+        }
+
+        // A sheet `thickness` thick whose outer face follows `path`, extruded along y from y0 to y1,
+        // both ends and both edges closed.
+        void sheet(const SheetPath& path, float thickness, float y0, float y1, const std::vector<Slots>& slots = {}) {
+
+            const std::size_t n = path.points.size();
+            const auto at = [&](std::size_t i, bool inner) {
+                const float d = inner ? thickness : 0.f;
+                return Vector2(path.points[i].x - path.normals[i].x * d, path.points[i].y - path.normals[i].y * d);
+            };
+            float along = 0.f;
+            for (std::size_t i = 0; i + 1 < n; ++i) {
+                const float length = path.points[i].distanceTo(path.points[i + 1]);
+                const Slots* cut = nullptr;
+                for (const auto& s : slots) {
+                    if (path.straight.at(s.straight) == i) cut = &s;
+                }
+                for (const bool inner : {false, true}) {
+                    const float sign = inner ? -1.f : 1.f;
+                    const Vector2 a = at(i, inner), b = at(i + 1, inner);
+                    const Vector3 na(path.normals[i].x * sign, 0, path.normals[i].y * sign);
+                    const Vector3 nb(path.normals[i + 1].x * sign, 0, path.normals[i + 1].y * sign);
+                    if (cut) {
+                        slotted(a, b, na, y0, y1, *cut);
+                        continue;
+                    }
+                    quad(vertex({a.x, y0, a.y}, na, y0, along), vertex({b.x, y0, b.y}, nb, y0, along + length),
+                         vertex({b.x, y1, b.y}, nb, y1, along + length), vertex({a.x, y1, a.y}, na, y1, along));
+                }
+                if (cut) slotWalls(at(i, false), at(i + 1, false), at(i, true), at(i + 1, true), y0, y1, *cut);
+                for (const float y : {y0, y1}) {
+                    const Vector3 up(0, y == y0 ? -1.f : 1.f, 0);
+                    const Vector2 a = at(i, false), b = at(i + 1, false), c = at(i + 1, true), d = at(i, true);
+                    quad(vertex({a.x, y, a.y}, up, a.x, a.y), vertex({b.x, y, b.y}, up, b.x, b.y),
+                         vertex({c.x, y, c.y}, up, c.x, c.y), vertex({d.x, y, d.y}, up, d.x, d.y));
+                }
+                along += length;
+            }
+            for (const std::size_t i : {std::size_t{0}, n - 1}) {
+                const Vector2 a = at(i, false), b = at(i, true);
+                const float sign = i == 0 ? 1.f : -1.f;
+                // The normal is the direction of travel, backwards at the start.
+                const Vector3 edge(-path.normals[i].y * sign, 0, path.normals[i].x * sign);
+                quad(vertex({a.x, y0, a.y}, edge, y0, 0), vertex({b.x, y0, b.y}, edge, y0, thickness),
+                     vertex({b.x, y1, b.y}, edge, y1, thickness), vertex({a.x, y1, a.y}, edge, y1, 0));
+            }
+        }
+
+        // An upright cylinder with flat sides (6 for a nut or a bolt head), closed on top only.
+        void prism(const Vector3& foot, float radius, float height, int sides, bool smooth = false) {
+
+            const auto ring = [&](int i) {
+                const float a = math::TWO_PI * static_cast<float>(i) / static_cast<float>(sides);
+                return Vector2(std::cos(a), std::sin(a));
+            };
+            const Vector3 up(0, 1, 0);
+            const auto top = vertex({foot.x, foot.y + height, foot.z}, up, 0, 0);
+            for (int i = 0; i < sides; ++i) {
+                const auto a = ring(i), b = ring(i + 1);
+                const Vector2 m((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+                const float len = m.length();
+                const Vector3 flat(m.x / len, 0, m.y / len);
+                const Vector3 na = smooth ? Vector3(a.x, 0, a.y) : flat, nb = smooth ? Vector3(b.x, 0, b.y) : flat;
+                const Vector3 pa(foot.x + a.x * radius, foot.y, foot.z + a.y * radius);
+                const Vector3 pb(foot.x + b.x * radius, foot.y, foot.z + b.y * radius);
+                const Vector3 ta(pa.x, foot.y + height, pa.z), tb(pb.x, foot.y + height, pb.z);
+                quad(vertex(pa, na, 0, 0), vertex(pb, nb, radius, 0), vertex(tb, nb, radius, height), vertex(ta, na, 0, height));
+                triangle(top, vertex(ta, up, a.x * radius, a.y * radius), vertex(tb, up, b.x * radius, b.y * radius));
+            }
+        }
+
+        // A flat rectangle with its own colour, spanned by two edges from `corner`; it faces `normal`.
+        void patch(const Vector3& corner, const Vector3& u, const Vector3& v, const Vector3& normal) {
+
+            const auto p = [&](float s, float t) {
+                return Vector3(corner.x + u.x * s + v.x * t, corner.y + u.y * s + v.y * t, corner.z + u.z * s + v.z * t);
+            };
+            const float w = u.length(), h = v.length();
+            quad(vertex(p(0, 0), normal, 0, 0), vertex(p(1, 0), normal, w, 0),
+                 vertex(p(1, 1), normal, w, h), vertex(p(0, 1), normal, 0, h));
+        }
+
+        unsigned int vertex(Vector3 p, Vector3 n, float u, float v) {
+
+            p.applyMatrix4(frame);
+            n.transformDirection(frame);
+            position_.insert(position_.end(), {p.x, p.y, p.z});
+            normal_.insert(normal_.end(), {n.x, n.y, n.z});
+            uv_.insert(uv_.end(), {u * uvScale.x + uvOffset.x, v * uvScale.y + uvOffset.y});
+            colour_.insert(colour_.end(), {colour.r, colour.g, colour.b});
+            return static_cast<unsigned int>(position_.size() / 3 - 1);
+        }
+
+        // Turned so it faces the way its vertices' normals do.
+        void triangle(unsigned int a, unsigned int b, unsigned int c) {
+
+            const auto read = [](const std::vector<float>& from, unsigned int i) {
+                return Vector3(from[i * 3], from[i * 3 + 1], from[i * 3 + 2]);
+            };
+            const auto pa = read(position_, a);
+            auto ab = read(position_, b), ac = read(position_, c);
+            ab.sub(pa);
+            ac.sub(pa);
+            Vector3 face;
+            face.crossVectors(ab, ac);
+            auto n = read(normal_, a);
+            n.add(read(normal_, b)).add(read(normal_, c));
+            if (face.dot(n) < 0) std::swap(b, c);
+            index_.insert(index_.end(), {a, b, c});
+        }
+
+        void quad(unsigned int a, unsigned int b, unsigned int c, unsigned int d) {
+
+            triangle(a, b, c);
+            triangle(a, c, d);
+        }
+
+        [[nodiscard]] bool empty() const { return index_.empty(); }
+
+        [[nodiscard]] std::shared_ptr<BufferGeometry> build() const {
+
+            auto g = std::make_shared<BufferGeometry>();
+            g->setAttribute("position", FloatBufferAttribute::create(position_, 3));
+            g->setAttribute("normal", FloatBufferAttribute::create(normal_, 3));
+            g->setAttribute("uv", FloatBufferAttribute::create(uv_, 2));
+            g->setAttribute("color", FloatBufferAttribute::create(colour_, 3));
+            g->setIndex(index_);
+            g->computeBoundingBox();
+            g->computeBoundingSphere();
+            return g;
+        }
+
+    private:
+        std::vector<float> position_, normal_, uv_, colour_;
+        std::vector<unsigned int> index_;
+
+        static int slotCount(float y0, float y1, const Slots& s) {
+
+            const float room = (y1 - y0) - s.first - s.height;
+            return room < 0 ? 0 : static_cast<int>(room / s.pitch) + 1;
+        }
+
+        // One face of a slotted strip from a to b. The strip's own edges stay undivided, so they
+        // match the neighbouring faces.
+        void slotted(const Vector2& a, const Vector2& b, const Vector3& n, float y0, float y1, const Slots& s) {
+
+            const float length = a.distanceTo(b);
+            const float t0 = 0.5f - 0.5f * s.width / length, t1 = 0.5f + 0.5f * s.width / length;
+            const auto put = [&](float t, float y) {
+                return vertex({a.x + (b.x - a.x) * t, y, a.y + (b.y - a.y) * t}, n, y, t * length);
+            };
+            std::vector<float> rows{y0};
+            const int count = slotCount(y0, y1, s);
+            for (int k = 0; k < count; ++k) {
+                const float y = y0 + s.first + s.pitch * static_cast<float>(k);
+                rows.push_back(y);
+                rows.push_back(y + s.height);
+            }
+            rows.push_back(y1);
+
+            std::vector<unsigned int> left, right;
+            for (const float y : rows) {
+                left.push_back(put(t0, y));
+                right.push_back(put(t1, y));
+            }
+            // Between the slots.
+            for (std::size_t k = 0; k + 1 < rows.size(); k += 2) quad(left[k], right[k], right[k + 1], left[k + 1]);
+            // Beside them: a fan from each end of the undivided edge, meeting half way up.
+            for (const bool second : {false, true}) {
+                const auto& inner = second ? right : left;
+                const auto low = put(second ? 1.f : 0.f, y0), high = put(second ? 1.f : 0.f, y1);
+                const std::size_t half = inner.size() / 2;
+                for (std::size_t k = 0; k + 1 < inner.size(); ++k) triangle(k < half ? low : high, inner[k], inner[k + 1]);
+                triangle(low, inner[half], high);
+            }
+        }
+
+        void slotWalls(const Vector2& a, const Vector2& b, const Vector2& innerA, const Vector2& innerB,
+                       float y0, float y1, const Slots& s) {
+
+            const float length = a.distanceTo(b);
+            const Vector3 across((b.x - a.x) / length, 0, (b.y - a.y) / length);
+            const auto on = [&](const Vector2& p, const Vector2& q, float t, float y) {
+                return Vector3(p.x + (q.x - p.x) * t, y, p.y + (q.y - p.y) * t);
+            };
+            const float t0 = 0.5f - 0.5f * s.width / length, t1 = 0.5f + 0.5f * s.width / length;
+            const int count = slotCount(y0, y1, s);
+            for (int k = 0; k < count; ++k) {
+                const float low = y0 + s.first + s.pitch * static_cast<float>(k), high = low + s.height;
+                const auto wall = [&](float ta, float ya, float tb, float yb, const Vector3& n) {
+                    quad(vertex(on(a, b, ta, ya), n, 0, 0), vertex(on(a, b, tb, yb), n, 0, 0),
+                         vertex(on(innerA, innerB, tb, yb), n, 0, 0), vertex(on(innerA, innerB, ta, ya), n, 0, 0));
+                };
+                wall(t0, low, t0, high, across);
+                wall(t1, low, t1, high, {-across.x, 0, -across.z});
+                wall(t0, low, t1, low, {0, 1, 0});
+                wall(t0, high, t1, high, {0, -1, 0});
+            }
+        }
+    };
+
+}// namespace threepp::industrial::build
+
+#endif//THREEPP_INDUSTRIAL_SOLIDBUILDER_HPP

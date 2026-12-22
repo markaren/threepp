@@ -7,6 +7,7 @@
 #include "threepp/extras/editor/FlockConfig.hpp"
 #include "threepp/extras/editor/GranularConfig.hpp"
 #include "threepp/extras/editor/JointConfig.hpp"
+#include "threepp/extras/editor/PalletRackConfig.hpp"
 #include "threepp/extras/editor/ParticleFieldConfig.hpp"
 #include "threepp/extras/editor/SoundConfig.hpp"
 #include "threepp/extras/editor/SplineConfig.hpp"
@@ -512,6 +513,18 @@ std::shared_ptr<Group> ObjectFactory::createGranular(const Object3D& root) {
     granular->position.y = 2.f;
 
     return granular;
+}
+
+std::shared_ptr<Group> ObjectFactory::createPalletRack(const Object3D& root) {
+
+    auto rack = Group::create();
+    rack->name = uniqueName(root, "Pallet Rack");
+    PalletRackConfig config;
+    // Within what the inspector's field takes.
+    config.seed = static_cast<int>(std::random_device{}() % 1000000u);
+    config.write(*rack);
+    config.syncDerived(*rack);
+    return rack;
 }
 
 std::shared_ptr<Group> ObjectFactory::createFlock(const Object3D& root) {

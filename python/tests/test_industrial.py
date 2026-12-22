@@ -1,0 +1,90 @@
+"""Pallets and pallet racking, and their PhysX bodies."""
+import numpy as np
+import pytest
+import threepp as tp
+
+needs_physx = pytest.mark.skipif(not tp.HAS_PHYSX, reason="built without the PhysX backend")
+
+
+def _rack(**settings):
+    params = tp.PalletRackParams()
+    for name, value in settings.items():
+        assert hasattr(params, name)
+        setattr(params, name, value)
+    return tp.PalletRack(params)
+
+
+def test_rack_has_the_places_its_params_give():
+    rack = _rack(bays=4, levels=2, fill=1.0, seed=3)
+    assert rack.params.bays == 4
+    assert len(rack.places) == 4 * 3 * 3  # bays, pallets to a bay, the floor and two levels
+    assert rack.length == pytest.approx(4 * 2.8 + 0.1)
+    assert all(p.occupied and p.colliders for p in rack.places)
+    assert {p.level for p in rack.places} == {0, 1, 2}
+    scene = tp.Scene()
+    scene.add(rack)
+    assert rack.parent is scene
+    assert {c.name for c in rack.children} >= {"uprights", "beams", "bracing", "pallets", "loads"}
+
+
+def test_pallet_with_goods():
+    pallet = tp.create_pallet(tp.LoadKind.Sacks, 1.0, 2)
+    assert [c.name for c in pallet.children] == ["pallet", "load"]
+    assert tp.make_load_geometry(tp.LoadKind.Empty) is None
+    alone = tp.pallet_colliders()
+    assert len(tp.pallet_colliders(tp.LoadKind.Sacks, 1.0, 2)) > len(alone)
+    mass = sum(b.density * b.size.x * b.size.y * b.size.z for b in alone)
+    assert mass == pytest.approx(25.0, rel=1e-3)
+
+
+@needs_physx
+def test_a_pushed_pallet_moves_its_meshes():
+    rack = _rack(bays=2, fill=1.0)
+    rack.position.set(5, 0, -3)
+    world = tp.PhysxWorld()
+    steel, pallets = world.add_pallet_rack(rack, loose=True)
+    assert not steel.is_dynamic
+    assert len(pallets) == len(rack.places)
+    top = next(i for i, p in enumerate(rack.places) if p.level == 3)
+    place, body = rack.places[top].position, pallets[top]
+    assert body.is_dynamic and body.mass > 25
+    assert body.position.x == pytest.approx(place.x + 5, abs=1e-4)
+
+    body.set_linear_velocity(tp.Vector3(0, 0, 3))
+    for _ in range(120):
+        world.step(1 / 60)
+    assert body.position.z > place.z - 3 + 0.5
+    # The rack is only moved, not turned, so a mesh's instance is its body less the rack's place.
+    drawn = []
+    for mesh in rack.children:
+        if mesh.name == "pallets":
+            drawn += [np.asarray(mesh.get_matrix_at(i).elements())[12:15] + (5, 0, -3) for i in range(mesh.count)]
+    assert len(drawn) == len(pallets)
+    where = np.array([(b.position.x, b.position.y, b.position.z) for b in pallets])
+    for at in drawn:
+        assert np.linalg.norm(where - at, axis=1).min() < 1e-3
+
+
+@needs_physx
+def test_empty_places_have_no_body_and_fixed_pallets_do_not_move():
+    rack = _rack(fill=0.5, seed=4)
+    _, pallets = tp.PhysxWorld().add_pallet_rack(rack)
+    assert [b is not None for b in pallets] == [p.occupied for p in rack.places]
+    assert not any(b.is_dynamic for b in pallets if b is not None)
+
+
+@needs_physx
+def test_single_pallet_falls_onto_the_floor():
+    world = tp.PhysxWorld()
+    floor = tp.Mesh(tp.BoxGeometry(20, 1, 20), tp.MeshStandardMaterial())
+    floor.position.set(0, -0.5, 0)
+    world.add_static(floor)
+    pallet = tp.create_pallet(tp.LoadKind.Crates, 0.8, 1)
+    pallet.position.set(0, 0.5, 0)
+    body = world.add_collider_boxes(pallet, tp.pallet_colliders(tp.LoadKind.Crates, 0.8, 1), dynamic=True)
+    assert body.is_dynamic
+    for _ in range(180):
+        world.step(1 / 60)
+    assert pallet.position.y == pytest.approx(0.0, abs=0.02)
+    with pytest.raises(ValueError):
+        world.add_collider_boxes(pallet, [])

@@ -877,7 +877,7 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
   terrain and buildings from Norwegian open data (`GeoTerrain.hpp`, `GeoBuildings.hpp`, `GeoScene`).
 - `extras/vegetation/` — `TreeGenerator`, `GrassField`, `buildGrassTiles`, `buildCanopyForest`.
 - `extras/road/` — `RoadNetwork`, `RoadGenerator`.
-- `extras/fauna/` (`Flock`, bird flocks), `extras/conveyor/`.
+- `extras/fauna/` (`Flock`, bird flocks), `extras/conveyor/`, `extras/industrial/` (`PalletRack`, loaded pallets).
 - `extras/pointcloud/` — `VoxelGrid`, marching cubes (`IsoMesh`), ICP registration.
 
 **Rendering extras** — `Ocean` (Vulkan: FFT water with foam), `ParticleField` (GPU

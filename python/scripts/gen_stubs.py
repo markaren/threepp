@@ -90,6 +90,7 @@ ENUM_CLASS_LOCATIONS = [
     f"LeafShape:{MODULE}",
     f"BarkStyle:{MODULE}",
     f"SplatPoseSet:{MODULE}",
+    f"LoadKind:{MODULE}",
     f"TextBox:{MODULE}",
     f"PlotCorner:{MODULE}",
     f"TextPlace:{MODULE}",

@@ -53,6 +53,7 @@ add_executable(threepp_editor
         EditorTheme.cpp
         ExternalScriptEdit.cpp
         FileBrowser.cpp
+        PalletRackOverlay.cpp
         ParticleOverlay.cpp
         PhysicsDebugOverlay.cpp
         SensorOverlay.cpp

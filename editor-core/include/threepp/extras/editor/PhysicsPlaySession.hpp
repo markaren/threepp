@@ -39,6 +39,7 @@
 // grains themselves are GranularPlaySession's, one session over.
 #include "threepp/extras/editor/GranularConfig.hpp"
 #include "threepp/extras/editor/JointConfig.hpp"
+#include "threepp/extras/editor/PalletRackConfig.hpp"
 #include "threepp/extras/editor/PhysicsConfig.hpp"
 #include "threepp/extras/editor/PlayCopy.hpp"
 #include "threepp/extras/editor/PlaySession.hpp"
@@ -186,6 +187,7 @@ namespace threepp::editor {
         // meshes) answers as its root for every actor it produced — a contact
         // with any of them is a contact with the one thing the user put physics
         // on.
+        // attribute() adds the actors that other sessions put in this world.
         [[nodiscard]] Object3D* findObject(const ::physx::PxRigidActor* actor) const {
 
             if (!actor) return nullptr;
@@ -601,6 +603,9 @@ namespace threepp::editor {
                     grainCapacity += static_cast<std::size_t>(std::max(1, granular->capacity));
                 }
                 if (const auto config = PhysicsConfig::read(object); config && config->enabled) {
+                    // PalletRackPlaySession makes a rack's bodies. A mesh cooked here would be one
+                    // instance of each part, at the rack's origin.
+                    if (PalletRackConfig::rackOf(object)) return;
                     // A node inside an articulated robot's subtree is already a
                     // simulated link; a second rigid body over it would double the
                     // dynamics at that spot.
@@ -709,6 +714,15 @@ namespace threepp::editor {
             world_.reset();
             bodyCount_ = 0;
             softBodyCount_ = 0;
+        }
+
+        // Record that `actor`, which another session put in this world, belongs to `object`: findObject()
+        // then answers with it. The object's first actor is also what findActor() gives.
+        void attribute(::physx::PxRigidActor* actor, Object3D& object) {
+
+            if (!actor) return;
+            actors_.emplace(&object, actor);
+            objects_.emplace(actor, &object);
         }
 
     private:

@@ -28,6 +28,7 @@
 #include "threepp/extras/editor/ArticulationConfig.hpp"
 #include "threepp/extras/editor/CharacterConfig.hpp"
 #include "threepp/extras/editor/FlockConfig.hpp"
+#include "threepp/extras/editor/PalletRackConfig.hpp"
 #include "threepp/extras/editor/GranularConfig.hpp"
 #include "threepp/extras/editor/JointConfig.hpp"
 #include "threepp/extras/editor/ParticleFieldConfig.hpp"
@@ -65,6 +66,7 @@
 #include "threepp/extras/editor/CharacterPlaySession.hpp"
 #include "threepp/extras/editor/ConveyorPlaySession.hpp"
 #include "threepp/extras/editor/GranularPlaySession.hpp"
+#include "threepp/extras/editor/PalletRackPlaySession.hpp"
 #include "threepp/extras/editor/PhysicsPlaySession.hpp"
 #include "threepp/extras/editor/PhysxSensorPlaySession.hpp"
 #ifdef THREEPP_WITH_VULKAN
@@ -90,6 +92,7 @@
 #include "threepp/math/Box3.hpp"
 #include "threepp/objects/Bone.hpp"
 #include "threepp/objects/Group.hpp"
+#include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/objects/LineSegments.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/ObjectWithMaterials.hpp"
@@ -198,6 +201,7 @@ namespace {
             "external-edit",
             "splines",
             "conveyors",
+            "pallet-racks",
             "particle-fields",
             "flocks",
             "granular",
@@ -5618,6 +5622,84 @@ int EditorApp::runSelfTest() {
 
         std::error_code particlesEc;
         std::filesystem::remove(particlesPath, particlesEc);
+    }
+
+    // Pallet racks. The config is what is edited, and the meshes follow it
+    // through edits, undo and reload. At Play the rack has its own bodies.
+    if (section("pallet-racks")) {
+        auto created = ObjectFactory::createPalletRack(document_.scene());
+        const auto rackUuid = created->uuid;
+        addObject(created, document_.scene(), "Add Pallet Rack");
+        created.reset();// the command owns it now
+        step(2);
+
+        const auto rackNow = [&] { return findByUuid(document_.scene(), rackUuid); };
+        const auto parts = [&]() -> Object3D* {
+            auto* rack = rackNow();
+            return rack ? PalletRackConfig::derivedGroup(*rack) : nullptr;
+        };
+        const auto uprights = [&] {
+            auto* group = parts();
+            const auto* mesh = group ? group->getObjectByName<InstancedMesh>("uprights") : nullptr;
+            return mesh ? mesh->count() : 0;
+        };
+        const auto edit = [&](const PalletRackConfig& after) {
+            auto* rack = rackNow();
+            commands_.execute(makeProperty<PalletRackConfig>(
+                    "Rack Bays", "palletRack:" + rack->uuid,
+                    [rack](const PalletRackConfig& value) { value.write(*rack); },
+                    PalletRackConfig::read(*rack).value_or(PalletRackConfig{}), after));
+            step(2);
+        };
+        check(uprights() == 6, "a new rack has two bays, three frames");
+        const auto* made = parts() ? parts()->children.front() : nullptr;
+        step(3);
+        check(parts() && parts()->children.front() == made, "which the sync leaves as the factory made them");
+
+        const auto before = PalletRackConfig::read(*rackNow()).value_or(PalletRackConfig{});
+        auto after = before;
+        after.bays = 5;
+        after.fill = 1.f;
+        after.loosePallets = true;
+        edit(after);
+        check(uprights() == 12, "an edit to the bays rebuilds the rack");
+        commands_.undo();
+        step(2);
+        check(PalletRackConfig::read(*rackNow()) == before && uprights() == 6, "undo gives back the rack it was");
+        edit(after);
+        if (parts()) parts()->removeFromParent();
+        step(2);
+        check(uprights() == 12, "parts that were deleted come back");
+
+        selectObject(rackNow());
+        step(2);
+        check(selection_.get() == rackNow(), "the inspector draws a selected rack");
+        selectObject(nullptr);
+
+        const auto path = std::filesystem::temp_directory_path() / "threepp-editor-selftest-rack.json";
+        saveSceneAs(path);
+        openScene(path);
+        step(2);
+        check(rackNow() && PalletRackConfig::read(*rackNow()) == after && uprights() == 12, "the rack survives save and reload");
+
+        startPlay();
+        stepFixed(60);
+#ifdef THREEPP_EDITOR_WITH_PHYSX
+        check(sessions_.palletRacks && sessions_.palletRacks->rackCount() == 1, "the rack has bodies at Play");
+        check(sessions_.palletRacks && sessions_.palletRacks->loosePalletCount() == 60, "and every pallet can move");
+#endif
+        check(uprights() == 12, "with its meshes under Play");
+        stopPlay();
+        step(2);
+        check(uprights() == 12, "and after it");
+
+        if (auto* live = rackNow()) commands_.execute(std::make_unique<RemoveObjectCommand>(*live));
+        step();
+        check(palletRacks_.empty(), "a deleted rack leaves no record");
+        newScene();
+        step(2);
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
     }
 
     // Flocks. Authoring is a userData entry and the birds are renderer- and

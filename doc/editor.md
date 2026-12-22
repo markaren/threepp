@@ -2789,6 +2789,42 @@ can call `ConveyorConfig::syncDerived()` — the same function the editor's sync
 pass uses, so the content is identical either way. `EditorConveyor_test`
 holds this whole path green: author → save → load → rebuild → a box conveys.
 
+### Pallet racks in `userData`
+
+**Add ▸ Pallet Rack** creates a `Group` carrying `userData["palletRack"]`, the
+parameters of `threepp::industrial::PalletRack`, with one generated group under it
+tagged `userData["palletRackDerived"]`:
+
+```
+bays=2;levels=3;bayWidth=2.7;depth=1.1;levelHeight=1.6;headroom=0.5;floorPallets=1;guards=1;fill=0.88;seed=1;uprightColor=1d4a86;beamColor=e05a10;guardColor=f0b400;colliders=1;loosePallets=0;friction=0.5
+```
+
+| key | values | meaning |
+| --- | --- | --- |
+| `bays`, `levels` | count | bays along the run; pairs of beams above each other |
+| `bayWidth` | metres | clear width between uprights: 2.7 holds three pallets, 1.8 two |
+| `depth` | metres | over the uprights |
+| `levelHeight`, `headroom` | metres | from beam to beam; uprights above the last beam |
+| `floorPallets` | `0`, `1` | pallets under the first beam too |
+| `guards` | `0`, `1` | column guards on the aisle side, which is +Z |
+| `fill` | `0`–`1` | share of the places that hold a pallet |
+| `seed` | integer | which goods stand where |
+| `uprightColor`, `beamColor`, `guardColor` | hex | |
+| `colliders` | `0`, `1` | bodies at Play |
+| `loosePallets` | `0`, `1` | each pallet with its goods is a body of its own that can be lifted and pushed |
+| `friction` | number | of the steel, the pallets and the goods |
+
+The meshes are saved with the scene, so it shows its racks without the editor.
+They follow the config: the inspector edits the entry, and the group's contents are
+replaced when it changes, so an edit made to a generated mesh by hand is lost with
+the next one. `PalletRackConfig::syncDerived()` does the same outside the editor.
+
+At Play the rack brings its own colliders, and a Physics entry on it is not used. The
+steel is one static body of boxes. Each pallet is a deck, nine blocks and three
+bottom boards, open for forks from all four sides, with its goods on it as one
+body. A loose pallet sleeps until something touches it. A collision or a raycast
+names the rack, whichever part it hits.
+
 ### Physics from a script
 
 `threepp.editor.rigid_body_from_object` hands a script the body PhysX is

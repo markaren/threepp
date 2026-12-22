@@ -11,7 +11,7 @@ from . import editor
 from . import imgui
 from . import plot
 from . import ui
-__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PMREMGenerator', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tuft', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_needle_frond_texture', 'make_sensor_mesh', 'make_tree', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'write_wav']
+__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tuft', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'create_pallet', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_sensor_mesh', 'make_tree', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'write_wav']
 class AcousticMaterial:
     """
     Backscatter per unit area: Lambert mu cos^2 plus a Kirchhoff facet glint.
@@ -1806,6 +1806,23 @@ class ClothMesh:
         """
     @property
     def cloth(self) -> Cloth:
+        ...
+class ColliderBox:
+    """
+    A box that stands in for a part in collisions, in the frame of the object it belongs to.
+    """
+    center: Vector3
+    rotation: Quaternion
+    size: Vector3
+    def __init__(self, center: Vector3, size: Vector3, rotation: Quaternion = ..., density: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        ...
+    @property
+    def density(self) -> float:
+        """
+        kg/m3 of the box, for a body that moves.
+        """
+    @density.setter
+    def density(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
 class Color:
     __hash__: typing.ClassVar[None] = None
@@ -6094,7 +6111,7 @@ class ImguiContext:
     """
     def __init__(self, canvas: Canvas, renderer: typing.Any) -> None:
         """
-        Dear ImGui UI. Pass the renderer (GLRenderer or VulkanRenderer); create the context AFTER the renderer. The same call works on both backends. Raises a DeprecationWarning.
+        Dear ImGui UI. Pass the renderer (GLRenderer or VulkanRenderer); create the context AFTER the renderer. The same call works on both backends.
         """
     def render(self, draw: collections.abc.Callable[[], None]) -> None:
         """
@@ -7382,6 +7399,54 @@ class LineCurve3(Curve3):
         ...
 class LineSegments(Line):
     def __init__(self, geometry: BufferGeometry = None, material: typing.Any = None) -> None:
+        ...
+class LoadKind:
+    """
+    What stands on a pallet.
+    
+    Members:
+    
+      Empty
+    
+      Cartons
+    
+      Crates
+    
+      Sacks
+    
+      EmptyPallets
+    """
+    Cartons: typing.ClassVar[LoadKind]  # value = <LoadKind.Cartons: 1>
+    Crates: typing.ClassVar[LoadKind]  # value = <LoadKind.Crates: 2>
+    Empty: typing.ClassVar[LoadKind]  # value = <LoadKind.Empty: 0>
+    EmptyPallets: typing.ClassVar[LoadKind]  # value = <LoadKind.EmptyPallets: 4>
+    Sacks: typing.ClassVar[LoadKind]  # value = <LoadKind.Sacks: 3>
+    __members__: typing.ClassVar[dict[str, LoadKind]]  # value = {'Empty': <LoadKind.Empty: 0>, 'Cartons': <LoadKind.Cartons: 1>, 'Crates': <LoadKind.Crates: 2>, 'Sacks': <LoadKind.Sacks: 3>, 'EmptyPallets': <LoadKind.EmptyPallets: 4>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
         ...
 class LogLevel:
     """
@@ -9695,6 +9760,163 @@ class PMREMGenerator:
         """
         Render `scene` into a cube from `position` and return it as an equirectangular HalfFloat environment Texture, for scene.environment (or scene.background). `sigma` is a Gaussian blur in radians (0.04 suits RoomEnvironment); `size` is the cube face edge. The texture lives on the GPU of the renderer that made it and stays valid while referenced, independent of this generator.
         """
+class PalletRack(Group):
+    """
+    A run of selective pallet racking with loaded EUR pallets, along x with its aisle side towards +z. Its origin is on the floor, in the middle. Drawn instanced; the same params give the same rack.
+    """
+    @staticmethod
+    def pallets_per_bay(bay_width: typing.SupportsFloat | typing.SupportsIndex) -> int:
+        ...
+    def __init__(self, params: PalletRackParams = ...) -> None:
+        ...
+    def colliders(self) -> list[ColliderBox]:
+        """
+        ColliderBoxes for the steel: uprights, bracing, beams and guards.
+        """
+    @property
+    def height(self) -> float:
+        ...
+    @property
+    def length(self) -> float:
+        """
+        Over the uprights.
+        """
+    @property
+    def params(self) -> PalletRackParams:
+        """
+        A copy: a rack does not change.
+        """
+    @property
+    def places(self) -> list[PalletRackPlace]:
+        ...
+class PalletRackParams:
+    """
+    Lengths in metres.
+    """
+    beam_color: Color
+    guard_color: Color
+    upright_color: Color
+    def __init__(self) -> None:
+        ...
+    @property
+    def bay_width(self) -> float:
+        """
+        Clear width between uprights: 2.7 holds three pallets, 1.8 two.
+        """
+    @bay_width.setter
+    def bay_width(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def bays(self) -> int:
+        ...
+    @bays.setter
+    def bays(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def depth(self) -> float:
+        """
+        Over the uprights. The pallets reach 50 mm out on both sides of 1.1.
+        """
+    @depth.setter
+    def depth(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def fill(self) -> float:
+        """
+        Share of the places that hold a pallet.
+        """
+    @fill.setter
+    def fill(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def floor_pallets(self) -> bool:
+        """
+        Pallets under the first beam too.
+        """
+    @floor_pallets.setter
+    def floor_pallets(self, arg0: bool) -> None:
+        ...
+    @property
+    def guards(self) -> bool:
+        """
+        Column guards on the aisle side.
+        """
+    @guards.setter
+    def guards(self, arg0: bool) -> None:
+        ...
+    @property
+    def headroom(self) -> float:
+        """
+        Uprights above the last beam.
+        """
+    @headroom.setter
+    def headroom(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def level_height(self) -> float:
+        """
+        Floor to the top of the first beam, and from beam to beam.
+        """
+    @level_height.setter
+    def level_height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def levels(self) -> int:
+        """
+        Pairs of beams above each other.
+        """
+    @levels.setter
+    def levels(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def seed(self) -> int:
+        ...
+    @seed.setter
+    def seed(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+class PalletRackPlace:
+    """
+    A place for a pallet, in the rack's frame.
+    """
+    @property
+    def bay(self) -> int:
+        ...
+    @property
+    def colliders(self) -> list[ColliderBox]:
+        """
+        The pallet and its goods, in the frame of position and yaw.
+        """
+    @property
+    def column(self) -> int:
+        """
+        Along the bay, from -x.
+        """
+    @property
+    def level(self) -> int:
+        """
+        0 is the floor.
+        """
+    @property
+    def load(self) -> LoadKind:
+        ...
+    @property
+    def load_height(self) -> float:
+        """
+        Of the goods, without the pallet.
+        """
+    @property
+    def occupied(self) -> bool:
+        ...
+    @property
+    def position(self) -> Vector3:
+        """
+        Under the middle of the pallet.
+        """
+    @property
+    def yaw(self) -> float:
+        """
+        About y, of a pallet with its length along x.
+        """
 class ParticleField(Mesh):
     class BillboardRepr:
         enabled: bool
@@ -11843,6 +12065,10 @@ class PhysxWorld:
         """
         Add a dynamic body whose shape is inferred from the mesh's Box/Sphere/Capsule geometry; the mesh is bound so it follows the sim. `material` (from create_material) overrides the contact friction/restitution. Returns a RigidBody.
         """
+    def add_collider_boxes(self, object: typing.Any, boxes: collections.abc.Sequence[ColliderBox], dynamic: bool = False, material: typing.Any = None) -> RigidBody:
+        """
+        Add one body of ColliderBoxes that are in the object's frame, e.g. create_pallet() and pallet_colliders() of the same arguments. A dynamic one has the mass of the boxes' densities and moves the object. Returns a RigidBody.
+        """
     def add_dynamic_convex(self, mesh: Mesh, density: typing.SupportsFloat | typing.SupportsIndex = 1000.0) -> RigidBody:
         """
         Add a dynamic body as the convex hull of the mesh's vertices (arbitrary shapes).
@@ -11850,6 +12076,10 @@ class PhysxWorld:
     def add_instanced(self, mesh: InstancedMesh, density: typing.SupportsFloat | typing.SupportsIndex = 1000.0) -> list[RigidBody]:
         """
         Add one dynamic body per instance of an InstancedMesh. Returns a list of RigidBody.
+        """
+    def add_pallet_rack(self, rack: PalletRack, loose: bool = False, material: typing.Any = None) -> tuple[RigidBody, list[RigidBody | None]]:
+        """
+        Add a PalletRack where it stands. Returns (steel, pallets): one static body, and a body or None for each of rack.places. With loose, a pallet and its goods are one dynamic body that moves the rack's meshes, asleep until something touches it; without, it is static. Do not move the rack afterwards.
         """
     def add_soft_body(self, mesh: Mesh, material: typing.Any = None, voxel_resolution: typing.SupportsInt | typing.SupportsIndex = 10, solver_iterations: typing.SupportsInt | typing.SupportsIndex = 20, self_collision: bool = False, cache_key: str = '', mass: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> SoftBody:
         """
@@ -17730,6 +17960,283 @@ class Weather:
     @wind_theta.setter
     def wind_theta(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
+class Windscreen(Mesh):
+    """
+    A car's windscreen seen from the seat: the glass, the rain on it and the wipers. VulkanRenderer draws the pane after the temporal filter as a tint and each drop as a small water lens over the finished picture (nothing behind the glass is traced, so the view out stays as clean as with no glass); GLRenderer draws the pane only. The rain is simulated: call step(dt, velocity) every frame before render(). Pane frame: +x right from the seat, +y up the glass, +z toward the seat; place() puts it on the car's glass.
+    """
+    class Rain:
+        def __init__(self) -> None:
+            ...
+        @property
+        def drip(self) -> float:
+            """
+            Canopy drip, mm/h: rain that reaches the road as drops shed from the branches overhead, far larger than raindrops. 0 in the open.
+            """
+        @drip.setter
+        def drip(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def drip_size(self) -> float:
+            """
+            The drips' median diameter, mm.
+            """
+        @drip_size.setter
+        def drip_size(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def rate(self) -> float:
+            """
+            mm/h at the ground: 1 drizzle, 4 moderate, 10+ heavy; 0 = dry.
+            """
+        @rate.setter
+        def rate(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def smallest(self) -> float:
+            """
+            mm: lighter drops are not simulated.
+            """
+        @smallest.setter
+        def smallest(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def wind(self) -> Vector3:
+            """
+            World m/s the rain drifts with.
+            """
+        @wind.setter
+        def wind(self, arg0: Vector3) -> None:
+            ...
+    class Shape:
+        """
+        The glass's outline and curvature, metres.
+        """
+        def __init__(self) -> None:
+            ...
+        @property
+        def bend_radius(self) -> float:
+            """
+            Across the glass; 0 = flat.
+            """
+        @bend_radius.setter
+        def bend_radius(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def bend_radius_y(self) -> float:
+            """
+            Along the glass; 0 = flat.
+            """
+        @bend_radius_y.setter
+        def bend_radius_y(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def corner_radius(self) -> float:
+            ...
+        @corner_radius.setter
+        def corner_radius(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def height(self) -> float:
+            """
+            Bottom edge to top edge, along the glass.
+            """
+        @height.setter
+        def height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def top_width(self) -> float:
+            """
+            The top edge.
+            """
+        @top_width.setter
+        def top_width(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def width(self) -> float:
+            """
+            The bottom edge.
+            """
+        @width.setter
+        def width(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+    class Surface:
+        def __init__(self) -> None:
+            ...
+        @property
+        def airflow(self) -> float:
+            """
+            Share of the car's speed the air keeps at the glass.
+            """
+        @airflow.setter
+        def airflow(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def contact_angle(self) -> float:
+            """
+            Degrees a resting drop meets the glass at: clean ~30, road film 60-80, rain repellent 100+.
+            """
+        @contact_angle.setter
+        def contact_angle(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def humidity(self) -> float:
+            """
+            How slowly the glass dries.
+            """
+        @humidity.setter
+        def humidity(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def hysteresis(self) -> float:
+            """
+            cos(receding) - cos(advancing): how hard the glass pins a drop.
+            """
+        @hysteresis.setter
+        def hysteresis(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+    class Wiper:
+        """
+        An arm turning about `pivot` (pane-local metres); the blade is its outer blade_length. Angles in radians, 0 along +x, CCW positive.
+        """
+        on: bool
+        pivot: Vector2
+        def __init__(self) -> None:
+            ...
+        @property
+        def blade_length(self) -> float:
+            ...
+        @blade_length.setter
+        def blade_length(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def drawn(self) -> bool:
+            """
+            Build a blade and arm mesh (False for a car model that animates its own from wiper_angle()).
+            """
+        @drawn.setter
+        def drawn(self, arg0: bool) -> None:
+            ...
+        @property
+        def length(self) -> float:
+            ...
+        @length.setter
+        def length(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def park_angle(self) -> float:
+            ...
+        @park_angle.setter
+        def park_angle(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def pause(self) -> float:
+            """
+            Seconds parked between strokes.
+            """
+        @pause.setter
+        def pause(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def period(self) -> float:
+            """
+            Seconds per stroke out and back.
+            """
+        @period.setter
+        def period(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def sweep(self) -> float:
+            """
+            Negative = clockwise.
+            """
+        @sweep.setter
+        def sweep(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+    rain: Windscreen.Rain
+    surface: Windscreen.Surface
+    def __init__(self, shape: Windscreen.Shape = ...) -> None:
+        ...
+    def clear(self) -> None:
+        """
+        Dry glass, wipers parked.
+        """
+    def outline(self, x: typing.SupportsFloat | typing.SupportsIndex, y: typing.SupportsFloat | typing.SupportsIndex) -> float:
+        """
+        Signed distance to the outline, metres (negative inside).
+        """
+    def place(self, bottom_centre: Vector3, top_centre: Vector3, right: Vector3) -> None:
+        """
+        Put the pane's frame on the car's glass: the middle of its bottom edge, the middle of its top edge and the car's right, in the coordinates of the object it is added to.
+        """
+    def set_seed(self, seed: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def step(self, dt: typing.SupportsFloat | typing.SupportsIndex, velocity: Vector3) -> None:
+        """
+        Advance the water and wipers by dt seconds; velocity = the glass's world velocity (the car's), m/s. Call after the car is moved for the frame.
+        """
+    def surface_z(self, x: typing.SupportsFloat | typing.SupportsIndex, y: typing.SupportsFloat | typing.SupportsIndex) -> float:
+        ...
+    def wiper_angle(self, i: typing.SupportsInt | typing.SupportsIndex) -> float:
+        ...
+    @property
+    def cabin(self) -> Color:
+        """
+        What a drop's rim shows past the critical angle (a picture value).
+        """
+    @cabin.setter
+    def cabin(self, arg0: Color) -> None:
+        ...
+    @property
+    def drop_blur(self) -> float:
+        """
+        Extra blur on what drops show, mip levels.
+        """
+    @drop_blur.setter
+    def drop_blur(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def drop_count(self) -> int:
+        ...
+    @property
+    def drops(self) -> numpy.typing.NDArray[numpy.float32]:
+        """
+        (N, 8) float32: x, y, radius, elongation, dir_x, dir_y, speed, age (metres, m/s, s).
+        """
+    @property
+    def max_drops(self) -> int:
+        ...
+    @max_drops.setter
+    def max_drops(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def shape(self) -> Windscreen.Shape:
+        """
+        Assign a whole Shape to change it (rebuilds the glass and the wipers).
+        """
+    @shape.setter
+    def shape(self, arg1: Windscreen.Shape) -> None:
+        ...
+    @property
+    def tint(self) -> Color:
+        """
+        What the glass lets through (a factor on the picture).
+        """
+    @tint.setter
+    def tint(self, arg0: Color) -> None:
+        ...
+    @property
+    def water(self) -> float:
+        """
+        Litres on the glass.
+        """
+    @property
+    def wipers(self) -> list[Windscreen.Wiper]:
+        """
+        A copy: change it and assign it back.
+        """
+    @wipers.setter
+    def wipers(self, arg1: collections.abc.Sequence[Windscreen.Wiper]) -> None:
+        ...
 class WrenchSample:
     """
     One six-component wrench reading, in the measured joint's child frame. force is N, torque is N*m.
@@ -17774,6 +18281,10 @@ def capture_log(enabled: bool = True, echo: bool = False) -> None:
     """
 def clamp(value: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex, high: typing.SupportsFloat | typing.SupportsIndex) -> float:
     ...
+def create_pallet(kind: LoadKind = LoadKind.Cartons, max_height: typing.SupportsFloat | typing.SupportsIndex = 1.2000000476837158, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> Group:
+    """
+    A pallet with its goods, a Group of the meshes 'pallet' and 'load'. max_height is that of the goods.
+    """
 def damp(x: typing.SupportsFloat | typing.SupportsIndex, y: typing.SupportsFloat | typing.SupportsIndex, lambda_: typing.SupportsFloat | typing.SupportsIndex, dt: typing.SupportsFloat | typing.SupportsIndex) -> float:
     ...
 def data_texture(data: typing.Any, srgb: bool = True) -> Texture:
@@ -17830,10 +18341,22 @@ def make_leaf_texture(size: typing.SupportsInt | typing.SupportsIndex = 256, see
     """
     RGBA leaf-sprig alpha-cutout DataTexture: a branchlet of small leaflets with the given blade outline. `variants` is the atlas grid side and must match TreeParams.leaf_atlas_cells. Use mat.alpha_test = 0.4.
     """
+def make_load_geometry(kind: LoadKind, max_height: typing.SupportsFloat | typing.SupportsIndex = 1.2000000476837158, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> BufferGeometry:
+    """
+    The goods alone, standing on y = 0. None for LoadKind.Empty, and when nothing of the kind is low enough.
+    """
+def make_load_material(kind: LoadKind) -> typing.Any:
+    ...
 def make_needle_frond_texture(size: typing.SupportsInt | typing.SupportsIndex = 256, seed: typing.SupportsInt | typing.SupportsIndex = 1337, base_color: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [0.10999999940395355, 0.28999999165534973, 0.10000000149011612], variants: typing.SupportsInt | typing.SupportsIndex = 2) -> Texture:
     """
     RGBA conifer needle-frond alpha-cutout DataTexture. Pair with LeafStyle.Frond + BranchingMode.Whorl. `variants` is the atlas grid side and must match TreeParams.leaf_atlas_cells. Use mat.alpha_test = 0.5.
     """
+def make_pallet_geometry(seed: typing.SupportsInt | typing.SupportsIndex = 0) -> BufferGeometry:
+    """
+    An EUR pallet, 1.2 m along x and 0.8 m along z, standing on y = 0. The colours are in the vertices.
+    """
+def make_pallet_material() -> typing.Any:
+    ...
 def make_sensor_mesh(surface: SurfaceMesh) -> Mesh:
     """
     The baked surface as a Mesh that ONLY THE SENSORS perceive. Add it at the SCENE ROOT, not under the cloud: the vertices are world space already.
@@ -17859,6 +18382,10 @@ def merge_vertices(geometry: BufferGeometry, tolerance: typing.SupportsFloat | t
 def nrl_sea_clutter_db(grazing_deg: typing.SupportsFloat | typing.SupportsIndex, frequency_ghz: typing.SupportsFloat | typing.SupportsIndex, sea_state: typing.SupportsFloat | typing.SupportsIndex, polarization: RadarPolarization = RadarPolarization.HH) -> float:
     """
     NRL sea clutter reflectivity sigma0 (dB m^2/m^2), Gregers-Hansen & Mital 2012.
+    """
+def pallet_colliders(kind: LoadKind = LoadKind.Empty, max_height: typing.SupportsFloat | typing.SupportsIndex = 1.2000000476837158, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> list[ColliderBox]:
+    """
+    The ColliderBoxes of create_pallet() with the same arguments. Forks go in from all four sides. PhysxWorld.add_collider_boxes makes a body of them.
     """
 def rad_to_deg(radians: typing.SupportsFloat | typing.SupportsIndex) -> float:
     ...
@@ -17996,6 +18523,9 @@ NONE: AudioDistanceModel  # value = <AudioDistanceModel.NONE: 0>
 Needle: LeafStyle  # value = <LeafStyle.Needle: 7>
 Ovate: LeafShape  # value = <LeafShape.Ovate: 0>
 Ovoid: CrownShape  # value = <CrownShape.Ovoid: 5>
+PALLET_HEIGHT: float = 0.14399999380111694
+PALLET_LENGTH: float = 1.2000000476837158
+PALLET_WIDTH: float = 0.800000011920929
 Papery: BarkStyle  # value = <BarkStyle.Papery: 2>
 Perched: BirdState  # value = <BirdState.Perched: 3>
 Plated: BarkStyle  # value = <BarkStyle.Plated: 1>

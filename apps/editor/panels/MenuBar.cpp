@@ -329,6 +329,7 @@ void EditorApp::fillAddMenu(ui::Menu& m, Object3D& parent) {
     add(m, "Joint", &ObjectFactory::createJoint);
     add(m, "Spline", &ObjectFactory::createSpline);
     add(m, "Conveyor", &ObjectFactory::createConveyor);
+    add(m, "Pallet Rack", &ObjectFactory::createPalletRack);
     // Neither of these is gated on a build option: authoring is a userData
     // entry and works everywhere. Only what they DO degrades — a particle field
     // is its sprites alone on OpenGL, granular grains need a CUDA PhysX world —

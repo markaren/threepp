@@ -15,6 +15,7 @@ add_test_executable(EditorDocument_test)
 add_test_executable(EditorJointConfig_test)
 add_test_executable(EditorLights_test)
 add_test_executable(EditorOrthoClipFit_test)
+add_test_executable(EditorPalletRackConfig_test)
 add_test_executable(EditorParticleConfig_test)
 add_test_executable(EditorPlaySession_test)
 add_test_executable(EditorRenderConfig_test)
@@ -33,6 +34,7 @@ add_test_executable(EditorXacroArgs_test)
 add_test_executable(Flock_test)
 add_test_executable(GeoTerrainPack_test)
 add_test_executable(MountainBackdrop_test)
+add_test_executable(PalletRack_test)
 add_test_executable(InverseKinematics_test)
 add_test_executable(IkController_test)
 add_test_executable(ConvexDistance_test)
@@ -67,7 +69,7 @@ endif ()
 threepp_fix_physx_static_link_order()
 
 if (TARGET unofficial::omniverse-physx-sdk::sdk)
-    foreach (name Articulation_test Imu_test JointEncoder_test ContactSensor_test ForceTorqueSensor_test EditorPhysicsPlay_test EditorArticulationPlay_test EditorJointPlay_test EditorVehiclePlay_test EditorSensorPlay_test SoftBody_test EditorConveyor_test EditorGranular_test PhysxWorld_test PhysxVehicle_test PbdParticles_test)
+    foreach (name Articulation_test Imu_test JointEncoder_test ContactSensor_test ForceTorqueSensor_test EditorPhysicsPlay_test EditorArticulationPlay_test EditorJointPlay_test EditorVehiclePlay_test EditorSensorPlay_test SoftBody_test EditorConveyor_test EditorGranular_test PalletRackPhysics_test PhysxWorld_test PhysxVehicle_test PbdParticles_test)
         add_test_executable(${name})
         target_link_libraries(${name} PRIVATE unofficial::omniverse-physx-sdk::sdk)
     endforeach ()
@@ -205,7 +207,7 @@ foreach (name
         EditorConveyorConfig_test EditorConveyor_test EditorDocument_test
         EditorExampleScene_test EditorFlockConfig_test EditorGranular_test
         EditorJointConfig_test EditorJointPlay_test EditorOrthoClipFit_test
-        EditorParticleConfig_test
+        EditorPalletRackConfig_test EditorParticleConfig_test PalletRackPhysics_test
         EditorPhysicsPlay_test EditorPlayCopy_test EditorPlaySession_test EditorRenderConfig_test
         EditorRobotTransplant_test EditorScriptClock_test EditorScriptCollision_test
         EditorScriptCoroutine_test EditorScriptFixedUpdate_test EditorScriptLookup_test
