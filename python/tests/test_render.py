@@ -1,5 +1,6 @@
 
 import numpy as np
+import pytest
 
 import threepp as tp
 
@@ -122,3 +123,14 @@ def test_layers_hide_an_object_from_a_render(renderer, lit_scene):
     without = renderer.read_pixels().copy()
 
     assert not np.array_equal(with_blocker, without)
+
+
+def test_a_negative_sim_time_is_refused(renderer):
+    """It would release the clock, and a sea would leave the simulation that floats in it."""
+    try:
+        renderer.sim_time = 2.0
+        with pytest.raises(ValueError, match="negative"):
+            renderer.sim_time = -0.5
+        assert renderer.sim_time == 2.0
+    finally:
+        renderer.sim_time = None

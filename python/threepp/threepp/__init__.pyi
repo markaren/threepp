@@ -4847,7 +4847,7 @@ class GLRenderer:
     @property
     def sim_time(self) -> float | None:
         """
-        Simulation time in seconds that the renderer's own animated things run by (an Ocean's waves, foam and wakes, wind, particles), or None while they run on the wall clock (the default). Set it each frame before render() for a stepped or filmed scene. None or a negative value returns to the wall clock.
+        Simulation time in seconds that the renderer's own animated things run by (an Ocean's waves, foam and wakes, wind, particles), or None while they run on the wall clock (the default). Set it each frame before render() for a stepped or filmed scene. None returns to the wall clock; a negative time raises.
         """
     @sim_time.setter
     def sim_time(self, arg1: typing.SupportsFloat | typing.SupportsIndex | None) -> None:
@@ -19034,8 +19034,9 @@ class VulkanRenderer:
         independent, and the output replayable bit-for-bit. Unpinned, an
         offline render whose frames take 80 ms of wall time animates the sea
         ~5x faster than the dt the app integrates its own physics with (the
-        hull can no longer follow the waves). None or a negative value
-        returns to the wall clock, which is what a live window wants.
+        hull can no longer follow the waves). None returns to
+        the wall clock, which is what a live window wants; a negative time
+        raises.
         A headless canvas with sim_time never set does not read the wall
         clock: the renderer steps its own clock 1/60 s per frame and says so
         once on stderr, so a stepped loop renders as a 60 fps one. Set

@@ -478,6 +478,17 @@ def test_sim_time_pins_ocean_against_frame_pacing(vk_renderer):
         vk_renderer.sim_time = None
 
 
+def test_a_negative_sim_time_is_refused(vk_renderer):
+    """It would release the clock, and the sea would leave the simulation that floats in it."""
+    try:
+        vk_renderer.sim_time = 2.0
+        with pytest.raises(ValueError, match="negative"):
+            vk_renderer.sim_time = -0.5
+        assert vk_renderer.sim_time == 2.0
+    finally:
+        vk_renderer.sim_time = None
+
+
 @pytest.mark.skipif(not hasattr(tp, "Ocean"), reason="Ocean needs the Vulkan build")
 def test_a_hidden_sea_goes_on_under_what_floats_in_it(vk_renderer):
     """A hidden sea rests, but not one whose heights are asked for: a hull keeps floating on it."""
