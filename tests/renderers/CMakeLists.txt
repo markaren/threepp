@@ -378,6 +378,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # against geometry of the same lit shape, path traced and in the frame.
     add_vulkan_test(VulkanEmissiveMap_test)
 
+    # A room under 40 lamps and more, seen through a clear pane: block by block
+    # as bright as its path trace.
+    add_vulkan_test(VulkanManyLamps_test SRC)
+
     # A playing emissive screen redoes only its own light records, and they are
     # word for word those of a walk from nothing.
     add_vulkan_test(VulkanEmitterVideo_test)

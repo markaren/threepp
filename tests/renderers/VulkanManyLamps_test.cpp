@@ -1,0 +1,273 @@
+// VulkanManyLamps_test: a room under more lamps than the emitter samples of one
+// shaded point, against its path trace. The light table then weighs every lamp at
+// the point (emPickBuild, emissive_lights.glsl).
+//
+//   [1] the area a lamp shows toward a direction, as the table holds it
+//       (vulkan::emitterFacing): right for a flat card, right in the mean for a
+//       closed box;
+//   [2] seen through a clear pane, 40 lamps light the room as the path trace has
+//       it, block by block. A pick by power alone shows the light of ten lamps
+//       beside one: blocks at 3 times the trace, and at a third;
+//   [3] the same with the table's largest count and one over it (the whole
+//       list): no block far over the trace;
+//   [4] a lamp that moves leaves the other lamps' records word for word those of
+//       a walk from nothing (THREEPP_VULKAN_EMITTER_CHECK).
+//
+// THREEPP_TEST_IMAGES=<dir>: the pictures are also written there as PPMs.
+// Exit 42 (SKIP) without a Vulkan device with ray query.
+
+#include "threepp/threepp.hpp"
+
+#include "threepp/materials/MeshStandardMaterial.hpp"
+#include "threepp/renderers/VulkanRenderer.hpp"
+#include "threepp/renderers/vulkan/EmitterTexture.hpp"
+
+#include "vulkan_test_util.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+using namespace threepp;
+
+namespace {
+
+    using vktest::check;
+
+    constexpr int kW = 320, kH = 176, kBlock = 16;
+
+    constexpr float kLength = 24.f, kWidth = 12.f, kHeight = 6.f;
+
+    std::shared_ptr<MeshStandardMaterial> matt(int hex) {
+        auto m       = MeshStandardMaterial::create();
+        m->color     = Color(hex);
+        m->roughness = 0.9f;
+        return m;
+    }
+
+    std::shared_ptr<Mesh> box(float sx, float sy, float sz, float x, float y, float z, const std::shared_ptr<Material>& m) {
+        auto b = Mesh::create(BoxGeometry::create(sx, sy, sz), m);
+        b->position.set(x, y, z);
+        return b;
+    }
+
+    struct Room {
+        std::shared_ptr<Scene> scene = Scene::create();
+        std::vector<std::shared_ptr<Mesh>> lamps;
+
+        // cols x rows lamps under the ceiling, of the same power in all for every count.
+        Room(int cols, int rows) {
+            scene->background = Color(0, 0, 0);
+            const auto wall = matt(0xa0a0a0), grey = matt(0x909090);
+            scene->add(box(kLength, 0.2f, kWidth, 0, -0.1f, 0, grey));
+            scene->add(box(kLength, 0.2f, kWidth, 0, kHeight + 0.1f, 0, wall));
+            for (const float s : {-1.f, 1.f}) {
+                scene->add(box(kLength, kHeight, 0.2f, 0, kHeight / 2, s * (kWidth / 2 + 0.1f), wall));
+                scene->add(box(0.2f, kHeight, kWidth, s * (kLength / 2 + 0.1f), kHeight / 2, 0, wall));
+            }
+            for (int i = 0; i < 6; ++i) {
+                const float s = 0.8f + 0.12f * static_cast<float>(i % 4);
+                scene->add(box(s, s, s, -6.f + 2.6f * static_cast<float>(i), s / 2, i % 2 ? -1.5f : -3.6f, grey));
+            }
+            auto lit               = matt(0);
+            lit->emissive          = Color(1.f, 1.f, 1.f);
+            lit->emissiveIntensity = 480.f / static_cast<float>(cols * rows);
+            for (int i = 0; i < cols; ++i) {
+                for (int j = 0; j < rows; ++j) {
+                    lamps.push_back(box(1.2f, 0.06f, 0.25f,
+                                        (static_cast<float>(i) + 0.5f) / static_cast<float>(cols) * kLength - kLength / 2, kHeight - 0.4f,
+                                        (static_cast<float>(j) + 0.5f) / static_cast<float>(rows) * kWidth - kWidth / 2, lit));
+                    scene->add(lamps.back());
+                }
+            }
+        }
+    };
+
+    // A pane that takes 2 % of the light, across the whole view.
+    std::shared_ptr<Mesh> pane(const Camera& camera) {
+        auto m         = matt(0);
+        m->roughness   = 1.f;
+        m->transparent = true;
+        m->opacity     = 0.02f;
+        m->side        = Side::Double;
+        auto p         = Mesh::create(PlaneGeometry::create(4.f, 3.f), m);
+        Vector3 ahead(0, 0, -0.6f);
+        ahead.applyQuaternion(camera.quaternion);
+        p->position.copy(camera.position).add(ahead);
+        p->quaternion.copy(camera.quaternion);
+        return p;
+    }
+
+    void save(const std::vector<double>& lin, const std::string& name) {
+        const char* dir = std::getenv("THREEPP_TEST_IMAGES");
+        if (!dir || !*dir) return;
+        std::vector<unsigned char> px(lin.size());
+        std::transform(lin.begin(), lin.end(), px.begin(), [](double v) {
+            return static_cast<unsigned char>(std::lround(255.0 * std::pow(std::clamp(v, 0.0, 1.0), 1.0 / 2.2)));
+        });
+        vktest::writePpm(std::filesystem::path(dir) / (name + ".ppm"), px, kW, kH);
+    }
+
+    std::vector<double> traced(VulkanRenderer& r, Scene& scene, Camera& camera, const std::string& name) {
+        VulkanRenderer::PathTraceParams p;
+        p.samplesPerFrame = 16;
+        p.maxBounces      = 6;
+        for (int i = 0; i < 2; ++i) r.render(scene, camera);
+        std::vector<float> rgb;
+        int w = 0, h = 0;
+        if (!r.pathTrace(scene, camera, 320, rgb, w, h, p) || w != kW || h != kH) {
+            check(false, "a trace of " + name);
+            rgb.assign(std::size_t(kW) * kH * 3, 0.f);
+        }
+        std::vector<double> out(rgb.begin(), rgb.end());
+        save(out, name + "_traced");
+        return out;
+    }
+
+    std::vector<double> framed(VulkanRenderer& r, Scene& scene, Camera& camera, const std::string& name) {
+        for (int i = 0; i < 40; ++i) r.render(scene, camera);
+        const auto px = r.readRGBPixels();
+        std::vector<double> out(std::size_t(kW) * kH * 3, 0.0);
+        if (px.size() != out.size()) {
+            check(false, "a frame of " + name);
+            return out;
+        }
+        std::transform(px.begin(), px.end(), out.begin(), [](unsigned char b) { return vktest::srgbByteToLinear(b); });
+        save(out, name + "_frame");
+        return out;
+    }
+
+    // seen / trace of every block the trace has neither black nor near white, sorted.
+    std::vector<double> ratios(const std::vector<double>& seen, const std::vector<double>& trace) {
+        std::vector<double> q;
+        for (int by = 0; by + kBlock <= kH; by += kBlock) {
+            for (int bx = 0; bx + kBlock <= kW; bx += kBlock) {
+                double s = 0, t = 0;
+                for (int y = by; y < by + kBlock; ++y) {
+                    for (int x = bx * 3; x < (bx + kBlock) * 3; ++x) {
+                        s += seen[std::size_t(y) * kW * 3 + x];
+                        t += std::min(trace[std::size_t(y) * kW * 3 + x], 1.0);
+                    }
+                }
+                const double mean = t / (3.0 * kBlock * kBlock);
+                if (mean > 0.004 && mean < 0.8) q.push_back(s / t);
+            }
+        }
+        std::sort(q.begin(), q.end());
+        return q;
+    }
+
+    double at(const std::vector<double>& sorted, double share) {
+        return sorted[static_cast<std::size_t>(share * static_cast<double>(sorted.size() - 1) + 0.5)];
+    }
+
+    std::string text(const char* what, double v) {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "%s %.2f", what, v);
+        return buf;
+    }
+
+    // |M w| + 0.5 S.w for M as emitterFacing returns it.
+    double shown(const float (&m)[6], const Vector3& halfS, const Vector3& w) {
+        const Vector3 v(m[0] * w.x + m[3] * w.y + m[4] * w.z, m[3] * w.x + m[1] * w.y + m[5] * w.z,
+                        m[4] * w.x + m[5] * w.y + m[2] * w.z);
+        return v.length() + halfS.dot(w);
+    }
+
+    void facing() {
+        std::printf("\n[1] the area a lamp shows\n");
+        const Vector3 n = Vector3(0.3f, -0.8f, 0.5f).normalize();
+        const float   area = 0.7f;
+        const float   card[6] = {area * n.x * n.x, area * n.y * n.y, area * n.z * n.z, area * n.x * n.y, area * n.x * n.z, area * n.y * n.z};
+        // A 1.2 x 0.06 x 0.25 box: the areas of its x, y and z faces.
+        const float ax = 0.06f * 0.25f, ay = 1.2f * 0.25f, az = 1.2f * 0.06f;
+        const float shell[6] = {2 * ax, 2 * ay, 2 * az, 0, 0, 0};
+        float mCard[6], mBox[6];
+        vulkan::emitterFacing(card, area, mCard);
+        vulkan::emitterFacing(shell, 2 * (ax + ay + az), mBox);
+        double cardOff = 0, boxShown = 0, boxTrue = 0, boxOff = 0;
+        constexpr int kDirs = 400;
+        for (int i = 0; i < kDirs; ++i) {
+            const float z = 1.f - 2.f * (static_cast<float>(i) + 0.5f) / kDirs, r = std::sqrt(1.f - z * z), a = 2.39996323f * static_cast<float>(i);
+            const Vector3 w(r * std::cos(a), z, r * std::sin(a));
+            cardOff = std::max(cardOff, std::abs(shown(mCard, Vector3(n).multiplyScalar(0.5f * area), w) - area * std::max(n.dot(w), 0.f)));
+            const double truth = ax * std::abs(w.x) + ay * std::abs(w.y) + az * std::abs(w.z);
+            const double got   = shown(mBox, Vector3(), w);
+            boxShown += got;
+            boxTrue += truth;
+            boxOff = std::max(boxOff, std::abs(got - truth) / ay);
+        }
+        check(cardOff < 0.01 * area, text("a flat card, off by at most (of its area)", cardOff / area));
+        check(std::abs(boxShown / boxTrue - 1.0) < 0.03, text("a box, mean over the directions against the true one", boxShown / boxTrue));
+        check(boxOff < 0.25, text("a box, off by at most (of its largest face)", boxOff));
+    }
+
+}// namespace
+
+int main() {
+    std::printf("VulkanManyLamps_test\n");
+    vktest::setEnv("THREEPP_VULKAN_EMITTER_CHECK", "1");
+    facing();
+
+    auto vk = vktest::openHeadlessVulkan("VulkanManyLamps_test", kW, kH);
+    if (!vk) return vktest::failures ? 1 : vktest::kSkipCode;
+    VulkanRenderer& renderer = *vk.renderer;
+    if (!renderer.rayTracingSupported()) {
+        std::printf("[skip] no ray query\n");
+        return vktest::failures ? 1 : vktest::kSkipCode;
+    }
+    vktest::pinNativeOutput(renderer);
+    renderer.setBloomIntensity(0.f);
+    renderer.toneMapping         = ToneMapping::None;
+    renderer.toneMappingExposure = 1.0f;
+
+    auto camera = PerspectiveCamera::create(60, float(kW) / float(kH), 0.05f, 100.f);
+    camera->position.set(-9.5f, 1.9f, 5.2f);
+    camera->lookAt(2.f, 1.f, -3.f);
+    camera->updateMatrixWorld();
+
+    std::printf("\n[2] 40 lamps through a clear pane\n");
+    Room room(10, 4);
+    {
+        const auto trace = traced(renderer, *room.scene, *camera, "lamps40");
+        const auto clear = pane(*camera);
+        room.scene->add(clear);
+        const auto q = ratios(framed(renderer, *room.scene, *camera, "lamps40"), trace);
+        check(q.size() > 100, std::to_string(q.size()) + " blocks compared");
+        if (q.empty()) return 1;
+        check(at(q, 0.5) > 0.8 && at(q, 0.5) < 1.15, text("median against the trace", at(q, 0.5)));
+        check(at(q, 0.05) > 0.6, text("5th percentile", at(q, 0.05)));
+        check(at(q, 0.95) < 1.35, text("95th percentile", at(q, 0.95)));
+        check(q.back() < 2.0, text("brightest block", q.back()));
+    }
+
+    std::printf("\n[3] at the table's end and past it\n");
+    for (const auto& [cols, rows] : {std::pair{16, 4}, std::pair{13, 5}}) {
+        Room more(cols, rows);
+        const std::string name = "lamps" + std::to_string(cols * rows);
+        const auto trace = traced(renderer, *more.scene, *camera, name);
+        const auto clear = pane(*camera);
+        more.scene->add(clear);
+        const auto q = ratios(framed(renderer, *more.scene, *camera, name), trace);
+        if (q.empty()) return 1;
+        check(q.back() < 2.0, name + text(", brightest block", q.back()));
+    }
+
+    std::printf("\n[4] one lamp moves\n");
+    {
+        const auto before = renderer.tlasStats().emitterCheckMismatches;
+        for (int i = 0; i < 12; ++i) {
+            room.lamps[7]->position.x += 0.05f;
+            room.lamps[7]->rotation.y += 0.1f;
+            renderer.render(*room.scene, *camera);
+        }
+        check(renderer.tlasStats().emitterCheckMismatches == before, "the other lamps' records are kept as they were");
+    }
+
+    std::printf("\n%s\n", vktest::failures ? "FAILED" : "all passed");
+    return vktest::failures ? 1 : 0;
+}

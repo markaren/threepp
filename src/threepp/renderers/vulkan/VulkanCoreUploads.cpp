@@ -490,6 +490,11 @@ namespace threepp {
     // range gate (a point no light reaches skips the emitter NEE) and, up to
     // kEmissiveCoverMaxLights, its coverage mode, which samples every light
     // instead of letting a few strata pick among them (emissive_lights.glsl).
+    // Between the two caps a second record per instance follows, for the pick
+    // that weighs every light at the shaded point (emPickBuild): v0.xyz centre,
+    // v0.w radius, v1.xyz half the normal sum, v1.w gate, v2.xyz and
+    // emission.xyz the matrix of emitterFacing (xx yy zz, xy xz yz), v2.w the
+    // luminance of Le.
     // Last, the packed CDF: each triangle's v1.w again as one float, zero padded
     // to a whole record. The deferred shade binary-searches it (4 bytes from one
     // triangle to the next, not 64); the probe update and the path tracer search
@@ -570,6 +575,8 @@ namespace threepp {
         // one per emissive INSTANCE, appended behind a header after the triangles.
         std::vector<float> lights;// 16 floats per light, kept only while under the cap
         lights.reserve(kEmissiveGateMaxLights * 16);
+        std::vector<float> facing;// the second record per light, as long
+        facing.reserve(kEmissiveGateMaxLights * 16);
         uint32_t lightCount = 0;// every emissive instance, capped or not
         // The entry each of the first kEmissiveCoverMaxLights lights is (the
         // header's v1, v2). -1 = none, or an index a float does not hold.
@@ -591,6 +598,7 @@ namespace threepp {
         data.reserve(std::max<size_t>(64 * 16, cachedEmissiveData_.size()));
         cumPower = 0.0f;
         lights.clear();
+        facing.clear();
         lightCount = 0;
         std::fill(lightEntry, lightEntry + 8, -1.f);
         std::fill(emitterBits.begin(), emitterBits.end(), 0u);
@@ -790,6 +798,9 @@ namespace threepp {
                     block.area += area;
                     // area-weighted face normal
                     block.normal[0] += 0.5f * cx; block.normal[1] += 0.5f * cy; block.normal[2] += 0.5f * cz;
+                    const float q = 0.25f / area;// (cx, cy, cz) is 2 area n
+                    block.faces[0] += q * cx * cx; block.faces[1] += q * cy * cy; block.faces[2] += q * cz * cz;
+                    block.faces[3] += q * cx * cy; block.faces[4] += q * cx * cz; block.faces[5] += q * cy * cz;
                     for (const auto& p : w) bbAdd(p[0], p[1], p[2]);
 
                     data.push_back(w[0][0]); data.push_back(w[0][1]); data.push_back(w[0][2]);
@@ -859,7 +870,16 @@ namespace threepp {
                                       pieces ? block.leArea[0] * inv : emR, pieces ? block.leArea[1] * inv : emG,
                                       pieces ? block.leArea[2] * inv : emB,
                                       pieces ? block.gateArea : std::max({emR, emG, emB}) * block.area};
-                if (++lightCount <= kEmissiveGateMaxLights) lights.insert(lights.end(), lf, lf + 16);
+                if (++lightCount <= kEmissiveGateMaxLights) {
+                    lights.insert(lights.end(), lf, lf + 16);
+                    float m[6];
+                    vulkan::emitterFacing(block.faces, block.area, m);
+                    const float rec[16] = {lf[0], lf[1], lf[2], lf[3],
+                                           0.5f * lf[4], 0.5f * lf[5], 0.5f * lf[6], lf[15],
+                                           m[0], m[1], m[2], 0.2126f * lf[12] + 0.7152f * lf[13] + 0.0722f * lf[14],
+                                           m[3], m[4], m[5], 0.f};
+                    facing.insert(facing.end(), rec, rec + 16);
+                }
                 if (lightCount <= kEmissiveCoverMaxLights && ei < (1u << 24u))
                     lightEntry[lightCount - 1] = static_cast<float>(ei);
             }
@@ -874,13 +894,15 @@ namespace threepp {
         if (emitterCheck) {
             const auto keptData = data;
             const auto keptLights = lights;
+            const auto keptFacing = facing;
             const auto keptMapped = mapped;
             walkEmitters(false);
             const auto differs = [](const auto& a, const auto& b) {
                 return a.size() != b.size() ||
                        (!a.empty() && std::memcmp(a.data(), b.data(), a.size() * sizeof(a[0])) != 0);
             };
-            if (differs(keptData, data) || differs(keptLights, lights) || differs(keptMapped, mapped)) {
+            if (differs(keptData, data) || differs(keptLights, lights) || differs(keptFacing, facing) ||
+                differs(keptMapped, mapped)) {
                 ++tlasStats_.emitterCheckMismatches;
             }
         }
@@ -896,6 +918,7 @@ namespace threepp {
         // (the CDF search range).
         if (triCount > 0) {
             const bool table = lightCount <= kEmissiveGateMaxLights;
+            if (table && lightCount > kEmissiveCoverMaxLights) lights.insert(lights.end(), facing.begin(), facing.end());
             // The packed CDF's first float, behind the header and the table. A
             // multiple of 16, so the header's float holds it exactly below 2^28.
             const size_t cdfFirst  = data.size() + 16u + (table ? lights.size() : 0u);

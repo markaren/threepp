@@ -64,7 +64,15 @@ namespace threepp::vulkan {
         std::uint32_t mapped = 0, mappedCount = 0;// its EmitterMappedTri rows
         float         area = 0.f, normal[3]{}, boxMin[3]{}, boxMax[3]{};
         float         leArea[3]{}, gateArea = 0.f;// radiance by area, under a map
+        float         faces[6]{};// sum of area * n n^T over its triangles: xx yy zz xy xz yz
     };
+
+    // The area a mesh shows toward the unit direction w is
+    //     sum A max(n.w, 0) = 0.5 sum A |n.w| + 0.5 S.w,  S = sum A n.
+    // |M w| stands for the first term, with M = 0.5 sum A n n^T (`faces` is the sum):
+    // the same for a flat card, short of it for a closed shape. Returns M (xx yy zz xy
+    // xz yz) scaled so that the mean of |M w| over the directions is right, area / 4.
+    void emitterFacing(const float (&faces)[6], float area, float (&m)[6]);
 
     class EmitterPieceCache {
     public:

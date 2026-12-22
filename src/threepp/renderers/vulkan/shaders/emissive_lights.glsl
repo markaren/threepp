@@ -38,6 +38,11 @@
 //                   v2.x triBegin, v2.y triCount (float-ints; negative: never a
 //                   point proxy), v2.z area, v2.w power
 //                   emission.rgb Le, emission.w gate = max(Le)·area
+//   then          only when kEmissiveCoverMaxLights < L ≤ kEmissiveGateMaxLights:
+//                 a second record per light, all that emPickBuild reads of it:
+//                   v0 as above, v1.xyz ½·Σ area·n̂, v1.w gate, v2.w luminance of Le
+//                   v2.xyz, emission.xyz the matrix M (xx yy zz, xy xz yz): the
+//                   light shows |M·w| + v1.xyz·w toward w (host: emitterFacing)
 //   then          N floats, each triangle's v1.w again, zero padded to a whole
 //                 record (the packed CDF, read through EM_CDF)
 //   then          only when an emissive map lights some record (header v0.w is its
@@ -287,6 +292,239 @@ bool emPlanSample(in EmPlan pl, int s, vec3 P, bool twoSided, vec3 shift, out Em
     if (pickPdf <= 1e-20) return false;
     // 1 / p_omega = (A·cosLight / d²) / pickPdf: this sample's solid angle over the pick.
     es.gw = min(t.v0.w * cosLight / dist2, kEmMaxSampleSolidAngle) / pickPdf;
+    return true;
+}
+
+// THE PICK FOR A POINT THAT IS SHADED AS IT IS SEEN (emissiveNEE, emissiveSpecNEE: a
+// hit in a mirror or behind glass, a rough highlight), whose pattern is the same for
+// every pixel. The plan above alone has two faults there; callers that draw a fresh
+// pattern per ray (emissiveIrradiance) average both out and keep it.
+//
+// More lights than the coverage mode takes: the global pick shares its strata out by
+// power alone. With 4 of them in a hall of 40 equal lamps one lamp stands for ten
+// wherever the point is: the wall near that lamp was up to six times too bright, a
+// white patch behind a clear fence panel, and the rest too dark. So every light of the
+// table is weighed at the point by the light it gives there unshadowed (Le * the area
+// it shows / d^2, times the lobe: a cosine, or GGX for a highlight), and the strata
+// share the running sum of the weights evenly. A stratum carries the unshadowed light
+// of all the lights in it and sends one shadow ray, to one of them. The strata then add
+// up to a smooth sum where nothing is in the way; carrying the one light alone drew a
+// line along every place where the pick changes. Past kEmissiveGateMaxLights there is
+// no table, and the strata are those of the whole list.
+//
+// A light near the point, and few strata on a light of few faces: one stratum of a box
+// lamp is one point on one face, of any point the same, often the face turned away. So
+// such a light is evaluated at up to kEmPickPoints points, each by its own geometry,
+// and the shadow rays go to some of them. The points cost no rays.
+#define kEmPickPoints 8
+struct EmPick {
+    int   count;  // samples to take; 0 where no light reaches
+    vec3  N, V;
+    float a2;     // alpha^2 of the lobe, 0 for the diffuse cosine
+    float k, f0;  // its masking term and the luminance of its F0
+    uint  L;      // lights weighed, 0: the plan's strata, or the list's
+    float sum;    // of their weights
+    uint  at;     // the walk over them: the light it is on, and the sum up to it
+    float upTo;
+};
+// The pick being taken: its lights' weights, and the coverage mode's plan while
+// gEmPickPlan.cover. Out of the struct, which is passed by value: the arrays' copies
+// cost 1.3 ms of a 1600x900 frame seen through one pane under 40 lamps.
+float  gEmPickW[kEmissiveGateMaxLights];
+EmPlan gEmPickPlan;
+// The points emPickEval took last: xyz where, w the running sum of what they give. In
+// the walk, of which light, and what all of it gives.
+vec4   gEmPickAt[kEmPickPoints];
+uint   gEmPickAtLight;
+vec3   gEmPickAtE;
+
+// What the callers' BRDF gives per radiance and solid angle from L, to a factor that is
+// the same for every light.
+float emPickLobe(in EmPick pk, vec3 L, float cosN, float a2) {
+    if (a2 <= 0.0) return cosN;
+    const vec3  H = normalize(pk.V + L);
+    const float c = max(dot(pk.N, H), 0.0);
+    const float d = c * c * (a2 - 1.0) + 1.0;
+    const float f = 1.0 - clamp(dot(pk.V, H), 0.0, 1.0);
+    return a2 / max(d * d, 1e-12) * cosN / (cosN * (1.0 - pk.k) + pk.k) * (pk.f0 + (1.0 - pk.f0) * f * f * f * f * f);
+}
+
+// The luminance light l gives, from its second record. Its size (spread, the sine of
+// the half angle it is seen under) rounds off the horizon and widens the lobe. `gate`
+// takes the light's term of emGateBound.
+float emPickWeight(in EmPick pk, vec3 P, uint l, inout float gate) {
+    const EmTri r = emissiveTris[pc.emissiveCount + 1u + pk.L + l];
+    const vec3  toC    = r.v0.xyz - P;
+    const float d2     = max(dot(toC, toC), 1e-12);
+    const float invD   = inversesqrt(d2);
+    const float clear  = max(d2 * invD - r.v0.w, 0.0);
+    gate = max(gate, r.v1.w / max(clear * clear, 1e-6));
+    const vec3  dir    = toC * invD;
+    const float spread = clamp(r.v0.w * invD, 1e-4, 1.0);
+    float cosN = dot(pk.N, dir);
+    if (cosN <= -spread) return 0.0;
+    if (cosN < spread) cosN = (cosN + spread) * (cosN + spread) / (4.0 * spread);
+    const vec3  m     = r.v2.xyz, o = r.emission.xyz;
+    const vec3  shown = vec3(dot(vec3(m.x, o.x, o.y), dir), dot(vec3(o.x, m.y, o.z), dir), dot(vec3(o.y, o.z, m.z), dir));
+    const float aProj = max(length(shown) - dot(r.v1.xyz, dir), 0.0);
+    const float a     = min(sqrt(pk.a2) + 0.5 * spread, 1.0);
+    return r.v2.w * min(aProj / max(d2, r.v0.w * r.v0.w), kEmMaxSampleSolidAngle)
+         * emPickLobe(pk, dir, cosN, pk.a2 > 0.0 ? a * a : 0.0);
+}
+
+// a2 0: the diffuse cosine. No sample where no light reaches: the range gate
+// (emGateBound) is in here, its bound taken times `reach`.
+EmPick emPickBuild(vec3 P, vec3 N, vec3 V, float a2, float k, float f0, int EM, float reach) {
+    EmPick pk;
+    pk.count = 0; pk.N = N; pk.V = V; pk.a2 = a2; pk.k = k; pk.f0 = f0;
+    pk.L = 0u; pk.sum = 0.0; pk.at = 0u; pk.upTo = 0.0;
+    gEmPickPlan.count = 0; gEmPickPlan.cover = false; gEmPickPlan.L = 0u; gEmPickPlan.proxyBits = 0u;
+    const uint L = emLightCount();
+    if (L <= uint(kEmissiveCoverMaxLights) || L > uint(kEmissiveGateMaxLights)) {
+        if (emGateBound(P) * reach < 1.0) return pk;
+        gEmPickPlan = emPlanBuild(P, EM);
+        pk.count = gEmPickPlan.count;
+        return pk;
+    }
+    pk.L = L;
+    float gate = 0.0;
+    for (uint l = 0u; l < L; ++l) {
+        gEmPickW[l] = emPickWeight(pk, P, l, gate);
+        pk.sum += gEmPickW[l];
+    }
+    const float gateK = emissiveTris[pc.emissiveCount].v0.y;
+    if (gateK > 0.0 && gate * gateK * reach < 1.0) return pk;
+    pk.upTo  = gEmPickW[0];
+    // Half the strata do: they place the shadow rays only.
+    pk.count = pk.sum > 0.0 ? max(EM / 2, min(EM, 4)) : 0;
+    gEmPickAtLight = kEmNoLight;
+    return pk;
+}
+
+// The share [from, from + share) of the power of the triangles lo0..hi0 (of `power`,
+// their CDF from `cdf0`), at `points` points spread evenly over it (gEmPickAt). Returns
+// what all of the triangles would give if they were like this share.
+vec3 emPickEval(in EmPick pk, vec3 P, uint lo0, uint hi0, float cdf0, float power, float from, float share,
+                int points, float salt, vec3 shift) {
+    const uint  cdfFirst = EM_CDF_FIRST;
+    const int   iters    = findMSB(max(hi0 - lo0, 1u)) + 1;
+    const float turn     = fract(shift.y + salt * 0.6180339887);
+    vec3  E     = vec3(0.0);
+    float total = 0.0;
+    for (int i = 0; i < points; ++i) {
+        const float at = cdf0 + (from + (float(i) + turn) / float(points) * share) * power;
+        uint lo = lo0, hi = hi0;
+        for (int it = 0; it < iters; ++it) {
+            if (lo >= hi) break;
+            const uint mid = (lo + hi) >> 1u;
+            if (EM_CDF(cdfFirst, mid) < at) lo = mid + 1u; else hi = mid;
+        }
+        const EmTri t = emissiveTris[lo];
+        const float q   = salt * float(points) + float(i);
+        const float su1 = sqrt(fract(shift.y + q * 0.7548776662));
+        const float r2  =      fract(shift.z + q * 0.5698402909);
+        const vec3  lp  = (1.0 - su1) * t.v0.xyz + (su1 * (1.0 - r2)) * t.v1.xyz + (su1 * r2) * t.v2.xyz;
+        const vec3  toL   = lp - P;
+        const float dist2 = max(dot(toL, toL), 1e-8);
+        const vec3  L     = toL * inversesqrt(dist2);
+        const vec3  lnRaw = cross(t.v1.xyz - t.v0.xyz, t.v2.xyz - t.v0.xyz);
+        const float cosN  = dot(pk.N, L);
+        const float cosLight = dot(-L, lnRaw) / max(length(lnRaw), 1e-20);
+        if (cosN > 0.01 && cosLight > 0.0 && t.v2.w > 0.0) {
+            const vec3 e = t.emission.rgb * (emPickLobe(pk, L, cosN, pk.a2)
+                         * min(t.v0.w * cosLight / dist2, kEmMaxSampleSolidAngle) * power / t.v2.w);
+            E     += e / float(points);
+            total += dot(e, vec3(0.2126, 0.7152, 0.0722));
+        }
+        gEmPickAt[i] = vec4(lp, total);
+    }
+    return E;
+}
+
+// The one of emPickEval's points that owns position xi of [0, 1) in what they give.
+vec3 emPickAim(int points, float xi) {
+    const float at = xi * gEmPickAt[points - 1].w;
+    int i = 0;
+    while (i < points - 1 && gEmPickAt[i].w <= at) ++i;
+    return gEmPickAt[i].xyz;
+}
+
+// Sample s, taken in order from 0 (the walk only goes forward). As emPlanSample, for
+// emitters facing P: es.L and es.lp are the shadow ray's, es.Le what the callers' BRDF
+// toward es.L has to be multiplied by for all the light the sample stands for. `shift`
+// turns the pattern; the plan's own strata keep kEmCoherent.
+bool emPickSample(inout EmPick pk, int s, vec3 P, vec3 shift, out EmSample es) {
+    vec3 E = vec3(0.0);
+    es.light = kEmNoLight;
+    es.w = 1.0; es.gw = 1.0; es.backoff = 0.0; es.lp = P;
+    const float turn = fract(shift.z + float(s) * 0.7548776662);
+    if (pk.L > 0u) {
+        const float each = pk.sum / float(pk.count);// a stratum's share of the weights
+        const float lo = float(s) * each, hi = lo + each, t = lo + shift.x * each;
+        bool aimed = false;
+        for (;;) {
+            const float w = gEmPickW[pk.at], from = pk.upTo - w;
+            const float part = min(pk.upTo, hi) - max(from, lo);
+            if (part > 0.0) {
+                const EmTri r     = emissiveTris[pc.emissiveCount + 1u + pk.at];
+                const vec3  toC   = r.v0.xyz - P;
+                const float ratio = r.v0.w * inversesqrt(max(dot(toC, toC), 1e-12));
+                // From its centre the weight is the light it gives; near, and where it
+                // counts, it is evaluated, once for all the strata it is in.
+                const float near  = smoothstep(kEmProxyMaxRatio, 1.5 * kEmProxyMaxRatio, ratio)
+                                  * smoothstep(0.015625, 0.03125, w / pk.sum);
+                vec3 e = r.emission.rgb * (w / max(dot(r.emission.rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-20));
+                if (near > 0.0) {
+                    if (gEmPickAtLight != pk.at) {
+                        const uint first = uint(r.v2.x + 0.5), tris = max(uint(abs(r.v2.y) + 0.5), 1u);
+                        gEmPickAtE = emPickEval(pk, P, first, first + tris - 1u, r.v1.w, r.v2.w, 0.0, 1.0,
+                                                kEmPickPoints, 0.0, shift);
+                        gEmPickAtLight = pk.at;
+                    }
+                    e = mix(e, gEmPickAtE, near);
+                }
+                E += e * (part / w);
+                const bool here = t >= from && t < pk.upTo;
+                if (here || !aimed) {
+                    const bool points = near > 0.0 && gEmPickAt[kEmPickPoints - 1].w > 0.0;
+                    const vec3 lp = points ? emPickAim(kEmPickPoints, clamp((t - from) / w, 0.0, 1.0)) : r.v0.xyz;
+                    if (dot(pk.N, lp - P) > 0.0) {
+                        es.lp = lp; es.backoff = points ? 0.0 : r.v0.w;
+                        aimed = true;
+                    }
+                }
+            }
+            if (pk.upTo >= hi || pk.at + 1u >= pk.L) break;
+            pk.upTo += gEmPickW[++pk.at];
+        }
+    } else if (gEmPickPlan.cover) {
+        uint l = 0u; int base = 0;
+        for (; l + 1u < gEmPickPlan.L && s >= base + int(gEmPickPlan.n[l]); ++l) base += int(gEmPickPlan.n[l]);
+        const uint n = gEmPickPlan.n[l];
+        if (n >= 4u || (gEmPickPlan.proxyBits & (1u << l)) != 0u)
+            return emPlanSample(gEmPickPlan, s, P, /*twoSided=*/false, kEmCoherent, es);
+        const EmTri r   = emissiveTris[pc.emissiveCount + 1u + l];
+        const vec3  toC = r.v0.xyz - P;
+        const uint  first = uint(r.v2.x + 0.5), tris = max(uint(abs(r.v2.y) + 0.5), 1u);
+        const bool  small = r.v0.w * r.v0.w <= kEmProxyMaxRatio * kEmProxyMaxRatio * dot(toC, toC);
+        const int   points = small ? kEmPickPoints / 2 : kEmPickPoints;
+        es.light = l;
+        es.w     = 1.0 / float(n);
+        E = emPickEval(pk, P, first, first + tris - 1u, r.v1.w, r.v2.w, float(s - base) * es.w, es.w, points,
+                       float(s), shift);
+        es.lp = emPickAim(points, turn);
+    } else {
+        es.w = 1.0 / float(pk.count);
+        E = emPickEval(pk, P, 0u, pc.emissiveCount - 1u, 0.0, pc.emissiveTotalPower, float(s) * es.w, es.w,
+                       kEmPickPoints, float(s), shift);
+        es.lp = emPickAim(kEmPickPoints, turn);
+    }
+    const vec3 toL = es.lp - P;
+    es.dist = length(toL);
+    es.L    = toL / max(es.dist, 1e-10);
+    const float cosN = dot(pk.N, es.L);
+    if (es.dist <= 1e-4 || cosN <= 0.01) return false;
+    es.Le = E / max(emPickLobe(pk, es.L, cosN, pk.a2), 1e-20);
     return true;
 }
 

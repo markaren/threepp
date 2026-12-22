@@ -6,6 +6,7 @@
 #include "threepp/textures/Texture.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace threepp::vulkan {
@@ -341,6 +342,32 @@ namespace threepp::vulkan {
             if (depth == 0 || (t == triCount && e.pieces.size() <= budget)) break;
         }
         return &e.pieces;
+    }
+
+    void emitterFacing(const float (&faces)[6], float area, float (&m)[6]) {
+        // The mean over an even spiral of directions; w and -w give the same, so half
+        // a sphere does.
+        constexpr int kDirs = 64;
+        static const auto dirs = [] {
+            std::array<std::array<float, 3>, kDirs> d{};
+            for (int i = 0; i < kDirs; ++i) {
+                const float z = (static_cast<float>(i) + 0.5f) / kDirs;
+                const float r = std::sqrt(1.f - z * z), a = 2.39996323f * static_cast<float>(i);
+                d[i] = {r * std::cos(a), r * std::sin(a), z};
+            }
+            return d;
+        }();
+        for (int i = 0; i < 6; ++i) m[i] = 0.5f * faces[i];
+        float mean = 0.f;
+        for (const auto& w : dirs) {
+            const float x = m[0] * w[0] + m[3] * w[1] + m[4] * w[2];
+            const float y = m[3] * w[0] + m[1] * w[1] + m[5] * w[2];
+            const float z = m[4] * w[0] + m[5] * w[1] + m[2] * w[2];
+            mean += std::sqrt(x * x + y * y + z * z) / kDirs;
+        }
+        // Never under 1: |M w| is at most the area it stands for.
+        const float scale = mean > 0.f ? std::max(0.25f * area / mean, 1.f) : 0.f;
+        for (float& v : m) v *= scale;
     }
 
     void EmitterPieceCache::endWalk() {

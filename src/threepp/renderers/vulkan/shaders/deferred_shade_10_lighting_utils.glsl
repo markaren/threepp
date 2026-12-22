@@ -1152,6 +1152,15 @@ float hash21(vec2 p) {
     return fract(p.x * p.y);
 }
 
+// The turn of emPickSample's pattern: the same for every pixel, except under DLSS Ray
+// Reconstruction, where it is drawn fresh per pixel and frame. RR averages it, and 4
+// fixed shadow rays are 4 hard steps in a penumbra.
+vec3 emPickShift(uint salt) {
+    if (!kRR) return kEmCoherent;
+    uint h = pcgHash(gl_GlobalInvocationID.x + pcgHash(gl_GlobalInvocationID.y + pcgHash(pc.frame * 26699u + 5u + salt)));
+    return vec3(rnd(h), rnd(h), rnd(h));
+}
+
 // Emissive-mesh NEE: directly sample the emissive-triangle area lights (power
 // CDF), shadow-test, add the contribution. Clean (samples the emitter, not a
 // random hemisphere), so an emissive sphere actually illuminates the room.
@@ -1170,16 +1179,16 @@ float hash21(vec2 p) {
 vec3 emissiveNEE(int EM_SAMPLES, vec3 P, vec3 N, vec3 V, float NdotV, vec3 F0, vec3 albedo,
                  float roughness, float metalness, float k, inout uint seed, bool doShadows) {
     if (kSceneBare != 0u || pc.emissiveCount == 0u || pc.emissiveTotalPower <= 0.0) return vec3(0.0);
-    if (emGateBound(P) < 1.0) return vec3(0.0);// out of every emitter's range
     // EM_SAMPLES: 16 at primaries, small at reflection-bounce hits. The PICK (global
     // strata, or per-light COVERAGE with point proxies for small lights) lives in
     // emissive_lights.glsl; this loop owns the BRDF and the emitter-skipping shadow ray.
     const vec3   shadowOrig = P + N * SHADOW_EPS;
-    const EmPlan plan = emPlanBuild(P, EM_SAMPLES);
+    EmPick pick = emPickBuild(P, N, V, 0.0, 0.0, 0.0, EM_SAMPLES, 1.0);
+    const vec3 shift = emPickShift(0u);
     vec3 sum = vec3(0.0);
-    for (int s = 0; s < plan.count; ++s) {
+    for (int s = 0; s < pick.count; ++s) {
         EmSample es;
-        if (!emPlanSample(plan, s, P, /*twoSided=*/false, kEmCoherent, es)) continue;
+        if (!emPickSample(pick, s, P, shift, es)) continue;
         const vec3 L = es.L;
         if (dot(N, L) <= 0.01) continue;
         // DIFFUSE-ONLY emitter NEE. Light sampling (sampling the emitter) is the
@@ -1201,12 +1210,11 @@ vec3 emissiveNEE(int EM_SAMPLES, vec3 P, vec3 N, vec3 V, float NdotV, vec3 F0, v
         // daylight but a night scene at 100x auto-exposure lifts it into the display
         // range, where it draws a faint distance-threshold contour across large flat
         // surfaces. Against the running sum the total discarded energy is at most
-        // plan.count · 1e-4 of the pixel — below a thousandth at ANY exposure — and
+        // pick.count · 1e-4 of the pixel — below a thousandth at ANY exposure — and
         // while sum is still zero (nothing gathered yet, e.g. every earlier sample
         // occluded) the test never fires, so the first contributing sample always
         // traces. lum · es.w bounds what this sample would add: the clamp below can
-        // only shrink it, and es.w is 1 or 1/count, never a large 1/pdf weight that
-        // could resurrect a discarded sample.
+        // only shrink it, and es.w is all the weight it has.
         if (lum * es.w <= 1e-4 * max(max(sum.r, sum.g), sum.b)) continue;
         // Firefly clamp: cap a single sample's luminance so a stray spike (grazing
         // emitter / near hit) can't dominate — the dominant noise on animated
@@ -1244,15 +1252,10 @@ vec3 emissiveNEE(int EM_SAMPLES, vec3 P, vec3 N, vec3 V, float NdotV, vec3 F0, v
     return sum;
 }
 
-// The emitter-specular NEE's opening gates:
-// emitters in the frame at all, then the range gate, for a lobe: against the
-// diffuse 1/π this term peaks at D·G·F/(4·NdotV) ≤ (1/(π·α²))/(4·k), so the
-// lights reach 1/(4·k·α²) times further in d² (F taken as 1: grazing Fresnel).
-bool emSpecInReach(vec3 P, float roughness, float k) {
-    if (kSceneBare != 0u || pc.emissiveCount == 0u || pc.emissiveTotalPower <= 0.0) return false;
-    const float a = roughness * roughness;
-    return !(emGateBound(P) * max(1.0, 1.0 / max(4.0 * k * a * a, 1e-6)) < 1.0);
-}
+// How much further in d² the range gate lets the lights reach for a lobe: against the
+// diffuse 1/π this term peaks at D·G·F/(4·NdotV) ≤ (1/(π·α²))/(4·k), so 1/(4·k·α²)
+// times (F taken as 1: grazing Fresnel).
+float emSpecReach(float a2, float k) { return max(1.0, 1.0 / max(4.0 * k * a2, 1e-6)); }
 // The emitter-specular NEE's sample plan size: was 16, 8 halves the
 // per-glossy-pixel shadow rays; still deterministic (zero temporal noise),
 // slightly coarser emitter coverage on wide-lobe metals.
@@ -1281,14 +1284,18 @@ const int kEmSpecSamples = 8;
 vec3 emissiveSpecNEE(vec3 P, vec3 N, vec3 V, float NdotV, vec3 F0,
                      float roughness, float k, bool doShadows, float rayShareScale, out uvec2 rayShare) {
     rayShare = uvec2(0u);
-    if (!emSpecInReach(P, roughness, k)) return vec3(0.0);
+    if (kSceneBare != 0u || pc.emissiveCount == 0u || pc.emissiveTotalPower <= 0.0) return vec3(0.0);
     const vec3   shadowOrig = P + N * SHADOW_EPS;
-    const EmPlan plan = emPlanBuild(P, kEmSpecSamples);// same pick as emissiveNEE (emissive_lights.glsl)
-    if (rayShareScale > 0.0) rayShare = emSpecRayShares(plan, P, roughness, rayShareScale);
+    // emissiveNEE's pick, by the lobe (emissive_lights.glsl)
+    const float a2 = roughness * roughness * roughness * roughness;
+    EmPick pick = emPickBuild(P, N, V, max(a2, 1e-6), k, dot(F0, vec3(0.2126, 0.7152, 0.0722)),
+                              kEmSpecSamples, emSpecReach(a2, k));
+    const vec3 shift = emPickShift(1u);
+    if (rayShareScale > 0.0) rayShare = emSpecRayShares(gEmPickPlan, P, roughness, rayShareScale);
     vec3 sum = vec3(0.0);
-    for (int s = 0; s < plan.count; ++s) {
+    for (int s = 0; s < pick.count; ++s) {
         EmSample es;
-        if (!emPlanSample(plan, s, P, /*twoSided=*/false, kEmCoherent, es)) continue;
+        if (!emPickSample(pick, s, P, shift, es)) continue;
         // What the reflection ray does not draw of this sample's light. A light
         // the ray draws whole costs no BRDF and no shadow ray here.
         const float keep = es.light != kEmNoLight ? 1.0 - emRayShareOf(rayShare, es.light) : 1.0;
