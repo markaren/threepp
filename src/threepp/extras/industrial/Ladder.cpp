@@ -1,15 +1,13 @@
 #include "threepp/extras/industrial/Ladder.hpp"
 
-#include "SolidBuilder.hpp"
+#include "Steelwork.hpp"
 
-#include "threepp/extras/core/TextureBake.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/math/Rng.hpp"
 #include "threepp/objects/Mesh.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <mutex>
 
 using namespace threepp;
 using namespace threepp::industrial;
@@ -141,52 +139,6 @@ namespace {
 
     // ------------------------------------------------------------------- surface
 
-    // Hot-dip zinc: crystals a centimetre across, each a shade of its own.
-    std::shared_ptr<DataTexture> zincTexture() {
-
-        static std::mutex mutex;
-        static std::weak_ptr<DataTexture> made;
-        const std::lock_guard lock(mutex);
-        if (auto t = made.lock()) return t;
-
-        constexpr int size = 256, cells = 20;
-        math::Rng rng(5);
-        std::vector<Vector3> seeds;// place in the cell, and shade
-        for (int i = 0; i < cells * cells; ++i) {
-            const float x = rng.nextFloat(), y = rng.nextFloat();
-            seeds.emplace_back(x, y, rng.nextFloat());
-        }
-        const auto cloud = texgen::noiseLattice(rng, 5);
-        std::vector<unsigned char> px(static_cast<std::size_t>(size) * size * 4);
-        for (int y = 0; y < size; ++y) {
-            for (int x = 0; x < size; ++x) {
-                const float u = (static_cast<float>(x) + 0.5f) / size, v = (static_cast<float>(y) + 0.5f) / size;
-                const float fu = u * cells, fv = v * cells;
-                const int iu = static_cast<int>(fu), iv = static_cast<int>(fv);
-                float nearest = 1e9f, shade = 0.f;
-                for (int j = -1; j <= 1; ++j) {
-                    for (int i = -1; i <= 1; ++i) {
-                        const auto& s = seeds[static_cast<std::size_t>((iv + j + cells) % cells) * cells + (iu + i + cells) % cells];
-                        const float dx = static_cast<float>(iu + i) + s.x - fu, dy = static_cast<float>(iv + j) + s.y - fv;
-                        const float d = dx * dx + dy * dy;
-                        if (d < nearest) {
-                            nearest = d;
-                            shade = s.z;
-                        }
-                    }
-                }
-                const float value = 0.86f + 0.09f * shade + 0.05f * texgen::sampleLattice(cloud, 5, u, v);
-                auto* p = &px[(static_cast<std::size_t>(y) * size + x) * 4];
-                p[0] = p[1] = p[2] = noise::toByte(value);
-                p[3] = 255;
-            }
-        }
-        auto t = DataTexture::create(ImageData{std::move(px)}, size, size);
-        texgen::finishTexture(t, true, true, 4);
-        made = t;
-        return t;
-    }
-
     std::shared_ptr<MeshStandardMaterial> metal(const Params& p) {
 
         auto m = MeshStandardMaterial::create();
@@ -202,7 +154,7 @@ namespace {
             m->metalness = 0.45f;
         } else {
             m->name = "galvanised steel";
-            m->map = zincTexture();
+            m->map = industrial::build::zincTexture();
             m->roughness = 0.5f;
             m->metalness = 0.35f;
         }

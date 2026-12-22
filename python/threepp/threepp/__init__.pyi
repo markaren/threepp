@@ -11,7 +11,7 @@ from . import editor
 from . import imgui
 from . import plot
 from . import ui
-__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tuft', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_bilberry', 'make_fern', 'make_flower_texture', 'make_flowers', 'make_foliage_texture', 'make_grass_tuft', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_undergrowth_material', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'write_wav']
+__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tuft', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_bilberry', 'make_fern', 'make_flower_texture', 'make_flowers', 'make_foliage_texture', 'make_grass_tuft', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_undergrowth_material', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'write_wav']
 class AcousticMaterial:
     """
     Backscatter per unit area: Lambert mu cos^2 plus a Kirchhoff facet glint.
@@ -1391,12 +1391,12 @@ class CharacterController:
         def foot(self, arg0: Vector3) -> None:
             ...
         @property
-        def landing(self) -> threepp.threepp.CharacterController.Climbable.Landing | None:
+        def landing(self) -> CharacterController.Climbable.Landing | None:
             """
             None: it leads nowhere, up and down again.
             """
         @landing.setter
-        def landing(self, arg0: threepp.threepp.CharacterController.Climbable.Landing | None) -> None:
+        def landing(self, arg0: CharacterController.Climbable.Landing | None) -> None:
             ...
         @property
         def lean(self) -> float:
@@ -5174,6 +5174,197 @@ class GridHelper(LineSegments):
         ...
 class Group(Object3D):
     def __init__(self) -> None:
+        ...
+class GuardRail(Group):
+    """
+    A handrail for a platform or a stairhead, or a steel barrier that stops a truck, along a line on the floor y = 0.
+    """
+    LADDER_OPENING: typing.ClassVar[float] = 0.800000011920929
+    def __init__(self, params: GuardRailParams = ...) -> None:
+        ...
+    def colliders(self) -> list[ColliderBox]:
+        """
+        ColliderBoxes for all of it, gates as far open as they are. PhysxWorld.add_collider_boxes makes a body of them.
+        """
+    @property
+    def openings(self) -> list[GuardRailOpening]:
+        """
+        The openings as built: each moved to where it fits between the corners, without those there is no room for.
+        """
+    @property
+    def params(self) -> GuardRailParams:
+        """
+        A copy, with `openings` for its openings: a rail does not change.
+        """
+    @property
+    def posts(self) -> list[tuple[float, float]]:
+        """
+        Where they stand, as (x, z) pairs.
+        """
+class GuardRailKind:
+    """
+    Members:
+    
+      Handrail : Round tube, with a rail at half height and a toe board.
+    
+      Barrier : Ribbed beams between square posts.
+    """
+    Barrier: typing.ClassVar[GuardRailKind]  # value = <GuardRailKind.Barrier: 1>
+    Handrail: typing.ClassVar[GuardRailKind]  # value = <GuardRailKind.Handrail: 0>
+    __members__: typing.ClassVar[dict[str, GuardRailKind]]  # value = {'Handrail': <GuardRailKind.Handrail: 0>, 'Barrier': <GuardRailKind.Barrier: 1>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
+class GuardRailOpening:
+    """
+    A way through one side of a GuardRail.
+    """
+    __hash__: typing.ClassVar[None] = None
+    def __eq__(self, arg0: GuardRailOpening) -> bool:
+        ...
+    def __init__(self, side: typing.SupportsInt | typing.SupportsIndex = 0, at: typing.SupportsFloat | typing.SupportsIndex = 1.0, width: typing.SupportsFloat | typing.SupportsIndex = 0.8999999761581421, gate: bool = False, open: typing.SupportsFloat | typing.SupportsIndex = 0.0, flipped: bool = False) -> None:
+        ...
+    def __repr__(self) -> str:
+        ...
+    @property
+    def at(self) -> float:
+        """
+        Its middle, from that corner.
+        """
+    @at.setter
+    def at(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def flipped(self) -> bool:
+        """
+        Hinged on the side of the later corner.
+        """
+    @flipped.setter
+    def flipped(self, arg0: bool) -> None:
+        ...
+    @property
+    def gate(self) -> bool:
+        """
+        Closed by a swing gate that opens towards the front. Handrails only.
+        """
+    @gate.setter
+    def gate(self, arg0: bool) -> None:
+        ...
+    @property
+    def open(self) -> float:
+        """
+        Of the gate: 0 shut, 1 all the way.
+        """
+    @open.setter
+    def open(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def side(self) -> int:
+        """
+        From corner `side` of the path to the next one.
+        """
+    @side.setter
+    def side(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def width(self) -> float:
+        """
+        Clear, between the posts. GuardRail.LADDER_OPENING leads to a Ladder with handrails.
+        """
+    @width.setter
+    def width(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+class GuardRailParams:
+    """
+    Lengths in metres.
+    """
+    color: Color
+    kind: GuardRailKind
+    @staticmethod
+    def barrier(beams: typing.SupportsInt | typing.SupportsIndex = 1) -> GuardRailParams:
+        """
+        A yellow barrier with one beam, 0.45 m high, or two, 1.1 m high.
+        """
+    def __init__(self) -> None:
+        ...
+    @property
+    def closed(self) -> bool:
+        """
+        The last corner joined to the first.
+        """
+    @closed.setter
+    def closed(self, arg0: bool) -> None:
+        ...
+    @property
+    def height(self) -> float:
+        """
+        Of a handrail's middle, or a barrier's posts.
+        """
+    @height.setter
+    def height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def openings(self) -> list[GuardRailOpening]:
+        """
+        A copy: assign a list to change it.
+        """
+    @openings.setter
+    def openings(self, arg0: collections.abc.Sequence[GuardRailOpening]) -> None:
+        ...
+    @property
+    def painted(self) -> bool:
+        """
+        Or zinc.
+        """
+    @painted.setter
+    def painted(self, arg0: bool) -> None:
+        ...
+    @property
+    def path(self) -> list[tuple[float, float]]:
+        """
+        The corners as (x, z) pairs. The front, where people walk, is to the right of the way along them. A copy: assign a list to change it.
+        """
+    @path.setter
+    def path(self, arg1: collections.abc.Sequence[tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]]) -> None:
+        ...
+    @property
+    def spacing(self) -> float:
+        """
+        From post to post at most.
+        """
+    @spacing.setter
+    def spacing(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def toe_board(self) -> bool:
+        """
+        Of a handrail.
+        """
+    @toe_board.setter
+    def toe_board(self, arg0: bool) -> None:
         ...
 class HemisphereLight(Light):
     ground_color: Color
@@ -14252,6 +14443,243 @@ class SVGLoader:
         """
         Parse SVG XML into a Group of flat meshes: fills and strokes in document order (render_order), each named after its element's id. curve_segments: points per curve.
         """
+class SafetyFence(Group):
+    """
+    Safety fencing round machines, along a line on the floor y = 0: posts, framed panels between them, doors, and gaps for conveyors.
+    """
+    def __init__(self, params: SafetyFenceParams = ...) -> None:
+        ...
+    def colliders(self) -> list[ColliderBox]:
+        """
+        ColliderBoxes for the posts, panels and doors, as far open as they are. PhysxWorld.add_collider_boxes makes a body of them.
+        """
+    @property
+    def openings(self) -> list[SafetyFenceOpening]:
+        """
+        The openings as built: each moved to where it fits between the corners, without those there is no room for.
+        """
+    @property
+    def params(self) -> SafetyFenceParams:
+        """
+        A copy, with `openings` for its openings: a fence does not change.
+        """
+    @property
+    def posts(self) -> list[tuple[float, float]]:
+        """
+        Where they stand, as (x, z) pairs.
+        """
+class SafetyFenceInfill:
+    """
+    What is in a SafetyFence's panels.
+    
+    Members:
+    
+      Mesh : Welded wire, 30 x 50 mm.
+    
+      Clear : Polycarbonate.
+    
+      Sheet : Ribbed sheet steel.
+    """
+    Clear: typing.ClassVar[SafetyFenceInfill]  # value = <SafetyFenceInfill.Clear: 1>
+    Mesh: typing.ClassVar[SafetyFenceInfill]  # value = <SafetyFenceInfill.Mesh: 0>
+    Sheet: typing.ClassVar[SafetyFenceInfill]  # value = <SafetyFenceInfill.Sheet: 2>
+    __members__: typing.ClassVar[dict[str, SafetyFenceInfill]]  # value = {'Mesh': <SafetyFenceInfill.Mesh: 0>, 'Clear': <SafetyFenceInfill.Clear: 1>, 'Sheet': <SafetyFenceInfill.Sheet: 2>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
+class SafetyFenceOpening:
+    """
+    A way through one side of a SafetyFence, between two posts of its own.
+    """
+    __hash__: typing.ClassVar[None] = None
+    kind: SafetyFenceOpeningKind
+    def __eq__(self, arg0: SafetyFenceOpening) -> bool:
+        ...
+    def __init__(self, kind: SafetyFenceOpeningKind = SafetyFenceOpeningKind.Door, side: typing.SupportsInt | typing.SupportsIndex = 0, at: typing.SupportsFloat | typing.SupportsIndex = 1.0, width: typing.SupportsFloat | typing.SupportsIndex = 1.0, height: typing.SupportsFloat | typing.SupportsIndex = 0.0, open: typing.SupportsFloat | typing.SupportsIndex = 0.0, flipped: bool = False) -> None:
+        ...
+    def __repr__(self) -> str:
+        ...
+    @property
+    def at(self) -> float:
+        """
+        Its middle, from that corner.
+        """
+    @at.setter
+    def at(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def flipped(self) -> bool:
+        """
+        Hinged on the side of the later corner, or sliding that way.
+        """
+    @flipped.setter
+    def flipped(self, arg0: bool) -> None:
+        ...
+    @property
+    def height(self) -> float:
+        """
+        Of a gap with a panel over it. 0: as high as the fence.
+        """
+    @height.setter
+    def height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def open(self) -> float:
+        """
+        Of a door: 0 shut, 1 all the way. Hinged ones open towards the front.
+        """
+    @open.setter
+    def open(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def side(self) -> int:
+        """
+        From corner `side` of the path to the next one.
+        """
+    @side.setter
+    def side(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def width(self) -> float:
+        """
+        Clear, between the posts.
+        """
+    @width.setter
+    def width(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+class SafetyFenceOpeningKind:
+    """
+    Members:
+    
+      Door : One leaf, hinged.
+    
+      DoubleDoor
+    
+      SlidingDoor
+    
+      Gap : Nothing, or a panel over it.
+    """
+    Door: typing.ClassVar[SafetyFenceOpeningKind]  # value = <SafetyFenceOpeningKind.Door: 0>
+    DoubleDoor: typing.ClassVar[SafetyFenceOpeningKind]  # value = <SafetyFenceOpeningKind.DoubleDoor: 1>
+    Gap: typing.ClassVar[SafetyFenceOpeningKind]  # value = <SafetyFenceOpeningKind.Gap: 3>
+    SlidingDoor: typing.ClassVar[SafetyFenceOpeningKind]  # value = <SafetyFenceOpeningKind.SlidingDoor: 2>
+    __members__: typing.ClassVar[dict[str, SafetyFenceOpeningKind]]  # value = {'Door': <SafetyFenceOpeningKind.Door: 0>, 'DoubleDoor': <SafetyFenceOpeningKind.DoubleDoor: 1>, 'SlidingDoor': <SafetyFenceOpeningKind.SlidingDoor: 2>, 'Gap': <SafetyFenceOpeningKind.Gap: 3>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
+class SafetyFenceParams:
+    """
+    Lengths in metres.
+    """
+    infill: SafetyFenceInfill
+    post_color: Color
+    @staticmethod
+    def cell(length: typing.SupportsFloat | typing.SupportsIndex, width: typing.SupportsFloat | typing.SupportsIndex) -> SafetyFenceParams:
+        """
+        A closed fence round a cell of this size about the origin, its front outside. Side 0 is the one at +z, from -x, and the others follow counterclockwise as seen from above.
+        """
+    def __init__(self) -> None:
+        ...
+    @property
+    def closed(self) -> bool:
+        """
+        The last corner joined to the first.
+        """
+    @closed.setter
+    def closed(self, arg0: bool) -> None:
+        ...
+    @property
+    def height(self) -> float:
+        ...
+    @height.setter
+    def height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def openings(self) -> list[SafetyFenceOpening]:
+        """
+        A copy: assign a list to change it.
+        """
+    @openings.setter
+    def openings(self, arg0: collections.abc.Sequence[SafetyFenceOpening]) -> None:
+        ...
+    @property
+    def panel_color(self) -> Color:
+        """
+        Of the frames and the mesh.
+        """
+    @panel_color.setter
+    def panel_color(self, arg0: Color) -> None:
+        ...
+    @property
+    def panel_width(self) -> float:
+        """
+        From post to post at most; a side is divided evenly.
+        """
+    @panel_width.setter
+    def panel_width(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def path(self) -> list[tuple[float, float]]:
+        """
+        The corners as (x, z) pairs. The front, where people walk, is to the right of the way along them. A copy: assign a list to change it.
+        """
+    @path.setter
+    def path(self, arg1: collections.abc.Sequence[tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]]) -> None:
+        ...
+    @property
+    def sheet_color(self) -> Color:
+        """
+        Of SafetyFenceInfill.Sheet.
+        """
+    @sheet_color.setter
+    def sheet_color(self, arg0: Color) -> None:
+        ...
 class ScalarField:
     @staticmethod
     def from_numpy(data: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], origin: Vector3, cell_size: typing.SupportsFloat | typing.SupportsIndex) -> ScalarField:

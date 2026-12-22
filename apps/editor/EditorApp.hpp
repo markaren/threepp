@@ -408,6 +408,9 @@ namespace threepp::editor {
         // Shown for a group carrying LadderConfig. Edits write the config only;
         // syncLadders rebuilds the meshes from it.
         void drawLadderSection(Object3D& object);
+        // Shown for a group carrying SafetyFenceConfig or GuardRailConfig. Edits
+        // write the config only; syncGuarding rebuilds the meshes from it.
+        void drawGuardingSections(Object3D& object);
         // Shown for a group carrying RockConfig. Edits write the config only;
         // syncRocks makes the rock from it.
         void drawRockSection(Object3D& object);
@@ -825,6 +828,19 @@ namespace threepp::editor {
         // Rebuilds the meshes under each ladder whose LadderConfig changed.
         void syncLadders();
         void clearLadders();
+        // --- safety fences and guard rails (apps/editor/GuardingOverlay.cpp) --
+        // Rebuilds the meshes under each one whose config changed, and puts a
+        // handle on every corner of the selected one.
+        void syncGuarding();
+        void clearGuarding();
+        void placeGuardHandles();
+        // Dragging a corner over the floor. As with the conveyor's radius
+        // handle, it returns true while a drag owns the mouse, and begin, apply
+        // and end are what the self-test drives with rays of its own.
+        bool updateGuardCornerDrag();
+        void beginGuardCornerDrag(std::size_t corner, const Vector3& rayOrigin, const Vector3& rayDirection);
+        void applyGuardCornerDrag(const Vector3& rayOrigin, const Vector3& rayDirection);
+        void endGuardCornerDrag();
         // --- rocks (apps/editor/RockOverlay.cpp) -----------------------------
         // Makes each rock whose RockConfig changed anew, once no widget is held.
         void syncRocks();
@@ -1414,6 +1430,24 @@ namespace threepp::editor {
             std::string encoded;
         };
         std::vector<LadderRecord> ladders_;
+
+        // The config each fence's and rail's meshes were last built from.
+        struct GuardingRecord {
+            Object3D* owner = nullptr;
+            std::string encoded;
+        };
+        std::vector<GuardingRecord> guarding_;
+        // One ball for every corner of the selected one, as many as it took so far.
+        std::shared_ptr<Group> guardCorners_;
+        std::vector<std::shared_ptr<Mesh>> guardHandles_;
+        struct GuardCornerDrag {
+            bool active = false;
+            std::string owner; // uuid
+            std::string before;// the config the drag began with
+            std::size_t corner = 0;
+            Vector2 offset;// from the point that was grabbed to the corner
+        };
+        GuardCornerDrag guardDrag_;
 
         // The userData entry each rock's meshes were last made from.
         struct RockRecord {

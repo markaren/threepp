@@ -8,7 +8,6 @@
 #include "threepp/objects/Group.hpp"
 
 #include <algorithm>
-#include <cstdio>
 #include <vector>
 
 using namespace threepp;
@@ -16,19 +15,8 @@ using namespace threepp::editor;
 
 namespace {
 
-    // A colour as the six digits its picker shows.
-    std::string hex(const Color& colour) {
-
-        char text[8];
-        std::snprintf(text, sizeof(text), "%06x", static_cast<unsigned>(colour.getHex()) & 0xffffffu);
-        return text;
-    }
-
-    Color toColor(std::string_view text, const Color& fallback) {
-
-        if (text.size() != 6 || text.find_first_not_of("0123456789abcdefABCDEF") != std::string_view::npos) return fallback;
-        return Color(static_cast<unsigned>(std::stoul(std::string(text), nullptr, 16)));
-    }
+    using codec::hex;
+    using codec::toColor;
 
 }// namespace
 

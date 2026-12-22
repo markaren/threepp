@@ -23,6 +23,7 @@
 //   rocks           the generated rocks' colliders, likewise.
 //   factory halls   the halls' colliders, likewise.
 //   ladders         the ladders' colliders, likewise.
+//   guarding        the safety fences' and guard rails' colliders, likewise.
 //   particles       needs a renderer, not a world, so it plays in every build.
 //   granular        PBD grains in the physics world, emitted between its steps.
 //   splat surfaces  scan colliders cooked into the physics world (Vulkan builds
@@ -55,6 +56,7 @@
 #include "threepp/extras/editor/ConveyorPlaySession.hpp"
 #include "threepp/extras/editor/FactoryHallPlaySession.hpp"
 #include "threepp/extras/editor/GranularPlaySession.hpp"
+#include "threepp/extras/editor/GuardingPlaySession.hpp"
 #include "threepp/extras/editor/LadderPlaySession.hpp"
 #include "threepp/extras/editor/PalletRackPlaySession.hpp"
 #include "threepp/extras/editor/PhysicsPlaySession.hpp"
@@ -176,6 +178,10 @@ namespace threepp::editor {
         sessions.ladders = std::make_shared<LadderPlaySession>();
         sessions.ladders->setPhysics(sessions.physics.get());
         play.addSession(sessions.ladders);
+
+        sessions.guarding = std::make_shared<GuardingPlaySession>();
+        sessions.guarding->setPhysics(sessions.physics.get());
+        play.addSession(sessions.guarding);
 #endif
 
         sessions.particles = std::make_shared<ParticleFieldPlaySession>();

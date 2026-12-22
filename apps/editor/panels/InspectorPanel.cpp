@@ -16,6 +16,7 @@
 #include "threepp/extras/editor/PalletRackConfig.hpp"
 #include "threepp/extras/editor/GeneratorConfig.hpp"
 #include "threepp/extras/editor/GranularConfig.hpp"
+#include "threepp/extras/editor/GuardingConfig.hpp"
 #include "threepp/extras/editor/JointConfig.hpp"
 #include "threepp/extras/editor/LadderConfig.hpp"
 #include "threepp/extras/editor/MaterialTextureSlots.hpp"
@@ -306,6 +307,7 @@ void EditorApp::drawInspector() {
         drawFlockSection(*selected);
         drawPalletRackSection(*selected);
         drawLadderSection(*selected);
+        drawGuardingSections(*selected);
         drawRockSection(*selected);
         drawFactoryHallSection(*selected);
         drawScriptSection(*selected);
@@ -3123,6 +3125,16 @@ void EditorApp::drawPhysicsSection(Object3D& object) {
         ImGui::TreePop();
         return;
     }
+    if (SafetyFenceConfig::ownerOf(object)) {
+        ImGui::TextWrapped("The fence has its own colliders: see Collisions in its Safety Fence section.");
+        ImGui::TreePop();
+        return;
+    }
+    if (GuardRailConfig::ownerOf(object)) {
+        ImGui::TextWrapped("The rail has its own colliders: see Collisions in its Guard Rail section.");
+        ImGui::TreePop();
+        return;
+    }
     if (RockConfig::rockOf(object)) {
         ImGui::TextWrapped("The rock has its own collider: see Collisions in its Rock section.");
         ImGui::TreePop();
@@ -5063,6 +5075,257 @@ void EditorApp::drawLadderSection(Object3D& object) {
     ImGui::TextColored(theme::muted(), "Stored in userData[\"ladder\"]");
 
     ImGui::TreePop();
+}
+
+
+// ---------------------------------------------------- safety fence, guard rail
+
+namespace {
+
+    // The corners of the line a fence or a rail stands on.
+    template<class Config>
+    void drawGuardLine(ConfigFields<Config>& fields) {
+
+        const auto change = [&](const char* action, auto&& apply) {
+            auto after = fields.value();
+            apply(after);
+            fields.commit(std::move(after), action);
+        };
+        const float inner = ImGui::GetStyle().ItemInnerSpacing.x;
+
+        ImGui::SeparatorText("Line");
+        if (const auto size = fields->rectangle()) {
+            float value[2]{size->x, size->y};
+            const bool changed = ImGui::DragFloat2("Length, Width", value, 0.02f, 0.5f, 2.f * Config::farthest, "%.2f m");
+            committed(fields.commands(), changed, [&] {
+                change("Resize Rectangle", [&](Config& c) {
+                    c.resizeRectangle({std::clamp(value[0], 0.5f, 2.f * Config::farthest), std::clamp(value[1], 0.5f, 2.f * Config::farthest)});
+                });
+            });
+        }
+        if (ImGui::TreeNode("corners", "Corners (%d)", static_cast<int>(fields->path.size()))) {
+            for (std::size_t i = 0; i < fields->path.size(); ++i) {
+                ImGui::PushID(static_cast<int>(i));
+                float value[2]{fields->path[i].x, fields->path[i].y};
+                const bool changed = ImGui::DragFloat2("##corner", value, 0.02f, -Config::farthest, Config::farthest, "%.2f m");
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("X and Z of corner %d", static_cast<int>(i) + 1);
+                committed(fields.commands(), changed, [&] { change("Move Corner", [&](Config& c) { c.moveCorner(i, {value[0], value[1]}); }); });
+                const bool canSplit = i < fields->sideCount() && fields->path.size() < Config::maxCorners, canRemove = fields->path.size() > 2;
+                bool split = false, removed = false;
+                ImGui::SameLine(0.f, inner);
+                ImGui::BeginDisabled(!canSplit);
+                split = ImGui::SmallButton("+");
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("A new corner between this one and the next");
+                ImGui::SameLine(0.f, inner);
+                ImGui::BeginDisabled(!canRemove);
+                removed = ImGui::SmallButton("x");
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Remove this corner");
+                ImGui::SameLine(0.f, inner);
+                ImGui::Text("%d", static_cast<int>(i) + 1);
+                ImGui::PopID();
+                if (split) change("Add Corner", [&](Config& c) { c.splitSide(i); });
+                if (removed) change("Remove Corner", [&](Config& c) { c.removeCorner(i); });
+                if (split || removed) break;
+            }
+            ImGui::TreePop();
+        }
+        if (fields->path.size() > 2) fields.check("Closed", &Config::closed, "Close Line", "Open Line");
+        ImGui::BeginDisabled(fields->path.size() >= Config::maxCorners);
+        if (ImGui::Button("Add Corner")) change("Add Corner", [](Config& c) { c.addCorner(); });
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Turn Round")) change("Turn Line Round", [](Config& c) { c.turnRound(); });
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("The front, where people walk and doors open to, goes to the other side.");
+        if (!fields->rectangle()) {
+            if (fields->path.size() < Config::maxCorners) {
+                const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+                const float width = ImGui::CalcTextSize("Rectangle").x + 2 * ImGui::GetStyle().FramePadding.x;
+                if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <= right) ImGui::SameLine();
+            }
+            if (ImGui::Button("Rectangle")) change("Make Rectangle", [](Config& c) { c.makeRectangle(); });
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Closed, round all the corners, with its front outside.");
+        }
+        ImGui::TextWrapped("Drag a corner in the viewport to move it.");
+    }
+
+    // The openings one by one. `title` names one, and `own` draws what only this kind has.
+    template<class Config, class Title, class Own>
+    void drawGuardOpenings(ConfigFields<Config>& fields, Title&& title, Own&& own) {
+
+        using Opening = typename Config::Opening;
+        ImGui::SeparatorText("Openings");
+        for (std::size_t i = 0; i < fields->openings.size(); ++i) {
+            const Opening shown = fields->openings[i];
+            const auto change = [&](const char* action, auto&& apply) {
+                auto after = fields.value();
+                apply(after.openings[i]);
+                fields.commit(std::move(after), action, fields.mergeKey() + ":" + std::to_string(i));
+            };
+            const auto drag = [&](const char* label, float Opening::* field, float step, float lo, float hi, const char* format) {
+                float value = shown.*field;
+                const bool changed = ImGui::DragFloat(label, &value, step, lo, hi, format);
+                committed(fields.commands(), changed, [&] { change("Opening", [&](Opening& o) { o.*field = std::clamp(value, lo, hi); }); });
+            };
+            ImGui::PushID(static_cast<int>(i));
+            const int sides = static_cast<int>(fields->sideCount()), corners = static_cast<int>(fields->path.size());
+            char text[80];
+            std::snprintf(text, sizeof(text), "%s, corner %d to %d###opening", title(shown), shown.side + 1, (shown.side + 1) % corners + 1);
+            bool removed = false;
+            if (ImGui::TreeNode(text)) {
+                std::snprintf(text, sizeof(text), "%d to %d", shown.side + 1, (shown.side + 1) % corners + 1);
+                if (ImGui::BeginCombo("Between Corners", text)) {
+                    for (int side = 0; side < sides; ++side) {
+                        std::snprintf(text, sizeof(text), "%d to %d", side + 1, (side + 1) % corners + 1);
+                        if (ImGui::Selectable(text, side == shown.side)) change("Opening Side", [&](Opening& o) { o.side = side; });
+                    }
+                    ImGui::EndCombo();
+                }
+                drag("Middle", &Opening::at, 0.02f, 0.f, 4.f * Config::farthest, "%.2f m");
+                drag("Width", &Opening::width, 0.02f, 0.3f, 12.f, "%.2f m");
+                own(shown, change, drag);
+                removed = ImGui::Button("Remove");
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+            if (removed) {
+                auto after = fields.value();
+                after.openings.erase(after.openings.begin() + static_cast<std::ptrdiff_t>(i));
+                fields.commit(std::move(after), "Remove Opening");
+                break;
+            }
+        }
+    }
+
+    // A button that adds an opening in the middle of the first side that has none, or of the first.
+    template<class Config>
+    void addGuardOpening(ConfigFields<Config>& fields, const char* label, typename Config::Opening added) {
+
+        if (!ImGui::Button(label) || fields->openings.size() >= Config::maxOpenings) return;
+        auto after = fields.value();
+        for (int side = 0; side < static_cast<int>(after.sideCount()); ++side) {
+            if (std::ranges::any_of(after.openings, [&](const auto& o) { return o.side == side; })) continue;
+            added.side = side;
+            break;
+        }
+        added.at = 0.5f * after.sideLength(static_cast<std::size_t>(added.side));
+        after.openings.push_back(added);
+        fields.commit(std::move(after), "Add Opening");
+    }
+
+    template<class Config>
+    void drawGuardEnd(ConfigFields<Config>& fields) {
+
+        ImGui::SeparatorText("Collisions");
+        fields.check("Colliders", &Config::colliders, "Enable Colliders", "Disable Colliders");
+        if (fields->colliders) fields.slider("Friction", &Config::friction, 0.f, 1.5f, "%.2f");
+        ImGui::PopItemWidth();
+        ImGui::TextColored(theme::muted(), "Stored in userData[\"%s\"]", Config::userDataKey);
+        ImGui::TreePop();
+    }
+
+    template<class Config>
+    void warnOfMisfits(const ConfigFields<Config>& fields) {
+
+        const auto built = Config::Made::openings(fields->params()).size();
+        if (built < fields->openings.size()) {
+            ImGui::TextColored(theme::warning(), "%d of them do not fit and are left out", static_cast<int>(fields->openings.size() - built));
+        }
+    }
+
+}// namespace
+
+void EditorApp::drawGuardingSections(Object3D& object) {
+
+    // The orders are those of the enums, and the limits the params()' of the configs.
+    if (SafetyFenceConfig::is(object) && section("Safety Fence")) {
+        using Config = SafetyFenceConfig;
+        using Opening = Config::Opening;
+        using Kind = Opening::Kind;
+        ConfigFields<Config> fields(commands_, object, Config::read(object).value_or(Config{}), "safetyFence:" + object.uuid, "Fence",
+                                    [this] { document_.setDirty(true); });
+        ImGui::PushItemWidth(-130 * contentScale_);
+        static constexpr const char* infills[]{"Wire Mesh", "Clear", "Sheet Steel"};
+        static constexpr const char* kinds[]{"Door", "Double Door", "Sliding Door", "Gap"};
+        fields.combo<industrial::SafetyFence::Infill>("Panels", &Config::infill, infills, 3, "Fence Panels");
+        fields.dragFloat("Height", &Config::height, 0.01f, 1.f, 4.f, "%.2f m");
+        fields.dragFloat("Panel Width", &Config::panelWidth, 0.01f, 0.4f, 3.f, "%.2f m");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("From post to post at most. A side is divided evenly.");
+
+        drawGuardLine(fields);
+        drawGuardOpenings(fields, [&](const Opening& o) { return kinds[static_cast<int>(o.kind)]; }, [&](const Opening& shown, const auto& change, const auto& drag) {
+            int kind = static_cast<int>(shown.kind);
+            if (ImGui::Combo("Kind", &kind, kinds, 4)) change("Opening Kind", [&](Opening& o) { o.kind = static_cast<Kind>(kind); });
+            if (shown.kind == Kind::Gap) {
+                drag("Height", &Opening::height, 0.01f, 0.f, 4.f, shown.height > 0.f ? "%.2f m" : "All the Way Up");
+                return;
+            }
+            drag("Open", &Opening::open, 0.01f, 0.f, 1.f, "%.2f");
+            bool flipped = shown.flipped;
+            if (ImGui::Checkbox("Other Hand", &flipped)) change("Opening Hand", [&](Opening& o) { o.flipped = flipped; });
+        });
+        addGuardOpening(fields, "Add Door", {.kind = Kind::Door, .width = 1.f});
+        ImGui::SameLine();
+        addGuardOpening(fields, "Add Gap", {.kind = Kind::Gap, .width = 1.f, .height = 1.f});
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("For a conveyor, with a panel over it.");
+        warnOfMisfits(fields);
+
+        ImGui::SeparatorText("Look");
+        fields.color("Posts", &Config::postColor);
+        fields.color("Frames", &Config::panelColor);
+        if (fields->infill == industrial::SafetyFence::Infill::Sheet) fields.color("Sheets", &Config::sheetColor);
+        drawGuardEnd(fields);
+    }
+
+    if (GuardRailConfig::is(object) && section("Guard Rail")) {
+        using Config = GuardRailConfig;
+        using Opening = Config::Opening;
+        using Kind = industrial::GuardRail::Kind;
+        ConfigFields<Config> fields(commands_, object, Config::read(object).value_or(Config{}), "guardRail:" + object.uuid, "Rail",
+                                    [this] { document_.setDirty(true); });
+        ImGui::PushItemWidth(-130 * contentScale_);
+        static constexpr const char* kinds[]{"Handrail", "Barrier"};
+        int kind = static_cast<int>(fields->kind);
+        if (ImGui::Combo("Kind", &kind, kinds, 2)) {
+            // The other kind as it usually is, on the same line.
+            auto after = fields.value();
+            const auto usual = static_cast<Kind>(kind) == Kind::Barrier ? industrial::GuardRail::Params::barrier() : industrial::GuardRail::Params{};
+            after.kind = usual.kind;
+            after.height = usual.height;
+            after.spacing = usual.spacing;
+            after.color = usual.color;
+            after.painted = usual.painted;
+            fields.commit(std::move(after), "Rail Kind");
+        }
+        const bool handrail = fields->kind == Kind::Handrail;
+        fields.dragFloat("Height", &Config::height, 0.005f, 0.4f, 1.5f, "%.2f m");
+        if (!handrail && ImGui::IsItemHovered()) ImGui::SetTooltip("From 0.85 m up it has two beams.");
+        fields.dragFloat("Post Spacing", &Config::spacing, 0.01f, 0.5f, 4.f, "%.2f m");
+        if (handrail) fields.check("Toe Board", &Config::toeBoard, "Rail Toe Board");
+
+        drawGuardLine(fields);
+        drawGuardOpenings(fields, [&](const Opening& o) { return o.gate && handrail ? "Gate" : "Opening"; }, [&](const Opening& shown, const auto& change, const auto& drag) {
+            if (!handrail) return;
+            bool gate = shown.gate, flipped = shown.flipped;
+            if (ImGui::Checkbox("Gate", &gate)) change("Opening Gate", [&](Opening& o) { o.gate = gate; });
+            if (!gate) return;
+            drag("Open", &Opening::open, 0.01f, 0.f, 1.f, "%.2f");
+            if (ImGui::Checkbox("Other Hand", &flipped)) change("Opening Hand", [&](Opening& o) { o.flipped = flipped; });
+        });
+        addGuardOpening(fields, "Add Opening", {.width = handrail ? industrial::GuardRail::ladderOpening : 1.2f});
+        if (handrail) {
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%.1f m wide, which is as far as a ladder's handrails are apart.", static_cast<double>(industrial::GuardRail::ladderOpening));
+            ImGui::SameLine();
+            addGuardOpening(fields, "Add Gate", {.gate = true});
+        }
+        warnOfMisfits(fields);
+
+        ImGui::SeparatorText("Look");
+        fields.check("Painted", &Config::painted, "Paint Rail");
+        fields.color("Color", &Config::color);
+        drawGuardEnd(fields);
+    }
 }
 
 

@@ -519,6 +519,10 @@ EditorApp::EditorApp(const Options& options)
     conveyors_->name = "__editor_conveyors";
     overlay_->add(conveyors_);
 
+    guardCorners_ = Group::create();
+    guardCorners_->name = "__editor_guard_corners";
+    overlay_->add(guardCorners_);
+
     // The preview fields. Editor-only through the overlay, so a ParticleField —
     // which has no ObjectLoader case and would export as its zero-area
     // placeholder — can never reach a saved document.
@@ -644,6 +648,7 @@ EditorApp::EditorApp(const Options& options)
         clearTreeOverlays();
         clearPalletRacks();
         clearLadders();
+        clearGuarding();
         clearRocks();
         clearFactoryHalls();
         // The rings are keyed by the outgoing scene's uuid; the audition is
@@ -1404,10 +1409,10 @@ void EditorApp::drawUi() {
         operation();
     }
 
-    // The conveyor radius handle owns the mouse for as long as it is being
+    // The conveyor radius handle, or a fence's corner, owns the mouse for as long as it is being
     // dragged (and for the release frame) — picking through a drag would
     // reselect and tear the handle out from under it.
-    const bool radiusDragOwnsMouse = updateConveyorRadiusDrag();
+    const bool radiusDragOwnsMouse = updateConveyorRadiusDrag() || updateGuardCornerDrag();
 
     // The brush, before the pick gate: a stroke that ended on this frame still
     // owns the release, and re-picking under it would reselect out from under
@@ -3856,6 +3861,7 @@ void EditorApp::refreshSelectionHelpers(float dt) {
     syncTreeOverlays();
     syncPalletRacks();
     syncLadders();
+    syncGuarding();
     syncRocks();
     syncFactoryHalls();
     syncSplatSurfacePreviews();

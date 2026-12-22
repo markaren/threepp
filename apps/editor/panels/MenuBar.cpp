@@ -333,6 +333,8 @@ void EditorApp::fillAddMenu(ui::Menu& m, Object3D& parent) {
     add(m, "Pallet Rack", &ObjectFactory::createPalletRack);
     add(m, "Factory Hall", [this](const Object3D& root) { return ObjectFactory::createFactoryHall(root, hallLightsHere()); });
     add(m, "Ladder", &ObjectFactory::createLadder);
+    add(m, "Safety Fence", &ObjectFactory::createSafetyFence);
+    add(m, "Guard Rail", &ObjectFactory::createGuardRail);
     // Neither of these is gated on a build option: authoring is a userData
     // entry and works everywhere. Only what they DO degrades — a particle field
     // is its sprites alone on OpenGL, granular grains need a CUDA PhysX world —

@@ -30,6 +30,7 @@
 #include "threepp/extras/editor/FlockConfig.hpp"
 #include "threepp/extras/editor/PalletRackConfig.hpp"
 #include "threepp/extras/editor/GranularConfig.hpp"
+#include "threepp/extras/editor/GuardingConfig.hpp"
 #include "threepp/extras/editor/JointConfig.hpp"
 #include "threepp/extras/editor/LadderConfig.hpp"
 #include "threepp/extras/editor/ParticleFieldConfig.hpp"
@@ -68,6 +69,7 @@
 #include "threepp/extras/editor/CharacterPlaySession.hpp"
 #include "threepp/extras/editor/ConveyorPlaySession.hpp"
 #include "threepp/extras/editor/GranularPlaySession.hpp"
+#include "threepp/extras/editor/GuardingPlaySession.hpp"
 #include "threepp/extras/editor/FactoryHallPlaySession.hpp"
 #include "threepp/extras/editor/LadderPlaySession.hpp"
 #include "threepp/extras/editor/PalletRackPlaySession.hpp"
@@ -208,6 +210,7 @@ namespace {
             "conveyors",
             "pallet-racks",
             "ladders",
+            "guarding",
             "rocks",
             "factory-halls",
             "particle-fields",
@@ -1459,6 +1462,7 @@ int EditorApp::runSelfTest() {
             if (child == grid_.get() || child == axes_.get() ||
                 child == markers_.get() || child == splines_.get() ||
                 child == conveyors_.get() || child == particles_.get() ||
+                child == guardCorners_.get() ||
                 child == static_cast<Object3D*>(physicsDebugLines_.get()) ||
                 child == static_cast<Object3D*>(cameraHelper_.get()) ||
                 child == static_cast<Object3D*>(soundRings_.get()) ||
@@ -5818,6 +5822,147 @@ int EditorApp::runSelfTest() {
         if (auto* gone = ladderNow()) commands_.execute(std::make_unique<RemoveObjectCommand>(*gone));
         step();
         check(ladders_.empty(), "a deleted ladder leaves no record");
+        newScene();
+        step(2);
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+
+    // Safety fences and guard rails. As the racks: the config is what is edited,
+    // and the meshes follow it. A corner can also be dragged over the floor.
+    if (section("guarding")) {
+        auto created = ObjectFactory::createSafetyFence(document_.scene());
+        const auto fenceUuid = created->uuid;
+        created->position.set(0.5f, 0.f, -1.f);
+        created->rotation.y = 0.5f;
+        addObject(created, document_.scene(), "Add Safety Fence");
+        created = ObjectFactory::createGuardRail(document_.scene());
+        const auto railUuid = created->uuid;
+        created->position.set(0.f, 0.f, 3.5f);
+        addObject(created, document_.scene(), "Add Guard Rail");
+        created.reset();// the commands own them now
+        selectObject(nullptr);
+        step(2);
+
+        const auto fenceNow = [&] { return findByUuid(document_.scene(), fenceUuid); };
+        const auto railNow = [&] { return findByUuid(document_.scene(), railUuid); };
+        const auto fence = [&] { return fenceNow() ? SafetyFenceConfig::read(*fenceNow()).value_or(SafetyFenceConfig{}) : SafetyFenceConfig{}; };
+        const auto part = [&](Object3D* group, const char* name) -> Mesh* { return group ? group->getObjectByName<Mesh>(name) : nullptr; };
+        const auto count = [&](Object3D* group, const char* name) -> std::size_t {
+            const auto* mesh = part(group, name);
+            const auto* many = mesh ? mesh->as<InstancedMesh>() : nullptr;
+            return many ? many->count() : 0;
+        };
+        const auto posts = [&] { return fenceNow() ? count(SafetyFenceConfig::derivedGroup(*fenceNow()), "posts") : 0; };
+        const auto edit = [&](const SafetyFenceConfig& after) {
+            auto* owner = fenceNow();
+            commands_.execute(makeProperty<SafetyFenceConfig>(
+                    "Fence Height", "safetyFence:" + owner->uuid,
+                    [owner](const SafetyFenceConfig& value) { value.write(*owner); }, fence(), after));
+            step(2);
+        };
+        const auto handles = [&] { return std::ranges::count_if(guardHandles_, [](const auto& h) { return h->visible; }); };
+
+        const auto fresh = posts();
+        check(fresh > 12 && part(SafetyFenceConfig::derivedGroup(*fenceNow()), "doors"), "a new fence is a cell with a door");
+        check(railNow() && part(GuardRailConfig::derivedGroup(*railNow()), "rail"), "and a new rail a handrail");
+        const auto* made = part(SafetyFenceConfig::derivedGroup(*fenceNow()), "posts");
+        step(3);
+        check(made && part(SafetyFenceConfig::derivedGroup(*fenceNow()), "posts") == made, "which the sync leaves as the factory made them");
+        check(handles() == 0, "no corner has a handle while neither is selected");
+
+        const auto before = fence();
+        auto after = before;
+        after.friction = 0.2f;
+        edit(after);
+        check(part(SafetyFenceConfig::derivedGroup(*fenceNow()), "posts") == made, "what concerns its collisions makes no new fence");
+        after.panelWidth = 0.7f;
+        edit(after);
+        check(posts() > fresh, "narrower panels do");
+        while (commands_.canUndo() && fence() != before) commands_.undo();
+        step(2);
+        check(posts() == fresh, "undo gives back the fence it was");
+        if (auto* parts = SafetyFenceConfig::derivedGroup(*fenceNow())) parts->removeFromParent();
+        step(2);
+        check(posts() == fresh, "parts that were deleted come back");
+
+        // A corner, grabbed off its middle and dragged by a ray from above.
+        selectObject(fenceNow());
+        step(2);
+        check(handles() == 4, "each corner of a selected fence has a handle");
+        const auto world = [&](const Vector2& at) {
+            fenceNow()->updateWorldMatrix(true, false);
+            return Vector3(at.x, 0.f, at.y).applyMatrix4(*fenceNow()->matrixWorld);
+        };
+        const auto undos = commands_.undoCount();
+        const auto corner = before.path[1];
+        const Vector3 down(0.f, -1.f, 0.f), up(0.f, 6.f, 0.f), off(0.04f, 0.f, 0.03f);
+        check(guardHandles_[1]->position.distanceTo(world(corner)) < 1e-3f, "on the floor under its post");
+        beginGuardCornerDrag(1, world(corner) + up + off, down);
+        applyGuardCornerDrag(world(corner) + up + off, down);
+        check(fence() == before, "which a press alone does not move");
+        // No frame in between: without a button held, that would end the drag.
+        applyGuardCornerDrag(world({corner.x + 0.6f, corner.y + 0.5f}) + up + off, down);
+        applyGuardCornerDrag(world({corner.x + 1.5f, corner.y + 1.f}) + up + off, down);
+        endGuardCornerDrag();
+        step(2);
+        check(fence().path[1].distanceTo({corner.x + 1.5f, corner.y + 1.f}) < 0.011f, "a drag takes the corner along");
+        check(commands_.undoCount() == undos + 1 && orbit_->enabled, "as one undo step");
+        check(guardHandles_[1]->position.distanceTo(world(fence().path[1])) < 1e-3f, "and its handle with it");
+        commands_.undo();
+        step(2);
+        check(fence() == before && posts() == fresh, "which undo takes back");
+        // nearly in line with the corner before it
+        beginGuardCornerDrag(1, world(corner) + up, down);
+        applyGuardCornerDrag(world({corner.x + 1.f, corner.y + 0.012f}) + up, down);
+        endGuardCornerDrag();
+        step(2);
+        check(fence().path[1].y == before.path[0].y && std::abs(fence().path[1].x - corner.x - 1.f) < 1e-3f, "a corner nearly in line with the next one goes in line");
+        commands_.undo();
+
+        after = before;
+        after.panelWidth = 1.2f;
+        after.openings = {{.kind = SafetyFenceConfig::Opening::Kind::Door, .at = 2.5f, .open = 0.7f},
+                          {.kind = SafetyFenceConfig::Opening::Kind::Gap, .side = 1, .at = 2.f, .height = 1.f},
+                          {.kind = SafetyFenceConfig::Opening::Kind::SlidingDoor, .side = 2, .at = 3.f, .width = 1.4f}};
+        edit(after);
+        orbit_->target.set(0.6f, 0.9f, -0.3f);
+        viewCamera().position.set(4.4f, 3.8f, 8.2f);
+        step(3);
+        shootTo(std::filesystem::temp_directory_path() / "threepp_editor_fence.png");
+        selectObject(railNow());
+        step(3);
+        check(handles() == 2, "and each end of a selected rail");
+        shootTo(std::filesystem::temp_directory_path() / "threepp_editor_rail.png");
+        selectObjects({fenceNow(), railNow()});
+        step(2);
+        check(handles() == 0, "but not with several selected");
+        selectObject(fenceNow());
+
+        const auto path = std::filesystem::temp_directory_path() / "threepp-editor-selftest-guarding.json";
+        const auto kept = posts();
+        saveSceneAs(path);
+        openScene(path);
+        step(2);
+        check(fenceNow() && fence() == after && posts() == kept && railNow(), "they survive save and reload");
+
+        selectObject(fenceNow());
+        startPlay();
+        stepFixed(10);
+        check(isPlaying() && handles() == 0, "no corner has a handle at Play");
+#ifdef THREEPP_EDITOR_WITH_PHYSX
+        check(sessions_.guarding && sessions_.guarding->fenceCount() == 1 && sessions_.guarding->railCount() == 1, "where both have a body");
+#endif
+        check(posts() == kept, "and their meshes");
+        stopPlay();
+        step(2);
+        check(posts() == kept, "as after it");
+
+        for (const auto& uuid : {fenceUuid, railUuid}) {
+            if (auto* live = findByUuid(document_.scene(), uuid)) commands_.execute(std::make_unique<RemoveObjectCommand>(*live));
+        }
+        step();
+        check(guarding_.empty(), "deleted ones leave no record");
         newScene();
         step(2);
         std::error_code ec;

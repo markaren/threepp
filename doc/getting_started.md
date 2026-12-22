@@ -879,7 +879,7 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
   plants of `Undergrowth.hpp`.
 - `extras/road/` — `RoadNetwork`, `RoadGenerator`.
 - `extras/fauna/` (`Flock`, bird flocks), `extras/conveyor/`, `extras/industrial/` (`FactoryHall`, `PalletRack`, loaded pallets,
-  and `Ladder`, which a character can climb; bodies: `FactoryHallPhysics.hpp`, `PalletRackPhysics.hpp`).
+  `SafetyFence`, `GuardRail`, and `Ladder`, which a character can climb; bodies: `FactoryHallPhysics.hpp`, `PalletRackPhysics.hpp`).
 - `extras/pointcloud/` — `VoxelGrid`, marching cubes (`IsoMesh`), ICP registration.
 
 **Rendering extras** — `Ocean` (Vulkan: FFT water with foam), `ParticleField` (GPU

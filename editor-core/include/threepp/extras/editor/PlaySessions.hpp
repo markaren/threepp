@@ -26,6 +26,7 @@ namespace threepp::editor {
     class FlockPlaySession;
     class FactoryHallPlaySession;
     class GranularPlaySession;
+    class GuardingPlaySession;
     class LadderPlaySession;
     class PalletRackPlaySession;
     class ParticleFieldPlaySession;
@@ -45,6 +46,7 @@ namespace threepp::editor {
         std::shared_ptr<RockPlaySession> rocks;
         std::shared_ptr<FactoryHallPlaySession> factoryHalls;
         std::shared_ptr<LadderPlaySession> ladders;
+        std::shared_ptr<GuardingPlaySession> guarding;
         std::shared_ptr<ParticleFieldPlaySession> particles;
         std::shared_ptr<GranularPlaySession> granular;
         std::shared_ptr<SplatSurfacePlaySession> splatSurfaces;
@@ -72,6 +74,7 @@ namespace threepp::editor {
             splatSurfaces.reset();
             granular.reset();
             particles.reset();
+            guarding.reset();
             ladders.reset();
             factoryHalls.reset();
             rocks.reset();

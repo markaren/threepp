@@ -430,6 +430,9 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
 - **Warehouse**: `PalletRack` is a run of racking with loaded EUR pallets and `create_pallet` a single one.
   `PhysxWorld.add_pallet_rack(rack, loose=True)` gives it colliders and makes its pallets bodies that forks can lift.
   `Ladder` is a fixed or a leaning one, in steel, aluminium or timber, with a cage if it needs one.
+- **Guarding**: `SafetyFence(params)` stands along a line of corners, with panels of mesh, polycarbonate or sheet steel,
+  doors, and gaps for conveyors; `SafetyFenceParams.cell(length, width)` goes round a machine. `GuardRail` is a handrail
+  with gates, or a barrier that stops a truck. `world.add_collider_boxes(fence, fence.colliders())` gives them bodies.
 - **Factory hall**: `FactoryHall(params)` is a steel-framed hall with gates, doors, windows, lamps and a concrete floor
   to put a scene in. `VulkanRenderer` with ray tracing lights it from its lamps; for `GLRenderer`, add
   `hall.create_lights()`. `PhysxWorld.add_factory_hall(hall)` gives it colliders.

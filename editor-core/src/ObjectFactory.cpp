@@ -6,6 +6,7 @@
 #include "threepp/extras/editor/ConveyorConfig.hpp"
 #include "threepp/extras/editor/FlockConfig.hpp"
 #include "threepp/extras/editor/GranularConfig.hpp"
+#include "threepp/extras/editor/GuardingConfig.hpp"
 #include "threepp/extras/editor/JointConfig.hpp"
 #include "threepp/extras/editor/LadderConfig.hpp"
 #include "threepp/extras/editor/PalletRackConfig.hpp"
@@ -553,6 +554,29 @@ std::shared_ptr<Group> ObjectFactory::createLadder(const Object3D& root) {
     config.write(*ladder);
     config.syncDerived(*ladder);
     return ladder;
+}
+
+std::shared_ptr<Group> ObjectFactory::createSafetyFence(const Object3D& root) {
+
+    auto fence = Group::create();
+    fence->name = uniqueName(root, "Safety Fence");
+    SafetyFenceConfig config;
+    config.path = industrial::SafetyFence::Params::cell(5.f, 4.f).path;
+    config.closed = true;
+    config.openings = {SafetyFenceConfig::Opening{.at = 2.5f}};
+    config.write(*fence);
+    config.syncDerived(*fence);
+    return fence;
+}
+
+std::shared_ptr<Group> ObjectFactory::createGuardRail(const Object3D& root) {
+
+    auto rail = Group::create();
+    rail->name = uniqueName(root, "Guard Rail");
+    const GuardRailConfig config;
+    config.write(*rail);
+    config.syncDerived(*rail);
+    return rail;
 }
 
 std::shared_ptr<Group> ObjectFactory::createRock(const Object3D& root) {

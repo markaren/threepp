@@ -54,6 +54,7 @@ add_executable(threepp_editor
         ExternalScriptEdit.cpp
         FactoryHallOverlay.cpp
         FileBrowser.cpp
+        GuardingOverlay.cpp
         LadderOverlay.cpp
         PalletRackOverlay.cpp
         RockOverlay.cpp

@@ -1,4 +1,4 @@
-"""Pallets, pallet racking and the factory hall, and their PhysX bodies."""
+"""Pallets, pallet racking, the factory hall, ladders, fences and guard rails, and their PhysX bodies."""
 import numpy as np
 import pytest
 import threepp as tp
@@ -105,6 +105,65 @@ def test_ladder():
     scene = tp.Scene()
     scene.add(ladder)
     assert ladder.parent is scene
+
+
+def test_safety_fence():
+    kind = tp.SafetyFenceOpeningKind
+    params = tp.SafetyFenceParams.cell(5, 4)
+    assert params.closed and params.path == [(-2.5, 2), (2.5, 2), (2.5, -2), (-2.5, -2)]
+    door = tp.SafetyFenceOpening(kind.Door, side=0, at=2.5, open=0.5)
+    params.openings = [door, tp.SafetyFenceOpening(kind.Gap, side=1, at=2, height=1), tp.SafetyFenceOpening(side=2, width=9)]
+    params.infill = tp.SafetyFenceInfill.Clear
+    fence = tp.SafetyFence(params)
+    assert fence.openings[0] == door
+    assert [o.kind for o in fence.openings] == [kind.Door, kind.Gap]  # nine metres do not fit in five
+    assert fence.params.openings == fence.openings
+    assert "Door" in repr(door) and "open=0.5" in repr(door)
+    assert (-2.5, 2) in fence.posts
+    assert len(fence.colliders()) > len(fence.posts)
+    assert max(b.center.y + b.size.y / 2 for b in fence.colliders()) == pytest.approx(params.height)
+    scene = tp.Scene()
+    scene.add(fence)
+    assert fence.parent is scene
+    assert {c.name for c in fence.children} >= {"posts", "panels", "panes", "doors"}
+
+    params.path = [(0, 0), (3, 0), (3, -2)]
+    params.closed = False
+    params.openings = []
+    assert len(tp.SafetyFence(params).posts) == 5
+
+
+def test_guard_rail():
+    rail = tp.GuardRail()
+    assert rail.params.kind == tp.GuardRailKind.Handrail
+    assert rail.params.path == [(-2, 0), (2, 0)]
+    params = tp.GuardRailParams()
+    gate = tp.GuardRailOpening(at=1.2, gate=True)
+    params.openings = [gate, tp.GuardRailOpening(at=3, width=tp.GuardRail.LADDER_OPENING)]
+    rail = tp.GuardRail(params)
+    assert rail.openings[0] == gate and "gate=True" in repr(gate)
+    assert rail.openings[1].width == pytest.approx(0.8)
+    assert {c.name for c in rail.children} >= {"rail", "gates"}
+    barrier = tp.GuardRail(tp.GuardRailParams.barrier(2))
+    assert barrier.params.kind == tp.GuardRailKind.Barrier
+    assert max(b.center.y + b.size.y / 2 for b in barrier.colliders()) == pytest.approx(1.1)
+
+
+@needs_physx
+@pytest.mark.parametrize("opened", [0, 1])
+def test_a_ball_goes_through_an_open_door_only(opened):
+    params = tp.SafetyFenceParams()
+    params.openings = [tp.SafetyFenceOpening(at=3, width=1.4, open=opened)]
+    fence = tp.SafetyFence(params)
+    fence.position.set(4, 0, 1)
+    world = tp.PhysxWorld()
+    world.add_collider_boxes(fence, fence.colliders())
+    ball = tp.Mesh(tp.SphereGeometry(0.2), tp.MeshStandardMaterial())
+    ball.position.set(4, 1, 3)
+    world.add(ball, 300.0).set_linear_velocity(tp.Vector3(0, 0, -6))
+    for _ in range(40):
+        world.step(1 / 60)
+    assert (ball.position.z < 0) == bool(opened)
 
 
 def _hall(**settings):

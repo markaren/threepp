@@ -174,6 +174,11 @@ are procedural too, and the whole thing saves as ordinary meshes. See
 **Ladders.** Add ▸ Ladder makes a fixed or leaning ladder of steel, aluminium or timber. A character
 on computed steps climbs it at Play. See [Ladders in `userData`](#ladders-in-userdata).
 
+**Safety fences and guard rails.** Add ▸ Safety Fence puts a fence round a cell of 5 × 4 m, with a
+door in it, and Add ▸ Guard Rail makes a handrail or a barrier. Both stand along a line of corners
+that are dragged in the viewport. See
+[Safety fences and guard rails in `userData`](#safety-fences-and-guard-rails-in-userdata).
+
 **Rocks.** Add ▸ Rock makes a boulder, block, slab, cobble or outcrop from a seed, in
 four kinds of stone and any state from freshly broken to mossy. It collides at Play, and
 a loose one can be pushed. See [Rocks in `userData`](#rocks-in-userdata).
@@ -2873,6 +2878,56 @@ brought it there keeps its direction until it is released. With handrails it ste
 landing, so there has to be something to stand on; without them it climbs to the top and down
 again. A character that plays clips does not climb. See [Ladders](character.md#ladders).
 
+### Safety fences and guard rails in `userData`
+
+**Add ▸ Safety Fence** creates a `Group` carrying `userData["safetyFence"]`, the parameters of
+`threepp::industrial::SafetyFence`, and **Add ▸ Guard Rail** one carrying `userData["guardRail"]`,
+those of `threepp::industrial::GuardRail`. Under each is one generated group, tagged
+`userData["safetyFenceDerived"]` or `userData["guardRailDerived"]`:
+
+```
+path=-2.5:2,2.5:2,2.5:-2,-2.5:-2;closed=1;height=2.2;panelWidth=1.5;infill=mesh;openings=door:0:2.5:1:0:0:0;postColor=f0b400;panelColor=34373a;sheetColor=c3c7c6;colliders=1;friction=0.5
+kind=handrail;path=-2:0,2:0;closed=0;height=1.1;spacing=1.5;toeBoard=1;color=b4babd;painted=0;colliders=1;friction=0.5
+```
+
+| key | values | meaning |
+| --- | --- | --- |
+| `path` | `x:z,x:z,…` | the corners on the floor, 2 to 32 of them, within 100 m of the group's origin |
+| `closed` | `0`, `1` | the last corner is joined to the first |
+| `height` | metres | of the fence, the handrail's middle or the barrier's posts |
+| `panelWidth`, `spacing` | metres | from post to post at most; a side is divided evenly |
+| `infill` | `mesh`, `clear`, `sheet` | welded wire, polycarbonate or sheet steel |
+| `kind` | `handrail`, `barrier` | round tube, or ribbed beams between square posts: one of them, or two when higher than 0.85 m |
+| `toeBoard` | `0`, `1` | of a handrail |
+| `openings` | list | see below; written when there are any |
+| `postColor`, `panelColor`, `sheetColor` | hex | `sheetColor` is for `infill=sheet` |
+| `color`, `painted` | hex; `0`, `1` | paint, or a tint of the zinc |
+| `colliders` | `0`, `1` | a body at Play |
+| `friction` | number | |
+
+The front, where people walk and doors open to, is to the right of the way along the line: a line
+towards +X has its front towards +Z. **Turn Round** in the inspector puts it on the other side.
+
+A fence's `openings` holds one `kind:side:at:width:height:open:flipped` for each, with commas between
+them: a `door`, `doubleDoor`, `slidingDoor` or `gap` in the side from corner `side`, counted from 0, to
+the next one, its middle `at` metres from that corner. `height` is that of a gap with a panel over it,
+for a conveyor, and 0 for one without. `open` is how far a door is open and `flipped` puts its hinges on
+the other post. A rail's holds `side:at:width:gate:open:flipped`, where `gate` is a swing gate, for
+handrails only. An opening 0.8 m wide meets the handrails of a [ladder](#ladders-in-userdata) with its
+middle at the ladder's. An opening is moved to the nearest place on its side where it fits, and left
+out if there is none.
+
+Every corner of the selected fence or rail has a ball on the floor. Dragging it moves the corner; it
+goes in line with the corners beside it when it nearly is, and to a grid of 0.25 m with Snap on or
+`Shift` held. The inspector has the corners as numbers, with buttons to add and remove them.
+**Rectangle** makes a closed one round them, which then has a length and a width.
+
+The meshes are saved with the scene, and follow the config as a pallet rack's do.
+`SafetyFenceConfig::syncDerived()` and `GuardRailConfig::syncDerived()` do the same outside the editor.
+At Play each brings its own collider, one static body of boxes, and a Physics entry on it is not used.
+Panels and doors are solid to it whatever they are filled with, and doors stay as far open as they are
+authored. A collision or a raycast names the fence or the rail.
+
 ### Rocks in `userData`
 
 **Add ▸ Rock** creates a `Group` carrying `userData["rock"]`, the parameters of
@@ -3460,7 +3515,7 @@ the live IMU/contact/joint sensors. In a build without the SDK a body or joint
 sensor is authored, counted, and carries a status naming the missing build.
 
 The sessions that ship start in this order: physics, conveyors, pallet racks, rocks,
-factory halls, ladders, particle fields, granular chutes, splat surfaces, characters,
+factory halls, ladders, fences and guard rails, particle fields, granular chutes, splat surfaces, characters,
 the animation player, flocks, sound, sensors, scripts. `PlayRuntime.hpp` says why each
 stands where it does and which build it needs. Scripts run last on purpose — a script's transform edits
 are the final word for the frame, after the simulation and the mixer have had

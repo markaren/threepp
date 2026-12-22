@@ -1,4 +1,5 @@
-// Pallets, pallet racking, the factory hall and ladders (extras/industrial), exposed to Python.
+// Pallets, pallet racking, the factory hall, ladders, safety fences and guard rails (extras/industrial),
+// exposed to Python.
 //
 //   params = tp.PalletRackParams()
 //   params.bays = 4
@@ -10,13 +11,21 @@
 //   scene.add(hall)
 //   scene.add(hall.create_lights())    # for GLRenderer; VulkanRenderer lights the hall from its lamps
 //   world.add_factory_hall(hall)       # with PhysX
+//
+//   cell = tp.SafetyFenceParams.cell(5, 4)
+//   cell.openings = [tp.SafetyFenceOpening(tp.SafetyFenceOpeningKind.Door, side=0, at=2.5)]
+//   fence = tp.SafetyFence(cell)
+//   scene.add(fence)
+//   world.add_collider_boxes(fence, fence.colliders())   # with PhysX
 #include "bindings.hpp"
 
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/extras/industrial/FactoryHall.hpp"
+#include "threepp/extras/industrial/GuardRail.hpp"
 #include "threepp/extras/industrial/Ladder.hpp"
 #include "threepp/extras/industrial/Pallet.hpp"
 #include "threepp/extras/industrial/PalletRack.hpp"
+#include "threepp/extras/industrial/SafetyFence.hpp"
 #include "threepp/materials/Material.hpp"
 
 #include <pybind11/stl.h>
@@ -226,6 +235,130 @@ namespace threepp_py {
                 .def_property_readonly("rung_radius", &Ladder::rungRadius)
                 .def_property_readonly("spacing", &Ladder::spacing, "From rung to rung along the stiles.")
                 .def("colliders", &Ladder::colliders, "ColliderBoxes for all of it. PhysxWorld.add_collider_boxes makes a body of them.");
+
+        // The corners are (x, z) pairs on the Python side: a Vector2's y would read as height.
+        const auto toPairs = [](const std::vector<Vector2>& path) {
+            std::vector<std::pair<float, float>> out;
+            for (const auto& c : path) out.emplace_back(c.x, c.y);
+            return out;
+        };
+        const auto fromPairs = [](const std::vector<std::pair<float, float>>& pairs) {
+            std::vector<Vector2> out;
+            for (const auto& [x, z] : pairs) out.emplace_back(x, z);
+            return out;
+        };
+        const auto named = [](const auto& value) { return std::string(py::str(py::cast(value).attr("name"))); };
+        const auto onOff = [](bool on) { return std::string(on ? "True" : "False"); };
+
+        using Fence = SafetyFence;
+        using FenceOpening = SafetyFence::Opening;
+        using FenceParams = SafetyFence::Params;
+
+        py::enum_<Fence::Infill>(m, "SafetyFenceInfill", "What is in a SafetyFence's panels.")
+                .value("Mesh", Fence::Infill::Mesh, "Welded wire, 30 x 50 mm.")
+                .value("Clear", Fence::Infill::Clear, "Polycarbonate.")
+                .value("Sheet", Fence::Infill::Sheet, "Ribbed sheet steel.");
+
+        py::enum_<FenceOpening::Kind>(m, "SafetyFenceOpeningKind")
+                .value("Door", FenceOpening::Kind::Door, "One leaf, hinged.")
+                .value("DoubleDoor", FenceOpening::Kind::DoubleDoor)
+                .value("SlidingDoor", FenceOpening::Kind::SlidingDoor)
+                .value("Gap", FenceOpening::Kind::Gap, "Nothing, or a panel over it.");
+
+        py::class_<FenceOpening>(m, "SafetyFenceOpening", "A way through one side of a SafetyFence, between two posts of its own.")
+                .def(py::init([](FenceOpening::Kind kind, int side, float at, float width, float height, float open, bool flipped) {
+                         return FenceOpening{kind, side, at, width, height, open, flipped};
+                     }),
+                     py::arg("kind") = FenceOpening::Kind::Door, py::arg("side") = 0, py::arg("at") = 1.f, py::arg("width") = 1.f, py::arg("height") = 0.f,
+                     py::arg("open") = 0.f, py::arg("flipped") = false)
+                .def_readwrite("kind", &FenceOpening::kind)
+                .def_readwrite("side", &FenceOpening::side, "From corner `side` of the path to the next one.")
+                .def_readwrite("at", &FenceOpening::at, "Its middle, from that corner.")
+                .def_readwrite("width", &FenceOpening::width, "Clear, between the posts.")
+                .def_readwrite("height", &FenceOpening::height, "Of a gap with a panel over it. 0: as high as the fence.")
+                .def_readwrite("open", &FenceOpening::open, "Of a door: 0 shut, 1 all the way. Hinged ones open towards the front.")
+                .def_readwrite("flipped", &FenceOpening::flipped, "Hinged on the side of the later corner, or sliding that way.")
+                .def("__eq__", [](const FenceOpening& a, const FenceOpening& b) { return a == b; }, py::is_operator())
+                .def("__repr__", [named, onOff](const FenceOpening& o) {
+                    return "SafetyFenceOpening(" + named(o.kind) + ", side=" + std::to_string(o.side) + ", at=" + std::to_string(o.at) + ", width=" + std::to_string(o.width) +
+                           ", height=" + std::to_string(o.height) + ", open=" + std::to_string(o.open) + ", flipped=" + onOff(o.flipped) + ")";
+                });
+
+        py::class_<FenceParams>(m, "SafetyFenceParams", "Lengths in metres.")
+                .def(py::init<>())
+                .def_static("cell", &FenceParams::cell, py::arg("length"), py::arg("width"),
+                            "A closed fence round a cell of this size about the origin, its front outside. Side 0 is the one at +z, from -x, "
+                            "and the others follow counterclockwise as seen from above.")
+                .def_property("path", [toPairs](const FenceParams& p) { return toPairs(p.path); },
+                              [fromPairs](FenceParams& p, const std::vector<std::pair<float, float>>& path) { p.path = fromPairs(path); },
+                              "The corners as (x, z) pairs. The front, where people walk, is to the right of the way along them. A copy: assign a list to change it.")
+                .def_readwrite("closed", &FenceParams::closed, "The last corner joined to the first.")
+                .def_readwrite("height", &FenceParams::height)
+                .def_readwrite("panel_width", &FenceParams::panelWidth, "From post to post at most; a side is divided evenly.")
+                .def_readwrite("infill", &FenceParams::infill)
+                .def_readwrite("openings", &FenceParams::openings, "A copy: assign a list to change it.")
+                .def_readwrite("post_color", &FenceParams::postColor)
+                .def_readwrite("panel_color", &FenceParams::panelColor, "Of the frames and the mesh.")
+                .def_readwrite("sheet_color", &FenceParams::sheetColor, "Of SafetyFenceInfill.Sheet.");
+
+        py::class_<Fence, Group, std::shared_ptr<Fence>>(
+                m, "SafetyFence",
+                "Safety fencing round machines, along a line on the floor y = 0: posts, framed panels between them, doors, and gaps for conveyors.")
+                .def(py::init([](const FenceParams& params) { return Fence::create(params); }), py::arg("params") = FenceParams{})
+                .def_property_readonly("params", [](const Fence& f) { return f.params(); }, "A copy, with `openings` for its openings: a fence does not change.")
+                .def_property_readonly("openings", [](const Fence& f) { return f.params().openings; },
+                                       "The openings as built: each moved to where it fits between the corners, without those there is no room for.")
+                .def_property_readonly("posts", [toPairs](const Fence& f) { return toPairs(f.posts()); }, "Where they stand, as (x, z) pairs.")
+                .def("colliders", [](const Fence& f) { return f.colliders(); },
+                     "ColliderBoxes for the posts, panels and doors, as far open as they are. PhysxWorld.add_collider_boxes makes a body of them.");
+
+        using RailOpening = GuardRail::Opening;
+        using RailParams = GuardRail::Params;
+
+        py::enum_<GuardRail::Kind>(m, "GuardRailKind")
+                .value("Handrail", GuardRail::Kind::Handrail, "Round tube, with a rail at half height and a toe board.")
+                .value("Barrier", GuardRail::Kind::Barrier, "Ribbed beams between square posts.");
+
+        py::class_<RailOpening>(m, "GuardRailOpening", "A way through one side of a GuardRail.")
+                .def(py::init([](int side, float at, float width, bool gate, float open, bool flipped) { return RailOpening{side, at, width, gate, open, flipped}; }),
+                     py::arg("side") = 0, py::arg("at") = 1.f, py::arg("width") = 0.9f, py::arg("gate") = false, py::arg("open") = 0.f, py::arg("flipped") = false)
+                .def_readwrite("side", &RailOpening::side, "From corner `side` of the path to the next one.")
+                .def_readwrite("at", &RailOpening::at, "Its middle, from that corner.")
+                .def_readwrite("width", &RailOpening::width, "Clear, between the posts. GuardRail.LADDER_OPENING leads to a Ladder with handrails.")
+                .def_readwrite("gate", &RailOpening::gate, "Closed by a swing gate that opens towards the front. Handrails only.")
+                .def_readwrite("open", &RailOpening::open, "Of the gate: 0 shut, 1 all the way.")
+                .def_readwrite("flipped", &RailOpening::flipped, "Hinged on the side of the later corner.")
+                .def("__eq__", [](const RailOpening& a, const RailOpening& b) { return a == b; }, py::is_operator())
+                .def("__repr__", [onOff](const RailOpening& o) {
+                    return "GuardRailOpening(side=" + std::to_string(o.side) + ", at=" + std::to_string(o.at) + ", width=" + std::to_string(o.width) +
+                           ", gate=" + onOff(o.gate) + ", open=" + std::to_string(o.open) + ", flipped=" + onOff(o.flipped) + ")";
+                });
+
+        py::class_<RailParams>(m, "GuardRailParams", "Lengths in metres.")
+                .def(py::init<>())
+                .def_static("barrier", &RailParams::barrier, py::arg("beams") = 1, "A yellow barrier with one beam, 0.45 m high, or two, 1.1 m high.")
+                .def_readwrite("kind", &RailParams::kind)
+                .def_property("path", [toPairs](const RailParams& p) { return toPairs(p.path); },
+                              [fromPairs](RailParams& p, const std::vector<std::pair<float, float>>& path) { p.path = fromPairs(path); },
+                              "The corners as (x, z) pairs. The front, where people walk, is to the right of the way along them. A copy: assign a list to change it.")
+                .def_readwrite("closed", &RailParams::closed, "The last corner joined to the first.")
+                .def_readwrite("height", &RailParams::height, "Of a handrail's middle, or a barrier's posts.")
+                .def_readwrite("spacing", &RailParams::spacing, "From post to post at most.")
+                .def_readwrite("toe_board", &RailParams::toeBoard, "Of a handrail.")
+                .def_readwrite("openings", &RailParams::openings, "A copy: assign a list to change it.")
+                .def_readwrite("color", &RailParams::color)
+                .def_readwrite("painted", &RailParams::painted, "Or zinc.");
+
+        py::class_<GuardRail, Group, std::shared_ptr<GuardRail>> rail(
+                m, "GuardRail", "A handrail for a platform or a stairhead, or a steel barrier that stops a truck, along a line on the floor y = 0.");
+        rail.def(py::init([](const RailParams& params) { return GuardRail::create(params); }), py::arg("params") = RailParams{})
+                .def_property_readonly("params", [](const GuardRail& r) { return r.params(); }, "A copy, with `openings` for its openings: a rail does not change.")
+                .def_property_readonly("openings", [](const GuardRail& r) { return r.params().openings; },
+                                       "The openings as built: each moved to where it fits between the corners, without those there is no room for.")
+                .def_property_readonly("posts", [toPairs](const GuardRail& r) { return toPairs(r.posts()); }, "Where they stand, as (x, z) pairs.")
+                .def("colliders", [](const GuardRail& r) { return r.colliders(); },
+                     "ColliderBoxes for all of it, gates as far open as they are. PhysxWorld.add_collider_boxes makes a body of them.");
+        rail.attr("LADDER_OPENING") = GuardRail::ladderOpening;
     }
 
 }// namespace threepp_py

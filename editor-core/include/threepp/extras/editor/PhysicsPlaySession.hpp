@@ -38,6 +38,7 @@
 // world a soft body does, and a heap sized for the grains it authored. The
 // grains themselves are GranularPlaySession's, one session over.
 #include "threepp/extras/editor/GranularConfig.hpp"
+#include "threepp/extras/editor/GuardingConfig.hpp"
 #include "threepp/extras/editor/FactoryHallConfig.hpp"
 #include "threepp/extras/editor/JointConfig.hpp"
 #include "threepp/extras/editor/LadderConfig.hpp"
@@ -615,6 +616,8 @@ namespace threepp::editor {
                     if (FactoryHallConfig::hallOf(object)) return;
                     // And LadderPlaySession a ladder's.
                     if (LadderConfig::ladderOf(object)) return;
+                    // And GuardingPlaySession a fence's and a rail's.
+                    if (SafetyFenceConfig::ownerOf(object) || GuardRailConfig::ownerOf(object)) return;
                     // A node inside an articulated robot's subtree is already a
                     // simulated link; a second rigid body over it would double the
                     // dynamics at that spot.

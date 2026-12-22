@@ -18,6 +18,7 @@ add_test_executable(EditorOrthoClipFit_test)
 add_test_executable(EditorFactoryHallConfig_test)
 add_test_executable(EditorPalletRackConfig_test)
 add_test_executable(EditorLadderConfig_test)
+add_test_executable(EditorGuardingConfig_test)
 add_test_executable(EditorRockConfig_test)
 add_test_executable(EditorParticleConfig_test)
 add_test_executable(EditorPlaySession_test)
@@ -39,6 +40,7 @@ add_test_executable(GeoTerrainPack_test)
 add_test_executable(MountainBackdrop_test)
 add_test_executable(FactoryHall_test)
 add_test_executable(Ladder_test)
+add_test_executable(Guarding_test)
 add_test_executable(PalletRack_test)
 add_test_executable(InverseKinematics_test)
 add_test_executable(IkController_test)
@@ -75,7 +77,7 @@ endif ()
 threepp_fix_physx_static_link_order()
 
 if (TARGET unofficial::omniverse-physx-sdk::sdk)
-    foreach (name Articulation_test Imu_test JointEncoder_test ContactSensor_test ForceTorqueSensor_test EditorPhysicsPlay_test EditorArticulationPlay_test EditorJointPlay_test EditorVehiclePlay_test EditorSensorPlay_test SoftBody_test EditorConveyor_test EditorGranular_test PalletRackPhysics_test FactoryHallPhysics_test RockPhysics_test EditorLadderPlay_test PhysxWorld_test PhysxVehicle_test PbdParticles_test)
+    foreach (name Articulation_test Imu_test JointEncoder_test ContactSensor_test ForceTorqueSensor_test EditorPhysicsPlay_test EditorArticulationPlay_test EditorJointPlay_test EditorVehiclePlay_test EditorSensorPlay_test SoftBody_test EditorConveyor_test EditorGranular_test PalletRackPhysics_test FactoryHallPhysics_test RockPhysics_test GuardingPhysics_test EditorLadderPlay_test PhysxWorld_test PhysxVehicle_test PbdParticles_test)
         add_test_executable(${name})
         target_link_libraries(${name} PRIVATE unofficial::omniverse-physx-sdk::sdk)
     endforeach ()
@@ -212,6 +214,7 @@ foreach (name
         EditorCharacterConfig_test EditorCommands_test EditorConfigCodec_test EditorConvexDecomp_test
         EditorConveyorConfig_test EditorConveyor_test EditorDocument_test
         EditorExampleScene_test EditorFlockConfig_test EditorGranular_test
+        EditorGuardingConfig_test GuardingPhysics_test
         EditorJointConfig_test EditorJointPlay_test EditorLadderConfig_test EditorLadderPlay_test EditorOrthoClipFit_test
         EditorFactoryHallConfig_test FactoryHallPhysics_test EditorPalletRackConfig_test EditorParticleConfig_test PalletRackPhysics_test
         EditorPhysicsPlay_test EditorPlayCopy_test EditorPlaySession_test EditorRenderConfig_test

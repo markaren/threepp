@@ -18,15 +18,18 @@
 #define THREEPP_EXTRAS_EDITOR_DETAIL_CONFIGCODEC_HPP
 
 #include "threepp/core/Object3D.hpp"
+#include "threepp/math/Color.hpp"
 
 #include <any>
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
 namespace threepp::editor::codec {
 
@@ -86,6 +89,33 @@ namespace threepp::editor::codec {
         if (text == "1" || text == "true" || text == "True") return true;
         if (text == "0" || text == "false" || text == "False") return false;
         return fallback;
+    }
+
+    // A colour as the six digits its picker shows.
+    inline std::string hex(const Color& colour) {
+
+        char text[8];
+        std::snprintf(text, sizeof(text), "%06x", static_cast<unsigned>(colour.getHex()) & 0xffffffu);
+        return text;
+    }
+
+    inline Color toColor(std::string_view text, const Color& fallback) {
+
+        if (text.size() != 6 || text.find_first_not_of("0123456789abcdefABCDEF") != std::string_view::npos) return fallback;
+        return Color(static_cast<unsigned>(std::stoul(std::string(text), nullptr, 16)));
+    }
+
+    // The parts of a list: none for an empty text.
+    inline std::vector<std::string_view> split(std::string_view text, char mark) {
+
+        std::vector<std::string_view> out;
+        while (!text.empty()) {
+            const auto end = text.find(mark);
+            out.push_back(text.substr(0, end));
+            if (end == std::string_view::npos) break;
+            text.remove_prefix(end + 1);
+        }
+        return out;
     }
 
     // Guarded userData string read: {} when the key is absent or not a string.

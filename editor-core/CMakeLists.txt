@@ -38,6 +38,7 @@ add_library(threepp_editor_core STATIC
         src/GeneratorConfig.cpp
         src/GranularConfig.cpp
         src/GroupTransform.cpp
+        src/GuardingConfig.cpp
         src/JointConfig.cpp
         src/LadderConfig.cpp
         src/MaterialTextureSlots.cpp

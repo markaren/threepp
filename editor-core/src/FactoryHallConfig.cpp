@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <array>
-#include <cstdio>
 #include <initializer_list>
 #include <memory>
 #include <string_view>
@@ -42,31 +41,9 @@ namespace {
     template<class T>
     using Fields = std::initializer_list<std::pair<std::string_view, T*>>;
 
-    // A colour as the six digits its picker shows.
-    std::string hex(const Color& colour) {
-
-        char text[8];
-        std::snprintf(text, sizeof(text), "%06x", static_cast<unsigned>(colour.getHex()) & 0xffffffu);
-        return text;
-    }
-
-    Color toColor(std::string_view text, const Color& fallback) {
-
-        if (text.size() != 6 || text.find_first_not_of("0123456789abcdefABCDEF") != std::string_view::npos) return fallback;
-        return Color(static_cast<unsigned>(std::stoul(std::string(text), nullptr, 16)));
-    }
-
-    std::vector<std::string_view> split(std::string_view text, char mark) {
-
-        std::vector<std::string_view> out;
-        while (!text.empty()) {
-            const auto end = text.find(mark);
-            out.push_back(text.substr(0, end));
-            if (end == std::string_view::npos) break;
-            text.remove_prefix(end + 1);
-        }
-        return out;
-    }
+    using codec::hex;
+    using codec::toColor;
+    using codec::split;
 
     // kind:side:at:width:height:sill:open, with commas between the openings.
     std::string encodeOpenings(const std::vector<Opening>& openings) {
