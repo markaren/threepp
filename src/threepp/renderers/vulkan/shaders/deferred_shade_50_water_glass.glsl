@@ -19,7 +19,7 @@ bool camPortWetDryEye();
 vec3 applyMurk(vec3 col, vec3 ro, vec3 hit);
 // The air medium on shadeWater's reflected leg (also deferred_shade_60).
 vec3 applyHeteroSurfaceFog(vec3 col, vec2 fuv, float viewDist, vec3 ro, vec3 hit);
-vec3 applySkyFog(vec3 sky, vec3 dir);
+vec3 airLegFog(vec3 col, vec3 from, vec3 dir, float hitT, float fromY);
 // The Henyey-Greenstein phase the fog/particle/cloud volumetrics all use — the
 // water column gets the SAME phase function, not a second one (hg_phase.glsl,
 // included by deferred_shade_60).
@@ -988,10 +988,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     // With heteroActive raised by a density volume alone hfDensity is 0, and
     // both forms return their input.
     if (!below && clouds.heteroActive > 0.5) {
-        reflectColor = (gTraceHitT > 0.0)
-                           ? applyHeteroSurfaceFog(reflectColor, vec2(0.0), gTraceHitT, reflOrig,
-                                                   reflOrig + R * gTraceHitT)
-                           : applySkyFog(reflectColor, R);
+        reflectColor = airLegFog(reflectColor, reflOrig, R, gTraceHitT, gPrimaryOrigin.y);
     }
 
     // ── FIRE IN THE MIRROR ───────────────────────────────────────────────────

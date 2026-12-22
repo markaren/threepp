@@ -186,14 +186,19 @@ float murkPathLength(vec3 a, vec3 b) {
 // Integrated froxel in-scatter for the camera→(uv, viewDist) leg — KEEP IN
 // SYNC with froxelInscatter in deferred_shade_10_lighting_utils.glsl (the
 // gate is pc.flags bit 0 here, bit 8 there).
-vec3 froxelInscatter(vec2 fuv, float viewDist) {
-    if ((pc.flags & 1u) == 0u) return vec3(0.0);
+vec4 froxelLut(vec2 fuv, float viewDist, float back) {// back: slices nearer than viewDist
     const float t = log(max(viewDist, kFroxelZMin) / kFroxelZMin)
                   / log(kFroxelZMax / kFroxelZMin);
     // Half-texel shift — texel = slice FAR edge; see froxelInscatter in
     // deferred_shade_10_lighting_utils.glsl. 64.0 = kFroxelZ.
     const float w = max(clamp(t, 0.0, 1.0) * 64.0 - 0.5, 0.0) / 64.0;
-    return texture(froxelLutTex, vec3(fuv, w)).rgb;
+    return texture(froxelLutTex, vec3(fuv, max(w - back / 64.0, 0.0)));
+}
+vec3 froxelInscatter(vec2 fuv, float viewDist) {
+    return (pc.flags & 1u) == 0u ? vec3(0.0) : froxelLut(fuv, viewDist, 0.0).rgb;
+}
+float froxelAirOpen(vec2 fuv, float viewDist) {
+    return (pc.flags & 1u) == 0u ? 1.0 : froxelLut(fuv, viewDist, 1.0).a;
 }
 
 void main() {
@@ -313,7 +318,8 @@ void main() {
     const vec3  airAlbedo = (fog.enabled > 0.5) ? fog.color : vec3(1.0);
     // Sequential air-then-murk composition (mirrors applyHeteroSurfaceFog +
     // applyMurk): lit×(Ta·Tm) + [airIn×(1−Ta)]×Tm + murkIn×(1−Tm).
-    vec3 fogAdd = airAlbedo * fogLight * (1.0 - Ta) * Tm
+    // The sky's share of it as the surfaces have it (froxelAirOpen in the shade).
+    vec3 fogAdd = airAlbedo * fogLight * (onScreen ? froxelAirOpen(uv, dist) : 1.0) * (1.0 - Ta) * Tm
                 + fog.murkColor * fogLight * (1.0 - Tm);
 
     // Froxel LUT: the integrated point/spot glow BETWEEN camera and puff.

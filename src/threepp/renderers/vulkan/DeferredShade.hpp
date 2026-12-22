@@ -365,10 +365,8 @@ namespace threepp::vulkan {
             // the bypass → white silhouette rims).
             bool bgIsSolidColor = false;
             // A ParticleField density volume is live this frame (flags bit 11).
-            // Gates applyParticleFog, which reads the dust's integrated
-            // transmittance out of the froxel LUT's .a channel — so on every
-            // scene without dust the term is an early return, not merely a
-            // multiply by 1.
+            // Gates applyParticleFog's per-pixel march — on every scene without
+            // dust the term is an early return, not merely a multiply by 1.
             bool particleDensity = false;
             // A baked splat reflection volume is live this frame (flags bit 12).
             // Gates the svLeg marches on the water and glass reflection legs.
@@ -448,13 +446,14 @@ namespace threepp::vulkan {
         // recordClusterBuild's barrier (inject reads the cluster grid) and
         // BEFORE the shade dispatch, with a compute→compute barrier after
         // (the shade samples the LUT). Only when the medium is active; pass
-        // froxelsActive=true to recordDispatch the same frame.
+        // froxelsActive=true to recordDispatch the same frame. inject false: no
+        // lamp and no dust, the integrate pass alone (the air's sky openness).
         void recordFroxels(VkCommandBuffer cb, uint32_t frame,
                            uint32_t width, uint32_t height,
                            float volDensity, float volAniso,
                            uint32_t frameCounter,
                            float camDeltaLen, float camRotAngle,
-                           uint32_t clusterLightCount, bool historyStale);
+                           uint32_t clusterLightCount, bool historyStale, bool inject);
 
         // Half-resolution volumetric cloud march (cloud_march.comp). One
         // dispatch over the HALF render extent that writes the cloud

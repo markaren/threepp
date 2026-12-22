@@ -579,8 +579,8 @@ void main() {
     }
     backFrac /= float(kRays);
     sealedFrac /= float(kRays);
-    const float validity = (1.0 - smoothstep(0.25, 0.6, backFrac))
-                         * (1.0 - smoothstep(0.85, 0.98, sealedFrac));
+    const float outside  = 1.0 - smoothstep(0.25, 0.6, backFrac);// not inside a solid
+    const float validity = outside * (1.0 - smoothstep(0.85, 0.98, sealedFrac));
     // TRUST: an update measured from inside geometry says nothing about the
     // light at the probe, so it is blended in only as far as it is valid. A
     // MOVING mesh that swallows a probe (glTF sample AnimatedColorsCube) made
@@ -760,13 +760,15 @@ void main() {
     // seen wall's own sky visibility (rtao.comp). One update of 64 rays is off by
     // 0.02 to 0.05 (standard deviation, in shares of the sphere; half a sky, windows,
     // a canopy's holes), little enough for that. A step of a quarter of the sphere
-    // is taken nearly outright.
+    // is taken nearly outright. It is trusted sealed in too (SEALED IN above): that no
+    // sky gets into a shut double-sided room is what the air in it is lit by (probeAirOpen).
+    const float trustSky = (sHist > 0.0) ? outside : 1.0;
     vec4 sky = vec4(0.0);
     for (uint i = 0u; i < kRays; ++i) sky += sOpen[i] * vec4(1.0, sDir[i]);
     sky *= vec4(w00, vec3(w1));
     const vec4  skyOld   = probeSh[pIdx * kProbeShVecs + 4u];
     const vec4  skyStep  = abs(sky - skyOld) * (1.0 / 3.5449077);// 4 PI * Y00: L00 -> share
     const float stepMax  = max(max(skyStep.x, skyStep.y), max(skyStep.z, skyStep.w));
-    const float alphaSky = replace ? trust : max(max(alpha, 0.125), kAlphaFast * smoothstep(0.12, 0.25, stepMax)) * trust;
+    const float alphaSky = replace ? trustSky : max(max(alpha, 0.125), kAlphaFast * smoothstep(0.12, 0.25, stepMax)) * trustSky;
     probeShOut[pIdx * kProbeShVecs + 4u] = mix(skyOld, sky, alphaSky);
 }

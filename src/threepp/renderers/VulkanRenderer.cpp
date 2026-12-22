@@ -292,29 +292,27 @@ namespace threepp {
         // deliberately:
         //   • it is a medium that neither scene.fog nor setHeightFog declared
         //     (mediumActiveThisFrame_ knows nothing about it), and
-        //   • it needs the passes even with ZERO clustered lights — the
-        //     "converges onto an all-zero LUT" argument only holds for the
-        //     in-scatter channel. Dust's headline product is the LUT's
-        //     TRANSMITTANCE channel, which the surface path reads to attenuate
-        //     everything behind the cloud, and that is non-trivial under a bare
-        //     sun. Skipping the passes there would make dust invisible in
-        //     exactly the scene plan §3.3 names as the trap.
-        // Dust-free scenes evaluate this to the identical expression as before.
+        //   • its frames run the passes with zero clustered lights too. (The
+        //     surface path once read the dust's transmittance out of the LUT;
+        //     applyParticleFog marches it per pixel now.)
         const bool densityActive = particleDensityActiveThisFrame_;
-        const bool froxelsActive = ((mediumActiveThisFrame_ || deferredVolDensity_ > 0.f) &&
-                                    clusterLightCountThisFrame_ > 0) ||
-                                   densityActive;
+        // With probes the integrate pass alone also runs in a fogged frame without
+        // lamps: the LUT's .a says how much of the sky lights the air (froxelAirOpen).
+        const bool froxelInject  = ((mediumActiveThisFrame_ || deferredVolDensity_ > 0.f) &&
+                                   clusterLightCountThisFrame_ > 0) ||
+                                  densityActive;
+        const bool froxelsActive = froxelInject || (mediumActiveThisFrame_ && probeGI_ && probeGIEnabled_);
         if (froxelsActive) {
             // Read now: the flag is consumed (cleared) further down this
             // function, before the graph runs the pass.
             const bool historyStale = view().shadeHistoryStale;
-            auto pass = g.addPass("froxels", [this, f, historyStale](VkCommandBuffer c) {
+            auto pass = g.addPass("froxels", [this, f, historyStale, froxelInject](VkCommandBuffer c) {
                 gpuTimings_->begin(c, TP_Froxel, f);
                 view().deferredShade_->recordFroxels(c, f, region().renderExt.width, region().renderExt.height,
                                                      deferredVolDensity_, deferredVolAniso_,
                                                      sampleIndex,
                                                      view().deferredCamDeltaLen_, prepOut().deferredCamRotAngle,
-                                                     clusterLightCountThisFrame_, historyStale);
+                                                     clusterLightCountThisFrame_, historyStale, froxelInject);
                 gpuTimings_->end(c, TP_Froxel, f);
             });
             shade.declare(g, pass, Stage::Froxels, f);

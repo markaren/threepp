@@ -24,7 +24,7 @@
 // motion shortens the history so beams track instead of smearing). The
 // INTEGRATE pass then folds the slices front-to-back into the 3D LUT the
 // shade pass samples with one trilinear fetch per pixel. The LUT's .a channel
-// also carries the medium-extinction transmittance the surface path reads.
+// carries how much of the sky lights the air (froxel_integrate).
 //
 // Shares the DeferredShade set (bindings 0/33/48/49/50/51/58/67/68) + push
 // block. It traces no rays (the sun is the per-pixel march's), so one blob

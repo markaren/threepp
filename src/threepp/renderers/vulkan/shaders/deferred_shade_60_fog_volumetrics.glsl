@@ -51,6 +51,38 @@ float heightFogOpticalDepth(vec3 a, vec3 b) {
     return heightFogLegOpticalDepth(a, b, clouds.hfDensity, clouds.hfFalloff,
                                     heightFogBaseYAt(b), clouds.hfAir, fog.waterSurfaceY);
 }
+// The share of the sky that lights the air along a leg: 1 in the open, 0 in a closed
+// room, between them in a doorway or under trees. The sky and the ambient lights have
+// no shadow rays, so without it a room without a window filled with sky-lit haze.
+// Measured by the probes (probeAirOpen), which a renderer without ray tracing does not
+// have: 1 there. The path tracer traces it (airSkyVisibility).
+//
+// The camera's leg ro -> hit, of optical depth od: the froxel LUT's mean over its first
+// kFroxelZMax metres, and open sky beyond them.
+float airSkyOpenCam(vec2 fuv, vec3 ro, vec3 hit, float od) {
+    const float z = dot(hit - cam.viewInverse[3].xyz, cam.camAux.yzw);
+    const float a = froxelAirOpen(fuv, z);
+    if (z <= kFroxelZMax || a >= 1.0) return a;
+    const float odNear = heightFogOpticalDepth(ro, mix(ro, hit, kFroxelZMax / z));
+    return mix(1.0, a, clamp((1.0 - exp(-odNear)) / max(1.0 - exp(-od), 1e-6), 0.0, 1.0));
+}
+// Any other leg a -> b: one lookup, at the point with half of what the leg scatters
+// to a on either side of it. Density times transmittance is taken as the exponential
+// e^(-lam t / len) through its values at the two ends, as volumetricDirScatter takes it.
+float airSkyOpen(vec3 a, vec3 b, float od) {
+    if (PROBE_GRID_OFF || od < 1e-3) return 1.0;
+    const vec3  up  = (dot(fog.worldUp, fog.worldUp) > 1e-6) ? normalize(fog.worldUp) : vec3(0.0, 1.0, 0.0);
+    const float dH  = max(b.y - heightFogBaseYAt(b), 0.0) - max(a.y - heightFogBaseYAt(a), 0.0);
+    const float lam = clamp(od + dH / max(clouds.hfFalloff, 1e-3), -60.0, 60.0);// fp32 holds e^60
+    const float t   = abs(lam) < 1e-3 ? 0.5 : -log(0.5 + 0.5 * exp(-lam)) / lam;
+    return probeAirOpen(mix(a, b, t), up);
+}
+// Where a leg from `from` out to the sky ends for these: six optical depths out, as
+// the path tracer looks (airSkyLegLength).
+vec3 airSkyLegEnd(vec3 from, vec3 dir) {
+    const float s = clouds.hfAir + clouds.hfDensity * exp(-max(from.y - clouds.hfBaseY, 0.0) / max(clouds.hfFalloff, 1e-3));
+    return from + dir * min(6.0 / max(s, 1e-6), 1e5);
+}
 // Surface fog in heterogeneous mode: CLOSED-FORM height-fog extinction over the
 // WHOLE camera→surface leg + the ambient/skylight in-scatter fade toward the haze.
 //
@@ -74,13 +106,18 @@ float heightFogOpticalDepth(vec3 a, vec3 b) {
 // whole-path transmittance T → exact over the WHOLE path with NO 512 m seam and
 // disjoint from the froxel's direct-light term (no double count). fogLight + albedo
 // mirror applySceneFog AND the froxel injector's medium convention, so distant
-// terrain and the fogged sky (applySkyFog) converge to ONE haze. fuv retained for
-// signature compatibility (the LUT extinction it selected is now analytic).
-vec3 applyHeteroSurfaceFog(vec3 col, vec2 fuv, float viewDist, vec3 ro, vec3 hit) {
-    const float T = exp(-heightFogOpticalDepth(ro, hit));
-    const vec3 fogLight  = lights.ambient + hazeSkyLight(hit - ro);
+// terrain and the fogged sky (applySkyFog) converge to ONE haze. This is the
+// camera's own leg: fuv is the pixel's place in the froxel LUT. Any other leg takes
+// airLegFog below.
+vec3 heteroFog(vec3 col, vec3 dir, float od, float open) {
+    const float T  = exp(-od);
+    const vec3 fogLight  = (lights.ambient + hazeSkyLight(dir)) * open;
     const vec3 medAlbedo = (fog.enabled > 0.5) ? fog.color : vec3(1.0);
     return col * T + medAlbedo * fogLight * (vec3(1.0) - T);
+}
+vec3 applyHeteroSurfaceFog(vec3 col, vec2 fuv, float viewDist, vec3 ro, vec3 hit) {
+    const float od = heightFogOpticalDepth(ro, hit);
+    return heteroFog(col, hit - ro, od, airSkyOpenCam(fuv, ro, hit, od));
 }
 // ── ParticleField dust over an arbitrary camera leg (plan §3.3, phase 2) ─────
 //
@@ -523,8 +560,14 @@ vec3 applyParticleFog(vec3 col, vec3 ro, vec3 rd, float tMax) {
     vec3 airIn = vec3(0.0);// I·(1 − T), summed per medium
     const vec3 ambAir = lights.ambient + hazeSkyLight(rd);// the air's light, as the surface path's fogLight
     if (clouds.heteroActive > 0.5) {
-        const vec3 T = vec3(exp(-heightFogOpticalDepth(ro, cen)));
-        airIn += ((fog.enabled > 0.5) ? fog.color : vec3(1.0)) * ambAir * (vec3(1.0) - T);
+        const float od = heightFogOpticalDepth(ro, cen);
+        const vec3  T  = vec3(exp(-od));
+        // On the camera's leg; a reflected one takes the open sky's (each probe lookup
+        // site costs the driver's compile, and this function has five callers).
+        const float open = all(equal(ro, gPrimaryOrigin))
+                         ? airSkyOpenCam((vec2(gPixelCoord) + 0.5) / vec2(float(pc.width), float(pc.height)), ro, cen, od)
+                         : 1.0;
+        airIn += ((fog.enabled > 0.5) ? fog.color : vec3(1.0)) * ambAir * open * (vec3(1.0) - T);
         trAir *= T;
     } else if (fog.enabled > 0.5) {
         const vec3 T = exp(-fog.sigmaT * fogPathLength(ro, cen));
@@ -1033,7 +1076,8 @@ float heightFogSkyOpticalDepth(vec3 dir, float fromY) {
     return (hCam >= 0.0) ? clouds.hfDensity * H / m * exp(-hCam / H)
                          : clouds.hfDensity / m * (H - hCam);
 }
-vec3 applySkyFog(vec3 sky, vec3 dir, float fromY) {
+// open: how much of the sky lights the haze on this leg (airSkyOpen).
+vec3 applySkyFog(vec3 sky, vec3 dir, float fromY, float open) {
     // Phase 2: ONE air medium. Its density is hfDensity when the froxels are
     // active (scene.fog OR setHeightFog both feed it now), else the homogeneous
     // scene-fog σ (a vestigial path — the air medium is always hetero when fog is
@@ -1066,7 +1110,7 @@ vec3 applySkyFog(vec3 sky, vec3 dir, float fromY) {
         const float strength = 1.0 - exp(-sigma * 45.0);    // density → how much sky is obscured
         T = 1.0 - band * strength;
     }
-    const vec3 fogLight = lights.ambient + hazeSkyLight(dir);
+    const vec3 fogLight = (lights.ambient + hazeSkyLight(dir)) * open;
     const vec3 hazeCol  = (fog.enabled > 0.5) ? fog.color : vec3(1.0);
     return mix(sky, hazeCol * fogLight, 1.0 - T);
 }
@@ -1074,7 +1118,25 @@ vec3 applySkyFog(vec3 sky, vec3 dir, float fromY) {
 // this pixel's own near-plane point, not at the shared eye — a top-down ortho
 // view would otherwise integrate every column from the same altitude.
 vec3 applySkyFog(vec3 sky, vec3 dir) {
-    return applySkyFog(sky, dir, gPrimaryOrigin.y);
+    if (clouds.hfDensity <= 0.0) return applySkyFog(sky, dir, gPrimaryOrigin.y, 1.0);
+    const vec2 fuv = (vec2(gPixelCoord) + 0.5) / vec2(float(pc.width), float(pc.height));
+    const vec3 to  = airSkyLegEnd(gPrimaryOrigin, dir);
+    return applySkyFog(sky, dir, gPrimaryOrigin.y,
+                       airSkyOpenCam(fuv, gPrimaryOrigin, to, heightFogOpticalDepth(gPrimaryOrigin, to)));
+}
+// A leg that starts anywhere else (a reflection, the way on behind a clear panel):
+// hitT metres along dir, or out to the sky (hitT <= 0), whose haze band is taken from
+// the height fromY. One lookup of the probes serves both.
+vec3 airLegFog(vec3 col, vec3 from, vec3 dir, float hitT, float fromY) {
+    const bool  toSky = hitT <= 0.0;
+    float od   = 0.0;
+    float open = 1.0;
+    if (clouds.hfDensity > 0.0) {
+        const vec3 to = toSky ? airSkyLegEnd(from, dir) : from + dir * hitT;
+        od   = heightFogOpticalDepth(from, to);
+        open = airSkyOpen(from, to, od);
+    }
+    return toSky ? applySkyFog(col, dir, fromY, open) : heteroFog(col, dir, od, open);
 }
 // ── Procedural star field (sky pixels) ───────────────────────────────────────
 // Hash-based stars evaluated in DIRECTION space — resolution-independent and
