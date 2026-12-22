@@ -36,6 +36,7 @@ import os
 import re
 import subprocess
 import sys
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
 # Pinned so the emitted layout/format does not drift under us. Keep in step with
@@ -91,6 +92,8 @@ ENUM_CLASS_LOCATIONS = [
     f"BarkStyle:{MODULE}",
     f"SplatPoseSet:{MODULE}",
     f"LoadKind:{MODULE}",
+    f"FactoryHallSide:{MODULE}",
+    f"FactoryHallOpeningKind:{MODULE}",
     f"LadderKind:{MODULE}",
     f"TextBox:{MODULE}",
     f"PlotCorner:{MODULE}",
@@ -479,6 +482,9 @@ def main() -> int:
     stub_dir = pkg_dir / "threepp" / "threepp"
 
     _check_version()
+    # A package dir that is not built hands the import to an installed threepp, and its stubs would land here.
+    if not any((pkg_dir / "threepp" / f"threepp{suffix}").is_file() for suffix in EXTENSION_SUFFIXES):
+        raise SystemExit(f"error: {pkg_dir / 'threepp'} is not built for this Python: build the threepp_py target.")
     # Snapshot before stubgen overwrites, so a feature-set regression is visible.
     before = _snapshot(stub_dir) if stub_dir.is_dir() else {}
     # Verbatim bytes of the hand-maintained stubs — stubgen overwrites every file

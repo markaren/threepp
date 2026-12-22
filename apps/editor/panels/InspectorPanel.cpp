@@ -12,6 +12,7 @@
 #include "threepp/extras/editor/CharacterConfig.hpp"
 #include "threepp/extras/editor/ConveyorConfig.hpp"
 #include "threepp/extras/editor/FlockConfig.hpp"
+#include "threepp/extras/editor/FactoryHallConfig.hpp"
 #include "threepp/extras/editor/PalletRackConfig.hpp"
 #include "threepp/extras/editor/GeneratorConfig.hpp"
 #include "threepp/extras/editor/GranularConfig.hpp"
@@ -306,6 +307,7 @@ void EditorApp::drawInspector() {
         drawPalletRackSection(*selected);
         drawLadderSection(*selected);
         drawRockSection(*selected);
+        drawFactoryHallSection(*selected);
         drawScriptSection(*selected);
         drawPhysicsSection(*selected);
         drawVehicleSection(*selected);
@@ -3126,6 +3128,11 @@ void EditorApp::drawPhysicsSection(Object3D& object) {
         ImGui::TreePop();
         return;
     }
+    if (FactoryHallConfig::hallOf(object)) {
+        ImGui::TextWrapped("The hall has its own colliders: see Collisions in its Factory Hall section.");
+        ImGui::TreePop();
+        return;
+    }
 
 #ifndef THREEPP_EDITOR_WITH_PHYSX
     ImGui::TextColored(theme::muted(), "Built without PhysX.");
@@ -5136,6 +5143,162 @@ void EditorApp::drawRockSection(Object3D& object) {
 
     ImGui::TextColored(theme::muted(), "The rock is made anew when a slider is let go.");
     ImGui::TextColored(theme::muted(), "Stored in userData[\"rock\"]");
+
+    ImGui::TreePop();
+}
+
+
+// ------------------------------------------------------------- factory hall
+
+void EditorApp::drawFactoryHallSection(Object3D& object) {
+
+    using Config = FactoryHallConfig;
+    using Opening = Config::Opening;
+    using Lights = Config::Lights;
+
+    if (!Config::isHall(object)) return;
+    if (!section("Factory Hall")) return;
+
+    ConfigFields<Config> fields(commands_, object, Config::read(object).value_or(Config{}),
+                                "factoryHall:" + object.uuid, "Hall",
+                                [this] { document_.setDirty(true); });
+
+    ImGui::PushItemWidth(-130 * contentScale_);
+
+    // The orders are those of the enums, and the limits FactoryHallConfig::params()'s.
+    static constexpr const char* kinds[]{"Gate", "Door", "Window"};
+    static constexpr const char* sides[]{"Front (+z)", "Back (-z)", "Right (+x)", "Left (-x)"};
+    static constexpr const char* lights[]{"None", "Bounced Only", "All"};
+
+    ImGui::SeparatorText("Size");
+    fields.dragInt("Bays", &Config::bays, 0.05f, 1, 30);
+    fields.dragFloat("Bay Length", &Config::bayLength, 0.02f, 2.f, 12.f, "%.2f m");
+    fields.dragFloat("Span", &Config::span, 0.05f, 6.f, 60.f, "%.2f m");
+    fields.dragFloat("Clear Height", &Config::clearHeight, 0.02f, 3.f, 20.f, "%.2f m");
+    fields.slider("Roof Pitch", &Config::roofPitch, 0.f, 0.5f, "%.2f");
+
+    ImGui::SeparatorText("Openings");
+    bool own = !fields->standard;
+    if (ImGui::Checkbox("Place Them One by One", &own)) {
+        auto after = fields.value();
+        after.standard = !own;
+        // Starts from those the hall has.
+        if (own && after.openings.empty()) after.openings = industrial::FactoryHall::openings(fields->params());
+        fields.commit(std::move(after), own ? "Own Hall Openings" : "Standard Hall Openings");
+    }
+    if (fields->standard) {
+        fields.dragFloat("Gate Width", &Config::gateWidth, 0.02f, 0.f, 12.f, fields->gateWidth > 0.f ? "%.2f m" : "None");
+        fields.dragFloat("Gate Height", &Config::gateHeight, 0.02f, 1.f, 20.f, "%.2f m");
+        fields.slider("Gates Open", &Config::gateOpen, 0.f, 1.f, "%.2f");
+        fields.dragInt("Loading Gates", &Config::docks, 0.05f, 0, 30);
+        fields.check("Windows", &Config::windows, "Hall Windows");
+    } else {
+        for (std::size_t i = 0; i < fields->openings.size(); ++i) {
+            const auto shown = fields->openings[i];
+            const auto key = fields.mergeKey() + ":" + std::to_string(i);
+            const auto change = [&](const char* action, auto&& apply) {
+                auto after = fields.value();
+                apply(after.openings[i]);
+                fields.commit(std::move(after), action, key);
+            };
+            const auto drag = [&](const char* label, float Opening::* field, float step, float lo, float hi, const char* format) {
+                float value = shown.*field;
+                const bool changed = ImGui::DragFloat(label, &value, step, lo, hi, format);
+                committed(commands_, changed, [&] { change("Hall Opening", [&](Opening& o) { o.*field = std::clamp(value, lo, hi); }); });
+            };
+            ImGui::PushID(static_cast<int>(i));
+            char title[64];
+            std::snprintf(title, sizeof(title), "%s, %s###opening", kinds[static_cast<int>(shown.kind)], sides[static_cast<int>(shown.side)]);
+            bool removed = false;
+            if (ImGui::TreeNode(title)) {
+                int kind = static_cast<int>(shown.kind), side = static_cast<int>(shown.side);
+                if (ImGui::Combo("Kind", &kind, kinds, 3)) change("Hall Opening Kind", [&](Opening& o) { o.kind = static_cast<Opening::Kind>(kind); });
+                if (ImGui::Combo("Wall", &side, sides, 4)) change("Hall Opening Wall", [&](Opening& o) { o.side = static_cast<industrial::FactoryHall::Side>(side); });
+                drag("Middle", &Opening::at, 0.05f, -200.f, 200.f, "%.2f m");
+                drag("Width", &Opening::width, 0.02f, 0.4f, 12.f, "%.2f m");
+                drag("Height", &Opening::height, 0.02f, 0.3f, 20.f, "%.2f m");
+                if (shown.kind == Opening::Kind::Window) drag("Sill", &Opening::sill, 0.02f, 0.f, 20.f, "%.2f m");
+                if (shown.kind == Opening::Kind::Gate) drag("Open", &Opening::open, 0.01f, 0.f, 1.f, "%.2f");
+                removed = ImGui::Button("Remove");
+                ImGui::TreePop();
+            }
+            ImGui::PopID();
+            if (removed) {
+                auto after = fields.value();
+                after.openings.erase(after.openings.begin() + static_cast<std::ptrdiff_t>(i));
+                fields.commit(std::move(after), "Remove Hall Opening");
+                break;
+            }
+        }
+        for (const auto& [label, added] : {std::pair{"Add Gate", Opening{Opening::Kind::Gate, {}, 0.f, 4.f, 4.2f, 0.f, 0.f}},
+                                           std::pair{"Add Door", Opening{Opening::Kind::Door, {}, 0.f, 1.f, 2.1f, 0.f, 0.f}},
+                                           std::pair{"Add Window", Opening{Opening::Kind::Window, {}, 0.f, 3.f, 1.f, 1.2f, 0.f}}}) {
+            if (added.kind != Opening::Kind::Gate) ImGui::SameLine();
+            if (ImGui::Button(label) && fields->openings.size() < Config::maxOpenings) {
+                auto after = fields.value();
+                after.openings.push_back(added);
+                fields.commit(std::move(after), "Add Hall Opening");
+            }
+        }
+        const auto built = industrial::FactoryHall::openings(fields->params()).size();
+        if (built < fields->openings.size()) {
+            ImGui::TextColored(theme::warning(), "%d of them do not fit and are left out", static_cast<int>(fields->openings.size() - built));
+        }
+        ImGui::TextWrapped("Each is moved to the nearest place between the columns where it fits.");
+    }
+    fields.check("Rooflights", &Config::rooflights, "Hall Rooflights");
+
+    ImGui::SeparatorText("Light");
+    fields.dragInt("Lamp Rows", &Config::lampRows, 0.05f, 0, 12);
+    fields.dragInt("Lamps per Bay", &Config::lampsPerBay, 0.05f, 0, 8);
+    fields.dragFloat("Lamps", &Config::lampIntensity, 0.5f, 0.f, 10000.f, "%.1f", "Hall Lamps");
+    if (fields->rooflights) fields.dragFloat("Daylight", &Config::daylight, 0.05f, 0.f, 10000.f, "%.2f");
+    fields.combo("Lights", &Config::lights, lights, 3);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Lights that do what the lamps' surfaces do not under every renderer.\n"
+                          "OpenGL needs all. Vulkan without ray tracing needs the bounced light only.\n"
+                          "Vulkan with ray tracing needs none.");
+    }
+    if (fields->lights != hallLightsHere()) {
+        ImGui::TextColored(theme::warning(), "This renderer needs: %s", lights[static_cast<int>(hallLightsHere())]);
+    }
+    if (!usingVulkan()) {
+        // Roof outside a light's shadow camera, or behind the light, lets it through on OpenGL.
+        const Box3 bounds = editor::ShadowFit::shadowBounds(object);
+        bool leaks = false;
+        document_.scene().traverseType<DirectionalLight>([&](DirectionalLight& sun) {
+            if (sun.visible && !(sun.castShadow && editor::ShadowFit::covers(sun, bounds))) leaks = true;
+        });
+        if (leaks) {
+            ImGui::PushStyleColor(ImGuiCol_Text, theme::warning());
+            ImGui::TextWrapped("A directional light shines through the roof where its shadow does not reach. Let it cast shadows, move it out until all of the hall is in front of it, and press Fit to scene under its Shadow.");
+            ImGui::PopStyleColor();
+        }
+    }
+
+    ImGui::SeparatorText("Look");
+    fields.dragFloat("Aisle Width", &Config::aisleWidth, 0.02f, 0.f, 60.f, fields->aisleWidth > 0.f ? "%.2f m" : "None");
+    fields.color("Steel", &Config::steelColor);
+    fields.color("Walls", &Config::wallColor);
+    fields.color("Outside", &Config::outsideColor);
+    fields.color("Gates", &Config::gateColor);
+    fields.color("Doors", &Config::doorColor);
+    fields.color("Floor Paint", &Config::paintColor);
+    fields.dragInt("Seed", &Config::seed, 1.f, 0, 999999);
+    if (ImGui::Button("Other Floor")) {
+        auto after = fields.value();
+        after.seed = static_cast<int>(std::random_device{}() % 1000000u);
+        fields.commit(std::move(after), "Hall Seed");
+    }
+
+    ImGui::SeparatorText("Collisions");
+    fields.check("Colliders", &Config::colliders, "Enable Hall Colliders", "Disable Hall Colliders");
+    if (fields->colliders) fields.slider("Friction", &Config::friction, 0.f, 1.5f, "%.2f");
+
+    ImGui::PopItemWidth();
+
+    ImGui::TextColored(theme::muted(), "The hall is made anew when a slider is let go.");
+    ImGui::TextColored(theme::muted(), "Stored in userData[\"factoryHall\"]");
 
     ImGui::TreePop();
 }

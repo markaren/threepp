@@ -178,6 +178,27 @@ TEST_CASE("ShadowFit follows the scene as it grows") {
     CHECK(camera.right >= 30.f);
 }
 
+TEST_CASE("ShadowFit tells whether a light's shadow camera covers a box") {
+
+    std::shared_ptr<DirectionalLight> sun;
+    auto scene = templateScene(sun);
+    const Box3 hall({-18, 0, -10}, {18, 8, 10});
+
+    scene->updateMatrixWorld();
+    CHECK_FALSE(ShadowFit::covers(*sun, hall));
+
+    // Fitted where it stands, part of the box is still behind the light.
+    ShadowFit::fit(*sun, hall);
+    CHECK_FALSE(ShadowFit::covers(*sun, hall));
+
+    sun->position.multiplyScalar(4.f);
+    scene->updateMatrixWorld();
+    ShadowFit::fit(*sun, hall);
+    CHECK(ShadowFit::covers(*sun, hall));
+    CHECK_FALSE(ShadowFit::covers(*sun, Box3({-60, 0, -10}, {18, 8, 10})));
+    CHECK_FALSE(ShadowFit::covers(*sun, Box3()));
+}
+
 TEST_CASE("ShadowFit ignores objects that neither cast nor receive") {
 
     std::shared_ptr<DirectionalLight> sun;

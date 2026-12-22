@@ -11,7 +11,7 @@ from . import editor
 from . import imgui
 from . import plot
 from . import ui
-__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tuft', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_bilberry', 'make_fern', 'make_flower_texture', 'make_flowers', 'make_foliage_texture', 'make_grass_tuft', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_undergrowth_material', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'write_wav']
+__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tuft', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_bilberry', 'make_fern', 'make_flower_texture', 'make_flowers', 'make_foliage_texture', 'make_grass_tuft', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_undergrowth_material', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'write_wav']
 class AcousticMaterial:
     """
     Backscatter per unit area: Lambert mu cos^2 plus a Kirchhoff facet glint.
@@ -3701,6 +3701,344 @@ class Euler:
         ...
 class ExtrudeGeometry(BufferGeometry):
     def __init__(self, shapes: typing.Any, depth: typing.SupportsFloat | typing.SupportsIndex = 1.0, steps: typing.SupportsInt | typing.SupportsIndex = 1, bevel_enabled: bool = True, curve_segments: typing.SupportsInt | typing.SupportsIndex = 12, bevel_thickness: typing.SupportsFloat | typing.SupportsIndex = 0.20000000298023224, bevel_size: typing.SupportsFloat | typing.SupportsIndex = 0.10000000149011612, bevel_offset: typing.SupportsFloat | typing.SupportsIndex = 0.0, bevel_segments: typing.SupportsInt | typing.SupportsIndex = 3) -> None:
+        ...
+class FactoryHall(Group):
+    """
+    A steel-framed industrial hall: columns, roof trusses, cladding, gates, doors, windows, rooflights, lamps and a concrete floor. Its length lies along x and its span along z. Its origin is in the middle of the floor, whose top is y = 0; ground around it belongs a little lower. The lamps and rooflights are emissive surfaces, from which VulkanRenderer with ray tracing lights the hall. For other renderers see create_lights(). The same params give the same hall.
+    """
+    @staticmethod
+    def standard_openings(params: FactoryHallParams) -> list[FactoryHallOpening]:
+        ...
+    def __init__(self, params: FactoryHallParams = ...) -> None:
+        ...
+    def colliders(self) -> list[ColliderBox]:
+        """
+        ColliderBoxes for the floor, walls, gates, doors, roof, steel and lamps. PhysxWorld.add_factory_hall makes a body of them.
+        """
+    def create_lights(self, direct: bool = True) -> Group:
+        """
+        Lights that shine like the lamps and rooflights do now, as a Group in the hall's frame: area lights, and a hemisphere light for what floor and roof throw back. GLRenderer needs them all. VulkanRenderer needs none with ray tracing, and those of direct=False without it. They cast no shadows.
+        """
+    def set_daylight(self, radiance: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    def set_lamp_intensity(self, radiance: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def inner_length(self) -> float:
+        """
+        Between the walls' inner faces, along x.
+        """
+    @property
+    def inner_width(self) -> float:
+        ...
+    @property
+    def lamps(self) -> list[Vector3]:
+        """
+        Middles of the lamps' lower faces, in the hall's frame.
+        """
+    @property
+    def openings(self) -> list[FactoryHallOpening]:
+        """
+        Those that were built. One that does not fit between the columns is moved to where it does, and left out if it fits nowhere on its side.
+        """
+    @property
+    def outer_length(self) -> float:
+        ...
+    @property
+    def outer_width(self) -> float:
+        ...
+    @property
+    def params(self) -> FactoryHallParams:
+        """
+        A copy: a hall does not change but for its light.
+        """
+    @property
+    def ridge_height(self) -> float:
+        ...
+class FactoryHallOpening:
+    """
+    A hole in a wall of a FactoryHall and what fills it.
+    """
+    __hash__: typing.ClassVar[None] = None
+    kind: FactoryHallOpeningKind
+    side: FactoryHallSide
+    def __eq__(self, arg0: FactoryHallOpening) -> bool:
+        ...
+    def __init__(self, kind: FactoryHallOpeningKind, side: FactoryHallSide, at: typing.SupportsFloat | typing.SupportsIndex = 0.0, width: typing.SupportsFloat | typing.SupportsIndex = 1.0, height: typing.SupportsFloat | typing.SupportsIndex = 1.0, sill: typing.SupportsFloat | typing.SupportsIndex = 0.0, open: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        ...
+    def __repr__(self) -> str:
+        ...
+    @property
+    def at(self) -> float:
+        """
+        Its middle: x on a long side, z on a gable.
+        """
+    @at.setter
+    def at(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def height(self) -> float:
+        ...
+    @height.setter
+    def height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def open(self) -> float:
+        """
+        Of a gate: 0 shut, 1 all the way up.
+        """
+    @open.setter
+    def open(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def sill(self) -> float:
+        """
+        A window's lower edge over the floor.
+        """
+    @sill.setter
+    def sill(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def width(self) -> float:
+        ...
+    @width.setter
+    def width(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+class FactoryHallOpeningKind:
+    """
+    Members:
+    
+      Gate : A sectional overhead gate.
+    
+      Door : A steel door for people, with an exit sign over it.
+    
+      Window
+    """
+    Door: typing.ClassVar[FactoryHallOpeningKind]  # value = <FactoryHallOpeningKind.Door: 1>
+    Gate: typing.ClassVar[FactoryHallOpeningKind]  # value = <FactoryHallOpeningKind.Gate: 0>
+    Window: typing.ClassVar[FactoryHallOpeningKind]  # value = <FactoryHallOpeningKind.Window: 2>
+    __members__: typing.ClassVar[dict[str, FactoryHallOpeningKind]]  # value = {'Gate': <FactoryHallOpeningKind.Gate: 0>, 'Door': <FactoryHallOpeningKind.Door: 1>, 'Window': <FactoryHallOpeningKind.Window: 2>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
+class FactoryHallParams:
+    """
+    Lengths in metres.
+    """
+    door_color: Color
+    gate_color: Color
+    outside_color: Color
+    paint_color: Color
+    rooflights: bool
+    steel_color: Color
+    wall_color: Color
+    def __init__(self) -> None:
+        ...
+    @property
+    def aisle_width(self) -> float:
+        """
+        Of the painted lane between the gables, 0 for none.
+        """
+    @aisle_width.setter
+    def aisle_width(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def bay_length(self) -> float:
+        """
+        Between the frames, along x.
+        """
+    @bay_length.setter
+    def bay_length(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def bays(self) -> int:
+        ...
+    @bays.setter
+    def bays(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def clear_height(self) -> float:
+        """
+        Floor to the underside of the trusses.
+        """
+    @clear_height.setter
+    def clear_height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def daylight(self) -> float:
+        """
+        Radiance of the rooflights.
+        """
+    @daylight.setter
+    def daylight(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def docks(self) -> int:
+        """
+        Loading gates in the back wall.
+        """
+    @docks.setter
+    def docks(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def gate_height(self) -> float:
+        ...
+    @gate_height.setter
+    def gate_height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def gate_open(self) -> float:
+        """
+        0 shut, 1 all the way up.
+        """
+    @gate_open.setter
+    def gate_open(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def gate_width(self) -> float:
+        """
+        Of the gate in the middle of each gable, 0 for none.
+        """
+    @gate_width.setter
+    def gate_width(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def lamp_intensity(self) -> float:
+        """
+        Radiance of the lamps.
+        """
+    @lamp_intensity.setter
+    def lamp_intensity(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def lamp_rows(self) -> int:
+        """
+        Along x.
+        """
+    @lamp_rows.setter
+    def lamp_rows(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def lamps_per_bay(self) -> int:
+        """
+        In each row.
+        """
+    @lamps_per_bay.setter
+    def lamps_per_bay(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def openings(self) -> list[FactoryHallOpening]:
+        """
+        Assign a list: what is read is a copy, and appending to it changes nothing.
+        """
+    @openings.setter
+    def openings(self, arg0: collections.abc.Sequence[FactoryHallOpening]) -> None:
+        ...
+    @property
+    def roof_pitch(self) -> float:
+        """
+        Rise per metre.
+        """
+    @roof_pitch.setter
+    def roof_pitch(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def seed(self) -> int:
+        ...
+    @seed.setter
+    def seed(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def span(self) -> float:
+        """
+        Between the long walls, along z.
+        """
+    @span.setter
+    def span(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def standard(self) -> bool:
+        """
+        The openings of FactoryHall.standard_openings(), which gate_width to windows steer, or `openings` instead.
+        """
+    @standard.setter
+    def standard(self, arg0: bool) -> None:
+        ...
+    @property
+    def windows(self) -> bool:
+        """
+        A band of them high up in the long walls.
+        """
+    @windows.setter
+    def windows(self, arg0: bool) -> None:
+        ...
+class FactoryHallSide:
+    """
+    A wall of a FactoryHall, by the direction it lies in from the middle.
+    
+    Members:
+    
+      Front : +z, a long side.
+    
+      Back : -z, a long side.
+    
+      Right : +x, a gable.
+    
+      Left : -x, a gable.
+    """
+    Back: typing.ClassVar[FactoryHallSide]  # value = <FactoryHallSide.Back: 1>
+    Front: typing.ClassVar[FactoryHallSide]  # value = <FactoryHallSide.Front: 0>
+    Left: typing.ClassVar[FactoryHallSide]  # value = <FactoryHallSide.Left: 3>
+    Right: typing.ClassVar[FactoryHallSide]  # value = <FactoryHallSide.Right: 2>
+    __members__: typing.ClassVar[dict[str, FactoryHallSide]]  # value = {'Front': <FactoryHallSide.Front: 0>, 'Back': <FactoryHallSide.Back: 1>, 'Right': <FactoryHallSide.Right: 2>, 'Left': <FactoryHallSide.Left: 3>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
         ...
 class Filter:
     """
@@ -12386,6 +12724,10 @@ class PhysxWorld:
     def add_dynamic_convex(self, mesh: Mesh, density: typing.SupportsFloat | typing.SupportsIndex = 1000.0) -> RigidBody:
         """
         Add a dynamic body as the convex hull of the mesh's vertices (arbitrary shapes).
+        """
+    def add_factory_hall(self, hall: FactoryHall, material: typing.Any = None) -> typing.Any:
+        """
+        Add a FactoryHall where it stands, as one static RigidBody: floor, walls, roof, steel and lamps. A gate that is open can be driven through. Do not move the hall afterwards.
         """
     def add_instanced(self, mesh: InstancedMesh, density: typing.SupportsFloat | typing.SupportsIndex = 1000.0) -> list[RigidBody]:
         """

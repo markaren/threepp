@@ -42,6 +42,7 @@ add_library(threepp_editor_core STATIC
         src/LadderConfig.cpp
         src/MaterialTextureSlots.cpp
         src/ObjectFactory.cpp
+        src/FactoryHallConfig.cpp
         src/OrthoClipFit.cpp
         src/PalletRackConfig.cpp
         src/ParticleFieldConfig.cpp

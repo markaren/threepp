@@ -1,4 +1,4 @@
-"""Pallets and pallet racking, and their PhysX bodies."""
+"""Pallets, pallet racking and the factory hall, and their PhysX bodies."""
 import numpy as np
 import pytest
 import threepp as tp
@@ -105,3 +105,62 @@ def test_ladder():
     scene = tp.Scene()
     scene.add(ladder)
     assert ladder.parent is scene
+
+
+def _hall(**settings):
+    params = tp.FactoryHallParams()
+    params.bays = 2
+    params.span = 12
+    for name, value in settings.items():
+        assert hasattr(params, name)
+        setattr(params, name, value)
+    return tp.FactoryHall(params)
+
+
+def test_hall_has_the_size_and_parts_its_params_give():
+    hall = _hall(lamp_rows=2, lamps_per_bay=3)
+    assert hall.params.bays == 2
+    assert hall.inner_width == 12
+    assert hall.outer_width > hall.inner_width
+    assert hall.ridge_height > hall.params.clear_height
+    assert len(hall.lamps) == 2 * 2 * 3
+    scene = tp.Scene()
+    scene.add(hall)
+    assert hall.parent is scene
+    assert {c.name for c in hall.children} >= {"columns", "trusses", "gates", "lamps", "floor"}
+
+    kinds = {type(light).__name__ for light in hall.create_lights().children}
+    assert kinds == {"RectAreaLight", "HemisphereLight"}
+    assert [type(light).__name__ for light in hall.create_lights(direct=False).children] == ["HemisphereLight"]
+    hall.set_lamp_intensity(10)
+    assert hall.params.lamp_intensity == 10
+
+
+def test_hall_with_openings_of_ones_own():
+    side, kind = tp.FactoryHallSide, tp.FactoryHallOpeningKind
+    gate = tp.FactoryHallOpening(kind.Gate, side.Right, width=3, height=3, open=1)
+    door = tp.FactoryHallOpening(kind.Door, side.Front, at=-20, width=1, height=2.1)
+    wide = tp.FactoryHallOpening(kind.Gate, side.Front, width=9, height=3)
+    hall = _hall(standard=False, openings=[gate, door, wide])
+    assert hall.openings[0] == gate
+    assert [o.kind for o in hall.openings] == [kind.Gate, kind.Door]  # nine metres fit in no bay of six
+    assert -6 < hall.openings[1].at < 0
+    assert "Door" in repr(hall.openings[1])
+    standard = tp.FactoryHall.standard_openings(tp.FactoryHallParams())
+    assert {o.kind for o in standard} == {kind.Gate, kind.Door, kind.Window}
+
+
+@needs_physx
+@pytest.mark.parametrize("gate_open", [0, 1])
+def test_a_ball_leaves_a_hall_through_an_open_gate_only(gate_open):
+    hall = _hall(gate_open=gate_open)
+    hall.position.set(3, 0, 1)
+    world = tp.PhysxWorld()
+    body = world.add_factory_hall(hall)
+    assert not body.is_dynamic
+    ball = tp.Mesh(tp.SphereGeometry(0.4), tp.MeshStandardMaterial())
+    ball.position.set(3, 0.4, 1)
+    world.add(ball, 1000.0).set_linear_velocity(tp.Vector3(8, 0, 0))
+    for _ in range(120):
+        world.step(1 / 60)
+    assert (ball.position.x > 3 + hall.outer_length / 2) == bool(gate_open)

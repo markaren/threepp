@@ -27,6 +27,7 @@
 #include <pybind11/stl/filesystem.h>
 
 #include "threepp/core/Object3D.hpp"
+#include "threepp/extras/industrial/FactoryHallPhysics.hpp"
 #include "threepp/extras/industrial/PalletRackPhysics.hpp"
 #include "threepp/extras/terrain/RockPhysics.hpp"
 #include "threepp/extras/physx/Articulation.hpp"
@@ -1332,6 +1333,14 @@ namespace threepp_py {
                      "Add a PalletRack where it stands. Returns (steel, pallets): one static body, and a body or None for each "
                      "of rack.places. With loose, a pallet and its goods are one dynamic body that moves the rack's meshes, "
                      "asleep until something touches it; without, it is static. Do not move the rack afterwards.")
+                .def("add_factory_hall",
+                     [](PhysxWorld& w, industrial::FactoryHall& hall, const py::object& material) {
+                         ::physx::PxMaterial* mat = material.is_none() ? nullptr : material.cast<PhysxMaterial*>()->raw();
+                         return rigidBodyOf(industrial::addFactoryHall(w, hall, mat), w);
+                     },
+                     py::arg("hall"), py::arg("material") = py::none(), py::keep_alive<1, 2>(),
+                     "Add a FactoryHall where it stands, as one static RigidBody: floor, walls, roof, steel and lamps. A gate that is "
+                     "open can be driven through. Do not move the hall afterwards.")
                 .def("add_rock",
                      [](PhysxWorld& w, const terrain::Rock& rock, const py::handle& object, bool dynamic, const py::object& material) {
                          ::physx::PxMaterial* mat = material.is_none() ? nullptr : material.cast<PhysxMaterial*>()->raw();

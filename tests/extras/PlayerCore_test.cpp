@@ -678,7 +678,7 @@ TEST_CASE("the player runs the editor's play sessions, in the editor's order", "
     // gated on. Flock and splat surfaces are the two the player once lacked.
     std::vector<std::string> expected;
 #ifdef THREEPP_EDITOR_WITH_PHYSX
-    expected.insert(expected.end(), {"Physics", "Conveyor", "Pallet racks", "Rocks", "Ladders"});
+    expected.insert(expected.end(), {"Physics", "Conveyor", "Pallet racks", "Rocks", "Factory halls", "Ladders"});
 #endif
     expected.emplace_back("Particles");
 #ifdef THREEPP_EDITOR_WITH_PHYSX

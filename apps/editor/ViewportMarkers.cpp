@@ -16,6 +16,7 @@
 #include "EditorTheme.hpp"
 
 #include "threepp/extras/editor/ConveyorConfig.hpp"
+#include "threepp/extras/editor/FactoryHallConfig.hpp"
 #include "threepp/extras/editor/GranularConfig.hpp"
 #include "threepp/extras/editor/JointConfig.hpp"
 #include "threepp/extras/editor/ParticleFieldConfig.hpp"
@@ -403,6 +404,8 @@ void EditorApp::syncViewportMarkers() {
     owners.clear();
     document_.scene().traverse([this](Object3D& object) {
         if (document_.isEditorOnly(object)) return;
+        // A hall's lights are generated, like its meshes.
+        if (object.as<Light>() && FactoryHallConfig::hallOf(object)) return;
         // Spline control points draw nothing either — the curve does — so they
         // are unclickable without an icon of their own.
         //

@@ -38,6 +38,7 @@
 // world a soft body does, and a heap sized for the grains it authored. The
 // grains themselves are GranularPlaySession's, one session over.
 #include "threepp/extras/editor/GranularConfig.hpp"
+#include "threepp/extras/editor/FactoryHallConfig.hpp"
 #include "threepp/extras/editor/JointConfig.hpp"
 #include "threepp/extras/editor/LadderConfig.hpp"
 #include "threepp/extras/editor/PalletRackConfig.hpp"
@@ -608,8 +609,12 @@ namespace threepp::editor {
                     // PalletRackPlaySession makes a rack's bodies. A mesh cooked here would be one
                     // instance of each part, at the rack's origin.
                     if (PalletRackConfig::rackOf(object)) return;
-                    // RockPlaySession makes a rock's, and LadderPlaySession a ladder's.
-                    if (RockConfig::rockOf(object) || LadderConfig::ladderOf(object)) return;
+                    // And RockPlaySession a rock's.
+                    if (RockConfig::rockOf(object)) return;
+                    // And FactoryHallPlaySession a hall's.
+                    if (FactoryHallConfig::hallOf(object)) return;
+                    // And LadderPlaySession a ladder's.
+                    if (LadderConfig::ladderOf(object)) return;
                     // A node inside an articulated robot's subtree is already a
                     // simulated link; a second rigid body over it would double the
                     // dynamics at that spot.

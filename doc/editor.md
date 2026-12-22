@@ -2914,6 +2914,69 @@ At Play a rock brings its own collider, and a Physics entry on it is not used. A
 the ground is a static body of triangles. A loose one is a convex hull with the mass of
 its stone. A collision or a raycast names the rock.
 
+### Factory halls in `userData`
+
+**Add ▸ Factory Hall** creates a `Group` carrying `userData["factoryHall"]`, the parameters
+of `threepp::industrial::FactoryHall`, with one generated group under it tagged
+`userData["factoryHallDerived"]`:
+
+```
+bays=6;bayLength=6;span=20;clearHeight=6;roofPitch=0.1;standard=1;gateWidth=4;gateHeight=4.2;gateOpen=0;docks=2;windows=1;rooflights=1;lampRows=3;lampsPerBay=2;lampIntensity=90;daylight=3;aisleWidth=4;steelColor=5f7480;wallColor=d9dcda;outsideColor=6b7b86;gateColor=c9cdce;doorColor=4b5a64;paintColor=e3b112;seed=1;lights=all;colliders=1;friction=0.6
+```
+
+| key | values | meaning |
+| --- | --- | --- |
+| `bays`, `bayLength` | count, metres | between the frames, along X |
+| `span` | metres | between the long walls, along Z |
+| `clearHeight`, `roofPitch` | metres, rise per metre | floor to the underside of the trusses; slope of the roof |
+| `standard` | `0`, `1` | the usual openings, which the next five keys steer, or those of `openings` |
+| `gateWidth`, `gateHeight`, `gateOpen` | metres, `0`–`1` | the gate in the middle of each gable, a width of 0 for none; how far all gates are up |
+| `docks` | count | loading gates in the back wall |
+| `windows` | `0`, `1` | a band of them high up in the long walls |
+| `openings` | list | see below; written when there are any |
+| `rooflights` | `0`, `1` | |
+| `lampRows`, `lampsPerBay` | count | rows along X, and lamps of each in a bay |
+| `lampIntensity`, `daylight` | radiance | of the lamps and the rooflights |
+| `aisleWidth` | metres | the painted lane between the gables, 0 for none |
+| `steelColor`, `wallColor`, `outsideColor`, `gateColor`, `doorColor`, `paintColor` | hex | |
+| `seed` | integer | the floor's stains and wear |
+| `lights` | `none`, `bounced`, `all` | see below |
+| `colliders` | `0`, `1` | a body at Play |
+| `friction` | number | |
+
+`openings` holds one `kind:side:at:width:height:sill:open` for each, with commas between
+them: a `gate`, `door` or `window` in the `front` (+Z), `back`, `right` (+X) or `left` wall, `at`
+metres along it from the middle. `sill` is a window's lower edge over the floor and `open`
+how far a gate is up. An opening is moved to the nearest place between the columns where
+it fits, and left out if there is none. **Place Them One by One** in the inspector turns
+the usual openings into such a list.
+
+The lamps and rooflights are glowing surfaces. Vulkan with ray tracing lights the hall from
+them. OpenGL does not, and Vulkan without ray tracing does not have the light that floor and
+roof throw back, so `lights` adds lights that do: `all` for OpenGL, `bounced` for Vulkan
+without ray tracing, `none` with it. A new hall gets what the editor's renderer needs, and the
+inspector says when a hall has something else.
+
+OpenGL has one shadow map for a directional light. Roof outside its extent, or behind the
+light itself, lets the light through. Move the light out until all of the hall is in front of
+it, then press **Fit to scene** under its Shadow. The inspector says when that is needed.
+
+The meshes and textures are saved with the scene, so it shows its halls without the editor.
+A default hall takes 38 MB in a `.tpz` and 152 MB as `.json`, and adds 2.8 s to a save as
+`.tpz`. Duplicates of a hall share its meshes and textures and take next to nothing.
+
+The meshes follow the config: the inspector edits the entry, and a new hall, which takes
+about a second, is made when the slider is let go. The lamps, the daylight and `lights`
+change at once. An edit made to a generated mesh by hand is lost with the next new hall.
+`FactoryHallConfig::syncDerived()` does the same outside the editor.
+
+A new hall stands 2 cm over Y = 0, since its floor would otherwise share the template's
+ground plane.
+
+At Play the hall brings its own colliders, and a Physics entry on it is not used. It is one
+static body of boxes: floor, walls, roof, steel, gates, doors and lamps. An open gate can be
+driven through; windows and rooflights are solid. A collision or a raycast names the hall.
+
 ### Physics from a script
 
 `threepp.editor.rigid_body_from_object` hands a script the body PhysX is
@@ -3397,9 +3460,9 @@ the live IMU/contact/joint sensors. In a build without the SDK a body or joint
 sensor is authored, counted, and carries a status naming the missing build.
 
 The sessions that ship start in this order: physics, conveyors, pallet racks, rocks,
-ladders, particle fields, granular chutes, splat surfaces, characters, the animation
-player, flocks, sound, sensors, scripts. `PlayRuntime.hpp` says why each stands where it does and which
-build it needs. Scripts run last on purpose — a script's transform edits
+factory halls, ladders, particle fields, granular chutes, splat surfaces, characters,
+the animation player, flocks, sound, sensors, scripts. `PlayRuntime.hpp` says why each
+stands where it does and which build it needs. Scripts run last on purpose — a script's transform edits
 are the final word for the frame, after the simulation and the mixer have had
 their say.
 

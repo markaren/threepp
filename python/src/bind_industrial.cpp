@@ -1,13 +1,19 @@
-// Pallets, pallet racking and ladders (extras/industrial), exposed to Python.
+// Pallets, pallet racking, the factory hall and ladders (extras/industrial), exposed to Python.
 //
 //   params = tp.PalletRackParams()
 //   params.bays = 4
 //   rack = tp.PalletRack(params)
 //   scene.add(rack)
 //   steel, pallets = world.add_pallet_rack(rack, loose=True)   # with PhysX; see bind_physx.cpp
+//
+//   hall = tp.FactoryHall()
+//   scene.add(hall)
+//   scene.add(hall.create_lights())    # for GLRenderer; VulkanRenderer lights the hall from its lamps
+//   world.add_factory_hall(hall)       # with PhysX
 #include "bindings.hpp"
 
 #include "threepp/core/BufferGeometry.hpp"
+#include "threepp/extras/industrial/FactoryHall.hpp"
 #include "threepp/extras/industrial/Ladder.hpp"
 #include "threepp/extras/industrial/Pallet.hpp"
 #include "threepp/extras/industrial/PalletRack.hpp"
@@ -96,6 +102,97 @@ namespace threepp_py {
                 .def_property_readonly("height", &PalletRack::height)
                 .def("colliders", &PalletRack::colliders, "ColliderBoxes for the steel: uprights, bracing, beams and guards.")
                 .def_static("pallets_per_bay", &PalletRack::palletsPerBay, py::arg("bay_width"));
+
+        using Opening = FactoryHall::Opening;
+        using HallParams = FactoryHall::Params;
+
+        py::enum_<FactoryHall::Side>(m, "FactoryHallSide", "A wall of a FactoryHall, by the direction it lies in from the middle.")
+                .value("Front", FactoryHall::Side::Front, "+z, a long side.")
+                .value("Back", FactoryHall::Side::Back, "-z, a long side.")
+                .value("Right", FactoryHall::Side::Right, "+x, a gable.")
+                .value("Left", FactoryHall::Side::Left, "-x, a gable.");
+
+        py::enum_<Opening::Kind>(m, "FactoryHallOpeningKind")
+                .value("Gate", Opening::Kind::Gate, "A sectional overhead gate.")
+                .value("Door", Opening::Kind::Door, "A steel door for people, with an exit sign over it.")
+                .value("Window", Opening::Kind::Window);
+
+        py::class_<Opening>(m, "FactoryHallOpening", "A hole in a wall of a FactoryHall and what fills it.")
+                .def(py::init([](Opening::Kind kind, FactoryHall::Side side, float at, float width, float height, float sill, float open) {
+                         return Opening{kind, side, at, width, height, sill, open};
+                     }),
+                     py::arg("kind"), py::arg("side"), py::arg("at") = 0.f, py::arg("width") = 1.f, py::arg("height") = 1.f, py::arg("sill") = 0.f, py::arg("open") = 0.f)
+                .def_readwrite("kind", &Opening::kind)
+                .def_readwrite("side", &Opening::side)
+                .def_readwrite("at", &Opening::at, "Its middle: x on a long side, z on a gable.")
+                .def_readwrite("width", &Opening::width)
+                .def_readwrite("height", &Opening::height)
+                .def_readwrite("sill", &Opening::sill, "A window's lower edge over the floor.")
+                .def_readwrite("open", &Opening::open, "Of a gate: 0 shut, 1 all the way up.")
+                .def("__eq__", [](const Opening& a, const Opening& b) { return a == b; }, py::is_operator())
+                .def("__repr__", [](const Opening& o) {
+                    const auto name = [](const auto& value) { return std::string(py::str(py::cast(value).attr("name"))); };
+                    return "FactoryHallOpening(" + name(o.kind) + ", " + name(o.side) + ", at=" + std::to_string(o.at) + ", width=" + std::to_string(o.width) +
+                           ", height=" + std::to_string(o.height) + ", sill=" + std::to_string(o.sill) + ", open=" + std::to_string(o.open) + ")";
+                });
+
+        py::class_<HallParams>(m, "FactoryHallParams", "Lengths in metres.")
+                .def(py::init<>())
+                .def_readwrite("bays", &HallParams::bays)
+                .def_readwrite("bay_length", &HallParams::bayLength, "Between the frames, along x.")
+                .def_readwrite("span", &HallParams::span, "Between the long walls, along z.")
+                .def_readwrite("clear_height", &HallParams::clearHeight, "Floor to the underside of the trusses.")
+                .def_readwrite("roof_pitch", &HallParams::roofPitch, "Rise per metre.")
+                .def_readwrite("standard", &HallParams::standard,
+                               "The openings of FactoryHall.standard_openings(), which gate_width to windows steer, or `openings` instead.")
+                .def_readwrite("openings", &HallParams::openings, "Assign a list: what is read is a copy, and appending to it changes nothing.")
+                .def_readwrite("gate_width", &HallParams::gateWidth, "Of the gate in the middle of each gable, 0 for none.")
+                .def_readwrite("gate_height", &HallParams::gateHeight)
+                .def_readwrite("gate_open", &HallParams::gateOpen, "0 shut, 1 all the way up.")
+                .def_readwrite("docks", &HallParams::docks, "Loading gates in the back wall.")
+                .def_readwrite("windows", &HallParams::windows, "A band of them high up in the long walls.")
+                .def_readwrite("rooflights", &HallParams::rooflights)
+                .def_readwrite("lamp_rows", &HallParams::lampRows, "Along x.")
+                .def_readwrite("lamps_per_bay", &HallParams::lampsPerBay, "In each row.")
+                .def_readwrite("lamp_intensity", &HallParams::lampIntensity, "Radiance of the lamps.")
+                .def_readwrite("daylight", &HallParams::daylight, "Radiance of the rooflights.")
+                .def_readwrite("aisle_width", &HallParams::aisleWidth, "Of the painted lane between the gables, 0 for none.")
+                .def_readwrite("steel_color", &HallParams::steelColor)
+                .def_readwrite("wall_color", &HallParams::wallColor)
+                .def_readwrite("outside_color", &HallParams::outsideColor)
+                .def_readwrite("gate_color", &HallParams::gateColor)
+                .def_readwrite("door_color", &HallParams::doorColor)
+                .def_readwrite("paint_color", &HallParams::paintColor)
+                .def_readwrite("seed", &HallParams::seed);
+
+        py::class_<FactoryHall, Group, std::shared_ptr<FactoryHall>>(
+                m, "FactoryHall",
+                "A steel-framed industrial hall: columns, roof trusses, cladding, gates, doors, windows, rooflights, lamps and a "
+                "concrete floor. Its length lies along x and its span along z. Its origin is in the middle of the floor, whose top "
+                "is y = 0; ground around it belongs a little lower. The lamps and rooflights are emissive surfaces, from which "
+                "VulkanRenderer with ray tracing lights the hall. For other renderers see create_lights(). The same params give "
+                "the same hall.")
+                .def(py::init([](const HallParams& params) { return FactoryHall::create(params); }),
+                     py::arg("params") = HallParams{})
+                .def_property_readonly("params", [](const FactoryHall& h) { return h.params(); }, "A copy: a hall does not change but for its light.")
+                .def_property_readonly("openings", [](const FactoryHall& h) { return h.openings(); },
+                                       "Those that were built. One that does not fit between the columns is moved to where it does, and left out "
+                                       "if it fits nowhere on its side.")
+                .def_static("standard_openings", &FactoryHall::standardOpenings, py::arg("params"))
+                .def_property_readonly("inner_length", &FactoryHall::innerLength, "Between the walls' inner faces, along x.")
+                .def_property_readonly("inner_width", &FactoryHall::innerWidth)
+                .def_property_readonly("outer_length", &FactoryHall::outerLength)
+                .def_property_readonly("outer_width", &FactoryHall::outerWidth)
+                .def_property_readonly("ridge_height", &FactoryHall::ridgeHeight)
+                .def_property_readonly("lamps", [](const FactoryHall& h) { return h.lamps(); }, "Middles of the lamps' lower faces, in the hall's frame.")
+                .def("set_lamp_intensity", &FactoryHall::setLampIntensity, py::arg("radiance"))
+                .def("set_daylight", &FactoryHall::setDaylight, py::arg("radiance"))
+                .def("create_lights", [](const FactoryHall& h, bool direct) { return h.createLights(direct); }, py::arg("direct") = true,
+                     "Lights that shine like the lamps and rooflights do now, as a Group in the hall's frame: area lights, and a "
+                     "hemisphere light for what floor and roof throw back. GLRenderer needs them all. VulkanRenderer needs none with "
+                     "ray tracing, and those of direct=False without it. They cast no shadows.")
+                .def("colliders", [](const FactoryHall& h) { return h.colliders(); },
+                     "ColliderBoxes for the floor, walls, gates, doors, roof, steel and lamps. PhysxWorld.add_factory_hall makes a body of them.");
 
         py::enum_<Ladder::Kind>(m, "LadderKind")
                 .value("Steel", Ladder::Kind::Steel, "Flat bar stiles and round rungs, welded.")

@@ -52,6 +52,7 @@ add_executable(threepp_editor
         EditorSelfTest.cpp
         EditorTheme.cpp
         ExternalScriptEdit.cpp
+        FactoryHallOverlay.cpp
         FileBrowser.cpp
         LadderOverlay.cpp
         PalletRackOverlay.cpp

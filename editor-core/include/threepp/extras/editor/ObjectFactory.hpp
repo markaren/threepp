@@ -9,6 +9,8 @@
 #ifndef THREEPP_EDITOR_OBJECTFACTORY_HPP
 #define THREEPP_EDITOR_OBJECTFACTORY_HPP
 
+#include "threepp/extras/editor/FactoryHallConfig.hpp"
+
 #include <memory>
 #include <string>
 
@@ -116,6 +118,10 @@ namespace threepp::editor {
         // A Group carrying a default PalletRackConfig on a fresh seed, with the
         // meshes it describes under it.
         static std::shared_ptr<Group> createPalletRack(const Object3D& root);
+
+        // A Group carrying a default FactoryHallConfig with `lights` on a fresh seed, with the meshes it
+        // describes under it. Its floor lies a little over a ground at y = 0.
+        static std::shared_ptr<Group> createFactoryHall(const Object3D& root, FactoryHallConfig::Lights lights = FactoryHallConfig::Lights::All);
 
         // A Group carrying a default LadderConfig on a fresh seed, with the
         // meshes it describes under it.
