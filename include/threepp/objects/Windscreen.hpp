@@ -116,9 +116,13 @@ namespace threepp {
             float age   = 0;      // seconds on the glass
         };
 
-        explicit Windscreen(const Shape& shape = {});
+        // Two of each instead of `shape = {}`: GCC and Clang refuse a nested
+        // struct's member defaults in a default argument of its own class.
+        Windscreen();
+        explicit Windscreen(const Shape& shape);
 
-        static std::shared_ptr<Windscreen> create(const Shape& shape = {});
+        static std::shared_ptr<Windscreen> create();
+        static std::shared_ptr<Windscreen> create(const Shape& shape);
 
         [[nodiscard]] const std::string& type() const override;
 
