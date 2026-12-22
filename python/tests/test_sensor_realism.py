@@ -1,5 +1,5 @@
-"""The sensor pass's camera realism from Python: set_vignetting,
-set_chromatic_aberration and set_rolling_shutter, and their dict properties.
+"""The sensor pass's camera realism from Python: set_vignetting, set_chromatic_aberration,
+set_lens_softness and set_rolling_shutter, and their dict properties.
 
 Needs the Vulkan backend and a GPU (the dict round trips go through a renderer), and
 skips without them, as test_vulkan.py does. The analytic checks (cos^4, magnification,
@@ -39,6 +39,7 @@ def test_dict_round_trips():
     assert r.vignetting == {"enabled": False, "natural": 1.0, "mechanical": 0.0, "radius": 0.5}
     assert r.chromatic_aberration == {"enabled": False, "red": 0.0, "blue": 0.0}
     assert r.rolling_shutter == {"enabled": False, "readout": 1.0}
+    assert r.lens_softness == {"enabled": False, "sigma": pytest.approx(0.001)}
 
     r.set_vignetting(natural=0.5, mechanical=0.25, radius=0.75)
     v = r.vignetting
@@ -56,6 +57,13 @@ def test_dict_round_trips():
     r.set_rolling_shutter(readout=0.6)
     s = r.rolling_shutter
     assert s["enabled"] is True and s["readout"] == pytest.approx(0.6)
+
+    r.set_lens_softness(sigma=0.002)
+    assert r.lens_softness == {"enabled": True, "sigma": pytest.approx(0.002)}
+    r.set_lens_softness(sigma=1.0)
+    assert r.lens_softness["sigma"] == pytest.approx(0.003)
+    r.set_lens_softness(False)
+    assert not r.lens_softness["enabled"]
 
     # Out-of-range fractions clamp rather than describe an impossible lens.
     r.set_vignetting(natural=2.0, mechanical=-1.0, radius=0.5)

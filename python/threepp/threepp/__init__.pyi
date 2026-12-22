@@ -4295,6 +4295,10 @@ class GLRenderer:
         """
         OpenCV-compatible lens distortion. 'brown_conrady' takes cv2's (k1, k2, p1, p2, k3); 'fisheye' takes cv2.fisheye's (k1..k4). Applied to renders into the screen (the default framebuffer), as the last step of the frame; render targets are untouched. 'fisheye' on a PerspectiveCamera renders the camera's own pinhole plus up to four side views (as on Vulkan), so the lens sees past 90 degrees off axis at full resolution; each side view in use is one more scene render (1.7x to 2.5x the pixels of a plain frame). Default 'none' (pinhole, zero cost).
         """
+    def set_lens_softness(self, enabled: bool = True, sigma: typing.SupportsFloat | typing.SupportsIndex = 0.0010000000474974513) -> None:
+        """
+        The lens's blur over the whole picture, near and far alike: a Gaussian of standard deviation sigma, a fraction of the image height (0.001 = 1.1 px of 1080), so it looks the same at any resolution. 0.0005 is a sharp lens, 0.001 a small action camera's, 0.002 an old or wet one; at most 0.003. In linear light and before the sensor noise, whose grain stays as fine as the pixels. Default off.
+        """
     def set_pixel_ratio(self, value: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     def set_scissor(self, x: typing.SupportsInt | typing.SupportsIndex, y: typing.SupportsInt | typing.SupportsIndex, width: typing.SupportsInt | typing.SupportsIndex, height: typing.SupportsInt | typing.SupportsIndex) -> None:
@@ -4352,6 +4356,11 @@ class GLRenderer:
     def lens_distortion(self) -> dict:
         """
         Current lens distortion as a dict (see set_lens_distortion).
+        """
+    @property
+    def lens_softness(self) -> dict:
+        """
+        Current lens-softness settings as a dict.
         """
     @property
     def lens_overscan(self) -> float:
@@ -17310,6 +17319,10 @@ class VulkanRenderer:
         """
         OpenCV-compatible lens distortion. 'brown_conrady' takes cv2's (k1, k2, p1, p2, k3); 'fisheye' takes cv2.fisheye's (k1..k4). Applied to BOTH the displayed image and the AOV readback, so segmentation/depth labels stay aligned with the distorted pixels. 'fisheye' renders the camera's own pinhole (sharp centre, the camera's fov sets the fisheye's focal length) plus up to four side views for the wider field, resampled per output ray: full resolution, past 90 degrees off axis, at roughly 1.7x (139 deg, 16:9) to 2.5x (180 deg) extra pixels. Default 'none' (pinhole, zero cost).
         """
+    def set_lens_softness(self, enabled: bool = True, sigma: typing.SupportsFloat | typing.SupportsIndex = 0.0010000000474974513) -> None:
+        """
+        The lens's blur over the whole picture, near and far alike: a Gaussian of standard deviation sigma, a fraction of the image height (0.001 = 1.1 px of 1080), so it looks the same at any resolution. 0.0005 is a sharp lens, 0.001 a small action camera's, 0.002 an old or wet one; at most 0.003. In linear light and before the sensor noise, whose grain stays as fine as the pixels. Set sharpen_strength to 0 with it. The AOV labels are not softened. Default off.
+        """
     def set_rolling_shutter(self, enabled: bool = True, readout: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
         """
         Rolling shutter: row y is read (y/(H-1) - 0.5) * readout frame intervals from the rendered instant, so moving things lean and propellers bend. readout is the row scan time as a fraction of the frame interval (0 = global shutter). Gathered from one frame along its motion vectors: an approximation that tears briefly at occlusion edges, and the sky (no motion vectors) does not shear. The AOV readback applies the same displacement, so labels stay on their pixels. Not applied to a 'fisheye' lens. Headless, step the scene once per render() with set_flush_frames(1): the repeated frames of an unchanged scene carry no motion. Default off.
@@ -17745,6 +17758,11 @@ class VulkanRenderer:
     def lens_distortion(self) -> dict:
         """
         Current lens distortion as a dict (see set_lens_distortion).
+        """
+    @property
+    def lens_softness(self) -> dict:
+        """
+        Current lens-softness settings as a dict.
         """
     @property
     def lens_overscan(self) -> float:

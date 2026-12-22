@@ -3162,6 +3162,18 @@ ChromaticAberration GLRenderer::chromaticAberration() const {
     return pimpl_->sensor_.aberration;
 }
 
+void GLRenderer::setLensSoftness(const LensSoftness& softness) {
+
+    bool bad = false;
+    pimpl_->sensor_.softness = sensormodel::sanitized(softness, pimpl_->sensor_.softness, bad);
+    warnNonFinite(bad, "setLensSoftness");
+}
+
+LensSoftness GLRenderer::lensSoftness() const {
+
+    return pimpl_->sensor_.softness;
+}
+
 void GLRenderer::setEnvSunPolicy(EnvSunPolicy policy) {
 
     if (pimpl_->envSunPolicy_ == policy) return;

@@ -50,11 +50,12 @@ namespace threepp::gl {
         uint32_t noiseFrame = 0u;// frames processed since the last (re)start
         Vignetting vignetting;
         ChromaticAberration aberration;
+        LensSoftness softness;
 
         // Is there anything for the stage to do for a camera of this kind? An
         // orthographic camera has no lens: only the noise applies to it.
         [[nodiscard]] bool active(bool perspective) const {
-            return noise.enabled || (perspective && (lens.active() || vignetting.enabled || aberration.enabled));
+            return noise.enabled || (perspective && (lens.active() || vignetting.enabled || aberration.enabled || softness.enabled));
         }
 
         // The factor the camera's frustum is widened by this frame: only a

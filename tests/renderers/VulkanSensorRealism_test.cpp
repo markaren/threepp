@@ -161,9 +161,10 @@ int main(int argc, char** argv) {
         renderer.setVignetting({false, 0.3f, 0.7f, 0.2f});
         renderer.setChromaticAberration({false, 0.01f, -0.01f});
         renderer.setRollingShutter({false, 0.5f});
+        renderer.setLensSoftness({false, 0.002f});
         {
             const auto off = grab();
-            check(off == untouched, "all three disabled (non-default values) -> byte-identical (" +
+            check(off == untouched, "all four disabled (non-default values) -> byte-identical (" +
                                             diffStats(off, untouched) + ")");
         }
 
@@ -367,6 +368,53 @@ int main(int argc, char** argv) {
 
         renderer.setChromaticAberration({});
         for (auto& m : discs) scene.remove(*m);
+    }
+
+    // ── Lens softness ───────────────────────────────────────────────────────
+    // A straight edge's profile across it, differentiated, is the point spread
+    // seen from the side: its variance grows by sigma^2 (in px^2) over the sharp
+    // frame's own, in linear light. A flat field stays as it was.
+    std::printf("lens softness:\n");
+    {
+        constexpr float kD = 5.f;
+        auto slab = Mesh::create(BoxGeometry::create(kD, 6.f * kD, 0.02f), emissive(0.8f));
+        slab->position.set(-0.5f * kD, 0.f, -kD);// its right edge down the middle of the frame
+        scene.background = Color(0.05f, 0.05f, 0.05f);
+        scene.add(slab);
+        const auto sharp = grab(12);
+        auto spread = [&](const Pixels& img) {
+            double m = 0, mx = 0, mxx = 0;
+            for (int y = kH / 2 - 20; y < kH / 2 + 20; ++y)
+                for (int x = kW / 2 - 12; x < kW / 2 + 12; ++x) {
+                    const double w = lin(img, x, y, 1) - lin(img, x + 1, y, 1), u = x - kW / 2;
+                    m += w;
+                    mx += w * u;
+                    mxx += w * u * u;
+                }
+            return mxx / m - (mx / m) * (mx / m);
+        };
+        const double before = spread(sharp);
+        for (const float sigma : {0.002f, 0.003f}) {
+            renderer.setLensSoftness({true, sigma});
+            const auto soft = grab();
+            dump(soft, sigma < 0.0025f ? "soft_2" : "soft_3");
+            const double px = sigma * kH;
+            char what[96];
+            std::snprintf(what, sizeof what, "sigma %.3f of the height: an edge's variance grows by (%.2f px)^2", sigma, px);
+            checkNear(spread(soft) - before, px * px, 0.06, what);
+            bool flat = true;
+            for (int y = 40; y < kH - 40; ++y) flat = flat && std::abs(lin(soft, 40, y, 1) - lin(sharp, 40, y, 1)) < 0.01;
+            check(flat, "a flat field keeps its level");
+        }
+        // Past the limit it stays at the limit; a value that is not a number leaves it alone.
+        renderer.setLensSoftness({true, 1.f});
+        checkNear(renderer.lensSoftness().sigma, 0.003, 1e-6, "sigma is held at 0.003");
+        renderer.setLensSoftness({true, std::nanf("")});
+        checkNear(renderer.lensSoftness().sigma, 0.003, 1e-6, "NaN leaves sigma as it was");
+        renderer.setLensSoftness({});
+        const auto again = grab();
+        check(again == sharp, "off again -> byte-identical (" + diffStats(again, sharp) + ")");
+        scene.remove(*slab);
     }
 
     // ── Rolling shutter ─────────────────────────────────────────────────────

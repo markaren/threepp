@@ -1317,7 +1317,9 @@ namespace threepp {
         // the TAA does it; per-pixel motion vectors incl. skinning/
         // deformation). Not in secondary views (addView). The value is the shutter open fraction of
         // the frame interval — 0.5 is the filmic 180° shutter, 1.0 a full
-        // frame of smear. 0 (default) disables the passes entirely.
+        // frame of smear. Above 1 (up to 4) the exposure is longer than a frame,
+        // to keep a film camera's at a high frame rate: its 1/48 s is 1.25 at
+        // 60 frames a second. 0 (default) disables the passes entirely.
         void setMotionBlur(float shutterFraction);
         [[nodiscard]] float motionBlur() const;
 
@@ -1556,6 +1558,28 @@ namespace threepp {
         using ChromaticAberration = threepp::ChromaticAberration;
         void setChromaticAberration(const ChromaticAberration& aberration);
         [[nodiscard]] ChromaticAberration chromaticAberration() const;
+
+        // ── Lens softness ────────────────────────────────────────────────
+        // No lens draws a point as a point: it spreads into a small spot, so
+        // a photograph holds less contrast at the scale of a pixel than a
+        // rendered picture does. A Gaussian of standard deviation `sigma`
+        // over the whole picture, near and far alike (depth of field is the
+        // blur that goes with distance), in linear light and before the
+        // sensor noise, whose grain stays as fine as the pixels.
+        //
+        // sigma is a fraction of the image height, so the picture looks the
+        // same at any resolution: 0.0005 is a sharp lens, 0.001 (1.1 px of
+        // 1080) a small action camera's, 0.002 an old or wet one. The sharpen
+        // (setSharpenStrength) works against it: set that to 0. Goes on what
+        // the camera sees, lines and sprites too; ImGui and user overlays
+        // stay sharp. The AOV labels are not softened.
+        //
+        // OFF by default — zero cost, output unchanged.
+        // Members (cameras/SensorModel.hpp, shared with GLRenderer):
+        //   enabled = false, sigma = 0.001 (0..0.003).
+        using LensSoftness = threepp::LensSoftness;
+        void setLensSoftness(const LensSoftness& softness);
+        [[nodiscard]] LensSoftness lensSoftness() const;
 
         // ── Rolling shutter ──────────────────────────────────────────────
         // A CMOS sensor reads its rows one after another, so each row sees

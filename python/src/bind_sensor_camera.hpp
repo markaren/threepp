@@ -29,6 +29,8 @@ namespace threepp::pybind {
         const char* vignetting;
         const char* setChromaticAberration;
         const char* chromaticAberration;
+        const char* setLensSoftness;
+        const char* lensSoftness;
     };
 
     // `native(self)` returns the C++ renderer (VulkanRenderer or GLRenderer).
@@ -179,7 +181,26 @@ namespace threepp::pybind {
                             o["blue"] = a.blue;
                             return o;
                         },
-                        docs.chromaticAberration);
+                        docs.chromaticAberration)
+                .def(
+                        "set_lens_softness",
+                        [native](Self& r, bool enabled, float sigma) {
+                            LensSoftness s;
+                            s.enabled = enabled;
+                            s.sigma = sigma;
+                            native(r).setLensSoftness(s);
+                        },
+                        py::arg("enabled") = true, py::arg("sigma") = 0.001f, docs.setLensSoftness)
+                .def_property_readonly(
+                        "lens_softness",
+                        [native](Self& r) {
+                            const auto s = native(r).lensSoftness();
+                            py::dict o;
+                            o["enabled"] = s.enabled;
+                            o["sigma"] = s.sigma;
+                            return o;
+                        },
+                        docs.lensSoftness);
     }
 
 }// namespace threepp::pybind

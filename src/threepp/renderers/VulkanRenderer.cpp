@@ -3373,7 +3373,7 @@ namespace threepp {
 
     void VulkanRenderer::setMotionBlur(float shutterFraction) {
         auto* c = core();
-        const float clamped = std::clamp(vulkan::finiteOr(shutterFraction, c->motionBlurAmount_, "setMotionBlur"), 0.f, 1.f);
+        const float clamped = std::clamp(vulkan::finiteOr(shutterFraction, c->motionBlurAmount_, "setMotionBlur"), 0.f, 4.f);
         if (c->motionBlurAmount_ == clamped) return;
         c->motionBlurAmount_ = clamped;
     }
@@ -3483,6 +3483,17 @@ namespace threepp {
 
     VulkanRenderer::ChromaticAberration VulkanRenderer::chromaticAberration() const {
         return core()->chromaticAberration_;
+    }
+
+    void VulkanRenderer::setLensSoftness(const LensSoftness& requested) {
+        auto* c = core();
+        bool bad = false;
+        c->lensSoftness_ = sensormodel::sanitized(requested, c->lensSoftness_, bad);
+        if (bad) vulkan::finiteOrWarn(NAN, "setLensSoftness");
+    }
+
+    VulkanRenderer::LensSoftness VulkanRenderer::lensSoftness() const {
+        return core()->lensSoftness_;
     }
 
     void VulkanRenderer::setRollingShutter(const RollingShutter& requested) {

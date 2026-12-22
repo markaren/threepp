@@ -199,11 +199,11 @@ namespace threepp::vulkan {
             img = createStorageSampledImage(outWidth, outHeight,
                                             VK_FORMAT_R16G16B16A16_SFLOAT,
                                             "vmaCreateImage(taa.history)");
-        // Motion blur: per-32px-tile dominant velocity + (when RCAS is also
+        // Motion blur: per-64px-tile dominant velocity + (when RCAS is also
         // active) the pre-sharpen blurred frame. Both at the OUTPUT extent —
         // the blur runs on the resolved full-res image.
-        tilesX_ = (outWidth  + 31u) / 32u;
-        tilesY_ = (outHeight + 31u) / 32u;
+        tilesX_ = (outWidth  + 63u) / 64u;// kTilePx in motion_blur_velocity.glsl
+        tilesY_ = (outHeight + 63u) / 64u;
         for (auto& img : tileMax_)
             img = createStorageSampledImage(tilesX_, tilesY_,
                                             VK_FORMAT_R16G16_SFLOAT,
@@ -851,7 +851,7 @@ namespace threepp::vulkan {
 
     void TaaResolve::recordMotionBlur(VkCommandBuffer cb, uint32_t frame, VkDescriptorSet pictureSet,
                                       uint32_t width, uint32_t height, const MotionBlur& blur) {
-        // TileMax: dominant velocity per 32px tile, from the G-buffer motion.
+        // TileMax: dominant velocity per 64px tile, from the G-buffer motion.
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, tilemaxPipe_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 tilemaxPipeLayout_, 0, 1,

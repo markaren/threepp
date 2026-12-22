@@ -4,15 +4,19 @@
 #include "threepp/textures/Texture.hpp"
 #include "threepp/ui/FontFace.hpp"
 #include "threepp/utils/NumberText.hpp"
+#include "threepp/utils/ThreadPool.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <numbers>
 #include <optional>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 
 using namespace threepp;
@@ -407,8 +411,35 @@ void DrawList::rasterize(std::vector<unsigned char>& rgba, int outWidth, int out
             const float clipRadii[4]{p.params[3], p.params[3], p.params[3], p.params[3]};
             const float clipHalfW = (p.clip[2] - p.clip[0]) * 0.5f, clipHalfH = (p.clip[3] - p.clip[1]) * 0.5f;
 
-            for (int y = y0; y < y1; ++y) {
+            // The pixels whose centre lies at least `edge` inside a box, `from` up to `to`.
+            const auto within = [](float low, float high, float edge) {
+                return std::pair{static_cast<int>(std::ceil(low + edge - 0.5f)), static_cast<int>(std::floor(high - edge - 0.5f)) + 1};
+            };
+            // Well inside the clip nothing is cut off,
+            const float clipEdge = std::max(p.params[3], 0.5f) + 0.01f;
+            const auto [clipX0, clipX1] = within(p.clip[0], p.clip[2], clipEdge);
+            const auto [clipY0, clipY1] = within(p.clip[1], p.clip[3], clipEdge);
+            // and well inside an opaque box of one colour that colour is all there is: most of what an interface is made of.
+            const bool plain = kind == Primitive::Box && fill.a >= 1.f && p.colors[0] == p.colors[1];
+            const float boxEdge = std::max({p.radii[0], p.radii[1], p.radii[2], p.radii[3], 0.5f + std::max(p.params[1], 0.f)}) + 0.01f;
+            auto [plainX0, plainX1] = within(p.rect[0], p.rect[0] + p.rect[2], boxEdge);
+            auto [plainY0, plainY1] = within(p.rect[1], p.rect[1] + p.rect[3], boxEdge);
+            plainX0 = std::max({plainX0, clipX0, x0});
+            plainX1 = std::min({plainX1, clipX1, x1});
+            plainY0 = std::max(plainY0, clipY0);
+            plainY1 = std::min(plainY1, clipY1);
+
+            const auto row = [&, plainX0 = plainX0, plainX1 = plainX1, plainY0 = plainY0, plainY1 = plainY1,
+                              clipX0 = clipX0, clipX1 = clipX1, clipY0 = clipY0, clipY1 = clipY1](int y) {
+                const bool plainRow = plain && y >= plainY0 && y < plainY1;
                 for (int x = x0; x < x1; ++x) {
+
+                    if (plainRow && x >= plainX0 && x < plainX1) {
+                        unsigned char* dst = rgba.data() + (static_cast<size_t>(y) * outWidth + x) * 4;
+                        for (; x < plainX1; ++x, dst += 4) std::memcpy(dst, &p.colors[0], 4);
+                        --x;
+                        continue;
+                    }
 
                     const float fx = static_cast<float>(x) + 0.5f, fy = static_cast<float>(y) + 0.5f;
                     const float px = fx - cx, py = fy - cy;
@@ -444,6 +475,7 @@ void DrawList::rasterize(std::vector<unsigned char>& rgba, int outWidth, int out
                             const int gx = x - static_cast<int>(p.rect[0]), gy = y - static_cast<int>(p.rect[1]);
                             if (gx < 0 || gy < 0 || gx >= static_cast<int>(p.rect[2]) || gy >= static_cast<int>(p.rect[3])) continue;
                             const size_t texel = (static_cast<size_t>(p.uv[1]) + gy) * atlasWidth + static_cast<size_t>(p.uv[0]) + gx;
+                            if (!(*glyphs)[texel]) continue;
                             c = fill * (static_cast<float>((*glyphs)[texel]) / 255.f);
                             break;
                         }
@@ -515,7 +547,8 @@ void DrawList::rasterize(std::vector<unsigned char>& rgba, int outWidth, int out
                         default: continue;
                     }
 
-                    c = c * clamp01(0.5f - roundedBox(fx - p.clip[0] - clipHalfW, fy - p.clip[1] - clipHalfH, clipHalfW, clipHalfH, clipRadii));
+                    if (x < clipX0 || x >= clipX1 || y < clipY0 || y >= clipY1)
+                        c = c * clamp01(0.5f - roundedBox(fx - p.clip[0] - clipHalfW, fy - p.clip[1] - clipHalfH, clipHalfW, clipHalfH, clipRadii));
                     if (c.a <= 0.f) continue;
 
                     unsigned char* dst = rgba.data() + (static_cast<size_t>(y) * outWidth + x) * 4;
@@ -527,7 +560,10 @@ void DrawList::rasterize(std::vector<unsigned char>& rgba, int outWidth, int out
                     dst[2] = byte(out.b / out.a);
                     dst[3] = byte(out.a);
                 }
-            }
+            };
+            // The rows do not depend on each other. (A small shape is drawn before the threads are awake.)
+            if (static_cast<std::int64_t>(x1 - x0) * (y1 - y0) > 8192) ThreadPool::shared().parallelFor(y0, y1, row);
+            else for (int y = y0; y < y1; ++y) row(y);
         }
     }
 }

@@ -59,6 +59,7 @@ namespace {
         uniform float sVigRadius;
         uniform float sCaRed;
         uniform float sCaBlue;
+        uniform float sSoftSigma;
 
         // The fisheye rig (LensRig.hpp): up to four side views for the
         // directions the primary's frame does not hold. A face that is not in
@@ -79,6 +80,7 @@ namespace {
         #define SENSOR_FLAG_RIG      4u
         #define SENSOR_FLAG_VIGNETTE 8u
         #define SENSOR_FLAG_CHROMA   16u
+        #define SENSOR_FLAG_SOFT     64u
 
         // ── lens_distortion.glsl ──────────────────────────────────────────
         #define LENS_MODEL_BROWNCONRADY  1
@@ -313,6 +315,68 @@ namespace {
             return res;
         }
 
+)"
+                            // (in two pieces: MSVC takes no string literal over 16 KB)
+                            R"(
+        // ── The lens's point spread, as sensor_image.comp lays it out ─────
+        #define SOFT_REACH 8
+        vec2 softTap[SOFT_REACH + 1];
+        int  softTaps = 0;
+
+        void layOutSoftness() {
+            float s = sSoftSigma * sViewport.w;
+            if ((uint(sFlags) & SENSOR_FLAG_SOFT) == 0u || s < 0.05) return;
+            if (s < 0.6) {
+                softTap[0] = vec2(-1.0, 0.5 * s * s);
+                softTap[1] = vec2(0.0, 1.0 - s * s);
+                softTap[2] = vec2(1.0, 0.5 * s * s);
+                softTaps   = 3;
+                return;
+            }
+            int R = clamp(int(ceil(2.6 * s)), 1, SOFT_REACH);
+            bool each = 2 * R <= SOFT_REACH;
+            softTaps = each ? 2 * R + 1 : R + 1;
+            float total = 0.0;
+            for (int k = 0; k < softTaps; ++k) {
+                float a  = float(each ? k - R : 2 * k - R);
+                float wa = exp(-0.5 * a * a / (s * s));
+                float wb = !each && k < R ? exp(-0.5 * (a + 1.0) * (a + 1.0) / (s * s)) : 0.0;
+                softTap[k] = vec2(a + wb / (wa + wb + 1e-30), wa + wb);
+                total += wa + wb;
+            }
+            for (int k = 0; k < softTaps; ++k) softTap[k].y /= total;
+        }
+
+        vec3 toLinear(vec3 c) { return vec3(srgbToLinear1(c.r), srgbToLinear1(c.g), srgbToLinear1(c.b)); }
+        vec3 toSrgb(vec3 c) { return vec3(linearToSrgb1(c.r), linearToSrgb1(c.g), linearToSrgb1(c.b)); }
+
+        vec4 pictureAt(vec2 srcUv) {
+            vec4 mid = sampleTop(srcUv);
+            if (softTaps == 0) return mid;
+            vec2 px = 1.0 / (sViewport.zw * sOverscan);
+            vec3 sum = vec3(0.0);
+            for (int j = 0; j < softTaps; ++j) {
+                for (int i = 0; i < softTaps; ++i) {
+                    sum += softTap[i].y * softTap[j].y *
+                           toLinear(sampleTop(srcUv + vec2(softTap[i].x, softTap[j].x) * px).rgb);
+                }
+            }
+            return vec4(toSrgb(sum), mid.a);
+        }
+
+        vec3 rigPictureAt(vec2 uv) {
+            if (softTaps == 0) return rigSample(uv);
+            vec2 px = 1.0 / sViewport.zw;
+            vec3 sum = vec3(0.0);
+            for (int j = 0; j < softTaps; ++j) {
+                for (int i = 0; i < softTaps; ++i) {
+                    sum += softTap[i].y * softTap[j].y *
+                           toLinear(clamp(rigSample(uv + vec2(softTap[i].x, softTap[j].x) * px), vec3(0.0), vec3(1.0)));
+                }
+            }
+            return toSrgb(sum);
+        }
+
         vec2 idealUv(vec2 uv) {
             vec2 srcUv = uv;
             if ((uint(sFlags) & SENSOR_FLAG_DISTORT) != 0u) {
@@ -355,23 +419,25 @@ namespace {
             vec2 uvR = sNormK.zw + (uv - sNormK.zw) / (1.0 + sCaRed);
             vec2 uvB = sNormK.zw + (uv - sNormK.zw) / (1.0 + sCaBlue);
 
+            layOutSoftness();
+
             vec3  res;
             float alpha;
             if ((flags & SENSOR_FLAG_RIG) != 0u) {
                 // Fisheye: each channel's ray through the rig.
-                res   = rigSample(uv);
+                res   = rigPictureAt(uv);
                 alpha = 1.0;
                 if (chroma) {
-                    res.r = rigSample(uvR).r;
-                    res.b = rigSample(uvB).b;
+                    res.r = rigPictureAt(uvR).r;
+                    res.b = rigPictureAt(uvB).b;
                 }
             } else {
-                vec4 g = sampleTop(idealUv(uv));
+                vec4 g = pictureAt(idealUv(uv));
                 res   = g.rgb;
                 alpha = g.a;
                 if (chroma) {
-                    res.r = sampleTop(idealUv(uvR)).r;
-                    res.b = sampleTop(idealUv(uvB)).b;
+                    res.r = pictureAt(idealUv(uvR)).r;
+                    res.b = pictureAt(idealUv(uvB)).b;
                 }
             }
 
@@ -395,6 +461,7 @@ namespace {
     constexpr int kFlagRig = 4;
     constexpr int kFlagVignette = 8;
     constexpr int kFlagChroma = 16;
+    constexpr int kFlagSoft = 64;
 
     // Vulkan's default exposure (ExposureState: 1/125 s, ISO 100). GL has no
     // physical camera, so dark current integrates over this shutter and the
@@ -438,6 +505,7 @@ void GLSensorStage::ensureMaterial() {
             {"sVigRadius", Uniform(0.f)},
             {"sCaRed", Uniform(0.f)},
             {"sCaBlue", Uniform(0.f)},
+            {"sSoftSigma", Uniform(0.f)},
             {"tFace0", Uniform()},
             {"tFace1", Uniform()},
             {"tFace2", Uniform()},
@@ -501,6 +569,7 @@ FullScreenQuad& GLSensorStage::prepare(const Frame& frame) {
     if (frame.perspective && lens.active()) flags |= kFlagDistort;
     if (frame.perspective && vignetting.enabled) flags |= kFlagVignette;
     if (frame.perspective && aberration.enabled) flags |= kFlagChroma;
+    if (frame.perspective && softness.enabled) flags |= kFlagSoft;
     if (noise.enabled) flags |= kFlagNoise;
 
     u.at("tSnapshot").setValue(snapshot_.get());
@@ -529,8 +598,8 @@ FullScreenQuad& GLSensorStage::prepare(const Frame& frame) {
         u.at("sLensModel").setValue(static_cast<int>(lens.model));
         u.at("sRadial").value<Vector4>().set(lens.k1, lens.k2, lens.k3, lens.k4);
         u.at("sTangential").value<Vector2>().set(lens.p1, lens.p2);
-        u.at("sOverscan").setValue(effectiveOverscan(frame.perspective));
     }
+    u.at("sOverscan").setValue(effectiveOverscan(frame.perspective));
     if (flags & kFlagVignette) {
         u.at("sVigNatural").setValue(vignetting.natural);
         u.at("sVigMechanical").setValue(vignetting.mechanical);
@@ -538,6 +607,7 @@ FullScreenQuad& GLSensorStage::prepare(const Frame& frame) {
     }
     u.at("sCaRed").setValue((flags & kFlagChroma) ? aberration.red : 0.f);
     u.at("sCaBlue").setValue((flags & kFlagChroma) ? aberration.blue : 0.f);
+    u.at("sSoftSigma").setValue((flags & kFlagSoft) ? softness.sigma : 0.f);
 
     if (flags & kFlagNoise) {
         const uint32_t seed = sensormodel::frameSeed(noise.seed, noiseFrame);

@@ -5014,6 +5014,8 @@ vulkan::SensorPass::Params VulkanRenderer::Impl::buildSensorParams() {
             p.noiseActive    = sensorNoise_.enabled;
             p.vignetteActive = vignetting_.enabled;
             p.caActive       = chromaticAberration_.enabled;
+            p.softActive     = lensSoftness_.enabled;
+            p.softSigma      = lensSoftness_.sigma;
             p.rsActive       = rollingShutter_.enabled;
 
             // (fx/W, fy/H) = 0.5·proj[0], 0.5·proj[5]; (cx/W, cy/H) =

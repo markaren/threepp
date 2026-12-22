@@ -114,6 +114,8 @@ namespace {
 
 }// namespace
 
+Windscreen::Windscreen(): Windscreen(Shape{}) {}
+
 Windscreen::Windscreen(const Shape& shape)
     : Mesh(BufferGeometry::create(), MeshBasicMaterial::create()), shape_(shape) {
 
@@ -131,6 +133,10 @@ Windscreen::Windscreen(const Shape& shape)
 }
 
 Windscreen::~Windscreen() = default;
+
+std::shared_ptr<Windscreen> Windscreen::create() {
+    return std::make_shared<Windscreen>();
+}
 
 std::shared_ptr<Windscreen> Windscreen::create(const Shape& shape) {
     return std::make_shared<Windscreen>(shape);
