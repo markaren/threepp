@@ -478,6 +478,17 @@ def test_sim_time_pins_ocean_against_frame_pacing(vk_renderer):
         vk_renderer.sim_time = None
 
 
+def test_a_negative_sim_time_is_refused(vk_renderer):
+    """It would release the clock, and the sea would leave the simulation that floats in it."""
+    try:
+        vk_renderer.sim_time = 2.0
+        with pytest.raises(ValueError, match="negative"):
+            vk_renderer.sim_time = -0.5
+        assert vk_renderer.sim_time == 2.0
+    finally:
+        vk_renderer.sim_time = None
+
+
 @pytest.mark.skipif(not hasattr(tp, "Ocean"), reason="Ocean needs the Vulkan build")
 def test_a_hidden_sea_goes_on_under_what_floats_in_it(vk_renderer):
     """A hidden sea rests, but not one whose heights are asked for: a hull keeps floating on it."""
@@ -1982,3 +1993,91 @@ def test_scene_fog_is_air_under_an_explicit_height_fog(vk_renderer):
     finally:
         scene.clear_fog()
         r.disable_height_fog()
+
+
+@pytest.mark.skipif(not hasattr(tp, "Windscreen"), reason="built without Windscreen")
+def test_every_window_of_a_bridge_is_drawn(vk_renderer):
+    """A ship's bridge has more windows than a car: the last tints what is behind it as the first does."""
+    scene = tp.Scene()
+    scene.background = 0x909090
+    cam = tp.PerspectiveCamera(55, W / H, 0.1, 100)
+    cam.position.set(0, 0, 3)
+    places = [(-1.4 + 0.7 * (k % 5), 0.9 - 0.9 * (k // 5)) for k in range(15)]
+    panes = []
+    for x, y in places:
+        shape = tp.Windscreen.Shape()
+        shape.width = shape.top_width = shape.height = 0.4
+        pane = tp.Windscreen(shape)
+        pane.wipers = []
+        pane.tint = tp.Color(0.3, 0.3, 0.3)
+        pane.position.set(x, y, 0)
+        scene.add(pane)
+        panes.append(pane)
+
+    def middles():
+        for _ in range(4):
+            vk_renderer.render(scene, cam)
+        img = np.asarray(vk_renderer.read_pixels())[..., :3].astype(float).mean(axis=2)
+        scale = H / (2 * 3 * math.tan(math.radians(55) / 2))
+        at = [(int(H / 2 - y * scale), int(W / 2 + x * scale)) for x, y in places]
+        return np.array([img[r - 4:r + 5, c - 4:c + 5].mean() for r, c in at])
+
+    behind_glass = middles()
+    for pane in panes:
+        pane.visible = False
+    bare = middles()
+    assert np.all(behind_glass < 0.8 * bare), behind_glass / bare
+
+
+
+@pytest.mark.skipif(not hasattr(tp, "Windscreen"), reason="built without Windscreen")
+def test_drops_near_the_lens_are_out_of_focus(vk_renderer):
+    """Under depth of field, drops on a glass a hand's breadth from the lens are soft, however sharp what is behind them is."""
+    scene = tp.Scene()
+    scene.background = 0x909090
+    ground = tp.MeshBasicMaterial()
+    ground.color = 0x101010
+    half = tp.Mesh(tp.PlaneGeometry(40, 20), ground)  # dark below, light above: every drop shows it upside down
+    half.position.set(0, -10, -6)
+    scene.add(half)
+    cam = tp.PerspectiveCamera(55, W / H, 0.01, 100)
+    cam.position.set(0, 0, 0)
+    shape = tp.Windscreen.Shape()
+    shape.width = shape.top_width = 0.24
+    shape.height = 0.18
+    glass = tp.Windscreen(shape)
+    glass.wipers = []
+    glass.tint = tp.Color(1, 1, 1)
+    glass.position.set(0, 0, -0.08)
+    glass.rain.rate = 60.0
+    glass.rain.wind = tp.Vector3(0, 0, 12)
+    glass.set_seed(3)
+    scene.add(glass)
+    for _ in range(48):
+        glass.step(1 / 24, tp.Vector3(0, 0, 0))
+    assert glass.drop_count > 50
+
+    def edges():
+        """How hard the drops' edges are: the steepest steps they add to the picture."""
+        out = []
+        for shown in (True, False):
+            glass.visible = shown
+            for _ in range(4):
+                vk_renderer.render(scene, cam)
+            out.append(np.asarray(vk_renderer.read_pixels())[..., :3].astype(float).mean(axis=2))
+        drops = out[0] - out[1]
+        return np.percentile(np.abs(np.diff(drops, axis=1)), 99.5)
+
+    before = (vk_renderer.depth_of_field, vk_renderer.focus_distance)
+    try:
+        vk_renderer.depth_of_field = False
+        sharp = edges()
+        vk_renderer.set_camera_exposure(aperture=2.8)
+        vk_renderer.focus_distance = 6.0
+        vk_renderer.depth_of_field = True
+        soft = edges()
+    finally:
+        vk_renderer.depth_of_field, vk_renderer.focus_distance = before
+        vk_renderer.set_camera_exposure()
+    assert sharp > 5.0
+    assert soft < 0.5 * sharp, (soft, sharp)

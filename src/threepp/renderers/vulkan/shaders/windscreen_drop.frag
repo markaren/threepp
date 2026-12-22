@@ -18,6 +18,12 @@
 // (off the frame, on the roof lining, the dash or a mirror in front of the
 // glass) the drop takes the last point that is, walking from its own pixel
 // toward where the ray pointed: the edge of the view out in that direction.
+//
+// Under depth of field (the camera's aperture, setCameraExposure, and its
+// focus) the drop is far inside the focus: a pixel's rays cross the glass
+// spread over a disc nearly as wide as the aperture. Those that meet the drop
+// carry what it bends them to, the rest the sharp picture behind it, so the
+// drop is soft and seen through, as drops on a camera's front glass are.
 
 #include "windscreen_common.glsl"
 
@@ -32,6 +38,7 @@ layout(location = 4) flat in vec3 vN;
 layout(location = 5) flat in vec2 vAxes;
 layout(location = 6) flat in float vCover;
 layout(location = 7) flat in float vPxRadius;
+layout(location = 8) flat in vec4 vPupil;
 
 layout(location = 0) out vec4 outColor;
 
@@ -143,8 +150,61 @@ void dropRay(Pane p, vec2 at, vec3 vw, vec3 nOutGlass, out vec2 px, out float w)
     w = 0.0204 + 0.9796 * pow(1.0 - cosT, 5.0);
 }
 
+vec3 toLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
+vec3 toPicture(vec3 c) { return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2)); }
+
+// The drop out of focus. The pixel's rays fill the ellipse vPupil maps the
+// aperture to, about vUnit; the drop is the unit disc. The smaller of the two
+// is what gets sampled (Vogel's spiral), so neither a drop far smaller than
+// the aperture nor one far larger falls between the samples. A drop smaller
+// than the aperture covers only its share of the pixel, and takes that share of
+// the samples: their error is thinned as much as the drop is.
+vec4 defocusedDrop(Pane p) {
+    const mat2  m       = mat2(vPupil.xy, vPupil.zw);
+    const float area    = max(abs(determinant(m)), 1e-6);// the ellipse's, in drops
+    const int   rays    = clamp(int(ceil(48.0 / area)), 8, 48);
+    const float spacing = 1.774 / sqrt(float(rays));// between neighbouring samples, in radii of the disc they fill
+    const bool  byDrop  = area > 1.0;
+    const mat2  mi      = inverse(m);
+    const float scale   = sqrt(area);
+    const float edge    = spacing * (byDrop ? 1.0 / scale : scale);
+
+    const vec3 v         = normalize(vWorld - p.eye.xyz);
+    const vec3 nOutGlass = -vN;
+    const vec2 toRound   = vAxes / sqrt(vAxes.x * vAxes.y);
+    const vec3 vw        = refract(v, vN, 1.0 / kWater);
+    // The picture's mip whose texel is as wide as the samples land apart: a
+    // cap bends by about (n - 1) sin(contact angle) a contact radius.
+    const float apart = p.misc.x * (kWater - 1.0) * sin(p.bend.z) * spacing * (byDrop ? 1.0 : scale);
+    const float lod   = clamp(log2(max(apart, 1.0)), 0.0, 5.0);
+
+    vec3  acc = vec3(0.0);
+    float sum = 0.0;
+    for (int k = 0; k < rays; ++k) {
+        const float ang = float(k) * 2.39996323;
+        const vec2  s   = sqrt((float(k) + 0.5) / float(rays)) * vec2(cos(ang), sin(ang));
+        const vec2  u   = byDrop ? s : vUnit + m * s;
+        const float rho = byDrop ? length(mi * (s - vUnit)) : length(u);
+        const float in_ = clamp((1.0 - rho) / edge + 0.5, 0.0, 1.0);
+        if (in_ <= 0.0) continue;
+        vec2  px;
+        float w;
+        dropRay(p, u * toRound, vw, nOutGlass, px, w);
+        acc += in_ * toLinear(mix(textureLod(backdrop, px * p.outSize.zw, lod).rgb, p.cabin.rgb, w));
+        sum += in_;
+    }
+    if (sum <= 0.0) return vec4(0.0);
+    const float share = min(sum / float(rays) * (byDrop ? 1.0 / area : 1.0), 1.0);
+    return vec4(toPicture(acc / sum) * p.tint.rgb, share);
+}
+
 void main() {
     const Pane  p    = panes[wp.pane];
+    if (vPupil != vec4(0.0)) {
+        outColor = defocusedDrop(p);
+        if (outColor.a <= 0.0) discard;
+        return;
+    }
     const float grow = inversesqrt(max(vCover, 1e-6));
     const float rho  = length(vUnit) / grow;
     const float aa   = max(fwidth(rho), 1e-4);

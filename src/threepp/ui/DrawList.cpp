@@ -428,15 +428,54 @@ void DrawList::rasterize(std::vector<unsigned char>& rgba, int outWidth, int out
             plainX1 = std::min({plainX1, clipX1, x1});
             plainY0 = std::max(plainY0, clipY0);
             plainY1 = std::min(plainY1, clipY1);
+            // A picture shown at its own size is its texels, one to a pixel.
+            const int left = static_cast<int>(p.rect[0]), top = static_cast<int>(p.rect[1]);
+            const bool upright = p.uv[1] == 1.f && p.uv[3] == 0.f;// (its first row is the bottom)
+            const bool texels = kind == Primitive::Image && image.data && p.colors[0] == 0xffffffffu &&
+                                p.rect[0] == static_cast<float>(left) && p.rect[1] == static_cast<float>(top) &&
+                                p.rect[2] == static_cast<float>(image.w) && p.rect[3] == static_cast<float>(image.h) &&
+                                p.uv[0] == 0.f && p.uv[2] == 1.f && (upright || (p.uv[1] == 0.f && p.uv[3] == 1.f)) &&
+                                p.radii[0] == 0.f && p.radii[1] == 0.f && p.radii[2] == 0.f && p.radii[3] == 0.f;
+            const int texelsX0 = std::max({x0, clipX0, left}), texelsX1 = std::min({x1, clipX1, left + image.w});
+            const int texelsY0 = std::max(clipY0, top), texelsY1 = std::min(clipY1, top + image.h);
+
+            const auto blend = [](unsigned char* dst, const Premultiplied& c) {
+                const float da = static_cast<float>(dst[3]) / 255.f;
+                const Premultiplied out = over(c, {static_cast<float>(dst[0]) / 255.f * da, static_cast<float>(dst[1]) / 255.f * da, static_cast<float>(dst[2]) / 255.f * da, da});
+                const auto byte = [](float v) { return static_cast<unsigned char>(std::lround(clamp01(v) * 255.f)); };
+                dst[0] = byte(out.r / out.a);
+                dst[1] = byte(out.g / out.a);
+                dst[2] = byte(out.b / out.a);
+                dst[3] = byte(out.a);
+            };
 
             const auto row = [&, plainX0 = plainX0, plainX1 = plainX1, plainY0 = plainY0, plainY1 = plainY1,
                               clipX0 = clipX0, clipX1 = clipX1, clipY0 = clipY0, clipY1 = clipY1](int y) {
                 const bool plainRow = plain && y >= plainY0 && y < plainY1;
+                const bool texelRow = texels && y >= texelsY0 && y < texelsY1;
                 for (int x = x0; x < x1; ++x) {
 
                     if (plainRow && x >= plainX0 && x < plainX1) {
                         unsigned char* dst = rgba.data() + (static_cast<size_t>(y) * outWidth + x) * 4;
                         for (; x < plainX1; ++x, dst += 4) std::memcpy(dst, &p.colors[0], 4);
+                        --x;
+                        continue;
+                    }
+
+                    if (texelRow && x >= texelsX0 && x < texelsX1) {
+                        const int line = upright ? image.h - 1 - (y - top) : y - top;
+                        const unsigned char* src = image.data + (static_cast<size_t>(line) * image.w + (x - left)) * image.channels;
+                        unsigned char* dst = rgba.data() + (static_cast<size_t>(y) * outWidth + x) * 4;
+                        for (; x < texelsX1; ++x, src += image.channels, dst += 4) {
+                            const unsigned char alpha = image.channels == 4 ? src[3] : 255;
+                            if (alpha == 0) continue;
+                            if (alpha == 255) {
+                                std::memcpy(dst, src, 3);
+                                dst[3] = 255;
+                            } else {
+                                blend(dst, unpack(static_cast<std::uint32_t>(src[0] | src[1] << 8 | src[2] << 16) | static_cast<std::uint32_t>(alpha) << 24));
+                            }
+                        }
                         --x;
                         continue;
                     }
@@ -551,14 +590,7 @@ void DrawList::rasterize(std::vector<unsigned char>& rgba, int outWidth, int out
                         c = c * clamp01(0.5f - roundedBox(fx - p.clip[0] - clipHalfW, fy - p.clip[1] - clipHalfH, clipHalfW, clipHalfH, clipRadii));
                     if (c.a <= 0.f) continue;
 
-                    unsigned char* dst = rgba.data() + (static_cast<size_t>(y) * outWidth + x) * 4;
-                    const float da = static_cast<float>(dst[3]) / 255.f;
-                    const Premultiplied out = over(c, {static_cast<float>(dst[0]) / 255.f * da, static_cast<float>(dst[1]) / 255.f * da, static_cast<float>(dst[2]) / 255.f * da, da});
-                    const auto byte = [](float v) { return static_cast<unsigned char>(std::lround(clamp01(v) * 255.f)); };
-                    dst[0] = byte(out.r / out.a);
-                    dst[1] = byte(out.g / out.a);
-                    dst[2] = byte(out.b / out.a);
-                    dst[3] = byte(out.a);
+                    blend(rgba.data() + (static_cast<size_t>(y) * outWidth + x) * 4, c);
                 }
             };
             // The rows do not depend on each other. (A small shape is drawn before the threads are awake.)

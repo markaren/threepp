@@ -1,6 +1,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include "threepp/cameras/PerspectiveCamera.hpp"
 #include "threepp/controls/OrbitControls.hpp"
@@ -649,6 +650,36 @@ TEST_CASE("an image shows the right way up") {
     const Picture p(doc);
     CHECK(p.at(20, 2).r == 255);
     CHECK(p.at(20, 37).b == 255);
+}
+
+TEST_CASE("an image at its own size looks as one that is resampled") {
+
+    // Every alpha there is, clear and opaque ones among them, over a colour.
+    const auto channels = GENERATE(3, 4);
+    const int size = 48;
+    std::vector<unsigned char> data;
+    for (int i = 0; i < size * size; ++i) {
+        for (const int c : {i * 7, i * 13, i * 29, i % 5 == 0 ? 0 : i % 5 == 1 ? 255 : i * 11}) {
+            if (static_cast<int>(data.size()) < (i + 1) * channels) data.push_back(static_cast<unsigned char>(c % 256));
+        }
+    }
+    const auto texture = Texture::create(Image(data, size, size));
+    // The least of a rounded corner has it sampled. Both are cut by the box they are in.
+    const auto draw = [&](const std::string& style) {
+        ui::Document doc(64, 64);
+        auto& frame = box(doc.root(), "position: absolute; left: 9px; top: 6px; width: 30px; height: 40px; overflow: hidden; background: #305070");
+        frame.add<ui::ImageView>(texture).setStyle("position: absolute; left: -4px; top: 3px; width: 48px; height: 48px;" + style);
+        return Picture(doc);
+    };
+    const Picture own = draw(""), sampled = draw("border-radius: 0.001px");
+    int most = 0;
+    for (int y = 0; y < 64; ++y) {
+        for (int x = 0; x < 64; ++x) {
+            const auto a = own.at(x, y), b = sampled.at(x, y);
+            most = std::max({most, std::abs(a.r - b.r), std::abs(a.g - b.g), std::abs(a.b - b.b), std::abs(a.a - b.a)});
+        }
+    }
+    CHECK(most <= 1);
 }
 
 // ---- Input ---------------------------------------------------------------------------

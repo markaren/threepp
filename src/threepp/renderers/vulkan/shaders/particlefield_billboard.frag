@@ -163,8 +163,10 @@ void main() {
         cv *= vCover;
         if (vSoftInv > 0.0) cv *= softFade();
         if (!(cv > 1.0 / 1024.0)) discard;
-        // The parcel's own shade: what of it stands between this point and the sun.
-        const vec2  l   = textureLod(tex, vec2(vSpray.x, vSpray.y) + clamp((q + vSpraySun) * 0.5 + 0.5, 0.03, 0.97) * 0.125, 2.0).ra * vec2(4.0, 1.0);
+        // The parcel's own shade: what of it stands between this point and the sun. (From a copy of the picture as coarse
+        // as the pixels are: a finer one gave a parcel a few pixels wide a texel here and a texel there, a grain on it.)
+        const float lod = clamp(log2(128.0 * px), 2.0, 8.0), rim = max(0.03, exp2(ceil(lod)) / 512.0);
+        const vec2  l   = textureLod(tex, vec2(vSpray.x, vSpray.y) + clamp((q + vSpraySun) * 0.5 + 0.5, rim, 1.0 - rim) * 0.125, lod).ra * vec2(4.0, 1.0);
         const vec3  col = vColor.rgb * mix(1.0, exp(-0.5 * tau * l.x - 0.7 * l.y), mix(0.40, 0.60, big) * (1.0 - 0.72 * max(vSoft.x - 1.0, 0.0)));
 #ifdef BB_HDR_LAYER
         outColor = vec4(layerValue(col) * cv, cv);

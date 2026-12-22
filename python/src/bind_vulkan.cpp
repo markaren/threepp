@@ -1472,10 +1472,12 @@ namespace threepp_py {
                 // Deterministic frame clock. Without this every wall-clock read
                 // in the frame path runs on glfwGetTime(), so an offline render
                 // whose frames take 80 ms of wall time animates the engine-side
-                // fields ~5x faster than the dt the app integrates with. None or
-                // any negative value releases the pin (C++ simTime() < 0); the
-                // getter hands the wall-clock state back as None rather than
-                // leaking the -1 sentinel, so `r.sim_time += dt` on an unpinned
+                // fields ~5x faster than the dt the app integrates with. None
+                // releases the pin (C++ simTime() < 0). A negative time is an
+                // error: released without a word, the sea ran on while the
+                // app's own simulation counted up to 0. The getter hands the
+                // wall-clock state back as None rather than leaking the -1
+                // sentinel, so `r.sim_time += dt` on an unpinned
                 // renderer raises instead of silently staying on the wall clock.
                 .def_property("sim_time",
                               [](PyVulkanRenderer& r) -> std::optional<double> {
@@ -1484,7 +1486,10 @@ namespace threepp_py {
                                   return t;
                               },
                               [](PyVulkanRenderer& r, const std::optional<double>& v) {
-                                  r.native().setSimTime(v.has_value() ? *v : -1.0);
+                                  if (v && *v < 0.0) {
+                                      throw py::value_error("sim_time: " + std::to_string(*v) + " is negative; start the clock at 0 or later (None returns to the wall clock)");
+                                  }
+                                  r.native().setSimTime(v.value_or(-1.0));
                               },
                               "Simulation time in seconds that pins EVERY wall-clock read the frame\n"
                               "path makes, or None while the renderer runs on the wall clock (the\n"
@@ -1497,8 +1502,9 @@ namespace threepp_py {
                               "independent, and the output replayable bit-for-bit. Unpinned, an\n"
                               "offline render whose frames take 80 ms of wall time animates the sea\n"
                               "~5x faster than the dt the app integrates its own physics with (the\n"
-                              "hull can no longer follow the waves). None or a negative value\n"
-                              "returns to the wall clock, which is what a live window wants.\n"
+                              "hull can no longer follow the waves). None returns to\n"
+                              "the wall clock, which is what a live window wants; a negative time\n"
+                              "raises.\n"
                               "A headless canvas with sim_time never set does not read the wall\n"
                               "clock: the renderer steps its own clock 1/60 s per frame and says so\n"
                               "once on stderr, so a stepped loop renders as a 60 fps one. Set\n"
