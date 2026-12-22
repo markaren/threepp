@@ -64,20 +64,20 @@ void RectAreaLight::updateMatrixWorld(bool force) {
 }
 
 void RectAreaLight::copy(const Object3D& source, bool recursive) {
-    Light::copy(source, false);
+    Light::copy(source, recursive);
 
-    if (!recursive) return;
+    // This light built its quad in the constructor. It looks, and is hidden, as
+    // the source's.
+    if (const auto l = source.as<RectAreaLight>()) {
 
-    // The source's emissive quad is a child like any other, but this light
-    // built its own in the constructor; cloning it too would draw two.
-    const auto l = source.as<RectAreaLight>();
-    const Object3D* quad = l ? l->mesh_.get() : nullptr;
-
-    for (const auto& child : source.children) {
-
-        if (child == quad) continue;
-        this->add(child->clone());
+        mesh_->Object3D::copy(*l->mesh_, false);
+        mesh_->setMaterial(l->mesh_->material()->clone());
     }
+}
+
+bool RectAreaLight::isOwnPart(const Object3D& child) const {
+
+    return &child == mesh_.get();
 }
 
 std::shared_ptr<RectAreaLight> RectAreaLight::create(const Color& color, std::optional<float> intensity, float width, float height) {
