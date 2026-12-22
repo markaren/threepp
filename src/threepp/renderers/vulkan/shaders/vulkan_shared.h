@@ -212,8 +212,8 @@
 #define kGeomFlagIndexed       0x80u// the selected level has an index buffer (indexAddress);
                                     // else its vertices are a triangle soup
 #define kGeomFlagVertexColor   0x100u// the material asked for vertex colours and the geometry
-                                    // has them (host-side only: the raster's DrawInfo carries
-                                    // the address; no ray hit applies vertex colour)
+                                    // has them: the raster's DrawInfo and the ray hits
+                                    // (fetchVertexColor) multiply the albedo by them
 #define kGeomFlagMaterialShift 9u   // bits 9..31: the entry's record in the material table,
 #define kGeomFlagMaterialMask  0xFFFFFE00u// mats[flags >> kGeomFlagMaterialShift], one record
                                     // per material (23 bits)

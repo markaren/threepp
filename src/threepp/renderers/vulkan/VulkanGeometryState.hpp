@@ -902,8 +902,9 @@ namespace threepp::vulkan::impl {
         // material asked for vertexColors and the geometry has a "color"
         // attribute), else 0: unorm8x4 per vertex under kGeomFlagPackedColor,
         // tight float xyz otherwise. Read at a ray hit by the path tracer
-        // (path_trace.comp), which shades the hit's albedo the way gbuffer.frag
-        // shades the raster's. Last, after `flags`, so the word offsets the
+        // (path_trace_surface.glsl) and the deferred shade and probes
+        // (hit_fetch.glsl), which multiply the hit's albedo by it the way
+        // gbuffer.frag does the raster's. Last, after `flags`, so the word offsets the
         // shaders index by (kGeomDescColorWord, kGeomDescFlagsWord) do not
         // depend on it.
         VkDeviceAddress colorAddress;

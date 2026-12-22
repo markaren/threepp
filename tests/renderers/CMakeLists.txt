@@ -446,6 +446,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # hills are, and boulders with no top make no holes in one.
     add_vulkan_test(VulkanShoreGround_test)
 
+    # A mesh coloured by its vertices looks as one coloured by its material does: in a
+    # mirror, behind and inside glass, in the sea, and in the light it throws back.
+    add_vulkan_test(VulkanHitVertexColor_test)
+
     # Camera-model geometry: film gauge / focal length round-trip and the
     # reported cameraIntrinsics() checked against the renderer's own
     # projection. Numeric (not pixel) claims, so unlike the goldens this is

@@ -393,7 +393,7 @@ vec3 probeRayRadiance(vec3 origin, vec3 dir, bool doShadows, inout uint seed,
         vec2 hitUv;
         fetchHit(hitId, primId, bary, w2o, hitN, hitUv);
 
-        const vec3 hAlbedo = hitTex(hm.albedoTexIndex, hm.uvTransform, hitUv, hm.albedo);
+        const vec3 hAlbedo = hitTex(hm.albedoTexIndex, hm.uvTransform, hitUv, hm.albedo) * fetchVertexColor(hitId, primId, bary);
         if (hm.roughness < 0.0) return rad + tput * hAlbedo;// unlit hit
 
         if (dot(hitN, -dir) < 0.0) {

@@ -2034,7 +2034,7 @@ void traceGlassInterior(vec3 origin, vec3 dir, float maxLod, bool doShadows, ino
             if (a > 0.01) {
                 vec3 n = hitN;
                 if (dot(n, -dir) < 0.0) n = -n;
-                const vec3 alb     = hitTex(hm.albedoTexIndex, hm.uvTransform, uv, hm.albedo);
+                const vec3 alb     = hitTex(hm.albedoTexIndex, hm.uvTransform, uv, hm.albedo) * fetchVertexColor(hitId, primId, bary);
                 const vec3 diffInd = sampleEnvDiffuse(n) + lights.ambient + hemiAmbient(n);
                 gShadingHit = true;// a hit, not this pixel's own surface: its lamps are those of its place (hit_lamps.glsl)
                 over  += overT * a * shadeDiffuseDirect(hitP, n, -dir, alb,

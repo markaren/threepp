@@ -59,6 +59,15 @@ void fetchHit(int instIdx, int primId, vec2 bary, mat4x3 worldToObj,
     }
 }
 
+// The per-vertex colour at a hit (material.vertexColors), linear; (1,1,1) where the mesh or its material has none.
+// It multiplies the albedo, as gbuffer.frag's vColor does.
+vec3 fetchVertexColor(int instIdx, int primId, vec2 bary) {
+    const GeometryDesc g = geoms[instIdx];
+    if ((g.flags & kGeomFlagVertexColor) == 0u || g.colorAddress == 0ul) return vec3(1.0);
+    const uvec3 idx = gfetchTri(g, primId);
+    return (1.0 - bary.x - bary.y) * gfetchColor(g, idx.x) + bary.x * gfetchColor(g, idx.y) + bary.y * gfetchColor(g, idx.z);
+}
+
 // The world-space normal of the hit triangle itself (its winding's side): where a point lies against the surface.
 // The interpolated normal can lean past the facet, and an offset by it can land on the wrong side.
 // e1, e2: two of its edges, in the mesh's space.
