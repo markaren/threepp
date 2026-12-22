@@ -636,7 +636,9 @@ namespace threepp::vegetation {
             levels[static_cast<size_t>(i)].foliageMaterial = i == 0 ? leaf : leafFarther;
         }
 
-        const float height = std::max(levels[0].foliage->boundingBox->max().y, 1.f);
+        // A tree without leaves is as high as its wood.
+        const auto& top = levels[0].foliage->boundingBox ? levels[0].foliage->boundingBox : levels[0].trunk->boundingBox;
+        const float height = top ? std::max(top->max().y, 1.f) : 1.f;
         levels[1].distance = height * options.reducedFrom;
         levels[2].distance = height * options.impostorFrom;
         levels[3].distance = height * options.farFrom;
@@ -733,6 +735,8 @@ namespace threepp::vegetation {
                                                      std::pair{level.foliage, level.foliageMaterial}}) {
                 if (!geometry || !material) continue;
                 auto mesh = InstancedMesh::create(geometry, material, places.size());
+                mesh->castShadow = true;
+                mesh->receiveShadow = true;
                 Vector3 p;
                 for (size_t i = 0; i < places.size(); ++i) {
                     Matrix4 local = places[i];

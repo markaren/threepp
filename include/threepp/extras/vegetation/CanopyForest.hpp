@@ -491,6 +491,44 @@ namespace threepp::vegetation {
             return g->boundingBox ? g->boundingBox->max().y : 0.f;
         }
 
+        // The mean colour of a map, linear: of all its texels, or by their alpha
+        // where the clear ones are cut away. White without a map.
+        inline Color meanOfMap(const std::shared_ptr<Texture>& texture, bool cutOut) {
+            const TexelReader map(texture);
+            if (!map.data) return {1.f, 1.f, 1.f};
+            std::array<double, 3> sum{};
+            double cover = 0.;
+            const size_t texels = static_cast<size_t>(map.width) * static_cast<size_t>(map.height);
+            for (size_t i = 0; i < texels; ++i) {
+                const unsigned char* p = map.data + i * static_cast<size_t>(map.channels);
+                const double share = cutOut && map.channels > 3 ? p[3] / 255. : 1.;
+                for (size_t k = 0; k < 3; ++k) sum[k] += share * map.linear[p[k]];
+                cover += share;
+            }
+            if (cover <= 0.) return {1.f, 1.f, 1.f};
+            return {static_cast<float>(sum[0] / cover), static_cast<float>(sum[1] / cover), static_cast<float>(sum[2] / cover)};
+        }
+
+        // The mean colour of a tree's foliage as it is drawn, linear: the
+        // material's, times its map's, times the mean of the vertices' where the
+        // material shows them.
+        inline Color foliageColour(const TreeVariant& v) {
+            Color colour = v.leafMat->color;
+            colour.multiply(meanOfMap(v.leafMat->map, true));
+            if (v.leafMat->vertexColors && v.leafGeo && v.leafGeo->hasAttribute("color")) {
+                const auto& c = v.leafGeo->getAttribute<float>("color")->array();
+                std::array<double, 3> sum{};
+                for (size_t i = 0; i + 2 < c.size(); i += 3)
+                    for (size_t k = 0; k < 3; ++k) sum[k] += c[i + k];
+                if (const double n = static_cast<double>(c.size() / 3); n > 0.) {
+                    colour.r *= static_cast<float>(sum[0] / n);
+                    colour.g *= static_cast<float>(sum[1] / n);
+                    colour.b *= static_cast<float>(sum[2] / n);
+                }
+            }
+            return colour;
+        }
+
     }// namespace detail
 
     // One prototype. The near one is the species' reduced tree: it is drawn out to
@@ -718,6 +756,10 @@ namespace threepp::vegetation {
                     }
                     trunks->instanceMatrix()->needsUpdate();
                     leaves->instanceMatrix()->needsUpdate();
+                    for (const auto& mesh : {trunks, leaves}) {
+                        mesh->castShadow = true;
+                        mesh->receiveShadow = true;
+                    }
                     parent.add(trunks);
                     parent.add(leaves);
                     st.meshes += 2;
@@ -772,15 +814,16 @@ namespace threepp::vegetation {
         // 2 km shot with 9 m).
         float skirtDepth = 7.f;
         float uvPeriod = 4.5f;// world metres per leaf-atlas tile
-        // Species rule — must be the ForestOptions rule, or L2 recolours the
-        // forest at the handoff.
+        // Species rule (pickTreeSpecies). buildCanopyForestLod puts its own here,
+        // or L2 would recolour the forest at the handoff.
         float scrubMaxHeight = 6.f, birchMaxHeight = 14.f, birchMaxElevation = 350.f;
+        float spruceMinElevation = 0.f, spruceMinStandHeight = 0.f;
         // Vertex AO: a vertex this far below its 3×3 neighbourhood maximum is
         // fully buried. Canopy gaps are where a forest gets its value structure.
         float aoDepth = 6.f, aoStrength = 0.45f;
         // The leaf atlas is used as a GRAIN map (neutral, near-white), so the
-        // species colour can live in the vertex colour. Its mean is well below 1,
-        // hence the gain.
+        // species colour can live in the vertex colour, which buildCanopyForestLod
+        // brightens by as much as the map's mean darkens it. This gain is on top.
         float texGain = 0.85f;
     };
 
@@ -806,8 +849,9 @@ namespace threepp::vegetation {
         if (nx < 2 || nz < 2) return nullptr;
 
         const float cosMax = std::cos(o.maxSlopeDeg * math::DEG2RAD);
+        const float cell = canopy.worldSize() / static_cast<float>(std::max(canopy.dim() - 1, 1));
         const size_t nn = static_cast<size_t>(nx) * static_cast<size_t>(nz);
-        std::vector<float> hCan(nn, 0.f), hGnd(nn, 0.f);
+        std::vector<float> hCan(nn, 0.f), hGnd(nn, 0.f), hStand(nn, 0.f);
         std::vector<unsigned char> ok(nn, 0u);
 
         for (int j = 0; j < nz; ++j)
@@ -818,11 +862,25 @@ namespace threepp::vegetation {
                 // and the crowns ARE its local maxima, so averaging (or picking
                 // one texel in nine) throws away exactly the bumps that make the
                 // surface read as canopy rather than as a tarpaulin.
-                float hc = 0.f;
+                float hc = 0.f, topX = x, topZ = z;
                 for (int dz = -1; dz <= 1; ++dz)
-                    for (int dx = -1; dx <= 1; ++dx)
-                        hc = std::max(hc, canopy.sampleBilinear(x + static_cast<float>(dx) * s / 3.f,
-                                                                z + static_cast<float>(dz) * s / 3.f));
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const float px = x + static_cast<float>(dx) * s / 3.f, pz = z + static_cast<float>(dz) * s / 3.f;
+                        const float h = canopy.sampleBilinear(px, pz);
+                        if (h <= hc) continue;
+                        hc = h;
+                        topX = px;
+                        topZ = pz;
+                    }
+                // How tall the stand around that crown is, as detectTreeSites
+                // measures it: the mean of the 8 CHM cells about it.
+                if (o.spruceMinStandHeight > 0.f) {
+                    float sum = 0.f;
+                    for (int dz = -1; dz <= 1; ++dz)
+                        for (int dx = -1; dx <= 1; ++dx)
+                            if (dx || dz) sum += canopy.sampleBilinear(topX + static_cast<float>(dx) * cell, topZ + static_cast<float>(dz) * cell);
+                    hStand[static_cast<size_t>(j) * nx + i] = sum / 8.f;
+                }
                 const float g = heightFn ? heightFn(x, z) : dem.sampleBilinear(x, z);
                 hCan[static_cast<size_t>(j) * nx + i] = hc;
                 hGnd[static_cast<size_t>(j) * nx + i] = g;
@@ -838,6 +896,10 @@ namespace threepp::vegetation {
         std::vector<int> vidx(nn, -1);// node → emitted vertex, -1 = not emitted
 
         const auto topY = [&](size_t k) { return hGnd[k] + hCan[k] * o.topFraction; };
+        const auto colourAt = [&](size_t k) -> const Color& {
+            return speciesColor[static_cast<size_t>(pickTreeSpecies(hCan[k], hGnd[k], hStand[k], o.scrubMaxHeight, o.birchMaxHeight,
+                                                                    o.birchMaxElevation, o.spruceMinElevation, o.spruceMinStandHeight))];
+        };
         const auto emitTop = [&](int i, int j) {
             const size_t k = static_cast<size_t>(j) * nx + i;
             if (vidx[k] >= 0) return vidx[k];
@@ -854,13 +916,7 @@ namespace threepp::vegetation {
                     localMax = std::max(localMax, hCan[static_cast<size_t>(jj) * nx + ii]);
                 }
             const float ao = 1.f - o.aoStrength * std::clamp((localMax - hCan[k]) / o.aoDepth, 0.f, 1.f);
-            int sp;
-            if (hCan[k] < o.scrubMaxHeight) sp = 0;
-            else if (hCan[k] < o.birchMaxHeight && hGnd[k] < o.birchMaxElevation)
-                sp = 1;
-            else
-                sp = 2;
-            const Color& c = speciesColor[static_cast<size_t>(sp)];
+            const Color& c = colourAt(k);
             positions.push_back(x - origin.x);
             positions.push_back(y - origin.y);
             positions.push_back(z - origin.z);
@@ -942,14 +998,7 @@ namespace threepp::vegetation {
             const float pz[4] = {za, zb, zb, za};
             // Colour from the taller end, dimmed: a canopy wall is shaded by the
             // crowns above it, and the darker band is what reads as depth.
-            const size_t kc = hCan[ka] >= hCan[kb] ? ka : kb;
-            int sp;
-            if (hCan[kc] < o.scrubMaxHeight) sp = 0;
-            else if (hCan[kc] < o.birchMaxHeight && hGnd[kc] < o.birchMaxElevation)
-                sp = 1;
-            else
-                sp = 2;
-            const Color& c = speciesColor[static_cast<size_t>(sp)];
+            const Color& c = colourAt(hCan[ka] >= hCan[kb] ? ka : kb);
             for (int v = 0; v < 4; ++v) {
                 const float dim = (v < 2) ? 1.f : 1.f - o.aoStrength;
                 positions.push_back(px[v] - origin.x);
@@ -1190,6 +1239,26 @@ namespace threepp::vegetation {
         };
         if (!species[2].far.empty()) st.l1ProtoTris = triCount(species[2].far.front());
 
+        // The canopy surface goes by the trees' own species rule, in the colours
+        // of the far trees it takes over from. Its map is only a grain and takes
+        // no light away: the map's mean, dark gaps and all, is divided out.
+        CanopyMeshOptions surface = o.mesh;
+        surface.scrubMaxHeight = o.scrubMaxHeight;
+        surface.birchMaxHeight = o.birchMaxHeight;
+        surface.birchMaxElevation = o.birchMaxElevation;
+        surface.spruceMinElevation = o.spruceMinElevation;
+        surface.spruceMinStandHeight = o.spruceMinStandHeight;
+        std::array<Color, 3> surfaceColour;
+        surfaceColour.fill(Color(0.2f, 0.35f, 0.12f));
+        if (o.buildCanopyMesh && canopyMat) {
+            const Color grain = detail::meanOfMap(canopyMat->map, canopyMat->alphaTest > 0.f);
+            for (size_t s = 0; s < 3; ++s) {
+                if (species[s].far.empty()) continue;
+                const Color leaves = detail::foliageColour(species[s].far.front());
+                surfaceColour[s] = Color(leaves.r / std::max(grain.r, 0.01f), leaves.g / std::max(grain.g, 0.01f), leaves.b / std::max(grain.b, 0.01f));
+            }
+        }
+
         for (auto& [k, cell] : cells) {
             const Vector3 origin(cell.sum.x / static_cast<float>(cell.n),
                                  cell.sum.y / static_cast<float>(cell.n),
@@ -1296,17 +1365,12 @@ namespace threepp::vegetation {
                 lod->addLevel(g2, o.l1Distance, kLodHysteresis);
             }
             if (o.buildCanopyMesh && canopyMat) {
-                std::array<Color, 3> sc{};
-                for (int s = 0; s < 3; ++s)
-                    sc[static_cast<size_t>(s)] = species[s].far.empty()
-                                                         ? Color(0.2f, 0.35f, 0.12f)
-                                                         : species[s].far.front().leafMat->color;
-                auto geo = buildCanopySurface(canopy, dem, heightFn, sc,
+                auto geo = buildCanopySurface(canopy, dem, heightFn, surfaceColour,
                                               static_cast<float>(cell.cx) * cell.cs,
                                               static_cast<float>(cell.cz) * cell.cs,
                                               static_cast<float>(cell.cx + 1) * cell.cs,
                                               static_cast<float>(cell.cz + 1) * cell.cs,
-                                              origin, o.mesh);
+                                              origin, surface);
                 if (geo) {
                     if (auto* ix = geo->getIndex()) st.canopyTris += static_cast<int>(ix->count()) / 3;
                     auto m = Mesh::create(geo, canopyMat);

@@ -130,7 +130,8 @@ namespace {
             return level == 0 ? close : level == 1 ? near : level == 2 ? middle : far;
         }
 
-        // The draws of one part of a plant. Every level draws the same, whatever it leaves out, so all grow one plant.
+        // The draws of one part of a plant. Every level draws the same, whatever it leaves out, so all grow one plant: skip a
+        // piece after its draws and not before them, or what is drawn next lands elsewhere in that level.
         math::Rng stream() { return rng_.fork(streams_++); }
 
         // Whether a level that keeps `share` of a row of pieces keeps the i-th: evenly along the row. Not in step with
@@ -926,10 +927,11 @@ namespace {
                         const Vector3 face = turned(unit(d - way * d.dot(way)), way, limp);
                         leaf(foot, way, face, {size * std::sqrt(g), 0.60f * size * g, 0.27f, 0.78f, 0.24f, droop, shade(low, lit), shade(high, lit), shade(rib, lit), level == 0}, by(13, 4, 1, 1));
                     }
-                    if (level < 2 && f > 0.42f && f < 0.93f) {
+                    if (f > 0.42f && f < 0.93f) {
                         // Two thin tassels hang from each leaf's joint.
                         for (int q = 0; q < 2; ++q) {
                             const float w = r.nextFloat(-0.7f, 0.7f), hang = r.nextFloat(0.022f, 0.042f);
+                            if (level > 1) continue;
                             const Vector3 to = unit(turned(round, d, w) * 0.8f - kUp * 0.55f);
                             const int beads = by(9, 1, 0, 0);
                             if (level == 1) spindle(at, at + to * hang, 0.0022f, tassel, tassel, 3);
@@ -968,23 +970,17 @@ namespace {
             constexpr int rays = 11, flowers = 9;
             const float rayShare = by(1.f, 1.f, 0.6f, 1.f);
             const Vector3 u = beside(up), v = cross(up, u);
-            if (level == 3) {
-                round(at + up * (0.72f * size), up, 0.72f * size, 4, shade(white, 0.92f), shade(white, 0.86f));
-                return;
-            }
+            if (level == 3) round(at + up * (0.72f * size), up, 0.72f * size, 4, shade(white, 0.92f), shade(white, 0.86f));
             for (int i = 0; i < rays; ++i) {
                 const float out = std::sqrt((static_cast<float>(i) + 0.4f) / static_cast<float>(rays)), w = static_cast<float>(i) * kGolden + r.nextFloat(-0.2f, 0.2f), bump = r.nextFloat(-0.05f, 0.05f), spin = r.nextFloat(0.f, 2.f * kPi);
                 const Vector3 rim = u * std::cos(w) + v * std::sin(w), head = at + rim * (0.80f * size * out) + up * (size * (0.80f - 0.16f * out * out + bump)), face = unit(up + rim * (0.42f * out));
                 if (level == 0) stem(bend(at, unit(head - at), unit(head - at), (head - at).length(), 1), 0.0006f, 0.0005f, stalk, stalk, 3, 1);
-                if (level == 2) {
-                    if (kept(i, rayShare)) round(head, face, 0.205f * size * grown(rayShare), 4, white, shade(white, 0.88f));
-                    continue;
-                }
+                if (level == 2 && kept(i, rayShare)) round(head, face, 0.205f * size * grown(rayShare), 4, white, shade(white, 0.88f));
                 const Vector3 a = beside(face), b = cross(face, a);
                 const float share = by(1.f, 0.45f, 1.f, 1.f), g = grown(share);
                 for (int k = 0; k < flowers; ++k) {
                     const float o = std::sqrt((static_cast<float>(k) + 0.3f) / static_cast<float>(flowers)), q = static_cast<float>(k) * kGolden + spin, large = r.nextFloat(0.85f, 1.15f) * mix(0.85f, 1.15f, o);
-                    if (!kept(k, share)) continue;
+                    if (level > 1 || !kept(k, share)) continue;
                     const Vector3 e = a * std::cos(q) + b * std::sin(q), c = head + e * (0.165f * size * o) - face * (0.03f * size * o * o), n = unit(face + e * (0.35f * o));
                     const float petal = 0.050f * size * large * g;
                     if (level == 1) {
@@ -1169,13 +1165,16 @@ namespace {
                 if (level < 2) stem(stalklet, 0.0005f, 0.0004f, stalk, stalk, 3, by(3, 1, 1, 1));
                 if (level == 2) {
                     spindle(at - down * 0.004f, at + down * (0.92f * size), 0.0098f, inner, white, 4, 0.55f);
-                    continue;
+                } else {
+                    spindle(at, at + down * 0.009f, 0.0026f, scale, scale, by(6, 3, 3, 3), 0.35f);
+                    spindle(at + down * 0.002f, at + down * (0.72f * size), by(0.0058f, 0.0072f, 0.f, 0.f), inner, white, by(7, 4, 3, 3), 0.55f);
                 }
-                spindle(at, at + down * 0.009f, 0.0026f, scale, scale, by(6, 3, 3, 3), 0.35f);
-                spindle(at + down * 0.002f, at + down * (0.72f * size), by(0.0058f, 0.0072f, 0.f, 0.f), inner, white, by(7, 4, 3, 3), 0.55f);
-                const int hairs = by(210, 26, 0, 0);
-                for (int k = 0; k < hairs; ++k) {
-                    const float f = (static_cast<float>(k) + 0.5f) / static_cast<float>(hairs), out = std::sqrt(f), w = static_cast<float>(k) * kGolden, long_ = size * r.nextFloat(0.72f, 1.12f) * mix(1.05f, 0.72f, f), stray = r.nextFloat(-0.25f, 0.25f);
+                constexpr int most = 210;
+                const int hairs = by(most, 26, 0, 0);
+                for (int k = 0; k < most; ++k) {
+                    const float reach = r.nextFloat(0.72f, 1.12f), stray = r.nextFloat(-0.25f, 0.25f);
+                    if (k >= hairs) continue;
+                    const float f = (static_cast<float>(k) + 0.5f) / static_cast<float>(hairs), out = std::sqrt(f), w = static_cast<float>(k) * kGolden, long_ = size * reach * mix(1.05f, 0.72f, f);
                     const Vector3 rim = around(down, w), way = unit(down + rim * (0.78f * out + stray * 0.4f));
                     needle(at + down * 0.003f, at + unit(way + rim * stray * 0.3f) * long_, unit(rim + kUp * 0.4f), by(0.0011f, 0.0042f, 0.f, 0.f), inner, white);
                 }

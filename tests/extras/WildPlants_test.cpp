@@ -168,3 +168,45 @@ TEST_CASE("a wild plant's levels change farther and farther off") {
         CHECK(d[2] > 1.5f * d[1]);
     }
 }
+
+TEST_CASE("what a level leaves out moves nothing else of the plant") {
+
+    // How far off, at most, a point of `a` is from the nearest of `b` (m).
+    const auto astray = [](const std::vector<Vector3>& a, const std::vector<Vector3>& b) {
+        float most = 0.f;
+        for (const auto& p : a) {
+            float nearest = 1e9f;
+            for (const auto& q : b) nearest = std::min(nearest, p.distanceToSquared(q));
+            most = std::max(most, nearest);
+        }
+        return std::sqrt(most);
+    };
+    const auto points = [](const BufferGeometry& g, bool white) {
+        const auto& position = g.getAttribute<float>("position")->array();
+        const auto& color = g.getAttribute<float>("color")->array();
+        std::vector<Vector3> found;
+        for (unsigned int i = 0; i < position.size() / 3; ++i) {
+            if (!white || (color[3 * i] > 0.45f && color[3 * i + 1] > 0.45f && color[3 * i + 2] > 0.35f)) found.push_back(at(position, i));
+        }
+        return found;
+    };
+
+    // The plants whose near levels draw parts, flowers and hairs and tassels, that a far one leaves out before it goes on.
+    struct Switch {
+        WildPlant plant;
+        int to;
+        bool white;// only the flowers
+        float within;
+    };
+    for (const auto& s : {Switch{WildPlant::CowParsley, 2, true, 0.04f}, Switch{WildPlant::CowParsley, 3, true, 0.05f},
+                          Switch{WildPlant::CottonGrass, 1, true, 0.014f}, Switch{WildPlant::Nettle, 2, false, 0.035f}}) {
+        for (int seed = 1; seed <= 4; ++seed) {
+            const auto before = points(*makeWildPlant(s.plant, seed, s.to - 1), s.white), after = points(*makeWildPlant(s.plant, seed, s.to), s.white);
+            INFO(name(s.plant, s.to) << ", seed " << seed);
+            REQUIRE(!before.empty());
+            REQUIRE(!after.empty());
+            CHECK(astray(after, before) < s.within);
+            if (s.white) CHECK(astray(before, after) < s.within);
+        }
+    }
+}

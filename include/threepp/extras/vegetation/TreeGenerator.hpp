@@ -3063,7 +3063,8 @@ namespace threepp::vegetation {
                         std::vector<float>& colors, std::vector<unsigned int>& indices) const {
             constexpr float kTau = 6.28318530718f;
             const float R0 = tp.trunkRadius;
-            auto h = [&](int a, int b) { return hashf(static_cast<int>(seed_ % 100003u) * 7 + a, b, 97); };
+            const unsigned int seed = tp.seed ? tp.seed : 1u;
+            auto h = [&](int a, int b) { return hashf(static_cast<int>(seed % 100003u) * 7 + a, b, 97); };
             auto wrap = [](float a) { return std::remainder(a, 6.28318530718f); };
 
             struct Ridge {

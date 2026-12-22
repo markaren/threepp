@@ -474,3 +474,46 @@ TEST_CASE("the editor saves every tree parameter", "[vegetation][editor]") {
         REQUIRE(back->params == config.params);
     }
 }
+
+TEST_CASE("the trees of a stand cast and receive shadows", "[vegetation]") {
+    const auto box = BoxGeometry::create(1.f, 1.f, 1.f);
+    const auto material = MeshStandardMaterial::create();
+    const std::vector<TreeLevel> levels{{box, box, material, material, 0.f}, {box, box, material, material, 15.f}};
+    int meshes = 0;
+    makeStand(levels, {Matrix4(), Matrix4().makeTranslation(50.f, 0.f, 0.f)})->traverseType<InstancedMesh>([&](InstancedMesh& mesh) {
+        ++meshes;
+        CHECK(mesh.castShadow);
+        CHECK(mesh.receiveShadow);
+    });
+    REQUIRE(meshes == 8);// trunk and foliage, two levels, two cells
+}
+
+TEST_CASE("a tree without leaves changes level by the height of its wood", "[vegetation]") {
+    const TreeLodOptions options;
+    for (const int preset : {0, 2}) {// an oak's far levels are pictures, a birch's are meshes
+        CAPTURE(preset);
+        auto p = species(preset);
+        p.leafDensity = 0.f;
+        const auto levels = buildTreeLevels(p, makeTreeSkin(p), options);
+        REQUIRE(levels.size() == 4);
+        REQUIRE(levels[0].foliage->getIndex() == nullptr);
+        const float height = levels[0].trunk->boundingBox->max().y;
+        REQUIRE(height > 5.f);
+        CHECK_THAT(levels[2].distance, Catch::Matchers::WithinRel(height * options.impostorFrom * (preset == 2 ? 0.73f : 1.f), 1e-4f));
+        CHECK(levels[1].distance > 0.f);
+        CHECK(levels[2].distance > levels[1].distance);
+        CHECK(levels[3].distance > levels[2].distance);
+    }
+}
+
+TEST_CASE("a tree's roots go by the seed of its parameters", "[vegetation]") {
+    const auto trunk = [](unsigned int generatorSeed, const TreeParams& p) {
+        TreeGenerator g(generatorSeed);
+        g.buildSkeleton(p);
+        return g.makeTrunkGeometry(p)->getAttribute<float>("position")->array();
+    };
+    const auto oak = species(0, 7u);
+    REQUIRE(oak.surfaceRoots > 0);
+    CHECK(trunk(7u, oak) == trunk(1337u, oak));
+    CHECK(trunk(7u, oak) != trunk(7u, species(0, 8u)));
+}
