@@ -2439,7 +2439,7 @@ namespace threepp_py {
                             std::vector<uint8_t> bytes;
                             if (!r.native().readProbeShDebug(bytes)) return py::none();
                             const py::ssize_t n = static_cast<py::ssize_t>(dims[0]) * dims[1] * dims[2];
-                            py::array_t<float> sh({n, py::ssize_t(4), py::ssize_t(4)});
+                            py::array_t<float> sh({n, py::ssize_t(VulkanRenderer::kProbeShVecs), py::ssize_t(4)});
                             std::memcpy(sh.mutable_data(), bytes.data(),
                                         (std::min)(bytes.size(), static_cast<size_t>(sh.nbytes())));
                             py::dict d;
@@ -2450,11 +2450,12 @@ namespace threepp_py {
                             return d;
                         },
                         "The probe-GI grid as a dict: 'origin' (the first probe's world position), "
-                        "'spacing', 'dims' (x, y, z), and 'sh', float32 (N, 4, 4): per probe the "
+                        "'spacing', 'dims' (x, y, z), and 'sh', float32 (N, 5, 4): per probe the "
                         "SH-L1 irradiance rows L00, L1x, L1y, L1z (rgb) with validity, update count "
-                        "and two statistics in column 3. Probe (i, j, k) is row i + dims[0]*(j + "
-                        "dims[1]*k), at origin + (i, j, k)*spacing. None before the grid is fitted. "
-                        "Full device sync.")
+                        "and two statistics in column 3, then the sky openness (SH-L1 of 1 where a "
+                        "ray reached the sky, 0 where it met something). Probe (i, j, k) is row i + "
+                        "dims[0]*(j + dims[1]*k), at origin + (i, j, k)*spacing. None before the grid "
+                        "is fitted. Full device sync.")
                 // HDRI sun extraction: the env map's dominant bright disc is removed
                 // from the glossy/rough PMREM mips (kills the bright "spec blob"
                 // reflections) and re-injected as an analytic directional light with

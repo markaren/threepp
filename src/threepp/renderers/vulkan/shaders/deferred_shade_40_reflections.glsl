@@ -924,7 +924,11 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
         // near-black. Low confidence falls back to the legacy env fill.
         // Probes off keeps the original approximation.
         const vec3 hitEnvFill = sampleEnvDiffuse(hitN);
-        vec3  hitDiffInd = hitEnvFill + lights.ambient + hemiAmbient(hitN);
+        const vec3 hitAmbient = lights.ambient + hemiAmbient(hitN);
+        vec3  hitDiffInd = hitEnvFill + hitAmbient;
+        // The ambient lights are in no probe: with the probes' light they are
+        // added times the sky openness the probes measured there.
+        float ambVis = 1.0;
         // Scale of the rough hit's split-sum env cap-off further down: the sky
         // level the seen-through rule gives the hit, 1 for every other one.
         float hitEnvVis  = 1.0;
@@ -942,7 +946,7 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
         if (probesEnabled()) {
             if (probeHitFill) {
                 float probeConf;
-                probeFill = probeIrradianceConf(hitP, hitN, probeConf) * (1.0 / PI);
+                probeFill = probeIrradianceOpen(hitP, hitN, hitN, probeConf, ambVis) * (1.0 / PI);
                 // SATURATED confidence: interior walls have partially-valid probe
                 // neighbourhoods (some of the 8 sit inside the wall), and a linear
                 // blend re-admitted (1−conf) of the full-sky fill — re-brightening
@@ -970,7 +974,7 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
             } else if (gSeenThroughHits) {
                 // Seen through glass or a blend surface: lit as seen beside it.
                 const vec3 LUMW = vec3(0.2126, 0.7152, 0.0722);
-                probeFill = probeIrradianceConf(hitP + hitN * SHADOW_EPS, hitN, conf) * (1.0 / PI);
+                probeFill = probeIrradianceOpen(hitP + hitN * SHADOW_EPS, hitN, hitN, conf, ambVis) * (1.0 / PI);
                 if (b == 0 && paneGathers < kPaneGatherHits) {
                     // The primary shade's rule (Phase B in main()), its numbers:
                     // the probes' estimate stands from conf 0.5, the hit's own
@@ -978,10 +982,12 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
                     ++paneGathers;
                     paneShade = true;
                     gatherW = 1.0 - smoothstep(0.25, 0.5, conf);
-                    // How much sky the hit has, for the scene ambient and the
-                    // env cap-off: the probe/env ratio where the probes
-                    // measured (the envSpecVis construction, 1 where they
-                    // did not), the gather's escaped share where it ran.
+                    // How much of the environment the hit has, for the env
+                    // cap-off: the probe/env ratio where the probes measured
+                    // (the envSpecVis construction, 1 where they did not), the
+                    // gather's escaped share where it ran. Not for the scene
+                    // ambient (ambVis): under a black environment the ratio is
+                    // 0, and all that stood behind glass was black.
                     skyVis = mix(1.0, clamp(dot(probeFill, LUMW) / max(dot(hitEnvFill, LUMW), 1e-5), 0.0, 1.0),
                                  smoothstep(0.0, 0.1, conf));
                     if (gatherW > 0.0) {
@@ -1023,8 +1029,8 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
         if (probesEnabled()) {
             if (probeHitFill) {
                 if (fillRays > 0)
-                    hitDiffInd = mix(hitDiffInd, fillSum * (1.0 / float(fillRays)) + lights.ambient + hemiAmbient(hitN), starvedW);
-                hitDiffInd = mix(hitDiffInd, probeFill, probeTrust);
+                    hitDiffInd = mix(hitDiffInd, fillSum * (1.0 / float(fillRays)) + hitAmbient * ambientShare(fillMiss / float(fillRays)), starvedW);
+                hitDiffInd = mix(hitDiffInd, probeFill + hitAmbient * ambientShare(ambVis), probeTrust);
             } else if (gSeenThroughHits) {
                 if (paneShade) {
                     vec3 fill = probeFill;
@@ -1033,14 +1039,15 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
                         const float open     = fillMiss / float(fillRays);
                         fill   = mix(probeFill, gathered, gatherW);
                         skyVis = mix(skyVis, open, gatherW);
+                        ambVis = mix(ambVis, open, gatherW);
                     }
-                    hitDiffInd = mix(fill, probeFill, conf) + (lights.ambient + hemiAmbient(hitN)) * skyVis;
+                    hitDiffInd = mix(fill, probeFill, conf) + hitAmbient * ambientShare(ambVis);
                     hitEnvVis  = skyVis;
                 } else {
                     // What the hit mirrors, and a blend layer past the ones
                     // that gathered: the reflection callers' fill above, with
                     // no rays (their starved share is the env fill).
-                    hitDiffInd = mix(hitDiffInd, probeFill, smoothstep(0.0, 0.25, conf));
+                    hitDiffInd = mix(hitDiffInd, probeFill + hitAmbient * ambientShare(ambVis), smoothstep(0.0, 0.25, conf));
                     hitEnvVis  = 1.0;
                 }
             }

@@ -707,11 +707,13 @@ namespace threepp {
         // with THREEPP_VK_NO_ALIAS=1.
         std::vector<std::pair<std::string, uint64_t>> debugHashShadeImages();
 
-        // Raw dump of the probe-GI SH-L1 store (kProbeCount × 4 × vec4) for
-        // byte-level divergence forensics: which probe, which SH band, how
-        // large. With `depth`, the Chebyshev depth store too (kProbeCount ×
-        // kDepthTexels × packHalf2x16(mean, mean²)). Audit instrument; full
-        // device sync per call.
+        // Raw dump of the probe-GI SH-L1 store (kProbeCount × kProbeShVecs × vec4:
+        // four of irradiance, one of sky openness) for byte-level divergence
+        // forensics: which probe, which SH band, how large. With `depth`, the
+        // Chebyshev depth store too (kProbeCount × kDepthTexels ×
+        // packHalf2x16(mean, mean²)). Audit instrument; full device sync per
+        // call.
+        static constexpr uint32_t kProbeShVecs = 5;
         bool readProbeShDebug(std::vector<uint8_t>& sh, std::vector<uint8_t>* depth = nullptr);
 
         // ImGui integration handles (Vulkan types erased to void* / uint32_t).
@@ -2530,7 +2532,9 @@ namespace threepp {
         // It ALSO switches the deferred ambient model from cosmetic to
         // MEASURED: scene ambient is gated by the gather's real sky visibility,
         // the rough split-sum env specular gets probe-derived specular
-        // occlusion, and reflected hits take probe irradiance instead of the
+        // occlusion, and hits seen in mirrors and through glass take probe
+        // irradiance, plus the ambient and hemisphere lights times the sky
+        // openness the probes measured there, instead of the ungated
         // env+ambient fill. Enclosed interiors therefore stop being "lit with
         // no light" — they go properly dark and receive only what bounces in
         // through actual openings (e.g. the Sponza ground-floor corridors);

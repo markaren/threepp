@@ -34,8 +34,8 @@ namespace threepp::vulkan {
         };
         static_assert(sizeof(GridUboData) == 48 + 4 * 16 * ProbeGI::kCascadesMax + 8, "ProbeGridUbo layout drift");
 
-        // SH store per probe: 4 vec4 of SH-L1.
-        constexpr VkDeviceSize kShStride = 4 * 16;
+        // SH store bytes per probe.
+        constexpr VkDeviceSize kShStride = ProbeGI::kShVecs * 16;
 
         // Near-cubic probe counts per axis for a scene-fit AABB of extent `ext`:
         // start every axis at its floor `minDims` and keep adding a probe to the
@@ -101,7 +101,7 @@ namespace threepp::vulkan {
     void ProbeGI::createStores(uint32_t cascades) {
         storeCascades_ = cascades;
         const VkDeviceSize storeProbes = static_cast<VkDeviceSize>(cascades) * kProbeCount;
-        // SH-L1 store: 4 vec4 per probe. TRANSFER_DST for the zero-fill on
+        // SH-L1 store: kShStride per probe. TRANSFER_DST for the zero-fill on
         // (re)fit; STORAGE for the update pass + deferred_shade's reads.
         // TRANSFER_SRC: the determinism audit hashes this buffer per frame
         // (debugHashShadeImages' probeSh row) — pure capability bit.

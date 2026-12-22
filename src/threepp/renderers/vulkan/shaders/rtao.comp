@@ -88,7 +88,7 @@ const int   AO_RAYS   = 4;
 // inject sky irradiance indoors. ONE ray per frame reaches this far to report
 // true enclosure; what it adds to the near field is accumulated into skyVis
 // exactly like ao.
-const float SKY_TMAX  = 1.0e4;
+const float SKY_TMAX  = kSkyReach;
 
 #include "radical_inverse.glsl"// radicalInverse2, shared with the deferred shade's GI gather
 #include "camera_ray.glsl"     // camRayOrigin, camRayDir: the pixel's own ray

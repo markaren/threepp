@@ -2820,7 +2820,7 @@ namespace threepp {
         // Probe SH store rides along (a buffer, not an image): the row that
         // says whether the probe atlas is the divergence carrier or a victim.
         const VkDeviceSize probeShBytes =
-                impl.probeGI_ ? static_cast<VkDeviceSize>(vulkan::ProbeGI::kProbeCount) * 4 * 16
+                impl.probeGI_ ? static_cast<VkDeviceSize>(vulkan::ProbeGI::kProbeCount) * vulkan::ProbeGI::kShVecs * 16
                               : 0;
         total += probeShBytes;
         // probeDepth = pure ray GEOMETRY (Chebyshev hit distances). probeSh
@@ -2972,6 +2972,8 @@ namespace threepp {
         return out;
     }
 
+    static_assert(VulkanRenderer::kProbeShVecs == vulkan::ProbeGI::kShVecs);
+
     bool VulkanRenderer::readProbeShDebug(std::vector<uint8_t>& sh, std::vector<uint8_t>* depth) {
         auto& impl = *core();
         auto* ctx  = impl.ctx.get();
@@ -2979,7 +2981,7 @@ namespace threepp {
         if (impl.frameSerial_ == 0) return false;
 
         const VkDeviceSize shBytes =
-                static_cast<VkDeviceSize>(vulkan::ProbeGI::kProbeCount) * 4 * 16;
+                static_cast<VkDeviceSize>(vulkan::ProbeGI::kProbeCount) * vulkan::ProbeGI::kShVecs * 16;
         const VkDeviceSize depthBytes =
                 depth ? static_cast<VkDeviceSize>(vulkan::ProbeGI::kProbeCount) *
                                 vulkan::ProbeGI::kDepthTexels * 4

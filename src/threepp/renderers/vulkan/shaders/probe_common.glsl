@@ -5,7 +5,7 @@
 // self-feedback tap that makes the cache multi-bounce). Each must declare,
 // BEFORE including this file, with matching layouts:
 //
-//   probeSh[]  — vec4[] storage buffer, 4 vec4 per probe (SH-L1 irradiance):
+//   probeSh[]  — vec4[] storage buffer, kProbeShVecs vec4 per probe (SH-L1 irradiance):
 //                  [0] = L00.rgb,  .a = validity (0 = probe inside geometry)
 //                  [1] = L1x.rgb,  .a = update count (EMA history length)
 //                  [2] = L1y.rgb,  .a = running squared standard error of the
@@ -13,6 +13,8 @@
 //                        lighting-change test; no consumer reads it)
 //                  [3] = L1z.rgb,  .a = short running mean of the update's
 //                        mean ray luminance (same test; no consumer reads it)
+//                  [4] = sky openness: SH-L1 (L00, L1x, L1y, L1z) of 1 where a
+//                        ray escaped to the sky, 0 where it met something
 //   probeDepth[] — uint[] storage buffer, kProbeDepthTexels per probe: an 8×8
 //                octahedral map of packHalf2x16(mean, mean²) ray-hit distance,
 //                NORMALIZED by probeMaxDistC() (half-safe at any scene scale).
@@ -42,17 +44,32 @@
 //   So probeIrradiance is exactly "the indirect + sky irradiance at P" and
 //   adding  albedo/π · probeIrradiance(P, N)  to a hit's direct shading
 //   composes the full outgoing radiance without counting anything twice.
+//   The ambient and hemisphere lights are not in it, but for what a sea sends
+//   back of them (seaSkyLight; such a ray is not an open one): a consumer adds
+//   them itself, times the sky openness of its lookup (probeSkyOpen).
+
+const uint kProbeShVecs = 5u;// must match ProbeGI::kShVecs
 
 // Irradiance from one probe's SH-L1 in direction n (unit surface normal).
 // Ramamoorthi & Hanrahan cosine convolution: Â0·Y00 = π·0.282095 = 0.886227,
 // Â1·Y1c = (2π/3)·0.488603 = 1.023327. Clamped ≥ 0 (L1 can ring negative).
 vec3 probeShIrradiance(uint pIdx, vec3 n) {
-    const vec3 c0 = probeSh[pIdx * 4u + 0u].rgb;
-    const vec3 cx = probeSh[pIdx * 4u + 1u].rgb;
-    const vec3 cy = probeSh[pIdx * 4u + 2u].rgb;
-    const vec3 cz = probeSh[pIdx * 4u + 3u].rgb;
+    const vec3 c0 = probeSh[pIdx * kProbeShVecs + 0u].rgb;
+    const vec3 cx = probeSh[pIdx * kProbeShVecs + 1u].rgb;
+    const vec3 cy = probeSh[pIdx * kProbeShVecs + 2u].rgb;
+    const vec3 cz = probeSh[pIdx * kProbeShVecs + 3u].rgb;
     return max(c0 * 0.8862269 + (cx * n.x + cy * n.y + cz * n.z) * 1.0233267,
                vec3(0.0));
+}
+
+// The share of the cosine-weighted hemisphere round n that is open sky from one
+// probe: what the ambient and hemisphere lights, which come from everywhere and
+// have no shadow rays, are scaled by at a point the probes light. Measured, not
+// the ratio of the probe's light to the environment's: that one says nothing
+// where the environment is black, and counts light bounced off the walls as sky.
+float probeSkyOpen(uint pIdx, vec3 n) {
+    const vec4 o = probeSh[pIdx * kProbeShVecs + 4u];
+    return clamp((o.x * 0.8862269 + dot(o.yzw, n) * 1.0233267) * (1.0 / 3.14159265), 0.0, 1.0);
 }
 
 // ── Toroidal addressing ──────────────────────────────────────────────────────
@@ -242,8 +259,13 @@ const ProbeSide kProbeNoSide = ProbeSide(vec3(0.0), vec3(0.0), vec3(0.0), 0.0);
 // wall, no probe could see it, conf collapsed and those pixels fell back to
 // the 1-spp gather as dark specks. Callers without a geometric normal pass N
 // (the 3-argument probeIrradianceConf).
-vec3 probeIrradianceCascadeConf(int c, vec3 P, vec3 N, vec3 Ng, ProbeSide side, out float conf, out float edge) {
+//
+// `open` (out) = the same mean of the probes' sky openness (probeSkyOpen); 1
+// where nothing measured it.
+vec3 probeIrradianceCascadeConf(int c, vec3 P, vec3 N, vec3 Ng, ProbeSide side, out float conf, out float edge,
+                                out float open) {
     conf = 0.0;
+    open = 1.0;
     const vec3  sp    = probeGrid.cSpacing[c].xyz;
     vec3 Pb = P + Ng * probeBiasLength(sp);
     if (side.w > 0.0) {// a quarter cell down the clear way, at most half of it
@@ -260,6 +282,7 @@ vec3 probeIrradianceCascadeConf(int c, vec3 P, vec3 N, vec3 Ng, ProbeSide side, 
     const float maxDist = probeMaxDistC(c);
 
     vec3  sum  = vec3(0.0);
+    float oSum = 0.0;
     float wSum = 0.0;
     float wGeo = 0.0;// geometric weight ignoring validity — the conf denominator
     for (int i = 0; i < 8; ++i) {
@@ -283,9 +306,10 @@ vec3 probeIrradianceCascadeConf(int c, vec3 P, vec3 N, vec3 Ng, ProbeSide side, 
         if (ws < 0.2) ws *= ws * ws * (1.0 / (0.2 * 0.2));
         const float wg   = w3.x * w3.y * w3.z * ws;// position × shading weight
         wGeo += wg;
-        const float w    = wg * probeSh[pIdx * 4u + 0u].a;  // × validity
+        const float w    = wg * probeSh[pIdx * kProbeShVecs + 0u].a;  // × validity
         if (w <= 1e-5) continue;
         sum  += w * probeShIrradiance(pIdx, N);
+        oSum += w * probeSkyOpen(pIdx, N);
         wSum += w;
     }
     // conf gates on BOTH guards: a neighbourhood too occluded to return real
@@ -307,7 +331,9 @@ vec3 probeIrradianceCascadeConf(int c, vec3 P, vec3 N, vec3 Ng, ProbeSide side, 
     // wherever a probe outside the shell could see the surface, 0.1 .. 0.3 in a
     // few healthy spots along the rounded edges. The ramp sits between the two.
     conf *= smoothstep(0.03, 0.1, wGeo);
-    return (wSum > 1e-3) ? sum / wSum : vec3(0.0);
+    if (wSum <= 1e-3) return vec3(0.0);
+    open = oSum / wSum;
+    return sum / wSum;
 }
 
 // Indirect irradiance at P, N from the probe field.
@@ -332,14 +358,15 @@ int probeWindowAt(vec3 P) {
     return c;
 }
 
-vec3 probeIrradianceSideConf(vec3 P, vec3 N, vec3 Ng, ProbeSide side, out float conf) {
+vec3 probeIrradianceSideConf(vec3 P, vec3 N, vec3 Ng, ProbeSide side, out float conf, out float open) {
     conf = 0.0;
+    open = 1.0;
     if (PROBE_GRID_OFF) return vec3(0.0);
     float edge;
-    if (probeGrid.cascadeCount <= 1) return probeIrradianceCascadeConf(0, P, N, Ng, side, conf, edge);
+    if (probeGrid.cascadeCount <= 1) return probeIrradianceCascadeConf(0, P, N, Ng, side, conf, edge, open);
     const int c = probeWindowAt(P);
     float confF;
-    const vec3 eF = probeIrradianceCascadeConf(c, P, N, Ng, side, confF, edge);
+    const vec3 eF = probeIrradianceCascadeConf(c, P, N, Ng, side, confF, edge, open);
     if (c + 1 >= probeGrid.cascadeCount) {
         conf = confF * edge;
         return eF;
@@ -352,14 +379,29 @@ vec3 probeIrradianceSideConf(vec3 P, vec3 N, vec3 Ng, ProbeSide side, out float 
         conf = confF;
         return eF;
     }
-    float confP, edgeP;
-    const vec3  eP = probeIrradianceCascadeConf(c + 1, P, N, Ng, side, confP, edgeP);
+    float confP, edgeP, openP;
+    const vec3  eP = probeIrradianceCascadeConf(c + 1, P, N, Ng, side, confP, edgeP, openP);
     conf = mix(confP * edgeP, confF, wF);
+    open = mix(openP, open, wF);
     return mix(eP, eF, wF);
+}
+
+vec3 probeIrradianceSideConf(vec3 P, vec3 N, vec3 Ng, ProbeSide side, out float conf) {
+    float open;
+    return probeIrradianceSideConf(P, N, Ng, side, conf, open);
 }
 
 vec3 probeIrradianceConf(vec3 P, vec3 N, vec3 Ng, out float conf) {
     return probeIrradianceSideConf(P, N, Ng, kProbeNoSide, conf);
+}
+
+// ... and how much of the ambient light reaches P: the sky openness there, 1
+// where the probes measured nothing (as the environment stands in for them there).
+vec3 probeIrradianceOpen(vec3 P, vec3 N, vec3 Ng, out float conf, out float ambientVis) {
+    float      open;
+    const vec3 e = probeIrradianceSideConf(P, N, Ng, kProbeNoSide, conf, open);
+    ambientVis   = mix(1.0, open, smoothstep(0.0, 0.1, conf));
+    return e;
 }
 
 vec3 probeIrradianceConf(vec3 P, vec3 N, out float conf) {

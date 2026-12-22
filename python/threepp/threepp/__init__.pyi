@@ -17464,7 +17464,7 @@ class VulkanRenderer:
         """
     def probe_grid(self) -> typing.Any:
         """
-        The probe-GI grid as a dict: 'origin' (the first probe's world position), 'spacing', 'dims' (x, y, z), and 'sh', float32 (N, 4, 4): per probe the SH-L1 irradiance rows L00, L1x, L1y, L1z (rgb) with validity, update count and two statistics in column 3. Probe (i, j, k) is row i + dims[0]*(j + dims[1]*k), at origin + (i, j, k)*spacing. None before the grid is fitted. Full device sync.
+        The probe-GI grid as a dict: 'origin' (the first probe's world position), 'spacing', 'dims' (x, y, z), and 'sh', float32 (N, 5, 4): per probe the SH-L1 irradiance rows L00, L1x, L1y, L1z (rgb) with validity, update count and two statistics in column 3, then the sky openness (SH-L1 of 1 where a ray reached the sky, 0 where it met something). Probe (i, j, k) is row i + dims[0]*(j + dims[1]*k), at origin + (i, j, k)*spacing. None before the grid is fitted. Full device sync.
         """
     def read_albedo(self, scene: Object3D, camera: Camera) -> numpy.typing.NDArray[numpy.uint8]:
         ...
