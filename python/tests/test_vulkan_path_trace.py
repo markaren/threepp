@@ -2,7 +2,8 @@
 path_trace) and the capture module's path_trace helper.
 
 The capture helper's encoding, a picture of its own extent, and the frame against the
-trace: the sun's glow in thin haze, and a room lit by half-resolution GI (the furnace
+trace: the sun's glow in thin haze, and a room lit by half-resolution GI; and glass: a
+table right under it, and a mesh modelled far from its origin (the furnace
 and the session API are the C++ VulkanPathTrace_test's). Skipped without the Vulkan
 backend or without ray tracing (THREEPP_VULKAN_NO_RT=1).
 """
@@ -240,3 +241,99 @@ def test_half_res_gi_lights_a_room_as_the_trace_does(vk_renderer):
     finally:
         for k, v in was.items():
             setattr(r, k, v)
+
+
+def test_a_table_right_under_glass_is_not_passed(vk_renderer):
+    """A path leaving glass goes on from a few micrometres past it. It went on from 50, so
+    where glass stood nearer the table than that the path began inside the table: black."""
+    r = vk_renderer
+    skip_without_ray_tracing(r)
+    cam = tp.PerspectiveCamera(30, W / H, 0.01, 20)
+    cam.position.set(0.0, 0.35, 0.2)
+    cam.look_at(0.0, 0.0, 0.0)
+
+    def table_under(gap):
+        scene = tp.Scene()
+        env = constant_env(1.0, 1.0, 1.0)
+        scene.environment = env
+        scene.background = env
+        wood = tp.MeshStandardMaterial()
+        wood.color = 0xb08b63
+        wood.roughness = 1.0
+        table = tp.Mesh(tp.BoxGeometry(2.0, 0.04, 2.0), wood)
+        table.position.y = -0.02
+        scene.add(table)
+        water = tp.MeshPhysicalMaterial()
+        water.color = 0xffffff
+        water.roughness = 0.0
+        water.transmission = 1.0
+        water.ior = 1.333
+        water.thickness = 6e-3
+        slab = tp.Mesh(tp.BoxGeometry(0.4, 6e-3, 0.4), water)
+        slab.position.y = gap + 3e-3
+        scene.add(slab)
+        r.path_trace_begin(samples_per_frame=8, max_bounces=16)
+        for _ in range(12):
+            r.render(scene, cam)
+        img = r.path_trace_read()
+        r.path_trace_stop()
+        return float(img[90:150, 110:210].mean())
+
+    clear = table_under(4e-3)
+    assert clear > 0.05, clear
+    seen = table_under(2e-5)
+    # (0.13 of it when passed. Not yet 1.0 but 0.7: the table's own bounce still starts 1 mm up, inside the glass.)
+    assert seen > 0.5 * clear, (seen, clear)
+
+
+def test_glass_modelled_far_from_its_origin_is_the_same_glass(vk_renderer):
+    """The hair a ray goes on past a glass surface has to cover the hit's rounding, which is
+    that of the mesh's own coordinates too. With a step made for the world's alone, glass
+    modelled 500 m from its origin met its own face again: speckle, in a pane, in a ball seen
+    through it, and in the trace of a tinted ball (a medium counted twice dims on outside)."""
+    r = vk_renderer
+    skip_without_ray_tracing(r)
+    sky = tp.float_texture(np.linspace(0.2, 1.0, 32, dtype=np.float32)[:, None, None] * np.ones((32, 64, 3), np.float32))
+    cam = tp.PerspectiveCamera(40, W / H, 0.05, 100)
+    cam.position.set(0.0, 0.8, 2.6)
+    cam.look_at(0.0, 0.5, 0.0)
+
+    def pictures(*offsets):  # of the pane, the ball behind it, the tinted ball
+        scene = tp.Scene()
+        scene.environment = scene.background = sky
+        wood = tp.MeshStandardMaterial()
+        wood.color = 0xb08b63
+        table = tp.Mesh(tp.BoxGeometry(6.0, 0.1, 6.0), wood)
+        table.position.y = -0.05
+        scene.add(table)
+        for i, (geometry, x, z) in enumerate(((tp.BoxGeometry(1.0, 1.1, 0.1), -0.4, 0.6),
+                                              (tp.SphereGeometry(0.5, 64, 32), -0.6, -0.9),
+                                              (tp.SphereGeometry(0.35, 64, 32), 0.5, 0.6))):
+            glass = tp.MeshPhysicalMaterial()
+            glass.color = 0xcfeef5
+            glass.roughness = 0.0
+            glass.transmission = 1.0
+            glass.ior = 1.5
+            glass.thickness = 0.5
+            if i == 2:
+                glass.attenuation_color = 0x3080a0
+                glass.attenuation_distance = 0.5
+            off = offsets[i]
+            geometry.translate(off, 0.37 * off, -0.7 * off)
+            mesh = tp.Mesh(geometry, glass)
+            mesh.position.set(x - off, 0.6 - 0.37 * off, z + 0.7 * off)
+            scene.add(mesh)
+        for _ in range(16):
+            r.render(scene, cam)
+        frame = r.read_pixels()[..., :3].astype(int)
+        r.path_trace_begin(samples_per_frame=8, max_bounces=8)
+        for _ in range(16):
+            r.render(scene, cam)
+        trace = r.path_trace_read_rgb().astype(int)
+        r.path_trace_stop()
+        return frame, trace
+
+    near = pictures(0.0, 0.0, 0.0)
+    for case in ((500.0, 0.0, 0.0), (0.0, 500.0, 0.0), (0.0, 0.0, 500.0)):
+        moved = [(np.abs(a - b).max(2) > 40).mean() for a, b in zip(near, pictures(*case))]
+        assert max(moved) < 2e-4, (case, "frame, trace", moved)

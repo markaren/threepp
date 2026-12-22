@@ -13,6 +13,22 @@
 // the liquid by total internal reflection: water in a glass traced black where it met the glass, and in the deferred
 // shade the water seen through its glass was bent at every face of the overlap and read as crumpled frost.
 
+// How far off a dielectric's surface the leg past it starts, along the triangle's normal: the surface was met at P, t
+// along a ray. What lies right behind it is met only if this is less than the gap between the two (water on a table,
+// a glass on its coaster), and a surface stepped over is seen from its wrong side: the leg began inside the table and
+// drew it black. A ray query's hit is exact to a few float ULPs of the numbers it is made of, so that is what the
+// step is: 5e-7 (4 to 8 ULPs) of the largest of them, never under 5 micrometres. They are P's coordinates, t, and
+// what the triangle was met with in its own space, `reach`: how far off the mesh's origin stands, and the triangle's
+// size (the traversal rounds there, so a glass modelled 200 m from its origin met its own face again).
+float dielectricStep(vec3 P, float t, float reach) {
+    return 5e-7 * max(max(10.0, reach), max(max(max(abs(P.x), abs(P.y)), abs(P.z)), t));
+}
+float dielectricReach(mat4x3 objToWorld, vec3 e1, vec3 e2) {
+    const vec3 T = abs(objToWorld[3]);
+    const mat3 L = mat3(objToWorld);
+    return max(max(max(T.x, T.y), T.z), sqrt(max(dot(L * e1, L * e1), dot(L * e2, L * e2))));
+}
+
 const int kMedia = 4;
 struct Media {
     int   n;

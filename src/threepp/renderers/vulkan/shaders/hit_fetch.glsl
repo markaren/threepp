@@ -61,14 +61,21 @@ void fetchHit(int instIdx, int primId, vec2 bary, mat4x3 worldToObj,
 
 // The world-space normal of the hit triangle itself (its winding's side): where a point lies against the surface.
 // The interpolated normal can lean past the facet, and an offset by it can land on the wrong side.
-vec3 fetchFacetNormal(int instIdx, int primId, mat4x3 worldToObj) {
+// e1, e2: two of its edges, in the mesh's space.
+vec3 fetchFacetNormal(int instIdx, int primId, mat4x3 worldToObj, out vec3 e1, out vec3 e2) {
     const GeometryDesc g   = geoms[instIdx];
     const uvec3        idx = gfetchTri(g, primId);
     PosBuf             P   = PosBuf(g.vertexAddress);
     const vec3 p0 = vec3(P.p[idx.x * 3u], P.p[idx.x * 3u + 1u], P.p[idx.x * 3u + 2u]);
     const vec3 p1 = vec3(P.p[idx.y * 3u], P.p[idx.y * 3u + 1u], P.p[idx.y * 3u + 2u]);
     const vec3 p2 = vec3(P.p[idx.z * 3u], P.p[idx.z * 3u + 1u], P.p[idx.z * 3u + 2u]);
-    return normalize(transpose(mat3(worldToObj)) * cross(p1 - p0, p2 - p0));
+    e1 = p1 - p0;
+    e2 = p2 - p0;
+    return normalize(transpose(mat3(worldToObj)) * cross(e1, e2));
+}
+vec3 fetchFacetNormal(int instIdx, int primId, mat4x3 worldToObj) {
+    vec3 e1, e2;
+    return fetchFacetNormal(instIdx, primId, worldToObj, e1, e2);
 }
 
 // A material texture's colour at a hit, filtered over the ray's footprint

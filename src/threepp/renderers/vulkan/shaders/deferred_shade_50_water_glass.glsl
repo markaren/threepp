@@ -1967,6 +1967,10 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
 // not this glass's way out but the surface of something nested inside it (a
 // liquid in a vessel); the caller hands the ray on before it.
 bool gGlassExitHeadOn = false;
+// The exit interface's own (triangle) normal, turned along the ray: outward. And how far off it the next leg starts
+// (dielectricStep).
+vec3  gGlassExitFacet = vec3(0.0, 1.0, 0.0);
+float gGlassExitStep  = 0.0;
 void traceGlassInterior(vec3 origin, vec3 dir, float maxLod, bool doShadows, inout uint seed,
                         out vec3 hitP, out vec3 hitN, out float dist, out bool miss, out bool blocked,
                         inout vec3 over, inout float overT) {
@@ -2008,6 +2012,11 @@ void traceGlassInterior(vec3 origin, vec3 dir, float maxLod, bool doShadows, ino
                 continue;
             }
             gGlassExitHeadOn = rayQueryGetIntersectionFrontFaceEXT(rq, true);
+            vec3 e1, e2;
+            gGlassExitFacet  = fetchFacetNormal(hitId, primId, w2o, e1, e2);
+            if (dot(gGlassExitFacet, dir) < 0.0) gGlassExitFacet = -gGlassExitFacet;
+            gGlassExitStep   = dielectricStep(hitP, tHit,
+                                              dielectricReach(rayQueryGetIntersectionObjectToWorldEXT(rq, true), e1, e2));
             return;// exit interface (glass back face / nested glass)
         }
 
@@ -2106,7 +2115,7 @@ struct GlassCtx {
     float gr;
     float r0;
     bool  behindInside; // solid glass: the behind trace starts inside it (a surface met inside it, or turned back)
-    bool  behindFine;   // ... from a hair before the surface it is to meet (from t 0)
+    bool  behindFine;   // solid glass: the behind trace starts from t 0 (behindOrig is a hair off a surface)
 };
 // A trace of what is behind a transmissive surface (deferred_shade.comp makes it):
 // from orig along dir, the env miss at missLod, with gTraceAlongView set around it
@@ -2255,6 +2264,7 @@ void shadeGlassBegin(vec3 P, vec3 N, vec3 V, MaterialDesc pm, vec3 albedo, bool 
             vec3 dOut;
             if (exitMiss) {
                 dOut = dIn; inDist = 0.0;// open/odd geometry — straight through
+                behindOrig = exitP + dOut * SHADOW_EPS;
             } else if (blockedInside || gGlassExitHeadOn) {
                 // Opaque content inside the volume: stop the refraction at
                 // it. Back the origin off so the behind-ray re-hits the
@@ -2273,17 +2283,35 @@ void shadeGlassBegin(vec3 P, vec3 N, vec3 V, MaterialDesc pm, vec3 albedo, bool 
                 // on the trace's media), so the liquid's face is met as glass
                 // to liquid.
                 // The trace starts a twentieth of SHADOW_EPS before the
-                // surface (behindOrig adds SHADOW_EPS back), from t 0: backed
-                // off 4 mm for its first leg's 1 mm start, it began outside a
-                // 3.6 mm glass wall seen head-on and entered the glass again.
-                dOut  = dIn;
-                exitP = exitP - dIn * (1.05 * SHADOW_EPS);
+                // surface, from t 0 (traceGlassInterior's own tMin: no surface
+                // it returns is nearer to where its leg began). Backed off
+                // 4 mm for a first leg from 1 mm, it began outside a 3.6 mm
+                // glass wall seen head-on and entered the glass again.
+                dOut       = dIn;
+                behindOrig = exitP - dIn * (0.05 * SHADOW_EPS);
                 gc.behindInside = true;
                 gc.behindFine   = true;
             } else {
+                // Out of the glass or turned back at its face, the trace
+                // starts a hair off that face, from t 0, as traceRadiance's
+                // own leg past a solid's surface does. Started SHADOW_EPS on,
+                // with 1 mm more for its first leg, the ray out of a puddle
+                // whose underside lies under 2 mm over its table began inside
+                // the table and showed the table's underside from within, dark
+                // wherever the probes knew that place was closed.
+                gc.behindFine = true;
+                const vec3 off = gGlassExitFacet * gGlassExitStep;
                 vec3 nb = exitN;
                 if (dot(nb, dIn) < 0.0) nb = -nb;           // orient outward
                 vec3 o = refract(dIn, -nb, ior);            // glass→air
+                // Bent about a smooth normal that leans off its triangle, a
+                // ray near the critical angle can point back into the face it
+                // left: the triangle's own normal decides, as the path
+                // tracer's (dielectricScatter).
+                if (dot(o, o) >= 1e-6 && dot(o, gGlassExitFacet) <= 0.0) {
+                    nb = gGlassExitFacet;
+                    o  = refract(dIn, -nb, ior);
+                }
                 if (dot(o, o) < 1e-6) {
                     // TIR → internal reflect: the ray stays inside this glass,
                     // so the trace starts in it (behindInside). Handed on as
@@ -2291,15 +2319,17 @@ void shadeGlassBegin(vec3 P, vec3 N, vec3 V, MaterialDesc pm, vec3 albedo, bool 
                     // the water's bottom face over it as air to water, and the
                     // base drew in rings.
                     dOut            = reflect(dIn, nb);
+                    if (dot(dOut, gGlassExitFacet) >= 0.0) dOut = reflect(dIn, gGlassExitFacet);
+                    behindOrig      = exitP - off;
                     gc.behindInside = true;
                 } else {
-                    dOut = normalize(o);
+                    dOut       = normalize(o);
+                    behindOrig = exitP + off;
                 }
             }
             // Lit where it stands, as behind a thin pane (gSeenThroughHits);
             // not along the view (the ray is bent), so no cluster-cell lamps.
             behindWanted = true;
-            behindOrig   = exitP + dOut * SHADOW_EPS;
             behindDir    = dOut;
         }
     }

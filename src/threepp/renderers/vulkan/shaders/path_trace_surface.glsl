@@ -21,6 +21,8 @@
 #ifndef PATH_TRACE_SURFACE_GLSL
 #define PATH_TRACE_SURFACE_GLSL
 
+#include "dielectric_media.glsl"// dielectricReach
+
 layout(buffer_reference, scalar) readonly buffer PtColorBuf { float c[]; };
 
 struct PtHit {
@@ -29,6 +31,8 @@ struct PtHit {
     vec3 dpdu;// world tangent along u (not normalised); zero without uvs
     vec2 uv;
     vec3 vcol;// per-vertex colour, (1,1,1) without one
+    vec3  P;    // world, from the triangle's corners: exact however long the ray
+    float reach;// dielectricStep's
 };
 
 PtHit ptFetchHit(int instIdx, int primId, vec2 bary, mat4x3 objToWorld, mat4x3 worldToObj) {
@@ -68,6 +72,9 @@ PtHit ptFetchHit(int instIdx, int primId, vec2 bary, mat4x3 objToWorld, mat4x3 w
         const float det = d1.x * d2.y - d2.x * d1.y;
         if (abs(det) > 1e-20) h.dpdu = lin * ((e1 * d2.y - e2 * d1.y) / det);
     }
+
+    h.P     = objToWorld * vec4(w * p0 + bary.x * p1 + bary.y * p2, 1.0);
+    h.reach = dielectricReach(objToWorld, e1, e2);
 
     h.vcol = vec3(1.0);
     if ((g.flags & kGeomFlagVertexColor) != 0u && g.colorAddress != 0ul) {
