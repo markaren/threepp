@@ -22,7 +22,11 @@
 //   4. A held clock reports no motion.
 //   5. The same with the GPU instance producers on.
 //   6. Sway removed at runtime: the rest picture again, rows and TLAS at rest.
-//   7. No validation errors.
+//   7. No camera is updated by two threads at once, nor the primary's by any
+//      thread but the one that renders. (The two chains of a view's prep both
+//      updated it, so 3 of 15 runs of this test without ray tracing had one
+//      frame drawn or reprojected with a half-inverted view matrix.)
+//   8. No validation errors.
 //
 // With THREEPP_VULKAN_NO_RT=1 the shadows are shadow maps and there is no TLAS.
 //
@@ -44,11 +48,14 @@
 #include "vulkan_test_util.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <thread>
 #include <vector>
 
 using namespace threepp;
@@ -63,6 +70,30 @@ namespace {
 
     using vktest::check;
     using vktest::failures;
+
+    // Counts, while watched, the updates of its world matrices that began
+    // during another one and those made off the thread it was built on. An
+    // update takes 0.2 ms longer then, so that two at once do meet.
+    struct WatchedCamera: PerspectiveCamera {
+        using PerspectiveCamera::PerspectiveCamera;
+        std::atomic<bool> watched{false};
+        std::atomic<int> updates{0}, overlapping{0}, elsewhere{0};
+
+        void updateMatrixWorld(bool force = false) override {
+            if (!watched) return PerspectiveCamera::updateMatrixWorld(force);
+            ++updates;
+            if (std::this_thread::get_id() != home_) ++elsewhere;
+            if (running_.fetch_add(1) > 0) ++overlapping;
+            const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(200);
+            while (std::chrono::steady_clock::now() < until) {}
+            PerspectiveCamera::updateMatrixWorld(force);
+            running_.fetch_sub(1);
+        }
+
+    private:
+        std::thread::id home_ = std::this_thread::get_id();
+        std::atomic<int> running_{0};
+    };
 
     InstanceSway cardSway() {
         InstanceSway s;
@@ -263,10 +294,10 @@ int main() {
     const bool traced = renderer.rayTracingSupported();
     std::printf("  %s\n", traced ? "ray traced shadows" : "no ray query: shadow maps");
 
-    PerspectiveCamera camera(45.f, float(kW) / float(kH), 0.1f, 100.f);
+    WatchedCamera camera(45.f, float(kW) / float(kH), 0.1f, 100.f);
     camera.position.set(0.4f, 1.9f, 4.4f);
     camera.lookAt(0.f, 0.45f, -0.3f);
-    PerspectiveCamera sideCamera(50.f, float(kViewW) / float(kViewH), 0.1f, 100.f);
+    WatchedCamera sideCamera(50.f, float(kViewW) / float(kViewH), 0.1f, 100.f);
     sideCamera.position.set(4.2f, 1.4f, 1.0f);
     sideCamera.lookAt(0.f, 0.4f, -0.2f);
     const std::uint32_t side = renderer.addView(sideCamera, kViewW, kViewH);
@@ -381,7 +412,21 @@ int main() {
         check(m.over8 < 0.001 && v.over8 < 0.001, "removed sway: the rest picture");
     }
 
-    // ── 7. Validation ───────────────────────────────────────────────────────
+    // ── 7. One update of a camera at a time ─────────────────────────────────
+    std::printf("\n7. camera updates\n");
+    {
+        camera.watched = sideCamera.watched = true;
+        shoot(plain, [](int) {}, false);
+        camera.watched = sideCamera.watched = false;
+        std::printf("  primary: %d updates, %d during another, %d on another thread; side: %d updates, %d during another\n",
+                    camera.updates.load(), camera.overlapping.load(), camera.elsewhere.load(),
+                    sideCamera.updates.load(), sideCamera.overlapping.load());
+        check(camera.updates > 0 && sideCamera.updates > 0, "both cameras' updates were watched");
+        check(camera.overlapping == 0 && sideCamera.overlapping == 0, "no camera is updated by two threads at once");
+        check(camera.elsewhere == 0, "the primary's camera is updated on the render thread only");
+    }
+
+    // ── 8. Validation ───────────────────────────────────────────────────────
     if (!vulkan::validationActive()) {
         std::printf("\n[note] no validation layer (THREEPP_VULKAN_VALIDATION=1 asks for it): the zero-error\n"
                     "       check is skipped.\n");

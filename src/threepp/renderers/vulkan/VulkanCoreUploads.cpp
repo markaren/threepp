@@ -1254,9 +1254,11 @@ namespace threepp {
         uploadHostVisible(ctx->allocator(), view().cameraUbos[frame], data, sizeof(data));
     }
 
+    // Reads the camera's world matrices as updateCameraUbo left them this frame
+    // and must not update them: prepareShadowMaps reads the same camera on
+    // another thread, and Camera::updateMatrixWorld rewrites matrixWorldInverse
+    // in place even when nothing moved.
     void VulkanRenderer::Impl::uploadRasterCameraUbo(uint32_t frame, Camera& camera) {
-        camera.updateMatrixWorld(true);
-
         // VP_unjittered = projection * viewMat, viewMat = matrixWorldInverse.
         Matrix4 viewMat, proj;
         std::memcpy(viewMat.elements.data(),
