@@ -35,7 +35,7 @@ class Axes:
         """
     def bars(self, names: typing.Any, heights: typing.Any = None, *, label: str = '', color: typing.Any = None, horizontal: bool = False, stacked: bool = False, from_: typing.Any = None, errors: typing.Any = None, numbers: bool = False, colors: typing.Any = None, width: typing.SupportsFloat | typing.SupportsIndex = 0.72, opacity: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> Series:
         """
-        Bars: bars({'a': 3, 'b': 5}), bars(names, heights) or bars(x, heights). Call it again for a second set beside the first, or stacked=True on top of it. from_ is where each starts, if not at zero: a range, a step of a plan. In polar axes they stand around the middle: a wind rose.
+        Bars: bars({'a': 3, 'b': 5}), bars(names, heights) or bars(x, heights). Call it again for a second set beside the first, or stacked=True on top of it; bars of one name stand together. from_ is where each starts, if not at zero: a range, a step of a plan. In polar axes they stand around the middle: a wind rose.
         """
     def bars3(self, heights: typing.Any, x: typing.Any = None, y: typing.Any = None, *, label: str = '', color: typing.Any = None, map: typing.Any = None, range: typing.Any = None, width: typing.SupportsFloat | typing.SupportsIndex = 0.7, bar: bool = False) -> Field:
         """
@@ -53,7 +53,7 @@ class Axes:
         ...
     def contour(self, z: typing.Any, x: typing.Any = None, y: typing.Any = None, *, label: str = '', map: typing.Any = None, range: typing.Any = None, levels: typing.Any = 10, fill: bool = True, lines: bool = True, numbers: bool = False, color: typing.Any = None, width: typing.SupportsFloat | typing.SupportsIndex = 1.2, bar: bool = True, opacity: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> Field:
         """
-        Lines of equal z[row, column] with the colours between them. levels is about how many, or the levels themselves; numbers writes them on the lines.
+        Lines of equal z[row, column] with the colours between them. levels is about how many, or the levels themselves, with nothing filled past them; numbers writes them on the lines.
         """
     def ellipse(self, x: typing.Any, y: typing.Any, a: typing.Any, b: typing.Any, angle: typing.Any = 0.0, *, label: str = '', color: typing.Any = None, opacity: typing.SupportsFloat | typing.SupportsIndex = 0.22, edge: typing.SupportsFloat | typing.SupportsIndex = 1.5, dash: typing.Any = None) -> Drawing:
         """
@@ -99,7 +99,7 @@ class Axes:
         """
     def image(self, picture: typing.Any, x: typing.Any = None, y: typing.Any = None) -> Picture:
         """
-        A picture as a camera gives it, [row, column, channel] from the top: bytes, or numbers from 0 to 1.
+        A picture as a camera gives it, [row, column, channel] from the top: bytes, numbers from 0 to 1, or a mask.
         """
     def legend(self, where: typing.Any) -> typing_extensions.Self:
         """
@@ -167,7 +167,7 @@ class Axes:
         """
     def stack(self, x: typing.Any, ys: typing.Any, *, labels: typing.Any = None, colors: typing.Any = None, share: bool = False, opacity: typing.SupportsFloat | typing.SupportsIndex = 0.9) -> Stack:
         """
-        Areas on top of each other: {'hydro': y, 'wind': y}, or a list of them and labels.
+        Areas on top of each other, and downwards what is below zero: {'hydro': y, 'wind': y}, or a list of them and labels.
         """
     def stem(self, x: typing.Any, y: typing.Any = None, *, label: str = '', color: typing.Any = None, width: typing.SupportsFloat | typing.SupportsIndex = 2.0, size: typing.SupportsFloat | typing.SupportsIndex = 7.0) -> Series:
         """
