@@ -479,6 +479,8 @@ namespace threepp {
         return sz;
     }
 
+    // Runs beside the cull and uploadRasterCameraUbo of the same view, so the
+    // camera is only read here: updateCameraUbo has updated its world matrices.
     bool VulkanRenderer::Impl::fitShadowMaps(Camera& camera) {
         const uint32_t f  = currentFrame;
         auto&          v  = view();
@@ -501,7 +503,6 @@ namespace threepp {
         // drawn into by nothing (cone and face volumes below).
         Frustum viewFrustum;
         {
-            camera.updateMatrixWorld();
             Matrix4 vp;
             vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
             viewFrustum.setFromProjectionMatrix(vp);
@@ -562,7 +563,6 @@ namespace threepp {
         if (staleTolerant) updateShadowCasterSnap(smp, sz.cascades);
         bool cascadeRedrawn = false;
         if (sz.cascades > 0u) {
-            camera.updateMatrixWorld();
             float camNear = 0.1f, camFar = 1000.f;
             if (auto* pc = camera.as<PerspectiveCamera>()) {
                 camNear = pc->nearPlane;
