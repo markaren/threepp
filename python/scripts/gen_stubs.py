@@ -91,6 +91,8 @@ ENUM_CLASS_LOCATIONS = [
     f"BarkStyle:{MODULE}",
     f"SplatPoseSet:{MODULE}",
     f"LoadKind:{MODULE}",
+    f"FactoryHallSide:{MODULE}",
+    f"FactoryHallOpeningKind:{MODULE}",
     f"TextBox:{MODULE}",
     f"PlotCorner:{MODULE}",
     f"TextPlace:{MODULE}",

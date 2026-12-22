@@ -7,6 +7,7 @@
 #include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/lights/LightShadow.hpp"
 #include "threepp/math/Box3.hpp"
+#include "threepp/math/Matrix4.hpp"
 #include "threepp/math/Sphere.hpp"
 
 #include <algorithm>
@@ -106,6 +107,32 @@ bool ShadowFit::fit(DirectionalLight& light, const Box3& bounds) {
     if (changed) camera->updateProjectionMatrix();
 
     return changed;
+}
+
+bool ShadowFit::covers(DirectionalLight& light, const Box3& bounds) {
+
+    const auto* camera = light.shadow ? dynamic_cast<OrthographicCamera*>(light.shadow->camera.get()) : nullptr;
+    if (!camera || bounds.isEmpty()) return false;
+
+    // The view LightShadow::updateMatrices will give the camera.
+    Vector3 position, target;
+    position.setFromMatrixPosition(*light.matrixWorld);
+    target.setFromMatrixPosition(*light.target().matrixWorld);
+    if (position.distanceToSquared(target) < 1e-12f) return false;
+
+    Matrix4 view;
+    view.lookAt(position, target, camera->up);
+    view.setPosition(position);
+    view.invert();
+
+    const Vector3 &low = bounds.min(), &high = bounds.max();
+    for (int i = 0; i < 8; ++i) {
+        Vector3 corner(i & 1 ? high.x : low.x, i & 2 ? high.y : low.y, i & 4 ? high.z : low.z);
+        corner.applyMatrix4(view);
+        if (corner.x < camera->left || corner.x > camera->right || corner.y < camera->bottom || corner.y > camera->top) return false;
+        if (-corner.z < camera->nearPlane || -corner.z > camera->farPlane) return false;
+    }
+    return true;
 }
 
 Box3 ShadowFit::shadowBounds(Object3D& scene) {

@@ -528,6 +528,20 @@ std::shared_ptr<Group> ObjectFactory::createPalletRack(const Object3D& root) {
     return rack;
 }
 
+std::shared_ptr<Group> ObjectFactory::createFactoryHall(const Object3D& root, FactoryHallConfig::Lights lights) {
+
+    auto hall = Group::create();
+    hall->name = uniqueName(root, "Factory Hall");
+    hall->position.y = 0.02f;
+    FactoryHallConfig config;
+    // Within what the inspector's field takes.
+    config.seed = static_cast<int>(std::random_device{}() % 1000000u);
+    config.lights = lights;
+    config.write(*hall);
+    config.syncDerived(*hall);
+    return hall;
+}
+
 std::shared_ptr<Group> ObjectFactory::createRock(const Object3D& root) {
 
     auto rock = Group::create();
