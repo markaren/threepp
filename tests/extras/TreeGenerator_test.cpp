@@ -306,6 +306,33 @@ TEST_CASE("no seed grows a branch without a finite radius and position", "[veget
     }
 }
 
+TEST_CASE("a stand can take its distances to the crown and not the foot", "[vegetation]") {
+    const auto box = BoxGeometry::create(1.f, 1.f, 1.f);
+    const auto material = MeshStandardMaterial::create();
+    const std::vector<TreeLevel> levels{{box, box, material, material, 0.f}, {box, box, material, material, 15.f}};
+    const Matrix4 place = Matrix4().makeScale(2.f, 2.f, 2.f).setPosition(Vector3(5.f, 3.f, 5.f));
+    const auto stand = makeStand(levels, {place}, 10.f, Vector3(0.f, 9.f, 0.f));
+    auto* cell = stand->children.front()->as<LOD>();
+    REQUIRE(cell != nullptr);
+    CHECK(cell->position.distanceTo(Vector3(5.f, 21.f, 5.f)) < 1e-4f);
+
+    // Beside the crown, eighteen metres over the foot: the near level.
+    PerspectiveCamera camera;
+    camera.position.set(9.f, 21.f, 5.f);
+    camera.updateMatrixWorld();
+    stand->updateMatrixWorld(true);
+    cell->update(camera);
+    CHECK(cell->getLevels()[0].object->visible);
+    CHECK_FALSE(cell->getLevels()[1].object->visible);
+
+    // The tree itself stands where it was placed.
+    Matrix4 local;
+    cell->getLevels()[0].object->children.front()->as<InstancedMesh>()->getMatrixAt(0, local);
+    Vector3 foot;
+    foot.setFromMatrixPosition(local).add(cell->position);
+    CHECK(foot.distanceTo(Vector3(5.f, 3.f, 5.f)) < 1e-4f);
+}
+
 TEST_CASE("a stand draws every tree once, at the level its distance asks for", "[vegetation]") {
     const auto close = MeshStandardMaterial::create(), far = MeshStandardMaterial::create();
     const auto box = BoxGeometry::create(1.f, 1.f, 1.f);

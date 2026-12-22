@@ -766,9 +766,12 @@ namespace threepp::vegetation {
     // are binned on a grid and every cell is a LOD node whose levels instance the
     // same places, so a tree is one level or another and never two. A cell
     // switches as a whole, by the camera's distance to it: a tree is off the
-    // level's distance by at most half the cell's diagonal.
+    // level's distance by at most half the cell's diagonal. `middle` is the point
+    // of a tree, in its own metres, that the distance is taken to: its foot, or
+    // the middle of its crown where a level is meant for a few metres from the
+    // leaves and the tree is taller than that.
     inline std::shared_ptr<Group> makeStand(const std::vector<TreeLevel>& levels, const std::vector<Matrix4>& places,
-                                            float cellSize = 20.f) {
+                                            float cellSize = 20.f, const Vector3& middle = {}) {
         std::map<std::pair<int, int>, std::vector<Matrix4>> cells;
         Vector3 p;
         for (const auto& place : places) {
@@ -778,7 +781,7 @@ namespace threepp::vegetation {
         auto stand = Group::create();
         for (const auto& [key, members] : cells) {
             Vector3 origin;
-            for (const auto& place : members) origin.add(p.setFromMatrixPosition(place));
+            for (const auto& place : members) origin.add(p.copy(middle).applyMatrix4(place));
             origin.divideScalar(static_cast<float>(members.size()));
             auto cell = LOD::create();
             cell->position.copy(origin);

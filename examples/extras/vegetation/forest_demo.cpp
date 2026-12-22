@@ -58,13 +58,10 @@ namespace {
 
     // One prototype tree: shared geometry + materials, instanced many times.
     struct TreeVariant {
-        std::shared_ptr<BufferGeometry> trunkGeo;
-        std::shared_ptr<BufferGeometry> leafGeo;
-        std::shared_ptr<MeshStandardMaterial> barkMat;
-        std::shared_ptr<MeshStandardMaterial> leafMat;
-        // For a tree of needles or an oak, the meshes drawn close by: the two
-        // above are then its stand form (vegetation::makeStand).
-        std::shared_ptr<BufferGeometry> closeTrunkGeo, closeLeafGeo;
+        // The tree by distance, the nearest first (vegetation::makeStand).
+        std::vector<vegetation::TreeLevel> levels;
+        Vector3 middle;       // of the crown, which the distance is taken to
+        float cellSize = 20.f;// so many metres of trees change level together
         // How large the species is planted, against the others.
         float size = 1.f;
     };
@@ -120,39 +117,46 @@ namespace {
         // The presets grow all three about 10 m tall. In a wood the spruce
         // stands well above the birches.
         v.size = preset == 1 ? 1.3f : preset == 2 ? 0.85f : 1.f;
-        // Every tree of the stand is drawn from one of these, so they are the
-        // reduced form and not the full one (see TreeLod.hpp).
-        const auto detail = vegetation::standDetail(tp);
-        v.trunkGeo = gen.makeTrunkGeometry(tp, detail);
-        v.leafGeo = gen.makeLeafGeometry(tp, detail);
-        if (vegetation::foliageIsGeometry(tp)) {
-            const auto close = vegetation::closeDetail(tp);
-            v.closeTrunkGeo = gen.makeTrunkGeometry(tp, close);
-            v.closeLeafGeo = gen.makeLeafGeometry(tp, close);
-        } else if (preset == 0) {
-            // The stand form keeps a third of the leaves, each grown to cover
-            // for the rest, and on an oak that shows: near by it has them all.
-            v.closeTrunkGeo = gen.makeTrunkGeometry(tp);
-            v.closeLeafGeo = gen.makeLeafGeometry(tp);
-        }
 
         // The scanned bark and leaves tree_demo wears; drawn in code where the
         // files are missing.
         constexpr const char* speciesNames[]{"oak", "spruce", "birch", "willow", "pine"};
         const auto skin = vegetation::loadTreeSkin(std::string(DATA_FOLDER) + "/textures/trees", speciesNames[preset], tp);
-        v.barkMat = MeshStandardMaterial::create(
+        auto bark = MeshStandardMaterial::create(
                 MeshStandardMaterial::Params{}.color(Color::white).roughness(0.92f).metalness(0.f));
-        v.barkMat->map = skin.bark;
-        v.barkMat->normalMap = skin.barkNormal;
-        v.barkMat->vertexColors = true;// twig darkening, baked per-vertex
+        bark->map = skin.bark;
+        bark->normalMap = skin.barkNormal;
+        bark->vertexColors = true;// twig darkening, baked per-vertex
 
-        v.leafMat = makeLeafMaterial(skin.leaf, vegetation::foliageAlphaTest(tp));
-        v.leafMat->normalMap = skin.leafNormal;
+        auto leaf = makeLeafMaterial(skin.leaf, vegetation::foliageAlphaTest(tp));
+        leaf->normalMap = skin.leafNormal;
+
+        const auto drawnFrom = [&](float distance, const vegetation::TreeDetail& detail) {
+            v.levels.push_back({gen.makeTrunkGeometry(tp, detail), gen.makeLeafGeometry(tp, detail), bark, leaf, distance});
+        };
+        if (tp.leafStyle == vegetation::LeafStyle::Needle) {
+            // Beside the camera every needle, half a million triangles and more:
+            // for the few trees that near, so they are told apart in small cells.
+            // The slivers that stand for needles farther off are as wide as the
+            // leaves of a bamboo there. A pine goes over to them in two steps.
+            v.cellSize = 10.f;
+            drawnFrom(0.f, {0.f, 1.f, 0.8f, 0.12f});
+            if (preset == 4) drawnFrom(14.f, {0.003f, 0.3f, 0.6f, 0.2f});
+            drawnFrom(preset == 4 ? 28.f : 18.f, vegetation::closeDetail(tp));
+        } else {
+            // An oak near by has all of its leaves: the stand form keeps a third
+            // of them, each grown to cover for the rest, and on an oak that shows.
+            drawnFrom(0.f, preset == 0 ? vegetation::TreeDetail{} : vegetation::closeDetail(tp));
+        }
+        drawnFrom(vegetation::kStandFormFrom, vegetation::standDetail(tp));
+        auto& crown = *v.levels.back().foliage;
+        crown.computeBoundingBox();
+        crown.boundingBox->getCenter(v.middle);
         return v;
     }
 
     // Bush/shrub: short or no trunk, wide dense low crown.
-    TreeVariant makeShrubVariant(unsigned int seed) {
+    vegetation::TreeLevel makeShrubVariant(unsigned int seed) {
         vegetation::TreeParams tp;
         tp.seed = seed;
         tp.trunkHeight = 0.5f;
@@ -182,17 +186,17 @@ namespace {
 
         vegetation::TreeGenerator gen(seed);
         gen.buildSkeleton(tp);
-        TreeVariant v;
-        v.trunkGeo = gen.makeTrunkGeometry(tp);
-        v.leafGeo = gen.makeLeafGeometry(tp);
+        vegetation::TreeLevel v;
+        v.trunk = gen.makeTrunkGeometry(tp);
+        v.foliage = gen.makeLeafGeometry(tp);
         auto bark = vegetation::makeBarkTextures(128, seed, tp.barkColor, tp.barkStyle);
         bark.first->repeat.set(2.f, 0.5f);
         bark.second->repeat.set(2.f, 0.5f);
-        v.barkMat = MeshStandardMaterial::create(
+        v.trunkMaterial = MeshStandardMaterial::create(
                 MeshStandardMaterial::Params{}.color(Color::white).roughness(0.92f).metalness(0.f));
-        v.barkMat->map = bark.first;
-        v.barkMat->normalMap = bark.second;
-        v.leafMat = makeLeafMaterial(
+        v.trunkMaterial->map = bark.first;
+        v.trunkMaterial->normalMap = bark.second;
+        v.foliageMaterial = makeLeafMaterial(
                 vegetation::makeLeafClusterTexture(256, seed, tp.leafColor, tp.leafShape,
                                                    8, tp.leafAtlasCells));
         return v;
@@ -365,7 +369,7 @@ int main(int argc, char** argv) {
     // birch round the glades and in the wet, now and then an oak on a warm
     // low slope. A kind holds a patch of ground, its trees come in groups of
     // about one age, and young ones come up where a glade lets the light in.
-    const std::vector<TreeVariant> shrubs{makeShrubVariant(11u), makeShrubVariant(22u)};
+    const std::vector<vegetation::TreeLevel> shrubs{makeShrubVariant(11u), makeShrubVariant(22u)};
     const math::ImprovedNoise noise;
     const float plantHalf = terr.worldSize * 0.5f * 0.92f;
     float lowest = std::numeric_limits<float>::max(), highest = std::numeric_limits<float>::lowest();
@@ -525,38 +529,14 @@ int main(int argc, char** argv) {
             }
         }
 
-        // Build one trunk + one leaf InstancedMesh per variant.
         for (size_t vi = 0; vi < variants.size(); ++vi) {
-            const auto& xf = xforms[vi];
-            if (xf.empty()) continue;
-            treeCount += static_cast<int>(xf.size());
-
+            if (xforms[vi].empty()) continue;
+            treeCount += static_cast<int>(xforms[vi].size());
             const auto& v = variants[vi];
-            if (v.closeLeafGeo) {
-                auto group = vegetation::makeStand({{v.closeTrunkGeo, v.closeLeafGeo, v.barkMat, v.leafMat, 0.f},
-                                                    {v.trunkGeo, v.leafGeo, v.barkMat, v.leafMat, vegetation::kStandFormFrom}},
-                                                   xf);
-                group->traverseType<InstancedMesh>([](InstancedMesh& m) { m.castShadow = m.receiveShadow = true; });
-                scene.add(group);
-                forest.push_back(group);
-                continue;
-            }
-
-            auto trunks = InstancedMesh::create(variants[vi].trunkGeo, variants[vi].barkMat, xf.size());
-            auto leaves = InstancedMesh::create(variants[vi].leafGeo, variants[vi].leafMat, xf.size());
-            trunks->castShadow = true;
-            trunks->receiveShadow = true;
-            leaves->castShadow = true;
-            for (size_t i = 0; i < xf.size(); ++i) {
-                trunks->setMatrixAt(i, xf[i]);
-                leaves->setMatrixAt(i, xf[i]);
-            }
-            trunks->instanceMatrix()->needsUpdate();
-            leaves->instanceMatrix()->needsUpdate();
-            scene.add(trunks);
-            scene.add(leaves);
-            forest.push_back(trunks);
-            forest.push_back(leaves);
+            auto trees = vegetation::makeStand(v.levels, xforms[vi], v.cellSize, v.middle);
+            trees->traverseType<InstancedMesh>([](InstancedMesh& m) { m.castShadow = m.receiveShadow = true; });
+            scene.add(trees);
+            forest.push_back(trees);
         }
 
         // Bushes in thickets, round the glades and in the wet.
@@ -580,8 +560,8 @@ int main(int argc, char** argv) {
         }
         for (size_t vi = 0; vi < shrubs.size(); ++vi) {
             if (bushes[vi].empty()) continue;
-            auto trunks = InstancedMesh::create(shrubs[vi].trunkGeo, shrubs[vi].barkMat, bushes[vi].size());
-            auto leaves = InstancedMesh::create(shrubs[vi].leafGeo, shrubs[vi].leafMat, bushes[vi].size());
+            auto trunks = InstancedMesh::create(shrubs[vi].trunk, shrubs[vi].trunkMaterial, bushes[vi].size());
+            auto leaves = InstancedMesh::create(shrubs[vi].foliage, shrubs[vi].foliageMaterial, bushes[vi].size());
             trunks->castShadow = leaves->castShadow = true;
             trunks->receiveShadow = true;
             for (size_t i = 0; i < bushes[vi].size(); ++i) {
@@ -613,6 +593,20 @@ int main(int argc, char** argv) {
     float fillProb = 0.75f;
     unsigned int scatterSeed = 1u;
     buildForest(scatterSeed, spacing, fillProb);
+
+    // The first frame that shows a mesh waits for it to reach the GPU, a tenth of
+    // a second and more for a tree with all of its needles. So each is drawn once
+    // while the demo starts, a speck in the ground.
+    auto specks = Group::create();
+    for (const auto& v : variants) {
+        const Matrix4 speck = Matrix4().makeScale(1e-4f, 1e-4f, 1e-4f).setPosition(Vector3(0.f, terrainGen.heightAt(0.f, 0.f, terr) - 1.f, 0.f));
+        for (auto level : v.levels) {
+            level.distance = 0.f;
+            specks->add(vegetation::makeStand({level}, {speck}));
+        }
+    }
+    specks->traverseType<InstancedMesh>([](InstancedMesh& m) { m.frustumCulled = false; });
+    scene.add(specks);
 
     const Vector2 windDir2(0.8f, 0.6f);
     const float groundHalf = terr.worldSize * 0.5f * 0.9f;
@@ -737,6 +731,7 @@ int main(int argc, char** argv) {
         }
 
         renderer->render(scene, camera);
+        specks->visible = false;
         if (!capturing) {
             ui.render(*renderer);
         } else if (++shotFrame >= shotFrames) {
