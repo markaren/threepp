@@ -283,11 +283,13 @@ def test_soft_mesh_hangs_falls_and_lands():
         bar.step(1 / 60)
     bar.solve()
     assert bar.center.y == pytest.approx(-0.275, abs=0.01)
-    bar.muscle.curvature = 2.0
+    assert bar.part_count == 1 and len(bar.muscles) == 1
+    assert bar.center_of(0) == bar.center
+    bar.muscles[0].curvature = 2.0
     bar.gravity.set(0, 0, 0)
-    assert bar.muscle.curvature == 2.0 and bar.gravity == tp.Vector3(0, 0, 0)
+    assert bar.muscles[0].curvature == 2.0 and bar.gravity == tp.Vector3(0, 0, 0)
     bar.clear_colliders()
-    bar.muscle.curvature = 0.0
+    bar.muscles[0].curvature = 0.0
     bar.place(tp.Matrix4(), velocity=tp.Vector3(2, 0, 0))
     for _ in range(30):
         bar.step(1 / 60)
@@ -295,6 +297,25 @@ def test_soft_mesh_hangs_falls_and_lands():
     assert bar.center.x == pytest.approx(1.0, abs=0.01)
     with pytest.raises(IndexError):
         bar.set_frame(7, tp.Matrix4())
+
+
+def test_soft_mesh_with_a_bone_in_it():
+    pytest.importorskip("numpy")
+
+    def sag(youngs_modulus=2e4, **kw):
+        bar = tp.SoftMesh(tp.BoxGeometry(0.4, 0.05, 0.05, 16, 2, 2), tp.MeshBasicMaterial(), cells=12, youngs_modulus=youngs_modulus, iterations=8, rolling=3.0, **kw)
+        assert bar.rolling == 3.0
+        bar.pin(lambda p: p.x < -0.17)
+        for _ in range(40):
+            bar.step(1 / 60)
+            bar.solve()
+        return -bar.center.y
+
+    firm = sag(firmness=lambda p: 40.0)
+    assert firm == pytest.approx(sag(youngs_modulus=8e5), rel=1e-3)
+    assert firm < 0.5 * sag()
+    with pytest.raises(ValueError):
+        sag(firmness=lambda p: 0.0)
 
 
 def test_instances_past_the_capacity_raise():

@@ -3,20 +3,53 @@
 
 // The rigid motion that best fits each part's last substep (Mueller et al. 2007, section 3.5): its centre of mass, that
 // centre's displacement and the angular one, omega = I^-1 L. One workgroup a part: every invocation sums a strided
-// share of the nodes and the first adds the shares up, always in the same order.
+// share of the nodes and the first adds the shares up, always in the same order. And whether any of it touched something.
+//
+// BALLS, shared out the same way: where a part's balls are, and the box round them all.
 
 #include "soft_mesh_common.glsl"
 
 layout(local_size_x = 64) in;
 
 shared vec4 sMr[64];// sum m r, sum m
-shared vec3 sMu[64];// sum m u
+shared vec4 sMu[64];// sum m u, how many nodes touched something
 shared vec3 sMl[64];// sum m r x u
 shared vec3 sDiag[64];// sum m (xx, yy, zz)
 shared vec3 sOff[64]; // sum m (xy, xz, yz)
 
-void main() {
-    SoftGlobals     G    = SoftGlobals(pc.globals);
+void balls(SoftGlobals G) {
+    SoftUvec4   parts = SoftUvec4(G.parts), C = SoftUvec4(G.cells);
+    SoftVec4In  at = SoftVec4In(G.balls), info = SoftVec4In(G.info);
+    SoftVec4    X = SoftVec4(G.x), T = SoftVec4(G.touch), R = SoftVec4(G.reach);
+    const uint  part = gl_WorkGroupID.x, lane = gl_LocalInvocationIndex;
+    const uint  end  = part + 1u < G.partCount ? parts.v[part + 1u].w : G.ballCount;
+    vec3 lo = vec3(1e30), hi = vec3(-1e30);
+    for (uint b = parts.v[part].w + lane; b < end; b += 64u) {
+        const uint  cell = SoftUint(G.ballOf).v[b * 2u] * 2u;
+        const uvec4 c0 = C.v[cell], c1 = C.v[cell + 1u];
+        const vec4  ball = at.v[b];
+        vec3  p    = vec3(0.0);
+        float held = 0.0;
+        for (uint k = 0u; k < 8u; ++k) {
+            const uint  n = k < 4u ? c0[k] : c1[k - 4u];
+            const float w = shareOf(ball.xyz, k);
+            p += X.v[n].xyz * w;
+            if (info.v[n].w >= 0.0) held += w;
+        }
+        T.v[b * 3u] = vec4(p, held > 0.5 ? -ball.w : ball.w);
+        lo = min(lo, p - ball.w);
+        hi = max(hi, p + ball.w);
+    }
+    sMl[lane] = lo; sDiag[lane] = hi;
+    memoryBarrierShared();
+    barrier();
+    if (lane != 0u) return;
+    for (uint i = 1u; i < 64u; ++i) { lo = min(lo, sMl[i]); hi = max(hi, sDiag[i]); }
+    R.v[part * 2u]      = vec4(lo, 0.0);
+    R.v[part * 2u + 1u] = vec4(hi, 0.0);
+}
+
+void fit(SoftGlobals G) {
     const SoftStep  s    = SoftSteps(G.steps).s[pc.step];
     const uvec4     part = SoftUvec4(G.parts).v[gl_WorkGroupID.x];
     SoftVec4        X = SoftVec4(G.x), P = SoftVec4(G.prev);
@@ -25,12 +58,13 @@ void main() {
     const vec3      ref  = X.v[part.x].xyz;
 
     vec4 mr = vec4(0.0);
-    vec3 mu = vec3(0.0), ml = vec3(0.0), dg = vec3(0.0), of = vec3(0.0);
+    vec4 mu = vec4(0.0);
+    vec3 ml = vec3(0.0), dg = vec3(0.0), of = vec3(0.0);
     for (uint i = part.x + lane; i < part.x + part.y; i += 64u) {
         const float w = info.v[i].x * s.density;
         const vec3  r = X.v[i].xyz - ref, u = X.v[i].xyz - P.v[i].xyz;
         mr += vec4(r, 1.0) * w;
-        mu += u * w;
+        mu += vec4(u * w, P.v[i].w);
         ml += cross(r, u) * w;
         dg += r * r * w;
         of += r.xxy * r.yzz * w;
@@ -42,7 +76,7 @@ void main() {
     for (uint i = 1u; i < 64u; ++i) { mr += sMr[i]; mu += sMu[i]; ml += sMl[i]; dg += sDiag[i]; of += sOff[i]; }
 
     const float m = mr.w;
-    const vec3  c = mr.xyz / m, v = mu / m, l = ml - cross(c, mu);
+    const vec3  c = mr.xyz / m, v = mu.xyz / m, l = ml - cross(c, mu.xyz);
     dg -= c * c * m;
     of -= c.xxy * c.yzz * m;
     const float tr = dg.x + dg.y + dg.z;
@@ -52,6 +86,13 @@ void main() {
     SoftVec4    B = SoftVec4(G.body);
     const uint  b = gl_WorkGroupID.x * 3u;
     B.v[b]      = vec4(ref + c, 0.0);
-    B.v[b + 1u] = vec4(v, 0.0);
+    B.v[b + 1u] = vec4(v, mu.w > 0.0 ? 1.0 : 0.0);
     B.v[b + 2u] = vec4(abs(det) > 1e-30 ? (c0 * l.x + c1 * l.y + c2 * l.z) / det : vec3(0.0), 0.0);
+}
+
+void main() {
+    SoftGlobals G = SoftGlobals(pc.globals);
+    if (gl_WorkGroupID.x >= G.partCount) return;
+    if (pc.mode == kBalls) balls(G);
+    else fit(G);
 }

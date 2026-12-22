@@ -48,19 +48,25 @@ namespace threepp {
     class SoftMesh: public Mesh {
 
     public:
-        // `cells` and `hollow` shape the cage and are read once, by create(). The rest may be changed at any time.
+        // `cells`, `hollow` and `firmness` make the cage and are read once, by create(). The rest may be changed at any time.
         struct Params {
-            int   cells         = 12;     // cage cells along the longest side of the geometry (of its largest part)
+            int   cells         = 12;     // cage cells along the longest side of the geometry (of every part of it)
             bool  hollow        = false;  // a skin one cell thick with nothing inside: a pouch, a ball, a bag
+            // How many times stiffer than youngsModulus the material is at a point at rest: bone in flesh. No muscle
+            // pulls there, less the stiffer it is. Empty: 1 everywhere. The mesh does not keep it.
+            std::function<float(const Vector3&)> firmness;
             float youngsModulus = 2.5e4f; // Pa: 2e3 a jelly, 2.5e4 a fish, 1e6 soft rubber
             float poissonRatio  = 0.47f;  // 0.5 would be incompressible
             float density       = 1000.f; // kg/m^3 of the cage's filled volume (a skin's: of its one-cell-thick shell)
-            float viscosity     = 0.002f; // s: the material's own relaxation time (Kelvin-Voigt)
+            float viscosity     = 0.002f; // s: the material's own relaxation time (Kelvin-Voigt); 0.03 takes the wobble out of flesh
             float damping       = 2.f;    // 1/s, of the motion about the body's own rigid motion: a fall is not slowed
+            float rolling       = 0.f;    // 1/s, of its turning while it touches something: what is limp does not rock or roll on
             float drag          = 0.f;    // 1/s toward `wind`
             int   iterations    = 3;      // elastic sweeps a substep
             float maxSubstep    = 1.f / 480.f;// s: step(dt) is cut into substeps no longer than this
-            // Bodies in one geometry that push on one another (see create()).
+            // Bodies in one geometry that push on one another (see create()). They meet by balls that fill each up to its
+            // skin, and meet the colliders by them too: closer than the cage alone, whose nodes are a cell apart. A body
+            // of one part has them only if this is set when it is made.
             bool  partContact   = false;
         };
         Params params;
@@ -71,6 +77,7 @@ namespace threepp {
         // The body bends itself: material on one side of `origin` shortens along `axis` while the other side lengthens,
         // as the muscle down a fish's flanks does. Given in the geometry's own coordinates. The curvature at u metres
         // along the axis is curvature * cos(phase - waveNumber * u), so a phase that grows sends a wave down the body.
+        // A muscle that pulls is also hard: what a limp body cannot lift, the same body tense can.
         struct Muscle {
             Vector3 origin;
             Vector3 axis{1.f, 0.f, 0.f};
@@ -78,8 +85,9 @@ namespace threepp {
             float   curvature  = 0.f;// 1/m
             float   waveNumber = 0.f;// rad/m
             float   phase      = 0.f;// rad
+            float   stiffness  = 0.f;// Pa, on top of params.youngsModulus
         };
-        Muscle muscle;
+        std::vector<Muscle> muscles;// one for each part, made by create()
 
         // Something the body lands on. `frame` is what it is attached to (addFrame), and `a` and `b` are in that
         // frame's coordinates; -1 is the simulation's own. The body stays outside a sphere, a capsule and a box, and on
@@ -100,7 +108,8 @@ namespace threepp {
 
         // The geometry is the shape at rest. What its surface encloses is filled (unless params.hollow). A
         // float attribute "part" numbers separate bodies in one geometry (a basket of fish): they share the material
-        // and the solve, are not joined, and push on one another when params.partContact is set. Throws
+        // and the solve, are not joined, and push on one another when params.partContact is set. They are counted in
+        // the order they first appear, from 0: that is their place in `muscles` and what place() knows them by. Throws
         // std::invalid_argument for a geometry without positions or without extent.
         static std::shared_ptr<SoftMesh> create(const std::shared_ptr<BufferGeometry>& geometry,
                                                 const std::shared_ptr<Material>& material);
@@ -142,8 +151,9 @@ namespace threepp {
         // The cage: how large it is, and where its nodes were last known to be (in the mesh's own frame).
         [[nodiscard]] std::size_t nodeCount() const;
         [[nodiscard]] std::size_t tetCount() const;
+        [[nodiscard]] int partCount() const;
         [[nodiscard]] const std::vector<Vector3>& nodes() const;
-        [[nodiscard]] Vector3 center() const;
+        [[nodiscard]] Vector3 center(int part = -1) const;// of mass; -1: of all of them
 
         void copy(const Object3D& source, bool recursive = true) override;
 

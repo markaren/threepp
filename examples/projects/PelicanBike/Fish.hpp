@@ -283,11 +283,13 @@ namespace pb {
             }
             // a flop every few seconds: a wave that runs down the flanks and dies
             flop -= dt;
-            if (flop < 0.f) calm = 0.9f, flop = 5.5f + 2.5f * std::sin(17.f * fish->muscle.phase);
+            if (flop < 0.f) calm = 0.9f, flop = 5.5f + 2.5f * std::sin(17.f * fish->muscles[0].phase);
             calm = std::max(calm - dt, 0.f);
-            fish->muscle.phase += 26.f * dt;
-            fish->muscle.waveNumber = 11.f;
-            fish->muscle.curvature = 4.5f * smooth(0.f, 0.3f, calm) * smooth(0.9f, 0.75f, calm);
+            for (auto& muscle : fish->muscles) {
+                muscle.phase += 26.f * dt;
+                muscle.waveNumber = 11.f;
+                muscle.curvature = 4.5f * smooth(0.f, 0.3f, calm) * smooth(0.9f, 0.75f, calm);
+            }
             fish->step(dt);
         }
     };

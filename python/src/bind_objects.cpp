@@ -642,7 +642,8 @@ namespace threepp_py {
                 .def_readwrite("side", &SoftMesh::Muscle::side)
                 .def_readwrite("curvature", &SoftMesh::Muscle::curvature)
                 .def_readwrite("wave_number", &SoftMesh::Muscle::waveNumber)
-                .def_readwrite("phase", &SoftMesh::Muscle::phase);
+                .def_readwrite("phase", &SoftMesh::Muscle::phase)
+                .def_readwrite("stiffness", &SoftMesh::Muscle::stiffness, "Pa, on top of youngs_modulus: a muscle that pulls is hard.");
         const auto addCollider = [](SoftMesh& s, SoftMesh::Collider::Shape shape, const Vector3& a, const Vector3& b, float radius, float friction, int frame) {
             SoftMesh::Collider c;
             c.shape    = shape;
@@ -658,7 +659,8 @@ namespace threepp_py {
             soft.def_property(name, [field](const SoftMesh& s) { return s.params.*field; }, [field](SoftMesh& s, T v) { s.params.*field = v; }, doc);
         };
         soft.def(py::init([](std::shared_ptr<BufferGeometry> g, const py::object& mat, int cells, bool hollow, float youngsModulus, float poissonRatio,
-                             float density, float viscosity, float damping, float drag, int iterations, float maxSubstep, bool partContact) {
+                             float density, float viscosity, float damping, float drag, int iterations, float maxSubstep, bool partContact,
+                             std::function<float(const Vector3&)> firmness, float rolling) {
                      SoftMesh::Params p;
                      p.cells         = cells;
                      p.hollow        = hollow;
@@ -671,14 +673,22 @@ namespace threepp_py {
                      p.iterations    = iterations;
                      p.maxSubstep    = maxSubstep;
                      p.partContact   = partContact;
+                     p.firmness      = std::move(firmness);
+                     p.rolling       = rolling;
                      return SoftMesh::create(g, as_material(mat), p);
                  }),
                  py::arg("geometry"), py::arg("material"), py::arg("cells") = 12, py::arg("hollow") = false, py::arg("youngs_modulus") = 2.5e4f,
                  py::arg("poisson_ratio") = 0.47f, py::arg("density") = 1000.f, py::arg("viscosity") = 0.002f, py::arg("damping") = 2.f,
-                 py::arg("drag") = 0.f, py::arg("iterations") = 3, py::arg("max_substep") = 1.f / 480.f, py::arg("part_contact") = false)
+                 py::arg("drag") = 0.f, py::arg("iterations") = 3, py::arg("max_substep") = 1.f / 480.f, py::arg("part_contact") = false,
+                 py::arg("firmness") = py::none(), py::arg("rolling") = 0.f,
+                 "firmness(point at rest) says how many times stiffer than youngs_modulus the material is there: bone in flesh, which no muscle bends.")
                 .def_readwrite("gravity", &SoftMesh::gravity)
                 .def_readwrite("wind", &SoftMesh::wind, "The air's velocity (m/s), which `drag` pulls the body toward.")
-                .def_readonly("muscle", &SoftMesh::muscle, "Live: soft.muscle.curvature = 3.")
+                .def_property_readonly("muscles", [](py::object self) {
+                         py::list out;
+                         for (auto& muscle : self.cast<SoftMesh&>().muscles) out.append(py::cast(&muscle, py::return_value_policy::reference_internal, self));
+                         return out;
+                     }, "One for each part. Live: soft.muscles[0].curvature = 3.")
                 .def_property_readonly("cells", [](const SoftMesh& s) { return s.params.cells; })
                 .def_property_readonly("hollow", [](const SoftMesh& s) { return s.params.hollow; })
                 .def("add_plane", [addCollider](SoftMesh& s, const Vector3& point, const Vector3& normal, float friction, int frame) { addCollider(s, SoftMesh::Collider::Shape::Plane, point, normal, 0.f, friction, frame); },
@@ -712,7 +722,15 @@ namespace threepp_py {
                 .def("solve", &SoftMesh::solve, py::call_guard<py::gil_scoped_release>(), "Runs what step() asked for now, on the CPU, and writes the geometry.")
                 .def_property_readonly("node_count", &SoftMesh::nodeCount)
                 .def_property_readonly("tet_count", &SoftMesh::tetCount)
-                .def_property_readonly("center", &SoftMesh::center)
+                .def_property_readonly("part_count", &SoftMesh::partCount)
+                .def_property_readonly("center", [](const SoftMesh& s) { return s.center(); })
+                .def("center_of", [](const SoftMesh& s, int part) {
+                         try {
+                             return s.center(part);
+                         } catch (const std::out_of_range& e) {
+                             throw py::index_error(e.what());
+                         }
+                     }, py::arg("part"), "A part's centre of mass, as last known.")
                 .def("nodes", [](const SoftMesh& s) {
                          const auto& n = s.nodes();
                          py::array_t<float> out({static_cast<py::ssize_t>(n.size()), py::ssize_t(3)});
@@ -725,10 +743,11 @@ namespace threepp_py {
         param("density", &SoftMesh::Params::density, "kg/m^3.");
         param("viscosity", &SoftMesh::Params::viscosity, "The material's own relaxation time (s).");
         param("damping", &SoftMesh::Params::damping, "1/s, of the motion about the body's own rigid motion.");
+        param("rolling", &SoftMesh::Params::rolling, "1/s, of its turning while it touches something: what is limp does not rock or roll on.");
         param("drag", &SoftMesh::Params::drag, "1/s, toward `wind`.");
         param("iterations", &SoftMesh::Params::iterations, "Elastic sweeps a substep.");
         param("max_substep", &SoftMesh::Params::maxSubstep, "step(dt) is cut into substeps no longer than this (s).");
-        param("part_contact", &SoftMesh::Params::partContact, "Whether the parts push on one another.");
+        param("part_contact", &SoftMesh::Params::partContact, "Whether the parts push on one another, and meet the colliders with their skin; a body of one part has to be made with it.");
 
         // ---- Downwash --------------------------------------------------------
         // The rotor downwash's sources (scenes/Downwash.hpp): jets and ring

@@ -7,6 +7,7 @@
 #include "threepp/objects/SoftMesh.hpp"
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <vector>
 
@@ -39,6 +40,19 @@ namespace threepp {
         };
         static_assert(sizeof(ColliderData) == 48);
 
+        // SoftMuscle in soft_mesh_common.glsl: a part's muscle over one step.
+        struct MuscleData {
+            float origin[3];
+            float waveNumber;
+            float axis[3];
+            float curvature0;
+            float side[3];
+            float curvature1;
+            float phase0, phase1;
+            float firm0, firm1;// how much stiffer it makes the flesh, in times its stiffness at rest
+        };
+        static_assert(sizeof(MuscleData) == 64);
+
         // SoftStep in soft_mesh_common.glsl (scalar layout): one step(dt).
         struct StepData {
             float         h;         // s, a substep
@@ -52,21 +66,16 @@ namespace threepp {
             std::uint32_t substeps;
             float         wind[3];
             std::uint32_t iterations;
-            float         origin[3];
-            float         waveNumber;
-            float         axis[3];
-            float         curvature0;
-            float         side[3];
-            float         curvature1;
-            float         phase0, phase1;
             std::uint32_t frameBase;
             std::uint32_t colliderBase;
             std::uint32_t colliders;
+            std::uint32_t muscleBase;
+            std::uint32_t muscles;// 0: every part is relaxed
             std::uint32_t partContact;
-            float         cell;
+            float         roll;       // the share of its turning a part that touches something loses in a substep
             float         pad;
         };
-        static_assert(sizeof(StepData) == 144);
+        static_assert(sizeof(StepData) == 96);
 
         // Where a part is put before a step runs.
         struct Placement {
@@ -80,6 +89,7 @@ namespace threepp {
             StepData                  data{};
             std::vector<FrameMove>    frames;
             std::vector<ColliderData> colliders;
+            std::vector<MuscleData>   muscles;   // one a part, or none
             std::vector<Placement>    placements;// done first
         };
 
@@ -94,7 +104,6 @@ namespace threepp {
         using U4 = softmesh::U4;
 
         // ── the cage, fixed at creation ──
-        float           cell = 0.f;// a cell's edge (m)
         std::vector<F4> rest;      // nodes: xyz at rest, w the number of the part it belongs to
         std::vector<F4> info;      // nodes: x its share of the filled volume (m^3), y the tetrahedra round it,
                                    //        z how far outside the surface it lies (m; inside: negative), w the frame
@@ -104,23 +113,34 @@ namespace threepp {
         std::vector<U4>    tets;
         std::vector<F4>    dmInv;     // three a tetrahedron: the columns of Dm^-1; w: its middle at rest, x y z
         std::vector<float> tetVolume; // the filled part of it (m^3)
+        std::vector<float> tetFirm;   // how many times stiffer than the rest it is
         std::vector<U4>    cells;     // two a cell: its corners, x fastest
         std::vector<F4>    skin;      // surface vertices: xyz where in its cell (0..1), w the cell (bits)
         std::vector<F4>    skinNormal;// at rest
-        std::vector<U4>    parts;     // x its first node, y how many
+        std::vector<U4>    parts;     // x its first node, y how many, z the edge of its cells (m; bits), w its first ball
+        // What parts touch one another and the colliders with: balls that fill each up to its outer skin, and points on what
+        // is too thin for one. A part's are in a row. None for a body in one part that did not ask for partContact.
+        std::vector<F4>    balls;     // xyz where in its cell (0..1), w its radius (m)
+        std::vector<std::uint32_t> ballOf;   // two a ball: its cell, its part
+        std::vector<std::uint32_t> ballStart;// nodes + 1: where each one's list begins in nodeBalls
+        std::vector<std::uint32_t> nodeBalls;// 8 * ball + which corner of its cell the node is
+        [[nodiscard]] std::uint32_t ballsEnd(std::size_t part) const { return part + 1 < parts.size() ? parts[part + 1].w : static_cast<std::uint32_t>(balls.size()); }
+        [[nodiscard]] float cellOf(std::size_t node) const { return std::bit_cast<float>(parts[static_cast<std::size_t>(rest[node].w)].z); }
 
         // ── what the application asked for ──
         std::vector<Matrix4>            frames, framesBefore;
         std::vector<softmesh::Placement> placements;// before the next step
         std::vector<softmesh::Step>     queue;
         float         lastH          = 0.f;
-        float         lastCurvature  = 0.f, lastPhase = 0.f;
+        std::vector<Muscle> lastMuscles;// as they were at the end of the last step
         bool          stepped        = false;// a step was asked for
         bool          begun          = false;// step(0) said where the frames start from
         bool          placed         = false;// place() was called
 
         // ── the state: the CPU solver's, and what is known of the GPU's ──
         std::vector<F4> x, prev, carry, corr, rot, body, deform, moved;
+        std::vector<F4> touch;// three a ball: where it is, w its radius (held: negative); how far it has to go, w 1 if it
+                              // touches anything; how that moves, w its friction
         std::vector<Vector3> nodes;
         bool                 nodesKnown = false;
 

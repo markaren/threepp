@@ -37,10 +37,10 @@ namespace threepp::vulkan {
         std::array<std::uint64_t, kSlots> seenAt{};// the record() that copied them, 0 = read since
         std::uint64_t                     records = 0;
         std::uint32_t                     slot = 0;
-        std::array<std::uint64_t, 10>     fixedAt{};// addresses, in SoftGlobals' order
-        std::array<std::uint64_t, 8>      ownAt{};
+        std::array<std::uint64_t, 15>     fixedAt{};// addresses, in SoftGlobals' order
+        std::array<std::uint64_t, 10>     ownAt{};
         std::uint64_t                     outPos = 0, outNrm = 0;
-        std::uint32_t                     nodes = 0, tets = 0, parts = 0, vertices = 0;
+        std::uint32_t                     nodes = 0, tets = 0, parts = 0, vertices = 0, balls = 0;
         bool                              started = false;// its state has been put somewhere
         std::vector<softmesh::Step>       steps;          // to record
     };

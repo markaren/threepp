@@ -17,14 +17,14 @@ namespace {
 
     // Mirrors SoftGlobals in shaders/soft_mesh_common.glsl (scalar layout).
     struct Globals {
-        std::uint64_t fixed[10];// rest, nodeStart, nodeTets, tets, dmInv, tetVolume, cells, skin, skinNormal, parts
-        std::uint64_t own[8];   // x, prev, carry, corr, rot, body, deform, moved
-        std::uint64_t info, steps, frames, colliders, placements;
+        std::uint64_t fixed[15];// rest, nodeStart, nodeTets, tets, dmInv, tetVolume, tetFirm, cells, skin, skinNormal, parts,
+                                // balls, ballOf, ballStart, nodeBalls
+        std::uint64_t own[10];  // x, prev, carry, corr, rot, body, deform, moved, touch, reach
+        std::uint64_t info, steps, frames, colliders, muscles, placements;
         std::uint64_t outPos, outNrm;
-        std::uint32_t nodes, tets, parts, vertices;
-        float         cell, pad;
+        std::uint32_t nodes, tets, parts, vertices, balls;
     };
-    static_assert(offsetof(Globals, info) == 144 && offsetof(Globals, nodes) == 200 && sizeof(Globals) == 224);
+    static_assert(offsetof(Globals, info) == 200 && offsetof(Globals, nodes) == 264 && offsetof(Globals, balls) == 280);
 
     // Mirrors SoftPc there.
     struct Push {
@@ -33,7 +33,7 @@ namespace {
     };
     static_assert(sizeof(Push) == 24);
 
-    enum Mode : std::uint32_t { kPlaceNodes, kPlaceTets, kPredict, kTets, kApply, kCollide, kCommit, kDeform, kSkin, kFit };
+    enum Mode : std::uint32_t { kPlaceNodes, kPlaceTets, kPredict, kTets, kApply, kCollide, kCommit, kDeform, kSkin, kFit, kBalls, kTouch };
 
     struct GpuPlacement {
         float         rows[12];
@@ -99,35 +99,38 @@ void SoftMeshSolver::create(SoftMesh& mesh, SoftMeshState& st, std::vector<std::
     st.tets       = static_cast<std::uint32_t>(m.tets.size());
     st.parts      = static_cast<std::uint32_t>(m.parts.size());
     st.vertices   = static_cast<std::uint32_t>(m.skin.size());
+    st.balls      = static_cast<std::uint32_t>(m.balls.size());
 
-    std::array<std::size_t, 10> at{};
+    std::array<std::size_t, 15> at{};
     std::size_t                 k = 0;
     const auto                  pack = [&](const auto& v) {
         const std::size_t size = v.size() * sizeof(v[0]);
         at[k++]                = bytes.size();
         bytes.resize(aligned(bytes.size() + size));
-        std::memcpy(bytes.data() + at[k - 1], v.data(), size);
+        if (size > 0) std::memcpy(bytes.data() + at[k - 1], v.data(), size);
     };
     bytes.clear();
     pack(m.rest); pack(m.nodeStart); pack(m.nodeTets); pack(m.tets); pack(m.dmInv);
-    pack(m.tetVolume); pack(m.cells); pack(m.skin); pack(m.skinNormal); pack(m.parts);
+    pack(m.tetVolume); pack(m.tetFirm); pack(m.cells); pack(m.skin); pack(m.skinNormal); pack(m.parts);
+    pack(m.balls); pack(m.ballOf); pack(m.ballStart); pack(m.nodeBalls);
     st.fixed = createBuffer(ctx_.allocator(), ctx_.device(), bytes.size(), kUsage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                             VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
     for (std::size_t i = 0; i < at.size(); ++i) st.fixedAt[i] = st.fixed.address + at[i];
 
     const std::size_t n = st.nodes, t = st.tets;
-    const std::size_t vec4s[8] = {n, n, n, t * 4, t * 2, st.parts * std::size_t(3), n * 3, n};
+    const std::size_t p = st.parts, b = st.balls;
+    const std::size_t vec4s[10] = {n, n, n, t * 4, t * 2, p * 3, n * 3, n, b * 3, p * 2};
     std::size_t       size = 0;
     for (const auto v : vec4s) size += v * 16;
     st.own = createBuffer(ctx_.allocator(), ctx_.device(), size, kUsage | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                           VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
     std::uint64_t address = st.own.address;
-    for (std::size_t i = 0; i < 8; ++i) {
+    for (std::size_t i = 0; i < 10; ++i) {
         st.ownAt[i] = address;
         address += vec4s[i] * 16;
     }
-    for (auto& b : st.seen) {
-        b = createBuffer(ctx_.allocator(), ctx_.device(), n * 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO,
+    for (auto& out : st.seen) {
+        out = createBuffer(ctx_.allocator(), ctx_.device(), n * 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, VMA_MEMORY_USAGE_AUTO,
                          VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT);
     }
 }
@@ -189,6 +192,7 @@ void SoftMeshSolver::record(VkCommandBuffer cb, const std::vector<SoftMeshState*
         std::vector<softmesh::StepData>     steps;
         std::vector<softmesh::FrameMove>    frames;
         std::vector<softmesh::ColliderData> colliders;
+        std::vector<softmesh::MuscleData>   muscles;
         std::vector<GpuPlacement>           placements;
         Work                                w{st, 0, {}};
         for (auto& s : st->steps) {
@@ -207,12 +211,17 @@ void SoftMeshSolver::record(VkCommandBuffer cb, const std::vector<SoftMeshState*
             if (s.data.substeps == 0u) continue;
             s.data.frameBase    = static_cast<std::uint32_t>(frames.size());
             s.data.colliderBase = static_cast<std::uint32_t>(colliders.size());
+            s.data.muscleBase   = static_cast<std::uint32_t>(muscles.size());
             for (std::uint32_t k = 0; k < s.data.substeps; ++k) {
                 w.ops.push_back({kFit, index, k, 0, st->parts * 64u});
                 w.ops.push_back({kPredict, index, k, 0, st->nodes});
                 for (std::uint32_t i = 0; i < s.data.iterations; ++i) {
                     w.ops.push_back({kTets, index, k, i == 0u ? 1u : 0u, st->tets});
                     w.ops.push_back({kApply, index, k, 0, st->nodes});
+                }
+                if (s.data.partContact != 0u) {
+                    w.ops.push_back({kBalls, index, k, 0, st->parts * 64u});
+                    w.ops.push_back({kTouch, index, k, 0, st->balls});
                 }
                 if (s.data.colliders > 0u || s.data.partContact != 0u) {
                     w.ops.push_back({kCollide, index, k, 0, st->nodes});
@@ -222,6 +231,7 @@ void SoftMeshSolver::record(VkCommandBuffer cb, const std::vector<SoftMeshState*
             steps.push_back(s.data);
             frames.insert(frames.end(), s.frames.begin(), s.frames.end());
             colliders.insert(colliders.end(), s.colliders.begin(), s.colliders.end());
+            muscles.insert(muscles.end(), s.muscles.begin(), s.muscles.end());
         }
         st->steps.clear();
         w.ops.push_back({kDeform, 0, 0, 0, st->nodes});
@@ -234,7 +244,7 @@ void SoftMeshSolver::record(VkCommandBuffer cb, const std::vector<SoftMeshState*
             if (size > 0) std::memcpy(bytes.data() + at, v.data(), size);
             return at;
         };
-        const std::size_t at[5] = {pack(m.info), pack(steps), pack(frames), pack(colliders), pack(placements)};
+        const std::size_t at[6] = {pack(m.info), pack(steps), pack(frames), pack(colliders), pack(muscles), pack(placements)};
         auto& host = st->frame[st->slot];
         if (host.size < bytes.size()) {// no frame in flight reads this slot
             destroyBuffer(ctx_.allocator(), host);
@@ -248,14 +258,15 @@ void SoftMeshSolver::record(VkCommandBuffer cb, const std::vector<SoftMeshState*
         g.steps      = host.address + at[1];
         g.frames     = host.address + at[2];
         g.colliders  = host.address + at[3];
-        g.placements = host.address + at[4];
+        g.muscles    = host.address + at[4];
+        g.placements = host.address + at[5];
         g.outPos     = st->outPos;
         g.outNrm     = st->outNrm;
         g.nodes      = st->nodes;
         g.tets       = st->tets;
         g.parts      = st->parts;
         g.vertices   = st->vertices;
-        g.cell       = m.cell;
+        g.balls      = st->balls;
         std::memcpy(bytes.data(), &g, sizeof(g));
         uploadHostVisible(ctx_.allocator(), host, bytes.data(), bytes.size());
         w.globals = host.address;
@@ -276,7 +287,7 @@ void SoftMeshSolver::record(VkCommandBuffer cb, const std::vector<SoftMeshState*
         for (const auto& w : work) {
             if (i >= w.ops.size()) continue;
             const Op&  op   = w.ops[i];
-            const auto want = op.mode == kFit ? fit_ : pass_;
+            const auto want = op.mode == kFit || op.mode == kBalls ? fit_ : pass_;
             if (want != bound) vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, bound = want);
             const Push pc{w.globals, op.mode, op.step, op.substep, op.flag};
             vkCmdPushConstants(cb, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
