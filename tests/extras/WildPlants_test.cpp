@@ -1,0 +1,170 @@
+#include <catch2/catch_test_macros.hpp>
+
+#include "threepp/core/BufferGeometry.hpp"
+#include "threepp/extras/vegetation/WildPlants.hpp"
+#include "threepp/materials/MeshPhysicalMaterial.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <vector>
+
+using namespace threepp;
+using namespace threepp::vegetation;
+
+namespace {
+
+    Vector3 at(const std::vector<float>& a, unsigned int i) {
+        return {a[3 * i], a[3 * i + 1], a[3 * i + 2]};
+    }
+
+    size_t triangles(const BufferGeometry& g) {
+        return g.getIndex()->count() / 3;
+    }
+
+    std::string name(WildPlant plant, int level) {
+        return "plant " + std::to_string(static_cast<int>(plant)) + ", level " + std::to_string(level);
+    }
+
+    struct Mass {
+        Vector3 areaVector;// summed over the triangles
+        Vector3 centre;    // of the area
+        float area = 0.f;
+        float reach = 0.f;// the farthest from the axis
+    };
+
+    Mass massOf(const BufferGeometry& g) {
+        const auto& position = g.getAttribute<float>("position")->array();
+        const auto& index = g.getIndex()->array();
+        Mass m;
+        for (size_t t = 0; t + 2 < index.size(); t += 3) {
+            const Vector3 a = at(position, index[t]), b = at(position, index[t + 1]), c = at(position, index[t + 2]);
+            const Vector3 v = Vector3().crossVectors(b - a, c - a);
+            const float area = v.length();
+            m.areaVector += v;
+            m.centre += (a + b + c) * (area / 3.f);
+            m.area += area;
+            m.reach = std::max(m.reach, std::hypot(a.x, a.z));
+        }
+        m.centre *= 1.f / m.area;
+        return m;
+    }
+
+}// namespace
+
+TEST_CASE("a wild plant stands on its foot, one of its own for every seed") {
+
+    for (const auto plant : wildPlants) {
+        for (int level = 0; level < kWildPlantLevels; ++level) {
+            INFO(name(plant, level));
+            const auto a = makeWildPlant(plant, 1, level);
+            const auto& position = a->getAttribute<float>("position")->array();
+            CHECK(position == makeWildPlant(plant, 1, level)->getAttribute<float>("position")->array());
+            CHECK(position != makeWildPlant(plant, 2, level)->getAttribute<float>("position")->array());
+            a->computeBoundingBox();
+            CHECK(a->boundingBox->min().y > -0.1f);
+            CHECK(a->boundingBox->min().y < 0.1f);
+            CHECK(a->boundingBox->max().y > (plant == WildPlant::Moss ? 0.02f : 0.1f));
+            CHECK(a->boundingBox->max().y < 1.7f);
+        }
+    }
+}
+
+TEST_CASE("a wild plant's vertices are finite and its normals of length one") {
+
+    for (const auto plant : wildPlants) {
+        for (int level = 0; level < kWildPlantLevels; ++level) {
+            const int seeds = level < 2 ? 4 : 100;
+            for (int seed = 0; seed < seeds; ++seed) {
+                const auto g = makeWildPlant(plant, seed, level);
+                const auto& position = g->getAttribute<float>("position")->array();
+                const auto& normal = g->getAttribute<float>("normal")->array();
+                const auto& color = g->getAttribute<float>("color")->array();
+                bool good = position.size() == normal.size() && position.size() == color.size();
+                for (unsigned int i = 0; good && i < position.size() / 3; ++i) {
+                    good = std::isfinite(at(position, i).lengthSq()) && std::abs(at(normal, i).length() - 1.f) < 1e-3f &&
+                           color[3 * i] > 0.f && color[3 * i] < 1.f;
+                }
+                INFO(name(plant, level) << ", seed " << seed);
+                REQUIRE(good);
+            }
+        }
+    }
+}
+
+TEST_CASE("a leaf shows from both sides of a single-sided material") {
+
+    // What a leaf's front adds to the sum of the area vectors, its back takes away. The moss and the sedge stand on a
+    // mound that is open underneath.
+    for (const auto plant : wildPlants) {
+        if (plant == WildPlant::Moss || plant == WildPlant::SedgeTussock) continue;
+        for (int level = 0; level < kWildPlantLevels; ++level) {
+            const Mass m = massOf(*makeWildPlant(plant, 3, level));
+            INFO(name(plant, level));
+            CHECK(m.areaVector.length() < 0.02f * m.area);
+        }
+    }
+    CHECK(makeWildPlantMaterial()->side == Side::Front);
+    CHECK(makeWildPlantMaterial()->vertexColors);
+}
+
+TEST_CASE("a wild plant's levels are one plant, each much lighter than the last") {
+
+    for (const auto plant : wildPlants) {
+        for (int seed = 0; seed < 3; ++seed) {
+            const auto near = makeWildPlant(plant, seed, 0);
+            const Mass full = massOf(*near);
+            near->computeBoundingBox();
+            const float height = near->boundingBox->max().y;
+            size_t before = triangles(*near);
+            for (int level = 1; level < kWildPlantLevels; ++level) {
+                const auto g = makeWildPlant(plant, seed, level);
+                g->computeBoundingBox();
+                INFO(name(plant, level) << ", seed " << seed);
+                CHECK(triangles(*g) < before);
+                before = triangles(*g);
+                // The far moss leaves out the thin stalks that stand over its cushion.
+                CHECK(g->boundingBox->max().y > 0.65f * height);
+                CHECK(g->boundingBox->max().y < 1.3f * height);
+                // The pieces are thinned evenly: no side of the plant is left bare. The last level has a handful.
+                const Mass m = massOf(*g);
+                CHECK(std::hypot(m.centre.x - full.centre.x, m.centre.z - full.centre.z) < (level < 3 ? 0.2f : 0.3f) * full.reach);
+            }
+            CHECK(before < 1000);
+        }
+    }
+}
+
+TEST_CASE("a stand holds so many plants, all within its radius") {
+
+    for (const auto plant : wildPlants) {
+        INFO(name(plant, 3));
+        size_t most = 0;
+        float reach = 0.f;
+        for (int k = 0; k < 3; ++k) {
+            const auto one = makeWildPlant(plant, 6 + k, 3);
+            most = std::max(most, triangles(*one));
+            reach = std::max(reach, massOf(*one).reach);
+        }
+        const auto stand = makeWildPlantStand(plant, 2, 12, 0.8f);
+        const Mass m = massOf(*stand);
+        CHECK(triangles(*stand) > 6 * most);
+        CHECK(triangles(*stand) <= 12 * most);
+        CHECK(m.reach > 0.5f);
+        CHECK(m.reach < 0.8f + 1.15f * reach + 1e-4f);
+        CHECK(std::hypot(m.centre.x, m.centre.z) < 0.25f);
+        const auto& normal = stand->getAttribute<float>("normal")->array();
+        for (unsigned int i = 0; i < normal.size() / 3; ++i) REQUIRE(std::abs(at(normal, i).length() - 1.f) < 1e-3f);
+        CHECK(triangles(*makeWildPlantStand(plant, 2, 1, 0.8f)) == triangles(*makeWildPlant(plant, 6, 3)));
+    }
+}
+
+TEST_CASE("a wild plant's levels change farther and farther off") {
+
+    for (const auto plant : wildPlants) {
+        const auto d = wildPlantDistances(plant);
+        CHECK(d[0] > 1.f);
+        CHECK(d[1] > 1.5f * d[0]);
+        CHECK(d[2] > 1.5f * d[1]);
+    }
+}

@@ -36,15 +36,14 @@ import threepp as tp
 __all__ = ["GroundCover", "blade_patch", "placements"]
 
 _STEPS = 32                     # fades in 32nds: a still viewpoint uploads nothing
-_MARGIN = 6.0                   # metres a viewpoint goes before a row's distance is worked out again, at the latest
-_PARTS = 12                     # the rows are gone through in so many parts, each in its turn
 _BINS = 24                      # colours a pooled population's rows carry
 _SPECK = 1e-4                   # the size of a row that holds no plant
 
 
-def placements(x, y, z, yaw, scale, height=None) -> np.ndarray:
+def placements(x, y, z, yaw, scale, height=None, slope=None) -> np.ndarray:
     """(n, 4, 4) instance matrices: at (x, y, z), turned ``yaw`` about +Y, scaled ``scale`` (``height``, if
-    given, is the scale along Y)."""
+    given, is the scale along Y). ``slope`` (n, 2): how much the ground rises a metre along x and along z; what is
+    placed follows it and still stands upright, which a patch of many plants needs."""
     x = np.asarray(x, np.float64)
     n = len(x)
     s = np.broadcast_to(np.asarray(scale, np.float64), (n,))
@@ -53,6 +52,10 @@ def placements(x, y, z, yaw, scale, height=None) -> np.ndarray:
     M[:, 0, 0], M[:, 0, 2] = c * s, sn * s
     M[:, 1, 1] = s if height is None else height
     M[:, 2, 0], M[:, 2, 2] = -sn * s, c * s
+    if slope is not None:
+        rise = np.asarray(slope, np.float64)
+        M[:, 1, 0] = rise[:, 0] * M[:, 0, 0] + rise[:, 1] * M[:, 2, 0]
+        M[:, 1, 2] = rise[:, 0] * M[:, 0, 2] + rise[:, 1] * M[:, 2, 2]
     M[:, 0, 3], M[:, 1, 3], M[:, 2, 3] = x, y, z
     M[:, 3, 3] = 1.0
     return M
@@ -226,13 +229,13 @@ class _Population:
         first = self.start[bins] - np.concatenate([[0], np.cumsum(count)[:-1]])
         return self.order[np.repeat(first, count) + np.arange(total)]
 
-    def stream(self, points: np.ndarray) -> np.ndarray | None:
-        """Hand rows to the plants that have come within reach and take them from those that have left. The rows
-        that changed hands, or None."""
+    def stream(self, points: np.ndarray) -> bool:
+        """Hand rows to the plants that have come within reach and take them from those that have left. Whether any
+        changed hands."""
         at = np.floor(points[:, [0, 2]] / self.cell + self.off).astype(np.int64) - self.origin
         cells = at.tobytes()
         if cells == self.cells:
-            return None
+            return False
         self.cells = cells
         wanted = np.zeros(self.nx * self.nz, bool)
         for i, j in at:
@@ -246,7 +249,7 @@ class _Population:
         gone = held[~keep[held]]
         came = items[self.item_row[items] < 0]
         if not len(gone) and not len(came):
-            return None
+            return False
         freed = self.item_row[gone]
         self.item_row[gone] = -1
         self.row_item[freed] = -1
@@ -260,13 +263,13 @@ class _Population:
         self.row_pos[taken] = self.M[came, :3, 3]
         changed = np.union1d(freed, taken)
         if not len(changed):
-            return None
+            return False
         a, b = int(changed[0]), int(changed[-1]) + 1
         item = self.row_item[a:b]
         M = self.M[np.maximum(item, 0)]
         M[item < 0] = self.free_row
         self.rows_to_send = (M, a)
-        return changed
+        return True
 
     def _match(self, came: np.ndarray, free: np.ndarray) -> np.ndarray:
         """A free row for each arriving plant, of its colour where one is to be had."""
@@ -290,19 +293,14 @@ class _Population:
 
 
 class _Fades:
-    """What every row of every population shows, worked out together.
-
-    A row's fade changes only while its plant's distance is inside one of its population's bands. The rows are gone
-    through once, and those within ``_MARGIN`` of a band noted: until a viewpoint has moved that far no other row can
-    change, so a frame looks at those alone. They are gone through a part at a time, so that no frame has them all."""
+    """What every row of every population shows, worked out together from its plant's distance."""
 
     def __init__(self, populations):
-        self.populations = populations
-        self.first = np.cumsum([0] + [p.capacity for p in populations])
+        self.first = np.cumsum([0] + [p.capacity for p in populations]).astype(np.int64)
         self.of = np.repeat(np.arange(len(populations)), [p.capacity for p in populations])
         # the populations' own arrays become windows of one
         self.pos = np.concatenate([p.row_pos for p in populations]).astype(np.float32)
-        self.item = np.concatenate([p.row_item for p in populations])
+        self.item = np.concatenate([p.row_item for p in populations]).astype(np.int64)
         self.shown = np.concatenate([p.shown for p in populations])
         for p, a, b in zip(populations, self.first[:-1], self.first[1:]):
             p.row_pos, p.row_item, p.shown = self.pos[a:b], self.item[a:b], self.shown[a:b]
@@ -310,12 +308,7 @@ class _Fades:
         # held where it changes nothing.
         out = [(1e9, 1.0) if p.fade_out is None else (p.fade_out[1], _STEPS / (p.fade_out[1] - p.fade_out[0])) for p in populations]
         into = [(-1e9, 1.0) if p.fade_in is None else (p.fade_in[1], _STEPS / (p.fade_in[1] - p.fade_in[0])) for p in populations]
-        self.e, self.ke = np.array(out, np.float32).T
-        self.b, self.kb = np.array(into, np.float32).T
-        none = (-1e9, -1e9)
-        self.bands = [np.array([getattr(p, k) or none for p in populations], np.float32).T for k in ("fade_in", "fade_out")]
-        self.at = None
-        self.parts = np.linspace(0, len(self.of), min(_PARTS, max(len(self.of), 1)) + 1).astype(np.int64)
+        self.lines = np.array([o + i for o, i in zip(out, into)], np.float32)
         pooled = [i for i, p in enumerate(populations) if p.pooled]
         self.pooled = np.array(pooled, np.int64)
         self.cell = np.array([populations[i].cell for i in pooled])
@@ -331,62 +324,11 @@ class _Fades:
         self.cells = cells
         return self.pooled[new]
 
-    def _distance(self, points, rows):
-        pos = self.pos[rows]
-        d = None
-        for p in points.astype(np.float32):
-            v = pos - p
-            e = np.einsum("ij,ij->i", v, v)
-            d = e if d is None else np.minimum(d, e)
-        return np.sqrt(d)
-
-    def update(self, points: np.ndarray, changed: np.ndarray) -> list:
+    def update(self, points: np.ndarray) -> list:
         """[(population, first row, fades, complements)] for what changed."""
-        n = len(self.parts) - 1
-        if self.at is None or self.at.shape[1:] != points.shape:
-            self.at = np.repeat(points[None], n, axis=0)
-            self.near = [None] * n
-            self.is_near = np.zeros(len(self.of), bool)
-            due = np.ones(n, bool)
-        else:
-            gone = np.linalg.norm(points - self.at, axis=2).max(axis=1)
-            due = gone >= _MARGIN
-            if not due.any() and gone.max() >= 0.5 * _MARGIN:
-                due[gone.argmax()] = True
-        if len(changed):                                     # noted too, until their part is gone through again
-            new = changed[~self.is_near[changed]]
-            self.is_near[new] = True
-            part = np.searchsorted(self.parts, new, side="right") - 1
-            for q in np.unique(part):
-                if not due[q]:
-                    self.near[q] = np.concatenate([self.near[q], new[part == q]])
-        whole = [np.arange(self.parts[q], self.parts[q + 1]) for q in np.nonzero(due)[0]]
-        rows = np.concatenate(whole + [self.near[q] for q in np.nonzero(~due)[0]])
-        of = self.of[rows]
-        d = self._distance(points, rows)
-        if whole:
-            all_, o = sum(map(len, whole)), 0
-            close = np.zeros(all_, bool)
-            for a, b in self.bands:
-                close |= (d[:all_] > (a - _MARGIN)[of[:all_]]) & (d[:all_] < (b + _MARGIN)[of[:all_]])
-            self.is_near[rows[:all_]] = close
-            for q, r in zip(np.nonzero(due)[0], whole):
-                self.near[q] = r[close[o:o + len(r)]]
-                self.at[q] = points
-                o += len(r)
-        steps = np.rint(np.clip((self.e[of] - d) * self.ke[of], 0.0, _STEPS)).astype(np.int16)
-        # what the level before still draws here, rounded as it rounds it: the two make one picture
-        before = np.rint(np.clip((self.b[of] - d) * self.kb[of], 0.0, _STEPS)).astype(np.int16)
-        steps = np.where(before > 0, _STEPS - before, steps)
-        complement = (before > 0) & (before < _STEPS)
-        held = self.item[rows] >= 0
-        code = np.where(held & (steps > 0), steps + np.where(complement, 64, 0), 0).astype(np.uint8)
-        k = np.nonzero(code != self.shown[rows])[0]
-        if not len(k):
+        new = tp._native._ground_cover_fades(self.pos, self.item, self.shown, self.first, self.lines, points.astype(np.float32), _STEPS)
+        if not len(new):
             return []
-        new = rows[k]
-        self.shown[new] = code[k]
-        new = np.sort(new)
         of = self.of[new]
         cut = np.nonzero(np.diff(of))[0] + 1
         out = []
@@ -461,9 +403,8 @@ class GroundCover:
         if key == self._last or self._fades is None:
             return
         self._last = key
-        streamed = [(i, r) for i in self._fades.crossed(points) if (r := self.populations[i].stream(points)) is not None]
-        changed = [self._fades.first[i] + r for i, r in streamed]
-        self._ready = [i for i, _ in streamed], self._fades.update(points, np.concatenate(changed) if changed else np.zeros(0, np.int64))
+        streamed = [i for i in self._fades.crossed(points) if self.populations[i].stream(points)]
+        self._ready = streamed, self._fades.update(points)
 
     def commit(self) -> None:
         """The second half of ``update``: gives the meshes what ``prepare`` worked out. Not while a frame is rendered."""

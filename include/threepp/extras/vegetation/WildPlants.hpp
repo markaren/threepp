@@ -1,0 +1,70 @@
+// The wild plants of a Norwegian summer, each one small mesh grown from a seed: the heath's (heather, hair grass),
+// the wood's floor and edge (moss, bracken, fireweed, nettle), the meadow's (tall grass, buttercup, daisy, clover,
+// cranesbill, cow parsley, and plain grass) and the bog's (cotton grass, sedge tussock). Sizes are in metres, the foot at the origin;
+// colours are linear, in the vertices, with the shade inside the plant, and an instance's own colour multiplies them.
+//
+// Every plant comes in four levels of one and the same plant, from every bell and pinnule to a few dozen triangles. A
+// level keeps an even share of the pieces of the one before it, grown to the same cover. Make a few seeds of each,
+// instance them with makeWildPlantMaterial(), and change level at the distances of wildPlantDistances().
+//
+// There are no textures and no cut-outs: a leaf is geometry, with two faces of its own, each lit for its side. So the
+// material is single-sided.
+
+#ifndef THREEPP_EXTRAS_VEGETATION_WILDPLANTS_HPP
+#define THREEPP_EXTRAS_VEGETATION_WILDPLANTS_HPP
+
+#include <array>
+#include <memory>
+
+namespace threepp {
+
+    class BufferGeometry;
+    class MeshPhysicalMaterial;
+
+}// namespace threepp
+
+namespace threepp::vegetation {
+
+    enum class WildPlant {
+        Heather,     // ling in bloom: a dome of sprigs, 0.3 m
+        Fireweed,    // tall leafy stems under magenta spikes, to 1.4 m
+        Moss,        // a cushion of small shoots, a few centimetres
+        Bracken,     // arching fronds, to 1 m
+        Nettle,      // upright stems with pairs of toothed leaves, to 1 m
+        CowParsley,  // white umbels over ferny leaves, to 1.1 m
+        MeadowGrass, // tall grass in ear, to 0.9 m
+        HairGrass,   // fine tufts under open panicles, 0.5 m
+        CottonGrass, // white fluff on thin stems, 0.45 m
+        SedgeTussock,// a dense mound of arching blades, green over straw, 0.45 m
+        Buttercup,   // 0.45 m
+        Daisy,       // the oxeye daisy, 0.45 m
+        Clover,      // red clover, 0.2 m
+        Cranesbill,  // the wood cranesbill, 0.45 m
+        Grass        // plain grass: a patch of turf half a metre wide, 0.2 m
+    };
+
+    inline constexpr std::array<WildPlant, 15> wildPlants{
+            WildPlant::Heather, WildPlant::Fireweed, WildPlant::Moss, WildPlant::Bracken, WildPlant::Nettle,
+            WildPlant::CowParsley, WildPlant::MeadowGrass, WildPlant::HairGrass, WildPlant::CottonGrass, WildPlant::SedgeTussock,
+            WildPlant::Buttercup, WildPlant::Daisy, WildPlant::Clover, WildPlant::Cranesbill, WildPlant::Grass};
+
+    inline constexpr int kWildPlantLevels = 4;
+
+    // level: 0 close up .. 3 far off.
+    [[nodiscard]] std::shared_ptr<BufferGeometry> makeWildPlant(WildPlant plant, int seed, int level = 0);
+
+    // `plants` of them within `radius` metres of the origin, turned and sized each its own way, as one mesh. For far off in a
+    // wide field: planted at every plants-th place of the single plants, it covers the ground they do with far fewer instances.
+    // Let it cast shadows like the levels before it, or the field turns lighter where it begins. Turf (Grass) closes only when
+    // it is planted evenly, the patches and the stands each one to a cell of a grid, moved about in it.
+    [[nodiscard]] std::shared_ptr<BufferGeometry> makeWildPlantStand(WildPlant plant, int seed, int plants, float radius, int level = kWildPlantLevels - 1);
+
+    // Where levels 1, 2 and 3 take over, in metres, in a picture 1080 pixels and 50 degrees high.
+    [[nodiscard]] std::array<float, 3> wildPlantDistances(WildPlant plant);
+
+    // For all of them.
+    [[nodiscard]] std::shared_ptr<MeshPhysicalMaterial> makeWildPlantMaterial();
+
+}// namespace threepp::vegetation
+
+#endif//THREEPP_EXTRAS_VEGETATION_WILDPLANTS_HPP

@@ -86,6 +86,17 @@ def test_plants_stand_on_their_foot():
     assert tp.make_undergrowth_material().vertex_colors
 
 
+@pytest.mark.parametrize("plant", list(tp.WildPlant.__members__.values()), ids=lambda p: p.name)
+def test_wild_plants_stand_on_their_foot(plant):
+    levels = [tp.make_wild_plant(plant, 1, level) for level in range(tp.WILD_PLANT_LEVELS)]
+    for geometry in levels:
+        y = np.asarray(geometry.get_attribute("position")).reshape(-1, 3)[:, 1]
+        assert -0.1 < y.min() < 0.1 and y.min() < y.max() < 1.7
+        assert len(np.asarray(geometry.get_attribute("color"))) == len(y)
+    assert len(tp.wild_plant_distances(plant)) == len(levels) - 1
+    assert tp.make_wild_plant_material().side == tp.Side.Front
+
+
 @needs_physx
 def test_static_rock_holds_a_ball_up():
     rock = tp.make_rock(_params(size=2.0))

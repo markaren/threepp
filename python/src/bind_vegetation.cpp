@@ -4,10 +4,18 @@
 #include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/extras/vegetation/TreeTextures.hpp"
 #include "threepp/extras/vegetation/Undergrowth.hpp"
+#include "threepp/extras/vegetation/WildPlants.hpp"
 #include "threepp/textures/DataTexture.hpp"
 #include "threepp/textures/Texture.hpp"
 
+#include <pybind11/numpy.h>
 #include <pybind11/stl.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <vector>
 
 namespace threepp_py {
 
@@ -312,6 +320,85 @@ namespace threepp_py {
               "A few flowers on their stalks. petal is their (r, g, b), linear.");
         m.def("make_undergrowth_material", [] { return material_to_py(makeUndergrowthMaterial()); },
               "What make_grass_tuft() and the other plants are drawn with.");
+
+        // ── Wild plants ──────────────────────────────────────────────────
+        py::enum_<WildPlant>(m, "WildPlant")
+                .value("Heather", WildPlant::Heather, "Ling in bloom: a dome of sprigs, 0.3 m.")
+                .value("Fireweed", WildPlant::Fireweed, "Tall leafy stems under magenta spikes, to 1.4 m.")
+                .value("Moss", WildPlant::Moss, "A cushion of small shoots, a few centimetres.")
+                .value("Bracken", WildPlant::Bracken, "Arching fronds, to 1 m.")
+                .value("Nettle", WildPlant::Nettle, "Upright stems with pairs of toothed leaves, to 1 m.")
+                .value("CowParsley", WildPlant::CowParsley, "White umbels over ferny leaves, to 1.1 m.")
+                .value("MeadowGrass", WildPlant::MeadowGrass, "Tall grass in ear, to 0.9 m.")
+                .value("HairGrass", WildPlant::HairGrass, "Fine tufts under open panicles, 0.5 m.")
+                .value("CottonGrass", WildPlant::CottonGrass, "White fluff on thin stems, 0.45 m.")
+                .value("SedgeTussock", WildPlant::SedgeTussock, "A dense mound of arching blades, green over straw.")
+                .value("Buttercup", WildPlant::Buttercup)
+                .value("Daisy", WildPlant::Daisy, "The oxeye daisy, 0.45 m.")
+                .value("Clover", WildPlant::Clover, "Red clover, 0.2 m.")
+                .value("Cranesbill", WildPlant::Cranesbill, "The wood cranesbill, 0.45 m.")
+                .value("Grass", WildPlant::Grass, "Plain grass: a patch of turf half a metre wide, 0.2 m.");
+        m.attr("WILD_PLANT_LEVELS") = kWildPlantLevels;
+        m.def("make_wild_plant", &makeWildPlant, py::arg("plant"), py::arg("seed"), py::arg("level") = 0,
+              "A wild plant, its foot at the origin, the colours in the vertices: make a few and instance them with "
+              "make_wild_plant_material(). level goes from 0, close up, to WILD_PLANT_LEVELS - 1, a few dozen triangles for "
+              "far off: the same plant for the same seed, so one can take the other's place (GroundCover fades between them "
+              "at the distances of wild_plant_distances()).");
+        m.def("make_wild_plant_stand", &makeWildPlantStand, py::arg("plant"), py::arg("seed"), py::arg("plants"), py::arg("radius"),
+              py::arg("level") = kWildPlantLevels - 1,
+              "``plants`` of make_wild_plant() within ``radius`` metres of the origin, as one mesh. For far off in a wide field: "
+              "at every plants-th place of the single plants it covers the ground they do with far fewer instances. Give "
+              "ground_cover.placements() the ground's slope and the stand lies along it. Let it cast shadows like the levels "
+              "before it, or the field turns lighter where it begins. Turf (WildPlant.Grass) closes only when it is planted "
+              "evenly, the patches and the stands each one to a cell of a grid, moved about in it.");
+        m.def("wild_plant_distances", &wildPlantDistances, py::arg("plant"),
+              "Where levels 1, 2 and 3 take over, in metres, in a picture 1080 pixels and 50 degrees high.");
+        m.def("make_wild_plant_material", [] { return material_to_py(makeWildPlantMaterial()); },
+              "What the plants of make_wild_plant() are drawn with. Single-sided: their leaves have two faces of their own.");
+
+        // ── threepp/ground_cover.py ──────────────────────────────────────
+        m.def("_ground_cover_fades",
+              [](const py::array_t<float, py::array::c_style>& pos, const py::array_t<std::int64_t, py::array::c_style>& item,
+                 py::array_t<std::uint8_t, py::array::c_style> shown, const py::array_t<std::int64_t, py::array::c_style>& first,
+                 const py::array_t<float, py::array::c_style>& lines, const py::array_t<float, py::array::c_style>& points, int steps) {
+                  const auto rows = item.size(), populations = lines.ndim() == 2 ? lines.shape(0) : 0;
+                  if (pos.size() != 3 * rows || shown.size() != rows || first.size() != populations + 1 || lines.size() != 4 * populations ||
+                      points.size() % 3 != 0 || first.at(0) != 0 || first.at(populations) != rows) throw py::value_error("the arrays do not match");
+                  const float *p = pos.data(), *l = lines.data(), *eyes = points.data();
+                  const std::int64_t *held = item.data(), *from = first.data();
+                  std::uint8_t* code = shown.mutable_data();
+                  const auto viewpoints = points.size() / 3;
+                  std::vector<std::int64_t> changed;
+                  {
+                      py::gil_scoped_release release;
+                      const auto full = static_cast<float>(steps);
+                      for (py::ssize_t k = 0; k < populations; ++k, l += 4) {
+                          for (std::int64_t i = from[k]; i < from[k + 1]; ++i) {
+                              std::uint8_t now = 0;
+                              if (held[i] >= 0) {
+                                  float d = std::numeric_limits<float>::max();
+                                  for (py::ssize_t e = 0; e < viewpoints; ++e) {
+                                      const float x = p[3 * i] - eyes[3 * e], y = p[3 * i + 1] - eyes[3 * e + 1], z = p[3 * i + 2] - eyes[3 * e + 2];
+                                      d = std::min(d, x * x + y * y + z * z);
+                                  }
+                                  d = std::sqrt(d);
+                                  // What the level before still draws here, rounded as it rounds it: the two make one picture.
+                                  const auto before = static_cast<int>(std::nearbyint(std::clamp((l[2] - d) * l[3], 0.f, full)));
+                                  const int own = before > 0 ? steps - before : static_cast<int>(std::nearbyint(std::clamp((l[0] - d) * l[1], 0.f, full)));
+                                  if (own > 0) now = static_cast<std::uint8_t>(own + (before > 0 && before < steps ? 64 : 0));
+                              }
+                              if (now != code[i]) {
+                                  code[i] = now;
+                                  changed.push_back(i);
+                              }
+                          }
+                      }
+                  }
+                  return py::array_t<std::int64_t>(static_cast<py::ssize_t>(changed.size()), changed.data());
+              },
+              py::arg("pos").noconvert(), py::arg("item").noconvert(), py::arg("shown").noconvert(), py::arg("first").noconvert(),
+              py::arg("lines").noconvert(), py::arg("points").noconvert(), py::arg("steps"),
+              "GroundCover's: sets what each row shows and returns the rows that changed.");
     }
 
 }// namespace threepp_py
