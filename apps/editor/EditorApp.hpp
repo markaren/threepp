@@ -26,6 +26,7 @@
 #include "threepp/extras/editor/Command.hpp"
 #include "threepp/extras/editor/EditorCommands.hpp"
 #include "threepp/extras/editor/EditorSettings.hpp"
+#include "threepp/extras/editor/FactoryHallConfig.hpp"
 #include "threepp/extras/editor/GroupTransform.hpp"
 #include "threepp/extras/editor/ObjectFactory.hpp"
 #include "threepp/extras/editor/PlaySession.hpp"
@@ -407,6 +408,9 @@ namespace threepp::editor {
         // Shown for a group carrying RockConfig. Edits write the config only;
         // syncRocks makes the rock from it.
         void drawRockSection(Object3D& object);
+        // Shown for a group carrying FactoryHallConfig. Edits write the config
+        // only; syncFactoryHalls builds the hall from it.
+        void drawFactoryHallSection(Object3D& object);
         // `owner` is the object the material hangs off; the slot is identified
         // by (owner uuid, label) whenever it has to outlive the frame.
         void drawTextureSlot(const Object3D& owner, Material& material, const char* label,
@@ -818,6 +822,13 @@ namespace threepp::editor {
         // Makes each rock whose RockConfig changed anew, once no widget is held.
         void syncRocks();
         void clearRocks();
+        // --- factory halls (apps/editor/FactoryHallOverlay.cpp) --------------
+        // Builds each hall whose FactoryHallConfig changed anew, once no widget
+        // is held; its light follows at once.
+        void syncFactoryHalls();
+        void clearFactoryHalls();
+        // The lights a hall needs under the renderer in use.
+        [[nodiscard]] FactoryHallConfig::Lights hallLightsHere() const;
         // The corner-radius handle: a draggable ball on the selected corner's
         // arc midpoint. Interaction runs in the ImGui frame (it reads the same
         // mouse state picking does); placement rides syncConveyorOverlays.
@@ -1396,6 +1407,13 @@ namespace threepp::editor {
             std::string encoded;
         };
         std::vector<RockRecord> rocks_;
+
+        // The userData entry each hall's meshes were last made from.
+        struct FactoryHallRecord {
+            Object3D* owner = nullptr;
+            std::string encoded;
+        };
+        std::vector<FactoryHallRecord> factoryHalls_;
         std::shared_ptr<Group> conveyors_;
 
         // Particle-field previews, keyed by the AUTHORED NODE'S uuid rather

@@ -24,6 +24,7 @@
 #include "threepp/geometries/BoxGeometry.hpp"
 #include "threepp/helpers/ArrowHelper.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
+#include "threepp/lights/RectAreaLight.hpp"
 #include "threepp/lights/SpotLight.hpp"
 #include "threepp/loaders/ModelLoader.hpp"
 #include "threepp/loaders/ObjectExporter.hpp"
@@ -436,4 +437,22 @@ TEST_CASE("a node that builds parts of its own is copied once") {
     REQUIRE(copy);
     CHECK(copy->as<ArrowHelper>());
     CHECK(copy->children.size() == 3);// its own shaft and head, and the group
+}
+
+TEST_CASE("an area light is copied once, with its quad as hidden as it was") {
+
+    auto scene = Scene::create();
+    auto light = RectAreaLight::create(0xffffff, 2.f, 3.f, 0.5f);
+    light->mesh()->visible = false;
+    scene->add(light);
+
+    std::string error;
+    const auto play = PlayCopy::build(*scene, &error);
+    INFO(error);
+    REQUIRE(play);
+
+    auto* copy = play->copyOf(*light)->as<RectAreaLight>();
+    REQUIRE(copy);
+    CHECK(copy->children.size() == 1);
+    CHECK_FALSE(copy->mesh()->visible);
 }

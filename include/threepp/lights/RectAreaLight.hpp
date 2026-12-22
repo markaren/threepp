@@ -42,6 +42,8 @@ namespace threepp {
 
         void copy(const Object3D& source, bool recursive) override;
 
+        [[nodiscard]] bool isOwnPart(const Object3D& child) const override;
+
         static std::shared_ptr<RectAreaLight> create(
                 const Color& color = 0xffffff,
                 std::optional<float> intensity = std::nullopt,

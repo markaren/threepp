@@ -24,6 +24,7 @@ namespace threepp::editor {
     class CharacterPlaySession;
     class ConveyorPlaySession;
     class FlockPlaySession;
+    class FactoryHallPlaySession;
     class GranularPlaySession;
     class PalletRackPlaySession;
     class ParticleFieldPlaySession;
@@ -41,6 +42,7 @@ namespace threepp::editor {
         std::shared_ptr<ConveyorPlaySession> conveyor;
         std::shared_ptr<PalletRackPlaySession> palletRacks;
         std::shared_ptr<RockPlaySession> rocks;
+        std::shared_ptr<FactoryHallPlaySession> factoryHalls;
         std::shared_ptr<ParticleFieldPlaySession> particles;
         std::shared_ptr<GranularPlaySession> granular;
         std::shared_ptr<SplatSurfacePlaySession> splatSurfaces;
@@ -68,6 +70,7 @@ namespace threepp::editor {
             splatSurfaces.reset();
             granular.reset();
             particles.reset();
+            factoryHalls.reset();
             rocks.reset();
             palletRacks.reset();
             conveyor.reset();

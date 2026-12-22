@@ -28,6 +28,10 @@ namespace threepp {
             // A light with no shadow camera, or empty bounds, is left alone.
             static bool fit(DirectionalLight& light, const Box3& bounds);
 
+            // Whether all of `bounds` lies inside the light's shadow camera, so that
+            // what is there both casts and receives. Never for a light without one.
+            static bool covers(DirectionalLight& light, const Box3& bounds);
+
             // Bounds of everything under `scene` that casts or receives a
             // shadow. Empty if nothing does.
             static Box3 shadowBounds(Object3D& scene);

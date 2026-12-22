@@ -67,6 +67,7 @@
 #include "threepp/extras/editor/CharacterPlaySession.hpp"
 #include "threepp/extras/editor/ConveyorPlaySession.hpp"
 #include "threepp/extras/editor/GranularPlaySession.hpp"
+#include "threepp/extras/editor/FactoryHallPlaySession.hpp"
 #include "threepp/extras/editor/PalletRackPlaySession.hpp"
 #include "threepp/extras/editor/RockPlaySession.hpp"
 #include "threepp/extras/editor/PhysicsPlaySession.hpp"
@@ -205,6 +206,7 @@ namespace {
             "conveyors",
             "pallet-racks",
             "rocks",
+            "factory-halls",
             "particle-fields",
             "flocks",
             "granular",
@@ -5780,6 +5782,105 @@ int EditorApp::runSelfTest() {
         if (auto* live = rockNow()) commands_.execute(std::make_unique<RemoveObjectCommand>(*live));
         step();
         check(rocks_.empty(), "a deleted rock leaves no record");
+        newScene();
+        step(2);
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+
+    // Factory halls. As the racks and rocks. Its light follows an edit without
+    // a new hall, and what only concerns collisions changes nothing.
+    if (section("factory-halls")) {
+        auto created = ObjectFactory::createFactoryHall(document_.scene(), hallLightsHere());
+        const auto hallUuid = created->uuid;
+        addObject(created, document_.scene(), "Add Factory Hall");
+        created.reset();// the command owns it now
+        step(2);
+
+        const auto hallNow = [&] { return findByUuid(document_.scene(), hallUuid); };
+        const auto part = [&](const char* name) -> Mesh* {
+            auto* hall = hallNow();
+            auto* group = hall ? FactoryHallConfig::derivedGroup(*hall) : nullptr;
+            return group ? group->getObjectByName<Mesh>(name) : nullptr;
+        };
+        const auto columns = [&] {
+            const auto* mesh = part("columns");
+            const auto* many = mesh ? mesh->as<InstancedMesh>() : nullptr;
+            return many ? many->count() : 0;
+        };
+        const auto glow = [&] {
+            const auto* mesh = part("lamps");
+            const auto material = mesh ? std::dynamic_pointer_cast<MeshStandardMaterial>(mesh->material()) : nullptr;
+            return material ? material->emissiveIntensity : -1.f;
+        };
+        const auto lightCount = [&] {
+            std::size_t count = 0;
+            if (auto* hall = hallNow()) hall->traverseType<Light>([&](Light&) { ++count; });
+            return count;
+        };
+        const auto edit = [&](const FactoryHallConfig& after) {
+            auto* hall = hallNow();
+            commands_.execute(makeProperty<FactoryHallConfig>(
+                    "Hall Bays", "factoryHall:" + hall->uuid,
+                    [hall](const FactoryHallConfig& value) { value.write(*hall); },
+                    FactoryHallConfig::read(*hall).value_or(FactoryHallConfig{}), after));
+            step(2);
+        };
+        check(columns() == 14, "a new hall has six bays, fourteen columns");
+        const auto* made = part("columns");
+        step(3);
+        check(made && part("columns") == made, "which the sync leaves as the factory made them");
+
+        const auto before = FactoryHallConfig::read(*hallNow()).value_or(FactoryHallConfig{});
+        auto after = before;
+        after.lampIntensity = 40.f;
+        after.lights = FactoryHallConfig::Lights::All;
+        edit(after);
+        check(part("columns") == made && glow() == 40.f && lightCount() == 5, "its lamps are dimmed without a new hall");
+        after.friction = 0.2f;
+        after.lights = FactoryHallConfig::Lights::Bounced;
+        edit(after);
+        check(part("columns") == made && lightCount() == 1, "and it can do with the bounced light");
+        after.lights = FactoryHallConfig::Lights::All;
+        after.bays = 2;
+        after.standard = false;
+        after.openings = {{FactoryHallConfig::Opening::Kind::Gate, {}, 3.f, 3.f, 3.f, 0.f, 1.f}};
+        edit(after);
+        check(columns() == 6 && !part("rooflights") == !after.rooflights && !part("doors"), "an edit to its bays and openings makes a new one");
+        while (commands_.canUndo() && FactoryHallConfig::read(*hallNow()) != before) commands_.undo();
+        step(2);
+        check(columns() == 14 && glow() == before.lampIntensity && part("doors"), "undo gives back the hall it was");
+        edit(after);
+        if (auto* parts = FactoryHallConfig::derivedGroup(*hallNow())) parts->removeFromParent();
+        step(2);
+        check(columns() == 6, "parts that were deleted come back");
+
+        selectObject(hallNow());
+        step(2);
+        check(selection_.get() == hallNow(), "the inspector draws a selected hall");
+        selectObject(nullptr);
+
+        const auto path = std::filesystem::temp_directory_path() / "threepp-editor-selftest-hall.json";
+        saveSceneAs(path);
+        openScene(path);
+        step(2);
+        check(hallNow() && FactoryHallConfig::read(*hallNow()) == after && columns() == 6 && glow() == 40.f && lightCount() == 5,
+              "the hall survives save and reload");
+
+        startPlay();
+        stepFixed(10);
+        check(isPlaying(), "and plays with its area lights");
+#ifdef THREEPP_EDITOR_WITH_PHYSX
+        check(sessions_.factoryHalls && sessions_.factoryHalls->hallCount() == 1, "the hall has a body at Play");
+#endif
+        check(columns() == 6, "with its meshes under Play");
+        stopPlay();
+        step(2);
+        check(columns() == 6, "and after it");
+
+        if (auto* live = hallNow()) commands_.execute(std::make_unique<RemoveObjectCommand>(*live));
+        step();
+        check(factoryHalls_.empty(), "a deleted hall leaves no record");
         newScene();
         step(2);
         std::error_code ec;

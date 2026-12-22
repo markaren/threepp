@@ -429,6 +429,9 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   [`doc/character.md`](https://github.com/markaren/threepp/blob/master/doc/character.md).
 - **Warehouse**: `PalletRack` is a run of racking with loaded EUR pallets and `create_pallet` a single one.
   `PhysxWorld.add_pallet_rack(rack, loose=True)` gives it colliders and makes its pallets bodies that forks can lift.
+- **Factory hall**: `FactoryHall(params)` is a steel-framed hall with gates, doors, windows, lamps and a concrete floor
+  to put a scene in. `VulkanRenderer` with ray tracing lights it from its lamps; for `GLRenderer`, add
+  `hall.create_lights()`. `PhysxWorld.add_factory_hall(hall)` gives it colliders.
 - **Sound**: `AudioListener`, `Audio` and `PositionalAudio`. The wheels are built without it (`tp.HAS_AUDIO`); a
   CMake build has it unless `THREEPP_WITH_AUDIO` is off.
 - **Pure-Python helpers** that ship in the package beside the native module:

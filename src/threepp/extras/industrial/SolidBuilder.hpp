@@ -1,10 +1,11 @@
-// Mesh building shared by the industrial props: bevelled boxes and bent sheet metal collected into
-// one indexed geometry with normals, uvs and vertex colours.
+// Mesh building shared by the industrial props: bevelled boxes, bent sheet metal and rolled sections
+// collected into one indexed geometry with normals, uvs and vertex colours.
 
 #ifndef THREEPP_INDUSTRIAL_SOLIDBUILDER_HPP
 #define THREEPP_INDUSTRIAL_SOLIDBUILDER_HPP
 
 #include "threepp/core/BufferGeometry.hpp"
+#include "threepp/extras/ShapeUtils.hpp"
 #include "threepp/math/Color.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/math/Matrix4.hpp"
@@ -79,10 +80,118 @@ namespace threepp::industrial::build {
         float first = 0.03f;
     };
 
+    // The outline of a bar's section in (x, z), closed, with a normal per point; a sharp corner is
+    // two points in one place.
+    struct Section {
+        std::vector<Vector2> points;
+        std::vector<Vector2> normals;
+    };
+
+    // A corner of a section, rounded by its own radius. 0 is sharp.
+    struct Corner {
+        float x = 0.f, z = 0.f, radius = 0.f;
+    };
+
+    // The corners are given clockwise as seen with x right and z up.
+    inline Section section(const std::vector<Corner>& corners, int steps = 3) {
+
+        Section out;
+        const std::size_t n = corners.size();
+        const auto dir = [&](std::size_t i) {
+            const auto& a = corners[i % n];
+            const auto& b = corners[(i + 1) % n];
+            const float len = std::max(std::hypot(b.x - a.x, b.z - a.z), 1e-9f);
+            return Vector2((b.x - a.x) / len, (b.z - a.z) / len);
+        };
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto& c = corners[i];
+            const auto a = dir(i + n - 1), b = dir(i);
+            const float turn = std::atan2(a.x * b.y - a.y * b.x, a.x * b.x + a.y * b.y);
+            const float side = turn > 0 ? 1.f : -1.f;
+            const float cut = c.radius * std::tan(std::abs(turn) * 0.5f);
+            const Vector2 na(-a.y, a.x);
+            const Vector2 centre(c.x - a.x * cut + na.x * c.radius * side, c.z - a.y * cut + na.y * c.radius * side);
+            const int pieces = c.radius > 0.f ? steps : 1;
+            for (int k = 0; k <= pieces; ++k) {
+                const float t = turn * static_cast<float>(k) / static_cast<float>(pieces);
+                const float co = std::cos(t), si = std::sin(t);
+                const Vector2 normal(na.x * co - na.y * si, na.x * si + na.y * co);
+                out.points.emplace_back(centre.x - normal.x * c.radius * side, centre.y - normal.y * c.radius * side);
+                out.normals.push_back(normal);
+            }
+        }
+        return out;
+    }
+
+    inline Section rectSection(float width, float depth, float radius, int steps = 3) {
+
+        const float w = width * 0.5f, d = depth * 0.5f;
+        return section({{-w, d, radius}, {w, d, radius}, {w, -d, radius}, {-w, -d, radius}}, steps);
+    }
+
+    // A rolled H or I: the flanges `width` along x, `depth` over them along z.
+    inline Section beamSection(float depth, float width, float web, float flange, float fillet) {
+
+        const float w = width * 0.5f, d = depth * 0.5f, t = web * 0.5f, f = d - flange, e = 0.0015f;
+        return section({{-w, d, e}, {w, d, e}, {w, f, e}, {t, f, fillet}, {t, -f, fillet}, {w, -f, e},
+                        {w, -d, e}, {-w, -d, e}, {-w, -f, e}, {-t, -f, fillet}, {-t, f, fillet}, {-w, f, e}});
+    }
+
+    inline Section roundSection(float radius, int sides) {
+
+        Section out;
+        for (int i = 0; i < sides; ++i) {
+            const float a = -math::TWO_PI * static_cast<float>(i) / static_cast<float>(sides);
+            out.normals.emplace_back(std::cos(a), std::sin(a));
+            out.points.emplace_back(std::cos(a) * radius, std::sin(a) * radius);
+        }
+        return out;
+    }
+
+    // Frames along a polyline that lies in the plane across `side`, its corners rounded by `bend`:
+    // y points along it and x along `side`.
+    inline std::vector<Matrix4> framesAlong(const std::vector<Vector3>& points, const Vector3& side, float bend = 0.f, int steps = 6) {
+
+        std::vector<Matrix4> out;
+        const auto dir = [&](std::size_t i) {
+            Vector3 d = points[i + 1];
+            return d.sub(points[i]).normalize();
+        };
+        const auto put = [&](const Vector3& at, const Vector3& along) {
+            Vector3 x = side, z;
+            x.addScaledVector(along, -side.dot(along)).normalize();
+            z.crossVectors(x, along);
+            Matrix4 m;
+            m.makeBasis(x, along, z);
+            m.setPosition(at);
+            out.push_back(m);
+        };
+        put(points.front(), dir(0));
+        for (std::size_t i = 1; i + 1 < points.size(); ++i) {
+            const Vector3 a = dir(i - 1), b = dir(i);
+            const float turn = std::acos(std::clamp(a.dot(b), -1.f, 1.f));
+            if (turn < 1e-4f) continue;
+            const float cut = bend * std::tan(turn * 0.5f);
+            Vector3 in = b;// from the arc's start to its centre
+            in.addScaledVector(a, -a.dot(b)).normalize();
+            Vector3 centre = points[i];
+            centre.addScaledVector(a, -cut).addScaledVector(in, bend);
+            for (int k = 0; k <= steps; ++k) {
+                const float t = turn * static_cast<float>(k) / static_cast<float>(steps);
+                Vector3 at = centre, along;
+                at.addScaledVector(in, -std::cos(t) * bend).addScaledVector(a, std::sin(t) * bend);
+                along.addScaledVector(a, std::cos(t)).addScaledVector(in, std::sin(t));
+                put(at, along);
+            }
+        }
+        put(points.back(), dir(points.size() - 2));
+        return out;
+    }
+
     class SolidBuilder {
 
     public:
-        // Where the next solids go. Rigid: a rotation and a translation.
+        // Where the next solids go: a rotation or a reflection, and a translation.
         Matrix4 frame;
         // Their colour, and their uvs' scale (texture repeats per metre) and offset.
         Color colour{1.f, 1.f, 1.f};
@@ -197,6 +306,62 @@ namespace threepp::industrial::build {
                 quad(vertex(pa, na, 0, 0), vertex(pb, nb, radius, 0), vertex(tb, nb, radius, height), vertex(ta, na, 0, height));
                 triangle(top, vertex(ta, up, a.x * radius, a.y * radius), vertex(tb, up, b.x * radius, b.y * radius));
             }
+        }
+
+        // A section carried along frames as framesAlong() gives, closed at both ends. uvs are metres,
+        // u along the bar and v round it.
+        void sweep(const Section& outline, const std::vector<Matrix4>& path) {
+
+            const std::size_t n = outline.points.size();
+            std::vector<unsigned int> before, ring(n + 1);
+            float along = 0.f;
+            Vector3 last;
+            for (std::size_t k = 0; k < path.size(); ++k) {
+                Vector3 at;
+                at.setFromMatrixPosition(path[k]);
+                if (k > 0) along += at.distanceTo(last);
+                last = at;
+                float round = 0.f;
+                for (std::size_t i = 0; i <= n; ++i) {
+                    const auto& p = outline.points[i % n];
+                    if (i > 0) round += p.distanceTo(outline.points[i - 1]);
+                    Vector3 v(p.x, 0, p.y), normal(outline.normals[i % n].x, 0, outline.normals[i % n].y);
+                    v.applyMatrix4(path[k]);
+                    normal.transformDirection(path[k]);
+                    ring[i] = vertex(v, normal, along, round);
+                }
+                if (k > 0) {
+                    for (std::size_t i = 0; i < n; ++i) {
+                        if (outline.points[i].distanceTo(outline.points[(i + 1) % n]) < 1e-7f) continue;
+                        quad(before[i], before[i + 1], ring[i + 1], ring[i]);
+                    }
+                }
+                before = ring;
+            }
+            std::vector<Vector2> contour;
+            for (const auto& p : outline.points) {
+                if (contour.empty() || p.distanceTo(contour.back()) > 1e-6f) contour.push_back(p);
+            }
+            while (contour.size() > 3 && contour.front().distanceTo(contour.back()) < 1e-6f) contour.pop_back();
+            std::vector<std::vector<Vector2>> holes;
+            const auto faces = shapeutils::triangulateShape(contour, holes);
+            for (const bool end : {false, true}) {
+                const auto& m = end ? path.back() : path.front();
+                Vector3 normal(0, end ? 1.f : -1.f, 0);
+                normal.transformDirection(m);
+                std::vector<unsigned int> cap;
+                for (const auto& p : contour) {
+                    Vector3 v(p.x, 0, p.y);
+                    cap.push_back(vertex(v.applyMatrix4(m), normal, p.x, p.y));
+                }
+                for (const auto& f : faces) triangle(cap[f[0]], cap[f[1]], cap[f[2]]);
+            }
+        }
+
+        // A straight bar from a to b, its section's x along `side`.
+        void bar(const Section& outline, const Vector3& a, const Vector3& b, const Vector3& side) {
+
+            sweep(outline, framesAlong({a, b}, side));
         }
 
         // A flat rectangle with its own colour, spanned by two edges from `corner`; it faces `normal`.

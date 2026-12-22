@@ -19,6 +19,7 @@
 #include "threepp/lights/SpotLightShadow.hpp"
 #include "threepp/materials/LineBasicMaterial.hpp"
 #include "threepp/materials/MeshBasicMaterial.hpp"
+#include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/objects/Bone.hpp"
 #include "threepp/objects/GrassMesh.hpp"
 #include "threepp/objects/Group.hpp"
@@ -295,6 +296,18 @@ TEST_CASE("a RectAreaLight clone keeps its size and has one quad") {
     REQUIRE(clone->children.size() == light->children.size());
     CHECK(clone->getObjectByName("marker") != nullptr);
     CHECK(clone->getObjectByName("marker") != marker.get());
+    CHECK(clone->mesh()->visible);
+
+    // A quad that was hidden is hidden in the clone too, and each light colours its own.
+    light->mesh()->visible = false;
+    const auto dark = light->clone<RectAreaLight>();
+    CHECK_FALSE(dark->mesh()->visible);
+    dark->intensity = 5;
+    dark->updateMatrixWorld();
+    light->updateMatrixWorld();
+    CHECK(dark->mesh()->materialAs<MeshStandardMaterial>()->emissiveIntensity == 5);
+    CHECK(light->mesh()->materialAs<MeshStandardMaterial>()->emissiveIntensity == 2);
+    CHECK(light->clone<RectAreaLight>(false)->children.size() == 1);
 }
 
 TEST_CASE("an InstancedMesh clone copies its instances") {
