@@ -573,15 +573,10 @@ namespace {
         // The primary must not move because a SECONDARY took the flag. Bounded
         // by a measured self-control rather than asserted byte-exact: this
         // scene's GI/reflections are stochastic and the renderer moves the
-        // primary on its own between any two frames (plans/splat-surface-bake.md
-        // P2 measured the same thing).
+        // primary on its own between any two frames.
         const auto capturePrimary = [&] {
             runFrames(canvas, r, scene, primaryCam, 1);
             return r.readRGBPixels();
-        };
-        const auto maxDelta = [](const std::vector<unsigned char>& a,
-                                 const std::vector<unsigned char>& b) {
-            return a.size() == b.size() && !a.empty() ? capture::imageDiff(a, b).maxD : 255;
         };
         // The control has to carry the SAME churn as the measurement — the same
         // frame gap and the same setter call — or it measures a shorter interval
@@ -593,23 +588,21 @@ namespace {
         };
         const auto pOffA = step(false);
         const auto pOffB = step(false);
-        const int control = maxDelta(pOffA, pOffB);
         const auto pOn = step(true);
-        const int dFlag = maxDelta(pOffB, pOn);
-        std::printf("  primary maxDelta: control %d, flag off vs on %d\n", control, dFlag);
+        const auto control = capture::imageDiff(pOffA, pOffB);
+        const auto flag = capture::imageDiff(pOffB, pOn);
+        std::printf("  primary: control PSNR=%.2f dB hot=%.3f%%, flag off vs on PSNR=%.2f dB hot=%.3f%%\n",
+                    control.psnr, control.hotPct, flag.psnr, flag.hotPct);
 
-        // Bounded by its own control rather than asserted byte-exact, and that
-        // is a property of the renderer, not of this feature: two captures of
-        // this static scene already differ by `control` counts on their own
-        // (stochastic GI/ReSTIR plus the temporal resolve), and turning the flag
-        // on changes frame time, which feeds the TAA's dt-scaled blend — see
-        // this file's header. What the flag must not do is move the primary MORE
-        // than the renderer moves it by itself. Measured: control ~10-15,
-        // flag ~17-18 — the gap is the frame-time change (an opted-in view is
-        // ~2.7 ms, printed below) feeding that dt-scaled blend, and it is why
-        // the margin is this wide rather than 2. A real leak is not subtle: the
-        // flagged view above puts 12000 bright pixels on screen.
-        check(dFlag <= control + 12, "the primary image does not move with the flag");
+        // Over the whole image, not by the largest delta: that one is a pixel or
+        // two on a shadow's edge, 7 to 37 counts between captures of this static
+        // scene with the flag never on. The PSNR of the same pairs stays within
+        // 60.8 to 62.2 dB and the share over 4 counts under 0.012 %, flag on or
+        // off. One pixel off by 110 counts takes 3 dB; 130 pixels off by 5 are
+        // 0.05 %.
+        check(pOn.size() == size_t(kW) * kH * 3 && pOffA.size() == pOn.size() && pOffB.size() == pOn.size() &&
+                      flag.psnr >= control.psnr - 3.0 && flag.hotPct <= control.hotPct + 0.05,
+              "the primary image does not move with the flag");
 
         // The byte-exact half of the absence contract, aimed at the mechanism
         // that is actually at risk: the two targets SHARE the sort scratch, the
