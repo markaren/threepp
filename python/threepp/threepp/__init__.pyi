@@ -15200,9 +15200,19 @@ class SoftMesh(Mesh):
         @wave_number.setter
         def wave_number(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
             ...
+        @property
+        def stiffness(self) -> float:
+            """
+            Pa, on top of youngs_modulus: a muscle that pulls is hard.
+            """
+        @stiffness.setter
+        def stiffness(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
     gravity: Vector3
-    def __init__(self, geometry: BufferGeometry, material: typing.Any, cells: typing.SupportsInt | typing.SupportsIndex = 12, hollow: bool = False, youngs_modulus: typing.SupportsFloat | typing.SupportsIndex = 25000.0, poisson_ratio: typing.SupportsFloat | typing.SupportsIndex = 0.4699999988079071, density: typing.SupportsFloat | typing.SupportsIndex = 1000.0, viscosity: typing.SupportsFloat | typing.SupportsIndex = 0.0020000000949949026, damping: typing.SupportsFloat | typing.SupportsIndex = 2.0, drag: typing.SupportsFloat | typing.SupportsIndex = 0.0, iterations: typing.SupportsInt | typing.SupportsIndex = 3, max_substep: typing.SupportsFloat | typing.SupportsIndex = 0.0020833334419876337, part_contact: bool = False) -> None:
-        ...
+    def __init__(self, geometry: BufferGeometry, material: typing.Any, cells: typing.SupportsInt | typing.SupportsIndex = 12, hollow: bool = False, youngs_modulus: typing.SupportsFloat | typing.SupportsIndex = 25000.0, poisson_ratio: typing.SupportsFloat | typing.SupportsIndex = 0.4699999988079071, density: typing.SupportsFloat | typing.SupportsIndex = 1000.0, viscosity: typing.SupportsFloat | typing.SupportsIndex = 0.0020000000949949026, damping: typing.SupportsFloat | typing.SupportsIndex = 2.0, drag: typing.SupportsFloat | typing.SupportsIndex = 0.0, iterations: typing.SupportsInt | typing.SupportsIndex = 3, max_substep: typing.SupportsFloat | typing.SupportsIndex = 0.0020833334419876337, part_contact: bool = False, firmness: collections.abc.Callable[[Vector3], float] = None, rolling: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        """
+        firmness(point at rest) says how many times stiffer than youngs_modulus the material is there: bone in flesh, which no muscle bends.
+        """
     def add_box(self, center: Vector3, half_extents: Vector3, radius: typing.SupportsFloat | typing.SupportsIndex = 0.0, friction: typing.SupportsFloat | typing.SupportsIndex = 0.4000000059604645, frame: typing.SupportsInt | typing.SupportsIndex = -1) -> None:
         """
         `radius` rounds its edges.
@@ -15219,6 +15229,10 @@ class SoftMesh(Mesh):
         """
     def add_sphere(self, center: Vector3, radius: typing.SupportsFloat | typing.SupportsIndex, friction: typing.SupportsFloat | typing.SupportsIndex = 0.4000000059604645, frame: typing.SupportsInt | typing.SupportsIndex = -1) -> None:
         ...
+    def center_of(self, part: typing.SupportsInt | typing.SupportsIndex) -> Vector3:
+        """
+        A part's centre of mass, as last known.
+        """
     def clear_colliders(self) -> None:
         ...
     def nodes(self) -> numpy.typing.NDArray[numpy.float32]:
@@ -15302,17 +15316,20 @@ class SoftMesh(Mesh):
     def max_substep(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
-    def muscle(self) -> SoftMesh.Muscle:
+    def muscles(self) -> list[SoftMesh.Muscle]:
         """
-        Live: soft.muscle.curvature = 3.
+        One for each part. Live: soft.muscles[0].curvature = 3.
         """
     @property
     def node_count(self) -> int:
         ...
     @property
+    def part_count(self) -> int:
+        ...
+    @property
     def part_contact(self) -> bool:
         """
-        Whether the parts push on one another.
+        Whether the parts push on one another, and meet the colliders with their skin; a body of one part has to be made with it.
         """
     @part_contact.setter
     def part_contact(self, arg1: bool) -> None:
@@ -15324,6 +15341,14 @@ class SoftMesh(Mesh):
         """
     @poisson_ratio.setter
     def poisson_ratio(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def rolling(self) -> float:
+        """
+        1/s, of its turning while it touches something: what is limp does not rock or roll on.
+        """
+    @rolling.setter
+    def rolling(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def tet_count(self) -> int:

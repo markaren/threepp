@@ -3,6 +3,7 @@
 
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/geometries/BoxGeometry.hpp"
+#include "threepp/geometries/ConeGeometry.hpp"
 #include "threepp/geometries/SphereGeometry.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/objects/SoftMesh.hpp"
@@ -176,7 +177,7 @@ TEST_CASE("a muscle bends it, and lets go of it again") {
     p.cells = 16;
     auto fish = soft(BoxGeometry::create(0.4f, 0.05f, 0.04f, 24, 2, 2), p);
     fish->gravity.set(0, 0, 0);
-    fish->muscle.curvature = 4.f;// 1/m over 0.4 m: 0.8 rad from one end to the other
+    fish->muscles[0].curvature = 4.f;// 1/m over 0.4 m: 0.8 rad from one end to the other
     run(*fish, 1.f);
     const auto* q = fish->geometry()->getAttribute<float>("position");
     const auto spread = [&] {
@@ -186,9 +187,160 @@ TEST_CASE("a muscle bends it, and lets go of it again") {
     };
     // The arc of 0.4 m at 4 / m rises R (1 - cos 0.4) ... from its middle to its ends: 79 mm - the block's own 40.
     CHECK(spread() == Approx(0.04f + 0.25f * (1.f - std::cos(0.8f))).epsilon(0.25));
-    fish->muscle.curvature = 0.f;
+    fish->muscles[0].curvature = 0.f;
     run(*fish, 1.f);
     CHECK(spread() < 0.045f);
+}
+
+TEST_CASE("every part has a muscle of its own, and is hard while it pulls") {
+
+    auto two = BufferGeometry::create();
+    std::vector<float> pos, nrm, part;
+    std::vector<unsigned int> index;
+    for (int k = 0; k < 2; ++k) {
+        const auto g = BoxGeometry::create(0.4f, 0.05f, 0.04f, 24, 2, 2);
+        const auto* p = g->getAttribute<float>("position");
+        const auto* n = g->getAttribute<float>("normal");
+        const auto base = static_cast<unsigned int>(pos.size() / 3);
+        for (int i = 0; i < p->count(); ++i) {
+            pos.insert(pos.end(), {p->getX(i), p->getY(i) + 0.5f * float(k), p->getZ(i)});
+            nrm.insert(nrm.end(), {n->getX(i), n->getY(i), n->getZ(i)});
+            part.push_back(float(7 - k));// numbered as they come, whatever they are called
+        }
+        for (int i = 0; i < g->getIndex()->count(); ++i) index.push_back(base + g->getIndex()->getX(i));
+    }
+    two->setAttribute("position", FloatBufferAttribute::create(pos, 3));
+    two->setAttribute("normal", FloatBufferAttribute::create(nrm, 3));
+    two->setAttribute("part", FloatBufferAttribute::create(part, 1));
+    two->setIndex(index);
+
+    // How far the ends of a part hang below its middle, or are bent to the side of it.
+    const auto bent = [](const SoftMesh& m, int k, int axis) {
+        const auto* p = m.geometry()->getAttribute<float>("position");
+        const int n = static_cast<int>(p->count()) / 2;
+        float lo = 1e9f, hi = -1e9f;
+        for (int i = k * n; i < (k + 1) * n; ++i) {
+            const float v = axis == 1 ? p->getY(i) : p->getZ(i);
+            lo = std::min(lo, v), hi = std::max(hi, v);
+        }
+        return hi - lo - (axis == 1 ? 0.05f : 0.04f);
+    };
+
+    SoftMesh::Params p;
+    p.cells = 16;
+    auto m = soft(std::static_pointer_cast<BufferGeometry>(two->clone()), p);
+    REQUIRE(m->partCount() == 2);
+    REQUIRE(m->muscles.size() == 2);
+    CHECK(m->center(1).distanceTo({0.f, 0.5f, 0.f}) < 1e-3f);
+
+    m->gravity = {};
+    m->muscles[1].curvature = 4.f;
+    run(*m, 0.6f);
+    CHECK(bent(*m, 0, 2) < 1e-4f);
+    CHECK(bent(*m, 1, 2) > 0.04f);
+
+    // Both held by the middle: the tense one carries its own ends, the relaxed one lets them hang.
+    p.iterations = 12;// so that it is as hard as it says
+    auto held = soft(std::static_pointer_cast<BufferGeometry>(two->clone()), p);
+    held->pin([](const Vector3& x) { return std::abs(x.x) < 0.02f; });
+    held->muscles[1].stiffness = 2e5f;
+    run(*held, 1.5f);
+    INFO("relaxed " << bent(*held, 0, 1) << ", tense " << bent(*held, 1, 1));
+    CHECK(bent(*held, 0, 1) > 3.f * bent(*held, 1, 1));
+    held->muscles[1].stiffness = 0.f;
+    run(*held, 1.5f);
+    CHECK(bent(*held, 1, 1) == Approx(bent(*held, 0, 1)).epsilon(0.05));
+}
+
+TEST_CASE("what is firm in it stays straight where the rest bends, and no muscle pulls there") {
+
+    // How far the points of one half are off the straight line through it, at most, toward z or y.
+    const auto off = [](const SoftMesh& m, float side, int axis) {
+        const auto at = [&](float x) {
+            Vector3 c;
+            float n = 0.f;
+            const auto* p = m.geometry()->getAttribute<float>("position");
+            const auto rest = BoxGeometry::create(0.4f, 0.05f, 0.04f, 24, 2, 2);
+            const auto* q = rest->getAttribute<float>("position");
+            for (int i = 0; i < p->count(); ++i) {
+                if (std::abs(q->getX(i) - side * x) < 0.009f) c += Vector3(p->getX(i), p->getY(i), p->getZ(i)), n += 1.f;
+            }
+            return c * (1.f / n);
+        };
+        const Vector3 from = at(0.05f), mid = at(0.1167f), to = at(0.1833f);
+        return std::abs(mid[axis] - 0.5f * (from[axis] + to[axis]));
+    };
+    SoftMesh::Params p;
+    p.cells = 16;
+    p.iterations = 12;
+    p.maxSubstep = 1.f / 1920.f;// so that it is as hard as it says
+    p.firmness = [](const Vector3& x) { return x.x > 0.02f ? 50.f : 1.f; };
+    auto fish = soft(BoxGeometry::create(0.4f, 0.05f, 0.04f, 24, 2, 2), p);
+    CHECK_FALSE(fish->params.firmness);
+    fish->gravity = {};
+    fish->muscles[0].curvature = 4.f;
+    fish->muscles[0].stiffness = 5e4f;
+    run(*fish, 1.f);
+    INFO("bent by its muscle: flesh " << off(*fish, -1.f, 2) << ", bone " << off(*fish, 1.f, 2));
+    CHECK(off(*fish, -1.f, 2) > 0.004f);
+    CHECK(off(*fish, 1.f, 2) < 0.1f * off(*fish, -1.f, 2));
+
+    // Held by the middle, by its weight.
+    auto held = soft(BoxGeometry::create(0.4f, 0.05f, 0.04f, 24, 2, 2), p);
+    held->pin([](const Vector3& x) { return std::abs(x.x) < 0.02f; });
+    auto copy = std::dynamic_pointer_cast<SoftMesh>(held->clone());
+    for (const auto& m : {held, copy}) {
+        run(*m, 0.8f);
+        INFO("bent by its weight: flesh " << off(*m, -1.f, 1) << ", bone " << off(*m, 1.f, 1));
+        CHECK(off(*m, 1.f, 1) < 0.2f * off(*m, -1.f, 1));
+    }
+}
+
+TEST_CASE("it stops rocking on what it lies over, and goes on turning in the air") {
+
+    // A stiff bar that balances on a round one, let go of at a slant: how far its ends still go up and down, late.
+    const auto rocks = [](float rolling) {
+        SoftMesh::Params p;
+        p.cells = 12;
+        p.youngsModulus = 2e5f;
+        p.maxSubstep = 1.f / 960.f;
+        p.rolling = rolling;
+        auto bar = soft(BoxGeometry::create(0.4f, 0.05f, 0.05f, 24, 2, 2), p);
+        SoftMesh::Collider c;
+        c.shape = SoftMesh::Collider::Shape::Capsule;
+        c.a.set(0.f, -0.1f, -1.f), c.b.set(0.f, -0.1f, 1.f);
+        c.radius = 0.07f;
+        c.friction = 1.f;
+        bar->colliders.push_back(c);
+        bar->place(Matrix4().makeRotationZ(0.3f).setPosition(0.f, 0.f, 0.f));
+        run(*bar, 1.5f);
+        float lo = 1e9f, hi = -1e9f;
+        for (int i = 0; i < 60; ++i) {
+            run(*bar, 1.f / 60.f);
+            const float y = bar->nodes().front().y;
+            lo = std::min(lo, y), hi = std::max(hi, y);
+        }
+        return hi - lo;
+    };
+    const float on = rocks(0.f), stops = rocks(8.f);
+    INFO("free " << on << ", with rolling " << stops);
+    CHECK(on > 0.002f);
+    CHECK(stops < 0.15f * on);
+
+    // Nothing to touch: the same fall and the same turn, to the bit.
+    const auto falls = [](float rolling) {
+        SoftMesh::Params p;
+        p.cells = 8;
+        p.rolling = rolling;
+        auto m = soft(BoxGeometry::create(0.3f, 0.1f, 0.1f, 6, 2, 2), p);
+        m->colliders.emplace_back();
+        m->place(Matrix4().makeRotationZ(0.4f).setPosition(0.f, 3.f, 0.f), -1, {1.f, 2.f, 0.f});
+        run(*m, 0.4f);
+        return m->nodes();
+    };
+    const auto a = falls(0.f), b = falls(8.f);
+    REQUIRE(a.size() == b.size());
+    CHECK(std::equal(a.begin(), a.end(), b.begin(), [](const Vector3& p, const Vector3& q) { return p.x == q.x && p.y == q.y && p.z == q.z; }));
 }
 
 TEST_CASE("parts push on one another") {
@@ -255,6 +407,63 @@ TEST_CASE("parts push on one another") {
     CHECK(gapAfter(true) > 0.065f);// still squashed by the landing
 }
 
+TEST_CASE("the point of one part does not go into another, nor into the floor") {
+
+    // A cone too thin at its tip for a node of the cage to be in it, sent into the side of a ball that is held.
+    constexpr float kBall = 0.05f, kLong = 0.2f;
+    const auto shapes = BufferGeometry::create();
+    std::vector<float> pos, nrm, part;
+    std::vector<unsigned int> index;
+    const auto add = [&](const BufferGeometry& g, const Vector3& at, float number) {
+        const auto base = static_cast<unsigned int>(part.size());
+        const auto *p = g.getAttribute<float>("position"), *n = g.getAttribute<float>("normal");
+        for (int i = 0; i < p->count(); ++i) {
+            pos.insert(pos.end(), {p->getX(i) + at.x, p->getY(i) + at.y, p->getZ(i) + at.z});
+            nrm.insert(nrm.end(), {n->getX(i), n->getY(i), n->getZ(i)});
+            part.push_back(number);
+        }
+        for (int i = 0; i < g.getIndex()->count(); ++i) index.push_back(base + g.getIndex()->getX(i));
+    };
+    const Vector3 middle(0.015f, 0.17f, 0.f);
+    add(*SphereGeometry::create(kBall, 24, 16), middle, 0.f);
+    add(*ConeGeometry::create(0.03f, kLong, 16, 12), {0.f, -0.2f, 0.f}, 1.f);
+    shapes->setAttribute("position", FloatBufferAttribute::create(pos, 3));
+    shapes->setAttribute("normal", FloatBufferAttribute::create(nrm, 3));
+    shapes->setAttribute("part", FloatBufferAttribute::create(part, 1));
+    shapes->setIndex(index);
+    SoftMesh::Params p;
+    p.cells       = 8;
+    p.partContact = true;
+    auto m        = soft(shapes, p);
+    m->gravity    = {};
+    m->pin([&](const Vector3& x) { return x.distanceTo(middle) < 1.8f * kBall; });
+    m->place(Matrix4().makeTranslation(0.f, 0.2f, 0.f), 1, {0.f, 1.f, 0.f});// its tip 20 mm under the ball
+    const auto& now = *m->geometry()->getAttribute<float>("position");
+    float deepest = 0.f, nearest = 1.f;
+    for (int k = 0; k < 18; ++k) {
+        run(*m, 1.f / 60.f);
+        for (int i = 0; i < now.count(); ++i) {
+            if (part[static_cast<std::size_t>(i)] == 0.f) continue;
+            const float d = middle.distanceTo({now.getX(i), now.getY(i), now.getZ(i)}) - kBall;
+            deepest = std::max(deepest, -d), nearest = std::min(nearest, std::abs(d));
+        }
+    }
+    INFO(1000.f * nearest << " mm off at the nearest, " << 1000.f * deepest << " mm in at the deepest");
+    CHECK(nearest < 0.004f);
+    CHECK(deepest < 0.004f);
+
+    // The same cone alone, dropped on its tip.
+    p.partContact = true;
+    auto one      = soft(ConeGeometry::create(0.03f, kLong, 16, 12), p);
+    one->colliders.emplace_back();
+    one->place(Matrix4().makeRotationX(3.14159265f).setPosition(0.f, 0.5f * kLong + 0.05f, 0.f));
+    float low = 1.f;
+    for (int k = 0; k < 30; ++k) run(*one, 1.f / 60.f), low = std::min(low, heights(*one).first);
+    INFO("the lowest it came: " << 1000.f * low << " mm");
+    CHECK(low < 0.004f);
+    CHECK(low > -0.004f);
+}
+
 TEST_CASE("a run repeats to the bit, and a copy is its own body") {
 
     const auto fall = [](SoftMesh& m) {
@@ -284,6 +493,9 @@ TEST_CASE("a run repeats to the bit, and a copy is its own body") {
     CHECK(c->center().distanceTo({0.f, -0.0125f, 0.f}) < 2e-3f);// at rest again where the geometry is, and fallen 50 ms
 }
 
-TEST_CASE("bad geometry is refused") {
+TEST_CASE("bad geometry is refused, and a firmness of nothing") {
     CHECK_THROWS_AS(soft(BufferGeometry::create(), {}), std::invalid_argument);
+    SoftMesh::Params p;
+    p.firmness = [](const Vector3&) { return 0.f; };
+    CHECK_THROWS_AS(soft(BoxGeometry::create(1.f, 1.f, 1.f), p), std::invalid_argument);
 }

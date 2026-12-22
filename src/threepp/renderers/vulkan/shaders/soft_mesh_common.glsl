@@ -6,7 +6,9 @@
 //   TETS, APPLY     the elastic sweep, `iterations` times: every tetrahedron writes the corrections of its four corners
 //                   into its own slots, then every node gathers the ones that are its own. No two invocations write the
 //                   same word, so no atomics are needed and a run repeats bit for bit.
-//   COLLIDE, COMMIT the colliders and the other parts
+//   BALLS, TOUCH    with partContact: where each part's balls are and the box round them (soft_mesh_fit), and how far each
+//                   ball has to go to be out of the other parts and the colliders
+//   COLLIDE, COMMIT each node's share of that, and the colliders against the node itself
 // and then DEFORM and SKIN once, into the vertex buffers the mesh is drawn and traced from.
 //
 // The CPU solver (objects/SoftMesh.cpp) is these passes in C++. Change both.
@@ -33,15 +35,8 @@ struct SoftStep {
     uint  substeps;
     vec3  wind;
     uint  iterations;
-    vec3  origin;
-    float waveNumber;
-    vec3  axis;
-    float curvature0;
-    vec3  side;
-    float curvature1;
-    float phase0, phase1;
-    uint  frameBase, colliderBase, colliders, partContact;
-    float cell, pad;
+    uint  frameBase, colliderBase, colliders, muscleBase, muscles, partContact;
+    float roll, pad;
 };
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer SoftSteps { SoftStep s[]; };
 
@@ -55,14 +50,25 @@ struct SoftCollider {
 };
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer SoftColliders { SoftCollider c[]; };
 
+struct SoftMuscle {
+    vec3  origin;
+    float waveNumber;
+    vec3  axis;
+    float curvature0;
+    vec3  side;
+    float curvature1;
+    float phase0, phase1, firm0, firm1;
+};
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer SoftMuscles { SoftMuscle m[]; };
+
 // SoftGlobals in SoftMeshSolver.cpp.
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer SoftGlobals {
-    uint64_t rest, nodeStart, nodeTets, tets, dmInv, tetVolume, cells, skin, skinNormal, parts;// fixed
-    uint64_t x, prev, carry, corr, rot, body, deform, moved;                                   // the device's own
-    uint64_t info, steps, frames, colliders, placements;                                       // this frame's
+    uint64_t rest, nodeStart, nodeTets, tets, dmInv, tetVolume, tetFirm, cells, skin, skinNormal, parts;// fixed
+    uint64_t balls, ballOf, ballStart, nodeBalls;                                              // so are these
+    uint64_t x, prev, carry, corr, rot, body, deform, moved, touch, reach;                     // the device's own
+    uint64_t info, steps, frames, colliders, muscles, placements;                              // this frame's
     uint64_t outPos, outNrm;
-    uint     nodes, tetCount, partCount, vertices;
-    float    cell;
+    uint     nodes, tetCount, partCount, vertices, ballCount;
 };
 
 layout(push_constant, scalar) uniform SoftPc {
@@ -74,7 +80,7 @@ layout(push_constant, scalar) uniform SoftPc {
 } pc;
 
 const uint kPlaceNodes = 0u, kPlaceTets = 1u, kPredict = 2u, kTets = 3u, kApply = 4u, kCollide = 5u, kCommit = 6u,
-           kDeform = 7u, kSkin = 8u;
+           kDeform = 7u, kSkin = 8u, kFit = 9u, kBalls = 10u, kTouch = 11u;
 
 vec3 quatRotate(vec4 q, vec3 v) {
     const vec3 t = cross(q.xyz, v) * 2.0;
@@ -82,6 +88,15 @@ vec3 quatRotate(vec4 q, vec3 v) {
 }
 vec4 quatMul(vec4 a, vec4 b) {
     return vec4(b.xyz * a.w + a.xyz * b.w + cross(a.xyz, b.xyz), a.w * b.w - dot(a.xyz, b.xyz));
+}
+
+// The edge of the cells a node's part is made of.
+float cellOf(SoftGlobals G, uint node) { return uintBitsToFloat(SoftUvec4(G.parts).v[uint(SoftVec4In(G.rest).v[node].w)].z); }
+
+// How much of what is at `at` in a cell is its corner k's (x fastest).
+float shareOf(vec3 at, uint k) {
+    const vec3 a = mix(vec3(1.0) - at, at, vec3(k & 1u, (k >> 1u) & 1u, k >> 2u));
+    return a.x * a.y * a.z;
 }
 
 // A frame's pose, `s` of the way through its step: the rows of a rigid matrix.

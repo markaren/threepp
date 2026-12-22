@@ -1,7 +1,7 @@
 // VulkanSoftMesh_test: SoftMesh as the renderer solves it on the GPU, held to the CPU solver of the same body.
 //
-//   a held, flexing body between colliders follows the CPU's motion, node for node;
-//   the picture shows it where the nodes are, and it stands still in it when nobody steps;
+//   a held, flexing body with a bone in it, between colliders, follows the CPU's motion, node for node;
+//   the picture shows the outline the CPU's surface has, and it stands still in it when nobody steps;
 //   a run repeats to the bit;
 //   a body can be removed and another take its place;
 //   two bodies in a moving tray press on one another as they do on the CPU.
@@ -40,6 +40,8 @@ namespace {
         SoftMesh::Params p;
         p.cells         = 12;
         p.youngsModulus = 3e4f;
+        p.viscosity     = 0.01f;
+        p.firmness      = [](const Vector3& x) { return x.x > 0.15f ? 20.f : 1.f; };
         auto m = SoftMesh::create(BoxGeometry::create(0.6f, 0.1f, 0.12f, 24, 4, 4), MeshStandardMaterial::create(), p);
         m->pin([](const Vector3& x) { return x.x < -0.28f; });
         SoftMesh::Collider ball;
@@ -55,9 +57,11 @@ namespace {
     void tell(SoftMesh& m, int frame) {
         const float t = float(frame) / 60.f;
         m.setFrame(0, Matrix4().makeRotationZ(0.3f * std::sin(6.f * t)).setPosition(0.f, 0.05f * std::sin(9.f * t), 0.f));
-        m.muscle.curvature  = 3.f * std::min(t, 1.f);
-        m.muscle.waveNumber = 6.f;
-        m.muscle.phase      = 12.f * t;
+        auto& muscle      = m.muscles[0];
+        muscle.curvature  = 3.f * std::min(t, 1.f);
+        muscle.waveNumber = 6.f;
+        muscle.phase      = 12.f * t;
+        muscle.stiffness  = 5e4f * std::min(2.f * t, 1.f);
         m.step(1.f / 60.f);
     }
 
@@ -90,6 +94,7 @@ namespace {
         SoftMesh::Params p;
         p.cells       = 8;
         p.partContact = contact;
+        p.rolling     = 5.f;
         auto m        = SoftMesh::create(g, MeshStandardMaterial::create(), p);
         const int f   = m->addFrame(tray(0.f));
         const auto wall = [&](const Vector3& at, const Vector3& normal) {
@@ -173,18 +178,26 @@ int main() {
     std::printf("in the picture\n");
     const auto still = r.readRGBPixels();
     {
-        double sx = 0, sy = 0, n = 0;
+        float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f, n = 0.f;// of what is drawn
         for (int y = 0; y < kH; ++y)
             for (int x = 0; x < kW; ++x) {
                 const std::size_t i = (std::size_t(y) * kW + x) * 3;
                 if (still[i] + still[i + 1] + still[i + 2] < 90) continue;
-                sx += x, sy += y, n += 1;
+                x0 = std::min(x0, float(x)), x1 = std::max(x1, float(x + 1)), y0 = std::min(y0, float(y)), y1 = std::max(y1, float(y + 1)), n += 1.f;
             }
-        const float scale = 2.f * 1.2f * std::tan(22.5f * 3.14159265f / 180.f) / kH;
-        const Vector3 c = gpu->center();
-        const float   px = float(sx / n - kW / 2.) * scale, py = -float(sy / n - kH / 2.) * scale;
-        check(n > 500 && std::abs(px - c.x) < 0.04f && std::abs(py - c.y) < 0.04f,
-              "drawn at " + std::to_string(px) + ", " + std::to_string(py) + " and known at " + std::to_string(c.x) + ", " + std::to_string(c.y));
+        const float half = std::tan(22.5f * 3.14159265f / 180.f);
+        float u0 = 1e9f, v0 = 1e9f, u1 = -1e9f, v1 = -1e9f;// of the CPU's surface through the same camera
+        const auto* p = cpu->geometry()->getAttribute<float>("position");
+        for (int i = 0; i < p->count(); ++i) {
+            const float per = 0.5f * kH / (half * (1.2f - p->getZ(i)));
+            const float u = 0.5f * kW + p->getX(i) * per, v = 0.5f * kH - p->getY(i) * per;
+            u0 = std::min(u0, u), u1 = std::max(u1, u), v0 = std::min(v0, v), v1 = std::max(v1, v);
+        }
+        u0 = std::max(u0, 0.f), v0 = std::max(v0, 0.f), u1 = std::min(u1, float(kW)), v1 = std::min(v1, float(kH));
+        const float apart = std::max({std::abs(x0 - u0), std::abs(x1 - u1), std::abs(y0 - v0), std::abs(y1 - v1)});
+        char text[160];
+        std::snprintf(text, sizeof(text), "drawn from (%.0f, %.0f) to (%.0f, %.0f), the CPU has it from (%.1f, %.1f) to (%.1f, %.1f)", x0, y0, x1, y1, u0, v0, u1, v1);
+        check(n > 500.f && apart < 3.f, text);
     }
     for (int i = 0; i < 3; ++i) draw();
     const auto later = r.readRGBPixels();
@@ -213,6 +226,8 @@ int main() {
         for (int i = 1; i <= 30; ++i) {
             a->setFrame(0, tray(float(i) / 60.f));
             b->setFrame(0, tray(float(i) / 60.f));
+            // The upper one squirms and the lower one lies still.
+            for (auto* m : {a.get(), b.get()}) m->muscles[1].curvature = 8.f * std::sin(0.4f * float(i)), m->muscles[1].stiffness = 3e4f;
             a->step(1.f / 60.f);
             b->step(1.f / 60.f);
             draw();
