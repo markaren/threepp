@@ -337,7 +337,8 @@ namespace threepp_py {
                 .value("Daisy", WildPlant::Daisy, "The oxeye daisy, 0.45 m.")
                 .value("Clover", WildPlant::Clover, "Red clover, 0.2 m.")
                 .value("Cranesbill", WildPlant::Cranesbill, "The wood cranesbill, 0.45 m.")
-                .value("Grass", WildPlant::Grass, "Plain grass: a patch of turf half a metre wide, 0.2 m.");
+                .value("Grass", WildPlant::Grass, "Plain grass: a patch of turf half a metre wide, 0.2 m.")
+                .value("Bilberry", WildPlant::Bilberry, "A low bush of oval leaves, blue berries under them, 0.35 m.");
         m.attr("WILD_PLANT_LEVELS") = kWildPlantLevels;
         m.def("make_wild_plant", &makeWildPlant, py::arg("plant"), py::arg("seed"), py::arg("level") = 0,
               "A wild plant, its foot at the origin, the colours in the vertices: make a few and instance them with "

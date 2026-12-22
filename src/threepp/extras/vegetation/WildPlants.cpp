@@ -447,6 +447,43 @@ namespace {
             }
         }
 
+        // A bilberry on the end of its stalk, looking along `way`: a ball, at its far end the round crown the flower left.
+        void berry(const Vector3& at, const Vector3& way, float radius, const Rgb& skin, const Rgb& bloom, float spin) {
+            struct Ring {
+                float out, along, tilt;// the radius and the height of the ring; the normal's angle from -way
+                float crown;           // 0 the skin, 1 the crown's floor
+            };
+            static const std::vector<Ring> close{{0.57f, -0.80f, 0.62f, 0.f}, {0.95f, -0.32f, 1.25f, 0.f}, {0.98f, 0.24f, 1.80f, 0.f}, {0.76f, 0.68f, 2.35f, 0.f}, {0.52f, 0.86f, 2.75f, 0.15f}, {0.43f, 0.77f, 3.14f, 0.9f}};
+            static const std::vector<Ring> near{{0.88f, -0.42f, 1.10f, 0.f}, {0.88f, 0.42f, 2.04f, 0.f}};
+            const auto& rings = level == 0 ? close : near;
+            const auto sides = static_cast<unsigned int>(level == 0 ? 11 : 5);
+            const Vector3 u = beside(way), v = cross(way, u);
+            const Rgb floor = mix(skin, bloom, 0.45f);
+            const auto foot = vertex(at - way * (0.96f * radius), way * -1.f, skin);
+            for (size_t k = 0; k < rings.size(); ++k) {
+                const Ring& ring = rings[k];
+                for (unsigned int i = 0; i < sides; ++i) {
+                    const float w = 2.f * kPi * static_cast<float>(i) / static_cast<float>(sides);
+                    const Vector3 out = u * std::cos(w) + v * std::sin(w);
+                    // The bloom is rubbed off in patches.
+                    const float worn = level == 0 ? 0.5f + 0.5f * std::sin(2.f * w + spin) * std::cos(1.7f * static_cast<float>(k) + 2.3f * spin) : 0.6f;
+                    vertex(at + out * (ring.out * radius) + way * (ring.along * radius), unit(out * std::sin(ring.tilt) - way * std::cos(ring.tilt)),
+                           mix(mix(skin, bloom, worn), floor, ring.crown));
+                }
+            }
+            const auto end = vertex(at + way * ((level == 0 ? 0.72f : 0.96f) * radius), way, floor);
+            for (unsigned int i = 0; i < sides; ++i) {
+                const auto j = (i + 1u) % sides, last = foot + 1u + static_cast<unsigned int>(rings.size() - 1) * sides;
+                triangle(foot, foot + 1u + j, foot + 1u + i);
+                triangle(end, last + i, last + j);
+                for (unsigned int k = 0; k + 1 < rings.size(); ++k) {
+                    const auto a = foot + 1u + k * sides, b = a + sides;
+                    triangle(a + i, a + j, b + j);
+                    triangle(a + i, b + j, b + i);
+                }
+            }
+        }
+
         // ---- plants ----------------------------------------------------------------------------------------------
 
         void heather();
@@ -464,6 +501,7 @@ namespace {
         void daisy();
         void clover();
         void cranesbill();
+        void bilberry();
     };
 
     // Ling: a dome of wiry sprigs from one root, each braided in scale leaves, most ending in a spire of small bells.
@@ -1372,6 +1410,81 @@ namespace {
         }
     }
 
+    // Bilberry: thin green shoots, crooked from joint to joint and branched into flat sprays of small oval leaves, the berries
+    // one by one on short stalks under them.
+    void Grower::bilberry() {
+        heart_ = {0.f, 0.04f, 0.f};
+        lean_ = by(0.20f, 0.30f, 0.40f, 0.45f);
+        upward_ = 0.7f;
+        const Rgb wood{0.070f, 0.045f, 0.028f}, twig{0.085f, 0.130f, 0.034f}, low{0.036f, 0.096f, 0.013f}, high{0.076f, 0.168f, 0.022f}, rib{0.165f, 0.250f, 0.075f};
+        const Rgb red{0.230f, 0.045f, 0.022f}, yellow{0.230f, 0.200f, 0.035f};
+        const Rgb skin{0.010f, 0.012f, 0.030f}, bloom{0.070f, 0.098f, 0.205f}, unripe{0.170f, 0.030f, 0.045f};
+
+        const float share = by(1.f, 0.80f, 0.40f, 0.13f), g = grown(share);
+        int count = 0;
+        // Every joint turns the shoot a little, to the side its leaf is not on.
+        const auto crooked = [](Path path, const Vector3& across, float by) {
+            for (size_t k = 1; k + 1 < path.points.size(); ++k) path.points[k] += across * (k % 2 ? by : -by);
+            return path;
+        };
+        // Leaves left and right along a twig from `from` on, and one at its tip.
+        const auto dress = [&](math::Rng& r, const Path& path, const Vector3& across, int leaves, float from, float size0, float tone) {
+            for (int j = 0; j <= leaves; ++j) {
+                const bool last = j == leaves;
+                const float f = static_cast<float>(j) / static_cast<float>(leaves), t = mix(from, 0.97f, f), sign = j % 2 ? 1.f : -1.f;
+                const float size = size0 * mix(0.72f, 1.f, smooth(0.f, 0.35f, f)) * mix(1.f, 0.72f, smooth(0.6f, 1.f, f)) * r.nextFloat(0.84f, 1.16f);
+                const float forward = r.nextFloat(0.35f, 0.75f), lift = r.nextFloat(-0.12f, 0.34f), roll = r.nextFloat(-0.40f, 0.40f), droop = r.nextFloat(0.15f, 0.60f), lit = tone * r.nextFloat(0.80f, 1.22f), age = r.nextFloat();
+                const Vector3 d = path.along(t), at = path.at(last ? 1.f : t);
+                const Vector3 way = last ? unit(d + kUp * 0.1f) : unit(across * sign + d * forward + kUp * lift);
+                deposit(at + way * (0.5f * size), 0.42f * size * size);
+                if (!kept(count++, share)) continue;
+                const Vector3 up = unit(kUp + d * 0.35f + beside(way) * 0.02f), face = turned(unit(up - way * up.dot(way)), way, roll);
+                // A few have turned. Far off, where one leaf stands for many, none.
+                const Rgb turnedTo = age < 0.010f ? red : yellow;
+                const float turning = age < 0.030f ? by(0.75f, 0.75f, 0.60f, 0.f) : 0.f;
+                // Afar the leaves take on the colour of the pale twigs and ribs that are left out.
+                const float bright = lit * by(1.f, 0.94f, 1.f, 0.96f), pale = by(1.f, 1.f, 1.16f, 1.13f);
+                const auto tint = [&](const Rgb& c) {
+                    const Rgb now = mix(c, turnedTo, turning);
+                    return Rgb{now[0] * bright * pale, now[1] * bright, now[2] * bright * pale};
+                };
+                leaf(at + way * (0.05f * size), way, face, {size * g, 0.63f * size * g, 0.45f, 0.74f, 0.20f, droop, tint(low), tint(high), tint(rib)}, by(6, 2, 1, 1));
+            }
+        };
+
+        constexpr int shoots = 18, branches = 6;
+        for (int s = 0; s < shoots; ++s) {
+            math::Rng r = stream();
+            const float out = std::sqrt((static_cast<float>(s) + 0.4f) / static_cast<float>(shoots)), yaw = kGolden * static_cast<float>(s) + r.nextFloat(-0.4f, 0.4f);
+            const float lean = 0.05f + 0.45f * out + r.nextFloat(-0.10f, 0.12f), length = r.nextFloat(0.20f, 0.36f) * mix(1.f, 0.90f, out), tone = r.nextFloat(0.86f, 1.16f);
+            const Vector3 side = heading(yaw), square = heading(yaw + 0.5f * kPi);
+            const Path path = crooked(bend(side * (0.14f * out) - kUp * 0.004f, unit(side * (1.4f * lean) + kUp), unit(side * (0.6f * lean) + kUp), length, 9), square, 0.0022f);
+            stem(path, by(0.0017f, 0.0018f, 0.0026f, 0.0040f), by(0.0008f, 0.0009f, 0.0016f, 0.0028f), wood, twig, by(5, 3, 3, 3), by(9, 4, 1, 1));
+            dress(r, path, around(path.along(0.8f), r.nextFloat(0.f, kPi)), 8, 0.46f, 0.026f, tone);
+
+            for (int k = 0; k < branches; ++k) {
+                const float f = (static_cast<float>(k) + 0.5f) / static_cast<float>(branches), t = mix(0.17f, 0.90f, f), angle = kGolden * static_cast<float>(k) + r.nextFloat(-0.5f, 0.5f), reach = mix(0.135f, 0.060f, f) * r.nextFloat(0.80f, 1.18f);
+                const Vector3 d = path.along(t), away = around(d, angle), flat = unit(cross(away, kUp) + away * 0.01f);
+                const Path branch = crooked(bend(path.at(t), unit(away * 0.95f + d * 0.8f), unit(away * 0.65f + kUp * 0.75f), reach, 8), flat, 0.0012f);
+                if (level < 2) stem(branch, by(0.0010f, 0.0011f, 0.f, 0.f), by(0.0006f, 0.0007f, 0.f, 0.f), twig, twig, by(4, 3, 3, 3), by(8, 2, 1, 1));
+                dress(r, branch, flat, 8, 0.14f, 0.028f, tone);
+
+                for (int q = 0; q < 2; ++q) {
+                    const float chance = r.nextFloat(), where = r.nextFloat(0.18f, 0.62f), hang = r.nextFloat(0.005f, 0.010f), radius = r.nextFloat(0.0034f, 0.0047f), spin = r.nextFloat(0.f, 2.f * kPi), waxy = r.nextFloat(0.35f, 1.f), ripe = r.nextFloat(), swing = r.nextFloat(-0.7f, 0.7f);
+                    if (chance > (q ? 0.14f : 0.40f) || level == 3) continue;
+                    const Vector3 from = branch.at(where), way = unit(away * 0.75f + flat * swing - kUp * 0.6f), at = from + way * (hang + radius);
+                    const Rgb dark = ripe < 0.08f ? shade(unripe, 0.6f) : skin, pale = ripe < 0.08f ? unripe : mix(skin, bloom, waxy);
+                    if (level == 2) {
+                        spindle(at - way * (1.2f * radius), at + way * (1.2f * radius), 1.2f * radius, pale, dark, 4, 0.5f);
+                        continue;
+                    }
+                    if (level == 0) stem(bend(from, way, way, hang + 0.2f * radius, 1), 0.0005f, 0.0005f, twig, twig, 3, 1);
+                    berry(at, way, radius, dark, pale, spin);
+                }
+            }
+        }
+    }
+
     void Grower::grow(WildPlant plant) {
         switch (plant) {
             case WildPlant::Heather: heather(); break;
@@ -1389,6 +1502,7 @@ namespace {
             case WildPlant::Clover: clover(); break;
             case WildPlant::Cranesbill: cranesbill(); break;
             case WildPlant::Grass: grass(); break;
+            case WildPlant::Bilberry: bilberry(); break;
         }
     }
 

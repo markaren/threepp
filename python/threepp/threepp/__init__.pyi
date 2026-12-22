@@ -19355,7 +19355,10 @@ class WildPlant:
       Cranesbill : The wood cranesbill, 0.45 m.
     
       Grass : Plain grass: a patch of turf half a metre wide, 0.2 m.
+    
+      Bilberry : A low bush of oval leaves, blue berries under them, 0.35 m.
     """
+    Bilberry: typing.ClassVar[WildPlant]  # value = <WildPlant.Bilberry: 15>
     Bracken: typing.ClassVar[WildPlant]  # value = <WildPlant.Bracken: 3>
     Buttercup: typing.ClassVar[WildPlant]  # value = <WildPlant.Buttercup: 10>
     Clover: typing.ClassVar[WildPlant]  # value = <WildPlant.Clover: 12>
@@ -19371,7 +19374,7 @@ class WildPlant:
     Moss: typing.ClassVar[WildPlant]  # value = <WildPlant.Moss: 2>
     Nettle: typing.ClassVar[WildPlant]  # value = <WildPlant.Nettle: 4>
     SedgeTussock: typing.ClassVar[WildPlant]  # value = <WildPlant.SedgeTussock: 9>
-    __members__: typing.ClassVar[dict[str, WildPlant]]  # value = {'Heather': <WildPlant.Heather: 0>, 'Fireweed': <WildPlant.Fireweed: 1>, 'Moss': <WildPlant.Moss: 2>, 'Bracken': <WildPlant.Bracken: 3>, 'Nettle': <WildPlant.Nettle: 4>, 'CowParsley': <WildPlant.CowParsley: 5>, 'MeadowGrass': <WildPlant.MeadowGrass: 6>, 'HairGrass': <WildPlant.HairGrass: 7>, 'CottonGrass': <WildPlant.CottonGrass: 8>, 'SedgeTussock': <WildPlant.SedgeTussock: 9>, 'Buttercup': <WildPlant.Buttercup: 10>, 'Daisy': <WildPlant.Daisy: 11>, 'Clover': <WildPlant.Clover: 12>, 'Cranesbill': <WildPlant.Cranesbill: 13>, 'Grass': <WildPlant.Grass: 14>}
+    __members__: typing.ClassVar[dict[str, WildPlant]]  # value = {'Heather': <WildPlant.Heather: 0>, 'Fireweed': <WildPlant.Fireweed: 1>, 'Moss': <WildPlant.Moss: 2>, 'Bracken': <WildPlant.Bracken: 3>, 'Nettle': <WildPlant.Nettle: 4>, 'CowParsley': <WildPlant.CowParsley: 5>, 'MeadowGrass': <WildPlant.MeadowGrass: 6>, 'HairGrass': <WildPlant.HairGrass: 7>, 'CottonGrass': <WildPlant.CottonGrass: 8>, 'SedgeTussock': <WildPlant.SedgeTussock: 9>, 'Buttercup': <WildPlant.Buttercup: 10>, 'Daisy': <WildPlant.Daisy: 11>, 'Clover': <WildPlant.Clover: 12>, 'Cranesbill': <WildPlant.Cranesbill: 13>, 'Grass': <WildPlant.Grass: 14>, 'Bilberry': <WildPlant.Bilberry: 15>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
