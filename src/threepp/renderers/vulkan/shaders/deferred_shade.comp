@@ -1351,11 +1351,11 @@ void shadeMain() {
         if (behindReq.want) {
             gSeenThroughHits = true;
             if (behindReq.along) gTraceAlongView = true;
+            gTraceSeedFine = realGlass && glassCtx.behindFine;
             // Solid glass that hands its ray on from inside itself (a liquid's
             // face met inside its wall): the trace starts in this glass.
             if (realGlass && glassCtx.behindInside) {
                 gTraceMediaSeeded       = true;
-                gTraceSeedFine          = glassCtx.behindFine;
                 gTraceMediaSeed.n       = 1;
                 gTraceMediaSeed.id[0]   = int(id - 1u);
                 gTraceMediaSeed.ior[0]  = max(pm.ior, 1.0);

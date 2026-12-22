@@ -2342,7 +2342,7 @@ vec3 tracePaths(uvec2 px, uint idx, uint s, uint end) {
             const vec3       mAtt = clamp(hm.attenuationColor, vec3(0.0), vec3(1.0));
             if (!thin && cr.falseFace) {
                 mediaApply(media, cr, hitId, ior, mAtt, hm.attenuationDistance);
-                o = P - Ng * (SHADOW_EPS * 0.05);
+                o = P - Ng * dielectricStep(P, tHit, hh.reach);
                 alive = true;
                 continue;
             }
@@ -2362,11 +2362,11 @@ vec3 tracePaths(uvec2 px, uint idx, uint s, uint end) {
             // (1 mm at least) stepped over a surface less than that behind this one (a liquid's, inside its glass's
             // wall), and the media lost count.
             if (reflected) {
-                o = P + Ng * (SHADOW_EPS * 0.05);
+                o = P + Ng * dielectricStep(P, tHit, hh.reach);
             } else {
                 if (!goesOn) break;
                 throughput *= albedo;
-                o = P - Ng * (SHADOW_EPS * 0.05);
+                o = P - Ng * dielectricStep(P, tHit, hh.reach);
                 if (!thin) {
                     mediaApply(media, cr, hitId, ior, mAtt, hm.attenuationDistance);
                     inside = media.n > 0;// entering on a front face, leaving on a back face
@@ -2616,6 +2616,12 @@ void tracePhotonPath(vec3 o, vec3 d, vec3 beta, bool sun, inout uint seed) {
             }
         }
         if (!(hm.transmission > 0.0 && rnd(seed) < hm.transmission)) return;
+        // Where the next leg starts from. The sun's photons come from kilometres
+        // up: o + d * tHit is off by a fraction of a millimetre there, and a step
+        // that covers it passed through a thin glass wall. The triangle's own
+        // corners give their place.
+        const vec3  Pg   = sunLeg ? hh.P : P;
+        const float hair = dielectricStep(Pg, sunLeg ? 0.0 : tHit, hh.reach);
         // As the camera path's interface: the ocean is water whatever its
         // material says, entered through its wave face's upper side.
         const float ior      = isOcean ? 1.333 : max(hm.ior, 1.0001);
@@ -2626,7 +2632,7 @@ void tracePhotonPath(vec3 o, vec3 d, vec3 beta, bool sun, inout uint seed) {
         const vec3       mAtt = clamp(hm.attenuationColor, vec3(0.0), vec3(1.0));
         if (!thin && cr.falseFace) {
             mediaApply(media, cr, hitId, ior, mAtt, hm.attenuationDistance);
-            o = P - Ng * (SHADOW_EPS * 0.05);
+            o = Pg - Ng * hair;
             continue;
         }
         float fIor = ior, eta = 1.0;
@@ -2635,11 +2641,11 @@ void tracePhotonPath(vec3 o, vec3 d, vec3 beta, bool sun, inout uint seed) {
         bool reflected;
         const bool goesOn = dielectricScatter(V, N, Ng, fIor, eta, thin, sf.roughness, seed, next, reflected);
         if (reflected) {
-            o = P + Ng * (SHADOW_EPS * 0.05);
+            o = Pg + Ng * hair;
         } else {
             if (!goesOn) return;
             beta *= sf.albedo;
-            o = P - Ng * (SHADOW_EPS * 0.05);
+            o = Pg - Ng * hair;
             if (!thin) {
                 // Not at the ocean: the murk's sun, which these photons take
                 // over from, is the light in the water, n² and all.

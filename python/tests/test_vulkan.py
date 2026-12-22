@@ -1672,6 +1672,55 @@ def test_noise_in_a_metalness_map_traces_no_reflections(vk_renderer):
     assert rays[255] > 0.4, rays                         # every other pixel where the history holds the rest
 
 
+def test_what_lies_close_behind_solid_glass_is_seen(vk_renderer):
+    """The ray out of a solid's far face goes on from right behind it. It went on 2 mm further,
+    so a table closer than that to the glass on it was passed, and drew black (or grey-brown,
+    in blotches where the probes knew the inside of the table to be closed)."""
+    r = vk_renderer
+    skip_without_ray_tracing(r)
+    cam = tp.PerspectiveCamera(30, W / H, 0.01, 20)
+    cam.position.set(0.0, 0.35, 0.2)
+    cam.look_at(0.0, 0.0, 0.0)
+
+    sky = tp.float_texture(np.full((32, 64, 3), 0.7, np.float32))
+
+    def table_through(*layers):
+        """The table's mean colour through slabs of water, (gap under it, thickness) in m, from the table up."""
+        scene = tp.Scene()
+        scene.environment = scene.background = sky
+        wood = tp.MeshStandardMaterial()
+        wood.color = 0xb08b63
+        table = tp.Mesh(tp.BoxGeometry(2.0, 0.04, 2.0), wood)
+        table.position.y = -0.02
+        scene.add(table)
+        y = 0.0
+        for gap, thickness in layers:
+            water = tp.MeshPhysicalMaterial()
+            water.color = 0xffffff
+            water.roughness = 0.0
+            water.transmission = 1.0
+            water.ior = 1.333
+            water.thickness = thickness
+            slab = tp.Mesh(tp.BoxGeometry(0.4, thickness, 0.4), water)
+            slab.position.y = y + gap + 0.5 * thickness
+            scene.add(slab)
+            y += gap + thickness
+        for _ in range(12):
+            r.render(scene, cam)
+        return r.read_pixels()[90:150, 110:210, :3].reshape(-1, 3).mean(0)
+
+    clear = table_through((4e-3, 6e-3))                   # nothing within the old step
+    assert clear.min() > 40, clear
+    for gap in (2e-5, 3e-4, 1e-3):
+        seen = table_through((gap, 6e-3))
+        assert np.abs(seen - clear).max() < 10, (gap, seen, clear)
+
+    # ... and the ray into a second, thin one from the air between them.
+    clear = table_through((4e-3, 6e-3), (4e-3, 6e-3))
+    seen = table_through((3e-4, 8e-4), (3e-4, 6e-3))
+    assert np.abs(seen - clear).max() < 10, (seen, clear)
+
+
 def test_half_res_fog_march_lights_the_haze_as_the_full_res_one(vk_renderer):
     """fog_march_half_res changes the cost of the sun's glow in the haze, not its
     brightness: in thin haze under a low sun ahead, the sky, distant land, the sea

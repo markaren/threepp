@@ -4358,11 +4358,6 @@ class GLRenderer:
         Current lens distortion as a dict (see set_lens_distortion).
         """
     @property
-    def lens_softness(self) -> dict:
-        """
-        Current lens-softness settings as a dict.
-        """
-    @property
     def lens_overscan(self) -> float:
         """
         Render the scene with the frustum widened by this factor so the lens warp has real geometry for the output corners instead of a clamped, smeared border. Barrel distortion (k1 < 0) and a wide Brown-Conrady lens need it; 1.15-1.3 covers typical wide lenses. Costs effective resolution (the same pixels cover a wider field). camera_intrinsics still reports the OUTPUT camera. Ignored for 'fisheye', which renders side views instead, as on Vulkan. Default 1 (off).
@@ -4370,6 +4365,11 @@ class GLRenderer:
     @lens_overscan.setter
     def lens_overscan(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
+    @property
+    def lens_softness(self) -> dict:
+        """
+        Current lens-softness settings as a dict.
+        """
     @property
     def sensor_noise(self) -> dict:
         """
@@ -17760,11 +17760,6 @@ class VulkanRenderer:
         Current lens distortion as a dict (see set_lens_distortion).
         """
     @property
-    def lens_softness(self) -> dict:
-        """
-        Current lens-softness settings as a dict.
-        """
-    @property
     def lens_overscan(self) -> float:
         """
         Render the scene with the frustum widened by this factor so the lens warp has real geometry for the output corners instead of a clamped, smeared border. Barrel distortion (k1 < 0) needs it; 1.15-1.3 covers typical wide lenses. Costs effective resolution (the same pixels cover a wider field). camera_intrinsics still reports the OUTPUT camera. Ignored for 'fisheye', whose wider field comes from side views. Default 1 (off).
@@ -17772,6 +17767,11 @@ class VulkanRenderer:
     @lens_overscan.setter
     def lens_overscan(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
+    @property
+    def lens_softness(self) -> dict:
+        """
+        Current lens-softness settings as a dict.
+        """
     @property
     def lighting_view(self) -> str:
         """
@@ -17783,7 +17783,7 @@ class VulkanRenderer:
     @property
     def motion_blur(self) -> float:
         """
-        Camera motion blur from per-pixel motion vectors: the shutter's open fraction of the frame interval (0.5 = a 180 degree shutter, 1 = a full frame of smear). 0 disables (default).
+        Camera motion blur from per-pixel motion vectors: the shutter's open fraction of the frame interval (0.5 = a 180 degree shutter, 1 = a full frame of smear; up to 4, for an exposure longer than the frame). 0 disables (default).
         """
     @motion_blur.setter
     def motion_blur(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
