@@ -901,9 +901,9 @@ vec3 offsetOrigin(const Surf s, vec3 L) {
 
 // ── Emitter next-event estimation ───────────────────────────────────────────
 // Picks a triangle by power (the table's inclusive CDF, as emissive_lights.glsl
-// walks it), then a uniform point on it. Two-sided: the table's power counts
-// both faces. The MIS partner is a bounce ray that lands on an emitter
-// (emitterHitPdf), the area pdf converted to solid angle at the hit.
+// walks it), then a uniform point on it, which lights what its triangle's sides
+// face (emission.w, as a bounce ray finds it: cameraCandidateHits). The MIS
+// partner is a bounce ray that lands on an emitter (emitterHitPdf), the area pdf converted to solid angle at the hit.
 float emitterHitPdf(vec3 Le, float dist2, float cosL) {
     const float lum = dot(Le, LUM);
     if (pc.emissiveTotalPower <= 0.0 || lum <= 0.0 || cosL <= 1e-4) return 0.0;
@@ -943,7 +943,9 @@ vec3 emitterNee(const Surf s, vec3 V, inout uint seed) {
     const float dist  = sqrt(dist2);
     if (dist < 1e-4) return vec3(0.0);
     toL /= dist;
-    const float cosL = abs(dot(nL, -toL));
+    const uint  sides = uint(tri.emission.w + 0.5) & 3u;
+    const float cosF  = dot(nL, -toL);
+    const float cosL  = sides == 1u ? cosF : sides == 2u ? -cosF : abs(cosF);
     if (cosL <= 1e-4) return vec3(0.0);
     const float pdfSolid = (tri.v2.w / pc.emissiveTotalPower) / tri.v0.w * dist2 / cosL;
     if (pdfSolid <= 1e-12) return vec3(0.0);
@@ -2691,14 +2693,14 @@ void tracePhoton(uint pid) {
     const float nl = length(nL);
     if (nl <= 1e-12) return;
     nL /= nl;
-    // The faces a camera ray finds it from (emission.w: 0 both, 1 the front,
-    // 2 the back, as its material's side): a single-sided emitter's light
+    // The faces a camera ray finds it from (emission.w: 1 the front, 2 the back,
+    // 0 and 3 both, as its material's side): a single-sided emitter's light
     // leaves its front alone. What its back sent would pass out through the
     // far wall of a closed emitter, whose back faces no ray meets.
     const uint sides   = uint(tri.emission.w + 0.5) & 3u;
     float      sidePdf = 1.0;
     if (sides == 2u) nL = -nL;
-    else if (sides == 0u) {
+    else if (sides != 1u) {
         if (rnd(seed) < 0.5) nL = -nL;
         sidePdf = 0.5;
     }

@@ -10,7 +10,11 @@
 //       beside one: blocks at 3 times the trace, and at a third;
 //   [3] the same with the table's largest count and one over it (the whole
 //       list): no block far over the trace;
-//   [4] a lamp that moves leaves the other lamps' records word for word those of
+//   [4] the same room as the frame shows it, no pane: light counted from the lamps'
+//       hidden sides made it a quarter too bright;
+//   [5] one lamp over a floor, by the side its material draws and the way it faces:
+//       lit as the path trace has it, and dark from behind;
+//   [6] a lamp that moves leaves the other lamps' records word for word those of
 //       a walk from nothing (THREEPP_VULKAN_EMITTER_CHECK).
 //
 // THREEPP_TEST_IMAGES=<dir>: the pictures are also written there as PPMs.
@@ -161,6 +165,48 @@ namespace {
         return q;
     }
 
+    // The light on the floor under one lamp: the trace, the frame, and the frame through a pane.
+    struct Floor {
+        double trace = 0, frame = 0, seen = 0;
+    };
+
+    Floor underOne(VulkanRenderer& r, const std::shared_ptr<BufferGeometry>& geometry, Side side, bool turned, bool mirrored,
+                   const std::string& name) {
+        auto scene        = Scene::create();
+        scene->background = Color(0, 0, 0);
+        scene->add(box(12, 0.2f, 12, 0, -0.1f, 0, matt(0xbcbcbc)));
+        auto lit               = matt(0);
+        lit->emissive          = Color(1.f, 1.f, 1.f);
+        lit->emissiveIntensity = 6.f;
+        lit->side              = side;
+        auto lamp              = Mesh::create(geometry, lit);
+        lamp->position.y       = 1.6f;
+        lamp->rotation.x       = turned ? -math::PI / 2 : math::PI / 2;// a plane's front: up, down
+        if (mirrored) lamp->scale.x = -1.f;
+        scene->add(lamp);
+        auto camera = PerspectiveCamera::create(45, float(kW) / float(kH), 0.05f, 100.f);
+        camera->position.set(0, 0.9f, 5.f);
+        camera->lookAt(0, 0.2f, 0);
+        camera->updateMatrixWorld();
+
+        const auto floor = [](const std::vector<double>& px) {
+            double sum = 0;
+            for (int y = 110; y < 165; ++y) {
+                for (int x = 90 * 3; x < 230 * 3; ++x) sum += px[std::size_t(y) * kW * 3 + x];
+            }
+            return sum / (55.0 * 140.0 * 3.0);
+        };
+        Floor f;
+        f.trace = floor(traced(r, *scene, *camera, name));
+        // The last case's light leaves the history first.
+        for (int i = 0; i < 80; ++i) r.render(*scene, *camera);
+        f.frame = floor(framed(r, *scene, *camera, name));
+        scene->add(pane(*camera));
+        for (int i = 0; i < 40; ++i) r.render(*scene, *camera);
+        f.seen = floor(framed(r, *scene, *camera, name + "_pane"));
+        return f;
+    }
+
     double at(const std::vector<double>& sorted, double share) {
         return sorted[static_cast<std::size_t>(share * static_cast<double>(sorted.size() - 1) + 0.5)];
     }
@@ -232,8 +278,10 @@ int main() {
 
     std::printf("\n[2] 40 lamps through a clear pane\n");
     Room room(10, 4);
+    std::vector<double> open;
     {
         const auto trace = traced(renderer, *room.scene, *camera, "lamps40");
+        open = ratios(framed(renderer, *room.scene, *camera, "lamps40_open"), trace);
         const auto clear = pane(*camera);
         room.scene->add(clear);
         const auto q = ratios(framed(renderer, *room.scene, *camera, "lamps40"), trace);
@@ -257,7 +305,46 @@ int main() {
         check(q.back() < 2.0, name + text(", brightest block", q.back()));
     }
 
-    std::printf("\n[4] one lamp moves\n");
+    std::printf("\n[4] the 40 lamps with no pane\n");
+    if (open.empty()) return 1;
+    check(at(open, 0.5) > 0.78 && at(open, 0.5) < 1.1, text("median against the trace", at(open, 0.5)));
+    check(at(open, 0.95) < 1.35, text("95th percentile", at(open, 0.95)));
+
+    std::printf("\n[5] one lamp, by its sides\n");
+    {
+        const auto card = PlaneGeometry::create(0.8f, 0.8f);
+        struct Case {
+            const char*                     name;
+            std::shared_ptr<BufferGeometry> geometry;
+            Side                            side;
+            bool                            turned, mirrored, lit;
+        };
+        const Case cases[] = {
+                {"a front-sided card facing the floor", card, Side::Front, false, false, true},
+                {"a front-sided card facing away", card, Side::Front, true, false, false},
+                {"a mirrored front-sided card facing the floor", card, Side::Front, false, true, true},
+                {"a back-sided card, its back to the floor", card, Side::Back, true, false, true},
+                {"a double-sided card facing away", card, Side::Double, true, false, true},
+                {"a double-sided thin box", BoxGeometry::create(0.8f, 0.8f, 0.006f), Side::Double, false, false, true},
+                {"a front-sided ball", SphereGeometry::create(0.4f, 24, 16), Side::Front, false, false, true}};
+        double first = 0;
+        int    n     = 0;
+        for (const Case& c : cases) {
+            const Floor f = underOne(renderer, c.geometry, c.side, c.turned, c.mirrored, "side" + std::to_string(n++));
+            if (first == 0) first = f.trace;
+            if (c.lit) {
+                check(f.trace > 0.5 * first, std::string(c.name) + text(": lights the trace's floor,", f.trace));
+                check(f.frame > 0.8 * f.trace && f.frame < 1.1 * f.trace, text("  the frame against it", f.frame / f.trace));
+                check(f.seen > 0.8 * f.trace && f.seen < 1.15 * f.trace, text("  through a pane", f.seen / f.trace));
+            } else {
+                check(std::max({f.trace, f.frame, f.seen}) < 0.03 * first,
+                      std::string(c.name) + text(": none on the floor, of the first card's at most",
+                                                 std::max({f.trace, f.frame, f.seen}) / first));
+            }
+        }
+    }
+
+    std::printf("\n[6] one lamp moves\n");
     {
         const auto before = renderer.tlasStats().emitterCheckMismatches;
         for (int i = 0; i < 12; ++i) {

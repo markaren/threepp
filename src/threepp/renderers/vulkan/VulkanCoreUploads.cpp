@@ -630,8 +630,8 @@ namespace threepp {
             // cameraCandidateHits: a transmissive surface from both).
             float emSides = em->side == Side::Front ? 1.f : em->side == Side::Back ? 2.f : 0.f;
             const auto* emTr = dynamic_cast<const MaterialWithTransmission*>(em);
-            if (emTr && emTr->transmission > 0.f)
-                emSides = 0.f;
+            const bool transmissive = emTr && emTr->transmission > 0.f;
+            if (transmissive) emSides = 0.f;
             // A flat alpha blend or an additive card (the material desc's
             // ior-0 surfaces: not transmissive, Blending::Additive or
             // transparent below opacity 1) shows its emission on its opaque
@@ -640,7 +640,7 @@ namespace threepp {
             // it from emission.w, packed over the sides as 65535ths of
             // 1 - opacity (0, and w the sides alone, for every other emitter).
             float emDim = 0.f;
-            if (!(emTr && emTr->transmission > 0.f) &&
+            if (!transmissive &&
                 (em->blending == Blending::Additive || (em->transparent && em->opacity < 1.f)))
                 emDim = std::round((1.f - std::clamp(em->opacity, 0.f, 1.f)) * 65535.f);
             auto geomPtr = e0.mesh->geometry();
@@ -848,6 +848,13 @@ namespace threepp {
                                           static_cast<float>(ei)});
                     }
                 }
+                // A double-sided mesh that is no sheet (its normals cancel by more than
+                // half): its sides are 3 (emissive_lights.glsl, emShownCos).
+                const float net = std::sqrt(block.normal[0] * block.normal[0] + block.normal[1] * block.normal[1] +
+                                            block.normal[2] * block.normal[2]);
+                if (emSides == 0.f && !transmissive && net <= 0.5f * block.area) {
+                    for (size_t d = size_t(triBegin) * 16u + 15u; d < data.size(); d += 16u) data[d] += 3.f;
+                }
             }
             block.record = triBegin;
             block.records = static_cast<uint32_t>(data.size() / 16) - triBegin;
@@ -862,9 +869,11 @@ namespace threepp {
                 // on its area strata, however many pieces the map cut it into.
                 const bool  coarse = pieces && triCount < kEmProxyMinTris;
                 const float inv    = 1.0f / block.area;
+                // What shines from its back has its normals turned to it.
+                const float nSign  = sides == 2.f ? -1.f : 1.f;
                 const float lf[16] = {0.5f * (block.boxMin[0] + block.boxMax[0]), 0.5f * (block.boxMin[1] + block.boxMax[1]),
                                       0.5f * (block.boxMin[2] + block.boxMax[2]), 0.5f * std::sqrt(ex * ex + ey * ey + ez * ez),
-                                      block.normal[0], block.normal[1], block.normal[2], cumStart,
+                                      nSign * block.normal[0], nSign * block.normal[1], nSign * block.normal[2], cumStart,
                                       static_cast<float>(triBegin), (coarse ? -1.f : 1.f) * static_cast<float>(triCnt),
                                       block.area, cumPower - cumStart,
                                       pieces ? block.leArea[0] * inv : emR, pieces ? block.leArea[1] * inv : emG,
@@ -874,8 +883,17 @@ namespace threepp {
                     lights.insert(lights.end(), lf, lf + 16);
                     float m[6];
                     vulkan::emitterFacing(block.faces, block.area, m);
+                    // Both sides of a sheet show, sum A |n.w| of it: |M w| twice, and no
+                    // term by its facing. The more its normals cancel, the more of its
+                    // far sides are behind its near ones.
+                    float half = 0.5f;
+                    if (sides == 0.f) {
+                        const float net = std::sqrt(lf[4] * lf[4] + lf[5] * lf[5] + lf[6] * lf[6]);
+                        for (float& v : m) v *= 1.f + net * inv;
+                        half = 0.f;
+                    }
                     const float rec[16] = {lf[0], lf[1], lf[2], lf[3],
-                                           0.5f * lf[4], 0.5f * lf[5], 0.5f * lf[6], lf[15],
+                                           half * lf[4], half * lf[5], half * lf[6], lf[15],
                                            m[0], m[1], m[2], 0.2126f * lf[12] + 0.7152f * lf[13] + 0.0722f * lf[14],
                                            m[3], m[4], m[5], 0.f};
                     facing.insert(facing.end(), rec, rec + 16);
