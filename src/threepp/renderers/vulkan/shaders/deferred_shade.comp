@@ -328,11 +328,13 @@ void shadeMain() {
 #include "deferred_shade_07_prologue_material.glsl"
 
     // Under Ray Reconstruction the recombine weighs this pixel's diffuse
-    // irradiance by exactly zero (metal or black, no sheen): no probe tap,
-    // gather or emitter sample for it. Not while a lighting view is shown
-    // (flags bit 4): its filter mixes the irradiance into its neighbours'.
-    const bool noDiffuse = kRR && !flagOn(16u) && (metalness >= 1.0 || albedo == vec3(0.0))
-                           && pm.sheenColor == vec3(0.0);
+    // irradiance by exactly zero (no sheen, and a metal, or black with no rough specular
+    // to take a share of it, roughSpecW): no probe tap, gather or emitter sample. Not
+    // while a lighting view is shown (flags bit 4): its filter mixes the irradiance into
+    // its neighbours'.
+    const bool blackSmooth = albedo == vec3(0.0) && (roughness <= 0.55 || pm.transmission > 0.0);
+    const bool noDiffuse   = kRR && !flagOn(16u) && (metalness >= 1.0 || blackSmooth)
+                             && pm.sheenColor == vec3(0.0);
 
     // What the pixel is if it is transmissive (dispatch B returns before the
     // transmissive block below): an ADDITIVE blend (transmission > 1), a CLEAN
@@ -659,11 +661,8 @@ void shadeMain() {
     // zero at the silhouette, the GI filter's blur drags that dark edge inward,
     // and the rim of the same sphere read 0.881 (exact, denoiser off: 1.000).
     // The denoised path hands it to the filter's recombine instead, per pixel and
-    // unfiltered, folded into demodColor (below); the inline path applies it to
-    // what it shades with. The ReSTIR emissive irradiance added below rides the
-    // same share in both paths. It is direct light with its own (1 − F), so that
-    // is a slight under-count on emitter-lit rims, kept so that the denoiser on
-    // and off agree; dividing it back out would put 1/share on a noisy term.
+    // unfiltered, folded into demodColor (stored at the end); the inline path applies
+    // it to what it shades with. Both apply it to the sky's part alone (skyPart below).
     float diffBaseShare;
     {
         const vec3 envSpec = envSpecularWeight(F0, envBRDFApprox(NdotV, roughness));
@@ -673,18 +672,14 @@ void shadeMain() {
     // unfiltered, so the denoiser never blurs the map's crevices. It reaches
     // the ReSTIR emissive irradiance too, the one direct light this channel
     // carries; the analytic lights below never see it.
-    const float diffIndW = diffBaseShare * matAo;
-    // The recombine's factor for the filtered irradiance: the exact vec3 the
-    // inline gather applies to diffInd·diffIndW (deferred_shade_30_gi_gather,
-    // the sheen branch at its end), so a sheen pixel can take the denoised path.
-    // Without sheen it is diffIndW·albedo·(1 − metalness), what the
-    // recombine rebuilt from the G-buffer before.
+    // The diffuse colour of the recombine's factor for the filtered irradiance
+    // (demodColor): the exact vec3 the inline gather applies to diffIndShade
+    // (deferred_shade_30_gi_gather, the sheen branch at its end), so a sheen pixel
+    // can take the denoised path. Without sheen it is albedo·(1 − metalness).
     const bool  hasSheen    = dot(pm.sheenColor, pm.sheenColor) > 0.0;
     const float sheenAlbedo = hasSheen ? IBLSheenBRDF(NdotV, pm.sheenRoughness) : 0.0;
     const float sheenBase   = hasSheen ? sheenBaseShare(pm.sheenColor, sheenAlbedo) : 1.0;
-    const vec3  demodColor  = demodIndirect
-        ? diffIndW * (albedo * (1.0 - metalness) * sheenBase + pm.sheenColor * sheenAlbedo)
-        : vec3(0.0);
+    const vec3  demodBase   = albedo * (1.0 - metalness) * sheenBase + pm.sheenColor * sheenAlbedo;
     // Emissive area lighting (RIS, restirEmissiveDI) → DEMOD irradiance folded into
     // the diffuse-indirect channel so it rides the denoiser with the rest (the
     // 1-sample radiance is integrated there). Added before the demod split so it
@@ -693,7 +688,19 @@ void shadeMain() {
         const float rNdotV = max(dot(N, V), 1e-4);
         diffInd += restirEmissiveDI(worldPos, N, rNdotV, F0, shadowsOn);// F0 already iridescence-modulated
     }
-    const vec3 diffIndShade = demodIndirect ? vec3(0.0) : diffInd * diffIndW;
+    // The sky and the scene's ambient lights in that light. diffBaseShare is what the
+    // environment specular leaves the diffuse, so it applies to this part alone: a lamp
+    // or a lit wall lights the full albedo, as the analytic lights do (evalLightBase)
+    // and as the path tracer has it. On all of it, a floor of roughness 0.5 under lamps
+    // lost 7 % of its diffuse.
+    const vec3 softSky = murkAmbient((sampleEnvDiffuse(N) * pm.envMapIntensity + lights.ambient + hemiAmbient(N)) * rtSkyVis,
+                                     worldPos, N);
+    // The light the demodulation colour is worked out for: the running mean where the
+    // denoised path keeps one.
+    vec3 softLight = diffInd;
+    vec3 skyPart   = min(softSky / max(softLight, vec3(1e-6)), vec3(1.0));
+    const vec3 diffIndShade = demodIndirect ? vec3(0.0)
+                                            : diffInd * matAo * (1.0 - (1.0 - diffBaseShare) * skyPart);
 
     // ── Denoised direct-shadow channel (demod path only) ─────────────────────
     // Split the analytic direct into the exact unshadowed sum U (directUImage)
@@ -875,6 +882,7 @@ void shadeMain() {
     const float lobeScale    = coatTraced ? ccW : ccBase;// the coat's weight, or the base under it
     // The base's env share: its rough remainder, or all of it when the coat took the ray.
     const float envSpecW = opaqueRefl ? (coatTraced ? 1.0 : 1.0 - reflBlend) : 1.0;
+    vec3 roughSpecW = vec3(0.0);
     if (pm.transmission <= 0.0 && envSpecW > 0.0) {
         // SPECULAR OCCLUSION, split by whether RT AO is available.
         //
@@ -942,8 +950,14 @@ void shadeMain() {
                         ? sheenBaseShare(pm.sheenColor, IBLSheenBRDF(NdotV, pm.sheenRoughness))
                         : 1.0;
         // murkAmbient: a submerged rough surface's sky lobe, through the water over it.
-        lit += murkAmbient(sampleEnvLod(R, roughness * maxLod), worldPos, R) * envSpecularWeight(F0, ab) * envSpecW * envSpecVis
-             * pm.envMapIntensity * envSpecBaseShare * ccBase;
+        const vec3 envW = envSpecularWeight(F0, ab) * (envSpecW * envSpecBaseShare * ccBase);
+        lit += murkAmbient(sampleEnvLod(R, roughness * maxLod), worldPos, R) * envW * envSpecVis
+             * pm.envMapIntensity;
+        // What this lobe reflects of the lamps and the lit surfaces round it: the light
+        // gathered for the diffuse less the sky's part, by the lobe's albedo. No ray and
+        // no noise of its own.
+        roughSpecW = envW * matAo;
+        if (!demodIndirect) lit += diffInd * roughSpecW * (1.0 - skyPart);
     }
     if (ccW > 0.0) {
         // The coat's environment where its lobe is not traced: all of it when the
@@ -961,15 +975,13 @@ void shadeMain() {
         if (pc.emissiveCount > 0u) {
             uvec2 unusedShare;
             if (coatTraced && reflBlend > 0.0) {
-                const float kS = (roughness + 1.0) * (roughness + 1.0) / 8.0;
                 lit += (reflBlend * ccBase)
-                     * emissiveSpecNEE(worldPos, N, V, NdotV, F0, roughness, kS, shadowsOn, 0.0, unusedShare);
+                     * emissiveSpecNEE(worldPos, N, V, NdotV, F0, roughness, shadowsOn, 0.0, unusedShare);
             } else if (!coatTraced) {
                 const float cBlend = 1.0 - smoothstep(0.55, 0.70, ccRough);
-                const float kC     = (ccRough + 1.0) * (ccRough + 1.0) / 8.0;
                 if (cBlend > 0.0)
                     lit += (cBlend * ccW)
-                         * emissiveSpecNEE(worldPos, N, V, NdotV, vec3(0.04), ccRough, kC, shadowsOn, 0.0, unusedShare);
+                         * emissiveSpecNEE(worldPos, N, V, NdotV, vec3(0.04), ccRough, shadowsOn, 0.0, unusedShare);
             }
         }
     }
@@ -995,9 +1007,8 @@ void shadeMain() {
     const float reflBlend = lobeBlend;
     const float specNEET  = lobeSpecNEET;
     if (opaqueRefl && reflBlend > 0.0 && specNEET > 0.0 && pc.emissiveCount > 0u) {
-        const float kS = (roughness + 1.0) * (roughness + 1.0) / 8.0;
         lit += (specNEET * reflBlend * lobeScale)
-             * emissiveSpecNEE(worldPos, N, V, NdotV, F0, roughness, kS, shadowsOn,
+             * emissiveSpecNEE(worldPos, N, V, NdotV, F0, roughness, shadowsOn,
                                emSpecRayShareScale(roughness, specAaKernelSq, kReflStochastic, msSampleIdx, px),
                                emRayShare);
     }
@@ -1567,6 +1578,7 @@ void shadeMain() {
         // to the temporal path cold-starts from them.
         diffInd = min(diffInd, vec3(6.5e4));
         const float curLum = dot(diffInd, vec3(0.2126, 0.7152, 0.0722));
+        softLight = diffInd;
         imageStore(indirectImage, px, vec4(diffInd, 1.0));
         imageStore(momentsImage, px, vec4(curLum * curLum, 0.0, 0.0, 0.0));
         if (!shadowChannel)   imageStore(shadowVisImage, px, vec4(0.0));
@@ -1684,6 +1696,7 @@ void shadeMain() {
                             : (valid ? min(prevT.a + 1.0, capTr) : 1.0);
         const vec3  accum   = giSkip ? prevT.rgb
                             : (valid ? mix(prev, diffInd, 1.0 / histLen) : diffInd);
+        softLight = accum;
         imageStore(indirectImage, px, vec4(accum, histLen));
 
         // SVGF second moment E[L²] of the indirect luminance — accumulated with the
@@ -1839,6 +1852,14 @@ void shadeMain() {
     // what they add by 1 - a, as they multiply it by the air fog's transmittance.
     // Without the cloud's share, ground under a closed deck showed its denoised
     // light straight through the cloud in front of it.
+    // .rgb: what the recombine multiplies the filtered irradiance by, the diffuse and the
+    // rough specular's share of it.
+    vec3 demodColor = vec3(0.0);
+    if (demodIndirect) {
+        skyPart    = min(softSky / max(softLight, vec3(1e-6)), vec3(1.0));
+        demodColor = demodBase * matAo * (1.0 - (1.0 - diffBaseShare) * skyPart)
+                   + roughSpecW * (1.0 - skyPart);
+    }
     imageStore(demodColorImage, px, vec4(demodColor, 1.0 - pdCamT * cloudCamT));
     // RR's guides for a lit surface. Diffuse albedo: the base colour the
     // diffuse light is reflected by (none for a metal, and only the opaque

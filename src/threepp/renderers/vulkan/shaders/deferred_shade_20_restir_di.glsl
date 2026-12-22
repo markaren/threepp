@@ -546,7 +546,6 @@ vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                          ivec2 px, float clusterDist, int nRays, out float visEst) {
     const vec3  LUM   = vec3(0.2126, 0.7152, 0.0722);
     const float NdotV = max(dot(N, V), 1e-4);
-    const float k     = (roughness + 1.0) * (roughness + 1.0) / 8.0;
     float lw[8u + kLampGridMaxPerCell];// pick weights (lum of the unshadowed contribution)
     float mv[8u + kLampGridMaxPerCell];// kSM: each light's shadow-map visibility, -1 = no map
     uint  nL = 0u;
@@ -567,7 +566,7 @@ vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         const vec3  leg  = murkSunLeg(P, L);
         vec3 c = vec3(0.0);
         if (dot(N, L) > 0.0 || skinReaches(L))
-            c = evalLight(N, V, L, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness)
+            c = evalLight(N, V, L, NdotV, F0, albedo, roughness, metalness, sheenColor, sheenRoughness)
               * lights.dirLights[i].color * (cloudShadow * pdSurfaceLightTransmittance(P, L) * caus * leg);
         U += c;
         mv[nL] = (kSM && i == 0u && dot(c, c) > 0.0) ? smSunVis(P, N, vec2(px)) : -1.0;
@@ -612,7 +611,7 @@ vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                         const float wnd = max(1.0 - t4, 0.0);
                         atten *= wnd * wnd;
                     }
-                    c = evalLight(N, V, toL, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness)
+                    c = evalLight(N, V, toL, NdotV, F0, albedo, roughness, metalness, sheenColor, sheenRoughness)
                       * clusterLights[li].color * atten * spotAtten;
                 }
             }

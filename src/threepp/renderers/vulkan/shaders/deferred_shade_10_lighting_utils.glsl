@@ -325,7 +325,14 @@ float distGGX(float NdotH, float roughness) {
     float d  = NdotH * NdotH * (a2 - 1.0) + 1.0;
     return a2 / (PI * d * d);
 }
-float geomSmithG1(float NdotX, float k) { return NdotX / (NdotX * (1.0 - k) + k); }
+// Smith's masking of one direction under GGX (a2 = alpha^2 = roughness^4), as the path
+// tracer and the GL renderer have it. The k = (roughness + 1)^2 / 8 form this replaces
+// returned 0.8 of a dielectric lobe's light at a view cosine of 0.7, 0.5 at 0.35 and
+// 0.3-0.6 at 0.15 (roughness 0.3-0.7).
+float smithG1(float NdotX, float a2) {
+    return 2.0 * NdotX / max(NdotX + sqrt(a2 + (1.0 - a2) * NdotX * NdotX), 1e-8);
+}
+float ggxAlpha2(float roughness) { return roughness * roughness * roughness * roughness; }
 vec3 fresnelSchlick(float cosTheta, vec3 F0) {
     return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
@@ -1010,7 +1017,7 @@ vec3 hairLight(vec3 N, vec3 V, vec3 L, vec3 T, vec3 albedo) {
 // Cook-Torrance specular + Lambert diffuse for one analytic light direction L,
 // plus the primary surface's clearcoat lobe while gCoatW > 0.
 vec3 evalLightBase(vec3 N, vec3 V, vec3 L, float NdotV, vec3 F0, vec3 albedo,
-                   float roughness, float metalness, float k,
+                   float roughness, float metalness,
                    vec3 sheenColor, float sheenRoughness) {
     const float NdotL = max(dot(N, L), 0.0);
     if (NdotL <= 0.0) return vec3(0.0);
@@ -1019,7 +1026,8 @@ vec3 evalLightBase(vec3 N, vec3 V, vec3 L, float NdotV, vec3 F0, vec3 albedo,
     const float VdotH = max(dot(V, H), 0.0);
     const vec3  F     = fresnelSchlick(VdotH, F0);
     const float D     = distGGX(NdotH, roughness);
-    const float G     = geomSmithG1(NdotV, k) * geomSmithG1(NdotL, k);
+    const float a2    = ggxAlpha2(roughness);
+    const float G     = smithG1(NdotV, a2) * smithG1(NdotL, a2);
     const vec3  spec  = (D * G * F) / max(4.0 * NdotV * NdotL, 1e-4);
     // The diffuse lobe is albedo (1 - metalness) / pi with no Fresnel weight, as the
     // path tracer, the GL renderer (three.js's BRDF_Lambert), the rect lights and every
@@ -1042,10 +1050,10 @@ vec3 evalLightBase(vec3 N, vec3 V, vec3 L, float NdotV, vec3 F0, vec3 albedo,
     if (gCoatW > 0.0) {
         // The coat: a dielectric GGX lobe (F0 0.04, F90 1) at its own roughness on
         // the same normal, over a base that gets what the coat lets through.
-        const float kc = (gCoatRough + 1.0) * (gCoatRough + 1.0) / 8.0;
+        const float ac = ggxAlpha2(gCoatRough);
         const float Fc = 0.04 + 0.96 * pow(1.0 - VdotH, 5.0);
         const float Dc = distGGX(NdotH, gCoatRough);
-        const float Gc = geomSmithG1(NdotV, kc) * geomSmithG1(NdotL, kc);
+        const float Gc = smithG1(NdotV, ac) * smithG1(NdotL, ac);
         const float coat = gCoatW * Dc * Gc * Fc / max(4.0 * NdotV * NdotL, 1e-4);
         return ((diff + spec * gCoatBase) * baseShare + sheen + vec3(coat)) * NdotL;
     }
@@ -1122,11 +1130,11 @@ vec3 skinShadowOrigin(vec3 orig, vec3 xi, int ch) {
 // or on skin (gSkin > 0, the primary only) the skin's diffuse (skinDiffuse) in place
 // of Lambert's, under the same specular.
 vec3 evalLight(vec3 N, vec3 V, vec3 L, float NdotV, vec3 F0, vec3 albedo,
-               float roughness, float metalness, float k,
+               float roughness, float metalness,
                vec3 sheenColor, float sheenRoughness) {
     if (gSkin > 0.0) {
         // The specular (and sheen, coat) as ever: evalLightBase with no diffuse.
-        const vec3 spec = evalLightBase(N, V, L, NdotV, F0, vec3(0.0), roughness, metalness, k,
+        const vec3 spec = evalLightBase(N, V, L, NdotV, F0, vec3(0.0), roughness, metalness,
                                         sheenColor, sheenRoughness);
         const vec3 kd   = albedo * ((1.0 - metalness) / PI);
         const vec3 skin = kd * skinDiffuse(N, gSkinNb, L, gSkinK);
@@ -1134,10 +1142,10 @@ vec3 evalLight(vec3 N, vec3 V, vec3 L, float NdotV, vec3 F0, vec3 albedo,
         return spec + mix(kd * max(dot(N, L), 0.0), skin, gSkin);
     }
     if (gHair <= 0.0)
-        return evalLightBase(N, V, L, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness);
+        return evalLightBase(N, V, L, NdotV, F0, albedo, roughness, metalness, sheenColor, sheenRoughness);
     const vec3 h = hairLight(N, V, L, gHairT, albedo);
     if (gHair >= 1.0) return h;
-    return mix(evalLightBase(N, V, L, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness),
+    return mix(evalLightBase(N, V, L, NdotV, F0, albedo, roughness, metalness, sheenColor, sheenRoughness),
                h, gHair);
 }
 
@@ -1189,13 +1197,13 @@ bool emitterRayStops(int entry) {
 // The pick itself — and the per-light COVERAGE mode that resolves several small
 // emitters (the sailboat's nav lights) — now lives in emissive_lights.glsl.
 vec3 emissiveNEE(int EM_SAMPLES, vec3 P, vec3 N, vec3 V, float NdotV, vec3 F0, vec3 albedo,
-                 float roughness, float metalness, float k, inout uint seed, bool doShadows) {
+                 float roughness, float metalness, inout uint seed, bool doShadows) {
     if (kSceneBare != 0u || pc.emissiveCount == 0u || pc.emissiveTotalPower <= 0.0) return vec3(0.0);
     // EM_SAMPLES: 16 at primaries, small at reflection-bounce hits. The PICK (global
     // strata, or per-light COVERAGE with point proxies for small lights) lives in
     // emissive_lights.glsl; this loop owns the BRDF and the emitter-skipping shadow ray.
     const vec3   shadowOrig = P + N * SHADOW_EPS;
-    EmPick pick = emPickBuild(P, N, V, 0.0, 0.0, 0.0, EM_SAMPLES, 1.0);
+    EmPick pick = emPickBuild(P, N, V, 0.0, 0.0, EM_SAMPLES, 1.0);
     const vec3 shift = emPickShift(0u);
     vec3 sum = vec3(0.0);
     for (int s = 0; s < pick.count; ++s) {
@@ -1263,9 +1271,11 @@ vec3 emissiveNEE(int EM_SAMPLES, vec3 P, vec3 N, vec3 V, float NdotV, vec3 F0, v
 }
 
 // How much further in d² the range gate lets the lights reach for a lobe: against the
-// diffuse 1/π this term peaks at D·G·F/(4·NdotV) ≤ (1/(π·α²))/(4·k), so 1/(4·k·α²)
-// times (F taken as 1: grazing Fresnel).
-float emSpecReach(float a2, float k) { return max(1.0, 1.0 / max(4.0 * k * a2, 1e-6)); }
+// diffuse 1/π this term peaks at D·G·F/(4·NdotV) ≤ (1/(π·α²))·G1(NdotV)/(4·NdotV), so
+// G1(NdotV)/(4·NdotV·α²) times (F taken as 1: grazing Fresnel).
+float emSpecReach(float a2, float NdotV) {
+    return max(1.0, smithG1(NdotV, a2) / max(4.0 * NdotV * a2, 1e-6));
+}
 // The emitter-specular NEE's sample plan size: was 16, 8 halves the
 // per-glossy-pixel shadow rays; still deterministic (zero temporal noise),
 // slightly coarser emitter coverage on wide-lobe metals.
@@ -1292,14 +1302,14 @@ const int kEmSpecSamples = 8;
 // grain; a moving mesh, whose reflection history is of other normals; a
 // curved surface, where one ray's image breaks into patches).
 vec3 emissiveSpecNEE(vec3 P, vec3 N, vec3 V, float NdotV, vec3 F0,
-                     float roughness, float k, bool doShadows, float rayShareScale, out uvec2 rayShare) {
+                     float roughness, bool doShadows, float rayShareScale, out uvec2 rayShare) {
     rayShare = uvec2(0u);
     if (kSceneBare != 0u || pc.emissiveCount == 0u || pc.emissiveTotalPower <= 0.0) return vec3(0.0);
     const vec3   shadowOrig = P + N * SHADOW_EPS;
     // emissiveNEE's pick, by the lobe (emissive_lights.glsl)
-    const float a2 = roughness * roughness * roughness * roughness;
-    EmPick pick = emPickBuild(P, N, V, max(a2, 1e-6), k, dot(F0, vec3(0.2126, 0.7152, 0.0722)),
-                              kEmSpecSamples, emSpecReach(a2, k));
+    const float a2 = max(ggxAlpha2(roughness), 1e-6);
+    EmPick pick = emPickBuild(P, N, V, a2, dot(F0, vec3(0.2126, 0.7152, 0.0722)),
+                              kEmSpecSamples, emSpecReach(a2, NdotV));
     const vec3 shift = emPickShift(1u);
     if (rayShareScale > 0.0) rayShare = emSpecRayShares(gEmPickPlan, P, roughness, rayShareScale);
     vec3 sum = vec3(0.0);
@@ -1320,7 +1330,7 @@ vec3 emissiveSpecNEE(vec3 P, vec3 N, vec3 V, float NdotV, vec3 F0,
         const float NdotH = max(dot(N, H), 0.0);
         const vec3  F     = fresnelSchlick(max(dot(V, H), 0.0), F0);
         const float D     = distGGX(NdotH, roughness);
-        const float G     = geomSmithG1(NdotV, k) * geomSmithG1(NdotL, k);
+        const float G     = smithG1(NdotV, a2) * smithG1(NdotL, a2);
         vec3 c = (D * G * F) / max(4.0 * NdotV * NdotL, 1e-4) * NdotL * es.Le * es.gw;
         const float lum = max(max(c.r, c.g), c.b);
         if (lum <= 1e-4) continue;// outside the lobe → skip the shadow ray

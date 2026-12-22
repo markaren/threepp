@@ -45,7 +45,7 @@
                                    pm.emissive * pm.emissiveIntensity);
     // The material's ambient occlusion (aoMap), sampled by gbuffer.frag into the
     // same attachment's .a as 1 - ao. It scales the INDIRECT light only: the
-    // diffuse indirect with the scene ambient (diffIndW below, on the denoised
+    // diffuse indirect with the scene ambient (on the denoised
     // and the inline path alike) and the env specular (specularOcclusion, as
     // three.js's computeSpecularOcclusion). 1 exactly without a map.
     // A hair card keeps its strand in that .a instead (hair_strand.glsl): no aoMap.
@@ -92,7 +92,7 @@
     // Demodulated (binding 16, accumulated + denoised) vs INLINE diffuse indirect.
     // demodIndirect (opaque, sheen included) → the GI is demodulated, temporally
     // accumulated + à-trous denoised, and the recombine multiplies it by this
-    // pixel's demodColor (base diffuse, sheen lobe, env-specular share). INLINE
+    // pixel's demodColor (base diffuse, sheen lobe, rough specular). INLINE
     // (transparent/glass) → the GI is used directly. Computed BEFORE gatherEnv so
     // the gather picks the right path: stochastic real GI ONLY for the demod path
     // (it gets accumulated/denoised); the INLINE path uses the DETERMINISTIC GI

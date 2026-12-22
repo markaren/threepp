@@ -366,7 +366,6 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         F0 = mix(F0, irid, iridescence);
     }
     const vec3  diffuseColor = albedo * (1.0 - metalness);
-    const float k            = (roughness + 1.0) * (roughness + 1.0) / 8.0;
     const vec3  shadowOrig   = P + N * SHADOW_EPS;
 
     vec3 lit = emissive;
@@ -435,7 +434,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         // whichever of the two computed it, and so does its reflection. 1.0 with
         // no ocean / no murk / above the surface, which is every scene that has
         // never called setUnderwaterMurk.
-        lit += evalLight(N, V, L, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness)
+        lit += evalLight(N, V, L, NdotV, F0, albedo, roughness, metalness, sheenColor, sheenRoughness)
                * lights.dirLights[i].color * (vis * caus * leg);
     }
     // The UBO's point and spot lamps, then the cell's unified records (a point
@@ -552,7 +551,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                 ? smLampVis(slot, isSpot, P, N, lampPos, vec2(gl_GlobalInvocationID.xy)) : -1.0;
         const float vis = (smV >= 0.0 ? smV : doShadows ? lampShadowVis(skinWrapOrigin(shadowOrig, toL), toL, dist - 1e-2, cheapHit) : 1.0) * w;
         if (vis <= 0.0) continue;
-        lit += evalLight(N, V, toL, NdotV, F0, albedo, roughness, metalness, k, sheenColor, sheenRoughness)
+        lit += evalLight(N, V, toL, NdotV, F0, albedo, roughness, metalness, sheenColor, sheenRoughness)
                * color * atten * vis;
     }
 
@@ -655,7 +654,8 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                         const float angR  = 0.5 * sqrt(area) / dist;               // ~angular radius
                         const float ar    = clamp(roughness + angR, roughness, 1.0);// widen the lobe
                         const float D     = distGGX(NdotH, ar);
-                        const float G     = geomSmithG1(NdotV, k) * geomSmithG1(ndl, k);
+                        const float a2    = ggxAlpha2(roughness);
+                        const float G     = smithG1(NdotV, a2) * smithG1(ndl, a2);
                         const vec3  F     = fresnelSchlick(max(dot(V, H), 0.0), F0);
                         // Bound the multiplier by the WIDENED lobe's own solid
                         // angle (≈ 4π·α² with α = ar²): D grew as the lobe
@@ -682,7 +682,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
     // emissive-lit room lose their reflected lighting (= "metals lost their color").
     // RR (kRR): the reflection hits' small plan at every hit.
     if (addEmissive)
-        lit += emissiveNEE((cheapHit || kRR) ? 4 : 16, P, N, V, NdotV, F0, albedo, roughness, metalness, k, seed, doShadows);
+        lit += emissiveNEE((cheapHit || kRR) ? 4 : 16, P, N, V, NdotV, F0, albedo, roughness, metalness, seed, doShadows);
 
     // Diffuse indirect (caller-supplied): visibility-gated env irradiance for
     // the primary surface, crude env IBL for reflected hits. Only modulates the

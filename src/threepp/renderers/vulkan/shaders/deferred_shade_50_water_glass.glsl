@@ -52,6 +52,9 @@ float waterBeckmannD(float ndh, float alpha) {
     return exp(-(1.0 - c2) / (c2 * a2)) / (PI * a2 * c2 * c2);
 }
 
+// The masking of the water's glints, k = (roughness + 1)^2 / 8.
+float waterSmithG1(float NdotX, float k) { return NdotX / (NdotX * (1.0 - k) + k); }
+
 // The water surface's analytic response to ONE light direction: a GGX glint on
 // the wave facet plus the clearcoat layer's tighter lobe. shadeWater's
 // directional, spot and point loops all evaluate this one lobe, so the three
@@ -63,7 +66,7 @@ float waterGlint(vec3 N, vec3 V, vec3 L, float NdotV, float ndl, float r0,
     const vec3  H   = normalize(V + L);
     const float ndh = max(dot(N, H), 0.0);
     const float vdh = max(dot(V, H), 0.0);
-    const float Gs  = geomSmithG1(NdotV, kG) * geomSmithG1(ndl, kG);
+    const float Gs  = waterSmithG1(NdotV, kG) * waterSmithG1(ndl, kG);
     const float Fb  = r0 + (1.0 - r0) * pow(1.0 - vdh, 5.0);
     const float D   = gaussAlpha > 0.0 ? waterBeckmannD(ndh, gaussAlpha) : distGGX(ndh, specRough);
     float spec = D * Gs * Fb / max(4.0 * NdotV * ndl, 1e-4);
@@ -2395,7 +2398,7 @@ vec3 shadeGlassEnd(vec3 P, vec3 N, vec3 V, MaterialDesc pm, vec3 albedo, bool do
     vec3 glint = vec3(0.0);
     {
         const float NdotV = max(dot(N, V), 1e-4);
-        const float kG    = (gr + 1.0) * (gr + 1.0) / 8.0;
+        const float a2    = ggxAlpha2(gr);
         for (uint i = 0u; i < lights.dirCount; ++i) {
             vec3        L     = normalize(lights.dirLights[i].direction);
             const vec3  leg   = murkSunLeg(P, L);// submerged glass: refracted, attenuated
@@ -2405,7 +2408,7 @@ vec3 shadeGlassEnd(vec3 P, vec3 N, vec3 V, MaterialDesc pm, vec3 albedo, bool do
             if (max(max(vis.r, vis.g), vis.b) <= 0.0) continue;
             const vec3  H = normalize(V + L);
             const float D = distGGX(max(dot(N, H), 0.0), gr);
-            const float G = geomSmithG1(NdotV, kG) * geomSmithG1(NdotL, kG);
+            const float G = smithG1(NdotV, a2) * smithG1(NdotL, a2);
             const vec3  F = glassFresnel(r0, max(dot(V, H), 0.0), pm.iridescence, pm.iridescenceIOR, pm.iridescenceThicknessNm);
             // spec·NdotL = D·G·F / (4·NdotV·NdotL) · NdotL
             glint += lights.dirLights[i].color * (D * G * F / max(4.0 * NdotV, 1e-4)) * vis;
@@ -2446,7 +2449,7 @@ vec3 shadeGlassEnd(vec3 P, vec3 N, vec3 V, MaterialDesc pm, vec3 albedo, bool do
                 }
                 const vec3  H = normalize(V + toL);
                 const float D = distGGX(max(dot(N, H), 0.0), gr);
-                const float G = geomSmithG1(NdotV, kG) * geomSmithG1(NdotL, kG);
+                const float G = smithG1(NdotV, a2) * smithG1(NdotL, a2);
                 const vec3  F = glassFresnel(r0, max(dot(V, H), 0.0), pm.iridescence, pm.iridescenceIOR, pm.iridescenceThicknessNm);
                 vec3 c = clusterLights[li].color * (atten * D * G / max(4.0 * NdotV, 1e-4)) * F;
                 if (max(max(c.r, c.g), c.b) < 1e-4) continue;
