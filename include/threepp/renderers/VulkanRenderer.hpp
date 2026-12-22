@@ -1317,7 +1317,9 @@ namespace threepp {
         // the TAA does it; per-pixel motion vectors incl. skinning/
         // deformation). Not in secondary views (addView). The value is the shutter open fraction of
         // the frame interval — 0.5 is the filmic 180° shutter, 1.0 a full
-        // frame of smear. 0 (default) disables the passes entirely.
+        // frame of smear. Above 1 (up to 4) the exposure is longer than a frame,
+        // to keep a film camera's at a high frame rate: its 1/48 s is 1.25 at
+        // 60 frames a second. 0 (default) disables the passes entirely.
         void setMotionBlur(float shutterFraction);
         [[nodiscard]] float motionBlur() const;
 

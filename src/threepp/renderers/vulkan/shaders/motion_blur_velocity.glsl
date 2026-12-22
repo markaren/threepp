@@ -8,7 +8,7 @@
 #define MOTION_BLUR_VELOCITY_GLSL
 
 // Tile size = max blur radius in px: a streak is at most twice as long.
-const float kTilePx = 32.0;
+const float kTilePx = 64.0;
 
 // Blur velocity at `uv`, in OUTPUT pixels: how far the surface moves in HALF
 // the time the shutter is open, clamped to the tile radius. The exposure is

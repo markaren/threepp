@@ -41,15 +41,15 @@ void main() {
     const ivec2 tile = ivec2(gl_WorkGroupID.xy);
     const uint  t    = gl_LocalInvocationIndex;
 
-    // 64 threads × a 4×4 sub-block each cover the 32×32 tile.
-    const ivec2 sub  = ivec2(gl_LocalInvocationID.xy) * 4;
+    // 64 threads × an 8×8 sub-block each cover the 64×64 tile.
+    const ivec2 sub  = ivec2(gl_LocalInvocationID.xy) * 8;
     const ivec2 base = tile * int(kTilePx) + sub;
     const vec2  sz   = vec2(float(pc.width), float(pc.height));
 
     vec2  vMax = vec2(0.0);
     float lMax = 0.0;
-    for (int y = 0; y < 4; ++y) {
-        for (int x = 0; x < 4; ++x) {
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 8; ++x) {
             const ivec2 px = base + ivec2(x, y);
             if (px.x >= int(pc.width) || px.y >= int(pc.height)) continue;
             const vec2  uv = (vec2(px) + 0.5) / sz;

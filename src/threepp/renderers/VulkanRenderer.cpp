@@ -3373,7 +3373,7 @@ namespace threepp {
 
     void VulkanRenderer::setMotionBlur(float shutterFraction) {
         auto* c = core();
-        const float clamped = std::clamp(vulkan::finiteOr(shutterFraction, c->motionBlurAmount_, "setMotionBlur"), 0.f, 1.f);
+        const float clamped = std::clamp(vulkan::finiteOr(shutterFraction, c->motionBlurAmount_, "setMotionBlur"), 0.f, 4.f);
         if (c->motionBlurAmount_ == clamped) return;
         c->motionBlurAmount_ = clamped;
     }

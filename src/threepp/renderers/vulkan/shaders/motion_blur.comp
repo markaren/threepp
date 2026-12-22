@@ -58,8 +58,9 @@ layout(push_constant) uniform Pc {
 
 #include "motion_blur_velocity.glsl"// kTilePx + blurVelocityPx, shared with motion_tilemax.comp
 
-const int kSamples    = 15;
+const int kSamples    = 15;// for a streak that reaches kSamplesPx; a longer one gets more, and closer together
 const int kOwnSamples = 6;// of them, along the pixel's own way where it is another
+const float kSamplesPx = 32.0;
 
 // Linear view distance from the motion buffer's prev-NDC reversed-Z depth.
 // abs() makes the result convention-agnostic (the projection's view Z may
@@ -119,7 +120,11 @@ void main() {
 
     // Whether the pixel's own surface moves another way than the longest
     // velocity (the streak is the same both ways).
-    const int nOwn = lC >= 0.5 && abs(dot(vC, vN)) < 0.95 * lC * lN ? kOwnSamples : 0;
+    // Closer, because the jitter's pattern shows more the longer the streaks are.
+    const float over = max(lN / kSamplesPx, 1.0);
+    const float more = over * sqrt(over);
+    const int nAll = int(ceil(float(kSamples) * more));
+    const int nOwn = lC >= 0.5 && abs(dot(vC, vN)) < 0.95 * lC * lN ? int(ceil(float(kOwnSamples) * more)) : 0;
 
     vec4 inFront = vec4(0.0);// rgb weighted by a, a = part of the time
     vec4 level   = vec4(0.0);
@@ -131,7 +136,7 @@ void main() {
         const vec2  way   = mine ? vC : vN;
         const float reach = mine ? lC : lN;
         const vec2  dir   = way / reach;
-        const int   n     = mine ? nOwn : kSamples - nOwn;
+        const int   n     = mine ? nOwn : nAll - nOwn;
         const float du    = 2.0 / float(n - 1);
         const float u0    = -1.0 + j * du;
 
