@@ -296,7 +296,7 @@ namespace {
         vegetation::TreeGenerator generator(seed);
         generator.buildSkeleton(params);
 
-        const bool needles = params.leafStyle == vegetation::LeafStyle::Needle;
+        const bool needles = params.leafStyle == vegetation::LeafStyle::Needle, blades = params.leafStyle == vegetation::LeafStyle::Leaf;
         auto bark = MeshStandardMaterial::create();
         bark->map = skin.bark;
         bark->normalMap = skin.barkNormal;
@@ -309,8 +309,8 @@ namespace {
         leaves->side = Side::Double;
         leaves->vertexColors = true;
 
-        const auto near = needles ? vegetation::TreeDetail{0.016f, 0.16f, 0.4f, 0.4f} : vegetation::TreeDetail{0.010f, 0.28f, 0.55f, 0.25f};
-        const auto far = needles ? vegetation::TreeDetail{0.028f, 0.07f, 0.3f, 0.7f} : vegetation::TreeDetail{0.025f, 0.10f, 0.35f, 0.4f};
+        const auto near = needles ? vegetation::TreeDetail{0.016f, 0.16f, 0.4f, 0.4f} : blades ? vegetation::TreeDetail{0.010f, 0.12f, 0.4f, 0.3f} : vegetation::TreeDetail{0.010f, 0.28f, 0.55f, 0.25f};
+        const auto far = needles ? vegetation::TreeDetail{0.028f, 0.07f, 0.3f, 0.7f} : blades ? vegetation::TreeDetail{0.025f, 0.035f, 0.3f, 0.5f} : vegetation::TreeDetail{0.025f, 0.10f, 0.35f, 0.4f};
         const auto level = [&](const vegetation::TreeDetail& detail) {
             vegetation::TreeLevel out;
             out.trunk = generator.makeTrunkGeometry(params, detail);

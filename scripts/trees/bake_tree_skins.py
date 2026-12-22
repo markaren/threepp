@@ -4,7 +4,7 @@
 
 Per species, in OUT: <name>_leaf.png (4 x 4 cells, sRGB + coverage), <name>_leaf_n.png (its normals, +y up),
 <name>_bark.png and <name>_bark_n.png (one tile, 0.5 x 1 m, v up the trunk). Every cell has the stalk at its bottom
-edge and the tip on top, as TreeGenerator lays the leaves out (LeafStyle::Blade, Tuft and Frond).
+edge and the tip on top, as TreeGenerator lays the leaves out (LeafStyle::Blade and Frond).
 
   oak     leaves: the six of ambientCG LeafSet016;  bark: Poly Haven jolcham_oak_bark_01
   spruce  shoots and bark: Poly Haven fir_tree_01

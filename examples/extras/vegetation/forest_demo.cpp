@@ -15,6 +15,7 @@
 // the dry rises, and clumps of grass, heather and fern round the camera.
 
 #include "forest_floor.hpp"
+#include "forest_mountains.hpp"
 #include "renderer_factory.hpp"
 
 #include "threepp/extras/terrain/RockGeometry.hpp"
@@ -41,11 +42,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -122,7 +125,7 @@ namespace {
         const auto detail = vegetation::standDetail(tp);
         v.trunkGeo = gen.makeTrunkGeometry(tp, detail);
         v.leafGeo = gen.makeLeafGeometry(tp, detail);
-        if (tp.leafStyle == vegetation::LeafStyle::Needle) {
+        if (vegetation::foliageIsGeometry(tp)) {
             const auto close = vegetation::closeDetail(tp);
             v.closeTrunkGeo = gen.makeTrunkGeometry(tp, close);
             v.closeLeafGeo = gen.makeLeafGeometry(tp, close);
@@ -133,16 +136,18 @@ namespace {
             v.closeLeafGeo = gen.makeLeafGeometry(tp);
         }
 
-        auto bark = vegetation::makeBarkTextures(256, seed, tp.barkColor, tp.barkStyle);
-        bark.first->repeat.set(3.f, 0.5f);
-        bark.second->repeat.set(3.f, 0.5f);
+        // The scanned bark and leaves tree_demo wears; drawn in code where the
+        // files are missing.
+        constexpr const char* speciesNames[]{"oak", "spruce", "birch", "willow", "pine"};
+        const auto skin = vegetation::loadTreeSkin(std::string(DATA_FOLDER) + "/textures/trees", speciesNames[preset], tp);
         v.barkMat = MeshStandardMaterial::create(
                 MeshStandardMaterial::Params{}.color(Color::white).roughness(0.92f).metalness(0.f));
-        v.barkMat->map = bark.first;
-        v.barkMat->normalMap = bark.second;
+        v.barkMat->map = skin.bark;
+        v.barkMat->normalMap = skin.barkNormal;
         v.barkMat->vertexColors = true;// twig darkening, baked per-vertex
 
-        v.leafMat = makeLeafMaterial(vegetation::makeFoliageTexture(tp), vegetation::foliageAlphaTest(tp));
+        v.leafMat = makeLeafMaterial(skin.leaf, vegetation::foliageAlphaTest(tp));
+        v.leafMat->normalMap = skin.leafNormal;
         return v;
     }
 
@@ -193,6 +198,33 @@ namespace {
         return v;
     }
 
+    // Haze as VulkanRenderer draws it: air that thickens steadily from the
+    // camera on, blended before the tone map. GLRenderer's own fog is clear up
+    // to its near distance and is blended after it, so the same numbers leave a
+    // wood this size in clear air. `color` is the haze as lit (GL has no sun in
+    // its fog).
+    void addHaze(Object3D& scene, const Color& color, float density) {
+        std::set<Material*> seen;
+        scene.traverseType<Mesh>([&](Mesh& mesh) {
+            const auto material = mesh.material();
+            if (!material || !material->fog || !seen.insert(material.get()).second) return;
+            material->customUniforms["uHazeColor"] = Uniform(color);
+            material->customUniforms["uHazeDensity"] = Uniform(density);
+            material->customProgramCacheKey += "+haze";
+            material->onBeforeCompile = [before = material->onBeforeCompile](Shader& s) {
+                if (before) before(s);
+                const auto replace = [&s](const std::string& what, const std::string& with) {
+                    const auto at = s.fragmentShader.find(what);
+                    if (at != std::string::npos) s.fragmentShader.replace(at, what.size(), with);
+                };
+                replace("#include <common>", "#include <common>\nuniform vec3 uHazeColor;\nuniform float uHazeDensity;");
+                replace("#include <tonemapping_fragment>",
+                        "gl_FragColor.rgb = mix(uHazeColor, gl_FragColor.rgb, exp(-uHazeDensity * length(vViewPosition)));\n"
+                        "#include <tonemapping_fragment>");
+            };
+        });
+    }
+
 }// namespace
 
 int main(int argc, char** argv) {
@@ -205,7 +237,7 @@ int main(int argc, char** argv) {
     int shotFrames = 240;
     int shotFrame = 0;
     float camArg[3] = {70.f, 38.f, 70.f};
-    float tgtArg[3] = {0.f, 6.f, 0.f};
+    float tgtArg[3] = {0.f, 12.f, 0.f};
     std::optional<GraphicsAPI> api;// unset → interactive backend menu
     float fogScale = 1.f;
     // `--pathtrace N` (Vulkan, with --shot): after the shot, path-trace the
@@ -298,12 +330,29 @@ int main(int argc, char** argv) {
     terrainMesh->receiveShadow = true;
     scene.add(terrainMesh);
 
+    // The mountains round it take a few seconds of rivers: they wear down
+    // meanwhile. `--fog N` thins the haze out by N.
+    const float hazeDepth = std::max(terr.worldSize * 0.7f * fogScale, 1e-3f);// 63 % haze at this distance
+    const Color hazeLit(0.275f, 0.420f, 0.645f);                              // what the wood fades into, on the screen
+    forestmountains::Options range;
+    range.ground = [&](float x, float z) { return terrainGen.heightAt(x, z, terr); };
+    range.groundHalf = 0.5f * terr.worldSize;
+    range.groundEdge = terr.resolution;
+    range.toSun = sun->position;
+    // Vulkan lights its haze, so it is brighter toward the sun; these are read off the screen
+    // (an unlit colour stops at 1 there).
+    range.haze = vulkanBackend ? Color(0.311f, 0.460f, 0.693f) : hazeLit;
+    range.hazeTowardSun = vulkanBackend ? Color(0.555f, 0.765f, 1.f) : hazeLit;
+    range.hazeDepth = hazeDepth;
+    range.rock = std::string(DATA_FOLDER) + "/models/fjord/terrain/rock_albedo.webp";
+    auto mountains = std::async(std::launch::async, [&range] { return forestmountains::bake(range); });
+
     // ── Tree prototypes ──────────────────────────────────────────────────
     std::vector<TreeVariant> variants;
-    variants.push_back(makeVariant(0, 101u, -0.25f, 0.02f));// Oak, sunlit yellow-green
-    // A spruce's needles carry their whole colour, already a dark blue-green:
-    // the shift a broadleaf takes turns them teal.
-    variants.push_back(makeVariant(1, 303u, 0.08f, -0.012f));// Spruce, dark
+    variants.push_back(makeVariant(0, 101u));// Oak, the green of its scanned leaves
+    // A spruce's needles carry their whole colour, already a full green: the
+    // shift a broadleaf takes turns them teal.
+    variants.push_back(makeVariant(1, 303u, 0.f, -0.012f));  // Spruce, darker
     variants.push_back(makeVariant(1, 505u, -0.06f));        // Spruce, lighter
     variants.push_back(makeVariant(2, 404u, -0.35f, 0.03f));// Birch, sunlit yellow-green
     variants.push_back(makeVariant(2, 606u, -0.10f));        // Birch, its own green
@@ -360,8 +409,8 @@ int main(int argc, char** argv) {
         return site;
     };
 
-    // What grows near the camera, on the ground as it is painted.
-    auto floorPlants = std::make_shared<forestfloor::PlantCover>(vulkanBackend ? 36.f : 44.f, !vulkanBackend);
+    // What grows round the camera, on the ground as it is painted.
+    auto floorPlants = std::make_shared<forestfloor::PlantCover>();
     scene.add(floorPlants);
 
     // ── Plant the wood ───────────────────────────────────────────────────
@@ -394,7 +443,13 @@ int main(int argc, char** argv) {
             q.setFromAxisAngle(up, u01(rng) * 6.28318530718f);
             const float s = size * variants[vi].size;
             Matrix4 m;
-            m.compose(Vector3(x, terrainGen.heightAt(x, z, terr) - 0.2f, z), q, Vector3(s, s, s));
+            // An oak shows its roots, so it stands on the ground and along it.
+            const bool rooted = vi == 0;
+            m.compose(Vector3(x, terrainGen.heightAt(x, z, terr) - (rooted ? 0.03f : 0.2f), z), q, Vector3(s, s, s));
+            if (rooted) {
+                vegetation::followSlope(m, 0.5f * (terrainGen.heightAt(x + 1.f, z, terr) - terrainGen.heightAt(x - 1.f, z, terr)),
+                                        0.5f * (terrainGen.heightAt(x, z + 1.f, terr) - terrainGen.heightAt(x, z - 1.f, terr)));
+            }
             xforms[vi].push_back(m);
             trunkAt.emplace_back(x, z);
             // How far each kind shades and litters the ground.
@@ -542,7 +597,7 @@ int main(int argc, char** argv) {
         }
 
         // The ground under it all, and what grows on it.
-        const auto ground = std::make_shared<forestfloor::GroundMap>(
+        const forestfloor::GroundMap ground(
                 0.5f * terr.worldSize,
                 [&](float x, float z) {
                     const Site site = siteAt(x, z, field);
@@ -550,7 +605,7 @@ int main(int argc, char** argv) {
                                                std::clamp((0.9f - site.ny) / 0.2f, 0.f, 1.f)};
                 },
                 crowns);
-        terrainMat->map = forestfloor::paintGround(*ground, terr.worldSize);
+        terrainMat->map = forestfloor::paintGround(ground, terr.worldSize);
         floorPlants->grow(ground);
     };
 
@@ -558,18 +613,6 @@ int main(int argc, char** argv) {
     float fillProb = 0.75f;
     unsigned int scatterSeed = 1u;
     buildForest(scatterSeed, spacing, fillProb);
-
-    // ── Distance fog (shared by the scene and the grass shader) ──────────
-    //
-    // These distances were tuned on GL's linear fog. The Vulkan deferred path
-    // turns the same Fog into aerial perspective and reads far denser, so at
-    // the default framing the forest washes out to flat blue-grey. `--fog N`
-    // scales the near/far pair so a capture can push it back; N=1 keeps the
-    // original look.
-    const Color fogColor(0.66f, 0.75f, 0.86f);
-    const float fogNear = terr.worldSize * 0.35f * fogScale;
-    const float fogFar = terr.worldSize * 1.05f * fogScale;
-    scene.fog = Fog(fogColor, fogNear, fogFar);
 
     const Vector2 windDir2(0.8f, 0.6f);
     const float groundHalf = terr.worldSize * 0.5f * 0.9f;
@@ -629,8 +672,16 @@ int main(int argc, char** argv) {
         }
     }
 
+    // ── Haze, and the mountains beyond it ────────────────────────────────
+    scene.add(forestmountains::build(range, mountains.get()));
+    if (vulkanBackend) {
+        scene.fog = FogExp2(Color(0.66f, 0.75f, 0.86f), 1.f / hazeDepth);
+    } else {
+        addHaze(scene, hazeLit, 1.f / hazeDepth);
+    }
+
     // ── Camera ───────────────────────────────────────────────────────────
-    PerspectiveCamera camera(55.f, canvas.aspect(), 0.1f, 1000.f);
+    PerspectiveCamera camera(55.f, canvas.aspect(), 0.1f, 6000.f);
     camera.position.set(camArg[0], camArg[1], camArg[2]);
     OrbitControls controls{camera, canvas};
     controls.target.set(tgtArg[0], tgtArg[1], tgtArg[2]);
@@ -675,7 +726,10 @@ int main(int argc, char** argv) {
 
         // The wind through the grass, and the plants round the camera.
         scene.wind = {windDir2, windStrength / 0.18f, tElapsed};
-        floorPlants->update(camera.position);
+        camera.updateMatrixWorld();
+        Frustum view;
+        view.setFromProjectionMatrix(Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
+        floorPlants->update(camera.position, vulkanBackend ? nullptr : &view);
 
         if (regen && !ui.holdsPointer()) {
             buildForest(scatterSeed, spacing, fillProb);

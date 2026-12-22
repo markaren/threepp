@@ -410,6 +410,8 @@ int main(int argc, char** argv) {
         variation.slider("Bark bump", params.barkBumpAmp, 0.f, 0.3f);
         variation.slider("Bark lobes", params.barkBumpLobes, 2, 12);
         variation.slider("Root flare", params.rootFlareAsym, 0.f, 1.f);
+        variation.slider("Roots", params.surfaceRoots, 0, 12);
+        variation.slider("Root reach", params.rootReach, 2.5f, 8.f);
 
         auto& conifer = panel.section("Conifer (whorl mode)");
         conifer.onChange(markCustom);
@@ -424,7 +426,7 @@ int main(int argc, char** argv) {
         conifer.slider("Bare inner", params.bareInner, 0.f, 0.9f);
 
         auto& leaves = panel.section("Leaves");
-        choice(leaves, "Leaf style", {"Quad", "Cluster", "CrossQuad", "Blob", "Frond", "Blade", "Tuft", "Needle"}, index(params.leafStyle))
+        choice(leaves, "Leaf style", {"Quad", "Cluster", "CrossQuad", "Blob", "Frond", "Blade", "Leaf", "Needle"}, index(params.leafStyle))
                 .onChange([&](int) {
                     preset = kTreePresetCount;
                     scanned = false;// a scan is laid out for its species' own style

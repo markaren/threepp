@@ -15,6 +15,10 @@
 // for 60 m averages away at 300 m and the tree thins out; pictures as coarse as
 // the tree is small keep it standing.
 //
+// A birch, a spruce and a pine have no pictures: their leaves and needles are
+// geometry in every level, fewer and larger ones the farther off
+// (foliageIsGeometry).
+//
 // The pictures are drawn here, on the CPU, from level 0 itself, so whatever
 // species, seed or textures a tree has, its far form shows that tree. Cards per
 // cluster and not per tree are what let one form serve from the ground and from
@@ -51,6 +55,20 @@
 
 namespace threepp::vegetation {
 
+    // Whether a tree's leaves or needles are meshes and not pictures on cards.
+    // Such a tree has too many triangles for one mesh to serve every distance: a
+    // stand of it is drawn from two, closeDetail near by and standDetail beyond
+    // kStandFormFrom.
+    inline bool foliageIsGeometry(const TreeParams& params) {
+        return params.leafStyle == LeafStyle::Needle || params.leafStyle == LeafStyle::Leaf;
+    }
+
+    // A tree of needles grown into a crown (the pine): thinned, its brushes are
+    // slivers, and it is geometry at every distance as a tree of leaves is.
+    inline bool foliageIsSlivers(const TreeParams& params) {
+        return params.leafStyle == LeafStyle::Needle && params.branchingMode == BranchingMode::Colonise;
+    }
+
     // ── What a tree is dressed in ────────────────────────────────────────
     struct TreeSkin {
         std::shared_ptr<Texture> bark, barkNormal;// repeat (kBarkRepeatU, kBarkRepeatV)
@@ -78,18 +96,28 @@ namespace threepp::vegetation {
         // impostor before their mips fade. Fitted to the sky a tree hides when
         // drawn at four times the pixels: higher, and a pine stands bare at
         // 25 m in a 720p window, its needles averaged away.
-        if (params.leafStyle == LeafStyle::Frond || params.leafStyle == LeafStyle::Blade || params.leafStyle == LeafStyle::Tuft) {
+        if (params.leafStyle == LeafStyle::Frond || params.leafStyle == LeafStyle::Blade) {
             const bool brushes = params.leafStyle == LeafStyle::Frond && params.sprayWidth < 0.6f;
             skin.alphaTest = skin.alphaTest > 0.f ? (brushes ? 0.27f : 0.34f) : 0.f;
         }
         if (params.leafStyle == LeafStyle::Frond) skin.specular = 0.2f;
+        if (params.leafStyle == LeafStyle::Leaf) {
+            skin.roughness = 0.62f;
+            skin.specular = 0.30f;
+            skin.translucency = 0.55f;
+            skin.translucencyColor.setRGB(0.85f, 1.00f, 0.40f);
+        }
         if (params.leafStyle == LeafStyle::Needle) {
             // Needles are drawn one by one and carry their colour themselves:
-            // no map. Dense, so little light comes through; matched to
-            // pine-forest's scanned spruce.
+            // no map.
             skin.roughness = 0.7f;
-            skin.specular = 0.15f;
-            skin.translucency = 0.3f;
+            // They are smooth, and light comes through a crown of them: a soft
+            // sheen. It comes from the strength and not from a lower roughness:
+            // below 0.7 the Vulkan renderer traces reflections, one for every
+            // needle, and the crown turns grey. More strength, and a wood's sunny
+            // edge turns chalky; a spruce's flat sprays do so sooner.
+            skin.specular = foliageIsSlivers(params) ? 0.50f : 0.30f;
+            skin.translucency = 0.45f;
             skin.translucencyColor.setRGB(0.60f, 0.75f, 0.45f);
         }
         return skin;
@@ -117,7 +145,7 @@ namespace threepp::vegetation {
                 t->repeat.set(kBarkRepeatU, kBarkRepeatV);
             }
         }
-        if (params.leafStyle == LeafStyle::Needle) return skin;// its needles have no map
+        if (params.leafStyle == LeafStyle::Needle || params.leafStyle == LeafStyle::Leaf) return skin;// no map: the colour is in the vertices
         if (auto leaf = load("_leaf.png", ColorSpace::sRGB)) {
             skin.leaf = leaf;
             skin.leafNormal = load("_leaf_n.png", ColorSpace::Linear);
@@ -150,18 +178,23 @@ namespace threepp::vegetation {
         unsigned int cellSize = 80;// pixels a side of one card's picture
         int farClusters = 16;
         unsigned int farCellSize = 24;
+        float farPieces = 1900.f;  // leaves a birch has in its far level (a spruce as many twigs, a pine twice as many slivers); four times that one level nearer
     };
 
     // The detail of a tree that a whole stand is instanced from, drawn at every
     // distance: the reduced mesh, or for a tree of needles the light one, every
-    // twig a plate (its reduced mesh is still some eighty thousand triangles).
+    // twig a sliver (its reduced mesh is still some sixty thousand triangles).
     inline TreeDetail standDetail(const TreeParams& params, const TreeLodOptions& options = {}) {
+        if (foliageIsSlivers(params)) return {0.018f, 0.013f, 0.35f, 0.40f};// a hundredth of its needles
+        if (params.leafStyle == LeafStyle::Leaf) return {0.010f, 0.11f, 0.35f, 0.40f};
         return params.leafStyle == LeafStyle::Needle ? TreeDetail{0.018f, 0.125f, 0.35f, 0.5f} : options.reduced;
     }
 
     // The detail of the mesh a stand draws close by: a tree of needles keeps less
     // of the wood its foliage hides than a broadleaf does.
     inline TreeDetail closeDetail(const TreeParams& params, const TreeLodOptions& options = {}) {
+        if (foliageIsSlivers(params)) return {0.005f, 0.08f, 0.5f, 0.25f};
+        if (params.leafStyle == LeafStyle::Leaf) return {0.003f, 0.50f, 0.6f, 0.22f};// half of its leaves, each a little larger
         return params.leafStyle == LeafStyle::Needle ? TreeDetail{0.01f, 0.6f, 0.45f, 0.3f} : options.reduced;
     }
 
@@ -604,23 +637,70 @@ namespace threepp::vegetation {
         }
 
         const float height = std::max(levels[0].foliage->boundingBox->max().y, 1.f);
+        levels[1].distance = height * options.reducedFrom;
+        levels[2].distance = height * options.impostorFrom;
+        levels[3].distance = height * options.farFrom;
+        if (params.leafStyle == LeafStyle::Leaf || foliageIsSlivers(params)) {
+            // Leaves, or a pine's needles, all the way out, fewer and larger: thin pieces with sky
+            // between them hold the crown's grain and outline where a picture
+            // on a card averages away. The first hand-over goes by the size of
+            // a leaf (a dozen pixels off, its outline is gone), and half of the
+            // leaves stay. The far ones go by the size of the tree in the frame,
+            // so they have a number of pieces and not a share of the leaves: an
+            // old tree of a quarter of a million leaves costs what a young one does.
+            const auto* index = levels[0].foliage->getIndex();
+            const auto triangles = index ? index->count() / 3 : 0;
+            // A needle is one triangle and so is a sliver, and a thinned leaf is two.
+            const bool slivers = foliageIsSlivers(params);
+            const float leaves = static_cast<float>(triangles) / static_cast<float>(slivers ? 1 : TreeGenerator::kLeafTriangles);
+            auto pieces = [&](float n) { return std::min(0.5f, (slivers ? 2.f : 1.f) * n / std::max(leaves, 1.f)); };
+            const std::array<TreeDetail, 3> thinner{closeDetail(params, options),
+                                                    TreeDetail{height * 0.0009f, pieces(options.farPieces * 4.f), 0.35f, 0.40f},
+                                                    TreeDetail{height * 0.0016f, pieces(options.farPieces), 0.25f, 0.60f}};
+            levels[1].distance = std::min(levels[1].distance, 250.f * params.leafSize);
+            levels[2].distance *= 0.73f;
+            levels[3].distance *= 0.83f;
+            for (size_t i = 1; i < 4; ++i) {
+                levels[i].trunk = generator.makeTrunkGeometry(params, thinner[i - 1]);
+                levels[i].foliage = generator.makeLeafGeometry(params, thinner[i - 1]);
+                levels[i].trunkMaterial = bark;
+                levels[i].foliageMaterial = leaf;
+            }
+            return levels;
+        }
+        if (params.leafStyle == LeafStyle::Needle) {
+            // A spruce too: its fine tips are what a picture loses first, and
+            // they are its outline. Every twig a sliver, then a share of them;
+            // on an old tree a number of them, as above.
+            TreeDetail every = standDetail(params, options);
+            levels[2].foliage = generator.makeLeafGeometry(params, every);
+            const auto* index = levels[2].foliage->getIndex();
+            const float twigs = std::max(index ? static_cast<float>(index->count() / 3) : 0.f, 1.f);
+            const float all = every.foliage;
+            if (twigs > options.farPieces * 4.f) {
+                every.foliage = all * options.farPieces * 4.f / twigs;
+                levels[2].foliage = generator.makeLeafGeometry(params, every);
+            }
+            every.minRadius = std::max(every.minRadius, height * 0.0018f);
+            const TreeDetail some{height * 0.0025f, all * std::min(0.5f, options.farPieces / twigs), 0.25f, 0.60f};
+            levels[2].trunk = generator.makeTrunkGeometry(params, every);
+            levels[3].trunk = generator.makeTrunkGeometry(params, some);
+            levels[3].foliage = generator.makeLeafGeometry(params, some);
+            for (const size_t i : {2, 3}) {
+                levels[i].trunkMaterial = bark;
+                levels[i].foliageMaterial = leafFarther;
+            }
+            return levels;
+        }
         const std::array<std::pair<int, unsigned int>, 2> pictures{std::pair{options.clusters, options.cellSize},
                                                                    std::pair{options.farClusters, options.farCellSize}};
-        // A tree of needles stays geometry one level longer: every twig one
-        // plate. Its fine tips are what a picture loses first, and they are
-        // its outline. Its one picture is drawn from the reduced mesh, whose
-        // wider strips survive the picture's texels.
-        const bool needles = params.leafStyle == LeafStyle::Needle;
-        if (needles) {
-            levels[2].trunk = generator.makeTrunkGeometry(params, standDetail(params, options));
-            levels[2].trunkMaterial = bark;
-            levels[2].foliage = generator.makeLeafGeometry(params, standDetail(params, options));
-            levels[2].foliageMaterial = leafFarther;
-        }
-        for (size_t i = needles ? 1 : 0; i < pictures.size(); ++i) {
-            const auto& from = levels[needles ? 1 : 0];
-            const auto& picture = pictures[needles ? 0 : i];
-            const auto impostor = bakeTreeImpostor(*from.trunk, *from.foliage, skin, picture.first,
+        // (Pictures of the crown: the roots stay geometry and are left out.)
+        TreeParams rootless = params;
+        rootless.surfaceRoots = 0;
+        const auto wood = params.surfaceRoots > 0 ? generator.makeTrunkGeometry(rootless) : levels[0].trunk;
+        for (size_t i = 0; i < pictures.size(); ++i) {
+            const auto& picture = pictures[i];
+            const auto impostor = bakeTreeImpostor(*wood, *levels[0].foliage, skin, picture.first,
                                                    picture.second, params.trunkRadius, params.seed);
             auto& level = levels[2 + i];
             level.trunk = generator.makeTrunkGeometry(params, TreeDetail{params.trunkRadius * 0.45f, 1.f, i == 0 ? 0.45f : 0.2f, 0.35f});
@@ -632,15 +712,12 @@ namespace threepp::vegetation {
             level.foliageMaterial = leafMaterial(impostor.map, impostor.normalMap, impostor.alphaTest * 0.77f);
         }
 
-        levels[1].distance = height * options.reducedFrom;
-        levels[2].distance = height * options.impostorFrom;
-        levels[3].distance = height * options.farFrom;
         return levels;
     }
 
     // ── A stand by distance ──────────────────────────────────────────────
     // From how far off a tree of needles may be drawn as its stand form, every
-    // twig one plate (m). Nearer, the plates show as plates.
+    // twig one sliver (m). Nearer, the slivers show as slivers.
     inline constexpr float kStandFormFrom = 50.f;
     // The hysteresis of every LOD node here and in the forest built on this (see
     // LOD::addLevel), so a camera lingering on a switching distance does not flip
@@ -669,6 +746,21 @@ namespace threepp::vegetation {
             return group;
         }
     }// namespace detail
+
+    // Lays a tree on sloping ground, where the ground rises by `riseX` and `riseZ`
+    // for each metre along x and z. The trunk stays upright and everything off
+    // its axis moves up or down with the ground under it: the roots follow the
+    // hill, and the crown leans along it a little. A slope steeper than `most`
+    // is followed only that far. Give the matrix as it goes to the mesh: taken
+    // apart into position, turn and scale, it loses the slope.
+    inline void followSlope(Matrix4& place, float riseX, float riseZ, float most = 0.45f) {
+        const float steep = std::hypot(riseX, riseZ);
+        const float share = steep > most ? most / steep : 1.f;
+        for (size_t column = 0; column < 3; ++column) {
+            float* c = place.elements.data() + 4 * column;
+            c[1] += share * (riseX * c[0] + riseZ * c[2]);
+        }
+    }
 
     // Many trees of one kind, each drawn by how far off it is. The places (Y up)
     // are binned on a grid and every cell is a LOD node whose levels instance the

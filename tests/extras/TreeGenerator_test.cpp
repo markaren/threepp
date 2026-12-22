@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "threepp/extras/editor/TreeConfig.hpp"
 #include "threepp/extras/vegetation/TreeGenerator.hpp"
@@ -8,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -105,14 +107,13 @@ TEST_CASE("the levels of a tree are cheaper forms of the same tree", "[vegetatio
         REQUIRE(levels[1].distance > 0.f);
         REQUIRE(levels[2].distance > levels[1].distance);
         REQUIRE(levels[3].distance > levels[2].distance);
-        // A tree of needles is geometry one level longer, and carries no map
-        // until its one picture.
-        const bool needles = p.leafStyle == LeafStyle::Needle;
+        // A birch, a spruce and a pine never have a picture.
+        const bool geometry = foliageIsGeometry(p);
         for (size_t i = 0; i < levels.size(); ++i) {
             const auto& l = levels[i];
             requireSound(*l.trunk);
             requireSound(*l.foliage);
-            if (needles && i < 3) {
+            if (geometry) {
                 REQUIRE(!l.foliageMaterial->map);
                 REQUIRE(l.foliageMaterial->alphaTest == 0.f);
             } else {
@@ -120,11 +121,12 @@ TEST_CASE("the levels of a tree are cheaper forms of the same tree", "[vegetatio
             }
         }
         REQUIRE(triangles(*levels[1].foliage) < triangles(*levels[0].foliage) / 2);
-        if (needles) {
-            REQUIRE(levels[2].triangles() < levels[1].triangles() / 4);
-            REQUIRE(levels[3].triangles() < 600);
+        if (geometry) {
+            REQUIRE(levels[2].triangles() < 20000);
+            REQUIRE(levels[3].triangles() < levels[2].triangles() / 2);
         } else {
-            REQUIRE(levels[2].triangles() < 600);
+            // Roots show from there too, and have an allowance of their own.
+            REQUIRE(levels[2].triangles() < (p.surfaceRoots > 0 ? 800 : 600));
             REQUIRE(levels[3].triangles() < levels[2].triangles() / 2);
         }
 
@@ -151,7 +153,7 @@ TEST_CASE("a spruce's needles are geometry, and its thinner meshes are the same 
     g.buildSkeleton(p);
     const auto full = g.makeLeafGeometry(p);
     const auto reduced = g.makeLeafGeometry(p, TreeLodOptions{}.reduced);// the cores, and a share of the shoots
-    const auto stand = g.makeLeafGeometry(p, standDetail(p));             // a plate a twig
+    const auto stand = g.makeLeafGeometry(p, standDetail(p));             // a sliver a twig
     for (const auto& mesh : {full, reduced, stand}) {
         requireSound(*mesh);
         REQUIRE(!mesh->hasAttribute("uv"));
@@ -176,6 +178,114 @@ TEST_CASE("a spruce's needles are geometry, and its thinner meshes are the same 
     }
     REQUIRE(shoots > 5000);
     REQUIRE(triangles(*g.makeTrunkGeometry(p)) < 40000);
+}
+
+TEST_CASE("far off an old spruce costs what a young one does", "[vegetation]") {
+    auto p = species(1);
+    const auto young = buildTreeLevels(p, makeTreeSkin(p));
+    p.crownHeight *= 2.f;
+    p.crownRadiusX *= 1.6f;
+    p.crownRadiusZ *= 1.6f;
+    p.trunkRadius *= 2.f;
+    p.shootSpacing *= 2.f;// its near mesh is not what is asked about
+    p.needleDensity *= 0.25f;
+    const auto old = buildTreeLevels(p, makeTreeSkin(p));
+    for (const size_t i : {2, 3}) {
+        CAPTURE(i, young[i].triangles(), old[i].triangles());
+        REQUIRE(triangles(*old[i].foliage) < triangles(*young[i].foliage) * 2);
+        // and stands as tall as it does near by
+        REQUIRE(old[i].foliage->boundingBox->max().y > 0.97f * old[0].foliage->boundingBox->max().y);
+    }
+}
+
+TEST_CASE("a birch's leaves are geometry, and far off an old tree costs what a young one does", "[vegetation]") {
+    auto p = species(2);
+    REQUIRE(p.leafStyle == LeafStyle::Leaf);
+    REQUIRE(makeFoliageTexture(p) == nullptr);
+    REQUIRE(foliageAlphaTest(p) == 0.f);
+
+    TreeGenerator g(p.seed);
+    g.buildSkeleton(p);
+    const auto full = g.makeLeafGeometry(p);
+    REQUIRE(!full->hasAttribute("uv"));
+    REQUIRE(full->hasAttribute("color"));
+    REQUIRE(triangles(*full) % TreeGenerator::kLeafTriangles == 0);
+    REQUIRE(triangles(*full) > 200000);
+
+    // A leaf hangs by its stalk, whose root is on wood that has leaves.
+    const auto& at = full->getAttribute<float>("position")->array();
+    const size_t stride = at.size() / 3 / (triangles(*full) / TreeGenerator::kLeafTriangles);
+    const auto nearest = [&](const Vector3& q) {
+        float best = 1e9f;
+        Vector3 along, off;
+        for (const auto& n : g.nodes()) {
+            if (n.parent < 0) continue;
+            const auto& from = g.nodes()[static_cast<size_t>(n.parent)].position;
+            along.subVectors(n.position, from);
+            off.subVectors(q, from);
+            off.addScaledVector(along, -std::clamp(off.dot(along) / std::max(along.lengthSq(), 1e-9f), 0.f, 1.f));
+            best = std::min(best, off.length());
+        }
+        return best;
+    };
+    for (size_t leaf = 0; leaf < at.size() / 3 / stride; leaf += 997) {
+        const size_t v = (leaf * stride + stride - 1) * 3;
+        REQUIRE(nearest({at[v], at[v + 1], at[v + 2]}) < 0.003f);
+    }
+
+    const auto young = buildTreeLevels(p, makeTreeSkin(p));
+    p.trunkHeight = 4.4f;
+    p.crownHeight = 16.8f;
+    p.crownRadiusX = p.crownRadiusZ = 4.3f;
+    p.trunkRadius = 0.21f;
+    p.attractorCount = 5200;
+    p.crownClumps = 120;
+    p.maxIterations = 420;
+    const auto old = buildTreeLevels(p, makeTreeSkin(p));
+    REQUIRE(old[0].triangles() > 2 * young[0].triangles());
+    for (size_t i : {2, 3}) {
+        REQUIRE(old[i].distance > 1.4f * young[i].distance);
+        REQUIRE(old[i].triangles() < young[i].triangles() * 5 / 4);
+    }
+}
+
+TEST_CASE("a pine keeps thin needles at every distance", "[vegetation]") {
+    auto p = species(4);
+    REQUIRE(foliageIsSlivers(p));
+    REQUIRE(!foliageIsSlivers(species(1)));
+    const auto young = buildTreeLevels(p, makeTreeSkin(p));
+
+    // Wide pieces read as the leaves of a maple: none is much over a pixel and a
+    // half where its level takes over (a view of 50 degrees, 1080 pixels high).
+    for (size_t i = 1; i < young.size(); ++i) {
+        const auto& mesh = *young[i].foliage;
+        REQUIRE(!mesh.hasAttribute("uv"));
+        const auto& at = mesh.getAttribute<float>("position")->array();
+        double width = 0., length = 0.;
+        size_t slivers = 0;
+        for (size_t v = 0; v + 8 < at.size(); v += 9) {// the two corners of its foot, and its tip
+            const Vector3 a{at[v], at[v + 1], at[v + 2]}, b{at[v + 3], at[v + 4], at[v + 5]}, tip{at[v + 6], at[v + 7], at[v + 8]};
+            width += a.distanceTo(b);
+            length += Vector3().addVectors(a, b).multiplyScalar(0.5f).distanceTo(tip);
+            ++slivers;
+        }
+        REQUIRE(slivers == triangles(mesh));
+        const double pixel = young[i].distance / 1158.;
+        REQUIRE(width / static_cast<double>(slivers) < 1.9 * pixel);
+        REQUIRE(length > 3. * width);
+    }
+
+    // A larger pine has more needles, and far off no more slivers.
+    p.crownHeight *= 1.5f;
+    p.crownRadiusX = p.crownRadiusZ = 1.4f * p.crownRadiusX;
+    p.attractorCount *= 2;
+    p.maxIterations = 420;
+    const auto old = buildTreeLevels(p, makeTreeSkin(p));
+    REQUIRE(old[0].triangles() > young[0].triangles() * 3 / 2);
+    for (size_t i : {2, 3}) {
+        REQUIRE(old[i].distance > 1.2f * young[i].distance);
+        REQUIRE(old[i].triangles() < young[i].triangles() * 5 / 4);
+    }
 }
 
 // One seed tells little: a slip that hits one branch in ten thousand still costs
@@ -264,6 +374,68 @@ TEST_CASE("a tree does not flip back and forth on a switching distance", "[veget
     REQUIRE(levelAt(48.f) == 1);// the far form holds down to 47.5 m
     REQUIRE(levelAt(47.f) == 0);
     REQUIRE(levelAt(49.f) == 0);
+}
+
+TEST_CASE("an oak's roots run out over the ground and end in it", "[vegetation]") {
+    for (const unsigned int seed : {3u, 5u, 8u, 1337u}) {
+        const auto p = species(0, seed);
+        TreeParams plain = p;
+        plain.surfaceRoots = 0;
+        TreeGenerator g(seed);
+        g.buildSkeleton(p);
+        const auto leaves = g.makeLeafGeometry(p);
+        // The crown does not depend on them.
+        REQUIRE(leaves->getAttribute<float>("position")->array() == g.makeLeafGeometry(plain)->getAttribute<float>("position")->array());
+
+        size_t before = std::numeric_limits<size_t>::max();
+        for (const float roundness : {1.f, 0.6f, 0.45f, 0.2f}) {
+            const TreeDetail detail{p.trunkRadius * 0.45f, 1.f, roundness, 0.35f};
+            const auto wood = g.makeTrunkGeometry(p, detail);
+            const auto& at = wood->getAttribute<float>("position")->array();
+            const auto& normal = wood->getAttribute<float>("normal")->array();
+            float reach = 0.f, highest = 0.f, lowest = 0.f;
+            for (size_t i = 0; i < at.size(); i += 3) {
+                REQUIRE(std::isfinite(at[i] + at[i + 1] + at[i + 2] + normal[i] + normal[i + 1] + normal[i + 2]));
+                if (at[i + 1] > 1.5f * p.trunkRadius) continue;
+                const float out = std::hypot(at[i], at[i + 2]);
+                if (at[i + 1] > 0.f) reach = std::max(reach, out);
+                if (out > 2.5f * p.trunkRadius) highest = std::max(highest, at[i + 1]);
+                lowest = std::min(lowest, at[i + 1]);
+            }
+            if (roundness >= 0.3f) REQUIRE(reach > 2.8f * p.trunkRadius);
+            REQUIRE(reach < 8.f * p.trunkRadius);
+            REQUIRE(highest < 0.6f * p.trunkRadius);
+            REQUIRE(lowest < -0.4f * p.trunkRadius);
+            // Cheaper with every step, and never a second tree's worth.
+            const size_t roots = triangles(*wood) - triangles(*g.makeTrunkGeometry(plain, detail));
+            REQUIRE(roots < before);
+            before = roots;
+        }
+        REQUIRE(before < 200);
+    }
+}
+
+TEST_CASE("a tree laid on a slope keeps its trunk upright", "[vegetation]") {
+    Quaternion turn;
+    turn.setFromAxisAngle({0.f, 1.f, 0.f}, 0.7f);
+    Matrix4 level;
+    level.compose({4.f, 2.f, -3.f}, turn, {1.5f, 1.5f, 1.5f});
+    Matrix4 place = level;
+    followSlope(place, 0.2f, -0.1f);
+    for (const Vector3& p : {Vector3{0.f, 0.f, 0.f}, Vector3{0.f, 9.f, 0.f}, Vector3{2.f, 0.5f, 0.f}, Vector3{-1.f, 3.f, 2.f}}) {
+        Vector3 flat = p, laid = p;
+        flat.applyMatrix4(level);
+        laid.applyMatrix4(place);
+        REQUIRE_THAT(laid.x, Catch::Matchers::WithinAbs(flat.x, 1e-4));
+        REQUIRE_THAT(laid.z, Catch::Matchers::WithinAbs(flat.z, 1e-4));
+        REQUIRE_THAT(laid.y, Catch::Matchers::WithinAbs(flat.y + 0.2f * (flat.x - 4.f) - 0.1f * (flat.z + 3.f), 1e-4));
+    }
+    // A cliff is followed only so far.
+    Matrix4 cliff = level;
+    followSlope(cliff, 3.f, 0.f, 0.45f);
+    Vector3 out{0.f, 0.f, 0.f}, side{1.f, 0.f, 0.f};
+    side.applyMatrix4(cliff).sub(out.applyMatrix4(cliff));
+    REQUIRE_THAT(side.y / side.x, Catch::Matchers::WithinAbs(0.45, 1e-4));
 }
 
 TEST_CASE("the editor saves every tree parameter", "[vegetation][editor]") {

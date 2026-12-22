@@ -79,7 +79,7 @@ namespace {
             {"blob", static_cast<int>(LeafStyle::Blob)},
             {"frond", static_cast<int>(LeafStyle::Frond)},
             {"blade", static_cast<int>(LeafStyle::Blade)},
-            {"tuft", static_cast<int>(LeafStyle::Tuft)},
+            {"leaf", static_cast<int>(LeafStyle::Leaf)},
             {"needle", static_cast<int>(LeafStyle::Needle)}};
 
     constexpr Token kLeafShapes[]{
@@ -241,6 +241,9 @@ std::string TreeConfig::encode() const {
     addF("barkBumpAmp2", p.barkBumpAmp2);
     addI("barkBumpLobes2", p.barkBumpLobes2);
     addF("rootFlareAsym", p.rootFlareAsym);
+    addI("surfaceRoots", p.surfaceRoots);
+    addF("rootReach", p.rootReach);
+    addF("rootGirth", p.rootGirth);
     add("barkStyle", tokenOf(p.barkStyle, kBarkStyles));
 
     add("leafStyle", tokenOf(p.leafStyle, kLeafStyles));
@@ -253,9 +256,13 @@ std::string TreeConfig::encode() const {
     addF("leafClumping", p.leafClumping);
     addI("leafAtlasCells", p.leafAtlasCells);
     addF("leafDroop", p.leafDroop);
+    addF("leafSpacing", p.leafSpacing);
     addF("pendantLength", p.pendantLength);
     addF("pendantDensity", p.pendantDensity);
+    addF("sideShoots", p.sideShoots);
+    addF("sideShootLength", p.sideShootLength);
     addF("twigShade", p.twigShade);
+    addF("barkReach", p.barkReach);
     addF("foliageOcclusion", p.foliageOcclusion);
 
     add("barkColor", encodeColor(p.barkColor));
@@ -379,6 +386,12 @@ std::optional<TreeConfig> TreeConfig::decode(const std::string& text) {
             p.barkBumpLobes2 = toInt(value, p.barkBumpLobes2);
         } else if (key == "rootFlareAsym") {
             p.rootFlareAsym = toFloat(value, p.rootFlareAsym);
+        } else if (key == "surfaceRoots") {
+            p.surfaceRoots = toInt(value, p.surfaceRoots);
+        } else if (key == "rootReach") {
+            p.rootReach = toFloat(value, p.rootReach);
+        } else if (key == "rootGirth") {
+            p.rootGirth = toFloat(value, p.rootGirth);
         } else if (key == "barkStyle") {
             p.barkStyle = tokenTo(value, kBarkStyles, p.barkStyle);
         } else if (key == "leafStyle") {
@@ -405,6 +418,14 @@ std::optional<TreeConfig> TreeConfig::decode(const std::string& text) {
             p.pendantLength = toFloat(value, p.pendantLength);
         } else if (key == "pendantDensity") {
             p.pendantDensity = toFloat(value, p.pendantDensity);
+        } else if (key == "sideShoots") {
+            p.sideShoots = toFloat(value, p.sideShoots);
+        } else if (key == "sideShootLength") {
+            p.sideShootLength = toFloat(value, p.sideShootLength);
+        } else if (key == "leafSpacing") {
+            p.leafSpacing = toFloat(value, p.leafSpacing);
+        } else if (key == "barkReach") {
+            p.barkReach = toFloat(value, p.barkReach);
         } else if (key == "twigShade") {
             p.twigShade = toFloat(value, p.twigShade);
         } else if (key == "foliageOcclusion") {

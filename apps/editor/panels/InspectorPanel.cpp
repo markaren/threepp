@@ -4256,6 +4256,9 @@ void EditorApp::drawTreeSection(Object3D& object) {
         sliderInt("Max Iterations", &TreeParams::maxIterations, 50, 500);
         sliderFloat("Randomness", &TreeParams::randomness, 0.f, 0.3f, "%.3f");
         sliderFloat("Tropism", &TreeParams::tropism, -0.2f, 0.1f, "%.3f");
+        sliderFloat("Hanging Shoots", &TreeParams::pendantLength, 0.f, 3.f);
+        sliderFloat("Side Shoots / m", &TreeParams::sideShoots, 0.f, 16.f, "%.1f");
+        if (config.params.sideShoots > 0.f) sliderFloat("Side Shoot Length", &TreeParams::sideShootLength, 0.05f, 0.6f);
     } else {
         sliderFloat("Whorl Spacing", &TreeParams::whorlSpacing, 0.3f, 1.5f);
         sliderInt("Branches / Whorl", &TreeParams::branchesPerWhorl, 2, 10);
@@ -4285,21 +4288,28 @@ void EditorApp::drawTreeSection(Object3D& object) {
     sliderFloat("Bark Bump", &TreeParams::barkBumpAmp, 0.f, 0.3f, "%.3f");
     sliderInt("Bark Lobes", &TreeParams::barkBumpLobes, 2, 12);
     sliderFloat("Root Flare", &TreeParams::rootFlareAsym, 0.f, 1.f);
+    sliderInt("Roots", &TreeParams::surfaceRoots, 0, 12);
+    sliderFloat("Root Reach", &TreeParams::rootReach, 2.5f, 8.f, "%.1f");
+    sliderFloat("Root Girth", &TreeParams::rootGirth, 0.1f, 0.5f);
     sliderFloat("Foot Height", &TreeParams::footHeight, 0.f, 5.f);
 
     ImGui::SeparatorText("Leaves");
     combo("Leaf Style", static_cast<int>(config.params.leafStyle),
-          "Quad\0Cluster\0CrossQuad\0Blob\0Frond\0Blade\0Tuft\0Needle\0",
+          "Quad\0Cluster\0CrossQuad\0Blob\0Frond\0Blade\0Leaf\0Needle\0",
           [](TreeConfig& c, int v) { c.params.leafStyle = static_cast<LeafStyle>(v); });
     // Frond draws the needle atlas, which has no blade outline to pick, and
-    // Needle draws no map at all.
-    if (config.params.leafStyle != LeafStyle::Frond && config.params.leafStyle != LeafStyle::Needle) {
+    // Needle and Leaf draw no map at all.
+    if (config.params.leafStyle != LeafStyle::Frond && config.params.leafStyle != LeafStyle::Needle && config.params.leafStyle != LeafStyle::Leaf) {
         combo("Leaf Shape", static_cast<int>(config.params.leafShape),
               "Ovate\0Lobed\0Serrate\0Lanceolate\0",
               [](TreeConfig& c, int v) { c.params.leafShape = static_cast<LeafShape>(v); });
     }
     sliderFloat("Leaf Size", &TreeParams::leafSize, 0.02f, 1.f, "%.3f");
     if (config.params.leafStyle == LeafStyle::Frond) sliderFloat("Spray Width", &TreeParams::sprayWidth, 0.15f, 1.f);
+    if (config.params.leafStyle == LeafStyle::Leaf) {
+        sliderFloat("Leaf Spacing", &TreeParams::leafSpacing, 0.02f, 0.3f, "%.3f");
+        sliderFloat("Leafy Length", &TreeParams::needledLength, 0.1f, 2.f);
+    }
     if (config.params.leafStyle == LeafStyle::Needle) {
         sliderFloat("Needle Width", &TreeParams::needleWidth, 0.001f, 0.02f, "%.4f");
         sliderFloat("Needles / m", &TreeParams::needleDensity, 20.f, 400.f, "%.0f");

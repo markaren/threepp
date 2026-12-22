@@ -63,10 +63,9 @@ namespace threepp::vegetation {
                       // broadleaf looks like up close: thousands of separate leaves
                       // with sky between them. The map holds single leaves, each
                       // filling its cell from the stalk (low v) to the tip.
-        Tuft = 6,     // one small card per short shoot, with the handful of leaves
-                      // that grow from one bud. For trees whose leaves are too many
-                      // and too small to have a blade each (birch): four leaves for
-                      // the price of one. The map holds tufts, stalks at low v.
+        Leaf = 6,     // every leaf a small opaque mesh on a stalk of its own, a few
+                      // to a short shoot (a birch): no map and no cutout. The
+                      // colour is in the vertices, and every level is geometry.
         Needle = 7,   // every shoot a narrow dark core with its needles standing out
                       // of it, each needle one opaque triangle: no map and no cutout
                       // (a spruce). The colour is in the vertices. Use with
@@ -148,6 +147,11 @@ namespace threepp::vegetation {
         // tips the crown already reached.
         float pendantLength = 0.f;  // world units; 0 disables
         float pendantDensity = 0.7f;// 0..1 fraction of tips that carry one
+        // Thin side shoots along the limbs and the whips, per metre of them:
+        // what the leaves of a birch sit on, and what makes its crown a haze of
+        // twigs and not a few dozen wires. 0 grows none.
+        float sideShoots = 0.f;
+        float sideShootLength = 0.22f;// m, the longest at the rim; about twice that well inside the crown
 
         // ── Skeleton mode ────────────────────────────────────────────────
         BranchingMode branchingMode = BranchingMode::Colonise;
@@ -171,7 +175,7 @@ namespace threepp::vegetation {
         float twigHang = 1.f;            // the twigs of the low crown: 0 lie in flat sprays, 1 hang as curtains
         float shootSpacing = 0.042f;     // between two shoots along a twig (m)
         float shootLength = 0.13f;       // of a shoot (m)
-        float needledLength = 0.55f;     // how far back from its tip a limb keeps its needles (m); a twig three quarters of that
+        float needledLength = 0.55f;     // how far back from its tip a limb keeps its needles, or its leaves with LeafStyle::Leaf (m); a twig three quarters of that
 
         // ── Needles as geometry (LeafStyle::Needle) ──────────────────────
         // A needle's length is leafSize. One drawn needle stands for several:
@@ -198,6 +202,12 @@ namespace threepp::vegetation {
         float barkBumpAmp2 = 0.05f;      // secondary (finer) lobe amplitude
         int barkBumpLobes2 = 7;          // secondary lobe count
         float rootFlareAsym = 0.5f;      // 0..1 buttress-lobe strength at the base
+        // Roots that leave the trunk as ridges and run out over the ground, about
+        // this many (0 = none: the trunk ends in its flare). They are shaped for
+        // level ground; on a slope place the tree with followSlope (TreeLod.hpp).
+        int surfaceRoots = 0;
+        float rootReach = 4.5f;          // how far from the trunk's middle they go under, in trunk radii
+        float rootGirth = 0.30f;         // how thick they leave it, in trunk radii
         // Surface character of the bark texture — see makeBarkTextures.
         BarkStyle barkStyle = BarkStyle::Furrowed;
         // How dark the thinnest twigs go relative to the bole, written into the
@@ -210,6 +220,10 @@ namespace threepp::vegetation {
         // where the real thing is dark red-brown and only the trunk is white.
         // The darkening is warm-biased, so twigs go brown rather than grey.
         float twigShade = 1.0f;
+        // The thickness, as a share of trunkRadius, down to which a branch wears
+        // the bole's bark: a third on most trees, a seventh on a birch, whose
+        // limbs are white far out into the crown.
+        float barkReach = 0.33f;
         // Colour of the bark high on the tree relative to the foot, blended in
         // over the middle of the height: a Scots pine is grey and plated below
         // and thin and orange above.
@@ -271,6 +285,7 @@ namespace threepp::vegetation {
         // the stem at the top and drapes the leaflets below it — no separate
         // "upside down" texture needed.
         float leafDroop = 0.f;
+        float leafSpacing = 0.03f;// between two short shoots along the wood (m), LeafStyle::Leaf
         // Strength of the baked canopy occlusion written into the leaf vertex
         // colours (see makeLeafGeometry). 0 disables it and leaves foliage lit
         // only by its own normals — flat, with no interior depth.
@@ -368,6 +383,10 @@ namespace threepp::vegetation {
 
         [[nodiscard]] unsigned int seed() const { return seed_; }
         [[nodiscard]] int nodeCount() const { return static_cast<int>(nodes_.size()); }
+
+        // A whole leaf of LeafStyle::Leaf: three triangles either side of the
+        // midrib and one for the stalk. A thinned one is two.
+        static constexpr int kLeafTriangles = 7;
 
         // ── Step 1: build the branching skeleton ─────────────────────────
         //
@@ -536,6 +555,7 @@ namespace threepp::vegetation {
             // Hang the whip shoots off the crown the loop just grew.
             measureTips();
             growPendants(tp, rng);
+            growSideShoots(tp, rng);
             growDeadLimbs(tp, rng, trunkNodes, trunkStep);
             measureTips();
             computeRadii(tp);
@@ -574,7 +594,7 @@ namespace threepp::vegetation {
             // Twig darkening ramp: full bole colour at a third of the trunk
             // radius, fading to twigShade at twig scale. Always written, so the
             // attribute is there whether or not a material reads it.
-            const float shadeHi = std::max(tp.trunkRadius * 0.33f, 1e-4f);
+            const float shadeHi = std::max(tp.trunkRadius * tp.barkReach, 1e-4f);
             const float shadeLo = std::max(tp.minBranchRadius * 2.f, 1e-5f);
             auto twigTint = [&](float r) {
                 float t = (r - shadeLo) / std::max(shadeHi - shadeLo, 1e-5f);
@@ -593,7 +613,9 @@ namespace threepp::vegetation {
                 Vector3 position;
                 float radius = 0.f;
             };
-            std::vector<Ring> path, rings;
+            std::vector<Ring> path, rings, bole;
+            const bool rooted = tp.surfaceRoots > 0;
+            float footTopY = 0.f;
             std::vector<Vector3> grid;
             std::vector<float> arc;
 
@@ -624,8 +646,13 @@ namespace threepp::vegetation {
                     // The root flare is a curve over a few trunk radii, so it
                     // gets rings of its own, the first one below the ground.
                     const float flareTop = std::min(tp.trunkRadius * 4.f, path.back().position.y * 0.5f);
-                    for (const float f : {-0.22f, 0.f, 0.12f, 0.28f, 0.52f}) {
-                        rings.push_back(pathAt(path, f * flareTop));
+                    if (rooted) {
+                        bole = path;
+                        footTopY = flareTop;
+                    } else {
+                        for (const float f : {-0.22f, 0.f, 0.12f, 0.28f, 0.52f}) {
+                            rings.push_back(pathAt(path, f * flareTop));
+                        }
                     }
                     const float footTop = std::min(1.6f * tp.footHeight, path.back().position.y * 0.5f);
                     const float step = std::max(0.10f, 0.05f * footTop) / std::max(level.roundness, 0.3f);
@@ -700,7 +727,7 @@ namespace threepp::vegetation {
                     }
                     const auto& ring = rings[static_cast<size_t>(i)];
                     const float lobes = std::clamp(ring.radius / std::max(tp.trunkRadius * 0.5f, 1e-4f), 0.f, 1.f);
-                    const float flare = isRoot ? std::exp(-std::max(ring.position.y, -0.3f * tp.trunkRadius) /
+                    const float flare = isRoot && !rooted ? std::exp(-std::max(ring.position.y, -0.3f * tp.trunkRadius) /
                                                           (1.15f * std::max(tp.trunkRadius, 1e-3f)))
                                                : 0.f;
                     for (int j = 0; j < R; ++j) {
@@ -767,6 +794,12 @@ namespace threepp::vegetation {
                     }
                 }
 
+                if (isRoot && rooted) {
+                    std::vector<Vector3> rim;
+                    for (int j = 0; j < R; ++j) rim.push_back(at(0, j));
+                    appendFoot(tp, level, bole, footTopY, rim, base, tiles, twigTint(tp.trunkRadius), positions, normals, uvs, colors, indices);
+                }
+
                 // Connect adjacent rings (CCW winding from outside).
                 const auto stride = static_cast<unsigned int>(R + 1);
                 for (int i = 0; i < len - 1; ++i) {
@@ -807,9 +840,10 @@ namespace threepp::vegetation {
             // grow so the crown keeps its leaf area. Which cards stay is a hash
             // of the card and not a draw from `rng`, so every card that stays
             // is where it is in the full mesh.
-            const float share = std::clamp(level.foliage, 0.02f, 1.f);
+            const float share = std::clamp(level.foliage, tp.leafStyle == LeafStyle::Leaf || tp.leafStyle == LeafStyle::Needle ? 0.001f : 0.02f, 1.f);
             // (Conifer sprays lie over each other, so they need to grow less.)
-            const float grow = std::pow(share, tp.leafStyle == LeafStyle::Frond ? -0.40f : -0.5f);
+            const float grow = tp.leafStyle == LeafStyle::Leaf ? (share < 1.f ? 1.06f * std::pow(share, -0.45f) : 1.f)// fitted to the sky the crown hides
+                                                               : std::pow(share, tp.leafStyle == LeafStyle::Frond ? -0.40f : -0.5f);
             auto dropped = [&](size_t node, int card) {
                 return share < 1.f && hashf(static_cast<int>(node), card, 71) > share;
             };
@@ -1191,7 +1225,8 @@ namespace threepp::vegetation {
                 // short shoots standing round the ends of its branches too, a
                 // brush each, leavesPerCluster to a stretch. Placed by a hash
                 // of the node, so a reduced mesh has them where the full one does.
-                const int brushesPerNode = tp.branchingMode == BranchingMode::Colonise ? std::max(tp.leavesPerCluster, 0) : 0;
+                const bool crowned = tp.branchingMode == BranchingMode::Colonise;
+                const int brushesPerNode = crowned ? std::max(tp.leavesPerCluster, 0) : 0;
                 auto brushAt = [&](size_t ni, int k, Vector3& from, Vector3& axis, float& length) {
                     const auto& node = nodes_[ni];
                     const int id = static_cast<int>(ni);
@@ -1211,22 +1246,105 @@ namespace threepp::vegetation {
                     return true;
                 };
 
+                // A pine thinned (TreeDetail::foliage is its share of the needles).
+                // A brush is a bundle of slivers from its shoot out to the tips
+                // of its needles, long and thin at every distance: wide ones
+                // read as the leaves of a maple. Far off one sliver stands for
+                // several brushes, and grows in length before width. The numbers
+                // are fitted to the full crown: the sky it hides, its colour and
+                // its grain, each level at the distance it takes over.
+                if (!full && crowned) {
+                    const float whole = std::max(tp.shootLength * tp.needleDensity * tp.leafDensity, 1.f);// needles on a brush
+                    const float pieces = share * whole;                                                   // slivers for them
+                    const float each = std::min(pieces, 1.f);                                             // the brushes that get one
+                    const bool near = pieces >= 1.f;
+                    // What a brush shows of itself: its needles and its dense middle (m2).
+                    const float surface = 0.5f * whole * tp.needleWidth * tp.leafSize + 2.f * tp.shootLength * tp.needleCore;
+                    const float lengthen = std::pow(each, -0.4f);
+                    const float run = tp.shootLength + 0.6f * tp.leafSize;// from the foot of a brush to the tips of its needles
+                    const float width = 2.f * (near ? 0.62f : 0.58f * std::pow(each, 0.2f)) * surface / (pieces * run * lengthen);
+                    const float tone = near ? 1.20f : 1.13f;
+                    const float own = std::min(1.f, 0.25f + 1.5f * std::sqrt(share));// how much of a needle's own look a sliver keeps
+                    const float spread = std::clamp(pieces / 3.5f, 0.f, 1.f);        // 0 along the brush, 1 out of it as a needle stands
+                    auto sliver = [&](const Vector3& base, const Vector3& dir, const Vector3& roll, float length, float width,
+                                      const Vector3& out, const Vector3& col, float g0, float g1) {
+                        Vector3 half, nrm;
+                        half.crossVectors(dir, roll);
+                        if (half.lengthSq() < 1e-8f) return;
+                        half.normalize().multiplyScalar(0.5f * width);
+                        nrm.crossVectors(half, dir).normalize();
+                        if (nrm.dot(out) < 0.f) nrm.negate();
+                        nrm.multiplyScalar(own).addScaledVector(out, 0.45f + (1.f - own)).normalize();
+                        Vector3 a = base, b = base, tip = base;
+                        a.sub(half);
+                        b.add(half);
+                        tip.addScaledVector(dir, length);
+                        const bool flip = wind(a, b, tip, nrm);
+                        vertex(a, nrm, col, g0);
+                        vertex(b, nrm, col, g0);
+                        vertex(tip, nrm, col, g1);
+                        indices.insert(indices.end(), {baseVert, baseVert + (flip ? 2u : 1u), baseVert + (flip ? 1u : 2u)});
+                        baseVert += 3;
+                    };
+                    for (size_t ni = 0; ni < nodes_.size(); ++ni) {
+                        const auto& node = nodes_[ni];
+                        if (!bearsFoliage(node, tp)) continue;
+                        const int id = static_cast<int>(ni);
+                        for (int k = -1; k < brushesPerNode; ++k) {// the stretch of branch itself, then its brushes
+                            if (!near && hashf(id, k + 1, 40) > pieces) continue;
+                            Vector3 from, axis;
+                            float length;
+                            if (k < 0) {
+                                from = startOf(node);
+                                axis.subVectors(node.position, from);
+                                length = axis.length();
+                                if (length < 1e-4f) continue;
+                                axis.divideScalar(length);
+                            } else if (!brushAt(ni, k, from, axis, length)) continue;
+                            Vector3 side, up, out;
+                            frame(from, axis, node.up, side, up, out);
+                            const Vector3 col = tint(ni, from, k < 0 && endsAxis(node));
+                            const int count = !near ? 1 : static_cast<int>(pieces * length / tp.shootLength + hashf(id, k + 1, 41));
+                            // Close by, the dense middle where its needles overlap.
+                            if (near) sliver(from, axis, out, length + 0.3f * tp.leafSize, 1.8f * tp.needleCore, out, col, 0.75f, 0.86f);
+                            for (int j = 0; j < count; ++j) {
+                                auto h = [&](int salt) { return hashf(id, 64 * (k + 1) + j, 42 + salt); };
+                                const float round = 2.4f * static_cast<float>(j) + 6.2831853f * hashf(id, k + 1, 50) + 0.8f * (h(0) - 0.5f);
+                                const float lean = (0.35f + 0.60f * spread) * (0.7f + 0.6f * h(1));
+                                const float at = spread * h(2) * 0.8f;
+                                const float reach = ((1.f - spread) * (length + 0.6f * tp.leafSize) + spread * tp.leafSize * 1.2f) * (0.8f + 0.4f * h(3)) * lengthen;
+                                Vector3 radial, dir, base = from;
+                                radial.copy(up).multiplyScalar(std::cos(round)).addScaledVector(side, std::sin(round));
+                                dir.copy(axis).multiplyScalar(std::cos(lean)).addScaledVector(radial, std::sin(lean)).normalize();
+                                base.addScaledVector(axis, at * length);
+                                const Vector3 roll{axis.x + 1.2f * (h(4) - 0.5f), axis.y + 1.2f * (h(5) - 0.5f), axis.z + 1.2f * (h(6) - 0.5f)};
+                                const float v = tone * (1.f + own * 0.35f * (h(7) - 0.5f));
+                                sliver(base, dir, roll, reach, width, out, col, 0.85f * v, 1.15f * v);
+                            }
+                        }
+                    }
+                }
+
                 // Without all of its foliage a mesh has no needles: every axis
                 // is drawn as thin pieces with sky between them, in as few
                 // triangles as still read, since every tree of a stand pays for
                 // each one. Wide pieces close the gaps and the crown turns into
-                // a blob. Under a quarter (TreeDetail::foliage) a twig is a
-                // spine and two prongs, and only some twigs are drawn.
-                if (!full) {
+                // a blob. Under a quarter (TreeDetail::foliage) a twig is one
+                // sliver to its tip, which keeps the outline of every tier, and
+                // under an eighth the twigs left stand for the others.
+                if (!full && !crowned) {
                     const bool light = share <= 0.25f;
-                    const float keep = std::clamp(share / 0.25f, 0.05f, 1.f);
-                    const float cover = 1.f / std::sqrt(keep);       // the twigs drawn stand for the others
-                    const float stripWidth = 2.1f * tp.needleCore;   // a limb or a twig, close by
-                    const float shootWidth = 1.0f * tp.needleCore;   // half the base of a shoot's triangle
-                    const float spineWidth = 0.09f * cover;          // a far twig's middle (m)
-                    const float prongReach = 1.25f * tp.shootLength * cover;
-                    // Beside the needles' own shades, by mean brightness against the full mesh.
-                    const float tone = light ? 1.0f : 0.83f;
+                    const float keep = std::clamp(share / 0.125f, 0.05f, 1.f);// the twigs drawn, which stand for the others
+                    const float lengthen = std::pow(keep, -0.25f);
+                    const float stripWidth = 1.19f * tp.leafSize;     // a limb or a twig, close by
+                    const float shootWidth = 0.55f * tp.leafSize;     // half the base of a shoot's triangle
+                    const float twigWidth = 0.088f / (keep * lengthen);// far off (m)
+                    const float limbWidth = 0.06f / std::sqrt(keep);
+                    // Beside the needles' own shades, by colour and brightness
+                    // against the full mesh: there the dark middles and the
+                    // feet of the needles show too.
+                    Vector3 tone = light ? Vector3{0.56f, 0.48f, 0.46f} : Vector3{0.60f, 0.52f, 0.50f};
+                    if (light) tone.multiplyScalar(std::pow(keep, 0.08f));
                     auto triangle = [&](const Vector3& a, const Vector3& b, const Vector3& c, const Vector3& n, const Vector3& col) {
                         for (const auto* v : {&a, &b, &c}) vertex(*v, n, col, 1.f);
                         const bool flip = wind(a, b, c, n);
@@ -1239,33 +1357,6 @@ namespace threepp::vegetation {
                     for (size_t ni = 0; ni < nodes_.size(); ++ni) {
                         const auto& last = nodes_[ni];
                         if (!bearsFoliage(last, tp)) continue;
-
-                        // Its brushes: one triangle each close by, and far off
-                        // one wider one for all of a stretch's, on some stretches.
-                        for (int k = 0; k < (light ? std::min(brushesPerNode, 1) : brushesPerNode); ++k) {
-                            if (light ? hashf(static_cast<int>(ni), 0, 72) > 1.4f * keep : dropped(ni, k + 1)) continue;
-                            Vector3 from, axis;
-                            float length;
-                            if (!brushAt(ni, k, from, axis, length)) continue;
-                            Vector3 side, up, out;
-                            frame(from, axis, last.up, side, up, out);
-                            const float reach = light ? 1.6f * (length + tp.leafSize) : length + 0.7f * tp.leafSize;
-                            const float half = light ? 0.22f * (tp.shootLength + tp.leafSize) * cover : 0.30f * tp.leafSize * grow;
-                            Vector3 col = tint(ni, from, false);
-                            col.multiplyScalar(1.15f);
-                            // Two narrow ones crossed: a wide flat one reads
-                            // as a leaf.
-                            for (const bool flat : {true, false}) {
-                                Vector3 across = flat ? side : up;
-                                across.multiplyScalar(half);
-                                Vector3 a = from, b = from, c = from;
-                                a.sub(across);
-                                b.add(across);
-                                c.addScaledVector(axis, reach);
-                                triangle(a, b, c, facing(flat ? up : side, out), col);
-                            }
-                        }
-                        if (light && brushesPerNode > 0) continue;// far off the brushes are the whole of it
 
                         if (last.order >= 3) {// a shoot: one triangle, and only close by
                             if (light || dropped(ni, 0)) continue;
@@ -1283,7 +1374,7 @@ namespace threepp::vegetation {
                             a.sub(across);
                             b.add(across);
                             Vector3 col = tint(ni, p0, true);
-                            col.multiplyScalar(tone);
+                            col.multiply(tone);
                             triangle(a, b, last.position, facing(up, out), col);
                             continue;
                         }
@@ -1302,35 +1393,38 @@ namespace threepp::vegetation {
                         points.push_back(startOf(nodes_[first]));
                         std::reverse(points.begin(), points.end());
                         Vector3 col = tint(ni, points[points.size() / 2], false);
-                        col.multiplyScalar(tone);
+                        col.multiply(tone);
 
-                        if (light) {// a spine and two prongs: a feather, open between its parts
-                            const Vector3 a = points.front(), b = points.back();
-                            Vector3 axis;
+                        if (light) {// one sliver from the foot of the twig to its tip
+                            const Vector3 a = points.front();
+                            Vector3 b = points.back(), axis;
                             axis.subVectors(b, a);
-                            const float length = axis.length();
+                            float length = axis.length();
                             if (length < 1e-4f) continue;
                             axis.divideScalar(length);
                             Vector3 side, up, out;
                             frame(a, axis, last.up, side, up, out);
-                            const float wide = spineWidth * last.leafScale;
-                            const float reach = std::min(prongReach, 0.6f * length + 0.05f);// a short twig keeps short prongs
-                            auto spine = [&](const Vector3& across, const Vector3& normal) {
-                                Vector3 l = a, r = a;
-                                l.addScaledVector(across, -0.5f * wide);
-                                r.addScaledVector(across, 0.5f * wide);
-                                triangle(l, r, b, normal, col);
-                            };
-                            spine(side, facing(up, out));
-                            if (last.order == 0) spine(up, facing(side, out));// the leader stands: seen from every side
-                            for (int k = 0; k < 2; ++k) {
-                                const float sign = (ni + static_cast<size_t>(k)) & 1 ? 1.f : -1.f;
-                                Vector3 p = a;
-                                p.addScaledVector(axis, (k == 0 ? 0.15f : 0.5f) * length);
-                                Vector3 q = p, tip = p;
-                                q.addScaledVector(axis, wide);
-                                tip.addScaledVector(axis, 0.75f * reach).addScaledVector(side, 0.66f * sign * reach);
-                                triangle(p, q, tip, facing(up, out), col);
+                            const bool twig = last.order == 2;
+                            if (twig) {
+                                length *= lengthen;
+                                b.copy(a).addScaledVector(axis, length);
+                            }
+                            const float wide = std::min((twig ? twigWidth : limbWidth) * last.leafScale, 0.4f * length);
+                            // Tilted, one twig this way and the next one that:
+                            // seen from the side as from above.
+                            Vector3 across = side;
+                            across.addScaledVector(up, twig ? (ni & 1 ? 0.8f : -0.8f) : 2.f).normalize().multiplyScalar(0.5f * wide);
+                            Vector3 l = a, r = a;
+                            l.sub(across);
+                            r.add(across);
+                            Vector3 n;
+                            n.crossVectors(across, axis).normalize();
+                            triangle(l, r, b, facing(n, out), col);
+                            if (last.order == 0) {// the leader stands: seen from every side
+                                across.copy(side).multiplyScalar(0.5f * wide);
+                                l.copy(a).sub(across);
+                                r.copy(a).add(across);
+                                triangle(l, r, b, facing(up, out), col);
                             }
                             continue;
                         }
@@ -1360,40 +1454,73 @@ namespace threepp::vegetation {
                     }
                 }
 
+                // How far inside a whorled crown a point is: 0 in the shell a
+                // walker sees, 1 toward the trunk. Told from how far out the
+                // needles reach at its height.
+                std::array<float, 32> reachAt{};
+                auto slice = [&](float y) { return std::clamp((y - canopyMinY) / canopySpan, 0.f, 1.f) * static_cast<float>(reachAt.size() - 1); };
+                auto fromTrunk = [&](const Vector3& p) {
+                    const Vector3 centre = trunkShape_.offsetAt(p.y);
+                    return std::hypot(p.x - centre.x, p.z - centre.z);
+                };
+                if (full && !crowned) {
+                    for (const auto& n : nodes_) {
+                        if (!bearsFoliage(n, tp)) continue;
+                        auto& r = reachAt[static_cast<size_t>(slice(n.position.y) + 0.5f)];
+                        r = std::max(r, fromTrunk(n.position));
+                    }
+                }
+                auto inside = [&](const Vector3& p) {
+                    if (crowned) return 0.f;
+                    const float s = slice(p.y);
+                    const auto i = static_cast<size_t>(s);
+                    const auto j = std::min(i + 1, reachAt.size() - 1);
+                    const float reach = reachAt[i] + (reachAt[j] - reachAt[i]) * (s - static_cast<float>(i));
+                    return std::clamp((0.62f - fromTrunk(p) / std::max(reach, 1e-3f)) / 0.2f, 0.f, 1.f);
+                };
                 // The needles of one stretch of shoot, from p0 along its axis.
                 auto needlesAlong = [&](const Vector3& p0, const Vector3& axis, float length, const Vector3& side,
                                         const Vector3& up, const Vector3& out, float w0, bool end, const Vector3& col) {
-                    const int count = static_cast<int>(length * tp.needleDensity * tp.leafDensity + unit(rng));
+                    // Deep in a whorled crown nobody sees them: fewer there, and wider.
+                    const float seen = 1.f - 0.75f * inside(p0);
+                    const int count = static_cast<int>(length * tp.needleDensity * tp.leafDensity * seen + unit(rng));
                     // A whorled conifer's needles part to the sides of the shoot
                     // and leave its underside bare; a pine's stand all round it.
-                    const float spread = tp.branchingMode == BranchingMode::Colonise ? 3.14159265f : 1.3f;
+                    const float spread = crowned ? 3.14159265f : 1.9f;
                     for (int k = 0; k < count; ++k) {
-                        const float f = unit(rng);
+                        const float f = crowned ? unit(rng) : (static_cast<float>(k) + unit(rng)) / static_cast<float>(count);
                         // Most part to the two sides, the rest stand over the shoot.
                         const float theta = unit(rng) < tp.needleParting
-                                                    ? (unit(rng) < 0.5f ? 1.f : -1.f) * (1.5708f + 0.42f * rng.nextGaussian())
+                                                    ? (unit(rng) < 0.5f ? 1.f : -1.f) * (1.5708f + (crowned ? 0.42f : 0.35f) * rng.nextGaussian())
                                                     : rng.nextFloat(-spread, spread);
-                        const float lean = 1.047f + 0.157f * rng.nextGaussian();// forward, about 60 degrees off the shoot
+                        // Forward, off the shoot by about 60 degrees, or 55 in a neat comb.
+                        const float lean = crowned ? 1.047f + 0.157f * rng.nextGaussian() : 0.95f + 0.10f * rng.nextGaussian();
                         Vector3 radial, dir, base, half, tip, nrm;
                         radial.copy(up).multiplyScalar(std::cos(theta)).addScaledVector(side, std::sin(theta));
                         dir.copy(axis).multiplyScalar(std::cos(lean)).addScaledVector(radial, std::sin(lean)).normalize();
                         base.copy(p0).addScaledVector(axis, f * length).addScaledVector(radial, 0.25f * w0 * (end ? 1.f - 0.75f * f : 1.f));
                         const float reach = tp.leafSize * rng.nextFloat(0.75f, 1.2f) * (end ? 1.f - 0.35f * f : 1.f);
-                        const Vector3 roll{axis.x + rng.nextFloat(-0.6f, 0.6f), axis.y + rng.nextFloat(-0.6f, 0.6f), axis.z + rng.nextFloat(-0.6f, 0.6f)};
+                        // Which way its blade faces: a whorled conifer's out of the
+                        // spray, where it is seen from; edge on, it is not there.
+                        const Vector3& face = crowned ? axis : up;
+                        const Vector3 roll{face.x + rng.nextFloat(-0.6f, 0.6f), face.y + rng.nextFloat(-0.6f, 0.6f), face.z + rng.nextFloat(-0.6f, 0.6f)};
                         half.crossVectors(dir, roll);
                         if (half.lengthSq() < 1e-8f) continue;
-                        half.normalize().multiplyScalar(0.5f * tp.needleWidth);
+                        half.normalize().multiplyScalar(0.5f * tp.needleWidth / std::sqrt(seen));
                         tip.copy(base).addScaledVector(dir, reach);
                         nrm.crossVectors(half, dir).normalize();
                         if (nrm.dot(out) < 0.f) nrm.negate();
-                        nrm.addScaledVector(out, 0.45f).normalize();
+                        nrm.addScaledVector(out, crowned ? 0.45f : 0.30f).normalize();
                         Vector3 a = base, b = base;
                         a.sub(half);
                         b.add(half);
-                        const float v = rng.nextFloat(0.9f, 1.25f);
-                        vertex(a, nrm, col, 0.85f * v);
-                        vertex(b, nrm, col, 0.85f * v);
-                        vertex(tip, nrm, col, 1.15f * v);
+                        // A comb of needles is told apart by their shades: dark
+                        // where they leave the shoot, light at the tip.
+                        const float v = crowned ? rng.nextFloat(0.9f, 1.25f) : rng.nextFloat(0.65f, 1.35f);
+                        const float foot = crowned ? 0.85f : 0.45f, point = crowned ? 1.15f : 1.25f;
+                        vertex(a, nrm, col, foot * v);
+                        vertex(b, nrm, col, foot * v);
+                        vertex(tip, nrm, col, point * v);
                         const bool flip = wind(a, b, tip, nrm);
                         indices.push_back(baseVert);
                         indices.push_back(baseVert + (flip ? 2u : 1u));
@@ -1417,11 +1544,20 @@ namespace threepp::vegetation {
                     const bool end = endsAxis(node);
                     const Vector3 col = tint(ni, p0, end);
 
-                    const float w0 = tp.needleCore * node.leafScale, w1 = end ? 0.25f * w0 : w0;
+                    // The dense middle: slight in the shell of a whorled crown,
+                    // where needles are to be seen and not a prong, and wide
+                    // inside it, where it closes the crown for few triangles. A
+                    // limb has its wood there.
+                    const float fill = crowned ? 1.f : (node.order < 2 ? 0.45f : 1.f + 1.65f * inside(p0));
+                    const float w0 = tp.needleCore * node.leafScale * fill, w1 = end ? 0.25f * w0 : w0;
                     Vector3 core = col;
-                    core.multiplyScalar(0.55f);
+                    core.multiplyScalar(crowned ? 0.55f : 0.21f);
+                    if (!crowned) {// a shoot's own brown bark shows between its needles
+                        const Vector3 shade = shadeFor(p0, 1.f, 1.f);
+                        core.add(Vector3{0.0084f * shade.x, 0.0059f * shade.y, 0.0031f * shade.z});
+                    }
                     strip(p0, p1, side, w0, w1, facing(up, out), core);
-                    if (node.order < 4) strip(p0, p1, up, w0, w1, facing(side, out), core);
+                    if (node.order < (crowned ? 4 : 3)) strip(p0, p1, up, w0, w1, facing(side, out), core);
                     needlesAlong(p0, axis, length, side, up, out, w0, end, col);
 
                     for (int k = 0; k < brushesPerNode; ++k) {
@@ -1438,7 +1574,122 @@ namespace threepp::vegetation {
                 }
             }
 
-            for (size_t ni = 0; tp.leafStyle != LeafStyle::Needle && ni < nodes_.size(); ++ni) {
+            // ── Leaves as geometry (LeafStyle::Leaf) ──────────────────────
+            // Up to leavesPerCluster on a short shoot, the short shoots a golden angle
+            // apart along the thin wood. Every draw is a hash of the leaf's own
+            // place, so a thinner mesh keeps leaves of the full one, where they
+            // were, each grown to cover for those left out.
+            if (tp.leafStyle == LeafStyle::Leaf) {
+                auto toLinear = [](float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); };
+                const Vector3 albedo{toLinear(tp.leafColor[0]), toLinear(tp.leafColor[1]), toLinear(tp.leafColor[2])};
+                const int most = std::max(1, tp.leavesPerCluster);
+                const float droop = std::clamp(tp.leafDroop, 0.f, 1.f);
+                const float own = std::min(1.f, 0.15f + 1.3f * std::sqrt(share));// how much of a leaf's own look a piece keeps
+                auto vertex = [&](const Vector3& p, const Vector3& n, const Vector3& c, float gain) {
+                    positions.insert(positions.end(), {p.x, p.y, p.z});
+                    normals.insert(normals.end(), {n.x, n.y, n.z});
+                    colors.insert(colors.end(), {c.x * gain, c.y * gain, c.z * gain});
+                    return baseVert++;
+                };
+                for (size_t ni = 1; ni < nodes_.size(); ++ni) {
+                    const auto& node = nodes_[ni];
+                    if (!bearsFoliage(node, tp)) continue;
+                    const int id = static_cast<int>(ni);
+                    const Vector3& from = nodes_[static_cast<size_t>(node.parent)].position;
+                    Vector3 along, u1, u2;
+                    along.subVectors(node.position, from);
+                    const float length = along.length();
+                    if (length < 1e-5f) continue;
+                    along.divideScalar(length);
+                    buildFrame(along, u1, u2);
+                    const float spurs = length / std::max(tp.leafSpacing, 1e-3f) * tp.leafDensity;
+                    const int count = static_cast<int>(spurs + hashf(id, 0, 11));
+                    const Vector3 shade = shadeFor(node.position, 1.f, 1.f);
+                    // A shoot's leaves are of an age, so they share a tone.
+                    const float tone = hashf(id, 1, 11) - 0.5f, light = 0.88f + 0.24f * hashf(id, 2, 11);
+                    for (int k = 0; k < count; ++k) {
+                        const float f = (static_cast<float>(k) + hashf(id, k, 12)) / static_cast<float>(count);
+                        const float turn = 2.4f * static_cast<float>(k) + 6.2831853f * hashf(id, 3, 11);
+                        const int leaves = node.terminal && k == count - 1 ? most : 1 + static_cast<int>(hashf(id, k, 13) * static_cast<float>(most));
+                        for (int l = 0; l < std::min(leaves, most); ++l) {
+                            const int leaf = std::max(8, most) * k + l;
+                            auto h = [&](int salt) { return hashf(id, leaf, 20 + salt); };
+                            if (share < 1.f && h(0) > share) continue;
+                            const float a = turn + 2.1f * static_cast<float>(l) + 1.1f * (h(1) - 0.5f);
+                            Vector3 radial;
+                            radial.copy(u1).multiplyScalar(std::cos(a)).addScaledVector(u2, std::sin(a)).addScaledVector(along, 0.35f);
+                            const float size = tp.leafSize * (0.62f + 0.55f * h(2)) * grow;
+                            // The stalk stands out from the wood, the blade hangs off its end.
+                            Vector3 root, base, axis;
+                            root.copy(from).lerp(node.position, f);
+                            axis.copy(radial);
+                            axis.y += 0.25f - 0.75f * droop;
+                            axis.normalize();
+                            base.copy(root).addScaledVector(axis, tp.leafSize * (0.30f + 0.35f * h(3) + 0.8f * tp.leafSpread * h(4)));
+                            axis.x += 0.5f * (h(5) - 0.5f);
+                            axis.z += 0.5f * (h(6) - 0.5f);
+                            axis.y += 0.2f - 1.7f * droop * (0.35f + 0.9f * h(7));
+                            axis.normalize();
+                            // The blade's face, turned to the light and out of the crown.
+                            Vector3 face{h(8) - 0.5f, 0.55f, h(9) - 0.5f}, across;
+                            face.addScaledVector(radial, 0.7f);
+                            across.crossVectors(axis, face);
+                            if (across.lengthSq() < 1e-6f) across.crossVectors(axis, u1);
+                            across.normalize();
+                            face.crossVectors(across, axis).normalize();
+                            // A piece that stands for many leaves is lit as they
+                            // are together: by the side of the crown it is on, and
+                            // with less of a leaf's own chance in its tone.
+                            const Vector3 blade = face;
+                            if (own < 1.f) {
+                                const Vector3 out = field.wayOut(node.position);
+                                face.multiplyScalar(own).addScaledVector(out, (1.f - own) * (face.dot(out) < 0.f ? -1.f : 1.f)).normalize();
+                            }
+                            // Folded a little on the midrib, the tip bent back.
+                            const float half = 0.42f * size, lift = 0.30f * half, fall = 0.10f * size;
+                            auto at = [&](float along01, float side, float up) {
+                                Vector3 p = base;
+                                return p.addScaledVector(axis, along01 * size).addScaledVector(across, side * half).addScaledVector(blade, up);
+                            };
+                            Vector3 col;
+                            const float old = h(10) > 0.985f ? 1.f : 0.f, young = own * (tone + 0.5f * (h(11) - 0.5f));
+                            const float gain = 1.f + own * (light * (0.84f + 0.32f * h(12)) - 1.f);
+                            col.set(shade.x * albedo.x * (1.f + 0.34f * young + 1.6f * old),
+                                    shade.y * albedo.y * (1.f + 0.12f * young + 0.35f * old),
+                                    shade.z * albedo.z * (1.f - 0.10f * young));
+                            Vector3 left, right;
+                            left.copy(face).addScaledVector(across, 0.30f).normalize();// of the half on the -across side
+                            right.copy(face).addScaledVector(across, -0.30f).normalize();
+                            if (share < 1.f) {
+                                // From a few metres off: a kite of two triangles.
+                                const auto b = vertex(at(0.f, 0.f, 0.f), face, col, gain), t = vertex(at(1.f, 0.f, -fall), face, col, gain),
+                                           p = vertex(at(0.36f, 1.f, lift), right, col, gain), q = vertex(at(0.36f, -1.f, lift), left, col, gain);
+                                indices.insert(indices.end(), {b, p, t, b, t, q});
+                                continue;
+                            }
+                            // The outline of a birch leaf: broad and nearly straight
+                            // across at the stalk, widest low down, a long point.
+                            for (const float s : {1.f, -1.f}) {
+                                const Vector3& n = s > 0.f ? right : left;
+                                const auto b = vertex(at(0.f, 0.f, 0.f), n, col, gain * 0.90f), t = vertex(at(1.f, 0.f, -fall), n, col, gain),
+                                           p = vertex(at(0.09f, 0.55f * s, 0.6f * lift), n, col, gain), q = vertex(at(0.34f, s, lift), n, col, gain * 1.06f),
+                                           r = vertex(at(0.64f, 0.60f * s, 0.5f * lift), n, col, gain);
+                                if (s > 0.f) indices.insert(indices.end(), {b, p, q, b, q, r, b, r, t});
+                                else indices.insert(indices.end(), {b, q, p, b, r, q, b, t, r});
+                            }
+                            // Its stalk.
+                            const Vector3 stalk{albedo.x * 1.6f, albedo.y * 1.1f, albedo.z};
+                            Vector3 thick;
+                            thick.copy(across).multiplyScalar(0.0011f);
+                            const auto b = vertex(base, face, stalk, gain), r0 = vertex(Vector3().addVectors(root, thick), face, stalk, gain),
+                                       r1 = vertex(Vector3().subVectors(root, thick), face, stalk, gain);
+                            indices.insert(indices.end(), {b, r0, r1});
+                        }
+                    }
+                }
+            }
+
+            for (size_t ni = 0; tp.leafStyle != LeafStyle::Needle && tp.leafStyle != LeafStyle::Leaf && ni < nodes_.size(); ++ni) {
                 const auto& node = nodes_[ni];
                 if (!bearsFoliage(node, tp)) continue;
 
@@ -1551,7 +1802,7 @@ namespace threepp::vegetation {
                 // stalk of its own, turned its own way. A blade is a kite of
                 // two triangles folded on the midrib: base, tip, and the widest
                 // point of either side.
-                if (tp.leafStyle == LeafStyle::Blade || tp.leafStyle == LeafStyle::Tuft) {
+                if (tp.leafStyle == LeafStyle::Blade) {
                     const Vector3& from = node.parent >= 0 ? nodes_[static_cast<size_t>(node.parent)].position : node.position;
                     Vector3 along, u1, u2;
                     along.subVectors(node.position, from);
@@ -1559,8 +1810,7 @@ namespace threepp::vegetation {
                     along.normalize();
                     buildFrame(along, u1, u2);
                     const float droop = std::clamp(tp.leafDroop, 0.f, 1.f);
-                    const bool tuft = tp.leafStyle == LeafStyle::Tuft;
-                    const bool lobed = tuft || tp.leafShape == LeafShape::Lobed;// outline in the map
+                    const bool lobed = tp.leafShape == LeafShape::Lobed;// outline in the map
                     const float ratio = lobed ? 0.5f
                                               : tp.leafShape == LeafShape::Serrate ? 0.40f
                                               : tp.leafShape == LeafShape::Lanceolate ? 0.10f : 0.32f;
@@ -1569,11 +1819,11 @@ namespace threepp::vegetation {
                     Vector3 col = tintFor(node.position);
                     for (int k = 0; k < leaves; ++k) {
                         const bool skip = dropped(ni, k);
-                        if (tuft || k % 3 == 0) {// the next short shoot
-                            at = std::clamp((static_cast<float>(k) + (tuft ? 1.f : 3.f) * unit(rng)) / static_cast<float>(leaves), 0.f, 1.f);
+                        if (k % 3 == 0) {// the next short shoot
+                            at = std::clamp((static_cast<float>(k) + 3.f * unit(rng)) / static_cast<float>(leaves), 0.f, 1.f);
                             turn += 2.4f + 0.8f * (unit(rng) - 0.5f);
                         }
-                        const float a = turn + (tuft ? 0.f : 2.1f * static_cast<float>(k % 3)) + 0.9f * (unit(rng) - 0.5f);
+                        const float a = turn + 2.1f * static_cast<float>(k % 3) + 0.9f * (unit(rng) - 0.5f);
                         Vector3 radial;
                         radial.copy(u1).multiplyScalar(std::cos(a)).addScaledVector(u2, std::sin(a));
                         const float length = tp.leafSize * (0.65f + 0.6f * unit(rng)) * grow;
@@ -1849,7 +2099,7 @@ namespace threepp::vegetation {
                 if (tp.branchingMode == BranchingMode::Colonise && !n.terminal &&
                     (n.trunk || n.tipDistance > tp.segmentLength * 3.6f)) return false;
             } else {
-                const float reach = tp.segmentLength * (tp.leafStyle == LeafStyle::Blade || tp.leafStyle == LeafStyle::Tuft ? 5.f : 3.2f);
+                const float reach = tp.leafStyle == LeafStyle::Leaf ? tp.needledLength : tp.segmentLength * (tp.leafStyle == LeafStyle::Blade ? 5.f : 3.2f);
                 if (!n.terminal && !n.hanging && (n.tipDistance > reach || n.radius > tp.trunkRadius * 0.4f)) return false;
             }
             if (tp.leafClumping <= 0.f) return true;
@@ -2584,6 +2834,58 @@ namespace threepp::vegetation {
             }
         }
 
+        // ── Side shoots ──────────────────────────────────────────────────
+        // (TreeParams::sideShoots.) Two stretches each, one side and then the
+        // other. Off a whip they hang with it; off a limb they first stand up
+        // and out, longer the farther in, so the limb is clothed from above as
+        // well and does not lie bare on top of its own leaves.
+        void growSideShoots(const TreeParams& tp, math::Rng& rng) {
+            if (tp.sideShoots <= 0.f || tp.sideShootLength <= 0.f) return;
+            measureTips();
+            const size_t grown = nodes_.size();
+            float turn = 0.f, due = 0.f;
+            for (size_t ni = 1; ni < grown; ++ni) {
+                const auto& n = nodes_[ni];
+                if (n.dead || (n.trunk && n.position.y < tp.trunkHeight + 0.45f * tp.crownHeight)) continue;
+                const Vector3 from = nodes_[static_cast<size_t>(n.parent)].position, to = n.position;
+                Vector3 along, u, v;
+                along.subVectors(to, from);
+                const float length = along.length();
+                if (length < 1e-4f) continue;
+                along.divideScalar(length);
+                buildFrame(along, u, v);
+                const bool hanging = n.hanging;
+                const int depth = n.depth;
+                // 0 where the leafy ends begin, 1 a couple of metres further in.
+                const float inner = hanging ? 0.f : std::clamp((n.tipDistance - tp.pendantLength - tp.needledLength) / 2.f, 0.f, 1.f);
+                for (due += length * tp.sideShoots * (1.f - 0.35f * inner); due >= 1.f; due -= 1.f) {
+                    turn += 2.4f + 0.7f * rng.nextFloat(-1.f, 1.f);
+                    const float reach = tp.sideShootLength * rng.nextFloat(0.35f, 1.f) * (1.f + 1.2f * inner);
+                    Vector3 dir;
+                    dir.copy(along).multiplyScalar(0.75f).addScaledVector(u, std::cos(turn)).addScaledVector(v, std::sin(turn));
+                    if (!hanging) dir.y += 0.9f;
+                    dir.normalize();
+                    Vector3 at = to;
+                    int prev = static_cast<int>(ni);
+                    for (int s = 0; s < 2; ++s) {
+                        dir.y -= (hanging ? 0.55f : s == 0 ? 0.f : 1.1f) * rng.nextFloat(0.6f, 1.3f);
+                        dir.normalize();
+                        at.addScaledVector(dir, 0.5f * reach);
+                        if (at.y < std::min(0.4f, 0.4f * tp.trunkHeight)) break;
+                        detail::TreeNode shoot;
+                        shoot.position = at;
+                        shoot.parent = prev;
+                        shoot.depth = depth + 1 + s;
+                        shoot.hanging = true;
+                        const int idx = static_cast<int>(nodes_.size());
+                        nodes_[static_cast<size_t>(prev)].children.push_back(idx);
+                        nodes_.push_back(shoot);
+                        prev = idx;
+                    }
+                }
+            }
+        }
+
         // ── Attraction points in rounded clouds ──────────────────────────
         //
         // The cloud centres are drawn from the crown envelope, keep apart from
@@ -2746,6 +3048,327 @@ namespace threepp::vegetation {
             }
         }
 
+        // â”€â”€ The foot of the trunk â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        //
+        // Below its flare a rooted trunk is one more surface, from the rim of the
+        // trunk's lowest ring down into the ground, drawn out into a ridge over
+        // every root. Each root then leaves the nose of its ridge as a strip of
+        // its own, along the ridge's crest, so the two run on in one line. A root
+        // has no underside: its flanks go down into the soil, deep enough that
+        // it does not hang in the air on the low side of a slope.
+        template<class Bole>
+        void appendFoot(const TreeParams& tp, const TreeDetail& level, const Bole& bole, float top,
+                        const std::vector<Vector3>& rim, unsigned int rimBase, float tiles, const Vector3& bark,
+                        std::vector<float>& positions, std::vector<float>& normals, std::vector<float>& uvs,
+                        std::vector<float>& colors, std::vector<unsigned int>& indices) const {
+            constexpr float kTau = 6.28318530718f;
+            const float R0 = tp.trunkRadius;
+            auto h = [&](int a, int b) { return hashf(static_cast<int>(seed_ % 100003u) * 7 + a, b, 97); };
+            auto wrap = [](float a) { return std::remainder(a, 6.28318530718f); };
+
+            struct Ridge {
+                float azimuth, strength, height, reach, girth;
+            };
+            std::vector<Ridge> ridges;
+            const int count = std::max(2, tp.surfaceRoots + static_cast<int>(std::floor(3.f * h(0, 1))) - 1);
+            for (int k = 0; k < count; ++k) {
+                const float s = 0.62f + 0.63f * h(k, 2);
+                ridges.push_back({(static_cast<float>(k) + 0.46f * (h(k, 3) - 0.5f)) / static_cast<float>(count) * kTau + bumpPhase_,
+                                  s, R0 * (0.55f + 0.40f * h(k, 4)) * s, R0 * (0.75f + 0.85f * s) * (0.35f + tp.rootFlareAsym) * tp.rootGirth / 0.30f,
+                                  R0 * tp.rootGirth * s});
+            }
+            // How far a ridge's crest stands out from the trunk at a height.
+            auto out = [&](const Ridge& r, float y) {
+                const float end = std::exp(-top / r.height);
+                return r.reach * std::max(0.f, std::exp(-std::max(y, 0.7f * r.girth) / r.height) - end) / (1.f - end);
+            };
+            const Vector3 rimMiddle = pathAt(bole, top).position;
+            const float rimRadius = pathAt(bole, top).radius;
+
+            // â”€â”€ The trunk's own part â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+            const bool far = level.roundness < 0.5f;
+            const int R = static_cast<int>(rim.size());
+            const int K = std::max(1, static_cast<int>(std::round((far ? 46.f : 110.f) * level.roundness / static_cast<float>(R))));
+            const int M = R * K;
+            std::vector<float> heights;
+            for (const float f : {1.f, 0.74f, 0.55f, 0.40f, 0.29f, 0.20f, 0.13f, 0.075f, 0.03f, 0.f}) {
+                if (far && f != 1.f && f != 0.40f && f != 0.13f) continue;
+                heights.push_back(f * top);
+            }
+            heights.push_back(-0.9f * R0);
+            const int rows = static_cast<int>(heights.size());
+            auto surface = [&](float x, float y) {// x: the way round, in sides of the rim
+                x = x - std::floor(x / static_cast<float>(R)) * static_cast<float>(R);
+                const int j = std::min(static_cast<int>(x), R - 1);
+                Vector3 o;
+                o.copy(rim[static_cast<size_t>(j)]).lerp(rim[static_cast<size_t>((j + 1) % R)], x - static_cast<float>(j)).sub(rimMiddle);
+                const auto ring = pathAt(bole, y);
+                const float azimuth = std::atan2(o.z, o.x);
+                const float swell = 0.20f * (std::exp(-std::max(y, 0.f) / (0.9f * R0)) - std::exp(-top / (0.9f * R0)));
+                o.multiplyScalar(ring.radius / std::max(rimRadius, 1e-4f) * (1.f + swell));
+                const float r = std::max(std::hypot(o.x, o.z), 1e-4f);
+                float sum = 0.f;
+                for (const auto& ridge : ridges) {
+                    const float e = out(ridge, y);
+                    const float half = ridge.girth * (0.88f + 1.1f * std::clamp(y / (2.f * ridge.height), 0.f, 1.f));
+                    const float d = wrap(azimuth - ridge.azimuth) * (r + 0.55f * e) / half;
+                    const float g = e * std::exp(-0.75f * d * d);
+                    sum += g * g * g;
+                }
+                const float more = 1.f + std::cbrt(sum) / r;
+                return Vector3{ring.position.x + o.x * more, ring.position.y + o.y, ring.position.z + o.z * more};
+            };
+            auto soiled = [&](Vector3 c, const Vector3& p) {
+                // Damp and earth at the ground, with a ragged edge.
+                const float n = noise3(p.x * 5.f, p.y * 5.f + 7.f, p.z * 5.f);
+                const float s = std::clamp(1.f - (p.y / (0.45f * R0) + 0.5f * n), 0.f, 1.f);
+                return Vector3{c.x * (1.f - 0.30f * s), c.y * (1.f - 0.34f * s), c.z * (1.f - 0.42f * s)};
+            };
+            auto barkAt = [&](const Vector3& p) {
+                float foot = 0.f;
+                if (tp.footHeight > 0.f) {
+                    const float f = 5.f / std::sqrt(std::max(tp.footHeight, 0.2f));
+                    const float patch = 0.7f * noise3(p.x * 1.2f * f, p.y * 0.8f * f, p.z * 1.2f * f) +
+                                        0.3f * noise3(p.x * 2.8f * f, p.y * 2.f * f, p.z * 2.8f * f);
+                    foot = std::clamp((patch + 0.42f - 0.80f * p.y / tp.footHeight) / 0.07f, 0.f, 1.f);
+                }
+                return soiled({bark.x * (1.f + (tp.footBark[0] - 1.f) * foot), bark.y * (1.f + (tp.footBark[1] - 1.f) * foot),
+                               bark.z * (1.f + (tp.footBark[2] - 1.f) * foot)}, p);
+            };
+            auto put = [&](const Vector3& p, const Vector3& n, float u, float v, const Vector3& c) {
+                positions.insert(positions.end(), {p.x, p.y, p.z});
+                normals.insert(normals.end(), {n.x, n.y, n.z});
+                uvs.insert(uvs.end(), {u, v});
+                colors.insert(colors.end(), {c.x, c.y, c.z});
+            };
+            const auto foot = static_cast<unsigned int>(positions.size() / 3);
+            std::vector<float> down(static_cast<size_t>(M) + 1, 0.f);
+            float rimRound = 1.f;
+            for (int i = 0; i < rows; ++i) {
+                const float y = heights[static_cast<size_t>(i)];
+                float round = 0.f, mean = 0.f;
+                for (int c = 0; c < M; ++c) {
+                    const float x = static_cast<float>(c) / static_cast<float>(K);
+                    round += surface(x, y).distanceTo(surface(x + 1.f / static_cast<float>(K), y));
+                }
+                if (i == 0) rimRound = round;
+                // The same tiles go round a longer way down here, so the bark
+                // grows coarser along the ridges as it does across them.
+                const float coarser = std::pow(rimRound / round, 0.6f);
+                for (int c = 0; c <= M && i > 0; ++c) {
+                    const float x = static_cast<float>(c) / static_cast<float>(K);
+                    down[static_cast<size_t>(c)] += coarser * surface(x, y).distanceTo(surface(x, heights[static_cast<size_t>(i - 1)]));
+                    mean += down[static_cast<size_t>(c)] / static_cast<float>(M + 1);
+                }
+                // Round the trunk by angle at the rim, by length further down: the
+                // flanks of a ridge are long and would smear it.
+                float gone = 0.f;
+                const float even = std::clamp(1.3f * (1.f - y / top), 0.f, 1.f);
+                for (int c = 0; c <= M; ++c) {
+                    const float x = static_cast<float>(c) / static_cast<float>(K);
+                    const Vector3 p = surface(x, y);
+                    if (c) gone += p.distanceTo(surface(x - 1.f / static_cast<float>(K), y));
+                    const float share = x / static_cast<float>(R) * (1.f - even) + gone / round * even;
+                    Vector3 n;
+                    if (i == 0) {
+                        // The rim is the trunk's: its own normals, so no line shows.
+                        const int j = static_cast<int>(x) % R;
+                        const float f = x - std::floor(x);
+                        for (int q = 0; q < 3; ++q) {
+                            const size_t a = (rimBase + static_cast<unsigned int>(j)) * 3u + static_cast<unsigned int>(q);
+                            n[q] = normals[a] * (1.f - f) + normals[a + 3] * f;
+                        }
+                    } else {
+                        Vector3 around, along;
+                        around.subVectors(surface(x + 0.12f, y), surface(x - 0.12f, y));
+                        along.subVectors(surface(x, y + 0.02f * R0), surface(x, y - 0.02f * R0));
+                        n.crossVectors(along, around);
+                        const Vector3 outward{p.x - rimMiddle.x, 0.f, p.z - rimMiddle.z};
+                        if (n.dot(outward) < 0.f) n.multiplyScalar(-1.f);
+                    }
+                    n.normalize();
+                    put(p, n, share * tiles / kBarkRepeatU, -(mean + 0.55f * (down[static_cast<size_t>(c)] - mean)) / (kBarkTileHeight * kBarkRepeatV), barkAt(p));
+                }
+            }
+            for (int i = 0; i + 1 < rows; ++i) {
+                for (int c = 0; c < M; ++c) {
+                    const unsigned int a = foot + static_cast<unsigned int>(i * (M + 1) + c), b = a + 1;
+                    const unsigned int d = a + static_cast<unsigned int>(M) + 1, e = d + 1;
+                    indices.insert(indices.end(), {a, d, b, b, d, e});
+                }
+            }
+            if (level.roundness < 0.3f) return;// from here the ridges are the roots
+
+            // â”€â”€ The roots â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+            struct Station {
+                Vector3 position;// the middle of the root
+                float radius;
+            };
+            const int sides = level.roundness > 0.8f ? 11 : far ? 3 : 7;
+            const float stride = R0 * (far ? 1.1f : 0.16f / level.roundness);
+            struct Run {
+                std::vector<Station> stations;
+                Vector3 from;
+                float heading, veer, radius, length, lift;// veer: how far it turns from its first heading
+                int id, depth;
+            };
+            std::vector<Run> runs;
+            for (int k = 0; k < count; ++k) {
+                const Ridge& r = ridges[static_cast<size_t>(k)];
+                Run run;
+                run.id = k;
+                run.depth = 0;
+                run.radius = r.girth;
+                run.veer = 0.f;
+                run.heading = r.azimuth;
+                const Vector3 dir{std::cos(r.azimuth), 0.f, std::sin(r.azimuth)};
+                // Down the crest: under it at first, then out of it as a narrow
+                // spine that widens, so no edge runs across the ridge.
+                for (const float f : {1.f, 0.7f, 0.45f, 0.2f, 0.f}) {
+                    if (far && f != 0.2f) continue;
+                    const float y = 0.7f * r.girth + f * 1.5f * r.height;
+                    const auto ring = pathAt(bole, y);
+                    const float slope = r.reach / r.height * std::exp(-y / r.height);// outward for each metre down
+                    float crest = 0.f, off = 10.f;// how far out the ridge's surface is here
+                    for (int c = 0; c < M; ++c) {
+                        const Vector3 s = surface(static_cast<float>(c) / static_cast<float>(K), y);
+                        const float d = std::abs(wrap(std::atan2(s.z - ring.position.z, s.x - ring.position.x) - r.azimuth));
+                        if (d < off) {
+                            off = d;
+                            crest = std::hypot(s.x - ring.position.x, s.z - ring.position.z);
+                        }
+                    }
+                    const float l = std::sqrt(1.f + slope * slope);
+                    const float radius = r.girth * (1.f - 0.45f * f);
+                    const float under = radius - r.girth * (0.07f - 0.14f * f);
+                    Vector3 p = ring.position;
+                    p.addScaledVector(dir, crest - under / l);
+                    p.y -= under * slope / l;
+                    run.stations.push_back({p, radius});
+                }
+                run.from = run.stations.back().position;
+                run.length = std::max(R0 * (tp.rootReach * (0.65f + 0.55f * r.strength) * (0.85f + 0.3f * h(k, 5))) - std::hypot(run.from.x, run.from.z), R0);
+                run.lift = run.from.y;
+                runs.push_back(run);
+            }
+            for (size_t q = 0; q < runs.size(); ++q) {
+                Run run = runs[q];
+                const int id = run.id;
+                Vector3 p = run.from;
+                float heading = run.heading;
+                const int steps = std::max(far ? 2 : 5, static_cast<int>(std::ceil(run.length / (run.depth ? 0.75f * stride : stride))));
+                const float ds = run.length / static_cast<float>(steps);
+                const int forkAt = !far && run.depth < (level.roundness > 0.8f ? 2 : 1) && h(id, 11) < (run.depth == 0 ? 0.9f : 0.45f)
+                                           ? static_cast<int>(static_cast<float>(steps) * (0.18f + 0.35f * h(id, 12))) + 1 : -1;
+                const float turn = h(id, 13) < 0.5f ? -1.f : 1.f;
+                for (int i = 1; i <= steps; ++i) {
+                    const float t = static_cast<float>(i) / static_cast<float>(steps), s = t * run.length / R0;
+                    // Straight on from where it leaves, then winding.
+                    const float free = 1.f - std::exp(-0.5f * s);
+                    const float bend = 1.0f * noise3(static_cast<float>(id) * 13.7f + 0.7f * s, h(id, 14) * 50.f, 3.f) +
+                                       0.55f * noise3(static_cast<float>(id) * 7.9f + 2.1f * s, h(id, 14) * 50.f, 8.f);
+                    const float way = heading + free * (bend + run.veer);
+                    p.addScaledVector({std::cos(way), 0.f, std::sin(way)}, ds);
+                    const float radius = run.radius * (0.12f + 0.88f * std::pow(1.f - t, 0.75f));
+                    // Settles from the crest onto the ground, runs half sunk, dives
+                    // and comes up again, and is under by its end.
+                    const float settle = std::exp(-2.6f * s);
+                    const float wave = noise3(static_cast<float>(id) * 5.3f + 1.5f * s, 9.f, h(id, 15) * 50.f);
+                    const float ground = radius * (-0.20f - 1.1f * t * t * t * t) + (run.depth ? 0.12f : 0.42f) * run.radius * wave * std::min(1.f, 1.5f * t) * (1.f - t * t);
+                    p.y = run.lift * settle + ground * (1.f - settle);
+                    run.stations.push_back({p, radius * (1.f + 0.16f * noise3(s * 2.6f, static_cast<float>(id) * 3.1f, 21.f))});
+                    if (i == forkAt) {
+                        Run fork;
+                        fork.id = 40 + static_cast<int>(runs.size());
+                        fork.depth = run.depth + 1;
+                        fork.radius = radius * (0.60f + 0.2f * h(id, 16));
+                        fork.from = p;
+                        fork.from.y = p.y - 0.15f * radius;
+                        fork.lift = fork.from.y;
+                        fork.heading = way + turn * 0.30f;
+                        fork.veer = turn * (0.35f + 0.5f * h(id, 17));
+                        fork.length = (run.length * (1.f - t)) * (0.75f + 0.35f * h(id, 18));
+                        fork.stations.push_back({fork.from, fork.radius * 0.9f});
+                        heading -= turn * 0.22f;
+                        runs.push_back(fork);
+                    }
+                }
+                // The end bends down and goes deep, so on the low side of a slope a
+                // root still ends in the ground.
+                {
+                    const float last = run.stations.back().radius;
+                    for (const float f : {0.35f, 1.f, 2.f}) {
+                        if (far && f != 1.f) continue;
+                        p.addScaledVector({std::cos(heading + run.veer), 0.f, std::sin(heading + run.veer)}, 0.16f * R0 * f);
+                        p.y -= 0.42f * R0 * f;
+                        run.stations.push_back({p, last * (1.f - 0.25f * f)});
+                    }
+                }
+
+                const auto& st = run.stations;
+                const int len = static_cast<int>(st.size());
+                std::vector<Vector3> skin(static_cast<size_t>(len * sides));
+                for (int i = 0; i < len; ++i) {
+                    Vector3 along;
+                    along.subVectors(st[static_cast<size_t>(std::min(i + 1, len - 1))].position, st[static_cast<size_t>(std::max(i - 1, 0))].position);
+                    along.normalize();
+                    Vector3 side{-along.z, 0.f, along.x};
+                    side.normalize();
+                    Vector3 up;
+                    up.crossVectors(side, along).normalize();
+                    if (up.y < 0.f) up.multiplyScalar(-1.f);
+                    const auto& c = st[static_cast<size_t>(i)];
+                    // Inside the ridge it has no flanks, or they show between two ridges.
+                    const float clear = run.depth > 0 || far ? 1.f : std::clamp(static_cast<float>(i - 3) / 3.f, 0.f, 1.f);
+                    const float keel = 0.12f * std::hypot(c.position.x, c.position.z) + c.radius;
+                    for (int j = 0; j < sides; ++j) {
+                        Vector3& v = skin[static_cast<size_t>(i * sides + j)];
+                        if (j == 0 || j == sides - 1) {
+                            v.copy(c.position).addScaledVector(side, (j == 0 ? -1.f : 1.f) * ((0.7f + 0.35f * clear) * c.radius + 0.5f * clear * keel));
+                            v.y -= keel;
+                            continue;
+                        }
+                        const float a = far ? 0.5f * kTau / 2.f : static_cast<float>(j - 1) / static_cast<float>(sides - 3) * 3.7f - 0.28f;
+                        const float bump = 1.f + clear * tp.barkBumpAmp * 1.3f * std::sin(3.f * a + 2.1f * static_cast<float>(id)) +
+                                           clear * 0.10f * noise3(static_cast<float>(j) * 1.7f, static_cast<float>(i) * 0.45f, static_cast<float>(id));
+                        v.copy(c.position).addScaledVector(side, -std::cos(a) * c.radius * bump).addScaledVector(up, std::sin(a) * c.radius * bump);
+                    }
+                }
+                const auto first = static_cast<unsigned int>(positions.size() / 3);
+                const float u0 = h(id, 31), v0 = h(id, 32);
+                float gone = 0.f;
+                for (int i = 0; i < len; ++i) {
+                    if (i) gone += st[static_cast<size_t>(i)].position.distanceTo(st[static_cast<size_t>(i - 1)].position);
+                    std::array<float, 16> across{};
+                    for (int j = 1; j < sides; ++j) {
+                        across[static_cast<size_t>(j)] = across[static_cast<size_t>(j - 1)] +
+                                                         skin[static_cast<size_t>(i * sides + j)].distanceTo(skin[static_cast<size_t>(i * sides + j - 1)]);
+                    }
+                    for (int j = 0; j < sides; ++j) {
+                        auto g = [&](int a, int b) -> const Vector3& {
+                            return skin[static_cast<size_t>(std::clamp(a, 0, len - 1) * sides + std::clamp(b, 0, sides - 1))];
+                        };
+                        Vector3 around, along, n, outward;
+                        around.subVectors(g(i, j + 1), g(i, j - 1));
+                        along.subVectors(g(i + 1, j), g(i - 1, j));
+                        n.crossVectors(along, around);
+                        outward.subVectors(g(i, j), st[static_cast<size_t>(i)].position);
+                        if (n.dot(outward) < 0.f) n.multiplyScalar(-1.f);
+                        n.normalize();
+                        put(g(i, j), n, u0 + (across[static_cast<size_t>(j)] - across[static_cast<size_t>(sides / 2)]) / (kBarkTileWidth * kBarkRepeatU),
+                            v0 + gone / (kBarkTileHeight * kBarkRepeatV), barkAt(g(i, j)));
+                    }
+                }
+                for (int i = 0; i + 1 < len; ++i) {
+                    for (int j = 0; j + 1 < sides; ++j) {
+                        const unsigned int a = first + static_cast<unsigned int>(i * sides + j), b = a + 1;
+                        const unsigned int c = a + static_cast<unsigned int>(sides), d = c + 1;
+                        indices.insert(indices.end(), {a, b, c, b, d, c});
+                    }
+                }
+            }
+        }
+
         // A point of a branch path at a height, for the trunk's root flare.
         // Below the first point the path goes straight down.
         template<class Path>
@@ -2861,6 +3484,7 @@ namespace threepp::vegetation {
                 p.barkBumpAmp = 0.07f; p.barkBumpLobes = 5;
                 p.barkBumpAmp2 = 0.03f; p.barkBumpLobes2 = 7;
                 p.rootFlareAsym = 0.65f; p.trunkTwist = 0.25f;
+                p.surfaceRoots = 7;
                 p.twigShade = 0.65f;
                 p.barkStyle = BarkStyle::Furrowed;
                 p.limbSag = 0.035f;
@@ -2894,14 +3518,19 @@ namespace threepp::vegetation {
                 p.sideTwigDensity = 1.f;
                 p.bareInner = 0.10f;
                 p.leafStyle = LeafStyle::Needle;
-                p.leafSize = 0.030f;// a needle
+                // Needles fine enough to read as needles at arm's length and wide
+                // enough to be seen there, over a thin dark middle.
+                p.leafSize = 0.026f;
+                p.needleWidth = 0.0039f;
+                p.needleDensity = 228.f;
+                p.needleCore = 0.0068f;
                 p.leafDensity = 1.0f;
                 p.leafClumping = 0.0f;
                 p.barkColor = {0.40f, 0.32f, 0.27f};
-                // Dark and a little blue beside a pine. Matched in pine-forest's
-                // light to its scanned spruce.
-                p.leafColor = {0.203f, 0.276f, 0.160f};
-                p.foliageOcclusion = 0.55f;
+                p.barkReach = 0.8f;// the limbs are brown too, and only the bole is grey
+                // A fuller green than a pine's.
+                p.leafColor = {0.250f, 0.380f, 0.200f};
+                p.foliageOcclusion = 0.40f;
                 p.twigShade = 0.45f;// young wood is red-brown, not bole grey
                 // A conifer LEADER IS STRAIGHT. The default bend is written for
                 // broadleaves, where a wandering trunk is the point; scaled by
@@ -2918,68 +3547,69 @@ namespace threepp::vegetation {
                 p.barkStyle = BarkStyle::Plated;
                 break;
             }
-            case 2: {// Birch — a white stem forking up through an open crown, hanging shoots
+            case 2: {// Birch — a white stem and steep white limbs in an open crown, hanging shoots
                 p.trunkRadius = 0.125f;
                 // An open, uneven oval, fullest low down, on a clear stem of
                 // about a quarter of the height. The stem gives up its lead
                 // well below the top, and several limbs share the crown's head:
                 // one leader to the tip under a cone is a Christmas tree.
                 p.crownShape = CrownShape::Ovoid;
-                p.crownRadiusX = 2.7f;
-                p.crownRadiusZ = 2.7f;
-                p.trunkHeight = 2.3f;
-                p.crownHeight = 9.6f;
-                p.leaderFraction = 0.50f;
-                p.limbSpacing = 0.26f;
-                p.limbPitch = 0.75f;
+                p.crownRadiusX = 2.6f;
+                p.crownRadiusZ = 2.6f;
+                p.trunkHeight = 2.5f;
+                p.crownHeight = 9.4f;
+                p.leaderFraction = 0.62f;
+                p.limbSpacing = 0.28f;
+                p.limbPitch = 0.85f;
                 p.trunkBend = 0.9f;
-                // KILL DISTANCE IS THE TWIG-RESOLUTION KNOB, and it decides
-                // whether the canopy reads as leaves or as clumps: at 0.6 the
-                // crown grows about 45 tips and its foliage is a bag of balls;
-                // halving it grows roughly eight times as many.
-                p.attractorCount = 4600;
+                // Few points far apart: long limbs that fork upward with sky
+                // between them. Filled closely, the crown is a tangle of thin
+                // shoots, and a green ball once it has its leaves.
+                p.attractorCount = 1900;
                 p.influenceDistance = 2.2f;
-                p.killDistance = 0.22f;
-                p.segmentLength = 0.20f;
+                p.killDistance = 0.34f;
+                p.segmentLength = 0.22f;
                 p.maxIterations = 260;
-                p.randomness = 0.12f;
+                p.randomness = 0.11f;
                 p.tropism = 0.05f;
                 p.radiusExponent = 2.0f;
-                p.minBranchRadius = 0.0025f;
-                p.radialSegments = 6;
-                p.leafStyle = LeafStyle::Tuft;
-                p.leafShape = LeafShape::Serrate;// small toothed birch blade
-                // A card is one SPRIG, so its world size is the size of a twig
-                // end, not of a branch. Card AREA goes as the square, so a
-                // smaller one has to be paid for in count.
-                p.leafSize = 0.155f;
+                p.minBranchRadius = 0.0022f;
+                p.radialSegments = 7;
+                p.crownClumps = 46;
+                p.limbRise = 1.0f;
+                p.limbSag = 0.15f;
+                // Betula PENDULA: whips hanging off the ends of the limbs, and
+                // short shoots along them for the leaves to sit on.
+                p.pendantLength = 1.25f;
+                p.pendantDensity = 0.95f;
+                p.sideShoots = 7.0f;
+                p.sideShootLength = 0.30f;
+                p.needledLength = 0.7f;
+                p.leafStyle = LeafStyle::Leaf;
+                p.leafShape = LeafShape::Serrate;
+                p.leafSize = 0.055f;
                 p.leafDensity = 1.0f;
-                p.leavesPerCluster = 6;
-                p.leafSpread = 0.02f;
-                // Betula PENDULA: whip shoots hanging off ascending limbs, with
-                // the foliage draping from them rather than standing on them.
-                p.pendantLength = 0.85f;
-                p.pendantDensity = 0.75f;
-                p.leafDroop = 0.9f;
+                p.leavesPerCluster = 3;
+                p.leafSpacing = 0.056f;
+                p.leafSpread = 0.4f;
+                p.leafDroop = 0.8f;
+                p.leafClumping = 0.35f;
+                p.foliageOcclusion = 0.75f;
                 p.barkColor = {0.82f, 0.80f, 0.76f};
-                p.leafColor = {0.36f, 0.46f, 0.16f};
+                p.leafColor = {0.285f, 0.375f, 0.195f};
                 // Birch: nearly smooth papery bark, faint spiral.
                 p.barkBumpAmp = 0.025f; p.barkBumpLobes = 3;
                 p.barkBumpAmp2 = 0.015f; p.barkBumpLobes2 = 5;
                 p.rootFlareAsym = 0.25f; p.trunkTwist = 0.2f;
                 p.barkStyle = BarkStyle::Papery;// lenticels — the birch tell
-                // White bole, dark red-brown shoots. Without this the pendant
+                // White bole and limbs, dark red-brown shoots. Without this the
                 // whips hang through the canopy as bright white wires.
-                p.twigShade = 0.07f;
-                p.crownClumps = 60;
-                p.limbSag = 0.17f;
-                p.leafAtlasCells = 4;
-                p.foliageOcclusion = 0.40f;
+                p.twigShade = 0.13f;
+                p.barkReach = 0.15f;
                 // A stand's birches are not old ones: a short grey foot, not a
                 // black one that reaches head height on a large tree.
                 p.footHeight = 0.6f;
                 p.footBark = {0.22f, 0.20f, 0.19f};
-                p.limbRise = 1.0f;
                 break;
             }
             case 3: {// Weeping willow — arching limbs under a curtain of long shoots
@@ -3064,7 +3694,7 @@ namespace threepp::vegetation {
                 p.trunkBend = 0.5f;
                 p.trunkLean = 0.04f;
                 p.barkColor = {0.42f, 0.36f, 0.31f};
-                p.leafColor = {0.165f, 0.215f, 0.135f};
+                p.leafColor = {0.216f, 0.280f, 0.174f};// about six per cent of the green light
                 p.upperBark = {1.75f, 0.98f, 0.55f};
                 p.barkBumpAmp = 0.03f; p.barkBumpLobes = 4;
                 p.barkBumpAmp2 = 0.02f; p.barkBumpLobes2 = 5;
@@ -3087,17 +3717,15 @@ namespace threepp::vegetation {
     // The atlas has to show what the leaf style lays out: single leaves for
     // Blade, a needle spray for Frond, a leafy sprig for the card styles, with
     // the cells the cards were laid out for.
-    // (None for LeafStyle::Needle: its colour is in the vertices.)
+    // (None for LeafStyle::Needle and Leaf: their colour is in the vertices.)
     inline std::shared_ptr<DataTexture> makeFoliageTexture(const TreeParams& p, unsigned int size = 256) {
-        if (p.leafStyle == LeafStyle::Needle) return nullptr;
+        if (p.leafStyle == LeafStyle::Needle || p.leafStyle == LeafStyle::Leaf) return nullptr;
         switch (p.leafStyle) {
             case LeafStyle::Frond:
                 return p.sprayWidth < 0.6f ? makeNeedleBrushTexture(size, p.seed, p.leafColor, p.leafAtlasCells)
                                            : makeNeedleFrondTexture(size, p.seed, p.leafColor, p.leafAtlasCells);
             case LeafStyle::Blade:
                 return makeBladeTexture(std::max(32u, size / 2), p.seed, p.leafColor, p.leafShape, p.leafAtlasCells);
-            case LeafStyle::Tuft:
-                return makeTuftTexture(size, p.seed, p.leafColor, p.leafShape, p.leafAtlasCells);
             default:
                 return makeLeafClusterTexture(size, p.seed, p.leafColor, p.leafShape, 8, p.leafAtlasCells);
         }
@@ -3108,8 +3736,7 @@ namespace threepp::vegetation {
     // covers, which is what its far mips average to (see kLeafAlphaTest). Any
     // higher and a distant tree drops all its leaves at once.
     inline float foliageAlphaTest(const TreeParams& p) {
-        if (p.leafStyle == LeafStyle::Blob || p.leafStyle == LeafStyle::Needle) return 0.f;
-        if (p.leafStyle == LeafStyle::Tuft) return 0.20f;
+        if (p.leafStyle == LeafStyle::Blob || p.leafStyle == LeafStyle::Needle || p.leafStyle == LeafStyle::Leaf) return 0.f;
         if (p.leafStyle == LeafStyle::Frond && p.sprayWidth < 0.6f) return 0.20f;
         if (p.leafStyle == LeafStyle::Blade) return p.leafShape == LeafShape::Lobed ? 0.28f : 0.f;
         return kLeafAlphaTest;

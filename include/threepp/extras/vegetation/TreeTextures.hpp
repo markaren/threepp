@@ -654,65 +654,6 @@ namespace threepp::vegetation {
                 [&](unsigned int s, unsigned int sd) { return detail::makeBladeTile(s, sd, baseColor, shape); });
     }
 
-    // ── Leaf tufts ───────────────────────────────────────────────────────
-    //
-    // For LeafStyle::Tuft: one short shoot up the cell with its leaves
-    // alternating off it, each turned its own way. The leaves are small in the
-    // cell and stand apart; a handful fanned from one point melt, a few metres
-    // off, into the outline of a single lobed leaf.
-    namespace detail {
-    inline std::shared_ptr<DataTexture> makeTuftTile(unsigned int size, unsigned int seed,
-                                                     const std::array<float, 3>& baseColor, LeafShape shape) {
-        math::Rng rng(seed);
-        CutoutCanvas canvas(size);
-        const int leaves = 7 + static_cast<int>(rng.nextFloat() * 2.99f);
-        const float ratio = shape == LeafShape::Lanceolate ? 0.14f : shape == LeafShape::Serrate ? 0.42f : 0.36f;
-        const float bow = rng.nextFloat(-0.10f, 0.10f);
-        auto shootU = [&](float t) { return 0.5f + bow * std::sin(2.6f * t); };
-        for (int i = 0; i < 6; ++i) {
-            const float t0 = static_cast<float>(i) / 6.f, t1 = static_cast<float>(i + 1) / 6.f;
-            canvas.stroke(shootU(t0), 0.80f * t0, shootU(t1), 0.80f * t1, 0.0065f - 0.003f * t0, 0.0065f - 0.003f * t1, {0.23f, 0.17f, 0.10f});
-        }
-        for (int i = 0; i < leaves; ++i) {
-            const float t = (static_cast<float>(i) + rng.nextFloat(0.1f, 0.9f)) / static_cast<float>(leaves);
-            const float lean = (i == leaves - 1 ? 0.2f : (i & 1) ? 1.f : -1.f) * rng.nextFloat(0.45f, 1.25f);
-            const float dx = std::sin(lean), dy = std::cos(lean);
-            const float stalk = rng.nextFloat(0.05f, 0.10f), length = rng.nextFloat(0.26f, 0.35f);
-            const float turned = rng.nextFloat(0.45f, 1.f);// seen from the side, narrower
-            const float half = length * ratio * turned, tint = rng.nextFloat(0.70f, 1.22f), hue = rng.nextFloat(-0.4f, 0.4f);
-            const float fx = shootU(t), fy = 0.80f * t;
-            const float bx = fx + dx * stalk, by = std::min(fy + dy * stalk, 0.97f - dy * length);
-            canvas.stroke(fx, fy, bx, by, 0.005f, 0.004f, {baseColor[0] * 0.8f, baseColor[1] * 0.7f, baseColor[2] * 0.7f});
-            const float tx = bx + dx * length, ty = by + dy * length, pad = half + 0.02f;
-            canvas.paint(std::min(bx, tx) - pad, std::min(by, ty) - pad, std::max(bx, tx) + pad, std::max(by, ty) + pad,
-                         [&](float u, float v, std::array<float, 3>& c) {
-                const float along = (u - bx) * dx + (v - by) * dy, across = -(u - bx) * dy + (v - by) * dx;
-                const float s = along / length;
-                if (s < 0.f || s > 1.f) return 0.f;
-                const float hw = half * bladeProfile(shape, s), d = std::abs(across);
-                if (d > hw + canvas.margin()) return 0.f;
-                const float midrib = std::exp(-std::pow(across / 0.004f, 2.f));
-                const float shade = tint * (0.80f + 0.25f * s + (across > 0.f ? 0.07f : -0.07f));// two halves, two lights
-                c = {baseColor[0] * shade + 0.03f * hue + 0.05f * midrib, baseColor[1] * shade + 0.02f * hue + 0.05f * midrib,
-                     baseColor[2] * shade - 0.01f * hue + 0.02f * midrib};
-                return std::clamp((hw - d) / canvas.margin() + 0.5f, 0.f, 1.f);
-            });
-        }
-        return canvas.finish();
-    }
-    }// namespace detail
-
-    // `variants` is the atlas grid side and must match TreeParams::leafAtlasCells.
-    inline std::shared_ptr<DataTexture> makeTuftTexture(
-            unsigned int size = 256,
-            unsigned int seed = 1337,
-            const std::array<float, 3>& baseColor = {0.34f, 0.44f, 0.16f},
-            LeafShape shape = LeafShape::Serrate,
-            int variants = 4) {
-        return detail::tileVariants(size, seed, variants,
-                [&](unsigned int s, unsigned int sd) { return detail::makeTuftTile(s, sd, baseColor, shape); });
-    }
-
     // ── Needle spray alpha cutout (conifers) ─────────────────────────────
     //
     // One card is a BRANCHLET, as it is for the broadleaves: an axis up the

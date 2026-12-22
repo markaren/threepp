@@ -40,7 +40,7 @@ namespace threepp_py {
                 .value("Blob",      LeafStyle::Blob)
                 .value("Frond",     LeafStyle::Frond)
                 .value("Blade",     LeafStyle::Blade)
-                .value("Tuft",      LeafStyle::Tuft)
+                .value("Leaf",      LeafStyle::Leaf)
                 .value("Needle",    LeafStyle::Needle)
                 .export_values();
 
@@ -103,7 +103,11 @@ namespace threepp_py {
                 .def_readwrite("leaf_droop",         &TreeParams::leafDroop)
                 .def_readwrite("pendant_length",     &TreeParams::pendantLength)
                 .def_readwrite("pendant_density",    &TreeParams::pendantDensity)
+                .def_readwrite("side_shoots",        &TreeParams::sideShoots)
+                .def_readwrite("side_shoot_length",  &TreeParams::sideShootLength)
+                .def_readwrite("leaf_spacing",       &TreeParams::leafSpacing)
                 .def_readwrite("twig_shade",         &TreeParams::twigShade)
+                .def_readwrite("bark_reach",         &TreeParams::barkReach)
                 .def_readwrite("foliage_occlusion",  &TreeParams::foliageOcclusion)
                 .def_readwrite("branching_mode",         &TreeParams::branchingMode)
                 .def_readwrite("whorl_spacing",          &TreeParams::whorlSpacing)
@@ -132,6 +136,9 @@ namespace threepp_py {
                 .def_readwrite("bark_bump_amp2",         &TreeParams::barkBumpAmp2)
                 .def_readwrite("bark_bump_lobes2",       &TreeParams::barkBumpLobes2)
                 .def_readwrite("root_flare_asym",        &TreeParams::rootFlareAsym)
+                .def_readwrite("surface_roots",          &TreeParams::surfaceRoots)
+                .def_readwrite("root_reach",             &TreeParams::rootReach)
+                .def_readwrite("root_girth",             &TreeParams::rootGirth)
                 .def_readwrite("bark_style",             &TreeParams::barkStyle)
                 .def_property("bark_color",
                         [](const TreeParams& p) {
@@ -188,7 +195,7 @@ namespace threepp_py {
                      }, py::arg("params"), py::arg("foliage") = 1.f,
                      "The foliage. foliage is the share of it that is kept, the kept leaves growing to cover for "
                      "the rest. A spruce (LeafStyle.Needle) is several hundred thousand triangles at 1. Below 1 it has "
-                     "no needles: its twigs are strips (about a twentieth of the triangles), and at 0.25 or less plates. "
+                     "no needles: its twigs are strips (about a twentieth of the triangles), and at 0.25 or less a sliver each. "
                      "A forest draws 0.35 close by and 0.125 beyond some 50 m.")
                 // Convenience: build skeleton then return trunk geometry in one call.
                 .def("create_trunk_geometry", [](TreeGenerator& self, const TreeParams& tp) {
@@ -235,6 +242,17 @@ namespace threepp_py {
               "foliage, foliage_material, distance (metres from which to draw it) and triangles. "
               "skin_folder and skin_name take the textures from <folder>/<name>_bark.png, _bark_n.png, "
               "_leaf.png and _leaf_n.png; without them they are drawn in code.");
+
+        m.def("follow_slope",
+              [](const Matrix4& place, float riseX, float riseZ, float most) {
+                  Matrix4 out = place;
+                  followSlope(out, riseX, riseZ, most);
+                  return out;
+              },
+              py::arg("place"), py::arg("rise_x"), py::arg("rise_z"), py::arg("most") = 0.45f,
+              "A tree's placement matrix laid on ground that rises by rise_x and rise_z for each metre along "
+              "x and z: the trunk stays upright, and the roots follow the hill. A slope steeper than most is "
+              "followed only that far.");
 
         m.def("make_foliage_texture",
               [](const TreeParams& params, unsigned int size) -> std::shared_ptr<Texture> {

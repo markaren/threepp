@@ -187,7 +187,7 @@ def main():
     canvas.on_window_resize(on_resize)
 
     CROWN_NAMES  = ["Sphere", "Ellipsoid", "Cone", "Hemisphere", "Cylinder", "Ovoid"]
-    LEAF_NAMES   = ["Quad", "Cluster", "CrossQuad", "Blob", "Frond", "Blade", "Tuft", "Needle"]
+    LEAF_NAMES   = ["Quad", "Cluster", "CrossQuad", "Blob", "Frond", "Blade", "Leaf", "Needle"]
 
     def choose_preset(i):
         state["preset"] = i

@@ -475,8 +475,8 @@ namespace threepp::vegetation {
         std::shared_ptr<BufferGeometry> leafGeo;
         std::shared_ptr<MeshStandardMaterial> barkMat;
         std::shared_ptr<MeshStandardMaterial> leafMat;
-        // For a tree of needles, the meshes drawn close by: the two above are its
-        // stand form, plates. Empty for every other tree.
+        // Where the foliage is geometry (spruce, birch), the meshes drawn close by:
+        // the two above are its stand form. Empty for a tree of cards.
         std::shared_ptr<BufferGeometry> closeTrunkGeo, closeLeafGeo;
         // Prototype height in metres, measured from the geometry — the divisor
         // that turns a measured canopy height into an instance scale.
@@ -520,10 +520,13 @@ namespace threepp::vegetation {
             tp.crownRadiusX = tp.crownRadiusZ = 1.6f;
             tp.crownHeight = 3.0f;
             tp.crownClumps = 16;
-            tp.attractorCount = 420;
+            tp.attractorCount = 900;
+            tp.killDistance = 0.20f;// closer than the tall birch's open crown
+            tp.segmentLength = 0.12f;
+            tp.sideShoots = 10.f;
             tp.pendantLength = 0.35f;
             tp.footHeight = 0.f;// too young for a dark foot
-            tp.leafColor = {0.40f, 0.52f, 0.17f};
+            tp.leafColor = {0.32f, 0.42f, 0.19f};
         }
 
         TreeGenerator gen(seed);
@@ -548,10 +551,11 @@ namespace threepp::vegetation {
         leaf->side = Side::Double;
         v.leafMat = leaf;
 
-        // The far picture of a tree of needles is drawn from its reduced mesh,
-        // whose wider strips survive the picture's texels (buildTreeLevels).
+        // The far picture of a tree whose foliage is geometry is drawn from its
+        // reduced mesh, whose wider pieces survive the picture's texels
+        // (buildTreeLevels).
         const TreeDetail nearDetail = standDetail(tp, lod);
-        const TreeDetail farSource = tp.leafStyle == LeafStyle::Needle ? lod.reduced : TreeDetail{};
+        const TreeDetail farSource = foliageIsGeometry(tp) ? lod.reduced : TreeDetail{};
         const auto trunk = gen.makeTrunkGeometry(tp, far ? farSource : nearDetail);
         const auto foliage = gen.makeLeafGeometry(tp, far ? farSource : nearDetail);
         v.height = std::max(1.f, std::max(detail::geometryTopY(trunk), detail::geometryTopY(foliage)));
@@ -570,7 +574,7 @@ namespace threepp::vegetation {
             v.leafMat->map = skin.leaf;
             v.leafMat->alphaTest = foliageAlphaTest(tp);// no impostor until hundreds of metres out
             v.leafMat->vertexColors = true;
-            if (tp.leafStyle == LeafStyle::Needle) {
+            if (foliageIsGeometry(tp)) {
                 v.closeTrunkGeo = gen.makeTrunkGeometry(tp, closeDetail(tp, lod));
                 v.closeLeafGeo = gen.makeLeafGeometry(tp, closeDetail(tp, lod));
             }
@@ -700,7 +704,7 @@ namespace threepp::vegetation {
                 for (size_t vi = 0; vi < buckets[s][t].size(); ++vi) {
                     const auto& xf = buckets[s][t][vi];
                     if (xf.empty()) continue;
-                    if (vars[vi].closeLeafGeo) {// needles: by distance
+                    if (vars[vi].closeLeafGeo) {// foliage of geometry: by distance
                         auto stand = makeStand({detail::closeForm(vars[vi]), detail::standForm(vars[vi])}, xf);
                         st.meshes += detail::meshesIn(*stand);
                         parent.add(stand);
@@ -1231,7 +1235,7 @@ namespace threepp::vegetation {
                     }
                     std::shared_ptr<Object3D> trees = detail::instanceLevel(detail::standForm(vars[vi]), placed);
                     if (vars[vi].closeLeafGeo) {
-                        // Needles. Cells this wide are too coarse to switch by,
+                        // Foliage of geometry. Cells this wide are too coarse to switch by,
                         // so a cell the camera is near is cut into a finer stand;
                         // further off it stays one pair of meshes.
                         auto byDistance = LOD::create();

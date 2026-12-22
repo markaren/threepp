@@ -1,13 +1,15 @@
 """tp.make_tree: a generated tree at four levels of detail."""
 import numpy as np
+import pytest
 
 import threepp as tp
 
 
-def test_the_levels_draw_with_their_own_materials(renderer):
+@pytest.mark.parametrize("preset, mapped", [(0, True), (2, False), (4, False)])  # an oak's leaves are cards; a birch's, and a pine's needles, are meshes
+def test_the_levels_draw_with_their_own_materials(renderer, preset, mapped):
     """The materials come back as what they are: as a bare Material they broke the next render of a Mesh made from them."""
     params = tp.TreeParams()
-    tp.apply_tree_preset(2, params)
+    tp.apply_tree_preset(preset, params)
     levels = tp.make_tree(params)
     assert len(levels) == 4
     camera = tp.PerspectiveCamera(50, 200 / 150, 0.1, 200)
@@ -16,7 +18,7 @@ def test_the_levels_draw_with_their_own_materials(renderer):
     for level in levels:
         assert isinstance(level["trunk_material"], tp.MeshStandardMaterial)
         assert isinstance(level["foliage_material"], tp.MeshPhysicalMaterial)
-        assert level["foliage_material"].map is not None
+        assert (level["foliage_material"].map is not None) == mapped
         scene = tp.Scene()
         scene.background = tp.Color(1.0, 1.0, 1.0)
         scene.add(tp.HemisphereLight(0xffffff, 0x888888, 3.0))
@@ -28,18 +30,17 @@ def test_the_levels_draw_with_their_own_materials(renderer):
 
 
 def test_a_spruce_is_needles_without_a_map(renderer):
-    """A spruce's needles are geometry with their colour in the vertices: no map and no cutout until its far picture."""
+    """A spruce's needles are geometry with their colour in the vertices: no map and no cutout, however far off."""
     params = tp.TreeParams()
     tp.apply_tree_preset(1, params)
     assert params.leaf_style == tp.LeafStyle.Needle
     assert tp.make_foliage_texture(params) is None
     assert tp.foliage_alpha_test(params) == 0.0
     levels = tp.make_tree(params)
-    for level in levels[:3]:
+    for level in levels:
         assert level["foliage_material"].map is None
         assert level["foliage_material"].alpha_test == 0.0
         assert "uv" not in level["foliage"].attribute_names()
-    assert levels[3]["foliage_material"].map is not None
     assert levels[1]["triangles"] < levels[0]["triangles"] / 5
     assert levels[2]["triangles"] < levels[1]["triangles"] / 4
 
