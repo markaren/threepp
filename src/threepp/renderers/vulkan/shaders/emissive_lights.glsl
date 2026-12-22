@@ -25,7 +25,9 @@
 // samples, so a caller asking for 2 (GI / probe) may trace up to 8.
 //
 // BUFFER LAYOUT (host: buildAndUploadEmissiveTris):
-//   [0, N)        EmTri triangles, running power CDF in v1.w      (N = pc.emissiveCount)
+//   [0, N)        EmTri triangles, running power CDF in v1.w      (N = pc.emissiveCount);
+//                 emission.w = the sides it shines from in the low 2 bits (emShownCos)
+//                 + 4 * the path tracer's opaque share
 //   [N]           header: v0.x = light count L (float-int), v0.y = gateK (the range
 //                 gate's exposure term, 0 = gate off), v0.z = the float index of the
 //                 packed CDF (float-int); v1.xyzw, v2.xyzw = the TLAS
@@ -34,13 +36,15 @@
 //   [N+1, N+1+L)  EmLight records, written only when L ≤ kEmissiveGateMaxLights (the
 //                 coverage mode reads them only when L ≤ kEmissiveCoverMaxLights):
 //                   v0.xyz centre, v0.w bounding radius
-//                   v1.xyz Σ area·n̂ (world; ≈ 0 for a closed shell), v1.w CDF start
+//                   v1.xyz Σ area·n̂ (world; ≈ 0 for a closed shell; n̂ the back's
+//                   for a light that shines from its back), v1.w CDF start
 //                   v2.x triBegin, v2.y triCount (float-ints; negative: never a
 //                   point proxy), v2.z area, v2.w power
 //                   emission.rgb Le, emission.w gate = max(Le)·area
 //   then          only when kEmissiveCoverMaxLights < L ≤ kEmissiveGateMaxLights:
 //                 a second record per light, all that emPickBuild reads of it:
-//                   v0 as above, v1.xyz ½·Σ area·n̂, v1.w gate, v2.w luminance of Le
+//                   v0 as above, v1.xyz ½·Σ area·n̂ (0 for a double-sided light),
+//                   v1.w gate, v2.w luminance of Le
 //                   v2.xyz, emission.xyz the matrix M (xx yy zz, xy xz yz): the
 //                   light shows |M·w| + v1.xyz·w toward w (host: emitterFacing)
 //   then          N floats, each triangle's v1.w again, zero padded to a whole
@@ -117,6 +121,7 @@ struct EmPlan {
     uint L;                            // lights in the table (coverage mode)
     uint proxyBits;                    // bit l: light l is a point proxy from this P
     uint n[kEmissiveCoverMaxLights];   // strata per light (coverage mode)
+    float weighed;                     // > 0: lights drawn by gEmPickW, this their sum (emPlanBuildHit)
 };
 
 struct EmSample {
@@ -129,6 +134,25 @@ struct EmSample {
     float w;       // plan weight: 1/strata-of-this-light, or 1/EM in global mode
     uint  light;   // index in the light table (coverage mode), else kEmNoLight
 };
+
+// THE SIDES A TRIANGLE SHINES FROM, those its material draws (emission.w & 3; the host
+// swaps them for a mirrored instance):
+//   1 its front, 2 its back,
+//   0 both: a double-sided sheet, or a transmissive surface,
+//   3 both, of a double-sided mesh that is no sheet: a box, a tube, a string of bulbs.
+//     Seen from outside, its far sides are behind its near ones.
+// Returns the cosine at the light, <= 0 where the triangle sends nothing toward the
+// point; `c` is the cosine to its front normal. `far`: a 3 shines from both sides, for
+// a caller whose shadow ray the lamp's own near side stops. Else from its front alone.
+float emShownCos(in EmTri t, float c, bool far) {
+    const uint sides = uint(t.emission.w + 0.5) & 3u;
+    return sides == 1u ? c : sides == 2u ? -c : (sides == 0u || far) ? abs(c) : c;
+}
+// The cosine a light's flat part (its record's v1.xyz) shows, by the sides of its first triangle.
+float emShownFlat(in EmTri r, float c) {
+    const uint sides = uint(emissiveTris[uint(r.v2.x + 0.5)].emission.w + 0.5) & 3u;
+    return sides == 1u || sides == 2u ? max(c, 0.0) : abs(c);
+}
 
 uint emLightCount() { return uint(emissiveTris[pc.emissiveCount].v0.x + 0.5); }
 
@@ -155,7 +179,7 @@ float emGateBound(vec3 P) {
 
 EmPlan emPlanBuild(vec3 P, int EM) {
     EmPlan pl;
-    pl.count = EM; pl.cover = false; pl.L = 0u; pl.proxyBits = 0u;
+    pl.count = EM; pl.cover = false; pl.L = 0u; pl.proxyBits = 0u; pl.weighed = 0.0;
     for (int i = 0; i < kEmissiveCoverMaxLights; ++i) pl.n[i] = 0u;
     const uint L = emLightCount();
     if (L == 0u || L > uint(kEmissiveCoverMaxLights)) return pl;// global pick
@@ -184,8 +208,8 @@ EmPlan emPlanBuild(vec3 P, int EM) {
 }
 
 // Sample s of the plan. false = contributes nothing (degenerate / grazing / emitter
-// facing away from P). `twoSided`: accept emitter triangles facing away (the GI
-// irradiance convention); the diffuse/spec NEE use front-facing only.
+// facing away from P). `far`: emShownCos's, for the GI irradiance, whose shadow ray
+// stops at every opaque surface, the lamp's own included.
 //
 // `shift` turns the plan's stratified pattern (the stratum position and the R2
 // barycentrics), a Cranley-Patterson rotation in [0, 1)^3. kEmCoherent (0.5 in
@@ -220,12 +244,37 @@ const float kEmMaxSampleSolidAngle = EM_MAX_SAMPLE_SOLID_ANGLE;
 #define EM_CDF_FIRST 0u
 #define EM_CDF(first, i) emissiveTris[i].v1.w
 #endif
-bool emPlanSample(in EmPlan pl, int s, vec3 P, bool twoSided, vec3 shift, out EmSample es) {
+// The lights' weights at the point (emPickBuild).
+float gEmPickW[kEmissiveGateMaxLights];
+bool emPlanSample(in EmPlan pl, int s, vec3 P, bool far, vec3 shift, out EmSample es) {
     uint lo, hi;
     float xi, pickDen;// CDF search range, stratum position, pick-pdf normaliser
     es.w = 1.0;
     es.light = kEmNoLight;
-    if (!pl.cover) {
+    if (pl.weighed > 0.0) {
+        const float at = (float(s) + shift.x) / float(pl.count) * pl.weighed;
+        uint l = 0u;
+        float upTo = gEmPickW[0];
+        while (upTo <= at && l + 1u < pl.L) upTo += gEmPickW[++l];
+        const float w = gEmPickW[l];
+        if (w <= 0.0) return false;
+        const EmTri r   = emissiveTris[pc.emissiveCount + 1u + l];
+        const vec3  toC = r.v0.xyz - P;
+        const float d2  = max(dot(toC, toC), 1e-20);
+        const float chance = w / pl.weighed;
+        es.w = 1.0 / float(pl.count);
+        if (int(r.v2.y) >= kEmProxyMinTris && r.v0.w * r.v0.w <= kEmProxyMaxRatio * kEmProxyMaxRatio * d2) {
+            es.dist = sqrt(d2); es.lp = r.v0.xyz; es.L = toC / es.dist; es.backoff = r.v0.w; es.Le = r.emission.rgb;
+            const float nLen    = length(r.v1.xyz);
+            const float flatCos = nLen > 1e-12 ? dot(r.v1.xyz / nLen, -es.L) : 0.0;
+            const float aProj   = nLen * emShownFlat(r, flatCos) + 0.25 * max(r.v2.z - nLen, 0.0);
+            es.gw = min(aProj / d2, kEmMaxSampleSolidAngle) / chance;
+            return aProj > 0.0;
+        }
+        lo = uint(r.v2.x + 0.5); hi = lo + max(uint(abs(r.v2.y) + 0.5), 1u) - 1u;
+        xi = r.v1.w + clamp((at - (upTo - w)) / w, 0.0, 1.0) * r.v2.w;
+        pickDen = r.v2.w / chance;
+    } else if (!pl.cover) {
         lo = 0u; hi = pc.emissiveCount - 1u;
         xi = (float(s) + shift.x) / float(pl.count) * pc.emissiveTotalPower;
         pickDen = pc.emissiveTotalPower;
@@ -248,8 +297,7 @@ bool emPlanSample(in EmPlan pl, int s, vec3 P, bool twoSided, vec3 shift, out Em
             es.lp = r.v0.xyz; es.L = toC / d; es.dist = d; es.backoff = r.v0.w; es.Le = r.emission.rgb;
             const float nLen    = length(r.v1.xyz);// |Σ area·n̂| = the one-sided (flat) part
             const float flatCos = nLen > 1e-12 ? dot(r.v1.xyz / nLen, -es.L) : 0.0;
-            const float aFlat   = nLen * (twoSided ? abs(flatCos) : max(flatCos, 0.0));
-            const float aProj   = aFlat + 0.25 * max(r.v2.z - nLen, 0.0);// + the closed part (A/4)
+            const float aProj   = nLen * emShownFlat(r, flatCos) + 0.25 * max(r.v2.z - nLen, 0.0);// + the closed part (A/4)
             if (aProj <= 0.0) return false;
             es.gw = min(aProj / d2, kEmMaxSampleSolidAngle); es.w = 1.0;
             return true;
@@ -282,11 +330,10 @@ bool emPlanSample(in EmPlan pl, int s, vec3 P, bool twoSided, vec3 shift, out Em
     const vec3  lnRaw = cross(t.v1.xyz - t.v0.xyz, t.v2.xyz - t.v0.xyz);
     const float lnLen = length(lnRaw);
     if (lnLen < 1e-20 || t.v0.w <= 1e-20 || t.v2.w <= 0.0) return false;
-    // FRONT-FACING only (unless twoSided): the emitter's far side isn't visible from P;
-    // a shadow ray to it would pass through the near side → a fake self-occlusion
-    // "fence" across lit surfaces. Also rejects grazing → firefly source.
-    float cosLight = dot(-es.L, lnRaw / lnLen);
-    if (twoSided) cosLight = abs(cosLight);
+    // Only the sides that shine: a shadow ray to a lamp's far side would pass through
+    // the near one → a fake self-occlusion "fence" across lit surfaces. Also rejects
+    // grazing → firefly source.
+    const float cosLight = emShownCos(t, dot(-es.L, lnRaw / lnLen), far);
     if (cosLight <= 0.05) return false;
     const float pickPdf = t.v2.w / pickDen;
     if (pickPdf <= 1e-20) return false;
@@ -298,7 +345,8 @@ bool emPlanSample(in EmPlan pl, int s, vec3 P, bool twoSided, vec3 shift, out Em
 // THE PICK FOR A POINT THAT IS SHADED AS IT IS SEEN (emissiveNEE, emissiveSpecNEE: a
 // hit in a mirror or behind glass, a rough highlight), whose pattern is the same for
 // every pixel. The plan above alone has two faults there; callers that draw a fresh
-// pattern per ray (emissiveIrradiance) average both out and keep it.
+// pattern per ray (emissiveIrradiance) average the second out and take the weights
+// alone (emPlanBuildHit).
 //
 // More lights than the coverage mode takes: the global pick shares its strata out by
 // power alone. With 4 of them in a hall of 40 equal lamps one lamp stands for ten
@@ -327,10 +375,9 @@ struct EmPick {
     uint  at;     // the walk over them: the light it is on, and the sum up to it
     float upTo;
 };
-// The pick being taken: its lights' weights, and the coverage mode's plan while
-// gEmPickPlan.cover. Out of the struct, which is passed by value: the arrays' copies
-// cost 1.3 ms of a 1600x900 frame seen through one pane under 40 lamps.
-float  gEmPickW[kEmissiveGateMaxLights];
+// The pick being taken: the coverage mode's plan while gEmPickPlan.cover. Out of the
+// struct, as the weights are, which is passed by value: the arrays' copies cost 1.3 ms
+// of a 1600x900 frame seen through one pane under 40 lamps.
 EmPlan gEmPickPlan;
 // The points emPickEval took last: xyz where, w the running sum of what they give. In
 // the walk, of which light, and what all of it gives.
@@ -379,6 +426,7 @@ EmPick emPickBuild(vec3 P, vec3 N, vec3 V, float a2, float k, float f0, int EM, 
     pk.count = 0; pk.N = N; pk.V = V; pk.a2 = a2; pk.k = k; pk.f0 = f0;
     pk.L = 0u; pk.sum = 0.0; pk.at = 0u; pk.upTo = 0.0;
     gEmPickPlan.count = 0; gEmPickPlan.cover = false; gEmPickPlan.L = 0u; gEmPickPlan.proxyBits = 0u;
+    gEmPickPlan.weighed = 0.0;
     const uint L = emLightCount();
     if (L <= uint(kEmissiveCoverMaxLights) || L > uint(kEmissiveGateMaxLights)) {
         if (emGateBound(P) * reach < 1.0) return pk;
@@ -399,6 +447,26 @@ EmPick emPickBuild(vec3 P, vec3 N, vec3 V, float a2, float k, float f0, int EM, 
     pk.count = pk.sum > 0.0 ? max(EM / 2, min(EM, 4)) : 0;
     gEmPickAtLight = kEmNoLight;
     return pk;
+}
+
+// The plan of a GI or probe ray's hit, for emPlanSample with a random shift. More lights
+// than the coverage mode takes are drawn by what each gives at the point (emPickWeight).
+// By power alone, two samples of a hall's 40 lamps found the one that lights the ceiling
+// over it once in twenty, at a weight the firefly clamp took most of: the light that
+// ceiling sends down was a third of the path trace's.
+EmPlan emPlanBuildHit(vec3 P, vec3 N, int EM) {
+    const uint L = emLightCount();
+    if (L <= uint(kEmissiveCoverMaxLights) || L > uint(kEmissiveGateMaxLights)) {
+        EmPlan pl = emPlanBuild(P, EM);
+        if (emGateBound(P) < 1.0) pl.count = 0;
+        return pl;
+    }
+    const EmPick pk = emPickBuild(P, N, N, 0.0, 0.0, 0.0, EM, 1.0);
+    EmPlan pl;
+    // One sample: whichever light it is, it stands for about the same light.
+    pl.count = min(pk.count, 1); pl.cover = false; pl.L = L; pl.proxyBits = 0u; pl.weighed = pk.sum;
+    for (int i = 0; i < kEmissiveCoverMaxLights; ++i) pl.n[i] = 0u;
+    return pl;
 }
 
 // The share [from, from + share) of the power of the triangles lo0..hi0 (of `power`,
@@ -429,7 +497,7 @@ vec3 emPickEval(in EmPick pk, vec3 P, uint lo0, uint hi0, float cdf0, float powe
         const vec3  L     = toL * inversesqrt(dist2);
         const vec3  lnRaw = cross(t.v1.xyz - t.v0.xyz, t.v2.xyz - t.v0.xyz);
         const float cosN  = dot(pk.N, L);
-        const float cosLight = dot(-L, lnRaw) / max(length(lnRaw), 1e-20);
+        const float cosLight = emShownCos(t, dot(-L, lnRaw) / max(length(lnRaw), 1e-20), false);
         if (cosN > 0.01 && cosLight > 0.0 && t.v2.w > 0.0) {
             const vec3 e = t.emission.rgb * (emPickLobe(pk, L, cosN, pk.a2)
                          * min(t.v0.w * cosLight / dist2, kEmMaxSampleSolidAngle) * power / t.v2.w);
@@ -502,7 +570,7 @@ bool emPickSample(inout EmPick pk, int s, vec3 P, vec3 shift, out EmSample es) {
         for (; l + 1u < gEmPickPlan.L && s >= base + int(gEmPickPlan.n[l]); ++l) base += int(gEmPickPlan.n[l]);
         const uint n = gEmPickPlan.n[l];
         if (n >= 4u || (gEmPickPlan.proxyBits & (1u << l)) != 0u)
-            return emPlanSample(gEmPickPlan, s, P, /*twoSided=*/false, kEmCoherent, es);
+            return emPlanSample(gEmPickPlan, s, P, /*far=*/false, kEmCoherent, es);
         const EmTri r   = emissiveTris[pc.emissiveCount + 1u + l];
         const vec3  toC = r.v0.xyz - P;
         const uint  first = uint(r.v2.x + 0.5), tris = max(uint(abs(r.v2.y) + 0.5), 1u);
@@ -530,7 +598,7 @@ bool emPickSample(inout EmPick pk, int s, vec3 P, vec3 shift, out EmSample es) {
 
 // The reflection ray's share of light l's specular at P (see kEmRaySpacing0).
 // The solid angle is the point proxy's projected area over d^2: a one-sided
-// light by its facing, a closed shell by A/4.
+// light by its facing (emShownFlat), a closed shell by A/4.
 float emSpecRayShare(in EmPlan pl, uint l, vec3 P, float roughness) {
 #ifdef THREEPP_NO_RAY_QUERY
     return 0.0;// no ray hits anything: the strata are the light's only specular
@@ -541,7 +609,7 @@ float emSpecRayShare(in EmPlan pl, uint l, vec3 P, float roughness) {
     const float d2  = max(dot(toC, toC), 1e-8);
     const float nLen    = length(r.v1.xyz);
     const float flatCos = nLen > 1e-12 ? dot(r.v1.xyz / nLen, -toC * inversesqrt(d2)) : 0.0;
-    const float aProj   = nLen * max(flatCos, 0.0) + 0.25 * max(r.v2.z - nLen, 0.0);
+    const float aProj   = nLen * emShownFlat(r, flatCos) + 0.25 * max(r.v2.z - nLen, 0.0);
     const float omega   = min(aProj / d2, 6.2831853);
     const float a       = roughness * roughness;
     const float y       = omega / (3.14159265 * max(a * a, 1e-8));

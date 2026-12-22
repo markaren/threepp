@@ -1161,6 +1161,18 @@ vec3 emPickShift(uint salt) {
     return vec3(rnd(h), rnd(h), rnd(h));
 }
 
+// Whether an instance stops a ray toward an emitter sample. Everything that does not
+// glow does. A lamp whose material draws one side passes it: its sampled points face the
+// shaded point (emShownCos), and nothing of it lies between. A double-sided lamp stops
+// it, its own light included: from outside, the points on its far sides are behind its
+// near ones. A glow that is no light (setEmissiveCastsLight(false)) passes it.
+bool emitterRayStops(int entry) {
+    const MaterialDesc hm = entryMat(entry);
+    const vec3 hem = hm.emissive * hm.emissiveIntensity;
+    if (max(max(hem.r, hem.g), hem.b) < 0.05) return true;
+    return hm.sideMode == 2 && (geoms[entry].flags & kGeomFlagGlowOnly) == 0u;
+}
+
 // Emissive-mesh NEE: directly sample the emissive-triangle area lights (power
 // CDF), shadow-test, add the contribution. Clean (samples the emitter, not a
 // random hemisphere), so an emissive sphere actually illuminates the room.
@@ -1237,9 +1249,7 @@ vec3 emissiveNEE(int EM_SAMPLES, vec3 P, vec3 N, vec3 V, float NdotV, vec3 F0, v
                                       kRayMaskOpaque, shadowOrig, 1e-3, toLs / max(dists, 1e-6), tMax);
                 while (rayQueryProceedEXT(rq)) {
                     if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-                        const MaterialDesc hm = entryMat(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false));
-                        const vec3 hem = hm.emissive * hm.emissiveIntensity;
-                        if (max(max(hem.r, hem.g), hem.b) < 0.05)// not an emitter → real occluder
+                        if (emitterRayStops(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false)))
                             rayQueryConfirmIntersectionEXT(rq);
                     }
                 }
@@ -1327,9 +1337,7 @@ vec3 emissiveSpecNEE(vec3 P, vec3 N, vec3 V, float NdotV, vec3 F0,
                                       kRayMaskOpaque, shadowOrig, 1e-3, toLs / max(dists, 1e-6), tMax);
                 while (rayQueryProceedEXT(rq)) {
                     if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-                        const MaterialDesc hm = entryMat(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false));
-                        const vec3 hem = hm.emissive * hm.emissiveIntensity;
-                        if (max(max(hem.r, hem.g), hem.b) < 0.05)// not an emitter → real occluder
+                        if (emitterRayStops(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false)))
                             rayQueryConfirmIntersectionEXT(rq);
                     }
                 }

@@ -34,12 +34,14 @@ LightInfoD evalLightInfoEm(int typeCode, vec3 lightPos, vec3 hitPos) {
     const vec3 toL = lightPos - hitPos;
     const float dist = length(toL);
     if (dist < 1e-12) return o;
-    o.dir = toL / dist; o.maxDist = dist - 1e-2; o.Le = emissiveTris[eTi].emission.rgb;
+    // Short of the light by less than the thickness of a lamp whose own near side is to
+    // stop the ray (emitterRayStops): 1 cm lit a floor from both faces of a thin panel.
+    o.dir = toL / dist; o.maxDist = dist - min(SHADOW_EPS + 1e-3 * dist, 1e-2); o.Le = emissiveTris[eTi].emission.rgb;
     return o;
 }
 
-// One non-opaque shadow ray toward an emitter sample; SKIPS emitters (a light
-// can't shadow itself) — same ray-query the emissiveNEE shadow path uses.
+// One non-opaque shadow ray toward an emitter sample; passes single-sided emitters
+// (emitterRayStops) — same ray-query the emissiveNEE shadow path uses.
 bool restirOccluded(vec3 shadowOrig, vec3 dir, float maxDist) {
     rayQueryEXT rq;
     // kRayMaskOpaque: decals/glass never block emissive light (matches
@@ -48,9 +50,8 @@ bool restirOccluded(vec3 shadowOrig, vec3 dir, float maxDist) {
                           shadowOrig, 1e-3, dir, maxDist);
     while (rayQueryProceedEXT(rq)) {
         if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-            const MaterialDesc hm = entryMat(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false));
-            const vec3 hem = hm.emissive * hm.emissiveIntensity;
-            if (max(max(hem.r, hem.g), hem.b) < 0.05) rayQueryConfirmIntersectionEXT(rq);
+            if (emitterRayStops(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false)))
+                rayQueryConfirmIntersectionEXT(rq);
         }
     }
     return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
@@ -111,7 +112,15 @@ vec3 restirEmissiveDI(vec3 P, vec3 N, float NdotV, vec3 F0, bool doShadows) {
         const vec3 lnRaw = cross(t.v1.xyz - t.v0.xyz, t.v2.xyz - t.v0.xyz);
         const float lnLen = length(lnRaw);
         if (NdotL <= 0.01 || lnLen < 1e-20 || t.v0.w <= 1e-20 || t.v2.w <= 0.0) { r.M += 1.0; continue; }
+#ifdef THREEPP_NO_RAY_QUERY
+        // Both sides of every lamp. No light bounces without rays, and a closed lamp's
+        // far sides make up for part of it: VulkanGolden_test's emissive room is off
+        // the path trace by 14 levels rms with them and by 39 without.
         const float cosLight = abs(dot(-L, lnRaw / lnLen));
+#else
+        // With shadows off nothing hides a lamp's far sides: its front alone then.
+        const float cosLight = emShownCos(t, dot(-L, lnRaw / lnLen), doShadows);
+#endif
         if (cosLight <= 0.01) { r.M += 1.0; continue; }
         const float pickPdf = t.v2.w / pc.emissiveTotalPower;
         const float p_omega = pickPdf * dist2 / (t.v0.w * cosLight);
@@ -121,7 +130,7 @@ vec3 restirEmissiveDI(vec3 P, vec3 N, float NdotV, vec3 F0, bool doShadows) {
     finalizeReservoir(r);
 
     // The pick's own visibility: one shadow ray. The RIS target is UNSHADOWED, so
-    // the pick may be occluded (the emitter's far face, a wall, the sphere's own
+    // the pick may be occluded (a double-sided emitter's far face, a wall, the sphere's own
     // shadow); occluded, it contributes nothing this frame.
     if (r.W <= 0.0 || r.p_hat <= 0.0 || r.lightType < 999.5) return vec3(0.0);
     const LightInfoD li = evalLightInfoEm(int(r.lightType), r.lightPos, P);
@@ -147,17 +156,17 @@ vec3 restirEmissiveDI(vec3 P, vec3 N, float NdotV, vec3 F0, bool doShadows) {
 // emitter sample plan of emissiveNEE (emissive_lights.glsl).
 vec3 emissiveIrradiance(vec3 P, vec3 N, int EM_SAMPLES, bool doShadows, inout uint seed) {
     if (kSceneBare != 0u || pc.emissiveCount == 0u || pc.emissiveTotalPower <= 0.0) return vec3(0.0);
-    if (emGateBound(P) < 1.0) return vec3(0.0);// out of every emitter's range
-    // The pick (global strata, or per-light COVERAGE with point proxies for small
-    // lights) is emissive_lights.glsl's; this loop owns the cosine term and the plain
-    // opaque shadow ray. twoSided: a GI bounce accepts an emitter's back face.
+    // The pick (lights by what they give here, or per-light COVERAGE with point
+    // proxies for small lights) is emissive_lights.glsl's; this loop owns the cosine
+    // term and the plain opaque shadow ray. That ray stops at a lamp's near side, so
+    // the samples may be on its far ones (emShownCos).
     const vec3   shadowOrig = P + N * SHADOW_EPS;
-    const EmPlan plan = emPlanBuild(P, EM_SAMPLES);
+    const EmPlan plan = emPlanBuildHit(P, N, EM_SAMPLES);// no samples out of every emitter's range
     const vec3   shift = vec3(rnd(seed), rnd(seed), rnd(seed));// a random turn per call (emPlanSample)
     vec3 sum = vec3(0.0);
     for (int s = 0; s < plan.count; ++s) {
         EmSample es;
-        if (!emPlanSample(plan, s, P, /*twoSided=*/true, shift, es)) continue;
+        if (!emPlanSample(plan, s, P, /*far=*/true, shift, es)) continue;
         const float ndl = dot(N, es.L);
         if (ndl <= 0.01) continue;
         if (doShadows) {

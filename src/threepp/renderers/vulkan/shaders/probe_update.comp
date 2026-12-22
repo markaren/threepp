@@ -77,7 +77,7 @@ struct EmTri {
     vec4 v0;       // xyz = pos, w = area
     vec4 v1;       // xyz = pos, w = cumPower (running power CDF)
     vec4 v2;       // xyz = pos, w = power (lum × area)
-    vec4 emission; // xyz = emissive × intensity
+    vec4 emission; // xyz = emissive × intensity, w = its sides (emShownCos)
 };
 layout(set = 0, binding = 7, scalar) readonly buffer EmissiveTriBuf { EmTri emissiveTris[]; };
 
@@ -208,17 +208,17 @@ float shadowVis(vec3 origin, vec3 dir, float tMax) {
 // per-sample clamp: a probe averages many rays over many frames) ─────
 vec3 emissiveIrradiance(vec3 P, vec3 N, int EM_SAMPLES, bool doShadows, inout uint seed) {
     if (pc.emissiveCount == 0u || pc.emissiveTotalPower <= 0.0) return vec3(0.0);
-    if (emGateBound(P) < 1.0) return vec3(0.0);// out of every emitter's range
-    // The pick (global strata, or per-light COVERAGE with point proxies for small
-    // lights) is emissive_lights.glsl's; this loop owns the cosine term and the plain
-    // opaque shadow ray. twoSided: a GI bounce accepts an emitter's back face.
+    // The pick (lights by what they give here, or per-light COVERAGE with point
+    // proxies for small lights) is emissive_lights.glsl's; this loop owns the cosine
+    // term and the plain opaque shadow ray. That ray stops at a lamp's near side, so
+    // the samples may be on its far ones (emShownCos).
     const vec3   shadowOrig = P + N * SHADOW_EPS;
-    const EmPlan plan = emPlanBuild(P, EM_SAMPLES);
+    const EmPlan plan = emPlanBuildHit(P, N, EM_SAMPLES);// no samples out of every emitter's range
     const vec3   shift = vec3(rnd(seed), rnd(seed), rnd(seed));// a random turn per call (emPlanSample)
     vec3 sum = vec3(0.0);
     for (int s = 0; s < plan.count; ++s) {
         EmSample es;
-        if (!emPlanSample(plan, s, P, /*twoSided=*/true, shift, es)) continue;
+        if (!emPlanSample(plan, s, P, /*far=*/true, shift, es)) continue;
         const float ndl = dot(N, es.L);
         if (ndl <= 0.01) continue;
         if (doShadows) {

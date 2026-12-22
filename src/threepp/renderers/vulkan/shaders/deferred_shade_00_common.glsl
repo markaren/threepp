@@ -172,7 +172,7 @@ struct EmTri {
     vec4 v0;       // xyz = pos, w = area
     vec4 v1;       // xyz = pos, w = cumPower (running power CDF)
     vec4 v2;       // xyz = pos, w = power (lum × area)
-    vec4 emission; // xyz = emissive × intensity
+    vec4 emission; // xyz = emissive × intensity, w = its sides (emShownCos)
 };
 layout(set = 0, binding = 12, scalar) readonly buffer EmissiveTriBuf { EmTri emissiveTris[]; };
 // A float view of the same buffer. Behind the header and the light records the
