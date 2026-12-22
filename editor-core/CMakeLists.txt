@@ -49,6 +49,7 @@ add_library(threepp_editor_core STATIC
         src/PlaySession.cpp
         src/RenderConfig.cpp
         src/RobotConfig.cpp
+        src/RockConfig.cpp
         src/SceneDocument.cpp
         src/ScriptConfig.cpp
         src/ScriptWorkspace.cpp

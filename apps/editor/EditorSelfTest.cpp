@@ -35,6 +35,7 @@
 #include "threepp/extras/editor/ParticleFieldPlaySession.hpp"
 #include "threepp/extras/editor/PhysicsConfig.hpp"
 #include "threepp/extras/editor/RobotConfig.hpp"
+#include "threepp/extras/editor/RockConfig.hpp"
 #include "threepp/extras/editor/TerrainSculpt.hpp"
 #include "threepp/extras/editor/ViewSpec.hpp"
 #include "threepp/extras/editor/ScriptConfig.hpp"
@@ -67,6 +68,7 @@
 #include "threepp/extras/editor/ConveyorPlaySession.hpp"
 #include "threepp/extras/editor/GranularPlaySession.hpp"
 #include "threepp/extras/editor/PalletRackPlaySession.hpp"
+#include "threepp/extras/editor/RockPlaySession.hpp"
 #include "threepp/extras/editor/PhysicsPlaySession.hpp"
 #include "threepp/extras/editor/PhysxSensorPlaySession.hpp"
 #ifdef THREEPP_WITH_VULKAN
@@ -202,6 +204,7 @@ namespace {
             "splines",
             "conveyors",
             "pallet-racks",
+            "rocks",
             "particle-fields",
             "flocks",
             "granular",
@@ -5696,6 +5699,87 @@ int EditorApp::runSelfTest() {
         if (auto* live = rackNow()) commands_.execute(std::make_unique<RemoveObjectCommand>(*live));
         step();
         check(palletRacks_.empty(), "a deleted rack leaves no record");
+        newScene();
+        step(2);
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+
+    // Rocks. As the racks: the config is what is edited, and the meshes follow
+    // it. What only concerns collisions makes no new rock.
+    if (section("rocks")) {
+        auto created = ObjectFactory::createRock(document_.scene());
+        const auto rockUuid = created->uuid;
+        addObject(created, document_.scene(), "Add Rock");
+        created.reset();// the command owns it now
+        step(2);
+
+        const auto rockNow = [&] { return findByUuid(document_.scene(), rockUuid); };
+        const auto node = [&]() -> LOD* {
+            auto* rock = rockNow();
+            return rock ? RockConfig::derived(*rock) : nullptr;
+        };
+        // The finest mesh, by which a rock made anew is told from the one before.
+        const auto mesh = [&]() -> const BufferGeometry* {
+            return node() && !node()->getLevels().empty() ? node()->getLevels().front().object->geometry().get() : nullptr;
+        };
+        const auto edit = [&](const RockConfig& after) {
+            auto* rock = rockNow();
+            commands_.execute(makeProperty<RockConfig>(
+                    "Rock Look", "rock:" + rock->uuid,
+                    [rock](const RockConfig& value) { value.write(*rock); },
+                    RockConfig::read(*rock).value_or(RockConfig{}), after));
+            step(2);
+        };
+        check(node() && node()->getLevels().size() == 6, "a new rock has six levels of detail");
+        const auto* made = mesh();
+        step(3);
+        check(made && mesh() == made, "which the sync leaves as the factory made them");
+
+        const auto before = RockConfig::read(*rockNow()).value_or(RockConfig{});
+        auto after = before;
+        after.loose = true;
+        edit(after);
+        check(mesh() == made && node()->position.y > 0.f, "a loosened rock is the same one, lifted onto the ground");
+        after.size = 0.8f;
+        after.textureSize = 256;
+        after.dress(terrain::RockLook::Mossy);
+        edit(after);
+        check(mesh() != made && node()->getLevels().size() == 5, "an edit to its size makes a new one");
+        while (commands_.canUndo() && RockConfig::read(*rockNow()) != before) commands_.undo();
+        step(2);
+        check(node()->getLevels().size() == 6 && node()->position.y == 0.f, "undo gives back the rock it was");
+        edit(after);
+        if (node()) node()->removeFromParent();
+        step(2);
+        check(node() && node()->getLevels().size() == 5, "meshes that were deleted come back");
+
+        selectObject(rockNow());
+        step(2);
+        check(selection_.get() == rockNow(), "the inspector draws a selected rock");
+        selectObject(nullptr);
+
+        const auto path = std::filesystem::temp_directory_path() / "threepp-editor-selftest-rock.json";
+        saveSceneAs(path);
+        openScene(path);
+        step(2);
+        check(rockNow() && RockConfig::read(*rockNow()) == after && node() && node()->getLevels().size() == 5 && node()->position.y > 0.f,
+              "the rock survives save and reload");
+
+        startPlay();
+        stepFixed(60);
+#ifdef THREEPP_EDITOR_WITH_PHYSX
+        check(sessions_.rocks && sessions_.rocks->rockCount() == 1 && sessions_.rocks->looseRockCount() == 1, "the rock has a body at Play that can move");
+        // The template's ground has no collider.
+        check(rockNow() && rockNow()->position.y < -1.f, "and falls");
+#endif
+        stopPlay();
+        step(2);
+        check(rockNow() && rockNow()->position.y == 0.f, "and is back after it");
+
+        if (auto* live = rockNow()) commands_.execute(std::make_unique<RemoveObjectCommand>(*live));
+        step();
+        check(rocks_.empty(), "a deleted rock leaves no record");
         newScene();
         step(2);
         std::error_code ec;

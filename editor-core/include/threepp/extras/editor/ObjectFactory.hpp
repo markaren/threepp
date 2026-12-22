@@ -117,6 +117,10 @@ namespace threepp::editor {
         // meshes it describes under it.
         static std::shared_ptr<Group> createPalletRack(const Object3D& root);
 
+        // A Group carrying a default RockConfig on a fresh seed, with the meshes
+        // it describes under it.
+        static std::shared_ptr<Group> createRock(const Object3D& root);
+
         // A Group carrying a default FlockConfig. The node's position is the
         // territory's home, so it is added lifted to cruising height; the
         // birds themselves only exist while playing (see FlockPlaySession).

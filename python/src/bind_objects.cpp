@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "threepp/cameras/Camera.hpp"
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/materials/Material.hpp"
 #include "threepp/materials/PointsMaterial.hpp"
@@ -20,6 +21,7 @@
 #include "threepp/objects/GrassMesh.hpp"
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
+#include "threepp/objects/LOD.hpp"
 #include "threepp/objects/Line.hpp"
 #include "threepp/objects/LineSegments.hpp"
 #include "threepp/materials/ShaderMaterial.hpp"
@@ -375,6 +377,28 @@ namespace threepp_py {
         // ---- Group -----------------------------------------------------------
         py::class_<Group, Object3D, std::shared_ptr<Group>>(m, "Group")
                 .def(py::init(&Group::create));
+
+        // ---- LOD -------------------------------------------------------------
+        py::class_<LOD, Object3D, std::shared_ptr<LOD>>(m, "LOD",
+                                                        "Shows one of its levels by the distance to the camera. The renderers "
+                                                        "choose it, unless auto_update is off.")
+                .def(py::init(&LOD::create))
+                .def("add_level", [](LOD& l, const py::handle& object, float distance, float hysteresis) { l.addLevel(as_object3d(object), distance, hysteresis); },
+                     py::arg("object"), py::arg("distance") = 0.f, py::arg("hysteresis") = 0.f,
+                     "Show `object` from `distance` on. hysteresis, a fraction of that distance, keeps the level until the "
+                     "camera is that much nearer than where it came in.")
+                .def_property_readonly("distances", [](const LOD& l) {
+                    std::vector<float> out;
+                    for (const auto& level : l.getLevels()) out.push_back(level.distance);
+                    return out;
+                }, "Where each level begins; children holds their objects.")
+                .def_property_readonly("current_level", &LOD::getCurrentLevel)
+                .def_readwrite("auto_update", &LOD::autoUpdate)
+                .def("update", [](LOD& l, const py::handle& camera) {
+                    auto* c = dynamic_cast<Camera*>(as_object3d(camera).get());
+                    if (!c) throw py::type_error("LOD.update: takes a camera");
+                    l.update(*c);
+                }, py::arg("camera"), "Choose the level for this camera now.");
 
         // ---- InstanceSway (InstancedMesh.sway, Scene.wind) --------------------
         const auto vector3Of = [](const py::object& v) {

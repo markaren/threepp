@@ -1,9 +1,12 @@
 #include "bindings.hpp"
 
 #include "threepp/constants.hpp"
+#include "threepp/core/BufferGeometry.hpp"
 #include "threepp/extras/terrain/GeoScene.hpp"
 #include "threepp/extras/terrain/MountainBackdrop.hpp"
+#include "threepp/extras/terrain/Rock.hpp"
 #include "threepp/extras/terrain/TerrainGenerator.hpp"
+#include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/textures/DataTexture.hpp"
 #include "threepp/textures/Texture.hpp"
 
@@ -520,6 +523,69 @@ namespace threepp_py {
                 .def("set_haze", &MountainBackdrop::setHaze, py::arg("color"), py::arg("sun_color"),
                      py::arg("sun_direction"), py::arg("distance"),
                      "PerPixel only: retune the haze (no-op for Textured, which takes scene fog).");
+
+        // ── Rocks ─────────────────────────────────────────────────────────────
+        py::enum_<RockShape>(m, "RockShape")
+                .value("Boulder", RockShape::Boulder, "Carried and rounded by ice.")
+                .value("Block",   RockShape::Block,   "Broken along its joints, as under a cliff.")
+                .value("Slab",    RockShape::Slab,    "Split along its bedding: wide and flat.")
+                .value("Cobble",  RockShape::Cobble,  "Worn smooth by water.")
+                .value("Outcrop", RockShape::Outcrop, "Bedrock coming out of the ground.");
+
+        py::enum_<Stone>(m, "Stone")
+                .value("Gneiss",    Stone::Gneiss)
+                .value("Granite",   Stone::Granite)
+                .value("Basalt",    Stone::Basalt)
+                .value("Sandstone", Stone::Sandstone);
+
+        py::enum_<RockLook>(m, "RockLook", "What has happened to a rock since it broke loose; see RockParams.dress.")
+                .value("Broken",    RockLook::Broken,    "Sharp edges, clean stone.")
+                .value("Weathered", RockLook::Weathered, "A worn, grey-brown skin with rust and runs of water.")
+                .value("Textured",  RockLook::Textured,  "Eaten coarse: pits, crests and beds that stand proud.")
+                .value("Lichened",  RockLook::Lichened,  "Crusted over.")
+                .value("Mossy",     RockLook::Mossy,     "Under a cover of moss.");
+
+        py::class_<RockParams>(m, "RockParams")
+                .def(py::init<>())
+                .def_readwrite("shape", &RockParams::shape)
+                .def_readwrite("stone", &RockParams::stone)
+                .def_readwrite("seed", &RockParams::seed)
+                .def_readwrite("size", &RockParams::size, "Its longest side on the ground (m).")
+                .def_readwrite("wear", &RockParams::wear, "0 sharp, 1 worn round.")
+                .def_readwrite("weathering", &RockParams::weathering, "Of its colour: 0 the clean stone, 1 an old skin.")
+                .def_readwrite("coarseness", &RockParams::coarseness, "0 smooth, 1 pitted and ridged all over.")
+                .def_readwrite("moss", &RockParams::moss, "0 none, 1 all but the steepest sides.")
+                .def_readwrite("lichen", &RockParams::lichen, "0 none, 1 crusted over.")
+                .def_readwrite("texture_size", &RockParams::textureSize, "Texels a side.")
+                .def("dress", [](RockParams& p, RockLook look) -> RockParams& { return p.dress(look); }, py::arg("look"),
+                     py::return_value_policy::reference_internal,
+                     "Set wear, weathering, coarseness, moss and lichen for a look. Returns self.");
+
+        py::class_<Rock>(m, "Rock", "The meshes and the material of one generated rock. Its origin is on the ground in the "
+                                    "middle of its footprint, and what is below y = 0 is the part in the soil.")
+                .def_property_readonly("levels", [](const Rock& r) { return r.levels; },
+                                       "Geometries from the finest, each with a quarter of the triangles of the one before.")
+                .def_property_readonly("material", [](const Rock& r) { return material_to_py(r.material); })
+                .def_property_readonly("min", [](const Rock& r) { return r.min; }, "Corner of the bounds.")
+                .def_property_readonly("max", [](const Rock& r) { return r.max; }, "Corner of the bounds.")
+                .def_property_readonly("density", [](const Rock& r) { return r.density; }, "Of its stone (kg/m3).");
+
+        m.def("make_rock", [](const RockParams& p) {
+                  py::gil_scoped_release nogil;// the meshes and the textures are made on the thread pool
+                  return makeRock(p);
+              }, py::arg("params") = RockParams{},
+              "Generate a rock. The same params give the same one. For a field of rocks, make a few and instance "
+              "their levels.");
+        m.def("create_rock", [](const Rock& r) { return createRock(r); }, py::arg("rock"),
+              "The levels of a Rock under a LOD node, casting and receiving shadows.");
+        m.def("create_rock", [](const RockParams& p) {
+                  std::optional<Rock> rock;
+                  {
+                      py::gil_scoped_release nogil;
+                      rock = makeRock(p);
+                  }
+                  return createRock(*rock);
+              }, py::arg("params") = RockParams{});
 
         // ── Free functions ────────────────────────────────────────────────────
         m.def("apply_terrain_preset",

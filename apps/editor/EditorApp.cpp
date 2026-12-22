@@ -643,6 +643,7 @@ EditorApp::EditorApp(const Options& options)
         clearParticleOverlays();
         clearTreeOverlays();
         clearPalletRacks();
+        clearRocks();
         // The rings are keyed by the outgoing scene's uuid; the audition is
         // playing a file for a node that is about to stop existing.
         clearSoundRings();
@@ -3852,6 +3853,7 @@ void EditorApp::refreshSelectionHelpers(float dt) {
     syncParticleOverlays(dt);
     syncTreeOverlays();
     syncPalletRacks();
+    syncRocks();
     syncSplatSurfacePreviews();
     syncPhysicsDebug();
     syncDebugDraw();

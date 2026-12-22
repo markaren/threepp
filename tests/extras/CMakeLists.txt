@@ -16,6 +16,7 @@ add_test_executable(EditorJointConfig_test)
 add_test_executable(EditorLights_test)
 add_test_executable(EditorOrthoClipFit_test)
 add_test_executable(EditorPalletRackConfig_test)
+add_test_executable(EditorRockConfig_test)
 add_test_executable(EditorParticleConfig_test)
 add_test_executable(EditorPlaySession_test)
 add_test_executable(EditorRenderConfig_test)
@@ -56,6 +57,7 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
             SKIP_REGULAR_EXPRESSION "no Vulkan ray tracing device"
             FIXTURES_REQUIRED vulkan_pipelines)
 endif ()
+add_test_executable(Rock_test)
 add_test_executable(TerrainGenerator_test)
 add_test_executable(TerrainTilesShutdown_test)
 add_test_executable(TreeGenerator_test)
@@ -69,7 +71,7 @@ endif ()
 threepp_fix_physx_static_link_order()
 
 if (TARGET unofficial::omniverse-physx-sdk::sdk)
-    foreach (name Articulation_test Imu_test JointEncoder_test ContactSensor_test ForceTorqueSensor_test EditorPhysicsPlay_test EditorArticulationPlay_test EditorJointPlay_test EditorVehiclePlay_test EditorSensorPlay_test SoftBody_test EditorConveyor_test EditorGranular_test PalletRackPhysics_test PhysxWorld_test PhysxVehicle_test PbdParticles_test)
+    foreach (name Articulation_test Imu_test JointEncoder_test ContactSensor_test ForceTorqueSensor_test EditorPhysicsPlay_test EditorArticulationPlay_test EditorJointPlay_test EditorVehiclePlay_test EditorSensorPlay_test SoftBody_test EditorConveyor_test EditorGranular_test PalletRackPhysics_test RockPhysics_test PhysxWorld_test PhysxVehicle_test PbdParticles_test)
         add_test_executable(${name})
         target_link_libraries(${name} PRIVATE unofficial::omniverse-physx-sdk::sdk)
     endforeach ()
@@ -209,7 +211,7 @@ foreach (name
         EditorJointConfig_test EditorJointPlay_test EditorOrthoClipFit_test
         EditorPalletRackConfig_test EditorParticleConfig_test PalletRackPhysics_test
         EditorPhysicsPlay_test EditorPlayCopy_test EditorPlaySession_test EditorRenderConfig_test
-        EditorRobotTransplant_test EditorScriptClock_test EditorScriptCollision_test
+        EditorRobotTransplant_test EditorRockConfig_test RockPhysics_test EditorScriptClock_test EditorScriptCollision_test
         EditorScriptCoroutine_test EditorScriptFixedUpdate_test EditorScriptLookup_test
         EditorScriptPhysics_test EditorScriptPlay_test EditorScriptRaycast_test
         EditorScriptSensors_test EditorScriptTrigger_test EditorScriptWorkspace_test

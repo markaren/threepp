@@ -20,6 +20,7 @@
 //   conveyor        belts in that world. Its stop comes before physics', while
 //                   the world is still alive to unregister from.
 //   pallet racks    the racks' colliders and loose pallets, in the same world.
+//   rocks           the generated rocks' colliders, likewise.
 //   particles       needs a renderer, not a world, so it plays in every build.
 //   granular        PBD grains in the physics world, emitted between its steps.
 //   splat surfaces  scan colliders cooked into the physics world (Vulkan builds
@@ -54,6 +55,7 @@
 #include "threepp/extras/editor/PalletRackPlaySession.hpp"
 #include "threepp/extras/editor/PhysicsPlaySession.hpp"
 #include "threepp/extras/editor/PhysxSensorPlaySession.hpp"
+#include "threepp/extras/editor/RockPlaySession.hpp"
 #ifdef THREEPP_WITH_VULKAN
 #include "threepp/extras/editor/SplatSurfacePlaySession.hpp"
 #endif
@@ -158,6 +160,10 @@ namespace threepp::editor {
         sessions.palletRacks = std::make_shared<PalletRackPlaySession>();
         sessions.palletRacks->setPhysics(sessions.physics.get());
         play.addSession(sessions.palletRacks);
+
+        sessions.rocks = std::make_shared<RockPlaySession>();
+        sessions.rocks->setPhysics(sessions.physics.get());
+        play.addSession(sessions.rocks);
 #endif
 
         sessions.particles = std::make_shared<ParticleFieldPlaySession>();

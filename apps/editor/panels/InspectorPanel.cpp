@@ -21,6 +21,7 @@
 #include "threepp/extras/editor/ParticleFieldConfig.hpp"
 #include "threepp/extras/editor/PhysicsConfig.hpp"
 #include "threepp/extras/editor/RobotConfig.hpp"
+#include "threepp/extras/editor/RockConfig.hpp"
 #include "threepp/extras/editor/ScriptConfig.hpp"
 #include "threepp/extras/editor/SensorConfig.hpp"
 #include "threepp/extras/editor/SoundConfig.hpp"
@@ -302,6 +303,7 @@ void EditorApp::drawInspector() {
         drawTerrainSection(*selected);
         drawFlockSection(*selected);
         drawPalletRackSection(*selected);
+        drawRockSection(*selected);
         drawScriptSection(*selected);
         drawPhysicsSection(*selected);
         drawVehicleSection(*selected);
@@ -3112,6 +3114,11 @@ void EditorApp::drawPhysicsSection(Object3D& object) {
         ImGui::TreePop();
         return;
     }
+    if (RockConfig::rockOf(object)) {
+        ImGui::TextWrapped("The rock has its own collider: see Collisions in its Rock section.");
+        ImGui::TreePop();
+        return;
+    }
 
 #ifndef THREEPP_EDITOR_WITH_PHYSX
     ImGui::TextColored(theme::muted(), "Built without PhysX.");
@@ -4979,6 +4986,88 @@ void EditorApp::drawPalletRackSection(Object3D& object) {
     ImGui::PopItemWidth();
 
     ImGui::TextColored(theme::muted(), "Stored in userData[\"palletRack\"]");
+
+    ImGui::TreePop();
+}
+
+
+// --------------------------------------------------------------------- rock
+
+void EditorApp::drawRockSection(Object3D& object) {
+
+    using Config = RockConfig;
+    using terrain::RockLook;
+
+    if (!Config::isRock(object)) return;
+    if (!section("Rock")) return;
+
+    ConfigFields<Config> fields(commands_, object, Config::read(object).value_or(Config{}),
+                                "rock:" + object.uuid, "Rock",
+                                [this] { document_.setDirty(true); });
+
+    ImGui::PushItemWidth(-130 * contentScale_);
+
+    // The orders are those of the enums, and the limits RockConfig::params()'s.
+    static constexpr const char* shapes[]{"Boulder", "Block", "Slab", "Cobble", "Outcrop"};
+    static constexpr const char* stones[]{"Gneiss", "Granite", "Basalt", "Sandstone"};
+    ImGui::SeparatorText("Kind");
+    fields.combo("Shape", &Config::shape, shapes, 5);
+    fields.combo("Stone", &Config::stone, stones, 4);
+    fields.dragFloat("Size", &Config::size, 0.02f, 0.05f, 20.f, "%.2f m");
+    fields.dragInt("Seed", &Config::seed, 1.f, 0, 999999);
+    if (ImGui::Button("Other Rock")) {
+        auto after = fields.value();
+        after.seed = static_cast<int>(std::random_device{}() % 1000000u);
+        fields.commit(std::move(after), "Rock Seed");
+    }
+
+    ImGui::SeparatorText("Look");
+    static constexpr std::pair<const char*, RockLook> looks[]{
+            {"Broken", RockLook::Broken},
+            {"Weathered", RockLook::Weathered},
+            {"Textured", RockLook::Textured},
+            {"Lichened", RockLook::Lichened},
+            {"Mossy", RockLook::Mossy}};
+    const float right = ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x;
+    for (const auto& [name, look] : looks) {
+        if (look != looks[0].second) {
+            const float width = ImGui::CalcTextSize(name).x + 2 * ImGui::GetStyle().FramePadding.x;
+            if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <= right) ImGui::SameLine();
+        }
+        if (ImGui::Button(name)) {
+            auto after = fields.value();
+            fields.commit(after.dress(look), "Rock Look");
+        }
+    }
+    fields.slider("Wear", &Config::wear, 0.f, 1.f, "%.2f");
+    fields.slider("Weathering", &Config::weathering, 0.f, 1.f, "%.2f");
+    fields.slider("Coarseness", &Config::coarseness, 0.f, 1.f, "%.2f");
+    fields.slider("Moss", &Config::moss, 0.f, 1.f, "%.2f");
+    fields.slider("Lichen", &Config::lichen, 0.f, 1.f, "%.2f");
+    static constexpr int texels[]{256, 512, 1024, 2048};
+    if (ImGui::BeginCombo("Textures", std::to_string(fields->textureSize).c_str())) {
+        for (const int size : texels) {
+            if (ImGui::Selectable(std::to_string(size).c_str(), size == fields->textureSize)) {
+                auto after = fields.value();
+                after.textureSize = size;
+                fields.commit(std::move(after), "Rock Textures");
+            }
+        }
+        ImGui::EndCombo();
+    }
+
+    ImGui::SeparatorText("Collisions");
+    fields.check("Loose", &Config::loose, "Loosen Rock", "Fix Rock");
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("It lies on the ground instead of in it, and is a body that can be pushed at Play.");
+    }
+    fields.check("Collider", &Config::colliders, "Enable Rock Collider", "Disable Rock Collider");
+    if (fields->colliders) fields.slider("Friction", &Config::friction, 0.f, 1.5f, "%.2f");
+
+    ImGui::PopItemWidth();
+
+    ImGui::TextColored(theme::muted(), "The rock is made anew when a slider is let go.");
+    ImGui::TextColored(theme::muted(), "Stored in userData[\"rock\"]");
 
     ImGui::TreePop();
 }

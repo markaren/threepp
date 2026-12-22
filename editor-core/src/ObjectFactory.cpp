@@ -9,6 +9,7 @@
 #include "threepp/extras/editor/JointConfig.hpp"
 #include "threepp/extras/editor/PalletRackConfig.hpp"
 #include "threepp/extras/editor/ParticleFieldConfig.hpp"
+#include "threepp/extras/editor/RockConfig.hpp"
 #include "threepp/extras/editor/SoundConfig.hpp"
 #include "threepp/extras/editor/SplineConfig.hpp"
 #include "threepp/extras/editor/TerrainConfig.hpp"
@@ -525,6 +526,18 @@ std::shared_ptr<Group> ObjectFactory::createPalletRack(const Object3D& root) {
     config.write(*rack);
     config.syncDerived(*rack);
     return rack;
+}
+
+std::shared_ptr<Group> ObjectFactory::createRock(const Object3D& root) {
+
+    auto rock = Group::create();
+    rock->name = uniqueName(root, "Rock");
+    RockConfig config;
+    // Within what the inspector's field takes.
+    config.seed = static_cast<int>(std::random_device{}() % 1000000u);
+    config.write(*rock);
+    config.syncDerived(*rock);
+    return rock;
 }
 
 std::shared_ptr<Group> ObjectFactory::createFlock(const Object3D& root) {

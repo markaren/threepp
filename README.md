@@ -73,8 +73,8 @@ controls, material fixes, the newer post-processing passes).
 
 **Content and tooling**
 
-* Procedural terrain, trees, grass, roads, conveyors, pallet racks, bird flocks and a log cabin; real-world
-  terrain built from Norwegian open data (`terrain::GeoScene`)
+* Procedural terrain, rocks, trees, undergrowth, grass, roads, conveyors, pallet racks, bird flocks and
+  a log cabin; real-world terrain built from Norwegian open data (`terrain::GeoScene`)
 * Audio via [miniaudio](https://miniaud.io/docs/manual/index.html), with ray-traced occlusion and reverb (`AcousticScene`)
 * [Plotting](doc/plot.md): lines, bars, distributions, fields, spectrograms and lit 3D surfaces, saved as PNG, SVG or
   PDF without a GPU, shown live in a window or a panel, or standing in the scene

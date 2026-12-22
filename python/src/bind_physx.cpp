@@ -28,6 +28,7 @@
 
 #include "threepp/core/Object3D.hpp"
 #include "threepp/extras/industrial/PalletRackPhysics.hpp"
+#include "threepp/extras/terrain/RockPhysics.hpp"
 #include "threepp/extras/physx/Articulation.hpp"
 #include "threepp/extras/physx/ArticulationTendon.hpp"
 #include "threepp/extras/physx/Joint.hpp"
@@ -1331,6 +1332,26 @@ namespace threepp_py {
                      "Add a PalletRack where it stands. Returns (steel, pallets): one static body, and a body or None for each "
                      "of rack.places. With loose, a pallet and its goods are one dynamic body that moves the rack's meshes, "
                      "asleep until something touches it; without, it is static. Do not move the rack afterwards.")
+                .def("add_rock",
+                     [](PhysxWorld& w, const terrain::Rock& rock, const py::handle& object, bool dynamic, const py::object& material) {
+                         ::physx::PxMaterial* mat = material.is_none() ? nullptr : material.cast<PhysxMaterial*>()->raw();
+                         return RigidBody(terrain::addRock(w, rock, *as_object3d(object), dynamic, mat));
+                     },
+                     py::arg("rock"), py::arg("object"), py::arg("dynamic") = false, py::arg("material") = py::none(),
+                     py::keep_alive<1, 3>(), py::keep_alive<0, 1>(),
+                     "Add a body for a Rock where `object`, e.g. create_rock(rock), shows it. A static one has the rock's "
+                     "triangles. A dynamic one is its convex hull with the mass of its stone, and moves the object. A rock "
+                     "reaches below its origin: lift one that is to lie on the ground by -rock.min.y.")
+                .def("add_rocks",
+                     [](PhysxWorld& w, const terrain::Rock& rock, InstancedMesh& mesh, bool dynamic, const py::object& material) {
+                         ::physx::PxMaterial* mat = material.is_none() ? nullptr : material.cast<PhysxMaterial*>()->raw();
+                         py::typing::List<std::optional<RigidBody>> out;
+                         for (auto* actor : terrain::addRocks(w, rock, mesh, dynamic, mat)) out.append(actor ? rigidBodyOf(actor, w) : py::object(py::none()));
+                         return out;
+                     },
+                     py::arg("rock"), py::arg("mesh"), py::arg("dynamic") = false, py::arg("material") = py::none(), py::keep_alive<1, 3>(),
+                     "add_rock for every instance of an InstancedMesh that draws one of the rock's levels, as a list. An "
+                     "instance scaled to nothing has None, and cannot be dynamic.")
                 // The std::function caster for both hooks, not a lambda holding a
                 // py::function: its callable takes the GIL to run and to be
                 // destroyed, and the world destroys a hook removed during a

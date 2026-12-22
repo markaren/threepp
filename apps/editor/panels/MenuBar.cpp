@@ -324,6 +324,7 @@ void EditorApp::fillAddMenu(ui::Menu& m, Object3D& parent) {
     add(m, "Character", &ObjectFactory::createCharacter);
     add(m, "Tree", &ObjectFactory::createTree);
     add(m, "Terrain", &ObjectFactory::createTerrain);
+    add(m, "Rock", &ObjectFactory::createRock);
     add(m, "Flock", &ObjectFactory::createFlock);
     add(m, "Sound", &ObjectFactory::createSound);
     add(m, "Joint", &ObjectFactory::createJoint);

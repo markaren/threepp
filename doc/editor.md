@@ -171,6 +171,10 @@ that regrow the trunk and canopy live as you drag them. Bark and leaf textures
 are procedural too, and the whole thing saves as ordinary meshes. See
 [Trees in `userData`](#trees-in-userdata).
 
+**Rocks.** Add ▸ Rock makes a boulder, block, slab, cobble or outcrop from a seed, in
+four kinds of stone and any state from freshly broken to mossy. It collides at Play, and
+a loose one can be pushed. See [Rocks in `userData`](#rocks-in-userdata).
+
 **Sound.** Add ▸ Sound places an emitter — a speaker marker, an audio file, and
 a distance falloff drawn as min/max rings on the ground while it is selected.
 **Audition** hears the file without pressing Play; Play spatializes it through
@@ -2824,6 +2828,47 @@ steel is one static body of boxes. Each pallet is a deck, nine blocks and three
 bottom boards, open for forks from all four sides, with its goods on it as one
 body. A loose pallet sleeps until something touches it. A collision or a raycast
 names the rack, whichever part it hits.
+
+### Rocks in `userData`
+
+**Add ▸ Rock** creates a `Group` carrying `userData["rock"]`, the parameters of
+`threepp::terrain::makeRock`, with one generated `LOD` under it tagged
+`userData["rockDerived"]`:
+
+```
+shape=boulder;stone=gneiss;seed=1;size=1.5;wear=0.5;weathering=0.6;coarseness=0.35;moss=0.3;lichen=0.4;textureSize=1024;loose=0;colliders=1;friction=0.7
+```
+
+| key | values | meaning |
+| --- | --- | --- |
+| `shape` | `boulder`, `block`, `slab`, `cobble`, `outcrop` | |
+| `stone` | `gneiss`, `granite`, `basalt`, `sandstone` | its colours, and its weight when loose |
+| `seed` | integer | which rock of that kind |
+| `size` | metres | the longest side on the ground |
+| `wear` | `0`–`1` | sharp edges to worn round |
+| `weathering` | `0`–`1` | clean stone to an old, stained skin |
+| `coarseness` | `0`–`1` | smooth to pitted and ridged |
+| `moss`, `lichen` | `0`–`1` | how much of it they cover |
+| `textureSize` | texels | a side, of the colour, normal and roughness maps |
+| `loose` | `0`, `1` | it lies on the ground instead of in it, and can be pushed at Play |
+| `colliders` | `0`, `1` | a body at Play |
+| `friction` | number | |
+
+The inspector's look buttons (Broken, Weathered, Textured, Lichened, Mossy) set `wear`,
+`weathering`, `coarseness`, `moss` and `lichen` together.
+
+The meshes and textures are saved with the scene, so it shows its rocks without the
+editor. A default rock takes 17 MB in a `.tpz` and 85 MB as `.json`, and adds 2.6 s to
+a save as `.tpz`; with textures of 512 it is 13 MB and 0.7 s, and at 0.8 m 9 MB. Duplicates
+of a rock share its meshes and textures and take next to nothing.
+
+The meshes follow the config: the inspector edits the entry, and a new rock, which takes
+about a second, is made when the slider is let go. An edit made to a generated mesh by
+hand is lost then. `RockConfig::syncDerived()` does the same outside the editor.
+
+At Play a rock brings its own collider, and a Physics entry on it is not used. A rock in
+the ground is a static body of triangles. A loose one is a convex hull with the mass of
+its stone. A collision or a raycast names the rock.
 
 ### Physics from a script
 
