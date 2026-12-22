@@ -508,11 +508,12 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
             else radiance += tput * sampleEnvLod(d, curMissLod) * envInt;// escaped → environment
             break;
         }
-        const int          hitId  = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
-        const MaterialDesc hm     = entryMat(hitId);
+        const int    hitId  = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
+        MaterialDesc hm     = entryMat(hitId);
         const int    primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
         const vec2   bary   = rayQueryGetIntersectionBarycentricsEXT(rq, true);
         const float  tHit   = rayQueryGetIntersectionTEXT(rq, true);
+        hm.albedo *= fetchVertexColor(hitId, primId, bary);// on every use of it below: the shade, a pane's tint, a passed cutout
         const mat4x3 w2o    = rayQueryGetIntersectionWorldToObjectEXT(rq, true);
         vec3 hitN; vec2 hitUv;
         fetchHit(hitId, primId, bary, w2o, hitN, hitUv);
@@ -1474,7 +1475,7 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
         vec2 hitUv;
         fetchHit(hitId, primId, bary, w2o, hitN, hitUv);
 
-        const vec3 hAlbedo = hitTex(hm.albedoTexIndex, hm.uvTransform, hitUv, hm.albedo);
+        const vec3 hAlbedo = hitTex(hm.albedoTexIndex, hm.uvTransform, hitUv, hm.albedo) * fetchVertexColor(hitId, primId, bary);
         if (first) gGiRayHitMoved = (geoms[hitId].flags & kGeomFlagMoved) != 0u;// moving 1-bounce hit (before the unlit early-out — those count too)
         if (hm.roughness < 0.0) return rad + tput * hAlbedo;// unlit hit (e.g. a pure-emissive proxy)
 

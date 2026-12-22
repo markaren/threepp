@@ -16,6 +16,7 @@
 layout(buffer_reference, scalar) readonly buffer NormalBuf { float n[]; };
 layout(buffer_reference, scalar) readonly buffer IndexBuf  { uint  i[]; };
 layout(buffer_reference, scalar) readonly buffer UvBuf     { float u[]; };
+layout(buffer_reference, scalar) readonly buffer ColorBuf  { float c[]; };
 layout(buffer_reference, scalar) readonly buffer PackedAttrBuf { uint w[]; };
 layout(buffer_reference, scalar) readonly buffer PosBuf    { float p[]; };// GeometryDesc.vertexAddress: float xyz, the buffer the BLAS is built over
 
@@ -45,6 +46,15 @@ vec2 gfetchUv(in GeometryDesc g, uint vid) {
     }
     UvBuf ub = UvBuf(g.uvAddress);
     return vec2(ub.u[vid * 2 + 0], ub.u[vid * 2 + 1]);
+}
+
+// A vertex's colour. The caller has made sure there is one (kGeomFlagVertexColor).
+vec3 gfetchColor(in GeometryDesc g, uint vid) {
+    if ((g.flags & kGeomFlagPackedColor) != 0u) {
+        return unpackUnorm4x8(PackedAttrBuf(g.colorAddress).w[vid]).rgb;
+    }
+    ColorBuf cb = ColorBuf(g.colorAddress);
+    return vec3(cb.c[vid * 3 + 0], cb.c[vid * 3 + 1], cb.c[vid * 3 + 2]);
 }
 
 // Triangle indices, honouring kGeomFlagPackedIndex16 (uint16 indices, two per word).

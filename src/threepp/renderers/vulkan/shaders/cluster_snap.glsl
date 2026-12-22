@@ -40,8 +40,8 @@ bool clusterSnapSolid(int entry, bool frontFace) {
     return clusterSnapOpaque(entry) && (side == 2 || (side == 1 ? !frontFace : frontFace));
 }
 // A surface the shade draws from a traced hit as the G-buffer pass would (prologue 06): the material's colour and its
-// roughness and metalness maps, the smooth normal. Not one with what only that pass gives it: vertex colours (the hits
-// read none), a terrain's bands, a detail layer, running water, hair, skin, the ripples; not an unlit one (the shade's
+// roughness and metalness maps, the smooth normal. Not one with what only that pass gives it here: vertex colours, a
+// terrain's bands, a detail layer, running water, hair, skin, the ripples; not an unlit one (the shade's
 // early-out for those is behind); and not a mesh whose rays see a coarser proxy of it (where the proxy is, the mesh need
 // not be). Its normal map and AO map are left out (the AO map reads the second UV set, which the hits do not fetch): a
 // pixel shows another mesh's surface only where one pixel spans the gap between the two meshes, and what those maps
