@@ -88,6 +88,12 @@ namespace threepp {
         float blue = 0.f;// blue magnification relative to green, minus 1
     };
 
+    // The lens's blur over the whole picture (see VulkanRenderer::setLensSoftness).
+    struct LensSoftness {
+        bool enabled = false;
+        float sigma = 0.001f;// standard deviation of the blur, as a fraction of the image height
+    };
+
     // ── The rules the setters apply ─────────────────────────────────────────
     // Each takes the requested settings and the ones standing, and returns what
     // the renderer keeps. A value that is not finite (NaN, infinity) leaves that
@@ -155,6 +161,15 @@ namespace threepp {
             a.red = std::clamp(finiteOr(a.red, current.red, nonFinite), -0.5f, 0.5f);
             a.blue = std::clamp(finiteOr(a.blue, current.blue, nonFinite), -0.5f, 0.5f);
             return a;
+        }
+
+        // Above 0.003 (3 px of a 1080 px picture) it is no longer a lens's
+        // softness but a defocus, and the kernel would be cut off.
+        [[nodiscard]] inline LensSoftness sanitized(const LensSoftness& requested, const LensSoftness& current,
+                                                    bool& nonFinite) {
+            LensSoftness s = requested;
+            s.sigma = std::clamp(finiteOr(s.sigma, current.sigma, nonFinite), 0.f, 0.003f);
+            return s;
         }
 
         // The noise stream's seed for one processed frame: the configured seed

@@ -1215,7 +1215,7 @@ namespace threepp {
         // Is there any image formation left to do after the overlay pass?
         [[nodiscard]] bool sensorStageActive() const {
             return lens_.active() || sensorNoise_.enabled || vignetting_.enabled ||
-                   chromaticAberration_.enabled || rollingShutter_.enabled;
+                   chromaticAberration_.enabled || lensSoftness_.enabled || rollingShutter_.enabled;
         }
         // Overscan only means anything with a lens: without one the warp is
         // identity and a widened frustum would just silently crop the view.

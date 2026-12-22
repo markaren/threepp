@@ -36,7 +36,7 @@ namespace threepp::vulkan {
             float caRed;        // 96
             float caBlue;       // 100
             float rsReadout;    // 104
-            float pad;          // 108 → 112
+            float softSigma;    // 108 → 112
         };
         // 112 bytes: inside the 128 every Vulkan implementation guarantees
         // (maxPushConstantsSize), so no uniform block is needed for these.
@@ -48,6 +48,7 @@ namespace threepp::vulkan {
         constexpr uint32_t kFlagVignette = 8u;
         constexpr uint32_t kFlagChroma   = 16u;
         constexpr uint32_t kFlagRolling  = 32u;
+        constexpr uint32_t kFlagSoft     = 64u;
 
         // Mirror of sensor_image.comp's RigUbo (std140).
         struct RigUboData {
@@ -399,7 +400,7 @@ namespace threepp::vulkan {
         pc.height    = height;
         pc.flags     = (p.distortActive ? kFlagDistort : 0u) | (p.noiseActive ? kFlagNoise : 0u) |
                        (p.rigActive ? kFlagRig : 0u) | (p.vignetteActive ? kFlagVignette : 0u) |
-                       (p.caActive ? kFlagChroma : 0u) |
+                       (p.caActive ? kFlagChroma : 0u) | (p.softActive ? kFlagSoft : 0u) |
                        (p.rsActive && p.motionView != VK_NULL_HANDLE ? kFlagRolling : 0u);
         pc.lensModel = p.lensModel;
         std::memcpy(pc.normK, p.normK, sizeof(pc.normK));
@@ -418,6 +419,7 @@ namespace threepp::vulkan {
         pc.caRed         = p.caRed;
         pc.caBlue        = p.caBlue;
         pc.rsReadout     = p.rsReadout;
+        pc.softSigma     = p.softSigma;
 
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeLayout_, 0, 1,

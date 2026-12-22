@@ -89,6 +89,22 @@ namespace {
         return true;
     }
 
+    // A ball's variance across (px^2, linear light) round where it lands.
+    double variance(const Pixels& img, double u, double v) {
+        const int x0 = static_cast<int>(std::lround(u)), y0 = static_cast<int>(std::lround(v));
+        double s = 0, sx = 0, sxx = 0;
+        for (int y = y0 - 14; y <= y0 + 14; ++y)
+            for (int x = x0 - 14; x <= x0 + 14; ++x) {
+                const double w = lin(img, x, y, 1);
+                s += w;
+                sx += w * (x - x0);
+                sxx += w * (x - x0) * (x - x0);
+            }
+        return sxx / s - (sx / s) * (sx / s);
+    }
+
+    constexpr float kSoftSigma = 0.003f;
+
     struct Target {
         double u, v;
     };
@@ -116,7 +132,7 @@ namespace {
     }
 
     struct Frames {
-        Pixels balls, flatClean, flatVignette, flatNoise;
+        Pixels balls, flatClean, flatVignette, flatNoise, sharp, soft;
         CameraIntrinsics K;
     };
 
@@ -140,6 +156,13 @@ namespace {
         renderer.setLensDistortion(LensDistortion{});
         renderer.setLensOverscan(1.f);
         renderer.setChromaticAberration({});
+
+        renderer.setVignetting({});
+        f.sharp = grab(balls);
+        renderer.setLensSoftness({true, kSoftSigma});
+        f.soft = grab(balls);
+        renderer.setLensSoftness({});
+        renderer.setVignetting({true, 1.f, 0.2f, 0.6f});
 
         Scene flatField;
         flatField.background = Color(0.6f, 0.6f, 0.6f);
@@ -334,6 +357,17 @@ int main() {
         }
     }
     std::printf("  worst GL-VK centroid difference: %.3f px\n", worst);
+
+    // The lens softness: a ball spreads by sigma^2, and by the same on both.
+    std::printf("lens softness, sigma %.3f of the height (%.2f px):\n", kSoftSigma, kSoftSigma * kH);
+    for (const Target& t : kTargets) {
+        const double g = variance(gl.soft, t.u, t.v) - variance(gl.sharp, t.u, t.v);
+        const double k = variance(vk.soft, t.u, t.v) - variance(vk.sharp, t.u, t.v);
+        char what[96];
+        std::snprintf(what, sizeof what, "ball at (%.2f, %.2f): what its variance grows by, px^2", t.u, t.v);
+        checkNear(g, k, 0.03, what);
+        check(std::abs(k - std::pow(kSoftSigma * kH, 2)) < 0.08, "and that is sigma squared");
+    }
 
     // Vignette ratio on the flat field.
     std::printf("flat-field vignette ratio (vignetted / clean, linear):\n");

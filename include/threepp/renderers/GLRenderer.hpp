@@ -273,6 +273,9 @@ namespace threepp {
         void setChromaticAberration(const ChromaticAberration& aberration);
         [[nodiscard]] ChromaticAberration chromaticAberration() const;
 
+        void setLensSoftness(const LensSoftness& softness);
+        [[nodiscard]] LensSoftness lensSoftness() const;
+
         ~GLRenderer() override;
 
     private:

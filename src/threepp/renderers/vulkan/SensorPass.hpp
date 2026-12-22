@@ -101,6 +101,9 @@ namespace threepp::vulkan {
             bool  caActive = false;
             float caRed    = 0.f;
             float caBlue   = 0.f;
+            // Lens softness: the blur's standard deviation over the image height.
+            bool  softActive = false;
+            float softSigma  = 0.f;
             // Rolling shutter: the row scan time in frame intervals, and the
             // primary's motion G-buffer this frame (SHADER_READ_ONLY_OPTIMAL)
             // the gather follows.
@@ -110,7 +113,7 @@ namespace threepp::vulkan {
             VkImageView motionView  = VK_NULL_HANDLE;
 
             [[nodiscard]] bool active() const {
-                return distortActive || noiseActive || vignetteActive || caActive || rsActive;
+                return distortActive || noiseActive || vignetteActive || caActive || softActive || rsActive;
             }
         };
 

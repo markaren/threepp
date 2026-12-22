@@ -1559,6 +1559,28 @@ namespace threepp {
         void setChromaticAberration(const ChromaticAberration& aberration);
         [[nodiscard]] ChromaticAberration chromaticAberration() const;
 
+        // ── Lens softness ────────────────────────────────────────────────
+        // No lens draws a point as a point: it spreads into a small spot, so
+        // a photograph holds less contrast at the scale of a pixel than a
+        // rendered picture does. A Gaussian of standard deviation `sigma`
+        // over the whole picture, near and far alike (depth of field is the
+        // blur that goes with distance), in linear light and before the
+        // sensor noise, whose grain stays as fine as the pixels.
+        //
+        // sigma is a fraction of the image height, so the picture looks the
+        // same at any resolution: 0.0005 is a sharp lens, 0.001 (1.1 px of
+        // 1080) a small action camera's, 0.002 an old or wet one. The sharpen
+        // (setSharpenStrength) works against it: set that to 0. Goes on what
+        // the camera sees, lines and sprites too; ImGui and user overlays
+        // stay sharp. The AOV labels are not softened.
+        //
+        // OFF by default — zero cost, output unchanged.
+        // Members (cameras/SensorModel.hpp, shared with GLRenderer):
+        //   enabled = false, sigma = 0.001 (0..0.003).
+        using LensSoftness = threepp::LensSoftness;
+        void setLensSoftness(const LensSoftness& softness);
+        [[nodiscard]] LensSoftness lensSoftness() const;
+
         // ── Rolling shutter ──────────────────────────────────────────────
         // A CMOS sensor reads its rows one after another, so each row sees
         // the scene at a slightly different time: a passing car leans, a

@@ -2845,7 +2845,16 @@ namespace threepp_py {
                 "fisheye. Green is untouched (bit-identical), and the AOV labels follow it. "
                 "Default off.",
                 /*chromaticAberration*/
-                "Current chromatic-aberration settings as a dict."};
+                "Current chromatic-aberration settings as a dict.",
+                /*setLensSoftness*/
+                "The lens's blur over the whole picture, near and far alike: a Gaussian of standard "
+                "deviation sigma, a fraction of the image height (0.001 = 1.1 px of 1080), so it looks "
+                "the same at any resolution. 0.0005 is a sharp lens, 0.001 a small action camera's, "
+                "0.002 an old or wet one; at most 0.003. In linear light and before the sensor noise, "
+                "whose grain stays as fine as the pixels. Set sharpen_strength to 0 with it. The AOV labels are not softened."
+                " Default off.",
+                /*lensSoftness*/
+                "Current lens-softness settings as a dict."};
         // PlotOverlay is bound by init_text, which runs first.
         auto overlayCls = py::reinterpret_borrow<py::class_<PlotOverlay>>(m.attr("PlotOverlay"));
         overlayCls.def("render", [](PlotOverlay& o, PyVulkanRenderer& r) {

@@ -177,6 +177,7 @@ TEST_CASE("GLSensorCamera: off is off, and the stage leaves no GL state behind")
     r.setVignetting({false, 0.3f, 0.7f, 0.2f});
     r.setChromaticAberration({false, 0.01f, -0.01f});
     r.setSensorNoise({false, 1000.f, 10.f, 50.f, 2.f, 9u});
+    r.setLensSoftness({false, 0.002f});
     CHECK(same(grab(r, scene, *camera), untouched));
 
     // Each on its own changes the frame.
@@ -186,6 +187,9 @@ TEST_CASE("GLSensorCamera: off is off, and the stage leaves no GL state behind")
     r.setChromaticAberration({true, 0.01f, -0.01f});
     CHECK_FALSE(same(grab(r, scene, *camera), untouched));
     r.setChromaticAberration({});
+    r.setLensSoftness({true, 0.002f});
+    CHECK_FALSE(same(grab(r, scene, *camera), untouched));
+    r.setLensSoftness({});
     r.setSensorNoise({true, 1000.f, 10.f, 50.f, 2.f, 9u});
     CHECK_FALSE(same(grab(r, scene, *camera), untouched));
     r.setSensorNoise({});

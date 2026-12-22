@@ -1,8 +1,8 @@
 #version 460
 
 // sensor_image.comp — the camera's final image formation: lens distortion,
-// lateral chromatic aberration, rolling shutter, vignetting and sensor noise,
-// applied to the FINISHED frame.
+// lateral chromatic aberration, rolling shutter, lens softness, vignetting and
+// sensor noise, applied to the FINISHED frame.
 //
 // WHY IT RUNS LAST. A lens bends everything the camera sees and a sensor
 // noises everything the lens projects. Anything applied earlier is only
@@ -53,7 +53,10 @@
 //      rollingShutterUv for the solve and its limits. The readback applies
 //      the same displacement to every AOV (VulkanRenderer.cpp), composed after
 //      the lens twin in this order.
-//   4. sample the snapshot.
+//   4. sample the snapshot, through the lens's point spread when it is soft
+//      (pictureAt): a Gaussian, summed in LINEAR light because it is light
+//      that spreads. Before the noise, so the grain stays as fine as the
+//      sensor's pixels on a soft picture. The AOV labels are not softened.
 //   5. vignetting, in LINEAR light: the photosite collects V times the light.
 //   6. sensor noise, on that reduced signal: a vignetted corner collects fewer
 //      electrons and so carries relatively more shot noise, as on a real
@@ -93,6 +96,7 @@ layout(set = 0, binding = 4) uniform sampler2D motionTex;
 #define SENSOR_FLAG_VIGNETTE 8u
 #define SENSOR_FLAG_CHROMA   16u
 #define SENSOR_FLAG_ROLLING  32u
+#define SENSOR_FLAG_SOFT     64u
 
 // Must match lensrig::kBasis: each face's image x, image y (down) and forward,
 // in the camera's image coordinates.
@@ -168,7 +172,62 @@ layout(push_constant) uniform Pc {
     float caRed;        // red magnification relative to green, minus 1
     float caBlue;       // blue magnification relative to green, minus 1
     float rsReadout;    // row scan time in frame intervals (0 = global shutter)
+    float softSigma;    // the lens blur's standard deviation over the image height
 } pc;
+
+// The point spread along one axis: (offset in output pixels, weight) of each
+// tap. A small blur reads each texel on its own. A wide one reads them in pairs,
+// one bilinear tap between two neighbours: the filter mixes display values, not
+// light, which widens an edge by a constant 0.07 px^2, too much for a small blur
+// and nothing to a wide one. A Gaussian narrower than a texel falls between the
+// texels, so there the two neighbours get the weight that spreads a point by
+// sigma^2. The weights sum to 1.
+const int kSoftReach = 8;// texels to either side, at most
+vec2 softTap[kSoftReach + 1];
+int  softTaps = 0;
+
+void layOutSoftness() {
+    const float s = pc.softSigma * float(pc.height);
+    if ((pc.flags & SENSOR_FLAG_SOFT) == 0u || s < 0.05) return;
+    if (s < 0.6) {
+        softTap[0] = vec2(-1.0, 0.5 * s * s);
+        softTap[1] = vec2(0.0, 1.0 - s * s);
+        softTap[2] = vec2(1.0, 0.5 * s * s);
+        softTaps   = 3;
+        return;
+    }
+    const int  R    = clamp(int(ceil(2.6 * s)), 1, kSoftReach);
+    const bool each = 2 * R <= kSoftReach;
+    softTaps = each ? 2 * R + 1 : R + 1;
+    float total = 0.0;
+    for (int k = 0; k < softTaps; ++k) {
+        const float a  = float(each ? k - R : 2 * k - R);// this texel, and in a pair the next one
+        const float wa = exp(-0.5 * a * a / (s * s));
+        const float wb = !each && k < R ? exp(-0.5 * (a + 1.0) * (a + 1.0) / (s * s)) : 0.0;
+        softTap[k] = vec2(a + wb / (wa + wb + 1e-30), wa + wb);
+        total += wa + wb;
+    }
+    for (int k = 0; k < softTaps; ++k) softTap[k].y /= total;
+}
+
+vec3 toLinear(vec3 c) { return vec3(srgbToLinear1(c.r), srgbToLinear1(c.g), srgbToLinear1(c.b)); }
+vec3 toSrgb(vec3 c) { return vec3(linearToSrgb1(c.r), linearToSrgb1(c.g), linearToSrgb1(c.b)); }
+
+// The snapshot at an ideal uv, through the lens's point spread. One output
+// pixel is 1 / overscan of the source's.
+vec3 pictureAt(vec2 srcUv) {
+    if (softTaps == 0) return textureLod(srcTex, clamp(srcUv, vec2(0.0), vec2(1.0)), 0.0).rgb;
+    const vec2 px = 1.0 / (vec2(float(pc.width), float(pc.height)) * pc.overscan);
+    vec3 sum = vec3(0.0);
+    for (int j = 0; j < softTaps; ++j) {
+        for (int i = 0; i < softTaps; ++i) {
+            const vec2 uv = srcUv + vec2(softTap[i].x, softTap[j].x) * px;
+            sum += softTap[i].y * softTap[j].y *
+                   toLinear(textureLod(srcTex, clamp(uv, vec2(0.0), vec2(1.0)), 0.0).rgb);
+        }
+    }
+    return toSrgb(sum);
+}
 
 // The fisheye rig's colour for one output uv: the pixel's ray, then the view
 // that holds it — the primary while the ray lands inside its frame, else the
@@ -204,6 +263,21 @@ vec3 rigSample(vec2 uv) {
         }
     }
     return res;
+}
+
+// The rig through the lens's point spread, which spreads over the sensor: each
+// tap is its own ray.
+vec3 rigPictureAt(vec2 uv) {
+    if (softTaps == 0) return rigSample(uv);
+    const vec2 px = 1.0 / vec2(float(pc.width), float(pc.height));
+    vec3 sum = vec3(0.0);
+    for (int j = 0; j < softTaps; ++j) {
+        for (int i = 0; i < softTaps; ++i) {
+            sum += softTap[i].y * softTap[j].y *
+                   toLinear(clamp(rigSample(uv + vec2(softTap[i].x, softTap[j].x) * px), vec3(0.0), vec3(1.0)));
+        }
+    }
+    return toSrgb(sum);
 }
 
 // Output uv -> the ideal (pinhole) uv in the snapshot: the lens mapping and
@@ -304,7 +378,7 @@ vec2 rollingShutterUv(vec2 srcUv, float tau) {
 vec3 gatherAt(vec2 uv, float tau) {
     vec2 srcUv = idealUv(uv);
     if ((pc.flags & SENSOR_FLAG_ROLLING) != 0u) srcUv = rollingShutterUv(srcUv, tau);
-    return textureLod(srcTex, clamp(srcUv, vec2(0.0), vec2(1.0)), 0.0).rgb;
+    return pictureAt(srcUv);
 }
 
 // Vignetting at output uv, in linear light. theta is the angle at which the
@@ -340,14 +414,16 @@ void main() {
     const vec2 uvR = pc.normK.zw + (uv - pc.normK.zw) / (1.0 + pc.caRed);
     const vec2 uvB = pc.normK.zw + (uv - pc.normK.zw) / (1.0 + pc.caBlue);
 
+    layOutSoftness();
+
     vec3 res;
     if ((pc.flags & SENSOR_FLAG_RIG) != 0u) {
         // Fisheye: each channel's ray through the rig (no rolling shutter
         // here: the side views' motion is not consulted, see the setter).
-        res = rigSample(uv);
+        res = rigPictureAt(uv);
         if (chroma) {
-            res.r = rigSample(uvR).r;
-            res.b = rigSample(uvB).b;
+            res.r = rigPictureAt(uvR).r;
+            res.b = rigPictureAt(uvB).b;
         }
     } else {
         // The sensor row's read time, in frame intervals from the rendered

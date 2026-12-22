@@ -21,6 +21,7 @@ def gl(renderer):
     renderer.set_sensor_noise(enabled=False)
     renderer.set_vignetting(enabled=False)
     renderer.set_chromatic_aberration(enabled=False)
+    renderer.set_lens_softness(enabled=False)
 
 
 def _camera(w, h):
@@ -39,6 +40,7 @@ def test_defaults_and_dicts(gl):
                                "dark_current": 5.0, "prnu_percent": 0.5, "seed": 1}
     assert gl.vignetting == {"enabled": False, "natural": 1.0, "mechanical": 0.0, "radius": 0.5}
     assert gl.chromatic_aberration == {"enabled": False, "red": 0.0, "blue": 0.0}
+    assert gl.lens_softness["enabled"] is False
     assert not hasattr(gl, "set_rolling_shutter")
 
     gl.set_lens_distortion("brown_conrady", k1=-0.2, k2=0.05, p1=0.001, p2=-0.002, k3=0.01)
@@ -70,6 +72,10 @@ def test_validation(gl):
     assert gl.lens_overscan == 4.0
     gl.set_vignetting(natural=2.0, mechanical=-1.0, radius=1.5)
     assert gl.vignetting == {"enabled": True, "natural": 1.0, "mechanical": 0.0, "radius": 1.0}
+    gl.set_lens_softness(sigma=0.002)
+    assert gl.lens_softness["enabled"] and gl.lens_softness["sigma"] == pytest.approx(0.002)
+    gl.set_lens_softness(sigma=0.5)
+    assert gl.lens_softness["sigma"] == pytest.approx(0.003)
     gl.set_chromatic_aberration(red=0.9, blue=-0.9)
     assert gl.chromatic_aberration["red"] == 0.5 and gl.chromatic_aberration["blue"] == -0.5
     # A value that is not finite leaves the setting as it stood.

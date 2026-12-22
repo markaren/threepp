@@ -1130,7 +1130,15 @@ namespace threepp_py {
                 "lenses sit around +-0.001..0.004. Composes with the lens distortion. Green is "
                 "untouched (bit-identical). Default off.",
                 /*chromaticAberration*/
-                "Current chromatic-aberration settings as a dict."};
+                "Current chromatic-aberration settings as a dict.",
+                /*setLensSoftness*/
+                "The lens's blur over the whole picture, near and far alike: a Gaussian of standard "
+                "deviation sigma, a fraction of the image height (0.001 = 1.1 px of 1080), so it looks "
+                "the same at any resolution. 0.0005 is a sharp lens, 0.001 a small action camera's, "
+                "0.002 an old or wet one; at most 0.003. In linear light and before the sensor noise, "
+                "whose grain stays as fine as the pixels. Default off.",
+                /*lensSoftness*/
+                "Current lens-softness settings as a dict."};
         auto glCls = py::reinterpret_borrow<py::class_<GLRenderer>>(m.attr("GLRenderer"));
         threepp::pybind::bindSensorCamera(glCls, [](GLRenderer& r) -> GLRenderer& { return r; }, kGLSensorDocs);
 
