@@ -369,7 +369,7 @@ struct EmPick {
     int   count;  // samples to take; 0 where no light reaches
     vec3  N, V;
     float a2;     // alpha^2 of the lobe, 0 for the diffuse cosine
-    float k, f0;  // its masking term and the luminance of its F0
+    float f0;     // the luminance of its F0
     uint  L;      // lights weighed, 0: the plan's strata, or the list's
     float sum;    // of their weights
     uint  at;     // the walk over them: the light it is on, and the sum up to it
@@ -393,7 +393,7 @@ float emPickLobe(in EmPick pk, vec3 L, float cosN, float a2) {
     const float c = max(dot(pk.N, H), 0.0);
     const float d = c * c * (a2 - 1.0) + 1.0;
     const float f = 1.0 - clamp(dot(pk.V, H), 0.0, 1.0);
-    return a2 / max(d * d, 1e-12) * cosN / (cosN * (1.0 - pk.k) + pk.k) * (pk.f0 + (1.0 - pk.f0) * f * f * f * f * f);
+    return a2 / max(d * d, 1e-12) * cosN / (cosN + sqrt(pk.a2 + (1.0 - pk.a2) * cosN * cosN)) * (pk.f0 + (1.0 - pk.f0) * f * f * f * f * f);
 }
 
 // The luminance light l gives, from its second record. Its size (spread, the sine of
@@ -421,9 +421,9 @@ float emPickWeight(in EmPick pk, vec3 P, uint l, inout float gate) {
 
 // a2 0: the diffuse cosine. No sample where no light reaches: the range gate
 // (emGateBound) is in here, its bound taken times `reach`.
-EmPick emPickBuild(vec3 P, vec3 N, vec3 V, float a2, float k, float f0, int EM, float reach) {
+EmPick emPickBuild(vec3 P, vec3 N, vec3 V, float a2, float f0, int EM, float reach) {
     EmPick pk;
-    pk.count = 0; pk.N = N; pk.V = V; pk.a2 = a2; pk.k = k; pk.f0 = f0;
+    pk.count = 0; pk.N = N; pk.V = V; pk.a2 = a2; pk.f0 = f0;
     pk.L = 0u; pk.sum = 0.0; pk.at = 0u; pk.upTo = 0.0;
     gEmPickPlan.count = 0; gEmPickPlan.cover = false; gEmPickPlan.L = 0u; gEmPickPlan.proxyBits = 0u;
     gEmPickPlan.weighed = 0.0;
@@ -461,7 +461,7 @@ EmPlan emPlanBuildHit(vec3 P, vec3 N, int EM) {
         if (emGateBound(P) < 1.0) pl.count = 0;
         return pl;
     }
-    const EmPick pk = emPickBuild(P, N, N, 0.0, 0.0, 0.0, EM, 1.0);
+    const EmPick pk = emPickBuild(P, N, N, 0.0, 0.0, EM, 1.0);
     EmPlan pl;
     // One sample: whichever light it is, it stands for about the same light.
     pl.count = min(pk.count, 1); pl.cover = false; pl.L = L; pl.proxyBits = 0u; pl.weighed = pk.sum;

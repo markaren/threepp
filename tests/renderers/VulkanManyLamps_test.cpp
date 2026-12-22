@@ -64,9 +64,11 @@ namespace {
         std::vector<std::shared_ptr<Mesh>> lamps;
 
         // cols x rows lamps under the ceiling, of the same power in all for every count.
-        Room(int cols, int rows) {
+        // With `black` > 0 every surface is black, of that roughness.
+        Room(int cols, int rows, float black = 0.f) {
             scene->background = Color(0, 0, 0);
-            const auto wall = matt(0xa0a0a0), grey = matt(0x909090);
+            const auto wall = matt(black > 0.f ? 0 : 0xa0a0a0), grey = matt(black > 0.f ? 0 : 0x909090);
+            if (black > 0.f) wall->roughness = grey->roughness = black;
             scene->add(box(kLength, 0.2f, kWidth, 0, -0.1f, 0, grey));
             scene->add(box(kLength, 0.2f, kWidth, 0, kHeight + 0.1f, 0, wall));
             for (const float s : {-1.f, 1.f}) {
@@ -79,7 +81,7 @@ namespace {
             }
             auto lit               = matt(0);
             lit->emissive          = Color(1.f, 1.f, 1.f);
-            lit->emissiveIntensity = 480.f / static_cast<float>(cols * rows);
+            lit->emissiveIntensity = (black > 0.f ? 1920.f : 480.f) / static_cast<float>(cols * rows);
             for (int i = 0; i < cols; ++i) {
                 for (int j = 0; j < rows; ++j) {
                     lamps.push_back(box(1.2f, 0.06f, 0.25f,
@@ -307,7 +309,7 @@ int main() {
 
     std::printf("\n[4] the 40 lamps with no pane\n");
     if (open.empty()) return 1;
-    check(at(open, 0.5) > 0.78 && at(open, 0.5) < 1.1, text("median against the trace", at(open, 0.5)));
+    check(at(open, 0.5) > 0.9 && at(open, 0.5) < 1.08, text("median against the trace", at(open, 0.5)));
     check(at(open, 0.95) < 1.35, text("95th percentile", at(open, 0.95)));
 
     std::printf("\n[5] one lamp, by its sides\n");
@@ -344,7 +346,25 @@ int main() {
         }
     }
 
-    std::printf("\n[6] one lamp moves\n");
+    std::printf("\n[6] the lamps' light a black surface mirrors\n");
+    for (const float roughness : {0.3f, 0.5f, 0.8f, 1.f}) {
+        const Room dark(10, 4, roughness);
+        const auto name  = "sheen" + std::to_string(std::lround(roughness * 100));
+        const auto trace = traced(renderer, *dark.scene, *camera, name);
+        // The last case's light leaves the history first.
+        for (int i = 0; i < 160; ++i) renderer.render(*dark.scene, *camera);
+        const auto frame = framed(renderer, *dark.scene, *camera, name);
+        double     s = 0, t = 0;
+        for (int y = 120; y < 172; ++y) {
+            for (int x = 60 * 3; x < 260 * 3; ++x) {
+                s += frame[std::size_t(y) * kW * 3 + x];
+                t += trace[std::size_t(y) * kW * 3 + x];
+            }
+        }
+        check(t > 0 && s > 0.85 * t && s < 1.12 * t, text("roughness", roughness) + text(": the floor against the trace", s / t));
+    }
+
+    std::printf("\n[7] one lamp moves\n");
     {
         const auto before = renderer.tlasStats().emitterCheckMismatches;
         for (int i = 0; i < 12; ++i) {

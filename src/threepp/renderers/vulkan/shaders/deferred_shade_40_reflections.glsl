@@ -1141,10 +1141,9 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
         if (!cheapHits && pc.emissiveCount > 0u && max(max(specW.r, specW.g), specW.b) >= 0.02) {
             hSpecNEET = smoothstep(0.10, 0.25, hRough);
             if (hSpecNEET > 0.0) {
-                const float kS = (hRough + 1.0) * (hRough + 1.0) / 8.0;
                 uvec2 unusedShare;
                 radiance += tput * hSpecNEET
-                          * emissiveSpecNEE(hitP, hitN, hitV, hitNdotV, hitF0, hRough, kS, doShadows, 0.0, unusedShare);
+                          * emissiveSpecNEE(hitP, hitN, hitV, hitNdotV, hitF0, hRough, doShadows, 0.0, unusedShare);
             }
         }
         // Stop bouncing on rough surfaces, the last bounce, or when the specular
@@ -1232,16 +1231,16 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
 // floored at kGiSpecRoughFloor: a 1-spp gather ray that lands on a mirror just
 // inside a lamp's glint brings back the lamp, a spike no denoiser averages away,
 // so the bounce is roughened, as path tracers do on their later bounces; the
-// lobe keeps its energy, its peak spreads. The emitters' specular is left out:
-// emissiveSpecNEE at every GI hit cost 0.15-0.65 ms of the shade (540 rows) for
-// about a point of accuracy in emitter-lit rooms, where the sun and lamps' lobe
-// costs under 0.05 ms. giHitDirect stays as it is for the probe rays.
+// lobe keeps its energy, its peak spreads. The emitters' light is not taken over the
+// lobe's shape (emissiveSpecNEE at every GI hit cost 0.15-0.65 ms of the shade at 540
+// rows): `soft`, what the hit returns of light from all round, is diff and the lobe's
+// albedo over pi, so a room of emitters loses none of it at a bounce. giHitDirect
+// stays as it is for the probe rays.
 const float kGiSpecRoughFloor = 0.3;
-vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, bool glossy, vec3 V, vec3 F0, float rough,
+vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, vec3 soft, bool glossy, vec3 V, vec3 F0, float rough,
               bool doShadows, inout uint seed) {
     vec3 lit = vec3(0.0);
     const float NdotV = max(dot(hitN, V), 1e-4);
-    const float k     = (rough + 1.0) * (rough + 1.0) / 8.0;
     const uint nLights = lights.dirCount + lights.pointCount + lights.spotCount;
     // With lamps past the UBO's lists the hit's lights are a selection out of
     // the cluster buffer's, all of them (hit_lamps.glsl says why and how).
@@ -1340,9 +1339,9 @@ vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, bool glossy, vec
         const float vis = doShadows ? shadowVis(shadowOrig, L, tMax) : 1.0;
         const vec3  rad = sun ? color * (vis * w * leg) : color * (atten * vis * w);
         lit += diff * ndl * rad;
-        if (glossy) lit += evalLight(hitN, V, L, NdotV, F0, vec3(0.0), rough, 0.0, k, vec3(0.0), 0.0) * rad;
+        if (glossy) lit += evalLight(hitN, V, L, NdotV, F0, vec3(0.0), rough, 0.0, vec3(0.0), 0.0) * rad;
     }
-    lit += diff * emissiveIrradiance(hitP, hitN, 2, doShadows, seed);
+    lit += soft * emissiveIrradiance(hitP, hitN, 2, doShadows, seed);
     return lit;
 }
 
@@ -1523,7 +1522,9 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
         if ((geoms[hitId].flags & kGeomFlagGlowOnly) != 0u)
             glow = hitTex(hm.emissiveTexIndex, hm.uvTransformEmissive, hitUv, hm.emissive * hm.emissiveIntensity);
     }
-    vec3 lit = giHitLit(hitP, hitN, hitP + hitN * SHADOW_EPS, diff, glossy, -dir, hF0,
+    vec3 soft = diff;
+    if (glossy) soft += envSpecularWeight(hF0, envBRDFApprox(max(dot(hitN, -dir), 1e-4), hRough)) * (1.0 / PI);
+    vec3 lit = giHitLit(hitP, hitN, hitP + hitN * SHADOW_EPS, diff, soft, glossy, -dir, hF0,
                         max(hRough, kGiSpecRoughFloor), doShadows, seed);
     if (milk) return tput * (lit + diff * col.light * cover);
     // PROBE GRID (multi-bounce, on by default): the hit's INDIRECT irradiance from
@@ -1534,6 +1535,6 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
     // counts (see probe_common.glsl). vec3(0) when probeGrid.enabled == 0.
     // A hit facing the origin across a gap the grid cannot resolve takes the
     // lower of its own lookup and the origin's (probeIrradianceAtHit).
-    lit += diff * probeIrradianceAtHit(hitP, hitN, origin, orgN, orgClear, first ? tHit : 1e30);
+    lit += soft * probeIrradianceAtHit(hitP, hitN, origin, orgN, orgClear, first ? tHit : 1e30);
     return rad + tput * (lit + glow);
 }

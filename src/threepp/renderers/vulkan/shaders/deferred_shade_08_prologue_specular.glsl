@@ -43,7 +43,8 @@
     // coherent emissiveSpecNEE owns it — deterministic, settles instantly; the
     // ray's emitter self-emission is scaled out via gReflEmitterScale so nothing
     // double-counts). The NEE add is faded by reflBlend so emitter spec follows
-    // the same ≥0.7-roughness specular cutoff as the rest of the spec model.
+    // the same ≥0.7-roughness specular cutoff as the rest of the spec model;
+    // past it the lobe takes the gathered light by its albedo (roughSpecW).
     // PER LIGHT on top of that: a light whose strata are too far apart for this
     // lobe goes back to the ray, which draws its mirrored image where the strata
     // drew separate highlights (emissive_lights.glsl, kEmRaySpacing0). The NEE
