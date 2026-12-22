@@ -28,6 +28,10 @@
 
 namespace threepp {
 
+    namespace character {
+        class LadderRoute;
+    }
+
     class HumanoidAnimator {
 
     public:
@@ -48,6 +52,11 @@ namespace threepp {
                 float yaw = 0.f;
             };
             std::vector<Ahead> ahead;
+
+            // On a ladder, from CharacterController::motion(): the way up it, and how far along it the
+            // body is. The hands and feet are where that says.
+            std::shared_ptr<const character::LadderRoute> ladder;
+            float climbed = 0.f;
         };
 
         struct Ground {

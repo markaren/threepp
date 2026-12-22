@@ -20,6 +20,7 @@
 #include "threepp/extras/character/HumanoidGesture.hpp"
 #include "threepp/extras/character/HumanoidModel.hpp"
 #include "threepp/extras/character/HumanoidRig.hpp"
+#include "threepp/extras/industrial/Ladder.hpp"
 
 #include <pybind11/functional.h>
 #include <pybind11/stl.h>
@@ -282,7 +283,28 @@ namespace threepp_py {
                 .def_readwrite("jump_height", &Controller::Settings::jumpHeight)
                 .def_readwrite("gravity", &Controller::Settings::gravity)
                 .def_readwrite("step_height", &Controller::Settings::stepHeight, "What it walks up without jumping.")
-                .def_readwrite("slope_limit", &Controller::Settings::slopeLimit, "Steeper ground it slides down.");
+                .def_readwrite("slope_limit", &Controller::Settings::slopeLimit, "Steeper ground it slides down.")
+                .def_readwrite("ladder_speed", &Controller::Settings::ladderSpeed, "Up and down; half as fast again with `run`.");
+
+        using Climbable = Controller::Climbable;
+        py::class_<Climbable> climbable(controller, "Climbable", "A ladder to climb, in the scene, for one that is no Ladder.");
+        py::class_<Climbable::Landing>(climbable, "Landing",
+                                       "Level with the top of the last rung, with a handrail on both sides to walk between.")
+                .def(py::init<>())
+                .def_readwrite("gap", &Climbable::Landing::gap, "From the rungs to its edge.")
+                .def_readwrite("rail_offset", &Climbable::Landing::railOffset)
+                .def_readwrite("rail_radius", &Climbable::Landing::railRadius)
+                .def_readwrite("rail_height", &Climbable::Landing::railHeight);
+        climbable.def(py::init<>())
+                .def_readwrite("foot", &Climbable::foot, "On the floor, half way between the stiles and in line with the rungs.")
+                .def_readwrite("yaw", &Climbable::yaw, "The way the climber faces.")
+                .def_readwrite("lean", &Climbable::lean, "From upright, the top away from the climber; radians.")
+                .def_readwrite("first", &Climbable::first, "From the foot along the ladder to the middle of the lowest rung.")
+                .def_readwrite("spacing", &Climbable::spacing, "From there to the next one.")
+                .def_readwrite("rungs", &Climbable::rungs)
+                .def_readwrite("radius", &Climbable::radius, "A rung's.")
+                .def_readwrite("width", &Climbable::width, "Clear, between the stiles.")
+                .def_readwrite("landing", &Climbable::landing, "None: it leads nowhere, up and down again.");
 
         controller.def(py::init<>())
                 .def(py::init<const Controller::Settings&>(), py::arg("settings"))
@@ -291,6 +313,12 @@ namespace threepp_py {
                      "Every mesh under `object`, where it is now, becomes ground and walls. The triangles are copied: remove it and add it "
                      "again after moving it.")
                 .def("remove_collider", &Controller::removeCollider, py::arg("object"))
+                .def("add_ladder", py::overload_cast<industrial::Ladder&>(&Controller::addLadder), py::arg("ladder"),
+                     "One to climb, where it is now. Walked up to, at its foot or on its landing, the body takes hold of it; then forward is up "
+                     "and back is down, except that what was held to get on goes on the way it went until it is let go. Jumping lets go of the "
+                     "ladder. False if there is no climbing it: too few rungs. It is not a wall for that: see add_collider.")
+                .def("add_ladder", py::overload_cast<const Climbable&>(&Controller::addLadder), py::arg("ladder"))
+                .def("remove_ladder", &Controller::removeLadder, py::arg("ladder"))
                 .def("teleport", &Controller::teleport, py::arg("position"), py::arg("yaw") = 0.f)
                 .def(
                         "update",
@@ -312,6 +340,7 @@ namespace threepp_py {
                 .def_property_readonly("yaw", &Controller::yaw)
                 .def_property_readonly("grounded", &Controller::grounded)
                 .def_property_readonly("crouched", &Controller::crouched)
+                .def_property_readonly("climbing", &Controller::climbing, "On a ladder; that counts as grounded.")
                 .def("motion", &Controller::motion, "What HumanoidAnimator.update wants to know.")
                 .def("clearance", &Controller::clearance, py::arg("a"), py::arg("b"), py::arg("margin") = 0.2f,
                      "The closest thing on the way from a to b, as a share of it: for a camera that must not go through walls.")

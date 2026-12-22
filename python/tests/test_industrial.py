@@ -88,3 +88,20 @@ def test_single_pallet_falls_onto_the_floor():
     assert pallet.position.y == pytest.approx(0.0, abs=0.02)
     with pytest.raises(ValueError):
         world.add_collider_boxes(pallet, [])
+
+
+def test_ladder():
+    params = tp.LadderParams()
+    params.height = 5.0
+    params.cage = True
+    ladder = tp.Ladder(params)
+    assert ladder.params.height == 5.0
+    assert ladder.rungs[-1].y + ladder.rung_radius == pytest.approx(5.0, abs=1e-4)
+    assert ladder.rungs[1].distance_to(ladder.rungs[0]) == pytest.approx(ladder.spacing, abs=1e-4)
+    assert len(ladder.colliders()) > len(ladder.rungs)
+    leaning = tp.Ladder(tp.LadderParams.leaning(3.4, tp.LadderKind.Timber))
+    assert leaning.params.kind == tp.LadderKind.Timber
+    assert leaning.params.lean > 5 and not leaning.params.rails
+    scene = tp.Scene()
+    scene.add(ladder)
+    assert ladder.parent is scene

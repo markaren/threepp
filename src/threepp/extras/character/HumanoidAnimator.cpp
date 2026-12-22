@@ -1,6 +1,7 @@
 #include "threepp/extras/character/HumanoidAnimator.hpp"
 
 #include "HumanoidRigData.hpp"
+#include "LadderRoute.hpp"
 
 #include <utility>
 
@@ -208,6 +209,31 @@ struct HumanoidAnimator::Impl {
     HumanoidGesture::Pose extra; // what they add to the trunk, the head and the hips
     float curled[2] = {0.f, 0.f};
     std::array<float, 5> curl[2]{};
+
+    // --- on a ladder
+    std::shared_ptr<const LadderRoute> way;
+    float climbed = 0.f;
+    LadderRoute::Pose holds;
+    std::array<LadderRoute::Stand, 2> stands;// where the feet stood when it took hold
+    bool stoodLow = true;                    // ... at the foot of the ladder, not on its landing
+    Follower<float> ascent;                  // rungs per second
+    struct Grip {
+        HumanoidGesture::Hand hand;
+        float come = 0.f, turned = 0.f;
+    } grip[2];
+
+    // Between walking and climbing the body goes on from the pose it had: what the new one is off by
+    // runs out.
+    struct Turned {
+        Quat now, step;// how it is, and what the last frame added
+    };
+    struct Solved {
+        Follower<Vector3> hips, ankle[2];
+        Turned trunk[3], foot[2], toe[2];
+    } last, apart;
+    bool switched = false;
+    float settling = 0.f;// 1 to 0
+    Follower<float> splay[2], splayed;// how far the knees point outwards, and how much of that counts
 
     [[nodiscard]] const Rig::Data& data() const { return rig->data(); }
     [[nodiscard]] float leg() const { return (data().thigh + data().calf) * scale; }
@@ -763,8 +789,17 @@ struct HumanoidAnimator::Impl {
             s.setFromMatrixScale(*root.matrixWorld);
             scale = std::max(s.y, 1e-6f);
         }
-        const Vector3 jump = m.position - motion.position;
-        if (!started || jump.length() > 1.2f * size() + m.velocity.length() * dt * 2.f) begin(m);
+        // Put somewhere else. On a ladder nothing takes it far in one step, but for getting clear of the landing.
+        const bool elsewhere = (m.position - motion.position).length() > (way ? 0.6f : 1.2f) * size() + m.velocity.length() * dt * 2.f;
+        if (m.ladder && started) {
+            if (dt > 0.f) climbLadder(std::min(dt, 0.1f), m, elsewhere);
+            return;
+        }
+        if (way) stepOff(m);
+        if (!started || elsewhere) {
+            begin(m);
+            forgetLadder();
+        }
         dt = std::clamp(dt, 0.f, 0.1f);
         if (dt <= 0.f) {
             solve(dt);
@@ -939,6 +974,166 @@ struct HumanoidAnimator::Impl {
         solve(dt);
     }
 
+    // ------------------------------------------------------------------ on a ladder
+
+    [[nodiscard]] LadderRoute::Body climber() const {
+        const auto& d = data();
+        return {size(), leg(), d.ankleHeight * scale, d.hipHeight * scale, d.ball * scale - 0.027f * size()};
+    }
+
+    void forgetLadder() {
+        way = nullptr;
+        switched = false;
+        settling = 0.f;
+        splayed.reset(0.f);
+        apart = {};
+        for (auto& g : grip) g.come = g.turned = 0.f;
+    }
+
+    // `elsewhere`: it was put there, and does not go on from where it was.
+    void climbLadder(float dt, const Motion& m, bool elsewhere) {
+
+        time += dt;
+        if (way != m.ladder) {
+            for (auto& w : splay) w.reset(10.f * kDeg);
+            splayed.reset(0.f);
+            stoodLow = m.climbed < 0.5f * m.ladder->length();
+            for (int i = 0; i < 2; ++i) {
+                const bool left = i == 0;
+                const auto& f = feet[i];
+                if (f.planted && m.grounded) stands[i] = {f.base, f.yaw};
+                else stands[i] = {groundAt(neutral(left, m.position, m.yaw), m.position.y).point, m.yaw + toeOut(left)};
+            }
+            way = m.ladder;
+            climbed = m.climbed;
+            ascent.reset(0.f);
+            switched = !elsewhere;
+            if (elsewhere) settling = 0.f, apart = {};
+        }
+        motion = m;
+        ascent.step((m.climbed - climbed) / dt, 9.f, dt);
+        climbed = m.climbed;
+        holds = way->at(climbed, climber(), stoodLow ? &stands : nullptr, stoodLow ? nullptr : &stands);
+        holds.hips = holds.hips + (m.position - way->place(climbed));
+
+        // --- what is left of the walk
+        for (auto* f : {&speed, &run, &eager, &moving, &crouch, &spin, &sink, &hipTurn, &climb, &drop, &stepping, &tall, &give, &air}) f->step(0.f, 14.f, dt);
+        accel.step({}, 10.f, dt);
+        travel.step({}, 10.f, dt);
+        hips.reset(m.yaw);
+        lastVelocity.set(0.f, 0.f, 0.f);
+        for (float* x : {&carryPitch, &carryPitchRate, &carryRoll, &carryRollRate, &dip, &dipRate, &phaseOffset, &yawRate}) *x *= 1.f - approach(9.f, dt);
+        fall = hurry = 0.f;
+        standing = true;
+        goes = false;
+        still = std::max(0.f, still) + dt;
+        support.reset(m.position.y);
+        path.reset(m.position.y);
+
+        for (int i = 0; i < 2; ++i) {
+            auto& f = feet[i];
+            const auto& h = holds.foot[i];
+            const bool lands = h.holds && !f.planted;
+            f.planted = h.holds;
+            f.yaw = f.fromYaw = f.toYaw = h.yaw;
+            f.base = f.from = f.to = h.contact - Vector3(std::sin(h.yaw), 0.f, std::cos(h.yaw)) * climber().contact;
+            f.normal = f.fromNormal = f.toNormal = Vector3(0.f, 1.f, 0.f);
+            f.pitch = f.landPitch = f.leftPitch = h.pitch;
+            f.progress = 1.f;
+            f.lift = 0.f;
+            raised[i] = std::nullopt;
+            overdue[i] = false;
+            if (lands && footstep) footstep(i == 0, f.base, 0.35f);
+        }
+        for (auto& g : playing) g.release(std::min(g.gesture.out, 0.25f));// it needs its hands
+        lookStep(dt);
+        gesticulate(dt);
+        solve(dt);
+    }
+
+    // Back to walking, or falling.
+    void stepOff(const Motion& m) {
+
+        const FootState was[2] = {feet[0], feet[1]};
+        const auto yaw = lookYaw, pitch = lookPitch;
+        begin(m);
+        lookYaw = yaw;
+        lookPitch = pitch;
+        lag.reset(0.f);
+        if (m.grounded) {
+            for (int i = 0; i < 2; ++i) {
+                feet[i] = was[i];
+                feet[i].pitch = 0.f;
+            }
+            support.reset(0.5f * (feet[0].base.y + feet[1].base.y));
+        }
+        way = nullptr;
+        switched = true;
+    }
+
+    // The hands on what the way up the ladder has for them, for hands().
+    void takeHold(const Vector3& hipsAt) {
+
+        const float s = size();
+        for (int i = 0; i < 2; ++i) {
+            const auto& h = holds.hand[i];
+            auto& g = grip[i];
+            g.come = h.come;
+            g.turned = h.turned;
+            if (h.come <= 0.f) continue;
+            const float side = i == 0 ? 1.f : -1.f;
+            // from the shoulder, seen by the climber, the left one's way round
+            Vector3 d = Quat::aboutY(-motion.yaw) * (h.bar - hipsAt);
+            d = Vector3(d.x * side - 0.18f * s, d.y - 0.46f * s, d.z - 0.10f * s);
+            // The fingers go over a rung from below, the steeper the higher it is; round a post they go
+            // from the inside, further out as the body passes it.
+            const float steep = mix(50.f * kDeg, std::clamp(std::atan2(d.y + 0.24f * s, std::max(d.z, 0.05f * s)), 10.f * kDeg, 85.f * kDeg), 0.75f);
+            const float out = std::clamp(std::atan2(d.x + 0.08f * s, d.z), 15.f * kDeg, 115.f * kDeg);
+            const Vector3 fingers = normalized(mix(Vector3(0.f, std::sin(steep), std::cos(steep)), Vector3(std::sin(out), 0.f, std::cos(out)), h.upright));
+            const Vector3 palm = orthogonal(mix(Vector3(0.f, -std::cos(steep), std::sin(steep)), Vector3(-std::cos(out), 0.f, std::sin(out)), h.upright), fingers);
+            const float thick = h.radius / s;
+            const Vector3 wrist = fingers * (-0.083f * s) - palm * ((0.020f + thick + 0.014f * (1.f - h.close)) * s);
+            g.hand.to = HumanoidGesture::Hand::To::World;
+            g.hand.at = h.bar + Quat::aboutY(motion.yaw) * Vector3(wrist.x * side, wrist.y, wrist.z);
+            g.hand.fingers = fingers;
+            g.hand.palm = palm;
+            g.hand.elbow = mix(Vector3(0.22f, -1.f, -0.25f), Vector3(0.30f, -1.f, -0.35f), h.upright);
+            g.hand.raise = 14.f * smooth(-0.05f, 0.45f, d.y / s);
+            g.hand.reach = 7.f * smooth(0.10f, 0.45f, d.z / s);
+            // closed as far as a bar of this size lets the fingers
+            const float full = std::clamp(0.82f - 19.f * (thick - 0.0125f), 0.3f, 1.f), c = mix(0.22f, 1.f, h.close);
+            g.hand.curl = {0.85f * full * c, (full - 0.03f) * c, full * c, full * c, (full - 0.13f) * c};
+        }
+    }
+
+    // How far out a knee points, for it to stay on the climber's side of the rungs: further the more the
+    // leg is bent.
+    [[nodiscard]] float kneeOut(int i, const Vector3& hip, const Vector3& ankle) const {
+
+        const auto& d = data();
+        const float s = size(), l1 = d.thigh * scale, l2 = d.calf * scale;
+        const Vector3 ahead(std::sin(motion.yaw), 0.f, std::cos(motion.yaw));
+        const Vector3 aside = Vector3(ahead.z, 0.f, -ahead.x) * (i == 0 ? 1.f : -1.f);
+        const float dist = std::clamp(ankle.distanceTo(hip), 0.1f * (l1 + l2), 0.9995f * (l1 + l2));
+        const Vector3 a = normalized(ankle - hip, {0.f, -1.f, 0.f});
+        const float c = std::clamp((l1 * l1 + dist * dist - l2 * l2) / (2.f * l1 * dist), -1.f, 1.f);
+        const auto pole = [&](float w) { return ahead * std::cos(w) + aside * std::sin(w); };
+        const auto past = [&](float w) {
+            const Vector3 knee = way->fromScene(hip + (a * c + orthogonal(pole(w), a) * std::sqrt(std::max(0.f, 1.f - c * c))) * l1);
+            // over the landing there are no rungs
+            const float free = way->leadsUp() ? smooth(-0.10f, 0.35f, (knee.y - way->height()) / s) : 0.f;
+            return knee.z - way->plane(knee.y) + 0.085f * s - 0.6f * s * free;
+        };
+        float lo = 10.f * kDeg, hi = 80.f * kDeg;
+        if (past(lo) <= 0.f) return lo;
+        for (int n = 0; n < 12; ++n) {
+            const float w = 0.5f * (lo + hi);
+            if (past(w) > 0.f) lo = w;
+            else hi = w;
+        }
+        return hi;
+    }
+
     // The hips face where the body does, as far as the feet let them: while the legs are still turned
     // the other way the hips wait for the next step, and the chest and the head go first.
     void turnHips(float dt) {
@@ -995,6 +1190,11 @@ struct HumanoidAnimator::Impl {
             if (std::abs(yaw) > 125.f * kDeg) yaw = pitch = 0.f;
             yaw = std::clamp(yaw, -78.f * kDeg, 78.f * kDeg);
             pitch = std::clamp(pitch, -45.f * kDeg, 45.f * kDeg);
+        } else if (way) {
+            // up to the hands, or down past the foot that goes first
+            const float up = std::clamp(ascent.value, -1.f, 1.f);
+            pitch = (up > 0.f ? -21.f * up : -30.f * up) * kDeg;
+            yaw = up < 0.f ? up * 16.f * kDeg * std::sin(math::PI * climbed) : 0.f;
         } else {
             // glance into a turn, and around a little when there is nothing to do
             yaw = std::clamp(0.22f * yawRate, -32.f * kDeg, 32.f * kDeg);
@@ -1037,11 +1237,11 @@ struct HumanoidAnimator::Impl {
         }
     }
 
-    // Puts the arms where the gestures want the hands.
+    // Puts the arms where the gestures and the ladder want the hands.
     void hands(Pose& pose, const std::function<Vector3(const Vector3&)>& toRoot, const Quat& body) {
 
         curled[0] = curled[1] = 0.f;
-        if (playing.empty()) return;
+        if (playing.empty() && grip[0].come <= 0.f && grip[1].come <= 0.f) return;
         using Hand = HumanoidGesture::Hand;
         const auto& d = data();
         auto& q = pose.joint;
@@ -1060,83 +1260,89 @@ struct HumanoidAnimator::Impl {
         }
         const float body_ = (d.thigh + d.calf) / 0.855f;
 
-        for (const auto& g : playing) {
-            for (int i = 0; i < 2; ++i) {
-                const auto& hand = i == 0 ? g.pose.left : g.pose.right;
-                if (!hand) continue;
-                const float side = i == 0 ? 1.f : -1.f;
-                const int o = i * kRight;
-                const int clavicle = Rig::ClavicleL + o, upper = Rig::UpperArmL + o, lower = Rig::LowerArmL + o, wrist = Rig::HandL + o;
-                const float l1 = d.bones[upper].position.distanceTo(d.bones[lower].position);
-                const float l2 = d.bones[lower].position.distanceTo(d.bones[wrist].position);
-                const auto mirrored = [&](const Vector3& v) { return Vector3(v.x * side, v.y, v.z); };
+        // `weight` of the shoulder, the arm and the hand: 0 as it is, 1 where it is wanted. It gets there
+        // round the shoulder, or `straight`, close to the body.
+        const auto put = [&](int i, const Hand* hand, const Vector3& weight, bool straight = false) {
+            const float side = i == 0 ? 1.f : -1.f;
+            const int o = i * kRight;
+            const int clavicle = Rig::ClavicleL + o, upper = Rig::UpperArmL + o, lower = Rig::LowerArmL + o, wrist = Rig::HandL + o;
+            const float l1 = d.bones[upper].position.distanceTo(d.bones[lower].position);
+            const float l2 = d.bones[lower].position.distanceTo(d.bones[wrist].position);
+            const auto mirrored = [&](const Vector3& v) { return Vector3(v.x * side, v.y, v.z); };
 
-                // --- the shoulder
-                const Quat collar = chest * Quat::aboutY(-side * hand->reach * kDeg) * Quat::aboutZ(side * hand->raise * kDeg);
-                const bool hung = d.bones[upper].parent == clavicle;
-                const Vector3 shoulder = hung ? below(upper, collar) : at[upper];
+            // --- the shoulder
+            const Quat collar = chest * Quat::aboutY(-side * hand->reach * kDeg) * Quat::aboutZ(side * hand->raise * kDeg);
+            const bool hung = d.bones[upper].parent == clavicle;
+            const Vector3 shoulder = hung ? below(upper, collar) : at[upper];
 
-                // --- the wrist
-                Quat frame = chest;
-                Vector3 target;
-                switch (hand->to) {
-                    case Hand::To::Shoulder:
-                        target = shoulder + chest * (mirrored(hand->at) * ((l1 + l2) / 0.534f));
-                        break;
-                    case Hand::To::Chest:
-                        target = (at[Rig::UpperArmL] + at[Rig::UpperArmR]) * 0.5f + chest * (mirrored(hand->at) * body_);
-                        break;
-                    case Hand::To::Head:
-                        frame = q[Rig::Head];
-                        target = at[Rig::Head] + frame * (mirrored(hand->at) * body_);
-                        break;
-                    case Hand::To::Hips:
-                        frame = q[Rig::Pelvis];
-                        target = (at[Rig::ThighL] + at[Rig::ThighR]) * 0.5f + frame * (mirrored(hand->at) * body_);
-                        break;
-                    case Hand::To::Thigh:
-                        frame = q[Rig::ThighL + o];
-                        target = at[Rig::ThighL + o] + frame * (mirrored(hand->at) * body_);
-                        break;
-                    case Hand::To::World:
-                        frame = body;
-                        target = toRoot(hand->at);
-                        break;
-                }
-
-                // --- how far the gesture has come, and the shoulder with it
-                const float come = g.weight(kElbowLag), handed = g.weight(kHandLag);
-                const Vector3 full = unchest * (target - shoulder);
-                q[clavicle] = chest * slerp(unchest * q[clavicle], unchest * collar, g.weight());
-                if (hung) at[upper] = below(upper, q[clavicle]);
-
-                // --- The wrist goes round the shoulder from where it is to where it is wanted, by the front
-                // when that is the other way, and the elbow follows: turning each joint on its own
-                // would lift the upper arm first, with the forearm hanging from it.
-                const Arm was = Arm::of(unchest * q[upper] * d.bones[upper].aimed, unchest * q[lower] * d.bones[lower].aimed, l1, l2);
-                const Arm wanted = Arm::to(full, mirrored(hand->elbow), l1, l2);
-                const Vector3 from = normalized(was.wrist), to = normalized(wanted.wrist);
-                const float apart = 0.5f * (1.f - from.dot(to));
-                const Vector3 by = normalized(from + to + Vector3(0.7f * side, 0.f, 2.f) * apart + Vector3(0.16f * side, 0.f, 0.20f));
-                const float u = 1.f - come;
-                const Vector3 way = normalized(from * (u * u) + by * (2.f * u * come) + to * (come * come));
-                const Vector3 elbow = mix(was.fold * -1.f, wanted.fold * -1.f, come) + Vector3(0.5f * side, -0.5f, -0.2f) * (u * come);
-                const Arm now = Arm::to(way * mix(was.wrist.length(), wanted.wrist.length(), come), elbow, l1, l2);
-
-                // --- the hand turns against the forearm, and the forearm half of the way with it
-                const Vector3 fingers = normalized(hand->fingers);
-                const Vector3 thumb = mirrored(cross(orthogonal(hand->palm, fingers, {1.f, 0.f, 0.f}), fingers));
-                const Quat held = was.frame().inverse() * unchest * q[wrist] * d.bones[wrist].aimed;
-                const Quat hold = wanted.frame().inverse() * unchest * frame * Quat::aim(mirrored(fingers), thumb);
-                const Quat turned = now.frame() * slerp(held, hold, handed);
-                const Vector3 flat = orthogonal(turned * Vector3(0.f, 0.f, 1.f), now.fore, now.foreFold);
-                const float twist = std::atan2(cross(now.foreFold, flat).dot(now.fore), now.foreFold.dot(flat));
-                q[upper] = chest * Quat::aim(now.arm, now.fold) * d.bones[upper].aimed.inverse();
-                q[lower] = chest * Quat::aim(now.fore, Quat::about(now.fore, 0.5f * twist) * now.foreFold) * d.bones[lower].aimed.inverse();
-                q[wrist] = chest * turned * d.bones[wrist].aimed.inverse();
-                for (int f = 0; f < 5; ++f) curl[i][f] = curled[i] > 0.f ? mix(curl[i][f], hand->curl[f], handed) : hand->curl[f];
-                curled[i] = curled[i] + (1.f - curled[i]) * handed;
+            // --- the wrist
+            Quat frame = chest;
+            Vector3 target;
+            switch (hand->to) {
+                case Hand::To::Shoulder:
+                    target = shoulder + chest * (mirrored(hand->at) * ((l1 + l2) / 0.534f));
+                    break;
+                case Hand::To::Chest:
+                    target = (at[Rig::UpperArmL] + at[Rig::UpperArmR]) * 0.5f + chest * (mirrored(hand->at) * body_);
+                    break;
+                case Hand::To::Head:
+                    frame = q[Rig::Head];
+                    target = at[Rig::Head] + frame * (mirrored(hand->at) * body_);
+                    break;
+                case Hand::To::Hips:
+                    frame = q[Rig::Pelvis];
+                    target = (at[Rig::ThighL] + at[Rig::ThighR]) * 0.5f + frame * (mirrored(hand->at) * body_);
+                    break;
+                case Hand::To::Thigh:
+                    frame = q[Rig::ThighL + o];
+                    target = at[Rig::ThighL + o] + frame * (mirrored(hand->at) * body_);
+                    break;
+                case Hand::To::World:
+                    frame = body;
+                    target = toRoot(hand->at);
+                    break;
             }
+
+            // --- how far the gesture has come, and the shoulder with it
+            const float come = weight.y, handed = weight.z;
+            const Vector3 full = unchest * (target - shoulder);
+            q[clavicle] = chest * slerp(unchest * q[clavicle], unchest * collar, weight.x);
+            if (hung) at[upper] = below(upper, q[clavicle]);
+
+            // --- The wrist goes round the shoulder from where it is to where it is wanted, by the front
+            // when that is the other way, and the elbow follows: turning each joint on its own
+            // would lift the upper arm first, with the forearm hanging from it.
+            const Arm was = Arm::of(unchest * q[upper] * d.bones[upper].aimed, unchest * q[lower] * d.bones[lower].aimed, l1, l2);
+            const Arm wanted = Arm::to(full, mirrored(hand->elbow), l1, l2);
+            const Vector3 from = normalized(was.wrist), to = normalized(wanted.wrist);
+            const float apart = 0.5f * (1.f - from.dot(to));
+            const Vector3 by = normalized(from + to + Vector3(0.7f * side, 0.f, 2.f) * apart + Vector3(0.16f * side, 0.f, 0.20f));
+            const float u = 1.f - come;
+            const Vector3 way = normalized(from * (u * u) + by * (2.f * u * come) + to * (come * come));
+            const Vector3 elbow = mix(was.fold * -1.f, wanted.fold * -1.f, come) + Vector3(0.5f * side, -0.5f, -0.2f) * (u * come);
+            const Arm now = Arm::to(straight ? mix(was.wrist, wanted.wrist, come) : way * mix(was.wrist.length(), wanted.wrist.length(), come), elbow, l1, l2);
+
+            // --- the hand turns against the forearm, and the forearm half of the way with it
+            const Vector3 fingers = normalized(hand->fingers);
+            const Vector3 thumb = mirrored(cross(orthogonal(hand->palm, fingers, {1.f, 0.f, 0.f}), fingers));
+            const Quat held = was.frame().inverse() * unchest * q[wrist] * d.bones[wrist].aimed;
+            const Quat hold = wanted.frame().inverse() * unchest * frame * Quat::aim(mirrored(fingers), thumb);
+            const Quat turned = now.frame() * slerp(held, hold, handed);
+            const Vector3 flat = orthogonal(turned * Vector3(0.f, 0.f, 1.f), now.fore, now.foreFold);
+            const float twist = std::atan2(cross(now.foreFold, flat).dot(now.fore), now.foreFold.dot(flat));
+            q[upper] = chest * Quat::aim(now.arm, now.fold) * d.bones[upper].aimed.inverse();
+            q[lower] = chest * Quat::aim(now.fore, Quat::about(now.fore, 0.5f * twist) * now.foreFold) * d.bones[lower].aimed.inverse();
+            q[wrist] = chest * turned * d.bones[wrist].aimed.inverse();
+            for (int f = 0; f < 5; ++f) curl[i][f] = curled[i] > 0.f ? mix(curl[i][f], hand->curl[f], handed) : hand->curl[f];
+            curled[i] = curled[i] + (1.f - curled[i]) * handed;
+        };
+        for (const auto& g : playing) {
+            const Vector3 weight(g.weight(), g.weight(kElbowLag), g.weight(kHandLag));
+            if (g.pose.left) put(0, &*g.pose.left, weight);
+            if (g.pose.right) put(1, &*g.pose.right, weight);
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (grip[i].come > 0.f) put(i, &grip[i].hand, {grip[i].come, grip[i].come, grip[i].turned}, true);
         }
     }
 
@@ -1200,7 +1406,7 @@ struct HumanoidAnimator::Impl {
 
         const float behind = wrapPi(this->hips.value - motion.yaw - hipTurn.value);// the hips, see turnHips
         const float hipYaw = hipTurn.value + behind + pelvisYaw + extra.pelvis.y * kDeg;
-        const Quat P = Quat::aboutY(hipYaw) * Quat::aboutZ(pelvisRoll) * Quat::aboutX(pelvisPitch);
+        Quat P = Quat::aboutY(hipYaw) * Quat::aboutZ(pelvisRoll) * Quat::aboutX(pelvisPitch);
 
         // --- chest and head
         const float chestYaw = (mix(5.0f * amount, 12.f, r) * std::cos(math::TWO_PI * (p - 0.03f)) * along * ground) * kDeg + 0.34f * behind +
@@ -1209,11 +1415,36 @@ struct HumanoidAnimator::Impl {
         const float chestPitch = (mix(1.2f * amount * along, ahead, e) + nod + 31.f * cr + lean + 15.f * std::max(uphill, 0.f) + 4.f * std::min(uphill, 0.f) + 34.f * std::max(tall.value, 0.f) - 14.f * std::min(tall.value, 0.f) -
                                   62.f * give.value - 0.7f * breath * (1.f - mv) + 5.f * inAir + carryPitch + extra.chest.x) * kDeg + 0.15f * lookPitch.value;
         const float chestRoll = (-mix(1.2f * amount, 2.0f, r) * std::sin(math::TWO_PI * (p + 0.04f)) * ground - 1.2f * shift + bank + carryRoll - extra.chest.z) * kDeg;
-        const Quat C = Quat::aboutY(chestYaw) * Quat::aboutZ(chestRoll) * Quat::aboutX(chestPitch);
+        Quat C = Quat::aboutY(chestYaw) * Quat::aboutZ(chestRoll) * Quat::aboutX(chestPitch);
 
         const float headPitch = lookPitch.value + (0.12f * chestPitch) + (r + extra.head.x) * kDeg;
-        const Quat H = Quat::aboutY(lookYaw.value + 0.06f * chestYaw + extra.head.y * kDeg) * Quat::aboutZ(0.30f * chestRoll - extra.head.z * kDeg) *
-                       Quat::aboutX(headPitch);
+        Quat H = Quat::aboutY(lookYaw.value + 0.06f * chestYaw + extra.head.y * kDeg) * Quat::aboutZ(0.30f * chestRoll - extra.head.z * kDeg) *
+                 Quat::aboutX(headPitch);
+        const Quat heading = Quat::aboutY(motion.yaw);
+        if (way) {
+            const Vector3 &a = holds.pelvis, &b = holds.chest;
+            P = Quat::aboutY(a.y) * Quat::aboutZ(a.z) * Quat::aboutX(a.x);
+            C = Quat::aboutY(b.y + 0.2f * lookYaw.value) * Quat::aboutZ(b.z) * Quat::aboutX(b.x + 0.12f * lookPitch.value + 0.5f * breath * kDeg);
+            H = Quat::aboutY(lookYaw.value + 0.3f * b.y) * Quat::aboutZ(0.3f * b.z) * Quat::aboutX(lookPitch.value + 0.2f * b.x);
+        }
+        if (switched) {
+            apart = last;
+            settling = 1.f;
+        } else {
+            settling = std::max(0.f, settling - dt / 0.34f);
+        }
+        const float remains = Playing::ease(settling);
+        const auto turnOn = [&](Turned& off, Turned& from, const Quat& q) {// on from the last pose
+            if (switched) off.now = (off.step * off.now * q.inverse()).normalized();
+            const Quat was = from.now;
+            from.now = remains > 0.f ? slerp({}, off.now, remains) * q : q;
+            if (dt > 0.f) from.step = (from.now * was.inverse()).normalized();
+            return from.now;
+        };
+        {
+            Quat* const trunk[3] = {&P, &C, &H};
+            for (int k = 0; k < 3; ++k) *trunk[k] = heading.inverse() * turnOn(apart.trunk[k], last.trunk[k], heading * *trunk[k]);
+        }
 
         Pose pose;
         auto& q = pose.joint;
@@ -1236,8 +1467,8 @@ struct HumanoidAnimator::Impl {
         hipSide = off.x;
         hips = hips + toWorld(off + extra.hips * s);
         hips.y += hipLine + height * s;
+        if (way) hips = holds.hips;
 
-        const Quat heading = Quat::aboutY(motion.yaw);
         const Vector3 hipMid = (d.bones[Rig::ThighL].position + d.bones[Rig::ThighR].position) * 0.5f;
 
         // --- the feet, as ankle targets
@@ -1277,7 +1508,18 @@ struct HumanoidAnimator::Impl {
         const auto limited = [](float x, float from, float most) {
             return x <= from ? x : from + (most - from) * (1.f - std::exp(-(x - from) / (most - from)));
         };
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < 2 && way; ++i) {
+            const auto& f = holds.foot[i];
+            const Quat turn = Quat::aboutY(f.yaw);
+            Target t;
+            t.foot = turn * Quat::aboutX(-f.pitch);
+            t.ankle = f.contact + t.foot * Vector3(0.f, d.ankleHeight * scale, -climber().contact);
+            t.bend = f.flat ? std::clamp(-f.pitch, 0.f, 62.f * kDeg) : 0.f;
+            feet[i].toes += (t.bend - feet[i].toes) * approach(40.f, dt);
+            t.toe = t.foot * Quat::aboutX(-feet[i].toes);
+            target[i] = t;
+        }
+        for (int i = 0; i < 2 && !way; ++i) {
             auto& f = feet[i];
             Target t = place(i, f.pitch);
             // A trailing leg that is too short lifts its heel ...
@@ -1349,9 +1591,9 @@ struct HumanoidAnimator::Impl {
                 lower = std::max(lower, std::min(e.y - most, 0.085f * leg() + 1.1f * below) * weight);
             }
         }
-        if (dt > 0.f) drop.step(std::clamp(lower, 0.f, 0.45f * leg()), lower > drop.value ? 30.f : 12.f, dt);
-        hips.y -= std::max(drop.value, 0.f);
-        for (int i = 0; i < 2; ++i) {// what is out of reach after all is drawn in rather than snapping the knee straight
+        if (dt > 0.f && !way) drop.step(std::clamp(lower, 0.f, 0.45f * leg()), lower > drop.value ? 30.f : 12.f, dt);
+        if (!way) hips.y -= std::max(drop.value, 0.f);
+        for (int i = 0; i < 2 && !way; ++i) {// what is out of reach after all is drawn in rather than snapping the knee straight
             const Vector3 hip = hipAt(i, hips);
             const Vector3 e = target[i].ankle - hip;
             const float l = e.length();
@@ -1365,7 +1607,7 @@ struct HumanoidAnimator::Impl {
         }
 
         // --- off the ground the legs follow the body
-        if (inAir > 0.001f) {
+        if (inAir > 0.001f && !way) {
             const float up = std::clamp(-fall / 3.2f, -1.f, 1.f);// 1 rising, -1 falling
             const float rise = smooth(-0.2f, 0.9f, up), sink = smooth(0.1f, 0.9f, -up);
             const float go = std::min(v / 3.f, 1.f);
@@ -1388,6 +1630,32 @@ struct HumanoidAnimator::Impl {
                 target[i].ankle = mix(target[i].ankle, t.ankle, inAir);
                 target[i].foot = slerp(target[i].foot, t.foot, inAir);
                 target[i].toe = slerp(target[i].toe, t.toe, inAir);
+            }
+        }
+
+        // --- on from the last pose, where walking and climbing change over
+        const auto moveOn = [&](Follower<Vector3>& off, Follower<Vector3>& from, Vector3& p, const Vector3& moves) {
+            if (switched) off = {off.value + off.velocity * dt - p, off.velocity - moves};
+            else if (off.value.length() > 1e-5f) off.step({}, 13.f, dt);
+            else off.reset({});
+            p = p + off.value;
+            if (dt > 0.f) from.velocity = (p - from.value) * (1.f / dt);
+            from.value = p;
+        };
+        moveOn(apart.hips, last.hips, hips, motion.velocity);
+        for (int i = 0; i < 2; ++i) {
+            moveOn(apart.ankle[i], last.ankle[i], target[i].ankle, motion.grounded ? Vector3() : motion.velocity);
+            target[i].foot = turnOn(apart.foot[i], last.foot[i], target[i].foot);
+            target[i].toe = turnOn(apart.toe[i], last.toe[i], target[i].toe);
+        }
+        switched = false;
+        splayed.step(way ? 1.f : 0.f, 12.f, dt);
+        if (way) {
+            takeHold(hips);
+        } else {
+            for (auto& g : grip) {// lets go
+                g.come = std::max(0.f, g.come - dt / 0.22f);
+                g.turned = std::min(g.turned, g.come);
             }
         }
 
@@ -1421,6 +1689,11 @@ struct HumanoidAnimator::Impl {
             const float twist = std::atan2(cross(ahead, Vector3(toes.x, 0.f, toes.z)).y, ahead.x * toes.x + ahead.z * toes.z);
             Vector3 pole = Quat::about(up, 0.5f * std::clamp(twist, -70.f * kDeg, 70.f * kDeg)) * pelvisFwd;
             pole = pole + (q[Rig::Pelvis] * Vector3(i == 0 ? 1.f : -1.f, 0.f, 0.f)) * (0.05f + 0.16f * cr);
+            if (way || splayed.value > 1e-3f) {
+                if (way) splay[i].step(kneeOut(i, hipAt(i, hips), target[i].ankle), 18.f, dt);
+                const float w = (i == 0 ? 1.f : -1.f) * splay[i].value;
+                pole = mix(normalized(pole), body * Vector3(std::sin(w), 0.f, std::cos(w)), clamp01(splayed.value));
+            }
 
             Vector3 a = ankle - hip;
             const float l1 = d.thigh, l2 = d.calf;
@@ -1595,6 +1868,7 @@ void HumanoidAnimator::reset(const Motion& motion) {
     pimpl_->begin(motion);
     pimpl_->playing.clear();
     pimpl_->extra = {};
+    pimpl_->forgetLadder();
     pimpl_->update(0.f, motion);
 }
 

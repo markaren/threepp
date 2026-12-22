@@ -1,4 +1,4 @@
-// Pallets and pallet racking (extras/industrial), exposed to Python.
+// Pallets, pallet racking and ladders (extras/industrial), exposed to Python.
 //
 //   params = tp.PalletRackParams()
 //   params.bays = 4
@@ -8,6 +8,7 @@
 #include "bindings.hpp"
 
 #include "threepp/core/BufferGeometry.hpp"
+#include "threepp/extras/industrial/Ladder.hpp"
 #include "threepp/extras/industrial/Pallet.hpp"
 #include "threepp/extras/industrial/PalletRack.hpp"
 #include "threepp/materials/Material.hpp"
@@ -95,6 +96,39 @@ namespace threepp_py {
                 .def_property_readonly("height", &PalletRack::height)
                 .def("colliders", &PalletRack::colliders, "ColliderBoxes for the steel: uprights, bracing, beams and guards.")
                 .def_static("pallets_per_bay", &PalletRack::palletsPerBay, py::arg("bay_width"));
+
+        py::enum_<Ladder::Kind>(m, "LadderKind")
+                .value("Steel", Ladder::Kind::Steel, "Flat bar stiles and round rungs, welded.")
+                .value("Aluminium", Ladder::Kind::Aluminium, "Box section stiles and ribbed rungs, on rubber feet.")
+                .value("Timber", Ladder::Kind::Timber, "Turned rungs let through the stiles.");
+
+        py::class_<Ladder::Params>(m, "LadderParams", "Lengths in metres.")
+                .def(py::init<>())
+                .def_static("leaning", &Ladder::Params::leaning, py::arg("height"), py::arg("kind") = Ladder::Kind::Aluminium,
+                            "One to lean on a wall or a roof's edge, with its upper end at `height`.")
+                .def_readwrite("kind", &Ladder::Params::kind)
+                .def_readwrite("height", &Ladder::Params::height, "Of the landing it leads up to; without rails, of its upper end.")
+                .def_readwrite("width", &Ladder::Params::width, "Clear, between the stiles.")
+                .def_readwrite("pitch", &Ladder::Params::pitch, "From rung to rung, or as near to it as divides the height evenly.")
+                .def_readwrite("lean", &Ladder::Params::lean, "Degrees from upright, the top away from the climber.")
+                .def_readwrite("standoff", &Ladder::Params::standoff, "From the rungs back to the wall, spanned by brackets. 0: free of a wall.")
+                .def_readwrite("rails", &Ladder::Params::rails,
+                               "Handrails go on for 1.1 m above the landing, far enough apart to walk between. Without them the ladder leads nowhere.")
+                .def_readwrite("cage", &Ladder::Params::cage, "Hoops round the climber's back, from 2.3 m up. Steel ladders only.")
+                .def_readwrite("color", &Ladder::Params::color)
+                .def_readwrite("painted", &Ladder::Params::painted, "Or the metal's own surface.")
+                .def_readwrite("seed", &Ladder::Params::seed);
+
+        py::class_<Ladder, Group, std::shared_ptr<Ladder>>(
+                m, "Ladder",
+                "A ladder that goes up +y from its foot on the floor, with the side it is climbed from towards +z. The same params give "
+                "the same ladder. CharacterController.add_ladder makes one that the android climbs.")
+                .def(py::init([](const Ladder::Params& params) { return Ladder::create(params); }), py::arg("params") = Ladder::Params{})
+                .def_property_readonly("params", [](const Ladder& l) { return l.params(); }, "A copy: a ladder does not change.")
+                .def_property_readonly("rungs", [](const Ladder& l) { return l.rungs(); }, "Their middles from the lowest up, in the ladder's frame.")
+                .def_property_readonly("rung_radius", &Ladder::rungRadius)
+                .def_property_readonly("spacing", &Ladder::spacing, "From rung to rung along the stiles.")
+                .def("colliders", &Ladder::colliders, "ColliderBoxes for all of it. PhysxWorld.add_collider_boxes makes a body of them.");
     }
 
 }// namespace threepp_py

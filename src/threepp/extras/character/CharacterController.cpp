@@ -1,9 +1,10 @@
 #include "threepp/extras/character/CharacterController.hpp"
 
-#include "CharacterMath.hpp"
+#include "LadderRoute.hpp"
 
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/core/Object3D.hpp"
+#include "threepp/extras/industrial/Ladder.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
@@ -58,6 +59,8 @@ struct CharacterController::Impl {
     float sinceGround = 1.f; // seconds
     float sincePressed = 1.f;// seconds since jump was pressed
     Vector3 slope{0.f, 1.f, 0.f};
+
+    Climber climber;
 
     [[nodiscard]] std::optional<BVH::RayHit> raycast(const Ray& ray, float distance) const {
 
@@ -159,9 +162,20 @@ void CharacterController::removeCollider(const Object3D& object) {
     std::erase_if(pimpl_->colliders, [&](const auto& c) { return c->source == &object; });
 }
 
+bool CharacterController::addLadder(const Climbable& ladder) { return pimpl_->climber.add(ladder, settings); }
+
+bool CharacterController::addLadder(industrial::Ladder& ladder) {
+
+    ladder.updateWorldMatrix(true, false);
+    return pimpl_->climber.add(Climbable::of(ladder, *ladder.matrixWorld), settings, &ladder);
+}
+
+void CharacterController::removeLadder(const industrial::Ladder& ladder) { pimpl_->climber.remove(ladder); }
+
 void CharacterController::teleport(const Vector3& position, float yaw) {
 
     auto& d = *pimpl_;
+    d.climber.reset();
     d.position = position;
     d.velocity.set(0.f, 0.f, 0.f);
     d.yaw = wrapPi(yaw);
@@ -275,6 +289,28 @@ void CharacterController::update(float dt, const Input& input) {
     if (dt <= 0.f) return;
     d.input = input;
 
+    Body body{d.velocity, d.yaw, d.turning, d.climb, d.grounded, d.crouched};
+    const auto takeOver = [&] {
+        d.velocity = body.velocity;
+        d.yaw = body.yaw;
+        d.turning = body.turning;
+    };
+    const auto way = d.climber.update(body, d.position, settings, input, dt);
+    if (way == Climber::Step::Climb) {
+        takeOver();
+        d.climb = body.climb;
+        d.grounded = true;
+        d.crouched = false;
+        d.sinceGround = 0.f;
+        d.jumpHeld = input.jump;
+        return;
+    }
+    if (way == Climber::Step::LetGo) {
+        d.grounded = false;
+        d.jumpHeld = true;
+        d.sinceGround = d.sincePressed = 1.f;
+    }
+
     // --- crouching; standing up again needs the room
     if (input.crouch) {
         d.crouched = true;
@@ -283,13 +319,9 @@ void CharacterController::update(float dt, const Input& input) {
         if (!d.pushOut(head, settings.radius * 0.9f, [](const Vector3&) {})) d.crouched = false;
     }
 
-    {
-        Body body{d.velocity, d.yaw, d.turning, d.climb, d.grounded, d.crouched};
-        steer(body, settings, input, dt);
-        d.velocity = body.velocity;
-        d.yaw = body.yaw;
-        d.turning = body.turning;
-    }
+    body.crouched = d.crouched;
+    if (way != Climber::Step::Approach) steer(body, settings, input, dt);
+    takeOver();
 
     // --- jumping: a press shortly before the landing counts, and so does one just past an edge
     if (input.jump && !d.jumpHeld) d.sincePressed = 0.f;
@@ -377,7 +409,6 @@ void CharacterController::update(float dt, const Input& input) {
         }
     }
     d.sinceGround = d.grounded ? 0.f : d.sinceGround + dt;
-    Body body;
     body.climb = d.climb;
     body.grounded = d.grounded;
     float ahead = 0.f;
@@ -400,12 +431,15 @@ bool CharacterController::grounded() const { return pimpl_->grounded; }
 
 bool CharacterController::crouched() const { return pimpl_->crouched; }
 
+bool CharacterController::climbing() const { return pimpl_->climber.climbing(); }
+
 HumanoidAnimator::Motion CharacterController::motion() const {
 
     const auto& d = *pimpl_;
-    HumanoidAnimator::Motion out{d.position, d.yaw, d.velocity, d.grounded, d.crouched ? 1.f : 0.f, {}};
-    if (!d.grounded) return out;
-    out.ahead = foresee({d.velocity, d.yaw, d.turning, d.climb, d.grounded, d.crouched}, settings, d.input, d.position);
+    HumanoidAnimator::Motion out{d.position, d.yaw, d.velocity, d.grounded, d.crouched ? 1.f : 0.f, {}, nullptr, 0.f};
+    const Body body{d.velocity, d.yaw, d.turning, d.climb, d.grounded, d.crouched};
+    if (d.climber.describe(out, body, settings) || !d.grounded) return out;
+    out.ahead = foresee(body, settings, d.input, d.position);
     // not through walls: past the first place the body does not fit it stays there
     const Vector3 chest(0.f, settings.stepHeight + settings.radius + 0.05f, 0.f);
     Vector3 push;

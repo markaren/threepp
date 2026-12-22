@@ -29,7 +29,7 @@ animator->update(dt, controller.motion());
 ```
 
 `examples/animation/character_controller.cpp` is the whole program, with a course of stairs, ramps,
-ledges, a low tunnel and uneven ground.
+ledges, a low tunnel, uneven ground and two ladders.
 
 ## The model
 
@@ -59,6 +59,38 @@ landing, for sound or dust.
 It drives any skeleton `HumanoidRig` recognises by its bone names: game-engine names (`upperarm_l`) and
 Mixamo's (`mixamorig:LeftArm`). The pose its skin was bound in has to be a T or A pose; which way
 it faces does not matter.
+
+## Ladders
+
+```cpp
+#include "threepp/extras/industrial/Ladder.hpp"
+
+industrial::Ladder::Params params;           // 3.6 m of galvanised steel, with handrails over the landing
+params.height = 5.f;
+params.cage = true;
+auto ladder = industrial::Ladder::create(params);
+ladder->position.set(0.f, 0.f, 0.2f);        // in front of a wall at z = 0
+level->add(ladder);
+
+controller.addLadder(*ladder);
+```
+
+Walking up to a ladder takes hold of it, from the floor in front of it or from its landing, where he turns
+round and climbs down backwards. On it `forward` is up and backwards is down, `run` is faster, and `jump` lets
+go. The key that brought him there keeps its direction until it is let go. Without input he goes on to where
+both hands and both feet hold on, and rests.
+
+- Each hand and the opposite foot take turns, two rungs at a time. What holds on stays exactly where it is,
+  and the fingers close round a rung as thick as it is.
+- With handrails he goes on between them, foot by foot, and stands on the landing. A ladder without them, such
+  as a loose one that leans on a wall (`Ladder::Params::leaning()`), he climbs until his hands are at the top, and
+  down again.
+
+`addLadder()` also takes a `CharacterController::Climbable`, which describes a ladder of your own: where its foot is,
+its first rung, their spacing, number and thickness, its width, and the landing, if it leads to one.
+It returns `false` where there are too few rungs to climb. A ladder is copied when it is added, as colliders are.
+
+`Ladder` comes in steel, aluminium and timber, upright or leaning; `colliders()` are its boxes for a physics engine.
 
 ## Gestures
 
@@ -110,6 +142,7 @@ there is no room to stand.
 | `facing` | `Movement` | `View` always faces along the view and sidesteps |
 | `jumpHeight`, `gravity` | 0.85 m, 17 m/s² | |
 | `stepHeight`, `slopeLimit` | 0.38 m, 50° | |
+| `ladderSpeed` | 0.45 m/s | half as fast again with `run` |
 
 Colliders are copied when they are added: after moving one, remove it and add it again.
 
@@ -124,6 +157,7 @@ scene.add(model)
 
 controller = tp.CharacterController()
 controller.add_collider(level)
+controller.add_ladder(ladder)                # a tp.Ladder in the level
 
 animator = tp.HumanoidAnimator.create(model)
 animator.set_ground(controller)

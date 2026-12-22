@@ -116,6 +116,35 @@ def test_build_on_a_gesture():
     assert (hand.x, hand.y, hand.z) == pytest.approx((-0.2, 0.85, 0.0), abs=0.03)
 
 
+def test_climbs_a_ladder():
+    model, controller, animator = _character()
+    ladder = tp.Ladder()                                      # 3.6 m, and nothing to stand on up there
+    ladder.position.set(0, 0, 1.5)
+    ladder.rotation.y = math.pi                               # its front towards him
+    assert controller.add_ladder(ladder)
+    _run(model, controller, animator, 5.0, forward=1.0)
+    assert controller.climbing
+    assert controller.position.y > 0.8
+    hand = animator.rig.node(tp.HumanoidRig.Joint.HandL).get_world_position()
+    assert abs(hand.z - 1.5) < 0.25
+    _run(model, controller, animator, 0.1, jump=True)
+    assert not controller.climbing
+    _run(model, controller, animator, 1.5)
+    assert controller.position.y == pytest.approx(0.0, abs=1e-3)
+
+    controller.remove_ladder(ladder)
+    _run(model, controller, animator, 3.0, forward=1.0)
+    assert not controller.climbing
+
+    own = tp.CharacterController.Climbable()
+    own.foot = tp.Vector3(0, 0, 3)
+    own.rungs = 3
+    assert not controller.add_ladder(own)                     # too few to climb
+    own.rungs = 12
+    own.landing = tp.CharacterController.Climbable.Landing()
+    assert controller.add_ladder(own)
+
+
 def test_not_a_humanoid():
     with pytest.raises(ValueError, match="not a humanoid"):
         tp.HumanoidAnimator.create(tp.Group())

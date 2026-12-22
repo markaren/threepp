@@ -199,6 +199,61 @@ namespace threepp::industrial::build {
             }
         }
 
+        // A round bar along `path`, closed at both ends, with a radius for each point or one for all.
+        // Its corners are as sharp as the path's. `tone`, one for each point, shades the colour.
+        void tube(const std::vector<Vector3>& path, const std::vector<float>& radius, int sides, const std::vector<float>& tone = {}) {
+
+            const std::size_t n = path.size();
+            if (n < 2) return;
+            const auto way = [&](std::size_t i, std::size_t k) {
+                Vector3 d = path[k];
+                return d.sub(path[i]).normalize();
+            };
+            const Color base = colour;
+            const auto shade = [&](std::size_t i) {
+                if (!tone.empty()) colour = Color(base.r * tone[i], base.g * tone[i], base.b * tone[i]);
+            };
+            const auto wide = [&](std::size_t i) { return radius[std::min(i, radius.size() - 1)]; };
+            // A direction across the path that turns with it and does not twist about it.
+            Vector3 along = way(0, 1);
+            Vector3 u = std::abs(along.y) < 0.9f ? Vector3(0, 1, 0) : Vector3(0, 0, 1);
+            std::vector<unsigned int> last;
+            float length = 0.f;
+            for (std::size_t i = 0; i < n; ++i) {
+                if (i > 0) length += path[i].distanceTo(path[i - 1]);
+                along = i == 0 ? way(0, 1) : i == n - 1 ? way(n - 2, n - 1) : way(i - 1, i).add(way(i, i + 1)).normalize();
+                u.sub(Vector3(along).multiplyScalar(u.dot(along))).normalize();
+                Vector3 v;
+                v.crossVectors(along, u);
+                shade(i);
+                std::vector<unsigned int> ring;
+                const auto spoke = [&](int k) {
+                    const float a = math::TWO_PI * static_cast<float>(k) / static_cast<float>(sides);
+                    return Vector3(u).multiplyScalar(std::cos(a)).add(Vector3(v).multiplyScalar(std::sin(a)));
+                };
+                const auto rim = [&](const Vector3& out) { return Vector3(path[i]).add(Vector3(out).multiplyScalar(wide(i))); };
+                for (int k = 0; k <= sides; ++k) {
+                    const Vector3 out = spoke(k);
+                    ring.push_back(vertex(rim(out), out, length, math::TWO_PI * wide(i) * static_cast<float>(k) / static_cast<float>(sides)));
+                }
+                if (i > 0) {
+                    for (int k = 0; k < sides; ++k) quad(last[k], last[k + 1], ring[k + 1], ring[k]);
+                }
+                if (i == 0 || i == n - 1) {
+                    const Vector3 face = i == 0 ? Vector3(along).negate() : along;
+                    const auto middle = vertex(path[i], face, 0, 0);
+                    std::vector<unsigned int> flat;
+                    for (int k = 0; k <= sides; ++k) {
+                        const Vector3 out = spoke(k);
+                        flat.push_back(vertex(rim(out), face, out.dot(u) * wide(i), out.dot(v) * wide(i)));
+                    }
+                    for (int k = 0; k < sides; ++k) triangle(middle, flat[k], flat[k + 1]);
+                }
+                last = std::move(ring);
+            }
+            colour = base;
+        }
+
         // A flat rectangle with its own colour, spanned by two edges from `corner`; it faces `normal`.
         void patch(const Vector3& corner, const Vector3& u, const Vector3& v, const Vector3& normal) {
 

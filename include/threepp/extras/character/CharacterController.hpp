@@ -1,5 +1,5 @@
-// Moves an upright body through a scene: walking, running, crouching and jumping, up stairs and
-// slopes, sliding along walls. No physics engine needed; it collides with the meshes it is given.
+// Moves an upright body through a scene: walking, running, crouching and jumping, up stairs, slopes
+// and ladders, sliding along walls. No physics engine needed; it collides with the meshes it is given.
 //
 //     auto model = HumanoidModel::create();
 //     scene->add(model);
@@ -26,7 +26,12 @@
 
 namespace threepp {
 
+    class Matrix4;
     class Object3D;
+
+    namespace industrial {
+        class Ladder;
+    }
 
     class CharacterController {
 
@@ -65,6 +70,8 @@ namespace threepp {
 
             float stepHeight = 0.38f;      // what it walks up without jumping
             float slopeLimit = 0.87f;      // steeper ground it slides down, about 50 degrees
+
+            float ladderSpeed = 0.45f;// up and down; half as fast again with `run`
         };
 
         struct Input {
@@ -74,6 +81,28 @@ namespace threepp {
             bool jump = false;// may stay down: one jump per press
             bool crouch = false;
             float viewYaw = 0.f;// where the view looks, 0 along +Z
+        };
+
+        // A ladder to climb, in the scene: addLadder reads this off an industrial::Ladder.
+        struct Climbable {
+            Vector3 foot;           // on the floor, half way between the stiles and in line with the rungs
+            float yaw = 0.f;        // the way the climber faces
+            float lean = 0.f;       // from upright, the top away from the climber
+            float first = 0.3f;     // from the foot along the ladder to the middle of the lowest rung
+            float spacing = 0.3f;   // from there to the next one
+            int rungs = 0;
+            float radius = 0.0125f; // a rung's
+            float width = 0.45f;    // clear, between the stiles
+
+            // Level with the top of the last rung, with a handrail on both sides to walk between.
+            struct Landing {
+                float gap = 0.2f;// from the rungs to its edge
+                float railOffset = 0.34f, railRadius = 0.02f, railHeight = 1.1f;
+            };
+            std::optional<Landing> landing;// without one it leads nowhere: up, and down again
+
+            // A ladder that stands at `world`.
+            [[nodiscard]] static Climbable of(const industrial::Ladder& ladder, const Matrix4& world);
         };
 
         // What steering works on.
@@ -99,6 +128,43 @@ namespace threepp {
         [[nodiscard]] static std::vector<HumanoidAnimator::Motion::Ahead> foresee(
                 Body body, const Settings& settings, const Input& input, const Vector3& position);
 
+        // The ladders of update() alone, for a body that something else moves. Every step starts with its
+        // update(), which says who moves the body.
+        class Climber {
+
+        public:
+            enum class Step {
+                Free,    // no ladder: steer() it
+                Approach,// steered already, to where a climb starts: move it
+                Climb,   // on a ladder, and moved already: put it at `position`, whatever is in the way
+                LetGo    // the same, and then move it with its velocity, which goes up and away
+            };
+
+            Climber();
+            ~Climber();
+            Climber(Climber&&) noexcept;
+            Climber& operator=(Climber&&) noexcept;
+
+            // For a body of the height that `settings` has. `source` is what remove() and passing() know it by.
+            bool add(const Climbable& ladder, const Settings& settings, const Object3D* source = nullptr);
+            void remove(const Object3D& source);
+
+            Step update(Body& body, Vector3& position, const Settings& settings, const Input& input, float dt);
+            void reset();// it is somewhere else now
+
+            [[nodiscard]] bool climbing() const;
+            // The source of the ladder that it is on, on its way to, or has just left and still stands by. Its
+            // colliders must not keep a body off that is as wide as there is room between the handrails.
+            [[nodiscard]] const Object3D* passing(const Vector3& position) const;
+
+            // What the animator wants to know of a climb or the way to one. False when there is neither.
+            bool describe(HumanoidAnimator::Motion& motion, const Body& body, const Settings& settings) const;
+
+        private:
+            struct Impl;
+            std::unique_ptr<Impl> pimpl_;
+        };
+
         CharacterController();
         explicit CharacterController(const Settings& settings);
         ~CharacterController();
@@ -111,6 +177,14 @@ namespace threepp {
         void addCollider(Object3D& object, bool recursive = true);
         void removeCollider(const Object3D& object);
 
+        // One to climb, where it is now. Walked up to, at its foot or on its landing, the body takes hold
+        // of it; then `forward` is up and back is down, except that what was held to get on goes on the way
+        // it went until it is let go. Jumping lets go of the ladder. False if there is no climbing it: too few rungs.
+        // It is not a wall for that: see addCollider.
+        bool addLadder(industrial::Ladder& ladder);
+        bool addLadder(const Climbable& ladder);
+        void removeLadder(const industrial::Ladder& ladder);
+
         void teleport(const Vector3& position, float yaw = 0.f);
 
         void update(float dt, const Input& input);
@@ -121,6 +195,7 @@ namespace threepp {
         [[nodiscard]] float yaw() const;
         [[nodiscard]] bool grounded() const;
         [[nodiscard]] bool crouched() const;
+        [[nodiscard]] bool climbing() const;// on a ladder; that counts as grounded
 
         // What HumanoidAnimator::update wants to know.
         [[nodiscard]] HumanoidAnimator::Motion motion() const;

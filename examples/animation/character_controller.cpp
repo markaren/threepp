@@ -51,7 +51,7 @@ int main() {
     scene.add(sun);
 
     auto course = createCharacterCourse();
-    scene.add(course);
+    scene.add(course.scene);
 
     auto model = HumanoidModel::create();
     scene.add(model);
@@ -68,7 +68,8 @@ int main() {
 #endif
 
     CharacterController controller;
-    controller.addCollider(*course);
+    controller.addCollider(*course.scene);
+    for (const auto& ladder : course.ladders) controller.addLadder(*ladder);
     controller.teleport({0.f, 0.f, 0.f});
 
     auto animator = HumanoidAnimator::create(*model);
@@ -110,6 +111,7 @@ int main() {
     });
 
     std::cout << "WASD walk, SHIFT run, SPACE jump, C crouch, F strafe mode, R back to the start\n"
+                 "Walk to a ladder to climb it: W up, S down, SPACE lets go\n"
                  "Drag to look around, scroll to zoom\n"
                  "B sit on the bench";
     for (const auto& [key, name] : kGestures) std::cout << ", " << keyName(key) << " " << name;

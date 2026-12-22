@@ -415,10 +415,11 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   `PhysxWorld.add_rock` and `add_rocks` give it colliders. `make_grass_tuft`, `make_bilberry`, `make_fern` and
   `make_flowers` are plants to instance between the rocks.
 - **Characters**: `HumanoidModel` is an android, `HumanoidAnimator` computes its steps and gestures, and
-  `CharacterController` walks it through the scene's meshes. See
+  `CharacterController` walks it through the scene's meshes and up its ladders. See
   [`doc/character.md`](https://github.com/markaren/threepp/blob/master/doc/character.md).
 - **Warehouse**: `PalletRack` is a run of racking with loaded EUR pallets and `create_pallet` a single one.
   `PhysxWorld.add_pallet_rack(rack, loose=True)` gives it colliders and makes its pallets bodies that forks can lift.
+  `Ladder` is a fixed or a leaning one, in steel, aluminium or timber, with a cage if it needs one.
 - **Sound**: `AudioListener`, `Audio` and `PositionalAudio`. The wheels are built without it (`tp.HAS_AUDIO`); a
   CMake build has it unless `THREEPP_WITH_AUDIO` is off.
 - **Pure-Python helpers** that ship in the package beside the native module:

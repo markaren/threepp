@@ -878,7 +878,8 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
 - `extras/vegetation/` — `TreeGenerator`, `GrassField`, `buildGrassTiles`, `buildCanopyForest`, and the low
   plants of `Undergrowth.hpp`.
 - `extras/road/` — `RoadNetwork`, `RoadGenerator`.
-- `extras/fauna/` (`Flock`, bird flocks), `extras/conveyor/`, `extras/industrial/` (`PalletRack`, loaded pallets).
+- `extras/fauna/` (`Flock`, bird flocks), `extras/conveyor/`, `extras/industrial/` (`PalletRack`, loaded pallets,
+  and `Ladder`, which a character can climb).
 - `extras/pointcloud/` — `VoxelGrid`, marching cubes (`IsoMesh`), ICP registration.
 
 **Rendering extras** — `Ocean` (Vulkan: FFT water with foam), `ParticleField` (GPU

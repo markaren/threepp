@@ -1,15 +1,22 @@
 // The playground of the character_controller example: stairs, ramps, ledges, a low tunnel and
-// uneven ground, all plain boxes.
+// uneven ground, all plain boxes, and two ladders.
 
 #ifndef THREEPP_EXAMPLE_CHARACTER_COURSE_HPP
 #define THREEPP_EXAMPLE_CHARACTER_COURSE_HPP
 
+#include "threepp/extras/industrial/Ladder.hpp"
 #include "threepp/threepp.hpp"
 
 #include <cmath>
 #include <random>
+#include <vector>
 
-inline std::shared_ptr<threepp::Group> createCharacterCourse() {
+struct CharacterCourse {
+    std::shared_ptr<threepp::Group> scene;
+    std::vector<std::shared_ptr<threepp::industrial::Ladder>> ladders;
+};
+
+inline CharacterCourse createCharacterCourse() {
 
     using namespace threepp;
 
@@ -92,7 +99,22 @@ inline std::shared_ptr<threepp::Group> createCharacterCourse() {
             tile->rotation.set(0.22f * (one(random) - 0.5f), 0.5f * (one(random) - 0.5f), 0.22f * (one(random) - 0.5f));
         }
     }
-    return course;
+
+    // A platform with a ladder up to it, and a loose one leaning on its side.
+    box(stone, -3.f, 0.f, -11.4f, 3.f, 3.f, 3.f);
+    industrial::Ladder::Params fixed;
+    fixed.height = 3.f;
+    fixed.color = 0xe0a818;
+    fixed.painted = true;
+    auto up = industrial::Ladder::create(fixed);
+    up->position.set(-3.6f, 0.f, -9.9f + fixed.standoff);
+    const auto loose = industrial::Ladder::Params::leaning(3.2f);
+    auto against = industrial::Ladder::create(loose);
+    against->position.set(-1.5f + 3.f * std::tan(loose.lean * math::DEG2RAD) + 0.06f, 0.f, -11.4f);
+    against->rotation.y = math::PI / 2;
+    for (const auto& ladder : {up, against}) course->add(ladder);
+
+    return {course, {up, against}};
 }
 
 // Where to stand, and which way to face, to sit down on the bench.

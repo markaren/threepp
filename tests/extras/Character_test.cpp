@@ -1,5 +1,5 @@
 // The character: HumanoidRig's reading of skeletons, the steps HumanoidAnimator takes, the
-// controller's collisions, and the built-in model in a saved scene.
+// controller's collisions, ladders, and the built-in model in a saved scene.
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
@@ -9,6 +9,7 @@
 #include "threepp/extras/character/HumanoidGesture.hpp"
 #include "threepp/extras/character/HumanoidModel.hpp"
 #include "threepp/extras/character/HumanoidRig.hpp"
+#include "threepp/extras/industrial/Ladder.hpp"
 
 #include "threepp/geometries/BoxGeometry.hpp"
 #include "threepp/loaders/AssetSource.hpp"
@@ -766,6 +767,314 @@ TEST_CASE("nothing an input does makes the pose fall apart") {
     INFO("lowest pelvis " << lowest << ", longest leg " << longest);
     CHECK(lowest > 0.25f);
     CHECK(longest < w.animator->rig().legLength() + 1e-3f);
+}
+
+namespace {
+
+    // A platform with a ladder up its front, which is at z = 0; he comes from +z.
+    struct Tower {
+
+        std::shared_ptr<Group> level = floorOnly();
+        std::shared_ptr<industrial::Ladder> ladder;
+        float height;
+
+        explicit Tower(industrial::Ladder::Params params = {}): height(params.height) {
+            ladder = industrial::Ladder::create(params);
+            const float back = height * std::tan(params.lean * math::DEG2RAD) + std::max(params.standoff, 0.03f);
+            ladder->position.z = back;
+            box(*level, 0, 0, -2.f, 3, height, 4);
+            level->add(ladder);
+        }
+
+        // How far a point is from the nearest rung's axis.
+        [[nodiscard]] float toRung(const Vector3& p) const {
+            float least = 1e9f;
+            for (const auto& r : ladder->rungs()) least = std::min(least, std::hypot(p.y - r.y, p.z - r.z - ladder->position.z));
+            return least;
+        }
+    };
+
+    // In front of it, facing it, or on the platform on the way to its edge.
+    struct Climber: Walker {
+
+        explicit Climber(const Tower& t, bool below = true)
+            : Walker(*t.level, below ? Vector3(0.05f, 0, t.ladder->position.z + 1.4f) : Vector3(-0.05f, t.height, -1.5f), below ? math::PI : 0.f) {
+            REQUIRE(controller.addLadder(*t.ladder));
+        }
+    };
+
+    CharacterController::Input towards(float yaw, float forward = 1.f, bool fast = false) {
+
+        CharacterController::Input input;
+        input.forward = forward;
+        input.viewYaw = yaw;
+        input.run = fast;
+        return input;
+    }
+
+    // Watches what holds on while he climbs.
+    struct Climb {
+
+        const Tower& tower;
+        Walker& w;
+        std::array<Vector3, 2> ball{};
+        std::array<bool, 2> held{};
+        float slip = 0.f, off = 0.f, knees = -1e9f, reach = 0.f;
+        int frames = 0, both = 0, steps = 0;
+
+        void look() {
+            if (!w.controller.climbing()) {
+                held = {false, false};
+                return;
+            }
+            const bool settled = ++frames > 24;// a foot may still come down from the walk
+            const std::array balls{worldOf(*w.animator, HumanoidRig::ToeL), worldOf(*w.animator, HumanoidRig::ToeR)};
+            for (int i = 0; i < 2; ++i) {
+                const bool holds = w.animator->foot(i == 0).planted;
+                if (holds && held[i] && settled) slip = std::max(slip, balls[i].distanceTo(ball[i]));
+                if (holds && !held[i]) ++steps;
+                const float y = balls[i].y;
+                if (holds && settled && y > 0.1f && y < tower.height - 0.1f) off = std::max(off, tower.toRung(balls[i]));
+                held[i] = holds;
+                ball[i] = balls[i];
+            }
+            if (w.animator->foot(true).planted && w.animator->foot(false).planted) ++both;
+            const auto& rungs = tower.ladder->rungs();
+            const float slope = (rungs.back().z - rungs.front().z) / (rungs.back().y - rungs.front().y);
+            for (const auto j : {HumanoidRig::CalfL, HumanoidRig::CalfR}) {
+                const Vector3 k = worldOf(*w.animator, j);
+                if (k.y < tower.height - 0.15f) knees = std::max(knees, tower.ladder->position.z + slope * k.y - k.z);
+            }
+        }
+    };
+
+}// namespace
+
+TEST_CASE("he climbs a ladder rung by rung, up and down") {
+
+    std::vector<industrial::Ladder::Params> all(5);
+    all[1].height = 2.1f;
+    all[2].pitch = 0.25f;
+    all[3].lean = 12.f;
+    all[4].height = 4.2f;
+    all[4].cage = true;
+    for (const auto& params : all) {
+        for (const bool up : {true, false}) {
+            for (const bool fast : {false, true}) {
+                INFO("height " << params.height << " pitch " << params.pitch << " lean " << params.lean << (up ? " up" : " down") << (fast ? " fast" : ""));
+                const Tower tower(params);
+                Climber w(tower, up);
+                Climb climb{tower, w};
+                // down, he walks to the edge and turns round there
+                int after = 0;
+                for (int i = 0; i < 60 * 20 && after < 60; ++i) {
+                    w.step(towards(up ? math::PI : 0.f, 1.f, fast));
+                    climb.look();
+                    if (climb.frames > 0 && !w.controller.climbing()) ++after;
+                }
+                CHECK_FALSE(w.controller.climbing());
+                CHECK(w.controller.grounded());
+                CHECK_THAT(w.controller.position().y, WithinAbs(up ? params.height : 0.f, 0.01));
+                CHECK((up ? w.controller.position().z < -0.5f : w.controller.position().z > tower.ladder->position.z + 1.f));
+                // every rung gets a foot
+                CHECK(climb.steps >= static_cast<int>(tower.ladder->rungs().size()));
+                CHECK(climb.slip < 0.006f);
+                CHECK(climb.off < 0.06f);
+                CHECK(climb.knees < -0.02f);
+            }
+        }
+    }
+}
+
+TEST_CASE("on a ladder he stops where hands and feet hold on, and goes both ways") {
+
+    const Tower tower;
+    Climber w(tower);
+    w.run(4.5f, towards(math::PI));
+    REQUIRE(w.controller.climbing());
+    CHECK(w.controller.grounded());
+    const float before = w.controller.position().y;
+    CHECK(before > 0.7f);
+    w.run(1.2f, towards(math::PI, 0.f));
+    REQUIRE(w.controller.climbing());
+    CHECK(w.controller.velocity().length() < 1e-3f);
+    CHECK(w.animator->foot(true).planted);
+    CHECK(w.animator->foot(false).planted);
+    const float at = w.controller.position().y;
+    CHECK(at > before - 0.05f);
+    for (const auto j : {HumanoidRig::HandL, HumanoidRig::HandR}) CHECK(tower.toRung(worldOf(*w.animator, j)) < 0.11f);
+    const Vector3 hand = worldOf(*w.animator, HumanoidRig::HandL);
+    w.run(1.f, towards(math::PI, 0.f));
+    CHECK(worldOf(*w.animator, HumanoidRig::HandL).distanceTo(hand) < 0.005f);// he breathes
+
+    w.run(1.5f, towards(math::PI, -1.f));
+    CHECK(w.controller.position().y < at - 0.4f);
+    w.run(1.5f, towards(0.4f, 1.f));// whichever way the view is, forward is up
+    CHECK(w.controller.position().y > at - 0.2f);
+    w.run(6.f, towards(math::PI, -1.f));
+    CHECK_FALSE(w.controller.climbing());
+    CHECK_THAT(w.controller.position().y, WithinAbs(0., 1e-3));
+}
+
+TEST_CASE("he lets go of a ladder with a jump, and passes by one he does not walk to") {
+
+    const Tower tower;
+    {
+        Climber w(tower);
+        w.run(5.f, towards(math::PI));
+        REQUIRE(w.controller.climbing());
+        auto input = towards(math::PI, 0.f);
+        input.jump = true;
+        w.step(input);
+        CHECK_FALSE(w.controller.climbing());
+        CHECK_FALSE(w.controller.grounded());
+        w.run(1.5f, input);
+        CHECK(w.controller.grounded());
+        CHECK_THAT(w.controller.position().y, WithinAbs(0., 1e-3));
+        CHECK(w.controller.position().z > tower.ladder->position.z + 0.5f);
+    }
+    {
+        Climber w(tower);
+        w.run(1.3f, towards(math::PI / 2));// along the wall
+        w.controller.teleport({-1.2f, 0.f, tower.ladder->position.z + 0.45f}, math::PI / 2);
+        bool on = false;
+        w.run(2.f, towards(math::PI / 2), [&] { on |= w.controller.climbing(); });
+        CHECK_FALSE(on);
+        CHECK(w.controller.position().x > 1.f);
+    }
+    {
+        Climber w(tower);
+        w.controller.removeLadder(*tower.ladder);
+        w.run(3.f, towards(math::PI));
+        CHECK_FALSE(w.controller.climbing());
+    }
+}
+
+TEST_CASE("a ladder without handrails leads up and down again; one with too few rungs is none") {
+
+    const Tower tower(industrial::Ladder::Params::leaning(3.4f));
+    Climber w(tower);
+    w.run(12.f, towards(math::PI));
+    CHECK(w.controller.climbing());
+    CHECK(w.controller.velocity().length() < 1e-3f);
+    const auto& rungs = tower.ladder->rungs();
+    const Vector3 l = worldOf(*w.animator, HumanoidRig::HandL), r = worldOf(*w.animator, HumanoidRig::HandR);
+    CHECK_THAT(std::max(l.y, r.y), WithinAbs(rungs.back().y, 0.10));
+    w.run(12.f, towards(math::PI, -1.f));
+    CHECK_FALSE(w.controller.climbing());
+    CHECK(w.controller.grounded());
+
+    const auto low = industrial::Ladder::create(industrial::Ladder::Params::leaning(1.2f));
+    CHECK_FALSE(CharacterController().addLadder(*low));
+    CHECK_FALSE(CharacterController().addLadder(CharacterController::Climbable{}));
+}
+
+TEST_CASE("a ladder that is turned, scaled or described by hand is climbed as well") {
+
+    const auto climbs = [](CharacterController& c, const Vector3& from, float yaw, float height) {
+        auto model = HumanoidModel::create();
+        auto animator = HumanoidAnimator::create(*model);
+        animator->setGround(c.groundProbe());
+        c.teleport(from, yaw);
+        c.place(*model);
+        animator->reset(c.motion());
+        float top = 0.f;
+        for (int i = 0; i < 60 * 14; ++i) {
+            c.update(dt, towards(yaw));
+            c.place(*model);
+            animator->update(dt, c.motion());
+            if (c.climbing()) top = std::max(top, c.position().y);
+        }
+        CHECK(top > height - 0.05f);
+    };
+    const auto level = floorOnly();
+    {
+        auto turned = Group::create();
+        turned->rotation.y = 0.7f;
+        turned->position.set(3.f, 0.f, -2.f);
+        auto ladder = industrial::Ladder::create();
+        ladder->scale.set(0.9f, 0.9f, 0.9f);
+        turned->add(ladder);
+        level->add(turned);
+        box(*level, 0, 0, 0, 0.01f, 0.01f, 0.01f);
+        CharacterController c;
+        c.addCollider(*level);
+        REQUIRE(c.addLadder(*ladder));
+        const Vector3 out(std::sin(0.7f), 0.f, std::cos(0.7f));
+        climbs(c, turned->position + out * 1.4f, 0.7f + math::PI, 0.9f * 3.6f);
+    }
+    {
+        CharacterController::Climbable ladder;
+        ladder.foot.set(-6.f, 0.f, 0.f);
+        ladder.rungs = 10;
+        ladder.first = 0.35f;
+        ladder.landing.emplace();
+        CharacterController c;
+        const auto open = floorOnly();
+        c.addCollider(*open);
+        REQUIRE(c.addLadder(ladder));
+        climbs(c, {-6.f, 0.f, -1.4f}, 0.f, 0.35f + 9 * 0.3f);
+    }
+}
+
+TEST_CASE("nothing an input does on a ladder makes the pose fall apart") {
+
+    std::vector<industrial::Ladder::Params> all(4);
+    all[1].lean = 12.f;
+    all[2].cage = true;
+    all[3] = industrial::Ladder::Params::leaning(3.4f);
+    for (std::size_t k = 0; k < all.size(); ++k) {
+        const Tower tower(all[k]);
+        Climber w(tower);
+        std::mt19937 random(5 + static_cast<unsigned int>(k));
+        std::uniform_real_distribution<float> one(0.f, 1.f);
+        CharacterController::Input input;
+        float longest = 0.f, sideways = 0.f, beyond = 0.f, sunk = 0.f;
+        int on = 0, off = 0, jumps = 0;
+        bool was = false;
+        Vector3 before;
+        for (int i = 0; i < 60 * 120; ++i) {
+            const int at = i % 600;
+            if (at == 0) {
+                const bool low = one(random) > 0.4f || !all[k].rails;
+                w.controller.teleport(low ? Vector3(0.f, 0.f, tower.ladder->position.z + 1.2f) : Vector3(0.f, tower.height, -1.f), low ? math::PI : 0.f);
+                input = towards(low ? math::PI : 0.f, 1.f, one(random) > 0.5f);
+            } else if (at > 90 && i % 25 == 0) {
+                input.forward = std::round(3.f * one(random) - 1.3f);
+                input.run = one(random) > 0.5f;
+                input.jump = one(random) > 0.9f;
+                if (one(random) > 0.9f) input.viewYaw = math::TWO_PI * one(random);
+            }
+            w.step(input);
+            const bool now = w.controller.climbing();
+            if (now != was) (was ? off : on)++;
+            if (was && !now && !w.controller.grounded()) ++jumps;
+            was = now;
+            const Vector3 pelvis = worldOf(*w.animator, HumanoidRig::Pelvis), hand = worldOf(*w.animator, HumanoidRig::HandL);
+            REQUIRE(std::isfinite(pelvis.x + pelvis.y + pelvis.z + hand.x + hand.y + hand.z));
+            // At once where it was put; from there on no faster than a run, and than a fall from the top.
+            const Vector3 place = w.controller.position();
+            if (at == 0) sunk = std::max(sunk, std::hypot(pelvis.x - place.x, pelvis.z - place.z));
+            else {
+                const Vector3 v = (pelvis - before) * (1.f / dt);
+                sideways = std::max(sideways, std::hypot(v.x, v.z));
+                beyond = std::max(beyond, std::abs(v.y) - std::sqrt(2.f * w.controller.settings.gravity * std::max(0.f, tower.height + 0.9f - place.y)));
+            }
+            before = pelvis;
+            for (const auto& [hip, ankle] : {std::pair{HumanoidRig::ThighL, HumanoidRig::FootL}, std::pair{HumanoidRig::ThighR, HumanoidRig::FootR}}) {
+                longest = std::max(longest, worldOf(*w.animator, hip).distanceTo(worldOf(*w.animator, ankle)));
+            }
+        }
+        INFO("ladder " << k << ": on " << on << ", off " << off << ", jumps " << jumps << ", longest leg " << longest << ", sideways " << sideways
+                       << ", beyond a fall " << beyond << ", from where it was put " << sunk);
+        CHECK(on > 6);
+        CHECK(off > 5);
+        CHECK(jumps > 1);
+        CHECK(longest < w.animator->rig().legLength() + 1e-3f);
+        CHECK(sideways < 6.5f);// a wall's push at the edge of the landing
+        CHECK(beyond < 2.f);
+        CHECK(sunk < 0.35f);
+    }
 }
 
 TEST_CASE("the same inputs give the same pose") {
