@@ -13,7 +13,7 @@
 // (uv, sliceOf(viewDist)) instead of the per-pixel marches this replaces.
 // Transmittance uses the same GLOBAL homogeneous σ the old marchers used
 // (surface extinction stays applySceneFog's analytic Beer-Lambert — the LUT
-// carries in-scatter only).
+// carries in-scatter, and in .a how much of the sky lights the air: see main).
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -35,6 +35,16 @@ layout(push_constant) uniform Pc { ShadePush pc; };
 #include "froxel_grid.glsl"
 
 #include "cloud_density.glsl"// mediumExtinction (hetero mode)
+
+// The probes' sky openness (bindings 36, 37, 54 and 100 of the shade's set).
+#extension GL_EXT_nonuniform_qualifier : require
+layout(set = 0, binding = 36, scalar) readonly buffer ProbeShBuf { vec4 probeSh[]; };
+#define PROBE_GRID_UBO_BINDING 37
+#include "probe_grid_ubo.glsl"
+layout(set = 0, binding = 54, scalar) readonly buffer ProbeDepthBuf { uint probeDepth[]; };
+#define PROBE_DEPTH_ATLAS
+layout(set = 0, binding = 100) uniform sampler2D probeDepthAtlas;
+#include "probe_common.glsl"// probeAirOpen
 
 // This froxel column's world-space ray, as origin + dist·direction where `dist`
 // is view distance (-z, GL-style forward). One column walks 64 slices along a
@@ -88,27 +98,37 @@ void main() {
 
     vec3  L = vec3(0.0);
     float T = 1.0;
-    // PARTICLE-ONLY transmittance — the LUT's .a channel (see below). Stays
-    // exactly 1.0 for every slice when no ParticleField has a density
-    // representation this frame, which is what makes dust-free scenes
-    // image-identical to before phase 2.
-    float Tp = 1.0;
+    // The LUT's .a: the mean sky openness of the air from the camera to the slice's
+    // far edge, each slice weighted by what it scatters to the camera. The sky and
+    // the ambient lights light the air by it (froxelAirOpen): a room without a window
+    // holds no sky-lit haze. 1 without probes.
+    const bool  probed = hetero && !PROBE_GRID_OFF;
+    const vec3  up     = (dot(fog.worldUp, fog.worldUp) > 1e-6) ? normalize(fog.worldUp) : vec3(0.0, 1.0, 0.0);
+    float openSum = 0.0;
+    float openW   = 0.0;
+    float open    = 1.0;
     float z0 = 0.0;// slice 0 reaches the camera
     for (uint k = 0u; k < kFroxelZ; ++k) {
         const float z1  = froxelDist(float(k + 1u));
         const float seg = (z1 - z0) * slant;
-        const vec3  S   = imageLoad(froxelScatterImage, ivec3(col, k)).rgb;
-        // The two heterogeneous terms are evaluated SEPARATELY rather than
-        // through mediumExtinction: their sum drives the in-scatter integral
-        // below exactly as before, but the surface path needs the particle leg
-        // on its own (it applies the height-fog leg in closed form — see
-        // applyHeteroSurfaceFog).
-        float sigmaP = 0.0;
-        float sigma  = sigmaHom;
+        // No lamp, no in-scatter: the host then skips the inject pass and its image is old.
+        const vec3  S   = pc.clusterLightCount > 0u ? imageLoad(froxelScatterImage, ivec3(col, k)).rgb : vec3(0.0);
+        // mediumExtinction in its two terms: the openness is the air's alone (the
+        // dust is lit and marched per pixel, applyParticleFog).
+        float sigma = sigmaHom;
         if (hetero) {
-            const vec3 x = rayO + rayD * (0.5 * (z0 + z1));
-            sigmaP = particleDensity(x);
-            sigma  = heightFogDensity(x, clouds.timeSec) + sigmaP;
+            const vec3  x    = rayO + rayD * (0.5 * (z0 + z1));
+            const float sAir = heightFogDensity(x, clouds.timeSec);
+            sigma = sAir + particleDensity(x);
+            if (probed && T > 0.003) {
+                const float od = sAir * seg;
+                const float w  = T * (od < 1e-3 ? od : 1.0 - exp(-od));
+                if (w > 0.0) {
+                    openSum += w * probeAirOpen(x, up);
+                    openW   += w;
+                    open     = openSum / openW;
+                }
+            }
         }
         if (sigma > 1e-6) {
             // Analytic homogeneous segment: ∫ S·e^(-σt) dt over the slice.
@@ -117,18 +137,9 @@ void main() {
         } else {
             L += T * S * seg;
         }
-        if (sigmaP > 1e-6) Tp *= exp(-sigmaP * seg);
-        // .a carries the PARTICLE transmittance, not the total. The total was
-        // written here historically and read by nobody: the surface extinction
-        // in heterogeneous mode is the closed-form height-fog integral
-        // (applyHeteroSurfaceFog explains why the analytic form beats the LUT's
-        // per-slice quantisation for a smooth medium), and the sky/water legs
-        // use the same closed form. Dust is the opposite case — it is neither
-        // smooth nor analytic, and the LUT's front-to-back walk is already the
-        // exact integral of it — so the dead channel is where it belongs.
         // Finite in fp16 whatever the inject pass handed us: one bad froxel
         // must not become Inf for the rest of the column (and the sky).
-        imageStore(froxelLutImage, ivec3(col, k), vec4(min(L, vec3(6e4)), Tp));
+        imageStore(froxelLutImage, ivec3(col, k), vec4(min(L, vec3(6e4)), open));
         z0 = z1;
     }
 }

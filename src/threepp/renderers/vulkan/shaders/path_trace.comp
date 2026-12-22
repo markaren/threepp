@@ -1256,7 +1256,8 @@ float airSkyVisibility(vec3 o, vec3 d, float tEnd, float odEnd, inout uint seed)
 // march (volumetricSpotScatter) and its froxels' point-light glow, with their
 // terms. The medium is the air (airSigma), or the beam density
 // setDeferredVolumetrics gives clear air where that is thicker, with the air's
-// albedo and its HG g (setDeferredVolumetrics's anisotropy where there is no fog);
+// albedo and its HG g, or setDeferredVolumetrics's anisotropy where the beam density
+// is what scatters: in clear air, and in a spot's beam through a thinner height fog;
 // a lamp's light falls off as 1/max(d², 1 m²) under the frame's range window
 // (200 m for a lamp without a range) and a spot's cone. Each sample draws one
 // lamp by the luminance of its colour times the angle the leg's stretch in its
@@ -1353,8 +1354,9 @@ vec3 airLampScatter(vec3 o, vec3 d, float tEnd, inout uint seed) {
     if (spot) atten *= smoothstep(lights.spotLights[j].cosAngleOuter, lights.spotLights[j].cosAngleInner,
                                   dot(-toL, lights.spotLights[j].direction));
     if (atten <= 0.0) return vec3(0.0);
-    const float g     = (airOn() || fog.enabled > 0.5) ? fog.anisotropy : pc.volAniso;
-    const float sigma = max(airOn() ? airSigma(x) : 0.0, pc.volDensity);
+    const float sAir  = airOn() ? airSigma(x) : 0.0;
+    const float sigma = max(sAir, pc.volDensity);
+    const float g     = (fog.enabled > 0.5 || (airOn() && (!spot || sAir >= pc.volDensity))) ? fog.anisotropy : pc.volAniso;
     const float T     = exp(-lampLegDepth(o, x) - lampLegDepth(x, pos));
     const vec3  col   = spot ? lights.spotLights[j].color : lights.pointLights[j].color;
     const float vis   = shadowVis(x, toL, dist - 1e-2);

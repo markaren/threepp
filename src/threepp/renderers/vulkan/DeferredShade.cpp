@@ -1875,7 +1875,7 @@ namespace threepp::vulkan {
                                       float volDensity, float volAniso,
                                       uint32_t frameCounter,
                                       float camDeltaLen, float camRotAngle,
-                                      uint32_t clusterLightCount, bool historyStale) {
+                                      uint32_t clusterLightCount, bool historyStale, bool inject) {
         // Shared ShadePush block — the froxel passes consume width/height
         // (cluster-cell mapping), the stale-history flag, frame, the beam
         // density/anisotropy, the camera-motion history gates and the cluster
@@ -1891,21 +1891,23 @@ namespace threepp::vulkan {
         push.camRot            = camRotAngle;
         push.clusterLightCount = clusterLightCount;
 
-        // Inject: one thread per froxel (128×72×64, local 4×4×4).
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, froxelInjectPipe_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 pipeLayout_, 0, 1, &sets_[frame], 0, nullptr);
-        vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-        vkCmdDispatch(cb, kFroxelGridX / 4u, kFroxelGridY / 4u, kFroxelGridZ / 4u);
+        if (inject) {
+            // Inject: one thread per froxel (128×72×64, local 4×4×4).
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, froxelInjectPipe_);
+            vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+            vkCmdDispatch(cb, kFroxelGridX / 4u, kFroxelGridY / 4u, kFroxelGridZ / 4u);
 
-        // Inject's scatter writes → integrate's reads.
-        VkMemoryBarrier mb{};
-        mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
-                             1, &mb, 0, nullptr, 0, nullptr);
+            // Inject's scatter writes → integrate's reads.
+            VkMemoryBarrier mb{};
+            mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0,
+                                 1, &mb, 0, nullptr, 0, nullptr);
+        }
 
         // Integrate: one thread per froxel column (128×72, local 8×8).
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, froxelIntegratePipe_);

@@ -499,7 +499,7 @@ layout(set = 0, binding = 49, scalar) readonly buffer ClusterLightsBuf { Cluster
 // sample — replaces the per-pixel volumetricSpot/DirScatter marches. flags
 // bit 8 says the froxel passes ran this frame (medium present); the LUT holds
 // stale data otherwise. Surface extinction stays applySceneFog's analytic
-// Beer-Lambert — this LUT carries in-scatter only.
+// Beer-Lambert — this LUT carries in-scatter, and in .a the air's sky openness.
 layout(set = 0, binding = 53) uniform sampler3D froxelLutTex;
 
 #define FROXEL_GRID_LADDER_ONLY
@@ -628,6 +628,7 @@ float gCloudLegT = 1.0;
 // main(), which is after them, so the definitions link in the same translation
 // unit. cam/clouds/fog/lights UBOs are already declared above.
 float heightFogOpticalDepth(vec3 a, vec3 b);// deferred_shade_60_fog_volumetrics.glsl
+float airSkyOpenCam(vec2 fuv, vec3 ro, vec3 hit, float od);
 vec3  sampleEnvLod(vec3 dir, float lod);
 vec3  hazeSkyLight(vec3 rd);
 vec3  sampleEnvAirLod(vec3 dir, float lod);
@@ -675,8 +676,9 @@ vec3 compositeClouds(vec3 col, ivec2 px, float sceneDist) {
     // 42 km, but a finite bound here means no future far-layer depth can overflow
     // the closed form regardless (heightFogOpticalDepth also self-clamps len + od).
     const vec3  cloudP = camP + dirWS * min(meanDist, 6.0e4);
-    const float fogT  = exp(-heightFogOpticalDepth(camP, cloudP));
-    const vec3  fogLight  = lights.ambient + hazeSkyLight(dirWS);
+    const float fogOd = heightFogOpticalDepth(camP, cloudP);
+    const float fogT  = exp(-fogOd);
+    const vec3  fogLight  = (lights.ambient + hazeSkyLight(dirWS)) * airSkyOpenCam(uvp, camP, cloudP, fogOd);
     const vec3  medAlbedo = (fog.enabled > 0.5) ? fog.color : vec3(1.0);
     return col * cl.a
          + cl.rgb * fogT

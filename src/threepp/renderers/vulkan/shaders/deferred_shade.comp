@@ -1226,13 +1226,7 @@ void shadeMain() {
             // ray-query site costs the driver's compile on its own).
             const bool  legHit = gTraceHitT > 0.0;
             const float legT   = legHit ? gTraceHitT : 1e30;
-            vec3 legCol;
-            if (legHit) {
-                const vec3 Ph = reflOrig + Rd * gTraceHitT;
-                legCol = applyHeteroSurfaceFog(r, vec2(0.0), gTraceHitT, reflOrig, Ph);
-            } else {
-                legCol = applySkyFog(r, Rd);
-            }
+            const vec3  legCol = airLegFog(r, reflOrig, Rd, legHit ? gTraceHitT : -1.0, gPrimaryOrigin.y);
             // The march's noise is brightness here: reflSVGFTemporal's anti-ghost
             // clamp takes a mirror ray for a stable one and cuts the bright samples
             // off, so a march that spends its steps above the air comes back dark.
@@ -1399,7 +1393,7 @@ void shadeMain() {
                 } else {
                     // The haze from the surface on: the haze in front of it is put on
                     // this pixel with the surface's own, below.
-                    behind += gTraceMissTput * cloudsOverSky(applySkyFog(past, behindReq.dir, behindReq.orig.y),
+                    behind += gTraceMissTput * cloudsOverSky(airLegFog(past, behindReq.orig, behindReq.dir, -1.0, behindReq.orig.y),
                                                              behindReq.dir, pastRough);
                 }
             }

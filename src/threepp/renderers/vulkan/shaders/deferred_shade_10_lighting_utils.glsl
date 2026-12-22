@@ -4,11 +4,10 @@
 // RNG + value-noise/fBm, foam bicubic reconstruction, and emissive NEE
 // (diffuse + specular).
 
-// Integrated volumetric in-scatter for the camera→(uv, viewDist) leg — ONE
+// froxelInscatter: integrated volumetric in-scatter for the camera→(uv, viewDist) leg — ONE
 // trilinear LUT sample replaces the per-pixel volumetric marches (see the
 // binding-53 note). flags bit 8 = the froxel passes ran this frame.
-vec3 froxelInscatter(vec2 fuv, float viewDist) {
-    if (!flagOn(256u)) return vec3(0.0);
+float froxelLutW(float viewDist) {
     const float t = log(max(viewDist, kFroxelZMin) / kFroxelZMin)
                   / log(kFroxelZMax / kFroxelZMin);
     // Texel k holds the cumulative integral to slice k's FAR edge
@@ -16,8 +15,20 @@ vec3 froxelInscatter(vec2 fuv, float viewDist) {
     // normalized read landed half a slice DEEP — a deterministic
     // 2048^(0.5/64) ≈ 6.1% over-integration of every volumetric leg. Shift
     // back half a texel. 64.0 = kFroxelZ — KEEP IN SYNC with froxel_grid.glsl.
-    const float w = max(clamp(t, 0.0, 1.0) * 64.0 - 0.5, 0.0) / 64.0;
-    return texture(froxelLutTex, vec3(fuv, w)).rgb;
+    return max(clamp(t, 0.0, 1.0) * 64.0 - 0.5, 0.0) / 64.0;
+}
+vec3 froxelInscatter(vec2 fuv, float viewDist) {
+    if (!flagOn(256u)) return vec3(0.0);
+    return texture(froxelLutTex, vec3(fuv, froxelLutW(viewDist))).rgb;
+}
+// How much of the sky lights the air on that leg, its first kFroxelZMax metres: 1 in
+// the open, 0 in a closed room (froxel_integrate's .a). 1 where the passes did not run.
+// Read a slice nearer than the leg's end: the last slices' centres, and those of the
+// columns beside, lie past a wall seen at a slant, in the open air behind it, and drew
+// the grid on the walls of a dark shed as pale ribs.
+float froxelAirOpen(vec2 fuv, float viewDist) {
+    if (!flagOn(256u)) return 1.0;
+    return texture(froxelLutTex, vec3(fuv, max(froxelLutW(viewDist) - 1.0 / 64.0, 0.0))).a;
 }
 #include "cloud_shadow_sample.glsl"// cloudShadowSample: the cloud shadow map at a world point
 

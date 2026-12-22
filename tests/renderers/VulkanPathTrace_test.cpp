@@ -634,6 +634,73 @@ int main() {
             check(lit.lum() > 0.01, "the beam is traced in clear air");
             check(lit.lum() > 0.5 * frame.lum() && lit.lum() < 2.0 * frame.lum(), "about as bright as the frame's");
             check(cut.lum() < 0.3 * lit.lum(), "and shadowed by what stands in the cone");
+
+            // In a height fog thinner than the beam's own density the beam keeps
+            // its own anisotropy. Seen from the side 0.6 scatters 0.4 times what
+            // the fog's 0 does, which the trace took for it.
+            s4.remove(*slab);
+            VulkanRenderer::HeightFogSettings thin;
+            thin.density     = 0.02f;
+            thin.baseY       = 10.f;
+            thin.noiseAmount = 0.f;
+            renderer.setHeightFog(thin);
+            renderer.setDeferredVolumetrics(0.15f, 0.6f);
+            for (int i = 0; i < 30; ++i) renderer.render(s4, *cam4);
+            const Rgb foggedFrame = beam(toLinear(renderer.readRGBPixels()));
+            const Rgb fogged      = traced();
+            renderer.setHeightFog(std::nullopt);
+            renderer.setDeferredVolumetrics(0.f);
+            std::printf("  beam in a thin height fog: frame %.4f, traced %.4f\n", foggedFrame.lum(), fogged.lum());
+            check(fogged.lum() > 0.75 * foggedFrame.lum() && fogged.lum() < 1.33 * foggedFrame.lum(),
+                  "the beam's own anisotropy in a thinner fog");
+        }
+
+        // Height fog under a white sky, in the open and in a closed black room:
+        // the sky lights the air only where the air sees it. The frame's haze had
+        // no such test and filled the room as it fills the open.
+        {
+            Scene s5;
+            auto white     = constantEnv(1.f, 1.f, 1.f);
+            s5.environment = white;
+            s5.background  = white;
+            auto black       = MeshStandardMaterial::create();
+            black->color     = Color(0.f, 0.f, 0.f);
+            black->roughness = 1.f;
+            black->side      = Side::Double;
+            auto ground      = Mesh::create(BoxGeometry::create(6.f, 0.2f, 6.f), black);
+            ground->position.y = -2.1f;
+            s5.add(ground);
+            auto room = Mesh::create(BoxGeometry::create(6.f, 4.f, 6.f), black);
+            auto cam5 = PerspectiveCamera::create(50, float(kW) / float(kH), 0.1f, 100.f);
+            cam5->position.set(0, 1.5f, 2.5f);
+            cam5->lookAt(0, -2, 0);
+            cam5->updateMatrixWorld();
+            VulkanRenderer::HeightFogSettings hf;
+            hf.density     = 0.3f;
+            hf.baseY       = 10.f;
+            hf.noiseAmount = 0.f;
+            renderer.setHeightFog(hf);
+            const auto haze = [&](Rgb& frame, Rgb& trace) {
+                const auto mid = [&](const std::vector<float>& img) {
+                    return meanLinear(img, kW, kW / 2 - 15, kW / 2 + 15, kH / 2 - 15, kH / 2 + 15);
+                };
+                for (int i = 0; i < 80; ++i) renderer.render(s5, *cam5);
+                frame = mid(toLinear(renderer.readRGBPixels()));
+                std::vector<float> img;
+                int iw = 0, ih = 0;
+                trace = renderer.pathTrace(s5, *cam5, 64, img, iw, ih, p) ? mid(img) : Rgb{};
+            };
+            Rgb openFrame, openTrace, shutFrame, shutTrace;
+            haze(openFrame, openTrace);
+            s5.add(room);
+            haze(shutFrame, shutTrace);
+            renderer.setHeightFog(std::nullopt);
+            std::printf("  sky-lit haze: open, frame %.4f, traced %.4f; in a closed room, frame %.4f, traced %.4f\n",
+                        openFrame.lum(), openTrace.lum(), shutFrame.lum(), shutTrace.lum());
+            check(openTrace.lum() > 0.3, "the sky lights the fog in the open");
+            check(openFrame.lum() > 0.85 * openTrace.lum() && openFrame.lum() < 1.15 * openTrace.lum(), "the frame as the trace");
+            check(shutTrace.lum() < 0.01, "and not in a closed room");
+            check(shutFrame.lum() < 0.02, "nor in the frame's");
         }
 
         // A dome port: the camera shut in a closed 0.6 m box sees its black

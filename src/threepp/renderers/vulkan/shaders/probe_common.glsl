@@ -421,6 +421,41 @@ float probeBeyondWindows(vec3 P, vec3 N) {
     return 1.0 - clamp(min(ein.x, min(ein.y, ein.z)), 0.0, 1.0);
 }
 
+// The share of the sky over P that lights the air there (probeSkyOpen towards up):
+// the mean of the probes round P that see it. Air has no normal, so none is asked
+// for. 1 where no probe measured it: outside every window (over a cell), or with
+// none of the eight updated and in sight. An invalid probe counts a hundredth: a
+// shut double-sided room without a lamp has no other (probe_update, SEALED IN), and
+// its air is dark. A measured 0.95 counts as open sky: the running mean of a probe
+// in the open wavers a per cent or so under 1.
+float probeAirOpen(vec3 P, vec3 up) {
+    const int   c      = probeWindowAt(P);
+    const vec3  sp     = probeGrid.cSpacing[c].xyz;
+    const vec3  dm1    = vec3(probeGrid.dims) - 1.0;
+    vec3        g      = (P - probeGrid.cOrigin[c].xyz) / sp;
+    const vec3  out3   = max(-g, g - dm1);
+    const float beyond = max(max(out3.x, max(out3.y, out3.z)), 0.0);// cells past the window
+    if (beyond >= 1.0) return 1.0;
+    g = clamp(g, vec3(0.0), dm1);
+    const ivec3 base    = min(ivec3(g), probeGrid.dims - 2);
+    const vec3  t       = clamp(g - vec3(base), 0.0, 1.0);
+    const float maxDist = probeMaxDistC(c);
+    float oSum = 0.0;
+    float wSum = 0.0;
+    for (int i = 0; i < 8; ++i) {
+        const ivec3 o    = ivec3(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+        const vec3  w3   = mix(1.0 - t, t, vec3(o));
+        const uint  pIdx = probeSlotIndex(c, probeGrid.cBase[c].xyz + base + o);
+        if (probeSh[pIdx * kProbeShVecs + 1u].a < 0.5) continue;// never updated
+        float w = w3.x * w3.y * w3.z * max(probeSh[pIdx * kProbeShVecs + 0u].a, 0.01);
+        w *= probeChebyshev(pIdx, probeGrid.cOrigin[c].xyz + vec3(base + o) * sp, P, maxDist);
+        oSum += w * probeSkyOpen(pIdx, up);
+        wSum += w;
+    }
+    const float open = wSum > 1e-3 ? min(oSum / (0.95 * wSum), 1.0) : 1.0;
+    return mix(open, 1.0, beyond);
+}
+
 vec3 probeIrradiance(vec3 P, vec3 N) {
     float conf;
     return probeIrradianceConf(P, N, conf);
