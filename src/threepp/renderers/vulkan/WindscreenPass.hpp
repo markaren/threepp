@@ -29,7 +29,7 @@ namespace threepp::vulkan {
 
     class WindscreenPass {
     public:
-        static constexpr uint32_t kMaxPanes = 4;
+        static constexpr uint32_t kMaxPanes = 16;// a ship's bridge has a dozen
 
         // Mirrors windscreen_common.glsl's Pane (std430).
         struct PaneGpu {

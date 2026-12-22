@@ -21,7 +21,7 @@ struct Pane {
 };
 
 layout(std430, set = 0, binding = 2) readonly buffer Water {
-    Pane panes[4];
+    Pane panes[16];// WindscreenPass::kMaxPanes
     vec4 drops[];// two per drop: (x, y, radius, elongation), (dirX, dirY, speed, age)
 };
 

@@ -1993,3 +1993,37 @@ def test_scene_fog_is_air_under_an_explicit_height_fog(vk_renderer):
     finally:
         scene.clear_fog()
         r.disable_height_fog()
+
+
+@pytest.mark.skipif(not hasattr(tp, "Windscreen"), reason="built without Windscreen")
+def test_every_window_of_a_bridge_is_drawn(vk_renderer):
+    """A ship's bridge has more windows than a car: the last tints what is behind it as the first does."""
+    scene = tp.Scene()
+    scene.background = 0x909090
+    cam = tp.PerspectiveCamera(55, W / H, 0.1, 100)
+    cam.position.set(0, 0, 3)
+    places = [(-1.4 + 0.7 * (k % 5), 0.9 - 0.9 * (k // 5)) for k in range(15)]
+    panes = []
+    for x, y in places:
+        shape = tp.Windscreen.Shape()
+        shape.width = shape.top_width = shape.height = 0.4
+        pane = tp.Windscreen(shape)
+        pane.wipers = []
+        pane.tint = tp.Color(0.3, 0.3, 0.3)
+        pane.position.set(x, y, 0)
+        scene.add(pane)
+        panes.append(pane)
+
+    def middles():
+        for _ in range(4):
+            vk_renderer.render(scene, cam)
+        img = np.asarray(vk_renderer.read_pixels())[..., :3].astype(float).mean(axis=2)
+        scale = H / (2 * 3 * math.tan(math.radians(55) / 2))
+        at = [(int(H / 2 - y * scale), int(W / 2 + x * scale)) for x, y in places]
+        return np.array([img[r - 4:r + 5, c - 4:c + 5].mean() for r, c in at])
+
+    behind_glass = middles()
+    for pane in panes:
+        pane.visible = False
+    bare = middles()
+    assert np.all(behind_glass < 0.8 * bare), behind_glass / bare
