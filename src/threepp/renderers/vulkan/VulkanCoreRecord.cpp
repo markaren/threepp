@@ -3029,6 +3029,14 @@ bool VulkanRenderer::Impl::prepareWindscreens() {
                 g.outSize[3]  = ext.height ? 1.f / static_cast<float>(ext.height) : 0.f;
                 // Focal length in output pixels: proj[1][1] spans half the height.
                 g.misc[0] = view().currProjUnjit_[5] * 0.5f * static_cast<float>(reg.swapExt.height);
+                // The thin lens of the depth of field (addDof below): the drops
+                // draw after it, so they take their own defocus from the aperture.
+                if (dofEnabled_ && !view().orthoFrame_) {
+                    const float fl = prepOut().filmHeightM * 0.5f / std::max(prepOut().tanHalfFovY, 1e-3f);
+                    const float S  = std::max(focusDistance_, fl * 2.f);
+                    g.misc[1] = fl / (2.f * std::max(camAperture_, 0.1f)) * S / (S - fl);
+                    g.misc[2] = S;
+                }
                 pane.drops = &ws->drops();
                 windscreenPanes_.push_back(pane);
             }

@@ -17,7 +17,8 @@ struct Pane {
     vec4 cabin;      // rgb: what a drop's rim shows past the critical angle
     vec4 viewport;   // the view's rect in output pixels: x, y, w, h
     vec4 outSize;    // the backdrop: w, h, 1/w, 1/h
-    vec4 misc;       // x: focal length in output pixels
+    vec4 misc;       // x: focal length in output pixels; y: the camera's aperture radius (m; 0 = no
+                     // depth of field); z: its focus distance (m)
 };
 
 layout(std430, set = 0, binding = 2) readonly buffer Water {

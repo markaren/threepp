@@ -2027,3 +2027,57 @@ def test_every_window_of_a_bridge_is_drawn(vk_renderer):
         pane.visible = False
     bare = middles()
     assert np.all(behind_glass < 0.8 * bare), behind_glass / bare
+
+
+
+@pytest.mark.skipif(not hasattr(tp, "Windscreen"), reason="built without Windscreen")
+def test_drops_near_the_lens_are_out_of_focus(vk_renderer):
+    """Under depth of field, drops on a glass a hand's breadth from the lens are soft, however sharp what is behind them is."""
+    scene = tp.Scene()
+    scene.background = 0x909090
+    ground = tp.MeshBasicMaterial()
+    ground.color = 0x101010
+    half = tp.Mesh(tp.PlaneGeometry(40, 20), ground)  # dark below, light above: every drop shows it upside down
+    half.position.set(0, -10, -6)
+    scene.add(half)
+    cam = tp.PerspectiveCamera(55, W / H, 0.01, 100)
+    cam.position.set(0, 0, 0)
+    shape = tp.Windscreen.Shape()
+    shape.width = shape.top_width = 0.24
+    shape.height = 0.18
+    glass = tp.Windscreen(shape)
+    glass.wipers = []
+    glass.tint = tp.Color(1, 1, 1)
+    glass.position.set(0, 0, -0.08)
+    glass.rain.rate = 60.0
+    glass.rain.wind = tp.Vector3(0, 0, 12)
+    glass.set_seed(3)
+    scene.add(glass)
+    for _ in range(48):
+        glass.step(1 / 24, tp.Vector3(0, 0, 0))
+    assert glass.drop_count > 50
+
+    def edges():
+        """How hard the drops' edges are: the steepest steps they add to the picture."""
+        out = []
+        for shown in (True, False):
+            glass.visible = shown
+            for _ in range(4):
+                vk_renderer.render(scene, cam)
+            out.append(np.asarray(vk_renderer.read_pixels())[..., :3].astype(float).mean(axis=2))
+        drops = out[0] - out[1]
+        return np.percentile(np.abs(np.diff(drops, axis=1)), 99.5)
+
+    before = (vk_renderer.depth_of_field, vk_renderer.focus_distance)
+    try:
+        vk_renderer.depth_of_field = False
+        sharp = edges()
+        vk_renderer.set_camera_exposure(aperture=2.8)
+        vk_renderer.focus_distance = 6.0
+        vk_renderer.depth_of_field = True
+        soft = edges()
+    finally:
+        vk_renderer.depth_of_field, vk_renderer.focus_distance = before
+        vk_renderer.set_camera_exposure()
+    assert sharp > 5.0
+    assert soft < 0.5 * sharp, (soft, sharp)
