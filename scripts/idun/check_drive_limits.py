@@ -12,8 +12,12 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python"))
+_PYTHON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "python")
+sys.path.insert(0, _PYTHON)
 import threepp as tp  # noqa: E402
+
+if not os.path.samefile(os.path.dirname(tp.__file__), os.path.join(_PYTHON, "threepp")):
+    sys.exit(f"this tree is not built for this Python: {tp.__file__} would be tested in its place")
 
 
 def settle_angle(max_force, dt, dlf, steps=400):

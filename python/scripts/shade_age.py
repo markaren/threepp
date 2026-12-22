@@ -64,6 +64,9 @@ if a.tp:
 import numpy as np
 import threepp as tp
 
+if a.tp and not os.path.samefile(os.path.dirname(tp.__file__), os.path.join(a.tp, "threepp")):
+    ap.error(f"--tp {a.tp} is not built for this Python: {tp.__file__} would be timed in its place")
+
 W, H = (int(q) for q in a.size.split("x"))
 rng = np.random.default_rng(1)
 canvas = tp.Canvas("shade_age", width=W, height=H, vsync=False, headless=True)

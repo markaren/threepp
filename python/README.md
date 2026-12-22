@@ -99,8 +99,9 @@ works under it, but `-G Ninja` gives a faster single-config build.)
 
 The built module (`threepp.*.pyd` / `threepp.*.so`) is placed in the `threepp/`
 package directory under this `python/` directory, so scripts here can
-`import threepp`. The examples add `python/` to `sys.path` automatically, so
-they run from anywhere.
+`import threepp`. Nearly every example puts `python/` first on `sys.path`, so it
+runs from anywhere, on this build, also when `pip install threepp` has put another
+one in the same Python.
 
 This is a GL-only build — it needs no Vulkan SDK, PhysX or CUDA, and works on any
 laptop. Off-screen rendering uses a hidden GLFW window (a real GL context), so a
@@ -128,10 +129,19 @@ display is only required for the on-screen examples.
 | [threepp-lessons](https://github.com/markaren/threepp-lessons) | **Explainer videos** made with threepp: what threepp is, a first app, Snake, inverse kinematics, depth to map, an IMU, PID control, Warp, sockets. Narrated films rendered headless with `threepp.lesson`, in a repository of their own. |
 | [`examples/probes/smoke_test.py`](https://github.com/markaren/threepp/blob/master/python/examples/probes/smoke_test.py) | Assertion-based regression test of the whole surface; prints `ALL OK`. |
 
+The examples are not in the wheel, they come with a clone of the repository. The clone
+does not have to be built:
+
 ```sh
-cd python
-python examples/headless_render.py
+pip install threepp
+git clone https://github.com/markaren/threepp
+python threepp/python/examples/headless_render.py
 ```
+
+In a clone that is not built they run on the installed package, and say so in one line on
+stderr. If an example asks for something threepp does not have, the clone and the package are
+from different releases: `pip install --upgrade threepp`, and `git pull` in the clone. Some
+examples need other packages too, most often `pillow`, `torch` or `warp-lang`.
 
 The rest of `examples/`, by what it is about: one line for each script, or for a folder
 that has a README of its own. Modules that only hold what several scripts share are not listed.

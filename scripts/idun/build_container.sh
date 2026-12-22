@@ -199,8 +199,12 @@ EOF
 # shellcheck disable=SC1090
 . "$ENV_FILE"
 python - <<'EOF'
+import os
 import threepp as tp
 print("threepp:", tp.__file__)
+# an in-tree package this Python cannot load hands the import to an installed one
+assert os.path.samefile(os.path.dirname(tp.__file__), os.path.join(os.environ["THREEPP_SRC"], "python", "threepp")), \
+    "the module built in the tree is not for this Python (see PYTAG and HOST_PY_MODULE)"
 print("HAS_PHYSX", tp.HAS_PHYSX, "| HAS_VULKAN", tp.HAS_VULKAN, "| HAS_EGL", tp.HAS_EGL)
 print("egl_available:", tp.egl_available(), "(False on a login node is correct: no GPU driver there)")
 assert tp.HAS_PHYSX, "PhysX did not make it into the module"

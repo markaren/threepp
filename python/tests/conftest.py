@@ -30,10 +30,21 @@ def _release_physx_between_tests():
 # didn't even have threepp; the suite went green anyway). With
 # THREEPP_TEST_INSTALLED=1 the dev tree stays off sys.path, so `import threepp`
 # resolves to the environment's own package and the tests verify the artifact.
-if not os.environ.get("THREEPP_TEST_INSTALLED"):
-    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_PYTHON = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_INSTALLED = bool(os.environ.get("THREEPP_TEST_INSTALLED"))
+if not _INSTALLED:
+    sys.path.insert(0, _PYTHON)
 
 import threepp as tp  # noqa: E402
+
+# Neither may stand in for the other: a checkout that is not built hands `import threepp` to an installed
+# package (threepp/_unbuilt.py), and `python -m pytest` puts python/ on sys.path whatever is asked for above.
+if os.path.samefile(os.path.dirname(tp.__file__), os.path.join(_PYTHON, "threepp")) == _INSTALLED:
+    raise pytest.UsageError(
+        f"THREEPP_TEST_INSTALLED is set, but threepp came from the checkout ({tp.__file__}): run `pytest`, "
+        "not `python -m pytest`, with the package installed" if _INSTALLED else
+        f"the checkout is not built for this Python, and threepp came from {tp.__file__}: build the threepp_py "
+        "target, or set THREEPP_TEST_INSTALLED=1 to test that package")
 
 
 @pytest.fixture(scope="session", autouse=True)

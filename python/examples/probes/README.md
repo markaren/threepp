@@ -20,8 +20,8 @@ showcase; each is a measurement that a claim somewhere else rests on.
     python python/examples/probes/multiview_bench.py --out e2/
     python python/examples/probes/tendon_probe.py --only E4
 
-`smoke_test.py` and `idun_egl_smoke.py` put `python/` on `sys.path` and so run the in-tree build;
-the other three import whatever `threepp` is installed (the wheel, an editable install, or
+`smoke_test.py` and `idun_egl_smoke.py` put `python/` on `sys.path` and so run the in-tree build
+when there is one; the other three import whatever `threepp` is installed (the wheel, an editable install, or
 `PYTHONPATH=python`). `sensor_audit.py` is also a module: the net-pen demo imports it
 for its manifest format, and `../colab/make_sensor_audit_notebook.py` embeds it verbatim in the
 Colab notebook, so a change here changes both.

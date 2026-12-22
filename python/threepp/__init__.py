@@ -18,6 +18,17 @@ Machine-vision course material built on the renderer's ground truth (calibration
 OpenCV <-> threepp pose conventions, YOLO / COCO labels from the id AOVs, a simulated Bayer
 RAW) lives in `threepp.vision`, imported on demand.
 """
+from importlib.machinery import PathFinder as _PathFinder
+
+# A clone that is not built has the type stubs where the compiled module should be. Then the installed threepp
+# takes this package's place in sys.modules, and what follows here runs on that one. (Asked of the folder:
+# importlib.util.find_spec answers with a module that is already loaded, so a reload would take itself for built.)
+_native_spec = _PathFinder.find_spec(f"{__name__}.threepp", __path__)
+if _native_spec is None or _native_spec.origin is None:
+    from ._unbuilt import use_installed as _use_installed
+
+    _use_installed()
+
 from .threepp import *  # noqa: F401,F403  (re-export the native module's public API)
 from . import threepp as _native  # keep the native module reachable as threepp._native
 
