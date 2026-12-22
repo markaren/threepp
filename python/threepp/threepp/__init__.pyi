@@ -19509,7 +19509,7 @@ class Windscreen(Mesh):
         ...
     def step(self, dt: typing.SupportsFloat | typing.SupportsIndex, velocity: Vector3) -> None:
         """
-        Advance the water and wipers by dt seconds; velocity = the glass's world velocity (the car's), m/s. Call after the car is moved for the frame.
+        Advance the water and wipers by dt seconds; velocity = the glass's world velocity (the car's), m/s. Call after the car is moved for the frame. Several panes can be stepped at once, a thread to each.
         """
     def surface_z(self, x: typing.SupportsFloat | typing.SupportsIndex, y: typing.SupportsFloat | typing.SupportsIndex) -> float:
         ...

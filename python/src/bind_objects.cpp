@@ -278,9 +278,10 @@ namespace threepp_py {
                                    "What a drop's rim shows past the critical angle (a picture value).")
                     .def_readwrite("drop_blur", &Windscreen::dropBlur, "Extra blur on what drops show, mip levels.")
                     .def_readwrite("max_drops", &Windscreen::maxDrops)
-                    .def("step", &Windscreen::step, py::arg("dt"), py::arg("velocity"),
+                    .def("step", &Windscreen::step, py::arg("dt"), py::arg("velocity"), py::call_guard<py::gil_scoped_release>(),
                          "Advance the water and wipers by dt seconds; velocity = the glass's world velocity "
-                         "(the car's), m/s. Call after the car is moved for the frame.")
+                         "(the car's), m/s. Call after the car is moved for the frame. Several panes can be "
+                         "stepped at once, a thread to each.")
                     .def("clear", &Windscreen::clear, "Dry glass, wipers parked.")
                     .def("set_seed", &Windscreen::setSeed, py::arg("seed"))
                     .def("wiper_angle", &Windscreen::wiperAngle, py::arg("i"))
