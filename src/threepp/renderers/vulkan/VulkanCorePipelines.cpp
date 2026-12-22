@@ -2247,21 +2247,24 @@ void VulkanRenderer::Impl::createOverlayPipeline() {
                 check(vkCreateSampler(ctx->device(), &isci, nullptr, &overlayDepthImportSampler_),
                       "vkCreateSampler(overlayDepthImport)");
 
-                VkDescriptorSetLayoutBinding iBind{};
-                iBind.binding         = 0;
-                iBind.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                iBind.descriptorCount = 1;
-                iBind.stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
+                // The depth, and the ids that say which of it is the sea's.
+                std::array<VkDescriptorSetLayoutBinding, 2> iBind{};
+                for (uint32_t b = 0; b < iBind.size(); ++b) {
+                    iBind[b].binding         = b;
+                    iBind[b].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                    iBind[b].descriptorCount = 1;
+                    iBind[b].stageFlags      = VK_SHADER_STAGE_FRAGMENT_BIT;
+                }
                 VkDescriptorSetLayoutCreateInfo iDslci{};
                 iDslci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-                iDslci.bindingCount = 1;
-                iDslci.pBindings    = &iBind;
+                iDslci.bindingCount = static_cast<uint32_t>(iBind.size());
+                iDslci.pBindings    = iBind.data();
                 check(vkCreateDescriptorSetLayout(ctx->device(), &iDslci, nullptr, &overlayDepthImportSetLayout_),
                       "vkCreateDescriptorSetLayout(overlayDepthImport)");
 
                 VkDescriptorPoolSize iPs{};
                 iPs.type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                iPs.descriptorCount = kFramesInFlight;
+                iPs.descriptorCount = static_cast<uint32_t>(iBind.size()) * kFramesInFlight;
                 VkDescriptorPoolCreateInfo iDpci{};
                 iDpci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
                 iDpci.maxSets       = kFramesInFlight;

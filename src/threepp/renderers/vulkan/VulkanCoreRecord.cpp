@@ -1098,18 +1098,21 @@ bool VulkanRenderer::Impl::overlayDepthPrepassActive() {
 // by serial, since a reallocated view can keep its handle value.
 void VulkanRenderer::Impl::prepareOverlayDepthImport() {
             const auto&    gb     = view().rasterGbufs[currentFrame];
-            const uint64_t serial = vulkan::imageViewSerial(gb.depth.view);
+            const uint64_t serial = std::max(vulkan::imageViewSerial(gb.depth.view), vulkan::imageViewSerial(gb.ids.view));
             if (overlayDepthImportSerials_[currentFrame] == serial) return;
-            VkDescriptorImageInfo ii{overlayDepthImportSampler_, gb.depth.view,
-                                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-            VkWriteDescriptorSet w{};
-            w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            w.dstSet          = overlayDepthImportSets_[currentFrame];
-            w.dstBinding      = 0;
-            w.descriptorCount = 1;
-            w.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            w.pImageInfo      = &ii;
-            vulkan::updateDescriptorSets(ctx->device(), 1, &w, 0, nullptr);
+            const std::array<VkDescriptorImageInfo, 2> ii{{
+                    {overlayDepthImportSampler_, gb.depth.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
+                    {overlayDepthImportSampler_, gb.ids.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}}};
+            std::array<VkWriteDescriptorSet, 2> w{};
+            for (uint32_t b = 0; b < w.size(); ++b) {
+                w[b].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                w[b].dstSet          = overlayDepthImportSets_[currentFrame];
+                w[b].dstBinding      = b;
+                w[b].descriptorCount = 1;
+                w[b].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                w[b].pImageInfo      = &ii[b];
+            }
+            vulkan::updateDescriptorSets(ctx->device(), static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
             overlayDepthImportSerials_[currentFrame] = serial;
 }
 
@@ -1321,6 +1324,8 @@ void VulkanRenderer::Impl::addGbufferPasses(rg::RenderGraph& g) {
                     prepareOverlayDepthImport();
                     pass.use(g.importImage("gbuf.depth", gb.depth.image, kDepth, 1, kDepthRO),
                              rg::sampled(kDepthRO, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT));
+                    pass.use(g.importImage("gbuf.ids", gb.ids.image, kColor, 1, kRO),
+                             rg::sampled(kRO, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT));
                 } else {
                     pass.use(g.importMemory(kSceneGeometry), kVertexRead);
                     useSwayRows(pass);
