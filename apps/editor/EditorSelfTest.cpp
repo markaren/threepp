@@ -31,6 +31,7 @@
 #include "threepp/extras/editor/PalletRackConfig.hpp"
 #include "threepp/extras/editor/GranularConfig.hpp"
 #include "threepp/extras/editor/JointConfig.hpp"
+#include "threepp/extras/editor/LadderConfig.hpp"
 #include "threepp/extras/editor/ParticleFieldConfig.hpp"
 #include "threepp/extras/editor/ParticleFieldPlaySession.hpp"
 #include "threepp/extras/editor/PhysicsConfig.hpp"
@@ -67,6 +68,7 @@
 #include "threepp/extras/editor/CharacterPlaySession.hpp"
 #include "threepp/extras/editor/ConveyorPlaySession.hpp"
 #include "threepp/extras/editor/GranularPlaySession.hpp"
+#include "threepp/extras/editor/LadderPlaySession.hpp"
 #include "threepp/extras/editor/PalletRackPlaySession.hpp"
 #include "threepp/extras/editor/RockPlaySession.hpp"
 #include "threepp/extras/editor/PhysicsPlaySession.hpp"
@@ -204,6 +206,7 @@ namespace {
             "splines",
             "conveyors",
             "pallet-racks",
+            "ladders",
             "rocks",
             "particle-fields",
             "flocks",
@@ -5699,6 +5702,120 @@ int EditorApp::runSelfTest() {
         if (auto* live = rackNow()) commands_.execute(std::make_unique<RemoveObjectCommand>(*live));
         step();
         check(palletRacks_.empty(), "a deleted rack leaves no record");
+        newScene();
+        step(2);
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+
+    // Ladders. As the racks: the config is what is edited, and the meshes
+    // follow it. At Play a character climbs one, onto the platform it leads to.
+    if (section("ladders")) {
+        auto created = ObjectFactory::createLadder(document_.scene());
+        const auto uuid = created->uuid;
+        created->position.set(0.f, 0.f, -2.8f);
+        addObject(created, document_.scene(), "Add Ladder");
+        created.reset();// the command owns it now
+        step(2);
+
+        const auto ladderNow = [&] { return findByUuid(document_.scene(), uuid); };
+        const auto parts = [&]() -> Object3D* {
+            auto* ladder = ladderNow();
+            return ladder ? LadderConfig::derivedGroup(*ladder) : nullptr;
+        };
+        const auto top = [&] { return parts() ? Box3().setFromObject(*parts()).max().y : 0.f; };
+        const auto edit = [&](const LadderConfig& after) {
+            auto* ladder = ladderNow();
+            commands_.execute(makeProperty<LadderConfig>(
+                    "Ladder Height", "ladder:" + ladder->uuid,
+                    [ladder](const LadderConfig& value) { value.write(*ladder); },
+                    LadderConfig::read(*ladder).value_or(LadderConfig{}), after));
+            step(2);
+        };
+        check(std::abs(top() - 4.7f) < 0.05f, "a new ladder is 3.6 m high, and its handrails 1.1 m more");
+        const auto* made = parts() ? parts()->children.front() : nullptr;
+        step(3);
+        check(parts() && parts()->children.front() == made, "which the sync leaves as the factory made them");
+
+        const auto before = LadderConfig::read(*ladderNow()).value_or(LadderConfig{});
+        auto after = before;
+        after.height = 2.4f;
+        after.cage = true;
+        edit(after);
+        check(std::abs(top() - 3.5f) < 0.05f, "an edit to the height rebuilds the ladder");
+        commands_.undo();
+        step(2);
+        check(LadderConfig::read(*ladderNow()) == before && std::abs(top() - 4.7f) < 0.05f, "undo gives back the ladder it was");
+        edit(after);
+        if (parts()) parts()->removeFromParent();
+        step(2);
+        check(std::abs(top() - 3.5f) < 0.05f, "parts that were deleted come back");
+
+        const auto block = [&](const char* name, const Vector3& size, const Vector3& at) {
+            auto box = ObjectFactory::createPrimitive(Primitive::Box, document_.scene());
+            box->name = name;
+            box->scale.copy(size);
+            box->position.copy(at);
+            PhysicsConfig physics;
+            physics.enabled = true;
+            physics.body = PhysicsConfig::Body::Static;
+            physics.shape = PhysicsConfig::Shape::Box;
+            physics.write(*box);
+            addObject(box, document_.scene(), "Add Platform");
+        };
+        block("Ground", {60.f, 0.5f, 60.f}, {0.f, -0.25f, 0.f});
+        block("Platform", {3.f, 2.4f, 3.f}, {0.f, 1.2f, -4.5f});
+        auto hero = ObjectFactory::createCharacter(document_.scene());
+        const auto heroUuid = hero->uuid;
+        hero->position.set(0.f, 0.f, -1.4f);
+        addObject(hero, document_.scene(), "Add Character");
+        hero.reset();
+
+        selectObject(ladderNow());
+        orbit_->target.set(0.f, 1.5f, -2.8f);
+        viewCamera().position.set(3.6f, 2.2f, 1.6f);
+        step(3);
+        check(selection_.get() == ladderNow(), "the inspector draws a selected ladder");
+        shootTo(std::filesystem::temp_directory_path() / "threepp_editor_ladder.png");
+        selectObject(nullptr);
+
+        const auto path = std::filesystem::temp_directory_path() / "threepp-editor-selftest-ladder.json";
+        saveSceneAs(path);
+        openScene(path);
+        step(2);
+        check(ladderNow() && LadderConfig::read(*ladderNow()) == after && std::abs(top() - 3.5f) < 0.05f, "the ladder survives save and reload");
+
+        setFollowSelection(false);
+        startPlay();
+        stepFixed(2);
+#ifdef THREEPP_EDITOR_WITH_PHYSX
+        check(sessions_.ladders && sessions_.ladders->ladderCount() == 1, "the ladder has a body at Play");
+        const auto* player = sessions_.character->player();
+        check(player && player->controller, "and there is a character in front of it");
+        bool climbed = false;
+        for (int i = 0; i < 700 && player; ++i) {
+            sessions_.character->drive({.forward = 1.f, .viewYaw = math::PI});
+            stepFixed(1);
+            if (player->climbing() && !climbed && player->root->position.y > 0.9f) {
+                climbed = true;
+                orbit_->target.set(0.f, 1.6f, -2.8f);
+                viewCamera().position.set(3.2f, 2.f, 0.6f);
+                stepFixed(1);
+                shootTo(std::filesystem::temp_directory_path() / "threepp_editor_ladder_climb.png");
+            }
+            if (climbed && !player->climbing() && player->root->position.z < -4.2f) break;
+        }
+        const auto* live = findByUuid(document_.scene(), heroUuid);
+        check(climbed, "W walks it to the ladder and up");
+        check(live && std::abs(live->position.y - 2.4f) < 0.03f && player->grounded, "and onto the platform");
+#endif
+        stopPlay();
+        step(2);
+        check(std::abs(top() - 3.5f) < 0.05f, "with its meshes there after Play");
+
+        if (auto* gone = ladderNow()) commands_.execute(std::make_unique<RemoveObjectCommand>(*gone));
+        step();
+        check(ladders_.empty(), "a deleted ladder leaves no record");
         newScene();
         step(2);
         std::error_code ec;

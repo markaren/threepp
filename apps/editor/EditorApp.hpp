@@ -404,6 +404,9 @@ namespace threepp::editor {
         // Shown for a group carrying PalletRackConfig. Edits write the config
         // only; syncPalletRacks rebuilds the meshes from it.
         void drawPalletRackSection(Object3D& object);
+        // Shown for a group carrying LadderConfig. Edits write the config only;
+        // syncLadders rebuilds the meshes from it.
+        void drawLadderSection(Object3D& object);
         // Shown for a group carrying RockConfig. Edits write the config only;
         // syncRocks makes the rock from it.
         void drawRockSection(Object3D& object);
@@ -814,6 +817,10 @@ namespace threepp::editor {
         // Rebuilds the meshes under each rack whose PalletRackConfig changed.
         void syncPalletRacks();
         void clearPalletRacks();
+        // --- ladders (apps/editor/LadderOverlay.cpp) --------------------------
+        // Rebuilds the meshes under each ladder whose LadderConfig changed.
+        void syncLadders();
+        void clearLadders();
         // --- rocks (apps/editor/RockOverlay.cpp) -----------------------------
         // Makes each rock whose RockConfig changed anew, once no widget is held.
         void syncRocks();
@@ -1389,6 +1396,13 @@ namespace threepp::editor {
             std::string encoded;
         };
         std::vector<PalletRackRecord> palletRacks_;
+
+        // The userData entry each ladder's meshes were last built from.
+        struct LadderRecord {
+            Object3D* owner = nullptr;
+            std::string encoded;
+        };
+        std::vector<LadderRecord> ladders_;
 
         // The userData entry each rock's meshes were last made from.
         struct RockRecord {

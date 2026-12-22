@@ -15,6 +15,10 @@
 // meshes instead, through threepp's own CharacterController: a fresh scene's
 // floor has no collider, and falling through it is not a useful first Play.
 //
+// A CHARACTER ON COMPUTED STEPS CLIMBS the scene's ladders (LadderConfig), where they stand
+// at Play. On one, CharacterController::Climber moves the body and the capsule is put where
+// that is.
+//
 // The world is BORROWED from PhysicsPlaySession, with the granular session's
 // contract verbatim: on the normal Stop it is still alive here (PlayController
 // stops sessions in reverse registration order and physics goes last, so this
@@ -54,6 +58,7 @@
 
 #include "threepp/extras/editor/EditorLog.hpp"
 #include "threepp/extras/editor/CharacterConfig.hpp"
+#include "threepp/extras/editor/LadderConfig.hpp"
 #include "threepp/extras/editor/PhysicsPlaySession.hpp"
 
 #include "threepp/animation/AnimationAction.hpp"
@@ -180,6 +185,7 @@ namespace threepp::editor {
             std::unique_ptr<HumanoidAnimator> steps;
             CharacterController::Settings stepSettings;
             CharacterController::Body body;
+            CharacterController::Climber climber;// of one with a capsule; a walker has its own
 
             std::unique_ptr<AnimationMixer> mixer;
             std::array<AnimationAction*, kGaitCount> actions{};
@@ -209,6 +215,7 @@ namespace threepp::editor {
             [[nodiscard]] float speed() const {
                 return std::sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
             }
+            [[nodiscard]] bool climbing() const { return walker ? walker->climbing() : climber.climbing(); }
         };
 
         [[nodiscard]] const std::vector<std::unique_ptr<Played>>& characters() const {
@@ -258,6 +265,7 @@ namespace threepp::editor {
             }
 
             for (auto* root : roots) build(*root, *world, scene);
+            addLadders(scene);
             for (const auto& played : played_) {
                 if (!played->steps || played->config.gesture.empty()) continue;
                 if (const auto made = HumanoidGesture::named(played->config.gesture)) {
@@ -553,6 +561,22 @@ namespace threepp::editor {
             return true;
         }
 
+        void addLadders(Scene& scene) {
+
+            scene.traverse([&](Object3D& node) {
+                const auto config = LadderConfig::read(node);
+                if (!config) return;
+                const auto ladder = CharacterController::Climbable::of(*config->build(), *node.matrixWorld);
+                for (const auto& played : played_) {
+                    if (played->walker) {
+                        played->walker->addLadder(ladder);
+                    } else if (played->steps) {
+                        played->climber.add(ladder, played->stepSettings, &node);
+                    }
+                }
+            });
+        }
+
         static AnimationAction* firstAvailable(const Played& played,
                                                std::initializer_list<Gait> order) {
 
@@ -588,10 +612,31 @@ namespace threepp::editor {
             target.multiplyScalar(top);
 
             if (played.steps) {
-                crouch(played);
+                using Way = CharacterController::Climber::Step;
+                if (!played.climber.climbing()) crouch(played);
+                const bool low = played.body.crouched;
                 played.body.grounded = played.grounded;
                 played.body.velocity = played.velocity;
-                CharacterController::steer(played.body, played.stepSettings, controllerInput(), dt);
+                Vector3 feet = feetOf(played);
+                const auto way = played.climber.update(played.body, feet, played.stepSettings, controllerInput(), dt);
+                if (way == Way::Climb || way == Way::LetGo) {
+                    if (low && !played.body.crouched) fitCapsule(played);
+                    played.controller->setFootPosition({feet.x, feet.y, feet.z});
+                }
+                if (way == Way::Climb) {
+                    played.yaw = played.body.yaw;
+                    played.velocity.set(played.body.velocity.x, 0.f, played.body.velocity.z);
+                    played.verticalSpeed = 0.f;
+                    played.grounded = true;
+                    moveLimbs(played, feet, played.body.velocity.y, dt);
+                    return;
+                }
+                if (way == Way::LetGo) {
+                    played.verticalSpeed = played.body.velocity.y;
+                    played.grounded = false;
+                    played.jumpLatched = true;
+                }
+                if (way != Way::Approach) CharacterController::steer(played.body, played.stepSettings, controllerInput(), dt);
                 played.velocity.x = played.body.velocity.x;
                 played.velocity.z = played.body.velocity.z;
             } else {
@@ -628,8 +673,7 @@ namespace threepp::editor {
             const ::physx::PxVec3 disp(played.velocity.x * dt,
                                        played.verticalSpeed * dt,
                                        played.velocity.z * dt);
-            const auto flags = played.controller->move(disp, kMinMoveDist, dt,
-                                                       ::physx::PxControllerFilters());
+            const auto flags = move(played, disp, dt);
             const auto after = played.controller->getFootPosition();
 
             const bool down = flags.isSet(::physx::PxControllerCollisionFlag::eCOLLISION_DOWN);
@@ -673,28 +717,67 @@ namespace threepp::editor {
             }
 
             // --- place the model ---------------------------------------------------
-            const Vector3 feet(static_cast<float>(after.x), static_cast<float>(after.y), static_cast<float>(after.z));
-            placeModel(played, feet);
+            const Vector3 feet = feetOf(played);
             if (played.steps) {
-                const float vertical = played.grounded ? 0.f : played.verticalSpeed;
-                HumanoidAnimator::Motion motion{feet, played.yaw, {played.velocity.x, vertical, played.velocity.z},
-                                                played.grounded, played.body.crouched ? 1.f : 0.f, {}};
-                // The path ahead holds on open ground only: something in the way has
-                // taken speed from what was steered.
-                const float steered = std::hypot(played.body.velocity.x, played.body.velocity.z);
-                if (played.grounded && played.speed() > 0.7f * steered - 0.05f) {
-                    auto body = played.body;
-                    body.velocity = played.velocity;
-                    motion.ahead = CharacterController::foresee(body, played.stepSettings, controllerInput(), feet);
-                }
-                played.steps->update(dt, motion);
+                moveLimbs(played, feet, played.grounded ? 0.f : played.verticalSpeed, dt);
                 return;
             }
+            placeModel(played, feet);
 
             // --- gait ---------------------------------------------------------------
             chooseGait(played);
             if (played.mixer) played.mixer->update(dt);
             pinRootMotion(played);
+        }
+
+        static Vector3 feetOf(const Played& played) {
+
+            const auto foot = played.controller->getFootPosition();
+            return {static_cast<float>(foot.x), static_cast<float>(foot.y), static_cast<float>(foot.z)};
+        }
+
+        // Moves the capsule, with what is in its way. The ladder it gets on or off is not: there is
+        // little more room between the handrails than it is wide.
+        ::physx::PxControllerCollisionFlags move(Played& played, const ::physx::PxVec3& by, float dt) const {
+
+            struct Filter: ::physx::PxQueryFilterCallback {
+                const PhysicsPlaySession* physics = nullptr;
+                const Object3D* through = nullptr;
+                ::physx::PxQueryHitType::Enum preFilter(const ::physx::PxFilterData&, const ::physx::PxShape*,
+                                                        const ::physx::PxRigidActor* actor, ::physx::PxHitFlags&) override {
+                    return physics->findObject(actor) == through ? ::physx::PxQueryHitType::eNONE : ::physx::PxQueryHitType::eBLOCK;
+                }
+                ::physx::PxQueryHitType::Enum postFilter(const ::physx::PxFilterData&, const ::physx::PxQueryHit&,
+                                                         const ::physx::PxShape*, const ::physx::PxRigidActor*) override {
+                    return ::physx::PxQueryHitType::eBLOCK;
+                }
+            } filter;
+            ::physx::PxControllerFilters filters;
+            if (const auto* ladder = played.climber.passing(feetOf(played))) {
+                filter.physics = physics_;
+                filter.through = ladder;
+                filters.mFilterCallback = &filter;
+                filters.mFilterFlags |= ::physx::PxQueryFlag::ePREFILTER;
+            }
+            return played.controller->move(by, kMinMoveDist, dt, filters);
+        }
+
+        // The model and its limbs, once the body is where it is this frame.
+        void moveLimbs(Played& played, const Vector3& feet, float vertical, float dt) const {
+
+            placeModel(played, feet);
+            HumanoidAnimator::Motion motion{feet, played.yaw, {played.velocity.x, vertical, played.velocity.z},
+                                            played.grounded, played.body.crouched ? 1.f : 0.f, {}};
+            auto body = played.body;
+            body.velocity = played.velocity;
+            // The path ahead holds on open ground only: something in the way has
+            // taken speed from what was steered.
+            const float steered = std::hypot(played.body.velocity.x, played.body.velocity.z);
+            if (!played.climber.describe(motion, body, played.stepSettings) && played.grounded &&
+                played.speed() > 0.7f * steered - 0.05f) {
+                motion.ahead = CharacterController::foresee(body, played.stepSettings, controllerInput(), feet);
+            }
+            played.steps->update(dt, motion);
         }
 
         static void placeModel(Played& played, const Vector3& feet) {
@@ -719,7 +802,6 @@ namespace threepp::editor {
         void crouch(Played& played) const {
 
             if (input_.crouch == played.body.crouched) return;
-            auto* capsule = static_cast<::physx::PxCapsuleController*>(played.controller);
             const auto& s = played.stepSettings;
             if (!input_.crouch) {
                 const auto foot = played.controller->getFootPosition();
@@ -730,7 +812,14 @@ namespace threepp::editor {
                 if (played.controller->getScene()->overlap(head, at, hit, ::physx::PxQueryFilterData(::physx::PxQueryFlag::eSTATIC))) return;
             }
             played.body.crouched = input_.crouch;
-            capsule->resize(std::max((input_.crouch ? s.crouchedHeight : s.height) - 2.f * s.radius, 0.01f));
+            fitCapsule(played);
+        }
+
+        // As high as the body, crouched or not.
+        static void fitCapsule(Played& played) {
+
+            const auto& s = played.stepSettings;
+            static_cast<::physx::PxCapsuleController*>(played.controller)->resize(std::max((played.body.crouched ? s.crouchedHeight : s.height) - 2.f * s.radius, 0.01f));
         }
 
         void stepOnMeshes(Played& played, float dt) {

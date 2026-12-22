@@ -171,6 +171,9 @@ that regrow the trunk and canopy live as you drag them. Bark and leaf textures
 are procedural too, and the whole thing saves as ordinary meshes. See
 [Trees in `userData`](#trees-in-userdata).
 
+**Ladders.** Add ▸ Ladder makes a fixed or leaning ladder of steel, aluminium or timber. A character
+on computed steps climbs it at Play. See [Ladders in `userData`](#ladders-in-userdata).
+
 **Rocks.** Add ▸ Rock makes a boulder, block, slab, cobble or outcrop from a seed, in
 four kinds of stone and any state from freshly broken to mossy. It collides at Play, and
 a loose one can be pushed. See [Rocks in `userData`](#rocks-in-userdata).
@@ -189,7 +192,7 @@ and wheelbase are derived from the picks, so no number needs typing. See
 **Characters.** **Add ▸ Character** puts threepp's own android in the scene:
 press Play and walk it with `W`/`S`/`A`/`D` (`Shift` runs, `Space` jumps, `C`
 crouches). Its steps are computed, not played from clips, so feet land on stairs
-and slopes; see [Characters](character.md). Or import a rigged character with a locomotion pack, tick
+and slopes, and it climbs [ladders](#ladders-in-userdata); see [Characters](character.md). Or import a rigged character with a locomotion pack, tick
 Simulate as Character, press Play, and walk it with `W`/`S`/`A`/`D` (`Shift`
 runs, `Space` jumps). Which clip is the walk, which is the run and which way a
 strafe goes are read off each clip's own root motion, so a pack works with
@@ -1085,7 +1088,8 @@ do some of them:
 
 A character on computed steps that has no physics collider below it at Play walks
 on the scene's visible meshes instead, and the console says so. With a collider
-below it, it has the PhysX capsule described here.
+below it, it has the PhysX capsule described here. Both climb the scene's
+[ladders](#ladders-in-userdata).
 
 
 Import a rigged character carrying a locomotion pack — **bring your own**;
@@ -2829,6 +2833,46 @@ bottom boards, open for forks from all four sides, with its goods on it as one
 body. A loose pallet sleeps until something touches it. A collision or a raycast
 names the rack, whichever part it hits.
 
+### Ladders in `userData`
+
+**Add ▸ Ladder** creates a `Group` carrying `userData["ladder"]`, the parameters of
+`threepp::industrial::Ladder`, with one generated group under it tagged
+`userData["ladderDerived"]`:
+
+```
+kind=steel;height=3.6;width=0.45;pitch=0.3;lean=0;standoff=0.2;rails=1;cage=0;color=b4babd;painted=0;seed=1;colliders=1;friction=0.5
+```
+
+| key | values | meaning |
+| --- | --- | --- |
+| `kind` | `steel`, `aluminium`, `timber` | |
+| `height` | metres | of the landing it leads up to; without `rails`, of its upper end |
+| `width` | metres | clear, between the stiles |
+| `pitch` | metres | from rung to rung, or as near to it as divides the height evenly |
+| `lean` | degrees | from upright, the top away from the climber |
+| `standoff` | metres | from the rungs back to the wall, spanned by brackets; 0 is no wall |
+| `rails` | `0`, `1` | handrails that go on for 1.1 m above the landing |
+| `cage` | `0`, `1` | hoops round the climber's back, from 2.3 m up; steel only |
+| `color`, `painted` | hex; `0`, `1` | paint, or a tint of the bare metal; bare timber has its own |
+| `seed` | integer | small differences from piece to piece |
+| `colliders` | `0`, `1` | a body at Play |
+| `friction` | number | |
+
+It stands with its foot at the group's origin and is climbed from +Z. For a landing with its
+edge at z = 0, put the ladder at z = `standoff`; one that leans stands farther out, by its
+height times the tangent of `lean`.
+
+The meshes are saved with the scene, and follow the config as a pallet rack's do.
+`LadderConfig::syncDerived()` does the same outside the editor. At Play the ladder brings its
+own collider, one static body of boxes, and a Physics entry on it is not used.
+
+A [character](#characters-in-userdata) on computed steps climbs every ladder in the scene, with
+or without colliders, from where the ladder stands at Play. Walked up to, from the floor or from
+its landing, it takes hold; then `W` is up, `S` down, `Shift` faster, and `Space` lets go. The key that
+brought it there keeps its direction until it is released. With handrails it steps off onto the
+landing, so there has to be something to stand on; without them it climbs to the top and down
+again. A character that plays clips does not climb. See [Ladders](character.md#ladders).
+
 ### Rocks in `userData`
 
 **Add ▸ Rock** creates a `Group` carrying `userData["rock"]`, the parameters of
@@ -3352,9 +3396,9 @@ depth or lidar scan needs a renderer, not a physics world) in every build, while
 the live IMU/contact/joint sensors. In a build without the SDK a body or joint
 sensor is authored, counted, and carries a status naming the missing build.
 
-The sessions that ship start in this order: physics, conveyors, particle fields,
-granular chutes, splat surfaces, characters, the animation player, flocks, sound,
-sensors, scripts. `PlayRuntime.hpp` says why each stands where it does and which
+The sessions that ship start in this order: physics, conveyors, pallet racks, rocks,
+ladders, particle fields, granular chutes, splat surfaces, characters, the animation
+player, flocks, sound, sensors, scripts. `PlayRuntime.hpp` says why each stands where it does and which
 build it needs. Scripts run last on purpose — a script's transform edits
 are the final word for the frame, after the simulation and the mixer have had
 their say.

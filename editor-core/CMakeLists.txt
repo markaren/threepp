@@ -39,6 +39,7 @@ add_library(threepp_editor_core STATIC
         src/GranularConfig.cpp
         src/GroupTransform.cpp
         src/JointConfig.cpp
+        src/LadderConfig.cpp
         src/MaterialTextureSlots.cpp
         src/ObjectFactory.cpp
         src/OrthoClipFit.cpp

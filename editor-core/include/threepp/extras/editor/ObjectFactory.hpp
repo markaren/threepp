@@ -117,6 +117,10 @@ namespace threepp::editor {
         // meshes it describes under it.
         static std::shared_ptr<Group> createPalletRack(const Object3D& root);
 
+        // A Group carrying a default LadderConfig on a fresh seed, with the
+        // meshes it describes under it.
+        static std::shared_ptr<Group> createLadder(const Object3D& root);
+
         // A Group carrying a default RockConfig on a fresh seed, with the meshes
         // it describes under it.
         static std::shared_ptr<Group> createRock(const Object3D& root);

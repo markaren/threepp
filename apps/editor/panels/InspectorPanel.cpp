@@ -16,6 +16,7 @@
 #include "threepp/extras/editor/GeneratorConfig.hpp"
 #include "threepp/extras/editor/GranularConfig.hpp"
 #include "threepp/extras/editor/JointConfig.hpp"
+#include "threepp/extras/editor/LadderConfig.hpp"
 #include "threepp/extras/editor/MaterialTextureSlots.hpp"
 #include "threepp/extras/editor/ObjectFactory.hpp"
 #include "threepp/extras/editor/ParticleFieldConfig.hpp"
@@ -303,6 +304,7 @@ void EditorApp::drawInspector() {
         drawTerrainSection(*selected);
         drawFlockSection(*selected);
         drawPalletRackSection(*selected);
+        drawLadderSection(*selected);
         drawRockSection(*selected);
         drawScriptSection(*selected);
         drawPhysicsSection(*selected);
@@ -3114,6 +3116,11 @@ void EditorApp::drawPhysicsSection(Object3D& object) {
         ImGui::TreePop();
         return;
     }
+    if (LadderConfig::ladderOf(object)) {
+        ImGui::TextWrapped("The ladder has its own colliders: see Collisions in its Ladder section.");
+        ImGui::TreePop();
+        return;
+    }
     if (RockConfig::rockOf(object)) {
         ImGui::TextWrapped("The rock has its own collider: see Collisions in its Rock section.");
         ImGui::TreePop();
@@ -4986,6 +4993,67 @@ void EditorApp::drawPalletRackSection(Object3D& object) {
     ImGui::PopItemWidth();
 
     ImGui::TextColored(theme::muted(), "Stored in userData[\"palletRack\"]");
+
+    ImGui::TreePop();
+}
+
+
+// ------------------------------------------------------------------- ladder
+
+void EditorApp::drawLadderSection(Object3D& object) {
+
+    using Config = LadderConfig;
+    using Kind = industrial::Ladder::Kind;
+
+    if (!Config::isLadder(object)) return;
+    if (!section("Ladder")) return;
+
+    ConfigFields<Config> fields(commands_, object, Config::read(object).value_or(Config{}),
+                                "ladder:" + object.uuid, "Ladder",
+                                [this] { document_.setDirty(true); });
+
+    ImGui::PushItemWidth(-130 * contentScale_);
+
+    // The order is that of the enum, and the limits are LadderConfig::build()'s.
+    static constexpr const char* kinds[]{"Steel", "Aluminium", "Timber"};
+    fields.combo("Kind", &Config::kind, kinds, 3);
+
+    ImGui::SeparatorText("Size");
+    fields.dragFloat("Height", &Config::height, 0.02f, 0.6f, 40.f, "%.2f m");
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Of the landing it leads up to, or without handrails of its upper end.");
+    }
+    fields.dragFloat("Width", &Config::width, 0.002f, 0.25f, 0.6f, "%.2f m");
+    fields.dragFloat("Rung Spacing", &Config::pitch, 0.002f, 0.15f, 0.45f, "%.2f m");
+    fields.slider("Lean", &Config::lean, 0.f, 30.f, "%.0f deg");
+    fields.dragFloat("From the Wall", &Config::standoff, 0.002f, 0.f, 1.f, "%.2f m");
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("From the rungs back to the wall, which brackets hold it to. 0 is no wall.");
+    }
+
+    ImGui::SeparatorText("Safety");
+    fields.check("Handrails", &Config::rails, "Ladder Handrails");
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("They go on above the landing. A character steps off between them at Play;\n"
+                          "without them it climbs to the top and down again.");
+    }
+    if (fields->kind == Kind::Steel) {
+        fields.check("Cage", &Config::cage, "Ladder Cage");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Hoops round the climber's back, from 2.3 m up.");
+    }
+
+    ImGui::SeparatorText("Look");
+    fields.check("Painted", &Config::painted, "Paint Ladder");
+    if (fields->painted || fields->kind != Kind::Timber) fields.color("Color", &Config::color);
+    fields.dragInt("Seed", &Config::seed, 1.f, 0, 999999);
+
+    ImGui::SeparatorText("Collisions");
+    fields.check("Colliders", &Config::colliders, "Enable Ladder Colliders", "Disable Ladder Colliders");
+    if (fields->colliders) fields.slider("Friction", &Config::friction, 0.f, 1.5f, "%.2f");
+
+    ImGui::PopItemWidth();
+
+    ImGui::TextColored(theme::muted(), "Stored in userData[\"ladder\"]");
 
     ImGui::TreePop();
 }
