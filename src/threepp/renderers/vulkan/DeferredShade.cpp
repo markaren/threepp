@@ -1909,10 +1909,10 @@ namespace threepp::vulkan {
                                  1, &mb, 0, nullptr, 0, nullptr);
         }
 
-        // Integrate: one thread per froxel column (128×72, local 8×8).
+        // Integrate: one workgroup per froxel column (128×72), a thread per slice.
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, froxelIntegratePipe_);
         vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-        vkCmdDispatch(cb, kFroxelGridX / 8u, kFroxelGridY / 8u, 1);
+        vkCmdDispatch(cb, kFroxelGridX, kFroxelGridY, 1);
     }
 
     void DeferredShade::recordCloudMarch(VkCommandBuffer cb, uint32_t frame,

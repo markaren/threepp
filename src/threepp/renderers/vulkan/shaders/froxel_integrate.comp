@@ -4,18 +4,23 @@
 
 #include "vulkan_shared.h"// ShadePush
 
-// Froxel volumetric lighting — INTEGRATE. One thread per froxel COLUMN walks
-// the depth slices front-to-back, folding each slice's in-scatter (from the
-// inject pass) behind the accumulated camera-leg transmittance with the
-// analytic homogeneous-segment integral, and writes the running total into
-// the 3D LUT. The shade pass then gets its whole volumetric term — sun
+// Froxel volumetric lighting — INTEGRATE. One workgroup per froxel COLUMN folds
+// the depth slices front-to-back, each slice's in-scatter (from the inject pass)
+// behind the accumulated camera-leg transmittance with the analytic
+// homogeneous-segment integral, and writes the running total into the 3D LUT.
+// The shade pass then gets its whole volumetric term — sun
 // shafts, spot beams, point-light glow — from ONE trilinear sample at
 // (uv, sliceOf(viewDist)) instead of the per-pixel marches this replaces.
 // Transmittance uses the same GLOBAL homogeneous σ the old marchers used
 // (surface extinction stays applySceneFog's analytic Beer-Lambert — the LUT
 // carries in-scatter, and in .a how much of the sky lights the air: see main).
+//
+// A thread per SLICE does the slice's lookups (the medium, the probes) and its
+// exponentials, and one of them then adds the column up. One thread down a whole
+// column did 64 probe lookups one after the other while most of the GPU stood
+// idle: the pass took as long with a quarter of the columns.
 
-layout(local_size_x = 8, local_size_y = 8) in;
+layout(local_size_x = kFroxelGridZ) in;
 
 #include "camera_ubo.glsl"
 
@@ -47,10 +52,8 @@ layout(set = 0, binding = 100) uniform sampler2D probeDepthAtlas;
 #include "probe_common.glsl"// probeAirOpen
 
 // This froxel column's world-space ray, as origin + dist·direction where `dist`
-// is view distance (-z, GL-style forward). One column walks 64 slices along a
-// FIXED ray — only the scalar distance moves — so the unprojection and the
-// perspective divide are loop-invariant and belong out here rather than once
-// per slice.
+// is view distance (-z, GL-style forward): the column's slices share it, and only
+// the distance differs.
 //
 // Same semantics as camViewPointAtDist, just factored: a PARALLEL projection
 // has one direction and an origin per pixel, a perspective one has one origin
@@ -76,9 +79,17 @@ void froxelWorldRay(vec2 uv, out vec3 ro, out vec3 rd) {
     rd = mat3(cam.viewInverse) * dv;
 }
 
+// The column's slices, from the threads that look them up to the one that sums.
+shared vec3  slS[kFroxelGridZ];   // in-scatter the slice sends to its near edge
+shared float slT[kFroxelGridZ];   // transmittance of the slice
+shared float slAir[kFroxelGridZ]; // the share of what enters it that its air scatters
+shared float slOpen[kFroxelGridZ];// the sky's share at its centre
+shared vec3  sumS[kFroxelGridZ];  // the camera to the slice's far edge: in-scatter
+shared vec2  sumOpen[kFroxelGridZ];// ... slOpen by what the air scatters, and that alone
+
 void main() {
-    const uvec2 col = gl_GlobalInvocationID.xy;
-    if (col.x >= kFroxelX || col.y >= kFroxelY) return;
+    const uvec2 col = gl_WorkGroupID.xy;
+    const uint  k   = gl_LocalInvocationID.x;
 
     // HOMOGENEOUS (today): one global σ (fog-driven, max'd with the explicit
     // beam density). HETEROGENEOUS (setHeightFog): σ_t is evaluated PER SLICE
@@ -89,57 +100,59 @@ void main() {
     const float sigmaHom  = fogDriven ? max(dot(fog.sigmaT, vec3(1.0 / 3.0)), pc.volDensity)
                                       : pc.volDensity;
     const vec2  uv = (vec2(col) + 0.5) / vec2(float(kFroxelX), float(kFroxelY));
-    // The column's ray is fixed; only the slice distance moves along it below.
     vec3 rayO, rayD;
     froxelWorldRay(uv, rayO, rayD);
     // Metres along the ray per metre of view distance: the slices are cut
     // square to the view axis, so off it the ray is longer in each of them.
     const float slant = (cam.camAux.x > 0.5) ? 1.0 : length(rayD);
-
-    vec3  L = vec3(0.0);
-    float T = 1.0;
     // The LUT's .a: the mean sky openness of the air from the camera to the slice's
     // far edge, each slice weighted by what it scatters to the camera. The sky and
     // the ambient lights light the air by it (froxelAirOpen): a room without a window
     // holds no sky-lit haze. 1 without probes.
     const bool  probed = hetero && !PROBE_GRID_OFF;
-    const vec3  up     = (dot(fog.worldUp, fog.worldUp) > 1e-6) ? normalize(fog.worldUp) : vec3(0.0, 1.0, 0.0);
-    float openSum = 0.0;
-    float openW   = 0.0;
-    float open    = 1.0;
-    float z0 = 0.0;// slice 0 reaches the camera
-    for (uint k = 0u; k < kFroxelZ; ++k) {
-        const float z1  = froxelDist(float(k + 1u));
-        const float seg = (z1 - z0) * slant;
-        // No lamp, no in-scatter: the host then skips the inject pass and its image is old.
-        const vec3  S   = pc.clusterLightCount > 0u ? imageLoad(froxelScatterImage, ivec3(col, k)).rgb : vec3(0.0);
-        // mediumExtinction in its two terms: the openness is the air's alone (the
-        // dust is lit and marched per pixel, applyParticleFog).
-        float sigma = sigmaHom;
-        if (hetero) {
-            const vec3  x    = rayO + rayD * (0.5 * (z0 + z1));
-            const float sAir = heightFogDensity(x, clouds.timeSec);
-            sigma = sAir + particleDensity(x);
-            if (probed && T > 0.003) {
-                const float od = sAir * seg;
-                const float w  = T * (od < 1e-3 ? od : 1.0 - exp(-od));
-                if (w > 0.0) {
-                    openSum += w * probeAirOpen(x, up);
-                    openW   += w;
-                    open     = openSum / openW;
-                }
-            }
+
+    const float z0  = k == 0u ? 0.0 : froxelDist(float(k));// slice 0 reaches the camera
+    const float z1  = froxelDist(float(k + 1u));
+    const float seg = (z1 - z0) * slant;
+    // No lamp, no in-scatter: the host then skips the inject pass and its image is old.
+    const vec3  S   = pc.clusterLightCount > 0u ? imageLoad(froxelScatterImage, ivec3(col, k)).rgb : vec3(0.0);
+    // mediumExtinction in its two terms: the openness is the air's alone (the
+    // dust is lit and marched per pixel, applyParticleFog).
+    float sigma = sigmaHom;
+    slAir[k]  = 0.0;
+    slOpen[k] = 1.0;
+    if (hetero) {
+        const vec3  x    = rayO + rayD * (0.5 * (z0 + z1));
+        const float sAir = heightFogDensity(x, clouds.timeSec);
+        sigma = sAir + particleDensity(x);
+        const float od = sAir * seg;
+        if (probed && od > 0.0) {
+            slAir[k]  = od < 1e-3 ? od : 1.0 - exp(-od);
+            slOpen[k] = probeAirOpen(x, (dot(fog.worldUp, fog.worldUp) > 1e-6) ? normalize(fog.worldUp) : vec3(0.0, 1.0, 0.0));
         }
-        if (sigma > 1e-6) {
-            // Analytic homogeneous segment: ∫ S·e^(-σt) dt over the slice.
-            L += T * S * ((1.0 - exp(-sigma * seg)) / sigma);
-            T *= exp(-sigma * seg);
-        } else {
-            L += T * S * seg;
-        }
-        // Finite in fp16 whatever the inject pass handed us: one bad froxel
-        // must not become Inf for the rest of the column (and the sky).
-        imageStore(froxelLutImage, ivec3(col, k), vec4(min(L, vec3(6e4)), open));
-        z0 = z1;
     }
+    // Analytic homogeneous segment: ∫ S·e^(-σt) dt over the slice.
+    const float T = sigma > 1e-6 ? exp(-sigma * seg) : 1.0;
+    slT[k] = T;
+    slS[k] = S * (sigma > 1e-6 ? (1.0 - T) / sigma : seg);
+    barrier();
+
+    if (k == 0u) {
+        vec3  L    = vec3(0.0);
+        vec2  open = vec2(0.0);
+        float way  = 1.0;// transmittance from the camera to the slice
+        for (uint i = 0u; i < kFroxelZ; ++i) {
+            L += way * slS[i];
+            if (way > 0.003) open += way * slAir[i] * vec2(slOpen[i], 1.0);
+            way *= slT[i];
+            sumS[i]    = L;
+            sumOpen[i] = open;
+        }
+    }
+    barrier();
+
+    // Finite in fp16 whatever the inject pass handed us: one bad froxel
+    // must not become Inf for the rest of the column (and the sky).
+    imageStore(froxelLutImage, ivec3(col, k),
+               vec4(min(sumS[k], vec3(6e4)), sumOpen[k].y > 0.0 ? sumOpen[k].x / sumOpen[k].y : 1.0));
 }
