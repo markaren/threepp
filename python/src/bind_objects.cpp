@@ -142,6 +142,8 @@ namespace threepp_py {
                               [](T& o, float v) { o.setRayShadowDistance(v); }, kRayShadowDistanceDoc)
                 .def_property("ray_shadow_from", [](const T& o) { return o.rayShadowFrom(); },
                               [](T& o, float v) { o.setRayShadowFrom(v); }, kRayShadowFromDoc)
+                .def_property("ray_shadow_stand_in", [](const T& o) { return o.rayShadowStandIn(); },
+                              [](T& o, bool v) { o.setRayShadowStandIn(v); }, kRayShadowStandInDoc)
                 .def_property("ray_cast_shadow", [](const T& o) { return o.rayCastShadow(); },
                               [](T& o, std::optional<bool> v) { o.setRayCastShadow(v); }, kRayCastShadowDoc)
                 .def_readwrite("render_order", &T::renderOrder)

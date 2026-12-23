@@ -5,10 +5,11 @@
 // VkAccelerationStructureInstanceKHR per entry on the CPU every frame anything
 // moves or changes class. For an eligible instanced span (static, no cutout
 // ray distance; TlasGen.hpp) the fill writes
-// none: it hands this shader the span's BLAS address, mask and flags (the
-// mask cleared per instance on the side of a LOD crossfade no ray hits), and the
-// shader appends the span's instances after the CPU's in the same instance
-// buffer (the TLAS order is free: instanceCustomIndex is the entry index).
+// none: it hands this shader the span's BLAS address, mask and flags (an
+// instance's own mask follows from its LOD fade and the ray shadow LOD,
+// instanceMask), and the shader appends the span's instances after the CPU's
+// in the same instance buffer (the TLAS order is free: instanceCustomIndex is
+// the entry index).
 // Per instance: the 3x4 row-major transform of the world matrix stage 1
 // (instance_expand.comp) produced for the entry, bit for bit the CPU's.
 
@@ -28,7 +29,7 @@ struct TlasSpan {
     uint     count;
     uint     instBase;  // instance index of instance 0 in the buffer
     uint     workBase;  // exclusive prefix sum of count
-    uint     maskWord;  // mask << 24 (instanceCustomIndex goes in the low 24 bits)
+    uint     maskWord;  // mask << 24 (instanceCustomIndex goes in the low 24 bits); bit 0: a stand-in
     uint     flagsWord; // instance flags << 24 (SBT record offset 0)
     float    rayShadowDist;// ray shadow LOD (0 = off) ...
     float    rayShadowFrom;
@@ -75,18 +76,20 @@ bool entryBeyond(uint e, vec3 c, float r, float dist) {
 
 // VulkanRenderer::Impl::entryRayMask with classifyRayShadow's states: the
 // span's mask, dropped on the side of a LOD crossfade no ray hits, made a
-// no-shadow one by the ray shadow LOD, kept by a proxy past rayShadowFrom.
+// no-shadow one by the ray shadow LOD, kept by a proxy past rayShadowFrom,
+// a stand-in's on its way out.
 uint instanceMask(uint s, uint e) {
-    const uint group = spans[s].maskWord >> 24;
+    const uint group = spans[s].maskWord >> 24, fade = lodFades[e];
     if (group == 0u) return 0u;
     const float dist = spans[s].rayShadowDist, from = spans[s].rayShadowFrom;
-    const bool proxy = from > 0.0 && entryBeyond(e, spans[s].center, spans[s].radius, from);
-    if (proxy && group != kRayMaskNoShadow) return group;
-    if (!lodFadeCasts(lodFades[e])) return 0u;
-    if (group == kRayMaskOpaque &&
-        ((dist > 0.0 && entryBeyond(e, spans[s].center, spans[s].radius, dist)) || (from > 0.0 && !proxy)))
-        return kRayMaskNoShadow;
-    return group;
+    const bool proxy = group != kRayMaskNoShadow && from > 0.0 && entryBeyond(e, spans[s].center, spans[s].radius, from);
+    const bool casts = proxy || lodFadeCasts(fade);
+    if (group != kRayMaskOpaque) return casts ? group : 0u;
+    if (!proxy && (from > 0.0 || (dist > 0.0 && entryBeyond(e, spans[s].center, spans[s].radius, dist))))
+        return casts ? kRayMaskNoShadow : 0u;
+    if ((spans[s].maskWord & 1u) != 0u && (fade & (kLodFadeActive | kLodFadeComplement)) == kLodFadeActive)
+        return casts ? kRayMaskOpaque | kRayMaskStandIn : kRayMaskStandIn;
+    return casts ? kRayMaskOpaque | kRayMaskPlain : 0u;
 }
 
 void main() {

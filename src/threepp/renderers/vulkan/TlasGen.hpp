@@ -35,7 +35,7 @@ namespace threepp::vulkan {
             uint32_t count;
             uint32_t instBase;
             uint32_t workBase;
-            uint32_t maskWord; // mask << 24
+            uint32_t maskWord; // mask << 24; bit 0: a stand-in (Object3D::rayShadowStandIn)
             uint32_t flagsWord;// instance flags << 24
             // Ray shadow LOD (EntrySpan::rayShadowDist / rayShadowFrom, 0 = off)
             // and the object-space bounding sphere the distances are taken to

@@ -107,7 +107,7 @@
 // cloud_march.comp's march on every leg that crosses it, and it dims the sun's
 // shadow rays. Not modelled here: iridescence, the ocean's whitecap foam.
 //
-// Shadow rays trace the frame's occlusion mask (kRayMaskOpaque): alpha-cutouts
+// Shadow rays trace the frame's occlusion mask (kRayMaskShadow): alpha-cutouts
 // tested, blended and transmissive surfaces pass, dimmed by the glass on the
 // way (glassTransmittance: for a light no path through glass can find, the
 // glass's shadow stands in for its caustic), nothing under a camera node
@@ -506,8 +506,8 @@ float murkCaustic(vec3 x, vec3 Lw, bool medium) {
 
 
 // ── Shadow test ─────────────────────────────────────────────────────────────
-// The deferred shade's occlusion rule: shadow rays trace the opaque mask
-// (kRayMaskOpaque: no alpha-blend or transmissive instance, nothing under a
+// The deferred shade's occlusion rule: shadow rays trace the opaque casters
+// (kRayMaskShadow: no alpha-blend or transmissive instance, nothing under a
 // camera node); alpha-cutouts are tested at the candidate; transmissive and
 // blended surfaces let the ray through (there is no caustic path to light
 // what a glass would shadow); everything else — emitters included — blocks.
@@ -605,6 +605,7 @@ float glassTransmittance(vec3 origin, vec3 dir, float tMax) {
     return dot(glassTransmittanceImpl(origin, dir, tMax, false, crossed), kGlassLum);
 }
 
+#include "stand_in.glsl"// gLitPicture, litShadowMask, standInVis
 float shadowVisOpaque(vec3 origin, vec3 dir, float tMax);
 // The occlusion test times what the glass on the way lets through.
 float shadowVis(vec3 origin, vec3 dir, float tMax) {
@@ -629,9 +630,10 @@ float shadowVisFindable(vec3 origin, vec3 dir, float tMax) {
     return dot(shadowVisFindableRgb(origin, dir, tMax, crossed), kGlassLum);
 }
 float shadowVisOpaque(vec3 origin, vec3 dir, float tMax) {
+    if (gLitPicture && standInVis(origin, dir, tMax) <= 0.0) return 0.0;
     rayQueryEXT rq;
     rayQueryInitializeEXT(rq, topAS, gl_RayFlagsTerminateOnFirstHitEXT,
-                          kRayMaskOpaque, origin, 0.0, dir, tMax);
+                          litShadowMask(), origin, 0.0, dir, tMax);
     while (rayQueryProceedEXT(rq)) {
         if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
             shadowOccludes(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false),
@@ -2070,6 +2072,7 @@ vec3 tracePaths(uvec2 px, uint idx, uint s, uint end) {
             bounce        = 0u;
             fresh         = false;
         }
+        gLitPicture = false;// the air on the way; the surface it meets says for itself
         // One event of the path. Left by `break` the path has ended; alive
         // says it goes on (set by every way on, the `continue`s included: in
         // this block they, too, leave it).
@@ -2204,6 +2207,7 @@ vec3 tracePaths(uvec2 px, uint idx, uint s, uint end) {
 
         const int          hitId  = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
         const MaterialDesc hm     = entryMat(hitId);
+        gLitPicture = hm.alphaCutoff < 0.0;
         const int    primId = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
         const vec2   bary   = rayQueryGetIntersectionBarycentricsEXT(rq, true);
         const mat4x3 o2w    = rayQueryGetIntersectionObjectToWorldEXT(rq, true);

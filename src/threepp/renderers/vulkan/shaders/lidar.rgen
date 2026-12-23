@@ -472,7 +472,7 @@ void main() {
 
         traceRayEXT(topAS,
                     gl_RayFlagsOpaqueEXT,
-                    0xFF, 0, 0, 0,
+                    0xEF, 0, 0, 0,// all but kRayMaskStandIn: what is not drawn returns nothing
                     rayOrigin, tMin,
                     rayDir,    segmentMax,
                     0);

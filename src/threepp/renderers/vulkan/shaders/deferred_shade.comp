@@ -680,6 +680,8 @@ void shadeMain() {
     const float sheenAlbedo = hasSheen ? IBLSheenBRDF(NdotV, pm.sheenRoughness) : 0.0;
     const float sheenBase   = hasSheen ? sheenBaseShare(pm.sheenColor, sheenAlbedo) : 1.0;
     const vec3  demodBase   = albedo * (1.0 - metalness) * sheenBase + pm.sheenColor * sheenAlbedo;
+    // From here to the last of the emitters' highlights the shadow rays are this surface's own.
+    gLitPicture = pm.alphaCutoff < 0.0;
     // Emissive area lighting (RIS, restirEmissiveDI) → DEMOD irradiance folded into
     // the diffuse-indirect channel so it rides the denoiser with the rest (the
     // 1-sample radiance is integrated there). Added before the demod split so it
@@ -1012,6 +1014,7 @@ void shadeMain() {
                                emSpecRayShareScale(roughness, specAaKernelSq, kReflStochastic, msSampleIdx, px),
                                emRayShare);
     }
+    gLitPicture = false;// what the rays from here on meet says for itself
     // CHECKERBOARD reflections (OPPOSITE parity to giSkip → an eligible pixel
     // traces exactly ONE indirect channel per frame): with ≥4 frames of usable
     // history, skip the whole traceRadiance chain and HOLD the accumulation.

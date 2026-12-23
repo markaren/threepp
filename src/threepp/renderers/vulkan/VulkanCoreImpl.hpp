@@ -379,19 +379,27 @@ namespace threepp {
             if (!en.isDisplaced && md && alphaMaskGroup(*md)) return kRayMaskAlpha;
             return kRayMaskOpaque;
         }
-        // The per-instance half: `group` is tlasRayMask's answer, fadeCasts
-        // lodFadeCasts' for the entry. The ray shadow LOD (rayShadowState)
-        // turns an opaque caster into a no-shadow one; a proxy past its
-        // rayShadowFrom keeps its mask on the side of a crossfade that would
-        // otherwise drop out. tlas_gen.comp's instanceMask is the GPU copy.
-        [[nodiscard]] static uint8_t entryRayMask(uint8_t group, const vulkan::impl::MeshEntry& en, bool fadeCasts) {
+        // The per-instance half: `group` is tlasRayMask's answer, `fade` the
+        // entry's LOD fade word. The ray shadow LOD (rayShadowState) turns an
+        // opaque caster into a no-shadow one; a proxy past its rayShadowFrom
+        // keeps its mask on the side of a crossfade that would otherwise drop
+        // out. A rayShadowStandIn is one from where it begins to fade out, not
+        // from where its fade hides it, or the flat picture coming in over it
+        // would lie in its shade for the first half of the crossfade; the rays
+        // that are not a light's see it as they do any level, for as long as it
+        // is the side that casts (lodFadeCasts). tlas_gen.comp's instanceMask is
+        // the GPU copy.
+        [[nodiscard]] static uint8_t entryRayMask(uint8_t group, const vulkan::impl::MeshEntry& en, uint32_t fade) {
             if (group == 0u) return 0u;
-            const uint8_t rs = en.rayShadowState;
-            if ((rs & vulkan::impl::kRayShadowProxy) && group != kRayMaskNoShadow) return group;
-            if (!fadeCasts) return 0u;
-            if (group == kRayMaskOpaque && (rs & (vulkan::impl::kRayShadowFar | vulkan::impl::kRayShadowNear)))
-                return kRayMaskNoShadow;
-            return group;
+            const uint8_t rs    = en.rayShadowState;
+            const bool    proxy = (rs & vulkan::impl::kRayShadowProxy) && group != kRayMaskNoShadow;
+            const bool    casts = proxy || lodFadeCasts(fade);
+            if (group != kRayMaskOpaque) return casts ? group : uint8_t(0u);
+            if (!proxy && (rs & (vulkan::impl::kRayShadowFar | vulkan::impl::kRayShadowNear)))
+                return casts ? kRayMaskNoShadow : 0u;
+            if ((rs & vulkan::impl::kRayStandIn) && lodFadeGoesOut(fade))
+                return casts ? (kRayMaskOpaque | kRayMaskStandIn) : kRayMaskStandIn;
+            return casts ? (kRayMaskOpaque | kRayMaskPlain) : uint8_t(0u);
         }
         // A TLAS instance's transform: VkTransformMatrixKHR is row-major 3x4;
         // threepp Matrix4 is column-major 4x4 (elements[c*4 + r]). For
@@ -620,11 +628,12 @@ namespace threepp {
         // entry's bit flipped (the TLAS must then be refilled and rebuilt).
         bool classifyCutoutFar(const float camPos[3]);
         // Ray shadow LOD (Object3D::setRayShadowDistance / setRayShadowFrom /
-        // setRayCastShadow): resolves each span's knobs (only once any object
-        // has set one: Object3D::rayShadowEpoch) and re-derives the entries'
-        // MeshEntry::rayShadowState when the knobs or spans changed or the
-        // camera moved 5 % of the smallest distance from where they were last
-        // derived. True when any entry's state changed (a TLAS refill and
+        // setRayShadowStandIn / setRayCastShadow): resolves each span's knobs
+        // (only once any object has set one: Object3D::rayShadowEpoch) and
+        // re-derives the entries' MeshEntry::rayShadowState when the knobs or
+        // spans changed or the camera moved 5 % of the smallest distance from
+        // where they were last derived; measures the largest stand-in
+        // (standInSize_). True when any entry's state changed (a TLAS refill and
         // full build). Needs no materials, so it runs before either fill.
         bool classifyRayShadow(const float camPos[3]);
         // The lean TLAS fill's per-span signature (EntrySpan::tlasSig).
@@ -2376,6 +2385,7 @@ namespace threepp {
         struct LodFadeChange {
             bool words   = false;// some entry's word changed: DrawInfo is stale
             bool casters = false;// some entry's lodFadeCasts flipped
+            bool masks   = false;// some entry's ray mask changed with its word (entryRayMask)
         };
         // Polls every span's fade source (the instanceFade attribute's
         // pointer + version, else the mesh-wide fade) and re-packs the entries
@@ -2391,6 +2401,11 @@ namespace threepp {
             if (word == 0u) return true;
             const uint32_t cut = (word & kLodFadeCutMask) >> kLodFadeCutShift;
             return (word & kLodFadeComplement) ? 2u * cut < kLodFadeSteps : 2u * cut > kLodFadeSteps;
+        }
+        // Whether the entry is on its way out or gone: the plain side, not in
+        // full. (A complement not drawn has not come in yet.)
+        static bool lodFadeGoesOut(uint32_t word) {
+            return (word & (kLodFadeActive | kLodFadeComplement)) == kLodFadeActive;
         }
         // Whether the dither draws none of the entry's pixels: a plain fade
         // of 0, or a complement whose share is 0 (packLodFade's cut ends).

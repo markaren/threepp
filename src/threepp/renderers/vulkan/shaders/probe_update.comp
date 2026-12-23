@@ -192,7 +192,7 @@ bool cutoutTexelMiss(int instIdx, int primId, vec2 bary) {
 float shadowVis(vec3 origin, vec3 dir, float tMax) {
     rayQueryEXT rq;
     rayQueryInitializeEXT(rq, topAS, gl_RayFlagsTerminateOnFirstHitEXT,
-                          kRayMaskOpaque, origin, 0.0, dir, tMax);
+                          kRayMaskShadow, origin, 0.0, dir, tMax);
     while (rayQueryProceedEXT(rq)) {
         if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
             shadowOccludes(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false),
@@ -225,10 +225,10 @@ vec3 emissiveIrradiance(vec3 P, vec3 N, int EM_SAMPLES, bool doShadows, inout ui
             const float tMax = es.dist - es.backoff - 1e-2;// a point proxy stops at the light's radius
             if (tMax > 1e-3) {
                 rayQueryEXT rq;
-                // kRayMaskOpaque: blend/transmissive surfaces don't block (force-
+                // kRayMaskShadow: blend/transmissive surfaces don't block (force-
                 // opaque flag would otherwise commit a decal's transparent quad).
                 rayQueryInitializeEXT(rq, topAS, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT,
-                                      kRayMaskOpaque, shadowOrig, 1e-3, es.L, tMax);
+                                      kRayMaskShadow, shadowOrig, 1e-3, es.L, tMax);
                 while (rayQueryProceedEXT(rq)) {}
                 if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
                     continue;

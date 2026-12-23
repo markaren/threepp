@@ -181,6 +181,8 @@ namespace threepp_py {
                               kRayShadowDistanceDoc)
                 .def_property("ray_shadow_from", &Object3D::rayShadowFrom, &Object3D::setRayShadowFrom,
                               kRayShadowFromDoc)
+                .def_property("ray_shadow_stand_in", &Object3D::rayShadowStandIn, &Object3D::setRayShadowStandIn,
+                              kRayShadowStandInDoc)
                 .def_property("ray_cast_shadow", &Object3D::rayCastShadow, &Object3D::setRayCastShadow,
                               kRayCastShadowDoc)
                 .def_readwrite("render_order", &Object3D::renderOrder)

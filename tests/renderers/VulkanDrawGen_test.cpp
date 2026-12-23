@@ -124,8 +124,9 @@ int main() {
     auto shells = field(SphereGeometry::create(0.7f, 12, 6), paint(Color(0.2f, 0.3f, 0.9f), Side::Back), 400, 400,
                         0.7f, 4441u);
     scene.add(shells);
-    // The ray shadow LOD (Object3D::setRayShadowDistance / setRayShadowFrom):
-    // per-instance masks tlas_gen.comp derives from the same camera.
+    // The ray shadow LOD (Object3D::setRayShadowDistance / setRayShadowFrom /
+    // setRayShadowStandIn): per-instance masks tlas_gen.comp derives from the
+    // same camera. The shells are a proxy first, then a stand-in.
     forest->setRayShadowDistance(16.f);
     shells->setRayShadowFrom(14.f);
     auto crate = Mesh::create(BoxGeometry::create(2.f, 2.f, 2.f), paint(Color(0.7f, 0.6f, 0.3f), Side::Double));
@@ -163,6 +164,11 @@ int main() {
                 movers->setMatrixAt(i, m);
             }
             movers->instanceMatrix()->needsUpdate();
+            if (f == kFrames / 2) {
+                shells->setRayShadowFrom(0.f);
+                shells->setRayShadowDistance(34.f);
+                shells->setRayShadowStandIn(true);
+            }
             // The shells crossfade, re-set every third frame so frames with
             // unchanged fades are compared too.
             if (f % 3 == 0) {

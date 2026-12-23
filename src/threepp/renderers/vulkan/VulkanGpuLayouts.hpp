@@ -106,7 +106,10 @@ namespace threepp::vulkan::impl {
         // cluster-light buffer and the lamp grid is built.
         uint32_t hitLampInfo;
         uint64_t rayCountAddr;
-        uint64_t rayCountPad;
+        // The largest stand-in caster (Object3D::rayShadowStandIn), m: across its
+        // bounds and up them; 0 = none. How far a flat picture's shadow ray goes
+        // before it counts them (stand_in.glsl).
+        float    standInSize[2];
         // The background when it is a colour (bgSolid_): rgb = the colour, a = 1; a = 0 for a
         // texture background or a Sky, which sampleBackground reads from the environment
         // image. Appended LAST.

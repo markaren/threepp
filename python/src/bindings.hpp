@@ -112,7 +112,7 @@ namespace threepp_py {
             "billboards, ParticleFields or LOD levels.";
 
     // Docstrings of Object3D.ray_shadow_distance / ray_shadow_from /
-    // ray_cast_shadow, bound at the same two sites.
+    // ray_shadow_stand_in / ray_cast_shadow, bound at the same two sites.
     inline constexpr const char* kRayShadowDistanceDoc =
             "Vulkan ray-traced shadow level of detail: each instance whose bounds lie wholly farther than this "
             "many metres from the eye is left out of the shadow and GI rays (sun, soft sun, translucency, fog "
@@ -125,6 +125,14 @@ namespace threepp_py {
             "it casts even while its LOD fade (InstancedMesh.set_fades) hides it from the raster. Set it to the "
             "detailed mesh's ray_shadow_distance so each tree casts from exactly one of the two. Read off the "
             "mesh, else its nearest ancestor that sets one. 0 (off) by default.";
+    inline constexpr const char* kRayShadowStandInDoc =
+            "For the last level of detail that is a model, where a flat picture (a transparent material, which "
+            "casts no shadow) is drawn in its place farther off. True: an instance that its LOD fade "
+            "(Mesh.set_fade, InstancedMesh.set_fades) takes out goes on casting its Vulkan ray-traced shadow, so "
+            "the light on the ground stays as it was where the levels change hands. The picture is not darkened "
+            "by the model it stands for, and no reflection shows the model. Fade 0 is out; fade 0 with the "
+            "complement set has yet to come in and casts nothing. Read off the mesh, else its nearest ancestor "
+            "that sets one. False by default.";
     inline constexpr const char* kRayCastShadowDoc =
             "Vulkan ray-traced shadow override: True casts (also for geometry under a Camera, which casts no "
             "ray shadow by default), False never casts (still seen by reflections), None keeps the default. "

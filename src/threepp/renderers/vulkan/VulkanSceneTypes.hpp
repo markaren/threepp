@@ -52,12 +52,14 @@ namespace threepp::vulkan::impl {
     // MeshEntry::rayShadowState bits. Far: beyond Object3D::rayShadowDistance;
     // Near: nearer than rayShadowFrom (both: no shadow or GI ray sees it).
     // Proxy: wholly beyond rayShadowFrom, so it casts on either side of a LOD
-    // crossfade. CastOn / CastOff: Object3D::rayCastShadow.
+    // crossfade. CastOn / CastOff: Object3D::rayCastShadow. StandIn:
+    // rayShadowStandIn, it goes on casting when its LOD fade takes it out.
     inline constexpr uint8_t kRayShadowFar   = 1u;
     inline constexpr uint8_t kRayShadowNear  = 2u;
     inline constexpr uint8_t kRayShadowProxy = 4u;
     inline constexpr uint8_t kRayCastOn      = 8u;
     inline constexpr uint8_t kRayCastOff     = 16u;
+    inline constexpr uint8_t kRayStandIn     = 32u;
 
     struct MeshEntry {
         Mesh*    mesh;
@@ -105,7 +107,7 @@ namespace threepp::vulkan::impl {
         // perceive and the camera may not (a surface baked from a splat scan —
         // threepp::splats::bakeSurface). Never rasterized into the primary
         // view and never in a radiance trace's cull mask; rasterized into
-        // secondary views and hit by the lidar's 0xFF only once
+        // secondary views and hit by the lidar's rays only once
         // setSensorOnlySurfaces(true) opts the scene in, before which its TLAS
         // instance carries mask 0 and nothing at all can see it.
         bool     sensorOnly = false;
@@ -160,8 +162,9 @@ namespace threepp::vulkan::impl {
         // un-classifies (cutoutRayClassified_) so the bits are re-derived.
         bool     rayFarOpaque = false;
         // Ray shadow level of detail (Object3D::rayShadowDistance, rayShadowFrom,
-        // rayCastShadow as the span resolves them): kRayShadow* bits, written by
-        // classifyRayShadow, read by both TLAS fills (tlasRayMask, entryRayMask).
+        // rayShadowStandIn, rayCastShadow as the span resolves them): kRay* bits,
+        // written by classifyRayShadow, read by both TLAS fills (tlasRayMask,
+        // entryRayMask).
         uint8_t  rayShadowState = 0;
         // Per-mesh facts derived ONCE at full expansion, so the per-frame
         // loops read them without a dynamic_cast or a shared_ptr deref per
@@ -436,7 +439,7 @@ namespace threepp::vulkan::impl {
         // (its own, else its nearest ancestor's; classifyRayShadow).
         float  rayShadowDist = 0.f;
         float  rayShadowFrom = 0.f;
-        uint8_t rayCastBits  = 0;    // kRayCastOn / kRayCastOff from Object3D::rayCastShadow
+        uint8_t rayCastBits  = 0;    // kRayCastOn / kRayCastOff from Object3D::rayCastShadow, kRayStandIn from rayShadowStandIn
         // Its rows in the TLAS instance array at the last lean fill (base ~0:
         // none) and the signature of what they were made from.
         uint32_t tlasInstBase  = ~0u;

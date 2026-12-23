@@ -2037,6 +2037,7 @@ void traceGlassInterior(vec3 origin, vec3 dir, float maxLod, bool doShadows, ino
                 const vec3 alb     = hitTex(hm.albedoTexIndex, hm.uvTransform, uv, hm.albedo) * fetchVertexColor(hitId, primId, bary);
                 const vec3 diffInd = sampleEnvDiffuse(n) + lights.ambient + hemiAmbient(n);
                 gShadingHit = true;// a hit, not this pixel's own surface: its lamps are those of its place (hit_lamps.glsl)
+                gLitPicture = true;
                 over  += overT * a * shadeDiffuseDirect(hitP, n, -dir, alb,
                                                         clamp(hm.roughness, 0.04, 1.0), clamp(hm.metalness, 0.0, 1.0),
                                                         hm.emissive * hm.emissiveIntensity,
@@ -2046,6 +2047,7 @@ void traceGlassInterior(vec3 origin, vec3 dir, float maxLod, bool doShadows, ino
                                                         hm.iridescence, hm.iridescenceIOR, hm.iridescenceThicknessNm, seed,
                                                         /*addEmissive=*/true, /*cheapHit=*/true);
                 gShadingHit = false;
+                gLitPicture = false;
                 overT *= (1.0 - a);
                 if (overT < 0.02) {// effectively solid — nothing left to transmit
                     blocked = true;

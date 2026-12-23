@@ -44,9 +44,9 @@ LightInfoD evalLightInfoEm(int typeCode, vec3 lightPos, vec3 hitPos) {
 // (emitterRayStops) — same ray-query the emissiveNEE shadow path uses.
 bool restirOccluded(vec3 shadowOrig, vec3 dir, float maxDist) {
     rayQueryEXT rq;
-    // kRayMaskOpaque: decals/glass never block emissive light (matches
+    // The mask: decals/glass never block emissive light (matches
     // emissiveNEE's shadow query).
-    rayQueryInitializeEXT(rq, topAS, gl_RayFlagsTerminateOnFirstHitEXT, kRayMaskOpaque,
+    rayQueryInitializeEXT(rq, topAS, gl_RayFlagsTerminateOnFirstHitEXT, litShadowMask(),
                           shadowOrig, 1e-3, dir, maxDist);
     while (rayQueryProceedEXT(rq)) {
         if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
@@ -54,7 +54,8 @@ bool restirOccluded(vec3 shadowOrig, vec3 dir, float maxDist) {
                 rayQueryConfirmIntersectionEXT(rq);
         }
     }
-    return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+    return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT ||
+           (gLitPicture && standInVis(shadowOrig, dir, maxDist) <= 0.0);
 }
 
 // Returns DEMOD diffuse irradiance (NdotL·Le·W/π, no albedo/metalness — the
@@ -173,10 +174,10 @@ vec3 emissiveIrradiance(vec3 P, vec3 N, int EM_SAMPLES, bool doShadows, inout ui
             const float tMax = es.dist - es.backoff - 1e-2;// a point proxy stops at the light's radius
             if (tMax > 1e-3) {
                 rayQueryEXT rq;
-                // kRayMaskOpaque: blend/transmissive surfaces don't block (force-
+                // The mask: blend/transmissive surfaces don't block (force-
                 // opaque flag would otherwise commit a decal's transparent quad).
                 rayQueryInitializeEXT(rq, topAS, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT,
-                                      kRayMaskOpaque, shadowOrig, 1e-3, es.L, tMax);
+                                      kRayMaskShadow, shadowOrig, 1e-3, es.L, tMax);
                 while (rayQueryProceedEXT(rq)) {}
                 if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
                     continue;
@@ -315,9 +316,11 @@ float blueNoiseAnim(uvec2 px, uint frame, uint salt) {
 bool gSunFixedPattern = false;
 float sunShadowVisOpaque(vec3 orig, vec3 L, float tanR, bool cheapHit);
 // The soft sun's visibility, times what the glass on the way lets through
-// (one glass ray along the centre; a cheap hit goes without).
+// (one glass ray along the centre; a cheap hit goes without). A flat picture
+// takes the shade of the stand-ins round it by one ray along the centre too.
 float sunShadowVis(vec3 orig, vec3 L, float tanR, bool cheapHit) {
-    const float v = sunShadowVisOpaque(orig, L, tanR, cheapHit);
+    float v = sunShadowVisOpaque(orig, L, tanR, cheapHit);
+    if (gLitPicture && v > 0.0) v *= standInVis(orig, L, 1e30);
     return (v > 0.0 && !cheapHit) ? v * glassTransmittance(orig, L, 1e30) : v;
 }
 float sunShadowVisOpaque(vec3 orig, vec3 L, float tanR, bool cheapHit) {
@@ -521,7 +524,8 @@ float shadowRayVisTo(vec3 orig, vec3 P, uint gi, vec2 xi, uint cellBase) {
         tMax = dist - 1e-2;
     }
     const vec3  o = skinWrapOrigin(orig, dir);// skin past its edge between light and shadow: orig off skin
-    const float v = shadowVis(o, dir, tMax);
+    float       v = shadowVis(o, dir, tMax);
+    if (gLitPicture && v > 0.0) v *= standInVis(o, dir, tMax);
     return v > 0.0 ? v * glassTransmittance(o, dir, tMax) : 0.0;// the glass the light comes through
 }
 

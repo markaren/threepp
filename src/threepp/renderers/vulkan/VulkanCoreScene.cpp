@@ -1447,6 +1447,7 @@ bool VulkanRenderer::Impl::refreshSpanCullBounds(EntrySpan& sp) {
                 sp.localRadius    = h.length();// enclosing-sphere radius
                 sp.localBoundsValid = true;
                 sp.aabbValid = false; sp.cullPartial = false;
+                if (sp.rayCastBits & vulkan::impl::kRayStandIn) rayShadowClassified_ = false;// for standInSize_
             }
             // Lazily recompute the span's world AABB after a matrix
             // refresh. A single-entry span gets the EXACT world box (Arvo
@@ -3787,12 +3788,12 @@ void VulkanRenderer::Impl::collectInstanceClassChanges(SceneBuildFrame& sb) {
                 THREEPP_CPUPROF("scene.6f_lodFades");
                 const LodFadeChange fc = refreshLodFades(false);
                 if (fc.words) ++drawInputsVersion_;
-                // The side of a crossfade the rays meet is a bit of the
-                // instance's mask, which a refit may change (the instance
-                // definitions are what an update updates). Its rows are
-                // marked; a forest on the move had one or two flip on every
-                // frame, and each was a full build.
-                if (fc.casters) sb.rayMasksChanged = true;
+                // Which rays meet a crossfade's side is in the instance's
+                // mask, which a refit may change (the instance definitions
+                // are what an update updates). Its rows are marked; a forest
+                // on the move had one or two flip on every frame, and each
+                // was a full build.
+                if (fc.masks) sb.rayMasksChanged = true;
             }
         }
 
@@ -4077,7 +4078,8 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                         d.firstEntry  = sp.first;
                         d.count       = sp.count;
                         d.workBase    = tlasGenWork_;
-                        d.maskWord    = static_cast<uint32_t>(spanMask) << 24;
+                        d.maskWord    = static_cast<uint32_t>(spanMask) << 24 |
+                                        (sp.rayCastBits & vulkan::impl::kRayStandIn ? 1u : 0u);
                         d.flagsWord   = static_cast<uint32_t>(spanFlags) << 24;
                         d.rayShadowDist = sp.rayShadowDist;
                         d.rayShadowFrom = sp.rayShadowFrom;
@@ -4144,7 +4146,7 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                                 inst                                     = {};
                                 copyTlasTransform(inst.transform, en.worldMatrix);
                                 inst.instanceCustomIndex = static_cast<uint32_t>(i);
-                                inst.mask = entryRayMask(spanMask, en, !sp.fadeAny || lodFadeCasts(entryLodFade_[i]));
+                                inst.mask = entryRayMask(spanMask, en, sp.fadeAny ? entryLodFade_[i] : 0u);
                                 inst.instanceShaderBindingTableRecordOffset = 0;
                                 inst.flags = (spanCutout && en.rayFarOpaque)
                                                      ? (spanFlags | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR)
@@ -4216,9 +4218,7 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                         VkAccelerationStructureInstanceKHR inst{};
                         copyTlasTransform(inst.transform, en.worldMatrix);
                         inst.instanceCustomIndex = static_cast<uint32_t>(i);
-                        // The side of a LOD crossfade the shadows do not
-                        // take is hit by no ray (lodFadeCasts).
-                        inst.mask = entryRayMask(spanMask, en, !sp.fadeAny || lodFadeCasts(entryLodFade_[i]));
+                        inst.mask = entryRayMask(spanMask, en, sp.fadeAny ? entryLodFade_[i] : 0u);
                         inst.instanceShaderBindingTableRecordOffset = 0;
                         inst.flags = (spanCutout && en.rayFarOpaque)
                                              ? (spanFlags | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR)
@@ -5030,11 +5030,9 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                 setGeomMatIdx(geomDescs[i], matIdx);
                 matTableRef(matIdx);// geomDescs becomes geomDescsCached_ below
                 const MaterialDesc& md = matTable_[matIdx];
-                // Visibility group (tlasRayMask); a shown entry on the other
-                // side of a LOD crossfade is hit by no ray.
+                // Visibility group, and what the entry's fade makes of it.
                 if (!instances.empty()) {
-                    instances.back().mask = entryRayMask(tlasRayMask(en, &md, en.hidden), en,
-                                                         lodFadeCasts(entryLodFade_[i]));
+                    instances.back().mask = entryRayMask(tlasRayMask(en, &md, en.hidden), en, entryLodFade_[i]);
                     instances.back().flags = tlasInstanceFlags(md);
                     // Cutout ray distance: the same bit classifyCutoutFar
                     // derives on lean frames, for this frame's camera.
@@ -5722,18 +5720,31 @@ bool VulkanRenderer::Impl::classifyRayShadow(const float camPos[3]) {
     bool changed = false;
     // One span's entries for the camera `cam`.
     const auto classify = [&](EntrySpan& sp, const float cam[3]) {
+        float across2 = 0.f, up = 0.f;// its largest instance, half its bounds (a stand-in's)
         for (uint32_t j = 0; j < sp.count; ++j) {
             MeshEntry& en = entries[sp.first + j];
             uint8_t s = sp.rayCastBits;
             if (sp.rayShadowDist > 0.f && entryBeyond(en, cam, sp.rayShadowDist)) s |= vulkan::impl::kRayShadowFar;
             if (sp.rayShadowFrom > 0.f)
                 s |= entryBeyond(en, cam, sp.rayShadowFrom) ? vulkan::impl::kRayShadowProxy : vulkan::impl::kRayShadowNear;
+            if (s & vulkan::impl::kRayStandIn) {
+                const float* m = en.worldMatrix.data();
+                const float hx = sp.localHalf[0] + sp.swayPad, hz = sp.localHalf[2] + sp.swayPad;
+                const auto reach = [&](int axis) {
+                    return std::abs(m[axis]) * hx + std::abs(m[axis + 4]) * sp.localHalf[1] + std::abs(m[axis + 8]) * hz;
+                };
+                const float x = reach(0), z = reach(2);
+                across2 = std::max(across2, x * x + z * z);
+                up      = std::max(up, reach(1));
+            }
             if (s != en.rayShadowState) {
                 en.rayShadowState = s;
                 markTlasRowDirty(sp.first + j);
                 changed = true;
             }
         }
+        standInSize_[0] = std::max(standInSize_[0], 2.f * std::sqrt(across2));
+        standInSize_[1] = std::max(standInSize_[1], 2.f * up);
     };
     if (!due) {
         // Between steps, only the instances that moved, for the camera the
@@ -5745,16 +5756,19 @@ bool VulkanRenderer::Impl::classifyRayShadow(const float camPos[3]) {
     }
     THREEPP_CPUPROF("scene.8c_rayShadow");
     float minDist = 0.f;
+    standInSize_[0] = standInSize_[1] = 0.f;
     for (auto& sp : entrySpans_) {
         if (sp.isFree || !sp.mesh || sp.count == 0u) continue;
         const MeshEntry& e0 = entries[sp.first];
         if (e0.isOverlay || e0.isParticle) continue;
         // The mesh's own knob, else its nearest ancestor's.
         float dist = 0.f, from = 0.f;
+        bool standIn = false;
         std::optional<bool> cast;
-        for (const Object3D* o = sp.mesh; o && (dist <= 0.f || from <= 0.f || !cast); o = o->parent) {
+        for (const Object3D* o = sp.mesh; o && (dist <= 0.f || from <= 0.f || !standIn || !cast); o = o->parent) {
             if (dist <= 0.f) dist = o->rayShadowDistance();
             if (from <= 0.f) from = o->rayShadowFrom();
+            standIn |= o->rayShadowStandIn();
             if (!cast) cast = o->rayCastShadow();
         }
         for (const float d : {dist, from})
@@ -5762,6 +5776,7 @@ bool VulkanRenderer::Impl::classifyRayShadow(const float camPos[3]) {
         sp.rayShadowDist = std::max(dist, 0.f);
         sp.rayShadowFrom = std::max(from, 0.f);
         sp.rayCastBits   = !cast ? 0u : (*cast ? vulkan::impl::kRayCastOn : vulkan::impl::kRayCastOff);
+        if (standIn) sp.rayCastBits |= vulkan::impl::kRayStandIn;
         // A span with no knob and no state left from one: nothing to visit.
         const bool live = sp.rayCastBits != 0u || dist > 0.f || from > 0.f;
         if (!live && !sp.rayShadowLive && !spansNew) continue;
@@ -6209,8 +6224,10 @@ VulkanRenderer::Impl::LodFadeChange VulkanRenderer::Impl::refreshLodFades(bool a
                     if (w != was) {
                         out.words = true;
                         spanChanged = true;
-                        if (lodFadeCasts(w) != lodFadeCasts(was)) {
-                            out.casters = true;
+                        const bool flips = lodFadeCasts(w) != lodFadeCasts(was);
+                        out.casters |= flips;
+                        if (flips || ((sp.rayCastBits & vulkan::impl::kRayStandIn) && lodFadeGoesOut(w) != lodFadeGoesOut(was))) {
+                            out.masks = true;
                             markTlasRowDirty(i);
                         }
                         entryLodFade_[i] = w;

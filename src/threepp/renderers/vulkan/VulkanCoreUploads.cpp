@@ -2031,6 +2031,7 @@ namespace threepp {
         ubo.sunSoftDistance = sunSoftDistance_;
         ubo.fogMarchSteps   = fogMarchSteps_;
         ubo.fogMarchRtRange = fogMarchRtRange_;
+        for (int k = 0; k < 2; ++k) ubo.standInSize[k] = standInSize_[k];
         if (countRays_) {
             Buffer& b = rayCountBufs_[frame];
             if (b.handle == VK_NULL_HANDLE) {

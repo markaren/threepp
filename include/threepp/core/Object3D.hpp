@@ -408,17 +408,25 @@ namespace threepp {
         // see it); 0 = off. rayShadowFrom is the reverse, for a far proxy: an
         // instance whose bounds reach nearer than it casts no ray shadow, one
         // wholly beyond it casts even while its LOD fade hides it from the
-        // raster; 0 = off. rayCastShadow forces the ray shadow on (true, also
-        // under a Camera, where geometry casts none by default) or off
-        // (false); unset leaves the default. Each is read off the mesh, else
-        // its nearest ancestor that sets one. Defaults 0, 0 and unset.
+        // raster; 0 = off. rayShadowStandIn is for the last level of detail
+        // that is a model, where a flat picture that casts none is drawn in
+        // its place: an instance goes on casting when its LOD fade takes it
+        // out (fade 0, not the complement side: that has yet to come in),
+        // unseen by any but the lights' shadow rays, and no flat picture is
+        // darkened by the model it lies in. rayCastShadow forces the ray
+        // shadow on (true, also under a Camera, where geometry casts none by
+        // default) or off (false); unset leaves the default. Each is read off
+        // the mesh, else its nearest ancestor that sets one. Defaults 0, 0,
+        // false and unset.
         void setRayShadowDistance(float metres);
         [[nodiscard]] float rayShadowDistance() const { return rayShadowDistance_; }
         void setRayShadowFrom(float metres);
         [[nodiscard]] float rayShadowFrom() const { return rayShadowFrom_; }
+        void setRayShadowStandIn(bool on);
+        [[nodiscard]] bool rayShadowStandIn() const { return rayShadowStandIn_; }
         void setRayCastShadow(std::optional<bool> cast);
         [[nodiscard]] std::optional<bool> rayCastShadow() const { return rayCastShadow_; }
-        // Bumped by any of the three setters above on any object: a renderer
+        // Bumped by any of the four setters above on any object: a renderer
         // re-resolves them when it moves.
         [[nodiscard]] static uint64_t rayShadowEpoch() { return rayShadowEpoch_.load(std::memory_order_relaxed); }
 
@@ -438,6 +446,7 @@ namespace threepp {
         inline static std::atomic<uint64_t> rayShadowEpoch_{0};
         float rayShadowDistance_ = 0.f;
         float rayShadowFrom_ = 0.f;
+        bool rayShadowStandIn_ = false;
         std::optional<bool> rayCastShadow_;
 
         // Unlink `object` from this node: drop it from `children`, clear its

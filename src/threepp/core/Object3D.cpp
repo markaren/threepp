@@ -406,6 +406,13 @@ void Object3D::setRayShadowFrom(float metres) {
     ++rayShadowEpoch_;
 }
 
+void Object3D::setRayShadowStandIn(bool on) {
+
+    if (on == rayShadowStandIn_) return;
+    rayShadowStandIn_ = on;
+    ++rayShadowEpoch_;
+}
+
 void Object3D::setRayCastShadow(std::optional<bool> cast) {
 
     if (cast == rayCastShadow_) return;
@@ -637,6 +644,7 @@ void Object3D::copy(const Object3D& source, bool recursive) {
     this->resident = source.resident;
     this->setRayShadowDistance(source.rayShadowDistance_);
     this->setRayShadowFrom(source.rayShadowFrom_);
+    this->setRayShadowStandIn(source.rayShadowStandIn_);
     this->setRayCastShadow(source.rayCastShadow_);
     this->renderOrder = source.renderOrder;
 
@@ -750,6 +758,7 @@ Object3D::Object3D(Object3D&& source) noexcept: Object3D() {
     this->resident = source.resident;
     this->setRayShadowDistance(source.rayShadowDistance_);
     this->setRayShadowFrom(source.rayShadowFrom_);
+    this->setRayShadowStandIn(source.rayShadowStandIn_);
     this->setRayCastShadow(source.rayCastShadow_);
     this->renderOrder = source.renderOrder;
 

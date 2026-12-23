@@ -1660,6 +1660,7 @@ def test_ray_shadow_lod_knobs_drop_and_restore_the_shadow(vk_renderer):
     skip_without_ray_tracing(vk_renderer)
     scene, cam, box = _shadow_scene()
     assert box.ray_shadow_distance == 0.0 and box.ray_shadow_from == 0.0 and box.ray_cast_shadow is None
+    assert box.ray_shadow_stand_in is False
     with_shadow = _settled_rgb(vk_renderer, scene, cam)
     box.ray_shadow_distance = 2.0  # the box's bounds are ~10 m from the eye
     probe = _ShadowProbe(vk_renderer, scene, cam, with_shadow, _settled_rgb(vk_renderer, scene, cam))
@@ -1687,6 +1688,201 @@ def test_ray_shadow_lod_knobs_drop_and_restore_the_shadow(vk_renderer):
     assert not probe.shadowed()
     box.ray_cast_shadow = True
     assert probe.shadowed()
+
+
+def _picture_in(scene):
+    """A flat picture as a far tree has one, a blended quad across the middle of _shadow_scene's box."""
+    mat = tp.MeshStandardMaterial()
+    mat.map = tp.data_texture(np.full((4, 4, 4), 255, np.uint8), srgb=True)
+    mat.transparent = True
+    mat.side = tp.Side.Double
+    picture = tp.Mesh(tp.PlaneGeometry(1.5, 4.0), mat)
+    picture.rotation.y = -math.pi / 2
+    picture.position.set(0, 2.0, 0)
+    scene.add(picture)
+    return picture
+
+
+def _on_picture(renderer, scene):
+    """The light in the middle of the picture (linear, 1 = white)."""
+    side = tp.PerspectiveCamera(40, W / H, 0.1, 200)
+    side.position.set(-9.0, 3.0, 3.0)
+    side.look_at(0, 2.0, 0)
+    img = _settled_rgb(renderer, scene, side) / 255.0
+    h, w = img.shape
+    img = img[int(h * 0.45):int(h * 0.55), int(w * 0.48):int(w * 0.52)]
+    return float(np.where(img > 0.04045, ((img + 0.055) / 1.055) ** 2.4, img / 12.92).mean())
+
+
+def test_a_hidden_level_goes_on_casting_for_the_picture_in_its_place(vk_renderer):
+    """Object3D.ray_shadow_stand_in: a level that its fade takes out still casts, so the ground
+    keeps its shade where a flat picture, which casts none, takes over from a model. The
+    picture is not darkened by the model it stands for, at no share of the crossfade."""
+    skip_without_ray_tracing(vk_renderer)
+    scene, cam, box = _shadow_scene()
+    with_shadow = _settled_rgb(vk_renderer, scene, cam)
+    box.set_fade(0.0)
+    probe = _ShadowProbe(vk_renderer, scene, cam, with_shadow, _settled_rgb(vk_renderer, scene, cam))
+    box.ray_shadow_stand_in = True
+    assert probe.shadowed()
+    box.set_fade(0.0, True)        # the side that has yet to come in
+    assert not probe.shadowed()
+    box.set_fade(0.0)
+    box.ray_shadow_distance = 4.0  # beyond that it casts none, hidden or not (its bounds are ~10 m from the eye)
+    assert not probe.shadowed()
+    box.ray_shadow_distance = 0.0
+    box.ray_shadow_stand_in = False
+    assert not probe.shadowed()
+    scene.ray_shadow_stand_in = True    # read off the nearest ancestor that sets it
+    assert probe.shadowed()
+    scene.ray_shadow_stand_in = False
+
+    # The box's side is turned as the picture is, and as white: lit alike they look alike, so a
+    # crossfade between them shows nothing. The box casts whole down to a half.
+    picture = _picture_in(scene)
+    box.visible = False
+    alone = _on_picture(vk_renderer, scene)
+    box.visible = True
+    box.ray_shadow_stand_in = True
+    for share in (0.9, 0.6, 0.4, 0.1):
+        box.set_fade(share)
+        picture.set_fade(1.0 - share, True)
+        assert _on_picture(vk_renderer, scene) == pytest.approx(alone, rel=0.1), share
+
+
+@pytest.mark.parametrize("light", ["sun", "lamp", "rect light", "glowing panel"])
+def test_a_picture_is_shaded_by_the_hidden_models_round_it_and_not_by_its_own(vk_renderer, light):
+    """A flat picture lies inside the model that casts for it. Whatever lights it passes that
+    model, and the next one keeps it off as it does where it is drawn."""
+    skip_without_ray_tracing(vk_renderer)
+    scene, _, box = _shadow_scene()
+    scene.remove(scene.children[2])                  # its sun
+    picture = _picture_in(scene)
+    picture.material.roughness = 0.5                 # an emitter has a highlight of its own on it
+    at = (-8.0, 5.0, 0.0)
+    if light == "sun":
+        lamp = tp.DirectionalLight(0xffffff, 2.0)
+    elif light == "lamp":
+        lamp = tp.PointLight(0xffffff, 10.0)
+    elif light == "rect light":
+        lamp = tp.RectAreaLight(0xffffff, 10.0, 2.0, 2.0)
+    else:
+        lamp = tp.Mesh(tp.PlaneGeometry(2.0, 2.0), tp.MeshStandardMaterial())
+        lamp.material.emissive = 0xffffff
+        lamp.material.emissive_intensity = 30.0
+        lamp.material.side = tp.Side.Double
+    lamp.position.set(*at)
+    if light != "sun":
+        lamp.look_at(0.0, 2.0, 0.0)
+    scene.add(lamp)
+
+    box.visible = False
+    alone = _on_picture(vk_renderer, scene)
+    box.visible = True
+    box.set_fade(0.0)
+    box.ray_shadow_stand_in = True
+    own = _on_picture(vk_renderer, scene)
+    other = tp.Mesh(box.geometry, tp.MeshStandardMaterial())
+    other.position.set(-4.8, 3.8, 0.0)               # on the way to the light
+    other.set_fade(0.0)
+    other.ray_shadow_stand_in = True
+    scene.add(other)
+    shaded = _on_picture(vk_renderer, scene)
+    other.set_fade(1.0)
+    drawn = _on_picture(vk_renderer, scene)
+    assert 0.1 < alone < 0.95 and drawn < 0.3 * alone, (alone, drawn)    # the lit ground still throws light on it
+    assert own == pytest.approx(alone, rel=0.03), (alone, own)
+    assert shaded == pytest.approx(drawn, rel=0.15), (drawn, shaded)
+
+
+@pytest.mark.parametrize("how", ["grows", "sways"])
+def test_a_picture_stays_lit_when_its_own_hidden_model_reaches_farther(vk_renderer, how):
+    """A picture's shadow ray begins beyond the largest hidden model. That is measured anew when
+    the model's points are changed in place, and counts how far the wind can lean it."""
+    skip_without_ray_tracing(vk_renderer)
+    scene, _, box = _shadow_scene()
+    sun = scene.children[2]
+    sun.position.set(-8.0, 1.5, 0.0)                 # low, its light keeps to the model's height
+    sun.intensity = 1.0
+    _picture_in(scene)
+    scene.remove(box)
+    model = tp.InstancedMesh(tp.BoxGeometry(1.5, 4.0, 1.5), tp.MeshStandardMaterial(), 1)
+    model.set_matrices(np.array([[[1, 0, 0, 0], [0, 1, 0, 2], [0, 0, 1, 0], [0, 0, 0, 1]]], np.float32))
+    model.set_fades(np.zeros(1, np.float32))
+    model.ray_shadow_stand_in = True
+    scene.add(model)
+    before = _on_picture(vk_renderer, scene)
+    if how == "grows":
+        points = np.array(model.geometry.get_attribute("position"), np.float32).reshape(-1, 3)
+        model.geometry.update_attribute("position", points * np.float32([5.0, 1.0, 1.0]))    # its side is 3.75 m off now
+    else:
+        model.sway = tp.InstanceSway(lean=1.5, pivot=tp.Vector3(0.0, -2.0, 0.0))
+        scene.wind = tp.SceneWind((-1.0, 0.0), 1.0, 3.0)
+    after = _on_picture(vk_renderer, scene)
+    assert 0.1 < before < 0.95 and after == pytest.approx(before, rel=0.05)
+
+
+def test_what_keeps_the_sky_off_the_ground(vk_renderer):
+    """On the first steps of its way out a level is all but wholly drawn. Object3D.ray_shadow_stand_in
+    makes it a stand-in from there on for the lights' rays; the sky's go on meeting it, so the
+    ground under it does not light up of a sudden. A proxy, which casts for a finer level and is
+    never drawn (ray_shadow_from), is in the way of the sky's rays too."""
+    skip_without_ray_tracing(vk_renderer)
+    scene, cam, box = _shadow_scene()
+    scene.remove(scene.children[2])                  # no sun: the sky alone
+    scene.environment = scene.background = tp.float_texture(np.full((32, 64, 3), 0.5, np.float32))
+    scene.remove(box)
+    box = tp.Mesh(tp.BoxGeometry(6.0, 0.4, 6.0), tp.MeshStandardMaterial())     # a roof, its under side 1.2 m up
+    box.material.color = 0x101010                    # a white one would hand on all the light it keeps off
+    box.position.y = 1.4
+    scene.add(box)
+    cam.position.set(0.0, 0.9, 9.0)
+    cam.look_at(0.0, 0.0, 0.0)                       # the ground in the middle of its shade
+
+    def under_it():
+        img = _settled_rgb(vk_renderer, scene, cam, 24)
+        h, w = img.shape
+        return float(img[int(h * 0.48):int(h * 0.52), int(w * 0.4):int(w * 0.6)].mean())
+
+    drawn = under_it()
+    box.ray_shadow_stand_in = True
+    box.set_fade(0.95)
+    begun = under_it()
+    box.ray_shadow_stand_in = False
+    box.set_fade(0.0)
+    open_ground = under_it()
+    box.ray_shadow_from = 2.0
+    proxy = under_it()
+    assert open_ground > 1.3 * drawn, (drawn, open_ground)
+    assert begun == pytest.approx(drawn, rel=0.04), (drawn, begun, open_ground)
+    assert proxy == pytest.approx(drawn, rel=0.06), (drawn, proxy, open_ground)
+
+
+def test_a_hidden_caster_is_in_no_mirror_and_no_lidar_scan(vk_renderer):
+    """What Object3D.ray_shadow_stand_in keeps for the lights' shadow rays is not there for
+    anything else that traces."""
+    skip_without_ray_tracing(vk_renderer)
+    scene, cam, box = _shadow_scene()
+    mirror = scene.children[0].material
+    mirror.metalness, mirror.roughness = 1.0, 0.0    # it has no diffuse, so no shadow shows on it
+    org = np.zeros((32, 3), np.float32)
+    org[:, 0], org[:, 1], org[:, 2] = np.linspace(-0.5, 0.5, 32), 2.0, 6.0
+    ahead = np.tile(np.float32([0, 0, -1]), (32, 1))
+
+    def seen():
+        img = _settled_rgb(vk_renderer, scene, cam)
+        return img, int((vk_renderer.scan_lidar(org, ahead, tp.LidarParams())["return_no"] > 0).sum())
+
+    drawn, returns = seen()
+    assert returns == 32
+    box.visible = False
+    without, returns = seen()
+    assert returns == 0 and np.abs(drawn - without).mean() > 2.0
+    box.visible = True
+    box.set_fade(0.0)
+    box.ray_shadow_stand_in = True
+    hidden, returns = seen()
+    assert returns == 0 and np.abs(hidden - without).mean() < 0.3
 
 
 def test_noise_in_a_metalness_map_traces_no_reflections(vk_renderer):

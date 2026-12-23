@@ -811,15 +811,17 @@ void traceIndirect(rayQueryEXT rq, uint extraFlags, uint mask, vec3 origin, floa
     }
 }
 
+#include "stand_in.glsl"// gLitPicture, litShadowMask, standInVis
 // Inline hard-shadow test (TerminateOnFirstHit). 1.0 lit / 0.0 occluded.
 // NOT forced-opaque: geometry is non-opaque in the BLAS, so alpha-tested casters
 // (foliage, grids, cutout decals) yield CANDIDATES we alpha-test here — otherwise
 // they'd cast a solid silhouette. Opaque candidates confirm on the first hit (one
 // buffer read), so the cost on solid geometry stays negligible.
-// kRayMaskOpaque culls blend/transmissive instances in HW — shadowOccludes
+// kRayMaskShadow culls blend/transmissive instances in HW — shadowOccludes
 // would ignore those candidates anyway (transmission>0 / alphaCutoff<0 never
 // block), so this is a pure traversal saving; water stays opaque-mask and is
-// still ignored by the material test.
+// still ignored by the material test. A flat picture's ray leaves the stand-ins
+// to standInVis (stand_in.glsl).
 // CUTOUT RAY CAP (setCutoutRayCap; pc.flags bits 16-19, 0 = off): a ray through
 // a card tree's crown meets card after card, each a round trip here (material
 // read, UV fetch, texture sample), and in a scene of such trees that is most of
@@ -835,7 +837,7 @@ const float kHairShadowFloor = 0.03;// under this a ray through hair is blocked
 float shadowVis(vec3 origin, vec3 dir, float tMax) {
     rayQueryEXT rq;
     rayQueryInitializeEXT(rq, topAS, gl_RayFlagsTerminateOnFirstHitEXT,
-                          kRayMaskOpaque, origin, 0.0, dir, tMax);
+                          litShadowMask(), origin, 0.0, dir, tMax);
     // Bits 20-27: the distance from the eye, in steps of 4 m, from which the cap
     // holds. Nearer than that a shadow is exact: it is at a few metres that a
     // capped shadow shows the cards' outlines.
@@ -941,7 +943,8 @@ float glassTransmittance(vec3 origin, vec3 dir, float tMax) {
 // the lamps' light in the fog (no shadow ray) and in the froxel media (an
 // opaque-only ray).
 float lampShadowVis(vec3 origin, vec3 dir, float tMax, bool cheapHit) {
-    const float v = shadowVis(origin, dir, tMax);
+    float v = shadowVis(origin, dir, tMax);
+    if (gLitPicture && v > 0.0) v *= standInVis(origin, dir, tMax);
     return (v > 0.0 && !cheapHit) ? v * glassTransmittance(origin, dir, tMax) : v;
 }
 
@@ -958,7 +961,7 @@ float lampShadowVis(vec3 origin, vec3 dir, float tMax, bool cheapHit) {
 float shadowVisOpaque(vec3 origin, vec3 dir, float tMax) {
     rayQueryEXT rq;
     rayQueryInitializeEXT(rq, topAS, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT,
-                          kRayMaskOpaque, origin, 0.0, dir, tMax);
+                          kRayMaskShadow, origin, 0.0, dir, tMax);
     while (rayQueryProceedEXT(rq)) {}
     return (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) ? 1.0 : 0.0;
 }
@@ -1262,10 +1265,10 @@ vec3 emissiveNEE(int EM_SAMPLES, vec3 P, vec3 N, vec3 V, float NdotV, vec3 F0, v
             const float tMax  = dists - es.backoff - 1e-2;
             if (tMax > 1e-3) {
                 rayQueryEXT rq;
-                // kRayMaskOpaque: blend/transmissive surfaces (decals, glass) must
+                // The mask: blend/transmissive surfaces (decals, glass) must
                 // not block emissive light — this loop only filters emitters.
                 rayQueryInitializeEXT(rq, topAS, gl_RayFlagsTerminateOnFirstHitEXT,
-                                      kRayMaskOpaque, shadowOrig, 1e-3, toLs / max(dists, 1e-6), tMax);
+                                      litShadowMask(), shadowOrig, 1e-3, toLs / max(dists, 1e-6), tMax);
                 while (rayQueryProceedEXT(rq)) {
                     if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
                         if (emitterRayStops(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false)))
@@ -1274,6 +1277,7 @@ vec3 emissiveNEE(int EM_SAMPLES, vec3 P, vec3 N, vec3 V, float NdotV, vec3 F0, v
                 }
                 if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
                     continue;
+                if (gLitPicture && standInVis(shadowOrig, toLs / max(dists, 1e-6), tMax) <= 0.0) continue;
             }
         }
         sum += c * es.w;
@@ -1348,14 +1352,14 @@ vec3 emissiveSpecNEE(vec3 P, vec3 N, vec3 V, float NdotV, vec3 F0,
         if (lum > pc.fireflyClamp) c *= pc.fireflyClamp / lum;
         if (doShadows) {
             // Emitter-skipping shadow ray (a light never shadows itself) — same
-            // query as emissiveNEE's (kRayMaskOpaque: decals/glass don't block).
+            // query as emissiveNEE's (decals/glass don't block).
             const vec3  toLs  = es.lp - shadowOrig;
             const float dists = length(toLs);
             const float tMax  = dists - es.backoff - 1e-2;
             if (tMax > 1e-3) {
                 rayQueryEXT rq;
                 rayQueryInitializeEXT(rq, topAS, gl_RayFlagsTerminateOnFirstHitEXT,
-                                      kRayMaskOpaque, shadowOrig, 1e-3, toLs / max(dists, 1e-6), tMax);
+                                      litShadowMask(), shadowOrig, 1e-3, toLs / max(dists, 1e-6), tMax);
                 while (rayQueryProceedEXT(rq)) {
                     if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
                         if (emitterRayStops(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false)))
@@ -1364,6 +1368,7 @@ vec3 emissiveSpecNEE(vec3 P, vec3 N, vec3 V, float NdotV, vec3 F0,
                 }
                 if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
                     continue;
+                if (gLitPicture && standInVis(shadowOrig, toLs / max(dists, 1e-6), tMax) <= 0.0) continue;
             }
         }
         sum += c * (es.w * keep);

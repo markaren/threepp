@@ -62,7 +62,7 @@ layout(set = 0, binding = LIGHTS_UBO_BINDING, scalar) uniform LightsUbo {
     float      fogMarchRtRange;
     uint       hitLampInfo;// lamps at traced hits: hit_lamps.glsl, VulkanGpuLayouts.hpp
     uvec2      rayCountAddr;
-    uvec2      rayCountPad;
+    vec2       standInSize;// stand_in.glsl, VulkanGpuLayouts.hpp
     // The background when it is a colour: rgb, a = 1 (a = 0: read the environment image).
     vec4       bgSolid;
 } lights;

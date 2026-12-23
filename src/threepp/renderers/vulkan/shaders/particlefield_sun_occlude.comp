@@ -71,10 +71,10 @@ layout(push_constant, scalar) uniform Pc {
     uint     capacity;    // 84
 } pc;                     // 88 B
 
-// Opaque + alpha-cutout instances only. KEEP IN SYNC with kRayMaskOpaque in
-// vulkan_shared.h — spelled out rather than included for the same reason
-// particle_height_bake.comp spells it out.
-const uint kMaskOpaque = 0x01u;
+// Opaque + alpha-cutout instances only, as every shadow ray toward a light. KEEP
+// IN SYNC with kRayMaskShadow in vulkan_shared.h — spelled out rather than
+// included for the same reason particle_height_bake.comp spells it out.
+const uint kMaskShadow = 0x11u;
 
 // A few centimetres off the parcel. The sprites this shadows sit in a wake
 // whose own water surface is one of the things the ray has to walk past, and a
@@ -119,7 +119,7 @@ void main() {
         // NO TerminateOnFirstHit: the CLOSEST hit is the one whose identity
         // decides whether to stop or to step past, and a first hit would hand
         // this loop whichever triangle the traversal happened to reach first.
-        rayQueryInitializeEXT(rq, topAS, gl_RayFlagsOpaqueEXT, kMaskOpaque,
+        rayQueryInitializeEXT(rq, topAS, gl_RayFlagsOpaqueEXT, kMaskShadow,
                               o, 0.0, pc.sunDirWorld, kFar);
         while (rayQueryProceedEXT(rq)) {}
         if (rayQueryGetIntersectionTypeEXT(rq, true) ==

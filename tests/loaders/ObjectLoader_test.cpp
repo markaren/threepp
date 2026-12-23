@@ -176,6 +176,8 @@ TEST_CASE("Object JSON round-trip preserves a mixed scene") {
     auto box = Mesh::create(BoxGeometry::create(2, 3, 4, 2, 1, 3), boxMaterial);
     box->name = "box";
     box->castShadow = true;
+    box->setRayShadowDistance(80.f);
+    box->setRayShadowStandIn(true);
     box->position.set(-1, 0.5f, 2);
     group->add(box);
 
@@ -315,6 +317,9 @@ TEST_CASE("Object JSON round-trip preserves a mixed scene") {
         auto* parsedBox = findByUuid<Mesh>(*parsed, boxUuid);
         REQUIRE(parsedBox != nullptr);
         CHECK(parsedBox->castShadow);
+        CHECK(parsedBox->rayShadowDistance() == 80.f);
+        CHECK(parsedBox->rayShadowStandIn());
+        CHECK(parsedBox->rayShadowFrom() == 0.f);
         CHECK_THAT(parsedBox->position.x, WithinAbs(-1.f, 1e-5));
         CHECK_THAT(parsedBox->position.y, WithinAbs(0.5f, 1e-5));
         CHECK_THAT(parsedBox->position.z, WithinAbs(2.f, 1e-5));

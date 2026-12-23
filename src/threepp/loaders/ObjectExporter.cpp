@@ -467,6 +467,7 @@ namespace {
         if (object.resident) out["threeppResident"] = true;
         if (object.rayShadowDistance() != 0) out["threeppRayShadowDistance"] = object.rayShadowDistance();
         if (object.rayShadowFrom() != 0) out["threeppRayShadowFrom"] = object.rayShadowFrom();
+        if (object.rayShadowStandIn()) out["threeppRayShadowStandIn"] = true;
         if (object.rayCastShadow()) out["threeppRayCastShadow"] = *object.rayCastShadow();
     }
 

@@ -1096,6 +1096,7 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
         // glass does not yet).
         gSunFixedPattern = gTraceAlongView && !cheapHits;
         gShadingHit      = true;
+        gLitPicture      = hm.alphaCutoff < 0.0;
         radiance += tput * hitAlpha * shadeDiffuseDirect(hitP, hitN, hitV, hAlbedo, hRough, hMetal,
                                               hEmissive * hEmScale,
                                               doShadows, hitDiffInd,
@@ -1107,6 +1108,7 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
         gHitClusterCell  = kNoClusterCell;
         gSunFixedPattern = false;
         gShadingHit      = false;
+        gLitPicture      = false;
 
         // Pass-through hit composited — carry the remainder on along the same
         // ray (or, through a solid, the bent one). No specular continuation

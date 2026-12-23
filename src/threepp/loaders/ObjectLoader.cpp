@@ -675,6 +675,7 @@ namespace {
         object.resident = value(j, "threeppResident", object.resident);
         object.setRayShadowDistance(value(j, "threeppRayShadowDistance", object.rayShadowDistance()));
         object.setRayShadowFrom(value(j, "threeppRayShadowFrom", object.rayShadowFrom()));
+        object.setRayShadowStandIn(value(j, "threeppRayShadowStandIn", object.rayShadowStandIn()));
         if (j.contains("threeppRayCastShadow")) object.setRayCastShadow(value(j, "threeppRayCastShadow", true));
     }
 
@@ -891,6 +892,7 @@ namespace {
         imported->resident = placeholder.resident;
         imported->setRayShadowDistance(placeholder.rayShadowDistance());
         imported->setRayShadowFrom(placeholder.rayShadowFrom());
+        imported->setRayShadowStandIn(placeholder.rayShadowStandIn());
         imported->setRayCastShadow(placeholder.rayCastShadow());
         applyLayers(*imported, placeholder.layers.mask());
         imported->userData = placeholder.userData;

@@ -8272,6 +8272,14 @@ class Line(Object3D):
     def ray_shadow_from(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
+    def ray_shadow_stand_in(self) -> bool:
+        """
+        For the last level of detail that is a model, where a flat picture (a transparent material, which casts no shadow) is drawn in its place farther off. True: an instance that its LOD fade (Mesh.set_fade, InstancedMesh.set_fades) takes out goes on casting its Vulkan ray-traced shadow, so the light on the ground stays as it was where the levels change hands. The picture is not darkened by the model it stands for, and no reflection shows the model. Fade 0 is out; fade 0 with the complement set has yet to come in and casts nothing. Read off the mesh, else its nearest ancestor that sets one. False by default.
+        """
+    @ray_shadow_stand_in.setter
+    def ray_shadow_stand_in(self, arg1: bool) -> None:
+        ...
+    @property
     def render_order(self) -> int:
         ...
     @render_order.setter
@@ -9127,6 +9135,14 @@ class Mesh(Object3D):
         """
     @ray_shadow_from.setter
     def ray_shadow_from(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def ray_shadow_stand_in(self) -> bool:
+        """
+        For the last level of detail that is a model, where a flat picture (a transparent material, which casts no shadow) is drawn in its place farther off. True: an instance that its LOD fade (Mesh.set_fade, InstancedMesh.set_fades) takes out goes on casting its Vulkan ray-traced shadow, so the light on the ground stays as it was where the levels change hands. The picture is not darkened by the model it stands for, and no reflection shows the model. Fade 0 is out; fade 0 with the complement set has yet to come in and casts nothing. Read off the mesh, else its nearest ancestor that sets one. False by default.
+        """
+    @ray_shadow_stand_in.setter
+    def ray_shadow_stand_in(self, arg1: bool) -> None:
         ...
     @property
     def render_order(self) -> int:
@@ -10561,6 +10577,14 @@ class Object3D:
         """
     @ray_shadow_from.setter
     def ray_shadow_from(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def ray_shadow_stand_in(self) -> bool:
+        """
+        For the last level of detail that is a model, where a flat picture (a transparent material, which casts no shadow) is drawn in its place farther off. True: an instance that its LOD fade (Mesh.set_fade, InstancedMesh.set_fades) takes out goes on casting its Vulkan ray-traced shadow, so the light on the ground stays as it was where the levels change hands. The picture is not darkened by the model it stands for, and no reflection shows the model. Fade 0 is out; fade 0 with the complement set has yet to come in and casts nothing. Read off the mesh, else its nearest ancestor that sets one. False by default.
+        """
+    @ray_shadow_stand_in.setter
+    def ray_shadow_stand_in(self, arg1: bool) -> None:
         ...
     @property
     def render_order(self) -> int:
@@ -13573,6 +13597,14 @@ class Points(Object3D):
         """
     @ray_shadow_from.setter
     def ray_shadow_from(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def ray_shadow_stand_in(self) -> bool:
+        """
+        For the last level of detail that is a model, where a flat picture (a transparent material, which casts no shadow) is drawn in its place farther off. True: an instance that its LOD fade (Mesh.set_fade, InstancedMesh.set_fades) takes out goes on casting its Vulkan ray-traced shadow, so the light on the ground stays as it was where the levels change hands. The picture is not darkened by the model it stands for, and no reflection shows the model. Fade 0 is out; fade 0 with the complement set has yet to come in and casts nothing. Read off the mesh, else its nearest ancestor that sets one. False by default.
+        """
+    @ray_shadow_stand_in.setter
+    def ray_shadow_stand_in(self, arg1: bool) -> None:
         ...
     @property
     def render_order(self) -> int:

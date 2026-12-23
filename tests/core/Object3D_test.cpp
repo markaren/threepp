@@ -853,6 +853,26 @@ TEST_CASE("copy and move carry the resident hint") {
     CHECK(moved.resident);
 }
 
+TEST_CASE("copy and move carry the ray shadow settings") {
+
+    auto source = Object3D::create();
+    CHECK_FALSE(source->rayShadowStandIn());
+    const auto epoch = Object3D::rayShadowEpoch();
+    source->setRayShadowDistance(40.f);
+    source->setRayShadowFrom(30.f);
+    source->setRayShadowStandIn(true);
+    source->setRayCastShadow(false);
+    CHECK(Object3D::rayShadowEpoch() == epoch + 4);
+
+    const auto carries = [](const Object3D& o) {
+        return o.rayShadowDistance() == 40.f && o.rayShadowFrom() == 30.f && o.rayShadowStandIn() && o.rayCastShadow() == false;
+    };
+    CHECK(carries(*source->clone()));
+
+    Object3D moved(std::move(*source));
+    CHECK(carries(moved));
+}
+
 TEST_CASE("setRotationFromQuaternion updates the rotation and keeps the two in step") {
 
     Object3D o;

@@ -101,6 +101,7 @@ namespace threepp::vulkan::impl {
         size_t   rayShadowEntryCount_   = 0;
         float    rayShadowCamPos_[3]    = {0.f, 0.f, 0.f};// the camera the states were derived for
         float    rayShadowStep_         = 0.f;            // 5 % of the smallest distance; 0: none set
+        float    standInSize_[2]        = {0.f, 0.f};     // GpuLightsUbo::standInSize
         bool     rayShadowClassified_   = false;
 
         // buildShadowDrawData's scratch: the view's own

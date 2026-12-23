@@ -570,6 +570,12 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         const vec3  uN   = rl.halfU / uLen;
         const vec3  vN   = rl.halfV / vLen;
         const float area = 4.0 * uLen * vLen;
+        // A flat picture in the shade of a stand-in, by one ray to the light's middle.
+        if (gLitPicture && doShadows) {
+            const vec3  toM = rl.position - shadowOrig;
+            const float mid = max(length(toM), 1e-4);
+            if (standInVis(shadowOrig, toM / mid, mid - 1e-2) <= 0.0) continue;
+        }
 
         // DIFFUSE — exact polygon form factor (smooth, physically exact; no hotspots),
         // gated by a SOFT shadow: average visibility over a jittered 4×4 grid of points

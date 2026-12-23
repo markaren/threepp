@@ -76,6 +76,14 @@ namespace threepp {
         std::vector<std::pair<uint32_t, uint32_t>> clears;// rows an edit left behind (first, count)
         bool bitsStale = swayBits_.size() != (size_t(n) + 31u) / 32u;
         bool padsChanged = false;
+        const auto setPad = [&](EntrySpan& sp, float pad) {
+            if (sp.swayPad == pad) return;
+            sp.swayPad     = pad;
+            sp.aabbValid   = false;
+            sp.cullPartial = false;
+            padsChanged    = true;
+            if (sp.rayCastBits & vulkan::impl::kRayStandIn) rayShadowClassified_ = false;// for standInSize_
+        };
         for (auto& [id, s] : swaySpans_) s.seen = false;
         for (auto& sp : entrySpans_) {
             if (!sp.inst || sp.isFree || sp.count == 0u) continue;
@@ -96,11 +104,8 @@ namespace threepp {
                 s.meshWorld != sp.meshWorld || !sameSway(s.params, params) || s.padStrength != padStrength) {
                 if (s.count > 0u) clears.emplace_back(s.first, s.count);
                 writes.push_back({&sp, &s, params, padStrength});
-            } else if (sp.swayPad != s.pad) {// the span was made anew over the same entries
-                sp.swayPad   = s.pad;
-                sp.aabbValid = false;
-                sp.cullPartial = false;
-                padsChanged  = true;
+            } else {
+                setPad(sp, s.pad);// the span may have been made anew over the same entries
             }
         }
         for (auto it = swaySpans_.begin(); it != swaySpans_.end();) {
@@ -161,12 +166,7 @@ namespace threepp {
             const float pad = vulkan::sway::maxShear(p, w.padStrength) * height * stretch * 1.25f;
             s = SwaySpan{sp.first, sp.count, sp.instMatVersion, sp.meshWorld, p, w.padStrength, pad, true};
             if (sp.first < end) markRows(sp.first, end - sp.first);
-            if (sp.swayPad != pad) {
-                sp.swayPad     = pad;
-                sp.aabbValid   = false;
-                sp.cullPartial = false;
-                padsChanged    = true;
-            }
+            setPad(sp, pad);
         }
         // Wider bounds: the culls and the draw records answer anew.
         if (padsChanged) ++drawInputsVersion_;

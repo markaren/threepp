@@ -109,6 +109,46 @@ def test_path_trace_own_extent(vk_renderer):
     assert 0.46 < float(frame.hdr[H, W].mean()) < 0.62
 
 
+def test_a_flat_picture_is_traced_past_the_model_it_stands_for(vk_renderer):
+    """A model that its fade has taken out goes on casting (Object3D.ray_shadow_stand_in), on the flat pictures round it
+    and not on the one drawn in its place, which lies inside it."""
+    skip_without_ray_tracing(vk_renderer)
+    from threepp import capture
+
+    scene = tp.Scene()
+    scene.background = 0x000000
+    sun = tp.DirectionalLight(0xffffff, 3.0)
+    sun.position.set(-4.0, 4.0, 0.0)
+    scene.add(sun)
+    mat = tp.MeshStandardMaterial()
+    mat.map = tp.data_texture(np.full((4, 4, 4), 255, np.uint8), srgb=True)
+    mat.transparent = True
+    mat.side = tp.Side.Double
+    picture = tp.Mesh(tp.PlaneGeometry(1.5, 4.0), mat)
+    picture.rotation.y = -np.pi / 2
+    scene.add(picture)
+    cam = tp.PerspectiveCamera(40, W / H, 0.1, 200)
+    cam.position.set(-9.0, 1.0, 3.0)
+    cam.look_at(0.0, 0.0, 0.0)
+
+    def on_picture():
+        frame = capture.path_trace(scene, cam, samples=32, samples_per_frame=8, backend=vk_renderer)
+        return float(frame.hdr[H // 2 - 2:H // 2 + 3, W // 2 - 2:W // 2 + 3].mean())
+
+    def add_hidden_model(x, y):
+        box = tp.Mesh(tp.BoxGeometry(1.5, 4.0, 1.5), tp.MeshStandardMaterial())
+        box.position.set(x, y, 0.0)
+        box.set_fade(0.0)
+        box.ray_shadow_stand_in = True
+        scene.add(box)
+
+    alone = on_picture()
+    add_hidden_model(0.0, 0.0)
+    assert alone > 0.1 and on_picture() == pytest.approx(alone, rel=0.02)
+    add_hidden_model(-5.0, 5.0)                          # on the way to the sun
+    assert on_picture() < 0.1 * alone
+
+
 def test_thin_haze_glows_alike_in_the_frame_a_mirror_and_the_trace(vk_renderer):
     """The sun's glow in the air before the sky, where the haze is thin enough to
     carry light for tens of kilometres: the sky the frame draws, that sky in a

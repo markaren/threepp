@@ -61,10 +61,11 @@
 // transmissive instances (text decals, alpha quads, glass — anything whose
 // MaterialDesc has alphaCutoff < 0 or transmission > 0, except water) carry
 // kRayMaskAlpha INSTEAD. Pure-visibility occlusion queries (env/sky gather,
-// GI bounces, emissive-NEE shadow tests) trace with cullMask = kRayMaskOpaque
-// so a decal's transparent quad never blocks IBL/GI/emissive light — the HW
-// skips those instances entirely, no per-candidate alpha test needed. Every
-// radiance/primary trace keeps cullMask 0xFF and sees every group.
+// GI bounces) trace with cullMask = kRayMaskOpaque and the shadow rays toward
+// the lights, the emissive ones too, with kRayMaskShadow, so a decal's
+// transparent quad never blocks light — the HW skips those instances entirely,
+// no per-candidate alpha test needed. Every radiance/primary trace uses
+// kRayMaskAll and sees every group that is drawn.
 //
 // kRayMaskNoShadow is the same idea for OPAQUE geometry that must not occlude:
 // a first-person viewmodel (MeshEntry::camAttached — anything parented under
@@ -78,13 +79,25 @@
 // picture the splat rasterizer already draws there. No radiance trace includes
 // it — that is what kRayMaskAll is for, the "everything the camera may see"
 // mask that the primary/reflection/refraction traces use where they used to
-// pass 0xFF. The LIDAR pass keeps cullMask 0xFF and is therefore the only
+// pass 0xFF. The LIDAR pass's cull mask holds it (0xEF) and is therefore the only
 // consumer that sees the group. Instances carry mask 0 (hit by nothing) until
 // VulkanRenderer::setSensorOnlySurfaces(true) opts the scene in.
+// kRayMaskStandIn is an opaque caster that is not drawn: a level of detail that
+// has faded out and goes on casting for what is drawn in its place, a flat
+// picture that casts nothing (Object3D::rayShadowStandIn). The shadow rays toward
+// the lights see it (kRayMaskShadow), and nothing else does: a mirror and a
+// lidar have the picture alone. It has the bit from where it begins to fade
+// out, beside kRayMaskOpaque for as long as it is the side the rays see.
+// kRayMaskPlain stands beside kRayMaskOpaque on every other opaque instance: all
+// that casts but the stand-ins, which is what the shadow ray of a flat picture
+// takes, for it lies inside its own model (stand_in.glsl).
 #define kRayMaskOpaque     0x01u
 #define kRayMaskAlpha      0x02u
 #define kRayMaskNoShadow   0x04u
 #define kRayMaskSensorOnly 0x08u
+#define kRayMaskStandIn    0x10u
+#define kRayMaskPlain      0x20u
+#define kRayMaskShadow     0x11u// what stops a light's shadow ray: opaque | stand-in
 #define kRayMaskAll        0x07u
 
 // Per-instance flag word — packed host-side (VulkanCoreIndirect.cpp) into
