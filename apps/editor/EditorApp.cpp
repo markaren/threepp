@@ -1738,6 +1738,8 @@ void EditorApp::saveSceneAs(const std::filesystem::path& path) {
 
     // A preview moves the document's own nodes.
     stopAnimationPreview();
+    // A fence that is being dragged may be behind its config.
+    syncGuarding(true);
 
     // The look goes into the file with the geometry. Written as a difference
     // from the editor's startup state, so a document nobody adjusted the
@@ -1767,6 +1769,7 @@ void EditorApp::exportSceneJson(const std::filesystem::path& path) {
 
     // What Save would write, render block included.
     stopAnimationPreview();
+    syncGuarding(true);
     RenderConfig::store(*renderer_, document_.scene(), renderDefaults_);
 
     std::string error;
@@ -3022,6 +3025,8 @@ void EditorApp::deleteSelected() {
     // taking the node out from under it while the world is stepping is a
     // use-after-free rather than a lost edit.
     if (rejectWhilePlaying("Delete")) return;
+    // Undo brings it back as it is now.
+    syncGuarding(true);
 
     std::vector<std::unique_ptr<Command>> parts;
     for (auto* object : selectedRoots()) {
@@ -3042,6 +3047,7 @@ void EditorApp::duplicateSelected() {
 
     if (rejectWhilePlaying("Duplicate")) return;
     stopAnimationPreview();
+    syncGuarding(true);
 
     const auto label = forSelection("Duplicate");
     const auto* target = gizmoTarget();
@@ -3191,6 +3197,7 @@ void EditorApp::beginSavePrefab(Object3D& object) {
 void EditorApp::savePrefab(Object3D& object, const std::filesystem::path& path) {
 
     stopAnimationPreview();
+    syncGuarding(true);
 
     std::string error;
     if (!document_.exportSubtree(object, path, &error)) {
@@ -4485,6 +4492,7 @@ void EditorApp::startPlay() {
 
     // The play copy must be made of the authored pose, not the preview's.
     stopAnimationPreview();
+    syncGuarding(true);
     // An audition talking over the scene's own sounds helps nobody.
     stopAudition();
 

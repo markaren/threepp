@@ -1,5 +1,5 @@
 // Pallets, pallet racking, the factory hall, ladders, safety fences and guard rails (extras/industrial),
-// exposed to Python.
+// and garden and farm fences (extras/terrain/Fence.hpp), exposed to Python.
 //
 //   params = tp.PalletRackParams()
 //   params.bays = 4
@@ -17,7 +17,14 @@
 //   fence = tp.SafetyFence(cell)
 //   scene.add(fence)
 //   world.add_collider_boxes(fence, fence.colliders())   # with PhysX
+//
+//   plot = tp.FenceParams.plot(tp.FenceStyle.Picket, 12, 9)
+//   plot.gates = [tp.FenceGate(side=0, at=6)]
+//   fence = tp.Fence(plot)
+//   scene.add(fence)
+//   fence.swing(0, 1)                  # opens the gate
 #include "bindings.hpp"
+#include "list_copies.hpp"
 
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/extras/industrial/FactoryHall.hpp"
@@ -26,9 +33,13 @@
 #include "threepp/extras/industrial/Pallet.hpp"
 #include "threepp/extras/industrial/PalletRack.hpp"
 #include "threepp/extras/industrial/SafetyFence.hpp"
+#include "threepp/extras/terrain/Fence.hpp"
 #include "threepp/materials/Material.hpp"
 
 #include <pybind11/stl.h>
+
+#include <utility>
+#include <vector>
 
 namespace threepp_py {
 
@@ -154,7 +165,7 @@ namespace threepp_py {
                 .def_readwrite("roof_pitch", &HallParams::roofPitch, "Rise per metre.")
                 .def_readwrite("standard", &HallParams::standard,
                                "The openings of FactoryHall.standard_openings(), which gate_width to windows steer, or `openings` instead.")
-                .def_readwrite("openings", &HallParams::openings, "Assign a list: what is read is a copy, and appending to it changes nothing.")
+                .def_property("openings", copyOf(&HallParams::openings), assignTo(&HallParams::openings), "Assign a list: what is read is a copy, and appending to it changes nothing.")
                 .def_readwrite("gate_width", &HallParams::gateWidth, "Of the gate in the middle of each gable, 0 for none.")
                 .def_readwrite("gate_height", &HallParams::gateHeight)
                 .def_readwrite("gate_open", &HallParams::gateOpen, "0 shut, 1 all the way up.")
@@ -296,7 +307,7 @@ namespace threepp_py {
                 .def_readwrite("height", &FenceParams::height)
                 .def_readwrite("panel_width", &FenceParams::panelWidth, "From post to post at most; a side is divided evenly.")
                 .def_readwrite("infill", &FenceParams::infill)
-                .def_readwrite("openings", &FenceParams::openings, "A copy: assign a list to change it.")
+                .def_property("openings", copyOf(&FenceParams::openings), assignTo(&FenceParams::openings), "A copy: assign a list to change it.")
                 .def_readwrite("post_color", &FenceParams::postColor)
                 .def_readwrite("panel_color", &FenceParams::panelColor, "Of the frames and the mesh.")
                 .def_readwrite("sheet_color", &FenceParams::sheetColor, "Of SafetyFenceInfill.Sheet.");
@@ -345,7 +356,7 @@ namespace threepp_py {
                 .def_readwrite("height", &RailParams::height, "Of a handrail's middle, or a barrier's posts.")
                 .def_readwrite("spacing", &RailParams::spacing, "From post to post at most.")
                 .def_readwrite("toe_board", &RailParams::toeBoard, "Of a handrail.")
-                .def_readwrite("openings", &RailParams::openings, "A copy: assign a list to change it.")
+                .def_property("openings", copyOf(&RailParams::openings), assignTo(&RailParams::openings), "A copy: assign a list to change it.")
                 .def_readwrite("color", &RailParams::color)
                 .def_readwrite("painted", &RailParams::painted, "Or zinc.");
 
@@ -359,6 +370,70 @@ namespace threepp_py {
                 .def("colliders", [](const GuardRail& r) { return r.colliders(); },
                      "ColliderBoxes for all of it, gates as far open as they are. PhysxWorld.add_collider_boxes makes a body of them.");
         rail.attr("LADDER_OPENING") = GuardRail::ladderOpening;
+
+        using YardFence = terrain::Fence;
+        using YardGate = terrain::Fence::Gate;
+        using YardParams = terrain::Fence::Params;
+
+        py::enum_<YardFence::Style>(m, "FenceStyle")
+                .value("Picket", YardFence::Style::Picket, "Upright pales on two rails, between square posts.")
+                .value("Board", YardFence::Style::Board, "Close boards under a coping, too high to look over.")
+                .value("Ranch", YardFence::Style::Ranch, "Wide boards along the posts, as round a paddock.")
+                .value("Roundpole", YardFence::Style::Roundpole, "The Norwegian skigard: split poles laid aslant between pairs of stakes, tied with withies.")
+                .value("Iron", YardFence::Style::Iron, "Square bars through flat rails.")
+                .value("ChainLink", YardFence::Style::ChainLink, "Netting on steel tubes.");
+
+        py::enum_<YardFence::Top>(m, "FenceTop", "How the pales of FenceStyle.Picket and the bars of FenceStyle.Iron end.")
+                .value("Pointed", YardFence::Top::Pointed, "Pales in a point, bars in a spear head.")
+                .value("Round", YardFence::Top::Round, "Pales in a half circle, bars in a ball.")
+                .value("Flat", YardFence::Top::Flat);
+
+        py::class_<YardGate>(m, "FenceGate", "A gate in one side of a Fence, made like the fence beside it. It opens towards the back.")
+                .def(py::init([](int side, float at, float width, bool twoLeaves, float open, bool flipped) { return YardGate{side, at, width, twoLeaves, open, flipped}; }),
+                     py::arg("side") = 0, py::arg("at") = 1.f, py::arg("width") = 1.f, py::arg("two_leaves") = false, py::arg("open") = 0.f, py::arg("flipped") = false)
+                .def_readwrite("side", &YardGate::side, "From corner `side` of the path to the next one.")
+                .def_readwrite("at", &YardGate::at, "Its middle, from that corner.")
+                .def_readwrite("width", &YardGate::width, "Clear, between the posts.")
+                .def_readwrite("two_leaves", &YardGate::twoLeaves)
+                .def_readwrite("open", &YardGate::open, "0 shut, 1 as far as it goes: 100 degrees, or less if another side or a gate beside it is in the way.")
+                .def_readwrite("flipped", &YardGate::flipped, "A single leaf hung on the side of the later corner.")
+                .def("__eq__", [](const YardGate& a, const YardGate& b) { return a == b; }, py::is_operator())
+                .def("__repr__", [onOff](const YardGate& g) {
+                    return "FenceGate(side=" + std::to_string(g.side) + ", at=" + std::to_string(g.at) + ", width=" + std::to_string(g.width) +
+                           ", two_leaves=" + onOff(g.twoLeaves) + ", open=" + std::to_string(g.open) + ", flipped=" + onOff(g.flipped) + ")";
+                });
+
+        py::class_<YardParams>(m, "FenceParams", "Lengths in metres.")
+                .def(py::init<>())
+                .def_static("of", &YardParams::of, py::arg("style"), "The usual height, spacing, finish and colour of a style.")
+                .def_static("plot", &YardParams::plot, py::arg("style"), py::arg("length"), py::arg("width"),
+                            "The same in a closed line round a plot of this size about the origin, its front outside. Side 0 is the one at +z, from -x, "
+                            "and the others follow counterclockwise as seen from above.")
+                .def_readwrite("style", &YardParams::style, "This alone; FenceParams.of sets what goes with it too.")
+                .def_property("path", [toPairs](const YardParams& p) { return toPairs(p.path); },
+                              [fromPairs](YardParams& p, const std::vector<std::pair<float, float>>& path) { p.path = fromPairs(path); },
+                              "The corners as (x, z) pairs. The front, which faces the road, is to the right of the way along them. A copy: assign a list to change it.")
+                .def_readwrite("closed", &YardParams::closed, "The last corner joined to the first.")
+                .def_readwrite("height", &YardParams::height, "To the top of the pales, boards, rails or net.")
+                .def_readwrite("post_spacing", &YardParams::postSpacing, "At most; a side is divided evenly.")
+                .def_readwrite("top", &YardParams::top)
+                .def_property("gates", copyOf(&YardParams::gates), assignTo(&YardParams::gates), "A copy: assign a list to change it.")
+                .def_readwrite("painted", &YardParams::painted, "Or bare wood, or zinc.")
+                .def_readwrite("color", &YardParams::color, "Of the paint, or of the bare wood or zinc.")
+                .def_readwrite("weathering", &YardParams::weathering, "0 new, 1 old.")
+                .def_readwrite("seed", &YardParams::seed, "Of what differs from board to board.");
+
+        py::class_<YardFence, Group, std::shared_ptr<YardFence>>(
+                m, "Fence", "A fence for a garden, a farm or a boundary, with gates to match, along a line on the ground y = 0. SafetyFence is the one for round machines.")
+                .def(py::init([](const YardParams& params) { return YardFence::create(params); }), py::arg("params") = YardParams{})
+                .def_property_readonly("params", [](const YardFence& f) { return f.params(); }, "A copy, with `gates` for its gates.")
+                .def_property_readonly("gates", [](const YardFence& f) { return f.params().gates; },
+                                       "The gates as built: each moved to where it fits, without those there is no room for.")
+                .def_property_readonly("posts", [toPairs](const YardFence& f) { return toPairs(f.posts()); }, "Where they stand, as (x, z) pairs.")
+                .def("swing", &YardFence::swing, py::arg("gate"), py::arg("open"),
+                     "Swings `gates[gate]` without building the fence again: 0 shut, 1 all the way. A body made of its colliders does not follow.")
+                .def("colliders", [](const YardFence& f) { return f.colliders(); },
+                     "ColliderBoxes for all of it, gates as far open as they are. PhysxWorld.add_collider_boxes makes a body of them.");
     }
 
 }// namespace threepp_py

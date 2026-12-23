@@ -1,9 +1,11 @@
-// Keeps the generated meshes of each authored safety fence and guard rail in step with its config, and
-// puts a handle on every corner of the selected one.
+// Keeps the generated meshes of each authored fence and guard rail in step with its config, and puts a
+// handle on every corner of the selected one.
 //
 // The config is what an edit, undo or redo changes; the meshes follow it here, one sync later. One seen
 // for the first time that has its meshes keeps them: the document, the factory or the original of a
-// duplicate made them from the config it also carries.
+// duplicate made them from the config it also carries. While something is held that is dragged, a fence
+// that takes long to build follows with pauses in between. It catches up once that is let go, and before
+// it is saved, copied, deleted or played.
 //
 // Dragging a corner moves it on the floor, y = 0 of the fence. It is one undo step.
 
@@ -22,6 +24,7 @@
 #include <imgui.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 using namespace threepp;
@@ -38,6 +41,7 @@ namespace {
 
         if (const auto fence = SafetyFenceConfig::read(object)) f(*fence);
         else if (const auto rail = GuardRailConfig::read(object)) f(*rail);
+        else if (const auto garden = FenceConfig::read(object)) f(*garden);
         else return false;
         return true;
     }
@@ -58,7 +62,7 @@ namespace {
 
 }// namespace
 
-void EditorApp::syncGuarding() {
+void EditorApp::syncGuarding(bool now) {
 
     placeGuardHandles();
     // The play copy's fences keep the meshes they were copied with.
@@ -67,7 +71,7 @@ void EditorApp::syncGuarding() {
     static thread_local std::vector<Object3D*> owners;
     owners.clear();
     document_.scene().traverse([this](Object3D& object) {
-        if (!document_.isEditorOnly(object) && (SafetyFenceConfig::is(object) || GuardRailConfig::is(object))) owners.push_back(&object);
+        if (!document_.isEditorOnly(object) && (SafetyFenceConfig::is(object) || GuardRailConfig::is(object) || FenceConfig::is(object))) owners.push_back(&object);
     });
     std::erase_if(guarding_, [](const GuardingRecord& r) { return std::ranges::find(owners, r.owner) == owners.end(); });
 
@@ -86,10 +90,16 @@ void EditorApp::syncGuarding() {
             // What only concerns collisions makes no new one.
             using Config = std::decay_t<decltype(config)>;
             const auto built = Config::decode(record->encoded).value_or(Config{});
+            if (!whole || built.params() != config.params()) {
+                using Clock = std::chrono::steady_clock;
+                const auto from = Clock::now();
+                if (!now && whole && (ImGui::IsAnyItemActive() || guardDrag_.active) && from < record->next) return;
+                config.syncDerived(*owner);
+                dropDetachedSelection();
+                const auto done = Clock::now();
+                record->next = done + 2 * (done - from);
+            }
             record->encoded = encoded;
-            if (whole && built.params() == config.params()) return;
-            config.syncDerived(*owner);
-            dropDetachedSelection();
         });
     }
 }
@@ -202,7 +212,7 @@ void EditorApp::applyGuardCornerDrag(const Vector3& rayOrigin, const Vector3& ra
             to.set(std::round(to.x * 4.f) * 0.25f, std::round(to.y * 4.f) * 0.25f);
         } else {
             // In line with the corners beside it when it nearly is, and to the centimetre.
-            const auto& where = Vector3(to.x, 0.f, to.y).applyMatrix4(*owner->matrixWorld);
+            const Vector3 where = Vector3(to.x, 0.f, to.y).applyMatrix4(*owner->matrixWorld);
             const float close = std::min(kHandle * viewportWorldPerPixel(where), 0.3f);
             const std::size_t n = before.path.size();
             to.set(std::round(to.x * 100.f) * 0.01f, std::round(to.y * 100.f) * 0.01f);

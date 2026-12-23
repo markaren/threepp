@@ -617,7 +617,7 @@ namespace threepp::editor {
                     // And LadderPlaySession a ladder's.
                     if (LadderConfig::ladderOf(object)) return;
                     // And GuardingPlaySession a fence's and a rail's.
-                    if (SafetyFenceConfig::ownerOf(object) || GuardRailConfig::ownerOf(object)) return;
+                    if (SafetyFenceConfig::ownerOf(object) || GuardRailConfig::ownerOf(object) || FenceConfig::ownerOf(object)) return;
                     // A node inside an articulated robot's subtree is already a
                     // simulated link; a second rigid body over it would double the
                     // dynamics at that spot.

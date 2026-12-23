@@ -136,13 +136,19 @@ std::vector<Vector3> build::rounded(const std::vector<Vector3>& points, float be
     return out;
 }
 
-std::vector<Vector2> build::tidied(const std::vector<Vector2>& path, bool closed) {
+std::vector<Vector2> build::tidied(const std::vector<Vector2>& path, bool closed, std::vector<int>* became) {
 
     std::vector<Vector2> out;
+    std::vector<int> now;
     for (const auto& p : path) {
         if (out.empty() || p.distanceTo(out.back()) >= 0.05f) out.push_back(p);
+        now.push_back(static_cast<int>(out.size()) - 1);
     }
     while (closed && out.size() > 1 && out.front().distanceTo(out.back()) < 0.05f) out.pop_back();
+    for (auto& i : now) {
+        if (i >= static_cast<int>(out.size())) i = 0;
+    }
+    if (became) *became = std::move(now);
     return out;
 }
 

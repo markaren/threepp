@@ -15,6 +15,7 @@
 // CharacterController::steer() and foresee(), for a body that a physics engine moves, are not bound, nor is
 // HumanoidAnimator::Motion::ride: the controller's motion() has it for whoever sits in a car.
 #include "bindings.hpp"
+#include "list_copies.hpp"
 
 #include "threepp/extras/character/CharacterController.hpp"
 #include "threepp/extras/character/HumanoidAnimator.hpp"
@@ -206,9 +207,9 @@ namespace threepp_py {
                 .def_readwrite("velocity", &Motion::velocity)
                 .def_readwrite("grounded", &Motion::grounded)
                 .def_readwrite("crouch", &Motion::crouch, "0 upright, 1 a deep crouch.")
-                .def_readwrite("ahead", &Motion::ahead,
+                .def_property("ahead", copyOf(&Motion::ahead), assignTo(&Motion::ahead),
                                "Where the body will be over the next second, soonest first: without it the velocity is taken to last. "
-                               "Assign the whole list.");
+                               "A copy: assign a list to change it.");
 
         py::class_<HumanoidAnimator::Foot>(animator, "Foot")
                 .def_readonly("position", &HumanoidAnimator::Foot::position, "On the sole, under the ankle.")

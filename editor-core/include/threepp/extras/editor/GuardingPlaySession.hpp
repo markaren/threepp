@@ -1,4 +1,4 @@
-// Bodies for the authored safety fences and guard rails, in the physics session's world.
+// Bodies for the authored safety fences, guard rails and garden fences, in the physics session's world.
 //
 // Each is one static actor of the boxes that its generator gives, with its doors and gates as far open as
 // they are authored. The world owns it. Contacts and scene queries against it name the fence or the rail
@@ -31,7 +31,7 @@ namespace threepp::editor {
         // Whose world they go into. Borrowed.
         void setPhysics(PhysicsPlaySession* physics) { physics_ = physics; }
 
-        // Of the last start(): those given a body.
+        // Of the last start(): those given a body, a safety fence as well as a garden's.
         [[nodiscard]] std::size_t fenceCount() const { return fences_; }
         [[nodiscard]] std::size_t railCount() const { return rails_; }
 
@@ -42,7 +42,7 @@ namespace threepp::editor {
             std::vector<Object3D*> objects;
             scene.traverse([&](Object3D& object) { objects.push_back(&object); });
             for (auto* object : objects) {
-                fences_ += give<SafetyFenceConfig>(*object);
+                fences_ += give<SafetyFenceConfig>(*object) + give<FenceConfig>(*object);
                 rails_ += give<GuardRailConfig>(*object);
             }
         }

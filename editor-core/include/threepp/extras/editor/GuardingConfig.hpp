@@ -1,13 +1,13 @@
-// Safety fences and guard rails, each stored on the object itself.
+// Safety fences, guard rails, and fences for gardens and farms, each stored on the object itself.
 //
-// A fence is a Group carrying userData["safetyFence"], a rail one carrying userData["guardRail"]: the
-// parameters of industrial::SafetyFence or industrial::GuardRail and how it collides, in the flat key=value
-// format of the other configs. Under it is one generated Group, tagged userData["safetyFenceDerived"] or
-// userData["guardRailDerived"], with its meshes. They are document content, so a saved scene shows them
-// without the editor. syncDerived() replaces them whole when the config changes, and an edit made to them
-// by hand does not outlive that.
+// Each is a Group carrying an entry in its userData: "safetyFence" with the parameters of
+// industrial::SafetyFence, "guardRail" with those of industrial::GuardRail, or "fence" with those of
+// terrain::Fence, and how it collides, in the flat key=value format of the other configs. Under it is one
+// generated Group, tagged with the same key and "Derived" after it, with its meshes. They are document
+// content, so a saved scene shows them without the editor. syncDerived() replaces them whole when the
+// config changes, and an edit made to them by hand does not outlive that.
 //
-// GuardingPlaySession gives both their bodies at Play. A PhysicsConfig on one of them or on its generated
+// GuardingPlaySession gives them their bodies at Play. A PhysicsConfig on one of them or on its generated
 // meshes is not used.
 //
 // The entry is what makes a Group a fence or a rail: write() always writes it.
@@ -17,10 +17,13 @@
 
 #include "threepp/extras/industrial/GuardRail.hpp"
 #include "threepp/extras/industrial/SafetyFence.hpp"
+#include "threepp/extras/terrain/Fence.hpp"
 
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace threepp {
@@ -31,14 +34,22 @@ namespace threepp {
 
 namespace threepp::editor {
 
-    // What the two have in common. Its fields are those of `Generator`::Params, with their defaults, and
-    // the two of the collisions.
+    // The openings of a generator's Params, which terrain::Fence calls gates.
+    template<class Params>
+    [[nodiscard]] auto& openingsOf(Params& p) {
+
+        if constexpr (requires { p.gates; }) return p.gates;
+        else return p.openings;
+    }
+
+    // What they have in common. Its fields are those of `Generator`::Params, with their defaults, and the
+    // two of the collisions.
     template<class Config, class Generator>
     struct GuardingConfig: Generator::Params {
 
         using Made = Generator;
         using Params = typename Made::Params;
-        using Opening = typename Made::Opening;
+        using Opening = typename std::remove_reference_t<decltype(openingsOf(std::declval<Params&>()))>::value_type;
 
         bool colliders = true;// at Play
         float friction = 0.5f;
@@ -60,6 +71,11 @@ namespace threepp::editor {
 
         // Makes the generated group under `owner` what this describes. The group's node stays the same.
         void syncDerived(Object3D& owner) const;
+
+        // The openings there is room for.
+        [[nodiscard]] std::vector<Opening> built() const;
+        // The least width of one.
+        [[nodiscard]] static float narrowest(const Opening&) { return 0.3f; }
 
         // ------------------------------------------------ the line it stands on. The openings keep their
         // places as well as they can.
@@ -116,8 +132,33 @@ namespace threepp::editor {
         bool operator==(const GuardRailConfig&) const = default;
     };
 
+    // For a garden, a farm or along a boundary.
+    struct FenceConfig: GuardingConfig<FenceConfig, terrain::Fence> {
+
+        static constexpr const char* userDataKey = "fence";
+        static constexpr const char* derivedKey = "fenceDerived";
+
+        [[nodiscard]] std::string encode() const;
+        [[nodiscard]] static std::optional<FenceConfig> decode(const std::string& text);
+
+        // Within the inspector's limits, and without the sides that would make it longer than `longest`. The
+        // same config gives the same fence.
+        [[nodiscard]] Params params() const;
+        static constexpr float longest = 1000.f;
+
+        [[nodiscard]] static float narrowest(const Opening& gate) { return gate.twoLeaves ? 1.2f : 0.6f; }
+
+        // Another style in its usual height, spacing, finish and colour, on the same line.
+        void restyle(terrain::Fence::Style to);
+        // Painted, or bare wood or zinc, in the usual colour of that.
+        void refinish(bool paint);
+
+        bool operator==(const FenceConfig&) const = default;
+    };
+
     extern template struct GuardingConfig<SafetyFenceConfig, industrial::SafetyFence>;
     extern template struct GuardingConfig<GuardRailConfig, industrial::GuardRail>;
+    extern template struct GuardingConfig<FenceConfig, terrain::Fence>;
 
 }// namespace threepp::editor
 

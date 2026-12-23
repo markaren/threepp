@@ -23,6 +23,7 @@
 // Weather (rain, snow, embers, dust) is Ownership.Renderer: a closed-form
 // device emitter, reproducible, seekable, and free on the bus.
 #include "bindings.hpp"
+#include "list_copies.hpp"
 
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/materials/Material.hpp"
@@ -308,7 +309,7 @@ namespace threepp_py {
                 .def_readwrite("detail", &SP::Shore::detail, "m: past this it is drawn by fewer, larger parcels.")
                 .def_readwrite("max_per_frame", &SP::Shore::maxPerFrame);
         spray.def_readwrite("enabled", &SP::enabled)
-                .def_readwrite("sources", &SP::sources, "This frame's lines (a copy: assign the list, or set_sources).")
+                .def_property("sources", copyOf(&SP::sources), assignTo(&SP::sources), "This frame's lines (a copy: assign the list, or set_sources).")
                 .def("clear_sources", [](SP& s) { s.sources.clear(); })
                 .def("add_source", [](SP& s, const SP::Source& src) { s.sources.push_back(src); }, py::arg("source"))
                 .def("set_sources",

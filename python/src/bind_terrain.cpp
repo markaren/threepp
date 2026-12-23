@@ -1,4 +1,5 @@
 #include "bindings.hpp"
+#include "list_copies.hpp"
 
 #include "threepp/constants.hpp"
 #include "threepp/core/BufferGeometry.hpp"
@@ -793,7 +794,7 @@ namespace threepp_py {
                 .def_readwrite("height", &MBO::height, "Typical height of a range (m).")
                 .def_readwrite("crest_height", &MBO::crestHeight, "The thin ridged layer along the crests (m).")
                 .def_readwrite("feature_scale", &MBO::featureScale, "Metres per base-noise period.")
-                .def_readwrite("massifs", &MBO::massifs,
+                .def_property("massifs", copyOf(&MBO::massifs), assignTo(&MBO::massifs),
                                "List of Massif (a copy: assign a new list to change it).")
                 .def_readwrite("sink", &MBO::sink,
                                "Inside inner_radius the ranges sit this far (m) under the ground, out of sight.")
