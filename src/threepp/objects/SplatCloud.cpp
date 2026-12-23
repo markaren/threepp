@@ -505,6 +505,9 @@ SplatCloud::SplatCloud(std::shared_ptr<const SplatData> data)
     splatMaterial()->depthTest = true;
     splatMaterial()->depthWrite = false;
     splatMaterial()->side = Side::Double;
+    // Every quad lies in the screen and faces the same way, so of the two passes
+    // for the back and the front faces one runs the vertex shader for nothing.
+    splatMaterial()->forceSinglePass = true;
 
     // The state-carrying uniforms get their defaults HERE, before any setter
     // can run — never in the lazy build below, which would overwrite whatever
