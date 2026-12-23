@@ -132,7 +132,7 @@ def make_cover(scene):
         # the height of the tufts they take over from and much their cover, in fewer blades that are far wider:
         # a blade thinner than a pixel is lost
         patch = blade_patch(GRASS, tufts=18, blades=6, height=(0.1, 0.19), width=(0.05, 0.085), spread=0.08, seed=k)
-        cover.add(patch, far_mat, at, tint[m], fade_in=NEAR, fade_out=FAR, shadows=False, sway=sway, name=f"far{k}")
+        cover.add(patch, far_mat, at, tint[m], fade_in=NEAR, fade_out=FAR, sway=sway, name=f"far{k}")
     cover.build(scene)
     return cover
 

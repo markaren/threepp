@@ -25,7 +25,7 @@ def make(viewpoints=1, colours=False, **bands):
     mat = tp.MeshStandardMaterial()
     cover.add(geo, mat, M, c, fade_out=bands.get("near", (10.0, 14.0)), name="near")
     cover.add(geo, mat, M, c, fade_in=bands.get("near", (10.0, 14.0)), fade_out=bands.get("far", (30.0, 40.0)),
-              shadows=False, name="far")
+              name="far")
     cover.build(tp.Scene())
     return cover, M
 
@@ -192,5 +192,61 @@ def test_only_a_population_without_shadows_is_kept_from_the_rays():
     cover.add(blade_patch((0.1, 0.17, 0.04), tufts=18, blades=6), tp.MeshStandardMaterial(), M, shadows=False)
     cover.build(tp.Scene())
     casting, silent = cover.meshes
-    assert casting.cast_shadow and casting.ray_cast_shadow is None
+    assert casting.cast_shadow and casting.ray_cast_shadow is None and not casting.ray_shadow_stand_in
     assert not silent.cast_shadow and silent.ray_cast_shadow is False
+
+
+def gone_out(population):
+    """The plants whose row a stand-in casts for: not drawn, and on the side that goes out. No row without a plant is one."""
+    mesh = population.mesh
+    out = [int(i) for r, i in enumerate(population.row_item) if mesh.get_fade_at(r) == 0.0 and not mesh.get_fade_complement_at(r)]
+    assert out and min(out) >= 0
+    return out
+
+
+def test_a_level_before_a_flat_picture_keeps_its_rows_out_to_where_it_casts():
+    M = field(side=160.0, step=2.0)
+    cover = GroundCover()
+    cover.add(tp.BoxGeometry(), tp.MeshStandardMaterial(), M, fade_in=(10.0, 14.0), fade_out=(30.0, 40.0),
+              shadows_to=60.0, name="model")
+    cover.build(tp.Scene())
+    model = cover.populations[0]
+    assert model.pooled
+    for eye in ((3.0, 1.0, -2.0), (28.0, 1.0, 21.0), (-22.0, 1.0, 44.0)):       # the rows change hands on the way
+        cover.update(eye)
+        d = np.linalg.norm(M[:, :3, 3] - np.asarray(eye), axis=1)
+        held = np.zeros(len(M), bool)
+        held[model.row_item[model.row_item >= 0]] = True
+        assert held[d < 60.0].all() and cover.stats["dropped"] == 0
+        shown = drawn(model)
+        assert all(9.9 < d[i] < 40.1 for i in shown) and set(np.nonzero((d > 14.0) & (d < 30.0))[0]) <= set(shown)
+        out = gone_out(model)
+        assert (d[out] > 39.8).all() and (d[out] <= 60.0).all() and set(np.nonzero((d > 40.2) & (d < 60.0))[0]) <= set(out)
+    # A plant that has gone out casts, one that has yet to come in must not, nor one farther off than shadows_to: they are
+    # told apart by the side they are on.
+    assert model.mesh.ray_shadow_stand_in and model.mesh.ray_cast_shadow is None
+    yet_to_come = {int(i): model.mesh.get_fade_complement_at(r) for r, i in enumerate(model.row_item) if i >= 0 and i not in shown}
+    assert yet_to_come and all(side == (d[i] < 14.0 or d[i] > 60.0) for i, side in yet_to_come.items())
+
+
+def test_a_plant_near_one_viewpoint_is_not_taken_for_one_gone_out_by_the_other():
+    M = field(side=160.0, step=2.0)
+    cover = GroundCover(viewpoints=2)
+    cover.add(tp.BoxGeometry(), tp.MeshStandardMaterial(), M, fade_in=(10.0, 14.0), fade_out=(30.0, 40.0), shadows_to=60.0)
+    cover.build(tp.Scene())
+    model = cover.populations[0]
+    eyes = np.array([(3.0, 1.0, -2.0), (52.0, 1.0, 10.0)])      # the plants round each are 30 to 60 m from the other
+    cover.update(*map(tuple, eyes))
+    assert not model.pooled
+    d = np.linalg.norm(M[:, None, :3, 3] - eyes, axis=2).min(axis=1)
+    out = gone_out(model)
+    assert (d[out] > 39.8).all()                                # a step of the fade is 0.3 m wide here
+    assert set(out) >= set(np.nonzero((d > 40.2) & (d < 60.0))[0]) and (d[out] <= 60.0).all()
+
+
+@pytest.mark.parametrize("bands", [dict(shadows_to=50.0), dict(fade_out=(30.0, 40.0), shadows_to=35.0),
+                                   dict(fade_out=(30.0, 40.0), shadows_to=40.0),
+                                   dict(fade_out=(30.0, 40.0), shadows_to=50.0, shadows=False)])
+def test_casting_on_is_for_a_level_that_casts_and_goes_out(bands):
+    with pytest.raises(ValueError):
+        GroundCover().add(tp.BoxGeometry(), tp.MeshStandardMaterial(), field(side=4.0), **bands)

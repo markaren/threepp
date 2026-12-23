@@ -7,8 +7,7 @@ cross-faded over a band at each end. Levels of detail are populations whose band
 
     cover = GroundCover()
     cover.add(tuft, mat, near_m, near_c, fade_out=(12, 19))
-    cover.add(blade_patch(mean_colour), blade_mat, far_m, far_c, fade_in=(12, 19), fade_out=(70, 95),
-              shadows=False)
+    cover.add(blade_patch(mean_colour), blade_mat, far_m, far_c, fade_in=(12, 19), fade_out=(70, 95))
     cover.build(scene)
     while running:
         cover.update(camera)                    # every frame
@@ -24,6 +23,14 @@ the plant's place, so the levels move together and a reused row takes its new pl
 
 The cross-fade is the renderer's LOD dither: blended over frames on Vulkan, a fixed screen-door on GL. Exactly one
 of the two levels in a band casts a shadow (and, on Vulkan, is seen by rays).
+
+All the levels of a plant must cast. Blades shade each other and the ground, from the sun and from the sky, so a
+field turns lighter where a level that casts none begins, and that edge moves with the viewpoint: the light on the
+ground seems to shift. A flat picture of a tree (a ``transparent`` material) cannot cast; on Vulkan, let the level
+before it go on casting in its place::
+
+    cover.add(tree, bark, m, fade_out=(110, 140), shadows_to=300)   # not drawn from 140 m on, but it still casts
+    cover.add(card, picture, m, fade_in=(110, 140))
 """
 from __future__ import annotations
 
@@ -122,7 +129,7 @@ def _colour_bins(colours: np.ndarray, k: int):
 
 
 class _Population:
-    def __init__(self, geometry, material, matrices, colours, fade_in, fade_out, shadows, sway, name):
+    def __init__(self, geometry, material, matrices, colours, fade_in, fade_out, shadows, shadows_to, sway, name):
         self.geometry, self.material = geometry, material
         self.M = np.ascontiguousarray(matrices, np.float32)
         if self.M.ndim != 3 or self.M.shape[1:] != (4, 4) or not len(self.M):
@@ -135,9 +142,11 @@ class _Population:
                 raise ValueError(f"a fade band is (from, to) with 0 <= from < to, not {band}")
         if fade_in is not None and fade_out is not None and fade_in[1] > fade_out[0]:
             raise ValueError("a population must be fully in before it starts to fade out")
+        if shadows_to is not None and (not shadows or fade_out is None or shadows_to <= fade_out[1]):
+            raise ValueError("shadows_to is for a population that casts and fades out, and reaches past its fade_out")
         self.fade_in, self.fade_out = fade_in, fade_out
-        self.shadows, self.sway, self.name = shadows, sway, name
-        self.reach = math.inf if fade_out is None else float(fade_out[1])
+        self.shadows, self.shadows_to, self.sway, self.name = shadows, shadows_to, sway, name
+        self.reach = math.inf if fade_out is None else float(shadows_to or fade_out[1])
         # A row that holds no plant waits here, faded out: in the middle of the plants, at the lowest of their feet. It
         # must not wait far off, because what is fitted round the scene (the probe grid) and the ray structure's boxes
         # reach to every row, drawn or not.
@@ -179,7 +188,7 @@ class _Population:
         self.pooled = cap < n
         self.capacity = cap
         self.row_item = np.arange(n) if not self.pooled else np.full(cap, -1, np.int64)
-        self.shown = np.full(cap, 255, np.uint8)            # each row's fade as last given
+        self.shown = np.full(cap, 64, np.uint8)             # each row's fade as last given, in steps; 64 more: complement
         self.cells = None
         self.rows_to_send = None
         mesh = self.mesh = tp.InstancedMesh(self.geometry, self.material, cap)
@@ -205,10 +214,11 @@ class _Population:
         mesh.cast_shadow = self.shadows
         if not self.shadows:
             mesh.ray_cast_shadow = False
+        if self.shadows_to is not None:
+            mesh.ray_shadow_stand_in = True
         if self.sway is not None:
             mesh.sway = self.sway
-        mesh.set_fades(np.zeros(cap, np.float32))
-        self.shown[:] = 0
+        mesh.set_fades(np.zeros(cap, np.float32), 0, True)
         parent.add(mesh)
 
     def _bounds(self):
@@ -305,10 +315,10 @@ class _Fades:
         for p, a, b in zip(populations, self.first[:-1], self.first[1:]):
             p.row_pos, p.row_item, p.shown = self.pos[a:b], self.item[a:b], self.shown[a:b]
         # fade_out (c, e): 32 (e - d) / (e - c); fade_in (a, b): 32 less 32 (b - d) / (b - a). Without one the line is
-        # held where it changes nothing.
+        # held where it changes nothing. Last, how far off a plant that is gone out still casts.
         out = [(1e9, 1.0) if p.fade_out is None else (p.fade_out[1], _STEPS / (p.fade_out[1] - p.fade_out[0])) for p in populations]
         into = [(-1e9, 1.0) if p.fade_in is None else (p.fade_in[1], _STEPS / (p.fade_in[1] - p.fade_in[0])) for p in populations]
-        self.lines = np.array([o + i for o, i in zip(out, into)], np.float32)
+        self.lines = np.array([o + i + (p.shadows_to or 1e9,) for p, o, i in zip(populations, out, into)], np.float32)
         pooled = [i for i, p in enumerate(populations) if p.pooled]
         self.pooled = np.array(pooled, np.int64)
         self.cell = np.array([populations[i].cell for i in pooled])
@@ -353,19 +363,23 @@ class GroundCover:
         self._ready = None
 
     def add(self, geometry, material, matrices, colours=None, *, fade_in=None, fade_out=None, shadows=True,
-            sway=None, name="ground_cover") -> None:
+            shadows_to=None, sway=None, name="ground_cover") -> None:
         """One mesh at many places.
 
         matrices (n, 4, 4) row-major, the translation the plant's foot (see ``placements``); colours (n, 3) or
         None. fade_in, fade_out: (from, to) in metres from the nearest viewpoint over which the population
         appears and disappears; None: drawn from the viewpoint itself, or for ever. A level takes over from
         another when its fade_in equals the other's fade_out. shadows False: it casts none (it still takes
-        them), which is what a far level wants. sway: a tp.InstanceSway, moved by ``scene.wind``.
+        them), for what casts none at any distance; every level of a plant that casts must (see the module's
+        notes). shadows_to: metres out to which it casts though it is no longer drawn, for the last level before
+        a flat picture; past fade_out by a shadow's length at least. For Vulkan's ray-traced shadows: leave it
+        out with GLRenderer, where those rows cast nothing and still cost their vertices.
+        sway: a tp.InstanceSway, moved by ``scene.wind``.
         """
         if self._built:
             raise RuntimeError("add() before build()")
         self.populations.append(_Population(geometry, material, matrices, colours, fade_in, fade_out, shadows,
-                                            sway, name))
+                                            shadows_to, sway, name))
 
     def build(self, parent) -> None:
         """Make the meshes and add them to ``parent`` (the scene). Nothing is drawn until ``update``."""

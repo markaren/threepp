@@ -378,7 +378,7 @@ namespace threepp_py {
                  py::array_t<std::uint8_t, py::array::c_style> shown, const py::array_t<std::int64_t, py::array::c_style>& first,
                  const py::array_t<float, py::array::c_style>& lines, const py::array_t<float, py::array::c_style>& points, int steps) {
                   const auto rows = item.size(), populations = lines.ndim() == 2 ? lines.shape(0) : 0;
-                  if (pos.size() != 3 * rows || shown.size() != rows || first.size() != populations + 1 || lines.size() != 4 * populations ||
+                  if (pos.size() != 3 * rows || shown.size() != rows || first.size() != populations + 1 || lines.size() != 5 * populations ||
                       points.size() % 3 != 0 || first.at(0) != 0 || first.at(populations) != rows) throw py::value_error("the arrays do not match");
                   const float *p = pos.data(), *l = lines.data(), *eyes = points.data();
                   const std::int64_t *held = item.data(), *from = first.data();
@@ -388,9 +388,9 @@ namespace threepp_py {
                   {
                       py::gil_scoped_release release;
                       const auto full = static_cast<float>(steps);
-                      for (py::ssize_t k = 0; k < populations; ++k, l += 4) {
+                      for (py::ssize_t k = 0; k < populations; ++k, l += 5) {
                           for (std::int64_t i = from[k]; i < from[k + 1]; ++i) {
-                              std::uint8_t now = 0;
+                              std::uint8_t now = 64;// the side that comes in, nothing of it yet: no plant, or one nearer than the level
                               if (held[i] >= 0) {
                                   float d = std::numeric_limits<float>::max();
                                   for (py::ssize_t e = 0; e < viewpoints; ++e) {
@@ -398,10 +398,12 @@ namespace threepp_py {
                                       d = std::min(d, x * x + y * y + z * z);
                                   }
                                   d = std::sqrt(d);
-                                  // What the level before still draws here, rounded as it rounds it: the two make one picture.
-                                  const auto before = static_cast<int>(std::nearbyint(std::clamp((l[2] - d) * l[3], 0.f, full)));
-                                  const int own = before > 0 ? steps - before : static_cast<int>(std::nearbyint(std::clamp((l[0] - d) * l[1], 0.f, full)));
-                                  if (own > 0) now = static_cast<std::uint8_t>(own + (before > 0 && before < steps ? 64 : 0));
+                                  if (d <= l[4]) {// farther off it is not there at all
+                                      // What the level before still draws here, rounded as it rounds it: the two make one picture.
+                                      const auto before = static_cast<int>(std::nearbyint(std::clamp((l[2] - d) * l[3], 0.f, full)));
+                                      const int own = before > 0 ? steps - before : static_cast<int>(std::nearbyint(std::clamp((l[0] - d) * l[1], 0.f, full)));
+                                      now = static_cast<std::uint8_t>(own + (before > 0 ? 64 : 0));
+                                  }
                               }
                               if (now != code[i]) {
                                   code[i] = now;
