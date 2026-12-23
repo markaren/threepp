@@ -88,8 +88,7 @@ namespace {
     // The renderer is returned alive: destroying one mid-process waits on the
     // driver for seconds (vkDestroyDevice), while at exit both are left to the
     // OS. Each phase saves the pipeline cache itself, so the exit has nothing
-    // left to write: were the first renderer to save there, its copy of the
-    // cache, without the second one's pipelines, would replace the file.
+    // left to write.
     vktest::HeadlessVulkan warm(const char* mode) {
         const auto t0 = SteadyClock::now();
         auto vk = vktest::openHeadlessVulkan("VulkanPipelineWarmup", kW, kH);

@@ -38,6 +38,14 @@ namespace threepp::vulkan {
         uint32_t present  = UINT32_MAX;
     };
 
+    // A pipeline-cache file on disk: its size and its time of writing, zero
+    // without one.
+    struct CacheFileStamp {
+        uint64_t bytes = 0;
+        int64_t time = 0;
+        bool operator==(const CacheFileStamp&) const = default;
+    };
+
     class VulkanContext {
 
     public:
@@ -88,6 +96,8 @@ namespace threepp::vulkan {
         // the second file AHEAD of what that holds (the first source wins an
         // entry both have). So the programs the blob serves keep it, the others
         // get theirs from the second file, and neither overwrites the other.
+        // Programs that run at the same time share the two files. A save reads
+        // what others have added since, and writes it with its own.
         VkPipelineCache secondCache() const { return secondCache_; }
         VkPipelineCache compiledCache() const { return compiledCache_; }
         // The keyed blob file the cache loads from and saves to (empty when
@@ -106,7 +116,7 @@ namespace threepp::vulkan {
         void savePipelineCacheIfChanged();
         // The same save, now and unthrottled (still a no-op when the size has
         // not moved): for a caller that has just compiled a batch on purpose.
-        void savePipelineCacheNow() { savePipelineCache(); }
+        void savePipelineCacheNow() { savePipelineCache(/*wait*/ true); }
 
         // The start-up's pipelines, compiled side by side (PipelineJobs.hpp):
         // the renderer begins before its first pass and finishes after its last.
@@ -335,6 +345,10 @@ namespace threepp::vulkan {
         size_t savedPipelineCacheBytes_ = 0;
         size_t savedCompiledCacheBytes_ = 0;
         size_t emptyCacheBytes_ = 0;// compiledCache_ with nothing in it
+        // The two files as they were when this program held all that was in
+        // them. A save reads a file that has changed since.
+        CacheFileStamp heldBlobFile_, heldSecondFile_;
+        size_t pipelineCacheCapBytes_ = 0;// the size cap at the start
         uint32_t pipelineCacheTick_ = 0;
         bool leaveDeviceAtExit_ = false;
 
@@ -347,7 +361,9 @@ namespace threepp::vulkan {
         // Load the on-disk pipeline cache (validated against this device) at
         // startup; persist it back to disk at shutdown.
         void createPipelineCache();
-        void savePipelineCache();
+        // `wait`: for another program that has the files. Without it nothing is
+        // written while one has.
+        void savePipelineCache(bool wait);
         void createSwapchain();
         void createSwapchainImageViews();
         void destroySwapchainResources();

@@ -418,6 +418,7 @@ set(privateHeaders
 
         "threepp/utils/Base64.hpp"
         "threepp/utils/RegexUtil.hpp"
+        "threepp/utils/FileLock.hpp"
         "threepp/utils/TriangleIntersect.hpp"
         "threepp/utils/NumberText.hpp"
         "threepp/utils/ZipCrc.hpp"
