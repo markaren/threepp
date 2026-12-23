@@ -32,7 +32,7 @@ points the vessel's +X along world (cos a, 0, -sin a).
 
 ORDER IN A FRAME
 ----------------
-ocean.sample_height reads the last rendered field, so a boat steps AFTER a render::
+ocean.sample_height reads a rendered field (two frames back), so a boat steps AFTER a render::
 
     hull = StripHull("otter", ocean)
     hull.seat(x, z, heading)

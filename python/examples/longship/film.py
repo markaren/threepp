@@ -141,7 +141,6 @@ def main():
     os.makedirs(a.out, exist_ok=True)
     canvas = tp.Canvas("longship", width=W, height=H, vsync=False, headless=True)
     r = tp.VulkanRenderer(canvas)
-    r.set_flush_frames(1)
     w = World(r)
     cam = tp.PerspectiveCamera(40, W / H, 0.05, 60000)
     dt = 1 / 60

@@ -19,7 +19,7 @@ W, H = 320, 240
 @pytest.fixture(scope="module")
 def renderer():
     canvas = tp.Canvas("vgeo-test", width=W, height=H, headless=True, vsync=False)
-    r = tp.VulkanRenderer(canvas, flush_frames=1)
+    r = tp.VulkanRenderer(canvas)
     r.render_scale = 1.0
     r.dlss = False
     r.dlss_ray_reconstruction = False
@@ -261,7 +261,7 @@ def test_every_cull_mode_draws_the_standard_image(renderer):
 def test_a_cull_mode_gets_a_list_of_the_size_it_needs():
     """One small double-sided mesh beside millions of front-sided triangles: its list does not take their size."""
     canvas = tp.Canvas("vgeo-lists", width=W, height=H, headless=True, vsync=False)
-    r = tp.VulkanRenderer(canvas, flush_frames=1)
+    r = tp.VulkanRenderer(canvas)
     r.render_scale = 1.0
     r.dlss = False
     r.dlss_ray_reconstruction = False

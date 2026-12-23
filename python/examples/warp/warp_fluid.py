@@ -174,8 +174,7 @@ VULKAN = "--vulkan" in sys.argv
 # automatic fallback when the export or the CUDA import does not come up.
 INTEROP = "--no-interop" not in sys.argv
 # --frames N times the real interactive frame model (canvas.animate_once).
-# --bench is headless, where a Vulkan render() call runs several full GPU
-# frames, so its render figure is not what a window costs.
+# --bench times a headless render() call, which is one frame of its own.
 FRAMES = cli_arg("--frames", 0, int)
 # --video S renders S seconds at 60 fps to warp_fluid.mp4 (or PNG frames if
 # ffmpeg is absent). Offline: every sim frame is rendered, so the temporal
@@ -1888,7 +1887,9 @@ def arm_vulkan_interop():
         print("  note: this threepp build predates the CUDA->Vulkan vertex "
               "interop -- using the host route")
         return False
-    h = renderer.enable_vertex_interop(water, vk_on_frame)
+    # The surface is re-triangulated every step: a vertex slot is another point of
+    # the water each frame, so it has no per-vertex motion.
+    h = renderer.enable_vertex_interop(water, vk_on_frame, stable_correspondence=False)
     if h is None:
         print("  note: vulkan vertex interop did not arm -- falling back to the "
               "host route (the renderer prints the reason on stderr)")
@@ -2063,13 +2064,13 @@ BACKEND = "vulkan" if VULKAN else "opengl"
 renderer.render(scene, camera)
 
 if VULKAN and not POINTS:
+    renderer.set_stable_correspondence(water, False)   # the host route's own switch
     if INTEROP:
         arm_vulkan_interop()
     print(f"vulkan surface route: {vk_route}")
 
 if FRAMES:
-    # Real interactive cadence: the canvas owns submit/present, so renderer
-    # .render() records exactly one frame instead of driving flush_frames.
+    # Real interactive cadence: the canvas owns submit/present.
     WARMUP = 30
     acc = [0.0, 0.0, 0.0]
     state = {"n": 0}

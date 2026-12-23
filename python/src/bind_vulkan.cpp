@@ -199,13 +199,15 @@ namespace {
 
     // Python-facing facade over VulkanRenderer that hides the deferred
     // frame-model: submit+present is deferred to the canvas frame-end callback,
-    // so frames are driven through animateOnce() (not render() directly) and
-    // repeated `flush_frames` times to make the MAILBOX swapchain readback
-    // deterministic. See the headless-frame-model design note.
+    // so outside the canvas loop a frame is driven through animateOnce() (not
+    // render() directly). One call draws one frame, in and out of the loop: a
+    // caller that steps a scene gets one picture, one set of motion vectors and
+    // one tick of the clock per step, and one that wants a still to settle
+    // (TAA, denoiser, probe GI) renders it as many times as it wants.
     class PyVulkanRenderer {
     public:
-        explicit PyVulkanRenderer(Canvas& canvas, int flush_frames)
-            : canvas_(canvas), renderer_(canvas), flush_(flush_frames < 1 ? 1 : flush_frames) {
+        explicit PyVulkanRenderer(Canvas& canvas)
+            : canvas_(canvas), renderer_(canvas) {
             // An OrthographicCamera handed to render / save_frame / render_aov is
             // a 3D view here (a top-down map, a BEV label, an orthophoto), so it
             // takes the deferred path like a perspective camera. The C++ default
@@ -222,11 +224,10 @@ namespace {
         void render(Object3D& scene, Camera& camera) {
             // Works in both usage models:
             //  - inside canvas.animate(...): the canvas loop already owns
-            //    submit/present, so just record this frame (recording it via
-            //    drive_frames would nest animateOnce and run 3 full frames per
-            //    displayed frame — the cause of a sluggish interactive window);
+            //    submit/present, so just record this frame (draw_frame would nest
+            //    animateOnce and run whole frames inside the displayed one);
             //  - standalone/headless: there is no outer loop, so we drive the
-            //    deferred frame-model ourselves (animateOnce x flush).
+            //    deferred frame-model ourselves.
             if (canvas_.isInsideAnimateLoop()) {
                 // GIL released for the GPU frame. Python callbacks reachable
                 // from inside (window-resize etc.) arrive through pybind11's
@@ -241,7 +242,7 @@ namespace {
                                              "render() calls inside canvas.animate or canvas.animate_once. For text, a "
                                              "TextOverlay in the scene needs no second render()");
                 }
-                drive_frames(scene, camera);// releases the GIL itself
+                draw_frame(scene, camera);// releases the GIL itself
             }
         }
         bool auto_clear() const { return renderer_.autoClear; }
@@ -471,23 +472,23 @@ namespace {
         }
 
         py::array_t<float> read_depth(Object3D& scene, Camera& camera) {
-            drive_frames(scene, camera);
+            draw_frame(scene, camera);
             return depth_last(camera);
         }
         py::array_t<float> read_normals_float(Object3D& scene, Camera& camera) {
-            drive_frames(scene, camera);
+            draw_frame(scene, camera);
             return normals_last();
         }
         py::array_t<uint32_t> read_instance_ids(Object3D& scene, Camera& camera) {
-            drive_frames(scene, camera);
+            draw_frame(scene, camera);
             return ids_last();
         }
         py::array_t<uint32_t> read_class_ids(Object3D& scene, Camera& camera) {
-            drive_frames(scene, camera);
+            draw_frame(scene, camera);
             return class_last();
         }
         py::array_t<float> read_motion(Object3D& scene, Camera& camera) {
-            drive_frames(scene, camera);
+            draw_frame(scene, camera);
             return motion_last();
         }
 
@@ -606,7 +607,7 @@ namespace {
         // (H,W,3) u8. The efficient multi-AOV entry point for dataset generation.
         py::dict read_aovs_typed(Object3D& scene, Camera& camera,
                                  const std::vector<std::string>& aovs) {
-            drive_frames(scene, camera);
+            draw_frame(scene, camera);
 
             // Map the requested names onto the attachments they need —
             // instance_ids and class_ids decode the SAME Ids read — and fetch
@@ -681,7 +682,7 @@ namespace {
         py::array_t<uint8_t> render_aov(Object3D& scene, Camera& camera, const std::string& aov) {
             const int code = aov_code(aov);
             renderer_.setHybridDebugView(code);
-            drive_frames(scene, camera);
+            draw_frame(scene, camera);
             auto arr = to_numpy(read_rgb_released());
             renderer_.setHybridDebugView(0);// leave the renderer in shaded mode
             return arr;
@@ -711,7 +712,6 @@ namespace {
         bool shadow_map_enabled() const { return shadowMapEnabled_; }
         void set_shadow_map_enabled(bool v) { shadowMapEnabled_ = v; }
 
-        void set_flush_frames(int n) { flush_ = n < 1 ? 1 : n; }
         void set_size(int w, int h) { renderer_.setSize({w, h}); }
 
         std::pair<int, int> size() const {
@@ -738,19 +738,17 @@ namespace {
         }
 
     private:
-        void drive_frames(Object3D& scene, Camera& camera) {
-            // Full GPU frames — see the GIL policy on the leaf helpers below.
+        void draw_frame(Object3D& scene, Camera& camera) {
+            // A full GPU frame — see the GIL policy on the leaf helpers below.
             py::gil_scoped_release release;
-            for (int i = 0; i < flush_; ++i) {
-                canvas_.animateOnce([&] { renderer_.render(scene, camera); });
-            }
+            canvas_.animateOnce([&] { renderer_.render(scene, camera); });
         }
 
         // ── GIL policy ──────────────────────────────────────────────────
         // Every def that stalls on the GPU (render, device-idle readbacks)
         // releases the GIL for the stall, so torch inference, dataset writers
         // and ROS spinners on other Python threads keep running. The release
-        // lives ONLY in these leaf helpers (and drive_frames/render above):
+        // lives ONLY in these leaf helpers (and draw_frame/render above):
         // pybind11's gil_scoped_release must not nest, so callers hold the
         // GIL and never wrap them again. numpy arrays are always built with
         // the GIL held.
@@ -819,7 +817,6 @@ namespace {
 
         Canvas& canvas_;
         VulkanRenderer renderer_;
-        int flush_;
         bool shadowMapEnabled_ = true;// no-op parity flag (Vulkan shadows are always on)
     };
 
@@ -873,7 +870,7 @@ namespace threepp_py {
         };
 
         py::class_<PyVulkanRenderer>(m, "VulkanRenderer")
-                .def(py::init([](Canvas& c, int flush) {
+                .def(py::init([](Canvas& c) {
                          if (!vulkan_loader_present()) {
                              throw std::runtime_error(
                                      "Vulkan loader (vulkan-1.dll) not found — this machine has no "
@@ -881,12 +878,16 @@ namespace threepp_py {
                                      "everywhere; VulkanRenderer needs a Vulkan-capable GPU driver. "
                                      "Check threepp.vulkan_available() before constructing.");
                          }
-                         return std::make_unique<PyVulkanRenderer>(c, flush);
+                         return std::make_unique<PyVulkanRenderer>(c);
                      }),
-                     py::arg("canvas"), py::arg("flush_frames") = 3, py::keep_alive<1, 2>(),
+                     py::arg("canvas"), py::keep_alive<1, 2>(),
                      "Deferred (RasterFirst) Vulkan renderer. Pass a headless Canvas "
                      "created with vsync=False.")
-                .def("render", &PyVulkanRenderer::render, py::arg("scene"), py::arg("camera"))
+                .def("render", &PyVulkanRenderer::render, py::arg("scene"), py::arg("camera"),
+                     "Draw one frame. Inside canvas.animate it is the frame the loop shows; outside "
+                     "one, the call draws a whole frame of its own. A still whose temporal passes "
+                     "(TAA and upscaling, denoiser, probe GI) should settle takes several calls: "
+                     "threepp.capture.render(..., frames=N) is that loop.")
                 .def_property("auto_clear", &PyVulkanRenderer::auto_clear, &PyVulkanRenderer::set_auto_clear,
                               "False: the next render() draws over the picture already in the frame, as a 2D overlay "
                               "through an OrthographicCamera does. That needs an open frame: both render() calls go "
@@ -1106,10 +1107,10 @@ namespace threepp_py {
                      py::arg("scene"), py::arg("camera"),
                      "Screen-space motion vectors as (H, W, 2) float32, in pixels "
                      "(previous - current surface position; +x rightward, y down-positive). "
-                     "RENDERS the scene first (flush_frames frames) and returns the motion of "
-                     "that render, so anything that moved before the call and not during it "
-                     "reads 0. To measure the frame a step loop just rendered, call "
-                     "last_motion() after its render().")
+                     "RENDERS the scene first, one frame, and returns the motion of that frame: "
+                     "what moved since the frame before it. To measure the frame a step loop "
+                     "just rendered, call last_motion() after its render(); a read_motion() "
+                     "there draws the unmoved scene again and reads 0.")
                 .def("last_motion", &PyVulkanRenderer::motion_last,
                      "The motion vectors of the last rendered frame, as read_motion returns "
                      "them, without rendering again: (H, W, 2) float32 in pixels.")
@@ -1248,8 +1249,7 @@ namespace threepp_py {
                      py::arg("width") = 0, py::arg("height") = 0, py::arg("dome_port") = 0.f,
                      "Start (or restart) a progressive path trace of the primary view over the scene "
                      "the frame renders: every frame drawn while the session is active adds "
-                     "samples_per_frame camera paths per pixel (this render() draws flush_frames "
-                     "frames per call, 3 by default), read back with path_trace_read(). "
+                     "samples_per_frame camera paths per pixel, read back with path_trace_read(). "
                      "width, height: the picture's own extent (0 = the canvas's, whatever the render scale), which may be larger "
                      "than the window or the screen; a picture of another shape keeps the camera's vertical "
                      "field. A frame traces a band of rows no larger than the frame, so path_trace_samples "
@@ -2038,8 +2038,8 @@ namespace threepp_py {
                      "approximation that tears briefly at occlusion edges, and the sky (no "
                      "motion vectors) does not shear. The AOV readback applies the same "
                      "displacement, so labels stay on their pixels. Not applied to a 'fisheye' "
-                     "lens. Headless, step the scene once per render() with set_flush_frames(1): "
-                     "the repeated frames of an unchanged scene carry no motion. Default off.")
+                     "lens. Headless, step the scene once per render(): a second frame of an "
+                     "unchanged scene carries no motion. Default off.")
                 .def_property_readonly("rolling_shutter",
                                        [](PyVulkanRenderer& r) {
                                            const auto s = r.native().rollingShutter();
@@ -2531,9 +2531,6 @@ namespace threepp_py {
                               [](PyVulkanRenderer& r, float d) { r.native().setSunAngularRadius(d); },
                               "Directional-light angular radius in degrees for soft sun "
                               "shadows (default 0 = hard shadow; the real sun is about 0.27).")
-                .def("set_flush_frames", &PyVulkanRenderer::set_flush_frames, py::arg("n"),
-                     "Frames driven per render() to flush the MAILBOX swapchain (default 3; "
-                     "raise to 4+ for fast-moving dynamic scenes).")
                 .def("set_size", &PyVulkanRenderer::set_size, py::arg("width"), py::arg("height"),
                      "Resize the renderer's framebuffer/swapchain — call this from "
                      "canvas.on_window_resize together with updating the camera aspect.")

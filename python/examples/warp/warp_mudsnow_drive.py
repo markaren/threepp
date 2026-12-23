@@ -544,9 +544,7 @@ if not GL and not tp.vulkan_available():
 
 canvas = tp.Canvas("threepp x warp - mud & snow drive", width=WIDTH, height=HEIGHT,
                    antialiasing=AA, vsync=VSYNC, headless=SHOT or BENCH or FILM)
-# A headless render() draws three frames to settle a readback; --bench times one.
-renderer = (tp.GLRenderer(canvas) if GL else
-            tp.VulkanRenderer(canvas, flush_frames=1 if BENCH else 3))
+renderer = tp.GLRenderer(canvas) if GL else tp.VulkanRenderer(canvas)
 if GL:
     renderer.shadow_map_enabled = True
 renderer.tone_mapping = tp.ToneMapping.ACESFilmic

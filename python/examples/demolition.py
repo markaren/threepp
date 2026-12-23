@@ -89,8 +89,7 @@ def make_sky_hdr(path, w=2048, h=1024):
 # --------------------------------------------------------------------------- #
 canvas = tp.Canvas("threepp - demolition", width=W, height=H, vsync=False,
                    headless=HEADLESS)
-# A stepped film wants one rendered frame per render() call.
-renderer = tp.VulkanRenderer(canvas, flush_frames=1 if HEADLESS else 3)
+renderer = tp.VulkanRenderer(canvas)
 renderer.tone_mapping = tp.ToneMapping.ACESFilmic
 renderer.tone_mapping_exposure = 0.85
 renderer.shadow_map_enabled = True

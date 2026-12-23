@@ -460,7 +460,9 @@ namespace threepp_py {
                 .def("sample_height", &DisplacedMesh::sampleHeight,
                      py::arg("world_x"), py::arg("world_z"), py::arg("cascade_mask") = 0b111u,
                      "Combined wave height (m) at a world XZ. cascade_mask selects cascades "
-                     "(bit i = cascade i; on GL all of them, whatever the mask). Returns 0 until a render() has run.")
+                     "(bit i = cascade i; on GL all of them, whatever the mask). The first call asks for the "
+                     "mirror. On Vulkan it then holds the sea of two frames back, so it returns 0 until the "
+                     "third render() after that call.")
                 .def(
                         "sample_heights",
                         [](const DisplacedMesh& o, py::array_t<float, py::array::c_style | py::array::forcecast> x,

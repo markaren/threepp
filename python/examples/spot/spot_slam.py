@@ -1544,7 +1544,7 @@ def main():
         grass.time = 0.0
         if has_simtime:
             rend.sim_time = 0.0
-        for _ in range(8):        # pipelines, and the FSR/TAA history at the first pose: no first-frame garbage
+        for _ in range(24):       # pipelines, and the FSR/TAA history at the first pose: no first-frame garbage
             rend.render(scene, camera)
         t_wall = time.perf_counter()
         i = 0
@@ -1791,7 +1791,8 @@ def main():
         eye = p - fwd * 4.5 + np.array([0.0, 0.0, 2.2])
         camera.position.set(float(eye[0]), float(eye[1]), float(eye[2]))
         camera.look_at(float(p[0]), float(p[1]), float(p[2]) + 0.3)
-        rend.render(scene, camera)
+        for _ in range(8):        # let the upscaler settle on the new camera
+            rend.render(scene, camera)
         _save_frame(args.shot)
         print(f"saved {args.shot}")
         return

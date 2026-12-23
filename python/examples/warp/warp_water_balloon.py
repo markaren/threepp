@@ -974,6 +974,7 @@ water_mat.transparent = False
 water = tp.Mesh(water_geom, water_mat)
 water.cast_shadow = True
 water.frustum_culled = False
+renderer.set_stable_correspondence(water, False)   # re-triangulated every frame: no per-vertex motion
 scene.add(water)
 
 # the needle: a steel shaft and a cone tip, local +y -> world -x
@@ -1032,7 +1033,8 @@ if SHOT:
             renderer.sim_time = play_t
             renderer.render(scene, camera)
     refresh_geometry()
-    renderer.render(scene, camera)
+    for _ in range(24):                # and then on the still itself
+        renderer.render(scene, camera)
     px = renderer.read_pixels()
     out = film_frame(px, speed)
     from PIL import Image

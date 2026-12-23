@@ -1785,6 +1785,8 @@ IN_GAIN_FAR = 0.30       # x that, at the mouth: the far end is much fainter
 # is what lets the default read smooth where it used to take --n 5000000 to
 # average the dots away. 1.7M is where the 25 fps floor USED to put the
 # default on a 4070 at 1280x800 -- 44.2 ms at 2M, 40.4 at 1.7M, 38.2 flat.
+# (These and the other --bench figures in this file are from when a headless
+# render() drew three frames: a window's frame costs about a third.)
 #
 # ── AND THE TWIN STERN MISSED THAT FLOOR, WHICH IS SAID HERE RATHER THAN
 # ── QUIETLY ABSORBED. 46.2 ms volumetric and 39.9 flat at the same count and

@@ -3213,7 +3213,7 @@ class DisplacedMesh(Mesh):
         """
     def sample_height(self, world_x: typing.SupportsFloat | typing.SupportsIndex, world_z: typing.SupportsFloat | typing.SupportsIndex, cascade_mask: typing.SupportsInt | typing.SupportsIndex = 7) -> float:
         """
-        Combined wave height (m) at a world XZ. cascade_mask selects cascades (bit i = cascade i; on GL all of them, whatever the mask). Returns 0 until a render() has run.
+        Combined wave height (m) at a world XZ. cascade_mask selects cascades (bit i = cascade i; on GL all of them, whatever the mask). The first call asks for the mirror. On Vulkan it then holds the sea of two frames back, so it returns 0 until the third render() after that call.
         """
     def sample_heights(self, world_x: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], world_z: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], cascade_mask: typing.SupportsInt | typing.SupportsIndex = 7) -> numpy.typing.NDArray[numpy.float32]:
         """
@@ -8310,8 +8310,10 @@ class LineBasicMaterial(Material):
     transparent: bool
     vertex_colors: bool
     visible: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., fog: bool = ..., force_single_pass: bool = ..., linewidth: typing.SupportsFloat | typing.SupportsIndex = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., side: Side = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -9172,8 +9174,10 @@ class MeshBasicMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., ao_map: Texture = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., combine: CombineOperation = ..., depth_test: bool = ..., depth_write: bool = ..., env_map: Texture = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., reflectivity: typing.SupportsFloat | typing.SupportsIndex = ..., refraction_ratio: typing.SupportsFloat | typing.SupportsIndex = ..., side: Side = ..., specular_map: Texture = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ..., wireframe_linewidth: typing.SupportsFloat | typing.SupportsIndex = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -9266,8 +9270,10 @@ class MeshDepthMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., color_write: bool = ..., depth_packing: DepthPacking = ..., depth_test: bool = ..., depth_write: bool = ..., displacement_bias: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_map: Texture = ..., displacement_scale: typing.SupportsFloat | typing.SupportsIndex = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., side: Side = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ..., wireframe_linewidth: typing.SupportsFloat | typing.SupportsIndex = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -9363,8 +9369,10 @@ class MeshLambertMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., ao_map: Texture = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., emissive: Color | int | str = ..., emissive_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., emissive_map: Texture = ..., env_map: Texture = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., reflectivity: typing.SupportsFloat | typing.SupportsIndex = ..., side: Side = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -9452,8 +9460,10 @@ class MeshNormalMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., bump_map: Texture = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., displacement_bias: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_map: Texture = ..., displacement_scale: typing.SupportsFloat | typing.SupportsIndex = ..., flat_shading: bool = ..., fog: bool = ..., force_single_pass: bool = ..., name: str = ..., normal_map: Texture = ..., normal_scale: Vector2 = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., side: Side = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -9549,8 +9559,10 @@ class MeshPhongMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., ao_map: Texture = ..., blending: Blending = ..., bump_map: Texture = ..., color: Color | int | str = ..., color_write: bool = ..., combine: CombineOperation = ..., depth_test: bool = ..., depth_write: bool = ..., emissive: Color | int | str = ..., emissive_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., emissive_map: Texture = ..., env_map: Texture = ..., flat_shading: bool = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., normal_map: Texture = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., reflectivity: typing.SupportsFloat | typing.SupportsIndex = ..., shininess: typing.SupportsFloat | typing.SupportsIndex = ..., side: Side = ..., specular: Color | int | str = ..., specular_map: Texture = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -9618,8 +9630,10 @@ class MeshPhongMaterial(Material):
     def stencil_write_mask(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
 class MeshPhysicalMaterial(MeshStandardMaterial):
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., ao_map: Texture = ..., ao_map_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., attenuation_color: Color | int | str = ..., attenuation_distance: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., bump_map: Texture = ..., clearcoat: typing.SupportsFloat | typing.SupportsIndex = ..., clearcoat_roughness: typing.SupportsFloat | typing.SupportsIndex = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., detail_map: Texture = ..., detail_normal_map: Texture = ..., detail_normal_scale: typing.SupportsFloat | typing.SupportsIndex = ..., detail_repeat: typing.SupportsFloat | typing.SupportsIndex = ..., detail_rough_strength: typing.SupportsFloat | typing.SupportsIndex = ..., detail_strength: typing.SupportsFloat | typing.SupportsIndex = ..., dispersion: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_bias: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_map: Texture = ..., displacement_scale: typing.SupportsFloat | typing.SupportsIndex = ..., emissive: Color | int | str = ..., emissive_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., emissive_map: Texture = ..., env_map: Texture = ..., env_map_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., flat_shading: bool = ..., flow: typing.SupportsFloat | typing.SupportsIndex = ..., flow_foam: typing.SupportsFloat | typing.SupportsIndex = ..., flow_foam_albedo: typing.SupportsFloat | typing.SupportsIndex = ..., flow_period: typing.SupportsFloat | typing.SupportsIndex = ..., flow_tile: typing.SupportsFloat | typing.SupportsIndex = ..., flow_time: typing.SupportsFloat | typing.SupportsIndex = ..., fog: bool = ..., force_single_pass: bool = ..., hair: typing.SupportsFloat | typing.SupportsIndex = ..., ior: typing.SupportsFloat | typing.SupportsIndex = ..., iridescence: typing.SupportsFloat | typing.SupportsIndex = ..., iridescence_ior: typing.SupportsFloat | typing.SupportsIndex = ..., iridescence_thickness_nm: typing.SupportsFloat | typing.SupportsIndex = ..., map: Texture = ..., metalness: typing.SupportsFloat | typing.SupportsIndex = ..., metalness_map: Texture = ..., name: str = ..., normal_map: Texture = ..., normal_scale: Vector2 = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., planar_reflection: Texture = ..., planar_reflection_distortion: typing.SupportsFloat | typing.SupportsIndex = ..., planar_reflection_matrix: Matrix4 = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., ripples: typing.SupportsFloat | typing.SupportsIndex = ..., roughness: typing.SupportsFloat | typing.SupportsIndex = ..., roughness_map: Texture = ..., scatter_color: Color | int | str = ..., scatter_distance: typing.SupportsFloat | typing.SupportsIndex = ..., sheen_color: Color | int | str = ..., sheen_roughness: typing.SupportsFloat | typing.SupportsIndex = ..., side: Side = ..., skin: typing.SupportsFloat | typing.SupportsIndex = ..., skin_scatter: typing.SupportsFloat | typing.SupportsIndex = ..., specular_color: Color | int | str = ..., specular_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., terrain_band_normal_scale: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_band_rough_strength: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_band_strength: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_far_end: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_far_start: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_height_blend: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_normal_map: Texture = ..., terrain_weight_map: Texture = ..., thickness: typing.SupportsFloat | typing.SupportsIndex = ..., tone_mapped: bool = ..., translucency: typing.SupportsFloat | typing.SupportsIndex = ..., translucency_color: Color | int | str = ..., transmission: typing.SupportsFloat | typing.SupportsIndex = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ..., wireframe_linewidth: typing.SupportsFloat | typing.SupportsIndex = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     @property
     def attenuation_color(self) -> Color:
         """
@@ -9802,8 +9816,10 @@ class MeshStandardMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., ao_map: Texture = ..., ao_map_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., bump_map: Texture = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., detail_map: Texture = ..., detail_normal_map: Texture = ..., detail_normal_scale: typing.SupportsFloat | typing.SupportsIndex = ..., detail_repeat: typing.SupportsFloat | typing.SupportsIndex = ..., detail_rough_strength: typing.SupportsFloat | typing.SupportsIndex = ..., detail_strength: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_bias: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_map: Texture = ..., displacement_scale: typing.SupportsFloat | typing.SupportsIndex = ..., emissive: Color | int | str = ..., emissive_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., emissive_map: Texture = ..., env_map: Texture = ..., env_map_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., flat_shading: bool = ..., flow: typing.SupportsFloat | typing.SupportsIndex = ..., flow_foam: typing.SupportsFloat | typing.SupportsIndex = ..., flow_foam_albedo: typing.SupportsFloat | typing.SupportsIndex = ..., flow_period: typing.SupportsFloat | typing.SupportsIndex = ..., flow_tile: typing.SupportsFloat | typing.SupportsIndex = ..., flow_time: typing.SupportsFloat | typing.SupportsIndex = ..., fog: bool = ..., force_single_pass: bool = ..., hair: typing.SupportsFloat | typing.SupportsIndex = ..., map: Texture = ..., metalness: typing.SupportsFloat | typing.SupportsIndex = ..., metalness_map: Texture = ..., name: str = ..., normal_map: Texture = ..., normal_scale: Vector2 = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., ripples: typing.SupportsFloat | typing.SupportsIndex = ..., roughness: typing.SupportsFloat | typing.SupportsIndex = ..., roughness_map: Texture = ..., side: Side = ..., skin: typing.SupportsFloat | typing.SupportsIndex = ..., skin_scatter: typing.SupportsFloat | typing.SupportsIndex = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., terrain_band_normal_scale: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_band_rough_strength: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_band_strength: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_far_end: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_far_start: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_height_blend: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_normal_map: Texture = ..., terrain_weight_map: Texture = ..., tone_mapped: bool = ..., translucency: typing.SupportsFloat | typing.SupportsIndex = ..., translucency_color: Color | int | str = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ..., wireframe_linewidth: typing.SupportsFloat | typing.SupportsIndex = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -13600,8 +13616,10 @@ class PointsMaterial(Material):
     transparent: bool
     vertex_colors: bool
     visible: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., side: Side = ..., size: typing.SupportsFloat | typing.SupportsIndex = ..., size_attenuation: bool = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -15138,8 +15156,10 @@ class ShadowMaterial(Material):
     transparent: bool
     vertex_colors: bool
     visible: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., fog: bool = ..., force_single_pass: bool = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., side: Side = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -16474,8 +16494,10 @@ class SpriteMaterial(Material):
     transparent: bool
     vertex_colors: bool
     visible: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., rotation: typing.SupportsFloat | typing.SupportsIndex = ..., side: Side = ..., size: typing.SupportsFloat | typing.SupportsIndex = ..., size_attenuation: bool = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -18503,7 +18525,7 @@ class VoxelGrid:
 class VulkanRenderer:
     shadow_map_enabled: bool
     tone_mapping: ToneMapping
-    def __init__(self, canvas: Canvas, flush_frames: typing.SupportsInt | typing.SupportsIndex = 3) -> None:
+    def __init__(self, canvas: Canvas) -> None:
         """
         Deferred (RasterFirst) Vulkan renderer. Pass a headless Canvas created with vsync=False.
         """
@@ -18619,7 +18641,7 @@ class VulkanRenderer:
         """
     def path_trace_begin(self, samples_per_frame: typing.SupportsInt | typing.SupportsIndex = 8, max_bounces: typing.SupportsInt | typing.SupportsIndex = 6, firefly_clamp: typing.SupportsFloat | typing.SupportsIndex = 0.0, width: typing.SupportsInt | typing.SupportsIndex = 0, height: typing.SupportsInt | typing.SupportsIndex = 0, dome_port: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         """
-        Start (or restart) a progressive path trace of the primary view over the scene the frame renders: every frame drawn while the session is active adds samples_per_frame camera paths per pixel (this render() draws flush_frames frames per call, 3 by default), read back with path_trace_read(). width, height: the picture's own extent (0 = the canvas's, whatever the render scale), which may be larger than the window or the screen; a picture of another shape keeps the camera's vertical field. A frame traces a band of rows no larger than the frame, so path_trace_samples counts whole passes and path_trace_progress the rows of the pass in progress too. dome_port: a dome port's radius about the lens (m, 0 = none): every camera ray starts where it leaves the dome, so a camera at the waterline traces the over-under picture. The frame on screen is untouched. Converges over a still scene only (pin the sim time); stepping the scene between frames averages over what it does (motion blur). A renderer's first session compiles the trace's pipeline: about 10 s where the driver has not cached it, a fraction of a second afterwards. Raises RuntimeError without ray_tracing.
+        Start (or restart) a progressive path trace of the primary view over the scene the frame renders: every frame drawn while the session is active adds samples_per_frame camera paths per pixel, read back with path_trace_read(). width, height: the picture's own extent (0 = the canvas's, whatever the render scale), which may be larger than the window or the screen; a picture of another shape keeps the camera's vertical field. A frame traces a band of rows no larger than the frame, so path_trace_samples counts whole passes and path_trace_progress the rows of the pass in progress too. dome_port: a dome port's radius about the lens (m, 0 = none): every camera ray starts where it leaves the dome, so a camera at the waterline traces the over-under picture. The frame on screen is untouched. Converges over a still scene only (pin the sim time); stepping the scene between frames averages over what it does (motion blur). A renderer's first session compiles the trace's pipeline: about 10 s where the driver has not cached it, a fraction of a second afterwards. Raises RuntimeError without ray_tracing.
         """
     def path_trace_read(self) -> numpy.typing.NDArray[numpy.float32]:
         """
@@ -18690,7 +18712,7 @@ class VulkanRenderer:
         """
     def read_motion(self, scene: Object3D, camera: Camera) -> numpy.typing.NDArray[numpy.float32]:
         """
-        Screen-space motion vectors as (H, W, 2) float32, in pixels (previous - current surface position; +x rightward, y down-positive). RENDERS the scene first (flush_frames frames) and returns the motion of that render, so anything that moved before the call and not during it reads 0. To measure the frame a step loop just rendered, call last_motion() after its render().
+        Screen-space motion vectors as (H, W, 2) float32, in pixels (previous - current surface position; +x rightward, y down-positive). RENDERS the scene first, one frame, and returns the motion of that frame: what moved since the frame before it. To measure the frame a step loop just rendered, call last_motion() after its render(); a read_motion() there draws the unmoved scene again and reads 0.
         """
     def read_normals(self, scene: Object3D, camera: Camera) -> numpy.typing.NDArray[numpy.uint8]:
         ...
@@ -18721,7 +18743,9 @@ class VulkanRenderer:
         Destroy the view and free everything it owns. False for an unknown handle. Handles are never reused, so a stale one is inert rather than dangerous.
         """
     def render(self, scene: Object3D, camera: Camera) -> None:
-        ...
+        """
+        Draw one frame. Inside canvas.animate it is the frame the loop shows; outside one, the call draws a whole frame of its own. A still whose temporal passes (TAA and upscaling, denoiser, probe GI) should settle takes several calls: threepp.capture.render(..., frames=N) is that loop.
+        """
     def render_aov(self, scene: Object3D, camera: Camera, aov: str) -> numpy.typing.NDArray[numpy.uint8]:
         """
         Render and return a G-buffer AOV as (H, W, 3) uint8: 'rgb' | 'normals' | 'segmentation' | 'albedo' | 'motion'.
@@ -18816,10 +18840,6 @@ class VulkanRenderer:
         Prophesee Gen3/4 territory — and a coarser detector is also less
         readback and less compute.
         """
-    def set_flush_frames(self, n: typing.SupportsInt | typing.SupportsIndex) -> None:
-        """
-        Frames driven per render() to flush the MAILBOX swapchain (default 3; raise to 4+ for fast-moving dynamic scenes).
-        """
     def set_fog_water_surface_y(self, y: typing.SupportsFloat | typing.SupportsIndex) -> None:
         """
         World-Y of the water surface: murk applies below it, the air medium above it. 1e30 (default) = no waterline.
@@ -18842,7 +18862,7 @@ class VulkanRenderer:
         """
     def set_rolling_shutter(self, enabled: bool = True, readout: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
         """
-        Rolling shutter: row y is read (y/(H-1) - 0.5) * readout frame intervals from the rendered instant, so moving things lean and propellers bend. readout is the row scan time as a fraction of the frame interval (0 = global shutter). Gathered from one frame along its motion vectors: an approximation that tears briefly at occlusion edges, and the sky (no motion vectors) does not shear. The AOV readback applies the same displacement, so labels stay on their pixels. Not applied to a 'fisheye' lens. Headless, step the scene once per render() with set_flush_frames(1): the repeated frames of an unchanged scene carry no motion. Default off.
+        Rolling shutter: row y is read (y/(H-1) - 0.5) * readout frame intervals from the rendered instant, so moving things lean and propellers bend. readout is the row scan time as a fraction of the frame interval (0 = global shutter). Gathered from one frame along its motion vectors: an approximation that tears briefly at occlusion edges, and the sky (no motion vectors) does not shear. The AOV readback applies the same displacement, so labels stay on their pixels. Not applied to a 'fisheye' lens. Headless, step the scene once per render(): a second frame of an unchanged scene carries no motion. Default off.
         """
     def set_scissor(self, x: typing.SupportsInt | typing.SupportsIndex, y: typing.SupportsInt | typing.SupportsIndex, width: typing.SupportsInt | typing.SupportsIndex, height: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...

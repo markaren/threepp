@@ -30,7 +30,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--dir", required=True)
 ap.add_argument("--splats", required=True)
 ap.add_argument("--out", required=True)
-ap.add_argument("--frames", type=int, default=4, help="frames a pose is held (the path is continuous)")
+ap.add_argument("--frames", type=int, default=12, help="frames a pose is held (the path is continuous)")
 ap.add_argument("--label", default="truth (deferred camera output)  |  splat map (threepp splat pass)")
 args = ap.parse_args()
 

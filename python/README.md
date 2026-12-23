@@ -13,7 +13,7 @@ render-to-numpy** for ML data generation, robotics cameras and machine vision.
 import threepp as tp
 
 scene = tp.Scene()
-scene.add(tp.Mesh(tp.BoxGeometry(), tp.MeshStandardMaterial()))
+scene.add(tp.Mesh(tp.BoxGeometry(), tp.MeshStandardMaterial(color=0x00aaff)))
 scene.add(tp.AmbientLight())
 
 camera = tp.PerspectiveCamera(75, 1.0, 0.1, 100)
@@ -276,7 +276,9 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   `MeshBasic`, `MeshNormal`, `MeshDepth`, `Points`, `LineBasic`, `Sprite`, `Shadow` — concrete fields, the
   shared base fields (`opacity`, `transparent`, `side`, …), and texture-map slots
   (`map`, `normal_map`, `roughness_map`, `metalness_map`, `emissive_map`,
-  `ao_map`, `alpha_map`, …).
+  `ao_map`, `alpha_map`, …). Every property is also a keyword of the constructor:
+  `MeshStandardMaterial(color=0xff8800, roughness=0.4, map=texture)`. A name the
+  material does not have raises `TypeError`.
 - **Cameras**: `PerspectiveCamera`, `OrthographicCamera`.
 - **Lights**: `Ambient`, `Directional`, `Point`, `Spot`, `Hemisphere`,
   `RectArea`.
@@ -410,7 +412,7 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   transmission. Add it to a scene and render. Tune `ocean.params` (wind / cascades
   / choppiness), pack vertex density toward any focus with `warp_toward(x, z)`,
   and read the wave height on the CPU with `sample_height(x, z)` (lazy opt-in: the first call enables the GPU->CPU
-  mirror and may return 0 — values are live from the next rendered frame).
+  mirror and may return 0 — values are live from the third `render()` after it, and two frames old).
   The low-level `tp.DisplacedMesh` (own geometry + material)
   is exposed too. Not tied to any "hero" object — see
   [`examples/vulkan_ocean.py`](https://github.com/markaren/threepp/blob/master/python/examples/vulkan_ocean.py).
@@ -701,10 +703,16 @@ attachments straight to host memory: `read_depth` → **metric** `(H, W)` float3
 (full-precision native D32 read, verified accurate against known distances),
 `read_instance_ids` → **raw** `(H, W)` uint32 per-instance ids,
 `read_normals_float`, `read_motion`, and `read_aovs_typed([...])` for several in
-one render. Driving is via the deferred frame-model under the hood
-(submit/present is deferred to the canvas frame-end callback, so each `render*`
-repeats a few frames to make the MAILBOX readback deterministic — tune with
-`set_flush_frames`).
+one render.
+
+**One call, one frame.** `render(scene, camera)` and each `read_*` / `render_aov`
+call that takes a scene draw exactly one frame, so a loop that steps a simulation
+gets one picture, one set of motion vectors and one tick of the clock per step,
+and `read_pixels()` returns the frame just drawn. The picture itself builds up
+over frames (anti-aliasing and upscaling, the denoiser, bounce light): the first
+frame of a new scene, or after a camera cut, is rougher than the tenth. For a
+still, draw several and read the last, which is what
+`threepp.capture.render(scene, camera, frames=60)` does.
 
 **Headless / display-less machines (cloud GPUs).** A `headless=True` canvas
 needs no display at all. On Linux with no `DISPLAY`/`WAYLAND_DISPLAY` the

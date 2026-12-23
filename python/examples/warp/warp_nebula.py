@@ -53,16 +53,16 @@ still no sort.
     python warp_nebula.py --vulkan --shot 4.0         # headless PNG, the quiet disk
     python warp_nebula.py --vulkan --shot 4.0 --flat  # the SAME frame, knobs at 0
     python warp_nebula.py --vulkan --shot 6.05        # the nova instant
-    python warp_nebula.py --vulkan --shot 6.6         # the shell, half a second later
+    python warp_nebula.py --vulkan --shot 7.8         # the shell, opening from the core
     python warp_nebula.py --vulkan --n 8000000        # more particles
     python warp_nebula.py --vulkan --bench            # frame time, knobs on vs --flat
 
 WHERE TO LOOK. t=4.0 is the clearest: a dark dust lane cuts across the bulge
 where the near arm crosses it, the near half of the disk sits in its own
 shadow, and the far edge carries a lit rim -- against a --flat frame that is
-one evenly bright lens with no front and no back. t=6.05 is the nova instant,
-where the shock front's near arc reads as a hard rim over a core the front's
-own dust is dimming.
+one evenly bright lens with no front and no back. t=7.8 is the nova 1.8 s in:
+a hot ring opens around the core it has emptied, and the dust in front of it
+dims its near side.
 
 --flat zeroes volume_extinction and volume_shadow and changes nothing else, so
 the pair at one timestamp is the whole acceptance test: dust lanes across the
