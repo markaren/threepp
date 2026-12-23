@@ -96,6 +96,9 @@ bool isHdrMode() { return (pc.postFlags & 8u) != 0u; }
 // linearToSRGB and toneMap (the curves, shared with particle.frag's lit path).
 #include "tonemap.glsl"
 
+// The alpha-over sprites at a pixel, or at the nearest one inside the picture.
+vec4 overAt(ivec2 px) { return texelFetch(spriteOverTex, clamp(px, ivec2(0), textureSize(spriteOverTex, 0) - 1), 0); }
+
 // A pixel of a plain background with something before it: a flame, a lit medium,
 // fog, bloom. The background itself is shown as authored, but the light before it
 // is the scene's, and added raw it clips channel by channel: a white flame turned
@@ -167,6 +170,25 @@ void main() {
         sprAdd  = texelFetch(spriteAddTex, px, 0).rgb;
         sprOver = clamp(mix(sprOver, vec4(0.0), isnan(sprOver)), 0.0, 65504.0);
         sprAdd  = clamp(mix(sprAdd, vec3(0.0), isnan(sprAdd)), 0.0, 65504.0);
+        // The layer has one sample a pixel and is cut hard by the depth, so a
+        // dark edge before bright spray is a staircase. Along such an edge, where
+        // the coverage jumps and stays high on one side and low on the other,
+        // take the mean with the four neighbours. What is narrow (a flake, a
+        // streak of rain, a wire before the spray) stays as it was drawn.
+        const vec4 s0 = overAt(px + ivec2(1, 0)), s1 = overAt(px - ivec2(1, 0));
+        const vec4 s2 = overAt(px + ivec2(0, 1)), s3 = overAt(px - ivec2(0, 1));
+        const float most  = max(sprOver.a, max(max(s0.a, s1.a), max(s2.a, s3.a)));
+        const float least = min(sprOver.a, min(min(s0.a, s1.a), min(s2.a, s3.a)));
+        if (most - least > 0.3) {
+            const vec2  rise = vec2(s0.a - s1.a, s2.a - s3.a);
+            const ivec2 up   = abs(rise.x) >= abs(rise.y) ? ivec2(rise.x < 0.0 ? -1 : 1, 0)
+                                                          : ivec2(0, rise.y < 0.0 ? -1 : 1);
+            const float high = min(most, min(overAt(px + 3 * up).a, overAt(px + 5 * up).a));
+            const float low  = max(least, max(overAt(px - 3 * up).a, overAt(px - 5 * up).a));
+            const vec4  mean = (2.0 * sprOver + s0 + s1 + s2 + s3) / 6.0;
+            if (high - low > 0.3 && !any(isnan(mean)) && !any(isinf(mean)))
+                sprOver = mix(sprOver, clamp(mean, 0.0, 65504.0), smoothstep(0.3, 0.7, high - low));
+        }
     }
     // Solid-color background sky pixels skip tone mapping (so the flat bg
     // isn't ACES-desaturated) but are still sRGB-encoded — matches the old
