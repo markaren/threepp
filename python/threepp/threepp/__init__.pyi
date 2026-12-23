@@ -11,7 +11,7 @@ from . import editor
 from . import imgui
 from . import plot
 from . import ui
-__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Bush', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'write_wav']
+__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Bush', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'Corridors', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'Junction', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'write_wav']
 class AcousticMaterial:
     """
     Backscatter per unit area: Lambert mu cos^2 plus a Kirchhoff facet glint.
@@ -2229,6 +2229,87 @@ class ConvexShape:
     @property
     def radius(self) -> float:
         ...
+class Corridors:
+    """
+    Roads and pole lines across a terrain, and what they do to the land they cross. A road is given as a few points on the map and finds its own level; the ground is graded to it with slopes and no walls, the marks are laid out where roads meet, and the trees in the way go.
+    
+        land = tp.Corridors(terrain)
+        road = land.add_road([(-150, 20), (-20, -30), (150, 40)])
+        land.add_pole_line(land.beside(road, 7, 40))
+        land.shape(terrain)
+        land.clear(forest)
+        scene.add(land.build())
+    """
+    @typing.overload
+    def __init__(self, terrain: Mesh) -> None:
+        """
+        Over the land as this mesh has it now: a grid of vertices along x and z, as TerrainGenerator makes it.
+        """
+    @typing.overload
+    def __init__(self, height: collections.abc.Callable[[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex], float], cell: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
+        """
+        Over the land as height(x, z) gives it. cell is how far apart the vertices of a terrain you bring to height_at() yourself are; shape() makes its own fine enough.
+        """
+    @typing.overload
+    def add_crossing(self, road: typing.SupportsInt | typing.SupportsIndex, place: collections.abc.Iterable) -> None:
+        """
+        A zebra crossing over a road, where it passes nearest to place.
+        """
+    @typing.overload
+    def add_crossing(self, road: typing.SupportsInt | typing.SupportsIndex, place: Vector3) -> None:
+        ...
+    def add_pole_line(self, points: collections.abc.Iterable, *, height: typing.SupportsFloat | typing.SupportsIndex = 8.0, spacing: typing.SupportsFloat | typing.SupportsIndex = 45.0, wires: typing.SupportsInt | typing.SupportsIndex = 4, sag: typing.SupportsFloat | typing.SupportsIndex = 0.017999999225139618, headroom: typing.SupportsFloat | typing.SupportsIndex = 4.5, clearing: typing.SupportsFloat | typing.SupportsIndex = 4.0, undergrowth: typing.SupportsFloat | typing.SupportsIndex = 2.0) -> int:
+        """
+        Straight from point to point with a pole at each and as many between as the spacing takes. Trees within clearing metres go, plants lower than undergrowth stay. One wire is a cable on the poles themselves, more hang from crossarms. Returns the line's number.
+        """
+    def add_road(self, points: collections.abc.Iterable, *, width: typing.SupportsFloat | typing.SupportsIndex = 6.5, shoulder: typing.SupportsFloat | typing.SupportsIndex = 0.800000011920929, gravel: bool = False, one_way: bool = False, wear: typing.SupportsFloat | typing.SupportsIndex = 0.5, junction: Junction = Junction.Auto, corner_radius: typing.SupportsFloat | typing.SupportsIndex = 7.0, max_grade: typing.SupportsFloat | typing.SupportsIndex = 0.09000000357627869, min_radius: typing.SupportsFloat | typing.SupportsIndex = 18.0, crest_radius: typing.SupportsFloat | typing.SupportsIndex = 250.0, cut_angle: typing.SupportsFloat | typing.SupportsIndex = 34.0, fill_angle: typing.SupportsFloat | typing.SupportsIndex = 30.0, clearing: typing.SupportsFloat | typing.SupportsIndex = 3.0, lowest: typing.SupportsFloat | typing.SupportsIndex | None = None) -> int:
+        """
+        Through the points, (x, z) or (x, y, z) with y not used. Ending on the point it starts from, the road is a circuit; one_way makes a roundabout of that. Earlier roads keep their level where this one meets them, and it gives way to them as junction says. Lengths in metres, angles in degrees, max_grade in metres up per metre along; lowest is a height it stays above, over water. Returns the road's number.
+        """
+    def beside(self, road: typing.SupportsInt | typing.SupportsIndex, offset: typing.SupportsFloat | typing.SupportsIndex, spacing: typing.SupportsFloat | typing.SupportsIndex) -> list[Vector3]:
+        """
+        Places along a road, offset metres to the right of its middle (below 0: to the left) and spacing apart.
+        """
+    @typing.overload
+    def blocks(self, x: typing.SupportsFloat | typing.SupportsIndex, z: typing.SupportsFloat | typing.SupportsIndex, height: typing.SupportsFloat | typing.SupportsIndex) -> bool:
+        """
+        Whether a plant height metres tall cannot stand here; arrays give an array. It cannot on a road, nor, unless it is low, in a cleared strip, inside a roundabout or on ground that was dug away or filled.
+        """
+    @typing.overload
+    def blocks(self, x: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], z: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], height: typing.SupportsFloat | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.bool]:
+        ...
+    def build(self) -> Group:
+        """
+        The roads, the poles and the wires.
+        """
+    def centreline(self, road: typing.SupportsInt | typing.SupportsIndex) -> list[Vector3]:
+        """
+        The middle of a road, a point for about every metre, y the height of its surface.
+        """
+    def clear(self, plants: typing.Any) -> int:
+        """
+        Take the plants that blocks() says no to out of every InstancedMesh in and under plants, and put the others on the new ground. Trunk and crown at one place go together. For plants on the land as it was: call it once. Returns how many went.
+        """
+    @typing.overload
+    def height_at(self, x: typing.SupportsFloat | typing.SupportsIndex, z: typing.SupportsFloat | typing.SupportsIndex) -> float:
+        """
+        The ground with the roads in it; arrays give an array. Under a road it is a little below the surface.
+        """
+    @typing.overload
+    def height_at(self, x: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], z: typing.Annotated[numpy.typing.ArrayLike, numpy.float32]) -> numpy.typing.NDArray[numpy.float32]:
+        ...
+    def paint(self, albedo: typing.Annotated[numpy.typing.ArrayLike, numpy.uint8], world_size: typing.SupportsFloat | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.uint8]:
+        """
+        The albedo map with what the work leaves on the ground: gravel along the roads, soil and rock on fresh slopes. RGBA8 of shape (size, size, 4), as TerrainGenerator.bake_surface_maps gives it.
+        """
+    def poles(self, line: typing.SupportsInt | typing.SupportsIndex) -> list[Vector3]:
+        """
+        The feet of a line's poles.
+        """
+    def shape(self, terrain: Mesh) -> None:
+        """
+        Bring a terrain to the new ground, with its normals and bounds. Where its vertices are too far apart for a road it gets finer cells along it, in a new geometry. Can be called again after more roads.
+        """
 class CrownShape:
     """
     Members:
@@ -7426,6 +7507,54 @@ class JointType:
     Prismatic: typing.ClassVar[JointType]  # value = <JointType.Prismatic: 1>
     Revolute: typing.ClassVar[JointType]  # value = <JointType.Revolute: 0>
     __members__: typing.ClassVar[dict[str, JointType]]  # value = {'Revolute': <JointType.Revolute: 0>, 'Prismatic': <JointType.Prismatic: 1>, 'Fixed': <JointType.Fixed: 2>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
+class Junction:
+    """
+    How a road's traffic enters the earlier roads it meets, which is what the marks there tell.
+    
+    Members:
+    
+      Auto : GiveWay for a road wide enough to have lines, Driveway for a gravel or a narrow one.
+    
+      GiveWay : A row of teeth.
+    
+      Stop : A broad line.
+    
+      Equal : No priority, give way to the right: every centre line breaks.
+    
+      Driveway : The earlier road's lines run on past it.
+    """
+    Auto: typing.ClassVar[Junction]  # value = <Junction.Auto: 0>
+    Driveway: typing.ClassVar[Junction]  # value = <Junction.Driveway: 4>
+    Equal: typing.ClassVar[Junction]  # value = <Junction.Equal: 3>
+    GiveWay: typing.ClassVar[Junction]  # value = <Junction.GiveWay: 1>
+    Stop: typing.ClassVar[Junction]  # value = <Junction.Stop: 2>
+    __members__: typing.ClassVar[dict[str, Junction]]  # value = {'Auto': <Junction.Auto: 0>, 'GiveWay': <Junction.GiveWay: 1>, 'Stop': <Junction.Stop: 2>, 'Equal': <Junction.Equal: 3>, 'Driveway': <Junction.Driveway: 4>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:

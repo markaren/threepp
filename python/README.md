@@ -417,6 +417,7 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   [`examples/vulkan_ocean.py`](https://github.com/markaren/threepp/blob/master/python/examples/vulkan_ocean.py).
 - **Cloth**: `ClothMesh` simulates a flag, a sail or a curtain on the CPU. It needs no PhysX.
 - **Outdoor scenes**: `Sky` (daylight from the sun's height), `TerrainGenerator`, `TreeGenerator`,
+  `Corridors` for roads and pole lines that grade the terrain and clear the trees in their way,
   `MountainBackdrop` for the horizon, `Flock` for birds, and `GeoScene` for real terrain.
 - **Rocks and wild plants**: `make_rock(params)` generates a boulder, block, slab, cobble or outcrop from a seed, and
   `RockParams.dress` gives it a look, from freshly broken to mossy. `create_rock` draws it with levels of detail, and
