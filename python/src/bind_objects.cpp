@@ -7,10 +7,14 @@
 #include <pybind11/typing.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <tuple>
+#include <variant>
 #include <vector>
 
 #include "threepp/cameras/Camera.hpp"
@@ -30,6 +34,7 @@
 #include "threepp/objects/Windscreen.hpp"
 #include "threepp/objects/Bone.hpp"
 #include "threepp/objects/Points.hpp"
+#include "threepp/objects/River.hpp"
 #include "threepp/objects/Skeleton.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
 #include "threepp/objects/SoftMesh.hpp"
@@ -59,6 +64,55 @@ namespace threepp_py {
     // which the base carries for exactly this purpose, and `isinstance` narrows
     // to a concrete class for the rest (color, roughness, ...).
     using PyMaterial = py::typing::Optional<Material>;
+
+    // A height, a level, a mask over a River's site as Python gives it: a number, a 2-D array spread over the site (rows
+    // along z), or a function of numpy arrays, called once with the centres of the river's cells.
+    static std::function<float(float, float)> river_field(const py::object& given, const char* name, const River::Site& site, bool mask = false) {
+        if (given.is_none()) return {};
+        using Floats = py::array_t<float, py::array::c_style | py::array::forcecast>;
+        if (py::isinstance<py::float_>(given) || py::isinstance<py::int_>(given)) {
+            return [v = given.cast<float>()](float, float) { return v; };
+        }
+        Floats a;
+        float  dx = site.cellSize, dz = site.cellSize;
+        if (PyCallable_Check(given.ptr())) {
+            if (!(dx > 0.f) || !(site.width > 0.f) || !(site.length > 0.f)) throw py::value_error("River: the site has no extent");
+            // one tile more than the site needs: the river rounds its grid up to whole tiles
+            const auto w = static_cast<py::ssize_t>(std::ceil(site.width / dx)) + 8, h = static_cast<py::ssize_t>(std::ceil(site.length / dz)) + 8;
+            if (w * h > (py::ssize_t{1} << 28)) throw py::value_error("River: the site has too many cells");
+            Floats x({h, w}), z({h, w});
+            auto   xs = x.mutable_unchecked<2>(), zs = z.mutable_unchecked<2>();
+            for (py::ssize_t j = 0; j < h; ++j) {
+                for (py::ssize_t i = 0; i < w; ++i) {
+                    xs(j, i) = site.x0 + (static_cast<float>(i) + 0.5f) * dx;
+                    zs(j, i) = site.z0 + (static_cast<float>(j) + 0.5f) * dz;
+                }
+            }
+            a = Floats::ensure(given(x, z));
+            if (!a || a.ndim() != 2 || a.shape(0) != h || a.shape(1) != w) {
+                PyErr_Clear();
+                throw py::value_error(std::string("River: ") + name + "(x, z) must return an array of the shape of x");
+            }
+        } else {
+            a = Floats::ensure(given);
+            if (!a || a.ndim() != 2 || a.shape(0) < 1 || a.shape(1) < 1) {
+                PyErr_Clear();
+                throw py::value_error(std::string("River: ") + name + " must be a number, an array of shape (rows along z, columns along x) or a function of arrays x, z");
+            }
+            dx = site.width / static_cast<float>(a.shape(1));
+            dz = site.length / static_cast<float>(a.shape(0));
+        }
+        const auto h = static_cast<int>(a.shape(0)), w = static_cast<int>(a.shape(1));
+        auto       v = std::make_shared<std::vector<float>>(a.data(), a.data() + a.size());
+        return [v, w, h, dx, dz, mask, x0 = site.x0, z0 = site.z0](float x, float z) {
+            const float fx = std::clamp((x - x0) / dx - 0.5f, 0.f, static_cast<float>(w - 1)), fz = std::clamp((z - z0) / dz - 0.5f, 0.f, static_cast<float>(h - 1));
+            const auto  at = [&](int i, int j) { return (*v)[static_cast<size_t>(std::min(j, h - 1)) * w + std::min(i, w - 1)]; };
+            if (mask) return at(static_cast<int>(std::lround(fx)), static_cast<int>(std::lround(fz)));
+            const int   i = static_cast<int>(fx), j = static_cast<int>(fz);
+            const float u = fx - static_cast<float>(i), t = fz - static_cast<float>(j);
+            return (at(i, j) * (1.f - u) + at(i + 1, j) * u) * (1.f - t) + (at(i, j + 1) * (1.f - u) + at(i + 1, j + 1) * u) * t;
+        };
+    }
 
     // Mesh/Points/Line derive from Object3D *virtually*. pybind11 mishandles
     // EVERY access that crosses that virtual base: inherited def_readwrite
@@ -748,6 +802,104 @@ namespace threepp_py {
         param("iterations", &SoftMesh::Params::iterations, "Elastic sweeps a substep.");
         param("max_substep", &SoftMesh::Params::maxSubstep, "step(dt) is cut into substeps no longer than this (s).");
         param("part_contact", &SoftMesh::Params::partContact, "Whether the parts push on one another, and meet the colliders with their skin; a body of one part has to be made with it.");
+
+        // ---- River -----------------------------------------------------------
+        auto river = py::class_<River, Mesh, std::shared_ptr<River>>(m, "River",
+                "Running water (objects/River.hpp): a brook, a rapid, a mill pond with its sluice, a fall. The shallow-water "
+                "equations on a grid of cells over `bed`, solved on the GPU by both renderers (OpenGL through Vulkan compute) and "
+                "on the CPU where there is no Vulkan. Give it a bed, let water in, settle() it, add it to the scene and call "
+                "step(dt) every frame before rendering. Its material's flow mode draws ripples and foam that run with the water.");
+        py::class_<River::Water>(river, "Water")
+                .def_readonly("depth", &River::Water::depth, "m, 0 where it is dry.")
+                .def_readonly("level", &River::Water::level, "Height of the surface; of the bed where it is dry; -1e9 past the edges of the site.")
+                .def_readonly("velocity", &River::Water::velocity, "m/s.")
+                .def_readonly("foam", &River::Water::foam, "0..1.");
+        using RiverArea = std::tuple<float, float, float, float>;
+        using RiverAreaAnd = std::tuple<float, float, float, float, float>;
+        river.def(py::init([](const py::object& bed, float x0, float z0, float width, float length, float cellSize, const py::object& material,
+                              const std::vector<py::object>& obstacles, const py::object& ground, const py::object& level, const py::object& reach,
+                              float freeboard, const py::object& roughness, const std::vector<RiverAreaAnd>& inflows,
+                              const std::vector<std::variant<RiverAreaAnd, RiverArea>>& outflows, const std::vector<std::variant<RiverAreaAnd, RiverArea>>& gates) {
+                      River::Site s;
+                      s.x0        = x0;
+                      s.z0        = z0;
+                      s.width     = width;
+                      s.length    = length;
+                      s.cellSize  = cellSize;
+                      s.freeboard = freeboard;
+                      s.bed       = river_field(bed, "bed", s);
+                      s.ground    = river_field(ground, "ground", s);
+                      s.level     = river_field(level, "level", s);
+                      s.roughness = river_field(roughness, "roughness", s);
+                      if (auto where = river_field(reach, "reach", s, true)) s.reach = [where](float x, float z) { return where(x, z) > 0.5f; };
+                      for (const auto& o : obstacles) s.obstacles.push_back(as_object3d(o).get());
+                      for (const auto& [ax, az, bx, bz, rate] : inflows) s.inflows.push_back({ax, az, bx, bz, rate});
+                      const auto five = [](const std::variant<RiverAreaAnd, RiverArea>& v, float otherwise) {
+                          if (const auto* all = std::get_if<RiverAreaAnd>(&v)) return *all;
+                          return std::tuple_cat(std::get<RiverArea>(v), std::make_tuple(otherwise));
+                      };
+                      for (const auto& o : outflows) {
+                          const auto [ax, az, bx, bz, at] = five(o, River::Outflow{}.level);
+                          s.outflows.push_back({ax, az, bx, bz, at});
+                      }
+                      for (const auto& g : gates) {
+                          const auto [ax, az, bx, bz, opening] = five(g, River::Gate{}.opening);
+                          s.gates.push_back({ax, az, bx, bz, opening});
+                      }
+                      return River::create(s, material.is_none() ? nullptr : as_material(material));
+                  }),
+                  py::arg("bed"), py::arg("x0"), py::arg("z0"), py::arg("width"), py::arg("length"), py::arg("cell_size") = 0.15f,
+                  py::arg("material") = py::none(), py::arg("obstacles") = std::vector<py::object>(), py::arg("ground") = py::none(),
+                  py::arg("level") = py::none(), py::arg("reach") = py::none(), py::arg("freeboard") = 0.5f, py::arg("roughness") = py::none(),
+                  py::arg("inflows") = std::vector<RiverAreaAnd>(), py::arg("outflows") = std::vector<RiverAreaAnd>(), py::arg("gates") = std::vector<RiverAreaAnd>(),
+                  "The site is the rectangle from (x0, z0), width along x and length along z (m). `bed` is the height of what the "
+                  "water runs over, `ground` of the ground as drawn where the bed is higher, `level` where the water starts (None: "
+                  "dry), `reach` where it may go (None: wherever it could run to, `freeboard` m deep on the way), `roughness` "
+                  "Manning's n (None: 0.045). Each is a number, an array of shape (rows along z, columns along x) spread over the "
+                  "site, or a function of numpy arrays x, z. `obstacles` stand in the water and raise the bed. inflows are "
+                  "(x0, z0, x1, z1, m^3/s), outflows (x0, z0, x1, z1[, level]), gates (x0, z0, x1, z1[, opening in m]).")
+                .def_static("stream_material", [](const Color& tint, float clarity) { return River::streamMaterial(tint, clarity); },
+                            py::arg("tint") = Color(0.42f, 0.36f, 0.22f), py::arg("clarity") = 1.2f,
+                            "Water that is clear to the bottom, `clarity` m of it before the bed is lost to `tint`.")
+                .def_readwrite("gravity", &River::gravity)
+                .def_readwrite("foam_amount", &River::foamAmount, "How readily the water turns white.")
+                .def_readwrite("foam_life", &River::foamLife, "s.")
+                .def("step", &River::step, py::arg("dt"), "Asks for dt seconds more (0.1 at most), run when the river is next drawn.")
+                .def("settle", &River::settle, py::arg("seconds"), "Asks for `seconds` more, in one go, before the river is next drawn.")
+                .def("solve", &River::solve, py::call_guard<py::gil_scoped_release>(),
+                     "Runs what was asked for now, on the CPU. Once it has been drawn from the GPU the water is the GPU's, and this does nothing.")
+                .def("reset", &River::reset, "The water as it was at the start.")
+                .def("set_inflow", &River::setInflow, py::arg("index"), py::arg("rate"), "m^3/s.")
+                .def("inflow", &River::inflow, py::arg("index"))
+                .def("set_gate", &River::setGate, py::arg("index"), py::arg("opening"), "m.")
+                .def("gate", &River::gate, py::arg("index"))
+                .def("gate_flow", &River::gateFlow, py::arg("index"), "m^3/s under a gate.")
+                .def("at", &River::at, py::arg("x"), py::arg("z"), "The water at a point, as last known (drawn from the GPU, two or three frames late).")
+                .def("sample", [](const River& r, const py::array_t<float, py::array::c_style | py::array::forcecast>& points) {
+                         if (points.ndim() != 2 || points.shape(1) != 2) throw py::value_error("River.sample: points must have shape (N, 2)");
+                         const auto n = points.shape(0);
+                         py::array_t<float> out({n, py::ssize_t(6)});
+                         const auto p = points.unchecked<2>();
+                         auto       a = out.mutable_unchecked<2>();
+                         for (py::ssize_t i = 0; i < n; ++i) {
+                             const auto w = r.at(p(i, 0), p(i, 1));
+                             a(i, 0) = w.depth, a(i, 1) = w.level, a(i, 2) = w.velocity.x, a(i, 3) = w.velocity.y, a(i, 4) = w.velocity.z, a(i, 5) = w.foam;
+                         }
+                         return out;
+                     }, py::arg("points"), "at() for an array of points (x, z): rows of depth, level, velocity x y z, foam.")
+                .def_property_readonly("volume", &River::volume, "m^3 in the river.")
+                .def_property_readonly("cell_count", &River::cellCount, "Cells the water can reach.")
+                .def("landings", [](const River& r) {
+                         const auto& l = r.landings();
+                         py::array_t<float> out({static_cast<py::ssize_t>(l.size()), py::ssize_t(7)});
+                         auto a = out.mutable_unchecked<2>();
+                         for (py::ssize_t i = 0; i < a.shape(0); ++i) {
+                             a(i, 0) = l[i].position.x, a(i, 1) = l[i].position.y, a(i, 2) = l[i].position.z;
+                             a(i, 3) = l[i].velocity.x, a(i, 4) = l[i].velocity.y, a(i, 5) = l[i].velocity.z;
+                             a(i, 6) = l[i].flow;
+                         }
+                         return out;
+                     }, "Where water falls to, what throws up spray: rows of position x y z, velocity x y z (m/s), flow (m^2/s, over a metre of its width).");
 
         // ---- Downwash --------------------------------------------------------
         // The rotor downwash's sources (scenes/Downwash.hpp): jets and ring
