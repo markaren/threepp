@@ -1,5 +1,7 @@
 #include "threepp/extras/terrain/GroundGrain.hpp"
 
+#include "RockRelief.hpp"
+
 #include "threepp/core/Shader.hpp"
 #include "threepp/extras/core/TextureBake.hpp"
 #include "threepp/extras/terrain/DetailTexture.hpp"
@@ -24,6 +26,7 @@ using namespace threepp::terrain;
 namespace {
 
     constexpr int kSize = 1024;
+    constexpr float kRockSide = 3.6f, kSpraySide = 1.3f, kCastSide = 1.6f;// metres
 
     struct Look {
         float repeat;  // to the metre
@@ -35,12 +38,18 @@ namespace {
         switch (grain) {
             case Grain::Turf: return {0.5f, 0.17f, 1.6f};
             case Grain::Stones: return {1.f, 0.16f, 5.f};
+            case Grain::Rock: return {1.f / kRockSide, 0.13f, kSize / kRockSide};
+            case Grain::SprayedConcrete: return {1.f / kSpraySide, 0.10f, kSize / kSpraySide};
+            case Grain::Concrete: return {1.f / kCastSide, 0.055f, kSize / kCastSide};
             default: return {1.f, 0.10f, 2.2f};
         }
     }
 
+    // The ground is seen from above; these stand every way.
+    bool isWall(Grain grain) { return grain == Grain::Rock || grain == Grain::SprayedConcrete || grain == Grain::Concrete; }
+
     struct Field {
-        std::vector<float> height = std::vector<float>(kSize * kSize, 0.f);
+        std::vector<float> height = std::vector<float>(kSize * kSize, 0.f);// from 0 to 1, or in metres for a wall
         std::vector<std::array<float, 3>> colour = std::vector<std::array<float, 3>>(kSize * kSize);
     };
 
@@ -100,14 +109,130 @@ namespace {
         return f;
     }
 
+    // A square of so many metres. `row` is given a height, what reads a noise along it, and what goes through its texels.
+    template<class Fn>
+    Field walled(float side, Fn&& row) {
+        Field f;
+        constexpr float half = 0.5f;
+        const float texel = side / kSize;
+        ThreadPool::shared().parallelFor(0, kSize, [&](int j) {
+            const float y = (static_cast<float>(j) + half) * texel;
+            row(y, [&](const RepeatingNoise& of) { return of.row(y, half * texel, texel, kSize); }, [&](const auto& paint) {
+                for (int i = 0; i < kSize; ++i) {
+                    const std::size_t at = static_cast<std::size_t>(j) * kSize + i;
+                    paint(i, at, (static_cast<float>(i) + half) * texel, f.height[at], f.colour[at]);
+                }
+            });
+        });
+        return f;
+    }
+
+    // Faces upon faces, the cracks between them, and the grain of the stone.
+    Field rock() {
+        constexpr float s = kRockSide;
+        const Facets slabs(511, s, s, {0.60f, 0.12f, 0.012f}), blocks(512, s, s, {0.21f, 0.18f, 0.0055f}), chips(513, s, s, {0.070f, 0.22f, 0.0018f});
+        const RepeatingNoise broad(514, s, s, 0.36f, 0.30f, 4), bentX(515, s, s, 0.2f, 0.2f, 2), bentY(519, s, s, 0.2f, 0.2f, 2), sand(516, s, s, 0.018f, 0.014f), layers(517, s, s, 0.55f, 0.07f, 3), specks(518, s, s, 0.022f, 0.011f);
+        return walled(s, [&](float y, const auto& along, const auto& each) {
+            const auto uneven = along(broad), bx = along(bentX), by = along(bentY), grit = along(sand), layered = along(layers), flecks = along(specks);
+            Facets::Reader slab(slabs), block(blocks), chip(chips);
+            each([&](int i, std::size_t, float x, float& h, std::array<float, 3>& colour) {
+                const float w = 0.02f * bx[i], v = 0.02f * by[i], g = grit[i];
+                const auto p = slab(x + w, y + v), q = block(x + w, y + v), r = chip(x + 0.5f * w, y + 0.5f * v);
+                h = 0.0035f * uneven[i] + 0.0009f * g - p.height - q.height - r.height;
+                const float light = std::clamp(1.f + 0.035f * p.tone + 0.035f * q.tone + 0.03f * r.tone + 0.09f * std::tanh(layered[i]) + 0.06f * uneven[i] + 0.05f * g + 0.09f * std::tanh(1.5f * flecks[i]), 0.4f, 1.7f);
+                colour = {light * (1.f + 0.003f * q.tone), light, light * (1.f - 0.004f * q.tone)};
+            });
+        });
+    }
+
+    // Lumps as large as a thumb and grains of 4 to 14 mm on them, as they came to lie: round, with creases between.
+    Field sprayedConcrete() {
+        constexpr float s = kSpraySide, texel = s / kSize;
+        std::vector<float> heap(static_cast<std::size_t>(kSize) * kSize, -1.f), grains(heap.size(), 0.f);
+        math::Rng rng(4);
+        const auto strew = [&](std::vector<float>& on, int count, float radius, float spread, float rise, float up) {
+            for (int k = 0; k < count; ++k) {
+                const float x = rng.nextFloat() * kSize, y = rng.nextFloat() * kSize, r = radius * std::exp(spread * rng.nextGaussian()) / texel, base = up * rng.nextGaussian();
+                const float squeeze = rng.nextFloat(0.75f, 1.3f);
+                const int reach = static_cast<int>(1.3f * r) + 2, ix = static_cast<int>(x), iy = static_cast<int>(y);
+                for (int j = -reach; j <= reach; ++j) {
+                    for (int i = -reach; i <= reach; ++i) {
+                        const float d = (static_cast<float>(i * i) * squeeze + static_cast<float>(j * j) / squeeze) / (r * r);
+                        if (d >= 1.f) continue;
+                        float& h = on[static_cast<std::size_t>((iy + j) & (kSize - 1)) * kSize + ((ix + i) & (kSize - 1))];
+                        h = std::max(h, base + rise * r * texel * (std::sqrt(1.f - d) - 0.4f));
+                    }
+                }
+            }
+        };
+        strew(heap, 5200, 0.019f, 0.32f, 0.40f, 0.0022f);
+        strew(grains, 26000, 0.0048f, 0.30f, 0.75f, 0.0006f);
+        const RepeatingNoise broad(5, s, s, 0.13f, 0.13f), sand(7, s, s, 0.0076f, 0.0076f), pits(8, s, s, 0.024f, 0.024f), clouds(9, s, s, 0.16f, 0.16f, 3);
+        return walled(s, [&](float, const auto& along, const auto& each) {
+            const auto lumps = along(broad), fine = along(sand), holes = along(pits), cloud = along(clouds);
+            each([&](int i, std::size_t at, float, float& h, std::array<float, 3>& colour) {
+                const float lump = std::max(heap[at], -0.004f), g = grains[at], hole = std::clamp(holes[i] - 1.8f, 0.f, 1.f);
+                h = lump + g + 0.0025f * lumps[i] + 0.0002f * fine[i] - 0.007f * hole;
+                const float light = std::max(1.f + 0.07f * cloud[i] + 24.f * lump + 30.f * g + 0.03f * fine[i] - 0.45f * hole, 0.2f);
+                colour = {light * 1.01f, light, light * 0.985f};
+            });
+        });
+    }
+
+    // A skin of cement, sanded by the weather, with the holes that air left against the form.
+    Field castConcrete() {
+        constexpr float s = kCastSide;
+        std::vector<float> holes(static_cast<std::size_t>(kSize) * kSize, 0.f);
+        math::Rng rng(14);
+        for (int k = 0; k < 900; ++k) {
+            const float r = std::min(std::exp(0.25f + 0.55f * rng.nextGaussian()), 5.f), flat = rng.nextFloat(0.7f, 1.f);
+            const int ix = rng.nextInt(0, kSize - 1), iy = rng.nextInt(0, kSize - 1), reach = static_cast<int>(r) + 2;
+            for (int j = -reach; j <= reach; ++j) {
+                for (int i = -reach; i <= reach; ++i) {
+                    const float d = std::sqrt(static_cast<float>(i * i) + static_cast<float>(j * j) / (flat * flat));
+                    float& h = holes[static_cast<std::size_t>((iy + j) & (kSize - 1)) * kSize + ((ix + i) & (kSize - 1))];
+                    h = std::max(h, std::clamp(r + 0.5f - d, 0.f, 1.f));
+                }
+            }
+        }
+        const RepeatingNoise sand(15, s, s, 0.006f, 0.006f), clouds(16, s, s, 0.20f, 0.20f, 4), broad(17, s, s, 0.09f, 0.09f, 3);
+        return walled(s, [&](float, const auto& along, const auto& each) {
+            const auto fine = along(sand), cloud = along(clouds), uneven = along(broad);
+            each([&](int i, std::size_t at, float, float& h, std::array<float, 3>& colour) {
+                h = 0.00022f * fine[i] + 0.0007f * uneven[i] - 0.0022f * holes[at];
+                const float light = std::max(1.f + 0.10f * cloud[i] + 0.05f * fine[i] - 0.55f * holes[at], 0.2f);
+                colour = {light * 1.005f, light, light * 0.99f};
+            });
+        });
+    }
+
+    Field fieldOf(Grain grain) {
+        switch (grain) {
+            case Grain::Turf: return turf();
+            case Grain::Stones: return stones(36, 92, 0.4f, 0.8f);
+            case Grain::Rock: return rock();
+            case Grain::SprayedConcrete: return sprayedConcrete();
+            case Grain::Concrete: return castConcrete();
+            default: return stones(104, 230, 0.6f, 0.6f);
+        }
+    }
+
     struct Maps {
         std::shared_ptr<Texture> colour, relief;
     };
 
     Maps bake(Grain grain) {
-        const Look look = lookOf(grain);
-        const Field f = grain == Grain::Turf ? turf() : grain == Grain::Stones ? stones(36, 92, 0.4f, 0.8f) : stones(104, 230, 0.6f, 0.6f);
+        Look look = lookOf(grain);
+        Field f = fieldOf(grain);
         const std::size_t n = f.height.size();
+        if (isWall(grain)) {
+            double middle = 0, square = 0;
+            for (const float h : f.height) middle += h / static_cast<double>(n);
+            for (const float h : f.height) square += (h - middle) * (h - middle) / static_cast<double>(n);
+            const auto scale = static_cast<float>(0.13 / std::sqrt(square));
+            for (float& h : f.height) h = std::clamp(0.5f + scale * (h - static_cast<float>(middle)), 0.f, 1.f);
+            look.relief /= scale;
+        }
 
         // Its mean neutral in each channel, its contrast as asked for.
         std::array<double, 3> mean{};
@@ -142,7 +267,7 @@ namespace {
     // One of each kind for all the materials that have it.
     Maps mapsOf(Grain grain) {
         static std::mutex mutex;
-        static std::array<std::pair<std::weak_ptr<Texture>, std::weak_ptr<Texture>>, 3> made;
+        static std::array<std::pair<std::weak_ptr<Texture>, std::weak_ptr<Texture>>, 6> made;
         const std::lock_guard lock(mutex);
         auto& [colour, relief] = made[static_cast<std::size_t>(grain)];
         Maps maps{colour.lock(), relief.lock()};
@@ -163,10 +288,12 @@ namespace {
         std::function<void(Shader&)> before;// the material's own, and the key it had
         std::string beforeKey;
         std::string declare, gather;
+        bool isWall = false;
         std::vector<std::shared_ptr<Texture>> maps;// customUniforms only points at them
 
         void operator()(Shader& s) const {
             if (before) before(s);
+            if (isWall) return onWall(s);
             replace(s.vertexShader, "#include <common>", "#include <common>\nvarying vec3 vGrainAt;");
             replace(s.vertexShader, "#include <begin_vertex>", "#include <begin_vertex>\nvGrainAt = (modelMatrix * vec4(transformed, 1.0)).xyz;");
             replace(s.fragmentShader, "#include <common>", "#include <common>\nvarying vec3 vGrainAt;\n" + declare + R"(
@@ -197,12 +324,41 @@ GrainHere grainHere(sampler2D colour, sampler2D relief, float times) {
 }
 )");
         }
+
+        // From the three sides, each as much as the surface faces it.
+        void onWall(Shader& s) const {
+            replace(s.vertexShader, "#include <common>", "#include <common>\nvarying vec3 vGrainAt;\nvarying vec3 vGrainFacing;");
+            replace(s.vertexShader, "#include <begin_vertex>", "#include <begin_vertex>\nvGrainAt = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvGrainFacing = mat3(modelMatrix) * objectNormal;");
+            replace(s.fragmentShader, "#include <common>", "#include <common>\nvarying vec3 vGrainAt;\nvarying vec3 vGrainFacing;\n" + declare + R"(
+struct GrainHere { vec3 colour; float height; vec3 slope; };
+GrainHere grainHere(sampler2D colour, sampler2D relief, float times) {
+    vec3 at = vGrainAt * times, w = pow(abs(normalize(vGrainFacing)), vec3(6.0));
+    w /= w.x + w.y + w.z;
+    vec4 here = w.x * texture2D(colour, at.zy) + w.y * texture2D(colour, at.xz) + w.z * texture2D(colour, at.xy);
+    vec2 a = texture2D(relief, at.zy).xy - 0.5, b = texture2D(relief, at.xz).xy - 0.5, c = texture2D(relief, at.xy).xy - 0.5;
+    return GrainHere(here.rgb, here.a, 2.0 * (w.x * vec3(0.0, a.y, a.x) + w.y * vec3(b.x, 0.0, b.y) + w.z * vec3(c.x, c.y, 0.0)));
+}
+)");
+            replace(s.fragmentShader, "#include <map_fragment>", "#include <map_fragment>\nvec3 grainColour = vec3(0.5);\nvec3 grainSlope = vec3(0.0);\n{\n" + gather + R"(
+    float fade = 1.0 - smoothstep(30.0, 110.0, distance(cameraPosition, vGrainAt));
+    diffuseColor.rgb *= mix(vec3(1.0), 2.0 * grainColour, fade);
+    grainSlope *= fade;
+}
+)");
+            replace(s.fragmentShader, "#include <normal_fragment_maps>", R"(#include <normal_fragment_maps>
+{
+    vec3 tilt = (viewMatrix * vec4(grainSlope, 0.0)).xyz;
+    tilt -= normal * dot(normal, tilt);
+    normal = normalize(tilt + normal * sqrt(max(1e-4, 1.0 - dot(tilt, tilt))));
+}
+)");
+        }
     };
 
     // Given anew, the grain takes the place of the one before.
-    void hook(MeshStandardMaterial& material, const std::string& key, const std::string& declare, const std::string& gather,
+    void hook(MeshStandardMaterial& material, const std::string& key, const std::string& declare, const std::string& gather, bool wall,
               std::vector<std::shared_ptr<Texture>> maps) {
-        GrainHook grain{material.onBeforeCompile, material.customProgramCacheKey, declare, gather, std::move(maps)};
+        GrainHook grain{material.onBeforeCompile, material.customProgramCacheKey, declare, gather, wall, std::move(maps)};
         if (const auto* earlier = material.onBeforeCompile.target<GrainHook>()) {
             grain.before = earlier->before;
             grain.beforeKey = earlier->beforeKey;
@@ -210,7 +366,7 @@ GrainHere grainHere(sampler2D colour, sampler2D relief, float times) {
         // A hook without a key has a program of its own, and keeps it.
         std::string own = grain.beforeKey;
         if (grain.before && own.empty()) own = material.uuid();
-        material.customProgramCacheKey = (own.empty() ? "" : own + "+") + "threepp.grain:" + key;// VulkanCoreScene.cpp knows it by this
+        material.customProgramCacheKey = (own.empty() ? "" : own + "+") + "threepp.grain:" + (wall ? "wall," : "") + key;// VulkanCoreScene.cpp knows it by this
         material.onBeforeCompile = std::move(grain);
         material.needsUpdate();
     }
@@ -233,7 +389,7 @@ void threepp::terrain::addGrain(MeshStandardMaterial& material, Grain grain) {
     material.customUniforms["uGrainRelief"] = Uniform(maps.relief.get());
     hook(material, number(repeat), "uniform sampler2D uGrain;\nuniform sampler2D uGrainRelief;",
          "    GrainHere here = grainHere(uGrain, uGrainRelief, " + number(repeat) + ");\n    grainColour = here.colour;\n    grainSlope = here.slope;",
-         {maps.colour, maps.relief});
+         isWall(grain), {maps.colour, maps.relief});
 }
 
 void threepp::terrain::addGrain(MeshStandardMaterial& material, Grain first, Grain second, const std::shared_ptr<Texture>& shares) {
@@ -263,5 +419,6 @@ void threepp::terrain::addGrain(MeshStandardMaterial& material, Grain first, Gra
     float k = share.y / max(share.x + share.y, 1e-4);
     grainColour = mix(one.colour, other.colour, k);
     grainSlope = mix(one.slope, other.slope, k);)",
+         isWall(first) || isWall(second),
          {maps[0].colour, maps[0].relief, maps[1].colour, maps[1].relief, shares});
 }

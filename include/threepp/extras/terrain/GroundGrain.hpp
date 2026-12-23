@@ -1,7 +1,7 @@
-// What the ground is made of, seen from close by. A picture laid over a landscape or a road has some centimetres to
-// each texel at best and is a blur at eye height. Here it is given blades, stones or aggregate a millimetre or two to
-// the texel, fixed to the world and repeated without its seams showing. They vary about neutral, so the picture under
-// them keeps its colours, and are gone where they would be smaller than a pixel.
+// What the ground is made of, or a wall, seen from close by. A picture laid over a landscape or a road has some
+// centimetres to each texel at best and is a blur at eye height. Here it is given blades, stones or aggregate a
+// millimetre or two to the texel, fixed to the world and repeated without its seams showing. They vary about neutral, so
+// the picture under them keeps its colours, and are gone where they would be smaller than a pixel.
 //
 // Vulkan reads them as the material's detail or terrain bands. GLRenderer gets the same through onBeforeCompile, after
 // any hook the material has already. A material given a grain again has the new one instead.
@@ -21,9 +21,13 @@ namespace threepp {
 namespace threepp::terrain {
 
     enum class Grain {
-        Turf,  // blades of grass, straw and needles lying every way
-        Stones,// gravel, one to four centimetres
-        Asphalt// worn aggregate of about a centimetre
+        Turf,   // blades of grass, straw and needles lying every way
+        Stones, // gravel, one to four centimetres
+        Asphalt,// worn aggregate of about a centimetre
+
+        Rock,           // broken faces of a hand's breadth and less
+        SprayedConcrete,// rough and lumpy, as it is shot on rock
+        Concrete        // cast, with small holes where air was
     };
 
     void addGrain(MeshStandardMaterial& material, Grain grain);

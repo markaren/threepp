@@ -1,12 +1,13 @@
 // Roads and pole lines across wooded hills, and what they do to the ground and the trees.
 //
-//   roads [--vulkan | --gl] [--view over | junction | roundabout | crossing | poles | gravel | cutting | bank] [--before]
-//         [--cam ex ey ez tx ty tz]
+//   roads [--vulkan | --gl] [--view over | junction | roundabout | crossing | poles | gravel | cutting | bank | tunnel | inside]
+//         [--before] [--cam ex ey ez tx ty tz]
 //
 // Pick what to lay in the panel, click its points on the ground and press Enter: the road finds its own
 // height, the ground is graded to it, the trees in the way go and the marks are laid out where it meets
-// another road. Backspace takes the last point back. `--before` shows the land without any of it, and the
-// heights of `--cam` are above the ground.
+// another road. A tunnel takes two clicks, about where a road is to go into a hill and where it is to come out.
+// Backspace takes the last point back. `--before` shows the land without any of it, and the heights of `--cam` are
+// above the ground, or above the road in a tunnel.
 
 #include "renderer_factory.hpp"
 
@@ -35,6 +36,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -260,10 +262,16 @@ namespace {
         RoadOptions options;
     };
 
+    struct TunnelPlan {
+        int road;
+        Vector3 from, to;
+    };
+
     enum class Tool { None,
                       Road,
                       Gravel,
-                      Poles };
+                      Poles,
+                      Tunnel };
 
 }// namespace
 
@@ -287,8 +295,12 @@ int main(int argc, char** argv) {
 
     Canvas canvas("Roads", {{"aa", 4}, {"vsync", false}});
     auto renderer = createRenderer(canvas, api);
+    bool isVulkan = false;
 #ifdef THREEPP_WITH_VULKAN
-    if (auto* vk = dynamic_cast<VulkanRenderer*>(renderer.get()); vk && canvas.headless()) vk->setRenderScale(1.f);
+    if (auto* vk = dynamic_cast<VulkanRenderer*>(renderer.get())) {
+        isVulkan = true;
+        if (canvas.headless()) vk->setRenderScale(1.f);
+    }
 #endif
     renderer->toneMapping = ToneMapping::ACESFilmic;
     renderer->shadowMap().enabled = true;
@@ -353,6 +365,7 @@ int main(int argc, char** argv) {
 
     // ── the plan ────────────────────────────────────────────────────────────
     std::vector<RoadPlan> roads;
+    std::vector<TunnelPlan> tunnels;
     std::vector<std::vector<Vector3>> poleLines;
     const auto start = [&] {
         std::vector<Vector3> ring;
@@ -366,8 +379,10 @@ int main(int argc, char** argv) {
                  {{{105, 0, 22}, {170, 0, 45}, {260, 0, 5}, {358, 0, 30}}, {}},
                  {{{88, 0, 35}, {80, 0, 110}, {130, 0, 220}, {95, 0, 358}}, {}},
                  {{{-90, 0, -30}, {-75, 0, -110}, {-140, 0, -220}, {-100, 0, -358}}, {.width = 6.f}},
-                 {{{-200, 0, 10}, {-205, 0, 70}, {-140, 0, 150}, {-190, 0, 250}}, {.width = 3.5f, .gravel = true, .maxGrade = 0.13f, .minRadius = 12.f}}};
-        poleLines = {{{-355, 0, 120}, {-60, 0, 75}, {60, 0, 100}, {355, 0, 150}}};
+                 {{{-200, 0, 10}, {-205, 0, 70}, {-140, 0, 150}, {-190, 0, 250}}, {.width = 3.5f, .gravel = true, .maxGrade = 0.13f, .minRadius = 12.f}},
+                 {{{-143, 0, -11}, {-80, 0, 80}, {10, 0, 180}, {123, 0, 272}}, {.speedLimit = 50}}};
+        tunnels = {{6, {-110, 0, 36}, {40, 0, 206}}};
+        poleLines = {{{-355, 0, 120}, {-60, 0, 108}, {60, 0, 100}, {355, 0, 150}}};
     };
     start();
     const Verge verge;
@@ -380,6 +395,7 @@ int main(int argc, char** argv) {
         const auto t0 = std::chrono::steady_clock::now();
         land = std::make_unique<Corridors>(*wild);
         for (const auto& r : roads) land->addRoad(r.points, r.options);
+        for (const auto& t : tunnels) land->addTunnel(t.road, t.from, t.to);
         if (roads.size() > 5) land->addCrossing(1, {48.f, 0, 11.f});
         for (const auto& points : poleLines) land->addPoleLine(points);
         if (roads.size() > 5) land->addPoleLine(land->beside(4, 8.f, 42.f), {.wires = 1});
@@ -412,6 +428,11 @@ int main(int argc, char** argv) {
         if (built) scene.remove(*built);
         built = land->build();
         scene.add(built);
+        if (!isVulkan) {// which lights the tunnels from their lamps' glass
+            std::vector<std::shared_ptr<Group>> lights;
+            built->traverseType<Tunnel>([&](Tunnel& tunnel) { lights.push_back(tunnel.createLights()); });
+            for (const auto& l : lights) built->add(l);
+        }
         took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         std::cout << roads.size() << " roads laid in " << took << " ms, " << felled << " trees felled" << std::endl;
     };
@@ -424,20 +445,33 @@ int main(int argc, char** argv) {
             {"junction", {-62, 7, -66, -92, 0, -26}},
             {"roundabout", {92, 6, 64, 88, 0, 22}},
             {"crossing", {25, 1.7f, 8.5f, 70, 0.5f, 15}},
-            {"poles", {-250, 5, 116, -60, 6, 75}},
+            {"poles", {-250, 5, 120, -60, 6, 108}},
             {"gravel", {-186, 5, -8, -204, 0, 40}},
             {"cutting", {-205, 2, 9.5f, -255, 1, 6}},
-            {"bank", {-62, 9, 44, 4, 7, -4}}};
+            {"bank", {-62, 9, 44, 4, 7, -4}},
+            {"tunnel", {-103, 2, 51, -78, 3, 82}},
+            {"inside", {-64, 1.4f, 102, -23, 1.8f, 146}}};
     const auto& v = cam ? *cam : views.contains(view) ? views.at(view) : views.at("over");
-    camera.position.set(v[0], land->heightAt(v[0], v[2]) + v[1], v[2]);
+    const auto level = [&](float x, float z) {// of the ground, or of the road under it
+        float y = land->heightAt(x, z);
+        for (const auto& t : tunnels) {
+            for (const auto& q : land->centreline(t.road)) {
+                if (std::hypot(q.x - x, q.z - z) < 4.f) y = std::min(y, q.y);
+            }
+        }
+        return y;
+    };
+    camera.position.set(v[0], level(v[0], v[2]) + v[1], v[2]);
     OrbitControls controls{camera, canvas};
-    controls.target.set(v[3], land->heightAt(v[3], v[5]) + v[4], v[5]);
+    controls.target.set(v[3], level(v[3], v[5]) + v[4], v[5]);
     controls.update();
-    if (before) {
+    const auto clear = [&] {
         roads.clear();
+        tunnels.clear();
         poleLines.clear();
         lay();
-    }
+    };
+    if (before) clear();
 
     canvas.onWindowResize([&](WindowSize size) {
         camera.aspect = size.aspect();
@@ -465,23 +499,41 @@ int main(int argc, char** argv) {
             marks->add(m);
         }
     };
+    const auto nearestRoad = [&](const Vector3& p) {
+        int road = -1;
+        float nearest = 1e9f;
+        for (int r = 0; r < static_cast<int>(roads.size()); ++r) {
+            for (const auto& q : land->centreline(r)) {
+                if (const float d = std::hypot(q.x - p.x, q.z - p.z); d < nearest) {
+                    nearest = d;
+                    road = r;
+                }
+            }
+        }
+        return road;
+    };
     const auto finish = [&] {
         if (points.size() > 1) {
+            const auto was = std::tuple(roads, tunnels, poleLines);
             options.junction = static_cast<Junction>(meets);
             auto o = options;
-            if (static_cast<Tool>(tool) == Tool::Gravel) {
-                o.gravel = true;
-                o.width = std::min(o.width, 4.f);
+            switch (static_cast<Tool>(tool)) {
+                case Tool::Poles: poleLines.push_back(points); break;
+                case Tool::Tunnel:
+                    if (!roads.empty()) tunnels.push_back({nearestRoad(points.front()), points.front(), points.back()});
+                    break;
+                case Tool::Gravel:
+                    o.gravel = true;
+                    o.width = std::min(o.width, 4.f);
+                    [[fallthrough]];
+                default: roads.push_back({points, o});
             }
-            const bool poles = static_cast<Tool>(tool) == Tool::Poles;
-            if (poles) poleLines.push_back(points);
-            else roads.push_back({points, o});
             try {
                 refused.clear();
                 lay();
-            } catch (const std::invalid_argument& e) {// too sharp a turn, or across itself
+            } catch (const std::invalid_argument& e) {// too sharp a turn, across itself, or not enough hill for a tunnel
                 refused = e.what();
-                poles ? poleLines.pop_back() : roads.pop_back();
+                std::tie(roads, tunnels, poleLines) = was;
                 lay();
             }
         }
@@ -525,7 +577,7 @@ int main(int argc, char** argv) {
     if (!shot) {
         auto& panel = ui.add<ui::Panel>("Roads");
         panel.setStyle("width: 320px");
-        panel.select("Lay", tool, {"Nothing", "Road", "Gravel road", "Pole line"}).onChange([&](int) {
+        panel.select("Lay", tool, {"Nothing", "Road", "Gravel road", "Pole line", "Tunnel"}).onChange([&](int) {
             points.clear();
             showPoints();
         });
@@ -546,13 +598,10 @@ int main(int argc, char** argv) {
         panel.button("Take the last road away", [&] {
             if (roads.empty()) return;
             roads.pop_back();
+            std::erase_if(tunnels, [&](const TunnelPlan& p) { return p.road == static_cast<int>(roads.size()); });
             lay();
         });
-        panel.button("Clear all", [&] {
-            roads.clear();
-            poleLines.clear();
-            lay();
-        });
+        panel.button("Clear all", clear);
         panel.button("Start over", [&] {
             start();
             lay();

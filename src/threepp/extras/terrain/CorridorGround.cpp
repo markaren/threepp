@@ -87,6 +87,7 @@ float Corridors::Impl::drawnAt(float x, float z) const {
     const float da = land.da / static_cast<float>(partsOf(land.da)), db = land.db / static_cast<float>(partsOf(land.db));
     const float fa = ((land.aIsX ? x : z) - land.a0) / da, fb = ((land.aIsX ? z : x) - land.b0) / db;
     const float ia = std::floor(fa), ib = std::floor(fb), u = fa - ia, v = fb - ib;
+    if (dug && rimAway(x, z) < kFineAround) return heightAt(x, z);// where open() makes the triangles smaller
     const auto h = [&](float i, float j) {
         const float a = land.a0 + (ia + i) * da, b = land.b0 + (ib + j) * db;
         return land.aIsX ? heightAt(a, b) : heightAt(b, a);
@@ -109,7 +110,7 @@ std::shared_ptr<FloatBufferAttribute> Corridors::Impl::detailOf(const std::vecto
     std::vector<float> detail(positions.size() / 3, 1.f);
     ThreadPool::shared().parallelFor(0, static_cast<int>(detail.size()), [&](int i) {
         const Vector3 v = Vector3(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]).applyMatrix4(world);
-        if (roadDistance(v.x, v.z) < 2.f) detail[i] = kFiner;
+        if (roadDistance(v.x, v.z) < 2.f || stepAway(v.x, v.z) < 2.f) detail[i] = kFiner;
     });
     return FloatBufferAttribute::create(detail, 1);
 }
@@ -252,6 +253,7 @@ std::shared_ptr<BufferGeometry> Corridors::Impl::refine(const BufferGeometry& fr
         const auto n = static_cast<std::size_t>(i);
         if (n < old && !moved[n]) return;
         const Vector2 p = n < old ? placeOf(static_cast<float>(i % na), static_cast<float>(i / na)) : placeOf(at[n - old].x, at[n - old].y);
+        const PortalSide side = sideOf(p.x, p.y);
         const float y = heightAt(p.x, p.y);
         const Vector3 v = Vector3(p.x, y, p.y).applyMatrix4(back);
         for (int c = 0; c < 3; ++c) position[n * 3 + c] = v[c];
@@ -260,17 +262,248 @@ std::shared_ptr<BufferGeometry> Corridors::Impl::refine(const BufferGeometry& fr
         if (n >= old) between(normals, 3, n - old, &normal[n * 3]);
         Vector3 m(normal[n * 3], normal[n * 3 + 1], normal[n * 3 + 2]);
         m.applyMatrix3(toWorld).normalize();
-        constexpr float e = 0.6f;
-        const Vector3 own(heightAt(p.x - e, p.y) - heightAt(p.x + e, p.y), 2.f * e, heightAt(p.x, p.y - e) - heightAt(p.x, p.y + e));
-        m.lerp(Vector3(own).normalize(), smooth(0.f, 0.3f, std::abs(y - land.at(p.x, p.y)))).applyMatrix3(toLocal).normalize();
+        m.lerp(facingAt(p.x, p.y, side), smooth(0.f, 0.3f, std::abs(y - land.at(p.x, p.y)))).applyMatrix3(toLocal).normalize();
         for (int c = 0; c < 3; ++c) normal[n * 3 + c] = m[c];
     });
     out->setAttribute("position", FloatBufferAttribute::create(position, 3));
     out->setAttribute("normal", FloatBufferAttribute::create(normal, 3));
-    out->setAttribute("detail", detailOf(position, world));
     out->setIndex(std::move(index));
     out->name = from.name;
+    open(*out, world);
+    out->setAttribute("detail", detailOf(out->getAttribute<float>("position")->array(), world));
     return out;
+}
+
+Vector3 Corridors::Impl::facingAt(float x, float z, const PortalSide& side) const {
+
+    constexpr float e = 0.6f;
+    // How much it falls for each metre along an axis. The hill ends at a step: past it there is none to go by.
+    const bool isHill = side.road >= 0 && side.zone == Zone::Open;
+    const auto fall = [&](float dx, float dz) {
+        std::array<float, 2> on{0.f, 0.f};
+        for (const int k : {0, 1}) {
+            const float sign = k == 0 ? -1.f : 1.f, px = x + sign * dx, pz = z + sign * dz;
+            if (!isHill || sideOf(px, pz).zone == Zone::Open) on[k] = sign;
+        }
+        if (on[0] == on[1]) on = {-1.f, 1.f};
+        return (heightAt(x + on[0] * dx, z + on[0] * dz, side) - heightAt(x + on[1] * dx, z + on[1] * dz, side)) / ((on[1] - on[0]) * e);
+    };
+    return Vector3(fall(e, 0.f), 1.f, fall(0.f, e)).normalize();
+}
+
+// By a tunnel's openings the terrain's triangles are made smaller, so that they follow the concrete round. Between the two
+// zones the ground makes a step there, along a line that has nothing to do with them: those that it goes through are cut,
+// and each part ends at its own height. One drives through between them.
+void Corridors::Impl::open(BufferGeometry& terrain, const Matrix4& world) const {
+
+    if (!dug) return;
+    std::vector<unsigned int> index = terrain.getIndex()->array();
+    struct Values {
+        std::string name;
+        int size;
+        bool normalized;
+        std::vector<float> all;
+    };
+    std::vector<Values> values;
+    int position = -1, normal = -1;
+    for (const auto& [name, attribute] : terrain.getAttributes()) {
+        const auto* v = dynamic_cast<const FloatBufferAttribute*>(attribute.get());
+        if (!v) continue;
+        if (name == "position") position = static_cast<int>(values.size());
+        if (name == "normal") normal = static_cast<int>(values.size());
+        values.push_back({name, v->itemSize(), v->normalized(), v->array()});
+    }
+    Matrix4 back = world;
+    back.invert();
+    Matrix3 toLocal, toWorld;
+    toLocal.getNormalMatrix(back);
+    toWorld.getNormalMatrix(world);
+    const auto add = [&](unsigned int a, unsigned int b, float t, const Vector3& at, const Vector3& facing) {
+        const auto made = static_cast<unsigned int>(values[position].all.size() / 3);
+        const Vector3 p = Vector3(at).applyMatrix4(back), n = Vector3(facing).applyMatrix3(toLocal).normalize();
+        for (int v = 0; v < static_cast<int>(values.size()); ++v) {
+            auto& to = values[v];
+            const auto size = static_cast<std::size_t>(to.size);
+            for (std::size_t c = 0; c < size; ++c) {
+                to.all.push_back(v == position ? p[c] : v == normal ? n[c] : mix(to.all[a * size + c], to.all[b * size + c], t));
+            }
+        }
+        return made;
+    };
+
+    // Where the vertices are, and how far from the concrete. Asked for again it adds the new ones.
+    std::vector<Vector3> at;
+    std::vector<float> away;
+    const auto locate = [&] {
+        const auto known = static_cast<int>(at.size()), all = static_cast<int>(values[position].all.size() / 3);
+        at.resize(all);
+        away.resize(all);
+        ThreadPool::shared().parallelFor(known, all, [&](int i) {
+            const float* p = &values[position].all[3 * static_cast<std::size_t>(i)];
+            at[i].set(p[0], p[1], p[2]).applyMatrix4(world);
+            away[i] = rimAway(at[i].x, at[i].z);
+        });
+    };
+
+    // The edges that something is to be done with, and the triangles that have them.
+    struct Work {
+        struct Triangle {
+            std::size_t first;        // in the index
+            std::array<int, 3> edge{};// from each corner to the next, or none (-1)
+        };
+        std::vector<std::array<unsigned int, 2>> edges;// the lower number first
+        std::vector<Triangle> triangles;
+    };
+    const auto workOn = [&](const auto& isMeant) {
+        Work work;
+        std::unordered_map<std::uint64_t, int> places;
+        for (std::size_t i = 0; i < index.size(); i += 3) {
+            Work::Triangle triangle{i, {-1, -1, -1}};
+            for (int c = 0; c < 3; ++c) {
+                const auto [a, b] = std::minmax(index[i + c], index[i + (c + 1) % 3]);
+                if (!isMeant(a, b)) continue;
+                const auto [found, isNew] = places.try_emplace((static_cast<std::uint64_t>(a) << 32) | b, static_cast<int>(work.edges.size()));
+                if (isNew) work.edges.push_back({a, b});
+                triangle.edge[c] = found->second;
+            }
+            if (triangle.edge != std::array<int, 3>{-1, -1, -1}) work.triangles.push_back(triangle);
+        }
+        return work;
+    };
+    // How the ground was shaded, so far along an edge.
+    const auto facingOn = [&](const std::array<unsigned int, 2>& edge, float t) {
+        const auto& n = values[normal].all;
+        const auto of = [&](unsigned int i) { return Vector3(n[3 * i], n[3 * i + 1], n[3 * i + 2]); };
+        return (of(edge[0]) * (1.f - t) + of(edge[1]) * t).applyMatrix3(toWorld).normalize();
+    };
+    // What a triangle is divided into takes its place.
+    bool any = false;
+    std::vector<unsigned int> made;
+    const auto replace = [&](std::size_t first) {
+        std::copy_n(made.begin(), 3, index.begin() + static_cast<std::ptrdiff_t>(first));
+        index.insert(index.end(), made.begin() + 3, made.end());
+        any = true;
+    };
+
+    // Near the concrete every edge is halved until it is short, whichever triangle it belongs to.
+    for (int round = 0; round < 6; ++round) {
+        locate();
+        const Work work = workOn([&](unsigned int a, unsigned int b) {
+            constexpr float kLong = 1.5f * kFineCell;
+            const float dx = at[a].x - at[b].x, dz = at[a].z - at[b].z, l = dx * dx + dz * dz;
+            return l > kLong * kLong && std::min(away[a], away[b]) < kFineAround + 0.5f * std::sqrt(l);
+        });
+        if (work.edges.empty()) break;
+        struct Middle {
+            Vector3 at, facing;
+            unsigned int vertex = 0;
+        };
+        std::vector<Middle> middles(work.edges.size());
+        ThreadPool::shared().parallelFor(0, static_cast<int>(middles.size()), [&](int i) {
+            const auto [a, b] = work.edges[i];
+            Middle& m = middles[i];
+            m.at = (at[a] + at[b]) * 0.5f;
+            const float before = land.at(m.at.x, m.at.z);
+            m.at.y = heightAt(m.at.x, m.at.z);
+            if (normal < 0) return;
+            m.facing = facingOn(work.edges[i], 0.5f);
+            m.facing.lerp(facingAt(m.at.x, m.at.z, sideOf(m.at.x, m.at.z)), smooth(0.f, 0.3f, std::abs(m.at.y - before)));
+        });
+        for (std::size_t i = 0; i < middles.size(); ++i) middles[i].vertex = add(work.edges[i][0], work.edges[i][1], 0.5f, middles[i].at, middles[i].facing);
+        for (const auto& triangle : work.triangles) {
+            const auto first = triangle.first;
+            const auto& edge = triangle.edge;
+            const std::array<unsigned int, 3> v{index[first], index[first + 1], index[first + 2]};
+            const auto middle = [&](int c) { return middles[edge[c]].vertex; };
+            const auto halved = 3 - std::count(edge.begin(), edge.end(), -1);
+            if (halved == 3) {
+                const unsigned int a = middle(0), b = middle(1), c = middle(2);
+                made = {v[0], a, c, a, v[1], b, c, b, v[2], a, b, c};
+            } else {// a fan from a corner or a middle
+                int c = 0;
+                while (edge[c] < 0 || (halved == 2 && edge[(c + 1) % 3] < 0)) ++c;
+                const unsigned int p = v[c], q = v[(c + 1) % 3], r = v[(c + 2) % 3], m = middle(c);
+                if (halved == 1) made = {p, m, r, m, q, r};
+                else made = {m, q, middle((c + 1) % 3), p, m, middle((c + 1) % 3), p, middle((c + 1) % 3), r};
+            }
+            replace(first);
+        }
+    }
+
+    for (int r = 0; r < static_cast<int>(roads.size()); ++r) {
+        if (roads[r].bores.empty()) continue;
+        constexpr int kNone = -1;
+        const auto zoneOf = [&](float x, float z) {
+            const auto* around = refs(x, z);
+            if (!around) return kNone;
+            std::array<ByTunnel, 4> by;
+            const int n = byTunnels(x, z, *around, {}, by);
+            for (int k = 0; k < n; ++k) {
+                if (by[k].road == r) return static_cast<int>(by[k].zone);
+            }
+            return kNone;
+        };
+        locate();
+        std::vector<signed char> zones(at.size(), kNone);
+        ThreadPool::shared().parallelFor(0, static_cast<int>(zones.size()), [&](int i) {
+            if (away[i] < kFineAround) zones[i] = static_cast<signed char>(zoneOf(at[i].x, at[i].z));
+        });
+
+        // Where the line goes through an edge, and the ground there on either side of it.
+        const Work work = workOn([&](unsigned int a, unsigned int b) { return zones[a] != zones[b] && std::min(zones[a], zones[b]) != kNone; });
+        struct Cut {
+            float t = 0;
+            Vector3 at;
+            std::array<float, 2> high{};
+            std::array<Vector3, 2> facing;
+            std::array<unsigned int, 2> vertex{};// once it is there, plus one
+            bool isStep = true;
+        };
+        std::vector<Cut> cuts(work.edges.size());
+        ThreadPool::shared().parallelFor(0, static_cast<int>(cuts.size()), [&](int i) {
+            const auto [a, b] = work.edges[i];
+            Cut& cut = cuts[i];
+            float lo = 0, hi = 1;
+            for (int k = 0; k < 14; ++k) {
+                const float m = 0.5f * (lo + hi);
+                (zoneOf(mix(at[a].x, at[b].x, m), mix(at[a].z, at[b].z, m)) == zones[a] ? lo : hi) = m;
+            }
+            cut.t = 0.5f * (lo + hi);
+            cut.at = at[a] + (at[b] - at[a]) * cut.t;
+            for (const int k : {0, 1}) {
+                const PortalSide side{r, static_cast<Zone>(zones[work.edges[i][k]])};
+                cut.high[k] = heightAt(cut.at.x, cut.at.z, side);
+                cut.facing[k] = facingAt(cut.at.x, cut.at.z, side);
+            }
+            cut.isStep = std::abs(cut.high[0] - cut.high[1]) > 2e-3f;
+            if (cut.isStep) return;// else both sides stay together
+            cut.high[0] = cut.at.y;
+            if (normal >= 0) cut.facing[0] = facingOn(work.edges[i], cut.t);
+        }, 1);
+        for (const auto& [first, edge] : work.triangles) {
+            const std::array<unsigned int, 3> v{index[first], index[first + 1], index[first + 2]};
+            const std::array<int, 3> z{zones[v[0]], zones[v[1]], zones[v[2]]};
+            if (std::min({z[0], z[1], z[2]}) == kNone) continue;
+            made.clear();
+            for (const int zone : {z[0], z[1] != z[0] ? z[1] : z[2]}) {
+                std::vector<unsigned int> round;
+                for (int c = 0; c < 3; ++c) {
+                    if (z[c] == zone) round.push_back(v[c]);
+                    if (edge[c] < 0) continue;
+                    const auto [a, b] = work.edges[edge[c]];
+                    Cut& cut = cuts[edge[c]];
+                    const int k = !cut.isStep || zone == zones[a] ? 0 : 1;
+                    if (cut.vertex[k] == 0) cut.vertex[k] = 1 + add(a, b, cut.t, Vector3(cut.at.x, cut.high[k], cut.at.z), cut.facing[k]);
+                    round.push_back(cut.vertex[k] - 1);
+                }
+                for (std::size_t c = 1; c + 1 < round.size(); ++c) made.insert(made.end(), {round[0], round[c], round[c + 1]});
+            }
+            replace(first);
+        }
+    }
+    if (!any) return;
+    for (auto& v : values) terrain.setAttribute(v.name, FloatBufferAttribute::create(v.all, v.size, v.normalized));
+    terrain.setIndex(std::move(index));
 }
 
 void Corridors::shape(Mesh& terrain) const {
@@ -296,7 +529,7 @@ void Corridors::shape(Mesh& terrain) const {
                 return Land();// not a grid, so its vertices are all there is
             }
         }();
-        if (grid.na > 0 && grid.cell() > kFinest) {
+        if (grid.na > 0 && (grid.cell() > kFinest || laid().dug)) {
             const auto made = laid().refine(*from, grid, world);
             made->computeBoundingBox();
             made->computeBoundingSphere();
@@ -306,6 +539,8 @@ void Corridors::shape(Mesh& terrain) const {
             return;
         }
     }
+
+    if (laid().dug) throw std::invalid_argument("Corridors: only a terrain that is one grid of vertices with an index can be opened for a tunnel");
 
     Matrix4 back = world;
     back.invert();
@@ -319,8 +554,15 @@ void Corridors::shape(Mesh& terrain) const {
         position->setXYZ(i, v.x, v.y, v.z);
     });
     position->needsUpdate();
-    geometry->setAttribute("detail", laid().detailOf(position->array(), world));
     geometry->computeVertexNormals();
+    if (laid().dug) {
+        const auto opened = geometry->clone();
+        laid().open(*opened, world);
+        geometry = opened;
+        terrain.setGeometry(opened);
+        position = geometry->getAttribute<float>("position");
+    }
+    geometry->setAttribute("detail", laid().detailOf(position->array(), world));
     if (auto* normal = geometry->getAttribute<float>("normal")) normal->needsUpdate();
     geometry->computeBoundingBox();
     geometry->computeBoundingSphere();

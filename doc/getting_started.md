@@ -880,7 +880,8 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
 - `extras/terrain/Corridors.hpp` — roads and pole lines across a terrain, each from a few points on the map. A road
   finds its own level within a steepest grade; the ground is graded to it, with slopes and no walls; junctions,
   roundabouts and crossings get their corners, marks and signs; guardrails stand along the drops and arrows round
-  the sharp bends, both by the speed limit; and the trees in the way go. See
+  the sharp bends, both by the speed limit; tunnels go through the hills (`addTunnel()`; `extras/terrain/Tunnel.hpp`
+  is one by itself, for ground of your own); and the trees in the way go. See
   [roads.cpp](../examples/extras/terrain/roads.cpp), where you lay them by clicking.
 - `extras/road/` — `RoadNetwork` and `RoadGenerator`, the roads of `GeoScene`'s real-world maps, and road surfaces.
 - `extras/fauna/` (`Flock`, bird flocks; `makeFish`, a saithe, cod or mackerel, `School`, many that swim, and `SoftFish`,

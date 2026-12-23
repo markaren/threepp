@@ -7,6 +7,7 @@
 #include "threepp/extras/terrain/MountainBackdrop.hpp"
 #include "threepp/extras/terrain/Rock.hpp"
 #include "threepp/extras/terrain/TerrainGenerator.hpp"
+#include "threepp/extras/terrain/Tunnel.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/Mesh.hpp"
@@ -20,6 +21,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <exception>
 #include <functional>
@@ -159,6 +162,43 @@ namespace threepp_py {
                     return "<RoadSign " + py::str(py::cast(s.sign).attr("name")).cast<std::string>() + " on road " + std::to_string(s.road) + ">";
                 });
 
+        py::class_<RoadTunnel>(m, "RoadTunnel", "A tunnel that Corridors dug.")
+                .def_readonly("road",   &RoadTunnel::road, "The road that goes through it.")
+                .def_readonly("length", &RoadTunnel::length)
+                .def_property_readonly("openings", [](const RoadTunnel& t) { return t.openings; }, "Both, on the road's surface in its middle.")
+                .def_property_readonly("inward",   [](const RoadTunnel& t) { return t.inward; }, "The way from each into the hill, level.")
+                .def("__repr__", [](const RoadTunnel& t) {
+                    return "<RoadTunnel of " + std::to_string(std::lround(t.length)) + " m on road " + std::to_string(t.road) + ">";
+                });
+
+        const auto tunnelOptions = [](float headroom, float verge, float concrete, float wet, float lampSpacing, const Color& lampColor,
+                                      float lampIntensity, std::uint64_t seed) {
+            return TunnelOptions{headroom, verge, concrete, wet, lampSpacing, lampColor, lampIntensity, seed};
+        };
+
+        py::class_<Tunnel, Group, std::shared_ptr<Tunnel>>(
+                m, "Tunnel",
+                "A road tunnel blown through rock, with sprayed concrete, kerbs, lamps and cables, each end a pipe of concrete cut "
+                "off along the slope of the hill. Corridors.add_tunnel() makes one for a road through a hill; by itself it is for "
+                "ground of your own.")
+                .def(py::init([tunnelOptions](const py::iterable& middle, const std::vector<float>& bank, float width, float headroom, float verge,
+                                              float concrete, float wet, float lampSpacing, const Color& lampColor, float lampIntensity, std::uint64_t seed) {
+                         const auto options = tunnelOptions(headroom, verge, concrete, wet, lampSpacing, lampColor, lampIntensity, seed);
+                         const Tunnel::Road road{to_places(middle), bank, width};
+                         py::gil_scoped_release nogil;// the rock is made on the thread pool
+                         return Tunnel::create(road, options);
+                     }),
+                     py::arg("middle"), py::kw_only(), py::arg("bank") = std::vector<float>{}, py::arg("width") = 6.5f,
+                     py::arg("headroom") = 4.6f, py::arg("verge") = 1.f, py::arg("concrete") = 0.4f, py::arg("wet") = 0.4f,
+                     py::arg("lamp_spacing") = 15.f, py::arg("lamp_color") = Color(1.f, 0.56f, 0.2f), py::arg("lamp_intensity") = 1.f, py::arg("seed") = 1,
+                     "middle is the road's surface from one opening to the other, (x, y, z), bank at each of these the metres it goes "
+                     "up for each metre to the right (none: level), width that of the asphalt. The rest as in Corridors.add_tunnel().")
+                .def_property_readonly("length", &Tunnel::length)
+                .def_property_readonly("lamps", [](const Tunnel& t) { return t.lamps(); }, "Middles of the lamps' lower faces.")
+                .def("set_lamp_intensity", &Tunnel::setLampIntensity, py::arg("intensity"))
+                .def("create_lights", &Tunnel::createLights,
+                     "Lights that shine as the lamps do now, for GLRenderer. VulkanRenderer lights the tunnel from the lamps themselves.");
+
         using Array = py::array_t<float, py::array::c_style | py::array::forcecast>;
 
         // The arrays' worth of `f` at each (x, z).
@@ -179,8 +219,8 @@ namespace threepp_py {
         py::class_<PyCorridors>(m, "Corridors",
                               "Roads and pole lines across a terrain, and what they do to the land they cross. A road is given as a "
                               "few points on the map and finds its own level; the ground is graded to it with slopes and no walls, "
-                              "the marks and signs are laid out where roads meet, guardrails stand along the drops, and the trees in "
-                              "the way go.\n\n"
+                              "the marks and signs are laid out where roads meet, guardrails stand along the drops, tunnels go "
+                              "through hills, and the trees in the way go.\n\n"
                               "    land = tp.Corridors(terrain)\n"
                               "    road = land.add_road([(-150, 20), (-20, -30), (150, 40)])\n"
                               "    land.add_pole_line(land.beside(road, 7, 40))\n"
@@ -229,12 +269,31 @@ namespace threepp_py {
                      "that go straightest on run through. Add all roads before you ask for anything: they are laid out "
                      "together, when something first is. Lengths in metres, angles in degrees, max_grade in metres up per "
                      "metre along; lowest is a height its asphalt stays above, over water. speed_limit, in km/h, decides which drops "
-                     "get a guardrail and which bends a sign. Returns the road's number.")
+                     "get a guardrail, which bends a sign and how wide a bend in a tunnel is. Returns the road's number.")
                 .def("add_crossing", [](PyCorridors& c, int road, const py::iterable& place) {
                          c.addCrossing(road, to_places(py::make_tuple(place)).front());
                      }, py::arg("road"), py::arg("place"), "A zebra crossing over a road, where it passes nearest to place.")
                 .def("add_crossing", [](PyCorridors& c, int road, const Vector3& place) { c.addCrossing(road, place); },
                      py::arg("road"), py::arg("place"))
+                .def("add_tunnel", [tunnelOptions](PyCorridors& c, int road, const py::handle& from, const py::handle& to, float headroom, float verge,
+                                                   float concrete, float wet, float lampSpacing, const Color& lampColor, float lampIntensity, std::uint64_t seed) {
+                         const auto places = to_places(py::make_tuple(from, to));
+                         c.addTunnel(road, places[0], places[1], tunnelOptions(headroom, verge, concrete, wet, lampSpacing, lampColor, lampIntensity, seed));
+                     },
+                     py::arg("road"), py::arg("start"), py::arg("end"), py::kw_only(), py::arg("headroom") = 4.6f, py::arg("verge") = 1.f,
+                     py::arg("concrete") = 0.4f, py::arg("wet") = 0.4f, py::arg("lamp_spacing") = 15.f, py::arg("lamp_color") = Color(1.f, 0.56f, 0.2f),
+                     py::arg("lamp_intensity") = 1.f, py::arg("seed") = 1,
+                     "Take a road through the hill between two places near it, on a circuit the one the road comes to first as start. "
+                     "Best give the foot of the hill on this side and on that: up to there the road follows the ground, it opens where "
+                     "the hill first covers it, and only shape() opens a terrain there. The road goes through as the Norwegian rules "
+                     "for tunnels want it, straight or in one even bend, wide enough for its speed_limit, from well before the one "
+                     "opening to well behind the other, and no steeper than 5 percent. Points that would have it wind there only say "
+                     "about where it goes. Another road can pass over the hill and meets this one no more. headroom is free out to "
+                     "the road's edges, verge goes from there to the wall, concrete is how much of the rock is sprayed and wet how "
+                     "much water comes through, 0 to 1; lamp_spacing 0 leaves out the lamps. VulkanRenderer lights the tunnel from "
+                     "its lamps, for GLRenderer add Tunnel.create_lights(). ValueError when the roads are laid out, if the hill is "
+                     "too low, the road turns too much for one such bend or another one meets it in the tunnel.")
+                .def("tunnels", [](const PyCorridors& c) { return c.run([&] { return c.tunnels(); }); }, "The tunnels as they are dug now.")
                 .def("guardrails", [](const PyCorridors& c) { return c.run([&] { return c.guardrails(); }); },
                      "The middle of each guardrail's beam from end to end, a point for about every metre, for the roads as they are now.")
                 .def("signs", [](const PyCorridors& c) { return c.run([&] { return c.signs(); }); }, "The signs beside the roads as they are now.")
@@ -300,7 +359,7 @@ namespace threepp_py {
                      "Take the plants that blocks() says no to out of every InstancedMesh in and under plants, and put the others on "
                      "the new ground. Trunk and crown at one place go together. For plants on the land as it was: call it once. "
                      "Returns how many went.")
-                .def("build", [](const PyCorridors& c) { return c.run([&] { return c.build(); }); }, "The roads with their rails and signs, the poles and the wires.");
+                .def("build", [](const PyCorridors& c) { return c.run([&] { return c.build(); }); }, "The roads with their rails and signs, the tunnels (each a Tunnel), the poles and the wires.");
     }
 
     void init_terrain(py::module_& m) {

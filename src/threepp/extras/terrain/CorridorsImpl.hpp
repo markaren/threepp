@@ -1,10 +1,12 @@
 // What Corridors keeps: the land as it was, the roads along their stations, and the pole lines.
 // CorridorPlan.cpp finds which road runs through where several meet, Corridors.cpp lays them out and grades the ground,
-// CorridorMeshes.cpp builds what is seen of them.
+// CorridorTunnels.cpp takes them through the hills, and CorridorMeshes.cpp builds what is seen of them.
 // CorridorSides.cpp says where the guardrails and signs stand, and CorridorFurniture.cpp builds those.
 
 #ifndef THREEPP_CORRIDORSIMPL_HPP
 #define THREEPP_CORRIDORSIMPL_HPP
+
+#include "TunnelShape.hpp"
 
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/extras/terrain/Corridors.hpp"
@@ -44,6 +46,8 @@ namespace threepp::terrain {
     // Into how many parts a cell so wide is divided there.
     inline int partsOf(float cell) { return std::clamp(static_cast<int>(std::ceil(std::abs(cell) / kFinest - 1e-3f)), 1, 64); }
 
+    inline constexpr float kFineAround = 7.f, kFineCell = 0.3f;// and by a tunnel's openings, so far from the concrete
+
     // Guardrails and signs, in metres.
     inline constexpr float kRailUp = 0.6f;   // the middle of the beam above the ground
     inline constexpr float kRailOut = 0.18f; // the back of it beyond the shoulder: the beam is 0.08 deep
@@ -60,6 +64,34 @@ namespace threepp::terrain {
     }
 
     inline float mix(float a, float b, float t) { return a + (b - a) * t; }
+
+    // The sides of a cutting or a bank keep their angle where that brings them to the land within kSlopeSoon metres.
+    // Where it does not they are steeper, to 45 degrees; and then they go on, to kSlopeMost metres.
+    inline constexpr int kSlopeSoon = 15, kSlopeMost = 45;
+
+    // A line on the map, in points.
+    struct MapPoint {
+        double x = 0, z = 0;
+        MapPoint operator+(const MapPoint& o) const { return {x + o.x, z + o.z}; }
+        MapPoint operator-(const MapPoint& o) const { return {x - o.x, z - o.z}; }
+        MapPoint operator*(double k) const { return {x * k, z * k}; }
+        [[nodiscard]] double length() const { return std::hypot(x, z); }
+    };
+    using MapLine = std::vector<MapPoint>;
+
+    // Where a road is to run evenly: from `lead` metres before the first of two places near it to as far behind the second,
+    // straight or in one bend of this radius or more. And so many metres more, `out`, at each of them.
+    struct Even {
+        std::array<MapPoint, 2> places;
+        double lead = 0, radius = 0;
+        std::array<double, 2> out{};
+    };
+    // What this tunnel asks of its road, if it opens at about these places.
+    [[nodiscard]] Even evenFor(const RoadOptions& road, const TunnelOptions& tunnel, const std::array<Vector3, 2>& places);
+    // A line in points about a metre apart, made even there and otherwise as it was, but for some way before and after, in
+    // which it gets from the one to the other. No bend of that is sharper than `own` if there is room, nor ever than `least`.
+    // Where an end is bound it also leaves the way it did.
+    [[nodiscard]] MapLine evened(const MapLine& line, bool closed, const std::vector<Even>& parts, double own, double least, const std::array<bool, 2>& isBound);
 
     // The ground as it was before any road.
     class Land {
@@ -94,11 +126,15 @@ namespace threepp::terrain {
         float grade = 0;
         float bank = 0;// metres up for each metre to the right
 
-        float left = 0, middle = 0, right = 0;// the ground's level under it: at the edges of its bed and between
+        float bed = 0;// the ground is level so far to each side
+        float left = 0, middle = 0, right = 0;// and that is its level: at the edges and between
         float cut = 1, fill = 1;// the slopes beside it, and how far out both have met the land
         float reach = 0;
 
         int mouth = -1;// the one near by, where an earlier road sets its level
+
+        int bore = -1;// the tunnel it is in, between the edges of its roof
+        std::array<int, 2> portal{-1, -1};// the next opening back and the next one on, if near: 2 * bore + its end
     };
 
     struct Frame {
@@ -140,6 +176,44 @@ namespace threepp::terrain {
         int road = -1, mouth = -1;// which one, and by which of its mouths
     };
 
+    // Where a road goes into a hill. The ground comes down to the concrete there, and rises or falls from it as evenly as
+    // from the road before it, until it meets the hill.
+    struct Portal {
+        float s = 0;  // of the roof's edge, in the road's middle
+        float way = 1;// +1: one drives in with rising stations
+        std::vector<Vector3> rim;// the ground beside the road, along the concrete over the crown, and back on the other side
+        float cut = 1, fill = 1; // the slopes from there up and down, and how far out both have met the land
+        float reach = 0;
+    };
+    inline constexpr float kPortalNear = 45.f;// stations further off along the road have no say about the ground at it
+    inline constexpr float kTunnelGrade = 0.05f;// no steeper, by handbook N500
+    inline constexpr float kTunnelFall = 0.03f;// across it, by the same handbook
+    inline constexpr float kRockBetween = 2.f;  // a tunnel and one that crosses over it
+    inline constexpr float kPortalLead = 12.f;// before the legs, over which the bed gets as narrow as the tunnel
+
+    // A tunnel of a road.
+    struct Bore {
+        TunnelOptions options;
+        TunnelShape shape;
+        float from = 0, to = 0;// about where it was asked for, `to` further along the road
+        std::array<float, 2> level{};// from where to where the road is no steeper than it may be in a tunnel
+        std::array<Portal, 2> portals{};
+
+        [[nodiscard]] bool isSame(const Bore& o) const { return from == o.from && to == o.to && level == o.level && options == o.options; }
+    };
+
+    // The ground by a tunnel's openings has a step in it, hidden in the concrete.
+    enum class Zone {
+        Open, // the hill, and the road before it
+        Tunnel// the road under it
+    };
+    // Which of them is meant by a road's openings, wherever a point is. Without a road: the one that it is in.
+    struct PortalSide {
+        int road = -1;
+        Zone zone = Zone::Open;
+    };
+    inline constexpr PortalSide kAllOpen{-2, Zone::Open};// by every road's
+
     struct Road {
         RoadOptions options;
         bool closed = false;
@@ -148,6 +222,7 @@ namespace threepp::terrain {
         std::vector<Mouth> mouths;
         std::vector<Opening> openings;
         std::vector<float> crossings;
+        std::vector<Bore> bores;
         std::vector<char> hidden;// which stations lie under an earlier road
         int joined[2] = {-1, -1};// the earlier road whose end the start and the end carry on from
         // Which of the roads that were given this is of: up to `spot` the first, beyond it the second.
@@ -164,6 +239,27 @@ namespace threepp::terrain {
         [[nodiscard]] bool hasCentre() const { return !options.gravel && !options.oneWay && options.width >= 6.f; }
         [[nodiscard]] bool hasEdges() const { return !options.gravel && options.width >= 5.f; }
         [[nodiscard]] float wrap(float s) const;
+        // How far on `b` is from `a`: on a circuit never back.
+        [[nodiscard]] float on(float a, float b) const { return closed ? wrap(b - a) : b - a; }
+        // The shorter way between two places.
+        [[nodiscard]] float apart(float a, float b) const {
+            const float d = std::abs(a - b);
+            return closed ? std::min(d, length - d) : d;
+        }
+        [[nodiscard]] const Portal& portal(int number) const { return bores[number / 2].portals[number % 2]; }
+        // How far s is behind the edge of a portal's roof, along the road.
+        [[nodiscard]] float into(const Portal& p, float s) const {
+            float d = s - p.s;
+            if (closed) d -= length * std::round(d / length);
+            return p.way * d;
+        }
+        // Whether s lies in a tunnel, from the legs of the one end to those of the other, or no more than so far before.
+        [[nodiscard]] bool isBy(const Bore& bore, float s, float before) const;
+        // The tunnel that s lies in, or no more than so far before. boreAt() goes by the edges of its roof, tunnelAt() by
+        // the legs of its ends.
+        [[nodiscard]] const Bore* boreAt(float s, float before = 0.f) const;
+        [[nodiscard]] const Bore* tunnelAt(float s, float before = 0.f) const;
+        [[nodiscard]] const Bore* boreAsked(float s) const;// where it was asked for
         [[nodiscard]] Frame frame(float s) const;
         // Only from s0 to s1 of it. For a road without heights.
         void keep(float s0, float s1);
@@ -186,6 +282,16 @@ namespace threepp::terrain {
             std::vector<Vector3> points;
             Road line;
             std::vector<Vector3> crossings;
+            struct Dig {
+                Vector3 from, to;
+                TunnelOptions options;
+                // While the roads are laid out: where it opened, how many metres further out it has since, and which of a
+                // laid road's tunnels it is.
+                std::array<Vector3, 2> openings{};
+                std::array<float, 2> out{};
+                int road = -1, bore = -1;
+            };
+            std::vector<Dig> tunnels;
         };
         // A stretch of a laid road, driven from s0 to s1.
         struct Part {
@@ -210,6 +316,10 @@ namespace threepp::terrain {
         // The terrain with finer cells along the roads.
         [[nodiscard]] std::shared_ptr<BufferGeometry> refine(const BufferGeometry& from, const Land& grid, const Matrix4& world) const;
 
+        // Makes the triangles by the tunnels' openings smaller and cuts those between two zones in two, each part on its own
+        // side of the step.
+        void open(BufferGeometry& terrain, const Matrix4& world) const;
+
         // The stations, and the junctions' corners, whose bed or slopes reach a 16 m square.
         struct Ref {
             int road, station;
@@ -225,17 +335,45 @@ namespace threepp::terrain {
         std::atomic<bool> stale = false;
         mutable std::mutex laying;
         void layOut();
+        void layRoads();
+        // Whether a tunnel opens elsewhere than where its road was made even for. The next time it is made even for that;
+        // if `isLate` only where it opens further out.
+        bool findOpenings(bool isLate);
         void cross(int number, const Vector3& place);
+        // Where a place is on what was laid of a given road; -1 if nothing of it was.
+        [[nodiscard]] static std::pair<int, float> placeOn(const std::vector<Road>& laid, const std::vector<Part>& parts, const Vector3& place);
+        bool dug = false;// whether there is any tunnel
         // Which of the given roads this place on a laid one belongs to.
         [[nodiscard]] int ownerOf(int road, float x, float z) const;
 
-        // The steps of laying a road: its stations on the map, its junctions, its height, the ground's slopes
-        // beside it, and the squares it reaches.
-        static void lay(Road& road, const std::vector<Vector3>& points);
+        // The steps of laying a road: its stations on the map, its junctions, its height, its tunnels' openings, the
+        // ground's slopes beside it, and the squares it reaches.
+        static void lay(Road& road, const std::vector<Vector3>& points, const std::vector<Even>& even = {}, const std::array<bool, 2>& isBound = {});
         void meet(int road);
         void level(int road);
+        [[nodiscard]] float bedBefore(const Road& road, const TunnelShape& shape, float past) const;
+        void dig(int road);
+        void checkTunnels() const;
         void slopes(int road);
         void index(int road);
+
+        // A point by a road that has an opening near.
+        struct ByTunnel {
+            int road = -1, station = 0;// the nearest one
+            Foot foot;
+            Zone zone = Zone::Open;
+            float nearest = 1e30f;// how far that station is, squared
+        };
+        // Those among a square's references, at most four. Returns how many.
+        int byTunnels(float x, float z, const std::vector<Ref>& around, const PortalSide& side, std::array<ByTunnel, 4>& out) const;
+        [[nodiscard]] Zone zoneAt(const Road& road, int station, const Foot& f, float x, float z) const;
+        // The hill over the road at a point by one of its openings, also where the road is open to the sky.
+        [[nodiscard]] float hillOver(const Road& road, const Foot& f, float x, float z) const;
+        // What the ground may be at most and at least for a portal, and how far that is from the concrete.
+        struct Slopes {
+            float top, bottom, away;
+        };
+        [[nodiscard]] static Slopes fromRim(const Portal& portal, float x, float z);
 
         [[nodiscard]] std::vector<Vector3> poles(const PoleLine& line) const;
 
@@ -251,7 +389,17 @@ namespace threepp::terrain {
         // The height of a road's surface at a point whose foot on it is known.
         [[nodiscard]] float surface(int road, const Foot& f, float x, float z) const;
 
-        [[nodiscard]] float heightAt(float x, float z) const;
+        [[nodiscard]] float heightAt(float x, float z, const PortalSide& side = {}) const;
+
+        // Which way the ground faces there.
+        [[nodiscard]] Vector3 facingAt(float x, float z, const PortalSide& side) const;
+
+        // The zone that it is in, for what is measured across a little ground.
+        [[nodiscard]] PortalSide sideOf(float x, float z) const;
+        // How far it is to the concrete of the nearest opening; a large number far from them.
+        [[nodiscard]] float rimAway(float x, float z) const;
+        // How far off the nearest step between two zones is, or 0 in the concrete; a large number far from the openings.
+        [[nodiscard]] float stepAway(float x, float z) const;
 
         // The same as the shaped terrain's triangles have it, between heightAt() at their vertices.
         [[nodiscard]] float drawnAt(float x, float z) const;
@@ -261,7 +409,8 @@ namespace threepp::terrain {
         [[nodiscard]] static float cornerAway(const Road& road, const Corner& c, float wider, float x, float z, float& nx, float& nz);
 
         // How far a point is from the foot of the shoulder of what the reference stands for.
-        [[nodiscard]] float away(const Ref& ref, float x, float z) const;
+        // Where it is `most` or further it need not be exact.
+        [[nodiscard]] float away(const Ref& ref, float x, float z, float most) const;
 
         // How far off the nearest road is, from the foot of its shoulder; 0 on it, a large number far away.
         [[nodiscard]] float roadDistance(float x, float z) const;
@@ -322,6 +471,7 @@ namespace threepp::terrain {
         struct Builder;
         [[nodiscard]] std::shared_ptr<Group> build() const;
         [[nodiscard]] std::shared_ptr<Group> buildRails() const;
+        [[nodiscard]] std::shared_ptr<Group> buildTunnels() const;
         [[nodiscard]] std::shared_ptr<Group> buildSigns() const;
     };
 

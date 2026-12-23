@@ -43,9 +43,12 @@ namespace {
     constexpr float kRailFlare = 0.5f;
     constexpr float kRailJoin = 100.f;// two with less between them are one
     constexpr float kRailRound = 8.f; // so far past a corner, into the next road
+    constexpr float kRailInside = 2.5f;// a tunnel, where the last of it turns to the wall
+    float railLead(int speed) { return speed <= 50 ? 16.f : 28.f; }// before one
 
     // ── signs ───────────────────────────────────────────────────────────────
 
+    constexpr float kSignFree = 10.f;// none so near a tunnel
     constexpr float kSignOut = 1.f;// from the shoulder's edge to the post: behind a guardrail
     constexpr float kSignUp = 2.f; // from the ground to the lowest edge
     constexpr float kArrowUp = 1.f;// and of the arrows in a bend
@@ -335,7 +338,7 @@ std::vector<Corridors::Impl::Rail> Corridors::Impl::findRails() const {
         if (n < 8) continue;
         const auto offset = [&](const Edge::Point& p) { return std::min(std::max(p.shoulder, 0.3f) + kRailOut, std::max(p.room - 0.2f, 0.1f)); };
 
-        std::vector<char> shut(n, 0), need(n, 0);
+        std::vector<char> shut(n, 0), need(n, 0), led(n, 0);
         ThreadPool::shared().parallelFor(0, n, [&](int i) {
             const auto& p = points[i];
             const Road& road = roads[p.road];
@@ -343,6 +346,14 @@ std::vector<Corridors::Impl::Rail> Corridors::Impl::findRails() const {
 
             // Not where somebody crosses, nor on another road.
             shut[i] = !o.guardrails;
+            // Nor far into a tunnel. Before one they lead past the concrete, and end inside.
+            for (std::size_t k = 0; k < 2 * road.bores.size(); ++k) {
+                const auto& bore = road.bores[k / 2];
+                const float in = road.into(bore.portals[k % 2], p.s) + bore.shape.run;
+                if (p.corner || in < -railLead(o.speedLimit) || in > road.on(bore.portals[0].s, bore.portals[1].s) + bore.shape.run) continue;
+                if (in > kRailInside) shut[i] = 1;
+                else if (!o.gravel) led[i] = in > 0.f ? 2 : 1;
+            }
             for (const float s : road.crossings) {
                 float d = std::abs(p.s - s);
                 if (road.closed) d = std::min(d, road.length - d);
@@ -359,7 +370,7 @@ std::vector<Corridors::Impl::Rail> Corridors::Impl::findRails() const {
                         if (road.closed) d = std::min(d, road.length - d);
                         if (d < 3.f * o.width || p.corner) continue;
                     }
-                    if (away(ref, x, z) < 0.4f) shut[i] = 1;
+                    if (away(ref, x, z, 0.4f) < 0.4f) shut[i] = 1;
                 }
             }
             if (shut[i]) return;
@@ -413,6 +424,7 @@ std::vector<Corridors::Impl::Rail> Corridors::Impl::findRails() const {
                 }
             }
         }
+        for (int i = 0; i < n; ++i) want[i] = want[i] || (led[i] != 0 && !shut[i]);
         // Over the short gaps, and round a corner where the ends of two would be in each other's way.
         for (int i = 0; i < n; ++i) {
             if (!want[i] || !inside(i + 1) || want[wrap(i + 1)]) continue;
@@ -461,14 +473,19 @@ std::vector<Corridors::Impl::Rail> Corridors::Impl::findRails() const {
             const int first = further(i, -1, ahead), last = further(j, 1, behind);
             length += ahead + behind;
             const float down = std::min(end, 0.35f * length);
+            const bool leads[2] = {led[wrap(first)] == 2, led[wrap(last)] == 2};
 
             std::vector<Vector3> line;
             float run = 0;
             for (int q = first; q <= last + (whole ? 1 : 0); ++q) {
                 const auto& p = points[wrap(q)];
                 if (q > first) run += gap(q, q - 1);
-                const float ramp = whole ? 0.f : std::max({1.f - run / down, 1.f - (length - run) / down, 0.f});
-                const float off = std::min(offset(p) + kRailFlare * smooth(0.f, 1.f, ramp), std::max(p.room - 0.2f, 0.1f));
+                const float ramp = whole ? 0.f : std::max({leads[0] ? 0.f : 1.f - run / down, leads[1] ? 0.f : 1.f - (length - run) / down, 0.f});
+                float off = std::min(offset(p) + kRailFlare * smooth(0.f, 1.f, ramp), std::max(p.room - 0.2f, 0.1f));
+                if (const float turned = std::max(leads[0] ? 1.f - run / kRailInside : 0.f, leads[1] ? 1.f - (length - run) / kRailInside : 0.f); turned > 0.f) {
+                    const auto* bore = roads[p.road].tunnelAt(p.s, 1.f);
+                    if (bore) off = mix(off, std::max(off, bore->shape.side(kRailUp) - bore->shape.edge - 0.12f), smooth(0.f, 1.f, turned));
+                }
                 line.emplace_back(p.x + p.nx * off, ramp, p.z + p.nz * off);
             }
 
@@ -527,7 +544,7 @@ std::vector<Corridors::Impl::SignPost> Corridors::Impl::signPosts() const {
     const auto put = [&](int r, float s, int way, bool left, const Plates& plates, bool bothWays) -> SignPost* {
         const Road& road = roads[r];
         const auto& o = road.options;
-        if (!o.signs || (o.oneWay && way < 0) || (!road.closed && (s < 1.f || s > road.length - 1.f))) return nullptr;
+        if (!o.signs || (o.oneWay && way < 0) || (!road.closed && (s < 1.f || s > road.length - 1.f)) || road.tunnelAt(road.wrap(s), kSignFree)) return nullptr;
         const Frame f = road.frame(s);
         const auto dir = static_cast<float>(way);
         const float l = (left ? -dir : dir) * (road.half() + o.shoulder + kSignOut), x = f.x - f.tz * l, z = f.z + f.tx * l;

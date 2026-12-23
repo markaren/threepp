@@ -41,6 +41,12 @@ struct Corridors::Impl::Plan {
         for (const auto& road : lines) boxes.emplace_back(road);
         for (int r = 0; r < count; ++r) openCircuit(r);
         findEnds();
+        for (int r = 0; r < count; ++r) {
+            if (given[r].tunnels.empty()) continue;
+            lines[r] = laid(r, given[r].points);
+            if (lines[r].meetsItself()) throw std::invalid_argument("Corridors: a road that runs evenly through its tunnel would run into itself");
+            boxes[r] = Box(lines[r]);
+        }
         for (int r = 0; r < count; ++r) bring(r);
         for (auto& knot : knots) {
             tie(knot);
@@ -116,6 +122,8 @@ private:
     // Two ends of what is one road, though drawn over each other or with a gap between.
     [[nodiscard]] bool isLap(End a, End b) const;
 
+    // This road's line through these points, and evenly through its tunnels.
+    [[nodiscard]] Road laid(int r, const std::vector<Vector3>& points) const;
     void openCircuit(int r);
     void findEnds();
     void bring(int r);
@@ -160,6 +168,20 @@ bool Corridors::Impl::Plan::isLap(End a, End b) const {
         return on > -kRoom && on < half + kReach && std::abs(dz * f.tx - dx * f.tz) < half;
     };
     return isBy(a, b) && isBy(b, a) && turnBetween(a, b) < kStraight;
+}
+
+Road Corridors::Impl::Plan::laid(int r, const std::vector<Vector3>& points) const {
+
+    Road road;
+    road.options = lines[r].options;
+    road.closed = lines[r].closed;
+    std::vector<Even> even;
+    for (const auto& t : given[r].tunnels) {
+        even.push_back(evenFor(road.options, t.options, t.openings));
+        even.back().out = {t.out[0], t.out[1]};
+    }
+    lay(road, points, even, {ends[r][0].follows >= 0, ends[r][1].follows >= 0});
+    return road;
 }
 
 // A circuit that turns sharply where it begins, on another road or where others end, is a road from there and back.
@@ -344,10 +366,8 @@ void Corridors::Impl::Plan::bring(int r) {
     }
 
     if (moved) {
-        Road road;
-        road.options = lines[r].options;
         try {
-            lay(road, points);
+            Road road = laid(r, points);
             if (!road.meetsItself(given[r].line.closed)) {
                 lines[r] = std::move(road);
                 boxes[r] = Box(lines[r]);
@@ -618,11 +638,62 @@ std::vector<Road> Corridors::Impl::Plan::order(std::vector<std::vector<Part>>& p
 void Corridors::Impl::layOut() {
 
     kept.reset();
+    for (auto& g : given) {
+        for (auto& t : g.tunnels) t.openings = {t.from, t.to}, t.out = {};
+    }
+    // Where a tunnel opens depends on its road's line and level there, and these on where it opens.
+    constexpr int kRounds = 8;
+    for (int round = 0; round < kRounds; ++round) {
+        layRoads();
+        if (!findOpenings(round >= 2)) break;
+    }
+
+    dug = std::any_of(roads.begin(), roads.end(), [](const Road& r) { return !r.bores.empty(); });
+    if (dug) checkTunnels();
+
+    for (auto& road : roads) road.crossings.clear();
+    for (std::size_t r = 0; r < given.size(); ++r) {
+        for (const auto& p : given[r].crossings) cross(static_cast<int>(r), p);
+    }
+}
+
+void Corridors::Impl::layRoads() {
+
     auto next = Plan(given).order(parts);
+    for (std::size_t r = 0; r < given.size(); ++r) {
+        for (auto& t : given[r].tunnels) {
+            auto [road, from] = placeOn(next, parts[r], t.from);
+            auto [other, to] = placeOn(next, parts[r], t.to);
+            if (road < 0 || road != other) throw std::invalid_argument("Corridors: a road meets another one in its tunnel, or right before it");
+            Road& on = next[road];
+            if (!on.closed) {
+                if (from > to) {
+                    std::swap(from, to);
+                    std::swap(t.from, t.to);
+                    std::swap(t.openings[0], t.openings[1]);
+                    std::swap(t.out[0], t.out[1]);
+                }
+                constexpr float kOpen = 10.f;// at the road's ends, where the ground is to tell how high they are
+                from = std::max(from, kOpen);
+                to = std::min(to, on.length - kOpen);
+            }
+            if (on.on(from, to) < 5.f) throw std::invalid_argument("Corridors: a tunnel needs a stretch of road between its two places");
+            Bore bore{t.options, TunnelShape(on.options.width, t.options), from, to};
+            for (const int end : {0, 1}) {
+                Foot f;
+                const float opened = footOn(on, t.openings[end].x, t.openings[end].z, f) ? f.s : 0.f;
+                bore.level[end] = on.wrap(end == 0 ? opened - t.out[0] : opened + t.out[1]);
+            }
+            t.road = road;
+            t.bore = static_cast<int>(on.bores.size());
+            on.bores.push_back(std::move(bore));
+        }
+    }
 
     // The first ones often stay as they are.
     const auto isSame = [](const Road& a, const Road& b) {
         return a.number == b.number && a.joined[0] == b.joined[0] && a.joined[1] == b.joined[1] && a.length == b.length &&
+               std::equal(a.bores.begin(), a.bores.end(), b.bores.begin(), b.bores.end(), [](const Bore& p, const Bore& q) { return p.isSame(q); }) &&
                std::equal(a.stations.begin(), a.stations.end(), b.stations.begin(), b.stations.end(), [](const Station& p, const Station& q) { return p.x == q.x && p.z == q.z; });
     };
     std::size_t keep = 0;
@@ -652,23 +723,24 @@ void Corridors::Impl::layOut() {
         roads.push_back(planned[r]);
         meet(r);
         level(r);
+        dig(r);
         slopes(r);
         index(r);
-    }
-
-    for (auto& road : roads) road.crossings.clear();
-    for (std::size_t r = 0; r < given.size(); ++r) {
-        for (const auto& p : given[r].crossings) cross(static_cast<int>(r), p);
     }
 }
 
 void Corridors::Impl::cross(int number, const Vector3& place) {
 
+    if (const auto [road, s] = placeOn(roads, parts.at(number), place); road >= 0) roads[road].crossings.push_back(s);
+}
+
+std::pair<int, float> Corridors::Impl::placeOn(const std::vector<Road>& laid, const std::vector<Part>& parts, const Vector3& place) {
+
     float nearest = std::numeric_limits<float>::max(), s = 0;
     int road = -1;
-    for (const auto& part : parts.at(number)) {
+    for (const auto& part : parts) {
         Foot f;
-        if (!footOn(roads[part.road], place.x, place.z, f)) continue;
+        if (!footOn(laid[part.road], place.x, place.z, f)) continue;
         const float most = std::max(part.s0, part.s1), least = std::min(part.s0, part.s1);
         const float d = distance(f) + std::max({least - f.s, f.s - most, 0.f});
         if (d >= nearest) continue;
@@ -676,7 +748,7 @@ void Corridors::Impl::cross(int number, const Vector3& place) {
         road = part.road;
         s = std::clamp(f.s, least, most);
     }
-    if (road >= 0) roads[road].crossings.push_back(s);
+    return {road, s};
 }
 
 int Corridors::Impl::ownerOf(int road, float x, float z) const {

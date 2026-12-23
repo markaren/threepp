@@ -82,6 +82,48 @@ def test_guardrails_and_signs():
     assert bare.guardrails() == bare.signs() == []
 
 
+def test_a_tunnel_takes_a_road_through_a_hill():
+    def hill(x, z):
+        return 26 * float(np.exp(-(abs(x) / 62) ** 2.6))
+
+    land = tp.Corridors(hill)
+    road = land.add_road([(-155, 0), (155, 0)])
+    land.add_tunnel(road, (-62, 0), tp.Vector3(62, 0, 0), lamp_spacing=20, lamp_color=tp.Color(1, 1, 1))
+    (tunnel,) = land.tunnels()
+    assert tunnel.road == road and 80 < tunnel.length < 140
+    a, b = tunnel.openings
+    assert a.x < -40 and b.x > 40
+    assert tunnel.inward[0].x > 0.99 and tunnel.inward[1].x < -0.99
+    assert repr(tunnel) == f"<RoadTunnel of {tunnel.length:.0f} m on road 0>"
+    assert land.height_at(0.0, 0.0) == pytest.approx(26)  # the hill over it
+    assert land.height_at(a.x, a.z) < 12
+
+    built = []
+    land.build().traverse(lambda o: built.append(o) if isinstance(o, tp.Tunnel) else None)
+    (tube,) = built
+    assert tube.length == pytest.approx(tunnel.length, abs=0.5)
+    assert len(tube.lamps) == len(tube.create_lights().children) >= 4
+    tube.set_lamp_intensity(0)
+
+    low = tp.Corridors(lambda x, z: 0.1 * hill(x, z))
+    low.add_tunnel(low.add_road([(-155, 0), (155, 0)]), (-62, 0), (62, 0))
+    with pytest.raises(ValueError, match="nowhere high enough"):
+        low.tunnels()
+
+
+def test_a_tunnel_by_itself():
+    tunnel = tp.Tunnel([(0, 0, 0), (20, 0.5, 0), (40, 1, 0)], bank=[0, 0.03, 0], width=5, lamp_spacing=0)
+    assert tunnel.length == pytest.approx(40, abs=0.1)
+    assert tunnel.lamps == []
+    names = set()
+    tunnel.traverse(lambda o: names.add(o.name))
+    assert {"rims", "rock", "cable ladder"} <= names
+    with pytest.raises(ValueError, match="too short"):
+        tp.Tunnel([(0, 0, 0), (9, 0, 0)])
+    with pytest.raises(ValueError, match="bank"):
+        tp.Tunnel([(0, 0, 0), (40, 0, 0)], bank=[0.1])
+
+
 def test_height_function_and_paint():
     land = tp.Corridors(lambda x, z: 0.1 * x)
     land.add_road([(-50, 0), (50, 0)], junction=tp.Junction.Stop)

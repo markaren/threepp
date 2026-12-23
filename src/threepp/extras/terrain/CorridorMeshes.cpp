@@ -256,12 +256,7 @@ struct Corridors::Impl::Builder {
 
     // The gravel's outermost vertices lie on the ground, a hair under it, and are lit as it is.
     [[nodiscard]] float onGround(float x, float z) const { return land.drawnAt(x, z) - 0.015f; }
-    [[nodiscard]] Vector3 groundFacing(float x, float z) const {
-        constexpr float e = 0.6f;
-        Vector3 n(land.heightAt(x - e, z) - land.heightAt(x + e, z), 2.f * e, land.heightAt(x, z - e) - land.heightAt(x, z + e));
-        n.normalize();
-        return n;
-    }
+    [[nodiscard]] Vector3 groundFacing(float x, float z) const { return land.facingAt(x, z, land.sideOf(x, z)); }
 
     // ── a road's own ribbon ─────────────────────────────────────────────────
 
@@ -299,6 +294,11 @@ struct Corridors::Impl::Builder {
             if (o.kind == Junction::Equal) what |= kHideCentre;
             out.push_back({o.s0, o.s1, what});
             if (o.kind != Junction::Driveway) warn(o.s0 - kWarnBefore, o.s1 + kWarnBefore);
+        }
+        for (const auto& bore : road.bores) {// what is beside the asphalt there is the tunnel's
+            const float run = bore.shape.run;
+            const float from = road.wrap(bore.portals[0].s - run);
+            out.push_back({from, from + road.on(bore.portals[0].s, bore.portals[1].s) + 2.f * run, 3 * kNoShoulder});
         }
         for (const float s : road.crossings) {
             out.push_back({s - 1.9f, s + 1.9f, kHideCentre | 3 * kHideEdge});
@@ -528,9 +528,9 @@ struct Corridors::Impl::Builder {
                 const Frame f = road.frame(s);
                 const float ex = f.x - f.tz * edge, ez = f.z + f.tx * edge;
                 const float x = f.x - f.tz * l, z = f.z + f.tx * l;
-                const bool foot = c <= 1 || c >= kColumns - 2;
+                const bool foot = (c <= 1 || c >= kColumns - 2) && !road.tunnelAt(road.wrap(s));
                 arm.normals[i][c] = foot || rows[i].ends ? groundFacing(x, z) : facing(r, s, ex, ez);
-                arm.points[i][c].set(x, c == 0 || c == kColumns - 1 || rows[i].ends ? onGround(x, z) : height(r, s, ex, ez) - fall(std::abs(l) - road.half(), road.options.shoulder) - rows[i].drop, z);
+                arm.points[i][c].set(x, (foot && (c == 0 || c == kColumns - 1)) || rows[i].ends ? onGround(x, z) : height(r, s, ex, ez) - fall(std::abs(l) - road.half(), road.options.shoulder) - rows[i].drop, z);
             }
         });
     }
@@ -971,13 +971,36 @@ struct Corridors::Impl::Builder {
     }
 };
 
+std::shared_ptr<Group> Corridors::Impl::buildTunnels() const {
+
+    if (!dug) return nullptr;
+    auto out = Group::create();
+    out->name = "tunnels";
+    for (int r = 0; r < static_cast<int>(roads.size()); ++r) {
+        const Road& road = roads[r];
+        for (const auto& bore : road.bores) {
+            const float run = bore.shape.run, from = bore.portals[0].s - run, length = road.on(bore.portals[0].s, bore.portals[1].s) + 2.f * run;
+            const int n = std::max(1, static_cast<int>(std::lround(length)));
+            Tunnel::Road line;
+            line.width = road.options.width;
+            for (int i = 0; i <= n; ++i) {
+                const Frame f = road.frame(from + length * static_cast<float>(i) / static_cast<float>(n));
+                line.middle.emplace_back(f.x, f.h, f.z);
+                line.bank.push_back(f.bank);
+            }
+            out->add(Tunnel::create(line, bore.options));
+        }
+    }
+    return out;
+}
+
 std::shared_ptr<Group> Corridors::Impl::build() const {
 
     Builder b(*this);
     b.group->name = "corridors";
     b.roads();
     b.poleLines();
-    for (const auto& beside : {buildRails(), buildSigns()}) {
+    for (const auto& beside : {buildTunnels(), buildRails(), buildSigns()}) {
         if (beside) b.group->add(beside);
     }
     return b.group;

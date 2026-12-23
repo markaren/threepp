@@ -33,15 +33,25 @@
 //   land.clear(*forest);                              // fells what stands in the way
 //   scene.add(land.build());                          // the roads, the poles and the wires
 //
+// A tunnel takes a road through a hill: land.addTunnel(road, {-40, 0, -20}, {60, 0, 10}). Its openings are where the
+// hill first covers the road, and the ground between them stays as it was. The hill comes down evenly to the edge of
+// each opening, an oval of concrete, and shape() cuts the terrain open there. The road goes through as the Norwegian
+// handbooks N500 and V120 want it, for in a tunnel one sees no further round a bend than the wall lets one: straight or
+// in one even bend, so wide that one can stop within what one sees, from well before the one opening to well behind the
+// other; no steeper than 5 percent, and leaning one way all through. Points that would have it wind there only say about
+// where it goes.
+//
 // Plant after shape() and there is nothing to clear: ask blocks() about each place and heightAt()
 // for the ground there. Everything is in metres, Y up.
 
 #ifndef THREEPP_EXTRAS_TERRAIN_CORRIDORS_HPP
 #define THREEPP_EXTRAS_TERRAIN_CORRIDORS_HPP
 
+#include "threepp/extras/terrain/Tunnel.hpp"
 #include "threepp/math/Matrix4.hpp"
 #include "threepp/math/Vector3.hpp"
 
+#include <array>
 #include <cstddef>
 #include <functional>
 #include <limits>
@@ -103,7 +113,8 @@ namespace threepp::terrain {
         Junction junction = Junction::Auto;
         float cornerRadius = 7.f;// of the asphalt's edge round the corners of its junctions
 
-        int speedLimit = 60;   // km/h, 20 to 130. Where a rail or a bend's sign is called for depends on it
+        int speedLimit = 60;   // km/h, 20 to 130. Where a rail or a bend's sign is called for depends on it, and how
+                               // widely the road bends in a tunnel
         bool guardrails = true;// along the drops; beside a gravel road only those of more than 3 m
         bool signs = true;     // a gravel road has only those of its junctions
 
@@ -117,6 +128,14 @@ namespace threepp::terrain {
 
         // The asphalt stays above this height: over a lake or the sea it crosses on a bank.
         float lowest = -std::numeric_limits<float>::infinity();
+    };
+
+    // A tunnel as it was dug.
+    struct RoadTunnel {
+        int road = 0;
+        float length = 0;
+        std::array<Vector3, 2> openings;// on the road's surface, in its middle
+        std::array<Vector3, 2> inward;  // from each into the hill, level
     };
 
     struct PoleLineOptions {
@@ -154,6 +173,16 @@ namespace threepp::terrain {
         // A zebra crossing over a road, where it passes nearest to `place`.
         void addCrossing(int road, const Vector3& place);
 
+        // Takes a road through the hill between two places near it, the first of them the one the road comes to first on
+        // a circuit. Best give the foot of the hill on this side and on that: up to there the road follows the ground, and
+        // it opens where the hill first covers it. The road's speed limit says how wide the bend is at least, and how far
+        // it goes on outside: for a road as wide as usual 184 m and 44 m at 60 km/h, 99 m and 32 m at 50, 513 m and 73 m
+        // at 80. Junctions are for the caller to keep away: handbook N100 wants 132 m, 97 m and 220 m to one with a road
+        // that goes first. Another road can pass over the hill, and meets this one no more. Throws std::invalid_argument
+        // when the roads are laid out, if the hill is not high enough over it, if it turns too much for one such bend, or
+        // if a road meets this one in the tunnel.
+        void addTunnel(int road, const Vector3& from, const Vector3& to, const TunnelOptions& options = {});
+
         // Straight from point to point with a pole at each and as many between as the spacing takes. A pole
         // that would stand in a road moves off it. Returns the line's number.
         int addPoleLine(const std::vector<Vector3>& points, const PoleLineOptions& options = {});
@@ -173,8 +202,10 @@ namespace threepp::terrain {
         [[nodiscard]] std::vector<std::vector<Vector3>> guardrails() const;
         [[nodiscard]] std::vector<RoadSign> signs() const;
 
-        // The ground with the roads in it. Under a road it is a little below the surface. Any thread may ask,
-        // while nothing is being added.
+        [[nodiscard]] std::vector<RoadTunnel> tunnels() const;
+
+        // The ground with the roads in it. Under a road it is a little below the surface, over a tunnel it is the hill's.
+        // Any thread may ask, while nothing is being added.
         [[nodiscard]] float heightAt(float x, float z) const;
 
         // Whether a plant `height` metres tall cannot stand here: on a road, or, for more than bushes, in a
@@ -184,7 +215,8 @@ namespace threepp::terrain {
         // Moves the vertices of a terrain up or down to heightAt() and makes its normals and bounds anew. A grid
         // with cells wider than 1.25 m is given a new geometry with finer cells along the roads, its old
         // vertices first in it; the gravel beside a road is laid on just these triangles, without a step. The
-        // land as it was is kept here, so a terrain can be shaped again after more roads.
+        // land as it was is kept here, so a terrain can be shaped again after more roads. Only this opens it for a
+        // tunnel: vertices that you bring to heightAt() yourself stand like a curtain before the opening.
         void shape(Mesh& terrain) const;
 
         // Paints what the work leaves on the ground into an albedo map, `size` x `size` sRGB RGBA8 laid out as
@@ -201,7 +233,7 @@ namespace threepp::terrain {
         // Meshes with an instance at one place (trunk and crown, or levels of detail) lose it together.
         std::size_t clear(Object3D& plants) const;
 
-        // The roads with their rails and signs, the poles and the wires.
+        // The roads with their rails and signs, the tunnels (each a Tunnel), the poles and the wires.
         [[nodiscard]] std::shared_ptr<Group> build() const;
 
     protected:
