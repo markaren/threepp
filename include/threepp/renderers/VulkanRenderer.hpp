@@ -665,6 +665,13 @@ namespace threepp {
         // Costs one frame of temporal convergence. Takes effect on the next
         // render().
         void resetTemporalHistory();
+
+        // The camera jumps with the next render(): a film cut, another seat.
+        // What the renderer remembers of the last picture is dropped on every
+        // live view, without the wait for the device resetTemporalHistory()
+        // has, so a cut costs no frame. What belongs to the world stays: the
+        // light probes, the acceleration structures, the sample sequence.
+        void cameraCut();
         [[nodiscard]] double simTime() const override;
 
         // Debug/audit readback of the temporal-resolve endpoints for the LAST

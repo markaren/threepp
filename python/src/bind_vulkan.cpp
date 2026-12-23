@@ -2743,6 +2743,11 @@ namespace threepp_py {
                      "Restart every temporal accumulator on every view; takes effect on the next "
                      "render(). After a streaming scene has settled: reset, skip one frame, then "
                      "record replayable frames.")
+                .def("camera_cut",
+                     [](PyVulkanRenderer& r) { r.native().cameraCut(); },
+                     "The camera jumps with the next render() (a film cut, another seat): drop what is "
+                     "remembered of the last picture, on every view. Unlike reset_temporal_history() it does "
+                     "not wait for the device, and the light probes stay.")
                 .def("set_auto_exposure_speed",
                      [](PyVulkanRenderer& r, float s) { r.native().setAutoExposureSpeed(s); },
                      py::arg("ev_per_second"),

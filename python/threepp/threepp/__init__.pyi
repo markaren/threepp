@@ -18515,6 +18515,10 @@ class VulkanRenderer:
         """
         Whether the mesh's admission has landed: it has renderer entries (its BLAS, its textures uploaded, its rows written), so showing it is a flip of its visibility and nothing more. A mesh added hidden with resident = True is admitted over the frames after it was added; until this says True, showing it pays that admission on the frame of the show. A streamed world shows a prefetched cell once its meshes are admitted. False for a mesh the renderer holds no entries for (not rendered yet, removed, or hidden before its first render without resident). As of the last render().
         """
+    def camera_cut(self) -> None:
+        """
+        The camera jumps with the next render() (a film cut, another seat): drop what is remembered of the last picture, on every view. Unlike reset_temporal_history() it does not wait for the device, and the light probes stay.
+        """
     def deferred_volumetrics(self) -> tuple[float, float]:
         """
         (density, anisotropy) as last set.
