@@ -650,3 +650,68 @@ TEST_CASE("URDF loads on different threads do not share their rotation scratch")
     CHECK(missing == 0);
     CHECK(wrong == 0);
 }
+
+TEST_CASE("URDFLoader multiplies a mesh's scale with the unit of its file") {
+
+    // Two triangles of 100 cm, drawn at the mesh element's scale: seen and collided with.
+    const auto dir = std::filesystem::temp_directory_path() / "threepp_urdf_unit";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "tri.dae", std::ios::trunc) << R"(<?xml version="1.0"?>
+<COLLADA version="1.4.1">
+  <asset><unit name="centimeter" meter="0.01"/><up_axis>Z_UP</up_axis></asset>
+  <library_geometries><geometry id="tri"><mesh>
+    <source id="pos">
+      <float_array id="pos-array" count="12">0 0 0  100 0 0  0 100 0  0 0 100</float_array>
+      <technique_common><accessor source="#pos-array" count="4" stride="3"/></technique_common>
+    </source>
+    <vertices id="verts"><input semantic="POSITION" source="#pos"/></vertices>
+    <triangles count="2"><input semantic="VERTEX" source="#verts" offset="0"/><p>0 1 2 0 1 3</p></triangles>
+  </mesh></geometry></library_geometries>
+  <library_visual_scenes><visual_scene id="scene"><node id="a"><instance_geometry url="#tri"/></node></visual_scene></library_visual_scenes>
+  <scene><instance_visual_scene url="#scene"/></scene>
+</COLLADA>)";
+
+    // Two links name the same file, which is read once.
+    const auto geometry = [](const std::string& scale) {
+        const std::string mesh = "<geometry><mesh filename=\"tri.dae\"" + scale + "/></geometry>";
+        return "<visual>" + mesh + "</visual><collision>" + mesh + "</collision>";
+    };
+    std::ofstream(dir / "robot.urdf", std::ios::trunc)
+            << "<robot name=\"test\"><link name=\"plain\">" << geometry("") << "</link>"
+            << "<link name=\"scaled\">" << geometry(" scale=\"2 3 1\"") << "</link>"
+            << "<joint name=\"j\" type=\"fixed\"><parent link=\"plain\"/><child link=\"scaled\"/></joint></robot>";
+
+    URDFLoader loader;
+    const auto robot = loader.load(dir / "robot.urdf");
+    const auto desc = loader.parseArticulation(dir / "robot.urdf", false);
+    std::filesystem::remove_all(dir);
+
+    // The largest x and y of the link's own meshes, in metres.
+    const auto close = [](float value, float wanted) { return std::abs(value - wanted) < 1e-5f; };
+    REQUIRE(robot);
+    robot->updateMatrixWorld(true);
+    std::vector<Vector2> seen;
+    robot->traverseType<Mesh>([&](Mesh& mesh) {
+        Vector2 most;
+        const auto* position = mesh.geometry()->getAttribute<float>("position");
+        for (int i = 0; i < position->count(); ++i) {
+            const auto p = Vector3(position->getX(i), position->getY(i), position->getZ(i)).applyMatrix4(*mesh.matrixWorld);
+            most.set(std::max(most.x, p.x), std::max(most.y, p.y));
+        }
+        seen.push_back(most);
+    });
+    REQUIRE(seen.size() == 4);// a visual and a collision mesh for each link
+    CHECK(std::ranges::count_if(seen, [&](const Vector2& s) { return close(s.x, 1) && close(s.y, 1); }) == 2);
+    CHECK(std::ranges::count_if(seen, [&](const Vector2& s) { return close(s.x, 2) && close(s.y, 3); }) == 2);
+
+    REQUIRE(desc.links.size() == 2);
+    for (const auto& link : desc.links) {
+        INFO(link.name);
+        const auto& points = link.collision.hullPoints;
+        REQUIRE(points.size() == 12);
+        Vector2 most;
+        for (size_t i = 0; i < points.size(); i += 3) most.set(std::max(most.x, points[i]), std::max(most.y, points[i + 1]));
+        CHECK(close(most.x, link.name == "scaled" ? 2.f : 1.f));
+        CHECK(close(most.y, link.name == "scaled" ? 3.f : 1.f));
+    }
+}

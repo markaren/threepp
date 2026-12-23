@@ -155,7 +155,9 @@ angles are **radians** — `math::degToRad(45)` converts. There is no enforced l
 in practice everything (examples, physics, loaders) treats 1 unit = 1 meter.
 
 Coming from robotics or CAD, where Z-up is common: loaders for formats that declare an
-up-axis (Collada, USD) convert on import, so those assets arrive Y-up in the scene.
+up-axis (Collada, USD) convert on import, so those assets arrive Y-up in the scene. A Collada
+file's unit of length is applied too, as the scale of the group that is returned: a model drawn in
+centimetres arrives in metres. USD lengths are taken as they are written.
 `URDFLoader` is the exception — a loaded robot keeps URDF's native Z-up frame (the loader
 only fixes per-primitive conventions, e.g. URDF's Z-aligned cylinders onto threepp's
 Y-aligned `CylinderGeometry`). Either rotate the robot root `-π/2` about X yourself, or
@@ -674,7 +676,8 @@ scene.add(result->scene);
 auto& clips = result->animations;
 ```
 
-Also available: `OBJLoader` + `MTLLoader`, `STLLoader`, `ColladaLoader`,
+Also available: `OBJLoader` + `MTLLoader` (a mesh for each `o` or `g` of the file, with its name),
+`STLLoader`, `ColladaLoader`,
 `USDLoader` (`-DTHREEPP_WITH_USD=ON`), `SVGLoader`, `URDFLoader` (robot
 descriptions → a `Robot` with joints) and `FontLoader` (typeface.json / TTF). FBX has no loader
 of its own: convert it to glTF with Blender and [scripts/fbx_to_gltf.py](../scripts/fbx_to_gltf.py),

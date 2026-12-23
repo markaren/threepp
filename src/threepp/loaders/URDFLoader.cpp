@@ -257,7 +257,7 @@ namespace {
 
             if (auto obj = loader->load(fileName)) {
                 if (const auto scale = mesh.attribute("scale")) {
-                    obj->scale.copy(parseTupleString(scale.value()));
+                    obj->scale.multiply(parseTupleString(scale.value()));// on top of a Collada file's unit
                 }
 
                 return obj;
@@ -344,7 +344,7 @@ namespace {
             if (!fileName.empty() && loader) {
                 if (auto obj = loader->load(fileName)) {
                     if (const auto scale = mesh.attribute("scale")) {
-                        obj->scale.copy(parseTupleString(scale.value()));
+                        obj->scale.multiply(parseTupleString(scale.value()));// on top of a Collada file's unit
                     }
                     obj->updateMatrixWorld(true);
                     // Gather every sub-mesh's vertices in the collision frame,
