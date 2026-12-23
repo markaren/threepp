@@ -1460,9 +1460,11 @@ namespace threepp {
             // InstancedMesh expansion, and isOverlay covers particle
             // billboards too (kSnapParticle folds into isOverlay), so a scene
             // with only particles still triggers the depth prepass + overlay
-            // pass the billboard loop needs.
+            // pass the billboard loop needs. A hidden windscreen keeps its
+            // entry and asks for neither.
             for (const auto& sp : entrySpans_) {
-                if (lastVisibleEntries_[sp.first].isOverlay) return true;
+                const MeshEntry& e0 = lastVisibleEntries_[sp.first];
+                if (e0.isOverlay && !e0.hidden) return true;
             }
             return false;
         }
@@ -1475,7 +1477,7 @@ namespace threepp {
             if (!lastVisibleSprites_.empty()) return true;
             for (const auto& sp : entrySpans_) {
                 const MeshEntry& e0 = lastVisibleEntries_[sp.first];
-                if (e0.isOverlay && !(e0.mesh && dynamic_cast<const Windscreen*>(e0.mesh))) return true;
+                if (e0.isOverlay && !e0.isWindscreen) return true;
             }
             return false;
         }

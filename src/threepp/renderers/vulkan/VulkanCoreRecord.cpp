@@ -2991,7 +2991,7 @@ bool VulkanRenderer::Impl::prepareWindscreens() {
             for (const auto& sp : entrySpans_) {
                 if (sp.count == 0u || sp.first >= lastVisibleEntries_.size()) continue;
                 const MeshEntry& en = lastVisibleEntries_[sp.first];
-                if (!en.isOverlay || !en.mesh || en.hidden) continue;
+                if (!en.isWindscreen || en.hidden) continue;
                 const auto* ws = dynamic_cast<const Windscreen*>(en.mesh);
                 if (!ws) continue;
                 if (windscreenPanes_.size() >= vulkan::WindscreenPass::kMaxPanes) break;
@@ -3616,7 +3616,7 @@ void VulkanRenderer::Impl::recordHybridOverlay(VkCommandBuffer cb, uint32_t imag
                         // quads would render as zero-area triangles here.
                         if (en.isParticle) continue;
                         // Windscreens draw last, from the backdrop (below).
-                        if (dynamic_cast<const Windscreen*>(en.mesh)) continue;
+                        if (en.isWindscreen) continue;
                         const Material* m = en.mesh->material().get();
                         overlayItems.push_back({false, i, m && m->transparent,
                                                 en.mesh->layers.isEnabled(kSplatUnoccludedOverlayLayer),

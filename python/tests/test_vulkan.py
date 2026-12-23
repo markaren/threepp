@@ -3,6 +3,7 @@
 Skips entirely on a GL-only build (threepp.HAS_VULKAN is False). On a Vulkan
 build these require a Vulkan-capable GPU.
 """
+import gc
 import importlib.util
 import math
 import os
@@ -2240,3 +2241,46 @@ def test_a_film_of_water_is_clear_from_either_side(vk_renderer):
     wet = {seat: middle(seat) for seat in seats}
     for seat in seats:
         assert wet[seat] > 0.9 * dry[seat], (seat, wet, dry)
+
+
+@pytest.mark.skipif(not hasattr(tp, "Windscreen"), reason="built without Windscreen")
+def test_a_windscreen_comes_and_goes_without_a_rebuild(vk_renderer):
+    """Another seat, another view: a pane that is hidden and shown again is there when it is shown, not there when
+    it is not, and neither lists the scene anew. Taken out of the scene, it is gone."""
+    r = vk_renderer
+    scene, cam = make_scene()
+    shape = tp.Windscreen.Shape()
+    shape.width = shape.top_width = 2.0
+    shape.height = 1.6
+    pane = tp.Windscreen(shape)
+    pane.wipers = []
+    pane.tint = tp.Color(0.3, 0.3, 0.3)
+    pane.position.set(*(0.5 * np.array([cam.position.x, cam.position.y, cam.position.z])))
+    pane.look_at(cam.position)
+    scene.add(pane)
+
+    def middle():
+        r.camera_cut()
+        for _ in range(4):
+            r.render(scene, cam)
+        return r.read_pixels()[100:140, 140:180, :3].astype(float).mean()
+
+    behind = middle()
+    pane.visible = False
+    bare = middle()
+    assert behind < 0.6 * bare, (behind, bare)
+    counted = ("structural_rebuilds", "slot_edits", "history_resets")
+    before = {k: r.tlas_stats[k] for k in counted}
+    for _ in range(2):
+        pane.visible = True
+        assert abs(middle() - behind) < 3.0
+        pane.visible = False
+        assert abs(middle() - bare) < 3.0
+    assert {k: r.tlas_stats[k] for k in before} == before
+    pane.visible = True
+    assert abs(middle() - behind) < 3.0
+    scene.remove(pane)
+    assert abs(middle() - bare) < 3.0
+    del pane
+    gc.collect()  # nothing the renderer keeps refers to it any more
+    assert abs(middle() - bare) < 3.0

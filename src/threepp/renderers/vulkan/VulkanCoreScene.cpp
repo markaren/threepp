@@ -450,7 +450,7 @@ bool VulkanRenderer::Impl::hadEntriesBefore(SceneWalkOut& w, const Mesh& mesh) {
                 w.shownBeforeBuilt = true;
                 for (const auto& s : entrySpans_) {
                     const MeshEntry& e0 = lastVisibleEntries_[s.first];
-                    if (e0.isOverlay || e0.isParticleField) continue;
+                    if ((e0.isOverlay && !e0.isWindscreen) || e0.isParticleField) continue;
                     w.shownBefore.emplace(s.mesh, s.meshId);
                 }
             }
@@ -638,9 +638,14 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
             ParticleField* particleField = (kind & kNodeField) ? dynamic_cast<ParticleField*>(m) : nullptr;
             const bool isParticleField = (particleField != nullptr);
             // Their passes read no MeshEntry::hidden: hidden, they have no
-            // entries, as before.
-            if (isOverlay || isParticleField) w.snap[snIdx].flags |= kSnapNoDelta;
-            if (hidden && (isOverlay || isParticleField)) return;
+            // entries, and to hide or show them re-expands the scene. A
+            // windscreen's does (prepareWindscreens): it is hidden, shown and
+            // removed in place, as a mesh is, so a car's glass comes and goes
+            // with the view without a new list.
+            const bool isWindscreen = (kind & kNodeWindscreen) != 0u;
+            const bool reExpands    = (isOverlay && !isWindscreen) || isParticleField;
+            if (reExpands) w.snap[snIdx].flags |= kSnapNoDelta;
+            if (hidden && reExpands) return;
             const bool isMorphed   = isMorphedMesh(*m);
             // Tet-skinned PhysX soft body — detected via the material flag set by
             // SoftBody::enableGpuSkinning() (which also carries the per-frame tet
@@ -712,6 +717,7 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
             proto.mesh            = m;
             proto.isOverlay       = isOverlay;
             proto.isParticle      = isParticle;
+            proto.isWindscreen    = isWindscreen;
             proto.isSkinned       = isSkinned;
             proto.isDisplaced     = isDisplaced;
             proto.isGrass         = isGrass;
@@ -751,8 +757,9 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                 w.fields.emplace_back(particleField, sp.first);
             }
             // A visibility flip of this mesh is applied in place by the
-            // replay walk (setSpanHidden); overlays and fields re-expand.
-            if (!isOverlay && !isParticleField) {
+            // replay walk (setSpanHidden); the other overlays and fields
+            // re-expand.
+            if (!reExpands) {
                 w.snap[snIdx].spanIndex = static_cast<int32_t>(w.spans.size());
             }
             w.spans.push_back(sp);
