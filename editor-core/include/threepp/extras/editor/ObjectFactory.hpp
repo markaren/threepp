@@ -134,6 +134,10 @@ namespace threepp::editor {
         // A Group carrying a default GuardRailConfig, with the meshes it describes under it.
         static std::shared_ptr<Group> createGuardRail(const Object3D& root);
 
+        // A Group carrying a FenceConfig on a fresh seed, with the meshes it describes under it: a picket
+        // fence with a gate in the middle.
+        static std::shared_ptr<Group> createFence(const Object3D& root);
+
         // A Group carrying a default RockConfig on a fresh seed, with the meshes
         // it describes under it.
         static std::shared_ptr<Group> createRock(const Object3D& root);

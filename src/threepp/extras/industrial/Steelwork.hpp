@@ -70,8 +70,9 @@ namespace threepp::industrial::build {
         return box;
     }
 
-    // The path without corners that are less than 5 cm from the one before.
-    std::vector<Vector2> tidied(const std::vector<Vector2>& path, bool closed);
+    // The path without corners that are less than 5 cm from the one before. `became` gets the number in it of
+    // each corner that was given, or of the one that stands for it.
+    std::vector<Vector2> tidied(const std::vector<Vector2>& path, bool closed, std::vector<int>* became = nullptr);
     std::vector<Leg> sidesOf(const std::vector<Vector2>& path, bool closed);
 
     // From a square post's middle to its face in the direction `d`; the post is square to `way`.

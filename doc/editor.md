@@ -179,6 +179,11 @@ door in it, and Add ▸ Guard Rail makes a handrail or a barrier. Both stand alo
 that are dragged in the viewport. See
 [Safety fences and guard rails in `userData`](#safety-fences-and-guard-rails-in-userdata).
 
+**Fences.** Add ▸ Fence makes a fence for a garden, a farm or a boundary: pickets, close boards, a
+paddock's boards, a Norwegian skigard, wrought iron or chain link. Its gates are made the same way as
+the rest of it, for one leaf or two, and stand as far open as they are set. See
+[Fences in `userData`](#fences-in-userdata).
+
 **Rocks.** Add ▸ Rock makes a boulder, block, slab, cobble or outcrop from a seed, in
 four kinds of stone and any state from freshly broken to mossy. It collides at Play, and
 a loose one can be pushed. See [Rocks in `userData`](#rocks-in-userdata).
@@ -2940,6 +2945,46 @@ The meshes are saved with the scene, and follow the config as a pallet rack's do
 At Play each brings its own collider, one static body of boxes, and a Physics entry on it is not used.
 Panels and doors are solid to it whatever they are filled with, and doors stay as far open as they are
 authored. A collision or a raycast names the fence or the rail.
+
+### Fences in `userData`
+
+**Add ▸ Fence** creates a `Group` carrying `userData["fence"]`, the parameters of
+`threepp::terrain::Fence`, with one generated group under it tagged `userData["fenceDerived"]`:
+
+```
+style=picket;path=-4:0,4:0;closed=0;height=1;postSpacing=1.8;top=pointed;gates=0:4:1:0:0:0;painted=1;color=f3f1ea;weathering=0.2;seed=0;colliders=1;friction=0.5
+```
+
+| key | values | meaning |
+| --- | --- | --- |
+| `style` | `picket`, `board`, `ranch`, `roundpole`, `iron`, `chainLink` | pales, close boards under a coping, the wide boards round a paddock, the Norwegian skigard of split poles, square bars, or netting on steel tubes |
+| `path`, `closed` | | the line it stands on, as a [safety fence's](#safety-fences-and-guard-rails-in-userdata) |
+| `height` | `0.6`–`3` metres | to the top of the pales, boards, rails or net |
+| `postSpacing` | `0.6`–`4` metres | at most; a side is divided evenly |
+| `top` | `pointed`, `round`, `flat` | how pales and bars end; for `picket` and `iron` |
+| `gates` | list | see below; written when there are any |
+| `painted`, `color` | `0`, `1`; hex | paint, or bare wood or zinc, and its colour |
+| `weathering` | `0`–`1` | new to old |
+| `seed` | integer | of what differs from board to board |
+| `colliders` | `0`, `1` | a body at Play |
+| `friction` | number | |
+
+Choosing a style in the inspector also sets the height, the spacing and the finish that it usually has.
+
+`gates` holds one `side:at:width:twoLeaves:open:flipped` for each, with commas between them: `side` and
+`at` say where, as for a safety fence's openings, and `width` is clear between the posts, at least 0.6 m,
+or 1.2 m with two leaves. `open` goes from 0, shut, to 1, all the way, and `flipped` hangs a single leaf
+on the other post. Gates open towards the back, which is to the left of the way along the line.
+
+Its corners are dragged, and its meshes saved and made again, as a safety fence's are.
+`FenceConfig::syncDerived()` makes them outside the editor. The line is on the ground `y = 0` of the
+group: the fence does not follow a slope. Sides that would make it longer than 1 km are left out.
+A fence of 8 m takes 1 to 2.5 MB in a `.tpz` and 4 to 13 MB as `.json`, and one of 42 m 2.4 to 5.7 MB
+and 8 to 34 MB. A skigard and chain link are the largest.
+
+At Play it brings its own collider, one static body of boxes, and a Physics entry on it is not used.
+Pales, boards, poles, bars and netting are solid to it. Only the boards round a paddock have a box each,
+so that something small goes between them. A collision or a raycast names the fence.
 
 ### Rocks in `userData`
 

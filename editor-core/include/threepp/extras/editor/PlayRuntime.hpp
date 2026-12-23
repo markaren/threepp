@@ -23,7 +23,7 @@
 //   rocks           the generated rocks' colliders, likewise.
 //   factory halls   the halls' colliders, likewise.
 //   ladders         the ladders' colliders, likewise.
-//   guarding        the safety fences' and guard rails' colliders, likewise.
+//   guarding        the colliders of fences and guard rails, likewise.
 //   particles       needs a renderer, not a world, so it plays in every build.
 //   granular        PBD grains in the physics world, emitted between its steps.
 //   splat surfaces  scan colliders cooked into the physics world (Vulkan builds

@@ -2,20 +2,21 @@
 #include "threepp/extras/industrial/Pallet.hpp"
 
 #include "SolidBuilder.hpp"
+#include "Woodwork.hpp"
 
-#include "threepp/extras/core/TextureBake.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/math/Rng.hpp"
 #include "threepp/objects/Mesh.hpp"
 
 #include <cmath>
-#include <mutex>
 
 using namespace threepp;
 using namespace threepp::industrial;
 
 namespace {
 
+    using industrial::build::kWoodLength;
+    using industrial::build::kWoodWidth;
     using industrial::build::SolidBuilder;
 
     Color shade(const Color& c, float by) {
@@ -40,9 +41,6 @@ namespace {
     }
 
     // ------------------------------------------------------------------ pallet
-
-    // What one repeat of the wood texture covers, in metres along and across the grain.
-    constexpr float kWoodLength = 0.8f, kWoodWidth = 0.2f;
 
     constexpr float kBoard = 0.022f, kBlock = 0.078f;
     // The blocks' rows across the pallet and their places along it.
@@ -83,79 +81,6 @@ namespace {
         b.frame = base;
         b.uvScale.set(1.f, 1.f);
         b.uvOffset.set(0.f, 0.f);
-    }
-
-    // Sawn softwood, u along the grain, its texels square on the board: growth rings that wander and
-    // part round knots, short fibres, and the marks of the saw across them. Near white; the boards'
-    // own colour is in their vertices.
-    std::shared_ptr<DataTexture> makeWoodTexture() {
-
-        constexpr int width = 1024, height = 256;
-        // Periodic value noise with its own cell count along each axis.
-        struct Noise {
-            int nu, nv;
-            std::vector<float> cell;
-            Noise(math::Rng& rng, int nu, int nv): nu(nu), nv(nv), cell(static_cast<std::size_t>(nu) * nv) {
-                for (auto& c : cell) c = rng.nextFloat();
-            }
-            [[nodiscard]] float at(float u, float v) const {
-                const float fu = noise::wrap01(u) * static_cast<float>(nu), fv = noise::wrap01(v) * static_cast<float>(nv);
-                const int iu = static_cast<int>(fu), iv = static_cast<int>(fv);
-                const float tu = noise::smooth(fu - static_cast<float>(iu)), tv = noise::smooth(fv - static_cast<float>(iv));
-                const auto c = [&](int i, int j) { return cell[static_cast<std::size_t>(j % nv) * nu + i % nu]; };
-                return noise::lerp(noise::lerp(c(iu, iv), c(iu + 1, iv), tu), noise::lerp(c(iu, iv + 1), c(iu + 1, iv + 1), tu), tv);
-            }
-        };
-        math::Rng rng(11);
-        const Noise wander(rng, 5, 5), stain(rng, 7, 4), fibre(rng, 60, 100), fine(rng, 260, 256), saw(rng, 170, 6), strength(rng, 6, 9);
-
-        struct Knot {
-            float u, v, radius;// the radius in metres
-        };
-        const Knot knots[] = {{0.17f, 0.31f, 0.0085f}, {0.52f, 0.78f, 0.011f}, {0.83f, 0.42f, 0.006f}};
-
-        std::vector<unsigned char> px(static_cast<std::size_t>(width) * height * 4);
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                const float u = (static_cast<float>(x) + 0.5f) / width, v = (static_cast<float>(y) + 0.5f) / height;
-                float across = v, dark = 0.f;
-                for (const auto& k : knots) {
-                    // The way to the nearest repeat of the knot, which is longer along the grain.
-                    const float du = noise::wrap01(u - k.u + 0.5f) - 0.5f, dv = noise::wrap01(v - k.v + 0.5f) - 0.5f;
-                    const float dx = du * kWoodLength / 1.35f, dy = dv * kWoodWidth;
-                    const float d = std::sqrt(dx * dx + dy * dy) / k.radius;
-                    across -= dv * 0.8f * std::exp(-d * d / 7.f);
-                    const float rings = 0.8f + 0.2f * std::cos(d * 11.f);
-                    dark = std::max(dark, std::clamp((1.15f - d) * 4.f, 0.f, 1.f) * rings);
-                }
-                // Pale early wood that darkens slowly to a sharp late edge, 20 mm apart on average and
-                // unevenly: closer, wider or looped where the rings wander.
-                const float ring = noise::wrap01(across * 10.f + 2.6f * wander.at(u, v));
-                const float late = ring < 0.88f ? std::pow(ring / 0.88f, 3.f) : (1.f - ring) / 0.12f;
-                const float value = 1.f - (0.05f + 0.12f * strength.at(u, v)) * late - 0.13f * stain.at(u, v) -
-                                    0.1f * fibre.at(u, v) - 0.08f * fine.at(u, v) - 0.03f * saw.at(u, v) - 0.4f * dark;
-                const float warm = 0.5f * late + 1.3f * dark;
-                auto* p = &px[(static_cast<std::size_t>(y) * width + x) * 4];
-                p[0] = noise::toByte(value);
-                p[1] = noise::toByte(value * (0.99f - 0.05f * warm));
-                p[2] = noise::toByte(value * (0.97f - 0.12f * warm));
-                p[3] = 255;
-            }
-        }
-        auto t = DataTexture::create(ImageData{std::move(px)}, width, height);
-        texgen::finishTexture(t, true, true, 8);
-        return t;
-    }
-
-    // One for every pallet in the program, for as long as a material holds it.
-    std::shared_ptr<DataTexture> woodTexture() {
-
-        static std::mutex mutex;
-        static std::weak_ptr<DataTexture> made;
-        const std::lock_guard lock(mutex);
-        auto texture = made.lock();
-        if (!texture) made = texture = makeWoodTexture();
-        return texture;
     }
 
     // ------------------------------------------------------------------- goods
@@ -439,7 +364,7 @@ std::shared_ptr<Material> threepp::industrial::makePalletMaterial() {
     auto m = MeshStandardMaterial::create();
     m->name = "pallet wood";
     m->vertexColors = true;
-    m->map = woodTexture();
+    m->map = industrial::build::woodTexture();
     m->roughness = 0.88f;
     m->metalness = 0.f;
     return m;

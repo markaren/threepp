@@ -5988,8 +5988,8 @@ int EditorApp::runSelfTest() {
         std::filesystem::remove(path, ec);
     }
 
-    // Safety fences and guard rails. As the racks: the config is what is edited,
-    // and the meshes follow it. A corner can also be dragged over the floor.
+    // Fences and guard rails. As the racks: the config is what is edited, and
+    // the meshes follow it. A corner can also be dragged over the floor.
     if (section("guarding")) {
         auto created = ObjectFactory::createSafetyFence(document_.scene());
         const auto fenceUuid = created->uuid;
@@ -6000,6 +6000,10 @@ int EditorApp::runSelfTest() {
         const auto railUuid = created->uuid;
         created->position.set(0.f, 0.f, 3.5f);
         addObject(created, document_.scene(), "Add Guard Rail");
+        created = ObjectFactory::createFence(document_.scene());
+        const auto gardenUuid = created->uuid;
+        created->position.set(0.f, 0.f, 5.f);
+        addObject(created, document_.scene(), "Add Fence");
         created.reset();// the commands own them now
         selectObject(nullptr);
         step(2);
@@ -6022,10 +6026,28 @@ int EditorApp::runSelfTest() {
             step(2);
         };
         const auto handles = [&] { return std::ranges::count_if(guardHandles_, [](const auto& h) { return h->visible; }); };
+        // The garden fence.
+        const auto gardenNow = [&] { return findByUuid(document_.scene(), gardenUuid); };
+        const auto garden = [&] { return gardenNow() ? FenceConfig::read(*gardenNow()).value_or(FenceConfig{}) : FenceConfig{}; };
+        const auto leaves = [&] {
+            std::size_t n = 0;
+            if (auto* parts = gardenNow() ? FenceConfig::derivedGroup(*gardenNow()) : nullptr) {
+                parts->traverse([&](Object3D& o) { n += o.name == "gate leaf"; });
+            }
+            return n;
+        };
+        const auto dress = [&](const FenceConfig& after) {
+            auto* owner = gardenNow();
+            commands_.execute(makeProperty<FenceConfig>(
+                    *owner, "Fence Style", "fence:" + owner->uuid,
+                    [owner](const FenceConfig& value) { value.write(*owner); }, garden(), after));
+            step(2);
+        };
 
         const auto fresh = posts();
         check(fresh > 12 && part(SafetyFenceConfig::derivedGroup(*fenceNow()), "doors"), "a new fence is a cell with a door");
         check(railNow() && part(GuardRailConfig::derivedGroup(*railNow()), "rail"), "and a new rail a handrail");
+        check(leaves() == 1 && garden().gates.size() == 1, "and a new garden fence has a gate");
         const auto* made = part(SafetyFenceConfig::derivedGroup(*fenceNow()), "posts");
         step(3);
         check(made && part(SafetyFenceConfig::derivedGroup(*fenceNow()), "posts") == made, "which the sync leaves as the factory made them");
@@ -6094,6 +6116,44 @@ int EditorApp::runSelfTest() {
         step(3);
         check(handles() == 2, "and each end of a selected rail");
         shootTo(std::filesystem::temp_directory_path() / "threepp_editor_rail.png");
+
+        // The garden fence in another style, round a corner, with a gate for a car.
+        selectObject(gardenNow());
+        auto dressed = garden();
+        dressed.restyle(terrain::Fence::Style::Iron);
+        dressed.path.insert(dressed.path.begin(), Vector2(-4.f, -3.f));
+        dressed.gates = {{.side = 1, .at = 1.5f, .open = 0.6f}, {.side = 1, .at = 5.f, .width = 2.8f, .twoLeaves = true, .open = 1.f}};
+        dress(dressed);
+        check(leaves() == 3 && garden() == dressed, "a garden fence gets another style and another gate");
+        check(handles() == 3, "and a handle on each corner");
+        orbit_->target.set(0.f, 0.7f, 5.f);
+        viewCamera().position.set(5.2f, 3.4f, 12.5f);
+        step(3);
+        shootTo(std::filesystem::temp_directory_path() / "threepp_editor_garden_fence.png");
+        // Held, it waits for its next turn. No frame in between here either.
+        std::ranges::find(guarding_, gardenNow(), &GuardingRecord::owner)->next = std::chrono::steady_clock::now() + std::chrono::hours(1);
+        guardDrag_.active = true;
+        dressed.gates.pop_back();
+        dressed.write(*gardenNow());
+        syncGuarding();
+        check(leaves() == 3, "while a corner is held it follows with pauses");
+        guardDrag_.active = false;
+        syncGuarding();
+        check(leaves() == 1, "and catches up when that is let go");
+        std::ranges::find(guarding_, gardenNow(), &GuardingRecord::owner)->next = std::chrono::steady_clock::now() + std::chrono::hours(1);
+        guardDrag_.active = true;
+        dressed.gates.clear();
+        dressed.write(*gardenNow());
+        duplicateSelected();
+        auto* copied = selection_.get() ? FenceConfig::derivedGroup(*selection_.get()) : nullptr;
+        bool gate = false;
+        if (copied) copied->traverse([&](Object3D& o) { gate = gate || o.name == "gate leaf"; });
+        check(leaves() == 0 && copied && !gate, "or when it is copied before that");
+        guardDrag_.active = false;
+        commands_.undo();
+        selectObject(gardenNow());
+        dressed.gates = {{.side = 1, .at = 5.f, .width = 2.8f, .twoLeaves = true}};
+        dress(dressed);
         selectObjects({fenceNow(), railNow()});
         step(2);
         check(handles() == 0, "but not with several selected");
@@ -6104,21 +6164,21 @@ int EditorApp::runSelfTest() {
         saveSceneAs(path);
         openScene(path);
         step(2);
-        check(fenceNow() && fence() == after && posts() == kept && railNow(), "they survive save and reload");
+        check(fenceNow() && fence() == after && posts() == kept && railNow() && garden() == dressed && leaves() == 2, "they survive save and reload");
 
         selectObject(fenceNow());
         startPlay();
         stepFixed(10);
         check(isPlaying() && handles() == 0, "no corner has a handle at Play");
 #ifdef THREEPP_EDITOR_WITH_PHYSX
-        check(sessions_.guarding && sessions_.guarding->fenceCount() == 1 && sessions_.guarding->railCount() == 1, "where both have a body");
+        check(sessions_.guarding && sessions_.guarding->fenceCount() == 2 && sessions_.guarding->railCount() == 1, "where each has a body");
 #endif
         check(posts() == kept, "and their meshes");
         stopPlay();
         step(2);
         check(posts() == kept, "as after it");
 
-        for (const auto& uuid : {fenceUuid, railUuid}) {
+        for (const auto& uuid : {fenceUuid, railUuid, gardenUuid}) {
             if (auto* live = findByUuid(document_.scene(), uuid)) commands_.execute(std::make_unique<RemoveObjectCommand>(*live));
         }
         step();

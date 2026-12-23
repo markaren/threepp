@@ -425,6 +425,10 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   `RockParams.dress` gives it a look, from freshly broken to mossy. `create_rock` draws it with levels of detail, and
   `PhysxWorld.add_rock` and `add_rocks` give it colliders. `make_wild_plant` grows a plant (heather,
   bilberry, bracken, grass, flowers and more) in four levels of detail, to instance between the rocks.
+- **Fences**: `Fence(params)` stands along a line of corners, with gates made like the rest of it. It is a picket fence,
+  close boards, the boards round a paddock, a Norwegian skigard, wrought iron or chain link:
+  `FenceParams.of(FenceStyle.Roundpole)` has the usual sizes of one, and `FenceParams.plot(style, length, width)` goes
+  round a garden. `fence.swing(0, 1)` opens a gate, and `world.add_collider_boxes(fence, fence.colliders())` gives it a body.
 - **Characters**: `HumanoidModel` is an android, `HumanoidAnimator` computes its steps and gestures, and
   `CharacterController` walks it through the scene's meshes and up its ladders. See
   [`doc/character.md`](https://github.com/markaren/threepp/blob/master/doc/character.md).

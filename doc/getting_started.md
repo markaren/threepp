@@ -873,7 +873,8 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
 - `extras/cloth/` — `ClothMesh`: flags, banners, sails and curtains, simulated on the CPU.
 
 **World building**
-- `extras/terrain/` — `TerrainGenerator`, quadtree-LOD `TileTerrain`, splat maps, `makeRock` / `createRock` (bodies: `RockPhysics.hpp`), and real-world
+- `extras/terrain/` — `TerrainGenerator`, quadtree-LOD `TileTerrain`, splat maps, `makeRock` / `createRock` (bodies: `RockPhysics.hpp`),
+  `Fence` (picket, close-boarded, paddock, skigard, wrought iron or chain link, with gates to match; bodies: `PalletRackPhysics.hpp`), and real-world
   terrain and buildings from Norwegian open data (`GeoTerrain.hpp`, `GeoBuildings.hpp`, `GeoScene`).
 - `extras/vegetation/` — `TreeGenerator` (five trees and two bushes, hazel and grey willow), `GrassField`, `buildGrassTiles`, `buildCanopyForest`, and the
   wild plants of `WildPlants.hpp` (heather, bilberry, fireweed, moss, bracken, plain grass, meadow and bog plants).

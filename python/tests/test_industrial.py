@@ -1,4 +1,6 @@
 """Pallets, pallet racking, the factory hall, ladders, fences and guard rails, and their PhysX bodies."""
+import math
+
 import numpy as np
 import pytest
 import threepp as tp
@@ -149,12 +151,50 @@ def test_guard_rail():
     assert max(b.center.y + b.size.y / 2 for b in barrier.colliders()) == pytest.approx(1.1)
 
 
-@needs_physx
-@pytest.mark.parametrize("opened", [0, 1])
-def test_a_ball_goes_through_an_open_door_only(opened):
+@pytest.mark.parametrize("style", list(tp.FenceStyle.__members__.values()), ids=lambda s: s.name)
+def test_fence_and_its_gates(style):
+    params = tp.FenceParams.plot(style, 8, 6)
+    assert params.style == style and params.closed
+    assert params.path == [(-4, 3), (4, 3), (4, -3), (-4, -3)]
+    params.top = tp.FenceTop.Round
+    params.seed = 2**63
+    gate = tp.FenceGate(side=0, at=4, width=2, two_leaves=True)
+    params.gates = [gate, tp.FenceGate(side=1, width=9), tp.FenceGate(side=2, at=3, flipped=True)]
+    fence = tp.Fence(params)
+    assert [g.side for g in fence.gates] == [0, 2]  # nine metres do not fit in six
+    assert fence.gates[0] == gate and "two_leaves=True" in repr(gate)
+    assert fence.params.seed == 2**63
+    assert (-4, 3) in fence.posts
+
+    leaves = [c for c in fence.children if c.name == "gate leaf"]
+    shut = [leaf.rotation.y for leaf in leaves]
+    boxes = fence.colliders()
+    fence.swing(0, 1)
+    assert fence.gates[0].open == 1
+    turned = [abs(leaf.rotation.y - before) for leaf, before in zip(leaves, shut)]
+    assert turned == pytest.approx([math.radians(100), math.radians(100), 0], abs=1e-3)
+    assert max(a.center.distance_to(b.center) for a, b in zip(boxes, fence.colliders())) > 0.5
+    with pytest.raises(IndexError):
+        fence.swing(2, 1)
+
+
+def _with_door(opened):
     params = tp.SafetyFenceParams()
     params.openings = [tp.SafetyFenceOpening(at=3, width=1.4, open=opened)]
-    fence = tp.SafetyFence(params)
+    return tp.SafetyFence(params)
+
+
+def _with_gate(opened):
+    params = tp.FenceParams.of(tp.FenceStyle.Board)
+    params.gates = [tp.FenceGate(at=4, width=1.4, open=opened)]
+    return tp.Fence(params)
+
+
+@needs_physx
+@pytest.mark.parametrize("make", [_with_door, _with_gate])
+@pytest.mark.parametrize("opened", [0, 1])
+def test_a_ball_goes_through_an_open_door_only(make, opened):
+    fence = make(opened)
     fence.position.set(4, 0, 1)
     world = tp.PhysxWorld()
     world.add_collider_boxes(fence, fence.colliders())
@@ -174,6 +214,28 @@ def _hall(**settings):
         assert hasattr(params, name)
         setattr(params, name, value)
     return tp.FactoryHall(params)
+
+
+def _hall_gate(at):
+    return tp.FactoryHallOpening(tp.FactoryHallOpeningKind.Gate, tp.FactoryHallSide.Front, at=at)
+
+
+@pytest.mark.parametrize("params, name, make", [
+    (tp.FactoryHallParams, "openings", _hall_gate),
+    (tp.SafetyFenceParams, "openings", lambda at: tp.SafetyFenceOpening(at=at)),
+    (tp.GuardRailParams, "openings", lambda at: tp.GuardRailOpening(at=at)),
+    (tp.FenceParams, "gates", lambda at: tp.FenceGate(at=at)),
+], ids=["hall", "safety fence", "rail", "fence"])
+def test_the_lists_in_params_are_copies(params, name, make):
+    p = params()
+    setattr(p, name, [make(1), make(2)])
+    kept = getattr(p, name)
+    setattr(p, name, [make(7), make(8)])  # as many, so that they take the place of the first ones
+    assert [each.at for each in kept] == [1, 2]
+    kept[0].at = 5
+    assert [each.at for each in getattr(p, name)] == [7, 8]
+    setattr(p, name, kept + [make(3)])
+    assert [each.at for each in getattr(p, name)] == [5, 2, 3]
 
 
 def test_hall_has_the_size_and_parts_its_params_give():

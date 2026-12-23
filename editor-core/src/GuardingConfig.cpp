@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <string_view>
 #include <utility>
@@ -16,6 +17,7 @@ using namespace threepp;
 using namespace threepp::editor;
 using industrial::GuardRail;
 using industrial::SafetyFence;
+using terrain::Fence;
 
 namespace {
 
@@ -23,6 +25,8 @@ namespace {
     constexpr std::array<const char*, 3> kInfills{"mesh", "clear", "sheet"};
     constexpr std::array<const char*, 4> kWays{"door", "doubleDoor", "slidingDoor", "gap"};
     constexpr std::array<const char*, 2> kRails{"handrail", "barrier"};
+    constexpr std::array<const char*, 6> kStyles{"picket", "board", "ranch", "roundpole", "iron", "chainLink"};
+    constexpr std::array<const char*, 3> kTops{"pointed", "round", "flat"};
 
     template<class Enum, std::size_t N>
     Enum toEnum(std::string_view text, const std::array<const char*, N>& names, Enum fallback) {
@@ -63,22 +67,28 @@ namespace {
         return out.size() < 2 ? fallback : out;
     }
 
-    // What both configs clamp alike. A side is not divided into more than some thousand parts in all.
+    // What the configs clamp alike.
     template<class Params>
-    void bound(Params& p, float Params::* pitch, float farthest) {
+    void bound(Params& p, float farthest) {
 
-        float length = 0.f;
         for (auto& corner : p.path) {
             corner.x = std::clamp(corner.x, -farthest, farthest);
             corner.y = std::clamp(corner.y, -farthest, farthest);
         }
-        for (std::size_t i = 0; i < p.path.size(); ++i) length += p.path[i].distanceTo(p.path[(i + 1) % p.path.size()]);
-        p.*pitch = std::max(p.*pitch, length * 1e-3f);
-        for (auto& o : p.openings) {
+        for (auto& o : openingsOf(p)) {
             o.at = std::clamp(o.at, 0.f, 4.f * farthest);
             o.width = std::clamp(o.width, 0.3f, 12.f);
             o.open = std::clamp(o.open, 0.f, 1.f);
         }
+    }
+
+    // A line is not divided into more than some thousand parts in all.
+    template<class Params>
+    void widen(Params& p, float Params::* pitch) {
+
+        float length = 0.f;
+        for (std::size_t i = 0; i < p.path.size(); ++i) length += p.path[i].distanceTo(p.path[(i + 1) % p.path.size()]);
+        p.*pitch = std::max(p.*pitch, length * 1e-3f);
     }
 
 }// namespace
@@ -141,11 +151,20 @@ void GuardingConfig<Config, Generator>::syncDerived(Object3D& owner) const {
         owner.add(made);
         group = made.get();
     }
+    // Made while the old one is there: they share textures that take longer to make than the rest, and that
+    // nothing else may hold.
+    const auto built = Generator::create(static_cast<const Config*>(this)->params());
     // The old geometries may be a duplicate's too, so they are let go of and not disposed.
     for (auto* child : std::vector(group->children)) child->removeFromParent();
-
-    const auto built = Generator::create(static_cast<const Config*>(this)->params());
     for (auto* child : std::vector(built->children)) group->add(child->shared_from_this());
+}
+
+template<class Config, class Generator>
+auto GuardingConfig<Config, Generator>::built() const -> std::vector<Opening> {
+
+    const auto p = static_cast<const Config*>(this)->params();
+    if constexpr (requires { Generator::gates(p); }) return Generator::gates(p);
+    else return Generator::openings(p);
 }
 
 template<class Config, class Generator>
@@ -184,7 +203,7 @@ void GuardingConfig<Config, Generator>::splitSide(std::size_t side) {
     const auto &a = path[side], &b = path[(side + 1) % path.size()];
     const Vector2 middle(0.5f * (a.x + b.x), 0.5f * (a.y + b.y));
     path.insert(path.begin() + static_cast<std::ptrdiff_t>(side) + 1, middle);
-    for (auto& o : this->openings) {
+    for (auto& o : openingsOf(*this)) {
         if (o.side == static_cast<int>(side) && o.at > half) {
             ++o.side;
             o.at -= half;
@@ -205,9 +224,9 @@ void GuardingConfig<Config, Generator>::removeCorner(std::size_t corner) {
     if (!ring && (corner == 0 || corner + 1 == n)) {
         // the end side goes, and what was in it
         const int gone = corner == 0 ? 0 : count - 2;
-        std::erase_if(this->openings, [&](const Opening& o) { return o.side == gone; });
+        std::erase_if(openingsOf(*this), [&](const Opening& o) { return o.side == gone; });
         if (corner == 0) {
-            for (auto& o : this->openings) --o.side;
+            for (auto& o : openingsOf(*this)) --o.side;
         }
         path.erase(path.begin() + i);
         return;
@@ -217,7 +236,7 @@ void GuardingConfig<Config, Generator>::removeCorner(std::size_t corner) {
     const float first = sideLength(static_cast<std::size_t>(before)), both = first + sideLength(corner);
     const float now = path[static_cast<std::size_t>(before)].distanceTo(path[(corner + 1) % n]);
     const float share = both > 0.f ? now / both : 0.f;
-    for (auto& o : this->openings) {
+    for (auto& o : openingsOf(*this)) {
         if (o.side == i) {
             o.side = before;
             o.at = (first + o.at) * share;
@@ -237,7 +256,7 @@ void GuardingConfig<Config, Generator>::moveCorner(std::size_t corner, const Vec
     const float was = sideLength(corner);
     this->path[corner].set(std::clamp(to.x, -farthest, farthest), std::clamp(to.y, -farthest, farthest));
     const float longer = sideLength(corner) - was;
-    for (auto& o : this->openings) {
+    for (auto& o : openingsOf(*this)) {
         if (o.side == static_cast<int>(corner)) o.at += longer;
     }
 }
@@ -246,7 +265,7 @@ template<class Config, class Generator>
 void GuardingConfig<Config, Generator>::turnRound() {
 
     const int n = static_cast<int>(this->path.size());
-    for (auto& o : this->openings) {
+    for (auto& o : openingsOf(*this)) {
         if (o.side < 0 || o.side >= static_cast<int>(sideCount())) continue;
         o.at = sideLength(static_cast<std::size_t>(o.side)) - o.at;
         o.side = (2 * n - 2 - o.side) % n;
@@ -297,7 +316,7 @@ void GuardingConfig<Config, Generator>::resizeRectangle(const Vector2& size) {
     for (auto& c : this->path) {
         c.set(middle.x + (c.x > middle.x ? 0.5f : -0.5f) * size.x, middle.y + (c.y > middle.y ? 0.5f : -0.5f) * size.y);
     }
-    for (auto& o : this->openings) {
+    for (auto& o : openingsOf(*this)) {
         if (o.side < 0 || o.side > 3) continue;
         const auto side = static_cast<std::size_t>(o.side);
         o.at *= sideLength(side) / lengths[side];
@@ -306,8 +325,9 @@ void GuardingConfig<Config, Generator>::resizeRectangle(const Vector2& size) {
 
 template struct threepp::editor::GuardingConfig<SafetyFenceConfig, SafetyFence>;
 template struct threepp::editor::GuardingConfig<GuardRailConfig, GuardRail>;
+template struct threepp::editor::GuardingConfig<FenceConfig, Fence>;
 
-// ---------------------------------------------------------------------- fence
+// --------------------------------------------------------------- safety fence
 
 std::string SafetyFenceConfig::encode() const {
 
@@ -368,7 +388,8 @@ SafetyFenceConfig::Params SafetyFenceConfig::params() const {
     p.height = std::clamp(p.height, 1.f, 4.f);
     p.panelWidth = std::clamp(p.panelWidth, 0.4f, 3.f);
     for (auto& o : p.openings) o.height = std::clamp(o.height, 0.f, 4.f);
-    bound(p, &Params::panelWidth, farthest);
+    bound(p, farthest);
+    widen(p, &Params::panelWidth);
     return p;
 }
 
@@ -429,6 +450,102 @@ GuardRailConfig::Params GuardRailConfig::params() const {
     Params p = *this;
     p.height = std::clamp(p.height, 0.4f, 1.5f);
     p.spacing = std::clamp(p.spacing, 0.5f, 4.f);
-    bound(p, &Params::spacing, farthest);
+    bound(p, farthest);
+    widen(p, &Params::spacing);
     return p;
+}
+
+// ---------------------------------------------------------------------- fence
+
+std::string FenceConfig::encode() const {
+
+    using codec::number;
+    std::string out = std::string("style=") + nameOf(style, kStyles) + ";path=" + encodePath(path) + ";closed=" + flag(closed) +
+                      ";height=" + number(height) + ";postSpacing=" + number(postSpacing) + ";top=" + nameOf(top, kTops);
+    // side:at:width:twoLeaves:open:flipped, with commas between the gates.
+    std::string all;
+    for (const auto& g : gates) {
+        if (!all.empty()) all += ',';
+        all += std::to_string(g.side) + ":" + number(g.at) + ":" + number(g.width) + ":" + flag(g.twoLeaves) + ":" + number(g.open) + ":" + flag(g.flipped);
+    }
+    if (!all.empty()) out += ";gates=" + all;
+    return out + ";painted=" + flag(painted) + ";color=" + codec::hex(color) + ";weathering=" + number(weathering) + ";seed=" + std::to_string(seed) +
+           ";colliders=" + flag(colliders) + ";friction=" + number(friction);
+}
+
+std::optional<FenceConfig> FenceConfig::decode(const std::string& text) {
+
+    FenceConfig c;
+    codec::parsePairs(text, [&](std::string_view key, std::string_view value) {
+        if (key == "style") c.style = toEnum(value, kStyles, c.style);
+        else if (key == "path") c.path = decodePath(value, c.path, maxCorners);
+        else if (key == "closed") c.closed = codec::toBool(value, c.closed);
+        else if (key == "height") c.height = codec::toFloat(value, c.height);
+        else if (key == "postSpacing") c.postSpacing = codec::toFloat(value, c.postSpacing);
+        else if (key == "top") c.top = toEnum(value, kTops, c.top);
+        else if (key == "painted") c.painted = codec::toBool(value, c.painted);
+        else if (key == "color") c.color = codec::toColor(value, c.color);
+        else if (key == "weathering") c.weathering = codec::toFloat(value, c.weathering);
+        else if (key == "seed") std::from_chars(value.data(), value.data() + value.size(), c.seed);
+        else if (key == "colliders") c.colliders = codec::toBool(value, c.colliders);
+        else if (key == "friction") c.friction = codec::toFloat(value, c.friction);
+        else if (key == "gates") {
+            c.gates.clear();
+            for (const auto item : codec::split(value, ',')) {
+                auto fields = codec::split(item, ':');
+                if (fields.size() < 2 || c.gates.size() == maxOpenings) continue;
+                fields.resize(6);
+                Opening g;
+                g.side = codec::toInt(fields[0], g.side);
+                g.at = codec::toFloat(fields[1], g.at);
+                g.width = codec::toFloat(fields[2], g.width);
+                g.twoLeaves = codec::toBool(fields[3], g.twoLeaves);
+                g.open = codec::toFloat(fields[4], g.open);
+                g.flipped = codec::toBool(fields[5], g.flipped);
+                c.gates.push_back(g);
+            }
+        }
+    });
+    return c;
+}
+
+FenceConfig::Params FenceConfig::params() const {
+
+    // A document can hold any number; these are the inspector's limits.
+    Params p = *this;
+    p.height = std::clamp(p.height, 0.6f, 3.f);
+    p.postSpacing = std::clamp(p.postSpacing, 0.6f, 4.f);
+    p.weathering = std::clamp(p.weathering, 0.f, 1.f);
+    bound(p, farthest);
+    // A side is far shorter than the longest, so there is always one left.
+    float length = 0.f;
+    for (std::size_t i = 1; i < p.path.size() + (p.closed ? 1 : 0); ++i) {
+        length += p.path[i - 1].distanceTo(p.path[i % p.path.size()]);
+        if (length <= longest) continue;
+        p.closed = false;
+        p.path.resize(i);
+        break;
+    }
+    return p;
+}
+
+void FenceConfig::restyle(Fence::Style to) {
+
+    const auto usual = Params::of(to);
+    style = to;
+    height = usual.height;
+    postSpacing = usual.postSpacing;
+    painted = usual.painted;
+    color = usual.color;
+    weathering = usual.weathering;
+}
+
+void FenceConfig::refinish(bool paint) {
+
+    using Style = Fence::Style;
+    const bool steel = style == Style::Iron || style == Style::ChainLink;
+    painted = paint;
+    // The style's own colour, or one of the same material that usually has that finish.
+    const auto usual = Params::of(style);
+    color = usual.painted == paint ? usual.color : Params::of(steel ? (paint ? Style::Iron : Style::ChainLink) : (paint ? Style::Picket : Style::Ranch)).color;
 }

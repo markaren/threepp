@@ -55,6 +55,7 @@
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/renderers/Renderer.hpp"
 
+#include <chrono>
 #include <deque>
 #include <filesystem>
 #include <future>
@@ -412,8 +413,9 @@ namespace threepp::editor {
         // Shown for a group carrying LadderConfig. Edits write the config only;
         // syncLadders rebuilds the meshes from it.
         void drawLadderSection(Object3D& object);
-        // Shown for a group carrying SafetyFenceConfig or GuardRailConfig. Edits
-        // write the config only; syncGuarding rebuilds the meshes from it.
+        // Shown for a group carrying SafetyFenceConfig, GuardRailConfig or
+        // FenceConfig. Edits write the config only; syncGuarding rebuilds the
+        // meshes from it.
         void drawGuardingSections(Object3D& object);
         // Shown for a group carrying RockConfig. Edits write the config only;
         // syncRocks makes the rock from it.
@@ -840,10 +842,11 @@ namespace threepp::editor {
         // Rebuilds the meshes under each ladder whose LadderConfig changed.
         void syncLadders();
         void clearLadders();
-        // --- safety fences and guard rails (apps/editor/GuardingOverlay.cpp) --
+        // --- fences and guard rails (apps/editor/GuardingOverlay.cpp) ---------
         // Rebuilds the meshes under each one whose config changed, and puts a
-        // handle on every corner of the selected one.
-        void syncGuarding();
+        // handle on every corner of the selected one. One that takes long waits
+        // for its turn while something is dragged, but not `now`.
+        void syncGuarding(bool now = false);
         void clearGuarding();
         void placeGuardHandles();
         // Dragging a corner over the floor. As with the conveyor's radius
@@ -1447,6 +1450,8 @@ namespace threepp::editor {
         struct GuardingRecord {
             Object3D* owner = nullptr;
             std::string encoded;
+            // Not to be built again before this, while something is dragged.
+            std::chrono::steady_clock::time_point next{};
         };
         std::vector<GuardingRecord> guarding_;
         // One ball for every corner of the selected one, as many as it took so far.

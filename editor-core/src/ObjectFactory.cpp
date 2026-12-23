@@ -579,6 +579,19 @@ std::shared_ptr<Group> ObjectFactory::createGuardRail(const Object3D& root) {
     return rail;
 }
 
+std::shared_ptr<Group> ObjectFactory::createFence(const Object3D& root) {
+
+    auto fence = Group::create();
+    fence->name = uniqueName(root, "Fence");
+    FenceConfig config;
+    config.gates = {FenceConfig::Opening{.at = 0.5f * config.sideLength(0)}};
+    // Within what the inspector's field takes.
+    config.seed = std::random_device{}() % 1000000u;
+    config.write(*fence);
+    config.syncDerived(*fence);
+    return fence;
+}
+
 std::shared_ptr<Group> ObjectFactory::createRock(const Object3D& root) {
 
     auto rock = Group::create();

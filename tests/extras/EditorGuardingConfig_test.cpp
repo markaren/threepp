@@ -1,5 +1,5 @@
-// Safety fences and guard rails as document content: their configs, the line they stand on, their
-// generated meshes, saving and loading. What they do at Play is GuardingPhysics_test's.
+// Safety fences, guard rails and garden fences as document content: their configs, the line they stand on,
+// their generated meshes, saving and loading. What they do at Play is GuardingPhysics_test's.
 
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -9,11 +9,15 @@
 #include "threepp/extras/editor/GuardingConfig.hpp"
 #include "threepp/extras/editor/ObjectFactory.hpp"
 #include "threepp/extras/editor/SceneDocument.hpp"
+#include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/math/Box3.hpp"
 #include "threepp/objects/LOD.hpp"
+#include "threepp/objects/Mesh.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/textures/Texture.hpp"
 
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -22,6 +26,7 @@ using namespace threepp::editor;
 using Catch::Matchers::WithinAbs;
 using industrial::GuardRail;
 using industrial::SafetyFence;
+using terrain::Fence;
 
 namespace {
 
@@ -29,7 +34,7 @@ namespace {
     template<class Config>
     Vector2 spot(const Config& c, std::size_t i) {
 
-        const auto& o = c.openings.at(i);
+        const auto& o = openingsOf(c).at(i);
         const auto side = static_cast<std::size_t>(o.side);
         REQUIRE(side < c.sideCount());
         const auto &a = c.path[side], &b = c.path[(side + 1) % c.path.size()];
@@ -47,9 +52,18 @@ namespace {
             typename Config::Opening o;
             o.side = side;
             o.at = 1.2f;
-            c.openings.push_back(o);
+            openingsOf(c).push_back(o);
         }
         return c;
+    }
+
+    // From the editor's menu.
+    template<class Config>
+    std::shared_ptr<Group> added(const Object3D& root) {
+
+        if constexpr (std::is_same_v<Config, SafetyFenceConfig>) return ObjectFactory::createSafetyFence(root);
+        else if constexpr (std::is_same_v<Config, GuardRailConfig>) return ObjectFactory::createGuardRail(root);
+        else return ObjectFactory::createFence(root);
     }
 
     std::vector<std::string> names(const Object3D& group) {
@@ -126,10 +140,128 @@ TEST_CASE("GuardRailConfig: userData round trip preserves every field") {
     CHECK(GuardRailConfig::decode("spacing=1;kind=rope;path=;openings=,,;color=1") == expected);
 }
 
+TEST_CASE("FenceConfig: userData round trip preserves every field") {
+
+    using Style = Fence::Style;
+    FenceConfig config;
+    config.path = {{-1.25f, 0.5f}, {4.f, 0.5f}, {4.f, -3.1f}};
+    config.closed = true;
+    config.height = 1.35f;
+    config.postSpacing = 2.1f;
+    config.gates = {{0, 2.f, 0.9f, false, 0.25f, true}, {2, 3.f, 2.8f, true, 1.f}};
+    config.painted = false;
+    config.color = Color(0x8b2f1e);
+    config.weathering = 0.65f;
+    config.seed = ~std::uint64_t{0};
+    config.colliders = false;
+    config.friction = 0.35f;
+
+    auto node = Group::create();
+    config.write(*node);
+    CHECK(FenceConfig::is(*node));
+    CHECK_FALSE(SafetyFenceConfig::is(*node));
+    CHECK(FenceConfig::read(*node) == config);
+
+    for (const auto style : {Style::Picket, Style::Board, Style::Ranch, Style::Roundpole, Style::Iron, Style::ChainLink}) {
+        config.style = style;
+        for (const auto top : {Fence::Top::Pointed, Fence::Top::Round, Fence::Top::Flat}) {
+            config.top = top;
+            CHECK(FenceConfig::decode(config.encode()) == config);
+        }
+    }
+
+    FenceConfig expected;
+    expected.weathering = 0.5f;
+    CHECK(FenceConfig::decode("weathering=0.5;style=hedge;top=;seed=-4;gates=,3;height=nan;color=white") == expected);
+}
+
+TEST_CASE("FenceConfig: another style or finish comes as it usually is, on the same line") {
+
+    using Style = Fence::Style;
+    auto config = cell<FenceConfig>();
+    config.seed = 7;
+    config.top = Fence::Top::Round;
+    config.friction = 0.2f;
+    const auto was = config;
+    for (const auto style : {Style::ChainLink, Style::Board, Style::Ranch, Style::Roundpole, Style::Iron, Style::Picket}) {
+        config.restyle(style);
+        auto expected = Fence::Params::of(style);
+        expected.path = was.path;
+        expected.closed = was.closed;
+        expected.gates = was.gates;
+        expected.top = was.top;
+        expected.seed = was.seed;
+        CHECK(config.params() == expected);
+        CHECK(config.friction == was.friction);
+        // the other finish and back
+        config.refinish(!expected.painted);
+        CHECK(config.painted != expected.painted);
+        CHECK(config.color != expected.color);
+        config.refinish(expected.painted);
+        CHECK(config.params() == expected);
+    }
+    CHECK(config == was);
+}
+
+TEST_CASE("FenceConfig: a fence ends after a kilometre") {
+
+    FenceConfig config;
+    config.path = {{-100.f, -100.f}, {100.f, -100.f}, {100.f, 100.f}, {-100.f, 100.f}, {-100.f, -95.f}, {100.f, -40.f}};
+    config.gates = {{.side = 1, .at = 5.f}, {.side = 4, .at = 5.f}};
+    auto p = config.params();
+    CHECK(p.path == std::vector(config.path.begin(), config.path.end() - 1));
+    CHECK(config.built().size() == 1);
+    // What is left out does not change the rest.
+    config.postSpacing = 0.7f;
+    CHECK(config.params().postSpacing == 0.7f);
+
+    // round a square of 200 m, and one more side
+    config.path.resize(4);
+    config.closed = true;
+    p = config.params();
+    CHECK(p.path == config.path);
+    CHECK(p.closed);
+    config.path = {{-100.f, -100.f}, {100.f, -100.f}, {-100.f, 0.f}, {100.f, 0.f}, {-100.f, 100.f}, {100.f, 100.f}};
+    p = config.params();
+    CHECK(p.path.size() == 5);
+    CHECK_FALSE(p.closed);
+}
+
+TEST_CASE("FenceConfig: a fence that is made again keeps its textures") {
+
+    auto node = Group::create();
+    const auto map = [&] {
+        std::shared_ptr<Texture> out;
+        node->traverseType<Mesh>([&](Mesh& mesh) {
+            const auto* material = mesh.material()->as<MeshStandardMaterial>();
+            if (material && material->map) out = material->map;
+        });
+        return out;
+    };
+    FenceConfig config;
+    config.syncDerived(*node);
+    const std::weak_ptr<Texture> was = map();
+    REQUIRE_FALSE(was.expired());
+    config.height = 1.4f;
+    config.syncDerived(*node);
+    CHECK_FALSE(was.expired());
+    CHECK(map() == was.lock());
+}
+
+TEST_CASE("FenceConfig: gates there is no room for are not among those built") {
+
+    FenceConfig config;// 8 m long
+    config.gates = {{0, 2.f, 1.f}, {0, 5.f, 12.f}, {3, 1.f, 1.f}, {0, 7.f, 0.1f}};
+    const auto built = config.built();
+    REQUIRE(built.size() == 2);
+    CHECK_THAT(built[1].width, WithinAbs(FenceConfig::narrowest(config.gates[3]), 1e-5));
+}
+
 TEST_CASE("Guarding configs: the defaults are the generators', and a document cannot ask for too much") {
 
     CHECK(SafetyFenceConfig{}.params() == SafetyFence::Params{});
     CHECK(GuardRailConfig{}.params() == GuardRail::Params{});
+    CHECK(FenceConfig{}.params() == Fence::Params{});
     CHECK(SafetyFenceConfig::decode("") == SafetyFenceConfig{});
 
     std::string path, openings;
@@ -144,9 +276,13 @@ TEST_CASE("Guarding configs: the defaults are the generators', and a document ca
     const auto rail = GuardRailConfig::decode("path=" + path + ";spacing=-3;openings=" + openings).value();
     CHECK(rail.openings.size() == GuardRailConfig::maxOpenings);
     CHECK(GuardRail::colliders(rail.params()).size() < 20000);
+    const auto garden = FenceConfig::decode("style=ranch;path=" + path + ";postSpacing=0;height=9;gates=" + openings).value();
+    CHECK(garden.gates.size() == FenceConfig::maxOpenings);
+    CHECK(garden.params().height == 3.f);
+    CHECK(Fence::colliders(garden.params()).size() < 10000);
 }
 
-TEMPLATE_TEST_CASE("Guarding configs: corners come and go under the openings", "", SafetyFenceConfig, GuardRailConfig) {
+TEMPLATE_TEST_CASE("Guarding configs: corners come and go under the openings", "", SafetyFenceConfig, GuardRailConfig, FenceConfig) {
 
     const auto was = cell<TestType>();
     REQUIRE(was.sideCount() == 4);
@@ -154,7 +290,7 @@ TEMPLATE_TEST_CASE("Guarding configs: corners come and go under the openings", "
     // A side in two: nothing moves.
     for (std::size_t side = 0; side < 4; ++side) {
         auto split = was;
-        split.openings[side].at = 0.7f * split.sideLength(side);
+        openingsOf(split)[side].at = 0.7f * split.sideLength(side);
         const auto before = split;
         split.splitSide(side);
         REQUIRE(split.path.size() == 5);
@@ -174,7 +310,7 @@ TEMPLATE_TEST_CASE("Guarding configs: corners come and go under the openings", "
         for (std::size_t i = 0; i < 4; ++i) {
             const bool near = i == corner || i == (corner + 3) % 4;
             if (!near) CHECK(spot(less, i).distanceTo(spot(was, i)) < 1e-4f);
-            else CHECK(less.openings[i].at < less.sideLength(static_cast<std::size_t>(less.openings[i].side)));
+            else CHECK(openingsOf(less)[i].at < less.sideLength(static_cast<std::size_t>(openingsOf(less)[i].side)));
         }
     }
 
@@ -189,41 +325,41 @@ TEMPLATE_TEST_CASE("Guarding configs: corners come and go under the openings", "
     // The ends of an open line take their sides with them.
     auto open = was;
     open.closed = false;
-    open.openings.pop_back();
+    openingsOf(open).pop_back();
     auto shorter = open;
     shorter.removeCorner(0);
-    REQUIRE(shorter.openings.size() == 2);
+    REQUIRE(openingsOf(shorter).size() == 2);
     CHECK(spot(shorter, 0).distanceTo(spot(open, 1)) < 1e-4f);
     shorter.removeCorner(2);
-    REQUIRE(shorter.openings.size() == 1);
+    REQUIRE(openingsOf(shorter).size() == 1);
     shorter.removeCorner(0);
     CHECK(shorter.path.size() == 2);// a line has two
 }
 
-TEMPLATE_TEST_CASE("Guarding configs: a line turned round has its front on the other side", "", SafetyFenceConfig, GuardRailConfig) {
+TEMPLATE_TEST_CASE("Guarding configs: a line turned round has its front on the other side", "", SafetyFenceConfig, GuardRailConfig, FenceConfig) {
 
     for (const bool closed : {true, false}) {
         auto was = cell<TestType>();
         was.closed = closed;
-        if (!closed) was.openings.pop_back();
+        if (!closed) openingsOf(was).pop_back();
         auto turned = was;
         turned.turnRound();
         CHECK(turned.path.front() == was.path.back());
-        for (std::size_t i = 0; i < was.openings.size(); ++i) {
+        for (std::size_t i = 0; i < openingsOf(was).size(); ++i) {
             CHECK(spot(turned, i).distanceTo(spot(was, i)) < 1e-4f);
-            CHECK(turned.openings[i].flipped);
+            CHECK(openingsOf(turned)[i].flipped);
         }
         turned.turnRound();
         CHECK(turned.path == was.path);
-        for (std::size_t i = 0; i < was.openings.size(); ++i) {
+        for (std::size_t i = 0; i < openingsOf(was).size(); ++i) {
             CHECK(spot(turned, i).distanceTo(spot(was, i)) < 1e-4f);
-            CHECK(turned.openings[i].side == was.openings[i].side);
-            CHECK_FALSE(turned.openings[i].flipped);
+            CHECK(openingsOf(turned)[i].side == openingsOf(was)[i].side);
+            CHECK_FALSE(openingsOf(turned)[i].flipped);
         }
     }
 }
 
-TEMPLATE_TEST_CASE("Guarding configs: corners added one by one go round a cell, and a rectangle has a size", "", SafetyFenceConfig, GuardRailConfig) {
+TEMPLATE_TEST_CASE("Guarding configs: corners added one by one go round a cell, and a rectangle has a size", "", SafetyFenceConfig, GuardRailConfig, FenceConfig) {
 
     TestType c;
     c.path = {{0.f, 0.f}, {2.f, 0.f}};
@@ -240,11 +376,11 @@ TEMPLATE_TEST_CASE("Guarding configs: corners added one by one go round a cell, 
     typename TestType::Opening o;
     o.side = 1;
     o.at = 1.f;
-    c.openings = {o};
+    openingsOf(c) = {o};
     c.resizeRectangle({6.f, 5.f});
     CHECK(c.rectangle()->distanceTo({6.f, 5.f}) < 1e-5f);
     CHECK(c.path[0].distanceTo({-2.f, 1.5f}) < 1e-5f);
-    CHECK_THAT(c.openings[0].at, WithinAbs(2.5, 1e-5));
+    CHECK_THAT(openingsOf(c)[0].at, WithinAbs(2.5, 1e-5));
 
     c.addCorner();
     CHECK(c.path.size() == 5);
@@ -264,13 +400,14 @@ TEMPLATE_TEST_CASE("Guarding configs: corners added one by one go round a cell, 
     CHECK(line.path.size() == TestType::maxCorners);
 }
 
-TEMPLATE_TEST_CASE("Guarding configs: the generated group follows the config and stays the same node", "", SafetyFenceConfig, GuardRailConfig) {
+TEMPLATE_TEST_CASE("Guarding configs: the generated group follows the config and stays the same node", "", SafetyFenceConfig, GuardRailConfig, FenceConfig) {
 
-    constexpr bool fence = std::is_same_v<TestType, SafetyFenceConfig>;
+    constexpr bool garden = std::is_same_v<TestType, FenceConfig>;
+    constexpr double over = garden ? 0.09 : 0.03;// a garden fence's posts are higher
     Scene scene;
-    auto owner = fence ? ObjectFactory::createSafetyFence(scene) : ObjectFactory::createGuardRail(scene);
+    auto owner = added<TestType>(scene);
     scene.add(owner);
-    CHECK(owner->name == (fence ? "Safety Fence" : "Guard Rail"));
+    CHECK(owner->name == (garden ? "Fence" : std::is_same_v<TestType, SafetyFenceConfig> ? "Safety Fence" : "Guard Rail"));
     auto* group = TestType::derivedGroup(*owner);
     REQUIRE(group);
     REQUIRE_FALSE(group->children.empty());
@@ -286,27 +423,31 @@ TEMPLATE_TEST_CASE("Guarding configs: the generated group follows the config and
         return Box3().setFromObject(*group);
     };
     auto config = TestType::read(*owner).value();
-    CHECK_THAT(box().max().y, WithinAbs(config.height, 0.03));
+    CHECK_THAT(box().max().y, WithinAbs(config.height, over));
 
     config.height = 1.4f;
     config.path = {{0.f, 0.f}, {0.f, 5.f}};
     config.closed = false;
-    config.openings.clear();
+    openingsOf(config).clear();
     config.syncDerived(*owner);
     CHECK(TestType::derivedGroup(*owner) == group);
-    CHECK_THAT(box().max().y, WithinAbs(1.4, 0.03));
+    CHECK_THAT(box().max().y, WithinAbs(1.4, over));
     CHECK_THAT(box().max().z, WithinAbs(5., 0.1));
     CHECK(box().max().x < 0.2f);
     CHECK(owner->children.size() == 2);
 }
 
-TEMPLATE_TEST_CASE("Guarding configs: a saved one loads with its meshes", "", SafetyFenceConfig, GuardRailConfig) {
+TEMPLATE_TEST_CASE("Guarding configs: a saved one loads with its meshes", "", SafetyFenceConfig, GuardRailConfig, FenceConfig) {
 
-    constexpr bool fence = std::is_same_v<TestType, SafetyFenceConfig>;
     SceneDocument authoring;
-    auto owner = fence ? ObjectFactory::createSafetyFence(authoring.scene()) : ObjectFactory::createGuardRail(authoring.scene());
+    auto owner = added<TestType>(authoring.scene());
     authoring.scene().add(owner);
-    const auto config = TestType::read(*owner).value();
+    auto config = TestType::read(*owner).value();
+    if constexpr (std::is_same_v<TestType, FenceConfig>) {
+        config.restyle(Fence::Style::ChainLink);
+        config.write(*owner);
+        config.syncDerived(*owner);
+    }
 
     std::string error;
     const auto json = authoring.toJson(false, &error);
@@ -328,5 +469,5 @@ TEMPLATE_TEST_CASE("Guarding configs: a saved one loads with its meshes", "", Sa
         ++nets;
         CHECK(lod.getLevels().size() == 2);
     });
-    CHECK((nets > 0) == fence);
+    CHECK((nets == 0) == std::is_same_v<TestType, GuardRailConfig>);
 }
