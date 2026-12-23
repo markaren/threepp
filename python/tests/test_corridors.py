@@ -62,6 +62,26 @@ def test_road_grades_the_ground_and_clears_the_trees():
     assert len(land.poles(line)) >= 7
 
 
+def test_guardrails_and_signs():
+    land = tp.Corridors(lambda x, z: 0.5 * z)
+    road = land.add_road([(-150, 0), (150, 0)], speed_limit=70)
+    land.add_road([(0, 0), (0, 150)])
+    rails = land.guardrails()
+    assert rails and all(p.z < -4 for rail in rails for p in rail)  # on the lower side
+    signs = land.signs()
+    give_way = [s for s in signs if s.sign == tp.Sign.GiveWay]
+    assert len(give_way) == 1 and give_way[0].road == 1 and give_way[0].facing.z > 0.99
+    assert {s.speed for s in signs if s.sign == tp.Sign.SpeedLimit and s.road == road} == {70}
+    assert repr(give_way[0]) == "<RoadSign GiveWay on road 1>"
+    names = set()
+    land.build().traverse(lambda o: names.add(o.name))
+    assert {"guardrails", "signs"} <= names
+
+    bare = tp.Corridors(lambda x, z: 0.5 * z)
+    bare.add_road([(-150, 0), (150, 0)], guardrails=False, signs=False)
+    assert bare.guardrails() == bare.signs() == []
+
+
 def test_height_function_and_paint():
     land = tp.Corridors(lambda x, z: 0.1 * x)
     land.add_road([(-50, 0), (50, 0)], junction=tp.Junction.Stop)
@@ -77,7 +97,10 @@ def test_error_in_the_height_function_is_raised():
     ground = np.zeros((61, 61))
     land = tp.Corridors(lambda x, z: ground[int(z) + 30, int(x) + 30])
     with pytest.raises(IndexError):
-        land.add_road([(-20, 0), (20, 0)])  # its slopes look for the land outside the map
+        land.add_road([(-20, 0), (20, 0)])
+        land.build()  # its slopes look for the land outside the map
+    ground = np.full((201, 201), 3.0)
+    assert abs(land.height_at(0.0, 0.0) - 3.0) < 0.3  # nothing is left of what it gave before that
     land = tp.Corridors(lambda x, z: None)
     with pytest.raises(TypeError):
         land.height_at(0.0, 0.0)

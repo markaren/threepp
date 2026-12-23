@@ -76,6 +76,13 @@ namespace threepp_py {
 
         PyCorridors(std::function<float(float, float)> height, float cell): PyCorridors(std::make_shared<Failed>(), std::move(height), cell) {}
 
+        // What it gave until then is not what the land is like.
+        void raise() const {
+            if (!failed->any) return;
+            layAgain();
+            failed->raise();
+        }
+
         // `f` without the GIL.
         template<class F>
         auto run(F&& f) const {
@@ -84,16 +91,16 @@ namespace threepp_py {
                     py::gil_scoped_release nogil;
                     return f();
                 } catch (...) {
-                    failed->raise();
+                    raise();
                     throw;
                 }
             };
             if constexpr (std::is_void_v<decltype(f())>) {
                 call();
-                failed->raise();
+                raise();
             } else {
                 auto out = call();
-                failed->raise();
+                raise();
                 return out;
             }
         }
@@ -126,6 +133,32 @@ namespace threepp_py {
                 .value("Equal",    Junction::Equal,    "No priority, give way to the right: every centre line breaks.")
                 .value("Driveway", Junction::Driveway, "The earlier road's lines run on past it.");
 
+        py::enum_<Sign>(m, "Sign", "The signs along the roads of Corridors, as Norway has them.")
+                .value("BendRight",  Sign::BendRight,  "A sharp bend.")
+                .value("BendLeft",   Sign::BendLeft)
+                .value("BendsRight", Sign::BendsRight, "Several, the first of them to the right.")
+                .value("BendsLeft",  Sign::BendsLeft)
+                .value("GiveWay",    Sign::GiveWay)
+                .value("Stop",       Sign::Stop)
+                .value("Priority",   Sign::Priority,   "Those on side roads give way.")
+                .value("SpeedLimit", Sign::SpeedLimit)
+                .value("Roundabout", Sign::Roundabout)
+                .value("Crossing",   Sign::Crossing,   "Pedestrians.")
+                .value("ArrowRight", Sign::ArrowRight, "Round a bend to the right.")
+                .value("ArrowLeft",  Sign::ArrowLeft);
+
+        py::class_<RoadSign>(m, "RoadSign", "A sign that Corridors put up.")
+                .def_readonly("sign",     &RoadSign::sign)
+                .def_readonly("speed",    &RoadSign::speed,    "km/h, of a speed limit.")
+                .def_readonly("road",     &RoadSign::road,     "The road whose traffic it is for.")
+                .def_readonly("width",    &RoadSign::width,    "Metres.")
+                .def_readonly("height",   &RoadSign::height,   "Metres.")
+                .def_readonly("position", &RoadSign::position, "The middle of its face.")
+                .def_readonly("facing",   &RoadSign::facing,   "The way the face looks, level.")
+                .def("__repr__", [](const RoadSign& s) {
+                    return "<RoadSign " + py::str(py::cast(s.sign).attr("name")).cast<std::string>() + " on road " + std::to_string(s.road) + ">";
+                });
+
         using Array = py::array_t<float, py::array::c_style | py::array::forcecast>;
 
         // The arrays' worth of `f` at each (x, z).
@@ -146,7 +179,8 @@ namespace threepp_py {
         py::class_<PyCorridors>(m, "Corridors",
                               "Roads and pole lines across a terrain, and what they do to the land they cross. A road is given as a "
                               "few points on the map and finds its own level; the ground is graded to it with slopes and no walls, "
-                              "the marks are laid out where roads meet, and the trees in the way go.\n\n"
+                              "the marks and signs are laid out where roads meet, guardrails stand along the drops, and the trees in "
+                              "the way go.\n\n"
                               "    land = tp.Corridors(terrain)\n"
                               "    road = land.add_road([(-150, 20), (-20, -30), (150, 40)])\n"
                               "    land.add_pole_line(land.beside(road, 7, 40))\n"
@@ -160,7 +194,8 @@ namespace threepp_py {
                      "height_at() yourself are; shape() makes its own fine enough.")
                 .def("add_road", [](PyCorridors& c, const py::iterable& points, float width, float shoulder, bool gravel, bool oneWay,
                                     float wear, Junction junction, float cornerRadius, float maxGrade, float minRadius,
-                                    float crestRadius, float cutAngle, float fillAngle, float clearing, const std::optional<float>& lowest) {
+                                    float crestRadius, float cutAngle, float fillAngle, float clearing, const std::optional<float>& lowest,
+                                    int speedLimit, bool guardrails, bool signs) {
                          RoadOptions o;
                          o.width = width;
                          o.shoulder = shoulder;
@@ -176,6 +211,9 @@ namespace threepp_py {
                          o.fillAngle = fillAngle;
                          o.clearing = clearing;
                          if (lowest) o.lowest = *lowest;
+                         o.speedLimit = speedLimit;
+                         o.guardrails = guardrails;
+                         o.signs = signs;
                          const auto places = to_places(points);
                          return c.run([&] { return c.addRoad(places, o); });
                      },
@@ -183,16 +221,23 @@ namespace threepp_py {
                      py::arg("one_way") = false, py::arg("wear") = 0.5f, py::arg("junction") = Junction::Auto,
                      py::arg("corner_radius") = 7.f, py::arg("max_grade") = 0.09f, py::arg("min_radius") = 18.f,
                      py::arg("crest_radius") = 250.f, py::arg("cut_angle") = 34.f, py::arg("fill_angle") = 30.f,
-                     py::arg("clearing") = 3.f, py::arg("lowest") = py::none(),
+                     py::arg("clearing") = 3.f, py::arg("lowest") = py::none(), py::arg("speed_limit") = 60,
+                     py::arg("guardrails") = true, py::arg("signs") = true,
                      "Through the points, (x, z) or (x, y, z) with y not used. Ending on the point it starts from, the road is a "
-                     "circuit; one_way makes a roundabout of that. Earlier roads keep their level where this one meets them, and "
-                     "it gives way to them as junction says. Lengths in metres, angles in degrees, max_grade in metres up per "
-                     "metre along; lowest is a height it stays above, over water. Returns the road's number.")
+                     "circuit; one_way makes a roundabout of that. A road that ends on another gives way to it as junction says, "
+                     "whichever was added first; of two that cross the later one does; and of several that end at one spot the two "
+                     "that go straightest on run through. Add all roads before you ask for anything: they are laid out "
+                     "together, when something first is. Lengths in metres, angles in degrees, max_grade in metres up per "
+                     "metre along; lowest is a height its asphalt stays above, over water. speed_limit, in km/h, decides which drops "
+                     "get a guardrail and which bends a sign. Returns the road's number.")
                 .def("add_crossing", [](PyCorridors& c, int road, const py::iterable& place) {
                          c.addCrossing(road, to_places(py::make_tuple(place)).front());
                      }, py::arg("road"), py::arg("place"), "A zebra crossing over a road, where it passes nearest to place.")
                 .def("add_crossing", [](PyCorridors& c, int road, const Vector3& place) { c.addCrossing(road, place); },
                      py::arg("road"), py::arg("place"))
+                .def("guardrails", [](const PyCorridors& c) { return c.run([&] { return c.guardrails(); }); },
+                     "The middle of each guardrail's beam from end to end, a point for about every metre, for the roads as they are now.")
+                .def("signs", [](const PyCorridors& c) { return c.run([&] { return c.signs(); }); }, "The signs beside the roads as they are now.")
                 .def("add_pole_line", [](PyCorridors& c, const py::iterable& points, float height, float spacing, int wires, float sag,
                                          float headroom, float clearing, float undergrowth) {
                          PoleLineOptions o;
@@ -255,7 +300,7 @@ namespace threepp_py {
                      "Take the plants that blocks() says no to out of every InstancedMesh in and under plants, and put the others on "
                      "the new ground. Trunk and crown at one place go together. For plants on the land as it was: call it once. "
                      "Returns how many went.")
-                .def("build", [](const PyCorridors& c) { return c.run([&] { return c.build(); }); }, "The roads, the poles and the wires.");
+                .def("build", [](const PyCorridors& c) { return c.run([&] { return c.build(); }); }, "The roads with their rails and signs, the poles and the wires.");
     }
 
     void init_terrain(py::module_& m) {
