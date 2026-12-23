@@ -146,7 +146,7 @@ t0=$SECONDS
 # instead of tp.Canvas(). The EGL pbuffer IS framebuffer 0, so the drawable must
 # be >= the render size or readback returns undefined bytes.
 # shellcheck disable=SC2086
-python "$SRC/python/examples/${DEMO}.py" --egl --video "$SECONDS_" $EXTRA
+python "$SRC/python/examples/warp/${DEMO}.py" --egl --video "$SECONDS_" $EXTRA
 echo "render+encode wall: $((SECONDS - t0)) s"
 
 # ------------------------------------------------------------------ verify --

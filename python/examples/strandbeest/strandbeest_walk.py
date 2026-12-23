@@ -253,7 +253,7 @@ def still(tp, a, w, h, vulkan):
     sc.cam.look_at(*[float(v) for v in sc.target])
     if vulkan:
         sc.r.sim_time = sc.walk.t       # the walk's clock, not the wall's, for TAA and anything else timed
-    for _ in range(16 if vulkan else 3):  # Vulkan: let TAA settle on the held pose
+    for _ in range(48 if vulkan else 3):  # Vulkan: let TAA settle on the held pose
         sc.render()
     capture.write_png(a.out, np.ascontiguousarray(sc.r.read_pixels()))
     o, R = sc.walk.machine.frame()

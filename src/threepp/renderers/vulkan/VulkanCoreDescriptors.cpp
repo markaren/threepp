@@ -2,7 +2,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include "VulkanCoreImpl.hpp"
+#include "VulkanCpuPhaseProf.hpp"
 
 namespace threepp {
 
@@ -612,6 +614,7 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
 
 void VulkanRenderer::Impl::fitProbeGridToScene() {
             if (!probeGI_ || lastVisibleEntries_.empty()) return;
+            THREEPP_CPUPROF("frame.J1p_probeFit");
             Box3 sceneBox;
             // The same over the spans that stood still since the last layout.
             Box3 stillBox;
@@ -630,22 +633,32 @@ void VulkanRenderer::Impl::fitProbeGridToScene() {
                 if (sp.probeChunksValid < nChunks) {
                     auto geom = sp.mesh->geometry();
                     Box3 localBox;// the record's box: a displacementMap's moved positions
-                    const bool haveBox = geom && boundsOf(*geom, localBox);
+                    const bool haveBox = geom && boundsOf(*geom, localBox) && !localBox.isEmpty();
+                    // A box under an affine matrix spans its centre, moved,
+                    // give or take |M| times its half size: what its eight
+                    // corners span, with far less work. It counts where plants
+                    // are placed anew around a camera on the move: all their
+                    // rows are measured again at the next fit.
+                    const auto& lo = localBox.min();
+                    const auto& hi = localBox.max();
+                    const float cx = 0.5f * (lo.x + hi.x), cy = 0.5f * (lo.y + hi.y), cz = 0.5f * (lo.z + hi.z);
+                    const float ex = 0.5f * (hi.x - lo.x), ey = 0.5f * (hi.y - lo.y), ez = 0.5f * (hi.z - lo.z);
                     for (uint32_t ch = sp.probeChunksValid; ch < nChunks; ++ch) {
-                        Box3 chunkBox;
-                        if (haveBox) {
-                            const uint32_t j1 = std::min(sp.count, (ch + 1u) * kChunk);
-                            for (uint32_t j = ch * kChunk; j < j1; ++j) {
-                                Box3 worldAabb = localBox;
-                                Matrix4 w;
-                                std::memcpy(w.elements.data(), lastVisibleEntries_[sp.first + j].worldMatrix.data(), 64);
-                                worldAabb.applyMatrix4(w);
-                                chunkBox.union_(worldAabb);
+                        constexpr float kInf = std::numeric_limits<float>::infinity();
+                        auto& c = sp.probeChunks[ch];
+                        c = {kInf, kInf, kInf, -kInf, -kInf, -kInf};
+                        if (!haveBox) continue;
+                        const uint32_t j1 = std::min(sp.count, (ch + 1u) * kChunk);
+                        for (uint32_t j = ch * kChunk; j < j1; ++j) {
+                            const float* m = lastVisibleEntries_[sp.first + j].worldMatrix.data();
+                            if (m[15] == 0.f) continue;// all zeros: a row drawn nowhere
+                            for (int a = 0; a < 3; ++a) {
+                                const float mid  = m[a] * cx + m[a + 4] * cy + m[a + 8] * cz + m[a + 12];
+                                const float half = std::abs(m[a]) * ex + std::abs(m[a + 4]) * ey + std::abs(m[a + 8]) * ez;
+                                c[a]     = std::min(c[a], mid - half);
+                                c[a + 3] = std::max(c[a + 3], mid + half);
                             }
                         }
-                        auto& c = sp.probeChunks[ch];
-                        c = {chunkBox.min().x, chunkBox.min().y, chunkBox.min().z,
-                             chunkBox.max().x, chunkBox.max().y, chunkBox.max().z};
                     }
                     sp.probeChunksValid = nChunks;
                 }

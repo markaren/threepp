@@ -30,13 +30,45 @@ namespace {
     // K = We^1/2 Re^1/4 above which a drop splashes on a smooth dry surface
     // (Mundo, Sommerfeld and Tropea 1995).
     constexpr float kSplashK   = 57.f;
-    // The water a drop leaves behind as it runs: a droplet of this share of
-    // its volume every kShedEvery contact radii it travels.
+    // Where the water of a drop that splashes goes: what stays where it hit,
+    // what of the rest lands again close by and, from a large drop, what each
+    // of the lumps thrown out from under it holds. The air carries off what is
+    // left over, as spray.
+    constexpr float kResidue   = 0.35f;
+    constexpr float kRelands   = 0.35f;
+    constexpr float kLargeDrop = 2.6f;// mm
+    constexpr int   kLumps     = 5;
+    constexpr float kLumpShare = 0.084f;
+    static_assert(kResidue + kRelands * (1.f - kResidue) + kLumps * kLumpShare <= 1.f);
+    // The water a drop leaves behind as it runs: this share of its volume
+    // every kShedEvery contact radii it travels. It sticks and lets go
+    // unevenly, so both vary from droplet to droplet, from .35 to 3.55 times
+    // the distance and .6 to 3.3 times the share.
     constexpr float kShedShare = 0.04f;
     constexpr float kShedEvery = 4.f;
     // Drops smaller than this (volume-equivalent diameter) are gone.
     constexpr float kVanishD   = 0.05e-3f;
     constexpr float kMergeCell = 3.0e-3f;// m
+
+    // The film.
+    constexpr float       kNu          = 1.0e-6f;// m^2/s, water
+    constexpr float       kFilmCell    = 4.0e-3f;// m
+    constexpr std::size_t kMaxParcels  = 9000;
+    constexpr int         kMaxThrown   = 36000;// lumps a step, those that miss the glass included
+    constexpr float       kLump        = 1.5e-7f;// m^3: a lump's water, about
+    constexpr float       kLumpLands   = 1.3e-3f;// m: how deep it lies as it lands,
+    constexpr float       kLumpRests   = 0.32e-3f;// and once it has spread
+    constexpr float       kSkin        = 0.012f; // the air's friction on a rippled film
+    constexpr float       kFilmFastest = 3.2f;   // m/s: past this a film goes over into spray
+    constexpr float       kParting     = 0.45f;  // the air over a windscreen parts at its middle and leaves round the pillars
+    constexpr float       kLevel       = 45.f;   // m/s^2 for a slope of 1: how hard deep places push outward
+    constexpr float       kWet         = 0.12e-3f;// m: a drop under more film than this is part of it
+    constexpr float       kFoamLasts   = 0.30f;  // s
+    constexpr float       kLeastLump   = 1.2e-8f;// m^3: a lump of less than this is a drop
+    constexpr float       kBead        = 2.2e-8f;// m^3: one that comes to rest with no more than this is one drop
+
+    // The film draws a lump as a soft disc: its radius for a lump of `radius`.
+    float discRadius(float radius) { return std::max(1.55f * radius, 1.5f * kFilmCell); }
 
     float capFactor(float theta) {// V = pi a^3 / 3 * capFactor
         const float c = std::cos(theta), s = std::sin(theta);
@@ -65,8 +97,29 @@ struct Windscreen::Body {
     float radius = 0;// contact radius, m: refreshed by move() and merge()
     float vx = 0, vy = 0;
     float travel = 0;// since it last shed a droplet
+    float uneven = 1;// share of the usual distance until it sheds the next
     float age = 0;
     bool  alive = true;
+};
+
+struct Windscreen::Parcel {
+    float x = 0, y = 0;
+    float vx = 0, vy = 0;
+    float volume = 0;// m^3
+    float radius = 0;// m: the disc it covers
+    float air = 0;   // 0 clear .. 1 white
+    float age = 0;
+    float shedAt = 0;// m of travel until it leaves its next drop
+    std::uint64_t lot = 0;// decides the drops it breaks up into
+    bool  alive = true;
+};
+
+struct Windscreen::Pour {
+    Vector2 centre, size, velocity;
+    // In doubles: a lump is nothing to a float that holds some thousand litres.
+    double  litres = 0;// still to land
+    double  due    = 0;// of the litres, what should have landed by now
+    float   rate   = 0;// litres/s
 };
 
 namespace {
@@ -167,7 +220,13 @@ void Windscreen::copy(const Object3D& source, bool recursive) {
     shape_   = w->shape_;
     rebuildGeometry();// its own: setShape() on one leaves the other's glass alone
 
-    bodies_ = w->bodies_;
+    bodies_    = w->bodies_;
+    parcels_   = w->parcels_;
+    pours_     = w->pours_;
+    filmDepth_ = w->filmDepth_;
+    filmAir_   = w->filmAir_;
+    film_      = w->film_;
+    filmNx_ = w->filmNx_, filmNy_ = w->filmNy_;
     rng_    = w->rng_;
     for (std::size_t i = 0; i < std::min(wiperState_.size(), w->wiperState_.size()); ++i) {
         const auto& from = w->wiperState_[i];
@@ -212,6 +271,10 @@ void Windscreen::setShape(const Shape& shape) {
     }
     bodies_.erase(std::remove_if(bodies_.begin(), bodies_.end(), [](const Body& b) { return !b.alive; }),
                   bodies_.end());
+    parcels_.erase(std::remove_if(parcels_.begin(), parcels_.end(),
+                                  [&](const Parcel& p) { return outline(p.x, p.y) > 0.f; }),
+                   parcels_.end());
+    layFilm();
     publish();
 }
 
@@ -315,6 +378,9 @@ void Windscreen::syncWiperMeshes() {
 
 void Windscreen::clear() {
     bodies_.clear();
+    parcels_.clear();
+    pours_.clear();
+    layFilm();
     syncWiperMeshes();
     for (std::size_t i = 0; i < wipers.size(); ++i) {
         wiperState_[i].time     = 0.f;
@@ -333,12 +399,13 @@ float Windscreen::wiperAngle(std::size_t i) const {
 float Windscreen::water() const {
     float v = 0.f;
     for (const auto& b : bodies_) v += b.volume;
+    for (const auto& p : parcels_) v += p.volume;
     return v * 1000.f;
 }
 
 void Windscreen::addBody(float x, float y, float volume, float age) {
     if (volume < sphereVolume(kVanishD)) return;
-    if (outline(x, y) > 0.f) return;
+    if (!(outline(x, y) <= 0.f)) return;
     if (bodies_.size() >= maxDrops) return;
     Body b;
     b.x = x, b.y = y, b.volume = volume, b.age = age;
@@ -358,7 +425,8 @@ void Windscreen::step(float dt, const Vector3& velocity) {
     const Quaternion inv = q.clone().invert();
     Vector3          gLocal(0.f, -kG, 0.f);
     gLocal.applyQuaternion(inv);
-    Vector3 vLocal = velocity;
+    // A speed that is no number, from a physics engine's broken frame, is none.
+    Vector3 vLocal = std::isfinite(velocity.x + velocity.y + velocity.z) ? velocity : Vector3();
     vLocal.applyQuaternion(inv);
     Vector3 windLocal = rain.wind;
     windLocal.applyQuaternion(inv);
@@ -371,8 +439,13 @@ void Windscreen::step(float dt, const Vector3& velocity) {
     const float h = dt / static_cast<float>(n);
     for (int i = 0; i < n; ++i) {
         land(h, vLocal, windLocal, downLocal);
+        pour(h);
         move(h, vLocal, gLocal, windLocal);
+        flow(h, vLocal, gLocal, windLocal);
         wipe(h);
+        parcels_.erase(std::remove_if(parcels_.begin(), parcels_.end(), [](const Parcel& p) { return !p.alive; }),
+                       parcels_.end());
+        layFilm();
     }
     merge();
     bodies_.erase(std::remove_if(bodies_.begin(), bodies_.end(), [](const Body& b) { return !b.alive; }),
@@ -416,9 +489,22 @@ void Windscreen::land(float dt, const Vector3& vLocal, const Vector3& windLocal,
         // downstream of the drop's slide along the glass. Most of the crown
         // breaks into spray the air over the glass carries off; a share of it
         // lands again close by, in a few droplets.
-        const float residue = 0.35f * volume;
+        const float residue = kResidue * volume;
         addBody(x, y, residue);
-        const float landed = 0.35f * (volume - residue);
+        if (dMm > kLargeDrop) {
+            // Lumps of it, thrown out all round. They are drops at once
+            // (kLeastLump), but for those of the very largest drops, which lie
+            // on the glass for a moment as a torn white star.
+            const float push = 0.5f + 0.02f * vn;
+            const float a0   = nextUniform(rng_) * 2.f * kPi;
+            for (int f = 0; f < kLumps; ++f) {
+                const float ang = a0 + 2.f * kPi * (static_cast<float>(f) + 0.5f * nextUniform(rng_)) / kLumps;
+                const float out = push * (0.4f + nextUniform(rng_));
+                addParcel(x + 0.8f * d * std::cos(ang), y + 0.8f * d * std::sin(ang), out * std::cos(ang) + 0.02f * rx,
+                          out * std::sin(ang) + 0.02f * ry, kLumpShare * volume, 0.8f);
+            }
+        }
+        const float landed = kRelands * (volume - residue);
         const int   frags  = std::clamp(static_cast<int>(K / 90.f), 1, 4);
         float       w[4], wsum = 0.f;
         for (int f = 0; f < frags; ++f) {
@@ -525,20 +611,251 @@ void Windscreen::move(float dt, const Vector3& vLocal, const Vector3& gLocal, co
                 b.x += b.vx * dt;
                 b.y += b.vy * dt;
                 b.travel += stepLen;
-                if (b.travel > kShedEvery * a) {
+                if (b.travel > kShedEvery * b.uneven * a) {
                     b.travel = 0.f;
-                    const float left = kShedShare * b.volume;
+                    // where on the glass it stands decides, so any number of threads gives the same water
+                    const float h = std::sin(b.x * 12989.8f + b.y * 78233.f) * 43758.547f, r = h - std::floor(h);
+                    const float left = kShedShare * (0.3f + 1.4f * b.uneven * 0.6f) * b.volume;
+                    b.uneven = 0.35f + 3.2f * r * r;
                     b.volume -= left;
                     out.push_back({b.x - b.vx / speed * 1.3f * a, b.y - b.vy / speed * 1.3f * a, left});
                 }
             }
             b.volume -= evap * a * dt;
-            if (b.volume < sphereVolume(kVanishD) || outline(b.x, b.y) > 0.f) b.alive = false;
+            if (b.volume < sphereVolume(kVanishD) || !(outline(b.x, b.y) <= 0.f)) b.alive = false;
         }
     });
     for (const auto& block : shed) {
         for (const auto& d : block) addBody(d.x, d.y, d.volume, 0.f);
     }
+}
+
+void Windscreen::splash(const Vector2& centre, const Vector2& size, const Vector2& velocity, float litres, float seconds) {
+    const float given[] = {centre.x, centre.y, size.x, size.y, velocity.x, velocity.y, litres, seconds};
+    if (!(litres > 0.f) || !std::all_of(std::begin(given), std::end(given), [](float v) { return std::isfinite(v); })) return;
+    Pour p;
+    p.centre = centre, p.size = size, p.velocity = velocity;
+    p.litres = litres;
+    p.rate   = litres / std::max(seconds, 1e-3f);
+    pours_.push_back(p);
+}
+
+void Windscreen::addParcel(float x, float y, float vx, float vy, float volume, float air) {
+    if (parcels_.size() >= kMaxParcels || volume <= 0.f || !(outline(x, y) <= 0.f)) return;
+    Parcel p;
+    p.x = x, p.y = y, p.vx = vx, p.vy = vy;
+    p.volume = volume;
+    p.radius = std::sqrt(volume / (kPi * kLumpLands));
+    p.air    = air;
+    p.shedAt = 0.03f + 0.22f * nextUniform(rng_);
+    p.lot    = rng_ * 0xD1342543DE82EF95ull;// a stream apart: the rain's goes on as it was
+    parcels_.push_back(p);
+}
+
+void Windscreen::pour(float dt) {
+    auto normal = [&] {
+        const float u1 = std::max(nextUniform(rng_), 1e-7f), u2 = nextUniform(rng_);
+        return std::sqrt(-2.f * std::log(u1)) * std::cos(2.f * kPi * u2);
+    };
+    for (auto& p : pours_) {
+        p.due = std::min(p.due + static_cast<double>(p.rate) * dt, p.litres);
+        // It lands in lumps: less than one waits, what one lands too much
+        // comes off the next, and the last step lands all that is left.
+        const bool   last  = p.due >= p.litres;
+        const double ready = p.due * 1e-3;// m^3
+        if (ready < kLump && !last) continue;
+        // Thrown water comes in ropes and torn sheets: a few dozen gouts a
+        // step, each spreading out from where it strikes.
+        const float  lumps  = static_cast<float>(std::min(ready / kLump, static_cast<double>(kMaxThrown)));
+        const int    gouts  = std::max(1, static_cast<int>(lumps / 14.f + nextUniform(rng_)));
+        const double none   = 1e-12;// m^3
+        double       left   = p.litres * 1e-3;
+        int          thrown = 0;
+        const auto   room   = [&] { return parcels_.size() < kMaxParcels && thrown < kMaxThrown; };
+        for (int g = 0; (g < gouts || last) && left > none && room(); ++g) {
+            const float gx = p.centre.x + 0.55f * p.size.x * normal(), gy = p.centre.y + 0.55f * p.size.y * normal();
+            const float s  = 0.5f + nextUniform(rng_);
+            const float wide = 0.012f + 0.030f * nextUniform(rng_), out = 0.5f + 1.8f * nextUniform(rng_);
+            const int   n    = std::max(1, static_cast<int>(lumps / gouts * 2.f * nextUniform(rng_) + 0.5f));
+            for (int k = 0; k < n && left > none && room(); ++k, ++thrown) {
+                const float ang = nextUniform(rng_) * 2.f * kPi, r = std::sqrt(nextUniform(rng_));
+                const float c = std::cos(ang), q = std::sin(ang);
+                const float v = std::min(kLump * std::exp(0.6f * normal() - 0.18f), static_cast<float>(left));
+                left -= v;
+                addParcel(gx + wide * r * c, gy + 1.6f * wide * r * q, s * p.velocity.x + out * r * c,
+                          s * p.velocity.y + out * r * q, v, 0.55f + 0.45f * nextUniform(rng_));
+            }
+        }
+        // More than the glass carries runs off it.
+        const double landed = room() ? p.litres - left * 1e3 : p.due;
+        p.due -= landed;
+        p.litres -= landed;
+    }
+    pours_.erase(std::remove_if(pours_.begin(), pours_.end(), [](const Pour& p) { return p.litres * 1e-3 < 0.01 * kLump; }),
+                 pours_.end());
+}
+
+float Windscreen::filmDepth(float x, float y) const {
+    if (filmDepth_.empty() || std::isnan(x) || std::isnan(y)) return 0.f;
+    const float u = std::clamp((x + 0.5f * filmNx_ * kFilmCell) / kFilmCell - 0.5f, 0.f, filmNx_ - 1.001f);
+    const float v = std::clamp((y + 0.5f * filmNy_ * kFilmCell) / kFilmCell - 0.5f, 0.f, filmNy_ - 1.001f);
+    const int   i = static_cast<int>(u), j = static_cast<int>(v);
+    const float f = u - i, g = v - j;
+    const float* row = filmDepth_.data() + static_cast<std::size_t>(j) * filmNx_ + i;
+    return (row[0] * (1.f - f) + row[1] * f) * (1.f - g) + (row[filmNx_] * (1.f - f) + row[filmNx_ + 1] * f) * g;
+}
+
+void Windscreen::flow(float dt, const Vector3& vLocal, const Vector3& gLocal, const Vector3& windLocal) {
+    if (parcels_.empty()) return;
+    const float   kx = shape_.bendRadius > 0.f ? 1.f / shape_.bendRadius : 0.f;
+    const float   ky = shape_.bendRadiusY > 0.f ? 1.f / shape_.bendRadiusY : 0.f;
+    const float   hw = 0.5f * std::max(shape_.width, shape_.topWidth);
+    const Vector3 rel = windLocal.clone().sub(vLocal);// the air as the moving glass meets it
+    const float   clears = std::exp(-dt / kFoamLasts);
+
+    struct Left {
+        float x, y, volume;
+        float own;// m of the film there that are the lump's own, which ends with it
+    };
+    const auto left = inBlocks<Left>(parcels_.size(), [&](std::size_t first, std::size_t last, std::vector<Left>& out) {
+        for (std::size_t i = first; i < last; ++i) {
+            Parcel& p = parcels_[i];
+            p.age += dt;
+            p.air *= clears;
+            // It spreads until it is as thin as water lies on glass.
+            const float rest = std::sqrt(p.volume / (kPi * kLumpRests));
+            p.radius += (rest - p.radius) * std::min(1.f, 5.f * dt);
+            const float own = p.volume / (kPi * p.radius * p.radius);
+            const float e   = 1.5f * kFilmCell;
+            const float h   = std::clamp(filmDepth(p.x, p.y), own, 4.0e-3f);
+            const float sx  = (filmDepth(p.x + e, p.y) - filmDepth(p.x - e, p.y)) / (2.f * e);
+            const float sy  = (filmDepth(p.x, p.y + e) - filmDepth(p.x, p.y - e)) / (2.f * e);
+
+            Vector3 nrm(-kx * p.x, -ky * p.y, 1.f);
+            nrm.normalize();
+            const float gn = gLocal.dot(nrm), an = rel.dot(nrm);
+            const float ux = rel.x - an * nrm.x + kParting * std::abs(an) * p.x / hw, uy = rel.y - an * nrm.y;
+            const float shear = 0.5f * kRhoAir * kSkin * std::sqrt(ux * ux + uy * uy);// N/m^2 per m/s
+            // The mean speed of a laminar film: the air's pull on its face, its own weight.
+            float wx = shear * ux * h / (2.f * kMuWater) + (gLocal.x - gn * nrm.x) * h * h / (3.f * kNu);
+            float wy = shear * uy * h / (2.f * kMuWater) + (gLocal.y - gn * nrm.y) * h * h / (3.f * kNu);
+            const float w = std::sqrt(wx * wx + wy * wy);
+            if (w > kFilmFastest) wx *= kFilmFastest / w, wy *= kFilmFastest / w;
+            const float k = 1.f - std::exp(-dt * (3.f * kNu / (h * h) + 4.f));
+            p.vx += (wx - p.vx) * k - kLevel * sx * dt;
+            p.vy += (wy - p.vy) * k - kLevel * sy * dt;
+            const float mx = p.vx * dt, my = p.vy * dt;
+            p.x += mx;
+            p.y += my;
+            if (!(outline(p.x, p.y) <= 0.f)) {
+                p.alive = false;
+                continue;
+            }
+            // What it leaves behind, and what it ends as.
+            p.shedAt -= std::sqrt(mx * mx + my * my);
+            if (p.shedAt < 0.f) {
+                p.shedAt = 0.16f;
+                const float drop = std::min(0.12f * p.volume, 9.0e-9f);
+                p.volume -= drop;
+                out.push_back({p.x - 0.5f * p.radius * (p.vy > 0.f ? 0.3f : -0.3f), p.y - 0.7f * p.radius * (p.vy > 0.f ? 1.f : -1.f), drop, 0.f});
+            }
+            const float speed2 = p.vx * p.vx + p.vy * p.vy;
+            if (p.volume < kLeastLump || (p.age > 0.35f && speed2 < 0.0036f && h < 1.3f * kLumpRests)) {
+                // It breaks up into drops that hold all its water: each takes
+                // a share of what is left, somewhere on the disc it covered.
+                p.alive = false;
+                const float r     = discRadius(p.radius);
+                const float top   = 3.f * p.volume / (kPi * r * r);
+                const bool  one   = p.volume <= kBead;
+                float       water = p.volume;
+                while (water > 0.f) {
+                    const float drop = one || water < 0.25f * kBead ? water : water * (0.25f + 0.35f * nextUniform(p.lot));
+                    const float at   = one ? 0.f : p.radius * std::sqrt(nextUniform(p.lot));
+                    const float ang  = one ? 0.f : 2.f * kPi * nextUniform(p.lot);
+                    const float q    = 1.f - at * at / (r * r);
+                    out.push_back({p.x + at * std::cos(ang), p.y + at * std::sin(ang), drop, top * q * q});
+                    water -= drop;
+                }
+            }
+        }
+    });
+    for (const auto& block : left) {
+        for (const auto& d : block) {
+            if (filmDepth(d.x, d.y) - d.own < 2.5f * kWet) addBody(d.x, d.y, d.volume);
+        }
+    }
+    // The drops the film lies over go under in it. Beside its water theirs is
+    // next to nothing, and it is not kept.
+    if (!filmDepth_.empty()) {
+        for (auto& b : bodies_) {
+            if (b.age > 0.05f && filmDepth(b.x, b.y) > 3.f * kWet) b.alive = false;
+        }
+    }
+}
+
+void Windscreen::layFilm() {
+    if (parcels_.empty()) {
+        filmDepth_.clear();
+        filmAir_.clear();
+        film_.clear();
+        return;
+    }
+    filmNx_ = std::max(2, static_cast<int>(std::ceil(std::max(shape_.width, shape_.topWidth) / kFilmCell)));
+    filmNy_ = std::max(2, static_cast<int>(std::ceil(shape_.height / kFilmCell)));
+    const std::size_t cells = static_cast<std::size_t>(filmNx_) * filmNy_;
+    // Each lump a soft disc, drawn out along its way. A few layers, each with
+    // its own share of the lumps, summed in order: the same whatever the
+    // number of threads.
+    constexpr int kLayers = 6;
+    std::vector<float> depth[kLayers], air[kLayers];
+    const float x0 = -0.5f * filmNx_ * kFilmCell, y0 = -0.5f * filmNy_ * kFilmCell;
+    ThreadPool::shared().parallelFor(0, kLayers, [&](int l) {
+        auto& D = depth[l];
+        auto& A = air[l];
+        D.assign(cells, 0.f);
+        A.assign(cells, 0.f);
+        const std::size_t first = parcels_.size() * l / kLayers, last = parcels_.size() * (l + 1) / kLayers;
+        for (std::size_t i = first; i < last; ++i) {
+            const Parcel& p = parcels_[i];
+            const float   v = std::sqrt(p.vx * p.vx + p.vy * p.vy);
+            const float   e = 1.f + 1.6f * std::min(v, 2.2f) / 2.2f;
+            const float   r = discRadius(p.radius);
+            const float   a = r * std::sqrt(e), b = r / std::sqrt(e);
+            const float   tx = v > 1e-4f ? p.vx / v : 1.f, ty = v > 1e-4f ? p.vy / v : 0.f;
+            const float   ia = 1.f / a, ib = 1.f / b;
+            const float   top = 3.f * p.volume / (kPi * a * b);
+            const float   ex = std::sqrt(a * a * tx * tx + b * b * ty * ty), ey = std::sqrt(a * a * ty * ty + b * b * tx * tx);
+            const int     i0 = std::max(0, static_cast<int>((p.x - ex - x0) / kFilmCell)), i1 = std::min(filmNx_ - 1, static_cast<int>((p.x + ex - x0) / kFilmCell));
+            const int     j0 = std::max(0, static_cast<int>((p.y - ey - y0) / kFilmCell)), j1 = std::min(filmNy_ - 1, static_cast<int>((p.y + ey - y0) / kFilmCell));
+            for (int j = j0; j <= j1; ++j) {
+                const float dy  = y0 + (j + 0.5f) * kFilmCell - p.y;
+                float*      row = D.data() + static_cast<std::size_t>(j) * filmNx_;
+                float*      wh  = A.data() + static_cast<std::size_t>(j) * filmNx_;
+                for (int c = i0; c <= i1; ++c) {
+                    const float dx = x0 + (c + 0.5f) * kFilmCell - p.x;
+                    const float s = (dx * tx + dy * ty) * ia, t = (dy * tx - dx * ty) * ib;
+                    const float q = std::max(0.f, 1.f - s * s - t * t);
+                    const float d = top * q * q;
+                    row[c] += d;
+                    wh[c] += d * p.air;
+                }
+            }
+        }
+    }, 1);
+    filmDepth_.resize(cells);
+    filmAir_.resize(cells);
+    film_.resize(cells);
+    ThreadPool::shared().parallelFor(0, filmNy_, [&](int j) {
+        for (std::size_t k = static_cast<std::size_t>(j) * filmNx_, end = k + filmNx_; k < end; ++k) {
+            float d = 0.f, a = 0.f;
+            for (int l = 0; l < kLayers; ++l) d += depth[l][k], a += air[l][k];
+            filmDepth_[k] = d;
+            filmAir_[k]   = a;
+            const auto deep  = static_cast<std::uint32_t>(std::min(d / kFilmDeepest, 1.f) * 65535.f + 0.5f);
+            const auto white = static_cast<std::uint32_t>(std::clamp(a / std::max(d, 1e-6f), 0.f, 1.f) * 255.f + 0.5f);
+            film_[k] = deep | (white << 16u);
+        }
+    }, 16);
 }
 
 void Windscreen::wipe(float dt) {
@@ -581,6 +898,28 @@ void Windscreen::wipe(float dt) {
             });
             for (const auto& block : wiped) {
                 for (const float volume : block) ws.gathered += volume;
+            }
+            // The film it ploughs ahead of it, and off its end; what heaps up
+            // too high for the blade is thrown off the glass.
+            const float way = d1 > 0.f ? 1.f : -1.f, turn = d1 / dt;
+            for (auto& p : parcels_) {
+                if (!p.alive) continue;
+                const float dx = p.x - w.pivot.x, dy = p.y - w.pivot.y;
+                const float r  = std::sqrt(dx * dx + dy * dy);
+                if (r < rIn || r > rOut + 0.004f) continue;
+                const float m = 0.012f / r;
+                const float d = wrapPi(std::atan2(dy, dx) - a0);
+                if (d < std::min(0.f, d1) - (way > 0.f ? 0.3f * m : m) || d > std::max(0.f, d1) + (way > 0.f ? m : 0.3f * m)) continue;
+                if (nextUniform(rng_) < std::min(0.5f, 900.f * filmDepth(p.x, p.y) * dt)) {
+                    p.alive = false;
+                    continue;
+                }
+                const float ang = a1 + way * (0.007f + 0.016f * nextUniform(rng_)) / r, c = std::cos(ang), s = std::sin(ang);
+                const float out = r + (0.35f + 0.12f * std::abs(turn) * r) * dt;
+                p.x = w.pivot.x + out * c, p.y = w.pivot.y + out * s;
+                p.vx = -s * turn * r + 0.5f * c, p.vy = c * turn * r + 0.5f * s;
+                p.air = std::max(p.air, 0.45f);
+                if (outline(p.x, p.y) > 0.f) p.alive = false;
             }
         }
 

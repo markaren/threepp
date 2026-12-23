@@ -1,6 +1,6 @@
 """What the examples share that needs nothing but numpy and threepp.
 
-`warp_common.py` is the films' shared module and it imports Warp, so anything
+`warp/warp_common.py` is the films' shared module and it imports Warp, so anything
 put there is a Warp dependency for whoever uses it. The hello-world demos, the
 pure-renderer showcases and the renderer-only kits (`fireworks.py`,
 `drone_rig.py`) must keep running on `pip install threepp` alone, so the
@@ -219,13 +219,5 @@ def resize_handler(camera, renderer):
 
 
 def standard_material(color, roughness=1.0, metalness=0.0, **props):
-    """MeshStandardMaterial with the common knobs set (the defaults are the
-    material's own); extra keywords are assigned as attributes (side=,
-    emissive=, ...)."""
-    m = tp.MeshStandardMaterial()
-    m.color = color
-    m.roughness = roughness
-    m.metalness = metalness
-    for k, v in props.items():
-        setattr(m, k, v)
-    return m
+    """MeshStandardMaterial(...) with the three common knobs by position."""
+    return tp.MeshStandardMaterial(color=color, roughness=roughness, metalness=metalness, **props)

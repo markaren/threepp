@@ -17,7 +17,7 @@ namespace threepp {
         // A geometry's host arrays as the builder wants them, copied on the render thread (the geometry may change
         // while the worker runs); the worker's lambda owns it.
         struct HierarchySnapshot {
-            std::vector<float> pos, nrm, uv, col;
+            std::vector<float> pos, nrm, uv, col, detail;
             std::vector<uint32_t> idx;
             size_t colStride = 3;
         };
@@ -211,6 +211,7 @@ namespace threepp {
                 snap->col.assign(c.data(), c.data() + c.size());
                 snap->colStride = c.size() / V;
             }
+            if (FloatAttributeView d{geom->getAttribute("detail")}; d && d.size() == V) snap->detail.assign(d.data(), d.data() + d.size());
             if (const auto* idx = geom->getIndex()) snap->idx.assign(idx->array().begin(), idx->array().end());
 
             const cluster::Params params;// simplified levels (Params::simplify = false, level 0 alone, is the builder's tests')
@@ -233,6 +234,7 @@ namespace threepp {
                     in.colors = snap->col.data();
                     in.colorStride = snap->colStride;
                 }
+                if (!snap->detail.empty()) in.detail = snap->detail.data();
                 if (!snap->idx.empty()) {
                     in.indices = snap->idx.data();
                     in.indexCount = snap->idx.size();

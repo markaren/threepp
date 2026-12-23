@@ -22,6 +22,14 @@
 // sweeps an arc and pushes what it gathers to the ends of its stroke. The
 // simulation is deterministic for a given seed and sequence of step() calls.
 //
+// Water that comes by the litre (splash(): a puddle's sheet, a wave over the
+// bow) lies on the glass as a film. It is carried by lumps that keep their
+// water and their way: the air drives them along the glass and gravity pulls
+// on them, each at the speed a laminar film of its depth takes; a blade
+// ploughs them ahead of it; what they leave behind and what they end as are
+// drops. Their depths summed on a grid are the film's surface, whose slopes
+// bend the view out as the drops' faces do.
+//
 // Frame. The pane's local frame has its origin at the centre of the glass,
 // +x to the right as seen from the seat, +y up the glass (bottom edge to top
 // edge) and +z toward the seat. The outer face, where the rain lands, faces
@@ -153,6 +161,13 @@ namespace threepp {
         // The most drops kept on the glass; new rain is dropped past it.
         std::size_t maxDrops = 12000;
 
+        // Water thrown at the glass: `litres` of it land within `seconds` over
+        // an ellipse of half axes `size` round `centre`, and run on along the
+        // glass at about `velocity` (pane-local metres and m/s). Several can
+        // be landing at once.
+        void splash(const Vector2& centre, const Vector2& size, const Vector2& velocity,
+                    float litres, float seconds = 0.2f);
+
         // Advance the water and the wipers by dt seconds. `velocity` is the
         // glass's own world velocity (the car's), m/s. Reads the pane's world
         // rotation, so call it after the car has been moved for the frame.
@@ -162,6 +177,17 @@ namespace threepp {
         void clear();
 
         [[nodiscard]] const std::vector<Drop>& drops() const { return drops_; }
+        // The film for the renderer: filmColumns() x filmRows() cells over the
+        // glass's bounding rectangle, the first row at the bottom edge. A cell
+        // packs the depth of the water (bits 0-15, 0 to kFilmDeepest) and how
+        // white it is with air (bits 16-23). Empty while no film lies there.
+        static constexpr float kFilmDeepest = 8.0e-3f;// m
+        [[nodiscard]] const std::vector<std::uint32_t>& film() const { return film_; }
+        [[nodiscard]] int filmColumns() const { return filmNx_; }
+        [[nodiscard]] int filmRows() const { return filmNy_; }
+        // The film's depth at (x, y), metres.
+        [[nodiscard]] float filmDepth(float x, float y) const;
+
         // Moves on every step() that changed the drops.
         [[nodiscard]] std::uint64_t dropsVersion() const { return dropsVersion_; }
 
@@ -190,7 +216,9 @@ namespace threepp {
         std::shared_ptr<Object3D> createDefault() override;
 
     private:
-        struct Body;// a drop as the simulation keeps it
+        struct Body;  // a drop as the simulation keeps it
+        struct Parcel;// a lump of the film's water
+        struct Pour;  // a splash still landing
         struct WiperState {
             float time = 0;    // into the current stroke + pause
             float u = 0;       // stroke phase at the last step: 0 park, 0.5 far end, 1 back
@@ -209,6 +237,10 @@ namespace threepp {
         void move(float dt, const Vector3& vLocal, const Vector3& gLocal, const Vector3& windLocal);
         void wipe(float dt);
         void merge();
+        void pour(float dt);
+        void flow(float dt, const Vector3& vLocal, const Vector3& gLocal, const Vector3& windLocal);
+        void layFilm();
+        void addParcel(float x, float y, float vx, float vy, float volume, float air);
         void addBody(float x, float y, float volume, float age = 0.f);
         void publish();
 
@@ -217,6 +249,11 @@ namespace threepp {
         std::vector<Drop> drops_;
         std::vector<WiperState> wiperState_;
         std::vector<int> grid_, next_;// merge hash
+        std::vector<Parcel> parcels_;
+        std::vector<Pour> pours_;
+        std::vector<float> filmDepth_, filmAir_;// metres; metres of water times its share of air
+        std::vector<std::uint32_t> film_;
+        int filmNx_ = 0, filmNy_ = 0;
         std::uint64_t dropsVersion_ = 0;
         std::uint64_t rng_ = 0x9E3779B97F4A7C15ull;
     };

@@ -13,7 +13,7 @@ render-to-numpy** for ML data generation, robotics cameras and machine vision.
 import threepp as tp
 
 scene = tp.Scene()
-scene.add(tp.Mesh(tp.BoxGeometry(), tp.MeshStandardMaterial()))
+scene.add(tp.Mesh(tp.BoxGeometry(), tp.MeshStandardMaterial(color=0x00aaff)))
 scene.add(tp.AmbientLight())
 
 camera = tp.PerspectiveCamera(75, 1.0, 0.1, 100)
@@ -176,31 +176,30 @@ that has a README of its own. Modules that only hold what several scripts share 
 | --- | --- |
 | [`examples/urdf_arm.py`](https://github.com/markaren/threepp/blob/master/python/examples/urdf_arm.py) | Import any URDF as a PhysX articulation and wave its joints. |
 | [`examples/stewart_balancer.py`](https://github.com/markaren/threepp/blob/master/python/examples/stewart_balancer.py) | A 6-leg Stewart platform balancing a ball along a rose curve: LQR + IK + stepper dynamics. |
-| [`examples/tendon_hand/`](https://github.com/markaren/threepp/blob/master/python/examples/tendon_hand) | A tendon-driven anthropomorphic hand, built so the mechanics are right, and a GPU-trained policy that holds on with it through a roll-over; see its [README](https://github.com/markaren/threepp/blob/master/python/examples/tendon_hand/README.md). |
 | [`examples/usv/`](https://github.com/markaren/threepp/blob/master/python/examples/usv) | Maritime Robotics' Mariner and Otter X sea drones, each built from one spec file by headless Blender, floating on the FFT ocean on their own buoyancy tables and driven by the Mariner's waterjet or the Otter X's azimuth pods (Vulkan); see the [README](https://github.com/markaren/threepp/blob/master/python/examples/usv/README.md). |
 | [`examples/demolition.py`](https://github.com/markaren/threepp/blob/master/python/examples/demolition.py) | Two wrecking balls through two towers of 3,120 bricks, all one `InstancedMesh`. Needs PhysX and Vulkan. |
 | [`examples/strandbeest/`](https://github.com/markaren/threepp/blob/master/python/examples/strandbeest) | A wind-walking machine on Theo Jansen's leg linkage, simulated by PhysX. |
 | [`examples/uav/`](https://github.com/markaren/threepp/blob/master/python/examples/uav) | Six aircraft with their flight models and autopilots: the Skywalker X8, the Matrice 350 RTK, a racing quad, the Babyshark 260 VTOL, the Bixler 3 and the Aerosonde. |
 
 **Warp films** — NVIDIA Warp simulation rendered live by threepp. Each is
-self-contained; what they share lives in [`examples/warp_common.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_common.py).
+self-contained; what they share lives in [`examples/warp/warp_common.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_common.py).
 
 | Script | What it shows |
 | --- | --- |
-| [`examples/warp_cloth.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_cloth.py) | GPU cloth, the smallest complete Warp + threepp loop. |
-| [`examples/warp_round_trip.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_round_trip.py) | Warp both ways round: a cloth and sparks written into buffers the Vulkan renderer shares, and the finished frame read back in place by a Warp kernel that turns it into an event camera. |
-| [`examples/warp_cloth_catch.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_cloth_catch.py) | Four arms catch a cannonball in a cloth, throw it up, and four drones net it. |
-| [`examples/warp_fluid.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_fluid.py) | A PBF liquid surfaced by marching cubes. |
-| [`examples/warp_water_balloon.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_water_balloon.py) | A water balloon and a needle — the shell tears and the water leaves. |
-| [`examples/warp_hydraulic_press.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_hydraulic_press.py) | A chrome sphere crushed by a hydraulic press in a Cornell box. |
-| [`examples/warp_explosion.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_explosion.py) | Blast Yard: a brick test range demolished by a charge (PhysX + Warp + Vulkan). |
-| [`examples/warp_jelly_wreck.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_jelly_wreck.py) | A wall of jelly blocks smashed by a chrome wrecking ball, with an event-camera and lidar mosaic ([`sensor_panels.py`](https://github.com/markaren/threepp/blob/master/python/examples/sensor_panels.py)). |
-| [`examples/warp_nebula.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_nebula.py) | A particle nebula: 18M additive points on GL, or (`--vulkan`) the same disk as a VOLUME through the Vulkan particle sprites. |
-| [`examples/warp_prop_vortex.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_prop_vortex.py) | A twin-screw stern cavitating underwater. |
-| [`examples/warp_sailboat.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_sailboat.py) | A sailboat whose sails are Warp cloth, sailing the FFT ocean in the mist. |
-| [`examples/warp_mudsnow.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_mudsnow.py) | Deformable ground: the same boots and rolling ball, in mud and in snow. |
-| [`examples/warp_mudsnow_mpm.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_mudsnow_mpm.py) | The same ground as MLS-MPM granular material. |
-| [`examples/warp_mudsnow_drive.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_mudsnow_drive.py) | A Range Rover driven over Bekker-Wong ground (mud, snow, packed clay), plus `--gravel` and `--sand` lanes where MLS-MPM grains carry the car, and a dune it can get stuck on. |
+| [`examples/warp/warp_cloth.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_cloth.py) | GPU cloth, the smallest complete Warp + threepp loop. |
+| [`examples/warp/warp_round_trip.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_round_trip.py) | Warp both ways round: a cloth and sparks written into buffers the Vulkan renderer shares, and the finished frame read back in place by a Warp kernel that turns it into an event camera. |
+| [`examples/warp/warp_cloth_catch.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_cloth_catch.py) | Four arms catch a cannonball in a cloth, throw it up, and four drones net it. |
+| [`examples/warp/warp_fluid.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_fluid.py) | A PBF liquid surfaced by marching cubes. |
+| [`examples/warp/warp_water_balloon.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_water_balloon.py) | A water balloon and a needle — the shell tears and the water leaves. |
+| [`examples/warp/warp_hydraulic_press.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_hydraulic_press.py) | A chrome sphere crushed by a hydraulic press in a Cornell box. |
+| [`examples/warp/warp_explosion.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_explosion.py) | Blast Yard: a brick test range demolished by a charge (PhysX + Warp + Vulkan). |
+| [`examples/warp/warp_jelly_wreck.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_jelly_wreck.py) | A wall of jelly blocks smashed by a chrome wrecking ball, with an event-camera and lidar mosaic ([`sensor_panels.py`](https://github.com/markaren/threepp/blob/master/python/examples/sensor_panels.py)). |
+| [`examples/warp/warp_nebula.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_nebula.py) | A particle nebula: 18M additive points on GL, or (`--vulkan`) the same disk as a VOLUME through the Vulkan particle sprites. |
+| [`examples/warp/warp_prop_vortex.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_prop_vortex.py) | A twin-screw stern cavitating underwater. |
+| [`examples/warp/warp_sailboat.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_sailboat.py) | A sailboat whose sails are Warp cloth, sailing the FFT ocean in the mist. |
+| [`examples/warp/warp_mudsnow.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_mudsnow.py) | Deformable ground: the same boots and rolling ball, in mud and in snow. |
+| [`examples/warp/warp_mudsnow_mpm.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_mudsnow_mpm.py) | The same ground as MLS-MPM granular material. |
+| [`examples/warp/warp_mudsnow_drive.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_mudsnow_drive.py) | A Range Rover driven over Bekker-Wong ground (mud, snow, packed clay), plus `--gravel` and `--sand` lanes where MLS-MPM grains carry the car, and a dune it can get stuck on. |
 
 **Granular soil and rovers**: wheels carried by MLS-MPM grains
 (`threepp.granular_mpm`), checked against single-wheel terramechanics data.
@@ -243,7 +242,7 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
 | --- | --- |
 | [`examples/probes/sensor_audit.py`](https://github.com/markaren/threepp/blob/master/python/examples/probes/sensor_audit.py) | Sensor replay audit for any machine that can `pip install threepp`: does every sensor stream replay bit for bit across fresh processes and GPUs. |
 | [`examples/probes/multiview_bench.py`](https://github.com/markaren/threepp/blob/master/python/examples/probes/multiview_bench.py) | E2: same-instant multi-view — the temporal-coherence triptych and the frame-time curve for 1 to 8 views. |
-| [`examples/probes/tendon_probe.py`](https://github.com/markaren/threepp/blob/master/python/examples/probes/tendon_probe.py) | Measures what PhysX articulation tendons actually do, before building a hand on them. |
+| [`examples/probes/tendon_probe.py`](https://github.com/markaren/threepp/blob/master/python/examples/probes/tendon_probe.py) | Measures what PhysX articulation tendons actually do on a two-link finger; the numbers behind `TendonCable`. |
 | [`examples/probes/idun_egl_smoke.py`](https://github.com/markaren/threepp/blob/master/python/examples/probes/idun_egl_smoke.py) | Hardware OpenGL on a display-less GPU node through EGL, and a check that the GPU drew it. |
 | [`examples/gazebo_audit/gazebo_audit.py`](https://github.com/markaren/threepp/blob/master/python/examples/gazebo_audit/gazebo_audit.py) | The sensor replay audit, applied to Gazebo. |
 | [`examples/isaac_audit/isaac_audit.py`](https://github.com/markaren/threepp/blob/master/python/examples/isaac_audit/isaac_audit.py) | The same, applied to Isaac Sim. |
@@ -277,7 +276,9 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   `MeshBasic`, `MeshNormal`, `MeshDepth`, `Points`, `LineBasic`, `Sprite`, `Shadow` — concrete fields, the
   shared base fields (`opacity`, `transparent`, `side`, …), and texture-map slots
   (`map`, `normal_map`, `roughness_map`, `metalness_map`, `emissive_map`,
-  `ao_map`, `alpha_map`, …).
+  `ao_map`, `alpha_map`, …). Every property is also a keyword of the constructor:
+  `MeshStandardMaterial(color=0xff8800, roughness=0.4, map=texture)`. A name the
+  material does not have raises `TypeError`.
 - **Cameras**: `PerspectiveCamera`, `OrthographicCamera`.
 - **Lights**: `Ambient`, `Directional`, `Point`, `Spot`, `Hemisphere`,
   `RectArea`.
@@ -411,12 +412,14 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   transmission. Add it to a scene and render. Tune `ocean.params` (wind / cascades
   / choppiness), pack vertex density toward any focus with `warp_toward(x, z)`,
   and read the wave height on the CPU with `sample_height(x, z)` (lazy opt-in: the first call enables the GPU->CPU
-  mirror and may return 0 — values are live from the next rendered frame).
+  mirror and may return 0 — values are live from the third `render()` after it, and two frames old).
   The low-level `tp.DisplacedMesh` (own geometry + material)
   is exposed too. Not tied to any "hero" object — see
   [`examples/vulkan_ocean.py`](https://github.com/markaren/threepp/blob/master/python/examples/vulkan_ocean.py).
 - **Cloth**: `ClothMesh` simulates a flag, a sail or a curtain on the CPU. It needs no PhysX.
 - **Outdoor scenes**: `Sky` (daylight from the sun's height), `TerrainGenerator`, `TreeGenerator`,
+  `Corridors` for roads and pole lines that grade the terrain and clear the trees in their way, with road marks, signs
+  and guardrails,
   `MountainBackdrop` for the horizon, `Flock` for birds, and `GeoScene` for real terrain.
 - **Rocks and wild plants**: `make_rock(params)` generates a boulder, block, slab, cobble or outcrop from a seed, and
   `RockParams.dress` gives it a look, from freshly broken to mossy. `create_rock` draws it with levels of detail, and
@@ -700,10 +703,16 @@ attachments straight to host memory: `read_depth` → **metric** `(H, W)` float3
 (full-precision native D32 read, verified accurate against known distances),
 `read_instance_ids` → **raw** `(H, W)` uint32 per-instance ids,
 `read_normals_float`, `read_motion`, and `read_aovs_typed([...])` for several in
-one render. Driving is via the deferred frame-model under the hood
-(submit/present is deferred to the canvas frame-end callback, so each `render*`
-repeats a few frames to make the MAILBOX readback deterministic — tune with
-`set_flush_frames`).
+one render.
+
+**One call, one frame.** `render(scene, camera)` and each `read_*` / `render_aov`
+call that takes a scene draw exactly one frame, so a loop that steps a simulation
+gets one picture, one set of motion vectors and one tick of the clock per step,
+and `read_pixels()` returns the frame just drawn. The picture itself builds up
+over frames (anti-aliasing and upscaling, the denoiser, bounce light): the first
+frame of a new scene, or after a camera cut, is rougher than the tenth. For a
+still, draw several and read the last, which is what
+`threepp.capture.render(scene, camera, frames=60)` does.
 
 **Headless / display-less machines (cloud GPUs).** A `headless=True` canvas
 needs no display at all. On Linux with no `DISPLAY`/`WAYLAND_DISPLAY` the

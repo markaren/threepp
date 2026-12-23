@@ -59,3 +59,16 @@ def test_stub_declares_every_bound_name():
         + "\n  ".join(missing[:40])
         + (f"\n  ... and {len(missing) - 40} more" if len(missing) > 40 else "")
     )
+
+
+def test_stub_names_the_keywords_of_every_material():
+    """A material's constructor is `**kwargs` to pybind11; gen_stubs.py writes the
+    keywords out from the properties, so an editor completes and checks them."""
+    classes = {n.name: n for n in ast.parse(STUB.read_text(encoding="utf-8")).body if isinstance(n, ast.ClassDef)}
+    materials = [c for n, c in vars(tp).items() if inspect.isclass(c) and issubclass(c, tp.Material) and c is not tp.Material]
+    assert len(materials) >= 11
+    for cls in materials:
+        init = next(n for n in classes[cls.__name__].body if isinstance(n, ast.FunctionDef) and n.name == "__init__")
+        assert init.args.kwarg is None, cls.__name__
+        properties = {n for n in dir(cls) if isinstance(getattr(cls, n), property)}
+        assert {a.arg for a in init.args.kwonlyargs} == properties, cls.__name__

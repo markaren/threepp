@@ -12,8 +12,8 @@ render*.png
 
 examples/*.png
 examples/*.npy
-examples/tendon_hand/*.png
-examples/tendon_hand/out/
+examples/warp/*.png
+examples/warp/out/
 demo_cube.stl
 # Generated from rover_spec.json by examples/rover/build_rover_blender.py (headless Blender)
 examples/rover/rover.glb

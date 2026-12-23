@@ -121,18 +121,6 @@ uint32_t VulkanRenderer::Impl::slotSlackFor(const EntrySpan& sp, uint32_t count)
             return std::min(cap - count, std::max(count / 2u, 64u));
         }
 
-namespace {
-
-    VkCullModeFlags slotCullOf(const threepp::vulkan_pt::MaterialDesc& md) {
-        switch (md.sideMode) {
-            case 0: return VK_CULL_MODE_BACK_BIT;
-            case 1: return VK_CULL_MODE_FRONT_BIT;
-            default: return VK_CULL_MODE_NONE;
-        }
-    }
-
-}// namespace
-
 const VulkanRenderer::Impl::BlasRecord* VulkanRenderer::Impl::slotRecordOf(const MeshEntry& e) {
             // (A field's state only for the geometry it draws now: one left from
             // a swapped geometry waits for its admission.)
@@ -210,6 +198,7 @@ void VulkanRenderer::Impl::slotGrowRows(size_t oldSize, size_t newSize, const Me
             if (entryStableIds_.size() < newSize) entryStableIds_.resize(newSize, 0u);
             if (meshMovedSticky_.size() < newSize) meshMovedSticky_.resize(newSize, 0u);
             if (entryLodFade_.size() < newSize) entryLodFade_.resize(newSize, 0u);
+            if (entryFadePair_.size() < newSize) entryFadePair_.resize(newSize, kFadePairNone);
             if (lastVisibleCullMode_.size() < newSize) lastVisibleCullMode_.resize(newSize, VK_CULL_MODE_BACK_BIT);
             if (meshMovedBits_.size() < (newSize + 31u) / 32u) meshMovedBits_.resize((newSize + 31u) / 32u, 0u);
         }
@@ -228,7 +217,7 @@ void VulkanRenderer::Impl::slotFillRow(size_t i, const MeshEntry& be, const Mesh
                 const uint32_t matIdx = matTableSlot(fp0.matTyped, md0, *be.mesh);
                 assignEntryGeom(i, gd, matIdx);
                 setGeomInstanceColor(geomDescsCached_[i], be);
-                lastVisibleCullMode_[i] = slotCullOf(matTable_[matIdx]);
+                lastVisibleCullMode_[i] = cullModeOf(matTable_[matIdx]);
             } else {
                 assignEntryGeom(i, GeometryDesc{}, 0u);
                 lastVisibleCullMode_[i] = VK_CULL_MODE_BACK_BIT;
@@ -241,6 +230,7 @@ void VulkanRenderer::Impl::slotFillRow(size_t i, const MeshEntry& be, const Mesh
             std::memcpy(&motionScratch_[i * 16u], kIdentity16, 64);
             meshMovedSticky_[i] = 0u;
             entryLodFade_[i] = 0u;
+            entryFadePair_[i] = kFadePairNone;
         }
 
 void VulkanRenderer::Impl::slotTombRow(size_t i, const MeshEntry& tombEntry, const MeshFingerprint& tombFp) {
@@ -255,6 +245,7 @@ void VulkanRenderer::Impl::slotTombRow(size_t i, const MeshEntry& tombEntry, con
             std::memcpy(&motionScratch_[i * 16u], kIdentity16, 64);
             meshMovedSticky_[i] = 0u;
             entryLodFade_[i] = 0u;
+            entryFadePair_[i] = kFadePairNone;
             lastVisibleCullMode_[i] = VK_CULL_MODE_BACK_BIT;
         }
 
@@ -414,7 +405,12 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
                 // record is its own (admitGrassState, step 3).
                 if (be.isOverlay || be.isParticle || be.isParticleField || be.isVertexInterop ||
                     be.isDisplacementMapped || (isDeformer(be) && !be.isGrass))
-                    return decline("a new overlay, particle, deformer, interop or displacementMap mesh");
+                    return decline(be.isOverlay         ? "a new overlay mesh"
+                                   : be.isParticle      ? "a new point cloud"
+                                   : be.isParticleField ? "a new ParticleField"
+                                   : be.isVertexInterop ? "a new interop mesh"
+                                   : isDeformer(be)     ? "a new deformer"
+                                                        : "a new displacementMap mesh");
                 const auto geomSp = m.geometry();
                 if (!geomSp) return decline("a new mesh without geometry");
                 if (be.isGrass) {
@@ -720,6 +716,7 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
                     std::memcpy(&motionScratch_[d * 16u], &motionScratch_[s * 16u], 64);
                     meshMovedSticky_[d] = meshMovedSticky_[s];
                     entryLodFade_[d] = entryLodFade_[s];
+                    entryFadePair_[d] = entryFadePair_[s];
                     lastVisibleCullMode_[d] = lastVisibleCullMode_[s];
                 }
                 // No moved bits, here or for the fills below: the reproject
@@ -883,7 +880,12 @@ bool VulkanRenderer::Impl::trySlotDelta(SceneDelta& d) {
                 Mesh& m = *bs.mesh;
                 if (be.isOverlay || be.isParticle || be.isParticleField || be.isVertexInterop ||
                     be.isDisplacementMapped || (isDeformer(be) && !be.isGrass))
-                    return decline("a new overlay, particle, deformer, interop or displacementMap mesh");
+                    return decline(be.isOverlay         ? "a new overlay mesh"
+                                   : be.isParticle      ? "a new point cloud"
+                                   : be.isParticleField ? "a new ParticleField"
+                                   : be.isVertexInterop ? "a new interop mesh"
+                                   : isDeformer(be)     ? "a new deformer"
+                                                        : "a new displacementMap mesh");
                 const auto geomSp = m.geometry();
                 if (!geomSp) return decline("a new mesh without geometry");
                 if (be.isGrass) {

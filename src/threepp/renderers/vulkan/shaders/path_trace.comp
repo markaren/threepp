@@ -2304,6 +2304,13 @@ vec3 tracePaths(uvec2 px, uint idx, uint s, uint end) {
                 if (wakeLayer) metal = 0.0;
             }
         }
+        // Running water's foam (MeshStandardMaterial::flow, the uv's .x), such a film too
+        if (hm.flow > 0.0 && rnd(seed) < clamp(hm.flowFoam * hh.uv.x, 0.0, 1.0)) {
+            albedo    = vec3(hm.flowFoamAlbedo);
+            rough     = 0.6;
+            metal     = 0.0;
+            wakeLayer = true;
+        }
 
         // Emission at the hit, once: whole after a camera or delta ray, else
         // weighted against the triangle NEE that could have found this point.

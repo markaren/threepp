@@ -101,6 +101,8 @@ set(publicHeaders
         "threepp/extras/industrial/PalletRack.hpp"
         "threepp/extras/industrial/SafetyFence.hpp"
         "threepp/extras/marine/VesselWash.hpp"
+        "threepp/extras/terrain/Corridors.hpp"
+        "threepp/extras/terrain/GroundGrain.hpp"
         "threepp/extras/terrain/Rock.hpp"
         "threepp/extras/vegetation/TreeGenerator.hpp"
         "threepp/extras/vegetation/WildPlants.hpp"
@@ -265,6 +267,7 @@ set(publicHeaders
         "threepp/objects/Water.hpp"
         "threepp/objects/GrassMesh.hpp"
         "threepp/objects/ParticleField.hpp"
+        "threepp/objects/River.hpp"
         "threepp/objects/SoftMesh.hpp"
         "threepp/objects/SplatCloud.hpp"
 
@@ -603,6 +606,13 @@ set(sources
         "threepp/extras/fauna/Fish.cpp"
         "threepp/extras/fauna/School.cpp"
         "threepp/extras/fauna/SoftFish.cpp"
+        "threepp/extras/terrain/Corridors.cpp"
+        "threepp/extras/terrain/GroundGrain.cpp"
+        "threepp/extras/terrain/CorridorFurniture.cpp"
+        "threepp/extras/terrain/CorridorGround.cpp"
+        "threepp/extras/terrain/CorridorMeshes.cpp"
+        "threepp/extras/terrain/CorridorPlan.cpp"
+        "threepp/extras/terrain/CorridorSides.cpp"
         "threepp/extras/terrain/Rock.cpp"
         "threepp/extras/terrain/GeoTerrainPack.cpp"
         "threepp/extras/vegetation/TreeBark.cpp"
@@ -818,6 +828,9 @@ set(sources
         "threepp/objects/WaterWake.cpp"
         "threepp/objects/GrassMesh.cpp"
         "threepp/objects/ParticleField.cpp"
+        "threepp/objects/River.cpp"
+        "threepp/objects/RiverCpu.hpp"
+        "threepp/objects/RiverModel.hpp"
         "threepp/objects/SoftMesh.cpp"
         "threepp/objects/SoftMeshModel.hpp"
         "threepp/objects/SplatCloud.cpp"
@@ -1022,6 +1035,8 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/EventCameraDetector.hpp"
             "threepp/renderers/vulkan/SkinningPipeline.hpp"
             "threepp/renderers/vulkan/TetSkinningPipeline.hpp"
+            "threepp/renderers/vulkan/RiverSolver.hpp"
+            "threepp/renderers/vulkan/RiverShare.hpp"
             "threepp/renderers/vulkan/SoftMeshSolver.hpp"
             "threepp/renderers/vulkan/GpuTimings.hpp"
             "threepp/renderers/vulkan/OverlayPass.hpp"
@@ -1118,6 +1133,8 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/EventCameraDetector.cpp"
             "threepp/renderers/vulkan/SkinningPipeline.cpp"
             "threepp/renderers/vulkan/TetSkinningPipeline.cpp"
+            "threepp/renderers/vulkan/RiverSolver.cpp"
+            "threepp/renderers/vulkan/RiverShare.cpp"
             "threepp/renderers/vulkan/SoftMeshSolver.cpp"
             "threepp/renderers/vulkan/GpuTimings.cpp"
             "threepp/renderers/vulkan/OverlayPass.cpp"
@@ -1676,6 +1693,8 @@ if (THREEPP_WITH_VULKAN)
     # SoftMesh: SoftMeshSolver.{hpp,cpp} and shaders/soft_mesh_common.glsl.
     compile_vulkan_shader(threepp "${_vk_shaders}/soft_mesh.comp" kSoftMeshCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/soft_mesh_fit.comp" kSoftMeshFitCompSpv)
+    # River: RiverSolver.{hpp,cpp} and shaders/river_kernel.h, which the CPU shares.
+    compile_vulkan_shader(threepp "${_vk_shaders}/river.comp" kRiverCompSpv)
     # FFT-based ocean (DisplacedMesh): Phillips spectrum, time-evolution,
     # IFFT (twiddle table + horizontal/vertical butterflies + permute) and
     # a vertex-displacement compute that writes into the BLAS vertex buffer.
@@ -1890,6 +1909,7 @@ if (THREEPP_WITH_VULKAN)
     # drawn at the end of the overlay pass over a copy of the finished picture.
     compile_vulkan_shader(threepp "${_vk_shaders}/windscreen_pane.vert" kWindscreenPaneVertSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/windscreen_pane.frag" kWindscreenPaneFragSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/windscreen_film.frag" kWindscreenFilmFragSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/windscreen_drop.vert" kWindscreenDropVertSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/windscreen_drop.frag" kWindscreenDropFragSpv)
     # HUD sprite (TextSprite + Sprite) — alpha-blended quad with per-sprite

@@ -97,6 +97,8 @@ namespace threepp::vulkan::impl {
         std::unique_ptr<vulkan::TetSkinningPipeline> tetSkinning_;
         // SoftMesh's solver: made with the first one a scene shows.
         std::unique_ptr<vulkan::SoftMeshSolver> softMeshes_;
+        // River's, likewise.
+        std::unique_ptr<vulkan::RiverSolver> rivers_;
 
         VkDeviceSize deformHostBytes_ = 0;
     };

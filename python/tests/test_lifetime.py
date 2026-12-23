@@ -342,6 +342,36 @@ def test_a_loaded_articulation_keeps_its_world_alive(tmp_path):
 
 
 @needs_physx
+@pytest.mark.parametrize("how", ["loaded", "built"])
+def test_a_world_keeps_the_meshes_of_a_robot_nobody_holds(how, tmp_path):
+    # A finalized robot stays in the scene until its world goes, and every step writes the links'
+    # poses into their meshes. Only the Articulation kept those of a robot built by hand, and only
+    # the returned list those of a loaded one: drop it, and the next step wrote into freed memory.
+    path = tmp_path / "arm.urdf"
+    path.write_text(ARM_URDF)
+
+    def add_robot(world):
+        if how == "loaded":
+            _, meshes, _ = world.load_articulation(str(path), fixed_base=True)
+        else:
+            meshes = [_a_box(), _a_box()]
+            articulation = world.create_articulation(fixed_base=True)
+            base = articulation.add_link(meshes[0])
+            articulation.add_link(meshes[1], parent=base, axis=(0, 0, 1), anchor=(0, 0, 0))
+            articulation.finalize()
+        return {f"mesh {i}": weakref.ref(mesh) for i, mesh in enumerate(meshes)}
+
+    world = tp.PhysxWorld(gravity=tp.Vector3(0, 0, 0))
+    refs = add_robot(world)
+    assert _alive(refs) == ["mesh 0", "mesh 1"], "the world steps a robot whose meshes are gone"
+    world.step(1.0 / 60.0)
+    world_ref = weakref.ref(world)
+    del world
+    _a_world_is_gone_and_a_new_one_can_be_made(world_ref)
+    assert _alive(refs) == [], "the meshes outlived the world that kept them"
+
+
+@needs_physx
 def test_a_world_keeps_the_meshes_it_writes_to(tmp_path):
     # A step ends with a pose written into the mesh of every link. Once the list that
     # load_articulation returned was gone, or the handle of an articulation made by hand,

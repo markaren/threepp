@@ -3,6 +3,7 @@
 Skips entirely on a GL-only build (threepp.HAS_VULKAN is False). On a Vulkan
 build these require a Vulkan-capable GPU.
 """
+import gc
 import importlib.util
 import math
 import os
@@ -262,13 +263,54 @@ def test_readback_inside_the_frame_returns_that_frame(vk_canvas, vk_renderer):
     assert _dominant(got["hud"][5, 5]) == "g", f"scene beside the HUD: {got['hud'][5, 5]}"
 
 
+def test_one_call_draws_one_frame(vk_renderer):
+    """render() and the reads that render draw one frame each, outside the canvas
+    loop too: the box's step between two calls is the motion of the second, and a
+    path trace gains one frame's samples a call."""
+    scene, cam = make_scene()
+    box = scene.children[0]
+    r = vk_renderer
+    for _ in range(3):
+        r.render(scene, cam)
+    assert np.abs(r.last_motion()).max() < 0.01        # nothing moves
+
+    def stepped(call):
+        box.position.x += 0.1
+        call()
+        return float(np.abs(r.last_motion()).max())
+
+    calls = {
+        "render": lambda: r.render(scene, cam),
+        "read_depth": lambda: r.read_depth(scene, cam),
+        "read_normals_float": lambda: r.read_normals_float(scene, cam),
+        "read_instance_ids": lambda: r.read_instance_ids(scene, cam),
+        "read_class_ids": lambda: r.read_class_ids(scene, cam),
+        "read_motion": lambda: r.read_motion(scene, cam),
+        "read_aovs_typed": lambda: r.read_aovs_typed(scene, cam, ["rgb", "motion"]),
+        "render_aov": lambda: r.render_aov(scene, cam, "rgb"),
+    }
+    for name, call in calls.items():
+        assert stepped(call) > 3.0, f"{name}() drew the moved box more than once"
+    r.render(scene, cam)
+    assert np.abs(r.last_motion()).max() < 0.01        # drawn again where it stood
+
+    if r.ray_tracing:
+        r.path_trace_begin(samples_per_frame=2)
+        try:
+            for i in range(1, 4):
+                r.render(scene, cam)
+                assert r.path_trace_samples == 2 * i
+        finally:
+            r.path_trace_stop()
+
+
 def test_deferred_read_pixels_gives_the_same_frames_one_call_late():
     """read_pixels(deferred=True) returns the frame the call before queued, without waiting for
     the one just rendered. The frames are the ones read_pixels() gives, bit for bit: a new
     renderer each time, a box that turns and the clock set, so every frame is its own."""
     def frames(read):
         canvas = tp.Canvas("vk-deferred", width=W, height=H, headless=True, vsync=False)
-        r = tp.VulkanRenderer(canvas, flush_frames=1)
+        r = tp.VulkanRenderer(canvas)
         scene, cam = make_scene()
         box = scene.children[0]
         out = []
@@ -519,7 +561,7 @@ def test_a_sea_is_not_shaded_by_the_one_before_it(vk_renderer):
         cam = tp.PerspectiveCamera(50, W / H, 0.1, 1000)
         cam.position.set(0, 28, 1)
         cam.look_at(0, 0, 0)
-        for i in range(20):
+        for i in range(60):
             vk_renderer.sim_time = 30.0 + i / 60
             vk_renderer.render(scene, cam)
         return vk_renderer.read_pixels()[..., :3].astype(np.float64).mean(axis=2), ocean
@@ -614,10 +656,9 @@ def test_sample_height_mirror_is_pacing_independent():
     mirror must sit a FIXED number of frames behind the render, not "whatever the
     GPU had finished copying when the host looked": the same pinned sim_time
     sequence, sampled after every frame, gives the same heights flat out and with
-    wall time between frames. Runs one renderer frame per render() with presents
-    suppressed (the film/bench mode), where the frames in flight really overlap;
-    with the binding's default 3 flush frames per render(), or a presenting hidden
-    window, the pipeline drains every call and the race cannot show. Before the
+    wall time between frames. Runs with presents suppressed (the film/bench mode),
+    where the frames in flight really overlap; with a presenting hidden window the
+    pipeline drains every call and the race cannot show. Before the
     per-frame-in-flight readback ring (2026-08) this differed in ~95% of frames
     at this sea (max ~3 cm; torn mixes of two frames' fields). It then still
     differed in 1-2 frames of 40 (a few mm, run to run, fast-vs-fast too) from
@@ -630,7 +671,7 @@ def test_sample_height_mirror_is_pacing_independent():
     os.environ["THREEPP_VULKAN_SUPPRESS_PRESENT"] = "1"  # read once, at context creation
     try:
         canvas = tp.Canvas("vk-test-height-mirror", width=W, height=H, headless=True, vsync=False)
-        renderer = tp.VulkanRenderer(canvas, flush_frames=1)
+        renderer = tp.VulkanRenderer(canvas)
     finally:
         if prev is None:
             del os.environ["THREEPP_VULKAN_SUPPRESS_PRESENT"]
@@ -677,7 +718,7 @@ def test_instance_colours_set_in_bulk_reach_the_gpu(vk_renderer):
     # The renderer's own TAA for this test: nothing moves when the tones are
     # swapped, so an upscaler has no motion to tell it its history is stale,
     # and DLSS (the default where the GPU has it) still carries up to 28/255
-    # of the swapped tones 24 frames on. This test is about the upload.
+    # of the swapped tones 72 frames on. This test is about the upload.
     upscalers = {k: getattr(vk_renderer, k) for k in ("dlss_ray_reconstruction", "dlss", "fsr")}
     for k in upscalers:
         setattr(vk_renderer, k, False)
@@ -788,7 +829,7 @@ def test_imgui_over_vulkan():
         tp.imgui.slider_float("v", 0.5, 0.0, 1.0)
         tp.imgui.end()
 
-    for _ in range(3):  # flush MAILBOX
+    for _ in range(2):  # ImGui lays a new window out in one frame and shows it in the next
         canvas.animate_once(lambda: (renderer.render(scene, cam), ui.render(draw)))
     img = renderer.read_pixels()
     panel = img[8:128, 8:188]
@@ -1526,7 +1567,7 @@ def _probe_cascades_follow_the_camera(r):
     assert max(fit["spacing"]) > 10.0, f"without cascades a 2 km ground is one scene-fit grid; spacing {fit['spacing']}"
     r.probe_cascades = 3
     assert r.probe_cascades == 3
-    for _ in range(40):  # five full sweeps of the finest window
+    for _ in range(120):  # the grid's warm-up (ProbeGI::kWarmupFrames)
         r.render(scene, camera)
     g0 = r.probe_grid()
     assert g0 is not None
@@ -1534,7 +1575,7 @@ def _probe_cascades_follow_the_camera(r):
     assert np.allclose(sp, 1.0), f"a 2 km ground is far beyond the scene fit; finest cascade spacing {sp}"
     origin0, sh0 = np.array(g0["origin"]), np.array(g0["sh"])
     hist0 = sh0[:, 1, 3]
-    assert (hist0 > 0).all(), "every slot of the finest window updated at least once in 40 frames"
+    assert (hist0 > 0).all(), "every slot of the finest window updated at least once in 120 frames"
 
     # A step inside the middle cell does not move the window.
     camera.position.x += 0.3
@@ -1587,7 +1628,7 @@ def _shadow_scene():
     return scene, cam, box
 
 
-def _settled_rgb(renderer, scene, cam, frames=10):
+def _settled_rgb(renderer, scene, cam, frames=30):
     img = None
     for _ in range(frames):
         img = renderer.render_aov(scene, cam, "rgb")
@@ -2081,3 +2122,205 @@ def test_drops_near_the_lens_are_out_of_focus(vk_renderer):
         vk_renderer.set_camera_exposure()
     assert sharp > 5.0
     assert soft < 0.5 * sharp, (soft, sharp)
+
+
+def test_a_grade_shows_in_the_very_next_frame(vk_canvas, vk_renderer):
+    """A colour grade that changes every frame is on the picture it was set for, with frames in flight
+    or without, and the identity takes it off again."""
+    r = vk_renderer
+    scene = tp.Scene()
+    grey = tp.MeshBasicMaterial()
+    grey.color = 0x808080
+    wall = tp.Mesh(tp.PlaneGeometry(40, 40), grey)
+    wall.position.z = -5
+    scene.add(wall)
+    cam = tp.PerspectiveCamera(55, W / H, 0.1, 100)
+    cam.position.set(0, 0, 0)
+
+    def middle():
+        return r.read_pixels()[100:140, 140:180, :3].reshape(-1, 3).mean(0)
+
+    for _ in range(4):
+        r.render(scene, cam)
+    plain = middle()
+    assert plain.min() > 60, plain
+    try:
+        for gains in ((1.0, 0.5, 0.25), (0.25, 1.0, 0.5), (0.5, 0.25, 1.0)):
+            for k in range(5):                           # one after another, nothing read back between
+                r.set_color_grade(gain=tp.Vector3(0.1 + 0.1 * k, 0.9, 0.9))
+                r.render(scene, cam)
+            r.set_color_grade(gain=tp.Vector3(*gains))
+            r.render(scene, cam)
+            assert np.abs(middle() / plain - gains).max() < 0.04, (gains, middle() / plain)
+        r.set_color_grade(gain=tp.Vector3(*gains))       # the same again: still on
+        r.render(scene, cam)
+        assert np.abs(middle() / plain - gains).max() < 0.04
+    finally:
+        r.set_color_grade()
+    r.render(scene, cam)
+    assert np.abs(middle() - plain).max() < 2.0, (middle(), plain)
+
+
+def test_going_back_to_an_environment_brings_back_its_light(vk_renderer):
+    """The environment before the last is kept, filtered: going back to it shows what it showed. One whose
+    picture was edited meanwhile is filtered again."""
+    r = vk_renderer
+
+    def sky(*rgb):
+        return np.broadcast_to(np.array(rgb, np.float32), (32, 64, 3)).copy()
+
+    red, blue = tp.float_texture(sky(0.6, 0.1, 0.1)), tp.float_texture(sky(0.1, 0.1, 0.6))
+    scene = tp.Scene()
+    white = tp.MeshStandardMaterial()
+    white.color = 0xffffff
+    white.roughness = 1.0
+    scene.add(tp.Mesh(tp.SphereGeometry(1.0, 32, 16), white))
+    scene.background = 0x000000
+    cam = tp.PerspectiveCamera(55, W / H, 0.1, 100)
+    cam.position.set(0, 0, 3)
+    cam.look_at(0, 0, 0)
+
+    def ball(env):
+        scene.environment = env
+        for _ in range(12):
+            r.render(scene, cam)
+        return r.read_pixels()[100:140, 140:180, :3].reshape(-1, 3).mean(0)
+
+    def filtered():
+        return r.tlas_stats["environments_filtered"]
+
+    first, other = ball(red), ball(blue)
+    assert first[0] > 2 * first[2] and other[2] > 2 * other[0], (first, other)
+    before = filtered()
+    for _ in range(2):                                   # there and back, twice: each kept in its turn
+        assert np.abs(ball(red) - first).max() < 3.0
+        assert np.abs(ball(blue) - other).max() < 3.0
+    assert filtered() == before
+    red.update_float(sky(0.1, 0.6, 0.1))                 # two skies, the one not shown rewritten each time
+    green = ball(red)
+    assert green[1] > 2 * green[0], (green, first)
+    blue.update_float(sky(0.6, 0.1, 0.1))
+    assert np.abs(ball(blue) - first).max() < 3.0
+    assert filtered() == before + 2
+
+
+def test_a_sky_lends_an_environment_no_sun(vk_renderer):
+    """A dull environment without a sun, a clear Sky in its place for a while, and the environment again: it lights
+    the ball as before, with no sun of the Sky's in it."""
+    r = vk_renderer
+    dull = tp.float_texture(np.full((32, 64, 3), 0.02, np.float32))
+    scene = tp.Scene()
+    white = tp.MeshStandardMaterial()
+    white.color = 0xffffff
+    white.roughness = 1.0
+    scene.add(tp.Mesh(tp.SphereGeometry(1.0, 48, 24), white))
+    dome = tp.Sky()
+    dome.scale.set(1000, 1000, 1000)
+    dome.sun_position = tp.Vector3(1.0, 0.6, 0.4)
+    scene.add(dome)
+    cam = tp.PerspectiveCamera(55, W / H, 0.1, 5000)
+    cam.position.set(0, 0, 3)
+    cam.look_at(0, 0, 0)
+
+    def ball(env):
+        """The side of it the Sky's sun is on."""
+        scene.environment = env
+        for _ in range(12):
+            r.render(scene, cam)
+        return r.read_pixels()[90:150, 170:200, :3].astype(float).mean()
+
+    before = ball(dull)
+    assert before > 10 and not r.env_sun_found
+    ball(None)
+    assert r.env_sun_found
+    after = ball(dull)
+    assert not r.env_sun_found
+    assert abs(after - before) < 3.0, (before, after)
+
+
+@pytest.mark.skipif(not hasattr(tp, "Windscreen"), reason="built without Windscreen")
+def test_a_film_of_water_is_clear_from_either_side(vk_renderer):
+    """A splash before a bright wall: water, from the seat and from outside the car, not a dark smear."""
+    r = vk_renderer
+    scene = tp.Scene()
+    scene.background = 0x000000
+    wall = tp.MeshBasicMaterial()
+    wall.color = 0xb0b0b0
+    wall.side = tp.Side.Double
+    for z in (-6, 6):
+        sheet = tp.Mesh(tp.PlaneGeometry(120, 120), wall)
+        sheet.position.z = z
+        scene.add(sheet)
+    shape = tp.Windscreen.Shape()
+    shape.width = shape.top_width = 1.6
+    shape.height = 1.2
+    pane = tp.Windscreen(shape)
+    pane.wipers = []
+    pane.tint = tp.Color(1, 1, 1)
+    pane.rain.rate = 0.0
+    pane.rain.drip = 0.0
+    pane.set_seed(2)
+    scene.add(pane)
+    cam = tp.PerspectiveCamera(45, W / H, 0.05, 100)
+    seats = {"from the seat": (0, 0, 1.2), "from outside": (0, 0, -1.2), "from outside, aslant": (1.4, 0, -0.3)}
+
+    def middle(seat):
+        cam.position.set(*seats[seat])
+        cam.look_at(0, 0, 0)
+        r.camera_cut()
+        for _ in range(6):
+            r.render(scene, cam)
+        return r.read_pixels()[90:150, 148:172, :3].astype(float).mean()
+
+    dry = {seat: middle(seat) for seat in seats}
+    pane.splash(tp.Vector2(0, 0), tp.Vector2(0.4, 0.3), tp.Vector2(0, 0), 1.5, 0.05)
+    for _ in range(18):                                  # until most of the air has left it
+        pane.step(1 / 60, tp.Vector3(0, 0, 0))
+    depth = np.mean([pane.film_depth(x, y) for x in np.linspace(-0.15, 0.15, 7) for y in np.linspace(-0.12, 0.12, 7)])
+    assert depth > 1e-4
+    wet = {seat: middle(seat) for seat in seats}
+    for seat in seats:
+        assert wet[seat] > 0.9 * dry[seat], (seat, wet, dry)
+
+
+@pytest.mark.skipif(not hasattr(tp, "Windscreen"), reason="built without Windscreen")
+def test_a_windscreen_comes_and_goes_without_a_rebuild(vk_renderer):
+    """Another seat, another view: a pane that is hidden and shown again is there when it is shown, not there when
+    it is not, and neither lists the scene anew. Taken out of the scene, it is gone."""
+    r = vk_renderer
+    scene, cam = make_scene()
+    shape = tp.Windscreen.Shape()
+    shape.width = shape.top_width = 2.0
+    shape.height = 1.6
+    pane = tp.Windscreen(shape)
+    pane.wipers = []
+    pane.tint = tp.Color(0.3, 0.3, 0.3)
+    pane.position.set(*(0.5 * np.array([cam.position.x, cam.position.y, cam.position.z])))
+    pane.look_at(cam.position)
+    scene.add(pane)
+
+    def middle():
+        r.camera_cut()
+        for _ in range(4):
+            r.render(scene, cam)
+        return r.read_pixels()[100:140, 140:180, :3].astype(float).mean()
+
+    behind = middle()
+    pane.visible = False
+    bare = middle()
+    assert behind < 0.6 * bare, (behind, bare)
+    counted = ("structural_rebuilds", "slot_edits", "history_resets")
+    before = {k: r.tlas_stats[k] for k in counted}
+    for _ in range(2):
+        pane.visible = True
+        assert abs(middle() - behind) < 3.0
+        pane.visible = False
+        assert abs(middle() - bare) < 3.0
+    assert {k: r.tlas_stats[k] for k in before} == before
+    pane.visible = True
+    assert abs(middle() - behind) < 3.0
+    scene.remove(pane)
+    assert abs(middle() - bare) < 3.0
+    del pane
+    gc.collect()  # nothing the renderer keeps refers to it any more
+    assert abs(middle() - bare) < 3.0

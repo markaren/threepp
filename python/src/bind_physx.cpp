@@ -172,8 +172,8 @@ inline void keepMeshAlive(PhysxWorld& world, const py::handle& mesh) {
 
 // The meshes a loader made, as the list that goes to the caller.
 template<class Meshes>
-py::list keptMeshes(PhysxWorld& world, Meshes&& made) {
-    py::list meshes = py::cast(std::forward<Meshes>(made));
+py::typing::List<Mesh> keptMeshes(PhysxWorld& world, Meshes&& made) {
+    py::typing::List<Mesh> meshes = py::cast(std::forward<Meshes>(made));
     for (const auto& mesh : meshes) keepMeshAlive(world, mesh);
     return meshes;
 }
@@ -567,7 +567,7 @@ namespace threepp_py {
                      py::arg("max_force") = 1e6f, py::arg("drive_target") = 0.f,
                      py::arg("joint_type") = "revolute", py::arg("joint_friction") = 0.0f,
                      py::arg("material") = py::none(),
-                     py::keep_alive<1, 2>(), py::keep_alive<0, 1>(),
+                     py::keep_alive<0, 1>(),
                      "Add a link. parent=None → the fixed/free root; otherwise attach an inbound joint at "
                      "world-space `anchor` along world-space `axis`. joint_type='revolute' (hinge about axis), "
                      "'prismatic' (slider along axis) or 'fixed' (welded to the parent: a link of its own, with "

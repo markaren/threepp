@@ -476,6 +476,11 @@ namespace threepp {
             if (envIsSky) {
                 envImage = {};
                 envIsSky = false;
+            } else if (envTextureIdUploaded != 0xFFFFFFFFu && !envTextureRef_.expired()) {
+                // Made from a texture that still lives: kept for its return.
+                if (envKept_.image.image != VK_NULL_HANDLE) retire(std::move(envKept_.image));
+                envKept_ = {envTextureRef_, envTextureIdUploaded, envTextureVersion_, envSunExtracted_, envImage, envSun_};
+                envImage = {};
             } else {
                 retire(std::move(envImage));
             }
@@ -1455,9 +1460,11 @@ namespace threepp {
             // InstancedMesh expansion, and isOverlay covers particle
             // billboards too (kSnapParticle folds into isOverlay), so a scene
             // with only particles still triggers the depth prepass + overlay
-            // pass the billboard loop needs.
+            // pass the billboard loop needs. A hidden windscreen keeps its
+            // entry and asks for neither.
             for (const auto& sp : entrySpans_) {
-                if (lastVisibleEntries_[sp.first].isOverlay) return true;
+                const MeshEntry& e0 = lastVisibleEntries_[sp.first];
+                if (e0.isOverlay && !e0.hidden) return true;
             }
             return false;
         }
@@ -1470,7 +1477,7 @@ namespace threepp {
             if (!lastVisibleSprites_.empty()) return true;
             for (const auto& sp : entrySpans_) {
                 const MeshEntry& e0 = lastVisibleEntries_[sp.first];
-                if (e0.isOverlay && !(e0.mesh && dynamic_cast<const Windscreen*>(e0.mesh))) return true;
+                if (e0.isOverlay && !e0.isWindscreen) return true;
             }
             return false;
         }
@@ -2865,6 +2872,8 @@ namespace threepp {
         // raster prepass does, so unmarked single-sided glass shows the
         // surface BEHIND it in the gbuffer.
         void cacheCullFlags();
+        // The faces a raster draw of the material leaves out.
+        [[nodiscard]] static VkCullModeFlags cullModeOf(const MaterialDesc& md);
 
         // Resolve the BlasRecord backing a given visible entry. The same
         // physical buffers feed BLAS and the raster prepass (VERTEX_BUFFER_BIT

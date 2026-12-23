@@ -12,7 +12,9 @@
 //     two levels: with the blur on, its 8-bit rounding is done elsewhere);
 //   * a secondary view (addView) has no motion blur, on any path;
 //   * a fisheye picture is blurred out to its sides, which come from views of
-//     their own.
+//     their own;
+//   * a narrow thing that rushes past a still background is spread over every
+//     pixel of its streak, out to the ends.
 // The clock is pinned and every capture restarts the temporal histories, so two
 // captures differ by what is being tested and nothing else.
 //
@@ -185,6 +187,7 @@ namespace {
         }
 
         VulkanRenderer& renderer() { return r_; }
+        Canvas& canvas() { return canvas_; }
         PerspectiveCamera& camera() { return cam_; }
         PerspectiveCamera& viewCamera() { return viewCam_; }
 
@@ -340,6 +343,56 @@ namespace {
         rig.camera().updateProjectionMatrix();
     }
 
+    // A white bar on black, 116 px on each frame, its shutter open all of the
+    // time: the streak goes 58 px to either side, nearly as far as one can, and
+    // the bar is over each of its pixels for a seventh of the time.
+    void gateReach(Rig& rig) {
+        std::printf("\n[reach] pixels of a bar's streak that stay as black as the background\n");
+        auto& r = rig.renderer();
+        (void) rig.use(kTaa);
+        r.setMotionBlur(1.f);
+        r.setSharpenStrength(0.f);
+        Scene scene;
+        scene.background = Color(0.f, 0.f, 0.f);
+        auto white = MeshBasicMaterial::create();
+        white->color = Color(1.f, 1.f, 1.f);
+        PerspectiveCamera cam(kFov, float(kW) / kH, 0.1f, 100.f);
+        cam.position.z = 10.f;
+        const float perUnit = kH / (20.f * std::tan(math::degToRad(0.5f * kFov)));// px
+        for (const bool sideways : {true, false}) {
+            auto bar = Mesh::create(sideways ? BoxGeometry::create(0.3f, 4.f, 0.1f) : BoxGeometry::create(4.f, 0.3f, 0.1f), white);
+            bar->frustumCulled = false;
+            scene.add(bar);
+            size_t bare = 0, all = 0;
+            for (const float off : {-0.4f, 0.f, 0.4f, 0.8f}) {// another place in the blur's tiles each time
+                r.resetTemporalHistory();
+                Pixels p;
+                for (int i = 0; i < kFrames; ++i) {
+                    const float at = off + 2.f * static_cast<float>(i - (kFrames - 1));
+                    bar->position.set(sideways ? at : 0.f, sideways ? 0.f : at, 0.f);
+                    r.setSimTime(static_cast<double>(i) / 60.0);
+                    rig.canvas().animateOnce([&] { r.render(scene, cam); });
+                    if (i >= kFrames - kReads) p = r.readRGBPixels();
+                }
+                shot(std::string("reach_") + (sideways ? "x" : "y") + std::to_string(static_cast<int>(off * 10.f)), p);
+                const int cx = kW / 2 + static_cast<int>(std::lround(sideways ? off * perUnit : 0.f));
+                const int cy = kH / 2 - static_cast<int>(std::lround(sideways ? 0.f : off * perUnit));
+                for (int along = -52; along <= 52; ++along) {
+                    for (int across = -60; across <= 60; ++across) {
+                        const int x = cx + (sideways ? along : across), y = cy + (sideways ? across : along);
+                        bare += p[(static_cast<size_t>(y) * kW + x) * 3 + 1] < 12;
+                        ++all;
+                    }
+                }
+            }
+            scene.remove(*bar);
+            const double share = 100.0 * static_cast<double>(bare) / static_cast<double>(all);
+            std::printf("  %-8s %.2f %%\n", sideways ? "sideways" : "upwards", share);
+            check(share < 0.1, std::string(sideways ? "sideways" : "upwards") + ": the streak has no holes");
+        }
+        r.setMotionBlur(0.f);
+    }
+
     // Medians over a steady turn: the frame, and its finalize pass (the TAA
     // path's is part of the resolve).
     void bench(Rig& rig) {
@@ -405,6 +458,7 @@ int main(int argc, char** argv) {
     gateLength(rig);
     for (const float sharpen : {0.f, 0.5f}) gateStill(rig, sharpen);
     gateFisheye(rig);
+    gateReach(rig);
     (void) r.readRGBPixels();
 
     std::printf(vktest::failures == 0 ? "\nOK\n" : "\n%d CHECK(S) FAILED\n", vktest::failures);

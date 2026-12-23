@@ -66,6 +66,8 @@ controls, material fixes, the newer post-processing passes).
   bodies, GPU particles, vehicles, character controllers and V-HACD convex decomposition, plus a
   damped-least-squares IK solver
 * Cloth for flags, sails and curtains, simulated on the CPU (`ClothMesh`)
+* Running water: brooks, rapids, falls and sluices over any bed, shallow-water equations solved on
+  the GPU for both backends (`River`)
 * Soft and granular ground from Python on NVIDIA Warp: Bekker-Wong mud and snow, and MLS-MPM grains
   that carry a wheel, checked against terramechanics data
 * Zero-copy CUDA interop: an external producer such as NVIDIA Warp writes vertex buffers in place,
@@ -73,8 +75,10 @@ controls, material fixes, the newer post-processing passes).
 
 **Content and tooling**
 
-* Procedural terrain, rocks, trees, wild plants, grass, roads, conveyors, pallet racks, factory halls, ladders, bird
+* Procedural terrain, rocks, trees, wild plants, grass, conveyors, pallet racks, factory halls, ladders, bird
   flocks and a log cabin; real-world terrain built from Norwegian open data (`terrain::GeoScene`)
+* Roads and pole lines from a few points on the map (`terrain::Corridors`): the ground is graded to them, the trees
+  in their way go, junctions, roundabouts and crossings get their marks and signs, and guardrails stand along the drops
 * Audio via [miniaudio](https://miniaud.io/docs/manual/index.html), with ray-traced occlusion and reverb (`AcousticScene`)
 * [Plotting](doc/plot.md): lines, bars, distributions, fields, spectrograms and lit 3D surfaces, saved as PNG, SVG or
   PDF without a GPU, shown live in a window or a panel, or standing in the scene
@@ -185,8 +189,7 @@ scene = tp.Scene()
 camera = tp.PerspectiveCamera(75, 800 / 600, 0.1, 100)
 camera.position.z = 5
 
-mat = tp.MeshStandardMaterial()
-mat.color = 0x00aaff
+mat = tp.MeshStandardMaterial(color=0x00aaff, roughness=0.5)
 scene.add(tp.Mesh(tp.BoxGeometry(), mat))
 scene.add(tp.HemisphereLight())
 

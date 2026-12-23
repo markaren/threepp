@@ -56,7 +56,7 @@ import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(os.path.dirname(_HERE)))   # python/ (threepp)
-sys.path.insert(0, os.path.dirname(_HERE))                    # examples/ (warp_common)
+sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "warp"))   # examples/warp/ (warp_common)
 
 import numpy as np
 import warp as wp
@@ -1076,7 +1076,7 @@ class Rover:
 
 canvas = tp.Canvas("threepp x warp - TP-1 on a tilt bed", width=W_, height=H_,
                    antialiasing=4, vsync=False, headless=HEADLESS)
-renderer = tp.VulkanRenderer(canvas, 1 if BENCH else 3)
+renderer = tp.VulkanRenderer(canvas)
 renderer.tone_mapping = tp.ToneMapping.ACESFilmic
 renderer.tone_mapping_exposure = cli_arg("--exposure", 1.0, float)
 
@@ -1422,7 +1422,7 @@ def save_png(path, img):
 
 def still(path, mode):
     global cam_pos
-    for _ in range(3):
+    for _ in range(9):   # the temporal passes settle on the new view
         present(1.0, DT, mode, snapcam=True)
         renderer.render(scene, camera)
     save_png(path, caption(renderer.read_pixels(), legend=LOOK["xray"]))

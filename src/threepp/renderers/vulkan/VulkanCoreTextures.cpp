@@ -680,6 +680,11 @@ bool VulkanRenderer::Impl::refreshEnvTextureFromScene(Object3D& scene) {
             auto* sc = dynamic_cast<Scene*>(&scene);
             bgSolid_ = sc && !sc->background.isTexture() && !skySeen_;
             bgSolidColor_ = (sc && sc->background.isColor()) ? sc->background.color() : clearColor;
+            // Nothing can bring back an environment whose texture is gone.
+            if (envKept_.image.image != VK_NULL_HANDLE && envKept_.texture.expired()) {
+                retire(std::move(envKept_.image));
+                envKept_ = {};
+            }
             std::shared_ptr<Texture> tex;
             if (sc) tex = sc->environment;
             if (!tex && skySeen_) {
@@ -692,7 +697,11 @@ bool VulkanRenderer::Impl::refreshEnvTextureFromScene(Object3D& scene) {
                 // Re-read every frame: a change in the uniforms (a sun that
                 // moves) marks a bake, done in place inside the frame — no
                 // drain, no history wipe, which a new env costs.
-                if (!envIsSky) skyBakedValid_ = false;// (re)activation bakes afresh
+                const bool takesOver = !envIsSky;
+                if (takesOver) {
+                    dropEnvImage();// with its own sun, so before the Sky's is taken; caller drains + flushes + rewrites
+                    skyBakedValid_ = false;// (re)activation bakes afresh
+                }
                 const PreethamSkyParams params = preethamParamsFromSky(*skySeen_);
                 if (!skyBakedValid_ || params != skyBaked_) {
                     skyBaked_       = params;
@@ -703,8 +712,7 @@ bool VulkanRenderer::Impl::refreshEnvTextureFromScene(Object3D& scene) {
                     // is off (the disc then stays in the mips).
                     envSun_ = envSunExtractionWanted() ? preethamSun(params) : EnvSunExtract{};
                 }
-                if (envIsSky) return false;
-                dropEnvImage();// caller drains + flushes + rewrites
+                if (!takesOver) return false;
                 envImage      = skyBake_->image();// non-owning: see dropEnvImage
                 envIsSky      = true;
                 envIsDefault  = false;
@@ -773,6 +781,21 @@ bool VulkanRenderer::Impl::refreshEnvTextureFromScene(Object3D& scene) {
                                                           "(only HDR equirect maps are supported)";
                 return false;
             }
+            // The one before the last, still filtered (KeptEnv): it takes its place back.
+            if (envKept_.id == tex->id && envKept_.version == tex->version() &&
+                envKept_.image.image != VK_NULL_HANDLE && envKept_.sunExtracted == envSunExtractionWanted()) {
+                KeptEnv back = std::move(envKept_);
+                envKept_ = {};
+                dropEnvImage();// caller drains + flushes + rewrites
+                envImage = back.image;
+                envSun_ = back.sun;
+                envSunExtracted_ = back.sunExtracted;
+                envTextureVersion_ = back.version;
+                envTextureRef_ = tex;
+                envIsDefault = false;
+                envTextureIdUploaded = tex->id;
+                return true;
+            }
             const auto& src = image.data<float>();
             const uint32_t w = image.width();
             const uint32_t h = image.height();
@@ -791,9 +814,13 @@ bool VulkanRenderer::Impl::refreshEnvTextureFromScene(Object3D& scene) {
             // by walking the chain via textureLod.
             // Deferred leaf: extract the HDRI sun (mips 1+ sun-free; the disc's
             // energy returns via updateLightsUbo as an analytic dir light).
+            ++tlasStats_.environmentsFiltered;
             envImage = envPrefilter_->buildPmrem(
                     w, h, src.data(), 4u * w * h * sizeof(float),
                     envSunExtractionWanted(), &envSun_);
+            envSunExtracted_ = envSunExtractionWanted();
+            envTextureVersion_ = tex->version();
+            envTextureRef_ = tex;
             envIsDefault = false;
             envTextureIdUploaded = tex->id;
             return true;

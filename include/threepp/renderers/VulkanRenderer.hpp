@@ -665,6 +665,13 @@ namespace threepp {
         // Costs one frame of temporal convergence. Takes effect on the next
         // render().
         void resetTemporalHistory();
+
+        // The camera jumps with the next render(): a film cut, another seat.
+        // What the renderer remembers of the last picture is dropped on every
+        // live view, without the wait for the device resetTemporalHistory()
+        // has, so a cut costs no frame. What belongs to the world stays: the
+        // light probes, the acceleration structures, the sample sequence.
+        void cameraCut();
         [[nodiscard]] double simTime() const override;
 
         // Debug/audit readback of the temporal-resolve endpoints for the LAST
@@ -1194,6 +1201,10 @@ namespace threepp {
             // sky is not one. An entry added or removed is not one either:
             // surviving entries keep their history.
             uint64_t historyResets = 0;
+            // HDR environment textures filtered for the reflections. The
+            // previous one is kept filtered, so going back to it does not
+            // count, unless it was edited meanwhile.
+            uint64_t environmentsFiltered = 0;
             // Content changes taken as slot edits instead: meshes added or
             // removed, an InstancedMesh count changed, a mesh shown for the
             // first time, a geometry, material or texture swapped on a mesh,
@@ -1642,8 +1653,9 @@ namespace threepp {
 
         // Lift/gamma/gain colour wheels + saturation + contrast, applied to
         // the tone-mapped sRGB-encoded result via a 33³ LUT baked on the
-        // CPU at set time (call at UI rate, not per frame). Defaults are
-        // identity = off.
+        // CPU at set time (about 0.2 ms) and uploaded with the next frame:
+        // nothing waits, so a grade may change every frame. Setting the
+        // same grade again costs nothing. Defaults are identity = off.
         struct ColorGrade {
             Vector3 lift{0.f, 0.f, 0.f};  // adds toward shadows
             Vector3 gamma{1.f, 1.f, 1.f}; // mid-tone power (per channel)
@@ -2893,6 +2905,10 @@ namespace threepp {
         // with setOcclusionCulling, which is the other meshes' switch and not needed for it. Overlays (lines, sprites, overlay meshes) are tested against the G-buffer's depth. Not used with
         // the GPU draw generation (setGpuDrawGeneration); a frame drawn the ordinary way for that, or for another
         // reason, is counted in VirtualizedStats::standardFrames.
+        //
+        // A geometry with a float attribute "detail" keeps its triangles so many times farther away where a vertex has
+        // more than 1 of it. Corridors::shape gives the ground under a road that: asphalt lies a hand above it, and a
+        // pixel of error far away is more.
         //
         // On by default; false draws every mesh from its own triangles, as without it.
         void setVirtualizedGeometry(bool enabled);

@@ -4,6 +4,7 @@
 
 #include "threepp/renderers/vulkan/shaders/windscreen_drop.frag.spv.h"
 #include "threepp/renderers/vulkan/shaders/windscreen_drop.vert.spv.h"
+#include "threepp/renderers/vulkan/shaders/windscreen_film.frag.spv.h"
 #include "threepp/renderers/vulkan/shaders/windscreen_pane.frag.spv.h"
 #include "threepp/renderers/vulkan/shaders/windscreen_pane.vert.spv.h"
 
@@ -18,8 +19,8 @@ namespace threepp::vulkan {
         struct WindscreenPush {
             uint32_t pane;
             uint32_t first;
-            uint32_t pad0;
-            uint32_t pad1;
+            uint32_t film; // the film's first word in the water buffer
+            uint32_t cells;// its columns | rows << 16
         };
 
         constexpr uint32_t     kPaneVertices = 48u * 24u * 6u;// windscreen_common.glsl kPaneCols x kPaneRows
@@ -49,6 +50,7 @@ namespace threepp::vulkan {
     WindscreenPass::~WindscreenPass() {
         VkDevice d = ctx_.device();
         if (panePipe_) vkDestroyPipeline(d, panePipe_, nullptr);
+        if (filmPipe_) vkDestroyPipeline(d, filmPipe_, nullptr);
         if (dropPipe_) vkDestroyPipeline(d, dropPipe_, nullptr);
         if (paneLayout_) vkDestroyPipelineLayout(d, paneLayout_, nullptr);
         if (dsLayout_) vkDestroyDescriptorSetLayout(d, dsLayout_, nullptr);
@@ -219,7 +221,7 @@ namespace threepp::vulkan {
         mul.colorWriteMask      = rgba;
         panePipe_ = build(kWindscreenPaneVertSpv, sizeof(kWindscreenPaneVertSpv), kWindscreenPaneFragSpv,
                           sizeof(kWindscreenPaneFragSpv), mul, "vkCreateGraphicsPipelines(windscreen.pane)");
-        // The drops: over it, by their coverage.
+        // The film and the drops: over it, by their coverage.
         VkPipelineColorBlendAttachmentState over{};
         over.blendEnable         = VK_TRUE;
         over.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
@@ -229,6 +231,8 @@ namespace threepp::vulkan {
         over.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         over.alphaBlendOp        = VK_BLEND_OP_ADD;
         over.colorWriteMask      = rgba;
+        filmPipe_ = build(kWindscreenPaneVertSpv, sizeof(kWindscreenPaneVertSpv), kWindscreenFilmFragSpv,
+                          sizeof(kWindscreenFilmFragSpv), over, "vkCreateGraphicsPipelines(windscreen.film)");
         dropPipe_ = build(kWindscreenDropVertSpv, sizeof(kWindscreenDropVertSpv), kWindscreenDropFragSpv,
                           sizeof(kWindscreenDropFragSpv), over, "vkCreateGraphicsPipelines(windscreen.drop)");
     }
@@ -290,7 +294,7 @@ namespace threepp::vulkan {
         }
         const VkDeviceSize cap = std::max<VkDeviceSize>(bytes + bytes / 2, kHeaderBytes + 1024 * kDropBytes);
         w.buffer   = createBuffer(ctx_.allocator(), ctx_.device(), cap, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                                  VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                  VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE,// (every pixel of a film reads it sixteen times)
                                   VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
                                           VMA_ALLOCATION_CREATE_MAPPED_BIT);
         w.capacity = cap;
@@ -307,14 +311,18 @@ namespace threepp::vulkan {
             return false;
 
         const uint32_t n = std::min<uint32_t>(static_cast<uint32_t>(panes.size()), kMaxPanes);
-        std::size_t    dropCount = 0;
-        for (uint32_t i = 0; i < n; ++i) dropCount += panes[i].drops ? panes[i].drops->size() : 0u;
-        ensureWater(frame, kHeaderBytes + dropCount * kDropBytes);
+        std::size_t    dropCount = 0, filmWords = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            dropCount += panes[i].drops ? panes[i].drops->size() : 0u;
+            filmWords += panes[i].film ? panes[i].film->size() : 0u;
+        }
+        ensureWater(frame, kHeaderBytes + dropCount * kDropBytes + filmWords * sizeof(uint32_t));
         Water& w = water_[frame];
 
         auto* base = static_cast<std::uint8_t*>(w.mapped);
         std::memset(base, 0, kHeaderBytes);
         uint32_t first = 0;
+        VkDeviceSize filmAt = kHeaderBytes + dropCount * kDropBytes;
         for (uint32_t i = 0; i < n; ++i) {
             std::memcpy(base + i * sizeof(PaneGpu), &panes[i].gpu, sizeof(PaneGpu));
             const auto*    drops = panes[i].drops;
@@ -323,10 +331,19 @@ namespace threepp::vulkan {
                 static_assert(sizeof(Windscreen::Drop) == kDropBytes, "Windscreen::Drop must stay 32 bytes");
                 std::memcpy(base + kHeaderBytes + first * kDropBytes, drops->data(), count * kDropBytes);
             }
-            draws.push_back({i, first, count});
+            Draw draw{i, first, count};
+            if (panes[i].film && !panes[i].film->empty()) {
+                const VkDeviceSize bytes = panes[i].film->size() * sizeof(uint32_t);
+                std::memcpy(base + filmAt, panes[i].film->data(), bytes);
+                draw.film    = static_cast<uint32_t>(filmAt / sizeof(uint32_t));
+                draw.columns = panes[i].filmColumns;
+                draw.rows    = panes[i].filmRows;
+                filmAt += bytes;
+            }
+            draws.push_back(draw);
             first += count;
         }
-        vmaFlushAllocation(ctx_.allocator(), w.buffer.alloc, 0, kHeaderBytes + first * kDropBytes);
+        vmaFlushAllocation(ctx_.allocator(), w.buffer.alloc, 0, filmAt);
 
         // Rewrite the set only when what it names changed (compared by serial:
         // a recreated view can keep the old handle's value).
@@ -430,6 +447,16 @@ namespace threepp::vulkan {
             vkCmdPushConstants(cb, paneLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                sizeof(pc), &pc);
             vkCmdDraw(cb, kPaneVertices, 1, 0, 0);
+        }
+        if (std::any_of(draws.begin(), draws.end(), [](const Draw& dr) { return dr.columns > 0u; })) {
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, filmPipe_);
+            for (const auto& dr : draws) {
+                if (dr.columns == 0u) continue;
+                const WindscreenPush pc{dr.pane, dr.first, dr.film, dr.columns | (dr.rows << 16u)};
+                vkCmdPushConstants(cb, paneLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                                   sizeof(pc), &pc);
+                vkCmdDraw(cb, kPaneVertices, 1, 0, 0);
+            }
         }
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, dropPipe_);
         for (const auto& dr : draws) {

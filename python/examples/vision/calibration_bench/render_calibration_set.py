@@ -148,7 +148,7 @@ def main():
     views = []
     for i, (rvec, tvec) in enumerate(poses):
         T.place_object(board.mesh, cam, rvec, tvec, object_to_local=board.object_to_mesh)
-        for _ in range(3):  # let the temporal resolve settle on the new pose
+        for _ in range(9):  # let the temporal resolve settle on the new pose
             renderer.render(scene, cam)
         name = f"view_{i:02d}.png"
         write_png(str(out / name), renderer.read_pixels())

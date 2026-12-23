@@ -2,10 +2,9 @@
 // pond pushes a jet out under it, a surge runs down the boulder rapid, over the rock ledge and into the lake below,
 // and the pond drains. Shut it and the pond rises until it spills over the dam's top.
 //
-// The water is simulated (ShallowWater.hpp: the shallow-water equations on a 15 cm grid, stepped every frame) and
-// drawn as one mesh whose vertices follow it. Its shader drags the ripple texture along the simulated current, so the
-// ripples run with the water, and the simulation's foam decides where the water turns white. The ground and the
-// water share one grid, so the water's edge is where its level meets the ground.
+// The water is a River: simulated on the same 15 cm grid the ground is drawn on, solved on the GPU, its ripples and foam
+// running with it. The scene gives it the ground, the dam and the stones, a brook at one end, a lake at the other and the
+// gate; everything the water then does, it finds out for itself.
 //
 //   left mouse     orbit        right mouse: pan        wheel: closer / further
 //   G              open / shut the gate
@@ -18,16 +17,14 @@
 
 #include "threepp/threepp.hpp"
 
-#include "threepp/materials/ShaderMaterial.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
+#include "threepp/objects/River.hpp"
 #include "threepp/textures/DataTexture.hpp"
 #include "threepp/ui/ui.hpp"
 
 #include "Course.hpp"
-#include "ShallowWater.hpp"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -348,145 +345,24 @@ namespace {
         scene.add(upper);
     }
 
-    // ---- the water's look --------------------------------------------------------------------------------------------
-    // the ripple map: a tileable field of small ripples (RGB, a tangent-space normal over world XZ) and a foam pattern
-    // carried with them (A: a lace of veins over soft blobs; the simulation's foam decides how much of it is white)
-    std::shared_ptr<DataTexture> makeRipples(int size = 256) {
-        struct Wave {
-            float m, n, a, phase;
-        };
-        std::mt19937 rng(7);
-        std::uniform_real_distribution<float> u(0, 1);
-        std::vector<Wave> ripples, lace;
-        while (ripples.size() < 48) {
-            const float m = std::round(u(rng) * 32 - 16), n = std::round(u(rng) * 32 - 16), k = std::hypot(m, n);
-            if (k < 3 || k > 16) continue;
-            ripples.push_back({m, n, std::pow(k, -1.4f), 6.283f * u(rng)});
+    // What the water reflects where nothing stands behind it: the sky over a line of dark trees
+    std::shared_ptr<Texture> makeSky(const Color& horizon, const Color& zenith) {
+        constexpr int      width = 16, height = 64;
+        std::vector<float> pixels;
+        for (int j = 0; j < height; ++j) {
+            const float up = std::sin((static_cast<float>(j) + 0.5f - height / 2) / height * math::PI);
+            Color       c  = Color(0.03f, 0.045f, 0.028f).lerp(horizon, smoothstep(0.1f, 0.3f, up));
+            c.lerp(zenith, smoothstep(0.3f, 0.95f, up));
+            for (int i = 0; i < width; ++i) pixels.insert(pixels.end(), {c.r, c.g, c.b, 1.f});
         }
-        while (lace.size() < 10) {
-            const float m = std::round(u(rng) * 14 - 7), n = std::round(u(rng) * 14 - 7), k = std::hypot(m, n);
-            if (k < 2 || k > 7) continue;
-            lace.push_back({m, n, 1, 6.283f * u(rng)});
-        }
-        std::vector<float> gx(size * size), gy(size * size), veins(size * size);
-        float maxSlope = 0, laceNorm = 0;
-        for (const auto& w : lace) laceNorm += w.a;
-        for (int y = 0; y < size; ++y) {
-            for (int x = 0; x < size; ++x) {
-                const float s = static_cast<float>(x) / static_cast<float>(size), t = static_cast<float>(y) / static_cast<float>(size);
-                float dx = 0, dy = 0, field = 0;
-                for (const auto& w : ripples) {
-                    const float arg = 6.283f * (w.m * s + w.n * t) + w.phase;
-                    dx -= w.a * 6.283f * w.m * std::sin(arg);
-                    dy -= w.a * 6.283f * w.n * std::sin(arg);
-                }
-                for (const auto& w : lace) field += w.a * std::cos(6.283f * (w.m * s + w.n * t) + w.phase);
-                const int c = y * size + x;
-                gx[c] = dx;
-                gy[c] = dy;
-                veins[c] = field / laceNorm;
-                maxSlope = std::max(maxSlope, std::hypot(dx, dy));
-            }
-        }
-        std::vector<unsigned char> pixels(size * size * 4);
-        const float scale = 0.55f / maxSlope;
-        for (int c = 0; c < size * size; ++c) {
-            const float nx = -gx[c] * scale, ny = -gy[c] * scale;
-            const float nz = std::sqrt(std::max(0.05f, 1 - nx * nx - ny * ny));
-            const float foam = std::clamp(0.8f * std::exp(-std::abs(veins[c]) / 0.09f) + 0.25f * (0.5f + 0.5f * std::sin(9.f * veins[c])), 0.f, 1.f);
-            pixels[4 * c] = static_cast<unsigned char>(std::clamp(nx * 0.5f + 0.5f, 0.f, 1.f) * 255);
-            pixels[4 * c + 1] = static_cast<unsigned char>(std::clamp(ny * 0.5f + 0.5f, 0.f, 1.f) * 255);
-            pixels[4 * c + 2] = static_cast<unsigned char>(std::clamp(nz * 0.5f + 0.5f, 0.f, 1.f) * 255);
-            pixels[4 * c + 3] = static_cast<unsigned char>(foam * 255);
-        }
-        auto texture = DataTexture::create(ImageData{std::move(pixels)}, size, size);
-        texture->wrapS = texture->wrapT = TextureWrapping::Repeat;
-        texture->magFilter = Filter::Linear;
-        texture->minFilter = Filter::LinearMipmapLinear;
-        texture->generateMipmaps = true;
+        auto texture        = DataTexture::create(ImageData{std::move(pixels)}, width, height);
+        texture->type       = Type::Float;
+        texture->mapping    = Mapping::EquirectangularReflection;
+        texture->magFilter  = Filter::Linear;
+        texture->minFilter  = Filter::Linear;
         texture->needsUpdate();
         return texture;
     }
-
-    const char* waterVertex = R"(
-        attribute vec2 flowVel;
-        attribute vec2 water;
-        varying vec3 vWorld;
-        varying vec3 vNormal;
-        varying vec2 vVel;
-        varying vec2 vWater;
-        void main() {
-            vec4 world = modelMatrix * vec4(position, 1.0);
-            vWorld = world.xyz;
-            vNormal = normalize(mat3(modelMatrix) * normal);
-            vVel = flowVel;
-            vWater = water;
-            gl_Position = projectionMatrix * viewMatrix * world;
-        })";
-
-    // The water: the ripple map laid over world XZ and carried along the simulated velocity in two phases half a
-    // period apart, crossfaded so neither phase's restart shows; the sky and the sun reflected by Fresnel; the bed seen
-    // through the water's depth, the light absorbed on its way down and back up, the water's own brown scattered back;
-    // the foam's lace whitening it where the simulation says the water is white
-    const char* waterFragment = R"(
-        uniform sampler2D ripples;
-        uniform float time;
-        uniform float tile;
-        uniform float period;
-        uniform vec3 sunDirection;
-        uniform vec3 sunColor;
-        uniform vec3 skyZenith;
-        uniform vec3 skyHorizon;
-        uniform vec3 treeline;
-        uniform vec3 scatter;
-        uniform vec3 absorption;
-        varying vec3 vWorld;
-        varying vec3 vNormal;
-        varying vec2 vVel;
-        varying vec2 vWater;
-        void main() {
-            float depth = vWater.y;
-            if (depth < 0.0005) discard;
-            float ph0 = fract(time / period);
-            float ph1 = fract(time / period + 0.5);
-            float blend = abs(1.0 - 2.0 * ph0);
-            vec2 base = vWorld.xz / tile;
-            vec4 t0 = texture2D(ripples, base - vVel * (ph0 * period / tile));
-            vec4 t1 = texture2D(ripples, base - vVel * (ph1 * period / tile) + vec2(0.37, 0.61));
-            vec4 tap = mix(t0, t1, blend);
-            float speed = length(vVel);
-            vec2 tilt = (tap.xy * 2.0 - 1.0) * (0.45 + 0.55 * clamp(speed / 1.5, 0.0, 1.0));
-            vec3 N = normalize(vNormal);
-            vec3 T = normalize(vec3(1.0, 0.0, 0.0) - N * N.x);
-            vec3 B = normalize(vec3(0.0, 0.0, 1.0) - N * N.z);
-            N = normalize(T * tilt.x + B * tilt.y + N * sqrt(max(1e-4, 1.0 - dot(tilt, tilt))));
-
-            vec3 V = normalize(cameraPosition - vWorld);
-            float cosV = max(dot(N, V), 0.0);
-            float fresnel = 0.02 + 0.98 * pow(1.0 - cosV, 5.0);
-            vec3 R = reflect(-V, N);
-            // low reflections are of the dark treeline round the water, higher ones of the sky
-            float up = clamp(R.y, 0.0, 1.0);
-            vec3 sky = mix(treeline, mix(skyHorizon, skyZenith, pow(up, 0.6)), smoothstep(0.15, 0.65, up));
-            vec3 glint = sunColor * pow(max(dot(R, sunDirection), 0.0), 500.0) * 3.0;
-            float sunlit = max(dot(N, sunDirection), 0.0);
-
-            // the bed through the water, along the view down and back up
-            vec3 through = exp(-absorption * depth * (1.0 + 1.0 / max(cosV, 0.25)));
-            float seen = dot(through, vec3(1.0 / 3.0)) * (1.0 - fresnel);
-            vec3 body = scatter * (1.0 - through) * (0.4 + 0.6 * sunlit);
-            float alpha = 1.0 - seen;
-            vec3 color = (sky * fresnel + glint + body * (1.0 - fresnel)) / max(alpha, 1e-3);
-
-            float foam = 0.75 * vWater.x;
-            float white = clamp((tap.a + 1.2 * foam - 1.05) / 0.35, 0.0, 1.0) * clamp(3.0 * foam, 0.0, 1.0);
-            vec3 froth = vec3(0.62) * (0.45 * skyZenith + sunColor * (0.25 + 0.6 * sunlit) * 0.6);
-            color = mix(color, froth, white);
-            alpha = mix(alpha, 1.0, 0.85 * white);
-            gl_FragColor = vec4(color, alpha);
-            #include <tonemapping_fragment>
-            #include <encodings_fragment>
-        })";
 
     struct View {
         Vector3 eye, target;
@@ -566,14 +442,16 @@ int main(int argc, char** argv) {
     stoneMaterial->roughness = 0.88f;
     std::vector<std::shared_ptr<BufferGeometry>> stones;
     for (unsigned k = 0; k < 4; ++k) stones.push_back(stoneGeometry(100 + k));
+    auto rocks = Group::create();
     for (size_t k = 0; k < course.rocks().size(); ++k) {
         const auto& rock = course.rocks()[k];
         auto mesh = shadowed(Mesh::create(stones[k % stones.size()], stoneMaterial));
         mesh->position.set(rock.x, rock.y, rock.z);
         mesh->scale.set(rock.radius, rock.radius * rock.squash, rock.radius);
         mesh->rotation.y = rock.yaw;
-        scene.add(mesh);
+        rocks->add(mesh);
     }
+    scene.add(rocks);
 
     Dam dam;
     dam.root->position.set(damX, sill, damZ);
@@ -582,131 +460,43 @@ int main(int argc, char** argv) {
     plantTrees(scene, course, ground);
 
     // ---- the water ---------------------------------------------------------------------------------------------------
-    // the bed: the ground, raised by the crib (to its crest), the sill and the apron, and by the stones (each a
-    // squashed sphere's cap, grown a cell so no water shows inside a stone)
-    std::vector<float> bed = ground, stoneTop(count, -1e9f);
-    for (int j = 0; j < rows; ++j) {
-        for (int i = 0; i < columns; ++i) {
-            const int c = j * columns + i;
-            const float lx = tileX0 + (static_cast<float>(i) + 0.5f) * cellSize - damX;
-            const float lz = tileZ0 + (static_cast<float>(j) + 0.5f) * cellSize - damZ;
-            if (std::abs(lz) <= cribHalf && std::abs(lx) <= cribWidth) bed[c] = std::abs(lx) < gateHalf ? sill : crest;
-            if (lz > cribHalf && lz <= cribHalf + 0.95f && std::abs(lx) < 0.45f) bed[c] = std::max(bed[c], sill - 0.15f * (lz - cribHalf) / 0.95f);
-        }
-    }
-    for (const auto& rock : course.rocks()) {
-        const int i0 = std::max(0, static_cast<int>((rock.x - rock.radius - tileX0) / cellSize) - 1);
-        const int i1 = std::min(columns - 1, static_cast<int>((rock.x + rock.radius - tileX0) / cellSize) + 1);
-        const int j0 = std::max(0, static_cast<int>((rock.z - rock.radius - tileZ0) / cellSize) - 1);
-        const int j1 = std::min(rows - 1, static_cast<int>((rock.z + rock.radius - tileZ0) / cellSize) + 1);
-        for (int j = j0; j <= j1; ++j) {
-            for (int i = i0; i <= i1; ++i) {
-                const float d = std::hypot(tileX0 + (static_cast<float>(i) + 0.5f) * cellSize - rock.x, tileZ0 + (static_cast<float>(j) + 0.5f) * cellSize - rock.z);
-                if (d < rock.radius) stoneTop[j * columns + i] = std::max(stoneTop[j * columns + i], rock.y + rock.squash * rock.radius * std::sqrt(1 - (d / rock.radius) * (d / rock.radius)));
-            }
-        }
-    }
-    for (int j = 0; j < rows; ++j) {
-        for (int i = 0; i < columns; ++i) {
-            float top = -1e9f;
-            for (int dj = -1; dj <= 1; ++dj)
-                for (int di = -1; di <= 1; ++di)
-                    if (i + di >= 0 && i + di < columns && j + dj >= 0 && j + dj < rows) top = std::max(top, stoneTop[(j + dj) * columns + i + di]);
-            bed[j * columns + i] = std::max(bed[j * columns + i], top);
-        }
-    }
-    std::vector<float> cover(count);
-    for (int c = 0; c < count; ++c) cover[c] = std::max(ground[c], bed[c]);
+    River::Site site;
+    site.x0 = tileX0, site.z0 = tileZ0;
+    site.width = tileX1 - tileX0, site.length = tileZ1 - tileZ0;
+    site.cellSize = cellSize;
+    site.ground = [&](float x, float z) { return course.height(x, z); };
+    // the ground, raised by the crib (to its crest), the sill and the apron
+    site.bed = [&](float x, float z) {
+        const float lx = std::abs(x - damX), lz = z - damZ;
+        if (std::abs(lz) <= cribHalf && lx <= cribWidth) return lx < gateHalf ? sill : crest;
+        const float h = course.height(x, z);
+        return lz > cribHalf && lz <= cribHalf + 0.95f && lx < 0.45f ? std::max(h, sill - 0.15f * (lz - cribHalf) / 0.95f) : h;
+    };
+    site.obstacles = {rocks.get()};
+    // the pond full to just under its crest, the lake full; a few seconds of flow then set the stream going
+    site.level = [&](float x, float z) {
+        if (Course::lakeSd(x, z) < 0) return lakeLevel;
+        return Course::pondSd(x, z) < 0 && z < damZ ? crest - 0.05f : -1e9f;
+    };
+    site.reach = [&](float x, float z) { return course.wet(x, z, 1.05f); };
+    const float spring = Course::brookX(tileZ0 + 0.6f), drainX = lakeX - 5.0f, drainZ = lakeZ + 0.6f;
+    site.inflows = {{spring - 0.32f, tileZ0 + 0.3f, spring + 0.32f, tileZ0 + 0.8f, inflow}};
+    site.outflows = {{drainX - 0.8f, drainZ - 0.8f, drainX + 0.8f, drainZ + 0.8f, lakeLevel}};
+    site.gates = {{damX - gateHalf, damZ + gatePlane, damX + gateHalf, damZ + gatePlane, gateStart}};
 
-    ShallowWater water(columns, rows, cellSize, tileX0, tileZ0);
+    auto waterMaterial = River::streamMaterial(srgb(150, 120, 74), 1.1f);
+    waterMaterial->envMap = makeSky(skyHorizon, skyZenith);
+    auto river = River::create(site, waterMaterial);
+    scene.add(river);
+
     float gate = gateStart, gateTarget = gateStart;
     const auto start = [&] {
-        water = ShallowWater(columns, rows, cellSize, tileX0, tileZ0);
-        water.setBed(bed, ground, cover);
-        std::vector<uint8_t> near(count), active(count);
-        for (int j = 0; j < rows; ++j)
-            for (int i = 0; i < columns; ++i)
-                near[j * columns + i] = course.wet(tileX0 + (static_cast<float>(i) + 0.5f) * cellSize, tileZ0 + (static_cast<float>(j) + 0.5f) * cellSize, 0.6f);
-        for (int j = 0; j < rows; ++j) {
-            for (int i = 0; i < columns; ++i) {
-                bool on = false;
-                for (int dj = -3; dj <= 3 && !on; ++dj)
-                    for (int di = -3; di <= 3 && !on; ++di)
-                        on = i + di >= 0 && i + di < columns && j + dj >= 0 && j + dj < rows && near[(j + dj) * columns + i + di];
-                active[j * columns + i] = on && i > 0 && j > 0 && i < columns - 1 && j < rows - 1;
-            }
-        }
-        water.setActive(active);
-        int springs = 0;
-        for (int pass = 0; pass < 2; ++pass) {
-            for (int j = 0; j < rows; ++j) {
-                for (int i = 0; i < columns; ++i) {
-                    const int c = j * columns + i;
-                    const float x = tileX0 + (static_cast<float>(i) + 0.5f) * cellSize, z = tileZ0 + (static_cast<float>(j) + 0.5f) * cellSize;
-                    if (!active[c]) continue;
-                    if (Course::spring(x, z)) {
-                        if (pass == 0) ++springs;
-                        else water.setSource(c, inflow / (static_cast<float>(springs) * cellSize * cellSize));
-                    }
-                    if (pass == 1 && Course::drain(x, z)) water.setSink(c, lakeLevel);
-                    if (pass == 1) {
-                        // the water in place to begin with: the pond full to just under its crest, the lake full, a film in
-                        // the stream and the brook; a few seconds of flow then set it going
-                        float level = -1e9f;
-                        if (Course::pondSd(x, z) < 0 && z < damZ) level = crest - 0.05f;
-                        if (Course::lakeSd(x, z) < 0) level = lakeLevel;
-                        if (course.wet(x, z, -0.3f) && level < -1e8f) level = bed[c] + 0.04f;
-                        if (level > -1e8f) water.setDepth(c, level - bed[c]);
-                    }
-                }
-            }
-        }
-        const int gateRow = static_cast<int>(std::round((damZ + gatePlane - tileZ0) / cellSize));
-        water.addGate(gateRow, static_cast<int>((damX - gateHalf - tileX0) / cellSize), static_cast<int>((damX + gateHalf - tileX0) / cellSize) - 1);
         gate = gateTarget = gateStart;
-        water.setGate(gate);
-        water.settle(20);
+        river->reset();
+        river->setGate(0, gate);
+        river->settle(60);
     };
     start();
-
-    std::vector<float> positions(count * 3), normals(count * 3), velocity(count * 2), wetness(count * 2);
-    water.surface(positions.data(), normals.data(), velocity.data(), wetness.data());
-    auto waterGeometry = BufferGeometry::create();
-    waterGeometry->setAttribute("position", FloatBufferAttribute::create(positions, 3));
-    waterGeometry->setAttribute("normal", FloatBufferAttribute::create(normals, 3));
-    waterGeometry->setAttribute("flowVel", FloatBufferAttribute::create(velocity, 2));
-    waterGeometry->setAttribute("water", FloatBufferAttribute::create(wetness, 2));
-    for (const auto& name : {"position", "normal", "flowVel", "water"}) waterGeometry->getAttribute(name)->setUsage(DrawUsage::Dynamic);
-    {
-        std::vector<unsigned int> index;
-        for (int j = 0; j + 1 < rows; ++j) {
-            for (int i = 0; i + 1 < columns; ++i) {
-                const unsigned a = j * columns + i, b = a + 1, c = a + columns, d = c + 1;
-                if (course.wet(positions[3 * a], positions[3 * a + 2], 1.2f)) index.insert(index.end(), {a, c, b, b, c, d});
-            }
-        }
-        waterGeometry->setIndex(index);
-    }
-    auto ripples = makeRipples();
-    auto waterMaterial = ShaderMaterial::create();
-    waterMaterial->vertexShader = waterVertex;
-    waterMaterial->fragmentShader = waterFragment;
-    waterMaterial->transparent = true;
-    waterMaterial->uniforms = {
-            {"ripples", Uniform(static_cast<Texture*>(ripples.get()))},
-            {"time", Uniform(0.f)},
-            {"tile", Uniform(0.5f)},
-            {"period", Uniform(0.8f)},
-            {"sunDirection", Uniform(sunDirection)},
-            {"sunColor", Uniform(Vector3(2.6f, 2.45f, 2.25f))},
-            {"skyZenith", Uniform(Vector3(skyZenith.r, skyZenith.g, skyZenith.b))},
-            {"skyHorizon", Uniform(Vector3(skyHorizon.r, skyHorizon.g, skyHorizon.b))},
-            {"treeline", Uniform(Vector3(0.03f, 0.045f, 0.028f))},
-            {"scatter", Uniform(Vector3(0.14f, 0.095f, 0.05f))},
-            {"absorption", Uniform(Vector3(0.7f, 1.3f, 2.4f))}};
-    auto waterMesh = Mesh::create(waterGeometry, waterMaterial);
-    waterMesh->frustumCulled = false;
-    scene.add(waterMesh);
 
     // ---- the camera, the panel, the keys -----------------------------------------------------------------------------
     PerspectiveCamera camera(45, canvas.aspect(), 0.1f, 300);
@@ -715,12 +505,9 @@ int main(int argc, char** argv) {
     controls.target.copy(views.at(viewName).target);
     controls.update();
 
-    float solverMs = 0, simTime = 0;
+    float simTime = 0;
     bool paused = false;
-    const auto pondLevel = [&] {
-        const int i = static_cast<int>((damX - tileX0) / cellSize), j = static_cast<int>((damZ - 2.0f - tileZ0) / cellSize);
-        return water.level(j * columns + i);
-    };
+    const auto pondLevel = [&] { return river->at(damX, damZ - 2.0f).level; };
 
     std::unique_ptr<ui::Document> ui;
     ui::Button* pauseButton = nullptr;
@@ -740,9 +527,9 @@ int main(int argc, char** argv) {
         buttons.add<ui::Button>("Shut", [&] { gateTarget = 0; });
         pauseButton = &buttons.add<ui::Button>("Pause", [&] { paused = !paused; });
         buttons.add<ui::Button>("Start over", [&] { start(); });
-        panel.body().add<ui::Label>([&, printed] { return printed("gate at %.2f m, %.2f m3/s under it", gate, water.gateFlux()); });
+        panel.body().add<ui::Label>([&, printed] { return printed("gate at %.2f m, %.2f m3/s under it", gate, river->gateFlow(0)); });
         panel.body().add<ui::Label>([&, printed] { return printed("pond %+.2f m on the dam's top", pondLevel() - crest); });
-        panel.body().add<ui::Label>([&, printed] { return printed("water %.0f m3, solver %.1f ms", water.volume(), solverMs); });
+        panel.body().add<ui::Label>([&, printed] { return printed("water %.0f m3", river->volume()); });
         panel.label("G: open / shut, Up / Down: 10 cm");
     }
     canvas.onKeyPressed([&](KeyEvent evt) {
@@ -762,8 +549,6 @@ int main(int argc, char** argv) {
     });
 
     Clock clock;
-    double solverTotal = 0;
-    int frames = 0;
     canvas.animate([&] {
         const float dt = headless ? 1.f / 60 : std::min(clock.getDelta(), 0.05f);
         if (openTime >= 0 && simTime >= openTime) {
@@ -773,21 +558,10 @@ int main(int argc, char** argv) {
         if (!paused) {
             const float step = winch * dt;
             gate += std::clamp(gateTarget - gate, -step, step);
-            water.setGate(std::max(gate, gateLeak));
-            const auto t0 = std::chrono::steady_clock::now();
-            water.step(dt);
-            const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
-            solverMs += 0.05f * (ms - solverMs);
-            solverTotal += ms;
+            river->setGate(0, std::max(gate, gateLeak));
+            river->step(dt);
             simTime += dt;
         }
-        water.surface(positions.data(), normals.data(), velocity.data(), wetness.data());
-        waterGeometry->getAttribute<float>("position")->array() = positions;
-        waterGeometry->getAttribute<float>("normal")->array() = normals;
-        waterGeometry->getAttribute<float>("flowVel")->array() = velocity;
-        waterGeometry->getAttribute<float>("water")->array() = wetness;
-        for (const auto& name : {"position", "normal", "flowVel", "water"}) waterGeometry->getAttribute(name)->needsUpdate();
-        waterMaterial->uniforms["time"].setValue(simTime);
         dam.pose(gate);
 
         renderer.render(scene, camera);
@@ -795,13 +569,12 @@ int main(int argc, char** argv) {
             pauseButton->setText(paused ? "Run" : "Pause");
             ui->render(renderer);
         }
-        ++frames;
 
         if (headless && simTime >= shotTime) {
             renderer.writeFramebuffer(shotPath);
             std::cout << "wrote " << shotPath << "\n"
-                      << "solver " << solverTotal / frames << " ms a frame; gate " << gate << " m, " << water.gateFlux()
-                      << " m3/s under it; pond " << pondLevel() - crest << " m on the crest; water " << water.volume() << " m3" << std::endl;
+                      << "gate " << gate << " m, " << river->gateFlow(0) << " m3/s under it; pond " << pondLevel() - crest
+                      << " m on the crest; water " << river->volume() << " m3" << std::endl;
             std::exit(0);
         }
     });

@@ -319,7 +319,8 @@ class Frame:
     """A rendered picture with where it came from and what it cost.
 
     ``image`` is (H, W, 3) uint8, top row first. ``frame_timings`` and ``pass_timings``
-    are the renderer's for the LAST frame rendered (Vulkan only; empty on GL).
+    are the renderer's after the last frame (Vulkan only; empty on GL). The GPU's own times
+    arrive two frames late: a new renderer has none before its third frame.
     ``per_frame`` holds the ``frame_timings`` of every frame when ``render`` was asked to
     keep them (``keep_timings=True``), for a convergence or warm-up plot.
     """
@@ -383,7 +384,8 @@ def render(scene, camera, *, backend: Union[str, Any] = "vulkan", size: Sequence
         process can hold only one context anyway.
     frames: how many frames to draw before reading back. The Vulkan path's TAA, denoiser
         and probe GI converge over a static camera; the golden test uses 200, a quick look
-        needs 30 to 60, a GL frame needs 1.
+        needs 30 to 60 (bounce light in a room builds up over the first 120), a GL frame
+        needs 1.
     path: write the picture there as a PNG when given.
     keep_timings: keep every frame's ``frame_timings`` in ``Frame.per_frame``.
     before_frame: ``before_frame(i)`` is called before frame i, for a scene that must step
@@ -432,9 +434,8 @@ def path_trace(scene, camera, *, samples: int = 1024, backend: Union[str, Any] =
     """Path-trace ``scene`` from ``camera`` headless on the Vulkan renderer and return the picture.
 
     A progressive trace over the scene the frame renders (``VulkanRenderer.path_trace``):
-    ``samples`` camera paths per pixel, ``samples_per_frame`` of them per frame drawn (a
-    Python render() draws ``flush_frames`` frames per call, 3 by default). ``Frame.image`` is
-    the picture through the renderer's own display transform (white balance, the frame's exposure,
+    ``samples`` camera paths per pixel, ``samples_per_frame`` of them per frame drawn.
+    ``Frame.image`` is the picture through the renderer's own display transform (white balance, the frame's exposure,
     ``tone_mapping``, the colour grade), as a frame of the window would be without its
     bloom; ``Frame.hdr`` is the
     averaged linear (H, W, 3) float32 picture. ``Frame.frames`` is the number of render()

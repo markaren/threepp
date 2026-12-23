@@ -38,7 +38,6 @@ def main():
     w, h = map(int, a.size.split("x"))
     canvas = tp.Canvas("threepp - longship", width=w, height=h, vsync=False, headless=a.selftest)
     r = tp.VulkanRenderer(canvas)
-    r.set_flush_frames(1)
     world = World(r)
     cam = tp.PerspectiveCamera(40, canvas.aspect(), 0.1, 60000)
     controls = tp.OrbitControls(cam, canvas)

@@ -169,7 +169,8 @@ def angle_between(a, b):
 
 
 def load_cells(art, links):
-    out = [tp.ForceTorqueSensor(None, art, lk) for lk in links]
+    # The node only says where the load cell sits, which the wrench does not depend on.
+    out = [tp.ForceTorqueSensor(tp.Object3D(), art, lk) for lk in links]
     for s in out:
         world().register_sensor(s)
     return out
@@ -477,8 +478,10 @@ def e7_wrap():
 
     wrapped = tp.TendonCable(world(), tp.TendonCable.Mode.TENSION)
     wrapped.add_via_point(root, tp.Vector3(-0.030, -R, 0.0))
+    # The cable is on the convex side of this bend, as an extensor is, so it is sheathed: free
+    # to leave its pulley, it would do so near 50 deg and the moment arm would reverse.
     wrapped.add_wrap(links[0], tp.Vector3(0.0, -0.5 * L1, 0.0), tp.Vector3(0, 0, 1), R,
-                     tp.Vector3(1, 0, 0))                       # volar side, link frame
+                     tp.Vector3(1, 0, 0), sheathed=True)
     wrapped.add_via_point(links[0], tp.Vector3(R, 0.30 * L1, 0.0))
 
     chorded = tp.TendonCable(world(), tp.TendonCable.Mode.TENSION)
@@ -489,14 +492,14 @@ def e7_wrap():
     for deg in (0, 20, 40, 60, 80, 100):
         q = math.radians(deg)
         art.set_joint_positions(np.array([q, 0.0], dtype=np.float32))
-        h = 1e-5
+        # Forward, because at 0 deg the wrap only exists on that side, and wide enough for a
+        # length read back as a 32-bit float.
+        h = 1e-3
         def arm(c):
             art.set_joint_positions(np.array([q + h, 0.0], dtype=np.float32))
             lp = c.length
-            art.set_joint_positions(np.array([q - h, 0.0], dtype=np.float32))
-            lm = c.length
             art.set_joint_positions(np.array([q, 0.0], dtype=np.float32))
-            return -(lp - lm) / (2 * h) * 1000.0
+            return -(lp - c.length) / h * 1000.0
         print(f"  {deg:8d} deg  {arm(wrapped):9.2f} mm  {arm(chorded):11.2f} mm   "
               f"{wrapped.num_path_points}")
     print("  READ: the wrapped column should stay near the radius and never change sign;")

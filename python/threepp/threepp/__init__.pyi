@@ -11,7 +11,7 @@ from . import editor
 from . import imgui
 from . import plot
 from . import ui
-__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Bush', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'write_wav']
+__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Bush', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'Corridors', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'Junction', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'River', 'RoadSign', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Sign', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'write_wav']
 class AcousticMaterial:
     """
     Backscatter per unit area: Lambert mu cos^2 plus a Kirchhoff facet glint.
@@ -2229,6 +2229,95 @@ class ConvexShape:
     @property
     def radius(self) -> float:
         ...
+class Corridors:
+    """
+    Roads and pole lines across a terrain, and what they do to the land they cross. A road is given as a few points on the map and finds its own level; the ground is graded to it with slopes and no walls, the marks and signs are laid out where roads meet, guardrails stand along the drops, and the trees in the way go.
+    
+        land = tp.Corridors(terrain)
+        road = land.add_road([(-150, 20), (-20, -30), (150, 40)])
+        land.add_pole_line(land.beside(road, 7, 40))
+        land.shape(terrain)
+        land.clear(forest)
+        scene.add(land.build())
+    """
+    @typing.overload
+    def __init__(self, terrain: Mesh) -> None:
+        """
+        Over the land as this mesh has it now: a grid of vertices along x and z, as TerrainGenerator makes it.
+        """
+    @typing.overload
+    def __init__(self, height: collections.abc.Callable[[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex], float], cell: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
+        """
+        Over the land as height(x, z) gives it. cell is how far apart the vertices of a terrain you bring to height_at() yourself are; shape() makes its own fine enough.
+        """
+    @typing.overload
+    def add_crossing(self, road: typing.SupportsInt | typing.SupportsIndex, place: collections.abc.Iterable) -> None:
+        """
+        A zebra crossing over a road, where it passes nearest to place.
+        """
+    @typing.overload
+    def add_crossing(self, road: typing.SupportsInt | typing.SupportsIndex, place: Vector3) -> None:
+        ...
+    def add_pole_line(self, points: collections.abc.Iterable, *, height: typing.SupportsFloat | typing.SupportsIndex = 8.0, spacing: typing.SupportsFloat | typing.SupportsIndex = 45.0, wires: typing.SupportsInt | typing.SupportsIndex = 4, sag: typing.SupportsFloat | typing.SupportsIndex = 0.017999999225139618, headroom: typing.SupportsFloat | typing.SupportsIndex = 4.5, clearing: typing.SupportsFloat | typing.SupportsIndex = 4.0, undergrowth: typing.SupportsFloat | typing.SupportsIndex = 2.0) -> int:
+        """
+        Straight from point to point with a pole at each and as many between as the spacing takes. Trees within clearing metres go, plants lower than undergrowth stay. One wire is a cable on the poles themselves, more hang from crossarms. Returns the line's number.
+        """
+    def add_road(self, points: collections.abc.Iterable, *, width: typing.SupportsFloat | typing.SupportsIndex = 6.5, shoulder: typing.SupportsFloat | typing.SupportsIndex = 0.800000011920929, gravel: bool = False, one_way: bool = False, wear: typing.SupportsFloat | typing.SupportsIndex = 0.5, junction: Junction = Junction.Auto, corner_radius: typing.SupportsFloat | typing.SupportsIndex = 7.0, max_grade: typing.SupportsFloat | typing.SupportsIndex = 0.09000000357627869, min_radius: typing.SupportsFloat | typing.SupportsIndex = 18.0, crest_radius: typing.SupportsFloat | typing.SupportsIndex = 250.0, cut_angle: typing.SupportsFloat | typing.SupportsIndex = 34.0, fill_angle: typing.SupportsFloat | typing.SupportsIndex = 30.0, clearing: typing.SupportsFloat | typing.SupportsIndex = 3.0, lowest: typing.SupportsFloat | typing.SupportsIndex | None = None, speed_limit: typing.SupportsInt | typing.SupportsIndex = 60, guardrails: bool = True, signs: bool = True) -> int:
+        """
+        Through the points, (x, z) or (x, y, z) with y not used. Ending on the point it starts from, the road is a circuit; one_way makes a roundabout of that. A road that ends on another gives way to it as junction says, whichever was added first; of two that cross the later one does; and of several that end at one spot the two that go straightest on run through. Add all roads before you ask for anything: they are laid out together, when something first is. Lengths in metres, angles in degrees, max_grade in metres up per metre along; lowest is a height its asphalt stays above, over water. speed_limit, in km/h, decides which drops get a guardrail and which bends a sign. Returns the road's number.
+        """
+    def beside(self, road: typing.SupportsInt | typing.SupportsIndex, offset: typing.SupportsFloat | typing.SupportsIndex, spacing: typing.SupportsFloat | typing.SupportsIndex) -> list[Vector3]:
+        """
+        Places along a road, offset metres to the right of its middle (below 0: to the left) and spacing apart.
+        """
+    @typing.overload
+    def blocks(self, x: numpy.ndarray, z: numpy.ndarray, height: typing.SupportsFloat | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.bool]:
+        """
+        Whether a plant height metres tall cannot stand here; arrays give an array. It cannot on a road, nor, unless it is low, in a cleared strip, inside a roundabout or on ground that was dug away or filled.
+        """
+    @typing.overload
+    def blocks(self, x: typing.SupportsFloat | typing.SupportsIndex, z: typing.SupportsFloat | typing.SupportsIndex, height: typing.SupportsFloat | typing.SupportsIndex) -> bool:
+        ...
+    def build(self) -> Group:
+        """
+        The roads with their rails and signs, the poles and the wires.
+        """
+    def centreline(self, road: typing.SupportsInt | typing.SupportsIndex) -> list[Vector3]:
+        """
+        The middle of a road, a point for about every metre, y the height of its surface.
+        """
+    def clear(self, plants: typing.Any) -> int:
+        """
+        Take the plants that blocks() says no to out of every InstancedMesh in and under plants, and put the others on the new ground. Trunk and crown at one place go together. For plants on the land as it was: call it once. Returns how many went.
+        """
+    def guardrails(self) -> list[list[Vector3]]:
+        """
+        The middle of each guardrail's beam from end to end, a point for about every metre, for the roads as they are now.
+        """
+    @typing.overload
+    def height_at(self, x: numpy.ndarray, z: numpy.ndarray) -> numpy.typing.NDArray[numpy.float32]:
+        """
+        The ground with the roads in it; arrays give an array. Under a road it is a little below the surface.
+        """
+    @typing.overload
+    def height_at(self, x: typing.SupportsFloat | typing.SupportsIndex, z: typing.SupportsFloat | typing.SupportsIndex) -> float:
+        ...
+    def paint(self, albedo: typing.Annotated[numpy.typing.ArrayLike, numpy.uint8], world_size: typing.SupportsFloat | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.uint8]:
+        """
+        The albedo map with what the work leaves on the ground: gravel along the roads, soil and rock on fresh slopes. RGBA8 of shape (size, size, 4), as TerrainGenerator.bake_surface_maps gives it.
+        """
+    def poles(self, line: typing.SupportsInt | typing.SupportsIndex) -> list[Vector3]:
+        """
+        The feet of a line's poles.
+        """
+    def shape(self, terrain: Mesh) -> None:
+        """
+        Bring a terrain to the new ground, with its normals and bounds. Where its vertices are too far apart for a road it gets finer cells along it, in a new geometry. Can be called again after more roads.
+        """
+    def signs(self) -> list[RoadSign]:
+        """
+        The signs beside the roads as they are now.
+        """
 class CrownShape:
     """
     Members:
@@ -3124,7 +3213,7 @@ class DisplacedMesh(Mesh):
         """
     def sample_height(self, world_x: typing.SupportsFloat | typing.SupportsIndex, world_z: typing.SupportsFloat | typing.SupportsIndex, cascade_mask: typing.SupportsInt | typing.SupportsIndex = 7) -> float:
         """
-        Combined wave height (m) at a world XZ. cascade_mask selects cascades (bit i = cascade i; on GL all of them, whatever the mask). Returns 0 until a render() has run.
+        Combined wave height (m) at a world XZ. cascade_mask selects cascades (bit i = cascade i; on GL all of them, whatever the mask). The first call asks for the mirror. On Vulkan it then holds the sea of two frames back, so it returns 0 until the third render() after that call.
         """
     def sample_heights(self, world_x: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], world_z: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], cascade_mask: typing.SupportsInt | typing.SupportsIndex = 7) -> numpy.typing.NDArray[numpy.float32]:
         """
@@ -7452,6 +7541,54 @@ class JointType:
     @property
     def value(self) -> int:
         ...
+class Junction:
+    """
+    How a road's traffic enters the earlier roads it meets, which is what the marks there tell.
+    
+    Members:
+    
+      Auto : GiveWay for a road wide enough to have lines, Driveway for a gravel or a narrow one.
+    
+      GiveWay : A row of teeth.
+    
+      Stop : A broad line.
+    
+      Equal : No priority, give way to the right: every centre line breaks.
+    
+      Driveway : The earlier road's lines run on past it.
+    """
+    Auto: typing.ClassVar[Junction]  # value = <Junction.Auto: 0>
+    Driveway: typing.ClassVar[Junction]  # value = <Junction.Driveway: 4>
+    Equal: typing.ClassVar[Junction]  # value = <Junction.Equal: 3>
+    GiveWay: typing.ClassVar[Junction]  # value = <Junction.GiveWay: 1>
+    Stop: typing.ClassVar[Junction]  # value = <Junction.Stop: 2>
+    __members__: typing.ClassVar[dict[str, Junction]]  # value = {'Auto': <Junction.Auto: 0>, 'GiveWay': <Junction.GiveWay: 1>, 'Stop': <Junction.Stop: 2>, 'Equal': <Junction.Equal: 3>, 'Driveway': <Junction.Driveway: 4>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
 class KeyframeTrack:
     def make_additive(self) -> None:
         """
@@ -8173,8 +8310,10 @@ class LineBasicMaterial(Material):
     transparent: bool
     vertex_colors: bool
     visible: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., fog: bool = ..., force_single_pass: bool = ..., linewidth: typing.SupportsFloat | typing.SupportsIndex = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., side: Side = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -9035,8 +9174,10 @@ class MeshBasicMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., ao_map: Texture = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., combine: CombineOperation = ..., depth_test: bool = ..., depth_write: bool = ..., env_map: Texture = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., reflectivity: typing.SupportsFloat | typing.SupportsIndex = ..., refraction_ratio: typing.SupportsFloat | typing.SupportsIndex = ..., side: Side = ..., specular_map: Texture = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ..., wireframe_linewidth: typing.SupportsFloat | typing.SupportsIndex = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -9129,8 +9270,10 @@ class MeshDepthMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., color_write: bool = ..., depth_packing: DepthPacking = ..., depth_test: bool = ..., depth_write: bool = ..., displacement_bias: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_map: Texture = ..., displacement_scale: typing.SupportsFloat | typing.SupportsIndex = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., side: Side = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ..., wireframe_linewidth: typing.SupportsFloat | typing.SupportsIndex = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -9226,8 +9369,10 @@ class MeshLambertMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., ao_map: Texture = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., emissive: Color | int | str = ..., emissive_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., emissive_map: Texture = ..., env_map: Texture = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., reflectivity: typing.SupportsFloat | typing.SupportsIndex = ..., side: Side = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -9315,8 +9460,10 @@ class MeshNormalMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., bump_map: Texture = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., displacement_bias: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_map: Texture = ..., displacement_scale: typing.SupportsFloat | typing.SupportsIndex = ..., flat_shading: bool = ..., fog: bool = ..., force_single_pass: bool = ..., name: str = ..., normal_map: Texture = ..., normal_scale: Vector2 = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., side: Side = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -9412,8 +9559,10 @@ class MeshPhongMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., ao_map: Texture = ..., blending: Blending = ..., bump_map: Texture = ..., color: Color | int | str = ..., color_write: bool = ..., combine: CombineOperation = ..., depth_test: bool = ..., depth_write: bool = ..., emissive: Color | int | str = ..., emissive_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., emissive_map: Texture = ..., env_map: Texture = ..., flat_shading: bool = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., normal_map: Texture = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., reflectivity: typing.SupportsFloat | typing.SupportsIndex = ..., shininess: typing.SupportsFloat | typing.SupportsIndex = ..., side: Side = ..., specular: Color | int | str = ..., specular_map: Texture = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -9481,8 +9630,10 @@ class MeshPhongMaterial(Material):
     def stencil_write_mask(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
 class MeshPhysicalMaterial(MeshStandardMaterial):
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., ao_map: Texture = ..., ao_map_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., attenuation_color: Color | int | str = ..., attenuation_distance: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., bump_map: Texture = ..., clearcoat: typing.SupportsFloat | typing.SupportsIndex = ..., clearcoat_roughness: typing.SupportsFloat | typing.SupportsIndex = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., detail_map: Texture = ..., detail_normal_map: Texture = ..., detail_normal_scale: typing.SupportsFloat | typing.SupportsIndex = ..., detail_repeat: typing.SupportsFloat | typing.SupportsIndex = ..., detail_rough_strength: typing.SupportsFloat | typing.SupportsIndex = ..., detail_strength: typing.SupportsFloat | typing.SupportsIndex = ..., dispersion: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_bias: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_map: Texture = ..., displacement_scale: typing.SupportsFloat | typing.SupportsIndex = ..., emissive: Color | int | str = ..., emissive_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., emissive_map: Texture = ..., env_map: Texture = ..., env_map_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., flat_shading: bool = ..., flow: typing.SupportsFloat | typing.SupportsIndex = ..., flow_foam: typing.SupportsFloat | typing.SupportsIndex = ..., flow_foam_albedo: typing.SupportsFloat | typing.SupportsIndex = ..., flow_period: typing.SupportsFloat | typing.SupportsIndex = ..., flow_tile: typing.SupportsFloat | typing.SupportsIndex = ..., flow_time: typing.SupportsFloat | typing.SupportsIndex = ..., fog: bool = ..., force_single_pass: bool = ..., hair: typing.SupportsFloat | typing.SupportsIndex = ..., ior: typing.SupportsFloat | typing.SupportsIndex = ..., iridescence: typing.SupportsFloat | typing.SupportsIndex = ..., iridescence_ior: typing.SupportsFloat | typing.SupportsIndex = ..., iridescence_thickness_nm: typing.SupportsFloat | typing.SupportsIndex = ..., map: Texture = ..., metalness: typing.SupportsFloat | typing.SupportsIndex = ..., metalness_map: Texture = ..., name: str = ..., normal_map: Texture = ..., normal_scale: Vector2 = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., planar_reflection: Texture = ..., planar_reflection_distortion: typing.SupportsFloat | typing.SupportsIndex = ..., planar_reflection_matrix: Matrix4 = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., ripples: typing.SupportsFloat | typing.SupportsIndex = ..., roughness: typing.SupportsFloat | typing.SupportsIndex = ..., roughness_map: Texture = ..., scatter_color: Color | int | str = ..., scatter_distance: typing.SupportsFloat | typing.SupportsIndex = ..., sheen_color: Color | int | str = ..., sheen_roughness: typing.SupportsFloat | typing.SupportsIndex = ..., side: Side = ..., skin: typing.SupportsFloat | typing.SupportsIndex = ..., skin_scatter: typing.SupportsFloat | typing.SupportsIndex = ..., specular_color: Color | int | str = ..., specular_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., terrain_band_normal_scale: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_band_rough_strength: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_band_strength: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_far_end: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_far_start: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_height_blend: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_normal_map: Texture = ..., terrain_weight_map: Texture = ..., thickness: typing.SupportsFloat | typing.SupportsIndex = ..., tone_mapped: bool = ..., translucency: typing.SupportsFloat | typing.SupportsIndex = ..., translucency_color: Color | int | str = ..., transmission: typing.SupportsFloat | typing.SupportsIndex = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ..., wireframe_linewidth: typing.SupportsFloat | typing.SupportsIndex = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     @property
     def attenuation_color(self) -> Color:
         """
@@ -9665,8 +9816,10 @@ class MeshStandardMaterial(Material):
     vertex_colors: bool
     visible: bool
     wireframe: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., ao_map: Texture = ..., ao_map_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., bump_map: Texture = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., detail_map: Texture = ..., detail_normal_map: Texture = ..., detail_normal_scale: typing.SupportsFloat | typing.SupportsIndex = ..., detail_repeat: typing.SupportsFloat | typing.SupportsIndex = ..., detail_rough_strength: typing.SupportsFloat | typing.SupportsIndex = ..., detail_strength: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_bias: typing.SupportsFloat | typing.SupportsIndex = ..., displacement_map: Texture = ..., displacement_scale: typing.SupportsFloat | typing.SupportsIndex = ..., emissive: Color | int | str = ..., emissive_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., emissive_map: Texture = ..., env_map: Texture = ..., env_map_intensity: typing.SupportsFloat | typing.SupportsIndex = ..., flat_shading: bool = ..., flow: typing.SupportsFloat | typing.SupportsIndex = ..., flow_foam: typing.SupportsFloat | typing.SupportsIndex = ..., flow_foam_albedo: typing.SupportsFloat | typing.SupportsIndex = ..., flow_period: typing.SupportsFloat | typing.SupportsIndex = ..., flow_tile: typing.SupportsFloat | typing.SupportsIndex = ..., flow_time: typing.SupportsFloat | typing.SupportsIndex = ..., fog: bool = ..., force_single_pass: bool = ..., hair: typing.SupportsFloat | typing.SupportsIndex = ..., map: Texture = ..., metalness: typing.SupportsFloat | typing.SupportsIndex = ..., metalness_map: Texture = ..., name: str = ..., normal_map: Texture = ..., normal_scale: Vector2 = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., ripples: typing.SupportsFloat | typing.SupportsIndex = ..., roughness: typing.SupportsFloat | typing.SupportsIndex = ..., roughness_map: Texture = ..., side: Side = ..., skin: typing.SupportsFloat | typing.SupportsIndex = ..., skin_scatter: typing.SupportsFloat | typing.SupportsIndex = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., terrain_band_normal_scale: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_band_rough_strength: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_band_strength: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_far_end: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_far_start: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_height_blend: typing.SupportsFloat | typing.SupportsIndex = ..., terrain_normal_map: Texture = ..., terrain_weight_map: Texture = ..., tone_mapped: bool = ..., translucency: typing.SupportsFloat | typing.SupportsIndex = ..., translucency_color: Color | int | str = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ..., wireframe: bool = ..., wireframe_linewidth: typing.SupportsFloat | typing.SupportsIndex = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -13463,8 +13616,10 @@ class PointsMaterial(Material):
     transparent: bool
     vertex_colors: bool
     visible: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., side: Side = ..., size: typing.SupportsFloat | typing.SupportsIndex = ..., size_attenuation: bool = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -14128,6 +14283,155 @@ class RigidBody:
 class RingGeometry(BufferGeometry):
     def __init__(self, inner_radius: typing.SupportsFloat | typing.SupportsIndex = 0.5, outer_radius: typing.SupportsFloat | typing.SupportsIndex = 1.0, theta_segments: typing.SupportsInt | typing.SupportsIndex = 16, phi_segments: typing.SupportsInt | typing.SupportsIndex = 2, theta_start: typing.SupportsFloat | typing.SupportsIndex = 0.0, theta_length: typing.SupportsFloat | typing.SupportsIndex = 6.2831854820251465) -> None:
         ...
+class River(Mesh):
+    """
+    Running water (objects/River.hpp): a brook, a rapid, a mill pond with its sluice, a fall. The shallow-water equations on a grid of cells over `bed`, solved on the GPU by both renderers (OpenGL through Vulkan compute) and on the CPU where there is no Vulkan. Give it a bed, let water in, settle() it, add it to the scene and call step(dt) every frame before rendering. Its material's flow mode draws ripples and foam that run with the water.
+    """
+    class Water:
+        @property
+        def depth(self) -> float:
+            """
+            m, 0 where it is dry.
+            """
+        @property
+        def foam(self) -> float:
+            """
+            0..1.
+            """
+        @property
+        def level(self) -> float:
+            """
+            Height of the surface; of the bed where it is dry; -1e9 past the edges of the site.
+            """
+        @property
+        def velocity(self) -> Vector3:
+            """
+            m/s.
+            """
+    @staticmethod
+    def stream_material(tint: Color = ..., clarity: typing.SupportsFloat | typing.SupportsIndex = 1.2000000476837158) -> MeshPhysicalMaterial:
+        """
+        Water that is clear to the bottom, `clarity` m of it before the bed is lost to `tint`.
+        """
+    def __init__(self, bed: typing.Any, x0: typing.SupportsFloat | typing.SupportsIndex, z0: typing.SupportsFloat | typing.SupportsIndex, width: typing.SupportsFloat | typing.SupportsIndex, length: typing.SupportsFloat | typing.SupportsIndex, cell_size: typing.SupportsFloat | typing.SupportsIndex = 0.15000000596046448, material: typing.Any = None, obstacles: collections.abc.Sequence[typing.Any] = [], ground: typing.Any = None, level: typing.Any = None, reach: typing.Any = None, freeboard: typing.SupportsFloat | typing.SupportsIndex = 0.5, roughness: typing.Any = None, inflows: collections.abc.Sequence[tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]] = [], outflows: collections.abc.Sequence[tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex] | tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]] = [], gates: collections.abc.Sequence[tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex] | tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]] = []) -> None:
+        """
+        The site is the rectangle from (x0, z0), width along x and length along z (m). `bed` is the height of what the water runs over, `ground` of the ground as drawn where the bed is higher, `level` where the water starts (None: dry), `reach` where it may go (None: wherever it could run to, `freeboard` m deep on the way), `roughness` Manning's n (None: 0.045). Each is a number, an array of shape (rows along z, columns along x) spread over the site, or a function of numpy arrays x, z. `obstacles` stand in the water and raise the bed. inflows are (x0, z0, x1, z1, m^3/s), outflows (x0, z0, x1, z1[, level]), gates (x0, z0, x1, z1[, opening in m]).
+        """
+    def at(self, x: typing.SupportsFloat | typing.SupportsIndex, z: typing.SupportsFloat | typing.SupportsIndex) -> River.Water:
+        """
+        The water at a point, as last known (drawn from the GPU, two or three frames late).
+        """
+    def gate(self, index: typing.SupportsInt | typing.SupportsIndex) -> float:
+        ...
+    def gate_flow(self, index: typing.SupportsInt | typing.SupportsIndex) -> float:
+        """
+        m^3/s under a gate.
+        """
+    def inflow(self, index: typing.SupportsInt | typing.SupportsIndex) -> float:
+        ...
+    def landings(self) -> numpy.typing.NDArray[numpy.float32]:
+        """
+        Where water falls to, what throws up spray: rows of position x y z, velocity x y z (m/s), flow (m^2/s, over a metre of its width).
+        """
+    def reset(self) -> None:
+        """
+        The water as it was at the start.
+        """
+    def sample(self, points: typing.Annotated[numpy.typing.ArrayLike, numpy.float32]) -> numpy.typing.NDArray[numpy.float32]:
+        """
+        at() for an array of points (x, z): rows of depth, level, velocity x y z, foam.
+        """
+    def set_gate(self, index: typing.SupportsInt | typing.SupportsIndex, opening: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        """
+        m.
+        """
+    def set_inflow(self, index: typing.SupportsInt | typing.SupportsIndex, rate: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        """
+        m^3/s.
+        """
+    def settle(self, seconds: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        """
+        Asks for `seconds` more, in one go, before the river is next drawn.
+        """
+    def solve(self) -> None:
+        """
+        Runs what was asked for now, on the CPU. Once it has been drawn from the GPU the water is the GPU's, and this does nothing.
+        """
+    def step(self, dt: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        """
+        Asks for dt seconds more (0.1 at most), run when the river is next drawn.
+        """
+    @property
+    def cell_count(self) -> int:
+        """
+        Cells the water can reach.
+        """
+    @property
+    def foam_amount(self) -> float:
+        """
+        How readily the water turns white.
+        """
+    @foam_amount.setter
+    def foam_amount(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def foam_life(self) -> float:
+        """
+        s.
+        """
+    @foam_life.setter
+    def foam_life(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def gravity(self) -> float:
+        ...
+    @gravity.setter
+    def gravity(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def volume(self) -> float:
+        """
+        m^3 in the river.
+        """
+class RoadSign:
+    """
+    A sign that Corridors put up.
+    """
+    def __repr__(self) -> str:
+        ...
+    @property
+    def facing(self) -> Vector3:
+        """
+        The way the face looks, level.
+        """
+    @property
+    def height(self) -> float:
+        """
+        Metres.
+        """
+    @property
+    def position(self) -> Vector3:
+        """
+        The middle of its face.
+        """
+    @property
+    def road(self) -> int:
+        """
+        The road whose traffic it is for.
+        """
+    @property
+    def sign(self) -> Sign:
+        ...
+    @property
+    def speed(self) -> int:
+        """
+        km/h, of a speed limit.
+        """
+    @property
+    def width(self) -> float:
+        """
+        Metres.
+        """
 class Robot(Object3D):
     def __init__(self) -> None:
         ...
@@ -14852,8 +15156,10 @@ class ShadowMaterial(Material):
     transparent: bool
     vertex_colors: bool
     visible: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., fog: bool = ..., force_single_pass: bool = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., side: Side = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -14937,6 +15243,75 @@ class Side:
     Double: typing.ClassVar[Side]  # value = <Side.Double: 2>
     Front: typing.ClassVar[Side]  # value = <Side.Front: 0>
     __members__: typing.ClassVar[dict[str, Side]]  # value = {'Front': <Side.Front: 0>, 'Back': <Side.Back: 1>, 'Double': <Side.Double: 2>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
+class Sign:
+    """
+    The signs along the roads of Corridors, as Norway has them.
+    
+    Members:
+    
+      BendRight : A sharp bend.
+    
+      BendLeft
+    
+      BendsRight : Several, the first of them to the right.
+    
+      BendsLeft
+    
+      GiveWay
+    
+      Stop
+    
+      Priority : Those on side roads give way.
+    
+      SpeedLimit
+    
+      Roundabout
+    
+      Crossing : Pedestrians.
+    
+      ArrowRight : Round a bend to the right.
+    
+      ArrowLeft
+    """
+    ArrowLeft: typing.ClassVar[Sign]  # value = <Sign.ArrowLeft: 11>
+    ArrowRight: typing.ClassVar[Sign]  # value = <Sign.ArrowRight: 10>
+    BendLeft: typing.ClassVar[Sign]  # value = <Sign.BendLeft: 1>
+    BendRight: typing.ClassVar[Sign]  # value = <Sign.BendRight: 0>
+    BendsLeft: typing.ClassVar[Sign]  # value = <Sign.BendsLeft: 3>
+    BendsRight: typing.ClassVar[Sign]  # value = <Sign.BendsRight: 2>
+    Crossing: typing.ClassVar[Sign]  # value = <Sign.Crossing: 9>
+    GiveWay: typing.ClassVar[Sign]  # value = <Sign.GiveWay: 4>
+    Priority: typing.ClassVar[Sign]  # value = <Sign.Priority: 6>
+    Roundabout: typing.ClassVar[Sign]  # value = <Sign.Roundabout: 8>
+    SpeedLimit: typing.ClassVar[Sign]  # value = <Sign.SpeedLimit: 7>
+    Stop: typing.ClassVar[Sign]  # value = <Sign.Stop: 5>
+    __members__: typing.ClassVar[dict[str, Sign]]  # value = {'BendRight': <Sign.BendRight: 0>, 'BendLeft': <Sign.BendLeft: 1>, 'BendsRight': <Sign.BendsRight: 2>, 'BendsLeft': <Sign.BendsLeft: 3>, 'GiveWay': <Sign.GiveWay: 4>, 'Stop': <Sign.Stop: 5>, 'Priority': <Sign.Priority: 6>, 'SpeedLimit': <Sign.SpeedLimit: 7>, 'Roundabout': <Sign.Roundabout: 8>, 'Crossing': <Sign.Crossing: 9>, 'ArrowRight': <Sign.ArrowRight: 10>, 'ArrowLeft': <Sign.ArrowLeft: 11>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -16119,8 +16494,10 @@ class SpriteMaterial(Material):
     transparent: bool
     vertex_colors: bool
     visible: bool
-    def __init__(self) -> None:
-        ...
+    def __init__(self, *, alpha_hash: bool = ..., alpha_map: Texture = ..., alpha_test: typing.SupportsFloat | typing.SupportsIndex = ..., blending: Blending = ..., color: Color | int | str = ..., color_write: bool = ..., depth_test: bool = ..., depth_write: bool = ..., fog: bool = ..., force_single_pass: bool = ..., map: Texture = ..., name: str = ..., opacity: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset: bool = ..., polygon_offset_factor: typing.SupportsFloat | typing.SupportsIndex = ..., polygon_offset_units: typing.SupportsFloat | typing.SupportsIndex = ..., premultiplied_alpha: bool = ..., rotation: typing.SupportsFloat | typing.SupportsIndex = ..., side: Side = ..., size: typing.SupportsFloat | typing.SupportsIndex = ..., size_attenuation: bool = ..., stencil_fail: StencilOp = ..., stencil_func: StencilFunc = ..., stencil_func_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_ref: typing.SupportsInt | typing.SupportsIndex = ..., stencil_write: bool = ..., stencil_write_mask: typing.SupportsInt | typing.SupportsIndex = ..., stencil_z_fail: StencilOp = ..., stencil_z_pass: StencilOp = ..., tone_mapped: bool = ..., transparent: bool = ..., vertex_colors: bool = ..., visible: bool = ...) -> None:
+        """
+        The keyword arguments set the properties of the same name: MeshStandardMaterial(color=0xff8800, roughness=0.4). Those not given keep their defaults; a name that is no property raises TypeError.
+        """
     def __repr__(self) -> str:
         ...
     def dispose(self) -> None:
@@ -18148,7 +18525,7 @@ class VoxelGrid:
 class VulkanRenderer:
     shadow_map_enabled: bool
     tone_mapping: ToneMapping
-    def __init__(self, canvas: Canvas, flush_frames: typing.SupportsInt | typing.SupportsIndex = 3) -> None:
+    def __init__(self, canvas: Canvas) -> None:
         """
         Deferred (RasterFirst) Vulkan renderer. Pass a headless Canvas created with vsync=False.
         """
@@ -18165,6 +18542,10 @@ class VulkanRenderer:
     def admitted(self, mesh: Object3D) -> bool:
         """
         Whether the mesh's admission has landed: it has renderer entries (its BLAS, its textures uploaded, its rows written), so showing it is a flip of its visibility and nothing more. A mesh added hidden with resident = True is admitted over the frames after it was added; until this says True, showing it pays that admission on the frame of the show. A streamed world shows a prefetched cell once its meshes are admitted. False for a mesh the renderer holds no entries for (not rendered yet, removed, or hidden before its first render without resident). As of the last render().
+        """
+    def camera_cut(self) -> None:
+        """
+        The camera jumps with the next render() (a film cut, another seat): drop what is remembered of the last picture, on every view. Unlike reset_temporal_history() it does not wait for the device, and the light probes stay.
         """
     def deferred_volumetrics(self) -> tuple[float, float]:
         """
@@ -18260,7 +18641,7 @@ class VulkanRenderer:
         """
     def path_trace_begin(self, samples_per_frame: typing.SupportsInt | typing.SupportsIndex = 8, max_bounces: typing.SupportsInt | typing.SupportsIndex = 6, firefly_clamp: typing.SupportsFloat | typing.SupportsIndex = 0.0, width: typing.SupportsInt | typing.SupportsIndex = 0, height: typing.SupportsInt | typing.SupportsIndex = 0, dome_port: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         """
-        Start (or restart) a progressive path trace of the primary view over the scene the frame renders: every frame drawn while the session is active adds samples_per_frame camera paths per pixel (this render() draws flush_frames frames per call, 3 by default), read back with path_trace_read(). width, height: the picture's own extent (0 = the canvas's, whatever the render scale), which may be larger than the window or the screen; a picture of another shape keeps the camera's vertical field. A frame traces a band of rows no larger than the frame, so path_trace_samples counts whole passes and path_trace_progress the rows of the pass in progress too. dome_port: a dome port's radius about the lens (m, 0 = none): every camera ray starts where it leaves the dome, so a camera at the waterline traces the over-under picture. The frame on screen is untouched. Converges over a still scene only (pin the sim time); stepping the scene between frames averages over what it does (motion blur). A renderer's first session compiles the trace's pipeline: about 10 s where the driver has not cached it, a fraction of a second afterwards. Raises RuntimeError without ray_tracing.
+        Start (or restart) a progressive path trace of the primary view over the scene the frame renders: every frame drawn while the session is active adds samples_per_frame camera paths per pixel, read back with path_trace_read(). width, height: the picture's own extent (0 = the canvas's, whatever the render scale), which may be larger than the window or the screen; a picture of another shape keeps the camera's vertical field. A frame traces a band of rows no larger than the frame, so path_trace_samples counts whole passes and path_trace_progress the rows of the pass in progress too. dome_port: a dome port's radius about the lens (m, 0 = none): every camera ray starts where it leaves the dome, so a camera at the waterline traces the over-under picture. The frame on screen is untouched. Converges over a still scene only (pin the sim time); stepping the scene between frames averages over what it does (motion blur). A renderer's first session compiles the trace's pipeline: about 10 s where the driver has not cached it, a fraction of a second afterwards. Raises RuntimeError without ray_tracing.
         """
     def path_trace_read(self) -> numpy.typing.NDArray[numpy.float32]:
         """
@@ -18331,7 +18712,7 @@ class VulkanRenderer:
         """
     def read_motion(self, scene: Object3D, camera: Camera) -> numpy.typing.NDArray[numpy.float32]:
         """
-        Screen-space motion vectors as (H, W, 2) float32, in pixels (previous - current surface position; +x rightward, y down-positive). RENDERS the scene first (flush_frames frames) and returns the motion of that render, so anything that moved before the call and not during it reads 0. To measure the frame a step loop just rendered, call last_motion() after its render().
+        Screen-space motion vectors as (H, W, 2) float32, in pixels (previous - current surface position; +x rightward, y down-positive). RENDERS the scene first, one frame, and returns the motion of that frame: what moved since the frame before it. To measure the frame a step loop just rendered, call last_motion() after its render(); a read_motion() there draws the unmoved scene again and reads 0.
         """
     def read_normals(self, scene: Object3D, camera: Camera) -> numpy.typing.NDArray[numpy.uint8]:
         ...
@@ -18362,7 +18743,9 @@ class VulkanRenderer:
         Destroy the view and free everything it owns. False for an unknown handle. Handles are never reused, so a stale one is inert rather than dangerous.
         """
     def render(self, scene: Object3D, camera: Camera) -> None:
-        ...
+        """
+        Draw one frame. Inside canvas.animate it is the frame the loop shows; outside one, the call draws a whole frame of its own. A still whose temporal passes (TAA and upscaling, denoiser, probe GI) should settle takes several calls: threepp.capture.render(..., frames=N) is that loop.
+        """
     def render_aov(self, scene: Object3D, camera: Camera, aov: str) -> numpy.typing.NDArray[numpy.uint8]:
         """
         Render and return a G-buffer AOV as (H, W, 3) uint8: 'rgb' | 'normals' | 'segmentation' | 'albedo' | 'motion'.
@@ -18457,10 +18840,6 @@ class VulkanRenderer:
         Prophesee Gen3/4 territory — and a coarser detector is also less
         readback and less compute.
         """
-    def set_flush_frames(self, n: typing.SupportsInt | typing.SupportsIndex) -> None:
-        """
-        Frames driven per render() to flush the MAILBOX swapchain (default 3; raise to 4+ for fast-moving dynamic scenes).
-        """
     def set_fog_water_surface_y(self, y: typing.SupportsFloat | typing.SupportsIndex) -> None:
         """
         World-Y of the water surface: murk applies below it, the air medium above it. 1e30 (default) = no waterline.
@@ -18483,7 +18862,7 @@ class VulkanRenderer:
         """
     def set_rolling_shutter(self, enabled: bool = True, readout: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
         """
-        Rolling shutter: row y is read (y/(H-1) - 0.5) * readout frame intervals from the rendered instant, so moving things lean and propellers bend. readout is the row scan time as a fraction of the frame interval (0 = global shutter). Gathered from one frame along its motion vectors: an approximation that tears briefly at occlusion edges, and the sky (no motion vectors) does not shear. The AOV readback applies the same displacement, so labels stay on their pixels. Not applied to a 'fisheye' lens. Headless, step the scene once per render() with set_flush_frames(1): the repeated frames of an unchanged scene carry no motion. Default off.
+        Rolling shutter: row y is read (y/(H-1) - 0.5) * readout frame intervals from the rendered instant, so moving things lean and propellers bend. readout is the row scan time as a fraction of the frame interval (0 = global shutter). Gathered from one frame along its motion vectors: an approximation that tears briefly at occlusion edges, and the sky (no motion vectors) does not shear. The AOV readback applies the same displacement, so labels stay on their pixels. Not applied to a 'fisheye' lens. Headless, step the scene once per render(): a second frame of an unchanged scene carries no motion. Default off.
         """
     def set_scissor(self, x: typing.SupportsInt | typing.SupportsIndex, y: typing.SupportsInt | typing.SupportsIndex, width: typing.SupportsInt | typing.SupportsIndex, height: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
@@ -19196,7 +19575,7 @@ class VulkanRenderer:
     @property
     def tlas_stats(self) -> dict:
         """
-        Scene build counters since the renderer was made: TLAS full builds and refits, the instance count of the latest one; drift_rebuilds (of the full builds, the ones made because instances had moved so far that the refitted tree cost the rays more than a new one); structural_rebuilds (the entry list re-derived behind a device drain: a skinned, displaced, morphed or tet mesh or a ParticleField added or removed, a mesh changing class), slot_edits (meshes added or removed, a GrassMesh among them, an InstancedMesh count changed, a first show, a geometry, material or texture swap: written into the entry slots in place, no drain) and history_resets (temporal histories wiped: a new environment, a resize, reset_temporal_history; never an object added or removed), records_pruned and textures_pruned (geometries and textures that died, freed by a slot edit without a rebuild), texture_slots_in_use (of 2048), texture_slot_fallbacks (textures that found no slot and drew without their map), sprite_textures and screen_sprite_atlases (images held now for world-space Sprite, ParticleSprites and ParticleField billboard textures, and for screen-space Sprites; each goes when its texture is disposed of), admissions_deferred (meshes that arrived hidden and were admitted over the following frames), admissions_landed (of those, landed while still hidden), swap_edits (a geometry, material or texture swapped on a mesh, taken by a slot edit), slot_pool_growths (slot edits that outgrew the slot pool and grew it in place, no device wait), slot_capacity (the entries the pool holds now, see reserve_entry_slots), flat_checks (frames with nothing added, removed or swapped settled with no walk of the scene graph), versioned_deltas (slot deltas that visited only the subtrees whose structure moved), slot_deltas (slot edits taken edit-proportionally: only the nodes and spans that changed found and placed) and moving_entries (the entries the last frame treated as moving: moved, shown or hidden in the last 30 frames, their shadow, GI and reflection histories kept short; an instance-matrix edit counts only the instances whose matrix changed).
+        Scene build counters since the renderer was made: TLAS full builds and refits, the instance count of the latest one; drift_rebuilds (of the full builds, the ones made because instances had moved so far that the refitted tree cost the rays more than a new one); structural_rebuilds (the entry list re-derived behind a device drain: a skinned, displaced, morphed or tet mesh or a ParticleField added or removed, a mesh changing class), slot_edits (meshes added or removed, a GrassMesh among them, an InstancedMesh count changed, a first show, a geometry, material or texture swap: written into the entry slots in place, no drain) and history_resets (temporal histories wiped: a new environment, a resize, reset_temporal_history; never an object added or removed), environments_filtered (HDR environment textures filtered for the reflections; the previous one is kept, so going back to it does not count unless it was edited meanwhile), records_pruned and textures_pruned (geometries and textures that died, freed by a slot edit without a rebuild), texture_slots_in_use (of 2048), texture_slot_fallbacks (textures that found no slot and drew without their map), sprite_textures and screen_sprite_atlases (images held now for world-space Sprite, ParticleSprites and ParticleField billboard textures, and for screen-space Sprites; each goes when its texture is disposed of), admissions_deferred (meshes that arrived hidden and were admitted over the following frames), admissions_landed (of those, landed while still hidden), swap_edits (a geometry, material or texture swapped on a mesh, taken by a slot edit), slot_pool_growths (slot edits that outgrew the slot pool and grew it in place, no device wait), slot_capacity (the entries the pool holds now, see reserve_entry_slots), flat_checks (frames with nothing added, removed or swapped settled with no walk of the scene graph), versioned_deltas (slot deltas that visited only the subtrees whose structure moved), slot_deltas (slot edits taken edit-proportionally: only the nodes and spans that changed found and placed) and moving_entries (the entries the last frame treated as moving: moved, shown or hidden in the last 30 frames, their shadow, GI and reflection histories kept short; an instance-matrix edit counts only the instances whose matrix changed).
         """
     @property
     def tone_mapping_exposure(self) -> float:
@@ -19682,6 +20061,10 @@ class Windscreen(Mesh):
         """
         Dry glass, wipers parked.
         """
+    def film_depth(self, x: typing.SupportsFloat | typing.SupportsIndex, y: typing.SupportsFloat | typing.SupportsIndex) -> float:
+        """
+        The depth of the film of water at (x, y), metres.
+        """
     def outline(self, x: typing.SupportsFloat | typing.SupportsIndex, y: typing.SupportsFloat | typing.SupportsIndex) -> float:
         """
         Signed distance to the outline, metres (negative inside).
@@ -19692,6 +20075,10 @@ class Windscreen(Mesh):
         """
     def set_seed(self, seed: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
+    def splash(self, centre: Vector2, size: Vector2, velocity: Vector2, litres: typing.SupportsFloat | typing.SupportsIndex, seconds: typing.SupportsFloat | typing.SupportsIndex = 0.20000000298023224) -> None:
+        """
+        Water thrown at the glass: `litres` land within `seconds` over an ellipse of half axes `size` round `centre` and run on along the glass at about `velocity` (pane-local metres and m/s). It lies as a film the air drives and the wipers plough, and breaks up into drops.
+        """
     def step(self, dt: typing.SupportsFloat | typing.SupportsIndex, velocity: Vector3) -> None:
         """
         Advance the water and wipers by dt seconds; velocity = the glass's world velocity (the car's), m/s. Call after the car is moved for the frame. Several panes can be stepped at once, a thread to each.

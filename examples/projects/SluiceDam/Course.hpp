@@ -29,7 +29,7 @@ namespace sluice {
     constexpr float gateHalf = 0.42f;    // half the sluice's opening
     constexpr float gatePlane = -0.35f;  // the gate's plane from the crib's middle (z)
     constexpr float gateMax = 1.1f;      // the gate's travel
-    constexpr float gateStart = 0.06f;   // its opening at the start: the pond a few cm under its crest
+    constexpr float gateStart = 0.05f;   // its opening at the start: the pond a few cm under its crest
     constexpr float gateLeak = 0.008f;   // shut, old planks still let this much through
     constexpr float winch = 0.22f;       // m/s: how fast the windlass moves the gate
 
@@ -164,14 +164,9 @@ namespace sluice {
             return false;
         }
 
-        // the brook's head, where the inflow comes in (cells of the brook within this z range)
-        [[nodiscard]] static bool spring(float x, float z) {
-            return z > tileZ0 && z < tileZ0 + 0.6f && std::abs(x - brookX(z)) < brookHalf;
-        }
-
-        // the lake's outlet: cells held at its level (a hidden drain on its west shore)
-        [[nodiscard]] static bool drain(float x, float z) {
-            return std::hypot(x - (lakeX - 5.0f), z - (lakeZ + 0.6f)) < 1.0f && lakeSd(x, z) < -0.3f;
+        // the brook's middle (x of z)
+        [[nodiscard]] static float brookX(float z) {
+            return 1.5f + (pondX + 0.6f - 1.5f) * smoothstep(tileZ0, brookZ1, z);
         }
 
         [[nodiscard]] const std::vector<Rock>& rocks() const { return rocks_; }
@@ -219,10 +214,6 @@ namespace sluice {
             const float up = 1 - std::pow(1 - std::min(s / 0.8f, 1.f), 2.f);
             const float bank = s < 0.8f ? waterline + (rim - waterline) * up : rim - (rim - h) * smoothstep(0.8f, 3.5f, s);
             return std::max(bank, std::min(h, waterline + 0.9f * s));
-        }
-
-        static float brookX(float z) {
-            return 1.5f + (pondX + 0.6f - 1.5f) * smoothstep(tileZ0, brookZ1, z);
         }
 
         // the brook: a small channel under the ground, its bed never rising downstream, into the pond's head

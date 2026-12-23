@@ -3111,6 +3111,18 @@ namespace threepp {
         impl.resetSwayHistory();
     }
 
+    void VulkanRenderer::cameraCut() {
+        auto& impl = *core();
+        impl.forEachLiveView([&] { impl.cutViewHistory(impl.view()); });
+#if defined(THREEPP_WITH_FSR)
+        impl.fsrResetNext_ = true;
+#endif
+#if defined(THREEPP_WITH_DLSS)
+        impl.dlssResetNext_ = true;
+        for (auto& v : impl.views_) v->dlss.resetNext = true;// a fisheye's side views have their own
+#endif
+    }
+
     double VulkanRenderer::simTime() const {
         return core()->simTimeSec_;
     }

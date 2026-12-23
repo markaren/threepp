@@ -243,7 +243,7 @@ Object3D* EditorApp::inspectedObject() {
         // and an import when it is done, both before ImGui has seen the click that
         // ends the edit, so the edit is ended first, on the object it began on.
         const auto* active = ImGui::GetCurrentContext()->ActiveIdWindow;
-        const auto* inspector = ImGui::GetCurrentWindow();
+        const auto* inspector = ImGui::GetCurrentContext()->CurrentWindow;
         if (active && active->RootWindowPopupTree == inspector->RootWindowPopupTree) {
             for (const Object3D* up = shown; up; up = up->parent) {
                 if (up == &document_.scene()) return shown;

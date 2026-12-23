@@ -36,6 +36,13 @@ namespace threepp::vulkan::impl {
         // change every frame of a transition on scattered instances, and a
         // 4-byte word beats re-flushing 624-byte descs range by range.
         std::vector<uint32_t> entryLodFade_;
+        // The fade pair (InstancedMesh::instanceFade) each entry's word was
+        // packed from, bit for bit: an edit is known by its first and last row
+        // only, and the rows between them that did not change are told by this
+        // compare, eight bytes a row, instead of being packed again.
+        // kFadePairNone: not packed yet.
+        static constexpr uint64_t kFadePairNone = ~uint64_t(0);
+        std::vector<uint64_t> entryFadePair_;
         // Bumped whenever an entry's lodFadeCasts flips, so the cached static
         // shadow cascades (shadowStaticHash) redraw with the other level.
         uint32_t lodFadeCastEpoch_ = 0;

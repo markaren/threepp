@@ -129,7 +129,7 @@ namespace {
             if (dynamic_cast<GrassMesh*>(m)) k |= kNodeGrass;
             if (dynamic_cast<ParticleField*>(m)) k |= kNodeField;
             if (dynamic_cast<Windscreen*>(m)) k |= kNodeWindscreen;
-            if (dynamic_cast<SoftMesh*>(m)) k |= kNodeSoft;
+            if (dynamic_cast<SoftMesh*>(m) || dynamic_cast<River*>(m)) k |= kNodeSoft;
         }
         if (dynamic_cast<Camera*>(&o)) k |= kNodeCamera;
         if (dynamic_cast<Light*>(&o)) k |= kNodeLight;
@@ -450,7 +450,7 @@ bool VulkanRenderer::Impl::hadEntriesBefore(SceneWalkOut& w, const Mesh& mesh) {
                 w.shownBeforeBuilt = true;
                 for (const auto& s : entrySpans_) {
                     const MeshEntry& e0 = lastVisibleEntries_[s.first];
-                    if (e0.isOverlay || e0.isParticleField) continue;
+                    if ((e0.isOverlay && !e0.isWindscreen) || e0.isParticleField) continue;
                     w.shownBefore.emplace(s.mesh, s.meshId);
                 }
             }
@@ -638,9 +638,14 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
             ParticleField* particleField = (kind & kNodeField) ? dynamic_cast<ParticleField*>(m) : nullptr;
             const bool isParticleField = (particleField != nullptr);
             // Their passes read no MeshEntry::hidden: hidden, they have no
-            // entries, as before.
-            if (isOverlay || isParticleField) w.snap[snIdx].flags |= kSnapNoDelta;
-            if (hidden && (isOverlay || isParticleField)) return;
+            // entries, and to hide or show them re-expands the scene. A
+            // windscreen's does (prepareWindscreens): it is hidden, shown and
+            // removed in place, as a mesh is, so a car's glass comes and goes
+            // with the view without a new list.
+            const bool isWindscreen = (kind & kNodeWindscreen) != 0u;
+            const bool reExpands    = (isOverlay && !isWindscreen) || isParticleField;
+            if (reExpands) w.snap[snIdx].flags |= kSnapNoDelta;
+            if (hidden && reExpands) return;
             const bool isMorphed   = isMorphedMesh(*m);
             // Tet-skinned PhysX soft body — detected via the material flag set by
             // SoftBody::enableGpuSkinning() (which also carries the per-frame tet
@@ -712,6 +717,7 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
             proto.mesh            = m;
             proto.isOverlay       = isOverlay;
             proto.isParticle      = isParticle;
+            proto.isWindscreen    = isWindscreen;
             proto.isSkinned       = isSkinned;
             proto.isDisplaced     = isDisplaced;
             proto.isGrass         = isGrass;
@@ -751,8 +757,9 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                 w.fields.emplace_back(particleField, sp.first);
             }
             // A visibility flip of this mesh is applied in place by the
-            // replay walk (setSpanHidden); overlays and fields re-expand.
-            if (!isOverlay && !isParticleField) {
+            // replay walk (setSpanHidden); the other overlays and fields
+            // re-expand.
+            if (!reExpands) {
                 w.snap[snIdx].spanIndex = static_cast<int32_t>(w.spans.size());
             }
             w.spans.push_back(sp);
@@ -2493,6 +2500,7 @@ void VulkanRenderer::Impl::diffLeanEntries(SceneBuildFrame& sb) {
             // Filled by both the LEAN in-place diff and the generic compare so
             // a single material toggle costs O(changed) instead of O(scene).
             entryMatDirty.assign(entries.size(), false);
+            sb.matDirtyRuns.clear();
 
             // LEAN IN-PLACE DIFF: prevSceneFingerprint IS this frame's
             // fingerprint state — diff against the live objects and update it
@@ -2592,6 +2600,7 @@ void VulkanRenderer::Impl::diffLeanEntries(SceneBuildFrame& sb) {
                         materialValuesSame = false;
                         for (uint32_t j = 0; j < sp.count; ++j)
                             entryMatDirty[sp.first + j] = true;
+                        sb.matDirtyRuns.emplace_back(sp.first, sp.count);
                     }
                     // An instance-matrix edit alone marked its own entries
                     // (refreshSpanMatrices, EntrySpan::instancesMoved).
@@ -3048,6 +3057,14 @@ void VulkanRenderer::Impl::compareFingerprints(SceneBuildFrame& sb) {
                     // a different instance count than the last build (spec
                     // violation → corrupt TLAS → traversal hang). Rebuild.
                     a.overlay != b.overlay || a.tex != b.tex || a.classBits != b.classBits) {
+                    THREEPP_LOGF(vulkan::kLogScene, Debug, "full rebuild: %s '%s'",
+                                 a.mesh != b.mesh || a.meshId != b.meshId   ? "another mesh"
+                                 : a.geom != b.geom || a.geomId != b.geomId ? "another geometry on"
+                                 : a.mat != b.mat || a.matId != b.matId     ? "another material on"
+                                 : a.tex != b.tex                           ? "another texture on"
+                                 : a.overlay != b.overlay                   ? "overlay toggled on"
+                                                                            : "another class of",
+                                 lastVisibleEntries_[i].mesh ? lastVisibleEntries_[i].mesh->name.c_str() : "");
                     structuralSame = false;
                     break;
                 }
@@ -3066,7 +3083,15 @@ void VulkanRenderer::Impl::compareFingerprints(SceneBuildFrame& sb) {
                 const bool geomChanged  = (a.geomVersion != b.geomVersion);
                 const bool morphChanged = entryMorphDirty[i];
                 if (xfmChanged) matricesSame = false;
-                if (matChanged) { materialValuesSame = false; entryMatDirty[i] = true; }
+                if (matChanged) {
+                    materialValuesSame = false;
+                    entryMatDirty[i] = true;
+                    const auto at = static_cast<uint32_t>(i);
+                    if (!sb.matDirtyRuns.empty() && sb.matDirtyRuns.back().first + sb.matDirtyRuns.back().second == at)
+                        ++sb.matDirtyRuns.back().second;
+                    else
+                        sb.matDirtyRuns.emplace_back(at, 1u);
+                }
                 // A material edit that moved its displacementMap (map, scale,
                 // bias, transform; Material::needsUpdate) re-displaces the
                 // geometry: the refresh below then rebuilds its record whole.
@@ -3144,6 +3169,7 @@ void VulkanRenderer::Impl::pollInstanceColors(SceneBuildFrame& sb) {
                 materialValuesSame = false;
                 const size_t lastW = (size_t(sp.first) + sp.count - 1) >> 5;
                 if (lastW >= meshMovedBits_.size()) meshMovedBits_.resize(lastW + 1, 0u);
+                sb.matDirtyRuns.emplace_back(sp.first, sp.count);
                 for (uint32_t i = sp.first; i < sp.first + sp.count; ++i) {
                     entryMatDirty[i] = true;
                     meshMovedBits_[i >> 5] |= (1u << (i & 31u));
@@ -3479,6 +3505,8 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                     // edited: the rebuild makes it again (its prune).
                     if (entries[i].isSkinned || entries[i].isMorphed) {
                         topologyChanged = true;
+                        THREEPP_LOGF(vulkan::kLogScene, Debug, "full rebuild: the vertices of '%s' changed in number or kind",
+                                     entries[i].mesh ? entries[i].mesh->name.c_str() : "");
                         break;
                     }
                     if (entries[i].isDisplaced) continue;
@@ -3517,6 +3545,8 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                         curVtx != rec.vertexCount || curIdx != rec.indexCount ||
                         !refreshFitsPacking(rec, *entries[i].mesh->geometry()) || narrowNormalEdited) {
                         topologyChanged = true;
+                        THREEPP_LOGF(vulkan::kLogScene, Debug, "full rebuild: the vertices of '%s' changed in number or kind",
+                                     entries[i].mesh ? entries[i].mesh->name.c_str() : "");
                         break;
                     }
 
@@ -3830,13 +3860,9 @@ void VulkanRenderer::Impl::patchMaterialDescs(SceneBuildFrame& sb) {
                 // in the entry list, and each miss of the one-entry memo
                 // rebuilt the same desc (~25 casts and the texture walk).
                 std::optional<std::unordered_map<const Material*, MaterialDesc>> builtDescs;
-                for (size_t i = 0; i < entries.size(); ++i) {
-                    // Asked first: one material edited every frame (running
-                    // water's clock) had this walk read all 358k entries of a
-                    // planted scene to find the two that draw it, 2.7 ms.
-                    if (patchMatDescs && !entryMatDirty[i]) continue;// unchanged → keep its record
+                const auto patchEntry = [&](size_t i) {
                     const MeshEntry& en = entries[i];
-                    if (en.isOverlay) continue;// raster-overlay only — no MaterialDesc
+                    if (en.isOverlay) return;// raster-overlay only — no MaterialDesc
                     Mesh* m = en.mesh;
                     const Material* mat = m->material().get();
                     if (patchMatDescs && mat != memoMat && builtDescs) {
@@ -3879,6 +3905,7 @@ void VulkanRenderer::Impl::patchMaterialDescs(SceneBuildFrame& sb) {
                     // GeometryDesc when it lands on another record or its
                     // instance color changed.
                     setEntryMat(i, matTableSlot(mat, memoMd, *m));
+                    if (patchMatDescs) lastVisibleCullMode_[i] = cullModeOf(entryMat(i));
                     {
                         GeometryDesc& gd = geomDescsCached_[i];
                         float was[3];
@@ -3887,9 +3914,19 @@ void VulkanRenderer::Impl::patchMaterialDescs(SceneBuildFrame& sb) {
                         if (std::memcmp(was, gd.instanceColor, sizeof(was)) != 0)
                             markGeomDescsDirty(static_cast<uint32_t>(i));
                     }
+                };
+                if (patchMatDescs) {
+                    // Only the entries of the changed materials: one material
+                    // edited every frame (running water's clock) had this read
+                    // all 358k entries of a planted scene to find the two that
+                    // draw it, 2.7 ms.
+                    for (const auto& [first, count] : sb.matDirtyRuns)
+                        for (uint32_t j = 0; j < count; ++j) patchEntry(size_t(first) + j);
+                } else {
+                    for (size_t i = 0; i < entries.size(); ++i) patchEntry(i);
+                    markMatDescsWhole();
                 }
-                if (!patchMatDescs) markMatDescsWhole();
-                cacheCullFlags();
+                if (!patchMatDescs || lastVisibleCullMode_.size() != geomDescsCached_.size()) cacheCullFlags();
             }
         }
 
@@ -4460,6 +4497,7 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                         for (auto& slot : it->second->tetPos) destroyBuffer(ctx->allocator(), slot);
                         vulkan::destroyExternalBuffer(ctx->device(), it->second->tetPosExt);
                         if (it->second->soft) softMeshes_->destroy(*it->second->soft);
+                        if (it->second->river) rivers_->destroy(*it->second->river);
                         destroyBuffer(ctx->allocator(), it->second->blasScratch);
                         // destroyBlasRecord, not a hand-rolled subset — the
                         // manual copy here missed rec->color + rec->blasScratch.
@@ -5307,7 +5345,8 @@ VulkanRenderer::Impl::GeometryDesc VulkanRenderer::Impl::buildGeometryDesc(const
                 const auto mat = en.mesh->material();
                 useVtxColor = rec.color.handle != VK_NULL_HANDLE && mat && mat->vertexColors;
                 static bool warnedHook = false;
-                if (mat && mat->onBeforeCompile && !warnedHook) {
+                // terrain::addGrain() hooks for GLRenderer and gives this one its bands or detail maps.
+                if (mat && mat->onBeforeCompile && !warnedHook && !mat->customProgramCacheKey.starts_with("threepp.grain:")) {
                     warnedHook = true;
                     std::cerr << "VulkanRenderer: Material::onBeforeCompile is a GLRenderer feature; "
                                  "it is not run here, so a hooked material renders without its GLSL" << std::endl;
@@ -5738,15 +5777,18 @@ bool VulkanRenderer::Impl::classifyRayShadow(const float camPos[3]) {
     return changed;
 }
 
+VkCullModeFlags VulkanRenderer::Impl::cullModeOf(const MaterialDesc& md) {
+            switch (md.sideMode) {
+                case 0:  return VK_CULL_MODE_BACK_BIT;
+                case 1:  return VK_CULL_MODE_FRONT_BIT;
+                default: return VK_CULL_MODE_NONE;
+            }
+        }
+
 void VulkanRenderer::Impl::cacheCullFlags() {
             lastVisibleCullMode_.resize(geomDescsCached_.size());
-            for (size_t i = 0; i < geomDescsCached_.size(); ++i) {
-                switch (entryMat(i).sideMode) {
-                    case 0:  lastVisibleCullMode_[i] = VK_CULL_MODE_BACK_BIT;  break;
-                    case 1:  lastVisibleCullMode_[i] = VK_CULL_MODE_FRONT_BIT; break;
-                    default: lastVisibleCullMode_[i] = VK_CULL_MODE_NONE;      break;
-                }
-            }
+            for (size_t i = 0; i < geomDescsCached_.size(); ++i)
+                lastVisibleCullMode_[i] = cullModeOf(entryMat(i));
         }
 
 const VulkanRenderer::Impl::SceneCensus& VulkanRenderer::Impl::sceneCensus(Object3D& scene) {
@@ -6109,6 +6151,7 @@ VulkanRenderer::Impl::LodFadeChange VulkanRenderer::Impl::refreshLodFades(bool a
             // rather than compare against another entry's word.
             if (all || entryLodFade_.size() != entries.size()) {
                 entryLodFade_.assign(entries.size(), 0u);
+                entryFadePair_.assign(entries.size(), kFadePairNone);
                 all = true;
                 ++lodFadeVersion_;
                 markLodFadeWhole();
@@ -6150,8 +6193,15 @@ VulkanRenderer::Impl::LodFadeChange VulkanRenderer::Impl::refreshLodFades(bool a
                     const size_t i = size_t(sp.first) + j;
                     uint32_t w = meshWord;
                     if (fa) {
-                        const size_t o = size_t(entries[i].instanceIndex) * 2u;
+                        THREEPP_ASSERT(entries[i].instanceIndex == j);// a span's rows are its mesh's instances, in order
+                        const size_t o = size_t(j) * 2u;
+                        uint64_t pair = kFadePairNone;
+                        if (o + 2u <= fa->size()) std::memcpy(&pair, fa->data() + o, sizeof(pair));
+                        if (ranged && pair != kFadePairNone && pair == entryFadePair_[i]) continue;
+                        entryFadePair_[i] = pair;
                         w = o + 2u <= fa->size() ? packLodFade((*fa)[o], (*fa)[o + 1] != 0.f) : 0u;
+                    } else {
+                        entryFadePair_[i] = kFadePairNone;
                     }
                     const uint32_t was = entryLodFade_[i];
                     if (ranged) nonZero -= was != 0u ? 1u : 0u;

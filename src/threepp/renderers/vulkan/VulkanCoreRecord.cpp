@@ -443,8 +443,8 @@ void VulkanRenderer::Impl::recordSkinnedDeforms(VkCommandBuffer cb) {
 
 // ── Tet-skinning (PhysX soft bodies) — same structure as the skinned pass:
 // prevVertex snapshot → barrier → tet_skinning dispatch → barrier → BLAS refit.
-// Separate pipeline + pending list. A SoftMesh goes the same way, with its
-// solver (SoftMeshSolver) in the dispatch's place.
+// Separate pipeline + pending list. A SoftMesh and a River go the same way, with
+// their solvers (SoftMeshSolver, RiverSolver) in the dispatch's place.
 void VulkanRenderer::Impl::recordTetDeforms(VkCommandBuffer cb) {
             for (auto* st : pendingTetRebuilds_) {
                 if (st->blas->prevVertex.handle == VK_NULL_HANDLE) continue;
@@ -470,13 +470,16 @@ void VulkanRenderer::Impl::recordTetDeforms(VkCommandBuffer cb) {
             }
 
             std::vector<vulkan::SoftMeshState*> soft;
+            std::vector<vulkan::RiverState*> rivers;
             for (auto* st : pendingTetRebuilds_) {
                 if (st->soft) soft.push_back(st->soft.get());
+                if (st->river) rivers.push_back(st->river.get());
             }
             if (!soft.empty()) softMeshes_->record(cb, soft);
+            if (!rivers.empty()) rivers_->record(cb, rivers);
             tetSkinning_->bindPipeline(cb);
             for (auto* st : pendingTetRebuilds_) {
-                if (!st->soft) tetSkinning_->recordDispatch(cb, st->tetDescSet[st->tetPosSlot], st->vertexCount);
+                if (!st->soft && !st->river) tetSkinning_->recordDispatch(cb, st->tetDescSet[st->tetPosSlot], st->vertexCount);
             }
 
             {
@@ -1906,7 +1909,8 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     view().taa_->recordPostFinalize(c, f, imageIndex,
                                                     region().swapExt.width, region().swapExt.height,
                                                     sharpen, sharpenStrength_, denoised,
-                                                    {mblur, view().taaSkyReproj_.data(), view().taaDepthLin_.data()});
+                                                    {mblur, view().taaSkyReproj_.data(), view().taaDepthLin_.data(),
+                                                     view().lensRigFace ? ctx->swapchainExtent().height : 0u});
                 });
                 if (mblur > 0.f) {
                     fin.use(motion, rg::sampled(kShaderRO));
@@ -2223,7 +2227,8 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                                                static_cast<uint32_t>(region().dstX), static_cast<uint32_t>(region().dstY),
                                                ptExt.width, ptExt.height, ext.width, ext.height,
                                                view().taaDepthLin_.data(), mblur,
-                                               view().taaJitterTexels_[0], view().taaJitterTexels_[1]);
+                                               view().taaJitterTexels_[0], view().taaJitterTexels_[1],
+                                               view().lensRigFace ? ctx->swapchainExtent().height : 0u);
                     gpuTimings_->end(c, TP_TAA, f);
                 });
                 taa.use(motion, rg::sampled(kShaderRO))
@@ -2986,7 +2991,7 @@ bool VulkanRenderer::Impl::prepareWindscreens() {
             for (const auto& sp : entrySpans_) {
                 if (sp.count == 0u || sp.first >= lastVisibleEntries_.size()) continue;
                 const MeshEntry& en = lastVisibleEntries_[sp.first];
-                if (!en.isOverlay || !en.mesh || en.hidden) continue;
+                if (!en.isWindscreen || en.hidden) continue;
                 const auto* ws = dynamic_cast<const Windscreen*>(en.mesh);
                 if (!ws) continue;
                 if (windscreenPanes_.size() >= vulkan::WindscreenPass::kMaxPanes) break;
@@ -3037,7 +3042,10 @@ bool VulkanRenderer::Impl::prepareWindscreens() {
                     g.misc[1] = fl / (2.f * std::max(camAperture_, 0.1f)) * S / (S - fl);
                     g.misc[2] = S;
                 }
-                pane.drops = &ws->drops();
+                pane.drops       = &ws->drops();
+                pane.film        = &ws->film();
+                pane.filmColumns = static_cast<uint32_t>(ws->filmColumns());
+                pane.filmRows    = static_cast<uint32_t>(ws->filmRows());
                 windscreenPanes_.push_back(pane);
             }
             if (windscreenPanes_.empty()) return false;
@@ -3608,7 +3616,7 @@ void VulkanRenderer::Impl::recordHybridOverlay(VkCommandBuffer cb, uint32_t imag
                         // quads would render as zero-area triangles here.
                         if (en.isParticle) continue;
                         // Windscreens draw last, from the backdrop (below).
-                        if (dynamic_cast<const Windscreen*>(en.mesh)) continue;
+                        if (en.isWindscreen) continue;
                         const Material* m = en.mesh->material().get();
                         overlayItems.push_back({false, i, m && m->transparent,
                                                 en.mesh->layers.isEnabled(kSplatUnoccludedOverlayLayer),

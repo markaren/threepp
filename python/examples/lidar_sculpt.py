@@ -95,6 +95,7 @@ import time
 
 # Make the built `threepp` module (in the parent python/ dir) importable.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "warp"))   # warp_common
 
 import numpy as np
 
@@ -113,8 +114,8 @@ SEED = int(cli_arg("--seed", 7, float))
 # The selftest runs the SAME population as the demo and only shortens the search.
 # Dropping the population to 16 to save time was a false economy: it slows the
 # search per generation as well as per second, and 120 x 16 lands at 0.602 --
-# on the wrong side of a gate that 160 x 20 clears at 0.436. Budget at 160 x 20
-# is ~50 s per act, well inside the 4-minute cap.
+# on the wrong side of a gate that 160 x 20 clears at 0.436, and an act at
+# 160 x 20 is well inside the 4-minute cap.
 GENS = int(cli_arg("--gens", 160 if SELFTEST else 180, float))
 POP = int(cli_arg("--pop", 20, float))
 SIGMA0 = cli_arg("--sigma", 0.16, float)
@@ -126,8 +127,8 @@ FRAME_BUDGET = int(cli_arg("--frames", 0, float))
 WIN_W, WIN_H = parse_size(cli_arg("--size", "640x360" if (SELFTEST or SWEEP)
                                  else ("1920x1080" if CLIP else "1440x810"), str))
 HEADLESS = SELFTEST or SWEEP or TUNE or CLIP or bool(SHOT)
-# The optimised parameter vectors, cached so a clip re-render does not pay the
-# ~2 min of optimisation again. Keyed on n_param/seed/gens; a mismatch simply
+# The optimised parameter vectors, cached so a clip re-render does not pay for
+# the optimisation again. Keyed on n_param/seed/gens; a mismatch simply
 # re-optimises.
 SHAPES_CACHE = cli_arg("--shapes-cache", os.path.join(
     os.environ.get("TEMP", "."), "lidar_sculpt_shapes.npz"), str)
@@ -879,8 +880,8 @@ def main():
             # PREVIOUS cloud (the scan needs the TLAS before the cloud can
             # exist), so without this second present the window spends the
             # whole generation showing meshes with someone else's returns.
-            # Costs ~3 ms on a ~15 ms eval and keeps the window interactive
-            # through the ~300 ms a generation takes.
+            # Costs one more frame per eval and keeps the window interactive
+            # through a generation.
             paint_cloud(cloud_geom, cap, r.cloud, r.det_mask)
             if not pump():
                 r.done = True
@@ -1087,7 +1088,7 @@ def finale(shape, det, renderer, canvas, scene, camera, results, base_soft,
     camera.look_at(0, 0, 0)
     if controls is not None:
         controls.target = tp.Vector3(0, 0, 0)
-    for _ in range(3):
+    for _ in range(33):   # the temporal passes settle on the new view
         renderer.render(scene, camera)
 
     # Start the scanner on the CAMERA's side of the row (azimuth 0 is +z, which

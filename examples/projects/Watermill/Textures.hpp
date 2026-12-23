@@ -1,6 +1,6 @@
 // The watermill's surfaces, each a recipe painted per pixel (TextureLab.hpp): weathered boards, rough-cut stone,
-// water-worn sandstone, the forest floor's litter, furrowed bark, rusted iron, a leaf atlas, grimy glass and the
-// water's ripples. Every recipe tiles (its noise is periodic over the tile) unless it says otherwise.
+// water-worn sandstone, the forest floor's litter, furrowed bark, rusted iron, a leaf atlas and grimy glass. Every
+// recipe tiles (its noise is periodic over the tile) unless it says otherwise.
 
 #ifndef THREEPP_EXAMPLE_WATERMILL_TEXTURES_HPP
 #define THREEPP_EXAMPLE_WATERMILL_TEXTURES_HPP
@@ -452,66 +452,6 @@ namespace mill {
         return m.finish(1.f, true, false);
     }
 
-    // the ripple map: a tileable field of small ripples (RGB, a tangent-space normal over world XZ) and a foam pattern
-    // carried with them (A: a lace of veins over soft blobs; the simulation's foam decides how much of it is white)
-    inline std::shared_ptr<threepp::DataTexture> waterRipples(int size = 256) {
-        using namespace threepp;
-        struct Wave {
-            float m, n, a, phase;
-        };
-        std::mt19937 rng(7);
-        std::uniform_real_distribution<float> u(0, 1);
-        std::vector<Wave> ripples, lace;
-        while (ripples.size() < 48) {
-            const float m = std::round(u(rng) * 32 - 16), n = std::round(u(rng) * 32 - 16), k = std::hypot(m, n);
-            if (k < 3 || k > 16) continue;
-            ripples.push_back({m, n, std::pow(k, -1.4f), 6.283f * u(rng)});
-        }
-        while (lace.size() < 10) {
-            const float m = std::round(u(rng) * 14 - 7), n = std::round(u(rng) * 14 - 7), k = std::hypot(m, n);
-            if (k < 2 || k > 7) continue;
-            lace.push_back({m, n, 1, 6.283f * u(rng)});
-        }
-        std::vector<float> gx(size * size), gy(size * size), veins(size * size);
-        float maxSlope = 0, laceNorm = 0;
-        for (const auto& w : lace) laceNorm += w.a;
-        for (int y = 0; y < size; ++y) {
-            for (int x = 0; x < size; ++x) {
-                const float s = static_cast<float>(x) / static_cast<float>(size), t = static_cast<float>(y) / static_cast<float>(size);
-                float dx = 0, dy = 0, field = 0;
-                for (const auto& w : ripples) {
-                    const float arg = 6.283f * (w.m * s + w.n * t) + w.phase;
-                    dx -= w.a * 6.283f * w.m * std::sin(arg);
-                    dy -= w.a * 6.283f * w.n * std::sin(arg);
-                }
-                for (const auto& w : lace) field += w.a * std::cos(6.283f * (w.m * s + w.n * t) + w.phase);
-                const int c = y * size + x;
-                gx[c] = dx;
-                gy[c] = dy;
-                veins[c] = field / laceNorm;
-                maxSlope = std::max(maxSlope, std::hypot(dx, dy));
-            }
-        }
-        std::vector<unsigned char> pixels(size * size * 4);
-        const float scale = 0.55f / maxSlope;
-        for (int c = 0; c < size * size; ++c) {
-            const float nx = -gx[c] * scale, ny = -gy[c] * scale;
-            const float nz = std::sqrt(std::max(0.05f, 1 - nx * nx - ny * ny));
-            const float foam = std::clamp(0.8f * std::exp(-std::abs(veins[c]) / 0.09f) + 0.25f * (0.5f + 0.5f * std::sin(9.f * veins[c])), 0.f, 1.f);
-            pixels[4 * c] = static_cast<unsigned char>(std::clamp(nx * 0.5f + 0.5f, 0.f, 1.f) * 255);
-            pixels[4 * c + 1] = static_cast<unsigned char>(std::clamp(ny * 0.5f + 0.5f, 0.f, 1.f) * 255);
-            pixels[4 * c + 2] = static_cast<unsigned char>(std::clamp(nz * 0.5f + 0.5f, 0.f, 1.f) * 255);
-            pixels[4 * c + 3] = static_cast<unsigned char>(foam * 255);
-        }
-        auto texture = DataTexture::create(ImageData{std::move(pixels)}, size, size);
-        texture->wrapS = texture->wrapT = TextureWrapping::Repeat;
-        texture->magFilter = Filter::Linear;
-        texture->minFilter = Filter::LinearMipmapLinear;
-        texture->generateMipmaps = true;
-        texture->needsUpdate();
-        return texture;
-    }
-
     // ---- falling water ----------------------------------------------------------------------------------------------
     // a sheet of water falling: streaks along v (the fall), threads of white air in clear water, frayed at the edges
     // of the sheet. Alpha is how much water there is. Tiles in both directions; scroll it along v to make it fall.
@@ -536,31 +476,6 @@ namespace mill {
             }
         });
         return m.finish(1.f, true, false);
-    }
-
-    // ---- foam lace ----------------------------------------------------------------------------------------------------
-    // white water seen close: clusters of bubbles and the veins between them, holes of dark water through it. Alpha is
-    // the foam (for an alpha-tested skin). 1.2 m a tile.
-    inline std::shared_ptr<threepp::DataTexture> foamLaceTexture(uint32_t seed) {
-        const int N = 512;
-        std::vector<unsigned char> px(static_cast<size_t>(N) * N * 4);
-        forRows(N, [&](int y) {
-            const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(N);
-            for (int x = 0; x < N; ++x) {
-                const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(N);
-                const Cell big = worley2(u * 9, v * 9, seed, 9, 9);
-                const Cell small = worley2(u * 34, v * 34, seed + 1, 34, 34);
-                const float veins = smooth(0.16f, 0.02f, big.f2 - big.f1);
-                const float bubbles = smooth(0.42f, 0.18f, small.f1) * smooth(-0.3f, 0.3f, fbm2(u * 5, v * 5, 3, seed + 2, 5, 5));
-                const float body = smooth(-0.15f, 0.45f, fbm2(u * 3, v * 3, 4, seed + 3, 3, 3));
-                const float a = clamp01(std::max({veins * 0.9f, bubbles, body}) + 0.1f * fbm2(u * 60, v * 60, 2, seed + 4, 60, 60));
-                const size_t i = (static_cast<size_t>(y) * N + x) * 4;
-                const unsigned char w = toSrgbByte(0.82f + 0.12f * a);
-                px[i] = px[i + 1] = px[i + 2] = w;
-                px[i + 3] = toByte(a);
-            }
-        });
-        return makeTexture(std::move(px), N, N, true);
     }
 
 }// namespace mill

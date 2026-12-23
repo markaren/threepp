@@ -101,6 +101,7 @@ ENUM_CLASS_LOCATIONS = [
     f"TextBox:{MODULE}",
     f"PlotCorner:{MODULE}",
     f"TextPlace:{MODULE}",
+    f"Junction:{MODULE}",
     f"RadarPolarization:{MODULE}",
     # TendonCable.__init__ defaults its mode to Mode.TENSION; the enum is nested
     # in the class, so the generator needs told where to find it.
@@ -314,6 +315,56 @@ def _import_from_parent(path: Path) -> int:
     return len(names)
 
 
+# What a Color property takes besides a Color: the implicit conversions of
+# bind_math.cpp.
+_KEYWORD_TYPES = {"Color": "Color | int | str"}
+
+
+def _spell_out_property_keywords(path: Path) -> int:
+    """Give a `**kwargs` constructor the keywords it takes, by name and type.
+
+    A material's constructor sets the properties named by its keyword arguments
+    (bind_materials.cpp: bind_material_init). pybind11 can only call that `**kwargs`,
+    which completes nothing and checks nothing, so the keywords are written out
+    from the properties the stub declares for the class and its bases.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    classes = {n.name: n for n in tree.body if isinstance(n, ast.ClassDef)}
+
+    def settable(cls: ast.ClassDef) -> dict[str, str]:
+        out: dict[str, str] = {}
+        for base in cls.bases:
+            if isinstance(base, ast.Name) and base.id in classes:
+                out.update(settable(classes[base.id]))
+        for node in cls.body:
+            if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+                if not ast.unparse(node.annotation).startswith("typing.ClassVar"):
+                    out[node.target.id] = ast.unparse(node.annotation)
+            elif isinstance(node, ast.FunctionDef) and any(
+                    isinstance(d, ast.Attribute) and d.attr == "setter" for d in node.decorator_list):
+                kind = node.args.args[1].annotation
+                out[node.name] = ast.unparse(kind) if kind else "typing.Any"
+        return out
+
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    fixed = 0
+    for cls in classes.values():
+        for node in cls.body:
+            if not (isinstance(node, ast.FunctionDef) and node.name == "__init__"
+                    and node.args.kwarg and len(node.args.args) == 1):
+                continue
+            keywords = ", ".join(f"{name}: {_KEYWORD_TYPES.get(kind, kind)} = ..."
+                                 for name, kind in sorted(settable(cls).items()))
+            line = lines[node.lineno - 1]
+            if "**kwargs" not in line or not keywords:
+                raise SystemExit(f"error: {path}:{node.lineno}: cannot spell out the keywords of {cls.name}()")
+            lines[node.lineno - 1] = line.replace("**kwargs", f"*, {keywords}")
+            fixed += 1
+    if fixed:
+        path.write_text("".join(lines), encoding="utf-8")
+    return fixed
+
+
 def _validate(path: Path) -> None:
     source = path.read_text(encoding="utf-8")
     try:
@@ -520,6 +571,8 @@ def main() -> int:
         unbaked = _unbake_feature_flags(path)
         imported = _add_missing_imports(path)
         _validate(path)
+        spelled_out = _spell_out_property_keywords(path)
+        _validate(path)
         notes = []
         if repaired:
             notes.append(f"{repaired} keyword-named binding(s) repaired")
@@ -531,6 +584,8 @@ def main() -> int:
             notes.append(f"{unbaked} HAS_* flag value(s) left to the build")
         if imported:
             notes.append(f"{imported} missing stdlib import(s) added")
+        if spelled_out:
+            notes.append(f"{spelled_out} constructor(s) given their property keywords")
         note = f" ({', '.join(notes)})" if notes else ""
         print(f"  {path.relative_to(pkg_dir)}: {len(path.read_text(encoding='utf-8').splitlines())} lines{note}")
 

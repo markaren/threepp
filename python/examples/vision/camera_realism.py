@@ -164,7 +164,6 @@ def make_renderer(w, h, backend="auto"):
     r.auto_exposure = False
     r.gbuffer_msaa = 2
     r.sun_angular_radius = 0.3
-    r.set_flush_frames(1)
     return r, canvas, "vulkan"
 
 

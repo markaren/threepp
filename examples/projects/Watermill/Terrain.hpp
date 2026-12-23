@@ -469,9 +469,7 @@ namespace mill {
     }
 
     // the rocks as a few merged meshes, split by area so each can be culled
-    // points: if given, every boulder's world vertices are appended to it (x, y, z)
-    inline std::shared_ptr<threepp::Group> makeRocks(const std::vector<Rock>& rocks, const std::shared_ptr<threepp::Material>& material,
-                                                     std::vector<float>* points = nullptr) {
+    inline std::shared_ptr<threepp::Group> makeRocks(const std::vector<Rock>& rocks, const std::shared_ptr<threepp::Material>& material) {
         auto group = threepp::Group::create();
         std::map<int, RockBatch> batches;
         for (const auto& k : rocks) {
@@ -479,7 +477,6 @@ namespace mill {
             appendRock(batches[key], k);
         }
         for (auto& [key, b] : batches) {
-            if (points) points->insert(points->end(), b.pos.begin(), b.pos.end());
             auto g = BufferGeometry::create();
             g->setAttribute("position", FloatBufferAttribute::create(b.pos, 3));
             g->setAttribute("normal", FloatBufferAttribute::create(b.nor, 3));

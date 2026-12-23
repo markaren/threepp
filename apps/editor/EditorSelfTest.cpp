@@ -6893,7 +6893,7 @@ int EditorApp::runSelfTest() {
                         std::make_shared<VectorKeyframeTrack>(".position", times, values)}));
         addObject(animated, document_.scene(), "Add Animated");
         startAnimationPreview(*animated, "", true, 1.f);
-        step(20);
+        stepFixed(20);
         check(animated->position.x > 0.1f, "a preview moves the object");
         saveSceneAs(path);
         check(!isPreviewing(*animated) && animated->position.x == 0.f, "a save ends it, and has the authored pose");

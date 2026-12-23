@@ -434,6 +434,7 @@ void VulkanRenderer::Impl::releaseDeviceObjects() {
                 for (auto& slot : st->tetPos) destroyBuffer(ctx->allocator(), slot);
                 vulkan::destroyExternalBuffer(d, st->tetPosExt);
                 if (st->soft) softMeshes_->destroy(*st->soft);
+                if (st->river) rivers_->destroy(*st->river);
                 destroyBuffer(ctx->allocator(), st->blasScratch);
                 if (st->blas) destroyBlasRecord(*st->blas);
             }
@@ -494,6 +495,7 @@ void VulkanRenderer::Impl::releaseDeviceObjects() {
             for (auto& b : emissiveTriBuffers) destroyBuffer(ctx->allocator(), b);
             if (envIsSky) envImage = {};// the sky bake's own; it goes with the bake below
             destroyImage2D(ctx->allocator(), d, envImage);
+            destroyImage2D(ctx->allocator(), d, envKept_.image);
             destroyImage2D(ctx->allocator(), d, blueNoiseImage);
             destroyImage2D(ctx->allocator(), d, cloudShapeNoise_);
             destroyImage2D(ctx->allocator(), d, cloudDetailNoise_);
@@ -533,6 +535,7 @@ void VulkanRenderer::Impl::releaseDeviceObjects() {
             skinning_.reset();
             tetSkinning_.reset();
             softMeshes_.reset();
+            rivers_.reset();
 
             // Water displace pipeline owns its handles + sampler.
             waterDisplace_.reset();

@@ -38,9 +38,9 @@ ap.add_argument("--height", type=int, default=600)
 ap.add_argument("--fov", type=float, default=50.0, help="vertical field of view, degrees")
 ap.add_argument("--train", type=int, default=200, help="training poses")
 ap.add_argument("--test", type=int, default=24, help="held-out poses, between the training ones")
-ap.add_argument("--frames", type=int, default=48,
+ap.add_argument("--frames", type=int, default=144,
                 help="frames each pose is held before it is read (measured with --convergence: "
-                     "after 24 frames 7.5 %% of pixels are still off by > 2 levels, after 48 0.7 %%)")
+                     "after 72 frames 7.5 %% of pixels are still off by > 2 levels, after 144 0.7 %%)")
 ap.add_argument("--warmup", type=int, default=120, help="frames before the first capture")
 ap.add_argument("--init-points", type=int, default=150_000)
 ap.add_argument("--convergence", action="store_true",
@@ -90,18 +90,18 @@ print(f"scene radius {radius:.3f} m, centre ({center[0]:.2f}, {center[1]:.2f}, {
 
 if args.convergence:
     # Jump from a held-out pose to a training pose, the way the capture loop does,
-    # and watch each frame approach the one 64 frames later.
+    # and watch each frame approach the one 192 frames later.
     common.place(camera, test_poses[0])
-    for _ in range(32):
+    for _ in range(96):
         renderer.render(scene, camera)
     common.place(camera, train_poses[0])
     frames = []
-    for _ in range(64):
+    for _ in range(192):
         renderer.render(scene, camera)
-        frames.append(renderer.read_pixels().astype(np.float32))
-    last = frames[-1]
-    print("frames after the jump -> mean |frame - frame 64| (8-bit levels), share of pixels off by > 2")
-    for k in (1, 2, 4, 8, 12, 16, 24, 32, 48):
+        frames.append(renderer.read_pixels())
+    last = frames[-1].astype(np.float32)
+    print("frames after the jump -> mean |frame - frame 192| (8-bit levels), share of pixels off by > 2")
+    for k in (1, 3, 6, 12, 24, 36, 48, 72, 96, 144):
         d = np.abs(frames[k - 1] - last)
         print(f"  {k:3d}: {d.mean():6.3f}   {(d.max(axis=2) > 2).mean() * 100:5.1f} %")
     raise SystemExit(0)

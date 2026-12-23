@@ -257,7 +257,18 @@ ShaderLib::ShaderLib()
                                               {"attenuationColor", Uniform(Color(0x000000))},
                                               {"planarReflection", Uniform()},
                                               {"planarReflectionMatrix", Uniform(Matrix4())},
-                                              {"planarReflectionDistortion", Uniform(2.f)}
+                                              {"planarReflectionDistortion", Uniform(2.f)},
+                                              {"flow", Uniform(0.f)},
+                                              {"flowTile", Uniform(1.f)},
+                                              {"flowPeriod", Uniform(1.f)},
+                                              {"flowTime", Uniform(0.f)},
+                                              {"flowFoam", Uniform(1.f)},
+                                              {"flowFoamAlbedo", Uniform(0.8f)},
+                                              {"flowScene", Uniform()},
+                                              {"flowSceneDepth", Uniform()},
+                                              {"flowSceneRect", Uniform(Vector4())},
+                                              {"flowSceneEncoded", Uniform(0.f)},
+                                              {"flowWhite", Uniform(0.f)}
                                       }
                               }),// clang-format on
 

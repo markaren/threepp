@@ -318,6 +318,56 @@ def test_soft_mesh_with_a_bone_in_it():
         sag(firmness=lambda p: 0.0)
 
 
+def test_river_runs_down_its_bed():
+    np = pytest.importorskip("numpy")
+
+    def bed(x, z):  # a channel 2 m wide that falls 2 % along z
+        return -0.02 * z + 0.5 * np.maximum(np.abs(x) - 1.0, 0.0)
+
+    kw = dict(x0=-3, z0=0, width=6, length=20, cell_size=0.25, inflows=[(-1, 0.6, 1, 1.4, 0.5)], outflows=[(-3, 18.5, 3, 20)])
+    river = tp.River(bed, **kw)
+    assert river.inflow(0) == pytest.approx(0.5) and river.cell_count > 0 and river.volume == 0
+    river.settle(60)
+    river.solve()
+    w = river.at(0, 10)
+    assert w.depth > 0.1 and w.velocity.z > 0.3 and w.level == pytest.approx(-0.2 + w.depth, abs=0.02)
+    # what goes through a section is what comes in
+    x = np.arange(-3, 3, 0.125) + 0.0625
+    s = river.sample(np.stack([x, np.full_like(x, 10)], axis=1))
+    assert s.shape == (len(x), 6) and s.dtype == np.float32
+    assert (s[:, 0] * s[:, 4]).sum() * 0.125 == pytest.approx(0.5, rel=0.08)
+    assert river.landings().shape[1] == 7
+
+    # the same bed as an array finds the same water
+    x, z = np.meshgrid(-3 + 0.25 * (np.arange(24) + 0.5), 0.25 * (np.arange(80) + 0.5))
+    twin = tp.River(bed(x, z), **kw)
+    twin.settle(60)
+    twin.solve()
+    assert twin.at(0, 10).depth == pytest.approx(w.depth, abs=1e-3)
+
+    with pytest.raises(ValueError, match="shape of x"):
+        tp.River(lambda x, z: 1.0, **kw)
+    with pytest.raises(ValueError, match="rows along z"):
+        tp.River(np.zeros(5), **kw)
+    with pytest.raises(IndexError):
+        river.set_gate(0, 0.1)
+
+
+def test_river_gate_and_reach():
+    np = pytest.importorskip("numpy")
+    river = tp.River(0.0, 0, 0, 4, 8, cell_size=0.25, level=lambda x, z: np.where(z < 4, 1.0, -1.0), reach=lambda x, z: np.abs(x - 2) < 1.5,
+                     gates=[(0, 4, 4, 4, 0.0)])
+    river.settle(5)
+    river.solve()
+    assert river.at(2, 6).depth == 0 and river.at(2, 2).depth == pytest.approx(1.0, abs=1e-3) and river.gate_flow(0) == 0
+    river.set_gate(0, 0.2)
+    river.settle(5)
+    river.solve()
+    assert river.at(2, 6).depth > 0.05 and river.gate(0) == pytest.approx(0.2)
+    assert isinstance(river.material, tp.MeshPhysicalMaterial)
+    assert isinstance(tp.River.stream_material(tp.Color(0.6, 0.4, 0.2), 0.5), tp.MeshPhysicalMaterial)
+
+
 def test_instances_past_the_capacity_raise():
     np = pytest.importorskip("numpy")
     inst = tp.InstancedMesh(tp.BoxGeometry(), tp.MeshBasicMaterial(), 4)

@@ -75,6 +75,10 @@ namespace threepp::vulkan::impl {
         // basic overlay-mesh loop, which would render its un-expanded quads as
         // zero-area triangles. The overlay-mesh loop skips on this flag.
         bool     isParticle = false;
+        // threepp::Windscreen. Implies isOverlay, and is drawn after the rest
+        // of the overlay content by the WindscreenPass. The one overlay that
+        // keeps its entry while hidden, as a mesh does.
+        bool     isWindscreen = false;
         // The mesh was hidden at run time (Object3D::visible or
         // material()->visible false) after it had entries: the entry keeps
         // its slot, so the TLAS instance set, the descriptor rings and every

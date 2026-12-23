@@ -135,21 +135,21 @@ namespace threepp {
         // material value.
         float ripples = 0.f;
 
-        // Running water whose mesh carries its own flow (a shallow-water
-        // simulation's surface; Vulkan deferred G-buffer only). > 0 turns the
-        // flow mode on: the mesh's "uv2" holds the water's velocity in m/s
-        // along world x and z, its "uv" .x the foam (0..1). The normal map is
-        // laid over world XZ at flowTile metres a tile and carried along that
-        // velocity in two phases flowPeriod seconds long, crossfaded (the
+        // Running water whose mesh carries its own flow (objects/River.hpp, or
+        // any shallow-water surface). > 0 turns the flow mode on, in both
+        // renderers: the mesh's "uv2" holds the water's velocity in m/s along
+        // world x and z, its "uv" the foam (0..1) and the depth (m, 0 where it
+        // is not known). The normal map is laid over world XZ at flowTile
+        // metres a tile (down the face where the water falls) and carried along
+        // that velocity in two phases flowPeriod seconds long, crossfaded (the
         // classic flow map, but the flow is the simulation's, so the ripples
         // move with the water); flow scales their tilt, which also grows with
-        // the speed. Foam, broken up by the normal map's alpha (a foam
-        // pattern carried with the ripples), turns the surface white toward
+        // the speed. Foam, broken up by the normal map's alpha (a foam pattern
+        // carried with the ripples), turns the surface white toward
         // flowFoamAlbedo and rough, and on a transmissive material takes
-        // flowFoam of its transmission (white water is opaque). flowTime is
-        // the clock in seconds: set it every frame (the renderer sees the
-        // edit and patches the material). 0 (default) = off; the GL renderer
-        // ignores it.
+        // flowFoam of its transmission (white water is opaque). flowTime is the
+        // clock in seconds: a River sets it, for a mesh of your own set it
+        // every frame. 0 (default) = off, as it is without a normal map.
         float flow = 0.f;
         float flowTile = 0.5f;
         float flowPeriod = 1.f;

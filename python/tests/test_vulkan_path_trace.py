@@ -323,11 +323,11 @@ def test_glass_modelled_far_from_its_origin_is_the_same_glass(vk_renderer):
             mesh = tp.Mesh(geometry, glass)
             mesh.position.set(x - off, 0.6 - 0.37 * off, z + 0.7 * off)
             scene.add(mesh)
-        for _ in range(16):
+        for _ in range(48):
             r.render(scene, cam)
         frame = r.read_pixels()[..., :3].astype(int)
         r.path_trace_begin(samples_per_frame=8, max_bounces=8)
-        for _ in range(16):
+        for _ in range(48):
             r.render(scene, cam)
         trace = r.path_trace_read_rgb().astype(int)
         r.path_trace_stop()

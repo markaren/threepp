@@ -19,6 +19,23 @@ namespace threepp::vulkan::impl {
         // texture is set or changed.
         Image2D envImage{};
         unsigned int envTextureIdUploaded = 0xFFFFFFFFu;
+        // The HDR environment that envImage took the place of, filtered and with
+        // its sun: a scene that goes back and forth between two (a road through a
+        // tunnel, weather to either side) pays for each once. Owned here; one at
+        // most, dropEnvImage parks it and refreshEnvTextureFromScene takes it, or
+        // lets it go once its texture has died.
+        struct KeptEnv {
+            std::weak_ptr<Texture> texture;
+            unsigned int id = 0xFFFFFFFFu;
+            unsigned int version = 0;// Texture::version() it was made from: an edited picture is filtered again
+            bool sunExtracted = false;
+            Image2D image{};
+            vulkan::EnvPrefilter::SunExtract sun{};
+        };
+        KeptEnv envKept_{};
+        std::weak_ptr<Texture> envTextureRef_;// what envImage was made from,
+        unsigned int envTextureVersion_ = 0;  // which version of it
+        bool envSunExtracted_ = false;        // and how
         bool envIsDefault  = true;
         bool envIsBgColor  = false;
         Color envBgColor{0.f, 0.f, 0.f};
