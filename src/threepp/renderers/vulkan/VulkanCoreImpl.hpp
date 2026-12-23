@@ -476,6 +476,11 @@ namespace threepp {
             if (envIsSky) {
                 envImage = {};
                 envIsSky = false;
+            } else if (envTextureIdUploaded != 0xFFFFFFFFu && !envTextureRef_.expired()) {
+                // Made from a texture that still lives: kept for its return.
+                if (envKept_.image.image != VK_NULL_HANDLE) retire(std::move(envKept_.image));
+                envKept_ = {envTextureRef_, envTextureIdUploaded, envTextureVersion_, envSunExtracted_, envImage, envSun_};
+                envImage = {};
             } else {
                 retire(std::move(envImage));
             }

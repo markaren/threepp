@@ -2120,6 +2120,83 @@ def test_a_grade_shows_in_the_very_next_frame(vk_canvas, vk_renderer):
     assert np.abs(middle() - plain).max() < 2.0, (middle(), plain)
 
 
+def test_going_back_to_an_environment_brings_back_its_light(vk_renderer):
+    """The environment before the last is kept, filtered: going back to it shows what it showed. One whose
+    picture was edited meanwhile is filtered again."""
+    r = vk_renderer
+
+    def sky(*rgb):
+        return np.broadcast_to(np.array(rgb, np.float32), (32, 64, 3)).copy()
+
+    red, blue = tp.float_texture(sky(0.6, 0.1, 0.1)), tp.float_texture(sky(0.1, 0.1, 0.6))
+    scene = tp.Scene()
+    white = tp.MeshStandardMaterial()
+    white.color = 0xffffff
+    white.roughness = 1.0
+    scene.add(tp.Mesh(tp.SphereGeometry(1.0, 32, 16), white))
+    scene.background = 0x000000
+    cam = tp.PerspectiveCamera(55, W / H, 0.1, 100)
+    cam.position.set(0, 0, 3)
+    cam.look_at(0, 0, 0)
+
+    def ball(env):
+        scene.environment = env
+        for _ in range(12):
+            r.render(scene, cam)
+        return r.read_pixels()[100:140, 140:180, :3].reshape(-1, 3).mean(0)
+
+    def filtered():
+        return r.tlas_stats["environments_filtered"]
+
+    first, other = ball(red), ball(blue)
+    assert first[0] > 2 * first[2] and other[2] > 2 * other[0], (first, other)
+    before = filtered()
+    for _ in range(2):                                   # there and back, twice: each kept in its turn
+        assert np.abs(ball(red) - first).max() < 3.0
+        assert np.abs(ball(blue) - other).max() < 3.0
+    assert filtered() == before
+    red.update_float(sky(0.1, 0.6, 0.1))                 # two skies, the one not shown rewritten each time
+    green = ball(red)
+    assert green[1] > 2 * green[0], (green, first)
+    blue.update_float(sky(0.6, 0.1, 0.1))
+    assert np.abs(ball(blue) - first).max() < 3.0
+    assert filtered() == before + 2
+
+
+def test_a_sky_lends_an_environment_no_sun(vk_renderer):
+    """A dull environment without a sun, a clear Sky in its place for a while, and the environment again: it lights
+    the ball as before, with no sun of the Sky's in it."""
+    r = vk_renderer
+    dull = tp.float_texture(np.full((32, 64, 3), 0.02, np.float32))
+    scene = tp.Scene()
+    white = tp.MeshStandardMaterial()
+    white.color = 0xffffff
+    white.roughness = 1.0
+    scene.add(tp.Mesh(tp.SphereGeometry(1.0, 48, 24), white))
+    dome = tp.Sky()
+    dome.scale.set(1000, 1000, 1000)
+    dome.sun_position = tp.Vector3(1.0, 0.6, 0.4)
+    scene.add(dome)
+    cam = tp.PerspectiveCamera(55, W / H, 0.1, 5000)
+    cam.position.set(0, 0, 3)
+    cam.look_at(0, 0, 0)
+
+    def ball(env):
+        """The side of it the Sky's sun is on."""
+        scene.environment = env
+        for _ in range(12):
+            r.render(scene, cam)
+        return r.read_pixels()[90:150, 170:200, :3].astype(float).mean()
+
+    before = ball(dull)
+    assert before > 10 and not r.env_sun_found
+    ball(None)
+    assert r.env_sun_found
+    after = ball(dull)
+    assert not r.env_sun_found
+    assert abs(after - before) < 3.0, (before, after)
+
+
 @pytest.mark.skipif(not hasattr(tp, "Windscreen"), reason="built without Windscreen")
 def test_a_film_of_water_is_clear_from_either_side(vk_renderer):
     """A splash before a bright wall: water, from the seat and from outside the car, not a dark smear."""

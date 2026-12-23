@@ -2145,6 +2145,7 @@ namespace threepp_py {
                                            d["structural_rebuilds"] = s.structuralRebuilds;
                                            d["slot_edits"]          = s.slotEdits;
                                            d["history_resets"]      = s.historyResets;
+                                           d["environments_filtered"] = s.environmentsFiltered;
                                            d["records_pruned"]      = s.recordsPruned;
                                            d["textures_pruned"]     = s.texturesPruned;
                                            d["texture_slots_in_use"]   = s.textureSlotsInUse;
@@ -2174,6 +2175,9 @@ namespace threepp_py {
                                        "place, no "
                                        "drain) and history_resets (temporal histories wiped: a new environment, "
                                        "a resize, reset_temporal_history; never an object added or removed), "
+                                       "environments_filtered (HDR environment textures filtered for the "
+                                       "reflections; the previous one is kept, so going back to it does not "
+                                       "count unless it was edited meanwhile), "
                                        "records_pruned and textures_pruned (geometries and textures that died, "
                                        "freed by a slot edit without a rebuild), texture_slots_in_use (of 2048), "
                                        "texture_slot_fallbacks (textures that found no slot and drew without "

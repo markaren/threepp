@@ -1194,6 +1194,10 @@ namespace threepp {
             // sky is not one. An entry added or removed is not one either:
             // surviving entries keep their history.
             uint64_t historyResets = 0;
+            // HDR environment textures filtered for the reflections. The
+            // previous one is kept filtered, so going back to it does not
+            // count, unless it was edited meanwhile.
+            uint64_t environmentsFiltered = 0;
             // Content changes taken as slot edits instead: meshes added or
             // removed, an InstancedMesh count changed, a mesh shown for the
             // first time, a geometry, material or texture swapped on a mesh,
