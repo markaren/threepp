@@ -176,7 +176,6 @@ that has a README of its own. Modules that only hold what several scripts share 
 | --- | --- |
 | [`examples/urdf_arm.py`](https://github.com/markaren/threepp/blob/master/python/examples/urdf_arm.py) | Import any URDF as a PhysX articulation and wave its joints. |
 | [`examples/stewart_balancer.py`](https://github.com/markaren/threepp/blob/master/python/examples/stewart_balancer.py) | A 6-leg Stewart platform balancing a ball along a rose curve: LQR + IK + stepper dynamics. |
-| [`examples/tendon_hand/`](https://github.com/markaren/threepp/blob/master/python/examples/tendon_hand) | A tendon-driven anthropomorphic hand, built so the mechanics are right, and a GPU-trained policy that holds on with it through a roll-over; see its [README](https://github.com/markaren/threepp/blob/master/python/examples/tendon_hand/README.md). |
 | [`examples/usv/`](https://github.com/markaren/threepp/blob/master/python/examples/usv) | Maritime Robotics' Mariner and Otter X sea drones, each built from one spec file by headless Blender, floating on the FFT ocean on their own buoyancy tables and driven by the Mariner's waterjet or the Otter X's azimuth pods (Vulkan); see the [README](https://github.com/markaren/threepp/blob/master/python/examples/usv/README.md). |
 | [`examples/demolition.py`](https://github.com/markaren/threepp/blob/master/python/examples/demolition.py) | Two wrecking balls through two towers of 3,120 bricks, all one `InstancedMesh`. Needs PhysX and Vulkan. |
 | [`examples/strandbeest/`](https://github.com/markaren/threepp/blob/master/python/examples/strandbeest) | A wind-walking machine on Theo Jansen's leg linkage, simulated by PhysX. |
@@ -243,7 +242,7 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
 | --- | --- |
 | [`examples/probes/sensor_audit.py`](https://github.com/markaren/threepp/blob/master/python/examples/probes/sensor_audit.py) | Sensor replay audit for any machine that can `pip install threepp`: does every sensor stream replay bit for bit across fresh processes and GPUs. |
 | [`examples/probes/multiview_bench.py`](https://github.com/markaren/threepp/blob/master/python/examples/probes/multiview_bench.py) | E2: same-instant multi-view — the temporal-coherence triptych and the frame-time curve for 1 to 8 views. |
-| [`examples/probes/tendon_probe.py`](https://github.com/markaren/threepp/blob/master/python/examples/probes/tendon_probe.py) | Measures what PhysX articulation tendons actually do, before building a hand on them. |
+| [`examples/probes/tendon_probe.py`](https://github.com/markaren/threepp/blob/master/python/examples/probes/tendon_probe.py) | Measures what PhysX articulation tendons actually do on a two-link finger; the numbers behind `TendonCable`. |
 | [`examples/probes/idun_egl_smoke.py`](https://github.com/markaren/threepp/blob/master/python/examples/probes/idun_egl_smoke.py) | Hardware OpenGL on a display-less GPU node through EGL, and a check that the GPU drew it. |
 | [`examples/gazebo_audit/gazebo_audit.py`](https://github.com/markaren/threepp/blob/master/python/examples/gazebo_audit/gazebo_audit.py) | The sensor replay audit, applied to Gazebo. |
 | [`examples/isaac_audit/isaac_audit.py`](https://github.com/markaren/threepp/blob/master/python/examples/isaac_audit/isaac_audit.py) | The same, applied to Isaac Sim. |

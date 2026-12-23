@@ -194,9 +194,8 @@ What the base gives you:
 Worked examples: `examples/cartpole/cartpole_env.py` (force control, timeout-only),
 `examples/spot/spot_terrain_env.py` / `spot_heightfield_env.py` / `spot_steps_env.py` (substeps,
 terrain scan, imitation anchor, adaptive curriculum via `on_done`),
-`examples/spot/scratch_distillation/scratch_env.py` (read_links foot contacts, iteration-driven
-schedules), and `examples/tendon_hand/tendon_hand_env.py` (a `simulate()` override on a `GpuSim`
-world: tendon forces and a turning gravity applied per substep).
+and `examples/spot/scratch_distillation/scratch_env.py` (read_links foot contacts, iteration-driven
+schedules).
 
 ### Physics-based envs (`GpuSim`)
 
