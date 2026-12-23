@@ -214,7 +214,6 @@ namespace mill {
             pos_.assign(3 * n, 0.f);
             nor_.assign(3 * n, 0.f);
             vel_.assign(2 * n, 0.f);
-            info_.assign(2 * n, 0.f);
             uv_.assign(2 * n, 0.f);
             std::vector<unsigned int> index;
             for (unsigned k = 0; k < WheelSim::N; ++k) {
@@ -224,8 +223,6 @@ namespace mill {
             auto g = threepp::BufferGeometry::create();
             g->setAttribute("position", threepp::FloatBufferAttribute::create(pos_, 3));
             g->setAttribute("normal", threepp::FloatBufferAttribute::create(nor_, 3));
-            g->setAttribute("flowVel", threepp::FloatBufferAttribute::create(vel_, 2));
-            g->setAttribute("waterInfo", threepp::FloatBufferAttribute::create(info_, 2));
             g->setAttribute("uv", threepp::FloatBufferAttribute::create(uv_, 2));
             g->setAttribute("uv2", threepp::FloatBufferAttribute::create(vel_, 2));
             g->setIndex(index);
@@ -249,9 +246,8 @@ namespace mill {
                     nor_[3 * i + 2] = 0;
                     // churned near the top where the jet lands, calmer lower down
                     const float foam = s.wet ? clamp01(0.25f + 0.6f * smooth(0.6f, 1.f, s.y / WheelShape::rRim)) : 0.f;
-                    info_[2 * i] = foam;
-                    info_[2 * i + 1] = s.wet ? 0.25f : 0.f;
                     uv_[2 * i] = foam;
+                    uv_[2 * i + 1] = s.wet ? 0.25f : 0.f;
                     vel_[2 * i] = 0;
                     vel_[2 * i + 1] = sim.omega * s.y;// the bucket's own motion
                 }
@@ -259,15 +255,13 @@ namespace mill {
             auto& g = *mesh->geometry();
             g.getAttribute<float>("position")->array() = pos_;
             g.getAttribute<float>("normal")->array() = nor_;
-            g.getAttribute<float>("flowVel")->array() = vel_;
-            g.getAttribute<float>("waterInfo")->array() = info_;
             g.getAttribute<float>("uv")->array() = uv_;
             g.getAttribute<float>("uv2")->array() = vel_;
-            for (const auto& name : {"position", "normal", "flowVel", "waterInfo", "uv", "uv2"}) g.getAttribute(name)->needsUpdate();
+            for (const auto& name : {"position", "normal", "uv", "uv2"}) g.getAttribute(name)->needsUpdate();
         }
 
     private:
-        std::vector<float> pos_, nor_, vel_, info_, uv_;
+        std::vector<float> pos_, nor_, vel_, uv_;
     };
 
     // what pours out of the tipping buckets: for each bucket spilling now, a falling sheet from its mouth's lowest

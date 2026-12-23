@@ -25,7 +25,6 @@
 #include "threepp/postprocessing/GTAOPass.hpp"
 #include "threepp/postprocessing/OutputPass.hpp"
 #include "threepp/postprocessing/RenderPass.hpp"
-#include "threepp/renderers/PlanarReflection.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/ui/ui.hpp"
 
@@ -213,8 +212,8 @@ int main(int argc, char** argv) {
     const auto tGeo = std::chrono::steady_clock::now();
     scene->add(makeTerrain(materials.groundMat));
     const auto rocks = placeRocks();
-    std::vector<float> rockPoints;
-    scene->add(makeRocks(rocks, materials.rockMat, &rockPoints));
+    auto boulders = makeRocks(rocks, materials.rockMat);
+    scene->add(boulders);
     scene->add(makeGravel(rocks, materials.rockMat));
     std::cout << "valley " << secondsSince(tGeo) << " s, " << rocks.size() << " boulders" << std::endl;
 
@@ -237,14 +236,7 @@ int main(int argc, char** argv) {
 
     // ---- the water: the stream, the flume, the wheel's buckets and its jet, the spray --------------------------------
     const auto tWater = std::chrono::steady_clock::now();
-    auto ripples = waterRipples();
-    std::shared_ptr<MeshPhysicalMaterial> waterMat;
-    std::shared_ptr<Material> tintMat;// GL only: the absorption pass
-    if (vk) waterMat = makeWaterMaterialPhysical(ripples);
-    else {
-        waterMat = makeWaterMaterial(ripples);
-        tintMat = makeWaterTint();
-    }
+    auto waterMat = makeWaterMaterial();
     const TexSet fall = fallingWaterTexture(3);
     auto jetMat = fall.material(1.f);
     jetMat->transparent = true;
@@ -254,31 +246,16 @@ int main(int argc, char** argv) {
     jetMat->metalnessMap = nullptr;
     jetMat->metalness = 0.f;
     jetMat->vertexColors = true;// RGBA: the sheets fade where they break up
-    StreamWater stream(rockPoints, waterMat, tintMat, jetMat);
-    if (flowArg >= 0.f) stream.setInflow(flowArg);
-    scene->add(stream.mesh);
-    if (stream.tint) scene->add(stream.tint);
-    scene->add(stream.curtain);
-    if (vk) {
-        stream.addFoamSkin();
-        scene->add(stream.foamSkin);
-    }
-    // the same water in the flume and in the buckets, each with its absorption pass on GL
-    const auto withTint = [&](const std::shared_ptr<Mesh>& waterMesh, Object3D& parent) {
-        waterMesh->renderOrder = 2;
-        parent.add(waterMesh);
-        if (!tintMat) return;
-        auto t = Mesh::create(waterMesh->geometry(), tintMat);
-        t->renderOrder = 1;
-        t->frustumCulled = false;
-        parent.add(t);
-    };
+    auto stream = makeStream(*boulders, waterMat);
+    if (flowArg >= 0.f) stream->setInflow(creek::top, flowArg);
+    scene->add(stream);
+    // the same water in the flume and in the buckets
     auto flumeWater = makeFlumeWater(waterMat, 0.12f, 1.6f);
-    withTint(flumeWater, *scene);
+    scene->add(flumeWater);
     WheelSim sim;
     for (int k = 0; k < 60 * 45; ++k) sim.step(1.f / 60);// the wheel has been running a while
     BucketWater buckets(waterMat);
-    withTint(buckets.mesh, *wheel.root);
+    wheel.root->add(buckets.mesh);
     auto jet = makeJet(sim, jetMat);
     jet->renderOrder = 3;
     wheel.root->add(jet);
@@ -287,24 +264,12 @@ int main(int argc, char** argv) {
     Spray spray;
     scene->add(spray.drops);
     scene->add(spray.mist);
-    // after the water (its passes write over what is behind them)
     spray.drops->mesh().renderOrder = 4;
     spray.mist->mesh().renderOrder = 5;
     spray.veil->mesh().renderOrder = 6;
     scene->add(spray.veil);
     pours.mesh->renderOrder = 3;
 
-    // GL: a planar mirror of the scene for the water, at the level of the water in front of the camera
-    std::unique_ptr<PlanarReflection> mirror;
-    if (gl) {
-        PlanarReflection::Options o;
-        o.resolutionScale = 0.4f;
-        o.farDistance = 70.f;
-        o.clipBias = 0.02f;
-        mirror = std::make_unique<PlanarReflection>(o);
-        mirror->hidden = {stream.mesh.get(), flumeWater.get(), buckets.mesh.get(), spray.drops.get(), spray.mist.get()};
-        if (stream.tint) mirror->hidden.push_back(stream.tint.get());
-    }
     // seams in the old flume that drip
     std::vector<Vector3> leaks;
     {
@@ -412,8 +377,6 @@ int main(int argc, char** argv) {
 
     // ---- the live window's controls: orbit or walk, the views on the number keys, a small panel -------------------
     bool walking = false, paused = false, dragging = false;
-    float mirrorLevel = site::nominalWater(camera->position.z - 8.f);
-    float streamMsShown = 0;
     float yaw = 0, pitch = 0;
     Vector2 lastMouse;
     float gate = 1.f;
@@ -447,9 +410,8 @@ int main(int argc, char** argv) {
         panel.body().add<ui::Label>([&, printed] { return printed("wheel %.1f rpm, torque %.1f kN m", sim.omega * 60.f / 6.2831853f, sim.torque / 1000.f); });
         panel.body().add<ui::Label>([&, printed] { return printed("water on the wheel %.0f kg, spilling %.3f m3/s", sim.waterMass, sim.spillRate); });
         panel.slider("flume gate", gate, 0.f, 1.5f, 0.01f).onChange([&](float) { sim.inflow = fullInflow * gate; });
-        panel.slider("creek flow (m3/s)", ui::Binding<float>{[&] { return stream.inflow(); }, [&](const float& q) { stream.setInflow(q); }}, 0.1f, 8.f, 0.1f)
+        panel.slider("creek flow (m3/s)", ui::Binding<float>{[&] { return stream->inflow(creek::top); }, [&](const float& q) { stream->setInflow(creek::top, q); }}, 0.1f, 8.f, 0.1f)
                 .setLogarithmic();
-        panel.body().add<ui::Label>([&, printed] { return printed("stream %.1f ms a frame", streamMsShown); });
         panel.body().add<ui::Label>([&] {
             return std::string(walking ? "walking: WASD, Q/E, Shift, drag to look; Tab: orbit" : "orbit; Tab: walk; 0-9: views; P: pause; [ ]: creek");
         });
@@ -468,9 +430,9 @@ int main(int argc, char** argv) {
         } else if (e.key == Key::P) {
             paused = !paused;
         } else if (e.key == Key::LEFT_BRACKET) {
-            stream.setInflow(std::max(0.1f, stream.inflow() / 1.4f));
+            stream->setInflow(creek::top, std::max(0.1f, stream->inflow(creek::top) / 1.4f));
         } else if (e.key == Key::RIGHT_BRACKET) {
-            stream.setInflow(std::min(8.f, stream.inflow() * 1.4f));
+            stream->setInflow(creek::top, std::min(8.f, stream->inflow(creek::top) * 1.4f));
         } else if (e.key >= Key::NUM_0 && e.key <= Key::NUM_9) {
             goTo(viewKeys[static_cast<int>(e.key) - static_cast<int>(Key::NUM_0)]);
         }
@@ -503,10 +465,13 @@ int main(int argc, char** argv) {
     Clock clock;
     float simTime = 0;
     Rng fx(99);
-    const auto surfaceAt = [&](float x, float z) { return std::max(stream.levelAt(x, z), site::groundHeight(x, z)); };
+    // The river knows the ground too, and its boulders; the ground's own noise takes microseconds a point
+    const auto surfaceAt = [&](float x, float z) {
+        const float level = stream->at(x, z).level;
+        return level > -1e8f ? level : site::groundHeight(x, z);
+    };
     const Vector3 axle(site::wheelX, site::wheelY, site::wheelZ);
     int benchDone = 0;
-    double streamTotal = 0;
     auto benchStart = std::chrono::steady_clock::now();
     canvas.animate([&] {
         const float frameDt = headless ? 1.f / 60 : std::min(clock.getDelta(), 0.05f);
@@ -537,11 +502,8 @@ int main(int argc, char** argv) {
         interior.update(sim.angle, sim.omega, dt);
         buckets.update(sim);
         pours.update(sim, std::max(dt, 1e-4f));
-        stream.setTailInflow(sim.spillRate);
-        const auto tStream = std::chrono::steady_clock::now();
-        stream.step(dt);
-        stream.updateMesh(simTime);
-        const double streamMs = 1000.0 * secondsSince(tStream);
+        stream->setInflow(creek::wheel, sim.spillRate);
+        stream->step(dt);
         for (const auto& t : {fall.albedo, fall.normal, fall.orm}) t->offset.y = -simTime * 2.2f;
         // spray: drops off the spilling buckets, a splash where the jet lands, drips from the flume, mist off the
         // pit and off the stream's white water
@@ -556,66 +518,43 @@ int main(int argc, char** argv) {
             const Vector3 at = axle + Vector3(fx.range(-0.4f, 0.4f), sim.hitY, sim.hitZ);
             spray.emitDrops(at, Vector3(0, 1.1f, 0.6f), 1, 0.6f);
         }
-        // the falls: mist and spray where the sheet lands in the pool, in proportion to what goes over
-        for (const auto& p : stream.pours) {
-            if (p.q < 0.01f) continue;
-            const float zHit = site::fallsLipZ(p.x) + p.speed * std::sqrt(2.f * std::max(p.top - p.bottom, 0.05f) / 9.81f);
-            if (fx() < 6.f * p.q) spray.emitMist(Vector3(p.x + fx.range(-0.1f, 0.1f), p.bottom + 0.15f, zHit + fx.range(-0.2f, 0.5f)), Vector3(0, 0.3f, 0.45f), 0.6f, 0.25f);
-            if (fx() < 8.f * p.q) spray.emitDrops(Vector3(p.x, p.bottom + 0.05f, zHit), Vector3(0, 1.4f, 0.8f), 2, 0.7f, 0.08f);
+        // mist and spray where the creek falls, over its ledges and at the falls, in proportion to what goes over
+        for (const auto& l : stream->landings()) {
+            if (l.flow < 0.01f) continue;
+            const float thrown = std::min(1.f, 0.16f * -l.velocity.y);// by how hard it lands
+            if (fx() < 6.f * thrown * l.flow) spray.emitMist(l.position + Vector3(fx.range(-0.1f, 0.1f), 0.15f, fx.range(-0.2f, 0.5f)), Vector3(0, 0.3f, 0.45f), 0.6f, 0.25f);
+            if (fx() < 8.f * thrown * l.flow) spray.emitDrops(l.position + Vector3(0, 0.05f, 0), Vector3(0, 1.4f * thrown, 0.8f), 2, 0.7f, 0.08f);
         }
         for (const auto& l : leaks)
             if (fx() < 0.25f) spray.emitDrops(l, Vector3(0, -0.2f, 0), 1, 0.02f, 0.005f);
         if (fx() < 0.12f) spray.emitMist(axle + Vector3(fx.range(-0.5f, 0.5f), -2.85f, fx.range(0.3f, 2.2f)), Vector3(0, 0.3f, 0.2f), 0.35f, 0.5f);
+        const auto anywhere = [&](float& x, float& z) {
+            x = creek::x0 + fx() * creek::width;
+            z = creek::z0 + fx() * creek::length;
+            return stream->at(x, z);
+        };
+        float x, z;
         for (int k = 0; k < 40; ++k) {
-            const int c = static_cast<int>(fx.next() % static_cast<uint32_t>(StreamWater::nx * StreamWater::nz));
-            if (!stream.swe.activeAt(c) || stream.swe.depth(c) < 0.03f || stream.swe.foamAt(c) < 0.55f) continue;
-            const float x = stream.swe.xOf(c % StreamWater::nx), z = stream.swe.zOf(c / StreamWater::nx);
-            float vx, vz;
-            stream.swe.velocityAt(x, z, vx, vz);
-            if (vx * vx + vz * vz < 0.5f) continue;
-            const float y = stream.swe.level(c);
-            if (fx() < 0.3f) spray.emitMist(Vector3(x, y + 0.05f, z), Vector3(vx * 0.3f, 0.15f, vz * 0.3f), 0.18f, 0.6f);
-            spray.emitDrops(Vector3(x, y + 0.02f, z), Vector3(vx * 0.6f, 0.9f, vz * 0.6f), 2, 0.35f, 0.05f);
+            const auto w = anywhere(x, z);
+            if (w.depth < 0.03f || w.foam < 0.55f || w.velocity.lengthSq() < 0.5f) continue;
+            if (fx() < 0.3f) spray.emitMist(Vector3(x, w.level + 0.05f, z), Vector3(w.velocity.x * 0.3f, 0.15f, w.velocity.z * 0.3f), 0.18f, 0.6f);
+            spray.emitDrops(Vector3(x, w.level + 0.02f, z), Vector3(w.velocity.x * 0.6f, 0.9f, w.velocity.z * 0.6f), 2, 0.35f, 0.05f);
         }
         // the veil of damp air over the water: thickest over the falls and the wheel's pit
         for (int k = 0; k < 2; ++k) {
-            const int c = static_cast<int>(fx.next() % static_cast<uint32_t>(StreamWater::nx * StreamWater::nz));
-            if (!stream.swe.activeAt(c) || stream.swe.depth(c) < 0.05f) continue;
-            const float x = stream.swe.xOf(c % StreamWater::nx), z = stream.swe.zOf(c / StreamWater::nx);
+            const auto w = anywhere(x, z);
+            if (w.depth < 0.05f) continue;
             const float nearFalls = smooth(12.f, 2.f, std::abs(z - site::fallsZ - 3.f)), nearWheel = smooth(8.f, 2.f, std::hypot(x - site::wheelX, z - site::wheelZ));
-            if (fx() < 0.25f + 0.75f * std::max(nearFalls, nearWheel)) spray.emitVeil(Vector3(x, stream.swe.level(c) + fx.range(0.2f, 0.9f), z), fx.range(2.f, 3.5f));
+            if (fx() < 0.25f + 0.75f * std::max(nearFalls, nearWheel)) spray.emitVeil(Vector3(x, w.level + fx.range(0.2f, 0.9f), z), fx.range(2.f, 3.5f));
         }
         spray.step(dt, simTime, surfaceAt);
         spray.commit();
         if (!walking) controls.update();
-        streamMsShown += 0.05f * (static_cast<float>(streamMs) - streamMsShown);
-        if (mirror) {
-            // the mirror lies on the water the camera is looking at: march its view forward to the first water
-            Vector3 d;
-            camera->getWorldDirection(d);
-            Vector3 flat(d.x, 0, d.z);
-            if (flat.lengthSq() < 1e-6f) flat.set(0, 0, -1);
-            flat.normalize();
-            for (float t = 2.f; t < 40.f; t += 1.f) {
-                const float level = stream.levelAt(camera->position.x + flat.x * t, camera->position.z + flat.z * t);
-                if (level > -1e8f && level < camera->position.y) {
-                    mirrorLevel += (headless ? 1.f : 0.2f) * (level - mirrorLevel);
-                    break;
-                }
-            }
-            mirror->setPlane(Vector3(0, mirrorLevel, 0), Vector3(0, 1, 0));
-            if (mirror->render(renderer, *scene, *camera)) {
-                const bool first = !waterMat->planarReflection;
-                mirror->apply(*waterMat);
-                if (first) waterMat->needsUpdate();
-            }
-        }
         if (composer) composer->render(frameDt);
         else renderer.render(*scene, *camera);
         if (ui) ui->render(renderer);
         if (headless && simTime >= shotTime && benchDone < benchFrames) {
             if (benchDone == 0) benchStart = std::chrono::steady_clock::now();
-            streamTotal += streamMs;
             ++benchDone;
             return;
         }
@@ -635,7 +574,7 @@ int main(int argc, char** argv) {
         if (headless && simTime >= shotTime) {
             if (benchFrames > 0) {
                 const double ms = 1000.0 * secondsSince(benchStart) / benchFrames;
-                std::cout << "bench " << benchFrames << " frames: " << ms << " ms a frame, stream " << streamTotal / benchFrames << " ms; wheel "
+                std::cout << "bench " << benchFrames << " frames: " << ms << " ms a frame; wheel "
                           << sim.omega * 60.f / 6.2831853f << " rpm, " << spray.aliveDrops() << " drops" << std::endl;
             }
             renderer.writeFramebuffer(shotPath);
