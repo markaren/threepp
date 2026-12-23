@@ -7,9 +7,144 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <utility>
 
 using namespace threepp;
+
+namespace {
+
+    bool isFinite(const Vector3& p) {
+
+        return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
+    }
+
+    // The nearest neighbours of some points of a cloud, whatever its density. A
+    // k-d tree of those points alone divides the space, down to a few of them in
+    // a leaf, and the leaf then lists every point of the cloud that lies in it.
+    // So a leaf is gone through for a few points only, however many it lists.
+    class NeighbourTree {
+
+    public:
+        // `from`: the points nearest() will be asked about.
+        NeighbourTree(const std::vector<Vector3>& cloud, std::vector<Vector3> from)
+            : cloud_(cloud), nodes_(1) {
+
+            divide(0, from.data(), from.data() + from.size());
+
+            std::vector<uint32_t> leaves(cloud.size());
+            for (size_t i = 0; i < cloud.size(); ++i) {
+
+                if (!isFinite(cloud[i])) continue;
+                leaves[i] = leafOf(cloud[i]);
+                ++nodes_[leaves[i]].end;
+            }
+            uint32_t total = 0;
+            for (auto& node : nodes_) {
+
+                if (node.axis != kLeaf) continue;
+                node.first = total;
+                total += node.end;
+                node.end = node.first;
+            }
+            listed_.resize(total);
+            for (size_t i = 0; i < cloud.size(); ++i) {
+
+                if (isFinite(cloud[i])) listed_[nodes_[leaves[i]].end++] = static_cast<uint32_t>(i);
+            }
+        }
+
+        // The squared distance from q, which is point `self` of the cloud, to
+        // the nearest other point, or `limit` where none is closer than that.
+        [[nodiscard]] float nearest(const Vector3& q, uint32_t self, float limit) const {
+
+            search(0, q, self, limit);
+            return limit;
+        }
+
+    private:
+        static constexpr uint32_t kLeaf = 3;// in place of an axis
+        static constexpr std::ptrdiff_t kFew = 8;
+        static constexpr float Vector3::* kAxes[3] = {&Vector3::x, &Vector3::y, &Vector3::z};
+
+        struct Node {
+            uint32_t axis = kLeaf;
+            float cut = 0.f;
+            uint32_t first = 0;// the part below the cut, the one above it follows; in a leaf, its points
+            uint32_t end = 0;
+        };
+        const std::vector<Vector3>& cloud_;
+        std::vector<Node> nodes_;
+        std::vector<uint32_t> listed_;// the points of the first leaf, of the second and so on
+
+        void divide(uint32_t node, Vector3* begin, Vector3* end) {
+
+            if (end - begin <= kFew) return;
+
+            Vector3 lo = *begin;
+            Vector3 hi = lo;
+            for (const auto* p = begin; p != end; ++p) {
+
+                lo.min(*p);
+                hi.max(*p);
+            }
+            const float x = hi.x - lo.x, y = hi.y - lo.y, z = hi.z - lo.z;
+            const uint32_t axis = x >= y && x >= z ? 0 : y >= z ? 1 : 2;
+            const auto c = kAxes[axis];
+            if (!(lo.*c < hi.*c)) return;// all in one place
+
+            auto* middle = begin + (end - begin) / 2;
+            std::nth_element(begin, middle, end, [c](const Vector3& a, const Vector3& b) { return a.*c < b.*c; });
+            float cut = middle->*c;
+            if (!(cut > lo.*c)) {
+
+                // Half of them or more have the lowest value, and are cut off from the rest.
+                cut = hi.*c;
+                for (const auto* p = begin; p != end; ++p) {
+                    if (p->*c > lo.*c) cut = std::min(cut, p->*c);
+                }
+            }
+            middle = std::partition(begin, end, [c, cut](const Vector3& p) { return p.*c < cut; });
+
+            const auto below = static_cast<uint32_t>(nodes_.size());
+            nodes_.resize(nodes_.size() + 2);
+            nodes_[node] = {axis, cut, below};
+            divide(below, begin, middle);
+            divide(below + 1, middle, end);
+        }
+
+        [[nodiscard]] uint32_t leafOf(const Vector3& p) const {
+
+            uint32_t node = 0;
+            while (nodes_[node].axis != kLeaf) {
+                node = nodes_[node].first + (p.*kAxes[nodes_[node].axis] < nodes_[node].cut ? 0u : 1u);
+            }
+            return node;
+        }
+
+        void search(uint32_t at, const Vector3& q, uint32_t self, float& best) const {
+
+            const auto& node = nodes_[at];
+            if (node.axis == kLeaf) {
+
+                for (uint32_t i = node.first; i < node.end; ++i) {
+
+                    if (listed_[i] == self) continue;
+                    const float d2 = q.distanceToSquared(cloud_[listed_[i]]);
+                    if (d2 < best) best = d2;
+                    if (d2 == 0.f) return;
+                }
+                return;
+            }
+            // The side q is on, and the other one where it can hold a closer point.
+            const float past = q.*kAxes[node.axis] - node.cut;
+            const uint32_t above = past < 0.f ? 0u : 1u;
+            search(node.first + above, q, self, best);
+            if (past * past < best) search(node.first + 1u - above, q, self, best);
+        }
+    };
+
+}// namespace
 
 
 float splats::medianNeighbourSpacing(const std::vector<Vector3>& points, size_t sampleCount) {
@@ -27,7 +162,7 @@ float splats::neighbourSpacingQuantile(const std::vector<Vector3>& points, float
     size_t finite = 0;
     for (const auto& p : points) {
 
-        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
+        if (!isFinite(p)) continue;
         lo.min(p);
         hi.max(p);
         ++finite;
@@ -76,7 +211,7 @@ float splats::neighbourSpacingQuantile(const std::vector<Vector3>& points, float
     for (size_t i = 0; i < n; ++i) {
 
         const auto& p = points[i];
-        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z)) continue;
+        if (!isFinite(p)) continue;
         int64_t ix, iy, iz;
         cellOf(p, ix, iy, iz);
         cells.emplace_back(keyOf(ix, iy, iz), static_cast<uint32_t>(i));
@@ -93,6 +228,9 @@ float splats::neighbourSpacingQuantile(const std::vector<Vector3>& points, float
                     // Only the shell of this ring: the interior was searched
                     // by the previous, smaller ring.
                     if (std::max({std::abs(dx), std::abs(dy), std::abs(dz)}) != ring) continue;
+                    // Below the bounds, where keyOf answers with a cell that has
+                    // been searched, or is, under its own index.
+                    if (cx + dx < 0 || cy + dy < 0 || cz + dz < 0) continue;
                     const uint64_t key = keyOf(cx + dx, cy + dy, cz + dz);
                     auto it = std::lower_bound(cells.begin(), cells.end(),
                                                std::make_pair(key, uint32_t{0}));
@@ -106,21 +244,51 @@ float splats::neighbourSpacingQuantile(const std::vector<Vector3>& points, float
     };
 
     const size_t stride = std::max<size_t>(1, cells.size() / std::max<size_t>(1, sampleCount));
+
+    // In an even cloud a cell holds a few points, and a look into the cells
+    // around a sample finds its neighbour. Where the bounds are much wider than
+    // the part most points are in, as around the stand of a laser scanner or
+    // with one stray point, a cell can hold most of the cloud. Once the cells of
+    // the samples hold more than the whole cloud between them, putting the cloud
+    // into a tree takes less time. The neighbours are the same.
+    double shared = 0.;// the points in the cell of a point, summed over all points
+    for (size_t a = 0, b = 0; a < cells.size(); a = b) {
+
+        while (b < cells.size() && cells[b].first == cells[a].first) ++b;
+        shared += static_cast<double>(b - a) * static_cast<double>(b - a);
+    }
+    std::optional<NeighbourTree> tree;
+    if (shared / static_cast<double>(stride) > static_cast<double>(cells.size())) {
+
+        std::vector<Vector3> from;
+        from.reserve(cells.size() / stride + 1);
+        for (size_t s = 0; s < cells.size(); s += stride) from.push_back(points[cells[s].second]);
+        tree.emplace(points, std::move(from));
+    }
+
     std::vector<float> spacing;
     spacing.reserve(cells.size() / stride + 1);
     constexpr int64_t kMaxRing = 3;
+    const float widest = static_cast<float>(kMaxRing) * cell;
     for (size_t s = 0; s < cells.size(); s += stride) {
 
         const uint32_t idx = cells[s].second;
         const Vector3& q = points[idx];
         float bestD2 = std::numeric_limits<float>::infinity();
-        for (int64_t ring = 0; ring <= kMaxRing; ++ring) {
+        if (tree) bestD2 = tree->nearest(q, idx, widest * widest);
+        if (!(bestD2 < widest * widest)) {
 
-            nearestInRing(q, idx, ring, bestD2);
-            // Exact once the best candidate is closer than the unsearched
-            // shell can be.
-            const float reach = static_cast<float>(ring) * cell;
-            if (bestD2 <= reach * reach) break;
+            // No tree, or a point that is farther than that from all others, as
+            // only few points of a cloud can be.
+            bestD2 = std::numeric_limits<float>::infinity();
+            for (int64_t ring = 0; ring <= kMaxRing; ++ring) {
+
+                nearestInRing(q, idx, ring, bestD2);
+                // Exact once the best candidate is closer than the unsearched
+                // shell can be.
+                const float reach = static_cast<float>(ring) * cell;
+                if (bestD2 <= reach * reach) break;
+            }
         }
         if (bestD2 == 0.f) continue;// a duplicate point says nothing about spacing
         spacing.push_back(std::isfinite(bestD2) ? std::sqrt(bestD2)

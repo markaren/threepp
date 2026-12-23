@@ -447,7 +447,7 @@ both). `SplatLoader::loadPointCloudPly` turns every point into one degree-0
 Gaussian: DC colour from the point's colour (white without one, grey from
 `intensity` when that is all there is), opacity 1, and one isotropic sigma
 for the whole cloud, `1.0 ×` its median nearest-neighbour distance
-(`splats::medianNeighbourSpacing`, a hash-grid estimate over a 20k-point
+(`splats::medianNeighbourSpacing`, measured from a 20k-point
 sample; `PointCloudOptions::sigma` overrides it — a Poisson sampling's
 nearest neighbour sits at about half its mean pitch, which is why the factor
 is 1 and not the 0.6 a lattice would need). A point with normals
