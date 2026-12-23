@@ -6132,6 +6132,7 @@ VulkanRenderer::Impl::LodFadeChange VulkanRenderer::Impl::refreshLodFades(bool a
             // rather than compare against another entry's word.
             if (all || entryLodFade_.size() != entries.size()) {
                 entryLodFade_.assign(entries.size(), 0u);
+                entryFadePair_.assign(entries.size(), kFadePairNone);
                 all = true;
                 ++lodFadeVersion_;
                 markLodFadeWhole();
@@ -6173,8 +6174,15 @@ VulkanRenderer::Impl::LodFadeChange VulkanRenderer::Impl::refreshLodFades(bool a
                     const size_t i = size_t(sp.first) + j;
                     uint32_t w = meshWord;
                     if (fa) {
-                        const size_t o = size_t(entries[i].instanceIndex) * 2u;
+                        THREEPP_ASSERT(entries[i].instanceIndex == j);// a span's rows are its mesh's instances, in order
+                        const size_t o = size_t(j) * 2u;
+                        uint64_t pair = kFadePairNone;
+                        if (o + 2u <= fa->size()) std::memcpy(&pair, fa->data() + o, sizeof(pair));
+                        if (ranged && pair != kFadePairNone && pair == entryFadePair_[i]) continue;
+                        entryFadePair_[i] = pair;
                         w = o + 2u <= fa->size() ? packLodFade((*fa)[o], (*fa)[o + 1] != 0.f) : 0u;
+                    } else {
+                        entryFadePair_[i] = kFadePairNone;
                     }
                     const uint32_t was = entryLodFade_[i];
                     if (ranged) nonZero -= was != 0u ? 1u : 0u;

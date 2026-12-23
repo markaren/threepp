@@ -198,6 +198,7 @@ void VulkanRenderer::Impl::slotGrowRows(size_t oldSize, size_t newSize, const Me
             if (entryStableIds_.size() < newSize) entryStableIds_.resize(newSize, 0u);
             if (meshMovedSticky_.size() < newSize) meshMovedSticky_.resize(newSize, 0u);
             if (entryLodFade_.size() < newSize) entryLodFade_.resize(newSize, 0u);
+            if (entryFadePair_.size() < newSize) entryFadePair_.resize(newSize, kFadePairNone);
             if (lastVisibleCullMode_.size() < newSize) lastVisibleCullMode_.resize(newSize, VK_CULL_MODE_BACK_BIT);
             if (meshMovedBits_.size() < (newSize + 31u) / 32u) meshMovedBits_.resize((newSize + 31u) / 32u, 0u);
         }
@@ -229,6 +230,7 @@ void VulkanRenderer::Impl::slotFillRow(size_t i, const MeshEntry& be, const Mesh
             std::memcpy(&motionScratch_[i * 16u], kIdentity16, 64);
             meshMovedSticky_[i] = 0u;
             entryLodFade_[i] = 0u;
+            entryFadePair_[i] = kFadePairNone;
         }
 
 void VulkanRenderer::Impl::slotTombRow(size_t i, const MeshEntry& tombEntry, const MeshFingerprint& tombFp) {
@@ -243,6 +245,7 @@ void VulkanRenderer::Impl::slotTombRow(size_t i, const MeshEntry& tombEntry, con
             std::memcpy(&motionScratch_[i * 16u], kIdentity16, 64);
             meshMovedSticky_[i] = 0u;
             entryLodFade_[i] = 0u;
+            entryFadePair_[i] = kFadePairNone;
             lastVisibleCullMode_[i] = VK_CULL_MODE_BACK_BIT;
         }
 
@@ -708,6 +711,7 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
                     std::memcpy(&motionScratch_[d * 16u], &motionScratch_[s * 16u], 64);
                     meshMovedSticky_[d] = meshMovedSticky_[s];
                     entryLodFade_[d] = entryLodFade_[s];
+                    entryFadePair_[d] = entryFadePair_[s];
                     lastVisibleCullMode_[d] = lastVisibleCullMode_[s];
                 }
                 // No moved bits, here or for the fills below: the reproject
