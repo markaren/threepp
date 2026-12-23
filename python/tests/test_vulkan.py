@@ -2083,6 +2083,43 @@ def test_drops_near_the_lens_are_out_of_focus(vk_renderer):
     assert soft < 0.5 * sharp, (soft, sharp)
 
 
+def test_a_grade_shows_in_the_very_next_frame(vk_canvas, vk_renderer):
+    """A colour grade that changes every frame is on the picture it was set for, with frames in flight
+    or without, and the identity takes it off again."""
+    r = vk_renderer
+    scene = tp.Scene()
+    grey = tp.MeshBasicMaterial()
+    grey.color = 0x808080
+    wall = tp.Mesh(tp.PlaneGeometry(40, 40), grey)
+    wall.position.z = -5
+    scene.add(wall)
+    cam = tp.PerspectiveCamera(55, W / H, 0.1, 100)
+    cam.position.set(0, 0, 0)
+
+    def middle():
+        return r.read_pixels()[100:140, 140:180, :3].reshape(-1, 3).mean(0)
+
+    for _ in range(4):
+        r.render(scene, cam)
+    plain = middle()
+    assert plain.min() > 60, plain
+    try:
+        for gains in ((1.0, 0.5, 0.25), (0.25, 1.0, 0.5), (0.5, 0.25, 1.0)):
+            for k in range(5):                           # one after another, nothing read back between
+                r.set_color_grade(gain=tp.Vector3(0.1 + 0.1 * k, 0.9, 0.9))
+                r.render(scene, cam)
+            r.set_color_grade(gain=tp.Vector3(*gains))
+            r.render(scene, cam)
+            assert np.abs(middle() / plain - gains).max() < 0.04, (gains, middle() / plain)
+        r.set_color_grade(gain=tp.Vector3(*gains))       # the same again: still on
+        r.render(scene, cam)
+        assert np.abs(middle() / plain - gains).max() < 0.04
+    finally:
+        r.set_color_grade()
+    r.render(scene, cam)
+    assert np.abs(middle() - plain).max() < 2.0, (middle(), plain)
+
+
 @pytest.mark.skipif(not hasattr(tp, "Windscreen"), reason="built without Windscreen")
 def test_a_film_of_water_is_clear_from_either_side(vk_renderer):
     """A splash before a bright wall: water, from the seat and from outside the car, not a dark smear."""

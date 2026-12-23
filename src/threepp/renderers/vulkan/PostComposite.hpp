@@ -22,9 +22,9 @@
 // Colour grade: setColorGrade(lift/gamma/gain, saturation, contrast) —
 // baked on the CPU into a 33³ rgba16f LUT in the sRGB-ENCODED
 // display-referred domain (the conventional space for grade wheels;
-// perceptually uniform LUT coordinates), uploaded via a one-shot submit on
-// change (UI-rate, not per-frame). Defaults = identity (flag off, LUT
-// never sampled).
+// perceptually uniform LUT coordinates) when the grade is set, and copied to
+// the image by the next frame's own commands, so a grade may change every
+// frame. Defaults = identity (flag off, LUT never sampled).
 //
 // HDR-MODE INPUT (FSR/DLSS upscaler path): when an external upscaler (FSR 3.1
 // / DLSS) REPLACES the TAA resolve, it writes its upscaled linear-HDR output
@@ -112,8 +112,9 @@ namespace threepp::vulkan {
             float saturation = 1.f;
             float contrast   = 1.f;
         };
-        // Bakes + uploads the LUT when the parameters differ from identity
-        // (one-shot submit + queue wait — call between frames, not per frame).
+        // Bakes the LUT when the parameters change; the frame recorded next
+        // carries it to the GPU ahead of its composite (recordLutUpload), so a
+        // grade that changes every frame waits for nothing.
         void setColorGrade(const ColorGrade& grade);
 
         // What this composite applies, for overlay passes that must match it
@@ -196,8 +197,15 @@ namespace threepp::vulkan {
 
         static constexpr uint32_t kLutSize = 33;
 
+        // The baked LUT on its way to the image: the texels, and one staging
+        // buffer per frame slot (a slot's fence has passed when it records).
+        std::vector<uint16_t> lutTexels_;
+        std::vector<Buffer>   lutStaging_;// [framesInFlight], created on first use
+        bool                  lutPending_ = false;
+
         void createLutImage();
-        void uploadLut(const ColorGrade& grade);
+        void bakeLut(const ColorGrade& grade);
+        void recordLutUpload(VkCommandBuffer cb, uint32_t frame);
         void createPipeline();
         void createDescriptorPool();
     };

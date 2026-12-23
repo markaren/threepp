@@ -1642,8 +1642,9 @@ namespace threepp {
 
         // Lift/gamma/gain colour wheels + saturation + contrast, applied to
         // the tone-mapped sRGB-encoded result via a 33³ LUT baked on the
-        // CPU at set time (call at UI rate, not per frame). Defaults are
-        // identity = off.
+        // CPU at set time (about 0.2 ms) and uploaded with the next frame:
+        // nothing waits, so a grade may change every frame. Setting the
+        // same grade again costs nothing. Defaults are identity = off.
         struct ColorGrade {
             Vector3 lift{0.f, 0.f, 0.f};  // adds toward shadows
             Vector3 gamma{1.f, 1.f, 1.f}; // mid-tone power (per channel)

@@ -130,6 +130,8 @@ namespace threepp::vulkan {
         if (sampler_)        vkDestroySampler(d, sampler_, nullptr);
         if (nearestSampler_) vkDestroySampler(d, nearestSampler_, nullptr);
         destroyImage2D(ctx_.allocator(), d, gradeLut_);
+        for (auto& b : lutStaging_)
+            if (b.handle != VK_NULL_HANDLE) destroyBuffer(ctx_.allocator(), b);
         for (auto& img : hdrOut_) destroyImage2D(ctx_.allocator(), d, img);
     }
 
@@ -287,88 +289,98 @@ namespace threepp::vulkan {
             grade_ = ColorGrade{};
             return;
         }
-        uploadLut(g);
+        if (lutActive_ && std::memcmp(&grade_, &g, sizeof(g)) == 0) return;// the same grade again
+        bakeLut(g);
         lutActive_ = true;
         grade_ = g;
     }
 
-    void PostComposite::uploadLut(const ColorGrade& g) {
+    void PostComposite::bakeLut(const ColorGrade& g) {
         // Bake in the sRGB-ENCODED display-referred domain (matches the
         // shader's post-encode tap): lift/gain toe+shoulder, gamma power,
         // luma-preserving saturation, pivot-0.5 contrast.
         constexpr uint32_t N = kLutSize;
-        std::vector<uint16_t> texels(N * N * N * 4);
-        auto grade1 = [&](float c, int ch) {
-            float v = c * g.gain[ch] + g.lift[ch] * (1.f - c);
-            v = std::pow(std::max(v, 0.f), 1.f / std::max(g.gamma[ch], 1e-3f));
-            return v;
-        };
+        lutTexels_.resize(size_t(N) * N * N * 4);
+        // The part each channel has to itself: N values a channel, not N³.
+        float own[3][N];
+        for (int ch = 0; ch < 3; ++ch)
+            for (uint32_t i = 0; i < N; ++i) {
+                const float c = static_cast<float>(i) / (N - 1);
+                const float v = std::max(c * g.gain[ch] + g.lift[ch] * (1.f - c), 0.f);
+                own[ch][i] = g.gamma[ch] == 1.f ? v : std::pow(v, 1.f / std::max(g.gamma[ch], 1e-3f));
+            }
+        const uint16_t one = floatToHalf(1.f);
         size_t idx = 0;
         for (uint32_t bz = 0; bz < N; ++bz)
             for (uint32_t gy = 0; gy < N; ++gy)
                 for (uint32_t rx = 0; rx < N; ++rx) {
-                    float v[3] = {grade1(static_cast<float>(rx) / (N - 1), 0),
-                                  grade1(static_cast<float>(gy) / (N - 1), 1),
-                                  grade1(static_cast<float>(bz) / (N - 1), 2)};
+                    float v[3] = {own[0][rx], own[1][gy], own[2][bz]};
                     const float luma = 0.2126f * v[0] + 0.7152f * v[1] + 0.0722f * v[2];
                     for (float& c : v) {
                         c = luma + (c - luma) * g.saturation;
                         c = (c - 0.5f) * g.contrast + 0.5f;
                         c = std::clamp(c, 0.f, 1.f);
                     }
-                    texels[idx++] = floatToHalf(v[0]);
-                    texels[idx++] = floatToHalf(v[1]);
-                    texels[idx++] = floatToHalf(v[2]);
-                    texels[idx++] = floatToHalf(1.f);
+                    lutTexels_[idx++] = floatToHalf(v[0]);
+                    lutTexels_[idx++] = floatToHalf(v[1]);
+                    lutTexels_[idx++] = floatToHalf(v[2]);
+                    lutTexels_[idx++] = one;
                 }
+        lutPending_ = true;
+    }
 
-        const VkDeviceSize bytes = texels.size() * sizeof(uint16_t);
-        Buffer staging = createBuffer(ctx_.allocator(), ctx_.device(), bytes,
-                                      VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-                                      VMA_MEMORY_USAGE_AUTO,
-                                      VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                                              VMA_ALLOCATION_CREATE_MAPPED_BIT);
+    // Copies a freshly baked LUT into its image, in the frame that shows it
+    // first. An earlier frame may still be sampling the old one: it is on the
+    // same queue, so the first barrier is all the wait there is.
+    void PostComposite::recordLutUpload(VkCommandBuffer cb, uint32_t frame) {
+        if (!lutPending_) return;
+        lutPending_ = false;
+        constexpr uint32_t N = kLutSize;
+        const VkDeviceSize bytes = lutTexels_.size() * sizeof(uint16_t);
+        if (lutStaging_.empty()) lutStaging_.resize(framesInFlight_);
+        Buffer& staging = lutStaging_[frame];
+        if (staging.handle == VK_NULL_HANDLE)
+            staging = createBuffer(ctx_.allocator(), ctx_.device(), bytes,
+                                   VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                   VMA_MEMORY_USAGE_AUTO,
+                                   VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                                           VMA_ALLOCATION_CREATE_MAPPED_BIT);
         VmaAllocationInfo info{};
         vmaGetAllocationInfo(ctx_.allocator(), staging.alloc, &info);
-        std::memcpy(info.pMappedData, texels.data(), bytes);
+        std::memcpy(info.pMappedData, lutTexels_.data(), bytes);
         flushHostWrites(ctx_.allocator(), staging.alloc, 0, bytes);
 
-        // One-shot copy + layout dance. UI-rate (a slider release), not per
-        // frame — the queue-idle wait is deliberate simplicity.
-        submitOneShot(ctx_.device(), ctx_.graphicsQueue(), cmdPool_, "gradeLut", [&](VkCommandBuffer cb) {
-            auto barrier = [&](VkImageLayout from, VkImageLayout to,
-                               VkAccessFlags srcA, VkAccessFlags dstA,
-                               VkPipelineStageFlags srcS, VkPipelineStageFlags dstS) {
-                VkImageMemoryBarrier b{};
-                b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-                b.oldLayout = from;
-                b.newLayout = to;
-                b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                b.image = gradeLut_.image;
-                b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-                b.subresourceRange.levelCount = 1;
-                b.subresourceRange.layerCount = 1;
-                b.srcAccessMask = srcA;
-                b.dstAccessMask = dstA;
-                vkCmdPipelineBarrier(cb, srcS, dstS, 0, 0, nullptr, 0, nullptr, 1, &b);
-            };
-            barrier(VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                    VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+        auto barrier = [&](VkImageLayout from, VkImageLayout to,
+                           VkAccessFlags srcA, VkAccessFlags dstA,
+                           VkPipelineStageFlags srcS, VkPipelineStageFlags dstS) {
+            VkImageMemoryBarrier b{};
+            b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            b.oldLayout = from;
+            b.newLayout = to;
+            b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            b.image = gradeLut_.image;
+            b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            b.subresourceRange.levelCount = 1;
+            b.subresourceRange.layerCount = 1;
+            b.srcAccessMask = srcA;
+            b.dstAccessMask = dstA;
+            vkCmdPipelineBarrier(cb, srcS, dstS, 0, 0, nullptr, 0, nullptr, 1, &b);
+        };
+        barrier(VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
 
-            VkBufferImageCopy region{};
-            region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-            region.imageSubresource.layerCount = 1;
-            region.imageExtent = {N, N, N};
-            vkCmdCopyBufferToImage(cb, staging.handle, gradeLut_.image,
-                                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+        VkBufferImageCopy region{};
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.layerCount = 1;
+        region.imageExtent = {N, N, N};
+        vkCmdCopyBufferToImage(cb, staging.handle, gradeLut_.image,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
-            barrier(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
-                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-        });
-        destroyBuffer(ctx_.allocator(), staging);
+        barrier(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     }
 
     void PostComposite::createPipeline() {
@@ -562,7 +574,7 @@ namespace threepp::vulkan {
     }
 
     void PostComposite::declare(rg::RenderGraph& graph, rg::PassBuilder& pass) const {
-        // 3D image, uploaded outside the frame; GENERAL at rest.
+        // 3D image, GENERAL at rest; recordLutUpload brings a new one with barriers of its own.
         const auto lut = graph.importImage("post.gradeLut", gradeLut_.image, VK_IMAGE_ASPECT_COLOR_BIT, 1,
                                            VK_IMAGE_LAYOUT_GENERAL);
         pass.use(lut, rg::sampled(VK_IMAGE_LAYOUT_GENERAL));
@@ -577,6 +589,7 @@ namespace threepp::vulkan {
                                        bool hdrMode, bool spriteLayer) {
         if (srcWidth == 0)  srcWidth  = width;
         if (srcHeight == 0) srcHeight = height;
+        recordLutUpload(cb, frame);
         // The render graph makes the inputs' writes visible (declared by the
         // caller and declare()).
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe_);
