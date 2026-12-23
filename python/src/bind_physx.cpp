@@ -164,6 +164,13 @@ inline void keepWorldAlive(const py::handle& handle, PhysxWorld& world) {
     py::detail::keep_alive_impl(handle, py::cast(&world, py::return_value_policy::reference));
 }
 
+// The other way round: `world` writes a pose into every robot link's mesh when it steps, and a
+// finalized robot is in the scene until the world goes, whatever becomes of its Articulation. So
+// the world keeps the mesh, as keep_alive<1, 2> does for a body's on world.add.
+inline void keepInWorld(const py::handle& mesh, PhysxWorld& world) {
+    py::detail::keep_alive_impl(py::cast(&world, py::return_value_policy::reference), mesh);
+}
+
 // The substep callbacks a world was given from Python, for close() to remove. Each holds a
 // Python callable, typically a closure over a body that keeps the world alive (keep_alive):
 // a cycle through C++ that the garbage collector cannot see. An entry is matched to its world
@@ -539,8 +546,10 @@ namespace threepp_py {
                          const float lo = limited ? lower.cast<float>() : 0.f;
                          const float hi = limited ? upper.cast<float>() : 0.f;
                          ::physx::PxMaterial* mat = material.is_none() ? nullptr : material.cast<PhysxMaterial*>()->raw();
-                         return a.addLink(p, mesh, density, axis, anchor, limited, lo, hi,
-                                          stiffness, damping, max_force, drive_target, joint_type, joint_friction, mat);
+                         auto link = a.addLink(p, mesh, density, axis, anchor, limited, lo, hi,
+                                               stiffness, damping, max_force, drive_target, joint_type, joint_friction, mat);
+                         keepInWorld(py::cast(&mesh, py::return_value_policy::reference), a.world());
+                         return link;
                      },
                      py::arg("mesh"), py::arg("parent") = py::none(), py::arg("density") = 1000.f,
                      py::arg("axis") = std::array<float, 3>{0.f, 0.f, 1.f},
@@ -550,7 +559,7 @@ namespace threepp_py {
                      py::arg("max_force") = 1e6f, py::arg("drive_target") = 0.f,
                      py::arg("joint_type") = "revolute", py::arg("joint_friction") = 0.0f,
                      py::arg("material") = py::none(),
-                     py::keep_alive<1, 2>(), py::keep_alive<0, 1>(),
+                     py::keep_alive<0, 1>(),
                      "Add a link. parent=None → the fixed/free root; otherwise attach an inbound joint at "
                      "world-space `anchor` along world-space `axis`. joint_type='revolute' (hinge about axis), "
                      "'prismatic' (slider along axis) or 'fixed' (welded to the parent: a link of its own, with "
@@ -1467,6 +1476,7 @@ namespace threepp_py {
                          // The tuple is no weakref nurse: the articulation keeps the world alive itself.
                          NamedObject<Articulation> articulation = py::cast(std::move(r.articulation));
                          keepWorldAlive(articulation, w);
+                         for (const auto& mesh : r.meshes) keepInWorld(py::cast(mesh), w);
                          return py::make_tuple(std::move(articulation), std::move(r.meshes), std::move(r.jointNames));
                      },
                      py::arg("path"), py::arg("fixed_base") = false,
@@ -1529,6 +1539,7 @@ namespace threepp_py {
                          // The tuple is no weakref nurse: the articulation keeps the world alive itself.
                          NamedObject<Articulation> articulation = py::cast(std::move(r.articulation));
                          keepWorldAlive(articulation, w);
+                         for (const auto& mesh : r.meshes) keepInWorld(py::cast(mesh), w);
                          return py::make_tuple(std::move(articulation), std::move(r.meshes), std::move(r.jointNames),
                                                std::move(r.diagnostics), std::move(r.scene), std::move(mimics));
                      },

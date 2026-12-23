@@ -222,6 +222,8 @@ namespace threepp {
         Articulation(const Articulation&) = delete;
         Articulation& operator=(const Articulation&) = delete;
 
+        [[nodiscard]] PhysxWorld& world() const { return world_; }
+
         // CPU state I/O (per-joint getters/setters, the cache) is NOT valid once the world
         // runs in direct-GPU mode — that state isn't synced. Fail loudly instead of silently
         // returning stale data; use PhysxGpuBatch for state I/O under direct_gpu.
