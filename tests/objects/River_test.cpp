@@ -205,6 +205,23 @@ TEST_CASE("River: water leaves a ledge along a parabola") {
     CHECK(halfway < over.level);
 }
 
+TEST_CASE("River: water that flies past a step lands once") {
+    // The first step is so narrow that the water clears it
+    constexpr float lip = 5.f;
+    auto s     = channel(1.f, 12.f, 0.1f, [](float z) { return z < lip ? 0.f : (z < lip + 0.2f ? -0.5f : -1.4f); });
+    s.level    = [](float, float z) { return z < lip + 0.2f ? -1.f : -1.1f; };
+    s.inflows  = {{-0.5f, 0.f, 0.5f, 0.5f, 0.35f}};
+    s.outflows = {{-0.5f, 11.f, 0.5f, 12.f, -1.1f}};
+    auto r     = River::create(s);
+    run(*r, 30.f);
+    float flow = 0.f;
+    for (const auto& l : r->landings()) {
+        CHECK(l.position.y < -1.f);
+        flow += 0.1f * l.flow;
+    }
+    CHECK(flow == Approx(0.35f).epsilon(0.15));
+}
+
 TEST_CASE("River: it goes round what stands in it, and nowhere it cannot get to") {
     auto s      = channel(3.f, 10.f, 0.1f, [](float z) { return -0.01f * z; });
     s.inflows   = {{-1.5f, 0.f, 1.5f, 0.5f, 0.6f}};

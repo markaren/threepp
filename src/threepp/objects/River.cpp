@@ -580,6 +580,7 @@ const std::vector<River::Landing>& River::landings() const {
     m.landed = true;
     m.fetch();
     m.landings.clear();
+    std::vector<int> from, passed;// the cells the falls come from, and those they fly over
     for (const auto& lip : m.lips) {
         const auto  s      = m.state(lip.cell);
         const bool  alongX = std::abs(lip.step) == 1;
@@ -594,13 +595,25 @@ const std::vector<River::Landing>& River::landings() const {
             const int   c = m.cellAt(px, pz);
             if (c < 0 || (m.flags[c] & RV_ACTIVE) == 0) break;
             const float below = m.bed[c] + m.state(c).h;
-            if (y > below || c == lip.cell) continue;
+            if (c == lip.cell) continue;
+            if (y > below) {
+                passed.push_back(c);
+                continue;
+            }
             if (top - below > kLedge) {
+                from.push_back(lip.cell);
                 m.landings.push_back({{px, below, pz}, {s.u, -gravity * t, s.w}, s.h * toward});
             }
             break;
         }
     }
+    // The solver has the water that flies past a step on the step as well: it does not fall off that a second time
+    std::sort(passed.begin(), passed.end());
+    std::size_t kept = 0;
+    for (std::size_t k = 0; k < from.size(); ++k) {
+        if (!std::binary_search(passed.begin(), passed.end(), from[k])) m.landings[kept++] = m.landings[k];
+    }
+    m.landings.resize(kept);
     return m.landings;
 }
 
