@@ -107,7 +107,7 @@ TEST_CASE("the levels of a tree are cheaper forms of the same tree", "[vegetatio
         REQUIRE(levels[1].distance > 0.f);
         REQUIRE(levels[2].distance > levels[1].distance);
         REQUIRE(levels[3].distance > levels[2].distance);
-        // A birch, a spruce and a pine never have a picture.
+        // A birch, a spruce, a pine and a bush never have a picture.
         const bool geometry = foliageIsGeometry(p);
         for (size_t i = 0; i < levels.size(); ++i) {
             const auto& l = levels[i];
@@ -209,12 +209,12 @@ TEST_CASE("a birch's leaves are geometry, and far off an old tree costs what a y
     const auto full = g.makeLeafGeometry(p);
     REQUIRE(!full->hasAttribute("uv"));
     REQUIRE(full->hasAttribute("color"));
-    REQUIRE(triangles(*full) % TreeGenerator::kLeafTriangles == 0);
+    REQUIRE(triangles(*full) % TreeGenerator::leafTriangles(p.leafShape) == 0);
     REQUIRE(triangles(*full) > 200000);
 
     // A leaf hangs by its stalk, whose root is on wood that has leaves.
     const auto& at = full->getAttribute<float>("position")->array();
-    const size_t stride = at.size() / 3 / (triangles(*full) / TreeGenerator::kLeafTriangles);
+    const size_t stride = at.size() / 3 / (triangles(*full) / TreeGenerator::leafTriangles(p.leafShape));
     const auto nearest = [&](const Vector3& q) {
         float best = 1e9f;
         Vector3 along, off;
@@ -304,6 +304,33 @@ TEST_CASE("no seed grows a branch without a finite radius and position", "[veget
             REQUIRE(sound);
         }
     }
+}
+
+TEST_CASE("a stand can take its distances to the crown and not the foot", "[vegetation]") {
+    const auto box = BoxGeometry::create(1.f, 1.f, 1.f);
+    const auto material = MeshStandardMaterial::create();
+    const std::vector<TreeLevel> levels{{box, box, material, material, 0.f}, {box, box, material, material, 15.f}};
+    const Matrix4 place = Matrix4().makeScale(2.f, 2.f, 2.f).setPosition(Vector3(5.f, 3.f, 5.f));
+    const auto stand = makeStand(levels, {place}, 10.f, Vector3(0.f, 9.f, 0.f));
+    auto* cell = stand->children.front()->as<LOD>();
+    REQUIRE(cell != nullptr);
+    CHECK(cell->position.distanceTo(Vector3(5.f, 21.f, 5.f)) < 1e-4f);
+
+    // Beside the crown, eighteen metres over the foot: the near level.
+    PerspectiveCamera camera;
+    camera.position.set(9.f, 21.f, 5.f);
+    camera.updateMatrixWorld();
+    stand->updateMatrixWorld(true);
+    cell->update(camera);
+    CHECK(cell->getLevels()[0].object->visible);
+    CHECK_FALSE(cell->getLevels()[1].object->visible);
+
+    // The tree itself stands where it was placed.
+    Matrix4 local;
+    cell->getLevels()[0].object->children.front()->as<InstancedMesh>()->getMatrixAt(0, local);
+    Vector3 foot;
+    foot.setFromMatrixPosition(local).add(cell->position);
+    CHECK(foot.distanceTo(Vector3(5.f, 3.f, 5.f)) < 1e-4f);
 }
 
 TEST_CASE("a stand draws every tree once, at the level its distance asks for", "[vegetation]") {
@@ -438,12 +465,131 @@ TEST_CASE("a tree laid on a slope keeps its trunk upright", "[vegetation]") {
     REQUIRE_THAT(side.y / side.x, Catch::Matchers::WithinAbs(0.45, 1e-4));
 }
 
+TEST_CASE("a bush is many stems from one stool", "[vegetation]") {
+    for (const int preset : {5, 6}) {
+        for (const unsigned int seed : {1337u, 1u, 2u, 3u, 4u, 5u}) {
+            const auto p = species(preset, seed);
+            REQUIRE(p.branchingMode == BranchingMode::Bush);
+            TreeGenerator g(p.seed);
+            g.buildSkeleton(p);
+            const auto& nodes = g.nodes();
+            CAPTURE(preset, seed, nodes.size());
+            REQUIRE(nodes[0].children.size() == static_cast<size_t>(p.stems + p.suckers));
+            for (const int foot : nodes[0].children) {
+                // Each has a foot of its own in the stool, or stands in its middle.
+                const auto& at = nodes[static_cast<size_t>(foot)].position;
+                CHECK(std::hypot(at.x, at.z) < p.stoolRadius * 1.1f + 0.1f);
+            }
+            float height = 0.f, lowest = 1.f, width = 0.f;
+            for (const auto& n : nodes) {
+                height = std::max(height, n.position.y);
+                width = std::max(width, std::hypot(n.position.x, n.position.z));
+                if (n.order > 0) lowest = std::min(lowest, n.position.y);
+            }
+            const float tall = p.trunkHeight + p.crownHeight;
+            CHECK(height > 0.85f * tall);
+            CHECK(height < 1.2f * tall);
+            CHECK(width > 0.7f * p.crownRadiusX);
+            CHECK(width < 1.35f * p.crownRadiusX);
+            CHECK(lowest > 0.f);// no branch grows into the ground
+        }
+    }
+}
+
+TEST_CASE("the shape of a leaf is the shape of its mesh", "[vegetation]") {
+    const auto width = [](LeafShape shape) {
+        auto p = species(2);
+        p.leafShape = shape;
+        TreeGenerator g(p.seed);
+        g.buildSkeleton(p);
+        const auto leaves = g.makeLeafGeometry(p);
+        requireSound(*leaves);
+        REQUIRE(triangles(*leaves) % TreeGenerator::leafTriangles(shape) == 0);
+        const auto& at = leaves->getAttribute<float>("position")->array();
+        const auto& index = leaves->getIndex()->array();
+        float area = 0.f;
+        for (size_t i = 0; i < index.size(); i += 3) {
+            Vector3 v[3], a, b;
+            for (int k : {0, 1, 2}) v[k].set(at[3 * index[i + k]], at[3 * index[i + k] + 1], at[3 * index[i + k] + 2]);
+            area += 0.5f * a.subVectors(v[1], v[0]).cross(b.subVectors(v[2], v[0])).length();
+        }
+        return area / static_cast<float>(triangles(*leaves) / TreeGenerator::leafTriangles(shape));
+    };
+    const float birch = width(LeafShape::Serrate);
+    CHECK(width(LeafShape::Lanceolate) < 0.6f * birch);
+    CHECK(width(LeafShape::Ovate) > 1.15f * birch);
+}
+
+TEST_CASE("a bush with nothing to go by is still a bush", "[vegetation]") {
+    auto p = species(6);
+    p.stems = 0;
+    p.suckers = -3;
+    p.stoolRadius = p.limbSpacing = p.twigSpacing = p.segmentLength = 0.f;
+    p.crownRadiusX = p.crownRadiusZ = 0.f;
+    p.crownHeight = 0.5f;
+    TreeGenerator g(p.seed);
+    g.buildSkeleton(p);
+    REQUIRE(g.nodes()[0].children.size() == 1);
+    REQUIRE(g.nodes().size() < 200000);
+    requireSound(*g.makeTrunkGeometry(p));
+    requireSound(*g.makeLeafGeometry(p));
+}
+
 TEST_CASE("the editor saves every tree parameter", "[vegetation][editor]") {
     for (int preset = 0; preset < kTreePresetCount; ++preset) {
         editor::TreeConfig config;
         config.params = species(preset, 99u);
+        // Values of no species, for the ones that all of them leave as they are.
+        config.params.stems += 2;
+        config.params.suckers += 1;
+        config.params.stoolRadius += 0.125f;
+        config.params.stemLean += 0.25f;
+        config.params.stemArch += 0.5f;
         const auto back = editor::TreeConfig::decode(config.encode());
         REQUIRE(back.has_value());
         REQUIRE(back->params == config.params);
     }
+}
+
+TEST_CASE("the trees of a stand cast and receive shadows", "[vegetation]") {
+    const auto box = BoxGeometry::create(1.f, 1.f, 1.f);
+    const auto material = MeshStandardMaterial::create();
+    const std::vector<TreeLevel> levels{{box, box, material, material, 0.f}, {box, box, material, material, 15.f}};
+    int meshes = 0;
+    makeStand(levels, {Matrix4(), Matrix4().makeTranslation(50.f, 0.f, 0.f)})->traverseType<InstancedMesh>([&](InstancedMesh& mesh) {
+        ++meshes;
+        CHECK(mesh.castShadow);
+        CHECK(mesh.receiveShadow);
+    });
+    REQUIRE(meshes == 8);// trunk and foliage, two levels, two cells
+}
+
+TEST_CASE("a tree without leaves changes level by the height of its wood", "[vegetation]") {
+    const TreeLodOptions options;
+    for (const int preset : {0, 2}) {// an oak's far levels are pictures, a birch's are meshes
+        CAPTURE(preset);
+        auto p = species(preset);
+        p.leafDensity = 0.f;
+        const auto levels = buildTreeLevels(p, makeTreeSkin(p), options);
+        REQUIRE(levels.size() == 4);
+        REQUIRE(levels[0].foliage->getIndex() == nullptr);
+        const float height = levels[0].trunk->boundingBox->max().y;
+        REQUIRE(height > 5.f);
+        CHECK_THAT(levels[2].distance, Catch::Matchers::WithinRel(height * options.impostorFrom * (preset == 2 ? 0.73f : 1.f), 1e-4f));
+        CHECK(levels[1].distance > 0.f);
+        CHECK(levels[2].distance > levels[1].distance);
+        CHECK(levels[3].distance > levels[2].distance);
+    }
+}
+
+TEST_CASE("a tree's roots go by the seed of its parameters", "[vegetation]") {
+    const auto trunk = [](unsigned int generatorSeed, const TreeParams& p) {
+        TreeGenerator g(generatorSeed);
+        g.buildSkeleton(p);
+        return g.makeTrunkGeometry(p)->getAttribute<float>("position")->array();
+    };
+    const auto oak = species(0, 7u);
+    REQUIRE(oak.surfaceRoots > 0);
+    CHECK(trunk(7u, oak) == trunk(1337u, oak));
+    CHECK(trunk(7u, oak) != trunk(7u, species(0, 8u)));
 }

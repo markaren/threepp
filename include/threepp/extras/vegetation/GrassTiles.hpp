@@ -1,7 +1,7 @@
 // Build a large grass field as a grid of independent GrassMesh tiles for the
 // Vulkan renderer, so the renderer can frustum/occlusion-cull the off-screen
 // tiles and freeze the wind on the far ones. A single merged GrassMesh (see
-// GrassMesh.hpp / the fjord example's makeGrassGeometry) scales its per-frame
+// GrassMesh.hpp and buildGrassGeometry below) scales its per-frame
 // cost — the wind dispatch and the BLAS refit — linearly with area and is
 // exempt from culling (one giant AABB is almost always on screen). Splitting
 // the field into KxK world-space tiles turns that into a per-tile cost the
@@ -46,8 +46,7 @@ namespace threepp::vegetation {
     };
 
     // Look of a single blade — a tapered quad-strip with a bottom→top colour
-    // gradient. Defaults match the fjord meadow so the tiled path is a drop-in
-    // replacement for its makeGrassGeometry().
+    // gradient.
     struct GrassBladeStyle {
         int segments = 4;                        // blade tessellation
         float halfWidthBase = 0.05f;             // half-width at the base (tapers to 0 at tip)
@@ -118,8 +117,7 @@ namespace threepp::vegetation {
     // Merge a set of blades into ONE BufferGeometry carrying the attributes the
     // wind path needs: position (rest pose, world space), normal, uv, color, and
     // the custom per-vertex float "heightFrac" (0 at a blade's base, 1 at its
-    // tip) that grass_wind.comp reads to weight the sway. This is the exact bake
-    // the fjord example used for its single merged mesh, factored out for reuse.
+    // tip) that grass_wind.comp reads to weight the sway.
     inline std::shared_ptr<BufferGeometry> buildGrassGeometry(
             const std::vector<GrassBlade>& blades, const GrassBladeStyle& style = {}) {
         std::vector<detail::BladeVert> tmpl;

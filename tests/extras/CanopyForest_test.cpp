@@ -3,6 +3,7 @@
 
 #include "threepp/extras/vegetation/CanopyForest.hpp"
 #include "threepp/geometries/BoxGeometry.hpp"
+#include "threepp/textures/DataTexture.hpp"
 
 #include <cmath>
 #include <vector>
@@ -139,4 +140,101 @@ TEST_CASE("the forest's tree prototypes have sound meshes and their own colour",
             }
         }
     }
+}
+
+TEST_CASE("every tree of the forest casts a shadow", "[vegetation]") {
+    const auto box = BoxGeometry::create(1.f, 1.f, 1.f);
+    const auto material = MeshStandardMaterial::create();
+    const vegetation::TreeVariant cards{box, box, material, material, {}, {}, 10.f}, needles{box, box, material, material, box, box, 10.f};
+    // Birches of cards beside spruces of needles, which are drawn as stands.
+    const std::array<vegetation::SpeciesVariants, 3> species{{{{cards}, {cards}}, {{cards}, {cards}}, {{needles}, {cards}}}};
+    std::vector<vegetation::TreeSite> sites;
+    for (int i = 0; i < 20; ++i) sites.push_back({5.f * static_cast<float>(i), 0.f, i % 2 ? 10.f : 20.f, 12.f});
+    const auto ground = [](float, float) { return 50.f; };
+    const auto grid = terrain::HeightGrid(std::vector<float>(100 * 100, 10.f), 100, 400.f);
+
+    const auto forest = Group::create(), levels = Group::create();
+    REQUIRE(vegetation::buildCanopyForest(*forest, sites, species, ground, {}).planted == 20);
+    REQUIRE(vegetation::buildCanopyForestLod(*levels, sites, species, nullptr, grid, grid, ground, {}).planted == 20);
+    for (const auto& root : {forest, levels}) {
+        int meshes = 0;
+        root->traverseType<InstancedMesh>([&](InstancedMesh& mesh) {
+            ++meshes;
+            CHECK(mesh.castShadow);
+            CHECK(mesh.receiveShadow);
+        });
+        REQUIRE(meshes > 4);
+    }
+}
+
+// Past the far trees the forest is one surface. It takes their colours, and the
+// species rule that planted them.
+TEST_CASE("the canopy surface has the colour of the trees it stands for", "[vegetation]") {
+    const auto box = BoxGeometry::create(1.f, 1.f, 1.f);
+    const auto material = MeshStandardMaterial::create();
+    // A far tree as the forest makes it: a white material and the colour in its
+    // picture. Half of this one is cut away, and what is there does not count.
+    const auto far = [&](size_t channel) {
+        auto map = DataTexture::create(4, 2, 2);
+        auto& texels = map->image().data<unsigned char>();
+        for (size_t i = 0; i < 4; ++i) {
+            for (size_t k = 0; k < 4; ++k) texels[4 * i + k] = i < 2 ? (k == channel || k == 3 ? 204 : 0) : (k == 3 ? 0 : 255);
+        }
+        const auto leaves = MeshStandardMaterial::create();
+        leaves->map = map;
+        return vegetation::TreeVariant{box, box, material, leaves, {}, {}, 10.f};
+    };
+    const vegetation::TreeVariant near{box, box, material, material, {}, {}, 10.f};
+    // scrub red, birch green, spruce blue
+    const std::array<vegetation::SpeciesVariants, 3> species{{{{near}, {far(0)}}, {{near}, {far(1)}}, {{near}, {far(2)}}}};
+
+    constexpr int dim = 101;// a cell to the metre
+    const terrain::HeightGrid dem(std::vector<float>(dim * dim, 50.f), dim, 100.f);
+    const auto ground = [](float, float) { return 50.f; };
+    // The brightest red, green and blue of the surface over this canopy.
+    const auto surface = [&](const std::vector<float>& heights, float minElevation, float minStand, const std::shared_ptr<Texture>& grain = nullptr) {
+        vegetation::ForestLodOptions options;
+        options.buildCanopyMesh = true;
+        options.spruceMinElevation = minElevation;
+        options.spruceMinStandHeight = minStand;
+        const auto forest = Group::create();
+        const auto canopyMaterial = MeshStandardMaterial::create();
+        canopyMaterial->map = grain;
+        vegetation::buildCanopyForestLod(*forest, {{20.f, 20.f, 20.f, 20.f}}, species, canopyMaterial, terrain::HeightGrid(heights, dim, 100.f), dem, ground, options);
+        auto* mesh = forest->getObjectByName("canopy_surface");
+        REQUIRE(mesh != nullptr);
+        const auto& colour = mesh->geometry()->getAttribute<float>("color")->array();
+        std::array<float, 3> most{};
+        for (size_t i = 0; i < colour.size(); ++i) most[i % 3] = std::max(most[i % 3], colour[i]);
+        return most;
+    };
+    const float shown = 0.8f * vegetation::CanopyMeshOptions{}.texGain;
+
+    const std::vector<float> tall(dim * dim, 20.f);
+    const auto spruce = surface(tall, 0.f, 0.f);
+    CHECK(spruce[0] == 0.f);
+    CHECK(spruce[1] == 0.f);
+    CHECK(std::abs(spruce[2] - shown) < 1e-3f);
+
+    // The surface is drawn uncut, so a grain of leaves half white and half black
+    // darkens it by half: it starts out twice as bright.
+    auto grain = DataTexture::create(4, 2, 2);
+    auto& texels = grain->image().data<unsigned char>();
+    for (size_t i = 0; i < 16; ++i) texels[i] = i < 8 ? 255 : 0;
+    CHECK(std::abs(surface(tall, 0.f, 0.f, grain)[2] - 2.f * shown) < 1e-3f);
+
+    // The ground is at 50 m: too low here for a spruce, so these are birches.
+    const auto low = surface(tall, 60.f, 0.f);
+    CHECK(std::abs(low[1] - shown) < 1e-3f);
+    CHECK(low[2] == 0.f);
+
+    // A stand of twenty metres is spruce, and one such tree in the scrub is not.
+    CHECK(surface(tall, 0.f, 12.f)[2] > 0.5f * shown);
+    std::vector<float> lone(dim * dim, 5.f);
+    lone[70 * dim + 70] = 20.f;
+    CHECK(surface(lone, 0.f, 0.f)[2] > 0.5f * shown);
+    const auto garden = surface(lone, 0.f, 12.f);
+    CHECK(garden[0] > 0.5f * shown);
+    CHECK(garden[1] > 0.5f * shown);
+    CHECK(garden[2] == 0.f);
 }

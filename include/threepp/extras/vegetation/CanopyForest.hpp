@@ -88,16 +88,17 @@ namespace threepp::vegetation {
 
         // ── Treeline ─────────────────────────────────────────────────────
         // A CHM does not know what a tree is; it knows DOM - DTM. Above the real
-        // treeline that difference is registration noise on rock, and this pack
-        // shows it plainly (share of land cells with canopy >= 2.5 m, geiranger):
+        // treeline that difference is registration noise on rock. The share of
+        // land cells with canopy >= 2.5 m in a steep fjord, and how many of them
+        // stand alone:
         //
         //   600-700 m  57.1%   isolated 0.9%     700-800 m  40.1%   2.8%
         //   800-900 m  15.2%   isolated 5.9%     900-1000 m  1.5%  13.8%
         //   1000-1100  0.6%    isolated 17.5%    1200+       0.1%  19-36%
         //
         // The forest ends at ~850 m; everything above is single cells on 45-100°
-        // rock. Without an elevation term the detector plants them, and the shot
-        // grows spruce on the plateau.
+        // rock. Without an elevation term the detector plants them, and spruce
+        // grows on the plateau.
         //
         // <= 0 ⇒ measure it from the grids: the lowest elevation band above the
         // canopy peak whose canopy fraction drops under `treelineFraction`.
@@ -130,15 +131,12 @@ namespace threepp::vegetation {
         // A CHM is DOM − DTM: EVERY tall thing the lidar saw is "canopy". On a
         // fjord that is trees; over a town it is also roofs, cranes, ship
         // superstructure, church spires and moored masts. The height cap kills
-        // the tall end of that list outright (the Ålesund pack: p99 of the peaks
-        // is 22 m, the max is 43 m and it is a crane).
+        // the tall end of that list outright (in one harbour town 99% of the
+        // peaks are under 22 m, and the highest, at 43 m, is a crane).
         //
-        // Off by default. Shipped at 28 m it was a global rule, and a global
-        // rule about harbour cranes is wrong on a fjord: it dropped 14 126 cells
-        // on geiranger, where a 30 m spruce is just a spruce. The CALLER knows
-        // whether its pack has a harbour in it (the demo turns it on for packs
-        // with buildings), and no gate at all is the right default for a
-        // vegetation header.
+        // Off by default: a 30 m spruce is just a spruce, and a cap of 28 m
+        // drops some 14 000 cells of a forested fjord. Only the CALLER knows
+        // whether there is a harbour in its grids.
         float maxCanopyHeight = 1e9f;
 
         // ...and the rest needs geometry the CHM does not carry: footprints,
@@ -449,14 +447,11 @@ namespace threepp::vegetation {
     // The species rule, in ONE place: the near tier, the LOD tier and the L2
     // canopy surface all have to agree or a tree changes species at a handoff.
     //
-    // Height alone is a fjord rule. It says "tall = spruce", which is true on a
-    // valley wall and false in a town: a 16 m lime in a churchyard is not a
-    // Norway spruce, and planting one there is the single loudest wrong note in
-    // the Ålesund frame. Two extra terms fix it without touching the fjord —
-    // both default to 0, which makes the condition vacuously true and restores
-    // the old rule exactly:
-    //   spruceMinElevation    spruce needs height above sea (Aksla's plantation
-    //                         is up the hill; the gardens are at 5-40 m)
+    // Height alone says "tall = spruce", which is true on a valley wall and
+    // false in a town: a 16 m lime in a churchyard is not a Norway spruce. Two
+    // extra terms tell them apart; at 0, their default, height decides alone:
+    //   spruceMinElevation    spruce needs height above sea (a plantation is up
+    //                         the hill; the gardens are at 5-40 m)
     //   spruceMinStandHeight  spruce needs a STAND around it, not one big crown
     // Fail either and the tree falls back to broadleaf, which is what a town
     // tree is.
@@ -491,6 +486,44 @@ namespace threepp::vegetation {
             return g->boundingBox ? g->boundingBox->max().y : 0.f;
         }
 
+        // The mean colour of a map, linear: of all its texels, or by their alpha
+        // where the clear ones are cut away. White without a map.
+        inline Color meanOfMap(const std::shared_ptr<Texture>& texture, bool cutOut) {
+            const TexelReader map(texture);
+            if (!map.data) return {1.f, 1.f, 1.f};
+            std::array<double, 3> sum{};
+            double cover = 0.;
+            const size_t texels = static_cast<size_t>(map.width) * static_cast<size_t>(map.height);
+            for (size_t i = 0; i < texels; ++i) {
+                const unsigned char* p = map.data + i * static_cast<size_t>(map.channels);
+                const double share = cutOut && map.channels > 3 ? p[3] / 255. : 1.;
+                for (size_t k = 0; k < 3; ++k) sum[k] += share * map.linear[p[k]];
+                cover += share;
+            }
+            if (cover <= 0.) return {1.f, 1.f, 1.f};
+            return {static_cast<float>(sum[0] / cover), static_cast<float>(sum[1] / cover), static_cast<float>(sum[2] / cover)};
+        }
+
+        // The mean colour of a tree's foliage as it is drawn, linear: the
+        // material's, times its map's, times the mean of the vertices' where the
+        // material shows them.
+        inline Color foliageColour(const TreeVariant& v) {
+            Color colour = v.leafMat->color;
+            colour.multiply(meanOfMap(v.leafMat->map, true));
+            if (v.leafMat->vertexColors && v.leafGeo && v.leafGeo->hasAttribute("color")) {
+                const auto& c = v.leafGeo->getAttribute<float>("color")->array();
+                std::array<double, 3> sum{};
+                for (size_t i = 0; i + 2 < c.size(); i += 3)
+                    for (size_t k = 0; k < 3; ++k) sum[k] += c[i + k];
+                if (const double n = static_cast<double>(c.size() / 3); n > 0.) {
+                    colour.r *= static_cast<float>(sum[0] / n);
+                    colour.g *= static_cast<float>(sum[1] / n);
+                    colour.b *= static_cast<float>(sum[2] / n);
+                }
+            }
+            return colour;
+        }
+
     }// namespace detail
 
     // One prototype. The near one is the species' reduced tree: it is drawn out to
@@ -512,8 +545,8 @@ namespace threepp::vegetation {
             tp.barkColor = {0.72f, 0.71f, 0.67f};// mute the preset's pure white
         }
         if (sp == TreeSpecies::ScrubBirch) {
-            // Shoreline/bench thicket: the bright yellow-green band the reference
-            // has under the darker conifer wall. Short and wide, so the 0.35-2.2
+            // Shoreline/bench thicket: the bright yellow-green band under a
+            // darker conifer wall. Short and wide, so the 0.35-2.2
             // instance scale lands its 2.5-6 m CHM values near 1.
             tp.trunkHeight = 1.0f;
             tp.trunkRadius = 0.05f;
@@ -603,12 +636,12 @@ namespace threepp::vegetation {
         Vector3 cameraPos;             // tier split is measured from here
         float nearDistance = 380.f;    // beyond this, impostors
 
-        // Species rule (this pack): scrub below `scrubMaxHeight`, birch below
+        // Species rule: scrub below `scrubMaxHeight`, birch below
         // `birchMaxHeight` AND below `birchMaxElevation`, spruce otherwise.
         float scrubMaxHeight = 6.f;
         float birchMaxHeight = 14.f;
         float birchMaxElevation = 350.f;
-        // Town terms — see pickTreeSpecies. 0 / 0 = the old height-only rule.
+        // Town terms — see pickTreeSpecies. 0 / 0 = height alone.
         float spruceMinElevation = 0.f;
         float spruceMinStandHeight = 0.f;
 
@@ -718,6 +751,10 @@ namespace threepp::vegetation {
                     }
                     trunks->instanceMatrix()->needsUpdate();
                     leaves->instanceMatrix()->needsUpdate();
+                    for (const auto& mesh : {trunks, leaves}) {
+                        mesh->castShadow = true;
+                        mesh->receiveShadow = true;
+                    }
                     parent.add(trunks);
                     parent.add(leaves);
                     st.meshes += 2;
@@ -768,19 +805,19 @@ namespace threepp::vegetation {
         // Metres of foliage wall at a forest edge. Kept SHORT: on a benched wall
         // the 65° gate below already cuts the valid region into tread-wide
         // strips, and a deep skirt under every strip turns the stand into a
-        // ladder of bright rungs over dark risers (measured by looking at the
-        // 2 km shot with 9 m).
+        // ladder of bright rungs over dark risers (at 9 m it does).
         float skirtDepth = 7.f;
         float uvPeriod = 4.5f;// world metres per leaf-atlas tile
-        // Species rule — must be the ForestOptions rule, or L2 recolours the
-        // forest at the handoff.
+        // Species rule (pickTreeSpecies). buildCanopyForestLod puts its own here,
+        // or L2 would recolour the forest at the handoff.
         float scrubMaxHeight = 6.f, birchMaxHeight = 14.f, birchMaxElevation = 350.f;
+        float spruceMinElevation = 0.f, spruceMinStandHeight = 0.f;
         // Vertex AO: a vertex this far below its 3×3 neighbourhood maximum is
         // fully buried. Canopy gaps are where a forest gets its value structure.
         float aoDepth = 6.f, aoStrength = 0.45f;
         // The leaf atlas is used as a GRAIN map (neutral, near-white), so the
-        // species colour can live in the vertex colour. Its mean is well below 1,
-        // hence the gain.
+        // species colour can live in the vertex colour, which buildCanopyForestLod
+        // brightens by as much as the map's mean darkens it. This gain is on top.
         float texGain = 0.85f;
     };
 
@@ -806,8 +843,9 @@ namespace threepp::vegetation {
         if (nx < 2 || nz < 2) return nullptr;
 
         const float cosMax = std::cos(o.maxSlopeDeg * math::DEG2RAD);
+        const float cell = canopy.worldSize() / static_cast<float>(std::max(canopy.dim() - 1, 1));
         const size_t nn = static_cast<size_t>(nx) * static_cast<size_t>(nz);
-        std::vector<float> hCan(nn, 0.f), hGnd(nn, 0.f);
+        std::vector<float> hCan(nn, 0.f), hGnd(nn, 0.f), hStand(nn, 0.f);
         std::vector<unsigned char> ok(nn, 0u);
 
         for (int j = 0; j < nz; ++j)
@@ -818,11 +856,25 @@ namespace threepp::vegetation {
                 // and the crowns ARE its local maxima, so averaging (or picking
                 // one texel in nine) throws away exactly the bumps that make the
                 // surface read as canopy rather than as a tarpaulin.
-                float hc = 0.f;
+                float hc = 0.f, topX = x, topZ = z;
                 for (int dz = -1; dz <= 1; ++dz)
-                    for (int dx = -1; dx <= 1; ++dx)
-                        hc = std::max(hc, canopy.sampleBilinear(x + static_cast<float>(dx) * s / 3.f,
-                                                                z + static_cast<float>(dz) * s / 3.f));
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const float px = x + static_cast<float>(dx) * s / 3.f, pz = z + static_cast<float>(dz) * s / 3.f;
+                        const float h = canopy.sampleBilinear(px, pz);
+                        if (h <= hc) continue;
+                        hc = h;
+                        topX = px;
+                        topZ = pz;
+                    }
+                // How tall the stand around that crown is, as detectTreeSites
+                // measures it: the mean of the 8 CHM cells about it.
+                if (o.spruceMinStandHeight > 0.f) {
+                    float sum = 0.f;
+                    for (int dz = -1; dz <= 1; ++dz)
+                        for (int dx = -1; dx <= 1; ++dx)
+                            if (dx || dz) sum += canopy.sampleBilinear(topX + static_cast<float>(dx) * cell, topZ + static_cast<float>(dz) * cell);
+                    hStand[static_cast<size_t>(j) * nx + i] = sum / 8.f;
+                }
                 const float g = heightFn ? heightFn(x, z) : dem.sampleBilinear(x, z);
                 hCan[static_cast<size_t>(j) * nx + i] = hc;
                 hGnd[static_cast<size_t>(j) * nx + i] = g;
@@ -838,6 +890,10 @@ namespace threepp::vegetation {
         std::vector<int> vidx(nn, -1);// node → emitted vertex, -1 = not emitted
 
         const auto topY = [&](size_t k) { return hGnd[k] + hCan[k] * o.topFraction; };
+        const auto colourAt = [&](size_t k) -> const Color& {
+            return speciesColor[static_cast<size_t>(pickTreeSpecies(hCan[k], hGnd[k], hStand[k], o.scrubMaxHeight, o.birchMaxHeight,
+                                                                    o.birchMaxElevation, o.spruceMinElevation, o.spruceMinStandHeight))];
+        };
         const auto emitTop = [&](int i, int j) {
             const size_t k = static_cast<size_t>(j) * nx + i;
             if (vidx[k] >= 0) return vidx[k];
@@ -854,13 +910,7 @@ namespace threepp::vegetation {
                     localMax = std::max(localMax, hCan[static_cast<size_t>(jj) * nx + ii]);
                 }
             const float ao = 1.f - o.aoStrength * std::clamp((localMax - hCan[k]) / o.aoDepth, 0.f, 1.f);
-            int sp;
-            if (hCan[k] < o.scrubMaxHeight) sp = 0;
-            else if (hCan[k] < o.birchMaxHeight && hGnd[k] < o.birchMaxElevation)
-                sp = 1;
-            else
-                sp = 2;
-            const Color& c = speciesColor[static_cast<size_t>(sp)];
+            const Color& c = colourAt(k);
             positions.push_back(x - origin.x);
             positions.push_back(y - origin.y);
             positions.push_back(z - origin.z);
@@ -887,8 +937,8 @@ namespace threepp::vegetation {
         // Drop ISOLATED and single-file quads. The 65° gate slices a benched
         // wall into tread-wide slivers, and a lone 3 m quad with a skirt under it
         // is a floating shelf — stack a slope's worth of them and the ridge line
-        // becomes a staircase of green trays against the sky (looked at, 2 km
-        // shot). A quad needs two orthogonal neighbours to be part of a STAND.
+        // becomes a staircase of green trays against the sky. A quad needs two
+        // orthogonal neighbours to be part of a STAND.
         {
             std::vector<unsigned char> keep(quad.size(), 0u);
             for (int j = 0; j < qh; ++j)
@@ -942,14 +992,7 @@ namespace threepp::vegetation {
             const float pz[4] = {za, zb, zb, za};
             // Colour from the taller end, dimmed: a canopy wall is shaded by the
             // crowns above it, and the darker band is what reads as depth.
-            const size_t kc = hCan[ka] >= hCan[kb] ? ka : kb;
-            int sp;
-            if (hCan[kc] < o.scrubMaxHeight) sp = 0;
-            else if (hCan[kc] < o.birchMaxHeight && hGnd[kc] < o.birchMaxElevation)
-                sp = 1;
-            else
-                sp = 2;
-            const Color& c = speciesColor[static_cast<size_t>(sp)];
+            const Color& c = colourAt(hCan[ka] >= hCan[kb] ? ka : kb);
             for (int v = 0; v < 4; ++v) {
                 const float dim = (v < 2) ? 1.f : 1.f - o.aoStrength;
                 positions.push_back(px[v] - origin.x);
@@ -959,8 +1002,7 @@ namespace threepp::vegetation {
                 normals.push_back(1.f);
                 normals.push_back(0.f);// replaced by computeVertexNormals
                 // Vertical faces get a (horizontal, height) parametrisation —
-                // world-XZ UVs on a wall are the vertical smear this whole demo
-                // has been fighting since phase 1b.
+                // world-XZ UVs smear down a wall.
                 uvs.push_back((px[v] + pz[v]) / o.uvPeriod);
                 uvs.push_back(py[v] / o.uvPeriod);
                 colors.push_back(c.r * dim * o.texGain);
@@ -1014,15 +1056,15 @@ namespace threepp::vegetation {
         // The cell is the unit of OBJECT count: every non-empty (cell, species,
         // level) bucket is an InstancedMesh, and on a 2.5 km urban ROI that is
         // ~1500 cells and several thousand draws before a single triangle is
-        // considered. Measured on the Ålesund pack, the frame is spent on the
-        // object count and not on the near tier: dropping l0Distance from 300 m
-        // to 60 m moved nothing, while capping the instances moved everything.
+        // considered. The frame is then spent on the object count and not on the
+        // near tier: dropping l0Distance from 300 m to 60 m moves nothing, while
+        // capping the instances moves everything.
         //
         // Beyond `farCellDistance` from the ROI centre, sites are binned on a
         // `farCellSize` grid instead: 3× the cell edge is 9× fewer cells out
         // there, for trees that are 2-4 px wide. The near ring keeps its fine
         // cells, so nothing the camera can walk up to gets coarser culling.
-        // 0 disables (fjord packs: their ROI is inside the near ring anyway).
+        // 0 disables: right for an ROI that lies inside the near ring anyway.
         float centerX = 0.f, centerZ = 0.f;
         float farCellDistance = 0.f;
         float farCellSize = 384.f;
@@ -1048,25 +1090,17 @@ namespace threepp::vegetation {
         // prettier idea and it works where the ground is gentle, but on a benched
         // cliff the slope gate cuts the valid region into tread-wide strips and a
         // lit horizontal sheet on each tread reads as a STAIRCASE OF GREEN TRAYS
-        // against the sky (looked at: aaa_caps/geiranger_lod_2km_crop_ridge.png,
-        // and it survives an isolated-quad filter because the strips really are
-        // connected). Blobs on the same treads read as trees because they have a
-        // silhouette in three dimensions. So beyond `l1Distance` keep the blobs
-        // and drop 3 in 4, widening the survivors to hold the canopy MASS — the
-        // thing the user said "did wonders for the look".
+        // against the sky (and it survives an isolated-quad filter, because the
+        // strips really are connected). The far trees on the same treads read as
+        // trees because they have a silhouette in three dimensions. So beyond
+        // `l1Distance` keep those and drop 3 in 4, widening the survivors to
+        // hold the canopy MASS.
         //
-        // ...and then measured: dropping 3 in 4 IS a density pop at `l1Distance`,
-        // and the widening does not hide it. On this pack the whole L2 tier buys
-        // 113 fps against 89 with it off — both far above the 55 fps floor — so
-        // for one phase the default was 1, no third level at all.
-        //
-        // Reverted: 21% of the frame, EVERY frame, buys a tier the user never
-        // sees pop. The 1-in-4 boundary sits at 800 m, where a crown is 2-4 px
-        // and the pop the user actually reported was the COLOUR jump, not the
-        // density (see the calibration in `makeForestTreeVariant`). Pay the 21%
-        // only where a scene needs the density: `NT_FOREST_L2KEEP=1` /
-        // `NT_FOREST_L1` are the knobs (keep=2 is the middle setting, 85 fps
-        // against 65 at a 2 km fly-out).
+        // Dropping 3 in 4 IS a step in density at `l1Distance`, and the widening
+        // does not hide it, but at 800 m a crown is 2-4 px and it is not seen.
+        // Keeping every tree out there costs about a fifth of the frame, every
+        // frame: lower l2Keep (2 is the middle setting) only where a scene needs
+        // the density.
         int l2Keep = 4;          // keep 1 instance in l2Keep; 1 = no L2 level
         float l2ScaleBoost = 1.4f;// survivors widen to close the gaps
         // ── far tier as ONE object per cell ───────────────────────────────
@@ -1190,6 +1224,26 @@ namespace threepp::vegetation {
         };
         if (!species[2].far.empty()) st.l1ProtoTris = triCount(species[2].far.front());
 
+        // The canopy surface goes by the trees' own species rule, in the colours
+        // of the far trees it takes over from. Its map is only a grain and takes
+        // no light away: the map's mean, dark gaps and all, is divided out.
+        CanopyMeshOptions surface = o.mesh;
+        surface.scrubMaxHeight = o.scrubMaxHeight;
+        surface.birchMaxHeight = o.birchMaxHeight;
+        surface.birchMaxElevation = o.birchMaxElevation;
+        surface.spruceMinElevation = o.spruceMinElevation;
+        surface.spruceMinStandHeight = o.spruceMinStandHeight;
+        std::array<Color, 3> surfaceColour;
+        surfaceColour.fill(Color(0.2f, 0.35f, 0.12f));
+        if (o.buildCanopyMesh && canopyMat) {
+            const Color grain = detail::meanOfMap(canopyMat->map, canopyMat->alphaTest > 0.f);
+            for (size_t s = 0; s < 3; ++s) {
+                if (species[s].far.empty()) continue;
+                const Color leaves = detail::foliageColour(species[s].far.front());
+                surfaceColour[s] = Color(leaves.r / std::max(grain.r, 0.01f), leaves.g / std::max(grain.g, 0.01f), leaves.b / std::max(grain.b, 0.01f));
+            }
+        }
+
         for (auto& [k, cell] : cells) {
             const Vector3 origin(cell.sum.x / static_cast<float>(cell.n),
                                  cell.sum.y / static_cast<float>(cell.n),
@@ -1296,17 +1350,12 @@ namespace threepp::vegetation {
                 lod->addLevel(g2, o.l1Distance, kLodHysteresis);
             }
             if (o.buildCanopyMesh && canopyMat) {
-                std::array<Color, 3> sc{};
-                for (int s = 0; s < 3; ++s)
-                    sc[static_cast<size_t>(s)] = species[s].far.empty()
-                                                         ? Color(0.2f, 0.35f, 0.12f)
-                                                         : species[s].far.front().leafMat->color;
-                auto geo = buildCanopySurface(canopy, dem, heightFn, sc,
+                auto geo = buildCanopySurface(canopy, dem, heightFn, surfaceColour,
                                               static_cast<float>(cell.cx) * cell.cs,
                                               static_cast<float>(cell.cz) * cell.cs,
                                               static_cast<float>(cell.cx + 1) * cell.cs,
                                               static_cast<float>(cell.cz + 1) * cell.cs,
-                                              origin, o.mesh);
+                                              origin, surface);
                 if (geo) {
                     if (auto* ix = geo->getIndex()) st.canopyTris += static_cast<int>(ix->count()) / 3;
                     auto m = Mesh::create(geo, canopyMat);
@@ -1331,10 +1380,9 @@ namespace threepp::vegetation {
     //
     // Between the lawn and the tree crowns a town has a whole metre-scale layer:
     // garden shrubs, hedges, the scrub along a wall, the mass under a birch. The
-    // CHM records it — 1.0-2.5 m is exactly that band, and on this pack it is
-    // 42 000 3×3 peaks — but the FOREST cannot use them: at 1.5 m the tree
-    // prototypes are below their own minScale and a card canopy is 12 m of
-    // detail nobody sees.
+    // CHM records it — 1.0-2.5 m is exactly that band — but the FOREST cannot
+    // use it: at 1.5 m the tree prototypes are below their own minScale and a
+    // card canopy is 12 m of detail nobody sees.
     //
     // So: a separate, deliberately dumb prototype (a few blob puffs on a stub),
     // one InstancedMesh per cell, and a hard cull distance. A bush is 1.5 m; at
@@ -1343,21 +1391,16 @@ namespace threepp::vegetation {
 
     // A dome of small overlapping puffs on a 0.22 m stub. Height ≈ 1.6 m.
     //
-    // The second pass, and the first one was wrong in a way worth recording: at
-    // 3×6 segments with 2 puffs per node and a leaf colour of (0.13, 0.24, 0.08)
-    // sRGB the near bush rendered as a FACETED DARK POLYHEDRON — the user's
-    // words were "piles of coal", and they were right twice over. The geometry
-    // was a 3×6 sphere, which is 18 quads, and at 1.6 m across in a 20 m frame
-    // every one of those facets is 15 px of flat shading. And the colour was
+    // Coarser or darker, it turns into a FACETED DARK POLYHEDRON. A 3×6 sphere
+    // is 18 quads, and at 1.6 m across in a 20 m frame every one of those facets
+    // is 15 px of flat shading; and a leaf colour of (0.13, 0.24, 0.08) sRGB is
     // (0.015, 0.047, 0.007) LINEAR, which is DARKER THAN ASPHALT: a sunlit hedge
     // that reads darker than the road beside it is not a hedge.
     //
-    // So: 4×7 segments (the noise deformation in emitBlob does the rest of the
-    // silhouette work), three puffs per node instead of two at a smaller radius
-    // so they overlap into a mass rather than stacking as spheres, and a leaf
-    // colour a stop and a half lighter and distinctly greener than the spruce
-    // blob. Measured on the suburb crop, the hedge means G 0.19 against the
-    // asphalt's 0.061 — the hedge is now the brighter thing, as it is outdoors.
+    // So: 4×7 segments (the noise deformation of the puffs does the rest of the
+    // silhouette work), three small puffs per node, which overlap into a mass
+    // where two large ones stack as spheres, and a light leaf colour: the hedge
+    // means G 0.19 against the asphalt's 0.061.
     inline TreeVariant makeBushVariant(unsigned int seed, const Color& leaf = Color(0.32f, 0.50f, 0.16f)) {
         TreeParams tp;
         tp.seed = seed;
@@ -1370,9 +1413,8 @@ namespace threepp::vegetation {
         tp.crownShape = CrownShape::Hemisphere;
         tp.trunkHeight = 0.22f;
         tp.trunkRadius = 0.035f;
-        // Wider than tall: a shrub is a dome, and the first pass (0.75 × 1.30,
-        // 2 big puffs on 40 attractors) rendered as a faceted dark BOX with a
-        // pale branch poking out of it — looked at, phaseB_suburb.png at 20 m.
+        // Wider than tall: a shrub is a dome. At 0.75 × 1.30, with 2 big puffs on
+        // 40 attractors, it is a faceted BOX with a pale branch poking out of it.
         tp.crownRadiusX = tp.crownRadiusZ = 0.85f;
         tp.crownHeight = 1.05f;
         tp.influenceDistance = 0.9f;
@@ -1409,12 +1451,10 @@ namespace threepp::vegetation {
                 MeshStandardMaterial::Params{}.color(Color::white).roughness(0.88f).metalness(0.f));
         v.leafMat->vertexColors = true;
         // A puff is a SOLID sphere, not a thin leaf: translucency on it washes
-        // every sun-facing hemisphere with the term's own colour, which is the
-        // same mistake the far-tree tier already learned (see makeForestTreeVariant).
+        // every sun-facing hemisphere with the term's own colour.
         v.leafMat->translucency = 0.f;
-        // leafColor is an sRGB hint, material->color is linear working space —
-        // the same conversion the blob tier does, and skipping it is what makes
-        // untuned foliage read "always lit".
+        // leafColor is an sRGB hint, material->color is linear working space:
+        // without the conversion the foliage reads "always lit".
         const Color lin = Color(leaf.r, leaf.g, leaf.b).convertSRGBToLinear();
         v.leafMat->color = lin;
         return v;

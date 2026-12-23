@@ -5,16 +5,16 @@ import pytest
 import threepp as tp
 
 
-@pytest.mark.parametrize("preset, mapped", [(0, True), (2, False), (4, False)])  # an oak's leaves are cards; a birch's, and a pine's needles, are meshes
-def test_the_levels_draw_with_their_own_materials(renderer, preset, mapped):
+@pytest.mark.parametrize("preset, mapped, away", [(0, True, 22.0), (2, False, 22.0), (4, False, 22.0), (5, False, 10.0)])  # an oak's leaves are cards; a birch's, a pine's needles and a hazel's are meshes
+def test_the_levels_draw_with_their_own_materials(renderer, preset, mapped, away):
     """The materials come back as what they are: as a bare Material they broke the next render of a Mesh made from them."""
     params = tp.TreeParams()
     tp.apply_tree_preset(preset, params)
     levels = tp.make_tree(params)
     assert len(levels) == 4
     camera = tp.PerspectiveCamera(50, 200 / 150, 0.1, 200)
-    camera.position.set(0.0, 6.0, 22.0)
-    camera.look_at(0.0, 5.0, 0.0)
+    camera.position.set(0.0, 6.0, away)
+    camera.look_at(0.0, 0.23 * away, 0.0)
     for level in levels:
         assert isinstance(level["trunk_material"], tp.MeshStandardMaterial)
         assert isinstance(level["foliage_material"], tp.MeshPhysicalMaterial)
@@ -66,3 +66,25 @@ def test_a_spruce_is_needles_without_a_map(renderer):
         assert tree.mean() > 0.02
         r, g, b = picture[tree].mean(axis=0)
         assert g > r and g > b
+
+
+def test_a_bush_is_as_many_stems_as_asked_for():
+    """The bush parameters reach the generator, and each one changes the bush."""
+    params = tp.TreeParams()
+    tp.apply_tree_preset(6, params)
+    assert params.branching_mode == tp.BranchingMode.Bush
+
+    def triangles():
+        generator = tp.TreeGenerator(params.seed)
+        generator.build_skeleton(params)
+        return len(generator.make_trunk_geometry(params, min_radius=0.004).get_index()) // 3
+
+    many = triangles()
+    params.stems = 5
+    assert params.stems == 5
+    assert triangles() < many / 2
+    for name, value in (("suckers", 4), ("stool_radius", 0.5), ("stem_lean", 0.25), ("stem_arch", 1.5)):
+        before = triangles()
+        setattr(params, name, value)
+        assert getattr(params, name) == value
+        assert triangles() != before
