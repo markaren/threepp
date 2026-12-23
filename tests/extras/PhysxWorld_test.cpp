@@ -6,8 +6,10 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
+#include <catch2/generators/catch_generators_range.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include "threepp/extras/physx/Joint.hpp"
 #include "threepp/extras/physx/PhysxWorld.hpp"
 
 #include "threepp/core/BufferAttribute.hpp"
@@ -112,6 +114,160 @@ TEST_CASE("addDynamicConvex under a transformed parent", "[physx]") {
 
     const auto size = sizeOf(body->getWorldBounds());
     CHECK_THAT(size.y, WithinAbs(2.f, 0.1f));
+}
+
+namespace {
+
+    // The largest distance from a vertex of the body's hulls to the nearest vertex
+    // that is drawn: 0 when the object is shown where its collider is.
+    float distanceToShown(::physx::PxRigidActor& body, Object3D& shown) {
+
+        std::vector<Vector3> drawn;
+        shown.updateWorldMatrix(true, true);
+        shown.traverseType<Mesh>([&](Mesh& mesh) {
+            const auto* positions = mesh.geometry()->getAttribute<float>("position");
+            for (unsigned i = 0; i < positions->count(); ++i) {
+                drawn.emplace_back(positions->getX(i), positions->getY(i), positions->getZ(i)).applyMatrix4(*mesh.matrixWorld);
+            }
+        });
+
+        float largest = 0.f;
+        std::vector<::physx::PxShape*> shapes(body.getNbShapes());
+        body.getShapes(shapes.data(), body.getNbShapes());
+        for (const auto* shape : shapes) {
+            const auto& hull = static_cast<const ::physx::PxConvexMeshGeometry&>(shape->getGeometry());
+            const auto pose = body.getGlobalPose() * shape->getLocalPose();
+            for (unsigned i = 0; i < hull.convexMesh->getNbVertices(); ++i) {
+                const auto v = pose.transform(hull.scale.transform(hull.convexMesh->getVertices()[i]));
+                float nearest = 1e9f;
+                for (const auto& d : drawn) nearest = std::min(nearest, d.distanceTo(Vector3(v.x, v.y, v.z)));
+                largest = std::max(largest, nearest);
+            }
+        }
+        return largest;
+    }
+
+    // A tapered cylinder away from its origin: no mirror image or half turn of it
+    // looks like another.
+    std::shared_ptr<Mesh> lopsided() {
+
+        auto geometry = CylinderGeometry::create(0.1f, 0.4f, 0.9f, 7);
+        geometry->translate(0.3f, 0.2f, 0.1f);
+        return Mesh::create(geometry, MeshBasicMaterial::create());
+    }
+
+}// namespace
+
+TEST_CASE("A mirrored hull has a mass, and is shown where its body is", "[physx]") {
+
+    const bool onParent = GENERATE(false, true);
+    const int signs = GENERATE(range(0, 8));
+    CAPTURE(onParent, signs);
+
+    Scene scene;
+    auto parent = Group::create();
+    auto mesh = lopsided();
+    scene.add(parent);
+    parent->add(mesh);
+    mesh->rotation.set(0.3f, 0.5f, 0.2f);
+    mesh->position.y = 1.5f;
+    (onParent ? static_cast<Object3D&>(*parent) : *mesh)
+            .scale.set(signs & 1 ? -1.f : 1.f, signs & 2 ? -1.f : 1.f, signs & 4 ? -1.f : 1.f);
+    if (onParent && signs & 2) mesh->position.y = -1.5f;
+
+    PhysxWorld world;
+    auto floor = Mesh::create(BoxGeometry::create(20.f, 1.f, 20.f), MeshBasicMaterial::create());
+    floor->position.y = -0.5f;
+    world.addStatic(*floor);
+
+    auto* body = world.addDynamicConvex(*mesh, 1000.f);
+    REQUIRE(body);
+    // Without one the first contact writes into foreign memory.
+    REQUIRE(body->getMass() > 100.f);
+    CHECK(distanceToShown(*body, *mesh) < 1e-3f);
+
+    for (int i = 0; i < 180; ++i) world.step(1.f / 60.f);
+    CHECK(distanceToShown(*body, *mesh) < 1e-3f);
+    const auto lowest = body->getWorldBounds(1.f).minimum.y;
+    CHECK_THAT(lowest, WithinAbs(0.f, 0.15f));
+}
+
+TEST_CASE("A compound takes mirrored parts", "[physx]") {
+
+    PhysxWorld world;
+    auto mesh = lopsided();
+    const auto* positions = mesh->geometry()->getAttribute<float>("position");
+    auto* hull = world.cookConvexHull(positions->array().data(), positions->count());
+    REQUIRE(hull);
+
+    const auto massOf = [&](const Vector3& scale) {
+        auto* body = world.addCompound(::physx::PxTransform(::physx::PxIdentity),
+                                       {{hull, ::physx::PxTransform(::physx::PxIdentity), scale}}, true, 1000.f);
+        return body ? static_cast<::physx::PxRigidDynamic*>(body)->getMass() : 0.f;
+    };
+    const float mass = massOf({2.f, 1.f, 1.f});
+    CHECK(mass > 100.f);
+    CHECK_THAT(massOf({1.f, -2.f, 1.f}), WithinAbs(mass, mass * 1e-3f));
+    CHECK_THAT(massOf({-1.f, -1.f, -2.f}), WithinAbs(mass, mass * 1e-3f));
+    hull->release();
+
+    // Flat, a mesh has no rotation for a body to start from.
+    mesh->scale.y = 0.f;
+    CHECK(world.addDynamicConvex(*mesh, 1000.f) == nullptr);
+}
+
+TEST_CASE("A hinge drive turns the way the joint reads", "[physx][joint]") {
+
+    const bool swapped = GENERATE(false, true);
+    CAPTURE(swapped);
+
+    PhysxWorld::Settings settings;
+    settings.gravity.set(0.f, 0.f, 0.f);
+    PhysxWorld world(settings);
+    auto wheel = Mesh::create(BoxGeometry::create(1.f, 1.f, 1.f), MeshBasicMaterial::create());
+    auto* body = world.add(*wheel, 1.f);
+    REQUIRE(body);
+
+    Joint::Params params;
+    params.type = Joint::Type::Revolute;
+    params.damping = 100.f;
+    params.velocity = 0.5f;
+    Joint joint(world, swapped ? body : nullptr, swapped ? nullptr : body, ::physx::PxTransform(::physx::PxIdentity), params);
+
+    for (int i = 0; i < 60; ++i) world.step(1.f / 60.f);
+    CHECK_THAT(joint.velocity(), WithinAbs(0.5f, 0.02f));
+    CHECK_THAT(joint.position(), WithinAbs(0.5f, 0.05f));
+
+    joint.setDriveVelocity(-0.5f);
+    for (int i = 0; i < 120; ++i) world.step(1.f / 60.f);
+    CHECK_THAT(joint.velocity(), WithinAbs(-0.5f, 0.02f));
+    CHECK(joint.position() < -0.3f);
+}
+
+TEST_CASE("The limit of a joint drive is a force at every timestep", "[physx][joint]") {
+
+    const float timestep = GENERATE(1.f / 60.f, 1.f / 240.f);
+    CAPTURE(timestep);
+
+    PhysxWorld::Settings settings;
+    settings.gravity.set(0.f, 0.f, 0.f);
+    settings.fixedTimestep = timestep;
+    settings.maxSubSteps = 8;
+    PhysxWorld world(settings);
+    auto box = Mesh::create(BoxGeometry::create(1.f, 1.f, 1.f), MeshBasicMaterial::create());
+    auto* body = world.add(*box, 2.f);
+    REQUIRE(body);
+
+    // It asks for far more than it may give: 10 N on 2 kg is 5 m/s after a second.
+    Joint::Params params;
+    params.type = Joint::Type::Prismatic;
+    params.damping = 1e5f;
+    params.velocity = 100.f;
+    params.maxForce = 10.f;
+    Joint joint(world, nullptr, body, ::physx::PxTransform(::physx::PxIdentity), params);
+
+    for (int i = 0; i < 60; ++i) world.step(1.f / 60.f);
+    CHECK_THAT(joint.velocity(), WithinAbs(5.f, 0.25f));
 }
 
 TEST_CASE("addStaticTrimesh under a transformed parent", "[physx]") {

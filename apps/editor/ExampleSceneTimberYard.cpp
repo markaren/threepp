@@ -12422,7 +12422,7 @@ namespace {
                 "type": "Object3D",
                 "name": "Saw Spindle",
                 "userData": {
-                  "joint": "type=revolute;limited=0;lower=-0.785398;upper=0.785398;coney=0.785398;conez=0.785398;stiffness=0;damping=40;maxforce=8000;target=0;velocity=10;breakforce=0;breaktorque=0;collide=0",
+                  "joint": "type=revolute;limited=0;lower=-0.785398;upper=0.785398;coney=0.785398;conez=0.785398;stiffness=0;damping=40;maxforce=8000;target=0;velocity=-10;breakforce=0;breaktorque=0;collide=0",
                   "jointBody": "Saw Motor"
                 },
                 "layers": 1,

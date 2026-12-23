@@ -261,51 +261,22 @@ namespace threepp {
             if (jointType != "revolute" && jointType != "prismatic" && jointType != "fixed") {
                 throw std::runtime_error("Articulation.add_link: joint_type must be 'revolute', 'prismatic' or 'fixed', got '" + jointType + "'");
             }
-            auto* g = mesh.geometry().get();
-            if (!g) throw std::runtime_error("Articulation.add_link: mesh has no geometry");
-
-            // The world scale feeds the analytic shape; the rigid pose is the
-            // link's spawn pose (see worldPlacement for the stale-parent rule).
+            // The world scale feeds the shape; the rigid pose is the link's spawn
+            // pose (see worldPlacement for the stale-parent rule).
             const auto pl = worldPlacement(mesh);
-            const auto shape = physx_detail::inferShape(*g, pl.scale);
-
-            // A non-primitive geometry (a <mesh> collision from a URDF) cooks to
-            // ONE convex hull rather than throwing. Primitives keep the exact,
-            // cheaper analytic path above — this only widens what add_link
-            // accepts, it does not change any existing link.
-            PxConvexMesh* convex = nullptr;
-            if (!shape.valid) {
-                const auto* posAttr = g->getAttribute<float>("position");
-                if (!posAttr || posAttr->count() < 4) {
-                    throw std::runtime_error(
-                            "Articulation.add_link: cannot build a collider from '" + g->type() +
-                            "'. Shape inference covers Box/Sphere/Capsule geometry, and the "
-                            "convex-hull fallback needs a position attribute with at least 4 vertices.");
-                }
-                convex = world_.cookConvexHull(posAttr->array().data(), posAttr->count(), 64);
-                if (!convex) throw std::runtime_error("Articulation.add_link: convex hull cook failed");
-            }
-
             const PxTransform linkPose = pl.pose;
+            PxShape* s = createCollider(mesh, pl, material);
 
             PxArticulationLink* parentLink = parent ? parent->raw() : nullptr;
             PxArticulationLink* link = art_->createLink(parentLink, linkPose);
             if (!link) {
-                if (convex) convex->release();
+                s->release();
                 throw std::runtime_error("Articulation.add_link: createLink failed");
             }
             if (!parentLink) rootLink_ = link;// the root link (for batched root_state)
 
-            PxShape* s = convex
-                                 ? world_.physics().createShape(
-                                           PxConvexMeshGeometry(convex, PxMeshScale(toPxVec3(pl.scale))),
-                                           material ? *material : world_.defaultMaterial(), true)
-                                 : world_.physics().createShape(shape.geom.any(),
-                                                                material ? *material : world_.defaultMaterial(), true);
-            if (!convex) s->setLocalPose(shape.localPose);
             link->attachShape(*s);
             s->release();
-            if (convex) convex->release();// the shape keeps its own reference
             PxRigidBodyExt::updateMassAndInertia(*link, density);
 
             // Revolute (hinge, rotation about the axis) or prismatic (slider,
@@ -353,6 +324,21 @@ namespace threepp {
             ArticulationLink handle(&world_, link, joint, linkPose, ax);
             links_.push_back(handle);
             return handle;
+        }
+
+        // A further collider on a link, for a body made of several: that of `mesh`,
+        // where it stands now, with the link in its creation pose. Mass is not
+        // touched, see addConvexHull. The shape is the link's.
+        ::physx::PxShape& addCollider(const ArticulationLink& link, Mesh& mesh,
+                                      ::physx::PxMaterial* material = nullptr) {
+            using namespace ::physx;
+            if (finalized_) throw std::runtime_error("Articulation.add_collider: already finalized");
+            const auto pl = worldPlacement(mesh);
+            PxShape* s = createCollider(mesh, pl, material);
+            s->setLocalPose(link.creationPose().transformInv(pl.pose) * s->getLocalPose());
+            link.raw()->attachShape(*s);
+            s->release();
+            return *s;
         }
 
         // A further convex hull on a link, for a body made of several colliders.
@@ -558,6 +544,36 @@ namespace threepp {
         }
 
     private:
+        // The collider of a mesh in the mesh's own frame: a box, sphere or capsule as
+        // it is, any other geometry (a <mesh> collision from a URDF) as ONE convex
+        // hull. The caller releases it. Throws when there is none to build.
+        ::physx::PxShape* createCollider(Mesh& mesh, const WorldPlacement& pl, ::physx::PxMaterial* material) {
+            using namespace ::physx;
+            auto* g = mesh.geometry().get();
+            if (!g) throw std::runtime_error("Articulation: the mesh of a link has no geometry");
+            if (!pl.pose.isFinite()) throw std::runtime_error("Articulation: the mesh of a link has a scale of 0");
+            const PxMaterial& mat = material ? *material : world_.defaultMaterial();
+
+            if (const auto shape = physx_detail::inferShape(*g, pl.scale); shape.valid) {
+                PxShape* s = world_.physics().createShape(shape.geom.any(), mat, true);
+                s->setLocalPose(shape.localPose);
+                return s;
+            }
+
+            const auto* posAttr = g->getAttribute<float>("position");
+            if (!posAttr || posAttr->count() < 4) {
+                throw std::runtime_error(
+                        "Articulation: cannot build a collider from '" + g->type() +
+                        "'. Shape inference covers Box/Sphere/Capsule geometry, and the "
+                        "convex-hull fallback needs a position attribute with at least 4 vertices.");
+            }
+            PxConvexMesh* convex = world_.cookConvexHull(posAttr->array().data(), posAttr->count(), 64);
+            PxShape* s = convex ? world_.createConvexShape(*convex, pl.scale, mat) : nullptr;
+            if (convex) convex->release();// the shape keeps its own reference
+            if (!s) throw std::runtime_error("Articulation: convex hull cook failed");
+            return s;
+        }
+
         PhysxWorld& world_;
         std::weak_ptr<void> worldLifetime_;
         ::physx::PxArticulationReducedCoordinate* art_ = nullptr;

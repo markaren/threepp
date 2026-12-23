@@ -1933,6 +1933,10 @@ namespace threepp::editor {
             }
 
             const auto placement = placementOf(object);
+            if (!placement.pose.isFinite()) {
+                logWarn("physics: \"" + object.name + "\" has a scale of 0, and gets no body");
+                return false;
+            }
             const auto shape = resolveShape(object, config);
             const bool moving = config.body != PhysicsConfig::Body::Static;
             // Every path below that would cook a TRIANGLE MESH has to cook

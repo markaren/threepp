@@ -1654,6 +1654,26 @@ namespace threepp {
             return PxCreateConvexMesh(params, desc);
         }
 
+        // A shape of a cooked hull at `scale`. PhysX takes only a positive scale on
+        // a hull, and does not refuse another: the body gets no mass and a negative
+        // inertia, and its first contact writes outside the hull. A mirrored one is
+        // cooked again from its own vertices. Returns nullptr when that fails. The
+        // caller releases the shape.
+        ::physx::PxShape* createConvexShape(::physx::PxConvexMesh& hull, const Vector3& scale,
+                                            const ::physx::PxMaterial& mat) {
+            using namespace ::physx;
+            if (scale.x > 0.f && scale.y > 0.f && scale.z > 0.f) {
+                return physics_->createShape(PxConvexMeshGeometry(&hull, PxMeshScale(toPxVec3(scale))), mat, true);
+            }
+            std::vector<PxVec3> points(hull.getVertices(), hull.getVertices() + hull.getNbVertices());
+            for (auto& p : points) p = p.multiply(toPxVec3(scale));
+            PxConvexMesh* mirrored = cookConvexHull(&points[0].x, points.size());
+            if (!mirrored) return nullptr;
+            PxShape* shape = physics_->createShape(PxConvexMeshGeometry(mirrored), mat, true);
+            mirrored->release();// the shape keeps its own reference
+            return shape;
+        }
+
         // Cook a convex hull from the mesh vertices and add it as a dynamic actor.
         // PhysX dynamics require convex shapes — for non-convex visuals (a traffic
         // cone, an L-bracket) the hull is the smallest convex envelope. Pose and
@@ -1674,12 +1694,13 @@ namespace threepp {
             if (!mat) mat = defaultMat_;
             const auto pl = worldPlacement(mesh);
 
-            PxConvexMeshGeometry geom(convex, PxMeshScale(toPxVec3(pl.scale)));
+            // A scale of 0 leaves the mesh without a rotation.
+            PxShape* shape = pl.pose.isFinite() ? createConvexShape(*convex, pl.scale, *mat) : nullptr;
+            convex->release();
+            if (!shape) return nullptr;
             PxRigidDynamic* body = physics_->createRigidDynamic(pl.pose);
-            PxShape* shape = physics_->createShape(geom, *mat, true);
             body->attachShape(*shape);
             shape->release();
-            convex->release();
             PxRigidBodyExt::updateMassAndInertia(*body, density);
             addToScene(*body);
             bind(mesh, *body);
@@ -1687,7 +1708,8 @@ namespace threepp {
         }
 
         // One convex shape in a compound actor: a cooked hull, where it sits in
-        // the actor's local frame, and the per-hull scale baked into that shape.
+        // the actor's local frame, and the per-hull scale baked into that shape
+        // (negative on an axis for a mirrored part, see createConvexShape).
         // The mesh is NOT owned here — cook it with cookConvexHull, hand the parts
         // to addCompound, and release each hull afterwards (attachShape keeps its
         // own reference, so the actor survives the release).
@@ -1722,8 +1744,8 @@ namespace threepp {
             std::size_t attached = 0;
             for (const auto& part : parts) {
                 if (!part.mesh) continue;
-                PxConvexMeshGeometry geom(part.mesh, PxMeshScale(toPxVec3(part.scale)));
-                PxShape* shape = physics_->createShape(geom, *mat, true);
+                PxShape* shape = createConvexShape(*part.mesh, part.scale, *mat);
+                if (!shape) continue;
                 shape->setLocalPose(part.localPose);
                 actor->attachShape(*shape);
                 shape->release();
@@ -1986,6 +2008,15 @@ namespace threepp {
                 } else {
                     b.obj->position.copy(worldPos);
                     b.obj->quaternion.copy(worldRot);
+                }
+                // The body's rotation goes with a scale that is mirrored on x or not
+                // at all: decompose() has no other. An object that is mirrored on y
+                // or z is half a turn away from that.
+                const auto& s = b.obj->scale;
+                if (s.y < 0.f || s.z < 0.f) {
+                    b.obj->quaternion.multiply(s.y < 0.f && s.z < 0.f ? Quaternion(1.f, 0.f, 0.f, 0.f)
+                                               : s.z < 0.f            ? Quaternion(0.f, 1.f, 0.f, 0.f)
+                                                                      : Quaternion(0.f, 0.f, 1.f, 0.f));
                 }
             }
             for (auto& b : instBindings_) {

@@ -335,6 +335,85 @@ TEST_CASE("The editor's failure log carries the parser's reason") {
     session.stop();
 }
 
+TEST_CASE("A robot has the masses of its file, and those of its fixed parts") {
+
+    // As ROS lays a robot out: an empty frame on the floor with the chassis fixed
+    // to it. The arm collides as a mesh that fills a sixth of its box.
+    const auto dir = std::filesystem::temp_directory_path() / "threepp_fixed_parts";
+    std::filesystem::create_directories(dir);
+    std::ofstream(dir / "arm.obj") << "v 0 0 0\nv 0.6 0 0\nv 0 0.6 0\nv 0 0 0.6\n"
+                                      "f 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n";
+    const auto path = dir / "robot.urdf";
+    std::ofstream(path) << R"(<robot name="fixed_parts">
+  <link name="base_footprint"/>
+  <link name="chassis">
+    <inertial><mass value="5"/></inertial>
+    <collision><origin xyz="0 0 0.3"/><geometry><box size="0.4 0.2 0.2"/></geometry></collision>
+  </link>
+  <link name="arm">
+    <inertial><mass value="2"/></inertial>
+    <collision><geometry><mesh filename="arm.obj"/></geometry></collision>
+  </link>
+  <link name="flange"/>
+  <link name="tool">
+    <inertial><mass value="0.5"/></inertial>
+  </link>
+  <link name="camera">
+    <collision><geometry><box size="0.1 0.1 0.1"/></geometry></collision>
+  </link>
+  <joint name="footprint" type="fixed"><parent link="base_footprint"/><child link="chassis"/></joint>
+  <joint name="shoulder" type="revolute">
+    <parent link="chassis"/><child link="arm"/><origin xyz="0 0 0.4"/><axis xyz="0 1 0"/><limit lower="-1" upper="1"/>
+  </joint>
+  <joint name="wrist" type="fixed"><parent link="arm"/><child link="flange"/><origin xyz="1 0 0"/></joint>
+  <joint name="grip" type="fixed"><parent link="flange"/><child link="tool"/><origin xyz="0 0 1"/></joint>
+  <joint name="mount" type="fixed"><parent link="arm"/><child link="camera"/><origin xyz="0 2 0"/></joint>
+</robot>)";
+
+    PhysxWorld world;
+    auto built = loadArticulation(world, path, URDFArticulationOptions{});
+    REQUIRE(built.articulation);
+
+    // The fixed parts are no links of their own, and their names lead to the body.
+    CHECK(built.jointNames == std::vector<std::string>{"shoulder"});
+    REQUIRE(built.articulation->links().size() == 2);
+    const auto* body = built.articulation->links()[0].raw();
+    const auto* arm = built.articulation->links()[1].raw();
+    CHECK(built.articulation->findLink("chassis")->raw() == body);
+    CHECK(built.articulation->findLink("tool")->raw() == arm);
+
+    CHECK_THAT(body->getMass(), WithinAbs(5.f, 1e-3f));
+    CHECK_THAT(body->getCMassLocalPose().p.z, WithinAbs(0.3f, 1e-4f));
+    // The camera's kilogram is its volume in water. The tetrahedron's centre is at
+    // a quarter of its edges.
+    CHECK_THAT(arm->getMass(), WithinAbs(3.5f, 1e-3f));
+    const auto com = arm->getCMassLocalPose().p;
+    CHECK_THAT(com.x, WithinAbs((2.f * 0.15f + 0.5f * 1.f) / 3.5f, 1e-3f));
+    CHECK_THAT(com.y, WithinAbs((2.f * 0.15f + 1.f * 2.f) / 3.5f, 1e-3f));
+    CHECK_THAT(com.z, WithinAbs((2.f * 0.15f + 0.5f * 1.f) / 3.5f, 1e-3f));
+
+    // The chassis collides, and the ball that stands in for the footprint does not.
+    const auto collides = [](const ::physx::PxRigidActor& actor) {
+        std::vector<::physx::PxShape*> shapes(actor.getNbShapes());
+        actor.getShapes(shapes.data(), actor.getNbShapes());
+        std::vector<::physx::PxGeometryType::Enum> out;
+        for (const auto* shape : shapes) {
+            if (shape->getFlags().isSet(::physx::PxShapeFlag::eSIMULATION_SHAPE)) out.push_back(shape->getGeometry().getType());
+        }
+        return out;
+    };
+    CHECK(collides(*body) == std::vector{::physx::PxGeometryType::eBOX});
+    CHECK(collides(*arm) == std::vector{::physx::PxGeometryType::eCONVEXMESH, ::physx::PxGeometryType::eBOX});
+
+    // The camera is shown where it collides; the tool has nothing to show.
+    REQUIRE(built.meshes.size() == 2);
+    REQUIRE(built.meshes[1]->children.size() == 1);
+    built.meshes[1]->updateMatrixWorld(true);
+    Vector3 camera;
+    built.meshes[1]->children.front()->getWorldPosition(camera);
+    CHECK_THAT(camera.distanceTo(Vector3(0.f, 2.f, 0.4f)), WithinAbs(0.f, 1e-4f));
+}
+
 TEST_CASE("The articulation and the visual robot agree on where a link is") {
 
     const auto path = writeFixture();

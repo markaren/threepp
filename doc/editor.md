@@ -892,7 +892,10 @@ within min/max metres, its stiffness/damping pair acting as the tether's spring
 instead of a motor. Drives are **force mode**, so stiffness/damping/max-force
 mean the same as they do in `userData["articulation"]` — and each half gates
 its own input: the drive force is `stiffness·(target−x) + damping·(velocity−v)`,
-so **Target acts through stiffness and Velocity through damping**. The
+so **Target acts through stiffness and Velocity through damping**. A positive
+velocity turns the hinge towards larger angles, the way its limits and target are
+counted, and max-force is what the drive can give at most, in newtons (N·m for a
+hinge). The
 inspector makes that structural: a **Driven** checkbox (a **Spring** one for
 Distance) that seeds both to the articulation defaults (500/50) when ticked —
 "driven" is not a stored flag, it *is* stiffness/damping > 0, exactly the
@@ -1310,7 +1313,9 @@ fixedbase=1;stiffness=500;damping=50;maxforce=1000000;selfcollision=0;iterations
 
 The colliders PhysX simulates are an **approximation**: box/sphere/capsule for a
 `<collision>` primitive, and a link's `<mesh>` collision by **one convex hull**
-of that mesh — not the visual meshes, which still render exactly as imported. The
+of that mesh — not the visual meshes, which still render exactly as imported. A
+link on a fixed joint is one body with the link it is fixed to, with its collider
+and its mass; a link without a collider collides with nothing. The
 hull is a large improvement on the *bounding box* this used to produce (a slab
 that swallowed every concavity between a robot's links); it is still a physical
 twin, not a digital one, which is the right trade for grasping, balancing and
