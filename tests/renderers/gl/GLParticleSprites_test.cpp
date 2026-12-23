@@ -1,8 +1,9 @@
 // ParticleSprites on the GL renderer: sprites are drawn where they are set, square on
 // screen at any aspect ratio, hidden ones draw nothing, and the anisotropy decides from
 // which side a lit sprite is brightest, and self-shadowing dims the sun on a sprite but not
-// the light from all round, and a scene with a point light still draws them.
-// VulkanParticleSprites_test checks the same on Vulkan.
+// the light from all round, a scene's environment lights them, and a scene with a point
+// light still draws them. VulkanParticleSprites_test checks the same on Vulkan, but for the
+// environment.
 
 #include "gl_test_helpers.hpp"
 
@@ -125,6 +126,101 @@ TEST_CASE("Self-shadowing dims the sun on a sprite, not the ambient light") {
     CHECK(sunOpen > sunDense + 30);
     CHECK(std::abs(ambOpen - ambDense) <= 3);
     CHECK(ambOpen > 30);
+}
+
+TEST_CASE("The environment lights a sprite, as much as the scene says") {
+
+    // An even sky of `above` and an even ground of `below`.
+    auto surroundings = [](float above, float below) {
+        constexpr unsigned W = 64, H = 32;
+        std::vector<float> data(static_cast<size_t>(W) * H * 4, 1.f);
+        for (size_t i = 0; i < data.size(); ++i) {
+            if (i % 4 != 3) data[i] = i < data.size() / 2 ? below : above;
+        }
+        auto texture = Texture::create(Image(std::move(data), W, H, 0));
+        texture->format = Format::RGBA;
+        texture->type = Type::Float;
+        texture->mapping = Mapping::EquirectangularReflection;
+        texture->minFilter = Filter::LinearMipmapLinear;
+        texture->generateMipmaps = true;
+        texture->needsUpdate();
+        return texture;
+    };
+
+    // One grey sprite, in linear light: a pixel is 255 times it.
+    GLRenderer renderer(glCanvas());
+    renderer.outputColorSpace = ColorSpace::NoColorSpace;
+    Setup s(1.f);
+    s.sprites->setAnisotropy(0.f);
+    s.sprites->set(0, Vector3(), 2.f, 1.f, Color(0.5f, 0.5f, 0.5f));
+    s.sprites->commit();
+    const auto picture = [&] {
+        renderer.render(*s.scene, *s.camera);
+        return renderer.readRGBPixels();
+    };
+    const auto centre = [&] { return lum(picture(), 32, 32) / 3; };
+    const auto level = [](double radiance) { return static_cast<int>(std::lround(255.0 * 0.5 * radiance)); };
+
+    CHECK(countNonBlack(picture()) == 0);
+
+    SECTION("with its intensity") {
+
+        s.scene->environment = surroundings(0.8f, 0.8f);
+        CHECK(std::abs(centre() - level(0.8)) <= 2);
+        s.scene->environmentIntensity = 0.5f;
+        CHECK(std::abs(centre() - level(0.4)) <= 2);
+        s.scene->environmentIntensity = 0.f;
+        CHECK(countNonBlack(picture()) == 0);
+    }
+
+    SECTION("from above and from below") {
+
+        s.scene->environment = surroundings(1.2f, 0.4f);
+        const int upright = centre();
+        CHECK(std::abs(upright - level(0.8)) <= 4);
+        // On its side it is above and below that there is half of each.
+        s.scene->environmentRotation.set(math::PI / 2, 0.f, 0.f);
+        CHECK(std::abs(centre() - upright) <= 4);
+        // Dark above and below, bright round the horizon, and the same on its side.
+        auto ring = surroundings(0.f, 0.f);
+        auto& data = ring->image().data<float>();
+        for (size_t row = 12; row < 20; ++row) {
+            for (size_t i = 0; i < 64 * 4; ++i) data[row * 64 * 4 + i] = 2.f;
+        }
+        ring->needsUpdate();
+        s.scene->environment = ring;
+        s.scene->environmentRotation.set(0.f, 0.f, 0.f);
+        const int standing = centre();
+        s.scene->environmentRotation.set(math::PI / 2, 0.f, 0.f);
+        CHECK(centre() > standing + 10);
+    }
+
+    SECTION("on top of the sun, which it leaves alone") {
+
+        auto sun = DirectionalLight::create(Color(1, 1, 1), 1.5f);
+        sun->position.set(0, 0, 10);
+        s.scene->add(sun);
+        const auto sunOnly = picture();
+        CHECK(std::abs(lum(sunOnly, 32, 32) / 3 - level(1.5 / math::PI)) <= 2);
+
+        s.scene->environment = surroundings(0.4f, 0.4f);
+        CHECK(std::abs(centre() - level(1.5 / math::PI + 0.4)) <= 3);
+        s.scene->environmentIntensity = 0.f;
+        CHECK(picture() == sunOnly);
+        s.scene->environmentIntensity = 1.f;
+        s.scene->environment = nullptr;
+        CHECK(picture() == sunOnly);
+    }
+
+    SECTION("not one that glows by itself") {
+
+        s.sprites->mesh().material()->blending = Blending::Additive;
+        s.sprites->commit();
+        const auto glow = picture();
+        CHECK(countNonBlack(glow) > 0);
+        s.scene->environment = surroundings(0.8f, 0.8f);
+        CHECK(picture() == glow);
+    }
 }
 
 TEST_CASE("A scene with a point light still draws its sprites") {

@@ -1011,6 +1011,22 @@ struct GLRenderer::Impl {
         return true;
     }
 
+    // The light of an environment on what has no surface, turned and scaled as
+    // the scene says. Without a map where the environment cannot be prefiltered.
+    gl::GLParticleVolumes::Air airOf(Texture& environment, const Scene& scene) {
+
+        gl::GLParticleVolumes::Air air;
+        air.intensity = scene.environmentIntensity;
+        auto* prefiltered = cubemaps.getBackgroundPMREM(&environment);
+        if (prefiltered && prefiltered->mapping == Mapping::CubeUVReflection) {
+            Matrix4 turn;
+            turn.makeRotationFromEuler(scene.environmentRotation);
+            air.toMap.setFromMatrix4(turn).transpose();
+            air.map = prefiltered;
+        }
+        return air;
+    }
+
     // The light the sky sends into marched media, from what the Vulkan renderer
     // takes it: the environment, a Sky, the background's texture or its colour.
     gl::GLParticleVolumes::Air airOf(Object3D* scene) {
@@ -1038,17 +1054,7 @@ struct GLRenderer::Impl {
             }
             if (asScene->background.isTexture()) source = asScene->background.texture().get();
         }
-        if (source) {
-
-            auto* prefiltered = cubemaps.getBackgroundPMREM(source);
-            if (prefiltered && prefiltered->mapping == Mapping::CubeUVReflection) {
-                Matrix4 turn;
-                turn.makeRotationFromEuler(asScene->environmentRotation);
-                air.toMap.setFromMatrix4(turn).transpose();
-                air.map = prefiltered;
-            }
-            return air;
-        }
+        if (source) return airOf(*source, *asScene);
         air.light.copy(asScene->background.isColor() ? asScene->background.color() : background.getClearColor());
         air.light.multiplyScalar(air.intensity);
         return air;
@@ -1807,6 +1813,12 @@ struct GLRenderer::Impl {
         } else {
             envMap = cubemaps.getPMREM(environment);
         }
+        // ParticleSprites take the environment as light and not as an envMap.
+        // Looked up here, since prefiltering one is a render of its own.
+        const bool isSprites = isShaderMaterial && material->name == kParticleMaterialName;
+        gl::GLParticleVolumes::Air spriteAir;
+        if (isSprites && scene->environment) spriteAir = airOf(*scene->environment, *scene);
+
         // Untyped lookup — the typed getter is null for narrowed color attributes.
         bool vertexAlphas = material->vertexColors &&
                             object->geometry() &&
@@ -2197,6 +2209,12 @@ struct GLRenderer::Impl {
             }
 
             materials.refreshMaterialUniforms(m_uniforms, material, _pixelRatio, _size.height(), _transmissionRenderTarget.get());
+
+            if (isSprites) {
+                m_uniforms["airMap"].setValue(spriteAir.map);
+                m_uniforms["airToMap"].setValue(spriteAir.toMap);
+                m_uniforms["airIntensity"].setValue(spriteAir.map ? spriteAir.intensity : 0.f);
+            }
 
             if (m_uniforms.contains("flowScene")) {
                 // null while there is none: the last frame's may be gone

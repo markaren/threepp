@@ -22,8 +22,15 @@ namespace {
 varying vec4 vColor;
 varying vec2 vUv;
 varying vec3 vViewDir;
+// the environment, prefiltered (GLRenderer sets these; the intensity is 0 without one)
+uniform sampler2D airMap;
+uniform mat3 airToMap;
+uniform float airIntensity;
+flat varying vec3 vAirLight;
 #include <common>
 #include <fog_pars_vertex>
+#define ENVMAP_TYPE_CUBE_UV
+#include <cube_uv_reflection_fragment>
 void main() {
 	float pSize = normal.x;
 	float pAngle = normal.y;
@@ -42,6 +49,14 @@ void main() {
 	gl_Position.xy += corner * scale * gl_Position.w;
 	if ( pOpacity <= 0.0 ) gl_Position = vec4( 2.0, 2.0, 2.0, 1.0 );// hidden: outside the clip volume
 	#include <fog_vertex>
+
+	// A puff has no surface to face the sky with: it takes the mean of the light from above
+	// and from below, as it does of a hemisphere light and as VulkanRenderer's probes give it.
+	vAirLight = vec3( 0.0 );
+	if ( airIntensity > 0.0 ) {
+		vec3 up = airToMap * vec3( 0.0, 1.0, 0.0 );
+		vAirLight = 0.5 * airIntensity * ( textureCubeUV( airMap, up, 1.0 ).rgb + textureCubeUV( airMap, - up, 1.0 ).rgb );
+	}
 }
 )";
 
@@ -54,6 +69,7 @@ uniform float selfShadow;
 varying vec4 vColor;
 varying vec2 vUv;
 varying vec3 vViewDir;
+flat varying vec3 vAirLight;
 #include <common>
 #include <bsdfs>
 #include <lights_pars_begin>
@@ -93,7 +109,8 @@ void main() {
 		ambient *= PI;
 		direct *= PI;
 		#endif
-		col *= ( ambient + direct ) * RECIPROCAL_PI;
+		// the lights give irradiance, the environment radiance
+		col *= ( ambient + direct ) * RECIPROCAL_PI + vAirLight;
 	}
 	gl_FragColor = vec4( col, alpha );
 	#include <tonemapping_fragment>
@@ -155,6 +172,9 @@ struct ParticleSprites::Impl {
         material->uniforms["lit"] = Uniform(1.f);
         material->uniforms["anisotropy"] = Uniform(0.35f);
         material->uniforms["selfShadow"] = Uniform(0.f);
+        material->uniforms["airMap"] = Uniform();
+        material->uniforms["airToMap"] = Uniform(Matrix3());
+        material->uniforms["airIntensity"] = Uniform(0.f);
         material->lights = true;
         material->fog = true;
         material->vertexColors = true;

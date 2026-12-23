@@ -7,9 +7,9 @@
 // without end are cheaper as a ParticleField, whose particles the CPU never walks.
 //
 // Both renderers draw it: GLRenderer with the material below, VulkanRenderer with its particle
-// pass. With Normal blending the sprites are lit by the scene's lights on both (colour is the
-// albedo, and the anisotropy below says how the light depends on the view). With Additive
-// blending they are emissive.
+// pass. With Normal blending the sprites are lit by the scene's lights and its environment on
+// both (colour is the albedo, and the anisotropy below says how the light depends on the view).
+// With Additive blending they are emissive.
 
 #ifndef THREEPP_PARTICLESPRITES_HPP
 #define THREEPP_PARTICLESPRITES_HPP
