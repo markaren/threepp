@@ -144,6 +144,7 @@ namespace threepp_py {
                 .def_readwrite("surface_roots",          &TreeParams::surfaceRoots)
                 .def_readwrite("root_reach",             &TreeParams::rootReach)
                 .def_readwrite("root_girth",             &TreeParams::rootGirth)
+                .def_readwrite("root_rise",              &TreeParams::rootRise)
                 .def_readwrite("bark_style",             &TreeParams::barkStyle)
                 .def_property("bark_color",
                         [](const TreeParams& p) {

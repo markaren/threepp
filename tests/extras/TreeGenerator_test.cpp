@@ -420,6 +420,8 @@ TEST_CASE("a tree's roots run out over the ground and end in it", "[vegetation]"
         // The crown does not depend on them.
         REQUIRE(leaves->getAttribute<float>("position")->array() == g.makeLeafGeometry(plain)->getAttribute<float>("position")->array());
 
+        // How far out the longest ridge of the trunk can end; from there on they lie on the ground.
+        const float ridges = (1.f + 1.8f * (0.35f + p.rootFlareAsym) * p.rootGirth / 0.3f) * p.trunkRadius;
         size_t before = std::numeric_limits<size_t>::max();
         for (const float roundness : {1.f, 0.6f, 0.45f, 0.2f}) {
             const TreeDetail detail{p.trunkRadius * 0.45f, 1.f, roundness, 0.35f};
@@ -432,7 +434,7 @@ TEST_CASE("a tree's roots run out over the ground and end in it", "[vegetation]"
                 if (at[i + 1] > 1.5f * p.trunkRadius) continue;
                 const float out = std::hypot(at[i], at[i + 2]);
                 if (at[i + 1] > 0.f) reach = std::max(reach, out);
-                if (out > 2.5f * p.trunkRadius) highest = std::max(highest, at[i + 1]);
+                if (out > ridges) highest = std::max(highest, at[i + 1]);
                 lowest = std::min(lowest, at[i + 1]);
             }
             if (roundness >= 0.3f) REQUIRE(reach > 0.62f * p.rootReach * p.trunkRadius);
@@ -446,6 +448,35 @@ TEST_CASE("a tree's roots run out over the ground and end in it", "[vegetation]"
             before = roots;
         }
         REQUIRE(before < 200);
+    }
+}
+
+TEST_CASE("a trunk spreads into its roots", "[vegetation]") {
+    const int preset = GENERATE(0, 1, 2, 3, 4);
+    for (const unsigned int seed : {1337u, 3u, 8u}) {
+        TreeParams p;
+        applyPreset(preset, p);
+        p.seed = seed;
+        TreeGenerator g(p.seed);
+        g.buildSkeleton(p);
+        CAPTURE(preset, seed);
+        // How wide it is over a stretch of height, in trunk radii.
+        const auto width = [&](const TreeParams& params, float from, float to) {
+            const auto wood = g.makeTrunkGeometry(params);
+            const auto& at = wood->getAttribute<float>("position")->array();
+            float x0 = 1e9f, x1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+            for (size_t i = 0; i < at.size(); i += 3) {
+                if (at[i + 1] < from * p.trunkRadius || at[i + 1] > to * p.trunkRadius) continue;
+                if (std::hypot(at[i], at[i + 2]) > 4.f * p.trunkRadius) continue;// a bough that hangs down
+                x0 = std::min(x0, at[i]), x1 = std::max(x1, at[i]);
+                z0 = std::min(z0, at[i + 2]), z1 = std::max(z1, at[i + 2]);
+            }
+            return 0.5f * (x1 - x0 + z1 - z0) / p.trunkRadius;
+        };
+        CHECK(width(p, 0.7f, 1.3f) > 2.8f);// 2 is a plain cylinder
+        TreeParams higher = p;
+        higher.rootRise = 1.5f * p.rootRise;
+        CHECK(width(higher, 0.7f, 1.3f) > 1.05f * width(p, 0.7f, 1.3f));
     }
 }
 

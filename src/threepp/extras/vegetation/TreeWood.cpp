@@ -64,7 +64,7 @@ namespace {
         for (int k = 0; k < count; ++k) {
             const float s = 0.62f + 0.63f * h(k, 2);
             ridges.push_back({(static_cast<float>(k) + 0.46f * (h(k, 3) - 0.5f)) / static_cast<float>(count) * kTau + bumpPhase,
-                              s, R0 * (0.55f + 0.40f * h(k, 4)) * s, R0 * (0.75f + 0.85f * s) * (0.35f + tp.rootFlareAsym) * tp.rootGirth / 0.30f,
+                              s, R0 * tp.rootRise * (0.73f + 0.53f * h(k, 4)) * s, R0 * (0.75f + 0.85f * s) * (0.35f + tp.rootFlareAsym) * tp.rootGirth / 0.30f,
                               R0 * tp.rootGirth * s});
         }
         // How far a ridge's crest stands out from the trunk at a height.
@@ -94,7 +94,8 @@ namespace {
             o.copy(rim[static_cast<size_t>(j)]).lerp(rim[static_cast<size_t>((j + 1) % R)], x - static_cast<float>(j)).sub(rimMiddle);
             const auto ring = pathAt(bole, y);
             const float azimuth = std::atan2(o.z, o.x);
-            const float swell = 0.20f * (std::exp(-std::max(y, 0.f) / (0.9f * R0)) - std::exp(-top / (0.9f * R0)));
+            const float slope = 1.2f * tp.rootRise * R0;
+            const float swell = 0.23f * std::sqrt(tp.rootRise) * (std::exp(-std::max(y, 0.f) / slope) - std::exp(-top / slope));
             o.multiplyScalar(ring.radius / std::max(rimRadius, 1e-4f) * (1.f + swell));
             // The rim is square to the trunk, which may lean. The foot is level
             // before its roots begin, or their ridges end above or below them.
@@ -129,10 +130,11 @@ namespace {
             Vector3 c{bark.x * (1.f + (tp.footBark[0] - 1.f) * foot), bark.y * (1.f + (tp.footBark[1] - 1.f) * foot),
                       bark.z * (1.f + (tp.footBark[2] - 1.f) * foot)};
             if (tp.barkStyle == BarkStyle::Papery) {
-                // Only the stem is white: a birch's roots are brown from where they leave it.
+                // Only the stem is white: a birch's roots are brown, and its ridges go
+                // brown toward them.
                 const auto ring = pathAt(bole, p.y);
                 const float away = std::hypot(p.x - ring.position.x, p.z - ring.position.z) / R0;
-                const float brown = std::clamp((away - 1.45f + 0.5f * noise3(p.x * 30.f, p.y * 30.f, p.z * 30.f + 5.f)) / 0.45f, 0.f, 1.f);
+                const float brown = std::clamp((away - 1.2f - 1.3f * std::max(p.y, 0.f) / R0 + 0.6f * noise3(p.x * 30.f, p.y * 12.f, p.z * 30.f + 5.f)) / 1.1f, 0.f, 1.f);
                 c.x *= 1.f - 0.45f * brown;
                 c.y *= 1.f - 0.58f * brown;
                 c.z *= 1.f - 0.68f * brown;
@@ -456,7 +458,7 @@ std::shared_ptr<BufferGeometry> TreeGenerator::makeTrunkGeometry(const TreeParam
         if (isRoot) {
             // The root flare is a curve over a few trunk radii, so it
             // gets rings of its own, the first one below the ground.
-            const float flareTop = std::min(tp.trunkRadius * 4.f, path.back().position.y * 0.5f);
+            const float flareTop = std::min(tp.trunkRadius * (rooted ? std::max(4.f, 5.3f * tp.rootRise) : 4.f), path.back().position.y * 0.5f);
             if (rooted) {
                 bole = path;
                 footTopY = flareTop;

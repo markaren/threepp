@@ -252,6 +252,7 @@ std::string TreeConfig::encode() const {
     addI("surfaceRoots", p.surfaceRoots);
     addF("rootReach", p.rootReach);
     addF("rootGirth", p.rootGirth);
+    addF("rootRise", p.rootRise);
     add("barkStyle", tokenOf(p.barkStyle, kBarkStyles));
 
     add("leafStyle", tokenOf(p.leafStyle, kLeafStyles));
@@ -410,6 +411,8 @@ std::optional<TreeConfig> TreeConfig::decode(const std::string& text) {
             p.rootReach = toFloat(value, p.rootReach);
         } else if (key == "rootGirth") {
             p.rootGirth = toFloat(value, p.rootGirth);
+        } else if (key == "rootRise") {
+            p.rootRise = toFloat(value, p.rootRise);
         } else if (key == "barkStyle") {
             p.barkStyle = tokenTo(value, kBarkStyles, p.barkStyle);
         } else if (key == "leafStyle") {

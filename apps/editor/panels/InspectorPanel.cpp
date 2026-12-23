@@ -4301,7 +4301,8 @@ void EditorApp::drawTreeSection(Object3D& object) {
     sliderFloat("Root Flare", &TreeParams::rootFlareAsym, 0.f, 1.f);
     sliderInt("Roots", &TreeParams::surfaceRoots, 0, 12);
     sliderFloat("Root Reach", &TreeParams::rootReach, 2.5f, 8.f, "%.1f");
-    sliderFloat("Root Girth", &TreeParams::rootGirth, 0.1f, 0.5f);
+    sliderFloat("Root Girth", &TreeParams::rootGirth, 0.1f, 0.6f);
+    sliderFloat("Root Rise", &TreeParams::rootRise, 0.3f, 2.5f);
     sliderFloat("Foot Height", &TreeParams::footHeight, 0.f, 5.f);
 
     ImGui::SeparatorText("Leaves");
