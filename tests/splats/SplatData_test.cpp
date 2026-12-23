@@ -8,10 +8,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace threepp;
@@ -851,5 +853,84 @@ TEST_CASE("splats::neighbourSpacingQuantile: one spacing for a grid, longer at h
         // sqrt(ln 10 / ln 2) = 1.82; the square's edges stretch it a little.
         INFO("q50 " << q50 << "  q90 " << q90);
         CHECK(q90 / q50 == Approx(1.82f).margin(0.15f));
+    }
+}
+
+TEST_CASE("splats::neighbourSpacingQuantile: clouds of very uneven density") {
+
+    uint32_t s = 5u;
+    const auto next = [&] {
+        s = s * 1664525u + 1013904223u;
+        return static_cast<float>(s >> 8) / 16777216.f;
+    };
+    const auto box = [&](int n, float side, const Vector3& at) {
+        std::vector<Vector3> pts;
+        for (int i = 0; i < n; ++i) pts.emplace_back(at.x + next() * side, at.y + next() * side, at.z + next() * side);
+        return pts;
+    };
+
+    SECTION("the answer is that of looking at every pair") {
+
+        std::vector<std::pair<const char*, std::vector<Vector3>>> clouds;
+
+        clouds.emplace_back("one point a kilometre away", box(2500, 1.f, {}));
+        clouds.back().second.insert(clouds.back().second.begin() + 1000, Vector3{1000.f, 3.f, -2.f});
+
+        clouds.emplace_back("two boxes far apart, one much denser", box(1500, 1.f, {}));
+        for (const auto& p : box(1500, 0.01f, {300.f, 0.f, 0.f})) clouds.back().second.push_back(p);
+
+        // A scanner 1.8 m above flat ground, equal steps in both angles.
+        clouds.emplace_back("a laser scan out to 50 m", std::vector<Vector3>{});
+        for (int ring = 0; ring < 40; ++ring) {
+
+            const float r = 1.8f * std::tan(std::atan(50.f / 1.8f) * (static_cast<float>(ring) + 0.5f) / 40.f);
+            for (int k = 0; k < 75; ++k) {
+
+                const float a = math::TWO_PI * static_cast<float>(k) / 75.f;
+                clouds.back().second.emplace_back(r * std::cos(a), 0.f, r * std::sin(a));
+            }
+        }
+
+        // Every other point twice: no distance is counted between the two.
+        clouds.emplace_back("points that coincide, and one far away", box(1000, 1.f, {}));
+        for (int i = 0; i < 1000; i += 2) clouds.back().second.push_back(clouds.back().second[static_cast<size_t>(i)]);
+        clouds.back().second.emplace_back(0.f, 500.f, 0.f);
+
+        for (const auto& [name, pts] : clouds) {
+
+            std::vector<float> all;
+            for (size_t i = 0; i < pts.size(); ++i) {
+
+                float best = std::numeric_limits<float>::infinity();
+                for (size_t k = 0; k < pts.size(); ++k) {
+                    if (k != i) best = std::min(best, pts[i].distanceToSquared(pts[k]));
+                }
+                if (best > 0.f) all.push_back(std::sqrt(best));
+            }
+            std::sort(all.begin(), all.end());
+
+            for (const float q : {0.f, 0.1f, 0.5f, 0.9f}) {
+
+                INFO(name << ", quantile " << q);
+                const auto at = static_cast<size_t>(static_cast<double>(q) * static_cast<double>(all.size()));
+                CHECK(splats::neighbourSpacingQuantile(pts, q) == all[at]);
+            }
+        }
+    }
+
+    SECTION("a point far away does not make it slow") {
+
+        // A tenth of a second. In a grid over the bounds all points but one share
+        // a cell, and going through it for every sample took over half a minute.
+        auto pts = box(100000, 1.f, {});
+        const float before = splats::medianNeighbourSpacing(pts);
+        pts.emplace_back(600.f, 600.f, 600.f);
+
+        const auto start = std::chrono::steady_clock::now();
+        const float with = splats::medianNeighbourSpacing(pts);
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+
+        CHECK(with == Approx(before).epsilon(0.05));
+        CHECK(seconds < 10.);
     }
 }

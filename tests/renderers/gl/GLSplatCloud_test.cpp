@@ -48,7 +48,8 @@ namespace {
     // red splat should arrive as a red pixel with no encode in between.
     std::vector<unsigned char> renderSplats(const std::shared_ptr<SplatCloud>& cloud,
                                             Camera& camera, const Color& clear,
-                                            bool explicitUpdate = true) {
+                                            bool explicitUpdate = true,
+                                            size_t* draws = nullptr) {
 
         auto scene = Scene::create();
         scene->add(cloud);
@@ -64,6 +65,7 @@ namespace {
         auto target = GLRenderTarget::create(RT_WIDTH, RT_HEIGHT, GLRenderTarget::Options{});
         renderer.setRenderTarget(target.get());
         renderer.render(*scene, camera);
+        if (draws) *draws = renderer.info().render.calls;
         auto pixels = renderer.readRGBPixels();
         renderer.setRenderTarget(nullptr);
         renderer.dispose();
@@ -393,6 +395,41 @@ TEST_CASE("GL splats: a procedurally generated cloud renders without NaN") {
 
     CHECK(countMagenta(pixels) == 0);
     CHECK(countNonBlack(pixels) > PIXEL_COUNT / 8);
+}
+
+TEST_CASE("GL splats: a cloud takes one draw, and it is the picture of two") {
+
+    SplatGenerator::Options options;
+    options.count = 2000;
+    options.shDegree = 1;
+    options.seed = 7u;
+    options.extent.set(3.f, 3.f, 3.f);
+
+    auto cloud = SplatCloud::create(SplatGenerator::generate(options));
+
+    auto camera = PerspectiveCamera::create(50, 1.0f, 0.1f, 100);
+    camera->position.set(0, 0, 6);
+    camera->lookAt(Vector3{0, 0, 0});
+
+    // Mirrored as well, which turns every quad round: of the two passes for a
+    // transparent double-sided material, it is then the other one that is culled.
+    for (const float side : {1.f, -1.f}) {
+
+        INFO("scale.x = " << side);
+        cloud->scale.x = side;
+
+        size_t draws = 0;
+        const auto single = renderSplats(cloud, *camera, Color(0x000000), true, &draws);
+        CHECK(draws == 1);
+        CHECK(countNonBlack(single) > PIXEL_COUNT / 8);
+
+        const bool flag = cloud->material()->forceSinglePass;
+        cloud->material()->forceSinglePass = false;
+        const auto both = renderSplats(cloud, *camera, Color(0x000000), true, &draws);
+        cloud->material()->forceSinglePass = flag;
+        CHECK(draws == 2);
+        CHECK(single == both);
+    }
 }
 
 TEST_CASE("GL splats: an empty cloud renders nothing and does not crash") {

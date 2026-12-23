@@ -52,14 +52,16 @@ namespace threepp {
 
         // Median distance from a point to its nearest neighbour, over a
         // fixed-stride sample of at most `sampleCount` points tested against
-        // a hash grid of the whole set. Exact for a sample point whose
-        // neighbour lies within one grid cell (twice the mean spacing the
-        // bounds imply); farther than that the search widens three cells and
-        // then reports the search radius. 0 for fewer than two finite points.
+        // the whole set. Exact for a sample point whose neighbour lies within
+        // three cells of a grid (a cell is twice the mean spacing the bounds
+        // imply); farther than that it is no less than those three cells, and
+        // four where no point is in reach. 0 for fewer than two finite points.
         //
         // Sizes the Gaussians a colour-only point cloud is imported as
         // (SplatLoader::loadPointCloudPly); nothing on the render path calls
-        // it. O(n log n) in the point count.
+        // it. O(n log n) in the point count, however unevenly the points lie:
+        // a laser scan is densest around its stand, and one stray point can
+        // make the bounds many times wider than the rest of the cloud.
         [[nodiscard]] float medianNeighbourSpacing(const std::vector<Vector3>& points,
                                                    size_t sampleCount = 20000);
 
