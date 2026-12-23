@@ -218,10 +218,14 @@ void TreeGenerator::makeTrunkShape(math::Rng& rng, const TreeParams& tp,
 // nodes claim disjoint attractor subsets they each grow a child,
 // splitting the tree.
 void TreeGenerator::buildSkeleton(const TreeParams& species) {
-    // Conifers use the explicit whorl builder; broadleaf crowns use space
-    // colonisation. Both fill the same nodes_ structure.
+    // Conifers and bushes have builders of their own; broadleaf crowns use
+    // space colonisation. All fill the same nodes_ structure.
     if (species.branchingMode == BranchingMode::Whorl) {
         buildWhorlSkeleton(species);
+        return;
+    }
+    if (species.branchingMode == BranchingMode::Bush) {
+        buildBushSkeleton(species);
         return;
     }
 

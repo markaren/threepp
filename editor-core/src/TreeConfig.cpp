@@ -65,7 +65,8 @@ namespace {
 
     constexpr Token kBranchingModes[]{
             {"colonise", static_cast<int>(BranchingMode::Colonise)},
-            {"whorl", static_cast<int>(BranchingMode::Whorl)}};
+            {"whorl", static_cast<int>(BranchingMode::Whorl)},
+            {"bush", static_cast<int>(BranchingMode::Bush)}};
 
     constexpr Token kBarkStyles[]{
             {"furrowed", static_cast<int>(BarkStyle::Furrowed)},
@@ -150,6 +151,8 @@ const char* TreeConfig::presetLabel(int preset) {
         case 2: return "Birch";
         case 3: return "Willow";
         case 4: return "Pine";
+        case 5: return "Hazel";
+        case 6: return "Grey Willow";
         default: break;
     }
     return "Custom";
@@ -223,6 +226,11 @@ std::string TreeConfig::encode() const {
     addF("branchLength", p.branchLength);
     addF("bareInner", p.bareInner);
     addF("twigSpacing", p.twigSpacing);
+    addI("stems", p.stems);
+    addI("suckers", p.suckers);
+    addF("stoolRadius", p.stoolRadius);
+    addF("stemLean", p.stemLean);
+    addF("stemArch", p.stemArch);
     addF("twigHang", p.twigHang);
     addF("shootSpacing", p.shootSpacing);
     addF("shootLength", p.shootLength);
@@ -354,6 +362,16 @@ std::optional<TreeConfig> TreeConfig::decode(const std::string& text) {
             p.bareInner = toFloat(value, p.bareInner);
         } else if (key == "twigSpacing") {
             p.twigSpacing = toFloat(value, p.twigSpacing);
+        } else if (key == "stems") {
+            p.stems = toInt(value, p.stems);
+        } else if (key == "suckers") {
+            p.suckers = toInt(value, p.suckers);
+        } else if (key == "stoolRadius") {
+            p.stoolRadius = toFloat(value, p.stoolRadius);
+        } else if (key == "stemLean") {
+            p.stemLean = toFloat(value, p.stemLean);
+        } else if (key == "stemArch") {
+            p.stemArch = toFloat(value, p.stemArch);
         } else if (key == "twigHang") {
             p.twigHang = toFloat(value, p.twigHang);
         } else if (key == "shootSpacing") {

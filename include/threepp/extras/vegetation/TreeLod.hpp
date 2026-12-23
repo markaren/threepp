@@ -15,8 +15,8 @@
 // for 60 m averages away at 300 m and the tree thins out; pictures as coarse as
 // the tree is small keep it standing.
 //
-// A birch, a spruce and a pine have no pictures: their leaves and needles are
-// geometry in every level, fewer and larger ones the farther off
+// A birch, a spruce, a pine and a bush have no pictures: their leaves and
+// needles are geometry in every level, fewer and larger ones the farther off
 // (foliageIsGeometry).
 //
 // The pictures are drawn here, on the CPU, from level 0 itself, so whatever
@@ -194,7 +194,8 @@ namespace threepp::vegetation {
     // of the wood its foliage hides than a broadleaf does.
     inline TreeDetail closeDetail(const TreeParams& params, const TreeLodOptions& options = {}) {
         if (foliageIsSlivers(params)) return {0.005f, 0.08f, 0.5f, 0.25f};
-        if (params.leafStyle == LeafStyle::Leaf) return {0.003f, 0.50f, 0.6f, 0.22f};// half of its leaves, each a little larger
+        // Half of its leaves, each a little larger. A bush is seen from nearer by.
+        if (params.leafStyle == LeafStyle::Leaf) return {0.003f, params.branchingMode == BranchingMode::Bush ? 0.70f : 0.50f, 0.6f, 0.22f};
         return params.leafStyle == LeafStyle::Needle ? TreeDetail{0.01f, 0.6f, 0.45f, 0.3f} : options.reduced;
     }
 
@@ -654,14 +655,17 @@ namespace threepp::vegetation {
             const auto triangles = index ? index->count() / 3 : 0;
             // A needle is one triangle and so is a sliver, and a thinned leaf is two.
             const bool slivers = foliageIsSlivers(params);
-            const float leaves = static_cast<float>(triangles) / static_cast<float>(slivers ? 1 : TreeGenerator::kLeafTriangles);
+            const float leaves = static_cast<float>(triangles) / static_cast<float>(slivers ? 1 : TreeGenerator::leafTriangles(params.leafShape));
             auto pieces = [&](float n) { return std::min(0.5f, (slivers ? 2.f : 1.f) * n / std::max(leaves, 1.f)); };
+            const float wood = std::max(height, 5.f);// a bush's is no finer than a small tree's
             const std::array<TreeDetail, 3> thinner{closeDetail(params, options),
-                                                    TreeDetail{height * 0.0009f, pieces(options.farPieces * 4.f), 0.35f, 0.40f},
-                                                    TreeDetail{height * 0.0016f, pieces(options.farPieces), 0.25f, 0.60f}};
-            levels[1].distance = std::min(levels[1].distance, 250.f * params.leafSize);
-            levels[2].distance *= 0.73f;
-            levels[3].distance *= 0.83f;
+                                                    TreeDetail{wood * 0.0009f, pieces(options.farPieces * 4.f), 0.35f, 0.40f},
+                                                    TreeDetail{wood * 0.0016f, pieces(options.farPieces), 0.25f, 0.60f}};
+            // A bush's leaves are large for its height, so it hands over later.
+            const bool bush = params.branchingMode == BranchingMode::Bush;
+            levels[1].distance = std::min(levels[1].distance * (bush ? 1.4f : 1.f), 250.f * params.leafSize);
+            levels[2].distance *= bush ? 1.3f : 0.73f;
+            levels[3].distance *= bush ? 1.5f : 0.83f;
             for (size_t i = 1; i < 4; ++i) {
                 levels[i].trunk = generator.makeTrunkGeometry(params, thinner[i - 1]);
                 levels[i].foliage = generator.makeLeafGeometry(params, thinner[i - 1]);

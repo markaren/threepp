@@ -59,6 +59,7 @@ namespace threepp_py {
         py::enum_<BranchingMode>(m, "BranchingMode")
                 .value("Colonise", BranchingMode::Colonise)
                 .value("Whorl",    BranchingMode::Whorl)
+                .value("Bush",     BranchingMode::Bush)
                 .export_values();
 
         py::class_<TreeParams>(m, "TreeParams")
@@ -119,6 +120,11 @@ namespace threepp_py {
                 .def_readwrite("branch_length",          &TreeParams::branchLength)
                 .def_readwrite("bare_inner",             &TreeParams::bareInner)
                 .def_readwrite("twig_spacing",           &TreeParams::twigSpacing)
+                .def_readwrite("stems",                  &TreeParams::stems)
+                .def_readwrite("suckers",                &TreeParams::suckers)
+                .def_readwrite("stool_radius",           &TreeParams::stoolRadius)
+                .def_readwrite("stem_lean",              &TreeParams::stemLean)
+                .def_readwrite("stem_arch",              &TreeParams::stemArch)
                 .def_readwrite("twig_hang",              &TreeParams::twigHang)
                 .def_readwrite("shoot_spacing",          &TreeParams::shootSpacing)
                 .def_readwrite("shoot_length",           &TreeParams::shootLength)
@@ -210,7 +216,7 @@ namespace threepp_py {
         m.def("apply_tree_preset", [](int preset, TreeParams& p) {
                   applyPreset(preset, p);
               }, py::arg("preset"), py::arg("params"),
-              "Apply species preset: 0=Oak, 1=Norway spruce, 2=Silver birch, 3=Weeping willow, 4=Scots pine.");
+              "Apply species preset: 0=Oak, 1=Norway spruce, 2=Silver birch, 3=Weeping willow, 4=Scots pine, and two bushes: 5=Hazel, 6=Grey willow.");
 
         // ── Levels of detail ─────────────────────────────────────────────
         m.def("make_tree",

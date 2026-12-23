@@ -282,6 +282,84 @@ void vegetation::applyPreset(int preset, TreeParams& p) {
             p.twigShade = 0.6f;
             break;
         }
+        case 5: {// Hazel — a vase of long straight stems from one stool, broad soft leaves
+            p.branchingMode = BranchingMode::Bush;
+            p.trunkHeight = 0.5f;
+            p.crownHeight = 3.7f;
+            p.crownRadiusX = p.crownRadiusZ = 2.4f;
+            p.trunkRadius = 0.030f;
+            p.stems = 13;
+            p.suckers = 5;
+            p.stoolRadius = 0.28f;
+            p.stemLean = 0.42f;
+            p.stemArch = 0.95f;
+            p.limbSpacing = 0.12f;
+            p.twigSpacing = 0.075f;
+            p.segmentLength = 0.15f;
+            p.randomness = 0.065f;
+            p.tropism = 0.10f;
+            p.minBranchRadius = 0.0016f;
+            p.radialSegments = 5;
+            p.needledLength = 0.35f;
+            p.leafStyle = LeafStyle::Leaf;
+            p.leafShape = LeafShape::Ovate;
+            p.leafSize = 0.090f;
+            p.leafDensity = 1.0f;
+            p.leavesPerCluster = 1;
+            p.leafSpacing = 0.075f;
+            p.leafSpread = 0.2f;
+            p.leafDroop = 0.35f;
+            p.leafClumping = 0.1f;
+            p.foliageOcclusion = 0.85f;
+            p.leafColor = {0.275f, 0.390f, 0.155f};
+            p.barkColor = {0.40f, 0.33f, 0.26f};
+            p.barkStyle = BarkStyle::Furrowed;
+            p.barkBumpAmp = 0.02f;
+            p.barkBumpAmp2 = 0.01f;
+            p.rootFlareAsym = 0.1f;
+            p.trunkTwist = 0.1f;
+            p.twigShade = 0.6f;
+            break;
+        }
+        case 6: {// Grey willow — a dense low dome down to the ground, narrow grey-green leaves
+            p.branchingMode = BranchingMode::Bush;
+            p.trunkHeight = 0.2f;
+            p.crownHeight = 2.1f;
+            p.crownRadiusX = p.crownRadiusZ = 1.8f;
+            p.trunkRadius = 0.017f;
+            p.stems = 30;
+            p.suckers = 0;
+            p.stoolRadius = 0.38f;
+            p.stemLean = 0.95f;
+            p.stemArch = 0.30f;
+            p.limbSpacing = 0.085f;
+            p.twigSpacing = 0.060f;
+            p.segmentLength = 0.12f;
+            p.randomness = 0.075f;
+            p.tropism = 0.16f;
+            p.minBranchRadius = 0.0014f;
+            p.radialSegments = 5;
+            p.needledLength = 0.30f;
+            p.leafStyle = LeafStyle::Leaf;
+            p.leafShape = LeafShape::Lanceolate;
+            p.leafSize = 0.066f;
+            p.leafDensity = 1.0f;
+            p.leavesPerCluster = 1;
+            p.leafSpacing = 0.028f;
+            p.leafSpread = 0.1f;
+            p.leafDroop = 0.15f;
+            p.leafClumping = 0.1f;
+            p.foliageOcclusion = 0.85f;
+            p.leafColor = {0.345f, 0.405f, 0.240f};
+            p.barkColor = {0.38f, 0.35f, 0.28f};
+            p.barkStyle = BarkStyle::Furrowed;
+            p.barkBumpAmp = 0.03f;
+            p.barkBumpAmp2 = 0.01f;
+            p.rootFlareAsym = 0.1f;
+            p.trunkTwist = 0.1f;
+            p.twigShade = 0.55f;
+            break;
+        }
         default: break;// Custom — leave params unchanged
     }
 }

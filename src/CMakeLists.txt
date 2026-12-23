@@ -605,6 +605,7 @@ set(sources
         "threepp/extras/fauna/SoftFish.cpp"
         "threepp/extras/terrain/Rock.cpp"
         "threepp/extras/terrain/GeoTerrainPack.cpp"
+        "threepp/extras/vegetation/TreeBush.cpp"
         "threepp/extras/vegetation/TreeFoliage.cpp"
         "threepp/extras/vegetation/TreePresets.cpp"
         "threepp/extras/vegetation/TreeSkeleton.cpp"

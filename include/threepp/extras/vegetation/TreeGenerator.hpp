@@ -5,7 +5,8 @@
 //                            space colonisation (Runions et al. 2007): limbs off
 //                            a leader steer toward points scattered in the crown,
 //                            gathered in clouds. Spruces as whorls off a straight
-//                            trunk. Deterministic for a fixed seed.
+//                            trunk. Bushes as many stems from one stool.
+//                            Deterministic for a fixed seed.
 //   2. makeTrunkGeometry() — one tapered tube per branch, in a single indexed
 //                            BufferGeometry (position, normal, uv, color).
 //   3. makeLeafGeometry()  — the foliage on the thin wood: single leaves,
@@ -56,8 +57,9 @@ namespace threepp::vegetation {
                       // with sky between them. The map holds single leaves, each
                       // filling its cell from the stalk (low v) to the tip.
         Leaf = 6,     // every leaf a small opaque mesh on a stalk of its own, a few
-                      // to a short shoot (a birch): no map and no cutout. The
-                      // colour is in the vertices, and every level is geometry.
+                      // to a short shoot (a birch, a bush): no map and no cutout.
+                      // The outline is leafShape's, the colour is in the vertices,
+                      // and every level is geometry.
         Needle = 7,   // every shoot a narrow dark core with its needles standing out
                       // of it, each needle one opaque triangle: no map and no cutout
                       // (a spruce). The colour is in the vertices. Use with
@@ -68,6 +70,7 @@ namespace threepp::vegetation {
     enum class BranchingMode {
         Colonise = 0,// space colonisation (Runions 2007) — broadleaf crowns
         Whorl = 1,   // monopodial trunk + whorled, drooping branches — conifers
+        Bush = 2,    // many stems from one stool in the ground — shrubs
     };
 
     // ── Configurator-facing knobs ────────────────────────────────────────
@@ -177,7 +180,18 @@ namespace threepp::vegetation {
         float needleCore = 0.016f;       // width of a shoot's dense middle, where the needles overlap (m)
         float needleParting = 0.6f;      // share of the needles that lie out to the two sides of the shoot
 
-        // ── Trunk shape variation (both modes) ───────────────────────────
+        // ── Bushes — ignored unless branchingMode == Bush ────────────────
+        // The crown is a dome over the stool, crownRadiusX and Z wide and
+        // trunkHeight + crownHeight tall; up to about trunkHeight its stems are
+        // bare. trunkRadius is the thickest stem's. limbSpacing sets the side
+        // branches along a stem, twigSpacing the twigs along those.
+        int stems = 9;
+        int suckers = 3;                 // young rods among them: straight, unbranched and leafy all the way up
+        float stoolRadius = 0.18f;       // of the ground they rise from (m)
+        float stemLean = 0.40f;          // of the outermost stems at the foot (radians from upright); those in the middle stand
+        float stemArch = 0.70f;          // how much farther over their tips have bent (radians)
+
+        // ── Trunk shape variation (all modes) ────────────────────────────
         // Per-seed whole-tree lean + a multi-octave noise bend, so no two trunks
         // share a curve; a slow frame twist spirals the bark ridges (per-seed
         // handedness).
@@ -185,7 +199,7 @@ namespace threepp::vegetation {
         float trunkBend = 1.0f;          // multiplier on the bend-polyline amplitude
         float trunkTwist = 0.5f;         // bark-ridge spiral rate (radians / world unit)
 
-        // ── Bark cross-section (both modes) ──────────────────────────────
+        // ── Bark cross-section (all modes) ───────────────────────────────
         // Non-circular tube profile (periodic in the angular coordinate so the
         // j=0/j=R seam matches). Distinct per species: birch nearly smooth, oak
         // gnarly, spruce lightly plated.
@@ -232,9 +246,9 @@ namespace threepp::vegetation {
         // it is one shoot with its needles, the pine's: a wide card blurs into a leaf
         // a few metres off, a narrow one into a stroke.
         float sprayWidth = 1.f;
-        // Blade outline the leaf-card atlas is drawn with. Purely a texture
-        // concern, but it belongs with the species description — see
-        // makeLeafClusterTexture.
+        // Outline of a leaf: drawn into the atlas (makeLeafClusterTexture), or
+        // with LeafStyle::Leaf the shape of the mesh, where Serrate is the
+        // birch's, Lanceolate a willow's, and the others a broad round leaf.
         LeafShape leafShape = LeafShape::Ovate;
         float leafSize = 0.7f;// quad half-size (card), or puff radius for Blob
         float leafDensity = 0.9f;
@@ -335,7 +349,7 @@ namespace threepp::vegetation {
             float leafScale = 1.f;
             // The longest way out from here to a tip, along the branches (m).
             float tipDistance = 0.f;
-            bool hanging = false;// part of a pendulous whip shoot (growPendants)
+            bool hanging = false;// part of a shoot with leaves all along it, as a pendulous whip (growPendants)
             bool trunk = false;  // part of the trunk or its leader
             bool dead = false;   // part of a dead limb: no leaves
             // ── Whorl mode ───────────────────────────────────────────────
@@ -389,9 +403,10 @@ namespace threepp::vegetation {
         // Of the skeleton that was built last; 0 before there is one.
         [[nodiscard]] int nodeCount() const { return static_cast<int>(nodes_.size()); }
 
-        // A whole leaf of LeafStyle::Leaf: three triangles either side of the
-        // midrib and one for the stalk. A thinned one is two.
-        static constexpr int kLeafTriangles = 7;
+        // Triangles of a whole leaf of LeafStyle::Leaf: those either side of the
+        // midrib and one for the stalk. A thinned one is two, a broad one four
+        // at first.
+        [[nodiscard]] static int leafTriangles(LeafShape shape);
 
         // Step 1: the branching skeleton, which the meshes below are made from.
         void buildSkeleton(const TreeParams& species);
@@ -446,6 +461,10 @@ namespace threepp::vegetation {
         void growSideShoots(const TreeParams& tp, math::Rng& rng);
         void computeRadii(const TreeParams& tp);
 
+        // BranchingMode::Bush
+        void buildBushSkeleton(const TreeParams& tp);
+        void growBushBranch(const TreeParams& tp, math::Rng& rng, int parent, Vector3 dir, float length, unsigned char order);
+
         void measureTips();
     };
 
@@ -458,8 +477,9 @@ namespace threepp::vegetation {
     // matches no preset. The seed is carried across, since it identifies the
     // individual tree rather than the species.
     //
-    // 0 oak, 1 Norway spruce, 2 silver birch, 3 weeping willow, 4 Scots pine.
-    constexpr int kTreePresetCount = 5;
+    // 0 oak, 1 Norway spruce, 2 silver birch, 3 weeping willow, 4 Scots pine,
+    // and two bushes: 5 hazel, 6 grey willow.
+    constexpr int kTreePresetCount = 7;
 
     void applyPreset(int preset, TreeParams& p);
 

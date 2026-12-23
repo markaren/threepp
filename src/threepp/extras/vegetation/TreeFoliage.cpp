@@ -185,7 +185,7 @@ namespace {
 
         // Voxel about the size of one leaf card: fine enough to resolve the
         // sky-gaps that clumping carves, coarse enough to stay cheap.
-        f.cell = std::max(tp.leafSize * 1.2f, 0.30f);
+        f.cell = std::max(tp.leafSize * 1.2f, tp.branchingMode == BranchingMode::Bush ? 0.16f : 0.30f);
         const float pad = f.cell * 2.f;
         f.origin.set(lo.x - pad, lo.y - pad, lo.z - pad);
         f.nx = std::clamp(static_cast<int>((hi.x - lo.x + 2.f * pad) / f.cell) + 1, 1, 96);
@@ -804,6 +804,38 @@ namespace {
         }
     };
 
+    // ── The shape of a leaf (LeafStyle::Leaf) ────────────────────────────
+    //
+    // Half of its outline from the stalk to the tip. Lengths are shares of the
+    // leaf's, widths and lifts of its half width.
+    struct LeafOutline {
+        struct Point {
+            float along, side, lift, gain;
+        };
+        float half;// half its width
+        float kite;// of a thinned leaf, a kite of the same area
+        float bend;// of a large leaf: its midrib sinks this far at half its length, and its face turns with it; 0 = straight
+        std::vector<Point> points;
+
+        [[nodiscard]] int triangles() const { return 2 * static_cast<int>(points.size() + (bend > 0.f ? 1 : 0)) + 1; }
+    };
+
+    const LeafOutline& leafOutline(LeafShape shape) {
+        // A birch's: broad and nearly straight across at the stalk, widest low
+        // down, a long point.
+        static const LeafOutline birch{0.42f, 0.42f, 0.f, {{0.09f, 0.55f, 0.6f, 1.f}, {0.34f, 1.f, 1.f, 1.06f}, {0.64f, 0.60f, 0.5f, 1.f}}};
+        // A willow's: narrow, widest past the middle.
+        static const LeafOutline willow{0.17f, 0.18f, 0.f, {{0.16f, 0.45f, 0.6f, 1.f}, {0.54f, 1.f, 1.f, 1.05f}, {0.82f, 0.66f, 0.6f, 1.f}}};
+        // A hazel's: nearly round, heart-shaped at the stalk, with a short point.
+        // Its edge rises and sinks from rib to rib, and the light with it.
+        static const LeafOutline broad{0.44f, 0.52f, 0.10f, {{-0.06f, 0.34f, 0.6f, 1.05f}, {0.10f, 0.80f, 0.6f, 0.91f}, {0.32f, 1.f, 1.2f, 1.08f}, {0.55f, 0.97f, 0.6f, 0.92f}, {0.76f, 0.76f, 0.9f, 1.07f}, {0.90f, 0.36f, 0.3f, 0.98f}}};
+        switch (shape) {
+            case LeafShape::Serrate: return birch;
+            case LeafShape::Lanceolate: return willow;
+            default: return broad;
+        }
+    }
+
     // ── Leaves as geometry (LeafStyle::Leaf) ──────────────────────
     // Up to leavesPerCluster on a short shoot, the short shoots a golden angle
     // apart along the thin wood. Every draw is a hash of the leaf's own
@@ -811,7 +843,10 @@ namespace {
     // were, each grown to cover for those left out.
     struct LeafFoliage: Foliage {
 
-        using Foliage::Foliage;
+        const LeafOutline& outline;
+
+        LeafFoliage(const std::vector<TreeNode>& tree, const TreeParams& params, const TreeDetail& level)
+            : Foliage(tree, params, level), outline(leafOutline(params.leafShape)) {}
 
         unsigned int vertex(const Vector3& p, const Vector3& n, const Vector3& c, float gain) {
             positions.insert(positions.end(), {p.x, p.y, p.z});
@@ -880,7 +915,7 @@ namespace {
                             face.multiplyScalar(own).addScaledVector(out, (1.f - own) * (face.dot(out) < 0.f ? -1.f : 1.f)).normalize();
                         }
                         // Folded a little on the midrib, the tip bent back.
-                        const float half = 0.42f * size, lift = 0.30f * half, fall = 0.10f * size;
+                        const float half = (share < 1.f ? outline.kite : outline.half) * size, lift = 0.30f * half, fall = 0.10f * size;
                         auto at = [&](float along01, float side, float up) {
                             Vector3 p = base;
                             return p.addScaledVector(axis, along01 * size).addScaledVector(across, side * half).addScaledVector(blade, up);
@@ -894,6 +929,18 @@ namespace {
                         Vector3 left, right;
                         left.copy(face).addScaledVector(across, 0.30f).normalize();// of the half on the -across side
                         right.copy(face).addScaledVector(across, -0.30f).normalize();
+                        if (share > 0.5f && share < 1.f && outline.bend > 0.f) {
+                            // A round leaf a few metres off, where a kite's
+                            // corners still show: six of them, and as large.
+                            const float wide = 0.73f;
+                            const auto b = vertex(at(0.f, 0.f, 0.f), face, col, gain), t = vertex(at(1.f, 0.f, -fall), face, col, gain);
+                            for (const float s : {1.f, -1.f}) {
+                                const Vector3& n = s > 0.f ? right : left;
+                                const auto p = vertex(at(0.14f, wide * s, 0.8f * lift), n, col, gain), q = vertex(at(0.68f, wide * s, 0.7f * lift), n, col, gain);
+                                indices.insert(indices.end(), {b, s > 0.f ? p : q, s > 0.f ? q : p, b, s > 0.f ? q : t, s > 0.f ? t : q});
+                            }
+                            continue;
+                        }
                         if (share < 1.f) {
                             // From a few metres off: a kite of two triangles.
                             const auto b = vertex(at(0.f, 0.f, 0.f), face, col, gain), t = vertex(at(1.f, 0.f, -fall), face, col, gain),
@@ -901,15 +948,36 @@ namespace {
                             indices.insert(indices.end(), {b, p, t, b, t, q});
                             continue;
                         }
-                        // The outline of a birch leaf: broad and nearly straight
-                        // across at the stalk, widest low down, a long point.
                         for (const float s : {1.f, -1.f}) {
                             const Vector3& n = s > 0.f ? right : left;
-                            const auto b = vertex(at(0.f, 0.f, 0.f), n, col, gain * 0.90f), t = vertex(at(1.f, 0.f, -fall), n, col, gain),
-                                       p = vertex(at(0.09f, 0.55f * s, 0.6f * lift), n, col, gain), q = vertex(at(0.34f, s, lift), n, col, gain * 1.06f),
-                                       r = vertex(at(0.64f, 0.60f * s, 0.5f * lift), n, col, gain);
-                            if (s > 0.f) indices.insert(indices.end(), {b, p, q, b, q, r, b, r, t});
-                            else indices.insert(indices.end(), {b, q, p, b, r, q, b, t, r});
+                            const auto b = vertex(at(0.f, 0.f, 0.f), n, col, gain * 0.90f), t = vertex(at(1.f, 0.f, -fall), n, col, gain);
+                            const unsigned int edge = baseVert;
+                            for (const auto& o : outline.points) vertex(at(o.along, o.side * s, o.lift * lift), n, col, gain * o.gain);
+                            unsigned int hub = b;// what the edge is joined to: the stalk's end, or on a bent leaf the middle from there on
+                            auto join = [&](unsigned int here, unsigned int next) {
+                                indices.insert(indices.end(), {hub, s > 0.f ? here : next, s > 0.f ? next : here});
+                            };
+                            for (unsigned int i = 0; i < outline.points.size(); ++i) {
+                                const unsigned int here = edge + i, next = i + 1 < outline.points.size() ? here + 1 : t;
+                                if (outline.bend > 0.f && hub == b && outline.points[i].along > 0.4f) {
+                                    const auto middle = vertex(at(0.48f, 0.f, -outline.bend * half), n, col, gain * 0.94f);
+                                    join(here, middle);
+                                    hub = middle;
+                                }
+                                join(here, next);
+                            }
+                            if (outline.bend > 0.f) {
+                                // The face turns from the stalk to the tip.
+                                for (size_t v = b; v < baseVert; ++v) {
+                                    Vector3 where{positions[3 * v], positions[3 * v + 1], positions[3 * v + 2]};
+                                    const float turned = 0.55f * (where.sub(base).dot(axis) / size - 0.45f);
+                                    Vector3 own{n};
+                                    own.addScaledVector(axis, turned).normalize();
+                                    normals[3 * v] = own.x;
+                                    normals[3 * v + 1] = own.y;
+                                    normals[3 * v + 2] = own.z;
+                                }
+                            }
                         }
                         // Its stalk.
                         const Vector3 stalk{albedo.x * 1.6f, albedo.y * 1.1f, albedo.z};
@@ -1489,6 +1557,10 @@ namespace {
     };
 
 }// namespace
+
+int TreeGenerator::leafTriangles(LeafShape shape) {
+    return leafOutline(shape).triangles();
+}
 
 std::shared_ptr<BufferGeometry> TreeGenerator::makeLeafGeometry(const TreeParams& tp, const TreeDetail& level) const {
     if (nodes_.empty()) return std::make_shared<BufferGeometry>();

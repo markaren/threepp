@@ -875,7 +875,7 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
 **World building**
 - `extras/terrain/` — `TerrainGenerator`, quadtree-LOD `TileTerrain`, splat maps, `makeRock` / `createRock` (bodies: `RockPhysics.hpp`), and real-world
   terrain and buildings from Norwegian open data (`GeoTerrain.hpp`, `GeoBuildings.hpp`, `GeoScene`).
-- `extras/vegetation/` — `TreeGenerator`, `GrassField`, `buildGrassTiles`, `buildCanopyForest`, and the
+- `extras/vegetation/` — `TreeGenerator` (five trees and two bushes, hazel and grey willow), `GrassField`, `buildGrassTiles`, `buildCanopyForest`, and the
   wild plants of `WildPlants.hpp` (heather, bilberry, fireweed, moss, bracken, plain grass, meadow and bog plants).
 - `extras/road/` — `RoadNetwork`, `RoadGenerator`.
 - `extras/fauna/` (`Flock`, bird flocks; `makeFish`, a saithe, cod or mackerel, `School`, many that swim, and `SoftFish`,

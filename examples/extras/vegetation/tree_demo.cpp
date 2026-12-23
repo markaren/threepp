@@ -30,6 +30,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <random>
 #include <string>
@@ -180,7 +181,7 @@ int main(int argc, char** argv) {
     if (clumpArg >= 0.f) params.leafClumping = clumpArg;
     if (densityArg >= 0.f) params.leafDensity = densityArg;
 
-    constexpr const char* speciesNames[]{"oak", "spruce", "birch", "willow", "pine"};
+    constexpr const char* speciesNames[]{"oak", "spruce", "birch", "willow", "pine", "hazel", "grey_willow"};
     bool scanned = !painted;
     auto makeSkin = [&](int species, const TreeParams& p) {
         if (!scanned || species < 0 || species >= kTreePresetCount) return makeTreeSkin(p);
@@ -337,7 +338,7 @@ int main(int argc, char** argv) {
         panel.separator();
 
         // Preset.
-        panel.select("Preset", preset, {"Oak", "Spruce", "Birch", "Willow", "Pine", "Custom"}).onChange([&](int) {
+        panel.select("Preset", preset, {"Oak", "Spruce", "Birch", "Willow", "Pine", "Hazel", "Grey willow", "Custom"}).onChange([&](int) {
             if (preset < kTreePresetCount) {
                 species = preset;
                 scanned = !painted;
@@ -365,11 +366,12 @@ int main(int argc, char** argv) {
 
         auto& trunk = panel.section("Trunk");
         trunk.onChange(markCustom);
-        trunk.slider("Trunk height", params.trunkHeight, 0.5f, 12.f);
-        trunk.slider("Trunk radius", params.trunkRadius, 0.02f, 0.5f);
+        trunk.slider("Trunk height", params.trunkHeight, 0.1f, 12.f);
+        trunk.slider("Trunk radius", params.trunkRadius, 0.01f, 0.5f);
 
         auto& crown = panel.section("Crown");
         crown.onChange(markCustom);
+        choice(crown, "Branching", {"Colonise", "Whorl", "Bush"}, index(params.branchingMode));
         choice(crown, "Shape", {"Sphere", "Ellipsoid", "Cone", "Hemisphere", "Cylinder", "Ovoid"}, index(params.crownShape));
         crown.slider("Radius X", params.crownRadiusX, 0.5f, 10.f);
         crown.slider("Radius Z", params.crownRadiusZ, 0.5f, 10.f);
@@ -380,7 +382,7 @@ int main(int argc, char** argv) {
         auto& limbs = panel.section("Limbs");
         limbs.onChange(markCustom);
         limbs.slider("Leader", params.leaderFraction, 0.f, 1.f);
-        limbs.slider("Limb spacing", params.limbSpacing, 0.15f, 1.5f);
+        limbs.slider("Limb spacing", params.limbSpacing, 0.05f, 1.5f);
         limbs.slider("Limb pitch", params.limbPitch, -0.3f, 1.4f);
         limbs.slider("Limb rise", params.limbRise, -0.5f, 1.5f);
         limbs.slider("Limb sag", params.limbSag, -0.1f, 0.3f);
@@ -394,7 +396,7 @@ int main(int argc, char** argv) {
         colonisation.slider("Segment length", params.segmentLength, 0.1f, 1.5f);
         colonisation.slider("Max iterations", params.maxIterations, 50, 500);
         colonisation.slider("Randomness", params.randomness, 0.f, 0.3f);
-        colonisation.slider("Tropism", params.tropism, -0.2f, 0.1f);
+        colonisation.slider("Tropism", params.tropism, -0.2f, 0.4f);
 
         auto& geometry = panel.section("Branch geometry");
         geometry.onChange(markCustom);
@@ -413,9 +415,17 @@ int main(int argc, char** argv) {
         variation.slider("Roots", params.surfaceRoots, 0, 12);
         variation.slider("Root reach", params.rootReach, 2.5f, 8.f);
 
+        auto& bush = panel.section("Bush (bush mode)");
+        bush.onChange(markCustom);
+        bush.slider("Stems", params.stems, 1, 40);
+        bush.slider("Suckers", params.suckers, 0, 20);
+        bush.slider("Stool radius", params.stoolRadius, 0.f, 1.f);
+        bush.slider("Stem lean", params.stemLean, 0.f, 1.4f);
+        bush.slider("Stem arch", params.stemArch, 0.f, 2.f);
+        bush.slider("Twig spacing", params.twigSpacing, 0.04f, 0.4f);
+
         auto& conifer = panel.section("Conifer (whorl mode)");
         conifer.onChange(markCustom);
-        choice(conifer, "Branching", {"Colonise", "Whorl"}, index(params.branchingMode));
         conifer.slider("Whorl spacing", params.whorlSpacing, 0.3f, 1.5f);
         conifer.slider("Branches/whorl", params.branchesPerWhorl, 2, 10);
         conifer.slider("Whorl jitter", params.whorlJitter, 0.f, 1.f);

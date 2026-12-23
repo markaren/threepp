@@ -4217,9 +4217,9 @@ void EditorApp::drawTreeSection(Object3D& object) {
     }
 
     ImGui::SeparatorText("Trunk");
-    sliderFloat("Height", &TreeParams::trunkHeight, 0.5f, 12.f, "%.1f");
+    sliderFloat("Height", &TreeParams::trunkHeight, 0.1f, 12.f, "%.1f");
     sliderFloat("Crown Base Spread", &TreeParams::crownBaseSpread, 0.f, 0.9f);
-    sliderFloat("Radius", &TreeParams::trunkRadius, 0.02f, 0.5f, "%.3f");
+    sliderFloat("Radius", &TreeParams::trunkRadius, 0.01f, 0.5f, "%.3f");
     sliderFloat("Lean", &TreeParams::trunkLean, 0.f, 0.25f, "%.3f");
     sliderFloat("Bend", &TreeParams::trunkBend, 0.f, 3.f);
     sliderFloat("Twist", &TreeParams::trunkTwist, -1.5f, 1.5f);
@@ -4233,11 +4233,11 @@ void EditorApp::drawTreeSection(Object3D& object) {
     sliderFloat("Crown Height", &TreeParams::crownHeight, 1.f, 15.f, "%.1f");
 
     ImGui::SeparatorText("Branching");
-    combo("Mode", static_cast<int>(config.params.branchingMode), "Colonise\0Whorl\0",
+    combo("Mode", static_cast<int>(config.params.branchingMode), "Colonise\0Whorl\0Bush\0",
           [](TreeConfig& c, int v) { c.params.branchingMode = static_cast<BranchingMode>(v); });
 
-    // The two skeleton builders take disjoint parameter sets, so showing both
-    // at once would be forty knobs of which half do nothing.
+    // Each skeleton builder has parameters of its own, so showing all of them
+    // at once would be fifty knobs of which most do nothing.
     if (config.params.branchingMode == BranchingMode::Colonise) {
         sliderFloat("Leader", &TreeParams::leaderFraction, 0.f, 1.f);
         if (config.params.leaderFraction > 0.f) {
@@ -4259,6 +4259,17 @@ void EditorApp::drawTreeSection(Object3D& object) {
         sliderFloat("Hanging Shoots", &TreeParams::pendantLength, 0.f, 3.f);
         sliderFloat("Side Shoots / m", &TreeParams::sideShoots, 0.f, 16.f, "%.1f");
         if (config.params.sideShoots > 0.f) sliderFloat("Side Shoot Length", &TreeParams::sideShootLength, 0.05f, 0.6f);
+    } else if (config.params.branchingMode == BranchingMode::Bush) {
+        sliderInt("Stems", &TreeParams::stems, 1, 40);
+        sliderInt("Suckers", &TreeParams::suckers, 0, 20);
+        sliderFloat("Stool Radius", &TreeParams::stoolRadius, 0.f, 1.f);
+        sliderFloat("Stem Lean", &TreeParams::stemLean, 0.f, 1.4f);
+        sliderFloat("Stem Arch", &TreeParams::stemArch, 0.f, 2.f);
+        sliderFloat("Branch Spacing", &TreeParams::limbSpacing, 0.05f, 0.6f);
+        sliderFloat("Twig Spacing", &TreeParams::twigSpacing, 0.04f, 0.4f, "%.3f");
+        sliderFloat("Segment Length", &TreeParams::segmentLength, 0.05f, 0.5f);
+        sliderFloat("Randomness", &TreeParams::randomness, 0.f, 0.3f, "%.3f");
+        sliderFloat("Tropism", &TreeParams::tropism, -0.2f, 0.4f, "%.3f");
     } else {
         sliderFloat("Whorl Spacing", &TreeParams::whorlSpacing, 0.3f, 1.5f);
         sliderInt("Branches / Whorl", &TreeParams::branchesPerWhorl, 2, 10);
@@ -4298,8 +4309,8 @@ void EditorApp::drawTreeSection(Object3D& object) {
           "Quad\0Cluster\0CrossQuad\0Blob\0Frond\0Blade\0Leaf\0Needle\0",
           [](TreeConfig& c, int v) { c.params.leafStyle = static_cast<LeafStyle>(v); });
     // Frond draws the needle atlas, which has no blade outline to pick, and
-    // Needle and Leaf draw no map at all.
-    if (config.params.leafStyle != LeafStyle::Frond && config.params.leafStyle != LeafStyle::Needle && config.params.leafStyle != LeafStyle::Leaf) {
+    // Needle draws no map at all.
+    if (config.params.leafStyle != LeafStyle::Frond && config.params.leafStyle != LeafStyle::Needle) {
         combo("Leaf Shape", static_cast<int>(config.params.leafShape),
               "Ovate\0Lobed\0Serrate\0Lanceolate\0",
               [](TreeConfig& c, int v) { c.params.leafShape = static_cast<LeafShape>(v); });

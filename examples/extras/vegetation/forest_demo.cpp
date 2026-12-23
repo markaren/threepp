@@ -115,13 +115,19 @@ namespace {
 
         TreeVariant v;
         // The presets grow all three about 10 m tall. In a wood the spruce
-        // stands well above the birches.
+        // stands well above the birches, and a bush is itself.
         v.size = preset == 1 ? 1.3f : preset == 2 ? 0.85f : 1.f;
 
         // The scanned bark and leaves tree_demo wears; drawn in code where the
         // files are missing.
-        constexpr const char* speciesNames[]{"oak", "spruce", "birch", "willow", "pine"};
+        constexpr const char* speciesNames[]{"oak", "spruce", "birch", "willow", "pine", "hazel", "grey_willow"};
         const auto skin = vegetation::loadTreeSkin(std::string(DATA_FOLDER) + "/textures/trees", speciesNames[preset], tp);
+        if (tp.branchingMode == vegetation::BranchingMode::Bush) {
+            v.levels = vegetation::buildTreeLevels(tp, skin);
+            v.cellSize = 10.f;
+            v.levels.back().foliage->boundingBox->getCenter(v.middle);
+            return v;
+        }
         auto bark = MeshStandardMaterial::create(
                 MeshStandardMaterial::Params{}.color(Color::white).roughness(0.92f).metalness(0.f));
         bark->map = skin.bark;
@@ -152,53 +158,6 @@ namespace {
         auto& crown = *v.levels.back().foliage;
         crown.computeBoundingBox();
         crown.boundingBox->getCenter(v.middle);
-        return v;
-    }
-
-    // Bush/shrub: short or no trunk, wide dense low crown.
-    vegetation::TreeLevel makeShrubVariant(unsigned int seed) {
-        vegetation::TreeParams tp;
-        tp.seed = seed;
-        tp.trunkHeight = 0.5f;
-        tp.trunkRadius = 0.06f;
-        tp.crownShape = vegetation::CrownShape::Hemisphere;
-        tp.crownRadiusX = 1.4f;
-        tp.crownRadiusZ = 1.4f;
-        tp.crownHeight = 1.6f;
-        tp.attractorCount = 350;
-        tp.influenceDistance = 2.0f;
-        tp.killDistance = 0.45f;
-        tp.segmentLength = 0.22f;
-        tp.maxIterations = 160;
-        tp.randomness = 0.12f;
-        tp.tropism = -0.02f;
-        tp.radiusExponent = 2.0f;
-        tp.minBranchRadius = 0.004f;
-        tp.radialSegments = 5;
-        tp.leafStyle = vegetation::LeafStyle::CrossQuad;
-        tp.leafSize = 0.5f;
-        tp.leafDensity = 0.95f;
-        tp.leavesPerCluster = 5;
-        tp.leafSpread = 0.35f;
-        tp.leafClumping = 0.3f;
-        tp.barkColor = {0.28f, 0.22f, 0.15f};
-        tp.leafColor = {0.20f, 0.40f, 0.13f};
-
-        vegetation::TreeGenerator gen(seed);
-        gen.buildSkeleton(tp);
-        vegetation::TreeLevel v;
-        v.trunk = gen.makeTrunkGeometry(tp);
-        v.foliage = gen.makeLeafGeometry(tp);
-        auto bark = vegetation::makeBarkTextures(128, seed, tp.barkColor, tp.barkStyle);
-        bark.first->repeat.set(2.f, 0.5f);
-        bark.second->repeat.set(2.f, 0.5f);
-        v.trunkMaterial = MeshStandardMaterial::create(
-                MeshStandardMaterial::Params{}.color(Color::white).roughness(0.92f).metalness(0.f));
-        v.trunkMaterial->map = bark.first;
-        v.trunkMaterial->normalMap = bark.second;
-        v.foliageMaterial = makeLeafMaterial(
-                vegetation::makeLeafClusterTexture(256, seed, tp.leafColor, tp.leafShape,
-                                                   8, tp.leafAtlasCells));
         return v;
     }
 
@@ -369,7 +328,8 @@ int main(int argc, char** argv) {
     // birch round the glades and in the wet, now and then an oak on a warm
     // low slope. A kind holds a patch of ground, its trees come in groups of
     // about one age, and young ones come up where a glade lets the light in.
-    const std::vector<vegetation::TreeLevel> shrubs{makeShrubVariant(11u), makeShrubVariant(22u)};
+    const std::vector<TreeVariant> shrubs{makeVariant(5, 1u), makeVariant(5, 3u),  // hazel, round the glades
+                                          makeVariant(6, 1u), makeVariant(6, 2u)};// grey willow, in the wet
     const math::ImprovedNoise noise;
     const float plantHalf = terr.worldSize * 0.5f * 0.92f;
     float lowest = std::numeric_limits<float>::max(), highest = std::numeric_limits<float>::lowest();
@@ -546,34 +506,25 @@ int main(int argc, char** argv) {
             const Site site = siteAt(x, z, field);
             if (site.ny < 0.85f || (site.edge < 0.3f && site.wet < 0.45f)) continue;
             ++thickets;
-            const size_t kind = u01(rng) < 0.5f ? 0 : 1;
+            const bool willow = site.wet > 0.35f || site.edge < 0.3f;
             for (int i = 3 + static_cast<int>(5.f * u01(rng)); i > 0; --i) {
-                const float bx = x + 6.f * (u01(rng) - 0.5f), bz = z + 6.f * (u01(rng) - 0.5f);
-                const float s = 0.5f + u01(rng) * 0.8f;
+                const float bx = x + 9.f * (u01(rng) - 0.5f), bz = z + 9.f * (u01(rng) - 0.5f);
+                const float s = 0.6f + 0.55f * u01(rng);
+                if (!room(bx, bz, 1.5f * s)) continue;
                 Quaternion q;
                 q.setFromAxisAngle(up, u01(rng) * 6.28318530718f);
                 Matrix4 m;
-                m.compose(Vector3(bx, terrainGen.heightAt(bx, bz, terr) - 0.05f, bz), q, Vector3(s, s, s));
-                bushes[kind].push_back(m);
-                crowns.push_back({bx, bz, 1.4f * s, false});
+                m.compose(Vector3(bx, terrainGen.heightAt(bx, bz, terr) - 0.03f, bz), q, Vector3(s, s, s));
+                bushes[(willow ? 2u : 0u) + (u01(rng) < 0.5f ? 0u : 1u)].push_back(m);
+                crowns.push_back({bx, bz, 1.7f * s, false});
             }
         }
         for (size_t vi = 0; vi < shrubs.size(); ++vi) {
             if (bushes[vi].empty()) continue;
-            auto trunks = InstancedMesh::create(shrubs[vi].trunk, shrubs[vi].trunkMaterial, bushes[vi].size());
-            auto leaves = InstancedMesh::create(shrubs[vi].foliage, shrubs[vi].foliageMaterial, bushes[vi].size());
-            trunks->castShadow = leaves->castShadow = true;
-            trunks->receiveShadow = true;
-            for (size_t i = 0; i < bushes[vi].size(); ++i) {
-                trunks->setMatrixAt(i, bushes[vi][i]);
-                leaves->setMatrixAt(i, bushes[vi][i]);
-            }
-            trunks->instanceMatrix()->needsUpdate();
-            leaves->instanceMatrix()->needsUpdate();
-            scene.add(trunks);
-            scene.add(leaves);
-            forest.push_back(trunks);
-            forest.push_back(leaves);
+            auto stands = vegetation::makeStand(shrubs[vi].levels, bushes[vi], shrubs[vi].cellSize, shrubs[vi].middle);
+            stands->traverseType<InstancedMesh>([](InstancedMesh& m) { m.castShadow = m.receiveShadow = true; });
+            scene.add(stands);
+            forest.push_back(stands);
         }
 
         // The ground under it all, and what grows on it.

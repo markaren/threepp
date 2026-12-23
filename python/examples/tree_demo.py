@@ -2,7 +2,7 @@
 
 Grows a trunk and its foliage (TreeGenerator) with bark and leaf textures drawn
 in code (no external files). A threepp.ui panel exposes the main TreeParams knobs and
-five species presets. For a tree with levels of detail, see tp.make_tree.
+seven species presets, the last two of them bushes. For a tree with levels of detail, see tp.make_tree.
 
     python tree_demo.py
     python tree_demo.py --shot out.png
@@ -16,7 +16,7 @@ import threading
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import threepp as tp
 
-PRESETS = ["Oak", "Spruce", "Birch", "Willow", "Pine", "Custom"]
+PRESETS = ["Oak", "Spruce", "Birch", "Willow", "Pine", "Hazel", "Grey willow", "Custom"]
 
 
 def make_tree(params, bark_seed=None):
