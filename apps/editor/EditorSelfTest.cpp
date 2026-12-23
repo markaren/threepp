@@ -196,6 +196,7 @@ namespace {
             "texture-dialog",
             "soft-body",
             "script-rigid-body",
+            "script-spawn",
             "script-fixed-update",
             "script-collision",
             "script-trigger",
@@ -2938,6 +2939,59 @@ int EditorApp::runSelfTest() {
             deleteSelected();
         }
         selectObject(nullptr);
+        step();
+    }
+
+    // A script gives a mesh a body, takes the mesh out of the scene and lets go of it. The
+    // world goes on writing the body's pose to the mesh after every step.
+    if (section("script-spawn")) {
+
+        newScene();
+        PhysicsConfig config;
+        config.enabled = true;
+        config.body = PhysicsConfig::Body::Static;
+        config.write(*document_.scene().getObjectByName("Ground"));
+        const auto spawner = Group::create();
+        spawner->name = "Spawner";
+        addObject(spawner, document_.scene(), "Add Spawner");
+        setInlineScript(*spawner,
+                        "import gc, weakref\n"
+                        "import threepp\n"
+                        "from threepp import editor\n"
+                        "\n"
+                        "class Spawner:\n"
+                        "    def start(self, obj):\n"
+                        "        self.obj, self.frame = obj, 0\n"
+                        "        self.crate = threepp.Mesh(threepp.BoxGeometry(), threepp.MeshStandardMaterial())\n"
+                        "        self.crate.position.set(4, 50, 0)\n"
+                        "        editor.scene().add(self.crate)\n"
+                        "        editor.world().add(self.crate)\n"
+                        "\n"
+                        "    def update(self, dt):\n"
+                        "        self.frame += 1\n"
+                        "        if self.frame == 5:\n"
+                        "            editor.scene().remove(self.crate)\n"
+                        "            self.ref, self.crate = weakref.ref(self.crate), None\n"
+                        "        if self.frame == 15:\n"
+                        "            gc.collect()\n"
+                        "            crate = self.ref()\n"
+                        "            self.obj.name = 'freed' if crate is None else 'falls' if crate.position.y < 50 else 'hangs'\n",
+                        "Spawner Script");
+        step();
+
+        const auto uuid = spawner->uuid;
+        startPlay();
+        stepFixed(20);
+        const auto* live = findByUuid(document_.scene(), uuid);
+        check(live && live->name == "falls", "a mesh the physics writes to stays when the script lets go of it");
+        check(sessions_.scripts && sessions_.scripts->errorFor(uuid).empty(), "and nothing was raised");
+        stopPlay();
+        step();
+        startPlay();
+        stepFixed(20);
+        check(isPlaying() && sessions_.scripts && sessions_.scripts->errorFor(uuid).empty(), "a second Play has a world of its own");
+        stopPlay();
+        newScene();
         step();
     }
 

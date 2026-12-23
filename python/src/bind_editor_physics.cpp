@@ -1019,14 +1019,19 @@ namespace threepp_py {
                     // outlives every script that asks. A Python-side keep-alive
                     // here would let a stopped session's world survive its own
                     // stop(), which is the opposite of what Stop means.
+                    // What add() ties to the world, the meshes it writes poses to,
+                    // it ties to this object. ScriptPlaySession holds it for as long
+                    // as it plays, so that every call gets the same one.
                     return py::cast(session->world(), py::return_value_policy::reference);
                 },
                 "The PhysxWorld this Play session is stepping, or None outside Play.\n\n"
-                "The ordinary threepp.PhysxWorld - `world.add(mesh, mass=1.0)`, `add_static`, "
+                "The ordinary threepp.PhysxWorld - `world.add(mesh, density=1000.0)`, `add_static`, "
                 "`add_dynamic_convex`, `remove`, `create_material` - so a script that spawns a "
                 "mesh into `editor.scene()` gives it a body exactly as a standalone threepp "
                 "program would. Bodies added this way die with the world at Stop, and meshes "
-                "spawned into the scene die with the stop-restore, so neither needs cleaning up.\n\n"
+                "spawned into the scene die with the stop-restore, so neither needs cleaning up. "
+                "To take one away while playing, remove both: the mesh from the scene and, with "
+                "`world.remove(body)`, its body, which would otherwise stay as an invisible one.\n\n"
                 "NOTE the handle difference: what `world.add()` returns is a raw "
                 "`threepp.RigidBody`, valid while the world is alive - which includes stop(), "
                 "since sessions stop in reverse order and physics goes down last - but NOT "

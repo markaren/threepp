@@ -3220,6 +3220,10 @@ class Spawner:
         editor.world().add(crate)     # ...and it falls
 ```
 
+To take a spawned object away while playing, remove both halves:
+`editor.scene().remove(crate)`, and `editor.world().remove(body)` with what
+`add()` returned. A body whose mesh is gone from the scene is still there, unseen.
+
 Do not confuse this with [`editor.add()`](#generators-in-userdata), which is a
 *generator* verb: that one writes into the **document**, as one undoable step,
 and refuses during Play precisely because Play must not touch the document.

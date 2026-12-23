@@ -780,7 +780,7 @@ def world() -> threepp.PhysxWorld | None:
     """
     The PhysxWorld this Play session is stepping, or None outside Play.
 
-    The ordinary threepp.PhysxWorld - world.add(mesh), add_static, add_dynamic_convex, remove, create_material - so a script that spawns a mesh into editor.scene() gives it a body exactly as a standalone threepp program would. Bodies added this way die with the world at Stop, and meshes spawned into the scene die with the stop-restore, so neither needs cleaning up.
+    The ordinary threepp.PhysxWorld - world.add(mesh), add_static, add_dynamic_convex, remove, create_material - so a script that spawns a mesh into editor.scene() gives it a body exactly as a standalone threepp program would. Bodies added this way die with the world at Stop, and meshes spawned into the scene die with the stop-restore, so neither needs cleaning up. To take one away while playing, remove both: the mesh from the scene and, with world.remove(body), its body, which would otherwise stay as an invisible one.
 
     This is the ONLY way to a world inside the editor: threepp.PhysxWorld's own constructor raises there, because the session owns the one world and a second would bring up a second PhysX foundation beside it.
 

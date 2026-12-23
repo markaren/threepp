@@ -547,6 +547,8 @@ namespace threepp {
             return p;
         }
 
+        [[nodiscard]] PhysxWorld& world() const { return world_; }
+
         // Root link world pose [px,py,pz, qx,qy,qz,qw].
         [[nodiscard]] std::array<float, 7> rootState() const {
             using namespace ::physx;
