@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <map>
 #include <vector>
 
 using namespace threepp;
@@ -1553,6 +1554,39 @@ namespace {
         return geometry;
     }
 
+    // Plants gathered into one mesh.
+    class Gathered {
+
+    public:
+        // `at` turns, sizes evenly and moves; `tone` multiplies the colours.
+        void add(const BufferGeometry& plant, const Matrix4& at, float tone = 1.f) {
+            const auto &p = plant.getAttribute<float>("position")->array(), &n = plant.getAttribute<float>("normal")->array(),
+                       &rgb = plant.getAttribute<float>("color")->array();
+            const auto base = static_cast<unsigned int>(position_.size() / 3);
+            for (size_t v = 0; v + 2 < p.size(); v += 3) {
+                const Vector3 foot = Vector3(p[v], p[v + 1], p[v + 2]).applyMatrix4(at);
+                const Vector3 way = Vector3(n[v], n[v + 1], n[v + 2]).transformDirection(at);
+                position_.insert(position_.end(), {foot.x, foot.y, foot.z});
+                normal_.insert(normal_.end(), {way.x, way.y, way.z});
+                color_.insert(color_.end(), {tone * rgb[v], tone * rgb[v + 1], tone * rgb[v + 2]});
+            }
+            for (const unsigned int k : plant.getIndex()->array()) index_.push_back(base + k);
+        }
+
+        [[nodiscard]] std::shared_ptr<BufferGeometry> finish() const {
+            auto geometry = BufferGeometry::create();
+            geometry->setIndex(index_);
+            geometry->setAttribute("position", FloatBufferAttribute::create(position_, 3));
+            geometry->setAttribute("normal", FloatBufferAttribute::create(normal_, 3));
+            geometry->setAttribute("color", FloatBufferAttribute::create(color_, 3));
+            return geometry;
+        }
+
+    private:
+        std::vector<float> position_, normal_, color_;
+        std::vector<unsigned int> index_;
+    };
+
 }// namespace
 
 std::shared_ptr<BufferGeometry> vegetation::makeWildPlant(WildPlant plant, int seed, int level) {
@@ -1570,28 +1604,30 @@ std::shared_ptr<BufferGeometry> vegetation::makeWildPlantStand(WildPlant plant, 
 
     math::Rng r = math::Rng(static_cast<std::uint32_t>(seed)).fork(0x57a4du + static_cast<std::uint64_t>(plant));
     const float first = r.nextFloat(0.f, 2.f * kPi);
-    std::vector<float> position, normal, color;
-    std::vector<unsigned int> index;
+    Gathered stand;
     for (int i = 0; i < std::max(plants, 1); ++i) {
         const float out = plants > 1 ? radius * std::sqrt((static_cast<float>(i) + 0.5f) / static_cast<float>(plants)) : 0.f, way = first + static_cast<float>(i) * kGolden + r.nextFloat(-0.5f, 0.5f);
         const float x = out * std::cos(way), z = out * std::sin(way), size = plants > 1 ? r.nextFloat(0.85f, 1.15f) : 1.f, yaw = r.nextFloat(0.f, 2.f * kPi), c = std::cos(yaw), s = std::sin(yaw), tone = plants > 1 ? r.nextFloat(0.88f, 1.12f) : 1.f;
-        const auto& g = *grown[i % grown.size()];
-        const auto &p = g.getAttribute<float>("position")->array(), &n = g.getAttribute<float>("normal")->array(), &rgb = g.getAttribute<float>("color")->array();
-        const auto base = static_cast<unsigned int>(position.size() / 3);
-        for (size_t v = 0; v + 2 < p.size(); v += 3) {
-            position.insert(position.end(), {x + size * (c * p[v] + s * p[v + 2]), size * p[v + 1], z + size * (c * p[v + 2] - s * p[v])});
-            normal.insert(normal.end(), {c * n[v] + s * n[v + 2], n[v + 1], c * n[v + 2] - s * n[v]});
-            color.insert(color.end(), {tone * rgb[v], tone * rgb[v + 1], tone * rgb[v + 2]});
-        }
-        for (const unsigned int k : g.getIndex()->array()) index.push_back(base + k);
+        Matrix4 at;
+        at.set(size * c, 0.f, size * s, x,
+               0.f, size, 0.f, 0.f,
+               -size * s, 0.f, size * c, z,
+               0.f, 0.f, 0.f, 1.f);
+        stand.add(*grown[i % grown.size()], at, tone);
     }
+    return stand.finish();
+}
 
-    auto geometry = BufferGeometry::create();
-    geometry->setIndex(index);
-    geometry->setAttribute("position", FloatBufferAttribute::create(position, 3));
-    geometry->setAttribute("normal", FloatBufferAttribute::create(normal, 3));
-    geometry->setAttribute("color", FloatBufferAttribute::create(color, 3));
-    return geometry;
+std::shared_ptr<BufferGeometry> vegetation::mergeWildPlants(WildPlant plant, const std::vector<WildPlantPlace>& places, int level) {
+
+    std::map<int, std::shared_ptr<BufferGeometry>> grown;// by seed
+    Gathered stand;
+    for (const auto& [seed, at] : places) {
+        auto& one = grown[seed];
+        if (!one) one = makeWildPlant(plant, seed, level);
+        stand.add(*one, at);
+    }
+    return stand.finish();
 }
 
 std::array<float, 3> vegetation::wildPlantDistances(WildPlant plant) {

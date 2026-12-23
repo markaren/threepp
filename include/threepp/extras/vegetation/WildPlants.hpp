@@ -13,8 +13,11 @@
 #ifndef THREEPP_EXTRAS_VEGETATION_WILDPLANTS_HPP
 #define THREEPP_EXTRAS_VEGETATION_WILDPLANTS_HPP
 
+#include "threepp/math/Matrix4.hpp"
+
 #include <array>
 #include <memory>
+#include <vector>
 
 namespace threepp {
 
@@ -55,10 +58,22 @@ namespace threepp::vegetation {
     // level: 0 close up .. 3 far off.
     [[nodiscard]] std::shared_ptr<BufferGeometry> makeWildPlant(WildPlant plant, int seed, int level = 0);
 
-    // `plants` of them within `radius` metres of the origin, turned and sized each its own way, as one mesh. For far off in a
-    // wide field: planted at every plants-th place of the single plants, it covers the ground they do with far fewer instances.
-    // Let it cast shadows like the levels before it, or the field turns lighter where it begins. Turf (Grass) closes only when
-    // it is planted evenly, the patches and the stands each one to a cell of a grid, moved about in it.
+    // One plant of a stand: the seed it is grown from and where it stands, turned and sized evenly.
+    struct WildPlantPlace {
+        int seed = 0;
+        Matrix4 at;
+    };
+
+    // The plants at these places as one mesh. For far off in a wide field, which it covers with far fewer instances than one to
+    // a plant. Give it the places and the seeds of the single plants it takes over from, and every plant stays where it is and
+    // what it is as the camera draws away. Let it cast shadows like the levels before it, or the field turns lighter where it
+    // begins.
+    [[nodiscard]] std::shared_ptr<BufferGeometry> mergeWildPlants(WildPlant plant, const std::vector<WildPlantPlace>& places, int level = kWildPlantLevels - 1);
+
+    // `plants` of them within `radius` metres of the origin, turned and sized each its own way, as one mesh. Its plants are none
+    // of the single ones: use it where a field is stands from the camera on, or begins too far off for one plant to be told from
+    // the next, and mergeWildPlants() where stands take over from single plants. Turf (Grass) closes only when it is planted
+    // evenly, the patches and the stands each one to a cell of a grid, moved about in it.
     [[nodiscard]] std::shared_ptr<BufferGeometry> makeWildPlantStand(WildPlant plant, int seed, int plants, float radius, int level = kWildPlantLevels - 1);
 
     // Where levels 1, 2 and 3 take over, in metres, in a picture 1080 pixels and 50 degrees high.

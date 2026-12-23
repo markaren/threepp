@@ -16,6 +16,7 @@
 #include "threepp/math/Matrix4.hpp"
 #include "threepp/math/Quaternion.hpp"
 #include "threepp/math/Sphere.hpp"
+#include "threepp/math/Vector2.hpp"
 #include "threepp/math/Vector3.hpp"
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
@@ -268,16 +269,19 @@ namespace forestfloor {
         };
 
         // `plants` must outlive the level. No `in`: drawn from the camera on.
+        // `stands`, one to a plant, when the next level draws the plants many to a
+        // mesh: where that mesh stands. They fade out by how far off that is, all
+        // of them together, as it fades in. Must outlive the level too.
         PlantLevel(const std::shared_ptr<BufferGeometry>& geometry, const std::shared_ptr<Material>& material,
-                   const std::vector<Matrix4>& plants, float half, std::optional<Band> in, Band out)
-            : plants_(plants), in_(in), out_(out), half_(half), cell_(std::clamp(out.to / 3.f, 2.f, 30.f)),
+                   const std::vector<Matrix4>& plants, float half, std::optional<Band> in, Band out, const std::vector<Vector3>* stands = nullptr)
+            : plants_(plants), stands_(stands), in_(in), out_(out), half_(half), cell_(std::clamp(out.to / 3.f, 2.f, 30.f)),
               across_(static_cast<int>(2.f * half / cell_) + 1), start_(static_cast<size_t>(across_) * across_ + 1, 0) {
 
             // The plants by cell: those of cell c are order_[start_[c] .. start_[c + 1]).
             std::vector<uint32_t> cellOf(plants.size());
             for (size_t i = 0; i < plants.size(); ++i) {
-                const auto& e = plants[i].elements;
-                cellOf[i] = static_cast<uint32_t>(at(e[14]) * across_ + at(e[12]));
+                const Vector3 p = outFrom(i);
+                cellOf[i] = static_cast<uint32_t>(at(p.z) * across_ + at(p.x));
                 ++start_[cellOf[i] + 1];
             }
             for (size_t c = 1; c < start_.size(); ++c) start_[c] += start_[c - 1];
@@ -288,8 +292,8 @@ namespace forestfloor {
             for (size_t c = 0; c + 1 < start_.size(); ++c) {
                 Box3 box;
                 for (size_t i = start_[c]; i < start_[c + 1]; ++i) {
-                    const auto& e = plants[order_[i]].elements;
-                    box.expandByPoint({e[12], e[13], e[14]});
+                    box.expandByPoint(foot(order_[i]));
+                    box.expandByPoint(outFrom(order_[i]));
                 }
                 Sphere& bounds = bounds_.emplace_back();
                 if (start_[c] < start_[c + 1]) {
@@ -344,12 +348,12 @@ namespace forestfloor {
                 if (whole && block.whole) continue;
                 block.whole = whole;
                 for (size_t i = 0; i < block.rows.size(); ++i) {
-                    const auto& e = plants_[order_[start_[c] + i]].elements;
-                    const float away = camera.distanceTo({e[12], e[13], e[14]});
+                    const size_t plant = order_[start_[c] + i];
                     // In 32nds, so that a camera standing nearly still sends nothing.
-                    const auto passed = [&](const Band& b) { return std::round(32.f * std::clamp((away - b.from) / (b.to - b.from), 0.f, 1.f)) / 32.f; };
+                    const auto passed = [](const Band& b, float away) { return std::round(32.f * std::clamp((away - b.from) / (b.to - b.from), 0.f, 1.f)) / 32.f; };
+                    const float away = camera.distanceTo(foot(plant));
                     const bool incoming = in_ && away < in_->to;
-                    const float fade = incoming ? passed(*in_) : 1.f - passed(out_);
+                    const float fade = incoming ? passed(*in_, away) : 1.f - passed(out_, stands_ ? camera.distanceTo(outFrom(plant)) : away);
                     const uint32_t row = block.rows[i];
                     if (fades_[row] == fade && incoming_[row] == incoming) continue;
                     fades_[row] = fade;
@@ -369,6 +373,7 @@ namespace forestfloor {
             bool whole = false;
         };
         const std::vector<Matrix4>& plants_;
+        const std::vector<Vector3>* stands_;
         std::optional<Band> in_;
         Band out_;
         float half_, cell_;
@@ -384,6 +389,13 @@ namespace forestfloor {
         Matrix4 parked_;
         Vector3 seen_{1e9f, 0.f, 0.f};
 
+        [[nodiscard]] Vector3 foot(size_t plant) const {
+            const auto& e = plants_[plant].elements;
+            return {e[12], e[13], e[14]};
+        }
+        // What the distance is taken to that a plant fades out by.
+        [[nodiscard]] Vector3 outFrom(size_t plant) const { return stands_ ? (*stands_)[plant] : foot(plant); }
+
         [[nodiscard]] int at(float x) const { return static_cast<int>(std::floor((x + half_) / cell_)); }
         [[nodiscard]] bool inside(int i, int j) const { return i >= 0 && j >= 0 && i < across_ && j < across_; }
         [[nodiscard]] size_t index(int i, int j) const { return static_cast<size_t>(j) * across_ + i; }
@@ -391,7 +403,7 @@ namespace forestfloor {
 
         // Rows from the cells that can no longer be seen to those that now can.
         void stream(const Vector3& camera, const Frustum* view) {
-            constexpr float tall = 1.6f;// what a plant reaches beyond its place (m)
+            constexpr float tall = 2.6f;// what a plant or a stand reaches beyond its place (m)
             const auto seen = [&](size_t c) {
                 const Sphere& cell = bounds_[c];
                 const float d = camera.distanceTo(cell.center);
@@ -456,6 +468,10 @@ namespace forestfloor {
     // and heather on the dry rises, moss under the conifers, bracken in the
     // damp shade, fireweed along the rim of the glades, flowers in the meadow,
     // bilberry under the pines.
+    // It is planted in square tiles some two metres wide. A kind has one, laid
+    // out once and used all over, and where less of it grows the tile holds only
+    // the first of its plants. So a tile far off can be one mesh that is planted
+    // as the ground near by is: every plant keeps its place.
     class PlantCover: public Group {
 
     public:
@@ -467,29 +483,77 @@ namespace forestfloor {
             using vegetation::WildPlant;
             for (int k = 0; k < static_cast<int>(kinds.size()); ++k) {
                 const Kind& kind = kinds[k];
-                const float size = 0.5f * (kind.smallest + kind.largest);
-                for (int seed = 0; seed < kSeeds; ++seed) {
-                    const auto& singles = plants_.emplace_back(scatter(map, k, seed, kind.densest / kSeeds, false));
-                    const auto level = [&](const std::shared_ptr<BufferGeometry>& shape, const std::vector<Matrix4>& plants,
-                                           std::optional<PlantLevel::Band> in, PlantLevel::Band out) {
-                        if (plants.empty()) return;
-                        add(levels_.emplace_back(std::make_unique<PlantLevel>(shape, material_, plants, map.half(), in, out))->mesh);
-                    };
-                    const PlantLevel::Band end{0.72f * kind.reach, kind.reach};
-                    std::optional<PlantLevel::Band> in;
-                    // Each stands among many here, so it gives way to its simpler self sooner than one alone.
-                    auto hands = vegetation::wildPlantDistances(kind.plant);
-                    for (float& h : hands) h *= 0.65f;
-                    for (int l = 0; l < 3; ++l) {
-                        const PlantLevel::Band out{0.85f * hands[l], 1.15f * hands[l]};
-                        level(vegetation::makeWildPlant(kind.plant, seed, l), singles, in, out);
-                        in = out;
+                // Two dozen of turf, half a dozen of what stands wider apart.
+                const int many = std::clamp(static_cast<int>(std::lround(4.5f * kind.densest)), 1, 24);
+                const int steps = std::min(many, 4);
+                const int across = std::max(1, static_cast<int>(std::lround(2.f * map.half() / std::sqrt(static_cast<float>(many) / kind.densest))));
+                const float side = 2.f * map.half() / static_cast<float>(across);
+                // Turf closes only where its tiles meet. All else would stand in
+                // rows so: its tiles lie turned any way, and off their middle.
+                const bool closed = kind.plant == WildPlant::Grass;
+
+                std::array<Places*, kSeeds> singles{};
+                for (auto& s : singles) s = &plants_.emplace_back();
+                const auto tile = layTile(k, many, side, closed ? 32 : 3);
+                std::vector<Places*> stands;// the tiles filled to each step
+                for (int f = 0; f < steps; ++f) stands.push_back(&plants_.emplace_back());
+                const auto held = [&](int fill) { return static_cast<size_t>(std::lround(static_cast<float>(many * fill) / static_cast<float>(steps))); };
+
+                const int s = 97 * k + 7;
+                Quaternion q;
+                for (int j = 0; j < across; ++j) {
+                    for (int i = 0; i < across; ++i) {
+                        const float off = closed ? 0.f : 0.7f, turn = 4.f * hash(i, j, s + 1);
+                        const float x = (static_cast<float>(i) + 0.5f + off * (hash(i, j, s + 2) - 0.5f)) * side - map.half();
+                        const float z = (static_cast<float>(j) + 0.5f + off * (hash(i, j, s + 3) - 0.5f)) * side - map.half();
+                        const Ground ground = map.at(x, z);
+                        const int fill = std::min(static_cast<int>(density(k, ground, x, z) * static_cast<float>(steps) + hash(i, j, s)), steps);
+                        if (fill < 1) continue;
+                        q.setFromAxisAngle({0.f, 1.f, 0.f}, 1.57079633f * (closed ? std::floor(turn) : turn));
+                        // Laid along the slope, and each single plant on the ground at its own place.
+                        Matrix4 lie;
+                        lie.compose({x, ground.height - 0.01f, z}, q, {1.f, 1.f, 1.f});
+                        vegetation::followSlope(lie, 0.5f * (map.at(x + 1.f, z).height - map.at(x - 1.f, z).height),
+                                                0.5f * (map.at(x, z + 1.f).height - map.at(x, z - 1.f).height));
+                        std::vector<Matrix4> on;
+                        bool over = false;// the edge of the ground: such a tile is left out whole
+                        for (size_t n = 0; n < held(fill); ++n) {
+                            auto& e = on.emplace_back().multiplyMatrices(lie, tile[n].at).elements;
+                            e[13] = map.at(e[12], e[14]).height - 0.01f;
+                            over = over || std::max(std::abs(e[12]), std::abs(e[14])) >= map.half();
+                        }
+                        if (over) continue;
+                        stands[static_cast<size_t>(fill - 1)]->at.push_back(lie);
+                        for (size_t n = 0; n < on.size(); ++n) {
+                            auto& of = *singles[static_cast<size_t>(tile[n].seed)];
+                            of.at.push_back(on[n]);
+                            of.stand.emplace_back(x, ground.height - 0.01f, z);
+                        }
                     }
-                    // Farther off a dozen plants are one mesh.
-                    const int many = std::clamp(static_cast<int>(std::lround(2.5f * kind.densest)), 1, 14);
-                    const float radius = std::sqrt(static_cast<float>(many) / (3.14159265f * kind.densest));
-                    const auto& stands = plants_.emplace_back(scatter(map, k, 50 + seed, kind.densest / static_cast<float>(many * kSeeds), true));
-                    level(vegetation::makeWildPlantStand(kind.plant, seed, many, radius / size), stands, in, end);
+                }
+
+                const auto level = [&](const std::shared_ptr<BufferGeometry>& shape, const Places& places,
+                                       std::optional<PlantLevel::Band> in, PlantLevel::Band out, bool toStands = false) {
+                    add(levels_.emplace_back(std::make_unique<PlantLevel>(shape, material_, places.at, map.half(), in, out, toStands ? &places.stand : nullptr))->mesh);
+                };
+                // Each stands among many here, so it gives way to its simpler self sooner than one alone.
+                auto hands = vegetation::wildPlantDistances(kind.plant);
+                for (float& h : hands) h *= 0.65f;
+                std::optional<PlantLevel::Band> in;
+                for (int l = 0; l < 3; ++l) {
+                    const PlantLevel::Band out{0.85f * hands[l], 1.15f * hands[l]};
+                    for (int seed = 0; seed < kSeeds; ++seed) {
+                        const auto& places = *singles[static_cast<size_t>(seed)];
+                        if (!places.at.empty()) level(vegetation::makeWildPlant(kind.plant, seed, l), places, in, out, l == 2);
+                    }
+                    in = out;
+                }
+                // Farther off a tile is one mesh, of the same plants.
+                for (int f = 0; f < steps; ++f) {
+                    const auto& places = *stands[static_cast<size_t>(f)];
+                    if (places.at.empty()) continue;
+                    const std::vector<vegetation::WildPlantPlace> on(tile.begin(), tile.begin() + static_cast<std::ptrdiff_t>(held(f + 1)));
+                    level(vegetation::mergeWildPlants(kind.plant, on), places, in, {0.72f * kind.reach, kind.reach});
                 }
             }
         }
@@ -499,6 +563,11 @@ namespace forestfloor {
         }
 
     private:
+        // Single plants, or stands of them.
+        struct Places {
+            std::vector<Matrix4> at;
+            std::vector<Vector3> stand;// where the stand is that each single plant is of
+        };
         struct Kind {
             vegetation::WildPlant plant;
             float densest;// the most of it a square metre holds
@@ -520,7 +589,7 @@ namespace forestfloor {
                 {vegetation::WildPlant::Bilberry, 1.4f, 0.85f, 1.25f, 60.f},
         }};
         std::shared_ptr<Material> material_ = vegetation::makeWildPlantMaterial();
-        std::deque<std::vector<Matrix4>> plants_;// the levels read them
+        std::deque<Places> plants_;// the levels read them
         std::vector<std::unique_ptr<PlantLevel>> levels_;
 
         // How many of a kind a square metre holds here, as a share of the most.
@@ -545,31 +614,38 @@ namespace forestfloor {
             }
         }
 
-        // One place at most to each cell of a grid, moved about in it: turf has
-        // no bald spots so. `lie`: a stand is laid along the slope.
-        [[nodiscard]] static std::vector<Matrix4> scatter(const GroundMap& map, int kind, int salt, float most, bool lie) {
-            std::vector<Matrix4> places;
+        // `many` places in a square of `side` metres round the origin, each new
+        // one the farthest of so many tries from those before it, also those of
+        // the tile beside: the more tries, the evener. The first few of them are
+        // spread over all of the tile.
+        [[nodiscard]] static std::vector<vegetation::WildPlantPlace> layTile(int kind, int many, float side, int tries) {
             const Kind& of = kinds[static_cast<size_t>(kind)];
-            const float step = 1.f / std::sqrt(most);
-            const int side = static_cast<int>(2.f * map.half() / step);
-            const int s = 97 * kind + 7 * salt;
+            const int s = 1000 + 97 * kind;
+            const auto apart = [&](float a, float b) {
+                const float d = std::abs(a - b);
+                return std::min(d, side - d);
+            };
+            std::vector<Vector2> spots;
+            std::vector<vegetation::WildPlantPlace> places;
             Quaternion q;
-            for (int j = 0; j < side; ++j) {
-                for (int i = 0; i < side; ++i) {
-                    const float x = (static_cast<float>(i) + hash(i, j, s)) * step - map.half();
-                    const float z = (static_cast<float>(j) + hash(i, j, s + 1)) * step - map.half();
-                    const Ground ground = map.at(x, z);
-                    if (hash(i, j, s + 2) >= density(kind, ground, x, z)) continue;
-                    const float grown = lie ? 0.5f * (of.smallest + of.largest) : of.smallest + (of.largest - of.smallest) * hash(i, j, s + 3);
-                    q.setFromAxisAngle({0.f, 1.f, 0.f}, 6.2831853f * hash(i, j, s + 4));
-                    Matrix4 m;
-                    m.compose({x, ground.height - 0.01f, z}, q, {grown, grown, grown});
-                    if (lie) {
-                        vegetation::followSlope(m, 0.5f * (map.at(x + 1.f, z).height - map.at(x - 1.f, z).height),
-                                                0.5f * (map.at(x, z + 1.f).height - map.at(x, z - 1.f).height));
+            for (int n = 0; n < many; ++n) {
+                Vector2 best;
+                float farthest = -1.f;
+                for (int c = 0; c < tries; ++c) {
+                    const Vector2 spot((hash(n, c, s) - 0.5f) * side, (hash(n, c, s + 1) - 0.5f) * side);
+                    float nearest = side;
+                    for (const auto& other : spots) nearest = std::min(nearest, std::hypot(apart(spot.x, other.x), apart(spot.y, other.y)));
+                    if (nearest > farthest) {
+                        farthest = nearest;
+                        best = spot;
                     }
-                    places.push_back(m);
                 }
+                spots.push_back(best);
+                const float grown = of.smallest + (of.largest - of.smallest) * hash(n, 0, s + 2);
+                q.setFromAxisAngle({0.f, 1.f, 0.f}, 6.2831853f * hash(n, 0, s + 3));
+                auto& place = places.emplace_back();
+                place.seed = n % kSeeds;
+                place.at.compose({best.x, 0.f, best.y}, q, {grown, grown, grown});
             }
             return places;
         }

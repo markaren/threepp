@@ -362,11 +362,15 @@ namespace threepp_py {
               "at the distances of wild_plant_distances()).");
         m.def("make_wild_plant_stand", &makeWildPlantStand, py::arg("plant"), py::arg("seed"), py::arg("plants"), py::arg("radius"),
               py::arg("level") = kWildPlantLevels - 1,
-              "``plants`` of make_wild_plant() within ``radius`` metres of the origin, as one mesh. For far off in a wide field: "
-              "at every plants-th place of the single plants it covers the ground they do with far fewer instances. Give "
-              "ground_cover.placements() the ground's slope and the stand lies along it. Let it cast shadows like the levels "
-              "before it, or the field turns lighter where it begins. Turf (WildPlant.Grass) closes only when it is planted "
-              "evenly, the patches and the stands each one to a cell of a grid, moved about in it.");
+              "``plants`` of make_wild_plant() within ``radius`` metres of the origin, as one mesh, so that a wide field takes "
+              "far fewer instances. Its plants are its own and none of the single ones: use it where a field is stands from the "
+              "camera on, or begins too far off for one plant to be told from the next. Where stands take over from single "
+              "plants, other plants in other places would show there. Merge the single ones instead, a tile of the ground at a "
+              "time: make_wild_plant(plant, seed, WILD_PLANT_LEVELS - 1) for each, with its own seed, put in its place by "
+              "BufferGeometry.apply_matrix4() and all joined by merge_buffer_geometries(). Give ground_cover.placements() the "
+              "ground's slope and a stand lies along it. Let it cast shadows like the levels before it, or the field turns "
+              "lighter where it begins. Turf (WildPlant.Grass) closes only when it is planted evenly, the patches and the "
+              "stands each one to a cell of a grid, moved about in it.");
         m.def("wild_plant_distances", &wildPlantDistances, py::arg("plant"),
               "Where levels 1, 2 and 3 take over, in metres, in a picture 1080 pixels and 50 degrees high.");
         m.def("make_wild_plant_material", [] { return material_to_py(makeWildPlantMaterial()); },

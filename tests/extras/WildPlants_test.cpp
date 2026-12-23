@@ -3,6 +3,7 @@
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/extras/vegetation/WildPlants.hpp"
 #include "threepp/materials/MeshPhysicalMaterial.hpp"
+#include "threepp/math/Quaternion.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -157,6 +158,46 @@ TEST_CASE("a stand holds so many plants, all within its radius") {
         for (unsigned int i = 0; i < normal.size() / 3; ++i) REQUIRE(std::abs(at(normal, i).length() - 1.f) < 1e-3f);
         CHECK(triangles(*makeWildPlantStand(plant, 2, 1, 0.8f)) == triangles(*makeWildPlant(plant, 6, 3)));
     }
+}
+
+TEST_CASE("merged plants stand where the single ones do, and are the same") {
+
+    for (const auto plant : wildPlants) {
+        INFO(name(plant, 3));
+        std::vector<WildPlantPlace> places(3);
+        for (int i = 0; i < 3; ++i) {
+            places[i].seed = i % 2;
+            Quaternion q;
+            q.setFromAxisAngle({0.f, 1.f, 0.f}, 0.4f + 1.9f * static_cast<float>(i));
+            const float size = 0.8f + 0.2f * static_cast<float>(i);
+            places[i].at.compose({0.7f * static_cast<float>(i), 0.1f, -0.3f * static_cast<float>(i)}, q, {size, size, size});
+        }
+        const auto merged = mergeWildPlants(plant, places);
+        const auto& position = merged->getAttribute<float>("position")->array();
+        const auto& normal = merged->getAttribute<float>("normal")->array();
+        const auto& color = merged->getAttribute<float>("color")->array();
+        const auto& index = merged->getIndex()->array();
+        unsigned int v = 0;
+        size_t k = 0;
+        bool same = true;
+        for (const auto& [seed, at_] : places) {
+            const auto one = makeWildPlant(plant, seed, 3);
+            const auto& p = one->getAttribute<float>("position")->array();
+            const auto& n = one->getAttribute<float>("normal")->array();
+            const auto& c = one->getAttribute<float>("color")->array();
+            REQUIRE(position.size() >= 3 * v + p.size());
+            REQUIRE(index.size() >= k + one->getIndex()->array().size());
+            for (const unsigned int i : one->getIndex()->array()) same = same && index[k++] == v + i;
+            for (unsigned int i = 0; i < p.size() / 3; ++i, ++v) {
+                same = same && at(position, v).distanceTo(at(p, i).applyMatrix4(at_)) < 1e-5f &&
+                       at(normal, v).distanceTo(at(n, i).transformDirection(at_)) < 1e-4f && at(color, v).distanceTo(at(c, i)) < 1e-6f;
+            }
+        }
+        CHECK(same);
+        CHECK(position.size() == 3 * static_cast<size_t>(v));
+        CHECK(index.size() == k);
+    }
+    CHECK(mergeWildPlants(WildPlant::Grass, {})->getIndex()->count() == 0);
 }
 
 TEST_CASE("a wild plant's levels change farther and farther off") {
