@@ -386,6 +386,38 @@ TEST_CASE("The arm does not run into itself") {
     CHECK_LIMITS(referee);
 }
 
+TEST_CASE("A closed gripper leaves the arm where it is, and in reach of its targets") {
+
+    // The hulls of the two fingers overlap at zero, and every joint of the arm carries both.
+    std::mt19937 rng(7);
+    const auto next = [&] { return static_cast<float>(rng() % 2001) / 1000.f - 1.f; };
+    float drift = 0.f, worst = 0.f;
+    for (int k = 0; k < 40; ++k) {
+        auto posture = kFrankaHome;
+        for (int j = 0; j < 7; ++j) posture[j] += .5f * next();
+        posture[7] = posture[8] = 0.f;
+        const auto robot = dataRobot("franka/fr3.urdf", posture);
+        if (!robot) return;
+
+        IkController arm(*robot);
+        auto& hand = arm.addGoal("fr3_hand_tcp", IkTask::Pose);
+        Referee referee(*robot, arm, 0.004f);
+        const auto before = arm.jointValues();
+        for (int i = 0; i < 250; ++i) referee.step();
+        const auto after = arm.jointValues();
+        for (size_t i = 0; i < after.size(); ++i) drift = std::max(drift, std::abs(after[i] - before[i]));
+
+        const float x = next(), y = next(), z = next();
+        hand.target = moved(hand.target, .05f * x, .05f * y, .05f * z);
+        for (int i = 0; i < 750; ++i) referee.step();
+        worst = std::max(worst, hand.positionError);
+        CHECK_LIMITS(referee);
+    }
+    INFO("a joint turned " << drift << " rad with nothing to do, and the hand stopped " << worst << " m short");
+    CHECK(drift < 1e-4f);
+    CHECK(worst < 1e-3f);
+}
+
 TEST_CASE("Spot moves its body over feet that stay where they are") {
 
     const auto robot = dataRobot("spot/model.urdf", kSpotStance);
