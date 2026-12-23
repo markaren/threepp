@@ -71,6 +71,12 @@ namespace threepp::editor {
         // Charged to the byte budget like a detached subtree, once per command.
         [[nodiscard]] virtual std::size_t ownedBytes() const { return 0; }
 
+        // True once what this command changes has been destroyed, so that there is
+        // nothing left to undo or redo. The parts a generator builds are ordinary
+        // nodes that can be edited, but a change of its settings frees them and
+        // builds others, outside the history. The stack passes over such a command.
+        [[nodiscard]] virtual bool gone() const { return false; }
+
         // The scene graph this command was recorded against has been swapped
         // for an equivalent one (play-stop snapshot restore) and every pointer
         // into the old graph is dangling. Re-resolve the targets by uuid
@@ -141,6 +147,8 @@ namespace threepp::editor {
         // object before we could see it). Same coalescing rules as execute().
         void push(std::unique_ptr<Command> command);
 
+        // The newest step that still has something to change; those above it that
+        // are gone() are dropped.
         bool undo();
         bool redo();
 

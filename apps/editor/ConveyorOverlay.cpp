@@ -557,7 +557,7 @@ void EditorApp::applyConveyorRadiusDrag(const Vector3& rayOrigin, const Vector3&
 
     auto* node = waypoint;
     commands_.execute(makeProperty<ConveyorWaypointConfig>(
-            "Corner Radius", "conveyorWp:" + waypoint->uuid,
+            *node, "Corner Radius", "conveyorWp:" + waypoint->uuid,
             [node](const ConveyorWaypointConfig& value) { value.write(*node); },
             before, after));
     document_.setDirty(true);

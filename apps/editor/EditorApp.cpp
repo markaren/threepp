@@ -1809,7 +1809,7 @@ void EditorApp::unlinkSelectedAsset() {
 
     auto* target = selected;
     commands_.execute(makeProperty<std::string>(
-            "Unlink Asset", "assetSource:" + selected->uuid,
+            *target, "Unlink Asset", "assetSource:" + selected->uuid,
             [target](const std::string& value) { setAssetSource(*target, utils::pathFromUtf8(value)); },
             utils::pathToUtf8(source), std::string{}));
     document_.setDirty(true);
@@ -2363,7 +2363,7 @@ void EditorApp::assignTextureToSlot(const std::filesystem::path& path) {
         return;
     }
 
-    applyTextureToSlot(path, {material.get(), match->set, match->current, match->name, match->srgb}, "");
+    applyTextureToSlot(path, {material, match->set, match->current, match->name, match->srgb}, "");
 }
 
 void EditorApp::assignTextureToSelection(const std::filesystem::path& path) {
@@ -2397,7 +2397,7 @@ void EditorApp::assignTextureToSelection(const std::filesystem::path& path) {
     // material has one.
     const auto& slot = inferred ? *match : slots.front();
 
-    applyTextureToSlot(path, {material.get(), slot.set, slot.current, slot.name, slot.srgb},
+    applyTextureToSlot(path, {material, slot.set, slot.current, slot.name, slot.srgb},
                        inferred ? " (matched by name)" : "");
 }
 
@@ -2452,7 +2452,7 @@ void EditorApp::applyTextureToSlot(const std::filesystem::path& path,
     }
 
     commands_.execute(std::make_unique<SetMaterialMapCommand>(
-            *target.material, target.slot, target.setter, target.current, texture));
+            target.material, target.slot, target.setter, target.current, texture));
     document_.setDirty(true);
     remember(settings_.textureDir, path.parent_path());
     log(target.slot + " set from " + toUtf8(path.filename()) + note);
@@ -2477,7 +2477,7 @@ void EditorApp::assignScript(Object3D& object, const std::filesystem::path& path
 
     auto* target = &object;
     commands_.execute(makeProperty<ScriptConfig>(
-            path.empty() ? "Clear Script" : "Set Script", "script:" + object.uuid,
+            *target, path.empty() ? "Clear Script" : "Set Script", "script:" + object.uuid,
             [target](const ScriptConfig& value) { value.write(*target); },
             before, after));
     document_.setDirty(true);
@@ -2510,7 +2510,7 @@ void EditorApp::assignSound(Object3D& object, const std::filesystem::path& path)
 
     auto* target = &object;
     commands_.execute(makeProperty<SoundAuthoring>(
-            path.empty() ? "Clear Sound File" : "Set Sound File", "sound:" + object.uuid,
+            *target, path.empty() ? "Clear Sound File" : "Set Sound File", "sound:" + object.uuid,
             [target](const SoundAuthoring& value) { value.write(*target); },
             before, after));
     document_.setDirty(true);
@@ -2544,7 +2544,7 @@ void EditorApp::setInlineScript(Object3D& object, const std::string& source, con
 
     auto* target = &object;
     commands_.execute(makeProperty<ScriptConfig>(
-            label, "scriptSource:" + object.uuid,
+            *target, label, "scriptSource:" + object.uuid,
             [target](const ScriptConfig& value) { value.write(*target); },
             before, after));
     document_.setDirty(true);
@@ -2627,24 +2627,26 @@ namespace {
         RegenerateCommand(Object3D& carrier, std::shared_ptr<Object3D> previous,
                           std::shared_ptr<Object3D> next, GeneratorConfig before,
                           GeneratorConfig after, std::string label)
-            : carrier_(&carrier), previous_(std::move(previous)), next_(std::move(next)),
+            : carrier_(carrier), previous_(std::move(previous)), next_(std::move(next)),
               before_(std::move(before)), after_(std::move(after)), label_(std::move(label)),
               carrierUuid_(carrier.uuid) {}
 
         void redo() override {
 
             if (previous_) previous_->removeFromParent();
-            if (!carrier_) return;
-            if (next_) carrier_->add(next_);
-            after_.write(*carrier_);
+            auto* carrier = carrier_.get();
+            if (!carrier) return;
+            if (next_) carrier->add(next_);
+            after_.write(*carrier);
         }
 
         void undo() override {
 
             if (next_) next_->removeFromParent();
-            if (!carrier_) return;
-            if (previous_) carrier_->add(previous_);
-            before_.write(*carrier_);
+            auto* carrier = carrier_.get();
+            if (!carrier) return;
+            if (previous_) carrier->add(previous_);
+            before_.write(*carrier);
         }
 
         [[nodiscard]] std::string name() const override { return label_; }
@@ -2669,12 +2671,14 @@ namespace {
                 if (!found && o.uuid == carrierUuid_) found = &o;
             });
             if (!found) return false;
-            carrier_ = found;
+            carrier_ = ObjectRef<Object3D>(*found);
             return true;
         }
 
+        [[nodiscard]] bool gone() const override { return !carrier_.get(); }
+
     private:
-        Object3D* carrier_;
+        ObjectRef<Object3D> carrier_;
         std::shared_ptr<Object3D> previous_;
         std::shared_ptr<Object3D> next_;
         GeneratorConfig before_;
@@ -2826,7 +2830,7 @@ std::string EditorApp::applyGeneratorSource(Object3D& target, const std::string&
 
     auto* carrier = &target;
     commands_.execute(makeProperty<GeneratorConfig>(
-            "Edit Generator", "generator:" + target.uuid,
+            *carrier, "Edit Generator", "generator:" + target.uuid,
             [carrier](const GeneratorConfig& value) { value.write(*carrier); }, before, after));
     document_.setDirty(true);
     return after.source;
@@ -3097,7 +3101,7 @@ void EditorApp::setSelectedVisible(bool visible) {
     for (auto* object : selection_.all()) {
         if (object->visible == visible) continue;
         parts.push_back(makeProperty<bool>(
-                what, {}, [object](const bool& value) { object->visible = value; }, !visible, visible));
+                *object, what, {}, [object](const bool& value) { object->visible = value; }, !visible, visible));
     }
     if (parts.empty()) return;
 

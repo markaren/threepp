@@ -217,7 +217,7 @@ void EditorApp::applyGuardCornerDrag(const Vector3& rayOrigin, const Vector3& ra
         if (after == now) return;
         auto* node = owner;
         commands_.execute(makeProperty<Config>(
-                "Move Corner", std::string(Config::userDataKey) + ":corner:" + owner->uuid,
+                *node, "Move Corner", std::string(Config::userDataKey) + ":corner:" + owner->uuid,
                 [node](const Config& value) { value.write(*node); }, before, after));
         document_.setDirty(true);
     });

@@ -82,12 +82,16 @@ CompositeCommand::CompositeCommand(std::vector<std::unique_ptr<Command>> parts, 
 
 void CompositeCommand::redo() {
 
-    for (auto& part : parts_) part->redo();
+    for (auto& part : parts_) {
+        if (!part->gone()) part->redo();
+    }
 }
 
 void CompositeCommand::undo() {
 
-    for (auto it = parts_.rbegin(); it != parts_.rend(); ++it) (*it)->undo();
+    for (auto it = parts_.rbegin(); it != parts_.rend(); ++it) {
+        if (!(*it)->gone()) (*it)->undo();
+    }
 }
 
 bool CompositeCommand::rebind(Object3D& root) {
@@ -105,6 +109,11 @@ std::size_t CompositeCommand::ownedBytes() const {
     std::size_t bytes = 0;
     for (const auto& part : parts_) bytes += part->ownedBytes();
     return bytes;
+}
+
+bool CompositeCommand::gone() const {
+
+    return std::all_of(parts_.begin(), parts_.end(), [](const auto& part) { return part->gone(); });
 }
 
 std::unique_ptr<Command> threepp::editor::combine(std::vector<std::unique_ptr<Command>> parts, std::string label) {
@@ -127,7 +136,7 @@ SetTransformCommand::Trs SetTransformCommand::read(const Object3D& object) {
 }
 
 SetTransformCommand::SetTransformCommand(Object3D& object, Trs before, Trs after, std::string label)
-    : object_(&object),
+    : object_(object),
       uuid_(object.uuid),
       before_(before),
       after_(after),
@@ -136,13 +145,16 @@ SetTransformCommand::SetTransformCommand(Object3D& object, Trs before, Trs after
 
 void SetTransformCommand::apply(const Trs& trs) {
 
-    object_->position.copy(trs.position);
-    object_->quaternion.copy(trs.quaternion);
-    object_->scale.copy(trs.scale);
+    auto* object = object_.get();
+    if (!object) return;
+
+    object->position.copy(trs.position);
+    object->quaternion.copy(trs.quaternion);
+    object->scale.copy(trs.scale);
     // Quaternion::copy fires Object3D's change hook, which keeps the Euler
     // `rotation` (what the inspector shows) in step — no manual sync needed.
-    object_->updateMatrix();
-    object_->matrixWorldNeedsUpdate = true;
+    object->updateMatrix();
+    object->matrixWorldNeedsUpdate = true;
 }
 
 void SetTransformCommand::redo() {
@@ -158,7 +170,7 @@ void SetTransformCommand::undo() {
 bool SetTransformCommand::mergeWith(const Command& newer) {
 
     const auto* other = dynamic_cast<const SetTransformCommand*>(&newer);
-    if (!other || other->object_ != object_) return false;
+    if (!other || other->object_.get() != object_.get()) return false;
     after_ = other->after_;
     label_ = other->label_;
     return true;
@@ -168,7 +180,7 @@ bool SetTransformCommand::rebind(Object3D& root) {
 
     auto* found = findByUuid(root, uuid_);
     if (!found) return false;
-    object_ = found;
+    object_ = ObjectRef<Object3D>(*found);
     return true;
 }
 
@@ -177,7 +189,7 @@ bool SetTransformCommand::rebind(Object3D& root) {
 
 AddObjectCommand::AddObjectCommand(Object3D& parent, std::shared_ptr<Object3D> object,
                                    std::string label, std::size_t index)
-    : parent_(&parent),
+    : parent_(parent),
       object_(std::move(object)),
       parentUuid_(parent.uuid),
       objectUuid_(object_ ? object_->uuid : std::string{}),
@@ -186,14 +198,14 @@ AddObjectCommand::AddObjectCommand(Object3D& parent, std::shared_ptr<Object3D> o
 
 void AddObjectCommand::redo() {
 
-    if (!object_) return;
-    insertChildAt(*parent_, object_, index_);
+    if (!object_ || gone()) return;
+    insertChildAt(*parent_.get(), object_, index_);
 }
 
 void AddObjectCommand::undo() {
 
-    if (!object_) return;
-    index_ = childIndex(*parent_, *object_);
+    if (!object_ || gone()) return;
+    index_ = childIndex(*parent_.get(), *object_);
     object_->removeFromParent();
 }
 
@@ -209,7 +221,7 @@ bool AddObjectCommand::rebind(Object3D& root) {
 
     auto* parent = findByUuid(root, parentUuid_);
     if (!parent || !object_) return false;
-    parent_ = parent;
+    parent_ = ObjectRef<Object3D>(*parent);
 
     // The added object usually came back as a fresh instance carrying the same
     // uuid; undo must remove THAT one. When it is absent from the new graph
@@ -226,34 +238,34 @@ bool AddObjectCommand::rebind(Object3D& root) {
 
 
 RemoveObjectCommand::RemoveObjectCommand(Object3D& object, std::string label)
-    : parent_(object.parent),
-      raw_(&object),
-      parentUuid_(parent_ ? parent_->uuid : std::string{}),
+    : parent_(object.parent ? ObjectRef<Object3D>(*object.parent) : ObjectRef<Object3D>()),
+      raw_(object),
+      parentUuid_(object.parent ? object.parent->uuid : std::string{}),
       objectUuid_(object.uuid),
       index_(0),
       label_(std::move(label)) {
 
-    if (parent_) index_ = childIndex(*parent_, object);
+    if (object.parent) index_ = childIndex(*object.parent, object);
 }
 
 void RemoveObjectCommand::redo() {
 
-    if (!parent_ || !raw_) return;
-    index_ = childIndex(*parent_, *raw_);
+    if (gone()) return;
+    index_ = childIndex(*parent_.get(), *raw_.get());
     // Holds the only remaining reference while the object is out of the tree.
     // Null for a child that was attached by reference — then the owner is
     // elsewhere and undo re-attaches by reference too.
-    object_ = raw_->removeFromParent();
+    object_ = raw_.get()->removeFromParent();
 }
 
 void RemoveObjectCommand::undo() {
 
-    if (!parent_ || !raw_) return;
+    if (gone()) return;
     if (object_) {
-        insertChildAt(*parent_, object_, index_);
+        insertChildAt(*parent_.get(), object_, index_);
         object_.reset();
     } else {
-        parent_->addRef(*raw_);
+        parent_.get()->addRef(*raw_.get());
     }
 }
 
@@ -269,7 +281,7 @@ bool RemoveObjectCommand::rebind(Object3D& root) {
 
     auto* parent = findByUuid(root, parentUuid_);
     if (!parent) return false;
-    parent_ = parent;
+    parent_ = ObjectRef<Object3D>(*parent);
 
     // Applied: the removed subtree is out of every scene and owned right here,
     // so raw_ still points at a live node and undo reinserts it as-is.
@@ -278,25 +290,25 @@ bool RemoveObjectCommand::rebind(Object3D& root) {
     // Undone: the object is back in the (now replaced) graph.
     auto* live = findByUuid(root, objectUuid_);
     if (!live) return false;
-    raw_ = live;
+    raw_ = ObjectRef<Object3D>(*live);
     return true;
 }
 
 
 ReparentCommand::ReparentCommand(Object3D& object, Object3D& newParent, std::string label)
-    : object_(&object),
-      oldParent_(object.parent),
-      newParent_(&newParent),
+    : object_(object),
+      oldParent_(object.parent ? ObjectRef<Object3D>(*object.parent) : ObjectRef<Object3D>()),
+      newParent_(newParent),
       oldIndex_(0),
       label_(std::move(label)) {
 
-    if (!oldParent_) return;
-    if (oldParent_ == newParent_) return;
+    if (!object.parent) return;
+    if (object.parent == &newParent) return;
     // Moving a node under one of its own descendants would detach the subtree
     // from the scene entirely.
     if (isDescendantOf(newParent, object)) return;
 
-    oldIndex_ = childIndex(*oldParent_, object);
+    oldIndex_ = childIndex(*object.parent, object);
 
     oldPosition_.copy(object.position);
     oldQuaternion_.copy(object.quaternion);
@@ -315,7 +327,7 @@ ReparentCommand::ReparentCommand(Object3D& object, Object3D& newParent, std::str
     local.decompose(newPosition_, newQuaternion_, newScale_);
 
     objectUuid_ = object.uuid;
-    oldParentUuid_ = oldParent_->uuid;
+    oldParentUuid_ = object.parent->uuid;
     newParentUuid_ = newParent.uuid;
 
     valid_ = true;
@@ -323,40 +335,42 @@ ReparentCommand::ReparentCommand(Object3D& object, Object3D& newParent, std::str
 
 void ReparentCommand::redo() {
 
-    if (!valid_) return;
+    if (!valid_ || gone()) return;
+    auto& object = *object_.get();
 
     // As it is now: of several siblings moved in one step, those before this one
     // have left by the time it goes.
-    oldIndex_ = childIndex(*oldParent_, *object_);
-    owned_ = object_->removeFromParent();
+    oldIndex_ = childIndex(*oldParent_.get(), object);
+    owned_ = object.removeFromParent();
     if (owned_) {
-        newParent_->add(owned_);
+        newParent_.get()->add(owned_);
     } else {
-        newParent_->addRef(*object_);
+        newParent_.get()->addRef(object);
     }
-    object_->position.copy(newPosition_);
-    object_->quaternion.copy(newQuaternion_);
-    object_->scale.copy(newScale_);
-    object_->updateMatrix();
-    object_->matrixWorldNeedsUpdate = true;
+    object.position.copy(newPosition_);
+    object.quaternion.copy(newQuaternion_);
+    object.scale.copy(newScale_);
+    object.updateMatrix();
+    object.matrixWorldNeedsUpdate = true;
 }
 
 void ReparentCommand::undo() {
 
-    if (!valid_) return;
-
-    auto owned = object_->removeFromParent();
+    if (!valid_ || gone()) return;
+    auto& object = *object_.get();
+    auto owned = object.removeFromParent();
+    if (!owned) owned = owned_;// its new parent is gone, and it is held here alone
     if (owned) {
-        insertChildAt(*oldParent_, owned, oldIndex_);
+        insertChildAt(*oldParent_.get(), owned, oldIndex_);
     } else {
-        oldParent_->addRef(*object_);
+        oldParent_.get()->addRef(object);
     }
     owned_.reset();
-    object_->position.copy(oldPosition_);
-    object_->quaternion.copy(oldQuaternion_);
-    object_->scale.copy(oldScale_);
-    object_->updateMatrix();
-    object_->matrixWorldNeedsUpdate = true;
+    object.position.copy(oldPosition_);
+    object.quaternion.copy(oldQuaternion_);
+    object.scale.copy(oldScale_);
+    object.updateMatrix();
+    object.matrixWorldNeedsUpdate = true;
 }
 
 void ReparentCommand::retainedRoots(std::vector<Object3D*>& out) const {
@@ -379,9 +393,9 @@ bool ReparentCommand::rebind(Object3D& root) {
     auto* newParent = findByUuid(root, newParentUuid_);
     if (!object || !oldParent || !newParent) return false;
 
-    object_ = object;
-    oldParent_ = oldParent;
-    newParent_ = newParent;
+    object_ = ObjectRef<Object3D>(*object);
+    oldParent_ = ObjectRef<Object3D>(*oldParent);
+    newParent_ = ObjectRef<Object3D>(*newParent);
     // Any ownership held from before the swap refers to the dead graph's
     // instance; redo/undo re-obtain it from the new parent via
     // removeFromParent().
@@ -392,12 +406,12 @@ bool ReparentCommand::rebind(Object3D& root) {
 
 // -------------------------------------------------------------------- texture
 
-SetMaterialMapCommand::SetMaterialMapCommand(Material& material,
+SetMaterialMapCommand::SetMaterialMapCommand(std::shared_ptr<Material> material,
                                              std::string slot,
                                              std::function<void(const std::shared_ptr<Texture>&)> setter,
                                              std::shared_ptr<Texture> before,
                                              std::shared_ptr<Texture> after)
-    : material_(&material),
+    : material_(std::move(material)),
       setter_(std::move(setter)),
       before_(std::move(before)),
       after_(std::move(after)),
@@ -405,10 +419,13 @@ SetMaterialMapCommand::SetMaterialMapCommand(Material& material,
 
 void SetMaterialMapCommand::apply(const std::shared_ptr<Texture>& texture) {
 
+    const auto material = material_.lock();
+    if (!material) return;
+
     setter_(texture);
     // Adding or removing a map changes the shader permutation, not just a
     // uniform — without this the renderer keeps the old program.
-    material_->needsUpdate();
+    material->needsUpdate();
 }
 
 void SetMaterialMapCommand::redo() {

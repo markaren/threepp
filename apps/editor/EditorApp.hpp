@@ -423,7 +423,7 @@ namespace threepp::editor {
         void drawFactoryHallSection(Object3D& object);
         // `owner` is the object the material hangs off; the slot is identified
         // by (owner uuid, label) whenever it has to outlive the frame.
-        void drawTextureSlot(const Object3D& owner, Material& material, const char* label,
+        void drawTextureSlot(const Object3D& owner, const std::shared_ptr<Material>& material, const char* label,
                              const std::shared_ptr<Texture>& current,
                              const std::function<void(const std::shared_ptr<Texture>&)>& setter,
                              bool srgb);
@@ -433,13 +433,13 @@ namespace threepp::editor {
         // copies ITS matrix), so a per-slot transform would silently not render
         // there. `textures` is every distinct map on the material and every one
         // of them is written.
-        void drawUvTransformBlock(Material& material,
+        void drawUvTransformBlock(const std::shared_ptr<Material>& material,
                                   const std::vector<std::shared_ptr<Texture>>& textures);
         // The slot row's "..." button: wrap, filtering, anisotropy and colour
         // space for that one texture. Textures are shared instances, so this
         // deliberately changes every material using it - there is no
         // clone-on-edit.
-        void drawTextureSettingsPopup(Material& material, const std::shared_ptr<Texture>& texture);
+        void drawTextureSettingsPopup(const std::shared_ptr<Material>& material, const std::shared_ptr<Texture>& texture);
 
         // What the UV transform block writes. The command stores one of these
         // PER texture, so undo restores each map's own prior transform - a
@@ -465,10 +465,10 @@ namespace threepp::editor {
         // The undoable writes behind those two, factored out of the widgets so
         // the self-test drives exactly what a click drives. `label` names the
         // undo entry.
-        void applyUvTransform(Material& material,
+        void applyUvTransform(const std::shared_ptr<Material>& material,
                               const std::vector<std::shared_ptr<Texture>>& textures,
                               const UvTransform& after, const char* label);
-        void applyTextureSampling(Material& material, const std::shared_ptr<Texture>& texture,
+        void applyTextureSampling(const std::shared_ptr<Material>& material, const std::shared_ptr<Texture>& texture,
                                   const TextureSampling& after, const char* label);
         // Thumbnails are cached per texture; drop the lot. Called when the scene
         // is replaced, alongside every other cache that points into the old one.
@@ -567,7 +567,7 @@ namespace threepp::editor {
         // Valid for the frame that built it and no longer — see
         // PendingTextureSlot for the form that survives a file dialog.
         struct TextureSlotTarget {
-            Material* material = nullptr;
+            std::shared_ptr<Material> material;
             std::function<void(const std::shared_ptr<Texture>&)> setter;
             std::shared_ptr<Texture> current;
             std::string slot;

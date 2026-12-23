@@ -59,7 +59,7 @@ namespace {
     public:
         TerrainStrokeCommand(Object3D& target, TerrainSculpt::Patch patch, int dim,
                              std::string label)
-            : target_(&target), patch_(std::move(patch)), dim_(dim),
+            : target_(target), patch_(std::move(patch)), dim_(dim),
               label_(std::move(label)), uuid_(target.uuid) {}
 
         void redo() override { restore(false); }
@@ -75,17 +75,20 @@ namespace {
 
             auto* found = findByUuid(root, uuid_);
             if (!found) return false;
-            target_ = found;
+            target_ = ObjectRef<Object3D>(*found);
             return true;
         }
+
+        [[nodiscard]] bool gone() const override { return !target_.get(); }
 
     private:
         void restore(bool useBefore) {
 
-            auto* mesh = target_ ? target_->as<Mesh>() : nullptr;
+            auto* target = target_.get();
+            auto* mesh = target ? target->as<Mesh>() : nullptr;
             if (!mesh || !mesh->geometry()) return;
             // A redone regenerate or duplicate can have brought the sharing back.
-            TerrainConfig::ownGeometry(*target_);
+            TerrainConfig::ownGeometry(*target);
             const auto lattice = TerrainLattice::of(*mesh->geometry(), dim_);
             if (!lattice.valid()) return;
 
@@ -99,14 +102,14 @@ namespace {
             mesh->geometry()->computeBoundingBox();
             mesh->geometry()->computeBoundingSphere();
 
-            if (const auto config = TerrainConfig::read(*target_)) {
-                TerrainConfig::applyAlbedo(*target_,
+            if (const auto config = TerrainConfig::read(*target)) {
+                TerrainConfig::applyAlbedo(*target,
                                            config->bakeAlbedo(config->fieldOf(*mesh->geometry(), heights)),
                                            dim_);
             }
         }
 
-        Object3D* target_;
+        ObjectRef<Object3D> target_;
         TerrainSculpt::Patch patch_;
         int dim_;
         std::string label_;

@@ -4750,7 +4750,7 @@ int EditorApp::runSelfTest() {
             if (!target) return;
             const auto before = SplineConfig::read(*target).value_or(SplineConfig{});
             commands_.execute(makeProperty<SplineConfig>(
-                    label, "spline:" + target->uuid,
+                    *target, label, "spline:" + target->uuid,
                     [target](const SplineConfig& value) { value.write(*target); },
                     before, after));
         };
@@ -5644,7 +5644,7 @@ int EditorApp::runSelfTest() {
             auto* node = live;
             const auto before = ParticleFieldConfig::read(*live).value_or(ParticleFieldConfig{});
             commands_.execute(makeProperty<ParticleFieldConfig>(
-                    "Particles Rain", "particles:" + live->uuid,
+                    *node, "Particles Rain", "particles:" + live->uuid,
                     [node](const ParticleFieldConfig& value) { value.write(*node); },
                     before, ParticleFieldConfig::rain()));
             step();
@@ -5800,7 +5800,7 @@ int EditorApp::runSelfTest() {
         const auto edit = [&](const PalletRackConfig& after) {
             auto* rack = rackNow();
             commands_.execute(makeProperty<PalletRackConfig>(
-                    "Rack Bays", "palletRack:" + rack->uuid,
+                    *rack, "Rack Bays", "palletRack:" + rack->uuid,
                     [rack](const PalletRackConfig& value) { value.write(*rack); },
                     PalletRackConfig::read(*rack).value_or(PalletRackConfig{}), after));
             step(2);
@@ -5820,6 +5820,24 @@ int EditorApp::runSelfTest() {
         commands_.undo();
         step(2);
         check(PalletRackConfig::read(*rackNow()) == before && uprights() == 6, "undo gives back the rack it was");
+
+        // Its parts can be edited as any object, and the next change of the rack
+        // frees them.
+        if (auto* part = parts() ? parts()->children.front() : nullptr) {
+            const auto was = SetTransformCommand::read(*part);
+            auto moved = was;
+            moved.position.x += 1.f;
+            commands_.execute(std::make_unique<SetTransformCommand>(*part, was, moved, "Move part"));
+            const auto material = part->material();
+            commands_.execute(makeProperty<bool>(
+                    material, "Edit part", {}, [raw = material.get()](const bool& v) { raw->visible = v; }, true, false));
+        }
+        check(commands_.undoName() == "Edit part", "a part of the rack can be edited");
+        edit(after);
+        commands_.undo();
+        step(2);
+        check(uprights() == 6 && commands_.undoName() == "Add Pallet Rack",
+              "undo passes over a part that is gone");
         edit(after);
         if (parts()) parts()->removeFromParent();
         step(2);
@@ -5875,7 +5893,7 @@ int EditorApp::runSelfTest() {
         const auto edit = [&](const LadderConfig& after) {
             auto* ladder = ladderNow();
             commands_.execute(makeProperty<LadderConfig>(
-                    "Ladder Height", "ladder:" + ladder->uuid,
+                    *ladder, "Ladder Height", "ladder:" + ladder->uuid,
                     [ladder](const LadderConfig& value) { value.write(*ladder); },
                     LadderConfig::read(*ladder).value_or(LadderConfig{}), after));
             step(2);
@@ -5999,7 +6017,7 @@ int EditorApp::runSelfTest() {
         const auto edit = [&](const SafetyFenceConfig& after) {
             auto* owner = fenceNow();
             commands_.execute(makeProperty<SafetyFenceConfig>(
-                    "Fence Height", "safetyFence:" + owner->uuid,
+                    *owner, "Fence Height", "safetyFence:" + owner->uuid,
                     [owner](const SafetyFenceConfig& value) { value.write(*owner); }, fence(), after));
             step(2);
         };
@@ -6132,7 +6150,7 @@ int EditorApp::runSelfTest() {
         const auto edit = [&](const RockConfig& after) {
             auto* rock = rockNow();
             commands_.execute(makeProperty<RockConfig>(
-                    "Rock Look", "rock:" + rock->uuid,
+                    *rock, "Rock Look", "rock:" + rock->uuid,
                     [rock](const RockConfig& value) { value.write(*rock); },
                     RockConfig::read(*rock).value_or(RockConfig{}), after));
             step(2);
@@ -6225,7 +6243,7 @@ int EditorApp::runSelfTest() {
         const auto edit = [&](const FactoryHallConfig& after) {
             auto* hall = hallNow();
             commands_.execute(makeProperty<FactoryHallConfig>(
-                    "Hall Bays", "factoryHall:" + hall->uuid,
+                    *hall, "Hall Bays", "factoryHall:" + hall->uuid,
                     [hall](const FactoryHallConfig& value) { value.write(*hall); },
                     FactoryHallConfig::read(*hall).value_or(FactoryHallConfig{}), after));
             step(2);
@@ -6325,7 +6343,7 @@ int EditorApp::runSelfTest() {
             after.roamRadius = 12.f;
             after.birdCount = 24;
             commands_.execute(makeProperty<FlockConfig>(
-                    "Flock Roam Radius", "flock:" + live->uuid,
+                    *node, "Flock Roam Radius", "flock:" + live->uuid,
                     [node](const FlockConfig& value) { value.write(*node); },
                     before, after));
             step();
@@ -6419,7 +6437,7 @@ int EditorApp::runSelfTest() {
             after.rate = 12000.f;
             after.cohesion = 0.3f;
             commands_.execute(makeProperty<GranularConfig>(
-                    "Granular Spacing", "granular:" + live->uuid,
+                    *node, "Granular Spacing", "granular:" + live->uuid,
                     [node](const GranularConfig& value) { value.write(*node); },
                     before, after));
             step();
@@ -7454,7 +7472,7 @@ int EditorApp::runSelfTest() {
 
             const auto setMap = [material](const std::shared_ptr<Texture>& t) { material->map = t; };
             commands_.execute(std::make_unique<SetMaterialMapCommand>(
-                    *material, "map", setMap, material->map, texture));
+                    mesh->material(), "map", setMap, material->map, texture));
             step(2);
             check(material->map == texture, "the checker lands in the map slot");
 
@@ -7467,7 +7485,7 @@ int EditorApp::runSelfTest() {
 
             auto tiling = uvTransformOf(*texture);
             tiling.repeat.set(4, 4);
-            applyUvTransform(*material, maps, tiling, "Tiling");
+            applyUvTransform(mesh->material(), maps, tiling, "Tiling");
             check(texture->repeat.x == 4.f && texture->repeat.y == 4.f,
                   "the UV transform block tiles every assigned map");
 
@@ -7479,7 +7497,7 @@ int EditorApp::runSelfTest() {
             sampling.minFilter = Filter::NearestMipmapLinear;
             sampling.magFilter = Filter::Nearest;
             sampling.anisotropy = 4;
-            applyTextureSampling(*material, texture, sampling, "Texture Wrap");
+            applyTextureSampling(mesh->material(), texture, sampling, "Texture Wrap");
             check(texture->wrapS == TextureWrapping::Repeat && texture->wrapT == TextureWrapping::Repeat,
                   "the slot popup writes both wrap axes");
             check(texture->magFilter == Filter::Nearest, "and the filtering");
@@ -8131,7 +8149,7 @@ int EditorApp::runSelfTest() {
         after.depth = 0.f;
         auto* target = text.get();
         commands_.execute(makeProperty<TextConfig>(
-                "Edit Text", "text:" + text->uuid,
+                *target, "Edit Text", "text:" + text->uuid,
                 [target](const TextConfig& value) { value.apply(*target); },
                 before, after));
 
@@ -8254,7 +8272,7 @@ int EditorApp::runSelfTest() {
             after.params.trunkHeight = before.params.trunkHeight * 2.f;
             auto* target = tree;
             commands_.execute(makeProperty<TreeConfig>(
-                    "Tree Height", "tree:" + tree->uuid,
+                    *target, "Tree Height", "tree:" + tree->uuid,
                     [target](const TreeConfig& value) { value.write(*target); },
                     before, after));
         }
@@ -8292,7 +8310,7 @@ int EditorApp::runSelfTest() {
             recolored.params.leafColor = {0.82f, 0.34f, 0.08f};
             auto* target = tree;
             commands_.execute(makeProperty<TreeConfig>(
-                    "Tree Leaf Color", "tree:" + tree->uuid,
+                    *target, "Tree Leaf Color", "tree:" + tree->uuid,
                     [target](const TreeConfig& value) { value.write(*target); },
                     now, recolored));
         }
@@ -8409,7 +8427,7 @@ int EditorApp::runSelfTest() {
             auto* target = sound.get();
             const auto before = SoundAuthoring::read(*sound);
             commands_.execute(makeProperty<SoundAuthoring>(
-                    "Edit Sound", "sound:" + soundUuid,
+                    *target, "Edit Sound", "sound:" + soundUuid,
                     [target](const SoundAuthoring& value) { value.write(*target); },
                     before, SoundAuthoring{authored, wav.generic_string()}));
             step();
@@ -8568,7 +8586,7 @@ int EditorApp::runSelfTest() {
             auto* target = wall.get();
             const auto before = AcousticSurfaceConfig::read(*wall).value_or(AcousticSurfaceConfig{});
             commands_.execute(makeProperty<AcousticSurfaceConfig>(
-                    "Enable Acoustic Surface", "acoustics:" + wallUuid,
+                    *target, "Enable Acoustic Surface", "acoustics:" + wallUuid,
                     [target](const AcousticSurfaceConfig& value) { value.write(*target); },
                     before, authored));
             step();
@@ -8727,7 +8745,7 @@ int EditorApp::runSelfTest() {
             auto* target = joint.get();
             const auto before = JointConfig::read(*joint).value_or(JointConfig{});
             commands_.execute(makeProperty<JointConfig>(
-                    "Edit Joint", "joint:" + jointUuid + ":selftest",
+                    *target, "Edit Joint", "joint:" + jointUuid + ":selftest",
                     [target](const JointConfig& value) { value.write(*target); },
                     before, authored));
             step();
@@ -8904,7 +8922,7 @@ int EditorApp::runSelfTest() {
             auto* target = car.get();
             const auto before = VehicleConfig::read(*car).value_or(VehicleConfig{});
             commands_.execute(makeProperty<VehicleConfig>(
-                    "Edit Vehicle", "vehicle:" + carUuid + ":selftest",
+                    *target, "Edit Vehicle", "vehicle:" + carUuid + ":selftest",
                     [target](const VehicleConfig& value) { value.write(*target); },
                     before, authored));
             step();
