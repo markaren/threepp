@@ -33,6 +33,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -449,6 +450,7 @@ int main(int argc, char** argv) {
     int meets = 0;
     RoadOptions options;
     std::vector<Vector3> points;
+    std::string refused;
     auto marks = Group::create();
     scene.add(marks);
     auto markMaterial = MeshBasicMaterial::create();
@@ -470,9 +472,17 @@ int main(int argc, char** argv) {
                 o.gravel = true;
                 o.width = std::min(o.width, 4.f);
             }
-            if (static_cast<Tool>(tool) == Tool::Poles) poleLines.push_back(points);
+            const bool poles = static_cast<Tool>(tool) == Tool::Poles;
+            if (poles) poleLines.push_back(points);
             else roads.push_back({points, o});
-            lay();
+            try {
+                refused.clear();
+                lay();
+            } catch (const std::invalid_argument& e) {// too sharp a turn, or across itself
+                refused = e.what();
+                poles ? poleLines.pop_back() : roads.pop_back();
+                lay();
+            }
         }
         points.clear();
         showPoints();
@@ -519,6 +529,7 @@ int main(int argc, char** argv) {
             showPoints();
         });
         panel.body().add<ui::Label>([&] {
+            if (!refused.empty()) return refused;
             return tool == 0 ? ui::format(static_cast<double>(felled), 0) + " trees felled, laid in " + ui::format(took, 0) + " ms"
                              : "Click points on the ground, then Enter. " + ui::format(static_cast<double>(points.size()), 0) + " so far";
         });

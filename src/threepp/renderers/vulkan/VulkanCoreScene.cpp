@@ -5307,7 +5307,8 @@ VulkanRenderer::Impl::GeometryDesc VulkanRenderer::Impl::buildGeometryDesc(const
                 const auto mat = en.mesh->material();
                 useVtxColor = rec.color.handle != VK_NULL_HANDLE && mat && mat->vertexColors;
                 static bool warnedHook = false;
-                if (mat && mat->onBeforeCompile && !warnedHook) {
+                // terrain::addGrain() hooks for GLRenderer and gives this one its bands or detail maps.
+                if (mat && mat->onBeforeCompile && !warnedHook && !mat->customProgramCacheKey.starts_with("threepp.grain:")) {
                     warnedHook = true;
                     std::cerr << "VulkanRenderer: Material::onBeforeCompile is a GLRenderer feature; "
                                  "it is not run here, so a hooked material renders without its GLSL" << std::endl;

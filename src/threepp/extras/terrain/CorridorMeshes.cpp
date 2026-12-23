@@ -1,3 +1,4 @@
+#include "CorridorSurface.hpp"
 #include "CorridorsImpl.hpp"
 
 #include "threepp/core/BufferGeometry.hpp"
@@ -29,48 +30,6 @@ namespace {
     constexpr float kSharpBend = 200.f;// and in bends of a smaller radius
 
     float mix(float a, float b, float t) { return a + (b - a) * t; }
-
-    // Triangles under way, any number of vertices.
-    struct Surface {
-        std::vector<float> position, normal, uv;
-        std::vector<unsigned int> index;
-
-        unsigned int add(const Vector3& p, const Vector3& n, float u, float v) {
-            position.insert(position.end(), {p.x, p.y, p.z});
-            normal.insert(normal.end(), {n.x, n.y, n.z});
-            uv.insert(uv.end(), {u, v});
-            return static_cast<unsigned int>(position.size() / 3 - 1);
-        }
-
-        // a, b, c, d round the four sides; the way round that faces up is found here.
-        void quad(unsigned int a, unsigned int b, unsigned int c, unsigned int d) {
-            triangle(a, b, c);
-            triangle(a, c, d);
-        }
-
-        void triangle(unsigned int a, unsigned int b, unsigned int c) {
-            const auto at = [&](unsigned int i) { return Vector3(position[3 * i], position[3 * i + 1], position[3 * i + 2]); };
-            const Vector3 p = at(a);
-            Vector3 q = at(b) - p;
-            const Vector3 r = at(c) - p;
-            const float up = q.z * r.x - q.x * r.z;
-            if (std::abs(up) < 1e-9f && q.cross(r).lengthSq() < 1e-14f) return;
-            if (up < 0.f) std::swap(b, c);
-            index.insert(index.end(), {a, b, c});
-        }
-
-        [[nodiscard]] std::shared_ptr<Mesh> mesh(const std::shared_ptr<Material>& material, const std::string& name) const {
-            auto geometry = BufferGeometry::create();
-            geometry->setAttribute("position", FloatBufferAttribute::create(position, 3));
-            geometry->setAttribute("normal", FloatBufferAttribute::create(normal, 3));
-            geometry->setAttribute("uv", FloatBufferAttribute::create(uv, 2));
-            geometry->setIndex(index);
-            auto out = Mesh::create(geometry, material);
-            out->name = name;
-            out->receiveShadow = true;
-            return out;
-        }
-    };
 
     enum class Centre { None, Lane, Warning };
 
@@ -358,11 +317,12 @@ struct Corridors::Impl::Builder {
         return out;
     }
 
-    [[nodiscard]] static unsigned int whatAt(const Road& road, const std::vector<Span>& spans, float s) {
+    // `laps`: the spans are the road's, which on a circuit come round again. An arm's own are in its own count.
+    [[nodiscard]] static unsigned int whatAt(const Road& road, const std::vector<Span>& spans, float s, bool laps) {
         unsigned int what = 0;
         for (const auto& p : spans) {
             for (const float turn : {0.f, -1.f, 1.f, -2.f}) {
-                if (turn != 0.f && !road.closed) break;
+                if (turn != 0.f && !(laps && road.closed)) break;
                 const float at = s + turn * road.length;
                 if (at > p.a && at < p.b) what |= p.what;
             }
@@ -440,6 +400,11 @@ struct Corridors::Impl::Builder {
         last += out * 1.6f;
         const float half = 0.5f * (arm.a + arm.b);
         reach = m.out > 0 ? std::min(last, std::max(half, end[5] + 0.3f)) : std::max(last, std::min(half, end[5] - 0.3f));
+
+        // On an arm so short that the next junction begins before this one ends, no column runs back.
+        for (auto* ends : {&end, &edge}) {
+            for (auto& e : *ends) e = m.out > 0 ? std::min(e, reach - 0.2f) : std::max(e, reach + 0.2f);
+        }
 
         // Evenly, and exactly where a line ends or a corner begins.
         std::vector<float> at;
@@ -592,7 +557,7 @@ struct Corridors::Impl::Builder {
             const Row &p = arm.rows[i], &q = arm.rows[i + 1];
             const float here = 0.25f * (p.s[5] + p.s[6] + q.s[5] + q.s[6]);
             const int t = static_cast<int>(std::floor(here / kTile));
-            const bool warn = road.hasCentre() && whatAt(road, roadSpans, here) & kWarn;
+            const bool warn = road.hasCentre() && whatAt(road, roadSpans, here, true) & kWarn;
             if (i == 0 || t != tile || warn != warning) {
                 flush();
                 tile = t;
@@ -602,7 +567,7 @@ struct Corridors::Impl::Builder {
             for (int k = 0; k < kColumns - 1; ++k) {
                 if (col[k + 1] - col[k] < 1e-4f) continue;
                 const float at = 0.25f * (p.s[k] + p.s[k + 1] + q.s[k] + q.s[k + 1]);
-                const unsigned int what = whatAt(road, roadSpans, at) | whatAt(road, arm.spans, at);
+                const unsigned int what = whatAt(road, roadSpans, at, true) | whatAt(road, arm.spans, at, false);
                 const unsigned int side = k < 5 ? 1 : 2;
                 const bool beside = k <= 1 || k >= 9, outer = k == 2 || k == 8;
                 if ((beside && what & side * kNoShoulder) || (outer && what & side * kNoEdge)) {
@@ -844,41 +809,6 @@ struct Corridors::Impl::Builder {
 
     // ── poles and wires ─────────────────────────────────────────────────────
 
-    // A round bar from a to b.
-    static void bar(Surface& to, const Vector3& a, const Vector3& b, float ra, float rb, int sides, float uScale = 1.f) {
-        Vector3 way = b - a;
-        const float length = way.length();
-        if (length < 1e-4f) return;
-        way.multiplyScalar(1.f / length);
-        Vector3 p = std::abs(way.y) < 0.9f ? Vector3(0, 1, 0) : Vector3(1, 0, 0);
-        p.cross(way).normalize();
-        Vector3 q = way;
-        q.cross(p);
-        const auto first = static_cast<unsigned int>(to.position.size() / 3);
-        for (int i = 0; i <= sides; ++i) {
-            const float t = static_cast<float>(i) / static_cast<float>(sides), g = 2 * math::PI * t;
-            const Vector3 n = p * std::cos(g) + q * std::sin(g);
-            to.add(a + n * ra, n, t * uScale, 0.f);
-            to.add(b + n * rb, n, t * uScale, length);
-        }
-        for (unsigned int i = 0; i < static_cast<unsigned int>(sides); ++i) {
-            const unsigned int k = first + 2 * i;
-            to.index.insert(to.index.end(), {k, k + 2, k + 1, k + 1, k + 2, k + 3});
-        }
-        for (const bool end : {false, true}) {// the two ends
-            const auto centre = to.add(end ? b : a, end ? way : way * -1.f, 0.5f, end ? length : 0.f);
-            for (int i = 0; i < sides; ++i) {
-                const float g = 2 * math::PI * static_cast<float>(i) / static_cast<float>(sides);
-                to.add((end ? b : a) + (p * std::cos(g) + q * std::sin(g)) * (end ? rb : ra), end ? way : way * -1.f, 0.5f, end ? length : 0.f);
-            }
-            for (int i = 0; i < sides; ++i) {
-                const unsigned int u = centre + 1 + i, v = centre + 1 + (i + 1) % sides;
-                if (end) to.index.insert(to.index.end(), {centre, u, v});
-                else to.index.insert(to.index.end(), {centre, v, u});
-            }
-        }
-    }
-
     // Grey weathered wood, its grain along v.
     static std::shared_ptr<Material> wood() {
         constexpr int w = 64, h = 256;
@@ -1015,7 +945,7 @@ struct Corridors::Impl::Builder {
                         if (j > 0) {
                             for (unsigned int c = 0; c < 4; ++c) {
                                 const unsigned int d = (c + 1) % 4;
-                                wires.index.insert(wires.index.end(), {before + c, before + d, first + c, first + c, before + d, first + d});
+                                wires.index.insert(wires.index.end(), {before + c, first + c, before + d, first + c, first + d, before + d});
                             }
                         }
                         before = first;

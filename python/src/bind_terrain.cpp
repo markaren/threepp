@@ -19,12 +19,17 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace threepp_py {
@@ -50,6 +55,65 @@ namespace threepp_py {
         return out;
     }
 
+    // Corridors over a height function written in Python. It is called from worker threads, which must not throw: the
+    // first exception waits here until the call that led to it is back.
+    struct PyCorridors: threepp::terrain::Corridors {
+
+        struct Failed {
+            std::atomic<bool> any = false;
+            std::mutex mutex;
+            std::exception_ptr first;
+
+            void raise() {
+                if (!any) return;
+                any = false;
+                std::rethrow_exception(std::exchange(first, nullptr));
+            }
+        };
+        std::shared_ptr<Failed> failed = std::make_shared<Failed>();
+
+        explicit PyCorridors(const threepp::Mesh& terrain): Corridors(terrain) {}
+
+        PyCorridors(std::function<float(float, float)> height, float cell): PyCorridors(std::make_shared<Failed>(), std::move(height), cell) {}
+
+        // `f` without the GIL.
+        template<class F>
+        auto run(F&& f) const {
+            const auto call = [&] {
+                try {
+                    py::gil_scoped_release nogil;
+                    return f();
+                } catch (...) {
+                    failed->raise();
+                    throw;
+                }
+            };
+            if constexpr (std::is_void_v<decltype(f())>) {
+                call();
+                failed->raise();
+            } else {
+                auto out = call();
+                failed->raise();
+                return out;
+            }
+        }
+
+    private:
+        PyCorridors(std::shared_ptr<Failed> slot, std::function<float(float, float)> height, float cell)
+            : Corridors([slot, height = std::move(height)](float x, float z) {
+                  if (slot->any) return 0.f;
+                  try {
+                      return height(x, z);
+                  } catch (...) {
+                      const std::lock_guard lock(slot->mutex);
+                      if (!slot->first) slot->first = std::current_exception();
+                      slot->any = true;
+                      return 0.f;
+                  }
+              }, cell),
+              failed(std::move(slot)) {}
+    };
+
     static void init_corridors(py::module_& m) {
 
         using namespace threepp;
@@ -62,21 +126,24 @@ namespace threepp_py {
                 .value("Equal",    Junction::Equal,    "No priority, give way to the right: every centre line breaks.")
                 .value("Driveway", Junction::Driveway, "The earlier road's lines run on past it.");
 
-        // The array's worth of `f` at each (x, z), without the GIL.
-        const auto each = [](const py::array_t<float, py::array::c_style | py::array::forcecast>& x,
-                             const py::array_t<float, py::array::c_style | py::array::forcecast>& z, auto zero, auto f) {
+        using Array = py::array_t<float, py::array::c_style | py::array::forcecast>;
+
+        // The arrays' worth of `f` at each (x, z).
+        const auto each = [](const PyCorridors& c, const py::array& ax, const py::array& az, auto zero, auto f) {
+            const Array x = Array::ensure(ax), z = Array::ensure(az);
+            if (!x || !z) throw py::error_already_set();
             if (x.ndim() != z.ndim() || !std::equal(x.shape(), x.shape() + x.ndim(), z.shape())) throw py::value_error("x and z differ in shape");
             py::array_t<decltype(zero)> out(std::vector<py::ssize_t>(x.shape(), x.shape() + x.ndim()));
             const float *px = x.data(), *pz = z.data();
             auto* to = out.mutable_data();
             const py::ssize_t n = x.size();
-            py::gil_scoped_release nogil;
-            for (py::ssize_t i = 0; i < n; ++i) to[i] = f(px[i], pz[i]);
+            c.run([&] {
+                for (py::ssize_t i = 0; i < n; ++i) to[i] = f(px[i], pz[i]);
+            });
             return out;
         };
-        using Array = py::array_t<float, py::array::c_style | py::array::forcecast>;
 
-        py::class_<Corridors>(m, "Corridors",
+        py::class_<PyCorridors>(m, "Corridors",
                               "Roads and pole lines across a terrain, and what they do to the land they cross. A road is given as a "
                               "few points on the map and finds its own level; the ground is graded to it with slopes and no walls, "
                               "the marks are laid out where roads meet, and the trees in the way go.\n\n"
@@ -91,7 +158,7 @@ namespace threepp_py {
                 .def(py::init<std::function<float(float, float)>, float>(), py::arg("height"), py::arg("cell") = 1.f,
                      "Over the land as height(x, z) gives it. cell is how far apart the vertices of a terrain you bring to "
                      "height_at() yourself are; shape() makes its own fine enough.")
-                .def("add_road", [](Corridors& c, const py::iterable& points, float width, float shoulder, bool gravel, bool oneWay,
+                .def("add_road", [](PyCorridors& c, const py::iterable& points, float width, float shoulder, bool gravel, bool oneWay,
                                     float wear, Junction junction, float cornerRadius, float maxGrade, float minRadius,
                                     float crestRadius, float cutAngle, float fillAngle, float clearing, const std::optional<float>& lowest) {
                          RoadOptions o;
@@ -110,8 +177,7 @@ namespace threepp_py {
                          o.clearing = clearing;
                          if (lowest) o.lowest = *lowest;
                          const auto places = to_places(points);
-                         py::gil_scoped_release nogil;
-                         return c.addRoad(places, o);
+                         return c.run([&] { return c.addRoad(places, o); });
                      },
                      py::arg("points"), py::kw_only(), py::arg("width") = 6.5f, py::arg("shoulder") = 0.8f, py::arg("gravel") = false,
                      py::arg("one_way") = false, py::arg("wear") = 0.5f, py::arg("junction") = Junction::Auto,
@@ -122,11 +188,12 @@ namespace threepp_py {
                      "circuit; one_way makes a roundabout of that. Earlier roads keep their level where this one meets them, and "
                      "it gives way to them as junction says. Lengths in metres, angles in degrees, max_grade in metres up per "
                      "metre along; lowest is a height it stays above, over water. Returns the road's number.")
-                .def("add_crossing", [](Corridors& c, int road, const py::iterable& place) {
+                .def("add_crossing", [](PyCorridors& c, int road, const py::iterable& place) {
                          c.addCrossing(road, to_places(py::make_tuple(place)).front());
                      }, py::arg("road"), py::arg("place"), "A zebra crossing over a road, where it passes nearest to place.")
-                .def("add_crossing", &Corridors::addCrossing, py::arg("road"), py::arg("place"))
-                .def("add_pole_line", [](Corridors& c, const py::iterable& points, float height, float spacing, int wires, float sag,
+                .def("add_crossing", [](PyCorridors& c, int road, const Vector3& place) { c.addCrossing(road, place); },
+                     py::arg("road"), py::arg("place"))
+                .def("add_pole_line", [](PyCorridors& c, const py::iterable& points, float height, float spacing, int wires, float sag,
                                          float headroom, float clearing, float undergrowth) {
                          PoleLineOptions o;
                          o.height = height;
@@ -136,57 +203,59 @@ namespace threepp_py {
                          o.headroom = headroom;
                          o.clearing = clearing;
                          o.undergrowth = undergrowth;
-                         return c.addPoleLine(to_places(points), o);
+                         const auto places = to_places(points);
+                         return c.run([&] { return c.addPoleLine(places, o); });
                      },
                      py::arg("points"), py::kw_only(), py::arg("height") = 8.f, py::arg("spacing") = 45.f, py::arg("wires") = 4,
                      py::arg("sag") = 0.018f, py::arg("headroom") = 4.5f, py::arg("clearing") = 4.f, py::arg("undergrowth") = 2.f,
                      "Straight from point to point with a pole at each and as many between as the spacing takes. Trees within "
                      "clearing metres go, plants lower than undergrowth stay. One wire is a cable on the poles themselves, more "
                      "hang from crossarms. Returns the line's number.")
-                .def("beside", &Corridors::beside, py::arg("road"), py::arg("offset"), py::arg("spacing"), py::call_guard<py::gil_scoped_release>(),
+                .def("beside", [](const PyCorridors& c, int road, float offset, float spacing) {
+                         return c.run([&] { return c.beside(road, offset, spacing); });
+                     }, py::arg("road"), py::arg("offset"), py::arg("spacing"),
                      "Places along a road, offset metres to the right of its middle (below 0: to the left) and spacing apart.")
-                .def("centreline", &Corridors::centreline, py::arg("road"), py::call_guard<py::gil_scoped_release>(),
+                .def("centreline", [](const PyCorridors& c, int road) { return c.run([&] { return c.centreline(road); }); }, py::arg("road"),
                      "The middle of a road, a point for about every metre, y the height of its surface.")
-                .def("poles", &Corridors::poles, py::arg("line"), py::call_guard<py::gil_scoped_release>(), "The feet of a line's poles.")
-                .def("height_at", &Corridors::heightAt, py::arg("x"), py::arg("z"), py::call_guard<py::gil_scoped_release>(),
+                .def("poles", [](const PyCorridors& c, int line) { return c.run([&] { return c.poles(line); }); }, py::arg("line"), "The feet of a line's poles.")
+                // Arrays first: one of a single element would pass for a number.
+                .def("height_at", [each](const PyCorridors& c, const py::array& x, const py::array& z) {
+                         return each(c, x, z, 0.f, [&](float a, float b) { return c.heightAt(a, b); });
+                     }, py::arg("x"), py::arg("z"),
                      "The ground with the roads in it; arrays give an array. Under a road it is a little below the surface.")
-                .def("height_at", [each](const Corridors& c, const Array& x, const Array& z) {
-                         return each(x, z, 0.f, [&](float a, float b) { return c.heightAt(a, b); });
-                     }, py::arg("x"), py::arg("z"))
-                .def("blocks", &Corridors::blocks, py::arg("x"), py::arg("z"), py::arg("height"), py::call_guard<py::gil_scoped_release>(),
+                .def("height_at", [](const PyCorridors& c, float x, float z) { return c.run([&] { return c.heightAt(x, z); }); },
+                     py::arg("x"), py::arg("z"))
+                .def("blocks", [each](const PyCorridors& c, const py::array& x, const py::array& z, float height) {
+                         return each(c, x, z, false, [&](float a, float b) { return c.blocks(a, b, height); });
+                     }, py::arg("x"), py::arg("z"), py::arg("height"),
                      "Whether a plant height metres tall cannot stand here; arrays give an array. It cannot on a road, nor, unless "
                      "it is low, in a cleared strip, inside a roundabout or on ground that was dug away or filled.")
-                .def("blocks", [each](const Corridors& c, const Array& x, const Array& z, float height) {
-                         return each(x, z, false, [&](float a, float b) { return c.blocks(a, b, height); });
-                     }, py::arg("x"), py::arg("z"), py::arg("height"))
-                .def("shape", &Corridors::shape, py::arg("terrain"), py::call_guard<py::gil_scoped_release>(),
+                .def("blocks", [](const PyCorridors& c, float x, float z, float height) { return c.run([&] { return c.blocks(x, z, height); }); },
+                     py::arg("x"), py::arg("z"), py::arg("height"))
+                .def("shape", [](const PyCorridors& c, Mesh& terrain) { c.run([&] { c.shape(terrain); }); }, py::arg("terrain"),
                      "Bring a terrain to the new ground, with its normals and bounds. Where its vertices are too far apart for a "
                      "road it gets finer cells along it, in a new geometry. Can be called again after more roads.")
-                .def("paint", [](const Corridors& c, const py::array_t<uint8_t, py::array::c_style | py::array::forcecast>& albedo, float worldSize) {
+                .def("paint", [](const PyCorridors& c, const py::array_t<uint8_t, py::array::c_style | py::array::forcecast>& albedo, float worldSize) {
                          if (albedo.ndim() != 3 || albedo.shape(0) != albedo.shape(1) || albedo.shape(2) != 4) {
                              throw py::value_error("the albedo map is not an array of shape (size, size, 4)");
                          }
                          const auto size = static_cast<int>(albedo.shape(0));
                          std::vector<unsigned char> pixels(albedo.data(), albedo.data() + albedo.size());
-                         {
-                             py::gil_scoped_release nogil;
-                             c.paint(pixels, size, worldSize);
-                         }
+                         c.run([&] { c.paint(pixels, size, worldSize); });
                          py::array_t<uint8_t> out({size, size, 4});
                          std::memcpy(out.mutable_data(), pixels.data(), pixels.size());
                          return out;
                      }, py::arg("albedo"), py::arg("world_size"),
                      "The albedo map with what the work leaves on the ground: gravel along the roads, soil and rock on fresh "
                      "slopes. RGBA8 of shape (size, size, 4), as TerrainGenerator.bake_surface_maps gives it.")
-                .def("clear", [](const Corridors& c, const py::handle& plants) {
+                .def("clear", [](const PyCorridors& c, const py::handle& plants) {
                          const auto object = as_object3d(plants);
-                         py::gil_scoped_release nogil;
-                         return c.clear(*object);
+                         return c.run([&] { return c.clear(*object); });
                      }, py::arg("plants"),
                      "Take the plants that blocks() says no to out of every InstancedMesh in and under plants, and put the others on "
                      "the new ground. Trunk and crown at one place go together. For plants on the land as it was: call it once. "
                      "Returns how many went.")
-                .def("build", &Corridors::build, py::call_guard<py::gil_scoped_release>(), "The roads, the poles and the wires.");
+                .def("build", [](const PyCorridors& c) { return c.run([&] { return c.build(); }); }, "The roads, the poles and the wires.");
     }
 
     void init_terrain(py::module_& m) {

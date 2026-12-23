@@ -68,7 +68,7 @@ namespace threepp::terrain {
         float cornerRadius = 7.f;// of the asphalt's edge round the corners of its junctions
 
         float maxGrade = 0.09f;   // metres up for each metre along
-        float minRadius = 18.f;   // of its bends: a sharper corner in the points is rounded to this
+        float minRadius = 18.f;   // of its bends: a sharper corner in the points is rounded to this, or to what it has room for
         float crestRadius = 250.f;// of its crests and dips, seen from the side
 
         float cutAngle = 34.f; // degrees: the sides of a cutting
@@ -92,9 +92,9 @@ namespace threepp::terrain {
     class Corridors {
 
     public:
-        // Over the land as `height` gives it. `cell` is how far apart the terrain's vertices are: the
-        // bed of a road is made that much wider, so no triangle of a slope beside it cuts through it. Above
-        // 1.25 m counts as 1.25: shape() lays finer cells along the roads.
+        // Over the land as `height` gives it. `cell` is how far apart the vertices are of a terrain that you
+        // bring to heightAt() yourself: the bed of a road is made that much wider, so no triangle of a slope
+        // beside it cuts through it. shape() makes its own fine enough. `height` is called from several threads.
         explicit Corridors(std::function<float(float x, float z)> height, float cell = 1.f);
 
         // Over the land as this mesh has it now: a grid of vertices along x and z, as TerrainGenerator
@@ -106,7 +106,9 @@ namespace threepp::terrain {
         Corridors& operator=(Corridors&&) noexcept;
 
         // Through the points, whose y is not used. Ending on the point it starts from, the road is a
-        // circuit. Returns the road's number. Earlier roads keep their level where this one meets them.
+        // circuit. Returns the road's number. Earlier roads keep their level where this one meets them. Throws
+        // std::invalid_argument for points that turn too sharply for its width, and for a road that crosses
+        // itself: that is two roads.
         int addRoad(const std::vector<Vector3>& points, const RoadOptions& options = {});
 
         // A zebra crossing over a road, where it passes nearest to `place`.

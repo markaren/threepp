@@ -197,10 +197,35 @@ TEST_CASE("A road keeps to its grade, its bends and its crests", "[corridors]") 
 
 TEST_CASE("Sharp corners in the points become bends", "[corridors]") {
 
-    Corridors land(flat);
-    const int road = land.addRoad({{-60, 0, 0}, {0, 0, 0}, {0, 0, 60}, {8, 0, 60}, {8, 0, -40}}, {.minRadius = 12.f});
-    const auto p = land.centreline(road);
-    for (std::size_t i = 3; i + 3 < p.size(); ++i) REQUIRE(turn(p[i - 3], p[i], p[i + 3]) > 11.f);
+    const auto nearest = [](const std::vector<Vector3>& line, float x, float z) {
+        float d = 1e9f;
+        for (const auto& p : line) d = std::min(d, std::hypot(p.x - x, p.z - z));
+        return d;
+    };
+    SECTION("of the radius asked for") {
+        Corridors land(flat);
+        const auto p = land.centreline(land.addRoad({{-60, 0, 0}, {0, 0, 0}, {0, 0, 60}, {30, 0, 60}, {30, 0, -40}}, {.minRadius = 12.f}));
+        for (std::size_t i = 3; i + 3 < p.size(); ++i) REQUIRE(turn(p[i - 3], p[i], p[i + 3]) > 11.f);
+        CHECK(nearest(p, 15, 60) < 6.f);
+    }
+    SECTION("tighter in a hairpin without the room") {
+        Corridors land(flat);
+        const auto p = land.centreline(land.addRoad({{-60, 0, 0}, {0, 0, 0}, {0, 0, 60}, {18, 0, 60}, {18, 0, -40}}, {.minRadius = 24.f}));
+        for (std::size_t i = 3; i + 3 < p.size(); ++i) REQUIRE(turn(p[i - 3], p[i], p[i + 3]) > 5.f);
+        CHECK(nearest(p, 9, 60) < 12.f);
+    }
+    SECTION("and in a circuit round a narrow block") {
+        Corridors land(flat);
+        const auto p = land.centreline(land.addRoad({{0, 0, 0}, {60, 0, 0}, {60, 0, 30}, {0, 0, 30}, {0, 0, 0}}));
+        CHECK(nearest(p, 60, 15) < 6.f);
+        CHECK(nearest(p, 0, 15) < 6.f);
+    }
+    SECTION("or it is refused") {
+        Corridors land(flat);
+        CHECK_THROWS_AS(land.addRoad({{-60, 0, 0}, {0, 0, 0}, {0, 0, 60}, {5, 0, 60}, {5, 0, -40}}), std::invalid_argument);
+        CHECK_THROWS_AS(land.addRoad({{-60, 0, 0}, {60, 0, 0}, {60, 0, 60}, {0, 0, 60}, {0, 0, -60}}), std::invalid_argument);// crosses itself
+        CHECK(land.addRoad({{-60, 0, 0}, {60, 0, 0}}) == 0);
+    }
 }
 
 TEST_CASE("The ground beside a road has no walls", "[corridors]") {
@@ -510,6 +535,44 @@ TEST_CASE("A road's surface has no folds", "[corridors]") {
     CHECK(meshes > 6);
 }
 
+TEST_CASE("A circuit that crosses earlier roads keeps its shoulders and lines", "[corridors]") {
+
+    const auto area = [](Object3D& in, const char* name) {
+        float sum = 0;
+        for (auto* mesh : named(in, name)) sum += Seen(*mesh).area;
+        return sum;
+    };
+    Corridors first(flat), later(flat);
+    first.addRoad(circle(60.f));
+    later.addRoad({{-140, 0, 0}, {140, 0, 0}});
+    later.addRoad(circle(60.f));
+    const auto a = first.build(), b = later.build();
+    const auto straight = [&] {
+        Corridors land(flat);
+        land.addRoad({{-140, 0, 0}, {140, 0, 0}});
+        return land.build();
+    }();
+    for (const auto* name : {"road surface", "road shoulder"}) {
+        INFO(name);
+        CHECK(area(*b, name) > 0.85f * (area(*a, name) + area(*straight, name)));
+    }
+}
+
+TEST_CASE("Two junctions close together share the room between them", "[corridors]") {
+
+    Corridors land(flat);
+    land.addRoad({{-100, 0, 0}, {100, 0, 0}});
+    land.addRoad({{-100, 0, 12}, {100, 0, 12}});// 5.5 m of grass between the two
+    land.addRoad({{0, 0, -80}, {0, 0, 80}});
+    // No corner of the third road lies on either of the others.
+    const auto built = land.build();
+    for (auto* mesh : named(*built, "road corner")) {
+        Box3 box;
+        box.setFromObject(*mesh);
+        CHECK((box.max().z < 9.5f || box.min().z > 2.5f));
+    }
+}
+
 TEST_CASE("Poles stand off the roads and hold the wires up", "[corridors]") {
 
     Corridors land(hills);
@@ -570,8 +633,10 @@ TEST_CASE("Nothing tall stands inside a roundabout", "[corridors]") {
         CHECK(land.clear(trees, 8.f) == 1);
 
         // Nor does a pole.
-        const int line = land.addPoleLine({{-100, 0, 0}, {0, 0, 0}, {100, 0, 0}});
-        for (const auto& p : land.poles(line)) CHECK(std::hypot(p.x, p.z) > radius);
+        const int line = land.addPoleLine({{-100, 0, 0}, {0, 0, 0}, {100, 0, 0}}, {.headroom = radius < 20.f ? 6.8f : 4.5f});
+        const auto feet = land.poles(line);
+        CHECK(feet.size() < 12);
+        for (const auto& p : feet) CHECK(std::hypot(p.x, p.z) > radius);
     }
 
     // The woods inside a two-way circuit and inside a race track stay.

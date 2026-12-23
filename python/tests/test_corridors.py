@@ -39,6 +39,8 @@ def test_road_grades_the_ground_and_clears_the_trees():
     assert ((y - ground > 0.05) & (y - ground < 0.15)).all()
     assert land.height_at(float(x[50]), float(z[50])) == pytest.approx(ground[50])
     assert land.blocks(x, z, 0.1).all()
+    one = np.array([50.0])  # not taken for a number
+    assert land.height_at(one, one).shape == land.blocks(one, one, 1.0).shape == (1,)
     assert not land.blocks(0.0, 140.0, 20.0) or land.blocks(0.0, 140.0, 0.1)
 
     before = terrain.geometry
@@ -69,6 +71,16 @@ def test_height_function_and_paint():
     assert (grey == 100).all()
     assert (painted[64] != 100).any() and (painted[0] == 100).all()
     land.build()
+
+
+def test_error_in_the_height_function_is_raised():
+    ground = np.zeros((61, 61))
+    land = tp.Corridors(lambda x, z: ground[int(z) + 30, int(x) + 30])
+    with pytest.raises(IndexError):
+        land.add_road([(-20, 0), (20, 0)])  # its slopes look for the land outside the map
+    land = tp.Corridors(lambda x, z: None)
+    with pytest.raises(TypeError):
+        land.height_at(0.0, 0.0)
 
 
 def test_bad_input_is_refused():

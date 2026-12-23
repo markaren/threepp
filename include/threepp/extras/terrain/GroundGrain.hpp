@@ -4,7 +4,7 @@
 // them keeps its colours, and are gone where they would be smaller than a pixel.
 //
 // Vulkan reads them as the material's detail or terrain bands. GLRenderer gets the same through onBeforeCompile, after
-// any hook the material has already, so give them to a material before it is first drawn.
+// any hook the material has already. A material given a grain again has the new one instead.
 
 #ifndef THREEPP_EXTRAS_TERRAIN_GROUNDGRAIN_HPP
 #define THREEPP_EXTRAS_TERRAIN_GROUNDGRAIN_HPP
@@ -29,7 +29,7 @@ namespace threepp::terrain {
     void addGrain(MeshStandardMaterial& material, Grain grain);
 
     // Two of them. `shares` lies over the mesh as its map does and says how much there is of each: `first` in red,
-    // `second` in green, linear.
+    // `second` in green, linear. To change them later, put new data in that texture.
     void addGrain(MeshStandardMaterial& material, Grain first, Grain second, const std::shared_ptr<Texture>& shares);
 
 }// namespace threepp::terrain

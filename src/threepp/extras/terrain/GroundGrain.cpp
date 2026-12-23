@@ -6,13 +6,16 @@
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/math/Rng.hpp"
+#include "threepp/utils/NumberText.hpp"
 #include "threepp/utils/ThreadPool.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace threepp;
@@ -156,10 +159,13 @@ namespace {
     }
 
     // For GLRenderer: the same maps, each laid two ways, now the one and now the other, which hides that they repeat.
-    void hook(MeshStandardMaterial& material, const std::string& key, const std::string& declare, const std::string& gather) {
-        if (!material.customProgramCacheKey.empty()) material.customProgramCacheKey += "+";
-        material.customProgramCacheKey += key;
-        material.onBeforeCompile = [before = material.onBeforeCompile, declare, gather](Shader& s) {
+    struct GrainHook {
+        std::function<void(Shader&)> before;// the material's own, and the key it had
+        std::string beforeKey;
+        std::string declare, gather;
+        std::vector<std::shared_ptr<Texture>> maps;// customUniforms only points at them
+
+        void operator()(Shader& s) const {
             if (before) before(s);
             replace(s.vertexShader, "#include <common>", "#include <common>\nvarying vec3 vGrainAt;");
             replace(s.vertexShader, "#include <begin_vertex>", "#include <begin_vertex>\nvGrainAt = (modelMatrix * vec4(transformed, 1.0)).xyz;");
@@ -183,15 +189,33 @@ GrainHere grainHere(sampler2D colour, sampler2D relief, float times) {
             replace(s.fragmentShader, "#include <normal_fragment_maps>", R"(#include <normal_fragment_maps>
 {
     vec3 east = (viewMatrix * vec4(1.0, 0.0, 0.0, 0.0)).xyz, south = (viewMatrix * vec4(0.0, 0.0, 1.0, 0.0)).xyz;
-    east = normalize(east - normal * dot(normal, east));
-    south = normalize(south - normal * dot(normal, south));
+    east -= normal * dot(normal, east);
+    south -= normal * dot(normal, south);
+    east /= max(length(east), 1e-3);
+    south /= max(length(south), 1e-3);
     normal = normalize(east * grainSlope.x + south * grainSlope.y + normal * sqrt(max(1e-4, 1.0 - dot(grainSlope, grainSlope))));
 }
 )");
-        };
+        }
+    };
+
+    // Given anew, the grain takes the place of the one before.
+    void hook(MeshStandardMaterial& material, const std::string& key, const std::string& declare, const std::string& gather,
+              std::vector<std::shared_ptr<Texture>> maps) {
+        GrainHook grain{material.onBeforeCompile, material.customProgramCacheKey, declare, gather, std::move(maps)};
+        if (const auto* earlier = material.onBeforeCompile.target<GrainHook>()) {
+            grain.before = earlier->before;
+            grain.beforeKey = earlier->beforeKey;
+        }
+        // A hook without a key has a program of its own, and keeps it.
+        std::string own = grain.beforeKey;
+        if (grain.before && own.empty()) own = material.uuid();
+        material.customProgramCacheKey = (own.empty() ? "" : own + "+") + "threepp.grain:" + key;// VulkanCoreScene.cpp knows it by this
+        material.onBeforeCompile = std::move(grain);
+        material.needsUpdate();
     }
 
-    std::string number(float v) { return std::to_string(v); }
+    std::string number(float v) { return utils::writeNumber(v); }
 
 }// namespace
 
@@ -207,8 +231,9 @@ void threepp::terrain::addGrain(MeshStandardMaterial& material, Grain grain) {
 
     material.customUniforms["uGrain"] = Uniform(maps.colour.get());
     material.customUniforms["uGrainRelief"] = Uniform(maps.relief.get());
-    hook(material, "grain" + number(repeat), "uniform sampler2D uGrain;\nuniform sampler2D uGrainRelief;",
-         "    GrainHere here = grainHere(uGrain, uGrainRelief, " + number(repeat) + ");\n    grainColour = here.colour;\n    grainSlope = here.slope;");
+    hook(material, number(repeat), "uniform sampler2D uGrain;\nuniform sampler2D uGrainRelief;",
+         "    GrainHere here = grainHere(uGrain, uGrainRelief, " + number(repeat) + ");\n    grainColour = here.colour;\n    grainSlope = here.slope;",
+         {maps.colour, maps.relief});
 }
 
 void threepp::terrain::addGrain(MeshStandardMaterial& material, Grain first, Grain second, const std::shared_ptr<Texture>& shares) {
@@ -231,11 +256,12 @@ void threepp::terrain::addGrain(MeshStandardMaterial& material, Grain first, Gra
     material.customUniforms["uGrainOtherRelief"] = Uniform(maps[1].relief.get());
     material.customUniforms["uGrainShares"] = Uniform(shares.get());
     // What stands higher comes through first where they meet.
-    hook(material, "grains" + number(repeat[0]) + number(repeat[1]),
+    hook(material, number(repeat[0]) + "," + number(repeat[1]),
          "uniform sampler2D uGrain;\nuniform sampler2D uGrainRelief;\nuniform sampler2D uGrainOther;\nuniform sampler2D uGrainOtherRelief;\nuniform sampler2D uGrainShares;",
          "    GrainHere one = grainHere(uGrain, uGrainRelief, " + number(repeat[0]) + ");\n    GrainHere other = grainHere(uGrainOther, uGrainOtherRelief, " + number(repeat[1]) + R"();
     vec2 share = texture2D(uGrainShares, vUv).rg * exp(6.0 * (vec2(one.height, other.height) - 0.5));
     float k = share.y / max(share.x + share.y, 1e-4);
     grainColour = mix(one.colour, other.colour, k);
-    grainSlope = mix(one.slope, other.slope, k);)");
+    grainSlope = mix(one.slope, other.slope, k);)",
+         {maps[0].colour, maps[0].relief, maps[1].colour, maps[1].relief, shares});
 }

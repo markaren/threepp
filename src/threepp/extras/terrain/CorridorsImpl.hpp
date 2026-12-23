@@ -141,6 +141,7 @@ namespace threepp::terrain {
         // Whether (x, z) lies within a roundabout: a one-way circuit, short enough that those who drive in
         // must see over the middle of it. A race track is longer.
         [[nodiscard]] bool rings(float x, float z) const;
+        [[nodiscard]] bool meetsItself() const;
         [[nodiscard]] float outer() const { return half() + options.shoulder + kSkirt; }
         [[nodiscard]] bool hasCentre() const { return !options.gravel && !options.oneWay && options.width >= 6.f; }
         [[nodiscard]] bool hasEdges() const { return !options.gravel && options.width >= 5.f; }

@@ -106,7 +106,7 @@ namespace {
         step /= n - 1;
         const double most = step * step / radius;
         const int first = closed ? 0 : 1, last = closed ? n : n - 1;
-        const int rounds = static_cast<int>(60.0 * std::pow(3.2 * radius / step, 2.0));
+        const int rounds = static_cast<int>(std::min(60.0 * std::pow(3.2 * radius / step, 2.0), 1e6));
         Line move(n);
         for (int round = 0; round < rounds; ++round) {
             double worst = 0;
@@ -449,21 +449,53 @@ void Corridors::Impl::lay(Road& road, const std::vector<Vector3>& points) {
     for (std::size_t i = 1; i < line.size(); ++i) length += (line[i] - line[i - 1]).length();
     if (line.size() < 4 || length < 8.0) throw std::invalid_argument("Corridors: a road needs 8 m or more");
 
-    // The bends coarsely first: what takes a hundred rounds there takes thousands at a metre. A circuit that has no
-    // room for the wanted radius would be pulled in to nothing: it gets the one that it has room for.
+    // How far from each point a bend of radius 1 passes it: the sharper the corner, the farther.
+    std::vector<double> cuts(points.size(), 0.0);
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        if (!road.closed && (i == 0 || i + 1 == points.size())) continue;
+        const auto &a = points[(i + points.size() - 1) % points.size()], &b = points[(i + 1) % points.size()];
+        const P2 in{points[i].x - a.x, points[i].z - a.z}, out{b.x - points[i].x, b.z - points[i].z};
+        const double straight = (in.x * out.x + in.z * out.z) / (in.length() * out.length());// the cosine of its turn
+        cuts[i] = 1.0 / std::sqrt(std::max(0.5 + 0.5 * straight, 1e-6)) - 1.0;
+    }
+
+    // The bends coarsely first: what takes a hundred rounds there takes thousands at a metre.
     const double least = road.half() + road.options.shoulder + 1.f;
+    // Where there is no room for a bend, a hairpin's legs or a whole circuit are pulled in to nothing.
+    const auto lost = [&](const Line& p, double radius) {
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            double nearest = std::numeric_limits<double>::max();
+            for (const auto& at : p) nearest = std::min(nearest, (at - P2{points[i].x, points[i].z}).length());
+            if (nearest > (radius > least ? std::min(cuts[i] + 1.0, 3.0) : cuts[i] + 2.0) * radius) return true;
+        }
+        if (!road.closed) return false;
+        double left = (p.front() - p.back()).length();
+        for (std::size_t i = 1; i < p.size(); ++i) left += (p[i] - p[i - 1]).length();
+        return left < 0.5 * length;
+    };
+    const auto ease = [&](Line p, double radius) {
+        for (double step = std::max(1.0, std::min(radius / 6.0, length / 12.0));; step = std::max(1.0, step / 2.5)) {
+            // Pulled in, the line is shorter there and its points closer: space them anew and look again.
+            for (int round = 0; round < 30; ++round) {
+                p = resample(p, road.closed, step);
+                if (!easeBends(p, road.closed, radius)) break;
+                if (lost(p, radius)) return Line{};
+            }
+            if (step <= 1.0) return p;
+        }
+    };
+    // The bends get the radius asked for, or the widest that there is room for.
     double radius = std::max<double>(road.options.minRadius, least);
     if (road.closed) {
-        radius = std::min(radius, 0.9 * length / math::TWO_PI);
-        if (radius < least) throw std::invalid_argument("Corridors: the circuit is too small for a road so wide");
+        if (length < math::TWO_PI * least) throw std::invalid_argument("Corridors: the circuit is too small for a road so wide");
+        radius = std::min(radius, std::max(0.9 * length / math::TWO_PI, least));
     }
-    for (double step = std::max(1.0, std::min(radius / 6.0, length / 12.0));; step = std::max(1.0, step / 2.5)) {
-        // Pulled in, the line is shorter there and its points closer: space them anew and look again.
-        for (int round = 0; round < 30; ++round) {
-            line = resample(line, road.closed, step);
-            if (!easeBends(line, road.closed, radius)) break;
+    for (;; radius = std::max(0.8 * radius, least)) {
+        if (Line eased = ease(line, radius); !eased.empty()) {
+            line = std::move(eased);
+            break;
         }
-        if (step <= 1.0) break;
+        if (radius <= least) throw std::invalid_argument("Corridors: the points turn too sharply for a road so wide");
     }
     const int n = static_cast<int>(line.size());
     for (int pass = 0; pass < 8; ++pass) {// a bend comes on over a few metres
@@ -550,79 +582,90 @@ void Corridors::Impl::meet(int b) {
             m.kind = road.options.junction;
             if (m.kind == Junction::Auto) m.kind = road.hasEdges() ? Junction::GiveWay : Junction::Driveway;
             m.lined = m.kind != Junction::Driveway && (road.hasEdges() || other.hasEdges());
-
-            // On a circuit the stations either side of its start differ by its length.
-            const auto beside = [&](float s) {
-                if (!other.closed) return s;
-                return s - other.length * std::round((s - m.mid) / other.length);
-            };
-
-            const auto out = static_cast<float>(m.out), side = static_cast<float>(m.side);
-            for (const int k : {0, 1}) {
-                Corner& c = m.corner[k];
-                const float lateral = k == 0 ? -1.f : 1.f;
-
-                for (const float share : {1.f, 0.75f, 0.5f, 0.35f}) {
-                    const float r = road.options.cornerRadius * share;
-                    if (r < 0.5f) break;
-                    Foot at;
-                    Frame f{};
-                    const auto beyond = [&](float u) {
-                        f = road.frame(m.s + out * u);
-                        const float l = lateral * (road.half() + r);
-                        c.x = f.x - f.tz * l;
-                        c.z = f.z + f.tx * l;
-                        return foot(a, c.x, c.z, at) ? side * at.l - other.half() - r : -r;
-                    };
-                    float lo = -(r + road.half() + other.half()), hi = lo;
-                    const float most = 4.f * r + 10.f;
-                    while (hi < most && beyond(hi) < 0.f) {
-                        lo = hi;
-                        hi += 0.5f;
-                    }
-                    if (hi >= most) continue;
-                    for (int round = 0; round < 14; ++round) {
-                        const float mid = 0.5f * (lo + hi);
-                        (beyond(mid) < 0.f ? lo : hi) = mid;
-                    }
-                    beyond(hi);
-                    const float s0 = m.s + out * hi;
-                    if (at.past > 0.f || (!road.closed && (s0 < 0.f || s0 > road.length))) continue;
-
-                    c.found = true;
-                    c.r = r;
-                    c.s0 = s0;
-                    c.s1 = beside(at.s);
-                    const float l = lateral * road.half();
-                    c.a0 = std::atan2(f.z + f.tx * l - c.z, f.x - f.tz * l - c.x);
-                    const Frame g = other.frame(at.s);
-                    const float q = side * other.half();
-                    c.a1 = std::atan2(g.z + g.tx * q - c.z, g.x - g.tz * q - c.x);
-                    while (c.a1 - c.a0 > math::PI) c.a1 -= 2 * math::PI;
-                    while (c.a1 - c.a0 < -math::PI) c.a1 += 2 * math::PI;
-                    break;
-                }
-
-                if (!c.found) {// the edges just meet
-                    const float l = lateral * road.half();
-                    c.s0 = reachEdge(road, m, l, other.half());
-                    const Frame f = road.frame(c.s0);
-                    Foot at;
-                    static_cast<void>(foot(a, f.x - f.tz * l, f.z + f.tx * l, at));
-                    c.s1 = beside(at.s);
-                }
-            }
-
-            Opening o;
-            o.s0 = std::min(m.corner[0].s1, m.corner[1].s1);
-            o.s1 = std::max(m.corner[0].s1, m.corner[1].s1);
-            o.side = m.side;
-            o.kind = m.kind;
-            o.lined = m.lined;
-            o.paved = !road.options.gravel;
-            roads[a].openings.push_back(o);
             road.mouths.push_back(m);
         }
+    }
+
+    for (auto& m : road.mouths) {
+        const int a = m.onto;
+        const Road& other = roads[a];
+        // On a circuit the stations either side of its start differ by its length.
+        const auto beside = [&](float s) {
+            if (!other.closed) return s;
+            return s - other.length * std::round((s - m.mid) / other.length);
+        };
+        // The next junction along the arm has corners too: each keeps to its half.
+        float room = kFar;
+        for (const auto& next : road.mouths) {
+            float ahead = static_cast<float>(m.out) * (next.s - m.s);
+            if (road.closed && ahead <= 0.f) ahead += road.length;
+            if (ahead > 0.f && next.out != m.out) room = std::min(room, 0.5f * ahead);
+        }
+
+        const auto out = static_cast<float>(m.out), side = static_cast<float>(m.side);
+        for (const int k : {0, 1}) {
+            Corner& c = m.corner[k];
+            const float lateral = k == 0 ? -1.f : 1.f;
+
+            for (const float share : {1.f, 0.75f, 0.5f, 0.35f}) {
+                const float r = road.options.cornerRadius * share;
+                if (r < 0.5f) break;
+                Foot at;
+                Frame f{};
+                const auto beyond = [&](float u) {
+                    f = road.frame(m.s + out * u);
+                    const float l = lateral * (road.half() + r);
+                    c.x = f.x - f.tz * l;
+                    c.z = f.z + f.tx * l;
+                    return foot(a, c.x, c.z, at) ? side * at.l - other.half() - r : -r;
+                };
+                float lo = -(r + road.half() + other.half()), hi = lo;
+                const float most = 4.f * r + 10.f;
+                while (hi < most && beyond(hi) < 0.f) {
+                    lo = hi;
+                    hi += 0.5f;
+                }
+                if (hi >= most) continue;
+                for (int round = 0; round < 14; ++round) {
+                    const float mid = 0.5f * (lo + hi);
+                    (beyond(mid) < 0.f ? lo : hi) = mid;
+                }
+                beyond(hi);
+                const float s0 = m.s + out * hi;
+                if (at.past > 0.f || hi > room || (!road.closed && (s0 < 0.f || s0 > road.length))) continue;
+
+                c.found = true;
+                c.r = r;
+                c.s0 = s0;
+                c.s1 = beside(at.s);
+                const float l = lateral * road.half();
+                c.a0 = std::atan2(f.z + f.tx * l - c.z, f.x - f.tz * l - c.x);
+                const Frame g = other.frame(at.s);
+                const float q = side * other.half();
+                c.a1 = std::atan2(g.z + g.tx * q - c.z, g.x - g.tz * q - c.x);
+                while (c.a1 - c.a0 > math::PI) c.a1 -= 2 * math::PI;
+                while (c.a1 - c.a0 < -math::PI) c.a1 += 2 * math::PI;
+                break;
+            }
+
+            if (!c.found) {// the edges just meet
+                const float l = lateral * road.half();
+                c.s0 = reachEdge(road, m, l, other.half());
+                const Frame f = road.frame(c.s0);
+                Foot at;
+                static_cast<void>(foot(a, f.x - f.tz * l, f.z + f.tx * l, at));
+                c.s1 = beside(at.s);
+            }
+        }
+
+        Opening o;
+        o.s0 = std::min(m.corner[0].s1, m.corner[1].s1);
+        o.s1 = std::max(m.corner[0].s1, m.corner[1].s1);
+        o.side = m.side;
+        o.kind = m.kind;
+        o.lined = m.lined;
+        o.paved = !road.options.gravel;
+        roads[a].openings.push_back(o);
     }
 
     const float reach = 2.5f * (road.options.cornerRadius + 6.f);
@@ -983,6 +1026,21 @@ float Corridors::Impl::roadDistance(float x, float z) const {
     return best;
 }
 
+bool Road::meetsItself() const {
+
+    const int n = static_cast<int>(stations.size());
+    const int apart = static_cast<int>(3.f * options.width / step) + 1;// along it, before being near counts
+    for (int i = 0; i < n; ++i) {
+        const int last = closed ? std::min(n, i + n - apart) : n;
+        for (int j = i + apart; j < last;) {
+            const float d = std::hypot(stations[i].x - stations[j].x, stations[i].z - stations[j].z) - options.width;
+            if (d < 0.f) return true;
+            j += 1 + static_cast<int>(d / step);
+        }
+    }
+    return false;
+}
+
 bool Road::rings(float x, float z) const {
 
     if (!closed || !options.oneWay || length > 320.f) return false;
@@ -1085,7 +1143,9 @@ std::vector<Vector3> Corridors::Impl::poles(const PoleLine& line) const {
         const Vector3 way((b.x - a.x) / run, 0, (b.z - a.z) / run);
         const Vector3 p(mix(a.x, b.x, where), 0, mix(a.z, b.z, where));
         const Vector3 q = stand(p, way, 0.8f * run * std::min(where, 1.f - where));
-        out.insert(out.begin() + static_cast<std::ptrdiff_t>(i), q);
+        // Over a roundabout there is no place for one: the wires hang as low as they do.
+        if (std::min(std::hypot(q.x - a.x, q.z - a.z), std::hypot(q.x - b.x, q.z - b.z)) < 4.f) ++i;
+        else out.insert(out.begin() + static_cast<std::ptrdiff_t>(i), q);
     }
     return out;
 }
@@ -1132,6 +1192,9 @@ int Corridors::addRoad(const std::vector<Vector3>& given, const RoadOptions& opt
         points = pimpl_->approach(road, std::move(points));
     }
     Impl::lay(road, points);
+    if (road.meetsItself()) {
+        throw std::invalid_argument("Corridors: a road runs into itself. End it there and add the rest as another road");
+    }
 
     auto& roads = pimpl_->roads;
     roads.push_back(std::move(road));
