@@ -20031,6 +20031,10 @@ class Windscreen(Mesh):
         """
         Dry glass, wipers parked.
         """
+    def film_depth(self, x: typing.SupportsFloat | typing.SupportsIndex, y: typing.SupportsFloat | typing.SupportsIndex) -> float:
+        """
+        The depth of the film of water at (x, y), metres.
+        """
     def outline(self, x: typing.SupportsFloat | typing.SupportsIndex, y: typing.SupportsFloat | typing.SupportsIndex) -> float:
         """
         Signed distance to the outline, metres (negative inside).
@@ -20041,6 +20045,10 @@ class Windscreen(Mesh):
         """
     def set_seed(self, seed: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
+    def splash(self, centre: Vector2, size: Vector2, velocity: Vector2, litres: typing.SupportsFloat | typing.SupportsIndex, seconds: typing.SupportsFloat | typing.SupportsIndex = 0.20000000298023224) -> None:
+        """
+        Water thrown at the glass: `litres` land within `seconds` over an ellipse of half axes `size` round `centre` and run on along the glass at about `velocity` (pane-local metres and m/s). It lies as a film the air drives and the wipers plough, and breaks up into drops.
+        """
     def step(self, dt: typing.SupportsFloat | typing.SupportsIndex, velocity: Vector3) -> None:
         """
         Advance the water and wipers by dt seconds; velocity = the glass's world velocity (the car's), m/s. Call after the car is moved for the frame. Several panes can be stepped at once, a thread to each.

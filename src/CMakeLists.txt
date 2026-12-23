@@ -1908,6 +1908,7 @@ if (THREEPP_WITH_VULKAN)
     # drawn at the end of the overlay pass over a copy of the finished picture.
     compile_vulkan_shader(threepp "${_vk_shaders}/windscreen_pane.vert" kWindscreenPaneVertSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/windscreen_pane.frag" kWindscreenPaneFragSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/windscreen_film.frag" kWindscreenFilmFragSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/windscreen_drop.vert" kWindscreenDropVertSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/windscreen_drop.frag" kWindscreenDropFragSpv)
     # HUD sprite (TextSprite + Sprite) — alpha-blended quad with per-sprite

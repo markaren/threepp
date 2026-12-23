@@ -336,6 +336,13 @@ namespace threepp_py {
                          "Advance the water and wipers by dt seconds; velocity = the glass's world velocity "
                          "(the car's), m/s. Call after the car is moved for the frame. Several panes can be "
                          "stepped at once, a thread to each.")
+                    .def("splash", &Windscreen::splash, py::arg("centre"), py::arg("size"), py::arg("velocity"),
+                         py::arg("litres"), py::arg("seconds") = 0.2f,
+                         "Water thrown at the glass: `litres` land within `seconds` over an ellipse of half axes "
+                         "`size` round `centre` and run on along the glass at about `velocity` (pane-local metres "
+                         "and m/s). It lies as a film the air drives and the wipers plough, and breaks up into drops.")
+                    .def("film_depth", &Windscreen::filmDepth, py::arg("x"), py::arg("y"),
+                         "The depth of the film of water at (x, y), metres.")
                     .def("clear", &Windscreen::clear, "Dry glass, wipers parked.")
                     .def("set_seed", &Windscreen::setSeed, py::arg("seed"))
                     .def("wiper_angle", &Windscreen::wiperAngle, py::arg("i"))

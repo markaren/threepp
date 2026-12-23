@@ -29,8 +29,8 @@ layout(std430, set = 0, binding = 2) readonly buffer Water {
 layout(push_constant) uniform WindscreenPush {
     uint pane;
     uint first;// the pane's first drop
-    uint pad0;
-    uint pad1;
+    uint film; // the film's first word in the water buffer (windscreen_film.frag)
+    uint cells;// its columns | rows << 16
 } wp;
 
 const int kPaneCols = 48;

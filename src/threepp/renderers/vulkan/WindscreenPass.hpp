@@ -8,9 +8,9 @@
 // Nothing behind the glass is traced, so the view out is the primary view's,
 // denoised and stable in motion.
 //
-// The drops come from the CPU simulation (Windscreen::drops()), copied each
-// frame into a host-visible buffer per frame in flight behind the panes'
-// parameters. Allocates nothing until a scene shows a windscreen.
+// The drops and the film come from the CPU simulation (Windscreen::drops(),
+// Windscreen::film()), copied each frame into a host-visible buffer per frame
+// in flight behind the panes' parameters. Allocates nothing until a scene shows a windscreen.
 
 #ifndef THREEPP_VULKAN_WINDSCREEN_PASS_HPP
 #define THREEPP_VULKAN_WINDSCREEN_PASS_HPP
@@ -51,6 +51,8 @@ namespace threepp::vulkan {
         struct Pane {
             PaneGpu                               gpu{};
             const std::vector<Windscreen::Drop>* drops = nullptr;
+            const std::vector<std::uint32_t>*    film  = nullptr;// Windscreen::film()
+            uint32_t                             filmColumns = 0, filmRows = 0;
         };
 
         WindscreenPass(VulkanContext& ctx, uint32_t framesInFlight, RetireImageFn retireImage,
@@ -79,7 +81,7 @@ namespace threepp::vulkan {
         void recordBackdrop(VkCommandBuffer cb, VkImage swapImage, uint32_t width, uint32_t height);
 
         // Inside the overlay pass (viewport and scissor already set): the panes'
-        // tint, then their drops.
+        // tint, the film of water on them, then their drops.
         void recordDraw(VkCommandBuffer cb, uint32_t frame);
 
     private:
@@ -98,6 +100,7 @@ namespace threepp::vulkan {
         VkDescriptorPool      pool_       = VK_NULL_HANDLE;
         std::vector<VkDescriptorSet> sets_;
         VkPipeline            panePipe_ = VK_NULL_HANDLE;
+        VkPipeline            filmPipe_ = VK_NULL_HANDLE;
         VkPipeline            dropPipe_ = VK_NULL_HANDLE;
 
         Image2D backdrop_{};
@@ -113,6 +116,7 @@ namespace threepp::vulkan {
 
         struct Draw {
             uint32_t pane = 0, first = 0, count = 0;
+            uint32_t film = 0, columns = 0, rows = 0;// the film's first word in the water buffer, and its grid
         };
         std::vector<std::vector<Draw>> draws_;// per frame in flight
     };

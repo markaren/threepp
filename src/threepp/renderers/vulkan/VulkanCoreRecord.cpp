@@ -3040,7 +3040,10 @@ bool VulkanRenderer::Impl::prepareWindscreens() {
                     g.misc[1] = fl / (2.f * std::max(camAperture_, 0.1f)) * S / (S - fl);
                     g.misc[2] = S;
                 }
-                pane.drops = &ws->drops();
+                pane.drops       = &ws->drops();
+                pane.film        = &ws->film();
+                pane.filmColumns = static_cast<uint32_t>(ws->filmColumns());
+                pane.filmRows    = static_cast<uint32_t>(ws->filmRows());
                 windscreenPanes_.push_back(pane);
             }
             if (windscreenPanes_.empty()) return false;

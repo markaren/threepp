@@ -2081,3 +2081,48 @@ def test_drops_near_the_lens_are_out_of_focus(vk_renderer):
         vk_renderer.set_camera_exposure()
     assert sharp > 5.0
     assert soft < 0.5 * sharp, (soft, sharp)
+
+
+@pytest.mark.skipif(not hasattr(tp, "Windscreen"), reason="built without Windscreen")
+def test_a_film_of_water_is_clear_from_either_side(vk_renderer):
+    """A splash before a bright wall: water, from the seat and from outside the car, not a dark smear."""
+    r = vk_renderer
+    scene = tp.Scene()
+    scene.background = 0x000000
+    wall = tp.MeshBasicMaterial()
+    wall.color = 0xb0b0b0
+    wall.side = tp.Side.Double
+    for z in (-6, 6):
+        sheet = tp.Mesh(tp.PlaneGeometry(120, 120), wall)
+        sheet.position.z = z
+        scene.add(sheet)
+    shape = tp.Windscreen.Shape()
+    shape.width = shape.top_width = 1.6
+    shape.height = 1.2
+    pane = tp.Windscreen(shape)
+    pane.wipers = []
+    pane.tint = tp.Color(1, 1, 1)
+    pane.rain.rate = 0.0
+    pane.rain.drip = 0.0
+    pane.set_seed(2)
+    scene.add(pane)
+    cam = tp.PerspectiveCamera(45, W / H, 0.05, 100)
+    seats = {"from the seat": (0, 0, 1.2), "from outside": (0, 0, -1.2), "from outside, aslant": (1.4, 0, -0.3)}
+
+    def middle(seat):
+        cam.position.set(*seats[seat])
+        cam.look_at(0, 0, 0)
+        r.camera_cut()
+        for _ in range(6):
+            r.render(scene, cam)
+        return r.read_pixels()[90:150, 148:172, :3].astype(float).mean()
+
+    dry = {seat: middle(seat) for seat in seats}
+    pane.splash(tp.Vector2(0, 0), tp.Vector2(0.4, 0.3), tp.Vector2(0, 0), 1.5, 0.05)
+    for _ in range(18):                                  # until most of the air has left it
+        pane.step(1 / 60, tp.Vector3(0, 0, 0))
+    depth = np.mean([pane.film_depth(x, y) for x in np.linspace(-0.15, 0.15, 7) for y in np.linspace(-0.12, 0.12, 7)])
+    assert depth > 1e-4
+    wet = {seat: middle(seat) for seat in seats}
+    for seat in seats:
+        assert wet[seat] > 0.9 * dry[seat], (seat, wet, dry)
