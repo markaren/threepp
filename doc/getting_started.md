@@ -877,7 +877,11 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
   terrain and buildings from Norwegian open data (`GeoTerrain.hpp`, `GeoBuildings.hpp`, `GeoScene`).
 - `extras/vegetation/` — `TreeGenerator` (five trees and two bushes, hazel and grey willow), `GrassField`, `buildGrassTiles`, `buildCanopyForest`, and the
   wild plants of `WildPlants.hpp` (heather, bilberry, fireweed, moss, bracken, plain grass, meadow and bog plants).
-- `extras/road/` — `RoadNetwork`, `RoadGenerator`.
+- `extras/terrain/Corridors.hpp` — roads and pole lines across a terrain, each from a few points on the map. A road
+  finds its own level within a steepest grade; the ground is graded to it, with slopes and no walls; junctions,
+  roundabouts and crossings get their corners and their marks; and the trees in the way go. See
+  [roads.cpp](../examples/extras/terrain/roads.cpp), where you lay them by clicking.
+- `extras/road/` — `RoadNetwork` and `RoadGenerator`, the roads of `GeoScene`'s real-world maps, and road surfaces.
 - `extras/fauna/` (`Flock`, bird flocks; `makeFish`, a saithe, cod or mackerel, `School`, many that swim, and `SoftFish`,
   many that flop and go limp), `extras/conveyor/`, `extras/industrial/` (`FactoryHall`, `PalletRack`, loaded pallets,
   `SafetyFence`, `GuardRail`, and `Ladder`, which a character can climb; bodies: `FactoryHallPhysics.hpp`, `PalletRackPhysics.hpp`).
