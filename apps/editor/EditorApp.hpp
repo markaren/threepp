@@ -23,6 +23,7 @@
 #include "Scripting.hpp"
 #endif
 
+#include "threepp/core/ObjectRef.hpp"
 #include "threepp/extras/editor/Command.hpp"
 #include "threepp/extras/editor/EditorCommands.hpp"
 #include "threepp/extras/editor/EditorSettings.hpp"
@@ -246,6 +247,9 @@ namespace threepp::editor {
         void drawMenuBar();
         void drawHierarchy();
         void drawInspector();
+        // The object the inspector draws: what is selected, or, for as long as a
+        // field of the inspector is being edited, the object that field is of.
+        [[nodiscard]] Object3D* inspectedObject();
         void drawBottomPanel();
         void drawStatusBar();
 
@@ -504,6 +508,14 @@ namespace threepp::editor {
         // The script the user is looking at: what Apply, Revert and Ctrl+Enter
         // act on. Null with no scripts open.
         [[nodiscard]] ScriptEditorState* activeScriptEditor();
+        // The ones with text that is not in the document, which a closed tab may have
+        // too, as long as its object has a script. Invalidated like the above.
+        [[nodiscard]] std::vector<ScriptEditorState*> unappliedScripts();
+        // What New, Open and Quit ask about: the document or a script.
+        [[nodiscard]] bool hasUnsavedWork();
+        // After the document has been replaced by another: the tabs show what that one
+        // has, and go where it has no such object.
+        void resetScriptEditors();
         // Opens a tab on `object`, or reuses the one already on it. `reveal`
         // brings that tab forward (and the bottom panel with it); an external
         // session syncing in the background passes false, since it must not
@@ -1757,6 +1769,7 @@ namespace threepp::editor {
         // Name as it was when the inspector's name field gained focus, so the
         // whole edit becomes one undo entry.
         std::string nameBeforeEdit_;
+        ObjectRef<Object3D> inspected_;
         // What the hierarchy is to open a name field for, next frame.
         Object3D* renaming_ = nullptr;
         std::filesystem::path assetDir_;
@@ -1813,7 +1826,7 @@ namespace threepp::editor {
         struct ScriptEditorState {
             // Presence in scriptEditors_ IS being open; the flag exists because
             // ImGui's tab close button writes through a bool*. Cleared entries
-            // are erased at the top of the next updateScriptEditors().
+            // are taken out at the top of the next updateScriptEditors().
             bool open = true;
             // The object being edited, by uuid: a play/stop replaces the whole
             // graph, and the tabs have to survive that.
@@ -1836,6 +1849,8 @@ namespace threepp::editor {
         // order on screen is the order they were opened in, and there are never
         // enough of them for the lookup to be worth a hash.
         std::vector<ScriptEditorState> scriptEditors_;
+        // Closed with text that was not applied. openScriptEditor() brings them back.
+        std::vector<ScriptEditorState> closedScripts_;
         // Which one is visible, by uuid — set by the inner tab bar as it draws.
         std::string activeScriptUuid_;
         // The selection as the raise-on-selection rule last saw it, so that the

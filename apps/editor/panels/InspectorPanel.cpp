@@ -43,6 +43,8 @@
 #include "threepp/objects/SplatCloud.hpp"
 #include "threepp/extras/imgui/ImguiContext.hpp"
 
+#include <imgui_internal.h>// ActiveIdWindow
+
 #include "threepp/cameras/PerspectiveCamera.hpp"
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/core/Clock.hpp"
@@ -232,6 +234,26 @@ void EditorApp::clearThumbnailCache() {
     thumbnailCache().clear();
 }
 
+Object3D* EditorApp::inspectedObject() {
+
+    auto* selected = selection_.get();
+    if (auto* shown = inspected_.get(); shown && shown != selected) {
+        // The fields have the same ids for every object, and an active one writes
+        // its text to the object it is drawn for. The hierarchy selects on the press
+        // and an import when it is done, both before ImGui has seen the click that
+        // ends the edit, so the edit is ended first, on the object it began on.
+        const auto* active = ImGui::GetCurrentContext()->ActiveIdWindow;
+        const auto* inspector = ImGui::GetCurrentWindow();
+        if (active && active->RootWindowPopupTree == inspector->RootWindowPopupTree) {
+            for (const Object3D* up = shown; up; up = up->parent) {
+                if (up == &document_.scene()) return shown;
+            }
+        }
+    }
+    inspected_ = selected ? ObjectRef<Object3D>(*selected) : ObjectRef<Object3D>();
+    return selected;
+}
+
 void EditorApp::drawInspector() {
 
     const auto* viewport = ImGui::GetMainViewport();
@@ -247,7 +269,7 @@ void EditorApp::drawInspector() {
 
     if (ImGui::Begin("Inspector", nullptr, layout::panelFlags)) {
 
-        auto* selected = selection_.get();
+        auto* selected = inspectedObject();
         if (!selected) {
             ImGui::TextColored(theme::muted(), "Nothing selected.");
             ImGui::TextWrapped("Click an object in the viewport or the hierarchy.");
@@ -1437,7 +1459,7 @@ void EditorApp::drawInstancingSection(Object3D& object) {
     // no authoring verb for them yet (picking one is all this pass offers).
     ImGui::Text("Instances %d", static_cast<int>(instanced->count()));
 
-    if (selectedInstance_) {
+    if (selectedInstance_ && selection_.get() == &object) {
         ImGui::TextColored(theme::accent(), "Picked instance %d", *selectedInstance_);
         const auto size = instanceBox_.getSize();
         ImGui::TextColored(theme::muted(), "Bounds %.2f x %.2f x %.2f", size.x, size.y, size.z);

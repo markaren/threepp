@@ -189,6 +189,7 @@ namespace {
             "multi-select",
             "menus",
             "play-lock",
+            "play-failure",
             "play-gizmo",
             "play-overlays",
             "follow-selection",
@@ -221,6 +222,7 @@ namespace {
             "tpz-archive",
             "prefabs",
             "renderer-look",
+            "unsaved-work",
             "urdf",
             "urdf-scale",
             "texture-drop",
@@ -1591,6 +1593,17 @@ int EditorApp::runSelfTest() {
         input.key(input.window, key, 0, 0, mods);
         step(2);
     };
+    const auto type = [&](const std::string& text) {
+        // As the window says it: the key goes down, the letter, the key comes up.
+        for (const char c : text) {
+            const int key = std::toupper(static_cast<unsigned char>(c));
+            input.key(input.window, key, 0, 1, 0);
+            input.character(input.window, static_cast<unsigned int>(c));
+            step();
+            input.key(input.window, key, 0, 0, 0);
+            step();
+        }
+    };
     // Frames go by faster than anybody clicks: without a pause, two presses on
     // a row are a double click.
     const auto pause = [&] {
@@ -1607,17 +1620,6 @@ int EditorApp::runSelfTest() {
         newScene();
         step(3);
 
-        const auto type = [&](const std::string& text) {
-            // As the window says it: the key goes down, the letter, the key comes up.
-            for (const char c : text) {
-                const int key = std::toupper(static_cast<unsigned char>(c));
-                input.key(input.window, key, 0, 1, 0);
-                input.character(input.window, static_cast<unsigned int>(c));
-                step();
-                input.key(input.window, key, 0, 0, 0);
-                step();
-            }
-        };
         const auto rowOf = [&](const std::string& name) -> Vector2 {
             for (std::size_t i = 0; i < hierarchyTree_->count(); ++i) {
                 const auto* row = hierarchyTree_->row(i);
@@ -1652,6 +1654,54 @@ int EditorApp::runSelfTest() {
         button(0, true);
         button(0, false);
         check(selection_.get() == nullptr, "the space below the rows deselects");
+
+        // A field of the inspector has the same id for every object. What was typed
+        // stays with the object it was typed for when another is selected.
+        const auto openField = [&](const char* of, const char* label, int part = -1) {
+            auto id = ImGui::GetIDWithSeed(label, nullptr, ImGui::FindWindowByName("Inspector")->GetID(of));
+            if (part >= 0) id = ImGui::GetIDWithSeed("", nullptr, ImGui::GetIDWithSeed(part, id));
+            ImGui::ActivateItemByID(id);
+            ImGui::GetCurrentContext()->NavNextActivateFlags = ImGuiActivateFlags_PreferInput;
+            step(3);
+            return ImGui::GetIO().WantTextInput;
+        };
+        clickRow("Box");
+        check(openField("Object", "##name"), "the name field opens");
+        type("wheel");
+        clickRow("Ground");
+        step(2);
+        check(selection_.get() == ground && ground->name == "Ground", "a click on another row does not rename that object");
+        check(box->name == "wheel" && commands_.undoName() == "Rename", "and the name typed is the first one's, to be undone");
+        undo();
+        step(2);
+        check(box->name == "Box", "as it is");
+
+        const auto boxX = box->position.x, groundX = ground->position.x;
+        clickRow("Box");
+        check(openField("Transform", "Position", 0), "the position field opens");
+        type("25");
+        clickRow("Ground");
+        step(2);
+        check(ground->position.x == groundX, "nor does a number go to the other object");
+        check(std::abs(box->position.x - 25.f) < 1e-3f, "but to the one it was typed for");
+        undo();
+        step(2);
+        check(std::abs(box->position.x - boxX) < 1e-4f, "as one step");
+
+        // An import that is done selects what it brought, whatever is being edited.
+        clickRow("Box");
+        openField("Object", "##name");
+        type("whe");
+        selectObject(ground);
+        type("el");
+        press(kEnter);
+        step(2);
+        check(box->name == "wheel" && ground->name == "Ground", "an edit goes on where it began when the selection changes");
+        undo();
+        step(2);
+        check(inspected_.get() == ground, "and the inspector then shows what is selected");
+        selectObject(nullptr);
+        step(2);
 
         // The wheel and a drag in the tree are not the camera's.
         pointer(rowOf("Box").x, rowOf("Box").y);
@@ -2241,6 +2291,44 @@ int EditorApp::runSelfTest() {
         document_.setDirty(false);
         selectObject(nullptr);
         pointer(width * 0.5f, height * 0.4f);
+        step(2);
+    }
+
+    // What throws while playing throws on every frame, before the interface is drawn.
+    if (section("play-failure")) {
+
+        struct Failing: PlaySession {
+            bool fails = false;
+            void start(Scene&) override {}
+            void update(float) override {
+                if (fails) throw std::runtime_error("selftest: a session that fails");
+            }
+            void stop() override {}
+        };
+        const auto failing = std::make_shared<Failing>();
+        play_.addSession(failing);
+
+        newScene();
+        step(2);
+        auto* authored = document_.scene().getObjectByName("Box");
+        startPlay();
+        step(2);
+        check(isPlaying() && document_.scene().getObjectByName("Box") != authored, "Play runs on a copy");
+        failing->fails = true;
+        try {
+            frame(1.f / 60.f);
+            check(false, "the frame throws");
+        } catch (const std::exception& e) {
+            frameFailed(e.what());// as run() does
+        }
+        check(!isPlaying(), "a frame that fails while playing stops Play");
+        check(document_.scene().getObjectByName("Box") == authored, "and the authored scene is back, to be saved");
+        step(2);
+        failing->fails = false;
+        startPlay();
+        step(2);
+        check(isPlaying(), "Play can be started again");
+        stopPlay();
         step(2);
     }
 
@@ -6684,8 +6772,124 @@ int EditorApp::runSelfTest() {
         }
 #endif
 
+        // What this renderer or this machine does not have is passed on, not dropped.
+        auto& stored = document_.scene().userData[RenderConfig::userDataKey];
+        if (!usingVulkan()) {
+            stored = std::string("exposure=0.5;bloom=0.4;heightfog=1;fogdensity=0.05");
+            saveSceneAs(renderPath);
+            check(entry() == "exposure=1.75;bloom=0.4;heightfog=1;fogdensity=0.05",
+                  "a save under OpenGL keeps what only Vulkan has");
+        }
+#ifdef THREEPP_WITH_VULKAN
+        if (const auto* vk = dynamic_cast<VulkanRenderer*>(renderer_.get()); vk && !vk->fsrAvailable()) {
+            stored = std::string("upscaler=fsr");
+            applyDocumentRender();
+            step(2);
+            saveSceneAs(renderPath);
+            check(entry().find("upscaler=fsr") != std::string::npos,
+                  "and an upscaler that is missing here is still asked for elsewhere");
+        }
+#endif
+
         std::error_code renderEc;
         std::filesystem::remove(renderPath, renderEc);
+        newScene();
+        step(2);
+    }
+
+    // --- What a save and a close must not lose ---------------------------------
+    if (section("unsaved-work")) {
+
+        newScene();
+        step(2);
+        const auto path = std::filesystem::temp_directory_path() / "threepp_editor_unsaved.json";
+        auto* box = document_.scene().getObjectByName("Box");
+        const auto uuid = box->uuid;
+
+        setInlineScript(*box, "class A:\n    pass\n", "Add Script");
+        openScriptEditor(*box);
+        step(3);
+        saveSceneAs(path);
+        step();
+        check(!hasUnsavedWork(), "a saved scene leaves nothing to ask about");
+
+        for (int i = 0; i < 30 && !ImGui::GetIO().WantTextInput; ++i) step();
+        check(ImGui::GetIO().WantTextInput, "the script's box gets the keyboard");
+        type("speed");
+        const auto typed = scriptEditorFor(uuid)->buffer;
+        check(typed != scriptEditorFor(uuid)->committed, "and takes what is typed");
+        press(kEscape);
+        check(!ImGui::GetIO().WantTextInput && scriptEditorFor(uuid)->buffer == typed,
+              "Escape leaves the box and keeps the text");
+        check(!document_.dirty() && hasUnsavedWork(), "script text that is not applied is unsaved work");
+
+        scriptEditorFor(uuid)->open = false;
+        step(2);
+        check(scriptEditors_.empty() && hasUnsavedWork(), "also when its tab is closed");
+        openScriptEditor(*box, false);
+        step(2);
+        check(scriptEditorFor(uuid)->buffer == typed, "and it comes back with the tab");
+
+        assignScript(*box, {});// Clear
+        step(2);
+        check(!scriptEditorFor(uuid) && unappliedScripts().empty(), "a script that was cleared is not asked about");
+        undo();
+        step(2);
+        openScriptEditor(*box, false);
+        step(2);
+        check(scriptEditorFor(uuid)->buffer == typed, "but after Ctrl+Z its tab has the text again");
+
+        // The question before New, Open and Quit, and its answers.
+        const auto answer = [&](const char* with) {
+            pendingAction_ = PendingAction::New;
+            step(3);
+            auto* prompt = ImGui::FindWindowByName("Unsaved changes");
+            const bool asked = prompt && prompt->Active && findByUuid(document_.scene(), uuid);
+            if (asked) ImGui::ActivateItemByID(prompt->GetID(with));
+            step(4);
+            return asked && !findByUuid(document_.scene(), uuid);
+        };
+        saveSceneAs(path);
+        step();
+        check(!document_.dirty() && answer("Save"), "New asks about a script in a scene that is saved");
+        openScene(path);
+        step(2);
+        auto* read = findByUuid(document_.scene(), uuid);
+        check(read && ScriptConfig::read(*read).value_or(ScriptConfig{}).source == typed,
+              "and Save writes the text with the scene");
+        if (read) {
+            openScriptEditor(*read, false);
+            step(2);
+            scriptEditorFor(uuid)->buffer = "class B:\n    pass\n";
+            check(answer("Discard"), "Discard goes on without it");
+            check(!hasUnsavedWork() && scriptEditors_.empty(), "and does not ask again");
+        }
+
+        // A preview moves the document's own nodes.
+        const auto animated = Group::create();
+        animated->name = "Animated";
+        const std::vector<float> times{0.f, 1.f}, values{0.f, 0.f, 0.f, 3.f, 0.f, 0.f};
+        animated->animations.push_back(std::make_shared<AnimationClip>(
+                "move", 1.f,
+                std::vector<std::shared_ptr<KeyframeTrack>>{
+                        std::make_shared<VectorKeyframeTrack>(".position", times, values)}));
+        addObject(animated, document_.scene(), "Add Animated");
+        startAnimationPreview(*animated, "", true, 1.f);
+        step(20);
+        check(animated->position.x > 0.1f, "a preview moves the object");
+        saveSceneAs(path);
+        check(!isPreviewing(*animated) && animated->position.x == 0.f, "a save ends it, and has the authored pose");
+        startAnimationPreview(*animated, "", true, 1.f);
+        step(5);
+        undo();
+        check(!isPreviewing(*animated) && !animated->parent, "and so does an undo, before it takes the object away");
+        openScene(path);
+        step(2);
+        const auto* saved = document_.scene().getObjectByName("Animated");
+        check(saved && saved->position.x == 0.f, "the file has the authored pose");
+
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
         newScene();
         step(2);
     }

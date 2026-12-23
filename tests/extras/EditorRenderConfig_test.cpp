@@ -135,6 +135,26 @@ TEST_CASE("an unknown key is ignored, and a malformed value keeps the baseline",
     REQUIRE_THAT(decoded.bloom, WithinAbs(0.5f, 1e-6f));
 }
 
+TEST_CASE("a save from a renderer without a setting passes the stored one on", "[render]") {
+
+    // What an OpenGL save does: the renderer has a tone map, an exposure and
+    // shadows, and capture() reports the struct's defaults for everything else.
+    const auto keep = [](std::string_view key) {
+        return key != "tonemap" && key != "exposure" && key != "shadows" && key != "shadowtype";
+    };
+    const RenderConfig base;
+    RenderConfig now = base;
+    now.exposure = 1.75f;
+
+    const auto text = now.encodeOver("exposure=0.5;bloom=0.4;heightfog=1;upscaler=taa;newfangled=7", base, keep);
+    REQUIRE(text == "exposure=1.75;bloom=0.4;heightfog=1;upscaler=taa;newfangled=7");
+
+    // A setting that went back to the baseline is not brought back by the entry.
+    REQUIRE(base.encodeOver("exposure=0.5;bloom=0.4", base, keep) == "bloom=0.4");
+    REQUIRE(base.encodeOver("exposure=0.5", base, keep).empty());
+    REQUIRE(now.encodeOver("", base, keep) == "exposure=1.75");
+}
+
 TEST_CASE("the entry rides on the scene root, and a default look leaves none", "[render]") {
 
     Object3D scene;

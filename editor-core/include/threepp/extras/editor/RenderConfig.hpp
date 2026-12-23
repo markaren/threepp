@@ -32,8 +32,10 @@
 
 #include "threepp/constants.hpp"
 
+#include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace threepp {
 
@@ -155,6 +157,10 @@ namespace threepp::editor {
         // Only the fields that differ from `base`; empty when nothing does.
         [[nodiscard]] std::string encode(const RenderConfig& base) const;
         [[nodiscard]] std::string encode() const { return encode(RenderConfig{}); }
+        // The same, but the keys `keep` picks stand as `stored` has them, or are left
+        // out where it has none.
+        [[nodiscard]] std::string encodeOver(const std::string& stored, const RenderConfig& base,
+                                             const std::function<bool(std::string_view)>& keep) const;
 
         // `base` supplies every field the text omits.
         [[nodiscard]] static RenderConfig decode(const std::string& text,
@@ -176,6 +182,12 @@ namespace threepp::editor {
         void write(Object3D& object) const { write(object, RenderConfig{}); }
 
         static void erase(Object3D& object);
+
+        // What a document saved from `renderer` carries: write() of its state. The
+        // entry that is there keeps what this renderer cannot have changed: under
+        // OpenGL every key but the tone map, the exposure and the shadows, and an
+        // upscaler apply() had to replace because this machine does not have it.
+        static void store(const Renderer& renderer, Object3D& object, const RenderConfig& base);
     };
 
 }// namespace threepp::editor
