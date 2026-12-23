@@ -5868,7 +5868,7 @@ class HumanoidGesture:
         ...
 class HumanoidModel:
     """
-    threepp's own character: an android, 1.78 m tall.
+    threepp's own character: an android, 1.77 m tall.
     """
     @staticmethod
     def create(shell: Color = ..., accent: Color = ..., glow: Color = ...) -> Group:

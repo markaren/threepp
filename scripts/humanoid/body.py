@@ -36,10 +36,14 @@ def mirrored(f):
     return g
 
 
+def symmetric_point(p):
+    return torch.cat([p[:, :1].abs(), p[:, 1:]], 1)
+
+
 def symmetric(f):
     """Evaluates f on |x|."""
     def g(p):
-        return f(torch.cat([p[:, :1].abs(), p[:, 1:]], 1))
+        return f(symmetric_point(p))
     return g
 
 
@@ -58,15 +62,15 @@ TORSO = Loft([0, 0, 0], X, Y, Z, [
     (1.330, 0, -0.009, 0.158, 0.099, 2.4),
     (1.395, 0, -0.014, 0.152, 0.093, 2.4),
     (1.440, 0, -0.018, 0.122, 0.078, 2.3),
-    (1.478, 0, -0.020, 0.086, 0.062, 2.1),
-    (1.510, 0, -0.019, 0.061, 0.054, 2.0),
+    (1.478, 0, -0.020, 0.090, 0.067, 2.1),
+    (1.510, 0, -0.019, 0.069, 0.062, 2.0),
 ])
 NECK_AXIS = np.array([0, 0.092, 0.014]) / math.hypot(0.092, 0.014)
 NECK = Loft([0, 1.455, -0.026], X, NECK_AXIS, np.cross(X, NECK_AXIS), [
-    (0.000, 0, 0.000, 0.060, 0.057, 2.0),
-    (0.045, 0, 0.000, 0.0545, 0.0535, 2.0),
-    (0.090, 0, 0.001, 0.0515, 0.0525, 2.0),
-    (0.150, 0, 0.004, 0.0510, 0.0540, 2.0),
+    (0.000, 0, 0.000, 0.070, 0.065, 2.0),
+    (0.040, 0, 0.000, 0.0625, 0.0610, 2.0),
+    (0.075, 0, 0.001, 0.0585, 0.0590, 2.0),
+    (0.125, 0, 0.004, 0.0575, 0.0595, 2.0),
 ])
 UPPER = Loft(R.SHOULDER, O, A, F, [
     (-0.050, 0, 0, 0.044, 0.044, 2.0),
@@ -126,9 +130,9 @@ def cap(loft, p, v0, v1, r):
 def suit_torso(p):
     y = p[:, 1]
     d = rmax(TORSO(p, grow=ribs(y, 1.030, 1.225, 0.0240, 0.0050)), torch.maximum(0.846 - y, y - 1.505), 0.01)
-    n = NECK(p, grow=ribs(NECK.coords(p)[1], 0.036, 0.118, 0.0150, 0.0036))
+    n = NECK(p, grow=ribs(NECK.coords(p)[1], 0.032, 0.096, 0.0150, 0.0036))
     v = NECK.coords(p)[1]
-    n = rmax(n, torch.maximum(0.004 - v, v - 0.146), 0.01)
+    n = rmax(n, torch.maximum(0.004 - v, v - 0.121), 0.01)
     return smin(d, n, 0.02)
 
 
@@ -154,7 +158,7 @@ def suit(p):
 
 # ======================================================================================== torso
 
-COLLAR_C, COLLAR_AX, COLLAR_R = np.array([0, 1.487, -0.0225]), np.array([0, 0.972, 0.235]), 0.0690
+COLLAR_C, COLLAR_AX, COLLAR_R = np.array([0, 1.487, -0.0225]), np.array([0, 0.972, 0.235]), 0.0735
 
 CHEST = Loft([0, 0, 0], X, Y, Z, [
     (1.160, 0, -0.004, 0.134, 0.093, 2.4),
@@ -167,16 +171,20 @@ CHEST = Loft([0, 0, 0], X, Y, Z, [
     (1.495, 0, -0.024, 0.094, 0.072, 2.2),
     (1.520, 0, -0.024, 0.078, 0.068, 2.0),
 ])
+NAPE_N = np.array([0.0, 0.77, -0.64]) / math.hypot(0.77, 0.64)
 
 
 def chest_form(p):
     """A flat breastplate; the relief is in the back: trapezius, shoulder blades and the furrow between them."""
     d = CHEST(p)
-    neck = [ellipsoid(p, [side * 0.034, 1.450, -0.064], [0.088, 0.056, 0.048]) for side in (1, -1)]
+    # from the neck out to the shoulder: a slope that ends level with the ball of the arm
+    d = smin(d, capsule(symmetric_point(p), [0.050, 1.470, -0.034], [0.138, 1.437, -0.022], 0.036, 0.031), 0.030)
+    neck = [ellipsoid(p, [side * 0.034, 1.446, -0.061], [0.088, 0.056, 0.047]) for side in (1, -1)]
     d = smin(d, smin(*neck, 0.030), 0.045)
     d = smin(d, ellipsoid(p, [0.082, 1.365, -0.070], [0.070, 0.085, 0.050]), 0.045)
     d = smin(d, ellipsoid(p, [0, 1.400, -0.064], [0.060, 0.120, 0.044]), 0.045)
     d = smax(d, -capsule(p, [0, 1.24, -0.174], [0, 1.41, -0.158], 0.034), 0.035)            # ends below the collar
+    d = smax(d, (p - T([0, 1.509, -0.109])) @ T(NAPE_N), 0.018)          # falls away behind the collar
     return smax(d, (p - T(COLLAR_C)) @ T(COLLAR_AX) - 0.0035, 0.018)     # level with the collar
 
 
@@ -224,9 +232,14 @@ SEAM = 0.0012     # half a seam between two plates of one shell
 INLAY = 0.0019    # half of one with a strip of metal in it
 
 
+def flank_gap(p):
+    """Half the gap between front and back: a channel down the flank, a seam over the shoulder."""
+    return 0.0025 + 0.0055 * torch.clamp((1.42 - p[:, 1]) / 0.10, 0, 1)
+
+
 def chest_front(p):
     """Everything in front of the flank line."""
-    return rmax(chest_region(p), -side_plane(p) + 0.008, EDGE)
+    return rmax(chest_region(p), -side_plane(p) + flank_gap(p), EDGE)
 
 
 def chest_side(p):
@@ -247,7 +260,7 @@ def chest_inlay(p):
 
 def chest_back(p):
     """The back, one plate from flank to flank."""
-    return rmax(chest_region(p, 0.013), side_plane(p) + 0.008, EDGE)
+    return rmax(chest_region(p, 0.013), side_plane(p) + flank_gap(p), EDGE)
 
 
 def light_slot(p, grow=0.0):
@@ -321,7 +334,9 @@ def hip_middle(p):
 
 # ========================================================================================= head
 
-HEAD_DY = -0.024    # the head is drawn higher than it sits
+# The head is drawn about this point and set on its joint HEAD_SIZE times as large.
+HEAD_AT = np.array([0, 1.596, -0.006])
+HEAD_SIZE = 1.08
 
 
 def head_form(p):
@@ -640,18 +655,30 @@ def foot_core(p):
 
 # ======================================================================================= hidden
 
-def covered(p):
-    """Negative inside the big shells: the under-body is not needed deep in there."""
-    q = torch.cat([p[:, :1].abs(), p[:, 1:]], 1)
-    d = chest_front(q)
-    for f in (chest_back, pelvis, thigh_front, thigh_back, shin_front, shin_back, shoulder_cap, arm_shell,
-              fore_outer, fore_inner):
-        d = torch.minimum(d, f(q))
+# Around a joint the shells open as it bends: nothing is left out this far from it.
+BENDS = ((R.HIP, 0.135), (R.SHOULDER, 0.115), (R.ELBOW, 0.080), (R.KNEE, 0.090))
+
+
+def but_at_joints(d, p):
+    q = symmetric_point(p)
+    for joint, reach in BENDS:
+        d = torch.maximum(d, -sphere(q, joint, reach))
     return d
 
 
+def covered(p):
+    """Negative inside the big shells, away from the joints: the under-body is not needed deep in there."""
+    q = symmetric_point(p)
+    d = chest_front(q)
+    # the hips by their plates: the under-body shows through the seams between them
+    for f in (chest_back, hip_side, hip_middle, thigh_front, thigh_back, shin_front, shin_back, shoulder_cap, arm_shell,
+              fore_outer, fore_inner):
+        d = torch.minimum(d, f(q))
+    return but_at_joints(d, p)
+
+
 def inside_suit(p):
-    return suit(torch.cat([p[:, :1].abs(), p[:, 1:]], 1))
+    return suit(symmetric_point(p))
 
 
 # ======================================================================================== parts
@@ -664,7 +691,7 @@ def parts():
     def add(name, mat, bone, f, lo, hi, mirror=False, **kw):
         kw.setdefault("h", 0.00125 if mat in ("shell", "frame") else 0.0015)
         if mat in ("shell", "frame", "accent", "metal") and bone != "head" and not (bone or "").startswith(("hand", "foot", "ball")):
-            kw.setdefault("keep", lambda p: inside_suit(p) + 0.010)
+            kw.setdefault("keep", lambda p: but_at_joints(inside_suit(p) + 0.010, p))
         P.append(dict(name=name, mat=mat, bone=bone, f=f, lo=lo, hi=hi, mirror=mirror, **kw))
 
     add("suit", "suit", None, symmetric(suit), [-0.64, 0.02, -0.15], [0.64, 1.64, 0.14], h=0.0028, error=0.0006, normal_dev=0.045,
@@ -682,13 +709,14 @@ def parts():
     add("hip_side", "shell", "pelvis", hip_side, [0.0, 0.83, -0.16], [0.20, 1.05, 0.14], True, h=0.0013, error=0.00012, normal_dev=0.006)
     add("hip_middle", "frame", "pelvis", sym(hip_middle), [-0.20, 0.83, -0.16], [0.20, 1.05, 0.14], h=0.0013, error=0.00012, normal_dev=0.006)
 
-    up = [0, HEAD_DY, 0]
+    head_joint = R.joints()["head"][1]
 
     def on_head(f):
-        return lambda p: f(p - T(up))
+        return lambda p: HEAD_SIZE * f((p - T(head_joint)) / HEAD_SIZE + T(HEAD_AT))
 
     def hadd(name, mat, f, lo, hi, mirror=False, **kw):
-        add(name, mat, "head", on_head(f), np.add(lo, up), np.add(hi, up), mirror, **kw)
+        lo, hi = (head_joint + HEAD_SIZE * (np.asarray(v, float) - HEAD_AT) for v in (lo, hi))
+        add(name, mat, "head", on_head(f), lo, hi, mirror, **kw)
 
     hadd("head_front", "shell", sym(head_front), [-0.09, 1.56, -0.12], [0.09, 1.82, 0.11], h=0.0011, error=0.00014)
     hadd("head_back", "shell", sym(head_back), [-0.09, 1.56, -0.12], [0.09, 1.82, 0.11], h=0.0011, error=0.00014)
