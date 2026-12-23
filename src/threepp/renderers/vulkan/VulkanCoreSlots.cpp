@@ -121,18 +121,6 @@ uint32_t VulkanRenderer::Impl::slotSlackFor(const EntrySpan& sp, uint32_t count)
             return std::min(cap - count, std::max(count / 2u, 64u));
         }
 
-namespace {
-
-    VkCullModeFlags slotCullOf(const threepp::vulkan_pt::MaterialDesc& md) {
-        switch (md.sideMode) {
-            case 0: return VK_CULL_MODE_BACK_BIT;
-            case 1: return VK_CULL_MODE_FRONT_BIT;
-            default: return VK_CULL_MODE_NONE;
-        }
-    }
-
-}// namespace
-
 const VulkanRenderer::Impl::BlasRecord* VulkanRenderer::Impl::slotRecordOf(const MeshEntry& e) {
             // (A field's state only for the geometry it draws now: one left from
             // a swapped geometry waits for its admission.)
@@ -228,7 +216,7 @@ void VulkanRenderer::Impl::slotFillRow(size_t i, const MeshEntry& be, const Mesh
                 const uint32_t matIdx = matTableSlot(fp0.matTyped, md0, *be.mesh);
                 assignEntryGeom(i, gd, matIdx);
                 setGeomInstanceColor(geomDescsCached_[i], be);
-                lastVisibleCullMode_[i] = slotCullOf(matTable_[matIdx]);
+                lastVisibleCullMode_[i] = cullModeOf(matTable_[matIdx]);
             } else {
                 assignEntryGeom(i, GeometryDesc{}, 0u);
                 lastVisibleCullMode_[i] = VK_CULL_MODE_BACK_BIT;

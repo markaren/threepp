@@ -2870,6 +2870,8 @@ namespace threepp {
         // raster prepass does, so unmarked single-sided glass shows the
         // surface BEHIND it in the gbuffer.
         void cacheCullFlags();
+        // The faces a raster draw of the material leaves out.
+        [[nodiscard]] static VkCullModeFlags cullModeOf(const MaterialDesc& md);
 
         // Resolve the BlasRecord backing a given visible entry. The same
         // physical buffers feed BLAS and the raster prepass (VERTEX_BUFFER_BIT

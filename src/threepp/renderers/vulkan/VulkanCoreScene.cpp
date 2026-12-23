@@ -2493,6 +2493,7 @@ void VulkanRenderer::Impl::diffLeanEntries(SceneBuildFrame& sb) {
             // Filled by both the LEAN in-place diff and the generic compare so
             // a single material toggle costs O(changed) instead of O(scene).
             entryMatDirty.assign(entries.size(), false);
+            sb.matDirtyRuns.clear();
 
             // LEAN IN-PLACE DIFF: prevSceneFingerprint IS this frame's
             // fingerprint state — diff against the live objects and update it
@@ -2592,6 +2593,7 @@ void VulkanRenderer::Impl::diffLeanEntries(SceneBuildFrame& sb) {
                         materialValuesSame = false;
                         for (uint32_t j = 0; j < sp.count; ++j)
                             entryMatDirty[sp.first + j] = true;
+                        sb.matDirtyRuns.emplace_back(sp.first, sp.count);
                     }
                     // An instance-matrix edit alone marked its own entries
                     // (refreshSpanMatrices, EntrySpan::instancesMoved).
@@ -3066,7 +3068,15 @@ void VulkanRenderer::Impl::compareFingerprints(SceneBuildFrame& sb) {
                 const bool geomChanged  = (a.geomVersion != b.geomVersion);
                 const bool morphChanged = entryMorphDirty[i];
                 if (xfmChanged) matricesSame = false;
-                if (matChanged) { materialValuesSame = false; entryMatDirty[i] = true; }
+                if (matChanged) {
+                    materialValuesSame = false;
+                    entryMatDirty[i] = true;
+                    const auto at = static_cast<uint32_t>(i);
+                    if (!sb.matDirtyRuns.empty() && sb.matDirtyRuns.back().first + sb.matDirtyRuns.back().second == at)
+                        ++sb.matDirtyRuns.back().second;
+                    else
+                        sb.matDirtyRuns.emplace_back(at, 1u);
+                }
                 // A material edit that moved its displacementMap (map, scale,
                 // bias, transform; Material::needsUpdate) re-displaces the
                 // geometry: the refresh below then rebuilds its record whole.
@@ -3144,6 +3154,7 @@ void VulkanRenderer::Impl::pollInstanceColors(SceneBuildFrame& sb) {
                 materialValuesSame = false;
                 const size_t lastW = (size_t(sp.first) + sp.count - 1) >> 5;
                 if (lastW >= meshMovedBits_.size()) meshMovedBits_.resize(lastW + 1, 0u);
+                sb.matDirtyRuns.emplace_back(sp.first, sp.count);
                 for (uint32_t i = sp.first; i < sp.first + sp.count; ++i) {
                     entryMatDirty[i] = true;
                     meshMovedBits_[i >> 5] |= (1u << (i & 31u));
@@ -3830,13 +3841,9 @@ void VulkanRenderer::Impl::patchMaterialDescs(SceneBuildFrame& sb) {
                 // in the entry list, and each miss of the one-entry memo
                 // rebuilt the same desc (~25 casts and the texture walk).
                 std::optional<std::unordered_map<const Material*, MaterialDesc>> builtDescs;
-                for (size_t i = 0; i < entries.size(); ++i) {
-                    // Asked first: one material edited every frame (running
-                    // water's clock) had this walk read all 358k entries of a
-                    // planted scene to find the two that draw it, 2.7 ms.
-                    if (patchMatDescs && !entryMatDirty[i]) continue;// unchanged → keep its record
+                const auto patchEntry = [&](size_t i) {
                     const MeshEntry& en = entries[i];
-                    if (en.isOverlay) continue;// raster-overlay only — no MaterialDesc
+                    if (en.isOverlay) return;// raster-overlay only — no MaterialDesc
                     Mesh* m = en.mesh;
                     const Material* mat = m->material().get();
                     if (patchMatDescs && mat != memoMat && builtDescs) {
@@ -3879,6 +3886,7 @@ void VulkanRenderer::Impl::patchMaterialDescs(SceneBuildFrame& sb) {
                     // GeometryDesc when it lands on another record or its
                     // instance color changed.
                     setEntryMat(i, matTableSlot(mat, memoMd, *m));
+                    if (patchMatDescs) lastVisibleCullMode_[i] = cullModeOf(entryMat(i));
                     {
                         GeometryDesc& gd = geomDescsCached_[i];
                         float was[3];
@@ -3887,9 +3895,19 @@ void VulkanRenderer::Impl::patchMaterialDescs(SceneBuildFrame& sb) {
                         if (std::memcmp(was, gd.instanceColor, sizeof(was)) != 0)
                             markGeomDescsDirty(static_cast<uint32_t>(i));
                     }
+                };
+                if (patchMatDescs) {
+                    // Only the entries of the changed materials: one material
+                    // edited every frame (running water's clock) had this read
+                    // all 358k entries of a planted scene to find the two that
+                    // draw it, 2.7 ms.
+                    for (const auto& [first, count] : sb.matDirtyRuns)
+                        for (uint32_t j = 0; j < count; ++j) patchEntry(size_t(first) + j);
+                } else {
+                    for (size_t i = 0; i < entries.size(); ++i) patchEntry(i);
+                    markMatDescsWhole();
                 }
-                if (!patchMatDescs) markMatDescsWhole();
-                cacheCullFlags();
+                if (!patchMatDescs || lastVisibleCullMode_.size() != geomDescsCached_.size()) cacheCullFlags();
             }
         }
 
@@ -5740,15 +5758,18 @@ bool VulkanRenderer::Impl::classifyRayShadow(const float camPos[3]) {
     return changed;
 }
 
+VkCullModeFlags VulkanRenderer::Impl::cullModeOf(const MaterialDesc& md) {
+            switch (md.sideMode) {
+                case 0:  return VK_CULL_MODE_BACK_BIT;
+                case 1:  return VK_CULL_MODE_FRONT_BIT;
+                default: return VK_CULL_MODE_NONE;
+            }
+        }
+
 void VulkanRenderer::Impl::cacheCullFlags() {
             lastVisibleCullMode_.resize(geomDescsCached_.size());
-            for (size_t i = 0; i < geomDescsCached_.size(); ++i) {
-                switch (entryMat(i).sideMode) {
-                    case 0:  lastVisibleCullMode_[i] = VK_CULL_MODE_BACK_BIT;  break;
-                    case 1:  lastVisibleCullMode_[i] = VK_CULL_MODE_FRONT_BIT; break;
-                    default: lastVisibleCullMode_[i] = VK_CULL_MODE_NONE;      break;
-                }
-            }
+            for (size_t i = 0; i < geomDescsCached_.size(); ++i)
+                lastVisibleCullMode_[i] = cullModeOf(entryMat(i));
         }
 
 const VulkanRenderer::Impl::SceneCensus& VulkanRenderer::Impl::sceneCensus(Object3D& scene) {

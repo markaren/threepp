@@ -63,6 +63,11 @@ namespace threepp {
         // Filled by both the LEAN in-place diff and the generic compare so
         // a single material toggle costs O(changed) instead of O(scene).
         std::vector<bool> entryMatDirty;
+        // The same entries as runs [first, first + count), so that the patch goes
+        // straight to them: one material edited every frame (running water, a
+        // lamp that dims) must not cost a walk through a planted scene. A run may
+        // come twice; patching an entry again changes nothing.
+        std::vector<std::pair<uint32_t, uint32_t>> matDirtyRuns;
 
         // LEAN IN-PLACE DIFF: prevSceneFingerprint IS this frame's
         // fingerprint state — diff against the live objects and update it
