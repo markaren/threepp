@@ -20,7 +20,8 @@ PRESETS = ["Oak", "Spruce", "Birch", "Willow", "Pine", "Custom"]
 
 
 def make_tree(params, bark_seed=None):
-    """Build trunk + leaf geometry + materials from params. Thread-safe (GIL released in C++)."""
+    """Build trunk + leaf geometry + materials from params, and count the skeleton's nodes.
+    Thread-safe (GIL released in C++)."""
     gen = tp.TreeGenerator(params.seed)
     gen.build_skeleton(params)
     trunk_geo = gen.make_trunk_geometry(params)
@@ -47,7 +48,7 @@ def make_tree(params, bark_seed=None):
     leaf_mat.roughness  = 0.75
     leaf_mat.vertex_colors = True   # the crown's own shade, baked per leaf
 
-    return trunk_geo, trunk_mat, leaf_geo, leaf_mat
+    return trunk_geo, trunk_mat, leaf_geo, leaf_mat, gen.node_count
 
 
 def main():
@@ -111,12 +112,10 @@ def main():
         "fps":          0.0,
     }
 
-    pending = [None]   # (trunk_geo, trunk_mat, leaf_geo, leaf_mat) when ready
+    pending = [None]   # what make_tree returns, when ready
 
     def _rebuild_worker(p):
-        result = make_tree(p)
-        pending[0] = result
-        state["node_count"] = tp.TreeGenerator(p.seed).node_count  # rough count from last build
+        pending[0] = make_tree(p)
         state["rebuilding"] = False
 
     def trigger_rebuild():
@@ -145,7 +144,7 @@ def main():
     def apply_pending():
         if pending[0] is None:
             return
-        trunk_geo, trunk_mat, leaf_geo, leaf_mat = pending[0]
+        trunk_geo, trunk_mat, leaf_geo, leaf_mat, state["node_count"] = pending[0]
         pending[0] = None
         # Remove old meshes by reference (avoids iterating children as T&)
         if current_meshes[0] is not None:
@@ -259,7 +258,7 @@ def main():
     line.set_style("display: flex; gap: 8px; align-items: center")
     rebuild_button = line.add(tp.ui.Button("Rebuild", rebuild))
     changed_label = line.add(tp.ui.Label("(params changed)"))
-    panel.body.add(tp.ui.Label(lambda: f"{state['fps']:.0f} fps"))
+    panel.body.add(tp.ui.Label(lambda: f"{state['node_count']} nodes, {state['fps']:.0f} fps"))
 
     clock = tp.Clock()
 

@@ -281,7 +281,8 @@ namespace threepp_py {
               py::arg("variants") = 2,
               "RGBA leaf-sprig alpha-cutout DataTexture: a branchlet of small leaflets "
               "with the given blade outline. `variants` is the atlas grid side and must "
-              "match TreeParams.leaf_atlas_cells. Use mat.alpha_test = 0.4.");
+              "match TreeParams.leaf_atlas_cells. Use mat.alpha_test = 0.18: with a higher one a distant "
+              "crown loses its leaves.");
 
         m.def("make_needle_frond_texture",
               [](unsigned int size, unsigned int seed, const std::vector<float>& color,
@@ -297,7 +298,8 @@ namespace threepp_py {
               py::arg("variants") = 2,
               "RGBA conifer needle-frond alpha-cutout DataTexture. Pair with LeafStyle.Frond "
               "+ BranchingMode.Whorl. `variants` is the atlas grid side and must match "
-              "TreeParams.leaf_atlas_cells. Use mat.alpha_test = 0.5.");
+              "TreeParams.leaf_atlas_cells. Use mat.alpha_test = 0.18: with a higher one a distant "
+              "crown loses its needles.");
 
         m.def("make_bark_textures",
               [](unsigned int size, unsigned int seed, const std::vector<float>& color,

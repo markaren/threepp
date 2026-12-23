@@ -371,7 +371,7 @@ namespace threepp::vegetation {
     // i.e. the leaflets fan out sideways exactly as they would on a real twig.
     //
     // Use on a material as:
-    //   mat.map = tex;  mat.alphaTest = 0.4f;  mat.side = Side::Double;
+    //   mat.map = tex;  mat.alphaTest = kLeafAlphaTest;  mat.side = Side::Double;
     namespace detail {
     inline std::shared_ptr<DataTexture> makeLeafClusterTile(
             unsigned int size,

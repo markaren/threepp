@@ -99,9 +99,8 @@ namespace threepp {
         //
         // The template itself is shared with the merged/tiled GrassMesh bakes —
         // see vegetation::detail::bladeTemplate (GrassTiles.hpp). This overload
-        // keeps the palette this helper has always baked (slightly brighter than
-        // the GrassBladeStyle default, which matches the fjord meadow); pass a
-        // GrassBladeStyle to makeBladeGeometry directly to choose.
+        // bakes a palette of its own (slightly brighter than the GrassBladeStyle
+        // default); pass a GrassBladeStyle to makeBladeGeometry directly to choose.
         static std::shared_ptr<BufferGeometry> bladeGeometry(int segments = 4) {
             vegetation::GrassBladeStyle style;
             style.segments = segments;
