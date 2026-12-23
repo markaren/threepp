@@ -11,7 +11,7 @@ from . import editor
 from . import imgui
 from . import plot
 from . import ui
-__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Bush', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'Corridors', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'Junction', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'River', 'RoadSign', 'RoadTunnel', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Sign', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tunnel', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'write_wav']
+__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Buggy', 'BuggyDrive', 'BuggyDust', 'BuggyDynamics', 'BuggyInput', 'BuggyPhysics', 'Bush', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'Corridors', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'DrivenBuggy', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'Junction', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'Papery', 'ParticleField', 'Pass', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'River', 'RoadSign', 'RoadTunnel', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Sign', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tunnel', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'write_wav']
 class AcousticMaterial:
     """
     Backscatter per unit area: Lambert mu cos^2 plus a Kirchhoff facet glint.
@@ -1106,6 +1106,475 @@ class BufferGeometry:
         ...
     def update_attribute(self, name: str, data: typing.Annotated[numpy.typing.ArrayLike, numpy.float32]) -> BufferGeometry:
         ...
+class Buggy(Group):
+    """
+    A 4x4 for rough ground: two seats in a roll cage, long-travel suspension, an engine behind the seats. Every part of it is computed. It stands with the ground under its middle at its origin and faces +z, with the driver's seat on the left, +x. BuggyDrive drives it without a physics engine and BuggyPhysics in a PhysxWorld.
+    """
+    class Corner:
+        """
+        The order of the wheels, wherever there are four of something.
+        
+        Members:
+        
+          FrontLeft
+        
+          FrontRight
+        
+          RearLeft
+        
+          RearRight
+        """
+        FrontLeft: typing.ClassVar[Buggy.Corner]  # value = <Corner.FrontLeft: 0>
+        FrontRight: typing.ClassVar[Buggy.Corner]  # value = <Corner.FrontRight: 1>
+        RearLeft: typing.ClassVar[Buggy.Corner]  # value = <Corner.RearLeft: 2>
+        RearRight: typing.ClassVar[Buggy.Corner]  # value = <Corner.RearRight: 3>
+        __members__: typing.ClassVar[dict[str, Buggy.Corner]]  # value = {'FrontLeft': <Corner.FrontLeft: 0>, 'FrontRight': <Corner.FrontRight: 1>, 'RearLeft': <Corner.RearLeft: 2>, 'RearRight': <Corner.RearRight: 3>}
+        def __eq__(self, other: typing.Any) -> bool:
+            ...
+        def __getstate__(self) -> int:
+            ...
+        def __hash__(self) -> int:
+            ...
+        def __index__(self) -> int:
+            ...
+        def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+            ...
+        def __int__(self) -> int:
+            ...
+        def __ne__(self, other: typing.Any) -> bool:
+            ...
+        def __repr__(self) -> str:
+            ...
+        def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+            ...
+        def __str__(self) -> str:
+            ...
+        @property
+        def name(self) -> str:
+            ...
+        @property
+        def value(self) -> int:
+            ...
+    class Pose:
+        """
+        Where its wheels, its pedals and its needles are.
+        """
+        class Wheel:
+            def __init__(self, lift: typing.SupportsFloat | typing.SupportsIndex = 0.0, steer: typing.SupportsFloat | typing.SupportsIndex = 0.0, spin: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+                ...
+            @property
+            def lift(self) -> float:
+                """
+                Up from where it is on level ground, -Buggy.DROOP to Buggy.BUMP.
+                """
+            @lift.setter
+            def lift(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def spin(self) -> float:
+                """
+                Radians, rolling forwards.
+                """
+            @spin.setter
+            def spin(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+            @property
+            def steer(self) -> float:
+                """
+                Radians, to the left.
+                """
+            @steer.setter
+            def steer(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+                ...
+        def __init__(self, wheels: typing.Annotated[collections.abc.Sequence[Buggy.Pose.Wheel], "FixedSize(4)"] | None = None, throttle: typing.SupportsFloat | typing.SupportsIndex = 0.0, brake: typing.SupportsFloat | typing.SupportsIndex = 0.0, reverse: bool = False, speed: typing.SupportsFloat | typing.SupportsIndex = 0.0, revs: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+            """
+            Without `wheels` all four are as on level ground.
+            """
+        @property
+        def brake(self) -> float:
+            """
+            0 to 1, of the pedal; it lights the brake lamps.
+            """
+        @brake.setter
+        def brake(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def reverse(self) -> bool:
+            """
+            The lamps for it.
+            """
+        @reverse.setter
+        def reverse(self, arg0: bool) -> None:
+            ...
+        @property
+        def revs(self) -> float:
+            """
+            0 to 1 of what the engine turns at most, on the dial.
+            """
+        @revs.setter
+        def revs(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def speed(self) -> float:
+            """
+            m/s, on the dial.
+            """
+        @speed.setter
+        def speed(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def throttle(self) -> float:
+            """
+            0 to 1, of the pedal.
+            """
+        @throttle.setter
+        def throttle(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def wheels(self) -> typing.Annotated[list[Buggy.Pose.Wheel], "FixedSize(4)"]:
+            """
+            Four, in the order of Buggy.Corner. Assign the whole list.
+            """
+        @wheels.setter
+        def wheels(self, arg0: typing.Annotated[collections.abc.Sequence[Buggy.Pose.Wheel], "FixedSize(4)"]) -> None:
+            ...
+    BUMP: typing.ClassVar[float] = 0.25
+    CLEARANCE: typing.ClassVar[float] = 0.36000001430511475
+    DROOP: typing.ClassVar[float] = 0.15000000596046448
+    HUB_HEIGHT: typing.ClassVar[float] = 0.38999998569488525
+    MASS: typing.ClassVar[float] = 1100.0
+    MAX_STEER: typing.ClassVar[float] = 0.5600000023841858
+    TRACK: typing.ClassVar[float] = 1.600000023841858
+    WHEELBASE: typing.ClassVar[float] = 2.5
+    WHEEL_RADIUS: typing.ClassVar[float] = 0.41999998688697815
+    WHEEL_WIDTH: typing.ClassVar[float] = 0.30000001192092896
+    @staticmethod
+    def colliders() -> list[ColliderBox]:
+        """
+        ColliderBoxes that stand in for the body, without the wheels, in the car's frame. BuggyPhysics needs no help with them: they are for a car that only stands there.
+        """
+    def __init__(self, paint: Color = ..., frame: Color = ..., accent: Color = ..., springs: Color = ..., roof: bool = True, spare_wheel: bool = True, flag: bool = True) -> None:
+        """
+        `frame` is the colour of the cage and the suspension, `accent` that of the anodised parts. The roof has a bar of lamps, and the flag is on a whip.
+        """
+    def hub(self, corner: Buggy.Corner) -> Vector3:
+        """
+        Where a wheel's centre is, in the car's frame.
+        """
+    def pose(self) -> Buggy.Pose:
+        """
+        A copy: hand it to set_pose() after a change.
+        """
+    def set_pose(self, pose: Buggy.Pose) -> None:
+        """
+        Moves the wheels, and the arms, springs, shafts and the steering wheel with them. Whatever drives the car does this.
+        """
+    def shade(self, ground: Material) -> None:
+        """
+        Darkens the ground under the car by as much of the sky as it hides, for GLRenderer: give it the ground's material, after any grain that has. VulkanRenderer traces that and takes no notice.
+        """
+    @property
+    def headlights(self) -> bool:
+        """
+        The lamps in the nose and on the roof, with their beams.
+        """
+    @headlights.setter
+    def headlights(self, arg1: bool) -> None:
+        ...
+    @property
+    def steering_wheel_angle(self) -> float:
+        """
+        Radians to the left.
+        """
+class BuggyDrive(DrivenBuggy):
+    """
+    Drives a Buggy over the meshes of a scene, without a physics engine. The meshes stay where they are and give way to nothing: for things that move see BuggyPhysics, which drives the same. The car is to be a child of the scene, or of something at the origin.
+    """
+    def __init__(self, car: Buggy, settings: BuggyDynamics.Settings = ...) -> None:
+        ...
+    def add_collider(self, object: Object3D, grip: typing.SupportsFloat | typing.SupportsIndex = 1.0, recursive: bool = True) -> None:
+        """
+        Something to drive on and to run into: every mesh under `object`, where it is now, but not the car itself. The triangles are copied: add it again after moving it. `grip` is what tyres find on it: 1 on rock and dry soil, 0.6 on loose gravel, 0.15 on ice.
+        """
+    def remove_collider(self, object: Object3D) -> None:
+        ...
+    def update(self, dt: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        """
+        Drives on by dt and moves the car.
+        """
+class BuggyDust(Group):
+    """
+    What the wheels of a buggy throw up on dry ground: a cloud that hangs behind it, and grit where a wheel spins or slides. It is to be a child of the scene, or of something at the origin.
+    """
+    def __init__(self, color: Color = ..., amount: typing.SupportsFloat | typing.SupportsIndex = 1.0, wind: Vector3 = ..., ground: collections.abc.Callable[[Vector3], float] = None) -> None:
+        """
+        ground(place) -> how dusty it is there, 0 to 1. Without it, it is the same everywhere.
+        """
+    def clear(self) -> None:
+        """
+        All of it gone at once, for a car that was put somewhere else.
+        """
+    def update(self, dt: typing.SupportsFloat | typing.SupportsIndex, dynamics: BuggyDynamics) -> None:
+        """
+        Once the car has moved: update(dt, drive.dynamics).
+        """
+    @property
+    def amount(self) -> float:
+        """
+        0 none, 1 dry soil and gravel.
+        """
+    @amount.setter
+    def amount(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def color(self) -> Color:
+        """
+        Of the ground, dry.
+        """
+    @color.setter
+    def color(self, arg1: Color) -> None:
+        ...
+    @property
+    def wind(self) -> Vector3:
+        """
+        m/s.
+        """
+    @wind.setter
+    def wind(self, arg1: Vector3) -> None:
+        ...
+class BuggyDynamics:
+    """
+    How a buggy moves, of the one that a BuggyDrive or a BuggyPhysics drives.
+    """
+    class Body:
+        """
+        The car as a body, in the world.
+        """
+        rotation: Quaternion
+        @property
+        def position(self) -> Vector3:
+            """
+            Of its origin, on the ground under its middle.
+            """
+        @position.setter
+        def position(self, arg0: Vector3) -> None:
+            ...
+        @property
+        def spin(self) -> Vector3:
+            """
+            Radians per second, about the world's axes.
+            """
+        @spin.setter
+        def spin(self, arg0: Vector3) -> None:
+            ...
+        @property
+        def velocity(self) -> Vector3:
+            """
+            Of the centre of mass.
+            """
+        @velocity.setter
+        def velocity(self, arg0: Vector3) -> None:
+            ...
+    class Settings:
+        def __init__(self, power: typing.SupportsFloat | typing.SupportsIndex = 125.0, top_speed: typing.SupportsFloat | typing.SupportsIndex = 36.0, grip: typing.SupportsFloat | typing.SupportsIndex = 1.149999976158142, ride: typing.SupportsFloat | typing.SupportsIndex = 1.2000000476837158, damping: typing.SupportsFloat | typing.SupportsIndex = 1.0, anti_roll: typing.SupportsFloat | typing.SupportsIndex = 1.0, rear_drive: typing.SupportsFloat | typing.SupportsIndex = 0.6000000238418579, help: typing.SupportsFloat | typing.SupportsIndex = 0.6000000238418579, gravity: typing.SupportsFloat | typing.SupportsIndex = 9.8100004196167) -> None:
+            ...
+        @property
+        def anti_roll(self) -> float:
+            """
+            Likewise.
+            """
+        @anti_roll.setter
+        def anti_roll(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def damping(self) -> float:
+            """
+            A share of what suits it.
+            """
+        @damping.setter
+        def damping(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def gravity(self) -> float:
+            ...
+        @gravity.setter
+        def gravity(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def grip(self) -> float:
+            """
+            Of the tyres, on ground that has none of its own.
+            """
+        @grip.setter
+        def grip(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def help(self) -> float:
+            """
+            How good the driver is, 0 to 1: catches a slide by themselves and lands a jump on four wheels.
+            """
+        @help.setter
+        def help(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def power(self) -> float:
+            """
+            kW
+            """
+        @power.setter
+        def power(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def rear_drive(self) -> float:
+            """
+            The rear wheels' share of the drive.
+            """
+        @rear_drive.setter
+        def rear_drive(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def ride(self) -> float:
+            """
+            Hz that the body rises and falls at on its springs: lower is softer.
+            """
+        @ride.setter
+        def ride(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def top_speed(self) -> float:
+            """
+            m/s
+            """
+        @top_speed.setter
+        def top_speed(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+    class Wheel:
+        """
+        What a wheel does.
+        """
+        @property
+        def contact(self) -> Vector3:
+            """
+            Where it touches the ground, in the world.
+            """
+        @property
+        def grounded(self) -> bool:
+            ...
+        @property
+        def lift(self) -> float:
+            """
+            Up from where it is on level ground.
+            """
+        @property
+        def load(self) -> float:
+            """
+            N, on the ground.
+            """
+        @property
+        def normal(self) -> Vector3:
+            """
+            Of the ground there.
+            """
+        @property
+        def slide(self) -> float:
+            """
+            m/s of the tread over the ground.
+            """
+        @property
+        def speed(self) -> float:
+            """
+            Radians per second.
+            """
+        @property
+        def spin(self) -> float:
+            """
+            Radians, rolling forwards.
+            """
+        @property
+        def steer(self) -> float:
+            """
+            Radians, to the left.
+            """
+    body: BuggyDynamics.Body
+    def steer_to(self, place: Vector3) -> float:
+        """
+        What to steer with to drive through `place`, for a driver who follows a way: aim at a point of it as far ahead as the car goes in half a second and a few metres.
+        """
+    @property
+    def acceleration(self) -> Vector3:
+        """
+        What a driver feels, m/s2 in the car's axes and without gravity, eased.
+        """
+    @property
+    def brake(self) -> float:
+        ...
+    @property
+    def revs(self) -> float:
+        """
+        0 to 1 of what the engine turns at most.
+        """
+    @property
+    def settings(self) -> BuggyDynamics.Settings:
+        """
+        They may change at any time.
+        """
+    @settings.setter
+    def settings(self, arg0: BuggyDynamics.Settings) -> None:
+        ...
+    @property
+    def speed(self) -> float:
+        """
+        m/s along its nose, over the ground.
+        """
+    @property
+    def throttle(self) -> float:
+        ...
+    @property
+    def wheels(self) -> typing.Annotated[list[BuggyDynamics.Wheel], "FixedSize(4)"]:
+        """
+        Four, in the order of Buggy.Corner: copies, as they are now.
+        """
+    @property
+    def wheels_on_ground(self) -> int:
+        ...
+class BuggyInput:
+    """
+    What the driver does.
+    """
+    handbrake: bool
+    def __init__(self, throttle: typing.SupportsFloat | typing.SupportsIndex = 0.0, steer: typing.SupportsFloat | typing.SupportsIndex = 0.0, handbrake: bool = False) -> None:
+        ...
+    @property
+    def steer(self) -> float:
+        """
+        1 is all the way to the left, -1 to the right.
+        """
+    @steer.setter
+    def steer(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def throttle(self) -> float:
+        """
+        1 is full throttle. Below 0 it brakes, and once it stands it backs away.
+        """
+    @throttle.setter
+    def throttle(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+class BuggyPhysics(DrivenBuggy):
+    """
+    Drives a Buggy in a PhysxWorld, over everything that has a body there, and into it. It drives as BuggyDrive does, whose springs and tyres it has: PhysX says what the wheels stand on and what the body runs into. Every frame: set `input`, world.step(dt), update(). The car is to be a child of the scene, or of something at the origin, and is out of the world again when this is gone.
+    """
+    def __init__(self, world: PhysxWorld, car: Buggy, settings: BuggyDynamics.Settings = ...) -> None:
+        ...
+    def update(self) -> None:
+        """
+        After world.step(), which has moved the car: turns its wheels and shows what they do.
+        """
+    @property
+    def body(self) -> RigidBody:
+        """
+        What stands in for it in the world.
+        """
 class Camera(Object3D):
     def update_projection_matrix(self) -> None:
         ...
@@ -1622,6 +2091,10 @@ class CharacterController:
     @typing.overload
     def add_ladder(self, ladder: CharacterController.Climbable) -> bool:
         ...
+    def add_vehicle(self, vehicle: DrivenBuggy) -> None:
+        """
+        One to drive: a BuggyDrive or a BuggyPhysics. With `use` within reach of it, while it stands still, the body walks round to the driver's side and gets in. Then `forward` is the throttle, and back the brakes and after them the reverse gear, `strafe` turns the steering wheel and `jump` is the handbrake. `use` again stops the car and gets out, if there is room to stand beside it. `run` hurries it in and out. Outside, the car is in the body's way.
+        """
     def clearance(self, a: Vector3, b: Vector3, margin: typing.SupportsFloat | typing.SupportsIndex = 0.20000000298023224) -> float:
         """
         The closest thing on the way from a to b, as a share of it: for a camera that must not go through walls.
@@ -1638,11 +2111,19 @@ class CharacterController:
         ...
     def remove_ladder(self, ladder: Ladder) -> None:
         ...
-    def teleport(self, position: Vector3, yaw: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+    def remove_vehicle(self, vehicle: DrivenBuggy) -> None:
         ...
-    def update(self, dt: typing.SupportsFloat | typing.SupportsIndex, forward: typing.SupportsFloat | typing.SupportsIndex = 0.0, strafe: typing.SupportsFloat | typing.SupportsIndex = 0.0, run: bool = False, jump: bool = False, crouch: bool = False, view_yaw: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+    def take_wheel(self, vehicle: DrivenBuggy) -> None:
         """
-        forward and strafe: -1 to 1, along the view and to its left. view_yaw: where the view looks, 0 along +Z.
+        At its wheel at once, wherever the body is now.
+        """
+    def teleport(self, position: Vector3, yaw: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        """
+        Also gets it off a ladder and out of a car.
+        """
+    def update(self, dt: typing.SupportsFloat | typing.SupportsIndex, forward: typing.SupportsFloat | typing.SupportsIndex = 0.0, strafe: typing.SupportsFloat | typing.SupportsIndex = 0.0, run: bool = False, jump: bool = False, crouch: bool = False, view_yaw: typing.SupportsFloat | typing.SupportsIndex = 0.0, use: bool = False) -> None:
+        """
+        forward and strafe: -1 to 1, along the view and to its left. view_yaw: where the view looks, 0 along +Z. use: into the car within reach, or out of it.
         """
     @property
     def climbing(self) -> bool:
@@ -1653,12 +2134,27 @@ class CharacterController:
     def crouched(self) -> bool:
         ...
     @property
+    def driving(self) -> bool:
+        """
+        At the wheel, where the input goes to the car.
+        """
+    @property
     def grounded(self) -> bool:
         ...
     @property
     def position(self) -> Vector3:
         """
         Between the feet.
+        """
+    @property
+    def vehicle(self) -> DrivenBuggy | None:
+        """
+        The car it is in or gets into, or None.
+        """
+    @property
+    def vehicle_in_reach(self) -> DrivenBuggy | None:
+        """
+        The one that `use` would take it to from here, or None.
         """
     @property
     def velocity(self) -> Vector3:
@@ -3615,6 +4111,44 @@ class Downwash:
     @roughness_boost.setter
     def roughness_boost(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
+class DrivenBuggy:
+    """
+    A Buggy that drives, whatever it drives on: a BuggyDrive or a BuggyPhysics.
+    """
+    def place(self, position: Vector3, heading: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        """
+        Lets the car stand on what is under `position`, with its nose towards +z turned by `heading` radians.
+        """
+    def recover(self) -> None:
+        """
+        Back on its wheels, where it is.
+        """
+    @property
+    def car(self) -> Buggy:
+        ...
+    @property
+    def dynamics(self) -> BuggyDynamics:
+        """
+        Its speed, what its wheels do, and the settings.
+        """
+    @property
+    def heading(self) -> float:
+        """
+        The way its nose points, around y from +z.
+        """
+    @property
+    def input(self) -> BuggyInput:
+        """
+        It stays so until it is changed. With a character at the wheel, what the character does.
+        """
+    @input.setter
+    def input(self, arg0: BuggyInput) -> None:
+        ...
+    @property
+    def overturned(self) -> bool:
+        """
+        Whether it lies on its side or its roof and will not get up by itself.
+        """
 class EXRLoader:
     def __init__(self) -> None:
         ...

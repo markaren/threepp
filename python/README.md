@@ -175,6 +175,7 @@ that has a README of its own. Modules that only hold what several scripts share 
 | Script | What it shows |
 | --- | --- |
 | [`examples/urdf_arm.py`](https://github.com/markaren/threepp/blob/master/python/examples/urdf_arm.py) | Import any URDF as a PhysX articulation and wave its joints. |
+| [`examples/buggy_dunes.py`](https://github.com/markaren/threepp/blob/master/python/examples/buggy_dunes.py) | A `Buggy` in the dunes, and the android who gets in and drives it. `--physx` adds barrels to run into, `--vulkan`, `--shot out.png`. |
 | [`examples/stewart_balancer.py`](https://github.com/markaren/threepp/blob/master/python/examples/stewart_balancer.py) | A 6-leg Stewart platform balancing a ball along a rose curve: LQR + IK + stepper dynamics. |
 | [`examples/usv/`](https://github.com/markaren/threepp/blob/master/python/examples/usv) | Maritime Robotics' Mariner and Otter X sea drones, each built from one spec file by headless Blender, floating on the FFT ocean on their own buoyancy tables and driven by the Mariner's waterjet or the Otter X's azimuth pods (Vulkan); see the [README](https://github.com/markaren/threepp/blob/master/python/examples/usv/README.md). |
 | [`examples/demolition.py`](https://github.com/markaren/threepp/blob/master/python/examples/demolition.py) | Two wrecking balls through two towers of 3,120 bricks, all one `InstancedMesh`. Needs PhysX and Vulkan. |

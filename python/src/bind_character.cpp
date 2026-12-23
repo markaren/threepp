@@ -12,7 +12,8 @@
 //   controller.place(model)
 //   animator.update(dt, controller.motion())
 //
-// CharacterController::steer() and foresee(), for a body that a physics engine moves, are not bound.
+// CharacterController::steer() and foresee(), for a body that a physics engine moves, are not bound, nor is
+// HumanoidAnimator::Motion::ride: the controller's motion() has it for whoever sits in a car.
 #include "bindings.hpp"
 
 #include "threepp/extras/character/CharacterController.hpp"
@@ -21,6 +22,7 @@
 #include "threepp/extras/character/HumanoidModel.hpp"
 #include "threepp/extras/character/HumanoidRig.hpp"
 #include "threepp/extras/industrial/Ladder.hpp"
+#include "threepp/extras/vehicle/DrivenBuggy.hpp"
 
 #include <pybind11/functional.h>
 #include <pybind11/stl.h>
@@ -306,6 +308,7 @@ namespace threepp_py {
                 .def_readwrite("width", &Climbable::width, "Clear, between the stiles.")
                 .def_readwrite("landing", &Climbable::landing, "None: it leads nowhere, up and down again.");
 
+        const auto orNone = [](vehicle::DrivenBuggy* v) { return v ? std::optional(v) : std::nullopt; };
         controller.def(py::init<>())
                 .def(py::init<const Controller::Settings&>(), py::arg("settings"))
                 .def_readwrite("settings", &Controller::settings)
@@ -319,10 +322,17 @@ namespace threepp_py {
                      "ladder. False if there is no climbing it: too few rungs. It is not a wall for that: see add_collider.")
                 .def("add_ladder", py::overload_cast<const Climbable&>(&Controller::addLadder), py::arg("ladder"))
                 .def("remove_ladder", &Controller::removeLadder, py::arg("ladder"))
-                .def("teleport", &Controller::teleport, py::arg("position"), py::arg("yaw") = 0.f)
+                .def("add_vehicle", &Controller::addVehicle, py::arg("vehicle"), py::keep_alive<1, 2>(),
+                     "One to drive: a BuggyDrive or a BuggyPhysics. With `use` within reach of it, while it stands still, the body walks round to "
+                     "the driver's side and gets in. Then `forward` is the throttle, and back the brakes and after them the reverse gear, `strafe` "
+                     "turns the steering wheel and `jump` is the handbrake. `use` again stops the car and gets out, if there is room to stand "
+                     "beside it. `run` hurries it in and out. Outside, the car is in the body's way.")
+                .def("remove_vehicle", &Controller::removeVehicle, py::arg("vehicle"))
+                .def("take_wheel", &Controller::takeWheel, py::arg("vehicle"), py::keep_alive<1, 2>(), "At its wheel at once, wherever the body is now.")
+                .def("teleport", &Controller::teleport, py::arg("position"), py::arg("yaw") = 0.f, "Also gets it off a ladder and out of a car.")
                 .def(
                         "update",
-                        [](Controller& c, float dt, float forward, float strafe, bool run, bool jump, bool crouch, float viewYaw) {
+                        [](Controller& c, float dt, float forward, float strafe, bool run, bool jump, bool crouch, float viewYaw, bool use) {
                             Controller::Input input;
                             input.forward = forward;
                             input.strafe = strafe;
@@ -330,17 +340,23 @@ namespace threepp_py {
                             input.jump = jump;
                             input.crouch = crouch;
                             input.viewYaw = viewYaw;
+                            input.use = use;
                             c.update(dt, input);
                         },
                         py::arg("dt"), py::arg("forward") = 0.f, py::arg("strafe") = 0.f, py::arg("run") = false, py::arg("jump") = false,
-                        py::arg("crouch") = false, py::arg("view_yaw") = 0.f,
-                        "forward and strafe: -1 to 1, along the view and to its left. view_yaw: where the view looks, 0 along +Z.")
+                        py::arg("crouch") = false, py::arg("view_yaw") = 0.f, py::arg("use") = false,
+                        "forward and strafe: -1 to 1, along the view and to its left. view_yaw: where the view looks, 0 along +Z. use: into "
+                        "the car within reach, or out of it.")
                 .def_property_readonly("position", [](const Controller& c) { return c.position(); }, "Between the feet.")
                 .def_property_readonly("velocity", [](const Controller& c) { return c.velocity(); })
                 .def_property_readonly("yaw", &Controller::yaw)
                 .def_property_readonly("grounded", &Controller::grounded)
                 .def_property_readonly("crouched", &Controller::crouched)
                 .def_property_readonly("climbing", &Controller::climbing, "On a ladder; that counts as grounded.")
+                .def_property_readonly("driving", &Controller::driving, "At the wheel, where the input goes to the car.")
+                .def_property_readonly("vehicle", [orNone](const Controller& c) { return orNone(c.vehicle()); }, "The car it is in or gets into, or None.")
+                .def_property_readonly("vehicle_in_reach", [orNone](const Controller& c) { return orNone(c.vehicleInReach()); },
+                                       "The one that `use` would take it to from here, or None.")
                 .def("motion", &Controller::motion, "What HumanoidAnimator.update wants to know.")
                 .def("clearance", &Controller::clearance, py::arg("a"), py::arg("b"), py::arg("margin") = 0.2f,
                      "The closest thing on the way from a to b, as a share of it: for a camera that must not go through walls.")

@@ -18,6 +18,7 @@
 
 #include "threepp/extras/character/HumanoidGesture.hpp"
 #include "threepp/extras/character/HumanoidRig.hpp"
+#include "threepp/math/Quaternion.hpp"
 #include "threepp/math/Vector3.hpp"
 
 #include <functional>
@@ -30,6 +31,7 @@ namespace threepp {
 
     namespace character {
         class LadderRoute;
+        class SeatRoute;
     }
 
     class HumanoidAnimator {
@@ -57,6 +59,24 @@ namespace threepp {
             // body is. The hands and feet are where that says.
             std::shared_ptr<const character::LadderRoute> ladder;
             float climbed = 0.f;
+
+            // At the wheel of a car, or on the way there from the ground beside it, from
+            // CharacterController::motion(). The hands and feet are on what the car has for them.
+            struct Ride {
+                std::shared_ptr<const character::SeatRoute> way;
+                float along = 0.f;// 0 it stands beside the car, and at the end of the way it drives
+                Vector3 beside;   // where it stood or will stand, in the car's frame
+                float besideYaw = 0.f;
+
+                // the car, in the scene
+                Vector3 position;
+                Quaternion rotation;
+                float steeringWheel = 0.f, steer = 0.f;// radians to the left: that, and the front wheels
+                float throttle = 0.f, brake = 0.f;     // 0 to 1
+                bool reverse = false;
+                Vector3 acceleration;// what the driver feels, m/s2 in the car's axes and without gravity
+            };
+            std::optional<Ride> ride;
         };
 
         struct Ground {

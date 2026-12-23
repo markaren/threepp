@@ -43,6 +43,7 @@
 #include "threepp/extras/physx/UsdArticulation.hpp"
 #endif
 #include "threepp/extras/sensors/Imu.hpp"
+#include "threepp/extras/vehicle/BuggyPhysics.hpp"
 #include "threepp/math/Quaternion.hpp"
 #include "threepp/math/Vector3.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
@@ -2137,6 +2138,22 @@ namespace threepp_py {
 #endif
     }
 
+    // Not in init_physx: the editor calls that one too, and has no cars.
+    void init_vehicle_physics(py::module_& m) {
+
+        using vehicle::BuggyPhysics;
+        py::class_<BuggyPhysics, vehicle::DrivenBuggy>(
+                m, "BuggyPhysics",
+                "Drives a Buggy in a PhysxWorld, over everything that has a body there, and into it. It drives as BuggyDrive does, whose springs and "
+                "tyres it has: PhysX says what the wheels stand on and what the body runs into. Every frame: set `input`, world.step(dt), update(). "
+                "The car is to be a child of the scene, or of something at the origin, and is out of the world again when this is gone.")
+                .def(py::init<PhysxWorld&, vehicle::Buggy&, const vehicle::BuggyDynamics::Settings&>(), py::arg("world"), py::arg("car"),
+                     py::arg("settings") = vehicle::BuggyDynamics::Settings{}, py::keep_alive<1, 2>(), py::keep_alive<1, 3>())
+                .def("update", &BuggyPhysics::update, "After world.step(), which has moved the car: turns its wheels and shows what they do.")
+                .def_property_readonly("body", py::cpp_function([](const BuggyPhysics& b) { return RigidBody(&b.actor()); }, py::keep_alive<0, 1>()),
+                                       "What stands in for it in the world.");
+    }
+
 }// namespace threepp_py
 
 #else// THREEPP_PY_HAS_PHYSX not defined — no PhysX in this build
@@ -2148,6 +2165,8 @@ namespace threepp_py {
         m.attr("HAS_PHYSX_GPU") = false;
         m.attr("HAS_USD") = false;// the only USD binding is the PhysX importer
     }
+
+    void init_vehicle_physics(py::module_&) {}
 
 }// namespace threepp_py
 

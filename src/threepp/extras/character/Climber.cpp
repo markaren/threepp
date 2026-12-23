@@ -1,6 +1,7 @@
 #include "threepp/extras/character/CharacterController.hpp"
 
 #include "LadderRoute.hpp"
+#include "WalkTo.hpp"
 
 #include "threepp/extras/industrial/Ladder.hpp"
 #include "threepp/math/Matrix4.hpp"
@@ -63,23 +64,6 @@ struct Climber::Impl {
         const Vector3 d = way.fromScene(position) - way.fromScene(way.place(top ? way.length() : 0.f));
         if (std::abs(d.x) > 0.34f || std::abs(d.y) > 0.3f) return std::nullopt;
         return (top ? d.z < 0.75f && d.z > -0.2f : d.z > -0.55f && d.z < 0.15f) ? std::optional(top) : std::nullopt;
-    }
-
-    // Steering to the start of the climb, instead of steer().
-    static void approachStart(Body& b, const Vector3& position, const Vector3& start, float yaw, const Settings& settings, float dt) {
-
-        const Vector3 to(start.x - position.x, 0.f, start.z - position.z);
-        const float far = to.length();
-        const Vector3 target = to * (std::min(settings.walkSpeed, 7.f * far) / std::max(far, 1e-5f));
-        Vector3 change(target.x - b.velocity.x, 0.f, target.z - b.velocity.z);
-        change = change * approach(16.f, dt);
-        const float most = settings.braking * dt;
-        if (change.length() > most) change = change * (most / change.length());
-        b.velocity.x += change.x;
-        b.velocity.z += change.z;
-        const float left = wrapPi(yaw - b.yaw), fastest = 0.6f * settings.turnSpeed;
-        b.turning += (std::clamp(left * 9.f, -fastest, fastest) - b.turning) * approach(22.f, dt);
-        b.yaw = wrapPi(b.yaw + (std::abs(b.turning * dt) > std::abs(left) ? left : b.turning * dt));
     }
 
     void leave(const Vector3& position) {
@@ -187,7 +171,7 @@ struct Climber::Impl {
             climb(dt, body, position, settings, input);
             return Step::Climb;
         }
-        approachStart(body, position, start(), route->ladder().yaw, settings, dt);
+        walkTo(body, position, start(), route->ladder().yaw, settings, dt);
         return Step::Approach;
     }
 };
@@ -277,7 +261,7 @@ bool Climber::describe(HumanoidAnimator::Motion& motion, const Body& body, const
     Body b = body;
     Vector3 p = motion.position;
     for (int i = 1; i <= 30; ++i) {
-        Impl::approachStart(b, p, d.start(), d.route->ladder().yaw, settings, 1.f / 30.f);
+        walkTo(b, p, d.start(), d.route->ladder().yaw, settings, 1.f / 30.f);
         p = p + Vector3(b.velocity.x, 0.f, b.velocity.z) * (1.f / 30.f);
         if (i % 3 == 0) motion.ahead.push_back({static_cast<float>(i) / 30.f, p, b.yaw});
     }

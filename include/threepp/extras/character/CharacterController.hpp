@@ -1,5 +1,6 @@
 // Moves an upright body through a scene: walking, running, crouching and jumping, up stairs, slopes
-// and ladders, sliding along walls. No physics engine needed; it collides with the meshes it is given.
+// and ladders, sliding along walls, and at the wheel of a car. No physics engine needed; it collides with the
+// meshes it is given.
 //
 //     auto model = HumanoidModel::create();
 //     scene->add(model);
@@ -31,6 +32,10 @@ namespace threepp {
 
     namespace industrial {
         class Ladder;
+    }
+
+    namespace vehicle {
+        class DrivenBuggy;
     }
 
     class CharacterController {
@@ -81,6 +86,7 @@ namespace threepp {
             bool jump = false;// may stay down: one jump per press
             bool crouch = false;
             float viewYaw = 0.f;// where the view looks, 0 along +Z
+            bool use = false;   // gets into a car and out of it; may stay down: once per press
         };
 
         // A ladder to climb, in the scene: addLadder reads this off an industrial::Ladder.
@@ -185,6 +191,17 @@ namespace threepp {
         bool addLadder(const Climbable& ladder);
         void removeLadder(const industrial::Ladder& ladder);
 
+        // One to drive. With `use` within reach of it, while it stands still, the body walks round to the
+        // driver's side and gets in. Then `forward` is the throttle, and back the brakes and after them the
+        // reverse gear, `strafe` turns the steering wheel and `jump` is the handbrake. `use` again stops the car
+        // and gets out, if there is room to stand beside it. `run` hurries it in and out. Outside, the car is in
+        // the body's way. It has to outlast this, or be removed.
+        void addVehicle(vehicle::DrivenBuggy& vehicle);
+        void removeVehicle(const vehicle::DrivenBuggy& vehicle);
+        // At its wheel at once, wherever the body is now.
+        void takeWheel(vehicle::DrivenBuggy& vehicle);
+
+        // Also gets it off a ladder and out of a car.
         void teleport(const Vector3& position, float yaw = 0.f);
 
         void update(float dt, const Input& input);
@@ -196,6 +213,10 @@ namespace threepp {
         [[nodiscard]] bool grounded() const;
         [[nodiscard]] bool crouched() const;
         [[nodiscard]] bool climbing() const;// on a ladder; that counts as grounded
+        [[nodiscard]] bool driving() const; // at the wheel, where the input goes to the car
+        // The car it is in or gets into, or null; and the one that `use` would take it to from here.
+        [[nodiscard]] vehicle::DrivenBuggy* vehicle() const;
+        [[nodiscard]] vehicle::DrivenBuggy* vehicleInReach() const;
 
         // What HumanoidAnimator::update wants to know.
         [[nodiscard]] HumanoidAnimator::Motion motion() const;
@@ -207,7 +228,7 @@ namespace threepp {
         // through walls. 1 when the way is free.
         [[nodiscard]] float clearance(const Vector3& a, const Vector3& b, float margin = 0.2f) const;
 
-        // Puts a node where the body is. Its parent may be moved and turned, not tilted.
+        // Puts a node where the body is. In a car it leans with that; on foot it is upright.
         void place(Object3D& node) const;
 
     private:

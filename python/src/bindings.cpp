@@ -80,7 +80,8 @@ PYBIND11_MODULE(threepp, m) {
     tp::init_vegetation(m); // TreeGenerator, TreeTextures
     tp::init_fauna(m);      // Flock (needs Mesh from init_objects, Camera from init_cameras)
     tp::init_industrial(m); // PalletRack, Ladder (needs Group from init_objects); before physx, which takes ColliderBox
-    tp::init_character(m);  // HumanoidModel, HumanoidAnimator, CharacterController (needs Group from init_objects, Ladder)
+    tp::init_vehicle(m);    // Buggy, BuggyDrive (needs Group from init_objects, ColliderBox)
+    tp::init_character(m);  // HumanoidModel, HumanoidAnimator, CharacterController (needs Group from init_objects, Ladder, DrivenBuggy)
     tp::init_cloth(m);      // Cloth + ClothMesh (needs BufferGeometry from init_geometries)
     tp::init_particles(m);  // ParticleField (needs Mesh, Material, BufferGeometry, Texture)
     tp::init_splats(m);     // SplatLoader + SplatCloud (needs Mesh from init_objects, Camera from init_cameras)
@@ -95,4 +96,5 @@ PYBIND11_MODULE(threepp, m) {
     tp::init_postprocessing(m);// RoomEnvironment, PMREMGenerator, EffectComposer + passes (GL)
     tp::init_sensors(m);// proprioceptive sensors (Imu) — before physx: PhysxWorld.register_sensor(Imu&)
     tp::init_physx(m);  // optional PhysX rigid-body world
+    tp::init_vehicle_physics(m);// BuggyPhysics
 }

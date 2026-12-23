@@ -1,51 +1,20 @@
 #include "threepp/extras/character/CharacterController.hpp"
 
+#include "Boarding.hpp"
 #include "LadderRoute.hpp"
 
-#include "threepp/core/BufferGeometry.hpp"
+#include "../core/TriangleColliders.hpp"
 #include "threepp/core/Object3D.hpp"
 #include "threepp/extras/industrial/Ladder.hpp"
-#include "threepp/objects/InstancedMesh.hpp"
-#include "threepp/objects/Mesh.hpp"
-#include "threepp/objects/SkinnedMesh.hpp"
-#include "threepp/utils/BVH.hpp"
 
 #include <vector>
 
 using namespace threepp;
 using namespace threepp::character;
 
-namespace {
-
-    struct Collider {
-        const Object3D* source = nullptr;
-        BVH triangles;
-        Box3 bounds;
-    };
-
-    void appendTriangles(const BufferGeometry& geometry, const Matrix4& world, std::vector<float>& out) {
-
-        const auto* position = geometry.getAttribute<float>("position");
-        if (!position) return;
-        const auto* index = geometry.getIndex();
-        const auto total = static_cast<int>(index ? index->count() : position->count());
-        const int first = std::max(0, geometry.drawRange.start);
-        const int last = geometry.drawRange.count < 0 || geometry.drawRange.count > total - first ? total : first + geometry.drawRange.count;
-        for (int i = first; i + 2 < last; i += 3) {
-            for (int k = 0; k < 3; ++k) {
-                const auto v = index ? index->getX(i + k) : static_cast<unsigned int>(i + k);
-                Vector3 p(position->getX(v), position->getY(v), position->getZ(v));
-                p.applyMatrix4(world);
-                out.insert(out.end(), {p.x, p.y, p.z});
-            }
-        }
-    }
-
-}// namespace
-
 struct CharacterController::Impl {
 
-    std::vector<std::unique_ptr<Collider>> colliders;
+    TriangleColliders colliders;
 
     Vector3 position;
     Vector3 velocity;
@@ -61,20 +30,87 @@ struct CharacterController::Impl {
     Vector3 slope{0.f, 1.f, 0.f};
 
     Climber climber;
+    Boarding boarding;
 
-    [[nodiscard]] std::optional<BVH::RayHit> raycast(const Ray& ray, float distance) const {
+    // The cars as things in the way, where they are now.
+    struct Block {
+        Vector3 centre, half;
+        Quat turn;
+    };
+    std::vector<Block> blocks;
 
-        std::optional<BVH::RayHit> best;
-        for (const auto& c : colliders) {
-            const auto hit = c->triangles.raycast(ray, best ? best->distance : distance);
-            if (hit && (!best || hit->distance < best->distance)) best = hit;
+    void placeBlocks() {
+
+        blocks.clear();
+        const auto* open = boarding.atDoor(position);
+        for (auto* car : boarding.cars()) {
+            auto& node = car->car();
+            node.updateWorldMatrix(true, false);
+            Vector3 at, scale;
+            Quaternion turned;
+            Matrix4(*node.matrixWorld).decompose(at, turned, scale);
+            const Quat turn = Quat::from(turned).normalized();
+            const auto add = [&](const Vector3& centre, const Vector3& size, const Quat& by = {}) { blocks.push_back({at + turn * centre, size * 0.5f, turn * by}); };
+            if (car != open) {
+                for (const auto& box : vehicle::Buggy::colliders()) add(box.center, box.size, Quat::from(box.rotation));
+                add({0.f, 1.30f, -0.10f}, {1.30f, 1.00f, 1.10f});// nobody jumps in between the tubes
+            }
+            for (int i = 0; i < 4; ++i) {
+                const auto corner = static_cast<vehicle::Buggy::Corner>(i);
+                constexpr float round = 1.8f * vehicle::Buggy::wheelRadius;
+                add(node.hub(corner), {vehicle::Buggy::wheelWidth, round, round}, Quat::aboutY(node.pose().wheels[i].steer));
+            }
         }
-        return best;
+    }
+
+    // Moves a ball out of the cars; see pushOut.
+    template<class F>
+    bool pushOutOfCars(Vector3& centre, float radius, F&& contact) const {
+
+        bool touched = false;
+        for (const auto& b : blocks) {
+            const Vector3 p = b.turn.inverse() * (centre - b.centre);
+            Vector3 q(std::clamp(p.x, -b.half.x, b.half.x), std::clamp(p.y, -b.half.y, b.half.y), std::clamp(p.z, -b.half.z, b.half.z));
+            Vector3 way = p - q;
+            float depth = radius - way.length();
+            if (depth <= 1e-4f) continue;
+            if (way.length() < 1e-5f) {// its middle is inside: out by the nearest side
+                const float x = b.half.x - std::abs(p.x), z = b.half.z - std::abs(p.z);
+                way = x < z ? Vector3(p.x < 0.f ? -1.f : 1.f, 0.f, 0.f) : Vector3(0.f, 0.f, p.z < 0.f ? -1.f : 1.f);
+                depth = radius + std::min(x, z);
+            }
+            const Vector3 normal = b.turn * normalized(way);
+            centre = centre + normal * depth;
+            contact(normal);
+            touched = true;
+        }
+        return touched;
+    }
+
+    // The ground at a place, if a body of this size can stand there.
+    [[nodiscard]] std::optional<Vector3> room(const Vector3& place, const Settings& settings) const {
+
+        const auto ground = below(place + Vector3(0.f, 0.6f, 0.f), 1.2f);
+        if (!ground || ground->normal.y < std::cos(settings.slopeLimit)) return std::nullopt;
+        for (float up = settings.stepHeight + settings.radius; up < settings.height - 0.5f * settings.radius; up += settings.radius) {
+            if (const Vector3 at = ground->point + Vector3(0.f, up, 0.f); colliders.closest(at, 0.85f * settings.radius)) return std::nullopt;
+        }
+        return ground->point;
+    }
+
+    // Aboard a car the body is wherever that is now, also after update().
+    void follow() {
+
+        if (!boarding.aboard()) return;
+        Body body;
+        boarding.locate(body, position);
+        yaw = body.yaw;
+        velocity = body.velocity;
     }
 
     [[nodiscard]] std::optional<HumanoidAnimator::Ground> below(const Vector3& from, float distance) const {
 
-        const auto hit = raycast(Ray(from, {0.f, -1.f, 0.f}), distance);
+        const auto hit = colliders.raycast(Ray(from, {0.f, -1.f, 0.f}), distance);
         if (!hit) return std::nullopt;
         return HumanoidAnimator::Ground{hit->point, hit->normal};
     }
@@ -104,21 +140,15 @@ struct CharacterController::Impl {
 
         bool touched = false;
         for (int n = 0; n < 4; ++n) {
-            float depth = 0.f;
-            Vector3 normal;
-            for (const auto& c : colliders) {
-                if (c->bounds.distanceToPoint(centre) > radius) continue;
-                const auto hit = c->triangles.closestPoint(centre, radius);
-                if (!hit || radius - hit->distance <= depth) continue;
-                depth = radius - hit->distance;
-                normal = normalized(centre - hit->point, {0.f, 1.f, 0.f});
-            }
-            if (depth <= 1e-4f) break;
+            const auto hit = colliders.closest(centre, radius);
+            if (!hit || radius - hit->distance <= 1e-4f) break;
+            const float depth = radius - hit->distance;
+            const Vector3 normal = normalized(centre - hit->point, {0.f, 1.f, 0.f});
             touched = true;
             centre = centre + normal * depth;
             contact(normal);
         }
-        return touched;
+        return pushOutOfCars(centre, radius, contact) || touched;
     }
 };
 
@@ -129,38 +159,9 @@ CharacterController::CharacterController(const Settings& settings)
 
 CharacterController::~CharacterController() = default;
 
-void CharacterController::addCollider(Object3D& object, bool recursive) {
+void CharacterController::addCollider(Object3D& object, bool recursive) { pimpl_->colliders.add(object, recursive); }
 
-    object.updateWorldMatrix(true, recursive);
-    std::vector<float> points;
-    const auto take = [&](Mesh& mesh) {
-        const auto geometry = mesh.geometry();
-        if (!geometry || mesh.as<SkinnedMesh>()) return;
-        if (auto* instanced = mesh.as<InstancedMesh>()) {
-            for (std::size_t i = 0; i < instanced->count(); ++i) {
-                Matrix4 m;
-                instanced->getMatrixAt(i, m);
-                m.premultiply(*mesh.matrixWorld);
-                appendTriangles(*geometry, m, points);
-            }
-        } else {
-            appendTriangles(*geometry, *mesh.matrixWorld, points);
-        }
-    };
-    if (recursive) object.traverseType<Mesh>(take);
-    else if (auto* mesh = object.as<Mesh>()) take(*mesh);
-    if (points.empty()) return;
-    auto collider = std::make_unique<Collider>();
-    collider->source = &object;
-    collider->triangles.build(points);
-    collider->bounds = collider->triangles.boundingBox();
-    pimpl_->colliders.push_back(std::move(collider));
-}
-
-void CharacterController::removeCollider(const Object3D& object) {
-
-    std::erase_if(pimpl_->colliders, [&](const auto& c) { return c->source == &object; });
-}
+void CharacterController::removeCollider(const Object3D& object) { pimpl_->colliders.remove(object); }
 
 bool CharacterController::addLadder(const Climbable& ladder) { return pimpl_->climber.add(ladder, settings); }
 
@@ -172,10 +173,33 @@ bool CharacterController::addLadder(industrial::Ladder& ladder) {
 
 void CharacterController::removeLadder(const industrial::Ladder& ladder) { pimpl_->climber.remove(ladder); }
 
+void CharacterController::addVehicle(vehicle::DrivenBuggy& vehicle) { pimpl_->boarding.add(vehicle); }
+
+void CharacterController::removeVehicle(const vehicle::DrivenBuggy& vehicle) {
+
+    auto& d = *pimpl_;
+    d.follow();
+    const bool aboard = d.boarding.aboard() && d.boarding.car() == &vehicle;
+    d.boarding.remove(vehicle);
+    d.placeBlocks();
+    if (aboard) teleport(d.position + Vector3(0.f, 0.3f, 0.f), d.yaw);
+}
+
+void CharacterController::takeWheel(vehicle::DrivenBuggy& vehicle) {
+
+    auto& d = *pimpl_;
+    d.climber.reset();
+    d.boarding.take(vehicle, settings);
+    d.grounded = true;
+    d.crouched = false;
+    d.follow();
+}
+
 void CharacterController::teleport(const Vector3& position, float yaw) {
 
     auto& d = *pimpl_;
     d.climber.reset();
+    d.boarding.reset();
     d.position = position;
     d.velocity.set(0.f, 0.f, 0.f);
     d.yaw = wrapPi(yaw);
@@ -295,7 +319,19 @@ void CharacterController::update(float dt, const Input& input) {
         d.yaw = body.yaw;
         d.turning = body.turning;
     };
-    const auto way = d.climber.update(body, d.position, settings, input, dt);
+    d.placeBlocks();
+    const auto ride = d.climber.climbing() ? Boarding::Step::Free : d.boarding.update(body, d.position, settings, input, dt, [&](const Vector3& at) { return d.room(at, settings); });
+    if (ride == Boarding::Step::Aboard) {
+        takeOver();
+        d.climb = 0.f;
+        d.grounded = true;
+        d.crouched = false;
+        d.sinceGround = 0.f;
+        d.sincePressed = 1.f;
+        d.jumpHeld = input.jump;
+        return;
+    }
+    const auto way = ride == Boarding::Step::Approach ? Climber::Step::Approach : d.climber.update(body, d.position, settings, input, dt);
     if (way == Climber::Step::Climb) {
         takeOver();
         d.climb = body.climb;
@@ -421,11 +457,20 @@ void CharacterController::update(float dt, const Input& input) {
     d.climb = body.climb;
 }
 
-const Vector3& CharacterController::position() const { return pimpl_->position; }
+const Vector3& CharacterController::position() const {
+    pimpl_->follow();
+    return pimpl_->position;
+}
 
-const Vector3& CharacterController::velocity() const { return pimpl_->velocity; }
+const Vector3& CharacterController::velocity() const {
+    pimpl_->follow();
+    return pimpl_->velocity;
+}
 
-float CharacterController::yaw() const { return pimpl_->yaw; }
+float CharacterController::yaw() const {
+    pimpl_->follow();
+    return pimpl_->yaw;
+}
 
 bool CharacterController::grounded() const { return pimpl_->grounded; }
 
@@ -433,12 +478,23 @@ bool CharacterController::crouched() const { return pimpl_->crouched; }
 
 bool CharacterController::climbing() const { return pimpl_->climber.climbing(); }
 
-HumanoidAnimator::Motion CharacterController::motion() const {
+bool CharacterController::driving() const { return pimpl_->boarding.driving(); }
+
+vehicle::DrivenBuggy* CharacterController::vehicle() const { return pimpl_->boarding.car(); }
+
+vehicle::DrivenBuggy* CharacterController::vehicleInReach() const {
 
     const auto& d = *pimpl_;
-    HumanoidAnimator::Motion out{d.position, d.yaw, d.velocity, d.grounded, d.crouched ? 1.f : 0.f, {}, nullptr, 0.f};
+    return d.grounded && !d.crouched && !d.climber.climbing() ? d.boarding.inReach(d.position) : nullptr;
+}
+
+HumanoidAnimator::Motion CharacterController::motion() const {
+
+    pimpl_->follow();
+    const auto& d = *pimpl_;
+    HumanoidAnimator::Motion out{d.position, d.yaw, d.velocity, d.grounded, d.crouched ? 1.f : 0.f, {}, nullptr, 0.f, std::nullopt};
     const Body body{d.velocity, d.yaw, d.turning, d.climb, d.grounded, d.crouched};
-    if (d.climber.describe(out, body, settings) || !d.grounded) return out;
+    if (d.boarding.describe(out, body, settings) || d.climber.describe(out, body, settings) || !d.grounded) return out;
     out.ahead = foresee(body, settings, d.input, d.position);
     // not through walls: past the first place the body does not fit it stays there
     const Vector3 chest(0.f, settings.stepHeight + settings.radius + 0.05f, 0.f);
@@ -471,15 +527,16 @@ float CharacterController::clearance(const Vector3& a, const Vector3& b, float m
     const Vector3 way = b - a;
     const float length = way.length();
     if (length < 1e-5f) return 1.f;
-    const auto hit = pimpl_->raycast(Ray(a, way * (1.f / length)), length + margin);
+    const auto hit = pimpl_->colliders.raycast(Ray(a, way * (1.f / length)), length + margin);
     return hit ? clamp01((hit->distance - margin) / length) : 1.f;
 }
 
 void CharacterController::place(Object3D& node) const {
 
+    pimpl_->follow();
     const auto& d = *pimpl_;
     Vector3 p = d.position;
-    Quat q = Quat::aboutY(d.yaw);
+    Quat q = d.boarding.aboard() ? d.boarding.facing() : Quat::aboutY(d.yaw);
     if (node.parent) {
         node.parent->updateWorldMatrix(true, false);
         Matrix4 inverse(*node.parent->matrixWorld);

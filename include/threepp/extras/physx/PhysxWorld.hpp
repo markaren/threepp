@@ -444,6 +444,16 @@ namespace threepp {
     inline constexpr ::physx::PxU32 kVehicleChassisFilterBit = 1u << 30;
     inline constexpr ::physx::PxU32 kVehicleWheelFilterBit = 1u << 29;
 
+    // Bit set in the QUERY filter data (word3) of every PhysxVehicle chassis
+    // shape. The wheels' road queries reject the shapes that carry it (see
+    // PhysxVehicleBaseSettings::wheelsHitOtherVehicles). Query filter data is
+    // separate from the simulation filter data kContactReportFilterBit lives
+    // in, so chassis-vs-chassis contacts are untouched; and PhysX compares a
+    // shape's query filter data only for queries whose own filter data is
+    // non-zero, which no threepp query is (the vehicles' included), so a
+    // scene query that does not ask for this bit sees a chassis as before.
+    inline constexpr ::physx::PxU32 kVehicleChassisQueryBit = 1u << 31;
+
     /**
      * The stock filter shader plus opt-in contact reporting.
      *
@@ -1171,6 +1181,11 @@ namespace threepp {
         // Accumulated simulation time (s) — sum of every fixed substep advanced so
         // far. This is the clock stamped onto sensor samples.
         [[nodiscard]] double simTime() const { return simTime_; }
+
+        // Where step() last showed the bodies between the last two substeps: 0 at
+        // the one before, 1 at the latest. For what a caller draws of its own
+        // that goes with a body.
+        [[nodiscard]] float interpolation() const { return shownAt_; }
 
         // How many fixed substeps have been advanced. simTime() divided by the
         // timestep, except that this stays exact if the timestep is ever changed
@@ -1988,6 +2003,7 @@ namespace threepp {
         // Write actor poses (interpolated between prev and current by alpha) into
         // bound Object3D / InstancedMesh transforms.
         void syncRigidBindings(float alpha) {
+            shownAt_ = alpha;
             for (auto& b : objBindings_) {
                 const auto cur = b.actor->getGlobalPose();
                 const auto t = b.hasPrev ? lerpPxTransform(b.prevPose, cur, alpha) : cur;
@@ -2077,6 +2093,7 @@ namespace threepp {
         float accumulator_ = 0.f;
         float dtEma_ = 0.f;// smoothed timestep (see Settings::smoothTimestep); 0 = uninitialised
         double simTime_ = 0.0;// accumulated fixed-substep sim time; stamps sensor samples
+        float shownAt_ = 1.f;
         std::uint64_t substeps_ = 0;// substeps advanced, in step with simTime_
 
         std::vector<ObjBinding> objBindings_;

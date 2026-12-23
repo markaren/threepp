@@ -16,16 +16,6 @@
 
 namespace threepp {
 
-    // Bit set in the QUERY filter data (word3) of every PhysxVehicle chassis
-    // shape. The wheels' road queries reject the shapes that carry it (see
-    // PhysxVehicleBaseSettings::wheelsHitOtherVehicles). Query filter data is
-    // separate from the simulation filter data kContactReportFilterBit lives
-    // in, so chassis-vs-chassis contacts are untouched; and PhysX compares a
-    // shape's query filter data only for queries whose own filter data is
-    // non-zero, which no threepp query is (the vehicles' included), so a
-    // scene query that does not ask for this bit sees a chassis as before.
-    inline constexpr ::physx::PxU32 kVehicleChassisQueryBit = 1u << 31;
-
     // Drive-agnostic tuning shared by PhysxVehicle (direct drive) and
     // PhysxVehicleEngineDrive. The defaults are the direct-drive tuning;
     // PhysxVehicleEngineDrive::Settings overrides several of them in its

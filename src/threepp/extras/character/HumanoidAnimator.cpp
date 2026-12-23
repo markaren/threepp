@@ -2,6 +2,7 @@
 
 #include "HumanoidRigData.hpp"
 #include "LadderRoute.hpp"
+#include "SeatRoute.hpp"
 
 #include <utility>
 
@@ -217,6 +218,25 @@ struct HumanoidAnimator::Impl {
     float curled[2] = {0.f, 0.f};
     std::array<float, 5> curl[2]{};
 
+    // --- where a ladder or a car says how the body is held
+    struct Given {
+        Quat heading;// of what the angles below, and the directions of the hands, are measured from
+        Vector3 hips;
+        Quat pelvis, chest, head;
+        struct {
+            Vector3 ankle;
+            Quat turn;
+            float bend = 0.f;// of the toes
+        } foot[2];
+    };
+    std::optional<Given> given;
+    struct Grip {
+        HumanoidGesture::Hand hand;
+        float come = 0.f, turned = 0.f;
+    } grip[2];
+    Vector3 knee[2];       // which way the knees are to point, from the heading
+    Follower<float> kneesTo;// ... and how much of that counts
+
     // --- on a ladder
     std::shared_ptr<const LadderRoute> way;
     float climbed = 0.f;
@@ -224,13 +244,21 @@ struct HumanoidAnimator::Impl {
     std::array<LadderRoute::Stand, 2> stands;// where the feet stood when it took hold
     bool stoodLow = true;                    // ... at the foot of the ladder, not on its landing
     Follower<float> ascent;                  // rungs per second
-    struct Grip {
-        HumanoidGesture::Hand hand;
-        float come = 0.f, turned = 0.f;
-    } grip[2];
+    Follower<float> splay[2];                // how far the knees point outwards
 
-    // Between walking and climbing the body goes on from the pose it had: what the new one is off by
-    // runs out.
+    // --- in a car
+    std::shared_ptr<const SeatRoute> seat;
+    SeatRoute::Pose sits;
+    std::array<SeatRoute::Stand, 2> beside;// where the feet stood or will stand, in the scene
+    bool besideKnown = false;
+    Follower<float> overBrake;             // see SeatRoute::Controls::over
+    bool onBrake = false;
+    float seated = 0.f;                    // how far along the way
+    Follower<Vector3> sway;                // the trunk follows what it feels
+    float backing = 0.f;                   // seconds it goes backwards
+
+    // Where one of these takes over from walking, or walking from it, the body goes on from the pose it had:
+    // what the new one is off by runs out.
     struct Turned {
         Quat now, step;// how it is, and what the last frame added
     };
@@ -240,7 +268,6 @@ struct HumanoidAnimator::Impl {
     } last, apart;
     bool switched = false;
     float settling = 0.f;// 1 to 0
-    Follower<float> splay[2], splayed;// how far the knees point outwards, and how much of that counts
 
     [[nodiscard]] const Rig::Data& data() const { return rig->data(); }
     [[nodiscard]] float leg() const { return (data().thigh + data().calf) * scale; }
@@ -810,10 +837,16 @@ struct HumanoidAnimator::Impl {
             if (dt > 0.f) climbLadder(std::min(dt, 0.1f), m, elsewhere);
             return;
         }
-        if (way) stepOff(m);
+        if (m.ride) {
+            const bool fresh = !started;
+            if (fresh) begin(m);
+            sit(std::clamp(dt, 0.f, 0.1f), m, fresh || elsewhere);
+            return;
+        }
+        if (given) stepOff(m);
         if (!started || elsewhere) {
             begin(m);
-            forgetLadder();
+            letGo();
         }
         dt = std::clamp(dt, 0.f, 0.1f);
         if (dt <= 0.f) {
@@ -996,13 +1029,48 @@ struct HumanoidAnimator::Impl {
         return {size(), leg(), d.ankleHeight * scale, d.hipHeight * scale, d.ball * scale - 0.027f * size()};
     }
 
-    void forgetLadder() {
+    // Forgets whatever held it.
+    void letGo() {
         way = nullptr;
+        seat = nullptr;
+        given = std::nullopt;
         switched = false;
         settling = 0.f;
-        splayed.reset(0.f);
+        kneesTo.reset(0.f);
         apart = {};
         for (auto& g : grip) g.come = g.turned = 0.f;
+    }
+
+    // What is left of the walk runs out.
+    void leaveWalk(float dt, const Motion& m) {
+
+        for (auto* f : {&speed, &run, &eager, &moving, &crouch, &spin, &sink, &hipTurn, &climb, &drop, &stepping, &tall, &give, &air}) f->step(0.f, 14.f, dt);
+        accel.step({}, 10.f, dt);
+        travel.step({}, 10.f, dt);
+        hips.reset(m.yaw);
+        lastVelocity.set(0.f, 0.f, 0.f);
+        for (float* x : {&carryPitch, &carryPitchRate, &carryRoll, &carryRollRate, &dip, &dipRate, &phaseOffset}) *x *= 1.f - approach(9.f, dt);
+        fall = hurry = 0.f;
+        standing = true;
+        support.reset(m.position.y);
+        path.reset(m.position.y);
+    }
+
+    // The foot is where it is given, and says so when it comes down.
+    void putFoot(int i, const Vector3& base, float yaw, float pitch, bool holds_) {
+
+        auto& f = feet[i];
+        const bool lands = holds_ && !f.planted;
+        f.planted = holds_;
+        f.yaw = f.fromYaw = f.toYaw = yaw;
+        f.base = f.from = f.to = base;
+        f.normal = f.fromNormal = f.toNormal = Vector3(0.f, 1.f, 0.f);
+        f.pitch = f.landPitch = f.leftPitch = pitch;
+        f.progress = 1.f;
+        f.lift = 0.f;
+        raised[i] = std::nullopt;
+        overdue[i] = false;
+        if (lands && footstep) footstep(i == 0, f.base, 0.35f);
     }
 
     // `elsewhere`: it was put there, and does not go on from where it was.
@@ -1010,8 +1078,9 @@ struct HumanoidAnimator::Impl {
 
         time += dt;
         if (way != m.ladder) {
+            seat = nullptr;
             for (auto& w : splay) w.reset(10.f * kDeg);
-            splayed.reset(0.f);
+            kneesTo.reset(0.f);
             stoodLow = m.climbed < 0.5f * m.ladder->length();
             for (int i = 0; i < 2; ++i) {
                 const bool left = i == 0;
@@ -1031,38 +1100,35 @@ struct HumanoidAnimator::Impl {
         holds = way->at(climbed, climber(), stoodLow ? &stands : nullptr, stoodLow ? nullptr : &stands);
         holds.hips = holds.hips + (m.position - way->place(climbed));
 
-        // --- what is left of the walk
-        for (auto* f : {&speed, &run, &eager, &moving, &crouch, &spin, &sink, &hipTurn, &climb, &drop, &stepping, &tall, &give, &air}) f->step(0.f, 14.f, dt);
-        accel.step({}, 10.f, dt);
-        travel.step({}, 10.f, dt);
-        hips.reset(m.yaw);
-        lastVelocity.set(0.f, 0.f, 0.f);
-        for (float* x : {&carryPitch, &carryPitchRate, &carryRoll, &carryRollRate, &dip, &dipRate, &phaseOffset, &yawRate}) *x *= 1.f - approach(9.f, dt);
-        fall = hurry = 0.f;
-        standing = true;
+        leaveWalk(dt, m);
+        yawRate *= 1.f - approach(9.f, dt);
         goes = false;
         still = std::max(0.f, still) + dt;
-        support.reset(m.position.y);
-        path.reset(m.position.y);
-
         for (int i = 0; i < 2; ++i) {
-            auto& f = feet[i];
             const auto& h = holds.foot[i];
-            const bool lands = h.holds && !f.planted;
-            f.planted = h.holds;
-            f.yaw = f.fromYaw = f.toYaw = h.yaw;
-            f.base = f.from = f.to = h.contact - Vector3(std::sin(h.yaw), 0.f, std::cos(h.yaw)) * climber().contact;
-            f.normal = f.fromNormal = f.toNormal = Vector3(0.f, 1.f, 0.f);
-            f.pitch = f.landPitch = f.leftPitch = h.pitch;
-            f.progress = 1.f;
-            f.lift = 0.f;
-            raised[i] = std::nullopt;
-            overdue[i] = false;
-            if (lands && footstep) footstep(i == 0, f.base, 0.35f);
+            putFoot(i, h.contact - Vector3(std::sin(h.yaw), 0.f, std::cos(h.yaw)) * climber().contact, h.yaw, h.pitch, h.holds);
         }
         for (auto& g : playing) g.release(std::min(g.gesture.out, 0.25f));// it needs its hands
         lookStep(dt);
         gesticulate(dt);
+
+        // --- as the ladder has it
+        const Vector3 &a = holds.pelvis, &b = holds.chest;
+        const float breath = std::sin(1.55f * time);
+        Given g;
+        g.heading = Quat::aboutY(m.yaw);
+        g.hips = holds.hips;
+        g.pelvis = Quat::aboutY(a.y) * Quat::aboutZ(a.z) * Quat::aboutX(a.x);
+        g.chest = Quat::aboutY(b.y + 0.2f * lookYaw.value) * Quat::aboutZ(b.z) * Quat::aboutX(b.x + 0.12f * lookPitch.value + 0.5f * breath * kDeg);
+        g.head = Quat::aboutY(lookYaw.value + 0.3f * b.y) * Quat::aboutZ(0.3f * b.z) * Quat::aboutX(lookPitch.value + 0.2f * b.x);
+        for (int i = 0; i < 2; ++i) {
+            const auto& f = holds.foot[i];
+            auto& to = g.foot[i];
+            to.turn = Quat::aboutY(f.yaw) * Quat::aboutX(-f.pitch);
+            to.ankle = f.contact + to.turn * Vector3(0.f, data().ankleHeight * scale, -climber().contact);
+            to.bend = f.flat ? std::clamp(-f.pitch, 0.f, 62.f * kDeg) : 0.f;
+        }
+        given = g;
         solve(dt);
     }
 
@@ -1071,11 +1137,15 @@ struct HumanoidAnimator::Impl {
 
         const FootState was[2] = {feet[0], feet[1]};
         const auto yaw = lookYaw, pitch = lookPitch;
+        const Quat turned = Quat::aboutY(m.yaw).inverse() * given->heading;
+        for (auto& k : knee) k = turned * k;
+        // out of a car only where its feet are on the ground
+        const bool stood = way || (given && besideKnown && feet[0].planted && feet[1].planted && seated < 0.18f);
         begin(m);
         lookYaw = yaw;
         lookPitch = pitch;
         lag.reset(0.f);
-        if (m.grounded) {
+        if (m.grounded && stood) {
             for (int i = 0; i < 2; ++i) {
                 feet[i] = was[i];
                 feet[i].pitch = 0.f;
@@ -1083,7 +1153,144 @@ struct HumanoidAnimator::Impl {
             support.reset(0.5f * (feet[0].base.y + feet[1].base.y));
         }
         way = nullptr;
+        seat = nullptr;
+        given = std::nullopt;
         switched = true;
+    }
+
+    // ------------------------------------------------------------------ in a car
+
+    [[nodiscard]] SeatRoute::Body driver() const {
+        const auto& d = data();
+        return {size(), leg(), d.ankleHeight * scale, d.hipHeight * scale, d.ball * scale, d.heel * scale, std::abs(d.bones[Rig::ThighL].position.x) * scale};
+    }
+
+    void sit(float dt, const Motion& m, bool elsewhere) {
+
+        time += dt;
+        const auto& r = *m.ride;
+        const Quat car = Quat::from(r.rotation).normalized(), back = car.inverse();
+        if (!seat) {
+            way = nullptr;
+            besideKnown = r.along < 0.5f * r.way->length() && m.grounded && !elsewhere;
+            for (int i = 0; i < 2 && besideKnown; ++i) {
+                const auto& f = feet[i];
+                if (f.planted) beside[i] = {f.base, f.normal, f.yaw};
+                else beside[i] = standAt(i, m.position, m.yaw);
+            }
+            kneesTo.reset(elsewhere ? 1.f : 0.f);
+            overBrake.reset(0.f);
+            sway.reset({});
+            switched = true;
+        }
+        if (elsewhere) {
+            switched = false;
+            settling = 0.f;
+            apart = {};
+        }
+        seat = r.way;
+        seated = r.along;
+        if (dt > 0.f) yawRate += (std::clamp(wrapPi(m.yaw - motion.yaw) / dt, -4.f, 4.f) - yawRate) * approach(9.f, dt);
+        motion = m;
+
+        // --- the ground beside the car: looked for again on the way out
+        if (seated >= seat->length()) {
+            besideKnown = false;
+        } else if (!besideKnown) {
+            besideKnown = true;
+            const Vector3 ahead = car * Vector3(std::sin(r.besideYaw), 0.f, std::cos(r.besideYaw));
+            for (int i = 0; i < 2; ++i) beside[i] = standAt(i, r.position + car * r.beside, std::atan2(ahead.x, ahead.z));
+        }
+        std::array<SeatRoute::Stand, 2> feetAt;
+        for (int i = 0; i < 2; ++i) {
+            const Vector3 ahead = back * Vector3(std::sin(beside[i].yaw), 0.f, std::cos(beside[i].yaw));
+            feetAt[i] = {back * (beside[i].base - r.position), back * beside[i].normal, std::atan2(ahead.x, ahead.z)};
+        }
+
+        // --- the right foot is over the brake from the moment it is needed there until it is off the throttle
+        if (r.brake > 0.02f) onBrake = true;
+        else if (r.throttle > 0.02f) onBrake = false;
+        overBrake.step(onBrake ? 1.f : 0.f, 30.f, dt);
+        sits = seat->at(seated, driver(), {r.beside, r.besideYaw, back * Vector3(0.f, 1.f, 0.f)}, feetAt, {r.steeringWheel, r.throttle, r.brake, overBrake.value});
+
+        leaveWalk(dt, m);
+        goes = true;
+        still = 0.f;
+        const float there = smooth(1.9f, seat->length(), seated);
+        backing = r.reverse ? backing + dt : 0.f;
+        for (int i = 0; i < 2; ++i) {
+            const auto& f = sits.foot[i];
+            const bool out = seated < 0.05f;
+            const Vector3 sole = r.position + car * (f.ankle - f.turn * Vector3(0.f, driver().ankle, 0.f)), ahead = car * (f.turn * Vector3(0.f, 0.f, 1.f));
+            putFoot(i, out ? beside[i].base : sole, out ? beside[i].yaw : std::atan2(ahead.x, ahead.z), std::asin(std::clamp(ahead.y, -1.f, 1.f)), f.holds);
+            if (out) feet[i].normal = feet[i].fromNormal = feet[i].toNormal = beside[i].normal;
+        }
+        if (there < 1.f) {
+            for (auto& g : playing) g.release(std::min(g.gesture.out, 0.25f));
+        }
+        lookStep(dt);
+        gesticulate(dt);
+
+        // --- The trunk gives a little to what it feels, and the head keeps itself level and looks into the bend.
+        const Vector3 felt(std::clamp(r.acceleration.x, -11.f, 11.f), 0.f, std::clamp(r.acceleration.z, -11.f, 11.f));
+        sway.step(felt, 8.f, dt);
+        const float roll = 0.32f * sway.value.x * there * kDeg, pitch = (sway.value.z < 0.f ? -0.42f : -0.10f) * sway.value.z * there * kDeg;
+        const Vector3 up = back * Vector3(0.f, 1.f, 0.f);
+        const float level = 0.45f * there * clamp01(2.f * up.y);
+        const float breath = std::sin(1.55f * time);
+        const Quat lean = Quat::aboutZ(roll + 0.5f * extra.chest.z * -kDeg) * Quat::aboutX(pitch + (0.5f * extra.chest.x - 0.4f * breath) * kDeg);
+        Given g;
+        g.heading = car;
+        g.hips = r.position + car * sits.hips + (m.position - (r.position + car * seat->place(seated, {r.beside, r.besideYaw, up})));
+        g.pelvis = sits.pelvis;
+        g.chest = lean * Quat::aboutY(0.16f * lookYaw.value + 0.5f * extra.chest.y * kDeg) * sits.chest;
+        g.head = Quat::aboutZ(std::clamp(-level * up.x, -0.30f, 0.30f)) * Quat::aboutX(std::clamp(level * up.z, -0.30f, 0.30f)) * sits.head *
+                 Quat::aboutY(lookYaw.value + extra.head.y * kDeg) * Quat::aboutZ(-extra.head.z * kDeg) * Quat::aboutX(lookPitch.value + extra.head.x * kDeg);
+        for (int i = 0; i < 2; ++i) {
+            const auto& f = sits.foot[i];
+            g.foot[i] = {r.position + car * f.ankle, car * f.turn, f.bend};
+            knee[i] = normalized(f.knee);
+        }
+        given = g;
+        solve(dt);
+    }
+
+    [[nodiscard]] SeatRoute::Stand standAt(int i, const Vector3& place, float yaw) const {
+
+        const Ground g = groundAt(neutral(i == 0, place, yaw), place.y);
+        return {g.point, g.normal, yaw + toeOut(i == 0)};
+    }
+
+    // The hands on the post and the steering wheel, for hands().
+    void takeWheel() {
+
+        const float s = size();
+        const auto& r = *motion.ride;
+        const Quat car = Quat::from(r.rotation).normalized();
+        for (int i = 0; i < 2; ++i) {
+            const auto& h = sits.hand[i];
+            auto& g = grip[i];
+            g.come = h.come;
+            g.turned = h.turned;
+            if (h.come <= 0.f) continue;
+            const float side = i == 0 ? 1.f : -1.f;
+            const auto mirrored = [&](const Vector3& v) { return Vector3(v.x * side, v.y, v.z); };
+            const float thick = h.radius / s;
+            const Vector3 wrist = h.fingers * (-0.083f * s) - h.palm * ((0.020f + thick + 0.014f * (1.f - h.close)) * s);
+            g.hand.to = HumanoidGesture::Hand::To::World;
+            g.hand.at = r.position + car * (h.bar + wrist);
+            g.hand.fingers = mirrored(h.fingers);
+            g.hand.palm = mirrored(h.palm);
+            g.hand.elbow = mirrored(h.elbow);
+            // the shoulder goes after a hand that is far off
+            const Vector3 shoulder = sits.hips + sits.chest * Vector3(side * 0.181f * s, 0.475f * s, 0.f);
+            const float far = smooth(0.46f, 0.56f, shoulder.distanceTo(h.bar + wrist) / s);
+            g.hand.raise = 3.f + 7.f * far;
+            g.hand.reach = 5.f + 18.f * far;
+            const float over = thick - 0.0125f, full = std::clamp(0.78f - 19.f * over, 0.3f, 1.f), c = mix(0.22f, 1.f, h.close);
+            // the thumb goes over it, the further round the thicker it is
+            g.hand.curl = {mix(-0.30f, 0.70f + 32.f * over, h.close), (full - 0.05f) * c, full * c, (full - 0.04f) * c, (full - 0.20f) * c};
+        }
     }
 
     // The hands on what the way up the ladder has for them, for hands().
@@ -1205,6 +1412,14 @@ struct HumanoidAnimator::Impl {
             if (std::abs(yaw) > 125.f * kDeg) yaw = pitch = 0.f;
             yaw = std::clamp(yaw, -78.f * kDeg, 78.f * kDeg);
             pitch = std::clamp(pitch, -45.f * kDeg, 45.f * kDeg);
+            if (seat) {
+                yaw *= smooth(1.9f, seat->length(), seated);
+                pitch *= smooth(1.9f, seat->length(), seated);
+            }
+        } else if (seat) {
+            // into the bend, and over the shoulder on the way back
+            const float bend = std::clamp(0.75f * motion.ride->steer + 0.38f * yawRate, -0.75f, 0.75f);
+            yaw = smooth(1.9f, seat->length(), seated) * (backing > 0.3f ? -76.f * kDeg : bend);
         } else if (way) {
             // up to the hands, or down past the foot that goes first
             const float up = std::clamp(ascent.value, -1.f, 1.f);
@@ -1217,7 +1432,7 @@ struct HumanoidAnimator::Impl {
             yaw += idle * 11.f * kDeg * std::sin(0.43f * time) * std::sin(0.171f * time + 1.f);
             pitch += idle * 3.f * kDeg * std::sin(0.31f * time + 2.f);
         }
-        lookYaw.step(yaw, 8.f, dt);
+        lookYaw.step(yaw, seat ? 6.f : 8.f, dt);
         lookPitch.step(pitch, 8.f, dt);
     }
 
@@ -1252,7 +1467,7 @@ struct HumanoidAnimator::Impl {
         }
     }
 
-    // Puts the arms where the gestures and the ladder want the hands.
+    // Puts the arms where the gestures want the hands, or a ladder or a car.
     void hands(Pose& pose, const std::function<Vector3(const Vector3&)>& toRoot, const Quat& body) {
 
         curled[0] = curled[1] = 0.f;
@@ -1351,14 +1566,18 @@ struct HumanoidAnimator::Impl {
             for (int f = 0; f < 5; ++f) curl[i][f] = curled[i] > 0.f ? mix(curl[i][f], hand->curl[f], handed) : hand->curl[f];
             curled[i] = curled[i] + (1.f - curled[i]) * handed;
         };
-        for (const auto& g : playing) {
-            const Vector3 weight(g.weight(), g.weight(kElbowLag), g.weight(kHandLag));
-            if (g.pose.left) put(0, &*g.pose.left, weight);
-            if (g.pose.right) put(1, &*g.pose.right, weight);
-        }
+        const auto gestures = [&] {
+            for (const auto& g : playing) {
+                const Vector3 weight(g.weight(), g.weight(kElbowLag), g.weight(kHandLag));
+                if (g.pose.left) put(0, &*g.pose.left, weight);
+                if (g.pose.right) put(1, &*g.pose.right, weight);
+            }
+        };
+        if (!seat) gestures();
         for (int i = 0; i < 2; ++i) {
             if (grip[i].come > 0.f) put(i, &grip[i].hand, {grip[i].come, grip[i].come, grip[i].turned}, true);
         }
+        if (seat) gestures();// it takes a hand off the steering wheel for them
     }
 
     // ------------------------------------------------------------------ the body around the feet
@@ -1435,12 +1654,11 @@ struct HumanoidAnimator::Impl {
         const float headPitch = lookPitch.value + (0.12f * chestPitch) + (r + extra.head.x) * kDeg;
         Quat H = Quat::aboutY(lookYaw.value + 0.06f * chestYaw + extra.head.y * kDeg) * Quat::aboutZ(0.30f * chestRoll - extra.head.z * kDeg) *
                  Quat::aboutX(headPitch);
-        const Quat heading = Quat::aboutY(motion.yaw);
-        if (way) {
-            const Vector3 &a = holds.pelvis, &b = holds.chest;
-            P = Quat::aboutY(a.y) * Quat::aboutZ(a.z) * Quat::aboutX(a.x);
-            C = Quat::aboutY(b.y + 0.2f * lookYaw.value) * Quat::aboutZ(b.z) * Quat::aboutX(b.x + 0.12f * lookPitch.value + 0.5f * breath * kDeg);
-            H = Quat::aboutY(lookYaw.value + 0.3f * b.y) * Quat::aboutZ(0.3f * b.z) * Quat::aboutX(lookPitch.value + 0.2f * b.x);
+        const Quat heading = given ? given->heading : Quat::aboutY(motion.yaw);
+        if (given) {
+            P = given->pelvis;
+            C = given->chest;
+            H = given->head;
         }
         if (switched) {
             apart = last;
@@ -1482,7 +1700,7 @@ struct HumanoidAnimator::Impl {
         hipSide = off.x;
         hips = hips + toWorld(off + extra.hips * s);
         hips.y += hipLine + height * s;
-        if (way) hips = holds.hips;
+        if (given) hips = given->hips;
 
         const Vector3 hipMid = (d.bones[Rig::ThighL].position + d.bones[Rig::ThighR].position) * 0.5f;
 
@@ -1523,18 +1741,16 @@ struct HumanoidAnimator::Impl {
         const auto limited = [](float x, float from, float most) {
             return x <= from ? x : from + (most - from) * (1.f - std::exp(-(x - from) / (most - from)));
         };
-        for (int i = 0; i < 2 && way; ++i) {
-            const auto& f = holds.foot[i];
-            const Quat turn = Quat::aboutY(f.yaw);
+        for (int i = 0; i < 2 && given; ++i) {
             Target t;
-            t.foot = turn * Quat::aboutX(-f.pitch);
-            t.ankle = f.contact + t.foot * Vector3(0.f, d.ankleHeight * scale, -climber().contact);
-            t.bend = f.flat ? std::clamp(-f.pitch, 0.f, 62.f * kDeg) : 0.f;
+            t.foot = given->foot[i].turn;
+            t.ankle = given->foot[i].ankle;
+            t.bend = given->foot[i].bend;
             feet[i].toes += (t.bend - feet[i].toes) * approach(40.f, dt);
             t.toe = t.foot * Quat::aboutX(-feet[i].toes);
             target[i] = t;
         }
-        for (int i = 0; i < 2 && !way; ++i) {
+        for (int i = 0; i < 2 && !given; ++i) {
             auto& f = feet[i];
             Target t = place(i, f.pitch);
             // A trailing leg that is too short lifts its heel ...
@@ -1606,8 +1822,8 @@ struct HumanoidAnimator::Impl {
                 lower = std::max(lower, std::min(e.y - most, 0.085f * leg() + 1.1f * below) * weight);
             }
         }
-        if (dt > 0.f && !way) drop.step(std::clamp(lower, 0.f, 0.45f * leg()), lower > drop.value ? 30.f : 12.f, dt);
-        if (!way) hips.y -= std::max(drop.value, 0.f);
+        if (dt > 0.f && !given) drop.step(std::clamp(lower, 0.f, 0.45f * leg()), lower > drop.value ? 30.f : 12.f, dt);
+        if (!given) hips.y -= std::max(drop.value, 0.f);
         for (int i = 0; i < 2 && !way; ++i) {// what is out of reach after all is drawn in rather than snapping the knee straight
             const Vector3 hip = hipAt(i, hips);
             const Vector3 e = target[i].ankle - hip;
@@ -1622,7 +1838,7 @@ struct HumanoidAnimator::Impl {
         }
 
         // --- off the ground the legs follow the body
-        if (inAir > 0.001f && !way) {
+        if (inAir > 0.001f && !given) {
             const float up = std::clamp(-fall / 3.2f, -1.f, 1.f);// 1 rising, -1 falling
             const float rise = smooth(-0.2f, 0.9f, up), sink = smooth(0.1f, 0.9f, -up);
             const float go = std::min(v / 3.f, 1.f);
@@ -1648,7 +1864,7 @@ struct HumanoidAnimator::Impl {
             }
         }
 
-        // --- on from the last pose, where walking and climbing change over
+        // --- on from the last pose, where one way of moving takes over from another
         const auto moveOn = [&](Follower<Vector3>& off, Follower<Vector3>& from, Vector3& p, const Vector3& moves) {
             if (switched) off = {off.value + off.velocity * dt - p, off.velocity - moves};
             else if (off.value.length() > 1e-5f) off.step({}, 13.f, dt);
@@ -1664,9 +1880,11 @@ struct HumanoidAnimator::Impl {
             target[i].toe = turnOn(apart.toe[i], last.toe[i], target[i].toe);
         }
         switched = false;
-        splayed.step(way ? 1.f : 0.f, 12.f, dt);
+        kneesTo.step(given ? 1.f : 0.f, 12.f, dt);
         if (way) {
             takeHold(hips);
+        } else if (seat) {
+            takeWheel();
         } else {
             for (auto& g : grip) {// lets go
                 g.come = std::max(0.f, g.come - dt / 0.22f);
@@ -1705,11 +1923,12 @@ struct HumanoidAnimator::Impl {
             const float twist = std::atan2(cross(ahead, Vector3(toes.x, 0.f, toes.z)).y, ahead.x * toes.x + ahead.z * toes.z);
             Vector3 pole = Quat::about(up, 0.5f * std::clamp(twist, -70.f * kDeg, 70.f * kDeg)) * pelvisFwd;
             pole = pole + (q[Rig::Pelvis] * Vector3(i == 0 ? 1.f : -1.f, 0.f, 0.f)) * (0.05f + 0.16f * cr);
-            if (way || splayed.value > 1e-3f) {
-                if (way) splay[i].step(kneeOut(i, hipAt(i, hips), target[i].ankle), 18.f, dt);
+            if (way) {
+                splay[i].step(kneeOut(i, hipAt(i, hips), target[i].ankle), 18.f, dt);
                 const float w = (i == 0 ? 1.f : -1.f) * splay[i].value;
-                pole = mix(normalized(pole), body * Vector3(std::sin(w), 0.f, std::cos(w)), clamp01(splayed.value));
+                knee[i].set(std::sin(w), 0.f, std::cos(w));
             }
+            if (given || kneesTo.value > 1e-3f) pole = mix(normalized(pole), body * knee[i], clamp01(kneesTo.value));
 
             Vector3 a = ankle - hip;
             const float l1 = d.thigh, l2 = d.calf;
@@ -1718,8 +1937,7 @@ struct HumanoidAnimator::Impl {
             const Vector3 bendDir = orthogonal(pole, a);
             const float c1 = std::clamp((l1 * l1 + dist * dist - l2 * l2) / (2.f * l1 * dist), -1.f, 1.f);
             const Vector3 thighDir = a * c1 + bendDir * std::sqrt(std::max(0.f, 1.f - c1 * c1));
-            const Vector3 knee = hip + thighDir * l1;
-            const Vector3 calfDir = normalized(hip + a * dist - knee, thighDir);
+            const Vector3 calfDir = normalized(a * dist - thighDir * l1, thighDir);
             // the rest frames fold towards +Z: the knee's forward side
             q[Rig::ThighL + o] = Quat::aim(thighDir, bendDir) * d.bones[Rig::ThighL + o].aimed.inverse();
             q[Rig::CalfL + o] = Quat::aim(calfDir, bendDir) * d.bones[Rig::CalfL + o].aimed.inverse();
@@ -1884,7 +2102,7 @@ void HumanoidAnimator::reset(const Motion& motion) {
     pimpl_->begin(motion);
     pimpl_->playing.clear();
     pimpl_->extra = {};
-    pimpl_->forgetLadder();
+    pimpl_->letGo();
     pimpl_->update(0.f, motion);
 }
 

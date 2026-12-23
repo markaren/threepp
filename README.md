@@ -85,6 +85,8 @@ controls, material fixes, the newer post-processing passes).
   PDF without a GPU, shown live in a window or a panel, or standing in the scene
 * A playable [character](doc/character.md): a built-in android whose steps are planned on the actual ground, stairs
   and slopes included, who climbs ladders hand over hand, and a controller that needs no physics engine
+* A [buggy](doc/buggy.md) to drop into a scene: a 4x4 with working suspension, every part of it computed, that the
+  character gets into and drives, with PhysX or without
 * A native [user interface](doc/ui.md): panels, controls, plots and labels styled with CSS, over the
   picture or on an object in the scene. The [Dear ImGui](https://github.com/ocornut/imgui) helpers are deprecated
 * Builds on Windows, Linux, macOS, MinGW and with Emscripten

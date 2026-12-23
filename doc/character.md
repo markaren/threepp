@@ -92,6 +92,18 @@ It returns `false` where there are too few rungs to climb. A ladder is copied wh
 
 `Ladder` comes in steel, aluminium and timber, upright or leaning; `colliders()` are its boxes for a physics engine.
 
+## Cars
+
+```cpp
+#include "threepp/extras/vehicle/BuggyDrive.hpp"
+
+vehicle::BuggyDrive drive(*car);             // a vehicle::Buggy in the scene
+controller.addVehicle(drive);
+```
+
+With `Input::use` beside the car he gets in, and the same input drives it; `use` again and he gets out. See
+[Buggy](buggy.md#the-driver).
+
 ## Gestures
 
 ```cpp

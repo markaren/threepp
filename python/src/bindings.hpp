@@ -196,6 +196,7 @@ namespace threepp_py {
     void init_terrain(py::module_& m);   // TerrainGenerator + TerrainParams
     void init_vegetation(py::module_& m); // TreeGenerator, TreeTextures
     void init_fauna(py::module_& m);      // Flock (extras/fauna ambient birds)
+    void init_vehicle(py::module_& m);    // Buggy, BuggyDrive, BuggyDust
     void init_character(py::module_& m);  // HumanoidModel, HumanoidAnimator, HumanoidGesture, CharacterController
     void init_industrial(py::module_& m); // PalletRack, pallets and their goods
     void init_cloth(py::module_& m);      // Cloth + ClothMesh (extras/cloth; needs BufferGeometry, Vector3)
@@ -216,6 +217,7 @@ namespace threepp_py {
     // after init_render (GLRenderer) and init_math (Box3).
     void init_postprocessing(py::module_& m);
     void init_physx(py::module_& m); // no-op unless built with the omniverse-physx-sdk
+    void init_vehicle_physics(py::module_& m);// BuggyPhysics, after init_vehicle and init_physx; no-op without PhysX
     void init_sensor_base(py::module_& m);// Sensor + NoiseModel + RangeNoiseModel; always available
     void init_sensors(py::module_& m);// proprioceptive sensors (Imu); no-op without PhysX
 
