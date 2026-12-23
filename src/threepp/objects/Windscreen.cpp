@@ -30,8 +30,20 @@ namespace {
     // K = We^1/2 Re^1/4 above which a drop splashes on a smooth dry surface
     // (Mundo, Sommerfeld and Tropea 1995).
     constexpr float kSplashK   = 57.f;
-    // The water a drop leaves behind as it runs: a droplet of this share of
-    // its volume every kShedEvery contact radii it travels.
+    // Where the water of a drop that splashes goes: what stays where it hit,
+    // what of the rest lands again close by and, from a large drop, what each
+    // of the lumps thrown out from under it holds. The air carries off what is
+    // left over, as spray.
+    constexpr float kResidue   = 0.35f;
+    constexpr float kRelands   = 0.35f;
+    constexpr float kLargeDrop = 2.6f;// mm
+    constexpr int   kLumps     = 5;
+    constexpr float kLumpShare = 0.084f;
+    static_assert(kResidue + kRelands * (1.f - kResidue) + kLumps * kLumpShare <= 1.f);
+    // The water a drop leaves behind as it runs: this share of its volume
+    // every kShedEvery contact radii it travels. It sticks and lets go
+    // unevenly, so both vary from droplet to droplet, from .35 to 3.55 times
+    // the distance and .6 to 3.3 times the share.
     constexpr float kShedShare = 0.04f;
     constexpr float kShedEvery = 4.f;
     // Drops smaller than this (volume-equivalent diameter) are gone.
@@ -85,6 +97,7 @@ struct Windscreen::Body {
     float radius = 0;// contact radius, m: refreshed by move() and merge()
     float vx = 0, vy = 0;
     float travel = 0;// since it last shed a droplet
+    float uneven = 1;// share of the usual distance until it sheds the next
     float age = 0;
     bool  alive = true;
 };
@@ -476,9 +489,22 @@ void Windscreen::land(float dt, const Vector3& vLocal, const Vector3& windLocal,
         // downstream of the drop's slide along the glass. Most of the crown
         // breaks into spray the air over the glass carries off; a share of it
         // lands again close by, in a few droplets.
-        const float residue = 0.35f * volume;
+        const float residue = kResidue * volume;
         addBody(x, y, residue);
-        const float landed = 0.35f * (volume - residue);
+        if (dMm > kLargeDrop) {
+            // Lumps of it, thrown out all round. They are drops at once
+            // (kLeastLump), but for those of the very largest drops, which lie
+            // on the glass for a moment as a torn white star.
+            const float push = 0.5f + 0.02f * vn;
+            const float a0   = nextUniform(rng_) * 2.f * kPi;
+            for (int f = 0; f < kLumps; ++f) {
+                const float ang = a0 + 2.f * kPi * (static_cast<float>(f) + 0.5f * nextUniform(rng_)) / kLumps;
+                const float out = push * (0.4f + nextUniform(rng_));
+                addParcel(x + 0.8f * d * std::cos(ang), y + 0.8f * d * std::sin(ang), out * std::cos(ang) + 0.02f * rx,
+                          out * std::sin(ang) + 0.02f * ry, kLumpShare * volume, 0.8f);
+            }
+        }
+        const float landed = kRelands * (volume - residue);
         const int   frags  = std::clamp(static_cast<int>(K / 90.f), 1, 4);
         float       w[4], wsum = 0.f;
         for (int f = 0; f < frags; ++f) {
@@ -585,9 +611,12 @@ void Windscreen::move(float dt, const Vector3& vLocal, const Vector3& gLocal, co
                 b.x += b.vx * dt;
                 b.y += b.vy * dt;
                 b.travel += stepLen;
-                if (b.travel > kShedEvery * a) {
+                if (b.travel > kShedEvery * b.uneven * a) {
                     b.travel = 0.f;
-                    const float left = kShedShare * b.volume;
+                    // where on the glass it stands decides, so any number of threads gives the same water
+                    const float h = std::sin(b.x * 12989.8f + b.y * 78233.f) * 43758.547f, r = h - std::floor(h);
+                    const float left = kShedShare * (0.3f + 1.4f * b.uneven * 0.6f) * b.volume;
+                    b.uneven = 0.35f + 3.2f * r * r;
                     b.volume -= left;
                     out.push_back({b.x - b.vx / speed * 1.3f * a, b.y - b.vy / speed * 1.3f * a, left});
                 }

@@ -464,3 +464,27 @@ TEST_CASE("Windscreen: a wiper ploughs the film out of its arc") {
     REQUIRE(still > 0.1e-3f);
     CHECK(wiped < 0.5f * still);
 }
+
+TEST_CASE("Windscreen: rain makes no film, the heaviest drips do for a moment") {
+
+    auto ws       = rakedScreen();
+    ws->rain.rate = 12.f;
+    int  films    = 0;
+    auto drive    = [&](int steps) {
+        films = 0;
+        for (int i = 0; i < steps; ++i) {
+            ws->step(1.f / 60.f, {0, 0, -15});
+            films += ws->film().empty() ? 0 : 1;
+        }
+    };
+    drive(300);
+    CHECK(films == 0);
+    CHECK(ws->filmDepth(0.f, 0.f) == 0.f);
+    ws->rain.drip     = 20.f;// from trees
+    ws->rain.dripSize = 6.5f;
+    drive(120);
+    CHECK(films > 0);
+    ws->rain.drip = 0.f;
+    drive(120);
+    CHECK(ws->film().empty());
+}
