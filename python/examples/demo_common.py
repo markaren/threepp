@@ -1,6 +1,6 @@
 """What the examples share that needs nothing but numpy and threepp.
 
-`warp_common.py` is the films' shared module and it imports Warp, so anything
+`warp/warp_common.py` is the films' shared module and it imports Warp, so anything
 put there is a Warp dependency for whoever uses it. The hello-world demos, the
 pure-renderer showcases and the renderer-only kits (`fireworks.py`,
 `drone_rig.py`) must keep running on `pip install threepp` alone, so the

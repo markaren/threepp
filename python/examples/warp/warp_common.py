@@ -7,7 +7,7 @@ predict / volume / normal kernels, the particles-to-marching-cubes surfacing,
 the standard studio lighting, and the window / headless-shot / benchmark run
 loops -- live here so the examples can be read for the physics alone. The
 Warp-free pieces (command line, the ffmpeg pipe, a material helper) live in
-`demo_common.py` and are re-exported from here.
+`demo_common.py`, one folder up, and are re-exported from here.
 
 Nothing here reads the command line on its own; the examples decide their
 flags and pass values in.
@@ -18,14 +18,17 @@ import os
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 # Appended, not inserted: a caller run from a subdirectory still gets its own
 # modules first, but `demo_common` below resolves either way.
-if os.path.dirname(os.path.abspath(__file__)) not in sys.path:
-    sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+if os.path.dirname(os.path.dirname(os.path.abspath(__file__))) not in sys.path:
+    sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import numpy as np
 import warp as wp
+
+if not hasattr(wp, "kernel"):   # without Warp installed, `import warp` can find this folder instead
+    raise ImportError("the Warp examples need NVIDIA Warp: pip install warp-lang")
 
 import threepp as tp
 
@@ -34,7 +37,7 @@ import threepp as tp
 # drone_rig.py) share them too. noqa: F401 - re-export.
 from demo_common import (Encoder, cli_arg, encode_png_sequence,  # noqa: F401
                          encode_rgbe, find_ffmpeg, parse_size,
-                         resize_handler, standard_material,
+                         read_radiance_hdr, resize_handler, standard_material,
                          write_radiance_hdr)
 
 # --- where a demo draws ---------------------------------------------------------

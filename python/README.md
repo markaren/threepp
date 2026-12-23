@@ -182,24 +182,24 @@ that has a README of its own. Modules that only hold what several scripts share 
 | [`examples/uav/`](https://github.com/markaren/threepp/blob/master/python/examples/uav) | Six aircraft with their flight models and autopilots: the Skywalker X8, the Matrice 350 RTK, a racing quad, the Babyshark 260 VTOL, the Bixler 3 and the Aerosonde. |
 
 **Warp films** — NVIDIA Warp simulation rendered live by threepp. Each is
-self-contained; what they share lives in [`examples/warp_common.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_common.py).
+self-contained; what they share lives in [`examples/warp/warp_common.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_common.py).
 
 | Script | What it shows |
 | --- | --- |
-| [`examples/warp_cloth.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_cloth.py) | GPU cloth, the smallest complete Warp + threepp loop. |
-| [`examples/warp_round_trip.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_round_trip.py) | Warp both ways round: a cloth and sparks written into buffers the Vulkan renderer shares, and the finished frame read back in place by a Warp kernel that turns it into an event camera. |
-| [`examples/warp_cloth_catch.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_cloth_catch.py) | Four arms catch a cannonball in a cloth, throw it up, and four drones net it. |
-| [`examples/warp_fluid.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_fluid.py) | A PBF liquid surfaced by marching cubes. |
-| [`examples/warp_water_balloon.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_water_balloon.py) | A water balloon and a needle — the shell tears and the water leaves. |
-| [`examples/warp_hydraulic_press.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_hydraulic_press.py) | A chrome sphere crushed by a hydraulic press in a Cornell box. |
-| [`examples/warp_explosion.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_explosion.py) | Blast Yard: a brick test range demolished by a charge (PhysX + Warp + Vulkan). |
-| [`examples/warp_jelly_wreck.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_jelly_wreck.py) | A wall of jelly blocks smashed by a chrome wrecking ball, with an event-camera and lidar mosaic ([`sensor_panels.py`](https://github.com/markaren/threepp/blob/master/python/examples/sensor_panels.py)). |
-| [`examples/warp_nebula.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_nebula.py) | A particle nebula: 18M additive points on GL, or (`--vulkan`) the same disk as a VOLUME through the Vulkan particle sprites. |
-| [`examples/warp_prop_vortex.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_prop_vortex.py) | A twin-screw stern cavitating underwater. |
-| [`examples/warp_sailboat.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_sailboat.py) | A sailboat whose sails are Warp cloth, sailing the FFT ocean in the mist. |
-| [`examples/warp_mudsnow.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_mudsnow.py) | Deformable ground: the same boots and rolling ball, in mud and in snow. |
-| [`examples/warp_mudsnow_mpm.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_mudsnow_mpm.py) | The same ground as MLS-MPM granular material. |
-| [`examples/warp_mudsnow_drive.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp_mudsnow_drive.py) | A Range Rover driven over Bekker-Wong ground (mud, snow, packed clay), plus `--gravel` and `--sand` lanes where MLS-MPM grains carry the car, and a dune it can get stuck on. |
+| [`examples/warp/warp_cloth.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_cloth.py) | GPU cloth, the smallest complete Warp + threepp loop. |
+| [`examples/warp/warp_round_trip.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_round_trip.py) | Warp both ways round: a cloth and sparks written into buffers the Vulkan renderer shares, and the finished frame read back in place by a Warp kernel that turns it into an event camera. |
+| [`examples/warp/warp_cloth_catch.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_cloth_catch.py) | Four arms catch a cannonball in a cloth, throw it up, and four drones net it. |
+| [`examples/warp/warp_fluid.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_fluid.py) | A PBF liquid surfaced by marching cubes. |
+| [`examples/warp/warp_water_balloon.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_water_balloon.py) | A water balloon and a needle — the shell tears and the water leaves. |
+| [`examples/warp/warp_hydraulic_press.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_hydraulic_press.py) | A chrome sphere crushed by a hydraulic press in a Cornell box. |
+| [`examples/warp/warp_explosion.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_explosion.py) | Blast Yard: a brick test range demolished by a charge (PhysX + Warp + Vulkan). |
+| [`examples/warp/warp_jelly_wreck.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_jelly_wreck.py) | A wall of jelly blocks smashed by a chrome wrecking ball, with an event-camera and lidar mosaic ([`sensor_panels.py`](https://github.com/markaren/threepp/blob/master/python/examples/sensor_panels.py)). |
+| [`examples/warp/warp_nebula.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_nebula.py) | A particle nebula: 18M additive points on GL, or (`--vulkan`) the same disk as a VOLUME through the Vulkan particle sprites. |
+| [`examples/warp/warp_prop_vortex.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_prop_vortex.py) | A twin-screw stern cavitating underwater. |
+| [`examples/warp/warp_sailboat.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_sailboat.py) | A sailboat whose sails are Warp cloth, sailing the FFT ocean in the mist. |
+| [`examples/warp/warp_mudsnow.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_mudsnow.py) | Deformable ground: the same boots and rolling ball, in mud and in snow. |
+| [`examples/warp/warp_mudsnow_mpm.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_mudsnow_mpm.py) | The same ground as MLS-MPM granular material. |
+| [`examples/warp/warp_mudsnow_drive.py`](https://github.com/markaren/threepp/blob/master/python/examples/warp/warp_mudsnow_drive.py) | A Range Rover driven over Bekker-Wong ground (mud, snow, packed clay), plus `--gravel` and `--sand` lanes where MLS-MPM grains carry the car, and a dune it can get stuck on. |
 
 **Granular soil and rovers**: wheels carried by MLS-MPM grains
 (`threepp.granular_mpm`), checked against single-wheel terramechanics data.

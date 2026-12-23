@@ -32,16 +32,16 @@ import os
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 import numpy as np
 import warp as wp
 
 import threepp as tp
 from threepp.utils import fetch_file
-from demo_common import read_radiance_hdr
 from warp_common import (Encoder, SoupInterop, accum_normals, cli_arg, load_font,
-                         orbit_loop, parse_size, scatter_soup, standard_material)
+                         orbit_loop, parse_size, read_radiance_hdr, scatter_soup,
+                         standard_material)
 
 VIDEO = cli_arg("--video", 0.0, float)
 W, H = parse_size(cli_arg("--size", "1920x1080", str))

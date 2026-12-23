@@ -56,7 +56,7 @@ import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(os.path.dirname(_HERE)))   # python/ (threepp)
-sys.path.insert(0, os.path.dirname(_HERE))                    # examples/ (warp_common)
+sys.path.insert(0, os.path.join(os.path.dirname(_HERE), "warp"))   # examples/warp/ (warp_common)
 
 import numpy as np
 import warp as wp

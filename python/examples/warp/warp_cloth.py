@@ -17,8 +17,8 @@ import math
 import os
 import sys
 
-# Make the built `threepp` module (in the parent python/ dir) importable.
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Make the built `threepp` module (in the python/ dir) importable.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 import numpy as np
 import warp as wp
