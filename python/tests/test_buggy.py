@@ -222,7 +222,7 @@ def test_in_a_physx_world_it_pushes_things_about():
     drive.place(tp.Vector3(0, 0, 0))
     assert drive.body.mass == pytest.approx(tp.Buggy.MASS)
     drive.input.throttle = 1.0
-    for _ in range(180):
+    for _ in range(270):
         world.step(DT)
         drive.update()
     assert car.position.z > 21

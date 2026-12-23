@@ -17,9 +17,17 @@ namespace {
     constexpr float kHub = 46.f;                    // kg that move with a wheel
     constexpr float kSprung = Buggy::mass - 4.f * kHub;
     constexpr float kSpinning = 2.1f;               // kg m2 of a wheel and what turns with it
-    constexpr float kTyre = 215000.f, kTyreDamping = 650.f;// N/m, N s/m
+    constexpr float kTyre = 215000.f, kTyreDamping = 1100.f;// N/m, N s/m
     constexpr float kRelax = 0.24f;                 // m that a tyre rolls until it leans
     constexpr float kStiff = 10.f;                  // its force to a slip, as a share of the load
+    constexpr float kTurnIn = 5.f, kTurnOut = 12.f; // a second, of the way from straight ahead to all the way over
+    constexpr float kHands = 30.f;                  // how closely the wheel follows the hands
+    // What holds the tail: how firmly it turns the car as the wheel says, how firmly it brings a slide back, and how
+    // far out the tail may be, with the handbrake on a good deal further.
+    constexpr float kSteady = 8.f, kBack = 40.f;    // 1/s, 1/s2
+    constexpr float kFree = 0.10f, kFreer = 0.25f;  // radians
+    constexpr float kSwing = 1.2f;                  // radians per second that the handbrake lets it turn faster
+    constexpr float kArm = 0.8f;                    // m, half its width
     constexpr float kRaySpacing = 0.125f, kRowAside = 0.085f, kAbove = 0.30f;
 
     // The car's axes in the world.
@@ -97,7 +105,7 @@ void BuggyDynamics::place(const Vector3& position, float heading) {
     }
     corners_ = {};
     carried_.set(0.f, 0.f, 0.f);
-    throttle_ = brake_ = steer_ = steering_ = speed_ = revs_ = aloft_ = 0.f;
+    throttle_ = brake_ = turned_ = steer_ = steering_ = behind_ = going_ = speed_ = revs_ = aloft_ = 0.f;
     reverse_ = false;
     felt_.set(0.f, 0.f, 0.f);
 }
@@ -235,15 +243,22 @@ void BuggyDynamics::drive(float dt, const BuggyInput& input) {
     const bool against = ask * v < 0.f && fast > 0.7f;
     if (!against && std::abs(ask) > 0.02f) reverse_ = ask < 0.f;
     const float gas = against ? 0.f : std::abs(ask), stop = against ? std::abs(ask) : 0.f;
-    throttle_ = towards(throttle_, gas, (gas > throttle_ ? 3.6f : 9.f) * dt);
+    // round a bend the tyres are needed for the bend
+    const float bend = settings.help * std::abs(turned_) * std::clamp((fast - 6.f) / 6.f, 0.f, 1.f);
+    throttle_ = towards(throttle_, gas * (1.f - std::min(1.f, 1.5f * bend)), (gas > throttle_ ? 2.4f : 9.f) * dt);
     brake_ = towards(brake_, stop, (stop > brake_ ? 6.f : 10.f) * dt);
 
-    // --- the hands, and into a slide
-    float aim = std::clamp(input.steer, -1.f, 1.f) * mostSteer(v);
-    if (v > 4.f) {// how far the tail is out
-        const float slide = std::atan2(going.dot(a.x) - 0.5f * Buggy::wheelbase * body.spin.dot(a.y), v);
-        aim += settings.help * (input.handbrake ? 0.4f : 1.f) * std::clamp(slide, -0.8f, 0.8f) * std::min(1.f, (v - 4.f) / 5.f);
+    // --- the hands: a key is all or nothing, and they are not. Back to straight ahead they are quicker.
+    const float turn = std::clamp(input.steer, -1.f, 1.f);
+    turned_ = towards(turned_, turn, (turn * turned_ >= 0.f && std::abs(turn) > std::abs(turned_) ? kTurnIn : kTurnOut) * dt);
+    // The wheel goes where the key says and nowhere else. Turned into a slide it goes as far as the car slides.
+    const float side = going.dot(a.x), pace = std::hypot(v, side);
+    float most = mostSteer(pace);
+    if (v > 2.f) {
+        const float slide = std::atan2(side - 0.5f * Buggy::wheelbase * body.spin.dot(a.y), v);
+        most += std::max(0.f, turned_ > 0.f ? slide : -slide) * std::min(1.f, 0.5f * (v - 2.f));
     }
+    float aim = turned_ * most;
     // a wheel that is all the way up or down does not turn as far in its arch
     float lock = Buggy::maxSteer;
     for (int i = 0; i < 2; ++i) {
@@ -252,15 +267,19 @@ void BuggyDynamics::drive(float dt, const BuggyInput& input) {
     }
     lock = between(lock);
     aim = std::clamp(aim, -lock, lock);
-    const float w = 13.f;// they move a wheel, not a switch
-    const float k = 1.f + 2.f * w * dt + w * w * dt * dt;
-    steering_ = (steering_ + w * w * dt * (aim - steer_)) / k;
+    const float k = 1.f + 2.f * kHands * dt + kHands * kHands * dt * dt;// they move a wheel, not a switch
+    steering_ = (steering_ + kHands * kHands * dt * (aim - steer_)) / k;
     steer_ += steering_ * dt;
 
     // the inner wheel turns further
-    const float bend = std::tan(steer_);
-    wheels_[Buggy::FrontLeft].steer = std::atan(bend / (1.f - kInner * bend));
-    wheels_[Buggy::FrontRight].steer = std::atan(bend / (1.f + kInner * bend));
+    const float angle = std::tan(steer_);
+    wheels_[Buggy::FrontLeft].steer = std::atan(angle / (1.f - kInner * angle));
+    wheels_[Buggy::FrontRight].steer = std::atan(angle / (1.f + kInner * angle));
+
+    // --- what it goes slower than the foot asks for: uphill, or up against a rock
+    const float gained = reverse_ ? going_ - v : v - going_;
+    going_ = v;
+    behind_ = throttle_ > 0.02f ? std::clamp(behind_ + throttle_ * settings.pull * dt - gained, 0.f, 1.6f) : 0.f;
 
     // --- the engine turns at what the belt lets it
     float turning = 0.f;
@@ -320,13 +339,14 @@ void BuggyDynamics::advance(float dt, bool handbrake) {
     for (int i = 0; i < 4; ++i) {
         const float q = wheels_[i].lift, v = corners_[i].rate, m = kSprung * share(i);
         const float k = m * omega * omega * (i < 2 ? 0.96f : 1.06f), critical = 2.f * m * omega * settings.damping;
-        // They stiffen on their way in. The dampers are soft about the middle and give way to a quick knock, and
-        // hold on where the way ends: a stone does not reach the seat, and a jump does not throw it up again.
-        const float ends = std::clamp((std::abs(q) / (q > 0.f ? Buggy::bump : Buggy::droop) - 0.25f) / 0.55f, 0.f, 1.f);
-        const float valve = v / (1.f + std::abs(v) / math::lerp(0.55f, 2.4f, ends));
-        float f = m * settings.gravity + k * q + 2.2f * k * q * std::abs(q) + critical * (v > 0.f ? 0.44f + 0.5f * ends : 0.68f + 0.5f * ends) * valve;
+        // They stiffen on their way in. What a bump puts into them the dampers keep: in the middle they let a stone pass,
+        // towards the end of the way they stop a landing, and from there they let the body up slowly.
+        const float ends = std::clamp((std::abs(q) / (q > 0.f ? Buggy::bump : Buggy::droop) - 0.25f) / 0.55f, 0.f, 1.f), deep = q > 0.f ? ends : 0.f;
+        const float firmness = v > 0.f ? 0.60f + 1.05f * ends : 1.15f + 1.10f * deep;
+        const float valve = v / (1.f + std::abs(v) / (v > 0.f ? math::lerp(1.f, 6.f, ends) : math::lerp(1.4f, 5.f, deep)));
+        float f = m * settings.gravity + k * q + 2.2f * k * q * std::abs(q) + critical * firmness * valve;
         const float in = q - 0.72f * Buggy::bump, out = -q - 0.80f * Buggy::droop;
-        if (in > 0.f) f += 1.1e7f * in * in + 9e4f * in * std::max(v, 0.f);
+        if (in > 0.f) f += 5e6f * in * in + 1.6e5f * in * v;
         f = std::max(f, 0.f);
         if (out > 0.f) f -= 5e6f * out * out;
         spring[i] = f;
@@ -343,8 +363,10 @@ void BuggyDynamics::advance(float dt, bool handbrake) {
     mean = 0.5f * (front + rear);
     const float rolling = std::abs(mean) * kRadius, forward = (body.velocity - carried_).dot(a.z);
     const float limit = reverse_ ? 9.f : settings.topSpeed;
-    float torque = std::min(4300.f, settings.power * 1000.f / std::max(std::abs(mean), 1.f));
-    torque *= throttle_ * std::clamp((limit - rolling) / (0.06f * limit), 0.f, 1.f);
+    // The foot gives what it takes to gather speed at `pull`, and more where that is not enough.
+    const float asked = Buggy::mass * (throttle_ * settings.pull + 5.f * behind_) * kRadius;
+    float torque = std::min({4300.f, asked, throttle_ * settings.power * 1000.f / std::max(std::abs(mean), 1.f)});
+    torque *= std::clamp((limit - rolling) / (0.06f * limit), 0.f, 1.f);
     // spinning far faster than it goes helps nobody
     torque /= 1.f + 1.6f * std::max(0.f, (rolling - std::abs(forward)) / std::max(std::abs(forward), 4.f) - 0.22f);
     if (reverse_) torque = -torque;
@@ -356,6 +378,7 @@ void BuggyDynamics::advance(float dt, bool handbrake) {
     Vector3 lifted, moment;// what the springs do, and all turning about the middle
     Vector3 carrying;
     std::array<float, 4> under{};
+    float held = 0.f;// N, what the tyres can hold
     int onGround = 0;
 
     for (int i = 0; i < 4; ++i) {
@@ -394,7 +417,9 @@ void BuggyDynamics::advance(float dt, bool handbrake) {
             const float across = std::clamp(on->normal.dot(axle) / std::max(on->normal.dot(a.y), 0.25f), -1.5f, 1.5f);
             const Vector3 normal = unit(ahead * n.x + a.y * n.y + axle * (across * std::max(n.y, 0.f)));
             const float closing = -(velocity - on->velocity).dot(normal);
-            const float f = std::max(0.f, 0.5f * (kTyre * deep + (deep > 0.07f ? 4e5f * (deep - 0.07f) : 0.f) + kTyreDamping * closing));
+            // pressed flat on its rim it gives little of it back
+            const float flat = std::clamp((deep - 0.03f) / 0.04f, 0.f, 1.f);
+            const float f = std::max(0.f, 0.5f * (kTyre * deep + (deep > 0.07f ? 4e5f * (deep - 0.07f) : 0.f) + kTyreDamping * (1.f + 5.f * flat) * closing));
             press = press + normal * f;
             load += f;
             at = at + (hub + ahead * where.x + a.y * where.y + axle * (r ? kRowAside : -kRowAside)) * f;
@@ -436,6 +461,7 @@ void BuggyDynamics::advance(float dt, bool handbrake) {
             const float mu = settings.grip * grip * (0.80f + 0.20f * std::exp(-over / 3.5f)) * (1.06f - 0.06f * std::min(load / 2700.f, 3.f));
             const float stiff = kStiff * load / kRelax;
             const float bent = std::hypot(c.bristle.x, c.bristle.y), most = mu * load;
+            held += most;
             float u = stiff * bent / std::max(most, 1.f);
             Vector2 f;
             if (bent > 1e-7f) {
@@ -500,6 +526,18 @@ void BuggyDynamics::advance(float dt, bool handbrake) {
     }
 
     if (onGround > 0) carried_ = carrying * (1.f / static_cast<float>(onGround));
+
+    // --- It keeps its tail behind it, by driving and braking the wheels of one side more than those of the other, and
+    // so no harder than they hold. With the handbrake the tail may come out, but not round.
+    if (const Vector3 way = body.velocity - carried_; forward > 2.f) {
+        const float side = way.dot(a.x), pace = std::hypot(forward, side), yaw = body.spin.dot(a.y);
+        const float slide = std::atan2(side - 0.5f * Buggy::wheelbase * yaw, forward), free = handbrake ? kFree + kFreer * std::abs(turned_) : kFree;
+        const float round = 0.9f * settings.grip * settings.gravity / pace;
+        const float wanted = std::clamp(forward * std::tan(steer_) / Buggy::wheelbase, -round, round) + (handbrake ? kSwing * turned_ : 0.f);
+        const float turn = kSteady * (wanted - yaw) + kBack * (slide - std::clamp(slide, -free, free));
+        const float most = kArm * held;
+        moment = moment + a.y * std::clamp(settings.help * std::min(1.f, 0.3f * (forward - 2.f)) * turn * inertia().y, -most, most);
+    }
 
     // --- the body
     const float along = 1.f / Buggy::mass;

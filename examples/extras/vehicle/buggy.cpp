@@ -540,9 +540,10 @@ int main(int argc, char** argv) {
     panel.slider("Dampers", settings.damping, 0.2f, 2.f);
     panel.slider("Anti-roll", settings.antiRoll, 0.f, 2.5f);
     panel.slider("Grip", settings.grip, 0.4f, 1.6f);
-    panel.slider("Power (kW)", settings.power, 40.f, 260.f);
+    panel.slider("Pull (m/s2)", settings.pull, 2.f, 10.f);
+    panel.slider("Power (kW)", settings.power, 30.f, 200.f);
     panel.slider("Drive to the rear", settings.rearDrive, 0.f, 1.f);
-    panel.slider("Driver's skill", settings.help, 0.f, 1.f);
+    panel.slider("Help", settings.help, 0.f, 1.f);
     panel.body().add<ui::RendererSettings>(*renderer);
 
     // ── every frame ─────────────────────────────────────────────────────────

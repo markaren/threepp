@@ -1376,7 +1376,7 @@ class BuggyDynamics:
         def velocity(self, arg0: Vector3) -> None:
             ...
     class Settings:
-        def __init__(self, power: typing.SupportsFloat | typing.SupportsIndex = 125.0, top_speed: typing.SupportsFloat | typing.SupportsIndex = 36.0, grip: typing.SupportsFloat | typing.SupportsIndex = 1.149999976158142, ride: typing.SupportsFloat | typing.SupportsIndex = 1.2000000476837158, damping: typing.SupportsFloat | typing.SupportsIndex = 1.0, anti_roll: typing.SupportsFloat | typing.SupportsIndex = 1.0, rear_drive: typing.SupportsFloat | typing.SupportsIndex = 0.6000000238418579, help: typing.SupportsFloat | typing.SupportsIndex = 0.6000000238418579, gravity: typing.SupportsFloat | typing.SupportsIndex = 9.8100004196167) -> None:
+        def __init__(self, power: typing.SupportsFloat | typing.SupportsIndex = 65.0, pull: typing.SupportsFloat | typing.SupportsIndex = 4.0, top_speed: typing.SupportsFloat | typing.SupportsIndex = 28.0, grip: typing.SupportsFloat | typing.SupportsIndex = 1.149999976158142, ride: typing.SupportsFloat | typing.SupportsIndex = 1.2000000476837158, damping: typing.SupportsFloat | typing.SupportsIndex = 1.0, anti_roll: typing.SupportsFloat | typing.SupportsIndex = 1.0, rear_drive: typing.SupportsFloat | typing.SupportsIndex = 0.6000000238418579, help: typing.SupportsFloat | typing.SupportsIndex = 0.6000000238418579, gravity: typing.SupportsFloat | typing.SupportsIndex = 9.8100004196167) -> None:
             ...
         @property
         def anti_roll(self) -> float:
@@ -1411,7 +1411,7 @@ class BuggyDynamics:
         @property
         def help(self) -> float:
             """
-            How good the driver is, 0 to 1: catches a slide by themselves and lands a jump on four wheels.
+            How much the car helps, 0 to 1: holds its tail, eases off the gas in a bend and lands a jump on four wheels.
             """
         @help.setter
         def help(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
@@ -1423,6 +1423,14 @@ class BuggyDynamics:
             """
         @power.setter
         def power(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def pull(self) -> float:
+            """
+            m/s2 that full throttle speeds it up by, as long as the power lasts.
+            """
+        @pull.setter
+        def pull(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
             ...
         @property
         def rear_drive(self) -> float:
