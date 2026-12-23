@@ -29,6 +29,7 @@
 #ifndef THREEPP_VULKAN_CPU_PHASE_PROF_HPP
 #define THREEPP_VULKAN_CPU_PHASE_PROF_HPP
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include "EnvKnob.hpp"
@@ -51,8 +52,8 @@ namespace threepp::vulkan::cpuprof {
         unsigned blocks = 0;  // windows printed so far
         std::map<std::string, double> acc;
         // Per frame too: each key's worst frame in the window (the max column),
-        // and THREEPP_CPU_PHASE_SPIKE=<ms>: a frame whose scene.0_total passes
-        // it prints its own phases (the window mean hides a 30 ms frame).
+        // and THREEPP_CPU_PHASE_SPIKE=<ms>: a frame in which any one phase
+        // passes it prints its own phases (the window mean hides a 30 ms frame).
         std::map<std::string, double> frameAcc, maxAcc;
         double   spikeMs = 0.0;
         uint64_t frameNo = 0;
@@ -80,8 +81,7 @@ namespace threepp::vulkan::cpuprof {
                 if (v > m) m = v;
             }
             if (spikeMs > 0.0) {
-                const auto it = frameAcc.find("scene.0_total");
-                if (it != frameAcc.end() && it->second > spikeMs) {
+                if (std::any_of(frameAcc.begin(), frameAcc.end(), [&](const auto& p) { return p.second > spikeMs; })) {
                     log::Line line(kLogCpuProf, log::Level::Info);
                     char buf[160];
                     std::snprintf(buf, sizeof(buf), "spike frame %llu:", static_cast<unsigned long long>(frameNo));

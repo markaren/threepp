@@ -405,7 +405,12 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
                 // record is its own (admitGrassState, step 3).
                 if (be.isOverlay || be.isParticle || be.isParticleField || be.isVertexInterop ||
                     be.isDisplacementMapped || (isDeformer(be) && !be.isGrass))
-                    return decline("a new overlay, particle, deformer, interop or displacementMap mesh");
+                    return decline(be.isOverlay         ? "a new overlay mesh"
+                                   : be.isParticle      ? "a new point cloud"
+                                   : be.isParticleField ? "a new ParticleField"
+                                   : be.isVertexInterop ? "a new interop mesh"
+                                   : isDeformer(be)     ? "a new deformer"
+                                                        : "a new displacementMap mesh");
                 const auto geomSp = m.geometry();
                 if (!geomSp) return decline("a new mesh without geometry");
                 if (be.isGrass) {
@@ -875,7 +880,12 @@ bool VulkanRenderer::Impl::trySlotDelta(SceneDelta& d) {
                 Mesh& m = *bs.mesh;
                 if (be.isOverlay || be.isParticle || be.isParticleField || be.isVertexInterop ||
                     be.isDisplacementMapped || (isDeformer(be) && !be.isGrass))
-                    return decline("a new overlay, particle, deformer, interop or displacementMap mesh");
+                    return decline(be.isOverlay         ? "a new overlay mesh"
+                                   : be.isParticle      ? "a new point cloud"
+                                   : be.isParticleField ? "a new ParticleField"
+                                   : be.isVertexInterop ? "a new interop mesh"
+                                   : isDeformer(be)     ? "a new deformer"
+                                                        : "a new displacementMap mesh");
                 const auto geomSp = m.geometry();
                 if (!geomSp) return decline("a new mesh without geometry");
                 if (be.isGrass) {

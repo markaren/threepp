@@ -3057,6 +3057,14 @@ void VulkanRenderer::Impl::compareFingerprints(SceneBuildFrame& sb) {
                     // a different instance count than the last build (spec
                     // violation → corrupt TLAS → traversal hang). Rebuild.
                     a.overlay != b.overlay || a.tex != b.tex || a.classBits != b.classBits) {
+                    THREEPP_LOGF(vulkan::kLogScene, Debug, "full rebuild: %s '%s'",
+                                 a.mesh != b.mesh || a.meshId != b.meshId   ? "another mesh"
+                                 : a.geom != b.geom || a.geomId != b.geomId ? "another geometry on"
+                                 : a.mat != b.mat || a.matId != b.matId     ? "another material on"
+                                 : a.tex != b.tex                           ? "another texture on"
+                                 : a.overlay != b.overlay                   ? "overlay toggled on"
+                                                                            : "another class of",
+                                 lastVisibleEntries_[i].mesh ? lastVisibleEntries_[i].mesh->name.c_str() : "");
                     structuralSame = false;
                     break;
                 }
@@ -3497,6 +3505,8 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                     // edited: the rebuild makes it again (its prune).
                     if (entries[i].isSkinned || entries[i].isMorphed) {
                         topologyChanged = true;
+                        THREEPP_LOGF(vulkan::kLogScene, Debug, "full rebuild: the vertices of '%s' changed in number or kind",
+                                     entries[i].mesh ? entries[i].mesh->name.c_str() : "");
                         break;
                     }
                     if (entries[i].isDisplaced) continue;
@@ -3535,6 +3545,8 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                         curVtx != rec.vertexCount || curIdx != rec.indexCount ||
                         !refreshFitsPacking(rec, *entries[i].mesh->geometry()) || narrowNormalEdited) {
                         topologyChanged = true;
+                        THREEPP_LOGF(vulkan::kLogScene, Debug, "full rebuild: the vertices of '%s' changed in number or kind",
+                                     entries[i].mesh ? entries[i].mesh->name.c_str() : "");
                         break;
                     }
 

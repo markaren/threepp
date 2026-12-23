@@ -287,7 +287,7 @@ starting with `0` forces the feature off for every ocean, anything else forces i
 |---|---|---|---|---|---|
 | `THREEPP_CPU_PHASE_PROFILE` | flag | off | Turns on the CPU phase profiler, which logs each named phase's mean and worst milliseconds per window of frames to `vulkan.cpuprof`. | once | diagnostic |
 | `THREEPP_CPU_PHASE_WINDOW` | integer | 300 | Frames per printed profiler block. | once | diagnostic |
-| `THREEPP_CPU_PHASE_SPIKE` | integer | 0 (off) | A frame whose scene total passes this many milliseconds prints its own phases. | once | diagnostic |
+| `THREEPP_CPU_PHASE_SPIKE` | integer | 0 (off) | A frame in which any one phase passes this many milliseconds prints its own phases. | once | diagnostic |
 | `THREEPP_VK_MEMDUMP` | flag | off | Dumps GPU memory statistics to `vulkan.memory` after init, after each structural scene build and at frame 8, and keeps the live-buffer registry for them. | per renderer and per scene build; once for frame 8 and the registry | diagnostic |
 | `THREEPP_VK_DRAW_STATS` | integer | 0 (off) | Every N primary frames logs what the frame prep walked to `vulkan.draw_stats`; when above 0 also logs which geometry edits drain the device. | once | diagnostic |
 | `THREEPP_VULKAN_PIPELINE_STATS` | flag | off | Captures pipeline executable statistics (changes how pipelines are compiled). | per renderer | diagnostic |
