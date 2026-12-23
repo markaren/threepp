@@ -287,6 +287,7 @@ namespace {
         vegetation::TreeParams params;
         params.seed = seed;
         vegetation::applyPreset(preset, params);
+        if (preset != 0) params.surfaceRoots = 0;// too thin to show: the trees stand 15 cm down in the ground
         // Brighter than leaves are: they let the sun through as well, which is as
         // much light again and does not happen here.
         params.leafColor = leaf;

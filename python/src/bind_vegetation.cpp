@@ -321,7 +321,7 @@ namespace threepp_py {
                   std::shared_ptr<Texture> a = alb, n = nrm;
                   return py::make_tuple(a, n);
               },
-              py::arg("size") = 256u, py::arg("seed") = 1337u,
+              py::arg("size") = 512u, py::arg("seed") = 1337u,
               py::arg("base_color") = std::vector<float>{0.34f, 0.24f, 0.16f},
               py::arg("style") = BarkStyle::Furrowed,
               "Returns (albedo, normal) tiling bark Textures. `style` selects furrowed "

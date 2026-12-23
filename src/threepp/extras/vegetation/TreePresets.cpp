@@ -118,6 +118,8 @@ void vegetation::applyPreset(int preset, TreeParams& p) {
             p.barkBumpAmp = 0.03f; p.barkBumpLobes = 4;
             p.barkBumpAmp2 = 0.02f; p.barkBumpLobes2 = 5;
             p.rootFlareAsym = 0.35f; p.trunkTwist = 0.3f;
+            // A flat plate of roots, many and far out.
+            p.surfaceRoots = 8; p.rootReach = 6.f; p.rootGirth = 0.26f;
             p.barkStyle = BarkStyle::Plated;
             break;
         }
@@ -175,6 +177,8 @@ void vegetation::applyPreset(int preset, TreeParams& p) {
             p.barkBumpAmp = 0.025f; p.barkBumpLobes = 3;
             p.barkBumpAmp2 = 0.015f; p.barkBumpLobes2 = 5;
             p.rootFlareAsym = 0.25f; p.trunkTwist = 0.2f;
+            // Few and thin: most of them run under the ground.
+            p.surfaceRoots = 5; p.rootReach = 3.6f; p.rootGirth = 0.22f;
             p.barkStyle = BarkStyle::Papery;// lenticels — the birch tell
             // White bole and limbs, dark red-brown shoots. Without this the
             // whips hang through the canopy as bright white wires.
@@ -222,6 +226,7 @@ void vegetation::applyPreset(int preset, TreeParams& p) {
             p.barkBumpAmp = 0.06f; p.barkBumpLobes = 5;
             p.barkBumpAmp2 = 0.03f; p.barkBumpLobes2 = 7;
             p.rootFlareAsym = 0.6f; p.trunkTwist = 0.3f;
+            p.surfaceRoots = 7; p.rootReach = 5.f; p.rootGirth = 0.33f;
             p.twigShade = 0.75f;
             p.crownClumps = 34;
             p.limbSag = 0.06f;
@@ -273,6 +278,8 @@ void vegetation::applyPreset(int preset, TreeParams& p) {
             p.barkBumpAmp = 0.03f; p.barkBumpLobes = 4;
             p.barkBumpAmp2 = 0.02f; p.barkBumpLobes2 = 5;
             p.rootFlareAsym = 0.3f; p.trunkTwist = 0.2f;
+            // It stands on a taproot: a few stout ones that soon go under.
+            p.surfaceRoots = 5; p.rootReach = 3.4f; p.rootGirth = 0.27f;
             p.barkStyle = BarkStyle::Plated;
             p.deadLimbs = 14;
             p.clumpHeight = 0.54f;

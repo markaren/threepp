@@ -19857,7 +19857,7 @@ def iso_mesh_to_geometry(iso_mesh: IsoMesh) -> BufferGeometry:
     """
 def lerp(x: typing.SupportsFloat | typing.SupportsIndex, y: typing.SupportsFloat | typing.SupportsIndex, t: typing.SupportsFloat | typing.SupportsIndex) -> float:
     ...
-def make_bark_textures(size: typing.SupportsInt | typing.SupportsIndex = 256, seed: typing.SupportsInt | typing.SupportsIndex = 1337, base_color: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [0.3400000035762787, 0.23999999463558197, 0.1599999964237213], style: BarkStyle = BarkStyle.Furrowed) -> tuple:
+def make_bark_textures(size: typing.SupportsInt | typing.SupportsIndex = 512, seed: typing.SupportsInt | typing.SupportsIndex = 1337, base_color: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex] = [0.3400000035762787, 0.23999999463558197, 0.1599999964237213], style: BarkStyle = BarkStyle.Furrowed) -> tuple:
     """
     Returns (albedo, normal) tiling bark Textures. `style` selects furrowed (oak), plated (conifer) or papery-with-lenticels (birch).
     """

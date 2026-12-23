@@ -86,11 +86,11 @@ namespace threepp::vegetation {
     // Drawn in code from the species' parameters: no files needed.
     inline TreeSkin makeTreeSkin(const TreeParams& params) {
         TreeSkin skin;
-        const auto bark = makeBarkTextures(256, params.seed, params.barkColor, params.barkStyle);
+        const auto bark = makeBarkTextures(512, params.seed, params.barkColor, params.barkStyle);
         for (const auto& t : {bark.first, bark.second}) t->repeat.set(kBarkRepeatU, kBarkRepeatV);
         skin.bark = bark.first;
         skin.barkNormal = bark.second;
-        skin.leaf = makeFoliageTexture(params);
+        skin.leaf = makeFoliageTexture(params, 512);
         skin.alphaTest = foliageAlphaTest(params);
         // Crisper than a tree without levels can be: these hand over to the
         // impostor before their mips fade. Fitted to the sky a tree hides when
