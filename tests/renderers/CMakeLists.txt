@@ -353,6 +353,18 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     add_test(NAME OceanFftShared_test COMMAND OceanFftShared_test)
     set_tests_properties(OceanFftShared_test PROPERTIES SKIP_RETURN_CODE 42)
 
+    # Programs that run at once keep each other's pipelines in the cache file on
+    # disk: two contexts that save in turn and at the same moment, a file that is
+    # locked, and one over the size cap. Its own contexts, as the test above, and
+    # its own folder for the files.
+    add_executable(VulkanPipelineCacheShare_test VulkanPipelineCacheShare_test.cpp)
+    target_link_libraries(VulkanPipelineCacheShare_test PRIVATE threepp)
+    target_include_directories(VulkanPipelineCacheShare_test PRIVATE
+            "${PROJECT_SOURCE_DIR}/src"
+            $<TARGET_PROPERTY:threepp,INCLUDE_DIRECTORIES>)
+    add_test(NAME VulkanPipelineCacheShare_test COMMAND VulkanPipelineCacheShare_test)
+    set_tests_properties(VulkanPipelineCacheShare_test PROPERTIES SKIP_RETURN_CODE 42)
+
     # The rotor downwash (VulkanRenderer::setDownwash): rings on a rippled
     # water's G-buffer normal along the radius, a rougher struck disc, grass
     # leaning out though its distance gate froze it, no motion while still,

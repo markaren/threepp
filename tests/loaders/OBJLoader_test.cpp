@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 using namespace threepp;
 
@@ -999,4 +1000,110 @@ TEST_CASE("OBJLoader reads a file longer than one read, with a line longer than 
     // the face on the last line, which has no newline
     CHECK(position->getX(triangles * 3) == 0.f);
     CHECK(position->getY(triangles * 3 + 1) == 1.f);
+}
+
+TEST_CASE("OBJLoader gives a mesh for every object of a file") {
+
+    // Every o and g line only renamed the first object, which took all the faces.
+    const auto group = loadObj("threepp_obj_objects.obj",
+                               "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\n"
+                               "o body\nf 1 2 3\nf 2 4 3\n"
+                               "g the door\nf 1 2 3\n"
+                               "o nothing\n"
+                               "o wheel\nf 2 4 3\n");
+    REQUIRE(group);
+    REQUIRE(group->children.size() == 3);
+
+    const auto check = [&](const std::string& name, int vertices, float firstX) {
+        INFO(name);
+        auto* object = group->getObjectByName(name);
+        REQUIRE(object);
+        const auto* position = object->as<Mesh>()->geometry()->getAttribute<float>("position");
+        CHECK(position->count() == vertices);
+        CHECK(position->getX(0) == firstX);
+    };
+    check("body", 6, 0);
+    check("the door", 3, 0);
+    check("wheel", 3, 1);
+}
+
+TEST_CASE("OBJLoader keeps faces before the first o line, and those of a g without a name") {
+
+    const auto group = loadObj("threepp_obj_bare_g.obj",
+                               "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                               "f 1 2 3\n"
+                               "o first\nf 1 2 3\n"
+                               "g\nf 1 2 3\n"
+                               "o last\nf 1 2 3\n");
+    REQUIRE(group);
+    REQUIRE(group->children.size() == 3);
+    CHECK(group->children[0]->name == "first");// the first name goes to what was there, as in three.js
+    CHECK(group->children[0]->as<Mesh>()->geometry()->getAttribute<float>("position")->count() == 6);
+    CHECK(group->children[1]->name.empty());
+    CHECK(group->children[2]->name == "last");
+}
+
+TEST_CASE("OBJLoader keeps the attributes of an object beside one that has none") {
+
+    const auto group = loadObj("threepp_obj_mixed.obj",
+                               "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                               "vt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\n"
+                               "o textured\nf 1/1/1 2/2/1 3/3/1\n"
+                               "o plain\nf 1 2 3\n"
+                               "o edge\nl 1 2\n");
+    REQUIRE(group);
+    REQUIRE(group->children.size() == 3);
+
+    auto* textured = group->getObjectByName("textured")->as<Mesh>();
+    REQUIRE(textured);
+    CHECK_FALSE(textured->is<LineSegments>());
+    CHECK(textured->geometry()->hasAttribute("uv"));
+
+    auto* plain = group->getObjectByName("plain")->as<Mesh>();
+    REQUIRE(plain);
+    CHECK_FALSE(plain->geometry()->hasAttribute("uv"));
+
+    CHECK(group->getObjectByName("edge")->is<LineSegments>());
+}
+
+TEST_CASE("OBJLoader carries the material and the smoothing into the next object") {
+
+    // A usemtl or s line holds until the next one, also across o and g lines.
+    const auto group = loadObj("threepp_obj_carry.obj",
+                               "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+                               "o a\ns off\nusemtl red\nf 1 2 3\nf 1 2 3\nf 1 2 3\n"
+                               "o b\nf 1 2 3\n"
+                               "o c\nusemtl blue\nf 1 2 3\n"
+                               "o d\nf 1 2 3\ns 1\nusemtl green\nf 1 2 3\nf 1 2 3\n"
+                               "o e\ns off\nf 1 2 3\n");
+    REQUIRE(group);
+    REQUIRE(group->children.size() == 5);
+
+    struct Part {
+        std::string material;
+        int start, count;// in vertices
+        bool flat;
+    };
+    const auto check = [&](const std::string& name, const std::vector<Part>& parts) {
+        INFO(name);
+        auto* mesh = group->getObjectByName(name)->as<Mesh>();
+        REQUIRE(mesh);
+        const auto& materials = mesh->materials();
+        const auto& groups = mesh->geometry()->groups;
+        REQUIRE(materials.size() == parts.size());
+        REQUIRE(groups.size() == parts.size());
+        for (size_t i = 0; i < parts.size(); ++i) {
+            INFO(i);
+            CHECK(materials[i]->name == parts[i].material);
+            CHECK(materials[i]->as<MeshPhongMaterial>()->flatShading == parts[i].flat);
+            CHECK(groups[i].start == parts[i].start);
+            CHECK(groups[i].count == parts[i].count);
+            CHECK(groups[i].materialIndex == i);
+        }
+    };
+    check("a", {{"red", 0, 9, true}});
+    check("b", {{"red", 0, 3, true}});
+    check("c", {{"blue", 0, 3, true}});
+    check("d", {{"blue", 0, 3, false}, {"green", 3, 6, false}});
+    check("e", {{"green", 0, 3, true}});
 }

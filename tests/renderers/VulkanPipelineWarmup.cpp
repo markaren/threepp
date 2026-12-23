@@ -18,10 +18,12 @@
 //
 // The history is the list of permutations the tests and anything else on this
 // machine have built, so the first run after it appears warms nothing new;
-// from then on a shader edit is paid here. Warm, the step costs the two
-// renderers' startup, a few seconds. It checks nothing and exits 0 whatever
-// happens: a failure here must not stop the tests that require it, which then
-// compile what they need themselves.
+// from then on a shader edit is paid here. As many permutations compile at a
+// time as the free memory has room for, and each is saved when it is finished,
+// so a run that is stopped goes on from there the next time. Warm, the step
+// costs the two renderers' startup, a few seconds. It checks nothing and exits 0
+// whatever happens: a failure here must not stop the tests that require it,
+// which then compile what they need themselves.
 //
 // The first renderer runs with the pipeline cache's size cap at 192 MB
 // instead of 256 (THREEPP_VK_PIPELINE_CACHE_CAP_MB). A cache over the cap is
@@ -88,8 +90,7 @@ namespace {
     // The renderer is returned alive: destroying one mid-process waits on the
     // driver for seconds (vkDestroyDevice), while at exit both are left to the
     // OS. Each phase saves the pipeline cache itself, so the exit has nothing
-    // left to write: were the first renderer to save there, its copy of the
-    // cache, without the second one's pipelines, would replace the file.
+    // left to write.
     vktest::HeadlessVulkan warm(const char* mode) {
         const auto t0 = SteadyClock::now();
         auto vk = vktest::openHeadlessVulkan("VulkanPipelineWarmup", kW, kH);
