@@ -224,7 +224,12 @@ SeatRoute::Foot SeatRoute::leftFoot(float t, const Body& body, const Ground& gro
     const Vector3 ahead = normalized({std::sin(stand.yaw), 0.15f, std::cos(stand.yaw)}), out = normalized({0.75f, 1.f, 0.1f});
     if (t <= kPush) {
         Foot f = stood(t);
-        f.knee = mix(ahead, out, smooth(kPush - 0.30f, kPush, t));
+        // Round the leg and by the front: straight across it would point along the leg on its way, and flip.
+        const Vector3 leg = normalized(f.ankle - hips(t, body, ground) - pelvis(t, ground) * Vector3(body.hip, 0.f, 0.f));
+        const Vector3 before = orthogonal(ahead, leg), after = orthogonal(out, leg);
+        float round = std::atan2(cross(before, after).dot(leg), before.dot(after));
+        if ((Quat::about(leg, 0.5f * round) * before).z < 0.f) round -= std::copysign(math::TWO_PI, round);
+        f.knee = Quat::about(leg, round * smooth(kPush - 0.45f, kPush, t)) * before;
         return f;
     }
     Foot rest = onFace(c_.footrest, c_.pedalPitch, body);
