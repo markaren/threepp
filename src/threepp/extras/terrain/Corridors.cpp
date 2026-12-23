@@ -169,9 +169,11 @@ namespace {
 
     // Heights `step` apart that follow `want` as closely as the bounds on grade and curvature let them, each point
     // with its weight. Least squares under linear bounds, by the alternating direction method of multipliers. The
-    // heights are the control points of a cubic B-spline, which keeps to whatever bounds they keep to.
+    // heights are the control points of a cubic B-spline, which keeps to whatever bounds they keep to. The grade is
+    // that from a point to the next, the radius that of the crest or dip at a point.
     std::vector<double> followGround(const std::vector<double>& want, const std::vector<double>& weight, double step,
-                                     bool closed, double maxGrade, double crestRadius, double lowest) {
+                                     bool closed, const std::vector<double>& maxGrade, const std::vector<double>& crestRadius,
+                                     const std::vector<double>& lowest, const std::vector<double>& highest) {
         const int n = static_cast<int>(want.size());
 
         struct Row {
@@ -180,11 +182,16 @@ namespace {
             double lo, hi;
         };
         std::vector<Row> rows;
-        const double g = 1.0 / (step * maxGrade * 0.98), k = crestRadius / (step * step * 0.98);
-        for (int i = 0; i < (closed ? n : n - 1); ++i) rows.push_back({i, 2, {-g, g, 0}, -1, 1});
-        for (int i = 0; i < (closed ? n : n - 2); ++i) rows.push_back({i, 3, {k, -2 * k, k}, -1, 1});
-        if (std::isfinite(lowest)) {
-            for (int i = 0; i < n; ++i) rows.push_back({i, 1, {1, 0, 0}, lowest, 1e9});
+        for (int i = 0; i < (closed ? n : n - 1); ++i) {
+            const double g = 1.0 / (step * maxGrade[i] * 0.98);
+            rows.push_back({i, 2, {-g, g, 0}, -1, 1});
+        }
+        for (int i = 0; i < (closed ? n : n - 2); ++i) {
+            const double k = crestRadius[(i + 1) % n] / (step * step * 0.98);
+            rows.push_back({i, 3, {k, -2 * k, k}, -1, 1});
+        }
+        for (int i = 0; i < n; ++i) {
+            if (std::isfinite(lowest[i]) || std::isfinite(highest[i])) rows.push_back({i, 1, {1, 0, 0}, std::max(lowest[i], -1e9), std::min(highest[i], 1e9)});
         }
 
         // Round a circuit the first point neighbours the last. Counted from both ends at once, neighbours stay near.
@@ -385,53 +392,6 @@ float Corridors::Impl::surface(int road, const Foot& f, float x, float z) const 
 
 // ── adding a road ───────────────────────────────────────────────────────────
 
-std::vector<Vector3> Corridors::Impl::approach(Road& road, std::vector<Vector3> points) const {
-
-    for (const int end : {0, 1}) {
-        if (end == 1) std::reverse(points.begin(), points.end());
-
-        const Vector3 p = points[0], next = points[1];
-        for (int a = 0; a < static_cast<int>(roads.size()); ++a) {
-            const Road& other = roads[a];
-            Foot f;
-            if (!foot(a, p.x, p.z, f)) continue;
-
-            // End to end, and much the same way: one road goes on as the other.
-            if (!other.closed && (f.s < 2.f || f.s > other.length - 2.f)) {
-                const bool atStart = f.s < 2.f;
-                const auto& e = atStart ? other.stations.front() : other.stations.back();
-                const Vector3 out(atStart ? -e.tx : e.tx, 0, atStart ? -e.tz : e.tz);
-                Vector3 way = next - p;
-                way.y = 0;
-                const float run = way.length();
-                if (std::hypot(p.x - e.x, p.z - e.z) < other.half() && run > 1e-3f && way.dot(out) / run > 0.7f) {
-                    points[0].set(e.x, 0, e.z);
-                    // starts out the way the other one ended
-                    if (run > 12.f) points.insert(points.begin() + 1, points[0] + out * std::min(run * 0.3f, 12.f));
-                    road.joined[end] = a;
-                    break;
-                }
-            }
-
-            // Near the edge of an earlier road or on it: this one goes on to its middle.
-            if (f.past > 0.f || std::abs(f.l) > other.half() + 4.f) continue;
-            const Frame mid = other.frame(f.s);
-            const Vector3 middle(mid.x, 0, mid.z);
-            Foot g;
-            const bool across = foot(a, next.x, next.z, g) && g.l * f.l < 0.f;
-            if (across || std::abs(f.l) < 0.5f) {
-                points[0] = middle;
-            } else {
-                points.insert(points.begin(), middle);
-            }
-            break;
-        }
-
-        if (end == 1) std::reverse(points.begin(), points.end());
-    }
-    return points;
-}
-
 void Corridors::Impl::lay(Road& road, const std::vector<Vector3>& points) {
 
     CatmullRomCurve3 curve(points, road.closed);
@@ -552,11 +512,13 @@ void Corridors::Impl::meet(int b) {
     Road& road = roads[b];
     const int n = static_cast<int>(road.stations.size());
 
+    // How far outside the other roads' asphalt each station is.
+    std::vector<std::vector<float>> offs(b, std::vector<float>(n, kFar));
+    std::vector<Mouth> all;
+    std::vector<float> between;// how far on from a station to the next each of them is
     for (int a = 0; a < b; ++a) {
         const Road& other = roads[a];
-
-        // How far outside the other road's asphalt each station is.
-        std::vector<float> off(n, kFar);
+        auto& off = offs[a];
         std::vector<Foot> feet(n);
         for (int i = 0; i < n; ++i) {
             const auto& st = road.stations[i];
@@ -565,6 +527,8 @@ void Corridors::Impl::meet(int b) {
             for (const int end : {0, 1}) {
                 if (road.joined[end] == a && fromEnd[end] < 2.f * other.half() + 2.f) off[i] = kFar;
             }
+            // Where that one is itself under another there is nothing of it to meet.
+            if (off[i] < kFar && other.hidden[std::min(static_cast<std::size_t>(std::lround(feet[i].s / other.step)), other.hidden.size() - 1)]) off[i] = kFar;
         }
 
         for (int i = 0; i < (road.closed ? n : n - 1); ++i) {
@@ -573,17 +537,36 @@ void Corridors::Impl::meet(int b) {
 
             Mouth m;
             m.onto = a;
-            m.out = off[j] > 0.f ? 1 : -1;
+            m.out = off[i] < 0.f ? 1 : -1;// one of the two can be right on the edge
             const float t = off[i] / (off[i] - off[j]);
             m.s = road.wrap((static_cast<float>(i) + t) * road.step);
-            const Foot& outside = off[j] > 0.f ? feet[j] : feet[i];
+            const Foot& outside = off[i] < 0.f ? feet[j] : feet[i];
             m.side = outside.l > 0.f ? 1 : -1;
             m.mid = outside.s;
             m.kind = road.options.junction;
             if (m.kind == Junction::Auto) m.kind = road.hasEdges() ? Junction::GiveWay : Junction::Driveway;
             m.lined = m.kind != Junction::Driveway && (road.hasEdges() || other.hasEdges());
-            road.mouths.push_back(m);
+            all.push_back(m);
+            between.push_back(t);
         }
+    }
+
+    // It comes out from under all of them at once or not at all.
+    road.hidden.assign(n, 0);
+    for (int i = 0; i < n; ++i) road.hidden[i] = std::any_of(offs.begin(), offs.end(), [&](const auto& off) { return off[i] < 0.f; });
+    for (std::size_t k = 0; k < all.size(); ++k) {
+        const Mouth& m = all[k];
+        const int i = std::min(static_cast<int>(m.s / road.step - between[k] + 0.5f), n - 1), j = (i + 1) % n;
+        const bool under = [&] {
+            for (int a = 0; a < b; ++a) {
+                if (a == m.onto) continue;
+                const float p = offs[a][i], q = offs[a][j];
+                if ((p == kFar ? q : q == kFar ? p : mix(p, q, between[k])) < 0.f) return true;
+            }
+            return false;
+        }();
+        const bool twice = std::any_of(road.mouths.begin(), road.mouths.end(), [&](const Mouth& o) { return o.out == m.out && std::abs(o.s - m.s) < 0.1f; });
+        if (!under && !twice) road.mouths.push_back(m);
     }
 
     for (auto& m : road.mouths) {
@@ -600,6 +583,38 @@ void Corridors::Impl::meet(int b) {
             float ahead = static_cast<float>(m.out) * (next.s - m.s);
             if (road.closed && ahead <= 0.f) ahead += road.length;
             if (ahead > 0.f && next.out != m.out) room = std::min(room, 0.5f * ahead);
+        }
+
+        // So does the next side road along the earlier one, whether or not it has been laid.
+        std::vector<int> about;
+        for (int c = 0; c < static_cast<int>(planned.size()); ++c) {
+            const Frame f = other.frame(m.mid);
+            const float reach = 42.f + other.half() + planned[c].half();
+            Foot g;
+            if (c != a && footOn(planned[c], f.x, f.z, g, reach) && distance(g) < reach) about.push_back(c);
+        }
+        std::array<float, 2> span{kFar, kFar};// how far on: before the arm and after it
+        for (const int k : {0, 1}) {
+            float own = 0;// where the arm itself ends
+            for (float u = 0.f; u < 40.f; u += 0.5f) {
+                const float s = m.mid + (k == 0 ? -u : u);
+                if (!other.closed && (s < 0.f || s > other.length)) break;
+                const Frame f = other.frame(s);
+                const float l = static_cast<float>(m.side) * (other.half() + 1.f), x = f.x - f.tz * l, z = f.z + f.tx * l;
+                bool mine = false, another = false;
+                for (const int c : about) {
+                    Foot g;
+                    if (!footOn(planned[c], x, z, g, planned[c].half()) || distance(g) > planned[c].half() || g.past > 0.f) continue;
+                    float along = std::abs(g.s - m.s);
+                    if (planned[c].closed) along = std::min(along, planned[c].length - along);
+                    (c == b && along < 40.f ? mine : another) = true;
+                }
+                if (mine) own = u;
+                else if (another) {
+                    span[k] = 0.5f * (own + u);
+                    break;
+                }
+            }
         }
 
         const auto out = static_cast<float>(m.out), side = static_cast<float>(m.side);
@@ -620,7 +635,7 @@ void Corridors::Impl::meet(int b) {
                     return foot(a, c.x, c.z, at) ? side * at.l - other.half() - r : -r;
                 };
                 float lo = -(r + road.half() + other.half()), hi = lo;
-                const float most = 4.f * r + 10.f;
+                const float most = std::max(4.f * r + 10.f, 30.f);// it is far off where they part at a sharp angle
                 while (hi < most && beyond(hi) < 0.f) {
                     lo = hi;
                     hi += 0.5f;
@@ -633,6 +648,8 @@ void Corridors::Impl::meet(int b) {
                 beyond(hi);
                 const float s0 = m.s + out * hi;
                 if (at.past > 0.f || hi > room || (!road.closed && (s0 < 0.f || s0 > road.length))) continue;
+                const float along = beside(at.s) - m.mid;
+                if (std::abs(along) > span[along < 0.f ? 0 : 1]) continue;
 
                 c.found = true;
                 c.r = r;
@@ -665,6 +682,8 @@ void Corridors::Impl::meet(int b) {
         o.kind = m.kind;
         o.lined = m.lined;
         o.paved = !road.options.gravel;
+        o.road = b;
+        o.mouth = static_cast<int>(&m - road.mouths.data());
         roads[a].openings.push_back(o);
     }
 
@@ -674,6 +693,9 @@ void Corridors::Impl::meet(int b) {
         for (int m = 0; m < static_cast<int>(road.mouths.size()); ++m) {
             float d = std::abs(static_cast<float>(i) * road.step - road.mouths[m].s);
             if (road.closed) d = std::min(d, road.length - d);
+            // However far in: on the other road it is that one's surface.
+            const float off = offs[road.mouths[m].onto][i];
+            if (off < 0.f) d = std::min(d, 0.5f * reach);
             if (d < best) {
                 best = d;
                 road.stations[i].mouth = m;
@@ -722,7 +744,7 @@ void Corridors::Impl::level(int b) {
     }
 
     // What it would like to be: the ground, a little raised; on an earlier road, that road's level.
-    const int spans = std::max(road.closed ? 6 : 4, static_cast<int>(std::lround(road.length / 4.f)));
+    const int spans = std::max(std::min(12, n - 1), static_cast<int>(std::lround(road.length / 4.f)));
     const int count = road.closed ? spans : spans + 1;
     const double step = road.length / static_cast<double>(spans);
     std::vector<double> want(count), weight(count, 1.0);
@@ -769,8 +791,60 @@ void Corridors::Impl::level(int b) {
         }
     }
 
-    const auto h = followGround(want, weight, step, road.closed, road.options.maxGrade, road.options.crestRadius,
-                                road.options.lowest);
+    // From one place where another road sets its level to the next it may have to be steeper than it was asked to
+    // be: evenly so, and not with a step at one of them.
+    constexpr double kFixed = 1e4;
+    std::vector<double> grade(count, road.options.maxGrade), crest(count, road.options.crestRadius);
+    for (int i = 0; i < count; ++i) {
+        if (weight[i] < kFixed) continue;
+        int j = i + 1;
+        const int last = road.closed ? i + count : count;
+        while (j < last && weight[j % count] < kFixed) ++j;
+        if (j >= last || j == i + 1) continue;
+        const double run = (j - i) * step, up = std::abs(want[j % count] - want[i]) * 1.1, g0 = road.options.maxGrade, r0 = road.options.crestRadius;
+        const double room = std::max(run - 10.0, 0.0);// between the stretches where it comes to them level
+        if (up <= (g0 * r0 < 0.5 * room ? g0 * (room - g0 * r0) : room * room / (4 * r0))) continue;
+        const double g = std::max(g0, up / (0.7 * run)), r = std::min(r0, 0.3 * run / g);
+        for (int k = i; k <= j; ++k) {
+            const int at = k % count;
+            if (k < j) grade[at] = g;
+            crest[at] = std::min(crest[at], r);
+            if (k == i || k == j) weight[at] = 1e6;
+            else weight[at] = std::min(weight[at], 1.0);
+        }
+    }
+
+    std::vector<double> lowest(count, -std::numeric_limits<double>::infinity()), highest(count, std::numeric_limits<double>::infinity());
+    for (int i = 0; i < count; ++i) {
+        const Frame f = road.frame(static_cast<float>(i * step));
+        const std::array<double, 2> fall{f.h - road.own(f, -road.half()), f.h - road.own(f, road.half())};
+        // Beside an earlier road no higher above it, or lower, than the ground between them can take up. By their junction
+        // surface() brings the two together.
+        const int mouth = road.stations[std::min(n - 1, static_cast<int>(std::lround(i * step / road.step)))].mouth;
+        const int met = mouth < 0 ? -1 : road.mouths[mouth].onto;
+        for (const int k : {0, 1}) {
+            if (weight[i] >= kFixed) break;
+            const float l = (k == 0 ? -1.f : 1.f) * (road.half() + road.options.shoulder);
+            const float x = f.x - f.tz * l, z = f.z + f.tx * l;
+            for (int a = 0; a < b; ++a) {
+                Foot by;
+                if (a == met || !foot(a, x, z, by)) continue;
+                const float clear = std::max(distance(by) - roads[a].half() - roads[a].options.shoulder, 0.f);
+                if (clear > 12.f || by.past > 0.f) continue;
+                by.l = std::clamp(by.l, -roads[a].half(), roads[a].half());
+                const Frame e = roads[a].frame(by.s);
+                const double level = surface(a, by, e.x - e.tz * by.l, e.z + e.tx * by.l) + fall[k], most = 0.1 + 0.6 * clear;
+                if (level - most > highest[i] || level + most < lowest[i]) continue;// another one is nearer
+                lowest[i] = std::max(lowest[i], level - most);
+                highest[i] = std::min(highest[i], level + most);
+            }
+        }
+        // Its edges are lower than its middle, and so are those of a side road that begins at its edge.
+        lowest[i] = std::max(lowest[i], road.options.lowest + 2 * std::max({fall[0], fall[1], 0.0}));
+        highest[i] = std::max(highest[i], lowest[i]);
+    }
+
+    const auto h = followGround(want, weight, step, road.closed, grade, crest, lowest, highest);
     const auto at = [&](int i) {
         if (road.closed) return h[((i % count) + count) % count];
         if (i < 0) return 2 * h[0] - h[1];
@@ -801,8 +875,9 @@ void Corridors::Impl::slopes(int b) {
     ThreadPool::shared().parallelFor(0, n, [&](int i) {
         auto& st = road.stations[i];
         const auto levelAt = [&](float l) {
-            const float x = st.x - st.tz * l, z = st.z + st.tx * l;
-            return surface(b, {static_cast<float>(i) * road.step, l, 0}, x, z) - bedDepth(std::abs(l) - road.half(), road.options.shoulder);
+            const float edge = std::clamp(l, -road.half(), road.half());// the gravel beside it is level with that
+            const float x = st.x - st.tz * edge, z = st.z + st.tx * edge;
+            return surface(b, {static_cast<float>(i) * road.step, edge, 0}, x, z) - bedDepth(std::abs(l) - road.half(), road.options.shoulder);
         };
         st.left = levelAt(-w);
         st.middle = levelAt(0);
@@ -937,6 +1012,8 @@ float Corridors::Impl::heightAt(float x, float z) const {
     struct OnRoad {
         int road = -1, station = 0;
         float away = kFar, nearest = kFar;
+        float off = kFar;// from its asphalt, and by which corner of it, if one is nearer than the road
+        int corner = -1;
     };
     std::array<OnRoad, 6> on{};
     float beyond = kFar, shoulder = 0;// outside the nearest asphalt, and how wide its shoulder is
@@ -945,7 +1022,7 @@ float Corridors::Impl::heightAt(float x, float z) const {
         const Road& road = roads[ref.road];
         const auto& st = road.stations[ref.station];
         const float dx = x - st.x, dz = z - st.z;
-        float away, base;
+        float away, base, off;
         if (ref.corner < 0) {
             const float w = road.outer() + margin;
             const float a = dx * st.tx + dz * st.tz, l = dz * st.tx - dx * st.tz;
@@ -955,7 +1032,8 @@ float Corridors::Impl::heightAt(float x, float z) const {
             // Past an open end the ground comes up to the road as it does beside it.
             const bool end = !road.closed && (a < 0.f ? ref.station == 0 : ref.station + 1 == static_cast<int>(road.stations.size()));
             const float past = std::abs(a) - (end ? 0.f : road.step), side = std::abs(l) - road.half();
-            if (const float off = past <= 0.f ? side : std::hypot(past, std::max(side, 0.f)); off < beyond) {
+            off = past <= 0.f ? side : std::hypot(past, std::max(side, 0.f));
+            if (off < beyond) {
                 beyond = off;
                 shoulder = road.options.shoulder;
             }
@@ -965,8 +1043,14 @@ float Corridors::Impl::heightAt(float x, float z) const {
             const Corner& c = road.mouths[ref.corner / 2].corner[ref.corner % 2];
             away = cornerAway(road, c, margin, x, z, nx, nz);
             if (away == kFar) continue;
-            base = surface(ref.road, footNear(road, ref.station, nx, nz), nx, nz) - bedDepth(c.r - std::hypot(nx - c.x, nz - c.z), road.options.shoulder);
-            if (const float off = c.r - std::hypot(x - c.x, z - c.z); off < beyond) {
+            const float inside = std::hypot(nx - c.x, nz - c.z);
+            if (inside < c.r && inside > 1e-3f) {
+                nx = c.x + (nx - c.x) * c.r / inside;
+                nz = c.z + (nz - c.z) * c.r / inside;
+            }
+            base = surface(ref.road, footNear(road, ref.station, nx, nz), nx, nz) - bedDepth(c.r - inside, road.options.shoulder);
+            off = c.r - std::hypot(x - c.x, z - c.z);
+            if (off < beyond) {
                 beyond = off;
                 shoulder = road.options.shoulder;
             }
@@ -974,13 +1058,14 @@ float Corridors::Impl::heightAt(float x, float z) const {
 
         const float out = climb(away, margin);
         const float more = 4.f * std::max(away - st.reach, 0.f);// past the land it has nothing to hold on to
+        const float clear = std::max(off - road.options.shoulder, 0.f);
         if (const float up = base + st.cut * out + more; up < top) {
             top = up;
-            topAway = away;
+            topAway = clear;
         }
         if (const float down = base - st.fill * out - more; down > bottom) {
             bottom = down;
-            bottomAway = away;
+            bottomAway = clear;
         }
 
         if (away < 1.f) {
@@ -991,6 +1076,10 @@ float Corridors::Impl::heightAt(float x, float z) const {
                 if (const float d = dx * dx + dz * dz; d < o.nearest) {
                     o.nearest = d;
                     o.station = ref.station;
+                }
+                if (off < o.off) {
+                    o.off = off;
+                    o.corner = ref.corner;
                 }
                 break;
             }
@@ -1008,13 +1097,47 @@ float Corridors::Impl::heightAt(float x, float z) const {
         h = softMax(softMin(ground, top, round), bottom, round);
     }
 
-    // On the bed itself, exactly under the surface.
+    // On the bed itself, exactly under the surface, and under the gravel, which is level with the asphalt's edge. Between
+    // two roads evenly from the shoulder of one to that of the other; on the asphalt of both the later one's surface is
+    // that of both.
+    const auto shareOf = [&](const OnRoad& a, const OnRoad& b) {
+        const float shoulderA = roads[a.road].options.shoulder, shoulderB = roads[b.road].options.shoulder;
+        const float clearA = std::max(a.off - shoulderA, 0.f), clearB = std::max(b.off - shoulderB, 0.f);
+        if (clearA + clearB > 0.f) return clearB / (clearA + clearB);
+        if (a.off <= 0.f || b.off <= 0.f) return a.off <= 0.f && (b.off > 0.f || a.road > b.road) ? 1.f : 0.f;
+        const float inA = (shoulderA - a.off) / a.off, inB = (shoulderB - b.off) / b.off;// how far in on the gravel
+        return inA + inB > 0.f ? inA / (inA + inB) : 0.5f;
+    };
+    float sum = 0, level = 0, most = 0;
     for (const auto& o : on) {
         if (o.road < 0) break;
-        const float y = surface(o.road, footNear(roads[o.road], o.station, x, z), x, z) - bedDepth(beyond, shoulder);
-        h = mix(y, h, smooth(0.f, 1.f, o.away));
+        const Road& road = roads[o.road];
+        float share = 1.f - smooth(0.f, 1.f, o.away);
+        most = std::max(most, share);
+        for (const auto& other : on) {
+            if (other.road < 0) break;
+            if (other.road != o.road) share *= shareOf(o, other);
+        }
+        if (share <= 0.f) continue;
+        float ex = x, ez = z;
+        if (o.corner >= 0 && o.off > 0.f) {
+            const Corner& c = road.mouths[o.corner / 2].corner[o.corner % 2];
+            const float out = c.r / std::max(c.r - o.off, 1e-3f);
+            ex = c.x + (x - c.x) * out;
+            ez = c.z + (z - c.z) * out;
+        }
+        Foot f = footNear(road, o.station, ex, ez);
+        if (const float over = f.l - std::clamp(f.l, -road.half(), road.half()); o.corner < 0 && over != 0.f) {
+            const Frame e = road.frame(f.s);
+            ex += e.tz * over;
+            ez -= e.tx * over;
+            f.l -= over;
+        }
+        if (f.past > 0.f) f.s = f.s <= 0.f ? -f.past : road.length + f.past;// past its end it goes on as it was
+        level += share * (surface(o.road, f, ex, ez) - bedDepth(beyond, shoulder));
+        sum += share;
     }
-    return h;
+    return sum > 0.f ? mix(h, level / sum, most) : h;
 }
 
 float Corridors::Impl::roadDistance(float x, float z) const {
@@ -1026,7 +1149,7 @@ float Corridors::Impl::roadDistance(float x, float z) const {
     return best;
 }
 
-bool Road::meetsItself() const {
+bool Road::meetsItself(bool endsMeet) const {
 
     const int n = static_cast<int>(stations.size());
     const int apart = static_cast<int>(3.f * options.width / step) + 1;// along it, before being near counts
@@ -1034,8 +1157,8 @@ bool Road::meetsItself() const {
         const int last = closed ? std::min(n, i + n - apart) : n;
         for (int j = i + apart; j < last;) {
             const float d = std::hypot(stations[i].x - stations[j].x, stations[i].z - stations[j].z) - options.width;
-            if (d < 0.f) return true;
-            j += 1 + static_cast<int>(d / step);
+            if (d < 0.f && !(endsMeet && i + n - 1 - j < 2 * apart)) return true;
+            j += 1 + static_cast<int>(std::max(d, 0.f) / step);
         }
     }
     return false;
@@ -1043,7 +1166,7 @@ bool Road::meetsItself() const {
 
 bool Road::rings(float x, float z) const {
 
-    if (!closed || !options.oneWay || length > 320.f) return false;
+    if (!isRing()) return false;
     bool in = false;
     for (std::size_t i = 0, j = stations.size() - 1; i < stations.size(); j = i++) {
         const auto &a = stations[i], &b = stations[j];
@@ -1178,6 +1301,11 @@ int Corridors::addRoad(const std::vector<Vector3>& given, const RoadOptions& opt
         }
     }
     if (points.size() < 2) throw std::invalid_argument("Corridors: a road needs two points or more");
+    for (const float v : {options.width, options.shoulder, options.wear, options.cornerRadius, options.maxGrade, options.minRadius,
+                          options.crestRadius, options.cutAngle, options.fillAngle, options.clearing}) {
+        if (!std::isfinite(v)) throw std::invalid_argument("Corridors: a road's width, shoulder, radii, grade and angles must be finite");
+    }
+    if (options.speedLimit < 20 || options.speedLimit > 130) throw std::invalid_argument("Corridors: the speed limit is not between 20 and 130 km/h");
 
     Road road;
     road.options = options;
@@ -1188,38 +1316,59 @@ int Corridors::addRoad(const std::vector<Vector3>& given, const RoadOptions& opt
     if (points.size() > 3 && std::hypot(points.front().x - points.back().x, points.front().z - points.back().z) < 0.05f) {
         points.pop_back();
         road.closed = true;
-    } else {
-        points = pimpl_->approach(road, std::move(points));
     }
     Impl::lay(road, points);
     if (road.meetsItself()) {
         throw std::invalid_argument("Corridors: a road runs into itself. End it there and add the rest as another road");
     }
 
-    auto& roads = pimpl_->roads;
-    roads.push_back(std::move(road));
-    const int b = static_cast<int>(roads.size()) - 1;
-    pimpl_->meet(b);
-    pimpl_->level(b);
-    pimpl_->slopes(b);
-    pimpl_->index(b);
-    return b;
+    for (const auto& g : pimpl_->given) {
+        const Road& other = g.line;
+        if (std::abs(other.length - road.length) < 2.f && std::all_of(road.stations.begin(), road.stations.end(), [&](const Station& s) {
+                Foot f;
+                return Impl::footOn(other, s.x, s.z, f) && Impl::distance(f) < 1.f;
+            })) {
+            throw std::invalid_argument("Corridors: this road is there already");
+        }
+    }
+
+    pimpl_->given.push_back({std::move(points), std::move(road), {}});
+    pimpl_->stale = true;
+    return static_cast<int>(pimpl_->given.size()) - 1;
 }
 
 void Corridors::addCrossing(int number, const Vector3& place) {
 
-    Road& road = pimpl_->roads.at(number);
-    float best = kFar * kFar;
-    int station = 0;
-    for (int i = 0; i < static_cast<int>(road.stations.size()); ++i) {
-        const auto& st = road.stations[i];
-        const float d = (st.x - place.x) * (st.x - place.x) + (st.z - place.z) * (st.z - place.z);
-        if (d < best) {
-            best = d;
-            station = i;
+    auto& crossings = pimpl_->given.at(number).crossings;
+    if (!std::isfinite(place.x) || !std::isfinite(place.z)) throw std::invalid_argument("Corridors: a crossing's place must be finite");
+    crossings.push_back(place);
+    pimpl_->stale = true;
+}
+
+const Corridors::Impl& Corridors::laid() const {
+
+    if (pimpl_->stale) {
+        const std::lock_guard lock(pimpl_->laying);
+        if (pimpl_->stale) {
+            try {
+                pimpl_->layOut();
+            } catch (...) {
+                layAgain();
+                throw;
+            }
+            pimpl_->stale = false;
         }
     }
-    road.crossings.push_back(Impl::footNear(road, station, place.x, place.z).s);
+    return *pimpl_;
+}
+
+void Corridors::layAgain() const {
+
+    pimpl_->roads.clear();
+    pimpl_->planned.clear();
+    pimpl_->squares.clear();
+    pimpl_->kept.reset();
+    pimpl_->stale = true;
 }
 
 int Corridors::addPoleLine(const std::vector<Vector3>& given, const PoleLineOptions& options) {
@@ -1238,36 +1387,49 @@ int Corridors::addPoleLine(const std::vector<Vector3>& given, const PoleLineOpti
 
 std::vector<Vector3> Corridors::beside(int number, float offset, float spacing) const {
 
-    const Road& road = pimpl_->roads.at(number);
-    const int spans = std::max(1, static_cast<int>(std::lround(road.length / std::max(spacing, 1.f))));
+    const auto& parts = laid().parts.at(number);
+    const auto& roads = laid().roads;
+    float length = 0;
+    for (const auto& p : parts) length += std::abs(p.s1 - p.s0);
+    const int spans = std::max(1, static_cast<int>(std::lround(length / std::max(spacing, 1.f))));
     std::vector<Vector3> out;
-    for (int i = 0; i < spans + (road.closed ? 0 : 1); ++i) {
-        const Frame f = road.frame(road.length * static_cast<float>(i) / static_cast<float>(spans));
-        const float x = f.x - f.tz * offset, z = f.z + f.tx * offset;
+    for (int i = 0; i < spans + (roads[parts[0].road].closed ? 0 : 1); ++i) {
+        float s = length * static_cast<float>(i) / static_cast<float>(spans);
+        std::size_t k = 0;
+        for (; k + 1 < parts.size() && s > std::abs(parts[k].s1 - parts[k].s0); ++k) s -= std::abs(parts[k].s1 - parts[k].s0);
+        const float way = parts[k].s1 < parts[k].s0 ? -1.f : 1.f;
+        const Frame f = roads[parts[k].road].frame(parts[k].s0 + way * s);
+        const float x = f.x - f.tz * way * offset, z = f.z + f.tx * way * offset;
         // Inside a tight bend it can come out on the next stretch of the road.
-        Foot at;
-        if (pimpl_->foot(number, x, z, at) && Impl::distance(at) < 0.9f * std::abs(offset)) continue;
-        out.emplace_back(x, pimpl_->heightAt(x, z), z);
+        if (std::any_of(parts.begin(), parts.end(), [&](const Impl::Part& p) {
+                Foot at;
+                return laid().foot(p.road, x, z, at) && Impl::distance(at) < 0.9f * std::abs(offset);
+            })) continue;
+        out.emplace_back(x, laid().heightAt(x, z), z);
     }
     return out;
 }
 
 std::vector<Vector3> Corridors::centreline(int number) const {
 
-    const Road& road = pimpl_->roads.at(number);
     std::vector<Vector3> out;
-    for (int i = 0; i < static_cast<int>(road.stations.size()); ++i) {
-        const auto& st = road.stations[i];
-        out.emplace_back(st.x, pimpl_->surface(number, {static_cast<float>(i) * road.step, 0, 0}, st.x, st.z), st.z);
+    for (const auto& part : laid().parts.at(number)) {
+        const Road& road = laid().roads[part.road];
+        const int n = std::max(1, static_cast<int>(std::lround(std::abs(part.s1 - part.s0) / road.step)));
+        for (int i = out.empty() ? 0 : 1; i < n + (road.closed ? 0 : 1); ++i) {
+            const float s = mix(part.s0, part.s1, static_cast<float>(i) / static_cast<float>(n));
+            const Frame f = road.frame(s);
+            out.emplace_back(f.x, laid().surface(part.road, {s, 0, 0}, f.x, f.z), f.z);
+        }
     }
     return out;
 }
 
-std::vector<Vector3> Corridors::poles(int line) const { return pimpl_->poles(pimpl_->lines.at(line)); }
+std::vector<Vector3> Corridors::poles(int line) const { return laid().poles(laid().lines.at(line)); }
 
-float Corridors::heightAt(float x, float z) const { return pimpl_->heightAt(x, z); }
+float Corridors::heightAt(float x, float z) const { return laid().heightAt(x, z); }
 
-bool Corridors::blocks(float x, float z, float height) const { return pimpl_->blocks(x, z, height); }
+bool Corridors::blocks(float x, float z, float height) const { return laid().blocks(x, z, height); }
 
 void Corridors::paint(std::vector<unsigned char>& albedo, int size, float worldSize) const {
 
@@ -1282,7 +1444,7 @@ void Corridors::paint(std::vector<unsigned char>& albedo, int size, float worldS
     };
     // Square by square along the roads. The ground is measured every metre and read off between.
     std::vector<std::pair<int, int>> squares;
-    for (const auto& [key, refs] : pimpl_->squares) squares.emplace_back(static_cast<int>(key >> 32), static_cast<int>(static_cast<std::uint32_t>(key)));
+    for (const auto& [key, refs] : laid().squares) squares.emplace_back(static_cast<int>(key >> 32), static_cast<int>(static_cast<std::uint32_t>(key)));
     const float texel = worldSize / static_cast<float>(size);
     ThreadPool::shared().parallelFor(0, static_cast<int>(squares.size()), [&](int n) {
         constexpr int kSide = static_cast<int>(kSquare) + 1;
@@ -1301,9 +1463,9 @@ void Corridors::paint(std::vector<unsigned char>& albedo, int size, float worldS
             for (int i = 0; i < kSide; ++i) {
                 const float x = x0 + static_cast<float>(i), z = z0 + static_cast<float>(j);
                 auto& s = spots[j * kSide + i];
-                s.away = std::min(pimpl_->roadDistance(x, z), 10.f);
-                s.h = pimpl_->heightAt(x, z);
-                s.moved = std::abs(s.h - pimpl_->land.at(x, z));
+                s.away = std::min(laid().roadDistance(x, z), 10.f);
+                s.h = laid().heightAt(x, z);
+                s.moved = std::abs(s.h - laid().land.at(x, z));
                 any |= s.away < 3.f || s.moved > 0.25f;
             }
         }
@@ -1353,8 +1515,8 @@ std::size_t Corridors::clear(std::vector<Matrix4>& places, float height) const {
     const std::size_t before = places.size();
     std::erase_if(places, [&](Matrix4& m) {
         auto& e = m.elements;
-        if (pimpl_->blocks(e[12], e[14], height * std::hypot(e[4], e[5], e[6]))) return true;
-        e[13] += pimpl_->heightAt(e[12], e[14]) - pimpl_->land.at(e[12], e[14]);
+        if (laid().blocks(e[12], e[14], height * std::hypot(e[4], e[5], e[6]))) return true;
+        e[13] += laid().heightAt(e[12], e[14]) - laid().land.at(e[12], e[14]);
         return false;
     });
     return before - places.size();
@@ -1396,7 +1558,7 @@ std::size_t Corridors::clear(Object3D& plants) const {
 
     std::size_t gone = 0;
     for (auto& [key, place] : places) {
-        place.gone = pimpl_->blocks(place.x, place.z, place.height);
+        place.gone = laid().blocks(place.x, place.z, place.height);
         gone += place.gone;
     }
 
@@ -1411,7 +1573,7 @@ std::size_t Corridors::clear(Object3D& plants) const {
             m.premultiply(*mesh->matrixWorld);
             const auto& place = places[keyOf(m)];
             if (place.gone) continue;
-            m.elements[13] += pimpl_->heightAt(place.x, place.z) - pimpl_->land.at(place.x, place.z);
+            m.elements[13] += laid().heightAt(place.x, place.z) - laid().land.at(place.x, place.z);
             m.premultiply(back);
             mesh->setMatrixAt(kept, m);
             if (mesh->instanceColor() && kept != i) {
@@ -1434,4 +1596,4 @@ std::size_t Corridors::clear(Object3D& plants) const {
     return gone;
 }
 
-std::shared_ptr<Group> Corridors::build() const { return pimpl_->build(); }
+std::shared_ptr<Group> Corridors::build() const { return laid().build(); }

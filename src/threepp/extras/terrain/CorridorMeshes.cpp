@@ -75,6 +75,7 @@ namespace {
 struct Corridors::Impl::Builder {
 
     const Impl& land;
+    const std::vector<std::array<std::pair<int, int>, 2>> through = land.onward();// where a road does not end
     std::shared_ptr<Group> group = Group::create();
 
     // Kind, width, shoulder, centre line, edges, wear, variant.
@@ -500,7 +501,7 @@ struct Corridors::Impl::Builder {
             return row;
         };
         auto& rows = arm.rows;
-        if (!arm.ring && !arm.start && road.joined[0] < 0) {
+        if (!arm.ring && !arm.start && through[r][0].first < 0) {
             rows.push_back(straight(from - road.options.shoulder - kSkirt));
             rows.back().ends = true;
         }
@@ -513,7 +514,7 @@ struct Corridors::Impl::Builder {
         }
         rows.push_back(straight(at.back()));
         rows.insert(rows.end(), last.begin(), last.end());
-        if (!arm.ring && !arm.end && road.joined[1] < 0) {
+        if (!arm.ring && !arm.end && through[r][1].first < 0) {
             rows.push_back(straight(to + road.options.shoulder + kSkirt));
             rows.back().ends = true;
         }
@@ -786,7 +787,8 @@ struct Corridors::Impl::Builder {
         for (int r = 0; r < static_cast<int>(land.roads.size()); ++r) {
             const Road& road = land.roads[r];
             auto here = Group::create();
-            here->name = "road " + std::to_string(r);
+            here->name = "road " + std::to_string(road.number[0]);// as they were given: the middle of a junction is of two
+            if (road.number[1] != road.number[0]) here->name += "+" + std::to_string(road.number[1]);
             const auto spans = spansOf(road);
             Surface marks;
             for (auto& arm : armsOf(road)) {
@@ -975,5 +977,8 @@ std::shared_ptr<Group> Corridors::Impl::build() const {
     b.group->name = "corridors";
     b.roads();
     b.poleLines();
+    for (const auto& beside : {buildRails(), buildSigns()}) {
+        if (beside) b.group->add(beside);
+    }
     return b.group;
 }

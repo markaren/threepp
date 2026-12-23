@@ -1,5 +1,7 @@
 // What Corridors keeps: the land as it was, the roads along their stations, and the pole lines.
-// Corridors.cpp lays them out and grades the ground, CorridorMeshes.cpp builds what is seen of them.
+// CorridorPlan.cpp finds which road runs through where several meet, Corridors.cpp lays them out and grades the ground,
+// CorridorMeshes.cpp builds what is seen of them.
+// CorridorSides.cpp says where the guardrails and signs stand, and CorridorFurniture.cpp builds those.
 
 #ifndef THREEPP_CORRIDORSIMPL_HPP
 #define THREEPP_CORRIDORSIMPL_HPP
@@ -9,8 +11,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 
@@ -38,6 +43,13 @@ namespace threepp::terrain {
     inline constexpr float kFinest = 1.25f;// the terrain's vertices are no further apart than this along a road
     // Into how many parts a cell so wide is divided there.
     inline int partsOf(float cell) { return std::clamp(static_cast<int>(std::ceil(std::abs(cell) / kFinest - 1e-3f)), 1, 64); }
+
+    // Guardrails and signs, in metres.
+    inline constexpr float kRailUp = 0.6f;   // the middle of the beam above the ground
+    inline constexpr float kRailOut = 0.18f; // the back of it beyond the shoulder: the beam is 0.08 deep
+    inline constexpr float kRailBeam = 4.f;  // long, with a post at each joint
+    inline constexpr float kSignTube = 0.03f;// the post's radius
+    inline constexpr float kSignFace = kSignTube + 0.035f;// from the middle of the post to the face
 
     inline constexpr float kSquare = 16.f;
     inline int squareOf(float v) { return static_cast<int>(std::floor(v / kSquare)); }
@@ -125,6 +137,7 @@ namespace threepp::terrain {
         Junction kind = Junction::GiveWay;
         bool lined = false;
         bool paved = true;// the later road is asphalt too
+        int road = -1, mouth = -1;// which one, and by which of its mouths
     };
 
     struct Road {
@@ -135,18 +148,25 @@ namespace threepp::terrain {
         std::vector<Mouth> mouths;
         std::vector<Opening> openings;
         std::vector<float> crossings;
+        std::vector<char> hidden;// which stations lie under an earlier road
         int joined[2] = {-1, -1};// the earlier road whose end the start and the end carry on from
+        // Which of the roads that were given this is of: up to `spot` the first, beyond it the second.
+        std::array<int, 2> number{-1, -1};
+        float spot = 0;
 
         [[nodiscard]] float half() const { return options.width * 0.5f; }
         // Whether (x, z) lies within a roundabout: a one-way circuit, short enough that those who drive in
         // must see over the middle of it. A race track is longer.
+        [[nodiscard]] bool isRing() const { return closed && options.oneWay && length <= 320.f; }
         [[nodiscard]] bool rings(float x, float z) const;
-        [[nodiscard]] bool meetsItself() const;
+        [[nodiscard]] bool meetsItself(bool endsMeet = false) const;// whose ends may be at one spot
         [[nodiscard]] float outer() const { return half() + options.shoulder + kSkirt; }
         [[nodiscard]] bool hasCentre() const { return !options.gravel && !options.oneWay && options.width >= 6.f; }
         [[nodiscard]] bool hasEdges() const { return !options.gravel && options.width >= 5.f; }
         [[nodiscard]] float wrap(float s) const;
         [[nodiscard]] Frame frame(float s) const;
+        // Only from s0 to s1 of it. For a road without heights.
+        void keep(float s0, float s1);
         // The surface as the road itself would have it, at (s, l); beyond the asphalt level with its edge.
         [[nodiscard]] float own(const Frame& f, float l) const;
     };
@@ -160,7 +180,22 @@ namespace threepp::terrain {
 
         Land land;
         float margin = 1;// the bed is wider than the road by this, so that no triangle of a slope cuts into the road
-        std::vector<Road> roads;
+
+        // A road as it was asked for, its line through these points alone, and where it is crossed.
+        struct Given {
+            std::vector<Vector3> points;
+            Road line;
+            std::vector<Vector3> crossings;
+        };
+        // A stretch of a laid road, driven from s0 to s1.
+        struct Part {
+            int road;
+            float s0, s1;
+        };
+        std::vector<Given> given;
+        std::vector<std::vector<Part>> parts;// what is laid of each of these, from its start to its end
+        std::vector<Road> roads;             // as they are laid: each gives way to those before it
+        std::vector<Road> planned;           // the same, only their lines
         std::vector<PoleLine> lines;
 
         // The geometries shape() has given finer cells, and what each was made from.
@@ -169,6 +204,8 @@ namespace threepp::terrain {
             std::shared_ptr<BufferGeometry> from;
         };
         mutable std::vector<Refined> refined;
+
+        [[nodiscard]] std::shared_ptr<FloatBufferAttribute> detailOf(const std::vector<float>& positions, const Matrix4& world) const;
 
         // The terrain with finer cells along the roads.
         [[nodiscard]] std::shared_ptr<BufferGeometry> refine(const BufferGeometry& from, const Land& grid, const Matrix4& world) const;
@@ -182,9 +219,18 @@ namespace threepp::terrain {
 
         [[nodiscard]] const std::vector<Ref>* refs(float x, float z) const;
 
-        // The steps of adding a road: its ends onto the roads they come to, its stations on the map, its
-        // junctions, its height, the ground's slopes beside it, and the squares it reaches.
-        std::vector<Vector3> approach(Road& road, std::vector<Vector3> points) const;
+        // Plans the roads that were given and lays those of them that are new or have changed. That waits until
+        // something is asked of them, from whichever thread.
+        struct Plan;
+        std::atomic<bool> stale = false;
+        mutable std::mutex laying;
+        void layOut();
+        void cross(int number, const Vector3& place);
+        // Which of the given roads this place on a laid one belongs to.
+        [[nodiscard]] int ownerOf(int road, float x, float z) const;
+
+        // The steps of laying a road: its stations on the map, its junctions, its height, the ground's slopes
+        // beside it, and the squares it reaches.
         static void lay(Road& road, const std::vector<Vector3>& points);
         void meet(int road);
         void level(int road);
@@ -196,6 +242,8 @@ namespace threepp::terrain {
         // False when the point is out of the road's neighbourhood.
         [[nodiscard]] bool foot(int road, float x, float z, Foot& out) const;
         [[nodiscard]] static Foot footNear(const Road& road, int station, float x, float z);
+        // The same on a road's line alone, from any distance. A foot farther off than `reach` need not be the nearest.
+        static bool footOn(const Road& road, float x, float z, Foot& out, float reach = 1e30f);
 
         // How far a point is from a road's middle.
         [[nodiscard]] static float distance(const Foot& f) { return std::hypot(f.l, f.past); }
@@ -224,9 +272,57 @@ namespace threepp::terrain {
 
         [[nodiscard]] bool blocks(float x, float z, float height) const;
 
-        // CorridorMeshes.cpp
+        // For both ends of each road, the one that goes on from there and by which end of its own; -1 for none.
+        [[nodiscard]] std::vector<std::array<std::pair<int, int>, 2>> onward() const;
+
+        // The outer edge of the asphalt, walked with the road on the left: along the side of one road, round the corner
+        // into the next, and on. What is placed along it goes round the corners as they do.
+        struct Edge {
+            struct Point {
+                float x = 0, z = 0, nx = 0, nz = 0;// and the way from the road
+                float s = 0;
+                float shoulder = 0;
+                float room = kSquare;// how far out one can go before the corner has closed
+                int road = -1, side = 1;
+                int other = -1;// by a junction, the road it leads to or from
+                bool corner = false;
+            };
+            std::vector<Point> points;// about a metre apart
+            bool closed = false;
+        };
+        [[nodiscard]] std::vector<Edge> edges() const;
+
+        // The middle of the back of the beam, four points to each length of it, the ends in the ground.
+        struct Rail {
+            std::vector<Vector3> line;// the road is on its left
+            bool closed = false;
+        };
+        // Found when first asked for, and kept for as long as the roads are the same.
+        [[nodiscard]] const std::vector<Rail>& rails() const;
+        [[nodiscard]] std::vector<Rail> findRails() const;
+        mutable std::optional<std::vector<Rail>> kept;
+
+        struct SignPost {
+            struct Plate {
+                Sign sign = Sign::GiveWay;
+                int speed = 0;
+                float width = 0, high = 0;
+                Vector3 middle, facing;// of its face
+                bool turned = false;   // the one who walks on it goes to the right
+            };
+            int road = 0;
+            Vector3 foot, facing;
+            float top = 0;
+            std::vector<Plate> plates;// from the highest down
+            bool bothWays = false;
+        };
+        [[nodiscard]] std::vector<SignPost> signPosts() const;
+
+        // CorridorMeshes.cpp and CorridorFurniture.cpp
         struct Builder;
         [[nodiscard]] std::shared_ptr<Group> build() const;
+        [[nodiscard]] std::shared_ptr<Group> buildRails() const;
+        [[nodiscard]] std::shared_ptr<Group> buildSigns() const;
     };
 
 }// namespace threepp::terrain

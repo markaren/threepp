@@ -449,6 +449,7 @@ int main(int argc, char** argv) {
     int tool = 0;
     int meets = 0;
     RoadOptions options;
+    auto limit = static_cast<float>(options.speedLimit);
     std::vector<Vector3> points;
     std::string refused;
     auto marks = Group::create();
@@ -539,6 +540,9 @@ int main(int argc, char** argv) {
         panel.slider("Tightest bend (m)", options.minRadius, 8.f, 80.f);
         panel.slider("Side slopes (deg)", options.cutAngle, 20.f, 45.f).onChange([&](float) { options.fillAngle = options.cutAngle; });
         panel.slider("Wear", options.wear, 0.f, 1.f);
+        panel.slider("Speed limit (km/h)", limit, 30.f, 90.f, 10.f).onChange([&](float) { options.speedLimit = static_cast<int>(std::lround(limit)); });
+        panel.checkbox("Guardrails", options.guardrails);
+        panel.checkbox("Signs", options.signs);
         panel.button("Take the last road away", [&] {
             if (roads.empty()) return;
             roads.pop_back();

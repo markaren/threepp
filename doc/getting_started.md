@@ -879,7 +879,8 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
   wild plants of `WildPlants.hpp` (heather, bilberry, fireweed, moss, bracken, plain grass, meadow and bog plants).
 - `extras/terrain/Corridors.hpp` — roads and pole lines across a terrain, each from a few points on the map. A road
   finds its own level within a steepest grade; the ground is graded to it, with slopes and no walls; junctions,
-  roundabouts and crossings get their corners and their marks; and the trees in the way go. See
+  roundabouts and crossings get their corners, marks and signs; guardrails stand along the drops and arrows round
+  the sharp bends, both by the speed limit; and the trees in the way go. See
   [roads.cpp](../examples/extras/terrain/roads.cpp), where you lay them by clicking.
 - `extras/road/` — `RoadNetwork` and `RoadGenerator`, the roads of `GeoScene`'s real-world maps, and road surfaces.
 - `extras/fauna/` (`Flock`, bird flocks; `makeFish`, a saithe, cod or mackerel, `School`, many that swim, and `SoftFish`,

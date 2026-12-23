@@ -68,6 +68,7 @@ Land::Land(const Mesh& terrain) {
 
 float Land::lattice(float x, float z) const {
 
+    if (!std::isfinite(x) || !std::isfinite(z)) return std::numeric_limits<float>::quiet_NaN();
     const float fa = std::clamp(((aIsX ? x : z) - a0) / da, 0.f, static_cast<float>(na - 1));
     const float fb = std::clamp(((aIsX ? z : x) - b0) / db, 0.f, static_cast<float>(nb - 1));
     const int ia = std::min(static_cast<int>(fa), na - 2), ib = std::min(static_cast<int>(fb), nb - 2);
@@ -100,6 +101,19 @@ float Corridors::Impl::drawnAt(float x, float z) const {
 // Cells that a road or its slopes touch are divided until their vertices are kFinest apart. A cell beside
 // such a one keeps its shape and is laid out as a fan, so the finer edge has no gaps. The vertices the mesh
 // had come first and in their order. Where the ground has not moved the surface has not either, and is shaded as the coarse one is.
+// For a renderer that draws simpler ground far away (VulkanRenderer::setVirtualizedGeometry): it is to be so many times
+// nearer the truth along a road, whose edge lies on it, than a pixel.
+std::shared_ptr<FloatBufferAttribute> Corridors::Impl::detailOf(const std::vector<float>& positions, const Matrix4& world) const {
+
+    constexpr float kFiner = 12.f;
+    std::vector<float> detail(positions.size() / 3, 1.f);
+    ThreadPool::shared().parallelFor(0, static_cast<int>(detail.size()), [&](int i) {
+        const Vector3 v = Vector3(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]).applyMatrix4(world);
+        if (roadDistance(v.x, v.z) < 2.f) detail[i] = kFiner;
+    });
+    return FloatBufferAttribute::create(detail, 1);
+}
+
 std::shared_ptr<BufferGeometry> Corridors::Impl::refine(const BufferGeometry& from, const Land& grid, const Matrix4& world) const {
 
     const int na = grid.na, nb = grid.nb, cellsA = na - 1, cellsB = nb - 1;
@@ -253,6 +267,7 @@ std::shared_ptr<BufferGeometry> Corridors::Impl::refine(const BufferGeometry& fr
     });
     out->setAttribute("position", FloatBufferAttribute::create(position, 3));
     out->setAttribute("normal", FloatBufferAttribute::create(normal, 3));
+    out->setAttribute("detail", detailOf(position, world));
     out->setIndex(std::move(index));
     out->name = from.name;
     return out;
@@ -262,7 +277,7 @@ void Corridors::shape(Mesh& terrain) const {
 
     auto geometry = terrain.geometry();
     if (!geometry || !geometry->getAttribute<float>("position")) throw std::invalid_argument("Corridors: the terrain has no vertices");
-    auto& refined = pimpl_->refined;
+    auto& refined = laid().refined;
     std::erase_if(refined, [](const Impl::Refined& r) { return r.made.expired(); });
 
     terrain.updateWorldMatrix(true, false);
@@ -282,7 +297,7 @@ void Corridors::shape(Mesh& terrain) const {
             }
         }();
         if (grid.na > 0 && grid.cell() > kFinest) {
-            const auto made = pimpl_->refine(*from, grid, world);
+            const auto made = laid().refine(*from, grid, world);
             made->computeBoundingBox();
             made->computeBoundingSphere();
             if (again != refined.end()) again->made = made;
@@ -299,11 +314,12 @@ void Corridors::shape(Mesh& terrain) const {
         Vector3 v;
         position->setFromBufferAttribute(v, i);
         v.applyMatrix4(world);
-        v.y = pimpl_->heightAt(v.x, v.z);
+        v.y = laid().heightAt(v.x, v.z);
         v.applyMatrix4(back);
         position->setXYZ(i, v.x, v.y, v.z);
     });
     position->needsUpdate();
+    geometry->setAttribute("detail", laid().detailOf(position->array(), world));
     geometry->computeVertexNormals();
     if (auto* normal = geometry->getAttribute<float>("normal")) normal->needsUpdate();
     geometry->computeBoundingBox();

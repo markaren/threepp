@@ -76,7 +76,7 @@ controls, material fixes, the newer post-processing passes).
 * Procedural terrain, rocks, trees, wild plants, grass, conveyors, pallet racks, factory halls, ladders, bird
   flocks and a log cabin; real-world terrain built from Norwegian open data (`terrain::GeoScene`)
 * Roads and pole lines from a few points on the map (`terrain::Corridors`): the ground is graded to them, the trees
-  in their way go, and junctions, roundabouts and crossings get their marks
+  in their way go, junctions, roundabouts and crossings get their marks and signs, and guardrails stand along the drops
 * Audio via [miniaudio](https://miniaud.io/docs/manual/index.html), with ray-traced occlusion and reverb (`AcousticScene`)
 * [Plotting](doc/plot.md): lines, bars, distributions, fields, spectrograms and lit 3D surfaces, saved as PNG, SVG or
   PDF without a GPU, shown live in a window or a panel, or standing in the scene

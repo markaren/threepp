@@ -7,14 +7,23 @@
 // land as it was. Where that would take them too far they are steeper, up to 45 degrees, and where
 // the hillside is steeper than that, a little steeper than the hillside, so they still meet it: there
 // is no margin to squeeze a height difference into, and no wall comes of one. Between two roads, or
-// two legs of a hairpin, the ground falls evenly from one to the other.
+// two legs of a hairpin, the ground falls evenly from one to the other, and a road close beside an
+// earlier one stays so near its level that this can be done.
 //
-// A later road that meets or crosses an earlier one takes its level there, widens into it round two
-// corners, and gives way to it. The lines follow: the earlier road's centre line runs through, its
-// edge line turns the corner into the side road, and the side road's centre line ends at the row of
-// teeth where its traffic gives way. Traffic keeps to the right, and the marks are those of the
-// Norwegian handbook N302. Trees go from the strip along a road or a pole line and from ground that
-// was moved.
+// A road that ends on another takes its level there, widens into it round two corners, and gives way to
+// it, whichever of them was added first. Where two cross, the later one does. Where several end at one spot,
+// the two that go straightest on are the main road, asphalt before gravel, and the others come in from the
+// side; two alone go on as one road. The lines follow: the main road's centre line runs through, its edge
+// line turns the corner into the side road, and the side road's centre line ends at the row of teeth where
+// its traffic gives way. Traffic keeps to the right, and the marks are those of the Norwegian handbook
+// N302. Trees go from the strip along a road or a pole line and from ground that was moved.
+//
+// Guardrails and signs come by themselves. A rail stands where the ground beside a road falls so steeply
+// and so far that the Norwegian rules want one, begins well before the drop, and follows a corner into the
+// side road. Who gives way is told so by a sign, a roundabout and a pedestrian crossing have theirs, a bend
+// too sharp for the speed limit is warned of and has arrows round it, and after a junction there are signs
+// for the limit and for the road that goes first. A limit of 80, the general one in Norway, is told only
+// where a road with another limit meets it.
 //
 //   terrain::Corridors land(*terrainMesh);
 //   const int road = land.addRoad({{-150, 0, 20}, {-20, 0, -30}, {150, 0, 40}});
@@ -58,6 +67,33 @@ namespace threepp::terrain {
         Driveway // the earlier road's lines run on past it
     };
 
+    // The signs along the roads, as Norway has them.
+    enum class Sign {
+        BendRight,  // 100: a sharp bend
+        BendLeft,
+        BendsRight, // 102: several, the first of them to the right
+        BendsLeft,
+        GiveWay,    // 202
+        Stop,       // 204
+        Priority,   // 206: those on side roads give way
+        SpeedLimit, // 362
+        Roundabout, // 406
+        Crossing,   // 516: pedestrians
+        ArrowRight, // 904: round a bend to the right
+        ArrowLeft
+    };
+
+    // One that stands beside a road.
+    struct RoadSign {
+        Sign sign = Sign::GiveWay;
+        int speed = 0;  // km/h, of a speed limit
+        int road = 0;   // whose traffic it is for
+        float width = 0;// metres
+        float height = 0;
+        Vector3 position;// of the middle of its face
+        Vector3 facing;  // the way the face looks, level
+    };
+
     struct RoadOptions {
         float width = 6.5f;  // of the asphalt. From 6 m it has a yellow centre line, from 5 m broken edge lines
         float shoulder = 0.8f;// gravel along each side
@@ -67,6 +103,10 @@ namespace threepp::terrain {
         Junction junction = Junction::Auto;
         float cornerRadius = 7.f;// of the asphalt's edge round the corners of its junctions
 
+        int speedLimit = 60;   // km/h, 20 to 130. Where a rail or a bend's sign is called for depends on it
+        bool guardrails = true;// along the drops; beside a gravel road only those of more than 3 m
+        bool signs = true;     // a gravel road has only those of its junctions
+
         float maxGrade = 0.09f;   // metres up for each metre along
         float minRadius = 18.f;   // of its bends: a sharper corner in the points is rounded to this, or to what it has room for
         float crestRadius = 250.f;// of its crests and dips, seen from the side
@@ -75,7 +115,7 @@ namespace threepp::terrain {
         float fillAngle = 30.f;// degrees: the sides of a bank
         float clearing = 3.f;  // no trees so far out from the shoulder, nor anywhere inside a roundabout
 
-        // The road stays above this height: over a lake or the sea it crosses on a bank.
+        // The asphalt stays above this height: over a lake or the sea it crosses on a bank.
         float lowest = -std::numeric_limits<float>::infinity();
     };
 
@@ -106,9 +146,9 @@ namespace threepp::terrain {
         Corridors& operator=(Corridors&&) noexcept;
 
         // Through the points, whose y is not used. Ending on the point it starts from, the road is a
-        // circuit. Returns the road's number. Earlier roads keep their level where this one meets them. Throws
-        // std::invalid_argument for points that turn too sharply for its width, and for a road that crosses
-        // itself: that is two roads.
+        // circuit. Returns the road's number. Roads are laid out together, when something is first asked of
+        // them, so add them all before that. Throws std::invalid_argument for points that turn too sharply for
+        // its width, for a road that crosses itself: that is two roads, and for one that is there already.
         int addRoad(const std::vector<Vector3>& points, const RoadOptions& options = {});
 
         // A zebra crossing over a road, where it passes nearest to `place`.
@@ -127,6 +167,11 @@ namespace threepp::terrain {
 
         // The feet of a line's poles.
         [[nodiscard]] std::vector<Vector3> poles(int line) const;
+
+        // The middle of each guardrail's beam from end to end, a point for about every metre, and the signs, for
+        // the roads as they are now.
+        [[nodiscard]] std::vector<std::vector<Vector3>> guardrails() const;
+        [[nodiscard]] std::vector<RoadSign> signs() const;
 
         // The ground with the roads in it. Under a road it is a little below the surface. Any thread may ask,
         // while nothing is being added.
@@ -156,12 +201,19 @@ namespace threepp::terrain {
         // Meshes with an instance at one place (trunk and crown, or levels of detail) lose it together.
         std::size_t clear(Object3D& plants) const;
 
-        // The roads, the poles and the wires.
+        // The roads with their rails and signs, the poles and the wires.
         [[nodiscard]] std::shared_ptr<Group> build() const;
+
+    protected:
+        // For a `height` that can fail: once it has, the roads are laid out anew at the next call.
+        void layAgain() const;
 
     private:
         struct Impl;
         std::unique_ptr<Impl> pimpl_;
+
+        // With the roads laid out.
+        [[nodiscard]] const Impl& laid() const;
     };
 
 }// namespace threepp::terrain

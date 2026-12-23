@@ -12,13 +12,16 @@
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/objects/Mesh.hpp"
+#include "threepp/utils/ThreadPool.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -500,6 +503,204 @@ TEST_CASE("The marks are where the junction wants them", "[corridors]") {
     }
 }
 
+TEST_CASE("A short road between two others climbs evenly from one to the other", "[corridors]") {
+
+    for (const float gap : {25.f, 40.f, 80.f}) {
+        Corridors land([](float, float z) { return 0.15f * z; });
+        land.addRoad({{-80, 0, 0}, {80, 0, 0}});
+        land.addRoad({{-80, 0, gap}, {80, 0, gap}});
+        const auto p = land.centreline(land.addRoad({{0, 0, 0}, {0, 0, gap}}));
+        const float needed = (p.back().y - p.front().y) / (gap - 6.5f);
+        float most = 0;
+        for (std::size_t i = 1; i < p.size(); ++i) most = std::max(most, (p[i].y - p[i - 1].y) / (p[i].z - p[i - 1].z));
+        INFO(gap);
+        CHECK(needed > 0.12f);
+        CHECK(most < 1.6f * needed);
+    }
+}
+
+TEST_CASE("A road given in short pieces climbs as one", "[corridors]") {
+
+    const auto steepestOf = [](const Corridors& land, int road) {
+        const auto p = land.centreline(road);
+        float most = 0;
+        for (std::size_t i = 1; i < p.size(); ++i) {
+            most = std::max(most, std::abs(p[i].y - p[i - 1].y) / std::hypot(p[i].x - p[i - 1].x, p[i].z - p[i - 1].z));
+        }
+        return most;
+    };
+    for (const float length : {8.f, 10.f, 12.f, 16.f, 20.f, 30.f, 50.f}) {
+        INFO(length);
+        Corridors row([](float x, float) { return 0.08f * x; });
+        for (int i = 0; i < 4; ++i) row.addRoad({{length * static_cast<float>(i), 0, 0}, {length * static_cast<float>(i + 1), 0, 0}});
+        for (int i = 0; i < 4; ++i) CHECK(steepestOf(row, i) < 0.1f);
+
+        if (length < 12.f) continue;
+        Corridors street([](float x, float) { return 0.08f * x; });// with others at both its ends
+        street.addRoad({{-80, 0, 0}, {0, 0, 0}});
+        street.addRoad({{0, 0, 0}, {length, 0, 0}});
+        street.addRoad({{length, 0, 0}, {length + 80, 0, 0}});
+        street.addRoad({{0, 0, 0}, {0, 0, 70}});
+        street.addRoad({{length, 0, 0}, {length, 0, -70}});
+        for (int i = 0; i < 5; ++i) CHECK(steepestOf(street, i) < 0.1f);
+    }
+}
+
+TEST_CASE("The bed goes on evenly from one road to the next", "[corridors]") {
+
+    const float slope = GENERATE(-0.15f, -0.08f, 0.08f, 0.15f);
+    Corridors land([slope](float x, float z) { return slope * x + 0.02f * z; });
+    land.addRoad({{-60, 0, 4}, {20, 0, 4}}, {.maxGrade = 0.2f});
+    land.addRoad({{20, 0, 4}, {100, 0, 4}}, {.maxGrade = 0.2f});
+    for (const int r : {0, 1}) {
+        for (const auto& p : land.centreline(r)) CHECK_THAT(p.y - land.heightAt(p.x, p.z), WithinAbs(0.1, 0.01));
+    }
+}
+
+TEST_CASE("Two roads side by side lie clear of each other's ground", "[corridors]") {
+
+    for (const float apart : {9.f, 10.f, 12.f, 15.f, 20.f}) {
+        INFO(apart);
+        Corridors land([](float, float z) { return 0.12f * z; });
+        land.addRoad({{-60, 0, 0}, {60, 0, 0}});
+        land.addRoad({{-60, 0, apart}, {60, 0, apart}});
+        const auto built = land.build();
+        std::vector<Seen> seen;
+        for (const auto* name : {"road surface", "road shoulder"}) {
+            for (auto* mesh : named(*built, name)) seen.emplace_back(*mesh);
+        }
+        float over = 0, steep = 0;
+        for (float z = -10.f; z < apart + 10.f; z += 0.1f) {
+            const float h = land.heightAt(0.3f, z);
+            for (const auto& mesh : seen) {
+                if (const auto [y, n] = mesh.at(0.3f, z); n > 0) over = std::max(over, h - y);
+            }
+            steep = std::max(steep, std::abs(land.heightAt(0.3f, z + 0.1f) - h) / 0.1f);
+        }
+        CHECK(over < 0.02f);
+        CHECK(steep < 1.25f);
+    }
+}
+
+TEST_CASE("Roads that begin where they end, and circles given in pieces", "[corridors]") {
+
+    const auto gives = [](const Corridors& land) {
+        std::multiset<int> out;
+        for (const auto& s : land.signs()) {
+            if (s.sign == Sign::GiveWay) out.insert(s.road);
+        }
+        return out;
+    };
+    const std::vector<Vector3> loop{{0, 0, 0}, {40, 0, 25}, {80, 0, 0}, {40, 0, -25}, {0, 0, 0}};
+    Corridors through(flat);
+    through.addRoad({{0, 0, -80}, {0, 0, 80}});
+    through.addRoad(loop);
+    CHECK(gives(through) == std::multiset{1, 1});
+
+    Corridors stem(flat);
+    stem.addRoad(loop);
+    stem.addRoad({{-80, 0, 0}, {0, 0, 0}});
+    CHECK(gives(stem) == std::multiset{1});
+
+    // Those that come to the circle give way, not a piece of it.
+    for (const float r : {12.f, 14.f, 20.f, 25.f}) {
+        INFO(r);
+        Corridors land(flat);
+        const auto at = [&](float angle, float out) { return Vector3(out * std::cos(angle), 0, out * std::sin(angle)); };
+        for (int k = 0; k < 4; ++k) {
+            std::vector<Vector3> piece;
+            for (int i = 0; i <= 8; ++i) piece.push_back(at(-math::PI * (static_cast<float>(k) / 2 + static_cast<float>(i) / 16), r));
+            land.addRoad(piece, {.width = 6.f, .oneWay = true});
+        }
+        for (int k = 0; k < 4; ++k) land.addRoad({at(static_cast<float>(k) * math::PI / 2, r), at(static_cast<float>(k) * math::PI / 2, 90)});
+        CHECK(gives(land) == std::multiset{4, 5, 6, 7});
+    }
+}
+
+TEST_CASE("What a road cannot be is refused, and what is asked in vain is told", "[corridors]") {
+
+    constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+    const auto terrain = terrainOf(hills, 32);
+    Corridors land(*terrain);
+    const int road = land.addRoad({{-100, 0, 0}, {100, 0, 10}});
+    CHECK_THROWS_AS(land.addRoad({{0, 0, 0}, {0, 0, 90}}, {.width = nan}), std::invalid_argument);
+    CHECK_THROWS_AS(land.addCrossing(road, {nan, 0, 3}), std::invalid_argument);
+    CHECK_THROWS_AS(land.addRoad({{-100, 0, 0}, {100, 0, 10}}), std::invalid_argument);// it is there
+    CHECK_THROWS_AS(land.addRoad({{100, 0, 10}, {-100, 0, 0}}), std::invalid_argument);
+    CHECK(std::isnan(land.heightAt(nan, 0)));
+    CHECK(std::isnan(land.heightAt(0, nan)));
+    CHECK(land.build()->children.size() == 2);// and its signs
+
+    // Ground that could not be asked the first time leaves nothing half done.
+    bool fails = true;
+    Corridors late([&fails](float x, float z) {
+        if (fails && x > 40.f) throw std::runtime_error("no ground there");
+        return hills(x, z);
+    });
+    Corridors sound(hills);
+    for (auto* each : {&late, &sound}) each->addRoad({{-100, 0, 0}, {100, 0, 10}});
+    CHECK_THROWS_AS(late.heightAt(0, 0), std::runtime_error);
+    fails = false;
+    for (const auto& p : sound.centreline(0)) {
+        CHECK(late.heightAt(p.x, p.z) == sound.heightAt(p.x, p.z));
+        CHECK(late.blocks(p.x, p.z, 1.f));
+    }
+}
+
+TEST_CASE("The asphalt stays above the lowest it may be, to its edges", "[corridors]") {
+
+    Corridors land([](float, float) { return -2.f; });
+    land.addRoad({{-60, 0, 0}, {60, 0, 0}}, {.lowest = 0.5f});
+    land.addRoad({{0, 0, 0}, {0, 0, 70}}, {.lowest = 0.5f});
+    const auto built = land.build();
+    float lowest = 1e9f;
+    for (const auto* name : {"road surface", "road corner", "road corner edge"}) {
+        for (auto* mesh : named(*built, name)) {
+            const auto* p = mesh->geometry()->getAttribute<float>("position");
+            for (int i = 0; i < p->count(); ++i) lowest = std::min(lowest, p->getY(i));
+        }
+    }
+    CHECK(lowest > 0.499f);
+    CHECK(lowest < 0.6f);
+}
+
+TEST_CASE("No ground lies on the gravel, round a corner either", "[corridors]") {
+
+    Corridors land([](float x, float z) { return 0.12f * x + 0.05f * z; });
+    land.addRoad({{-80, 0, 0}, {80, 0, 0}});
+    land.addRoad({{0, 0, -80}, {8, 0, 80}});
+    const auto built = land.build();
+    std::vector<Seen> gravel, all;
+    for (auto* mesh : named(*built, "road shoulder")) gravel.emplace_back(*mesh);
+    for (const auto* name : {"road shoulder", "road surface", "road corner", "road corner edge"}) {
+        for (auto* mesh : named(*built, name)) all.emplace_back(*mesh);
+    }
+    const auto height = [](const std::vector<Seen>& in, float x, float z) {
+        float top = -1e9f;
+        for (const auto& seen : in) top = std::max(top, seen.at(x, z).first);
+        return top;
+    };
+    int points = 0;
+    float most = 0;
+    for (float z = -24.f; z < 24.f; z += 0.2f) {
+        for (float x = -24.f; x < 24.f; x += 0.2f) {
+            const float y = height(gravel, x + 0.013f, z + 0.007f);
+            if (y < -1e8f) continue;
+            // Its foot goes down into the ground: not that.
+            bool inside = true;
+            for (int k = 0; k < 8 && inside; ++k) {
+                const float t = static_cast<float>(k) * math::PI / 4;
+                inside = height(all, x + 0.35f * std::cos(t), z + 0.35f * std::sin(t)) > -1e8f;
+            }
+            if (!inside) continue;
+            ++points;
+            most = std::max(most, land.heightAt(x + 0.013f, z + 0.007f) - y);
+        }
+    }
+    CHECK(points > 500);
+    CHECK(most < 0.01f);
+}
+
 TEST_CASE("A crossing goes from edge to edge", "[corridors]") {
 
     Corridors land(flat);
@@ -569,8 +770,633 @@ TEST_CASE("Two junctions close together share the room between them", "[corridor
     for (auto* mesh : named(*built, "road corner")) {
         Box3 box;
         box.setFromObject(*mesh);
-        CHECK((box.max().z < 9.5f || box.min().z > 2.5f));
+        CHECK((box.max().z < 6.1f || box.min().z > 5.9f));
     }
+}
+
+TEST_CASE("Two side roads close together share the room between them", "[corridors]") {
+
+    const std::vector<Vector3> left{{-6, 0, 0}, {-6, 0, 80}}, right{{6, 0, 80}, {6, 0, 0}};
+    for (const auto& order : {std::array{left, right}, std::array{right, left}}) {
+        Corridors land(flat);
+        land.addRoad({{-100, 0, 0}, {100, 0, 0}});
+        for (const auto& points : order) land.addRoad(points);
+        const auto built = land.build();
+        float west = 0, east = 0;
+        for (auto* mesh : named(*built, "road corner")) {
+            Box3 box;
+            box.setFromObject(*mesh);
+            if (std::abs(box.min().x + box.max().x) > 12.f) continue;// one of the outer two
+            CHECK((box.max().x < 0.1f || box.min().x > -0.1f));
+            (box.max().x < 0.1f ? west : east) += box.max().x - box.min().x;
+        }
+        CHECK(west > 1.f);
+        CHECK_THAT(east, WithinAbs(west, 0.2));
+    }
+}
+
+TEST_CASE("Roads that end together make one junction, in whatever order they come", "[corridors]") {
+
+    const auto arm = [](float degrees) {
+        const float t = math::degToRad(degrees);
+        return std::vector<Vector3>{{0, 0, 0}, {90 * std::cos(t), 0, 90 * std::sin(t)}};
+    };
+    const std::vector<Vector3> across{{-90, 0, 0}, {90, 0, 0}};
+    struct Layout {
+        const char* name;
+        std::vector<std::vector<Vector3>> roads;
+        int gives;            // signs that tell to give way
+        std::vector<int> main;// these never have to
+        bool bend = false;    // and cut the corner, so there is grass on it
+    };
+    const std::vector<Layout> layouts{
+            {"a road and a side road", {across, arm(90)}, 1, {0}},
+            {"a road and an arm on either side", {across, arm(90), arm(270)}, 4, {0}},
+            {"two halves and a side road", {arm(180), arm(0), arm(90)}, 1, {0, 1}},
+            {"askew", {arm(180), arm(10), arm(60)}, 1, {0, 1}},
+            {"three alike", {arm(90), arm(210), arm(330)}, 1, {}},
+            {"four arms", {arm(180), arm(0), arm(90), arm(270)}, 4, {}},
+            {"a side road beside a join", {arm(180), arm(0), {{6, 0, 0}, {6, 0, 90}}}, 1, {0, 1}},
+            {"each on the next", {{{-90, 0, -12}, {12, 0, -12}}, {{12, 0, -90}, {12, 0, 12}}, {{90, 0, 12}, {-12, 0, 12}}, {{-12, 0, 90}, {-12, 0, -12}}}, 4, {}},
+            {"a road that goes on past it", {{{-90, 0, 0}, {5, 0, 0}}, arm(90)}, 1, {0}},
+            {"two halves drawn over each other", {{{-90, 0, 0}, {4, 0, 0}}, {{-4, 0, 0}, {90, 0, 0}}}, 0, {0, 1}},
+            {"two halves with a gap between", {arm(180), {{6, 0, 0}, {90, 0, 0}}}, 0, {0, 1}},
+            {"a bend", {arm(180), arm(90)}, 0, {0, 1}, true},
+            {"a bend and a side road just before it", {arm(180), arm(90), {{-5, 0, 0}, {-5, 0, -90}}}, 1, {0, 1}, true}};
+
+    const Height height = GENERATE(as<Height>{}, flat, hills);
+    for (const auto& layout : layouts) {
+        std::vector<int> order;
+        for (int i = 0; i < static_cast<int>(layout.roads.size()); ++i) order.push_back(i);
+        int round = 0;
+        do {
+            std::string text = layout.name;
+            for (const int i : order) text += " " + std::to_string(i);
+            INFO(text);
+            Corridors land(height);
+            for (const int i : order) {
+                auto points = layout.roads[i];
+                if ((round + i) % 2 == 1) std::reverse(points.begin(), points.end());// drawn either way
+                land.addRoad(points);
+            }
+
+            // Asphalt all over it, and once. Building takes a while: only with the last road first.
+            if (height == flat && !layout.bend && order.front() + 1 == static_cast<int>(order.size()) && std::is_sorted(order.begin() + 1, order.end())) {
+                const auto built = land.build();
+                std::vector<Seen> seen;
+                for (const auto* name : {"road surface", "road corner", "road corner edge"}) {
+                    for (auto* mesh : named(*built, name)) seen.emplace_back(*mesh);
+                }
+                int bare = 0, twice = 0;
+                for (float z = -22.f; z <= 22.f; z += 0.5f) {
+                    for (float x = -22.f; x <= 22.f; x += 0.5f) {
+                        const bool on = std::any_of(layout.roads.begin(), layout.roads.end(), [&](const auto& r) {
+                            const Vector3 way = (r[1] - r[0]).normalize();
+                            const float dx = x + 0.013f - r[0].x, dz = z + 0.007f - r[0].z, s = dx * way.x + dz * way.z;
+                            return s > 0.f && s < r[1].distanceTo(r[0]) && std::abs(dz * way.x - dx * way.z) < 3.f;
+                        });
+                        if (!on) continue;
+                        int n = 0;
+                        for (const auto& mesh : seen) n += mesh.at(x + 0.013f, z + 0.007f).second;
+                        bare += n == 0;
+                        twice += n > 1;
+                    }
+                }
+                CHECK(bare == 0);
+                CHECK(twice < 12);// where one surface goes in under another
+            }
+
+            int gives = 0;
+            for (const auto& s : land.signs()) {
+                if (s.sign != Sign::GiveWay) continue;
+                ++gives;
+                CHECK(std::none_of(layout.main.begin(), layout.main.end(), [&](int i) { return order[s.road] == i; }));
+                CHECK(std::hypot(s.position.x, s.position.z) < 40.f);
+            }
+            CHECK(gives == layout.gives);
+
+            // Each is still one road from there to its end, without a step.
+            for (int r = 0; r < static_cast<int>(order.size()); ++r) {
+                const auto p = land.centreline(r);
+                const auto& ends = layout.roads[order[r]];
+                for (const auto& end : ends) {
+                    CHECK(std::min(std::hypot(p.front().x - end.x, p.front().z - end.z), std::hypot(p.back().x - end.x, p.back().z - end.z)) < 9.f);
+                }
+                float worst = 0;
+                for (std::size_t i = 1; i < p.size(); ++i) {
+                    const float run = std::hypot(p[i].x - p[i - 1].x, p[i].z - p[i - 1].z);
+                    CHECK(run < 2.f);
+                    worst = std::max(worst, std::abs(p[i].y - p[i - 1].y) / run);
+                }
+                // Round the smallest of blocks on a hillside there is not the length to be as gentle as was asked.
+                CHECK(worst < (layout.main.empty() && layout.roads[0][0].x < 0.f ? 0.35f : 0.12f));
+            }
+            ++round;
+        } while (std::next_permutation(order.begin(), order.end()));
+    }
+}
+
+TEST_CASE("Roads are the same whether or not something is asked in between, and by whom", "[corridors]") {
+
+    // The streets of six blocks, in no order.
+    std::vector<std::vector<Vector3>> streets;
+    const auto corner = [](int i, int j) { return Vector3(70.f * i - 105.f + 9.f * std::sin(5.f * i + j), 0, 70.f * j - 70.f + 9.f * std::sin(3.f * j + 2.f * i)); };
+    for (int j = 0; j < 3; ++j) {
+        for (int i = 0; i < 4; ++i) {
+            if (i < 3) streets.push_back({corner(i, j), corner(i + 1, j)});
+            if (j < 2) streets.push_back({corner(i, j + 1), corner(i, j)});
+        }
+    }
+    for (std::size_t i = 0; i < streets.size(); ++i) std::swap(streets[i], streets[(7 * i + 3) % streets.size()]);
+
+    Corridors at_once(hills), between(hills), threads(hills);
+    for (const auto& s : streets) {
+        at_once.addRoad(s);
+        threads.addRoad(s);
+        between.addRoad(s);
+        static_cast<void>(between.heightAt(0, 0));
+    }
+    std::vector<float> a, b, c(161 * 121);
+    for (int k = 0; k < 161 * 121; ++k) {
+        const float x = 2.f * static_cast<float>(k % 161 - 80), z = 2.f * static_cast<float>(k / 161 - 60);
+        a.push_back(at_once.heightAt(x, z));
+        b.push_back(between.heightAt(x, z));
+    }
+    ThreadPool::shared().parallelFor(0, static_cast<int>(c.size()), [&](int k) {
+        c[k] = threads.heightAt(2.f * static_cast<float>(k % 161 - 80), 2.f * static_cast<float>(k / 161 - 60));
+    });
+    CHECK(a == b);
+    CHECK(a == c);
+    CHECK(at_once.signs().size() == between.signs().size());
+}
+
+TEST_CASE("What is asked of a road holds for the part of it in a junction", "[corridors]") {
+
+    Corridors land(flat);
+    land.addRoad({{-100, 0, 0}, {0, 0, 0}});
+    land.addRoad({{100, 0, 0}, {0, 0, 0}});
+    land.addRoad({{0, 0, 0}, {0, 0, 100}});
+    land.addCrossing(1, {13, 0, 1});
+    int signs = 0;
+    for (const auto& s : land.signs()) {
+        if (s.sign != Sign::Crossing) continue;
+        ++signs;
+        CHECK(s.road == 1);
+        CHECK_THAT(s.position.x, WithinAbs(13.0, 6.0));
+    }
+    CHECK(signs == 4);
+    // To the right as each is drawn, and all the way.
+    for (const int road : {0, 1}) {
+        const auto p = land.beside(road, 8.f, 10.f);
+        REQUIRE(p.size() == 11);
+        for (const auto& q : p) CHECK_THAT(q.z, WithinAbs(road == 0 ? 8.0 : -8.0, 0.1));
+        CHECK(std::abs(p.front().x - p.back().x) > 99.f);
+    }
+}
+
+TEST_CASE("Guardrails stand along the drops and nowhere else", "[corridors]") {
+
+    SECTION("on the lower side of a road along a hillside") {
+        const auto slope = [](float, float z) { return 0.5f * z; };
+        Corridors land(slope);
+        RoadOptions o;
+        const int road = land.addRoad({{-150, 0, 0}, {150, 0, 0}}, o);
+        const auto rails = land.guardrails();
+        REQUIRE(rails.size() == 1);
+        const auto& rail = rails[0];
+        CHECK(std::abs(rail.back().x - rail.front().x) > 290.f);
+        const float edge = 0.5f * o.width + o.shoulder;
+        for (const auto& p : rail) CHECK(-p.z > edge);
+        for (const auto& p : {rail.front(), rail.back()}) CHECK(p.y < land.heightAt(p.x, p.z) - 0.1f);
+        for (std::size_t i = rail.size() / 4; i < 3 * rail.size() / 4; ++i) {
+            CHECK_THAT(rail[i].y - land.heightAt(rail[i].x, rail[i].z), WithinAbs(0.6, 0.1));
+            CHECK(-rail[i].z < edge + 0.3f);
+        }
+        CHECK(land.build()->getObjectByName("guardrails") != nullptr);
+
+        // It stops for a crossing.
+        land.addCrossing(road, {10, 0, 0});
+        const auto apart = land.guardrails();
+        REQUIRE(apart.size() == 2);
+        for (const auto& r : apart) {
+            for (const auto& p : r) CHECK(std::abs(p.x - 10.f) > 2.f);
+        }
+    }
+    SECTION("on past the place where one road goes on as another") {
+        const auto slope = [](float, float z) { return 0.5f * z; };
+        for (const bool turned : {false, true}) {// the second one laid towards the first, or away from it
+            Corridors land(slope);
+            land.addRoad({{-150, 0, 0}, {0, 0, 0}});
+            land.addRoad(turned ? std::vector<Vector3>{{150, 0, 0}, {0, 0, 0}} : std::vector<Vector3>{{0, 0, 0}, {150, 0, 0}});
+            const auto rails = land.guardrails();
+            REQUIRE(rails.size() == 1);
+            for (const auto& p : rails[0]) {
+                if (std::abs(p.x) < 100.f) CHECK_THAT(p.y - land.heightAt(p.x, p.z), WithinAbs(0.6, 0.1));
+            }
+        }
+    }
+    // On a bank everywhere: a rail along each side of every road, and round every corner.
+    const auto lengths = [](const std::vector<std::vector<Vector3>>& roads, float width) {
+        Corridors land([](float, float) { return -5.f; });
+        for (const auto& points : roads) land.addRoad(points, {.width = &points == roads.data() ? width : 6.5f, .lowest = 0.f});
+        std::vector<int> out;
+        for (const auto& rail : land.guardrails()) {
+            float sum = 0;
+            for (std::size_t i = 1; i < rail.size(); ++i) sum += std::hypot(rail[i].x - rail[i - 1].x, rail[i].z - rail[i - 1].z);
+            out.push_back(static_cast<int>(sum));
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    const auto isAbout = [](const std::vector<int>& a, const std::vector<int>& want) {
+        return a.size() == want.size() && std::equal(a.begin(), a.end(), want.begin(), [](int p, int q) { return std::abs(p - q) < 12; });
+    };
+    SECTION("whichever way a side road is drawn, and however wide the main road is") {
+        for (const float width : {6.f, 6.5f, 8.f, 10.f}) {
+            INFO(width);
+            CHECK(isAbout(lengths({{{-100, 0, 0}, {100, 0, 0}}, {{0, 0, 0}, {0, 0, 80}}}, width), {165, 165, 200}));
+            CHECK(isAbout(lengths({{{-100, 0, 0}, {100, 0, 0}}, {{0, 0, 80}, {0, 0, 0}}}, width), {165, 165, 200}));
+        }
+    }
+    SECTION("round all corners of a crossroads of arms") {
+        const std::vector<Vector3> across{{-100, 0, 0}, {100, 0, 0}}, west{{-100, 0, 0}, {0, 0, 0}}, east{{0, 0, 0}, {100, 0, 0}}, north{{0, 0, 0}, {0, 0, 100}}, south{{0, 0, -100}, {0, 0, 0}};
+        CHECK(isAbout(lengths({across, north, south}, 6.5f), {185, 185, 185, 185}));
+        CHECK(isAbout(lengths({south, north, across}, 6.5f), {185, 185, 185, 185}));
+        CHECK(isAbout(lengths({north, west, south, east}, 6.5f), {185, 185, 185, 185}));
+    }
+    SECTION("in one piece opposite a side road at a sharp angle") {
+        for (const float degrees : {20.f, 30.f, 150.f, 160.f}) {
+            const float t = math::degToRad(degrees);
+            INFO(degrees);
+            const auto rails = lengths({{{-150, 0, 0}, {150, 0, 0}}, {{0, 0, 0}, {120 * std::cos(t), 0, 120 * std::sin(t)}}}, 6.5f);
+            CHECK(rails.size() == 3);
+            CHECK(std::abs(rails.back() - 300) < 3);
+        }
+    }
+    SECTION("round the outside of a bend made of two roads") {
+        for (const float degrees : {50.f, 90.f}) {
+            const float t = math::degToRad(degrees);
+            INFO(degrees);
+            CHECK(lengths({{{-100, 0, 0}, {0, 0, 0}}, {{0, 0, 0}, {100 * std::cos(t), 0, 100 * std::sin(t)}}}, 6.5f).size() == 2);
+        }
+    }
+    SECTION("on past a side road on the other side, in whatever order they were laid") {
+        const std::vector<Vector3> west{{-150, 0, 0}, {0, 0, 0}}, east{{0, 0, 0}, {150, 0, 0}}, north{{0, 0, 120}, {0, 0, 0}};
+        for (const auto& order : {std::array{west, east, north}, std::array{west, north, east}, std::array{north, west, east}, std::array{east, north, west}}) {
+            Corridors land([](float, float z) { return 0.5f * z; });
+            for (const auto& points : order) land.addRoad(points);
+            int below = 0;
+            for (const auto& rail : land.guardrails()) {
+                if (rail[rail.size() / 2].z > 0.f) continue;
+                ++below;
+                for (const auto& p : rail) {
+                    if (std::abs(p.x) < 100.f) CHECK_THAT(p.y - land.heightAt(p.x, p.z), WithinAbs(0.6, 0.15));
+                }
+            }
+            CHECK(below == 1);
+        }
+    }
+    SECTION("and round both corners between two side roads") {
+        // A pit between them, and hardly a straight piece from the one corner to the other.
+        Corridors land([](float x, float z) { return -6.f * math::smoothstep(4.f, 6.f, 10.f - std::abs(x - 10.f)) * math::smoothstep(5.f, 7.f, z); }, 0.5f);
+        land.addRoad({{-150, 0, 0}, {150, 0, 0}});
+        land.addRoad({{0, 0, 0}, {0, 0, 120}});
+        land.addRoad({{20, 0, 0}, {20, 0, 120}});
+        const auto rails = land.guardrails();
+        CHECK(!rails.empty());
+        for (const auto& rail : rails) {
+            for (const auto& p : {rail.front(), rail.back()}) CHECK_FALSE((p.x > 0.f && p.x < 20.f && p.z < 50.f));
+        }
+    }
+    SECTION("evenly all the way round a circuit") {
+        Corridors land([](float x, float z) { return 0.07f * z - 8.f * math::smoothstep(66.f, 86.f, std::hypot(x, z)); });
+        land.addRoad(circle(60.f));
+        const auto rails = land.guardrails();
+        REQUIRE(rails.size() == 1);
+        CHECK((rails[0].front() - rails[0].back()).length() < 0.01f);
+        for (const auto& p : rails[0]) CHECK_THAT(p.y - land.heightAt(p.x, p.z), WithinAbs(0.6, 0.04));
+    }
+    SECTION("longer on the side the traffic comes from") {
+        // A pit on the left of a one-way road, and one on the right.
+        for (const float side : {-1.f, 1.f}) {
+            Corridors land([side](float x, float z) { return -5.f * math::smoothstep(5.f, 12.f, side * z) * (1.f - math::smoothstep(24.f, 26.f, std::abs(x))); });
+            RoadOptions o;
+            o.oneWay = true;
+            o.speedLimit = 80;
+            land.addRoad({{-250, 0, 0}, {250, 0, 0}}, o);
+            const auto rails = land.guardrails();
+            REQUIRE(rails.size() == 1);
+            const auto [from, to] = std::minmax(rails[0].front().x, rails[0].back().x);
+            CHECK(rails[0][rails[0].size() / 2].z * side > 0.f);
+            CHECK_THAT(-from - to, WithinAbs(30.0, 6.0));// 60 m before it and 30 after
+        }
+    }
+    SECTION("and never through each other in a corner") {
+        for (float from = 40.f; from < 80.f; from += 4.f) {
+            // A pit beside the main road before the corner, and one beside the side road after it.
+            Corridors land([from](float x, float z) {
+                const float a = math::smoothstep(5.f, 10.f, z) * math::smoothstep(26.f, 28.f, -x) * (1.f - math::smoothstep(58.f, 60.f, -x)) * (1.f - math::smoothstep(20.f, 22.f, z));
+                const float b = math::smoothstep(5.f, 10.f, -x) * math::smoothstep(from, from + 2.f, z) * (1.f - math::smoothstep(20.f, 22.f, -x));
+                return -5.f * std::max(a, b);
+            });
+            land.addRoad({{-150, 0, 0}, {150, 0, 0}});
+            land.addRoad({{0, 0, 0}, {0, 0, 150}});
+            const auto rails = land.guardrails();
+            CHECK(!rails.empty());
+            float nearest = 1e9f;
+            for (std::size_t i = 0; i < rails.size(); ++i) {
+                for (std::size_t j = 0; j < i; ++j) {
+                    for (const auto& p : rails[i]) {
+                        for (const auto& q : rails[j]) nearest = std::min(nearest, std::hypot(p.x - q.x, p.z - q.z));
+                    }
+                }
+            }
+            CHECK(nearest > 0.7f);
+        }
+    }
+    SECTION("none on level ground, or when not asked for") {
+        Corridors level(flat);
+        threeRoads(level);
+        CHECK(level.guardrails().empty());
+        CHECK(level.build()->getObjectByName("guardrails") == nullptr);
+        Corridors without(hillside);
+        without.addRoad({{-150, 0, 0}, {150, 0, 0}}, {.guardrails = false});
+        CHECK(without.guardrails().empty());
+    }
+    SECTION("never on a road") {
+        // Roads that cross, a roundabout with arms, and hairpins.
+        Corridors land(hills);
+        threeRoads(land);
+        auto ring = circle(16.f);
+        for (auto& p : ring) p += Vector3(100, 0, -90);
+        RoadOptions oneWay;
+        oneWay.oneWay = true;
+        land.addRoad(ring, oneWay);
+        land.addRoad({{116, 0, -90}, {150, 0, -80}});
+        land.addRoad({{100, 0, -74}, {100, 0, 37}});
+        Corridors climb(hillside);
+        climb.addRoad({{-120, 0, -60}, {100, 0, -25}, {-100, 0, 10}, {120, 0, 45}});
+        for (const auto& [on, roads] : {std::pair{&land, 6}, std::pair{&climb, 1}}) {
+            const auto rails = on->guardrails();
+            CHECK(rails.size() > 1);
+            std::vector<std::pair<std::vector<Vector3>, float>> middles;
+            for (int r = 0; r < roads; ++r) middles.emplace_back(on->centreline(r), on == &land && r == 2 ? 2.f : 3.25f);
+            float nearest = 1e9f;
+            for (const auto& rail : rails) {
+                for (const auto& p : rail) {
+                    for (const auto& [line, half] : middles) {
+                        for (const auto& q : line) nearest = std::min(nearest, std::hypot(p.x - q.x, p.z - q.z) - half);
+                    }
+                }
+            }
+            CHECK(nearest > 0.35f);
+        }
+    }
+}
+
+TEST_CASE("Signs tell drivers what comes", "[corridors]") {
+
+    const auto of = [](const Corridors& land, Sign sign) {
+        std::vector<RoadSign> out;
+        for (const auto& s : land.signs()) {
+            if (s.sign == sign) out.push_back(s);
+        }
+        return out;
+    };
+
+    SECTION("at a junction, to those who come from the side road") {
+        const auto meet = [](RoadOptions side) {
+            Corridors land(flat);
+            land.addRoad({{-150, 0, 0}, {150, 0, 0}});
+            land.addRoad({{0, 0, 0}, {0, 0, 150}}, side);
+            return land;
+        };
+        const auto land = meet({});
+        const auto give = of(land, Sign::GiveWay);
+        REQUIRE(give.size() == 1);
+        CHECK(give[0].road == 1);
+        CHECK(give[0].facing.z > 0.99f);// they drive towards -z, and their right is +x
+        CHECK_THAT(give[0].position.x, WithinAbs(3.25 + 0.8 + 1.0, 0.1));
+        CHECK(give[0].position.z > 4.f);
+        CHECK(give[0].position.z < 20.f);
+        CHECK(give[0].position.y - 0.5f * give[0].height > 1.9f);
+        // The main road goes first, and says so on both sides of it.
+        const auto first = of(land, Sign::Priority);
+        REQUIRE(first.size() == 2);
+        for (const auto& s : first) CHECK(s.road == 0);
+        CHECK(first[0].facing.x * first[1].facing.x < -0.99f);
+        CHECK(of(land, Sign::SpeedLimit).size() == 3);
+        CHECK(of(land, Sign::SpeedLimit)[0].speed == 60);
+
+        CHECK(of(meet({.junction = Junction::Stop}), Sign::Stop).size() == 1);
+        CHECK(of(meet({.junction = Junction::Stop}), Sign::GiveWay).empty());
+        CHECK(of(meet({.junction = Junction::Equal}), Sign::Priority).empty());
+        CHECK(of(meet({.width = 3.f, .gravel = true}), Sign::GiveWay).empty());
+        CHECK(of(meet({.signs = false}), Sign::GiveWay).empty());
+    }
+    SECTION("at a roundabout and a crossing, and none in the road") {
+        Corridors land(flat);
+        RoadOptions oneWay;
+        oneWay.oneWay = true;
+        land.addRoad(circle(18.f), oneWay);
+        const int arm = land.addRoad({{18, 0, 0}, {150, 0, 0}});
+        land.addRoad({{-9, 0, 15.6f}, {-60, 0, 130}});
+        land.addRoad({{-9, 0, -15.6f}, {-60, 0, -130}});
+        land.addCrossing(arm, {60, 0, 0});
+        const auto give = of(land, Sign::GiveWay), round = of(land, Sign::Roundabout), cross = of(land, Sign::Crossing);
+        REQUIRE(give.size() == 3);
+        REQUIRE(round.size() == 3);
+        for (std::size_t i = 0; i < 3; ++i) {
+            CHECK(std::hypot(give[i].position.x - round[i].position.x, give[i].position.z - round[i].position.z) < 0.01f);
+            CHECK(round[i].position.y < give[i].position.y);// under it
+            CHECK(give[i].position.dot(give[i].facing) > 18.f);// looks outwards
+        }
+        // On both sides, seen from both.
+        REQUIRE(cross.size() == 4);
+        float x = 0, z = 0;
+        for (const auto& s : cross) {
+            x += s.facing.x;
+            z += s.position.z;
+            CHECK(std::abs(s.position.x - 60.f) < 5.f);
+        }
+        CHECK_THAT(x, WithinAbs(0, 0.01));
+        CHECK_THAT(z, WithinAbs(0, 0.1));
+        for (const auto& s : land.signs()) {
+            CHECK_FALSE(land.blocks(s.position.x, s.position.z, 0.1f));
+            CHECK(std::hypot(s.position.x, s.position.z) > 18.f);
+        }
+    }
+    SECTION("once on each arm of a roundabout, drawn from its middle, before or after it") {
+        for (const bool after : {false, true}) {
+            Corridors land(flat);
+            const auto ring = [&] { land.addRoad(circle(16.f), {.width = 7.f, .oneWay = true, .speedLimit = 40}); };
+            if (!after) ring();
+            for (int i = 0; i < 4; ++i) {
+                const float t = static_cast<float>(i) * math::PI / 2;
+                land.addRoad({{0, 0, 0}, {150 * std::cos(t), 0, 150 * std::sin(t)}}, {.speedLimit = i == 2 ? 40 : 60});
+            }
+            if (after) ring();
+            const int first = after ? 0 : 1;
+            std::array<int, 4> limits{}, gives{};
+            for (const auto& s : land.signs()) {
+                if (s.sign == Sign::SpeedLimit) ++limits.at(s.road - first);
+                if (s.sign == Sign::GiveWay) ++gives.at(s.road - first);
+            }
+            for (int i = 0; i < 4; ++i) {
+                CHECK(limits[i] == 1);
+                CHECK(gives[i] == 1);
+                const auto p = land.centreline(first + i);
+                CHECK(std::hypot(p[0].x, p[0].z) > 15.f);// there is no road over the island
+            }
+        }
+    }
+    SECTION("in a short street too") {
+        for (const float length : {50.f, 80.f, 140.f}) {
+            Corridors land(flat);
+            land.addRoad({{-200, 0, 0}, {200, 0, 0}});
+            land.addRoad({{0, 0, 0}, {0, 0, length}}, {.speedLimit = 30});
+            int told = 0;
+            for (const auto& s : of(land, Sign::SpeedLimit)) told += s.speed == 30;
+            CHECK(told == 1);
+        }
+    }
+    SECTION("at a crossing right by a junction, without hiding who gives way") {
+        Corridors land(flat);
+        land.addRoad({{-150, 0, 0}, {150, 0, 0}});
+        land.addRoad({{0, 0, 0}, {0, 0, 150}});
+        land.addCrossing(1, {0, 0, 8.25f});
+        const auto give = of(land, Sign::GiveWay), cross = of(land, Sign::Crossing);
+        REQUIRE(give.size() == 1);
+        REQUIRE(cross.size() == 4);
+        int in = 0;
+        for (const auto& s : cross) {
+            if (s.position.x > 0.f) CHECK(s.position.z - give[0].position.z > 5.5f);// both on the right of those who drive out
+            else if (s.facing.z < -0.9f) ++in;
+            CHECK_FALSE(land.blocks(s.position.x, s.position.z, 0.1f));
+        }
+        CHECK(in == 1);// and one on the right of those who turn in
+    }
+    SECTION("where a road goes on as another") {
+        for (const bool turned : {false, true}) {
+            Corridors land(flat);
+            land.addRoad({{-300, 0, 0}, {0, 0, 0}}, {.speedLimit = 80});
+            std::vector<Vector3> points{{0, 0, 0}, {40, 0, 0}, {40, 0, 200}};// a bend to the right soon after
+            if (turned) std::reverse(points.begin(), points.end());
+            land.addRoad(points, {.speedLimit = 50});
+            const auto right = of(land, Sign::BendRight), left = of(land, Sign::BendLeft), limits = of(land, Sign::SpeedLimit);
+            REQUIRE(right.size() == 1);
+            CHECK(right[0].road == 0);
+            CHECK(right[0].facing.x < -0.99f);
+            CHECK(right[0].position.z > 4.f);
+            REQUIRE(left.size() == 1);
+            CHECK(left[0].road == 1);
+            CHECK(of(land, Sign::ArrowRight).size() >= 3);
+            CHECK(of(land, Sign::ArrowLeft).size() >= 3);
+            REQUIRE(limits.size() == 2);
+            for (const auto& s : limits) {
+                CHECK(s.speed == (s.road == 0 ? 80 : 50));
+                CHECK((s.road == 0 ? s.facing.x : -s.facing.x) > 0.99f);// each as one enters it
+            }
+        }
+    }
+    SECTION("round each of several bends") {
+        Corridors land(flat);
+        land.addRoad({{-150, 0, 0}, {0, 0, 0}, {0, 0, 70}, {70, 0, 70}, {70, 0, 220}}, {.minRadius = 25.f});
+        for (const auto& corner : {Vector3(0, 0, 0), Vector3(0, 0, 70), Vector3(70, 0, 70)}) {
+            std::array<int, 2> arrows{};
+            for (const auto& s : land.signs()) {
+                if (std::hypot(s.position.x - corner.x, s.position.z - corner.z) > 32.f) continue;
+                if (s.sign == Sign::ArrowRight) ++arrows[0];
+                if (s.sign == Sign::ArrowLeft) ++arrows[1];
+            }
+            CHECK(arrows[0] >= 3);
+            CHECK(arrows[1] >= 3);
+        }
+        CHECK(of(land, Sign::BendsRight).size() == 1);
+        CHECK(of(land, Sign::BendsLeft).size() == 1);// from the other end the first is to the left
+    }
+    SECTION("once, where a circuit is crossed at its first point") {
+        Corridors land(flat);
+        land.addRoad(circle(60.f));
+        land.addRoad({{120, 0, 9}, {60, 0, 0}, {0, 0, -9}});
+        std::array<int, 2> count{};
+        for (const auto& s : of(land, Sign::Priority)) ++count[s.facing.z > 0.f ? 1 : 0];
+        CHECK(count == std::array{1, 1});
+    }
+    SECTION("that another limit has ended") {
+        for (const bool mainFirst : {true, false}) {
+            Corridors land(flat);
+            const std::vector<Vector3> along{{-150, 0, 0}, {150, 0, 0}}, across{{0, 0, -150}, {0, 0, 150}};
+            land.addRoad(mainFirst ? along : across, {.speedLimit = mainFirst ? 80 : 50});
+            land.addRoad(mainFirst ? across : along, {.speedLimit = mainFirst ? 50 : 80});
+            int general = 0;
+            for (const auto& s : of(land, Sign::SpeedLimit)) general += s.speed == 80 ? 1 : 0;
+            CHECK(general == 2);
+        }
+        Corridors same(flat);
+        same.addRoad({{-150, 0, 0}, {150, 0, 0}}, {.speedLimit = 80});
+        same.addRoad({{0, 0, 0}, {0, 0, 150}}, {.speedLimit = 80});
+        CHECK(of(same, Sign::SpeedLimit).empty());
+        CHECK(of(same, Sign::Priority).size() == 2);
+    }
+    SECTION("before a sharp bend and round it") {
+        const std::vector<Vector3> points{{-200, 0, 0}, {0, 0, 0}, {0, 0, 200}};// driving on, it bends to the right
+        Corridors land(flat);
+        land.addRoad(points, {.speedLimit = 70, .minRadius = 30.f});
+        const auto right = of(land, Sign::BendRight), left = of(land, Sign::BendLeft);
+        REQUIRE(right.size() == 1);
+        REQUIRE(left.size() == 1);
+        CHECK(right[0].facing.x < -0.99f);
+        CHECK(right[0].position.z > 4.f);
+        CHECK(right[0].position.x < -120.f);
+        CHECK(left[0].facing.z > 0.99f);
+        CHECK(left[0].position.x > 4.f);
+        CHECK(of(land, Sign::ArrowRight).size() >= 3);
+        CHECK(of(land, Sign::ArrowLeft).size() >= 3);
+        for (const auto& s : land.signs()) {
+            if (s.sign == Sign::ArrowRight || s.sign == Sign::ArrowLeft) CHECK((s.position.z < -4.f || s.position.x > 4.f));// on the outside
+        }
+        // Not where the speed suits it.
+        Corridors slow(flat);
+        slow.addRoad(points, {.speedLimit = 30, .minRadius = 60.f});
+        CHECK(slow.signs().empty());
+        CHECK_THROWS_AS(slow.addRoad({{0, 0, 50}, {50, 0, 90}}, {.speedLimit = 0}), std::invalid_argument);
+    }
+}
+
+TEST_CASE("Rails and signs are closed towards those who see them", "[corridors]") {
+
+    Corridors land(hillside);
+    land.addRoad({{-120, 0, -60}, {100, 0, -25}, {-100, 0, 10}, {120, 0, 45}});
+    land.addRoad({{0, 0, 27}, {-20, 0, 100}}, {.junction = Junction::Stop});
+    land.addCrossing(0, {30, 0, 35});
+    const auto built = land.build();
+    int seen = 0;
+    for (const auto* name : {"guardrails", "signs"}) {
+        auto* group = built->getObjectByName(name);
+        REQUIRE(group != nullptr);
+        group->traverseType<Mesh>([&](Mesh& m) {
+            const auto g = m.geometry();
+            const auto *p = g->getAttribute<float>("position"), *n = g->getAttribute<float>("normal");
+            const auto& index = g->getIndex()->array();
+            int wrong = 0;
+            for (std::size_t t = 0; t + 2 < index.size(); t += 3) {
+                std::array<Vector3, 3> v;
+                Vector3 normal, one;
+                for (int k = 0; k < 3; ++k) {
+                    p->setFromBufferAttribute(v[k], index[t + k]);
+                    n->setFromBufferAttribute(one, index[t + k]);
+                    normal += one;
+                }
+                Vector3 face = v[1] - v[0];
+                face.cross(v[2] - v[0]);
+                if (face.length() > 1e-7f && face.dot(normal) < 0.f) ++wrong;
+                ++seen;
+            }
+            CHECK(wrong == 0);
+        });
+    }
+    CHECK(seen > 1000);
 }
 
 TEST_CASE("Poles stand off the roads and hold the wires up", "[corridors]") {
