@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <optional>
 #include <random>
 #include <utility>
 #include <vector>
@@ -739,6 +740,56 @@ TEST_CASE("feet follow a slope") {
         REQUIRE(hit);
         CHECK_THAT(foot.position.y, WithinAbs(hit->point.y, 2e-3));
         CHECK(hit->normal.z < -0.2f);
+    }
+}
+
+TEST_CASE("running, the heel comes up behind and the thigh as far ahead as a runner's") {
+
+    struct Leg {
+        float thigh = 0.f, knee = 0.f, flick = 0.f;// the most: degrees ahead, degrees bent, metres sideways in a frame
+    };
+    const auto watch = [](Walker& w, float seconds) {
+        Leg most;
+        std::optional<float> last[2];
+        w.run(seconds, forward(true), [&] {
+            for (const bool left : {true, false}) {
+                const Vector3 hip = worldOf(*w.animator, left ? HumanoidRig::ThighL : HumanoidRig::ThighR);
+                const Vector3 knee = worldOf(*w.animator, left ? HumanoidRig::CalfL : HumanoidRig::CalfR);
+                const Vector3 ankle = worldOf(*w.animator, left ? HumanoidRig::FootL : HumanoidRig::FootR);
+                const Vector3 thigh = knee - hip, calf = ankle - knee;
+                most.thigh = std::max(most.thigh, std::atan2(thigh.z, -thigh.y) * math::RAD2DEG);
+                most.knee = std::max(most.knee, thigh.angleTo(calf) * math::RAD2DEG);
+                const float out = knee.x - 0.5f * (hip.x + ankle.x);
+                auto& before = last[left ? 0 : 1];
+                if (before) most.flick = std::max(most.flick, std::abs(out - *before));
+                before = out;
+            }
+        });
+        return most;
+    };
+    {
+        const auto level = floorOnly();
+        Walker w(*level, {0.f, 0.f, -20.f});
+        w.run(1.5f, forward(true));
+        const auto [thigh, knee, flick] = watch(w, 2.f);
+        INFO("level: thigh " << thigh << ", knee " << knee << ", sideways " << flick);
+        CHECK(thigh > 42.f);
+        CHECK(thigh < 60.f);
+        CHECK(knee > 98.f);
+        CHECK(knee < 122.f);
+        CHECK(flick < 0.02f);
+    }
+    {// downhill the foot behind hangs past the vertical: the knee still points ahead
+        const float a = 15.f * math::DEG2RAD, length = 18.f;
+        const auto level = floorOnly();
+        box(*level, 0.f, 0.5f * length * std::sin(a) - 0.05f, 0.f, 4.f, 0.1f, length, a);
+        Walker w(*level, {0.f, (length - 1.f) * std::sin(a) + 0.02f, (1.f - 0.5f * length) * std::cos(a)});
+        w.run(1.2f, forward(true));
+        const auto [thigh, knee, flick] = watch(w, 2.4f);
+        INFO("downhill: thigh " << thigh << ", knee " << knee << ", sideways " << flick << ", at " << w.controller.position().y);
+        CHECK(w.controller.position().y > 0.3f);
+        CHECK(thigh < 66.f);
+        CHECK(flick < 0.03f);
     }
 }
 

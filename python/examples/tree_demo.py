@@ -28,7 +28,7 @@ def make_tree(params, bark_seed=None):
     leaf_geo  = gen.make_leaf_geometry(params)
 
     bseed = bark_seed if bark_seed is not None else params.seed
-    bark_alb, bark_nrm = tp.make_bark_textures(256, bseed,
+    bark_alb, bark_nrm = tp.make_bark_textures(512, bseed,
                                                 base_color=params.bark_color, style=params.bark_style)
     bark_alb.repeat.set(3, 0.5)     # one tile is then 0.5 x 1 m of bark
     bark_nrm.repeat.set(3, 0.5)

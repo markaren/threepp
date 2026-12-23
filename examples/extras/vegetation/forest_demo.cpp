@@ -407,13 +407,10 @@ int main(int argc, char** argv) {
             q.setFromAxisAngle(up, u01(rng) * 6.28318530718f);
             const float s = size * variants[vi].size;
             Matrix4 m;
-            // An oak shows its roots, so it stands on the ground and along it.
-            const bool rooted = vi == 0;
-            m.compose(Vector3(x, terrainGen.heightAt(x, z, terr) - (rooted ? 0.03f : 0.2f), z), q, Vector3(s, s, s));
-            if (rooted) {
-                vegetation::followSlope(m, 0.5f * (terrainGen.heightAt(x + 1.f, z, terr) - terrainGen.heightAt(x - 1.f, z, terr)),
-                                        0.5f * (terrainGen.heightAt(x, z + 1.f, terr) - terrainGen.heightAt(x, z - 1.f, terr)));
-            }
+            // A tree shows its roots, so it stands on the ground and along it.
+            m.compose(Vector3(x, terrainGen.heightAt(x, z, terr) - (vi == 0 ? 0.03f : 0.01f), z), q, Vector3(s, s, s));
+            vegetation::followSlope(m, 0.5f * (terrainGen.heightAt(x + 1.f, z, terr) - terrainGen.heightAt(x - 1.f, z, terr)),
+                                    0.5f * (terrainGen.heightAt(x, z + 1.f, terr) - terrainGen.heightAt(x, z - 1.f, terr)));
             xforms[vi].push_back(m);
             trunkAt.emplace_back(x, z);
             // How far each kind shades and litters the ground.

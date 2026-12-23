@@ -144,6 +144,7 @@ namespace threepp_py {
                 .def_readwrite("surface_roots",          &TreeParams::surfaceRoots)
                 .def_readwrite("root_reach",             &TreeParams::rootReach)
                 .def_readwrite("root_girth",             &TreeParams::rootGirth)
+                .def_readwrite("root_rise",              &TreeParams::rootRise)
                 .def_readwrite("bark_style",             &TreeParams::barkStyle)
                 .def_property("bark_color",
                         [](const TreeParams& p) {
@@ -321,7 +322,7 @@ namespace threepp_py {
                   std::shared_ptr<Texture> a = alb, n = nrm;
                   return py::make_tuple(a, n);
               },
-              py::arg("size") = 256u, py::arg("seed") = 1337u,
+              py::arg("size") = 512u, py::arg("seed") = 1337u,
               py::arg("base_color") = std::vector<float>{0.34f, 0.24f, 0.16f},
               py::arg("style") = BarkStyle::Furrowed,
               "Returns (albedo, normal) tiling bark Textures. `style` selects furrowed "

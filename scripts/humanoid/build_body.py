@@ -55,7 +55,7 @@ def suit_weights(pos):
     # spine
     s1, s2, s3 = ramp(y, 1.060, 0.040), ramp(y, 1.140, 0.045), ramp(y, 1.225, 0.045)
     nk = ramp(y + 0.15 * p[:, 2], 1.496, 0.024)
-    hd = ramp(y, 1.572, 0.020)
+    hd = ramp(y, J["head"][1], 0.020)
     add("pelvis", trunk * (1 - s1))
     add("spine_01", trunk * s1 * (1 - s2))
     add("spine_02", trunk * s1 * s2 * (1 - s3))

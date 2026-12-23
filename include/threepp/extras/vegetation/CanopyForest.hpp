@@ -535,6 +535,7 @@ namespace threepp::vegetation {
         TreeParams tp;
         applyPreset(sp == TreeSpecies::Spruce ? 1 : 2, tp);// 1 = Norway spruce, 2 = birch
         tp.seed = seed;
+        tp.surfaceRoots = 0;// planted by the thousand, sunk into slopes they do not follow
         if (sp == TreeSpecies::Spruce) {
             // A forest-grown tree, slimmer than one in the open: about 12.8 m high and 5 m wide.
             tp.trunkHeight = 1.8f;

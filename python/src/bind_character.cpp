@@ -67,7 +67,7 @@ namespace threepp_py {
                 .def_property_readonly("ankle_height", &HumanoidRig::ankleHeight, "Of the ankle over the sole.");
 
         // ---- the model -------------------------------------------------------
-        py::class_<HumanoidModel>(m, "HumanoidModel", "threepp's own character: an android, 1.78 m tall.")
+        py::class_<HumanoidModel>(m, "HumanoidModel", "threepp's own character: an android, 1.77 m tall.")
                 .def_static(
                         "create",
                         [](const Color& shell, const Color& accent, const Color& glow) {

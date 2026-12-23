@@ -615,6 +615,7 @@ set(sources
         "threepp/extras/terrain/CorridorSides.cpp"
         "threepp/extras/terrain/Rock.cpp"
         "threepp/extras/terrain/GeoTerrainPack.cpp"
+        "threepp/extras/vegetation/TreeBark.cpp"
         "threepp/extras/vegetation/TreeBush.cpp"
         "threepp/extras/vegetation/TreeFoliage.cpp"
         "threepp/extras/vegetation/TreePresets.cpp"

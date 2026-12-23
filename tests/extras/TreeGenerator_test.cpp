@@ -1,4 +1,5 @@
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "threepp/extras/editor/TreeConfig.hpp"
@@ -126,7 +127,7 @@ TEST_CASE("the levels of a tree are cheaper forms of the same tree", "[vegetatio
             REQUIRE(levels[3].triangles() < levels[2].triangles() / 2);
         } else {
             // Roots show from there too, and have an allowance of their own.
-            REQUIRE(levels[2].triangles() < (p.surfaceRoots > 0 ? 800 : 600));
+            REQUIRE(levels[2].triangles() < (p.surfaceRoots > 0 ? 850 : 600));
             REQUIRE(levels[3].triangles() < levels[2].triangles() / 2);
         }
 
@@ -177,7 +178,9 @@ TEST_CASE("a spruce's needles are geometry, and its thinner meshes are the same 
         REQUIRE(n.along < 1.f);
     }
     REQUIRE(shoots > 5000);
-    REQUIRE(triangles(*g.makeTrunkGeometry(p)) < 40000);
+    TreeParams rootless = p;
+    rootless.surfaceRoots = 0;
+    REQUIRE(triangles(*g.makeTrunkGeometry(rootless)) < 40000);
 }
 
 TEST_CASE("far off an old spruce costs what a young one does", "[vegetation]") {
@@ -403,9 +406,12 @@ TEST_CASE("a tree does not flip back and forth on a switching distance", "[veget
     REQUIRE(levelAt(49.f) == 0);
 }
 
-TEST_CASE("an oak's roots run out over the ground and end in it", "[vegetation]") {
+TEST_CASE("a tree's roots run out over the ground and end in it", "[vegetation]") {
+    const int preset = GENERATE(0, 1, 2, 3, 4);// not the bushes
     for (const unsigned int seed : {3u, 5u, 8u, 1337u}) {
-        const auto p = species(0, seed);
+        CAPTURE(preset, seed);
+        const auto p = species(preset, seed);
+        REQUIRE(p.surfaceRoots > 0);
         TreeParams plain = p;
         plain.surfaceRoots = 0;
         TreeGenerator g(seed);
@@ -414,6 +420,8 @@ TEST_CASE("an oak's roots run out over the ground and end in it", "[vegetation]"
         // The crown does not depend on them.
         REQUIRE(leaves->getAttribute<float>("position")->array() == g.makeLeafGeometry(plain)->getAttribute<float>("position")->array());
 
+        // How far out the longest ridge of the trunk can end; from there on they lie on the ground.
+        const float ridges = (1.f + 1.8f * (0.35f + p.rootFlareAsym) * p.rootGirth / 0.3f) * p.trunkRadius;
         size_t before = std::numeric_limits<size_t>::max();
         for (const float roundness : {1.f, 0.6f, 0.45f, 0.2f}) {
             const TreeDetail detail{p.trunkRadius * 0.45f, 1.f, roundness, 0.35f};
@@ -426,19 +434,139 @@ TEST_CASE("an oak's roots run out over the ground and end in it", "[vegetation]"
                 if (at[i + 1] > 1.5f * p.trunkRadius) continue;
                 const float out = std::hypot(at[i], at[i + 2]);
                 if (at[i + 1] > 0.f) reach = std::max(reach, out);
-                if (out > 2.5f * p.trunkRadius) highest = std::max(highest, at[i + 1]);
+                if (out > ridges) highest = std::max(highest, at[i + 1]);
                 lowest = std::min(lowest, at[i + 1]);
             }
-            if (roundness >= 0.3f) REQUIRE(reach > 2.8f * p.trunkRadius);
-            REQUIRE(reach < 8.f * p.trunkRadius);
+            if (roundness >= 0.3f) REQUIRE(reach > 0.62f * p.rootReach * p.trunkRadius);
+            REQUIRE(reach < 1.78f * p.rootReach * p.trunkRadius);
             REQUIRE(highest < 0.6f * p.trunkRadius);
             REQUIRE(lowest < -0.4f * p.trunkRadius);
             // Cheaper with every step, and never a second tree's worth.
             const size_t roots = triangles(*wood) - triangles(*g.makeTrunkGeometry(plain, detail));
             REQUIRE(roots < before);
+            if (roundness == 1.f) REQUIRE(roots < 13000);
             before = roots;
         }
         REQUIRE(before < 200);
+    }
+}
+
+TEST_CASE("a trunk spreads into its roots", "[vegetation]") {
+    const int preset = GENERATE(0, 1, 2, 3, 4);
+    for (const unsigned int seed : {1337u, 3u, 8u}) {
+        TreeParams p;
+        applyPreset(preset, p);
+        p.seed = seed;
+        TreeGenerator g(p.seed);
+        g.buildSkeleton(p);
+        CAPTURE(preset, seed);
+        // How wide it is over a stretch of height, in trunk radii.
+        const auto width = [&](const TreeParams& params, float from, float to) {
+            const auto wood = g.makeTrunkGeometry(params);
+            const auto& at = wood->getAttribute<float>("position")->array();
+            float x0 = 1e9f, x1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+            for (size_t i = 0; i < at.size(); i += 3) {
+                if (at[i + 1] < from * p.trunkRadius || at[i + 1] > to * p.trunkRadius) continue;
+                if (std::hypot(at[i], at[i + 2]) > 4.f * p.trunkRadius) continue;// a bough that hangs down
+                x0 = std::min(x0, at[i]), x1 = std::max(x1, at[i]);
+                z0 = std::min(z0, at[i + 2]), z1 = std::max(z1, at[i + 2]);
+            }
+            return 0.5f * (x1 - x0 + z1 - z0) / p.trunkRadius;
+        };
+        CHECK(width(p, 0.7f, 1.3f) > 2.8f);// 2 is a plain cylinder
+        TreeParams higher = p;
+        higher.rootRise = 1.5f * p.rootRise;
+        CHECK(width(higher, 0.7f, 1.3f) > 1.05f * width(p, 0.7f, 1.3f));
+    }
+}
+
+TEST_CASE("the foot of a leaning tree is level where its roots leave it", "[vegetation]") {
+    for (const int preset : {0, 1, 2, 3, 4}) {
+        for (const unsigned int seed : {3u, 8u}) {
+            const auto p = species(preset, seed);
+            TreeGenerator g(seed);
+            g.buildSkeleton(p);
+            const auto wood = g.makeTrunkGeometry(p);
+            // Its last ring, under the ground, is all at one depth.
+            const auto& at = wood->getAttribute<float>("position")->array();
+            int level = 0;
+            for (size_t i = 1; i < at.size(); i += 3) level += std::abs(at[i] + 0.9f * p.trunkRadius) < 1e-3f * p.trunkRadius;
+            CAPTURE(preset, seed);
+            REQUIRE(level > 60);
+        }
+    }
+}
+
+TEST_CASE("a birch is white, and its roots are not", "[vegetation]") {
+    const auto p = species(2);
+    TreeGenerator g(p.seed);
+    g.buildSkeleton(p);
+    const auto wood = g.makeTrunkGeometry(p);
+    const auto& at = wood->getAttribute<float>("position")->array();
+    const auto& colour = wood->getAttribute<float>("color")->array();
+    float root = 0.f, stem = 0.f;
+    for (size_t i = 0; i < at.size(); i += 3) {
+        const float out = std::hypot(at[i], at[i + 2]);
+        if (at[i + 1] < 0.5f * p.trunkRadius && out > 2.f * p.trunkRadius) root = std::max(root, colour[i + 1]);
+        if (at[i + 1] > 1.f && at[i + 1] < 4.f && out < 3.f * p.trunkRadius) stem = std::max(stem, colour[i + 1]);
+    }
+    REQUIRE(root > 0.f);
+    REQUIRE(root < 0.15f);
+    REQUIRE(stem > 0.8f);
+}
+
+TEST_CASE("painted bark tiles without a seam, in the colour it is given", "[vegetation]") {
+    const std::array<float, 3> base{0.40f, 0.32f, 0.26f};
+    for (const auto style : {BarkStyle::Furrowed, BarkStyle::Plated, BarkStyle::Papery}) {
+        constexpr int size = 256;
+        const auto [albedo, normal] = makeBarkTextures(size, 7u, base, style);
+        CAPTURE(static_cast<int>(style));
+        for (const auto& map : {albedo, normal}) {
+            const auto& px = map->image().data<unsigned char>();
+            const auto step = [&](int x0, int y0, int x1, int y1) {
+                return std::abs(static_cast<int>(px[static_cast<size_t>(4 * (y0 * size + x0))]) - static_cast<int>(px[static_cast<size_t>(4 * (y1 * size + x1))]));
+            };
+            // Across its edges it changes no more than inside.
+            double seam = 0., inside = 0.;
+            for (int i = 0; i < size; ++i) {
+                seam += step(size - 1, i, 0, i) + step(i, size - 1, i, 0);
+                for (int k = 1; k < size; ++k) inside += step(k - 1, i, k, i) + step(i, k - 1, i, k);
+            }
+            CHECK(inside > 0.);
+            CHECK(seam < 2.5 * inside / (size - 1));
+        }
+        if (style == BarkStyle::Papery) continue;// its colour is the paper's, without the scars
+        const auto& px = albedo->image().data<unsigned char>();
+        for (size_t k = 0; k < 3; ++k) {
+            double sum = 0.;
+            for (size_t i = k; i < px.size(); i += 4) sum += px[i] / 255.;
+            CHECK_THAT(sum / (size * size), Catch::Matchers::WithinAbs(0.85 * base[k], 0.02));
+        }
+    }
+}
+
+TEST_CASE("painted leaves are green to their tips and cover enough to be seen far off", "[vegetation]") {
+    const std::array<float, 3> base{0.30f, 0.40f, 0.16f};
+    for (const auto shape : {LeafShape::Ovate, LeafShape::Lobed, LeafShape::Serrate, LeafShape::Lanceolate}) {
+        CAPTURE(static_cast<int>(shape));
+        double sprigs = 0.;
+        for (unsigned int seed = 1; seed <= 8; ++seed) {
+            for (const bool sprig : {true, false}) {
+                const auto map = sprig ? makeLeafClusterTexture(128, seed, base, shape) : makeBladeTexture(64, seed, base, shape);
+                const auto& px = map->image().data<unsigned char>();
+                size_t black = 0;
+                double cover = 0.;
+                for (size_t i = 0; i < px.size(); i += 4) {
+                    cover += px[i + 3] / 255.;
+                    black += px[i + 3] > 76 && px[i + 1] < 25;
+                }
+                CAPTURE(seed, sprig);
+                CHECK(black == 0);
+                if (sprig) sprigs += cover / static_cast<double>(px.size() / 4) / 8.;
+            }
+        }
+        // Far off, a card is as opaque as the share of it that is leaf.
+        CHECK(sprigs > 1.1 * kLeafAlphaTest);
     }
 }
 

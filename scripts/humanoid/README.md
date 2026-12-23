@@ -38,5 +38,9 @@ shape and not the triangles. Simplification stops at 0.3 mm or at 0.016 radians 
 the second limit, long triangles carry a bevel's normal into the flat panel beside it. The lacquer
 mirrors its surroundings, so the head and the hips have tighter limits.
 
-120,970 triangles, 65,761 vertices, 901 KB. Materials by name: `shell`, `frame` (the darker panels),
+Faces that nothing can see are left out: the under-body deep inside a shell and the parts of a shell
+inside the under-body. Around the joints (`BENDS`) everything stays, because the shells open there as
+the joint bends.
+
+128,637 triangles, 67,157 vertices, 937 KB. Materials by name: `shell`, `frame` (the darker panels),
 `suit`, `metal`, `glass`, `accent`, `glow`. `shell` and `frame` have a clear coat.

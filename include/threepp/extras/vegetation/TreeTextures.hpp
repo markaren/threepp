@@ -24,6 +24,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <memory>
+#include <utility>
 #include <vector>
 
 namespace threepp::vegetation {
@@ -253,30 +255,6 @@ namespace threepp::vegetation {
             return noise::lerp(noise::lerp(at(0, 0), at(1, 0), fx), noise::lerp(at(0, 1), at(1, 1), fx), fy);
         }
 
-        // Cellular noise: the distance between the nearest and the second
-        // nearest feature point (0 on a crack, growing toward a plate's middle),
-        // and a random number of the plate's own.
-        inline float tileCracks(float x, float y, int px, int py, unsigned int seed, float& plate) {
-            const int xi = static_cast<int>(std::floor(x)), yi = static_cast<int>(std::floor(y));
-            float d1 = 9.f, d2 = 9.f;
-            for (int dy = -1; dy <= 1; ++dy) {
-                for (int dx = -1; dx <= 1; ++dx) {
-                    const int cx = wrapCell(xi + dx, px), cy = wrapCell(yi + dy, py);
-                    const float ox = static_cast<float>(xi + dx) + hash2(cx, cy, seed) - x;
-                    const float oy = static_cast<float>(yi + dy) + hash2(cx, cy, seed + 1u) - y;
-                    const float d = std::sqrt(ox * ox + oy * oy);
-                    if (d < d1) {
-                        d2 = d1;
-                        d1 = d;
-                        plate = hash2(cx, cy, seed + 2u);
-                    } else if (d < d2) {
-                        d2 = d;
-                    }
-                }
-            }
-            return d2 - d1;
-        }
-
     }// namespace detail
 
     // ── Bark tile scale ──────────────────────────────────────────────────
@@ -398,6 +376,8 @@ namespace threepp::vegetation {
             float halfWidth;// uv units at the widest point
             float tint;     // brightness multiplier
             float hue;      // <0 yellower (new growth) .. >0 cooler/darker
+            float bend = 0.f;// how far its tip has curved aside, in lengths
+            float pale = 0.f;// 1: turned, its underside to the viewer
         };
 
         // Species blade proportions. `lenScale` is deliberately small: a leaflet
@@ -410,7 +390,7 @@ namespace threepp::vegetation {
         switch (shape) {
             case LeafShape::Lobed: lenScale = 1.12f; widthRatio = 0.40f; break;
             case LeafShape::Serrate: lenScale = 0.88f; widthRatio = 0.37f; break;
-            case LeafShape::Lanceolate: lenScale = 1.05f; widthRatio = 0.13f; break;
+            case LeafShape::Lanceolate: lenScale = 1.05f; widthRatio = 0.125f; break;
             case LeafShape::Ovate: break;
         }
 
@@ -472,7 +452,7 @@ namespace threepp::vegetation {
             twigs.push_back(tw);
         }
 
-        const int perTwig = std::max(3, leafletsPerTwig) * (strands ? 2 : 1);
+        const int perTwig = std::max(3, leafletsPerTwig) * (strands ? 3 : 1);
         std::vector<Leaflet> leaflets;
         leaflets.reserve(static_cast<size_t>(twigCount) * (static_cast<size_t>(perTwig) + 1));
 
@@ -486,13 +466,13 @@ namespace threepp::vegetation {
 
         for (const auto& tw : twigs) {
             for (int i = 0; i < perTwig; ++i) {
-                const float t = (static_cast<float>(i) + 0.6f) / static_cast<float>(perTwig);
+                const float t = (static_cast<float>(i) + (strands ? rng.nextFloat(0.25f, 0.95f) : 0.6f)) / static_cast<float>(perTwig);
                 Leaflet lf;
                 twigPoint(tw, t, lf.bx, lf.by);
                 // Alternate sides; angle up-and-out from the twig. The angle
                 // opens toward the base (older, more spread leaflets).
                 const float side = (i & 1) ? 1.f : -1.f;
-                const float a = strands ? 0.42f + (u01(rng) - 0.5f) * 0.30f
+                const float a = strands ? 0.44f + (u01(rng) - 0.5f) * 0.62f
                                         : (0.78f + 0.30f * (1.f - t)) + (u01(rng) - 0.5f) * 0.26f;
                 const float ca = std::cos(a), sa = std::sin(a);
                 // Rotate the twig axis by ±a to get the leaflet axis.
@@ -507,6 +487,9 @@ namespace threepp::vegetation {
                 // leaflets run cooler and darker. This within-card hue spread is
                 // what stops a canopy reading as one flat sheet of the same green.
                 lf.hue = (0.55f - t) * 1.3f + (u01(rng) - 0.5f) * 0.5f;
+                // They bend back toward the shoot, and a few hang turned over.
+                lf.bend = -side * (strands ? rng.nextFloat(-0.04f, 0.22f) : rng.nextFloat(-0.06f, 0.10f));
+                lf.pale = u01(rng) < (strands ? 0.20f : 0.08f) ? 1.f : 0.f;
                 leaflets.push_back(lf);
             }
             {// terminal leaflet, on the twig axis
@@ -560,9 +543,13 @@ namespace threepp::vegetation {
                 base[1] -= lf.hue * 0.025f;
                 base[2] += lf.hue * 0.018f;
             }
+            if (lf.pale > 0.f) {
+                const float grey = 0.35f * (base[0] + base[1] + base[2]);
+                for (float& c : base) c = 0.62f * c + 0.52f * grey;
+            }
 
             const float tx = lf.bx + lf.dx * lf.length, ty = lf.by + lf.dy * lf.length;
-            const float pad = lf.halfWidth + aa;
+            const float pad = lf.halfWidth + aa + std::abs(lf.bend) * lf.length;
             canvas.paint(std::min(lf.bx, tx) - pad, std::min(lf.by, ty) - pad,
                          std::max(lf.bx, tx) + pad, std::max(lf.by, ty) + pad,
                          [&](float u, float v, std::array<float, 3>& c) {
@@ -571,16 +558,17 @@ namespace threepp::vegetation {
                 if (along < 0.f || along > lf.length) return 0.f;
                 const float s = along / lf.length;
                 const float hw = lf.halfWidth * bladeProfile(shape, s);
-                const float ap = std::abs(-ddx * lf.dy + ddy * lf.dx);
+                const float across = -ddx * lf.dy + ddy * lf.dx - lf.bend * lf.length * s * s;
+                const float ap = std::abs(across);
                 if (hw <= 0.f || ap > hw + aa) return 0.f;
 
                 // Blade shading: darker toward the margin and the petiole, a
                 // lighter midrib, and faint lateral veins angled to the tip.
-                const float edge = ap / std::max(hw, 1e-4f);
+                const float edge = std::min(ap / std::max(hw, 1e-4f), 1.f);// in the margin past it too
                 float shade = (1.f - 0.20f * edge * edge) * (0.86f + 0.14f * s);
                 const float midrib = std::exp(-(ap * ap) / (0.00004f + hw * hw * 0.006f));
                 const float lateral = 0.5f + 0.5f * std::sin((s * 26.f) + ap * 40.f);
-                shade *= (0.94f + 0.06f * lateral);
+                shade *= (0.94f + 0.06f * lateral) * (across > 0.f ? 1.05f : 0.95f);// folded along the midrib
                 c = {base[0] * shade + midrib * 0.045f,
                      base[1] * shade + midrib * 0.050f,
                      base[2] * shade + midrib * 0.025f};
@@ -614,30 +602,124 @@ namespace threepp::vegetation {
     // leaves is the blade's geometry, so their cells are opaque to the edge; a
     // lobed leaf has its outline in the alpha.
     namespace detail {
+    // The outline and the veins of one lobed leaf. Each side has its own lobes:
+    // round ends with narrow bays between them, a vein to the tip of each.
+    struct LobedLeaf {
+        struct Lobe {
+            float root;      // where its vein leaves the midrib
+            float across, up;// where it ends
+            float radius;
+        };
+        std::array<std::array<Lobe, 5>, 2> lobes{};
+        std::array<int, 2> count{};
+        float bend, tip;
+
+        explicit LobedLeaf(math::Rng& rng)
+            : bend(0.045f * rng.nextFloat(-1.f, 1.f)), tip(rng.nextFloat(0.105f, 0.135f)) {
+            const float wide = rng.nextFloat(0.86f, 1.08f), widest = rng.nextFloat(0.56f, 0.66f);
+            for (size_t side = 0; side < 2; ++side) {
+                const int n = 3 + static_cast<int>(rng.nextFloat() * 1.99f);
+                count[side] = n;
+                for (int i = 0; i < n; ++i) {
+                    const float t = (static_cast<float>(i) + 0.55f + rng.nextFloat(-0.16f, 0.16f)) / static_cast<float>(n);
+                    const float up = 0.20f + 0.64f * t, off = (up - widest) / (up < widest ? 0.52f : 0.42f);
+                    const float across = wide * 0.335f * std::sqrt(std::max(1.f - off * off, 0.06f)) * rng.nextFloat(0.86f, 1.10f);
+                    lobes[side][static_cast<size_t>(i)] = {up - 0.10f - 0.30f * across, across, up, rng.nextFloat(0.060f, 0.078f) * (4.2f / (static_cast<float>(n) + 0.6f))};
+                }
+            }
+        }
+
+        [[nodiscard]] float axis(float v) const { return 0.5f + bend * std::sin(3.14159265f * v); }
+
+        // Distance outside the outline (negative inside), and to the nearest vein.
+        [[nodiscard]] float outside(float u, float v, float& vein) const {
+            const float x = u - axis(v), d = std::abs(x);
+            const size_t side = x < 0.f ? 0 : 1;
+            // The blade along the midrib, a wedge at the stalk.
+            const float t = std::clamp((v - 0.055f) / 0.80f, 0.f, 1.f), top = 0.955f - tip;
+            const float half = 0.008f + 0.144f * std::pow(std::sin(1.9f * t + 0.03f), 1.2f);
+            // It narrows into the end lobe, and ends inside it.
+            const float neck = std::clamp((v - 0.70f) / (top - 0.70f), 0.f, 1.f);
+            float out = d - (half + (0.88f * tip - half) * neck * neck * (3.f - 2.f * neck));
+            out = std::max({out, v - top, 0.055f - v});
+            const auto blend = [&](float b) {// a smooth union: the bays are round too
+                const float k = 0.035f, h = std::max(k - std::abs(out - b), 0.f) / k;
+                out = std::min(out, b) - h * h * k * 0.25f;
+            };
+            blend(std::hypot(x, v - (0.955f - tip)) - tip);
+            vein = d;
+            for (int i = 0; i < count[side]; ++i) {
+                const Lobe& l = lobes[side][static_cast<size_t>(i)];
+                const float ex = l.across - l.radius, ey = l.up - l.root;
+                const float s = std::clamp((d * ex + (v - l.root) * ey) / (ex * ex + ey * ey), 0.f, 1.f);
+                const float away = std::hypot(d - ex * s, v - l.root - ey * s);
+                blend(away - l.radius * (0.62f + 0.38f * s));
+                vein = std::min(vein, away + 0.004f + 0.010f * s);
+            }
+            return out;
+        }
+    };
+
     inline std::shared_ptr<DataTexture> makeBladeTile(unsigned int size, unsigned int seed,
                                                       const std::array<float, 3>& baseColor, LeafShape shape) {
         math::Rng rng(seed);
         CutoutCanvas canvas(size);
         const bool lobed = shape == LeafShape::Lobed;
-        const float tint = 0.82f + 0.36f * rng.nextFloat(), hue = rng.nextFloat(-0.5f, 0.5f);
+        const float tint = 0.86f + 0.26f * rng.nextFloat(), hue = rng.nextFloat(-0.5f, 0.5f);
         const float veins = 11.f + 4.f * rng.nextFloat(), bend = 0.05f * rng.nextFloat(-1.f, 1.f);
+        const LobedLeaf leaf(rng);
+        const float worn = rng.nextFloat();// how much insects and wind have had of it
+        // Bites are smaller than the lobe they are taken from the end of, so they
+        // cut nothing loose.
+        struct Bite {
+            bool right;
+            float across, up, radius;
+        };
+        std::array<Bite, 4> bites{};
+        const int bitten = static_cast<int>(4.99f * worn * worn);
+        for (Bite& b : bites) {
+            const size_t side = rng.nextFloat() < 0.5f ? 0 : 1;
+            const auto& l = leaf.lobes[side][static_cast<size_t>(rng.nextFloat() * 0.999f * static_cast<float>(leaf.count[side]))];
+            const float angle = std::atan2(l.up - l.root, l.across - l.radius) + rng.nextFloat(-1.1f, 1.1f);
+            b = {side == 1, l.across - l.radius + l.radius * std::cos(angle), l.up + l.radius * std::sin(angle), l.radius * rng.nextFloat(0.35f, 0.75f)};
+        }
         canvas.paint(0.f, 0.f, 1.f, 1.f, [&](float u, float v, std::array<float, 3>& c) {
-            const float axis = 0.5f + bend * std::sin(3.14159265f * v), across = u - axis, d = std::abs(across);
-            // Side veins leave the midrib upward; a paler line each, the blade
-            // between them slightly raised and darker toward the margin.
-            const float phase = (v - 0.75f * d) * veins;
-            const float vein = std::exp(-std::pow((phase - std::round(phase)) / 0.10f, 2.f)) * std::clamp(1.2f - 2.f * d, 0.f, 1.f);
-            const float midrib = std::exp(-std::pow(d / 0.014f, 2.f));
-            const float mottle = tileNoise(u * 9.f, v * 9.f, 9, 9, seed) - 0.5f;
-            const float shade = tint * (0.92f + 0.16f * mottle - 0.35f * d * d + 0.06f * vein);
-            c = {baseColor[0] * shade + 0.030f * hue + 0.085f * midrib + 0.018f * vein,
-                 baseColor[1] * shade + 0.018f * hue + 0.085f * midrib + 0.018f * vein,
-                 baseColor[2] * shade - 0.010f * hue + 0.045f * midrib + 0.008f * vein};
-            if (!lobed) return 1.f;
-            const float s = (v - 0.04f) / 0.94f;
-            if (s < 0.f) return d < 0.012f ? 1.f : 0.f;// the stalk
-            if (s > 1.f) return 0.f;
-            return std::clamp((0.36f * bladeProfile(shape, s) - d) / canvas.margin() + 0.5f, 0.f, 1.f);
+            float d, rib, vein, cover = 1.f, margin = 0.f;
+            if (lobed) {
+                const float ragged = tileNoise(u * 22.f, v * 22.f, 22, 22, seed + 3u) - 0.5f;
+                float toVein = 0.f;
+                float out = leaf.outside(u, v, toVein) + 0.006f * ragged;
+                d = std::abs(u - leaf.axis(v));
+                for (int i = 0; i < bitten; ++i) {
+                    const Bite& b = bites[static_cast<size_t>(i)];
+                    if (b.right == (u > leaf.axis(v))) out = std::max(out, b.radius - std::hypot(d - b.across, v - b.up) + 0.014f * ragged);
+                }
+                const float stalk = v < 0.10f ? d - 0.010f : 1.f;
+                cover = std::clamp(0.5f - std::min(out, stalk) / canvas.margin(), 0.f, 1.f);
+                if (cover <= 0.f) return 0.f;
+                margin = std::clamp(1.f + out / 0.05f, 0.f, 1.f);
+                rib = std::exp(-std::pow(d / (0.012f - 0.007f * v), 2.f));
+                vein = 1.6f * std::exp(-std::pow(toVein / 0.0085f, 2.f));
+            } else {
+                const float across = u - 0.5f - bend * std::sin(3.14159265f * v);
+                d = std::abs(across);
+                // Side veins leave the midrib upward; a paler line each.
+                const float phase = (v - 0.75f * d) * veins;
+                vein = std::exp(-std::pow((phase - std::round(phase)) / 0.10f, 2.f)) * std::clamp(1.2f - 2.f * d, 0.f, 1.f);
+                rib = std::exp(-std::pow(d / 0.014f, 2.f));
+                margin = 1.4f * d * d;
+            }
+            // The net of small veins, and a blade that is not one green: darker
+            // along the veins, yellower in patches, browned at the margin.
+            const float net = std::abs(2.f * tileNoise(u * 34.f + 3.f * v, v * 34.f, 37, 34, seed + 7u) - 1.f);
+            const float mottle = 0.6f * tileNoise(u * 6.f, v * 6.f, 6, 6, seed) + 0.4f * tileNoise(u * 17.f, v * 17.f, 17, 17, seed + 1u) - 0.5f;
+            const float shade = tint * (0.96f + 0.22f * mottle + 0.07f * (net - 0.5f) - 0.12f * margin + 0.05f * vein);
+            const float dry = std::clamp((margin - 0.72f) * 3.f, 0.f, 1.f) * std::clamp((worn - 0.35f + 1.6f * mottle) * 1.2f, 0.f, 1.f);
+            const float yellow = 0.035f * hue + 0.045f * std::max(mottle, 0.f);
+            c = {baseColor[0] * shade + yellow + 0.060f * rib + 0.022f * vein + 0.10f * dry,
+                 baseColor[1] * shade + 0.6f * yellow + 0.065f * rib + 0.024f * vein - 0.03f * dry,
+                 baseColor[2] * shade - 0.010f * hue + 0.035f * rib + 0.010f * vein};
+            return cover;
         });
         return canvas.finish();
     }
@@ -791,143 +873,13 @@ namespace threepp::vegetation {
     //
     // Returns {albedo, normal}, one tile standing for kBarkTileWidth x
     // kBarkTileHeight metres (v runs up the trunk). Both tile seamlessly; set
-    // the same `repeat` on each (kBarkRepeatU, kBarkRepeatV).
-    inline std::pair<std::shared_ptr<DataTexture>, std::shared_ptr<DataTexture>>
-    makeBarkTextures(unsigned int size = 256,
+    // the same `repeat` on each (kBarkRepeatU, kBarkRepeatV). The mean of the
+    // tile is 0.85 of baseColor; for BarkStyle::Papery baseColor is the paper's.
+    std::pair<std::shared_ptr<DataTexture>, std::shared_ptr<DataTexture>>
+    makeBarkTextures(unsigned int size = 512,
                      unsigned int seed = 1337,
                      const std::array<float, 3>& baseColor = {0.34f, 0.24f, 0.16f},
-                     BarkStyle style = BarkStyle::Furrowed) {
-
-        auto albedo = DataTexture::create(4, size, size);
-        auto normal = DataTexture::create(4, size, size);
-        auto& ca = albedo->image().data<unsigned char>();
-
-        const auto S = static_cast<float>(size);
-        const size_t texels = static_cast<size_t>(size) * size;
-
-        // Every style fills a height field (0 = bottom of a crack, 1 = top of a
-        // ridge) and a tint (a plate's own lightness). The normal map comes
-        // from the same heights as the colour.
-        std::vector<float> height(texels), tint(texels, 1.f), scar(texels, 0.f);
-
-        auto grain = [&](float u, float v) {
-            return 0.6f * detail::tileNoise(u * 24.f, v * 24.f, 24, 24, seed + 11u) +
-                   0.4f * detail::tileNoise(u * 60.f, v * 60.f, 60, 60, seed + 29u);
-        };
-
-        for (unsigned int y = 0; y < size; ++y) {
-            for (unsigned int x = 0; x < size; ++x) {
-                const float u = (static_cast<float>(x) + 0.5f) / S, v = (static_cast<float>(y) + 0.5f) / S;
-                const size_t i = static_cast<size_t>(y) * size + x;
-                switch (style) {
-                    case BarkStyle::Plated: {
-                        // Small thin scales, taller than wide, each with its own
-                        // lightness, split by narrow cracks: spruce and pine.
-                        const float wu = u + 0.045f * (detail::tileNoise(u * 14.f, v * 14.f, 14, 14, seed + 3u) - 0.5f);
-                        const float wv = v + 0.070f * (detail::tileNoise(u * 14.f, v * 14.f, 14, 14, seed + 5u) - 0.5f);
-                        float plate = 0.5f;
-                        const float crack = detail::tileCracks(wu * 14.f, wv * 15.f, 14, 15, seed + 17u, plate);
-                        // Cracks open and close along their length.
-                        const float open = 1.6f + 5.f * detail::tileNoise(u * 6.f, v * 8.f, 6, 8, seed + 21u);
-                        const float edge = detail::smooth(std::clamp(crack * open, 0.f, 1.f));
-                        height[i] = 0.30f + edge * (0.18f + 0.22f * plate) + 0.34f * grain(u, v);
-                        tint[i] = 0.90f + 0.20f * detail::tileNoise(u * 4.f, v * 6.f, 4, 6, seed + 23u);
-                        break;
-                    }
-                    case BarkStyle::Papery: {
-                        // Nearly flat, with faint bands round the trunk where
-                        // the paper peels.
-                        const float band = detail::tileNoise(u * 2.f, v * 22.f, 2, 22, seed + 7u);
-                        height[i] = 0.55f + band * 0.25f + grain(u, v) * 0.20f;
-                        tint[i] = 0.90f + 0.10f * detail::tileNoise(u * 3.f, v * 6.f, 3, 6, seed + 9u);
-                        break;
-                    }
-                    case BarkStyle::Furrowed:
-                    default: {
-                        // Long ridges that run together and part again, broken
-                        // across by short cracks: oak and most old broadleaves.
-                        const float wu = u + 0.10f * (detail::tileNoise(u * 3.f, v * 5.f, 3, 5, seed + 3u) - 0.5f) +
-                                         0.04f * (detail::tileNoise(u * 9.f, v * 14.f, 9, 14, seed + 5u) - 0.5f);
-                        auto ridged = [&](int nu, int nv, unsigned int s0) {
-                            const float n = detail::tileNoise(wu * static_cast<float>(nu), v * static_cast<float>(nv),
-                                                              nu, nv, s0);
-                            return std::clamp(std::abs(2.f * n - 1.f) * 2.6f, 0.f, 1.f);
-                        };
-                        const float ridge = detail::smooth(ridged(8, 3, seed)) *
-                                            (0.45f + 0.55f * detail::smooth(ridged(15, 7, seed + 13u)));
-                        float plate = 0.5f;
-                        const float crack = detail::tileCracks(wu * 9.f, v * 9.f, 9, 9, seed + 17u, plate);
-                        const float broken = detail::smooth(std::clamp(crack * 6.f, 0.f, 1.f));
-                        height[i] = 0.12f + ridge * (0.50f + 0.14f * broken) + 0.30f * grain(u, v);
-                        tint[i] = 0.92f + 0.16f * detail::tileNoise(u * 4.f, v * 4.f, 4, 4, seed + 23u);
-                        break;
-                    }
-                }
-            }
-        }
-
-        // Birch: lenticels, short dark dashes lying round the trunk, and a few
-        // ragged black scars where a twig was shed. Placed one by one, because
-        // dashes drawn on a grid of rows read as a punched tape.
-        if (style == BarkStyle::Papery) {
-            math::Rng rng(seed ? seed : 1u);
-            auto blot = [&](float cu, float cv, float halfU, float halfV, float strength, float ragged) {
-                const int rx = static_cast<int>(halfU * S * 1.4f) + 2, ry = static_cast<int>(halfV * S * 1.4f) + 2;
-                const int cx = static_cast<int>(cu * S), cy = static_cast<int>(cv * S);
-                for (int dy = -ry; dy <= ry; ++dy) {
-                    for (int dx = -rx; dx <= rx; ++dx) {
-                        const int px = detail::wrapCell(cx + dx, static_cast<int>(size));
-                        const int py = detail::wrapCell(cy + dy, static_cast<int>(size));
-                        const float u = static_cast<float>(px) / S, v = static_cast<float>(py) / S;
-                        const float rough = ragged * (detail::tileNoise(u * 26.f, v * 40.f, 26, 40, seed + 31u) - 0.5f);
-                        const float du = (static_cast<float>(dx) / S) / halfU, dv = (static_cast<float>(dy) / S) / halfV;
-                        const float d = std::sqrt(du * du + dv * dv) + rough;
-                        const float a = strength * std::clamp((1.f - d) * 2.5f, 0.f, 1.f);
-                        auto& dst = scar[static_cast<size_t>(py) * size + static_cast<size_t>(px)];
-                        dst = std::max(dst, a);
-                    }
-                }
-            };
-            for (int i = 0; i < 110; ++i) {
-                const float w = rng.nextFloat();
-                blot(rng.nextFloat(), rng.nextFloat(), 0.012f + 0.075f * w * w,
-                     0.0030f + 0.0028f * rng.nextFloat(), 0.45f + 0.5f * rng.nextFloat(), 0.5f);
-            }
-            for (int i = 0; i < 3; ++i) {
-                blot(rng.nextFloat(), rng.nextFloat(), 0.05f + 0.06f * rng.nextFloat(),
-                     0.018f + 0.022f * rng.nextFloat(), 0.95f, 1.3f);
-            }
-        }
-
-        for (size_t i = 0; i < texels; ++i) {
-            const float h = std::clamp(height[i], 0.f, 1.f);
-            // Cracks sit in shade and ridges weather toward grey. Papery bark
-            // barely varies with height: its character is the scars.
-            const bool papery = style == BarkStyle::Papery;
-            const float t = (papery ? 0.84f + 0.16f * h : 0.30f + 0.85f * h) * tint[i];
-            std::array<float, 3> c{baseColor[0] * t, baseColor[1] * t, baseColor[2] * t};
-            const float grey = (c[0] + c[1] + c[2]) / 3.f;
-            const float weathered = papery ? 0.f : h * 0.35f;
-            constexpr std::array<float, 3> scarColour{0.13f, 0.11f, 0.10f};
-            for (size_t k = 0; k < 3; ++k) {
-                c[k] += (grey - c[k]) * weathered;
-                c[k] += (scarColour[k] - c[k]) * scar[i];
-                ca[i * 4 + k] = detail::toByte(c[k]);
-            }
-            ca[i * 4 + 3] = 255;
-            height[i] = h - 0.35f * scar[i];
-        }
-
-        const auto heightAt = [&](float u, float v) {
-            const auto x = static_cast<size_t>(u * S) % size, y = static_cast<size_t>(v * S) % size;
-            return height[y * size + x];
-        };
-        texgen::writeNormalFromHeight(normal, size, style == BarkStyle::Papery ? 0.8f : 2.2f, heightAt, true);
-        texgen::finishTexture(albedo, true, true, 8);
-        texgen::finishTexture(normal, false, true, 8);
-
-        return {albedo, normal};
-    }
+                     BarkStyle style = BarkStyle::Furrowed);
 
     // ── Wildflower alpha cutout ──────────────────────────────────────────
     //

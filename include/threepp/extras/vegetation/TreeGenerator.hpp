@@ -214,6 +214,7 @@ namespace threepp::vegetation {
         int surfaceRoots = 0;
         float rootReach = 4.5f;          // how far from the trunk's middle they go under, in trunk radii
         float rootGirth = 0.30f;         // how thick they leave it, in trunk radii
+        float rootRise = 0.75f;          // how high their ridges climb it, in trunk radii; it widens with them
         // Surface character of the bark texture — see makeBarkTextures.
         BarkStyle barkStyle = BarkStyle::Furrowed;
         // How dark the thinnest twigs go relative to the bole, written into the

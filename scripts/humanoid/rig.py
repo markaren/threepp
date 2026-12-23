@@ -56,7 +56,7 @@ def joints():
     j["spine_02"] = ("spine_01", [0, 1.140, -0.004])
     j["spine_03"] = ("spine_02", [0, 1.240, -0.010])
     j["neck_01"] = ("spine_03", [0, 1.492, -0.018])
-    j["head"] = ("neck_01", [0, 1.572, -0.006])
+    j["head"] = ("neck_01", [0, 1.547, -0.006])
     j["clavicle_l"] = ("spine_03", [0.028, 1.425, 0.000])
     j["upperarm_l"] = ("clavicle_l", SHOULDER)
     j["lowerarm_l"] = ("upperarm_l", ELBOW)
