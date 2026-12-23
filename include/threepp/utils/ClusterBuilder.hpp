@@ -89,6 +89,9 @@ namespace threepp::cluster {
         size_t uvStride = 2;
         const float* colors = nullptr;
         size_t colorStride = 3;
+        // One for each vertex: how many times smaller than elsewhere the error must be on screen where it is. For
+        // ground that another surface lies close upon. At most 1 is as elsewhere.
+        const float* detail = nullptr;
         const uint32_t* indices = nullptr;
         size_t indexCount = 0;
     };

@@ -818,6 +818,40 @@ TEST_CASE("ClusterBuilder: an open border does not hold back a panel or a terrai
     }
 }
 
+TEST_CASE("ClusterBuilder: ground marked as detail stays fine farther away, and the rest does not") {
+    const TestMesh m = grid(160);
+    std::vector<float> detail(m.pos.size() / 3, 1.f);
+    for (size_t v = 0; v < detail.size(); ++v) {
+        if (std::abs(m.pos[v * 3] - 0.5f) < 0.03f) detail[v] = 12.f;
+    }
+    Input marked = m.input();
+    marked.detail = detail.data();
+    CHECK(contentHash(marked, {}) != contentHash(m.input(), {}));
+
+    const auto drawn = [&](const Hierarchy& h) {// near the marked strip, and far from it
+        View v;
+        v.pixelsPerUnit = 1158.f;
+        for (int k = 0; k < 3; ++k) v.eye[k] = h.center[k];
+        v.eye[1] += 8.f;
+        std::pair<size_t, size_t> n;
+        for (const uint32_t c : selectClusters(h, v)) {
+            const Cluster& cluster = h.clusters[c];
+            for (uint32_t t = 0; t < cluster.triangleCount; ++t) {
+                const uint32_t* id = &h.indices[(size_t(cluster.firstTriangle) + t) * 3];
+                const float x = (m.pos[id[0] * 3] + m.pos[id[1] * 3] + m.pos[id[2] * 3]) / 3.f;
+                n.first += std::abs(x - 0.5f) < 0.03f;
+                n.second += std::abs(x - 0.5f) > 0.3f;
+            }
+        }
+        return n;
+    };
+    const auto plain = drawn(build(m.input())), fine = drawn(build(marked));
+    INFO(plain.first << " " << plain.second << " to " << fine.first << " " << fine.second);
+    CHECK(fine.first > 4 * plain.first);
+    // The rest is finer only where it is simplified together with that: for its area less than half as fine.
+    CHECK(fine.second * 0.06f < 0.5f * fine.first * 0.4f);
+}
+
 TEST_CASE("ClusterBuilder: a solid with a few small loose parts still simplifies as a solid") {
     // a sphere with fifty closed needles around it, a few per cent of its surface: the sphere's levels are not held back
     TestMesh m = uvSphere(80, 0.1f);

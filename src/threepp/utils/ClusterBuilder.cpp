@@ -740,6 +740,10 @@ namespace threepp::cluster {
                 for (const uint32_t mi : members) src.insert(src.end(), nodes[mi].idx.begin(), nodes[mi].idx.end());
             }
             out.trisIn = src.size() / 3;
+            float detail = 1.f;
+            if (in.detail) {
+                for (const uint32_t v : src) detail = std::max(detail, in.detail[v]);
+            }
             for (uint32_t& v : src) v = canon[v];
 
             // the extent the simplifier will scale by (its box of the vertices in use): attribute weights are
@@ -842,6 +846,8 @@ namespace threepp::cluster {
                     if (std::isfinite(lost)) err = std::max(err, lost);
                 }
             }
+
+            if (std::isfinite(detail)) err *= detail;
 
             out.error = std::max(std::max(err, maxChild), tiny);
             out.sphere = enclose(spheres, out.error);
@@ -1167,6 +1173,7 @@ namespace threepp::cluster {
             stream(in.normals, in.normalStride, 3);
             stream(in.uvs, in.uvStride, 2);
             stream(in.colors, in.colorStride, 3);
+            if (in.detail) stream(in.detail, 1, 1);
         }
         if (in.indices) h.bytes(in.indices, in.indexCount * sizeof(uint32_t));
         h.value(params.maxTriangles);

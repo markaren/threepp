@@ -2894,6 +2894,10 @@ namespace threepp {
         // the GPU draw generation (setGpuDrawGeneration); a frame drawn the ordinary way for that, or for another
         // reason, is counted in VirtualizedStats::standardFrames.
         //
+        // A geometry with a float attribute "detail" keeps its triangles so many times farther away where a vertex has
+        // more than 1 of it. Corridors::shape gives the ground under a road that: asphalt lies a hand above it, and a
+        // pixel of error far away is more.
+        //
         // On by default; false draws every mesh from its own triangles, as without it.
         void setVirtualizedGeometry(bool enabled);
         [[nodiscard]] bool virtualizedGeometry() const;
