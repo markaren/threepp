@@ -236,60 +236,99 @@ vec4 rvFall(int c) {
     return best.x > rvBed(c) + rvH(c) + RV_FALL ? best : none;
 }
 
-// The higher of `level` and the water's in the neighbour of c that lies `x` and `z` from it, if no gate stands between
-float rvBeyond(int c, int x, int z, float level) {
-    int n = c + x + z;
-    if (!rvWet(n)) return level;
-    if (x != 0 && (rvGated(c, c + x) || rvGated(n, n - x))) return level;
-    if (z != 0 && (rvGated(c, c + z) || rvGated(n, n - z))) return level;
-    return max(level, rvBed(n) + rvH(n));
+// rvBeyond, rvDrawn and rvLook have no early return, and no loop over the neighbours: with one or the other in them,
+// NVIDIA's driver (621.47) made passes that never ended.
+
+int rvHigher(int a, int b) {
+    return a < b ? b : a;
+}
+
+// How deep the water has to be to be drawn: a film running down a slope is wet ground, but where it stands still it goes
+// right to its edge, however gently the shore rises.
+float rvShown(int c) {
+    vec2 v = rvVelocity(c);
+    return min(RV_SHOWN, 0.001f + 0.1f * (abs(v.x) + abs(v.y)));
+}
+
+// The height of the water in the neighbour of c that lies `x` and `z` from it: RV_NONE if there is none, if a gate stands
+// between, or if the ground of c lies lower than that water, which then ends at an edge and does not go on into the air.
+float rvBeyond(int c, int x, int z) {
+    int   n     = c + x + z;
+    int   gates = x != 0 ? RV_UGATE : 0;
+    gates       = gates & (rvFlags(rvHigher(c, c + x)) | rvFlags(rvHigher(n, n - x)));
+    int   other = z != 0 ? RV_WGATE : 0;
+    gates       = gates | (other & (rvFlags(rvHigher(c, c + z)) | rvFlags(rvHigher(n, n - z))));
+    float there = rvBed(n) + rvH(n);
+    bool  wet   = rvH(n) > rvShown(n);
+    bool  shore = there < rvBed(c) + RV_FALL;
+    bool  open  = gates == 0;
+    bool  on    = wet && shore;
+    bool  joins = on && open;
+    float none  = RV_NONE;
+    return joins ? there : none;
 }
 
 // The height the surface is drawn at over a cell, RV_NONE where there is no water: next to the water its level carries
-// on flat, so its edge is where a level surface meets the shore. The eight neighbours are written out: as a loop with
-// this in it, NVIDIA's driver (621.47) compiled something that never ended.
+// on flat, so its edge is where a level surface meets the shore.
 float rvDrawn(int c) {
-    float fall = rvSheet(c).x;
-    if (fall > RV_NONE) return fall;
-    if (rvWet(c)) return rvBed(c) + rvH(c);
-    float level = rvBeyond(c, -1, -rvNx, RV_NONE);
-    level = rvBeyond(c, 0, -rvNx, level);
-    level = rvBeyond(c, 1, -rvNx, level);
-    level = rvBeyond(c, -1, 0, level);
-    level = rvBeyond(c, 1, 0, level);
-    level = rvBeyond(c, -1, rvNx, level);
-    level = rvBeyond(c, 0, rvNx, level);
-    return rvBeyond(c, 1, rvNx, level);
+    float here  = rvBed(c) + rvH(c), none = RV_NONE;
+    bool  wet   = rvH(c) > rvShown(c);
+    float own   = wet ? here : none;
+    float level = max(rvSheet(c).x, own);
+    if (level <= RV_NONE) {
+        level = max(rvBeyond(c, -1, -rvNx), rvBeyond(c, 0, -rvNx));
+        level = max(level, rvBeyond(c, 1, -rvNx));
+        level = max(level, rvBeyond(c, -1, 0));
+        level = max(level, rvBeyond(c, 1, 0));
+        level = max(level, rvBeyond(c, -1, rvNx));
+        level = max(level, rvBeyond(c, 0, rvNx));
+        level = max(level, rvBeyond(c, 1, rvNx));
+    }
+    return level;
 }
 
-// How far a vertex moves toward the gate between its cell a and the next one b, in cells: onto the gate's own plane once
-// it holds the water up, so that the step from one side to the other stands inside it.
-float rvToGate(int a, int b) {
-    if (!rvGated(a, b)) return 0.0f;
-    float under = max(rvBed(a), rvBed(b)) + rvOpening(a < b ? b : a);
-    float held  = max(rvBed(a) + rvH(a), rvBed(b) + rvH(b)) - under;
-    return 0.5f * clamp(held / 0.1f, 0.0f, 1.0f);
+// Whether a gate parts the surface between two neighbouring cells: it is there, or they are the wall it slides in
+bool rvParted(int a, int b) {
+    int  high   = rvHigher(a, b);
+    int  along  = abs(a - b) == 1 ? rvNx : 1;
+    int  bit    = abs(a - b) == 1 ? RV_UGATE : RV_WGATE;
+    int  beside = rvFlags(high - along) | rvFlags(high + along);
+    bool wall   = max(rvH(a), rvH(b)) <= RV_DRY;
+    int  gates  = wall ? beside | rvFlags(high) : rvFlags(high);
+    return (gates & bit) != 0;
+}
+
+// How far a vertex moves toward the gate between its cell a and the next one b, in cells, from the heights rvDrawn gave the
+// two: onto the gate's own plane where it holds the water up, so that the step from one side to the other stands inside it.
+float rvToGate(int a, int b, float atA, float atB) {
+    float step = rvParted(a, b) ? abs(atA - atB) - 0.05f : 0.0f;
+    return 0.5f * clamp(step / 0.1f, 0.0f, 1.0f);
 }
 
 // The drawn surface's slope at cell c along one axis, `step` cells apart, from the heights rvDrawn gave it and its two
 // neighbours
 float rvTilt(int c, int step, float low, float here, float high) {
-    if (low <= RV_NONE || rvGated(c - step, c)) low = here;
-    if (high <= RV_NONE || rvGated(c, c + step)) high = here;
+    if (low <= RV_NONE || rvParted(c - step, c)) low = here;
+    if (high <= RV_NONE || rvParted(c, c + step)) high = here;
     return (high - low) / (2.0f * rvDx);
 }
 
-// What the drawn surface carries over a cell: its foam, its depth, its velocity. Falling water whitens as it goes, and is
-// as thin as its speed makes it.
+// What the drawn surface carries over a cell: its foam, its depth, its velocity. Falling water is clear where it leaves the
+// ledge, whitens as it goes, and is as thin as its speed makes it; close over the water it falls into, the two are one
+// white. What it lands beside is as white as the fall is there.
 vec4 rvLook(int c) {
-    vec4 fall = rvSheet(c);
-    if (fall.x > RV_NONE) {
-        float down = max(0.0f, -fall.y);
-        return vec4(min(0.9f, max(0.10f + 0.17f * down, rvFoam(c))), 0.05f, fall.z, fall.w);
-    }
-    if (!rvWet(c)) return vec4(0.0f, 0.0f, 0.0f, 0.0f);
-    vec2 v = rvVelocity(c);
-    return vec4(rvFoam(c), rvH(c), v.x, v.y);
+    vec4  fall    = rvSheet(c);
+    vec2  v       = rvVelocity(c);
+    float under   = rvFoam(c) * clamp(1.0f - 2.0f * (fall.x - rvBed(c) - rvH(c)), 0.0f, 1.0f);
+    float beside  = min(min(rvSheet(c - 1).y, rvSheet(c + 1).y), min(rvSheet(c - rvNx).y, rvSheet(c + rvNx).y));
+    float corner  = min(min(rvSheet(c - rvNx - 1).y, rvSheet(c - rvNx + 1).y), min(rvSheet(c + rvNx - 1).y, rvSheet(c + rvNx + 1).y));
+    vec4  falling = vec4(min(0.9f, max(0.08f - 0.11f * fall.y, under)), 0.05f, fall.z, fall.w);
+    vec4  flowing = vec4(max(rvFoam(c), min(0.9f, -0.11f * min(beside, corner))), rvH(c), v.x, v.y);
+    vec4  dry     = vec4(0.0f, 0.0f, 0.0f, 0.0f);
+    bool  wet     = rvH(c) > rvShown(c);
+    bool  falls   = fall.x > RV_NONE;
+    vec4  water   = wet ? flowing : dry;
+    return falls ? falling : water;
 }
 
 // How fast the cell's fastest wave runs, m/s

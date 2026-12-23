@@ -33,6 +33,7 @@ namespace threepp::river {
         static float min(float a, float b) { return a < b ? a : b; }
         static float clamp(float v, float lo, float hi) { return min(max(v, lo), hi); }
         static float abs(float v) { return std::fabs(v); }
+        static int   abs(int v) { return v < 0 ? -v : v; }
         static float sqrt(float v) { return std::sqrt(v); }
         static float exp(float v) { return std::exp(v); }
         static float pow(float a, float b) { return std::pow(a, b); }
@@ -165,11 +166,11 @@ namespace threepp::river {
 
         [[nodiscard]] Vertex vertex(int c) {
             const int   i = c % rvNx, j = c / rvNx;
-            const float y = level[c];
-            Vertex      p{site.x0 + (static_cast<float>(i) + 0.5f + rvToGate(c, c + 1) - rvToGate(c, c - 1)) * rvDx, y > RV_NONE ? y : site.hide[c],
-                     site.z0 + (static_cast<float>(j) + 0.5f + rvToGate(c, c + rvNx) - rvToGate(c, c - rvNx)) * rvDx, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 0.f};
+            const float y = level[c], west = level[c - 1], east = level[c + 1], north = level[c - rvNx], south = level[c + rvNx];
+            Vertex      p{site.x0 + (static_cast<float>(i) + 0.5f + rvToGate(c, c + 1, y, east) - rvToGate(c, c - 1, y, west)) * rvDx, y > RV_NONE ? y : site.hide[c],
+                     site.z0 + (static_cast<float>(j) + 0.5f + rvToGate(c, c + rvNx, y, south) - rvToGate(c, c - rvNx, y, north)) * rvDx, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 0.f};
             if (y <= RV_NONE) return p;
-            const float sx = rvTilt(c, 1, level[c - 1], y, level[c + 1]), sz = rvTilt(c, rvNx, level[c - rvNx], y, level[c + rvNx]);
+            const float sx = rvTilt(c, 1, west, y, east), sz = rvTilt(c, rvNx, north, y, south);
             const float inv = 1.f / std::sqrt(sx * sx + sz * sz + 1.f);
             const vec4  look = rvLook(c);
             p.nx    = -sx * inv;

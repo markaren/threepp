@@ -201,11 +201,17 @@ void River::Impl::build(const River::Site& site) {
             const int   c = j * nx + i;
             const float x = xOf(i), z = zOf(j);
             bed[c]  = site.bed(x, z);
-            hide[c] = (site.ground ? std::min(bed[c], site.ground(x, z)) : bed[c]) - kTuck;
+            hide[c] = site.ground ? std::min(bed[c], site.ground(x, z)) : bed[c];
             if (site.level) level[c] = site.level(x, z);
             if (site.roughness) rough[c] = site.roughness(x, z);
         }
     }
+    // A dry vertex goes under the lowest ground beside it too: from under a narrow ridge its triangles would show
+    for (const int step : {1, nx}) {
+        const auto from = hide;
+        for (int c = step; c < static_cast<int>(cells) - step; ++c) hide[c] = std::min(from[c], std::min(from[c - step], from[c + step]));
+    }
+    for (float& y : hide) y -= kTuck;
 
     if (!site.obstacles.empty()) {
         std::vector<float> top(cells, -1e9f);

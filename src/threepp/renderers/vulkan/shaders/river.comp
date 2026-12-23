@@ -122,19 +122,18 @@ void main() {
             G.level.v[c] = rvDrawn(c);
             return;
         }
-        float y      = G.level.v[c];
+        float y      = G.level.v[c], west = G.level.v[c - 1], east = G.level.v[c + 1], north = G.level.v[c - rvNx], south = G.level.v[c + rvNx];
         bool  water  = y > RV_NONE;
         vec3  normal = vec3(0.0, 1.0, 0.0);
         vec4  look   = vec4(0.0);
         if (water) {
-            normal = normalize(vec3(-rvTilt(c, 1, G.level.v[c - 1], y, G.level.v[c + 1]), 1.0,
-                                    -rvTilt(c, rvNx, G.level.v[c - rvNx], y, G.level.v[c + rvNx])));
+            normal = normalize(vec3(-rvTilt(c, 1, west, y, east), 1.0, -rvTilt(c, rvNx, north, y, south)));
             look = rvLook(c);
         }
         int v3 = 3 * index, v2 = 2 * index;
-        G.outPosition.v[v3]      = G.x0 + (float(c % rvNx) + 0.5 + rvToGate(c, c + 1) - rvToGate(c, c - 1)) * rvDx;
+        G.outPosition.v[v3]      = G.x0 + (float(c % rvNx) + 0.5 + rvToGate(c, c + 1, y, east) - rvToGate(c, c - 1, y, west)) * rvDx;
         G.outPosition.v[v3 + 1]  = water ? y : G.hide.v[c];
-        G.outPosition.v[v3 + 2]  = G.z0 + (float(c / rvNx) + 0.5 + rvToGate(c, c + rvNx) - rvToGate(c, c - rvNx)) * rvDx;
+        G.outPosition.v[v3 + 2]  = G.z0 + (float(c / rvNx) + 0.5 + rvToGate(c, c + rvNx, y, south) - rvToGate(c, c - rvNx, y, north)) * rvDx;
         G.outNormal.v[v3]        = normal.x;
         G.outNormal.v[v3 + 1]    = normal.y;
         G.outNormal.v[v3 + 2]    = normal.z;

@@ -121,8 +121,10 @@ FlowWater flowWater( vec3 p, vec3 N, vec2 v, float foam, float depth, float stre
 	float froth = smoothstep( - 0.14, 0.26, over ) * min( 1.0, 5.0 * foam ) * mix( 0.65, 1.0, foam );
 	w.shade = clamp( 0.62 + 0.55 * clamp( over, 0.0, 0.7 ) + 0.16 * foamy.y, 0.0, 1.0 );
 
-	// and between it, the air that was driven under: a paleness without a pattern
+	// and between it, the air that was driven under: a paleness without a pattern, and little of it where there is little
+	// water to hold it
 	float air = 0.5 * smoothstep( 0.1, 0.9, foam );
+	if ( depth > 0.0 ) air *= 1.0 - exp( - 4.0 * depth );
 	w.foam = 1.0 - ( 1.0 - froth ) * ( 1.0 - air );
 	w.shade = mix( 0.5, w.shade, froth / max( w.foam, 1e-3 ) );
 
