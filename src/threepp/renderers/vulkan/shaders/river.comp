@@ -1,0 +1,183 @@
+#version 460
+#extension GL_GOOGLE_include_directive  : require
+#extension GL_EXT_scalar_block_layout   : require
+#extension GL_EXT_buffer_reference      : require
+
+// A River on the GPU (RiverSolver.hpp), one pass a pipeline. river_kernel.h has the equations; this file only says where
+// what they read lies. For each substep CARRY, PUSH and MOVE run over the tiles the water can reach, a workgroup a tile;
+// every cell writes its own words and nothing else, so a run repeats bit for bit. Then, once a frame, FALL and REPORT over
+// the tiles, and LEVEL and VERTEX over the mesh's vertices, straight into the buffers it is drawn and traced from.
+
+layout(local_size_x = 64) in;
+layout(constant_id = 0) const uint MODE = 0u;
+
+const uint START = 0u, CARRY = 1u, PUSH = 2u, MOVE = 3u, FALL = 4u, LEVEL = 5u, VERTEX = 6u, REPORT = 7u;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RvFloatIn { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RvIntIn { int v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer RvUintIn { uint v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer RvVec4In { vec4 v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer RvFloat { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 8) buffer RvVec2 { vec2 v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) buffer RvVec4 { vec4 v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer RvOut { float v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) writeonly buffer RvUintOut { uint v[]; };
+
+// Globals in RiverSolver.cpp
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer RvGlobals {
+    // the site
+    RvFloatIn bed, hide, rough, sinkLevel, start;
+    RvIntIn   flags;
+    RvUintIn  tiles, vertices;
+    RvVec4In  handed;// the state the CPU leaves off with: depth, u, w, foam
+    // the state: (depth, foam) twice, the velocities, the same carried along, the fluxes, what falls twice, the height drawn
+    RvVec2  water, speed, carried, flux;
+    RvVec4  sheet;
+    RvFloat level;
+    // this frame's inflows (m/s) and gates (m)
+    RvFloatIn inflows, gates;
+    RvOut     outPosition, outNormal, outWater, outVelocity;
+    RvUintOut report;
+    int       nx, cells, tileCount, vertexCount;
+    float     x0, z0, dx, dt, gravity, foamLife, foamRate;
+};
+
+layout(push_constant, scalar) uniform RvPc {
+    RvGlobals globals;
+    uint      water;// which of the two holds the water now
+    uint      sheet;
+    uint      flag; // START: 1 if from what the CPU leaves
+} pc;
+
+RvGlobals G = pc.globals;
+int       rvNx;
+float     rvDx, rvDt, rvG;
+int       waterNow, sheetNow;// where the current ones begin
+
+float rvBed(int c)       { return G.bed.v[c]; }
+float rvRough(int c)     { return G.rough.v[c]; }
+int   rvFlags(int c)     { return G.flags.v[c]; }
+float rvSinkLevel(int c) { return G.sinkLevel.v[c]; }
+float rvH(int c)         { return G.water.v[waterNow + c].x; }
+float rvFoam(int c)      { return G.water.v[waterNow + c].y; }
+float rvU(int c)         { return G.speed.v[c].x; }
+float rvW(int c)         { return G.speed.v[c].y; }
+float rvU2(int c)        { return G.carried.v[c].x; }
+float rvW2(int c)        { return G.carried.v[c].y; }
+float rvQx(int c)        { return G.flux.v[c].x; }
+float rvQz(int c)        { return G.flux.v[c].y; }
+vec4  rvSheet(int c)     { return G.sheet.v[sheetNow + c]; }
+
+#define rvFoamLife G.foamLife
+#define rvFoamRate G.foamRate
+
+float rvInflow(int c);
+float rvOpening(int c);
+
+#include "river_shared.h"
+#include "river_kernel.h"
+
+float rvInflow(int c) {
+    int k = rvFlags(c) >> RV_INFLOW_SHIFT & RV_INFLOW_MASK;
+    return k == 0 ? 0.0 : G.inflows.v[k - 1];
+}
+
+float rvOpening(int c) {
+    return G.gates.v[rvFlags(c) >> RV_GATE_SHIFT & RV_GATE_MASK];
+}
+
+shared vec3 facts[64];// fastest, volume, flow under the gate
+shared uint gateHere;
+
+void main() {
+    rvNx     = G.nx;
+    rvDx     = G.dx;
+    rvDt     = G.dt;
+    rvG      = G.gravity;
+    waterNow = int(pc.water) * G.cells;
+    sheetNow = int(pc.sheet) * G.cells;
+
+    int group = int(gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x);
+    int own   = int(gl_LocalInvocationIndex);
+    int index = group * 64 + own;
+
+    if (MODE == START) {
+        if (index >= G.cells) return;
+        vec4 s = pc.flag == 1u ? G.handed.v[index] : vec4(G.start.v[index], 0.0, 0.0, 0.0);
+        G.water.v[index]             = vec2(s.x, s.w);
+        G.water.v[index + G.cells]   = vec2(0.0);
+        G.speed.v[index]             = s.yz;
+        G.carried.v[index]           = vec2(0.0);
+        G.flux.v[index]              = vec2(0.0);
+        G.sheet.v[index]             = vec4(RV_NONE, 0.0, 0.0, 0.0);
+        G.sheet.v[index + G.cells]   = vec4(RV_NONE, 0.0, 0.0, 0.0);
+        G.level.v[index]             = RV_NONE;
+        return;
+    }
+
+    if (MODE == LEVEL || MODE == VERTEX) {
+        if (index >= G.vertexCount) return;
+        int c = int(G.vertices.v[index]);
+        if (MODE == LEVEL) {
+            G.level.v[c] = rvDrawn(c);
+            return;
+        }
+        float y      = G.level.v[c];
+        bool  water  = y > RV_NONE;
+        vec3  normal = vec3(0.0, 1.0, 0.0);
+        vec4  look   = vec4(0.0);
+        if (water) {
+            normal = normalize(vec3(-rvTilt(c, 1, G.level.v[c - 1], y, G.level.v[c + 1]), 1.0,
+                                    -rvTilt(c, rvNx, G.level.v[c - rvNx], y, G.level.v[c + rvNx])));
+            look = rvLook(c);
+        }
+        int v3 = 3 * index, v2 = 2 * index;
+        G.outPosition.v[v3]      = G.x0 + (float(c % rvNx) + 0.5 + rvToGate(c, c + 1) - rvToGate(c, c - 1)) * rvDx;
+        G.outPosition.v[v3 + 1]  = water ? y : G.hide.v[c];
+        G.outPosition.v[v3 + 2]  = G.z0 + (float(c / rvNx) + 0.5 + rvToGate(c, c + rvNx) - rvToGate(c, c - rvNx)) * rvDx;
+        G.outNormal.v[v3]        = normal.x;
+        G.outNormal.v[v3 + 1]    = normal.y;
+        G.outNormal.v[v3 + 2]    = normal.z;
+        G.outWater.v[v2]         = look.x;
+        G.outWater.v[v2 + 1]     = look.y;
+        G.outVelocity.v[v2]      = look.z;
+        G.outVelocity.v[v2 + 1]  = look.w;
+        return;
+    }
+
+    if (group >= G.tileCount) return;
+    uint tile = G.tiles.v[group];
+    int  c    = (int(tile >> 16) * 8 + (own >> 3)) * rvNx + int(tile & 0xffffu) * 8 + (own & 7);
+
+    if (MODE == CARRY) {
+        G.carried.v[c] = vec2(rvCarryU(c), rvCarryW(c));
+    } else if (MODE == PUSH) {
+        vec2 u = rvPushU(c), w = rvPushW(c);
+        G.speed.v[c] = vec2(u.x, w.x);
+        G.flux.v[c]  = vec2(u.x * u.y, w.x * w.y);
+    } else if (MODE == MOVE) {
+        G.water.v[G.cells - waterNow + c] = rvMove(c);
+    } else if (MODE == FALL) {
+        G.sheet.v[G.cells - sheetNow + c] = rvFall(c);
+    } else if (MODE == REPORT) {
+        float h = rvH(c);
+        vec2  v = h > 0.0 ? rvVelocity(c) : vec2(0.0);
+        G.report.v[2 * c]     = packHalf2x16(vec2(h, v.x));
+        G.report.v[2 * c + 1] = packHalf2x16(vec2(v.y, rvFoam(c)));
+        int  flags = rvFlags(c);
+        bool gated = (flags & (RV_UGATE | RV_WGATE)) != 0;
+        facts[own] = vec3(h > RV_DRY ? rvFastest(c) : 0.0, h * rvDx * rvDx, gated ? rvDx * ((flags & RV_UGATE) != 0 ? rvQx(c) : rvQz(c)) : 0.0);
+        if (own == 0) gateHere = 0u;
+        barrier();
+        if (gated) atomicMax(gateHere, uint(flags >> RV_GATE_SHIFT & RV_GATE_MASK));// one gate a tile
+        barrier();
+        if (own != 0) return;
+        vec3 sum = vec3(0.0);
+        for (int k = 0; k < 64; ++k) sum = vec3(max(sum.x, facts[k].x), sum.yz + facts[k].yz);
+        int at = 2 * G.cells + 4 * group;
+        G.report.v[at]     = floatBitsToUint(sum.x);
+        G.report.v[at + 1] = floatBitsToUint(sum.y);
+        G.report.v[at + 2] = floatBitsToUint(sum.z);
+        G.report.v[at + 3] = gateHere;
+    }
+}

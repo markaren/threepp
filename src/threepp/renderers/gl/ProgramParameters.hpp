@@ -107,6 +107,7 @@ namespace threepp {
             // MaterialWithPlanarReflection holds a mirror texture: the specular
             // environment reads it where it was drawn (USE_PLANAR_REFLECTION).
             bool planarReflection{};
+            bool flow{};// running water (MeshStandardMaterial::flow)
 
             std::optional<CombineOperation> combine;
 

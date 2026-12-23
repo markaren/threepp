@@ -6,6 +6,9 @@
 
 #include "threepp/renderers/RenderTarget.hpp"
 
+#ifdef THREEPP_WITH_VULKAN
+#include "threepp/renderers/vulkan/RiverShare.hpp"
+#endif
 #include "threepp/renderers/gl/GLAttributes.hpp"
 #include "threepp/renderers/gl/GLBackground.hpp"
 #include "threepp/renderers/gl/GLBindingStates.hpp"
@@ -58,6 +61,7 @@
 #include "threepp/objects/ParticleSprites.hpp"
 #include "threepp/objects/Points.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
+#include "threepp/objects/River.hpp"
 #include "threepp/objects/SoftMesh.hpp"
 #include "threepp/objects/Sky.hpp"
 #include "threepp/objects/SplatCloud.hpp"
@@ -161,6 +165,18 @@ struct GLRenderer::Impl {
     // What the frame holds when the media are marched (copyFrame).
     std::shared_ptr<DepthTexture> depthCopy_;
     std::shared_ptr<Texture> colorCopy_;
+
+    // What renderFlow's water looks into, while it is drawn
+    struct FlowFrame {
+        Texture* color = nullptr;
+        Texture* depth = nullptr;
+        Vector4 rect;
+        bool white = false;// its white water is being drawn into the frame, for the rest to be seen through and mirror
+    };
+    FlowFrame flowFrame_;
+#ifdef THREEPP_WITH_VULKAN
+    std::optional<std::unique_ptr<vulkan::RiverShare>> riverShare_;// made when the first River is drawn; null if it cannot be
+#endif
     GLuint frameCopyFbo_ = 0;
     // The light a Sky sends down, and the Sky it was summed for.
     std::optional<Color> skyAir_;
@@ -622,7 +638,14 @@ struct GLRenderer::Impl {
         auto& transparentObjects = currentRenderList->transparent;
         //
         if (!opaqueObjects.empty()) renderObjects(opaqueObjects, scene, camera);
-        if (!transmissiveObjects.empty()) renderTransmissiveObjects(opaqueObjects, transmissiveObjects, scene, camera);
+        if (!transmissiveObjects.empty()) {
+            const auto glass = std::stable_partition(transmissiveObjects.begin(), transmissiveObjects.end(), [](const RenderItem* item) {
+                const auto* standard = dynamic_cast<const MeshStandardMaterial*>(item->material);
+                return standard && standard->flow > 0.f && standard->normalMap;
+            });
+            if (glass != transmissiveObjects.begin()) renderFlow({transmissiveObjects.begin(), glass}, scene, camera);
+            if (glass != transmissiveObjects.end()) renderTransmissiveObjects(opaqueObjects, {glass, transmissiveObjects.end()}, scene, camera);
+        }
         if (volumes) marchVolumes(*volumes, scene, camera);
         if (!transparentObjects.empty()) renderObjects(transparentObjects, scene, camera);
 
@@ -906,6 +929,7 @@ struct GLRenderer::Impl {
 
                 // what its step() asked for since it was last drawn, on the CPU
                 if (auto soft = utils::typeCast<SoftMesh>(object)) soft->solve();
+                if (auto river = utils::typeCast<River>(object)) solveRiver(*river);
 
                 if (!object->frustumCulled || _frustum.intersectsObject(*object)) {
 
@@ -1097,7 +1121,7 @@ struct GLRenderer::Impl {
                 colorCopy_->type = type;
                 colorCopy_->format = format;
                 colorCopy_->generateMipmaps = false;
-                colorCopy_->magFilter = colorCopy_->minFilter = Filter::Nearest;
+                colorCopy_->magFilter = colorCopy_->minFilter = Filter::Linear;
             }
         }
 
@@ -1132,6 +1156,41 @@ struct GLRenderer::Impl {
         state.setScissorTest(scissorWas);
 
         return {depth ? depthCopy_.get() : nullptr, color ? colorCopy_.get() : nullptr};
+    }
+
+    // What the river's step() asked for since it was last drawn: on the GPU, straight into its vertex buffers, or on the CPU
+    // where the GPU cannot.
+    void solveRiver(River& river) {
+#ifdef THREEPP_WITH_VULKAN
+        if (!riverShare_) riverShare_ = vulkan::RiverShare::create();
+        if (auto& share = *riverShare_) {
+            const auto geometry = objects.update(&river);
+            std::array<unsigned int, 4> buffers{};
+            std::size_t i = 0;
+            for (const char* name : {"position", "normal", "uv", "uv2"}) buffers[i++] = attributes.get(geometry->getAttribute(name)).buffer;
+            share->solve(river, buffers);
+            return;
+        }
+#endif
+        river.solve();
+    }
+
+    // Clear running water (MeshStandardMaterial::flow). What is seen through it and in it comes from a copy of the frame
+    // as it stands, with the opaque objects in it: they are not drawn a second time. The falls and the foam go into it
+    // first, as opaque as they are, or a pool would not mirror what falls into it.
+    void renderFlow(const std::vector<RenderItem*>& water, Object3D* scene, Camera* camera) {
+
+        const auto  x = static_cast<int>(_currentViewport.x), y = static_cast<int>(_currentViewport.y);
+        const auto  width = static_cast<int>(_currentViewport.z), height = static_cast<int>(_currentViewport.w);
+        if (width <= 0 || height <= 0) return;
+
+        utils::ScopeExit done([this] { flowFrame_ = {}; });
+        flowFrame_.white = true;
+        renderObjects(water, scene, camera);
+        const auto copy = copyFrame(x, y, width, height, true);
+        flowFrame_ = {copy.color, copy.depth, _currentViewport};
+        _currentMaterialId = std::nullopt;// the same material, with other uniforms
+        renderObjects(water, scene, camera);
     }
 
     // An image without texels, of the kind the upload asks a type for: storage for a copy.
@@ -2139,6 +2198,15 @@ struct GLRenderer::Impl {
 
             materials.refreshMaterialUniforms(m_uniforms, material, _pixelRatio, _size.height(), _transmissionRenderTarget.get());
 
+            if (m_uniforms.contains("flowScene")) {
+                // null while there is none: the last frame's may be gone
+                m_uniforms.at("flowScene").setValue(flowFrame_.color);
+                m_uniforms.at("flowSceneDepth").setValue(flowFrame_.depth);
+                m_uniforms.at("flowSceneRect").value<Vector4>().copy(flowFrame_.rect);
+                m_uniforms.at("flowSceneEncoded").value<float>() = currentOutputColorSpace() == ColorSpace::sRGB ? 1.f : 0.f;
+                m_uniforms.at("flowWhite").value<float>() = flowFrame_.white ? 1.f : 0.f;
+            }
+
             // three.js r162 envMapRotation / r163 environmentIntensity. When the
             // env comes from scene.environment (the material has no envMap of its
             // own) its lookups turn with scene.environmentRotation and its IBL is
@@ -2618,6 +2686,9 @@ struct GLRenderer::Impl {
         // on to call dispose() on freed memory. Emptied first, the cache has
         // already unsubscribed and its targets are already gone from the keys.
         disposeSensorStage();
+#ifdef THREEPP_WITH_VULKAN
+        riverShare_.reset();
+#endif
         volumes_.clear();
         labelTarget_.reset();
         bareMaterial_.reset();

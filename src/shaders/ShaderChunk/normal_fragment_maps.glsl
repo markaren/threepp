@@ -1,6 +1,10 @@
 
 
-#ifdef OBJECTSPACE_NORMALMAP
+#if defined( USE_FLOW )
+
+	// The map is laid out by the water, in <flow_fragment>.
+
+#elif defined( OBJECTSPACE_NORMALMAP )
 
 	normal = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0; // overrides both flatShading and attribute normals
 

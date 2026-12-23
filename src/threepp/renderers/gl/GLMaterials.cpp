@@ -286,6 +286,16 @@ struct GLMaterials::Impl {
             uniforms.at("roughnessMap").setValue(material->roughnessMap.get());
         }
 
+        if (material->flow > 0.f) {
+
+            uniforms.at("flow").value<float>() = material->flow;
+            uniforms.at("flowTile").value<float>() = std::max(material->flowTile, 1e-3f);
+            uniforms.at("flowPeriod").value<float>() = std::max(material->flowPeriod, 0.05f);
+            uniforms.at("flowTime").value<float>() = material->flowTime;
+            uniforms.at("flowFoam").value<float>() = material->flowFoam;
+            uniforms.at("flowFoamAlbedo").value<float>() = material->flowFoamAlbedo;
+        }
+
         if (material->metalnessMap) {
 
             uniforms.at("metalnessMap").setValue(material->metalnessMap.get());

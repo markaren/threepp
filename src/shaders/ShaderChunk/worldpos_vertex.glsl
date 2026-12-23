@@ -1,5 +1,5 @@
 
-#if defined( USE_ENVMAP ) || defined( DISTANCE ) || defined ( USE_SHADOWMAP ) || defined ( USE_TRANSMISSION ) || defined ( USE_PLANAR_REFLECTION )
+#if defined( USE_ENVMAP ) || defined( DISTANCE ) || defined ( USE_SHADOWMAP ) || defined ( USE_TRANSMISSION ) || defined ( USE_PLANAR_REFLECTION ) || defined ( USE_FLOW )
 
 	vec4 worldPosition = vec4( transformed, 1.0 );
 

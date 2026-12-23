@@ -37,6 +37,7 @@ if (THREEPP_WITH_GLFW)
 
     add_gl_render_test(GLRenderer_test)
     add_gl_render_test(GLUi_test)
+    add_gl_render_test(GLRiver_test)
     add_gl_render_test(GLFurnace_test)
     add_gl_render_test(GLTransmissionTint_test)
     add_gl_render_test(GLEnvSun_test)

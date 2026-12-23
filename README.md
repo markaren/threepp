@@ -66,6 +66,8 @@ controls, material fixes, the newer post-processing passes).
   bodies, GPU particles, vehicles, character controllers and V-HACD convex decomposition, plus a
   damped-least-squares IK solver
 * Cloth for flags, sails and curtains, simulated on the CPU (`ClothMesh`)
+* Running water: brooks, rapids, falls and sluices over any bed, shallow-water equations solved on
+  the GPU for both backends (`River`)
 * Soft and granular ground from Python on NVIDIA Warp: Bekker-Wong mud and snow, and MLS-MPM grains
   that carry a wheel, checked against terramechanics data
 * Zero-copy CUDA interop: an external producer such as NVIDIA Warp writes vertex buffers in place,

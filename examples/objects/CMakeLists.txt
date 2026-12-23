@@ -21,6 +21,7 @@ add_example(NAME "gaussian_splats")
 # own: THREEPP_WITH_VULKAN is PUBLIC on the threepp target, so linking it is
 # what tells a consumer which backends this build has.
 
+add_example(NAME "river")
 add_example(NAME "bones")
 add_example(NAME "decal")
 add_example(NAME "water" WEB WEB_EMBED

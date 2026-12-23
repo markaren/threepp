@@ -28,6 +28,13 @@ varying vec3 vViewPosition;
 
 #endif
 
+#ifdef USE_FLOW
+
+	varying vec3 vFlowPosition;
+	varying vec4 vFlow;
+
+#endif
+
 #include <common>
 #include <uv_pars_vertex>
 #include <uv2_pars_vertex>
@@ -91,6 +98,13 @@ void main() {
 #ifdef USE_PLANAR_REFLECTION
 
 	vPlanarReflectionPosition = worldPosition.xyz;
+
+#endif
+
+#ifdef USE_FLOW
+
+	vFlowPosition = worldPosition.xyz;
+	vFlow = vec4( uv, uv2 );
 
 #endif
 }

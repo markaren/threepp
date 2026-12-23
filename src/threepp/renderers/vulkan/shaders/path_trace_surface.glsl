@@ -100,7 +100,7 @@ vec4 ptTex(int texIndex, vec2 uv) {
 // gbuffer.frag's tangent-space normal map: T from dp/du, B = N x T, the map's
 // xy scaled by normalScale and z rebuilt.
 vec3 ptNormalMap(const MaterialDesc m, vec3 N, vec3 dpdu, vec2 uv) {
-    if (m.normalTexIndex < 0) return N;
+    if (m.normalTexIndex < 0 || m.flow > 0.0) return N;// running water's map lies over the ground, not in its uv
     vec3        T  = dpdu - dot(dpdu, N) * N;
     const float tl = length(T);
     if (tl <= 1e-12) return N;

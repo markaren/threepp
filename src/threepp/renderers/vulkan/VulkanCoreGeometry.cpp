@@ -1541,6 +1541,11 @@ void VulkanRenderer::Impl::refreshTetBlas(Mesh& m, TetMeshState& st) {
             // Queued with or without steps: a body that stopped has to have its
             // previous positions caught up with, or it goes on moving in the
             // motion vectors.
+            if (st.river) {
+                vulkan::RiverSolver::takeWork(static_cast<River&>(m), *st.river);
+                pendingTetRebuilds_.push_back(&st);
+                return;
+            }
             if (st.soft) {
                 vulkan::SoftMeshSolver::takeSteps(static_cast<SoftMesh&>(m), *st.soft);
                 pendingTetRebuilds_.push_back(&st);
@@ -5107,9 +5112,11 @@ VulkanRenderer::Impl::TetMeshState* VulkanRenderer::Impl::ensureTetBlas(Mesh& m)
             auto* r2Attr  = geom->getAttribute<float>("tetRestInv2");
             auto mat = m.material();
             auto* soft = dynamic_cast<SoftMesh*>(&m);// solved here, not embedded in somebody else's tetrahedra
+            auto* river = dynamic_cast<River*>(&m);
+            const bool solved = soft || river;
             if (!posAttr || !nrmAttr) return nullptr;
-            if (!soft && (!tiAttr || !twAttr || !r0Attr || !r1Attr || !r2Attr)) return nullptr;
-            if (!soft && (!mat || !mat->tetTexture)) return nullptr;
+            if (!solved && (!tiAttr || !twAttr || !r0Attr || !r1Attr || !r2Attr)) return nullptr;
+            if (!solved && (!mat || !mat->tetTexture)) return nullptr;
 
             // BLAS built from the rest positions; the tet_skinning compute then
             // rewrites the vertex/normal buffers each frame and the BLAS is refit.
@@ -5148,12 +5155,23 @@ VulkanRenderer::Impl::TetMeshState* VulkanRenderer::Impl::ensureTetBlas(Mesh& m)
                 stageUpload(inputs, state->soft->fixed, cage.data(), cage.size());
                 submitStagedUploads(inputs, "ensureTetBlas (cage)");
             }
+            if (river) {
+                if (!rivers_) rivers_ = std::make_unique<vulkan::RiverSolver>(ctx->device(), ctx->allocator(), ctx->pipelineCache());
+                state->river = std::make_unique<vulkan::RiverState>();
+                rivers_->create(*river, *state->river);
+                state->river->outPosition = state->blas->vertex.address;
+                state->river->outNormal   = state->blas->normal.address;
+                state->river->outWater    = state->blas->uv.address;
+                state->river->outVelocity = state->blas->uv2.address;
+                noteDeformPlacement(state->blas->uv);
+                noteDeformPlacement(state->blas->uv2);
+            }
             auto allocAndUpload = [&](Buffer& dst, const void* src, VkDeviceSize bytes) {
                 dst = createGeomBuffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, /*deviceLocal=*/true);
                 stageUpload(inputs, dst, src, bytes);
                 noteDeformPlacement(dst);
             };
-            if (!soft) {
+            if (!solved) {
             allocAndUpload(state->tetIndex,   tiAttr->array().data(),  vertexCount * 4 * sizeof(float));
             allocAndUpload(state->tetWeight,  twAttr->array().data(),  vertexCount * 4 * sizeof(float));
             allocAndUpload(state->baseNormal, nrmAttr->array().data(), vertexCount * 3 * sizeof(float));
@@ -5169,7 +5187,7 @@ VulkanRenderer::Impl::TetMeshState* VulkanRenderer::Impl::ensureTetBlas(Mesh& m)
             // Per-frame tet positions ring, sized to the tet texture image (one
             // RGBA32F texel per collision-tet vertex). Filled by refreshTetBlas,
             // one slot per frame (see TetMeshState::tetPos).
-            if (!soft) {
+            if (!solved) {
             const auto& tetImg = mat->tetTexture->image().data<float>();
             state->tetPosBytes = static_cast<VkDeviceSize>(tetImg.size()) * sizeof(float);
             for (auto& slot : state->tetPos) {

@@ -1,5 +1,5 @@
 
-#ifdef USE_TRANSMISSION
+#if defined( USE_TRANSMISSION ) && ! defined( USE_FLOW )
 
 	#ifdef USE_TRANSMISSIONMAP
 

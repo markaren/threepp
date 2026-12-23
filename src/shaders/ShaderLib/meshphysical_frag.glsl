@@ -120,6 +120,10 @@ varying vec3 vViewPosition;
 #include <shadowmap_pars_fragment>
 #include <bumpmap_pars_fragment>
 #include <normalmap_pars_fragment>
+#include <flow_pars_fragment>
+#ifdef USE_FLOW
+	#include <flow_water>
+#endif
 #include <clearcoat_pars_fragment>
 #include <roughnessmap_pars_fragment>
 #include <metalnessmap_pars_fragment>
@@ -149,6 +153,7 @@ void main() {
 	#include <metalnessmap_fragment>
 	#include <normal_fragment_begin>
 	#include <normal_fragment_maps>
+	#include <flow_fragment>
 	#include <clearcoat_normal_fragment_begin>
 	#include <clearcoat_normal_fragment_maps>
 	#include <emissivemap_fragment>
@@ -166,6 +171,7 @@ void main() {
 	vec3 totalSpecular = reflectedLight.directSpecular + reflectedLight.indirectSpecular;
 
 	#include <transmission_fragment>
+	#include <flow_scene_fragment>
 
 	vec3 outgoingLight = totalDiffuse + totalSpecular + totalEmissiveRadiance;
 
@@ -183,6 +189,7 @@ void main() {
 	#include <opaque_fragment>
 
 	#include <tonemapping_fragment>
+	#include <flow_through_fragment>
 	#include <encodings_fragment>
 	#include <fog_fragment>
 	#include <premultiplied_alpha_fragment>

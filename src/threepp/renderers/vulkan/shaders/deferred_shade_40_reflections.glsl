@@ -730,7 +730,10 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
                 hitAlpha = cov * clamp(hm.transmission - 1.0, 0.0, 1.0);
                 hitPass  = vec3(1.0);
             } else {
-                const float t    = clamp(hm.transmission, 0.0, 1.0);
+                // Running water's foam (MeshStandardMaterial::flow, the uv's .x) is opaque, as in the primary's glassShare:
+                // clear, a pool did not mirror the falls beside it.
+                const float t    = clamp(hm.transmission, 0.0, 1.0) *
+                                   (hm.flow > 0.0 ? 1.0 - clamp(hm.flowFoam * hitUv.x, 0.0, 1.0) : 1.0);
                 const vec3  tint = isFlatAlphaBlend(hm.ior) ? vec3(1.0)
                                                             : hitTex(hm.albedoTexIndex, hm.uvTransform, hitUv, hm.albedo, hitDuvA, hitDuvB);
                 hitAlpha = cov * (1.0 - t);
@@ -873,6 +876,8 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
         }
 
         vec3 hAlbedo = hitTex(hm.albedoTexIndex, hm.uvTransform, hitUv, hm.albedo, hitDuvA, hitDuvB);
+        // what is shaded of running water is its foam, where it is clear
+        if (hm.flow > 0.0) hAlbedo = mix(hAlbedo, vec3(hm.flowFoamAlbedo), passThrough ? 1.0 : clamp(hitUv.x, 0.0, 1.0));
         if (hm.roughness < 0.0) {// unlit hit
             radiance += tput * hitAlpha * hAlbedo;
             if (!passThrough) break;

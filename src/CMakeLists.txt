@@ -267,6 +267,7 @@ set(publicHeaders
         "threepp/objects/Water.hpp"
         "threepp/objects/GrassMesh.hpp"
         "threepp/objects/ParticleField.hpp"
+        "threepp/objects/River.hpp"
         "threepp/objects/SoftMesh.hpp"
         "threepp/objects/SplatCloud.hpp"
 
@@ -826,6 +827,9 @@ set(sources
         "threepp/objects/WaterWake.cpp"
         "threepp/objects/GrassMesh.cpp"
         "threepp/objects/ParticleField.cpp"
+        "threepp/objects/River.cpp"
+        "threepp/objects/RiverCpu.hpp"
+        "threepp/objects/RiverModel.hpp"
         "threepp/objects/SoftMesh.cpp"
         "threepp/objects/SoftMeshModel.hpp"
         "threepp/objects/SplatCloud.cpp"
@@ -1030,6 +1034,8 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/EventCameraDetector.hpp"
             "threepp/renderers/vulkan/SkinningPipeline.hpp"
             "threepp/renderers/vulkan/TetSkinningPipeline.hpp"
+            "threepp/renderers/vulkan/RiverSolver.hpp"
+            "threepp/renderers/vulkan/RiverShare.hpp"
             "threepp/renderers/vulkan/SoftMeshSolver.hpp"
             "threepp/renderers/vulkan/GpuTimings.hpp"
             "threepp/renderers/vulkan/OverlayPass.hpp"
@@ -1126,6 +1132,8 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/EventCameraDetector.cpp"
             "threepp/renderers/vulkan/SkinningPipeline.cpp"
             "threepp/renderers/vulkan/TetSkinningPipeline.cpp"
+            "threepp/renderers/vulkan/RiverSolver.cpp"
+            "threepp/renderers/vulkan/RiverShare.cpp"
             "threepp/renderers/vulkan/SoftMeshSolver.cpp"
             "threepp/renderers/vulkan/GpuTimings.cpp"
             "threepp/renderers/vulkan/OverlayPass.cpp"
@@ -1684,6 +1692,8 @@ if (THREEPP_WITH_VULKAN)
     # SoftMesh: SoftMeshSolver.{hpp,cpp} and shaders/soft_mesh_common.glsl.
     compile_vulkan_shader(threepp "${_vk_shaders}/soft_mesh.comp" kSoftMeshCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/soft_mesh_fit.comp" kSoftMeshFitCompSpv)
+    # River: RiverSolver.{hpp,cpp} and shaders/river_kernel.h, which the CPU shares.
+    compile_vulkan_shader(threepp "${_vk_shaders}/river.comp" kRiverCompSpv)
     # FFT-based ocean (DisplacedMesh): Phillips spectrum, time-evolution,
     # IFFT (twiddle table + horizontal/vertical butterflies + permute) and
     # a vertex-displacement compute that writes into the BLAS vertex buffer.

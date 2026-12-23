@@ -129,7 +129,7 @@ namespace {
             if (dynamic_cast<GrassMesh*>(m)) k |= kNodeGrass;
             if (dynamic_cast<ParticleField*>(m)) k |= kNodeField;
             if (dynamic_cast<Windscreen*>(m)) k |= kNodeWindscreen;
-            if (dynamic_cast<SoftMesh*>(m)) k |= kNodeSoft;
+            if (dynamic_cast<SoftMesh*>(m) || dynamic_cast<River*>(m)) k |= kNodeSoft;
         }
         if (dynamic_cast<Camera*>(&o)) k |= kNodeCamera;
         if (dynamic_cast<Light*>(&o)) k |= kNodeLight;
@@ -4460,6 +4460,7 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                         for (auto& slot : it->second->tetPos) destroyBuffer(ctx->allocator(), slot);
                         vulkan::destroyExternalBuffer(ctx->device(), it->second->tetPosExt);
                         if (it->second->soft) softMeshes_->destroy(*it->second->soft);
+                        if (it->second->river) rivers_->destroy(*it->second->river);
                         destroyBuffer(ctx->allocator(), it->second->blasScratch);
                         // destroyBlasRecord, not a hand-rolled subset — the
                         // manual copy here missed rec->color + rec->blasScratch.

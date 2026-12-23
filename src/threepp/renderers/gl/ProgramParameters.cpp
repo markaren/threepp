@@ -231,6 +231,11 @@ ProgramParameters::ProgramParameters(
     planarReflection = planarReflectionMaterial && planarReflectionMaterial->planarReflection;
 
     {
+        const auto* standard = dynamic_cast<MeshStandardMaterial*>(material);
+        flow = standard && standard->flow > 0.f && standard->normalMap;
+    }
+
+    {
         // Per-map UV set (three.js r152 #25721, #25788). Texture::channel 0/1/2
         // selects the "uv"/"uv2"/"uv3" attribute; threepp keeps "uv2" as the
         // name of the second set (r152 renamed it uv1). An aoMap or lightMap
@@ -263,7 +268,7 @@ ProgramParameters::ProgramParameters(
         if (clearcoatRoughnessMap) add("CLEARCOAT_ROUGHNESSMAP_UV", clearcoatMaterial->clearcoatRoughnessMap.get(), false);
         if (transmissionMap) add("TRANSMISSIONMAP_UV", transmissionMaterial->transmissionMap.get(), false);
         if (thicknessMap) add("THICKNESSMAP_UV", thicknessMaterial->thicknessMap.get(), false);
-        if (useUv2) ss << "#define USE_UV2_ATTRIBUTE\n";
+        if (useUv2 || flow) ss << "#define USE_UV2_ATTRIBUTE\n";
         if (useUv3) ss << "#define USE_UV3_ATTRIBUTE\n";
         uvDefines = ss.str();
     }
@@ -406,6 +411,7 @@ std::string ProgramParameters::hash() const {
     s << std::to_string(transmissionCoverage) << '\n';
     s << std::to_string(thicknessMap) << '\n';
     s << std::to_string(planarReflection) << '\n';
+    s << std::to_string(flow) << '\n';
     s << uvDefines << '\n';
 
     s << (combine.has_value() ? std::to_string(as_integer(*combine)) : std::string("undefined")) << '\n';
