@@ -166,6 +166,33 @@ namespace threepp::road {
                                  // the mid-band roughness while the grade moves <~0.2 m.
     };
 
+    // The material of a baked road surface: u across the road, v along it, repeating.
+    [[nodiscard]] inline std::shared_ptr<MeshStandardMaterial> makeSurfaceMaterial(RoadSurfaceMaps maps) {
+        const auto mkTex = [&](std::vector<unsigned char> px, bool srgb) {
+            auto t = DataTexture::create(ImageData{std::move(px)},
+                                         static_cast<unsigned int>(maps.width),
+                                         static_cast<unsigned int>(maps.height));
+            t->colorSpace = srgb ? ColorSpace::sRGB : ColorSpace::NoColorSpace;
+            t->magFilter = Filter::Linear;
+            t->minFilter = Filter::LinearMipmapLinear;
+            t->generateMipmaps = true;// DataTexture defaults false -> GL black
+            t->anisotropy = 16;       // permanent grazing incidence (see buildMeshes)
+            t->wrapS = TextureWrapping::ClampToEdge;
+            t->wrapT = TextureWrapping::Repeat;// tiles along the road length
+            return t;
+        };
+        auto mat = MeshStandardMaterial::create(MeshStandardMaterial::Params{}
+                                                        .color(Color::white)
+                                                        .roughness(1.f)
+                                                        .metalness(1.f));// the maps carry both
+        mat->map = mkTex(std::move(maps.albedo), true);
+        mat->normalMap = mkTex(std::move(maps.normal), false);
+        auto rm = mkTex(std::move(maps.roughMetal), false);
+        mat->roughnessMap = rm;// g = roughness
+        mat->metalnessMap = rm;// b = metalness (zero: asphalt is a dielectric)
+        return mat;
+    }
+
     class RoadNetwork {
 
     public:
@@ -895,29 +922,7 @@ namespace threepp::road {
                     (static_cast<std::uint64_t>(variant) & 0xFFull);
             if (const auto it = surfaceCache_.find(key); it != surfaceCache_.end()) return it->second;
 
-            const auto maps = RoadGenerator::bakeSurfaceMaps(st, rules_.texWidth, rules_.texHeight);
-            const auto mkTex = [&](std::vector<unsigned char> px, bool srgb) {
-                auto t = DataTexture::create(ImageData{std::move(px)},
-                                             static_cast<unsigned int>(maps.width),
-                                             static_cast<unsigned int>(maps.height));
-                t->colorSpace = srgb ? ColorSpace::sRGB : ColorSpace::NoColorSpace;
-                t->magFilter = Filter::Linear;
-                t->minFilter = Filter::LinearMipmapLinear;
-                t->generateMipmaps = true;// DataTexture defaults false -> GL black
-                t->anisotropy = 16;       // permanent grazing incidence (see buildMeshes)
-                t->wrapS = TextureWrapping::ClampToEdge;
-                t->wrapT = TextureWrapping::Repeat;// tiles along the road length
-                return t;
-            };
-            auto mat = MeshStandardMaterial::create(MeshStandardMaterial::Params{}
-                                                            .color(Color::white)
-                                                            .roughness(1.f)
-                                                            .metalness(1.f));// the maps carry both
-            mat->map = mkTex(maps.albedo, true);
-            mat->normalMap = mkTex(maps.normal, false);
-            auto rm = mkTex(maps.roughMetal, false);
-            mat->roughnessMap = rm;// g = roughness
-            mat->metalnessMap = rm;// b = metalness (zero: asphalt is a dielectric)
+            auto mat = makeSurfaceMaterial(RoadGenerator::bakeSurfaceMaps(st, rules_.texWidth, rules_.texHeight));
             surfaceCache_.emplace(key, mat);
             return mat;
         }
