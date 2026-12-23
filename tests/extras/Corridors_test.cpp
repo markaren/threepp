@@ -1290,8 +1290,8 @@ TEST_CASE("Signs tell drivers what comes", "[corridors]") {
             CHECK(right[0].position.z > 4.f);
             REQUIRE(left.size() == 1);
             CHECK(left[0].road == 1);
-            CHECK(of(land, Sign::ArrowRight).size() >= 3);
-            CHECK(of(land, Sign::ArrowLeft).size() >= 3);
+            CHECK(of(land, Sign::ArrowRight).size() >= 3);// for those who come from the faster road
+            CHECK(of(land, Sign::ArrowLeft).empty());
             REQUIRE(limits.size() == 2);
             for (const auto& s : limits) {
                 CHECK(s.speed == (s.road == 0 ? 80 : 50));
@@ -1302,18 +1302,30 @@ TEST_CASE("Signs tell drivers what comes", "[corridors]") {
     SECTION("round each of several bends") {
         Corridors land(flat);
         land.addRoad({{-150, 0, 0}, {0, 0, 0}, {0, 0, 70}, {70, 0, 70}, {70, 0, 220}}, {.minRadius = 25.f});
-        for (const auto& corner : {Vector3(0, 0, 0), Vector3(0, 0, 70), Vector3(70, 0, 70)}) {
-            std::array<int, 2> arrows{};
-            for (const auto& s : land.signs()) {
-                if (std::hypot(s.position.x - corner.x, s.position.z - corner.z) > 32.f) continue;
-                if (s.sign == Sign::ArrowRight) ++arrows[0];
-                if (s.sign == Sign::ArrowLeft) ++arrows[1];
-            }
-            CHECK(arrows[0] >= 3);
-            CHECK(arrows[1] >= 3);
-        }
         CHECK(of(land, Sign::BendsRight).size() == 1);
         CHECK(of(land, Sign::BendsLeft).size() == 1);// from the other end the first is to the left
+    }
+    SECTION("with arrows for one direction in each bend") {
+        const float apart = GENERATE(70.f, 46.f);// or one right after the other
+        const bool oneWay = GENERATE(false, true);
+        INFO(apart << " m between them, " << (oneWay ? "one way" : "both ways"));
+        Corridors land(flat);
+        const std::array corners{Vector3(0, 0, 0), Vector3(0, 0, apart), Vector3(apart, 0, apart)};
+        land.addRoad({{-150, 0, 0}, corners[0], corners[1], corners[2], {apart, 0, 220}}, {.oneWay = oneWay, .minRadius = 25.f});
+        std::array<std::array<int, 2>, 3> arrows{};
+        for (const auto& s : land.signs()) {
+            if (s.sign != Sign::ArrowRight && s.sign != Sign::ArrowLeft) continue;
+            const auto nearest = std::min_element(corners.begin(), corners.end(), [&](const Vector3& a, const Vector3& b) {
+                return std::hypot(s.position.x - a.x, s.position.z - a.z) < std::hypot(s.position.x - b.x, s.position.z - b.z);
+            });
+            ++arrows[nearest - corners.begin()][s.sign == Sign::ArrowRight ? 0 : 1];
+        }
+        // For those who come faster: at both ends the ones who drive in from there.
+        const std::array<int, 3> told{0, 1, oneWay ? 0 : 1};
+        for (int i = 0; i < 3; ++i) {
+            CHECK(arrows[i][told[i]] >= 3);
+            CHECK(arrows[i][1 - told[i]] == 0);
+        }
     }
     SECTION("once, where a circuit is crossed at its first point") {
         Corridors land(flat);
@@ -1351,10 +1363,13 @@ TEST_CASE("Signs tell drivers what comes", "[corridors]") {
         CHECK(right[0].position.x < -120.f);
         CHECK(left[0].facing.z > 0.99f);
         CHECK(left[0].position.x > 4.f);
-        CHECK(of(land, Sign::ArrowRight).size() >= 3);
-        CHECK(of(land, Sign::ArrowLeft).size() >= 3);
-        for (const auto& s : land.signs()) {
-            if (s.sign == Sign::ArrowRight || s.sign == Sign::ArrowLeft) CHECK((s.position.z < -4.f || s.position.x > 4.f));// on the outside
+        // Both come as fast. The arrows are for those who have the outside on their own side, and turn their backs on the others.
+        const auto arrows = of(land, Sign::ArrowLeft);
+        CHECK(arrows.size() >= 3);
+        CHECK(of(land, Sign::ArrowRight).empty());
+        for (const auto& s : arrows) {
+            CHECK((s.position.z < -4.f || s.position.x > 4.f));// on the outside
+            CHECK(s.facing.z > 0.5f);
         }
         // Not where the speed suits it.
         Corridors slow(flat);

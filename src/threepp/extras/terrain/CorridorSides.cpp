@@ -54,6 +54,9 @@ namespace {
 
     bool isArrow(Sign sign) { return sign == Sign::ArrowRight || sign == Sign::ArrowLeft; }
 
+    // km/h, after so many metres to pick up speed in.
+    float speedAfter(float run, int limit) { return std::min(3.6f * std::sqrt(3.f * std::max(run, 0.f)), static_cast<float>(limit)); }
+
     // The radius of a bend that is comfortable at a speed: 2.1 m/s2 to the side.
     float comfortable(int speed) {
         const float v = static_cast<float>(speed) / 3.6f;
@@ -755,6 +758,7 @@ std::vector<Corridors::Impl::SignPost> Corridors::Impl::signPosts() const {
                 i = over;
             }
         }
+        std::vector<std::array<float, 2>> speeds(bends.size(), {-1.f, -1.f});// of those who come to each, along the route and against it. Below 0: nobody
         for (const int way : {1, -1}) {
             const auto dir = static_cast<float>(way);
             const int count = static_cast<int>(bends.size());
@@ -793,30 +797,37 @@ std::vector<Corridors::Impl::SignPost> Corridors::Impl::signPosts() const {
                     const float ahead = roads[there.road].options.speedLimit <= 60 ? 75.f : 150.f;
                     standOn(into - dir * std::min(ahead, run - 5.f), way, false, way, {{sign}}, 20.f);
                 }
+                if (driven >= 15.f) {
+                    const Place there = placeOn(route, route.closed ? into - dir * 40.f : std::clamp(into - dir * 40.f, 0.f, route.length));
+                    speeds[way > 0 ? k : count - 1 - k][way > 0 ? 0 : 1] = speedAfter(run, roads[there.road].options.speedLimit);
+                }
+            }
+        }
 
-                // Arrows round the outside of the sharpest, through two thirds of it as one drives.
-                if (bend.radius > 0.5f * bend.gentle || std::abs(bend.angle) < 0.6f || driven < 15.f) continue;
-                const float apart = bend.radius < 50.f ? 8.f : 7.5f + 0.05f * bend.radius, length = std::abs(from - into) * 2.f / 3.f;
-                const int arrows = std::clamp(static_cast<int>(std::lround(length / apart)) + 1, 3, 7);
-                const float gap = std::max(length / static_cast<float>(arrows - 1), 5.f);
-                // Those of the other direction stand midway between them.
-                float before = 4.f;
-                if (way < 0) {
-                    before = std::fmod(bend.b - bend.a - 4.f + 0.5f * gap, gap);
-                    if (before < 1.f) before += gap;
-                }
-                for (int q = 0; q < arrows; ++q) {
-                    const float d = into + dir * (before + gap * static_cast<float>(q));
-                    auto* post = standOn(d, way, right, way, {{right ? Sign::ArrowRight : Sign::ArrowLeft}}, 2.f);
-                    if (!post) continue;
-                    // Square to the sight of those who are on their way to it.
-                    const Place eye = placeOn(route, route.closed ? d - dir * 40.f : std::clamp(d - dir * 40.f, 0.f, route.length));
-                    const Road& road = roads[eye.road];
-                    const Frame f = road.frame(eye.s);
-                    const float l = dir * static_cast<float>(eye.way) * 0.25f * road.options.width;
-                    const Vector3 sight(f.x - f.tz * l - post->foot.x, 0, f.z + f.tx * l - post->foot.z);
-                    if (sight.length() > 10.f) post->facing = sight * (1.f / sight.length());
-                }
+        // Arrows round the outside of the sharpest, through two thirds of it as one drives. They are for one direction only:
+        // for those who come faster, or else for those who would leave the road on their own side.
+        for (std::size_t k = 0; k < bends.size(); ++k) {
+            const Bend& bend = bends[k];
+            const auto [on, back] = speeds[k];
+            if (bend.radius > 0.5f * bend.gentle || std::abs(bend.angle) < 0.6f || std::max(on, back) < 0.f) continue;
+            const bool isEven = std::min(on, back) >= 0.f && std::abs(on - back) < 5.f;
+            const int way = (isEven ? bend.angle < 0.f : on > back) ? 1 : -1;
+            const auto dir = static_cast<float>(way);
+            const bool right = (bend.angle > 0.f) == (way > 0);
+            const float apart = bend.radius < 50.f ? 8.f : 7.5f + 0.05f * bend.radius, length = (bend.b - bend.a) * 2.f / 3.f;
+            const int arrows = std::clamp(static_cast<int>(std::lround(length / apart)) + 1, 3, 7);
+            const float gap = std::max(length / static_cast<float>(arrows - 1), 5.f);
+            for (int q = 0; q < arrows; ++q) {
+                const float d = (way > 0 ? bend.a : bend.b) + dir * (4.f + gap * static_cast<float>(q));
+                auto* post = standOn(d, way, right, way, {{right ? Sign::ArrowRight : Sign::ArrowLeft}}, 2.f);
+                if (!post) continue;
+                // Square to the sight of those who are on their way to it.
+                const Place eye = placeOn(route, route.closed ? d - dir * 40.f : std::clamp(d - dir * 40.f, 0.f, route.length));
+                const Road& road = roads[eye.road];
+                const Frame f = road.frame(eye.s);
+                const float l = dir * static_cast<float>(eye.way) * 0.25f * road.options.width;
+                const Vector3 sight(f.x - f.tz * l - post->foot.x, 0, f.z + f.tx * l - post->foot.z);
+                if (sight.length() > 10.f) post->facing = sight * (1.f / sight.length());
             }
         }
 

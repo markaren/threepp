@@ -21,9 +21,9 @@
 // Guardrails and signs come by themselves. A rail stands where the ground beside a road falls so steeply
 // and so far that the Norwegian rules want one, begins well before the drop, and follows a corner into the
 // side road. Who gives way is told so by a sign, a roundabout and a pedestrian crossing have theirs, a bend
-// too sharp for the speed limit is warned of and has arrows round it, and after a junction there are signs
-// for the limit and for the road that goes first. A limit of 80, the general one in Norway, is told only
-// where a road with another limit meets it.
+// too sharp for the speed limit is warned of and has arrows round it, for the direction that comes to it
+// faster, and after a junction there are signs for the limit and for the road that goes first. A limit of 80,
+// the general one in Norway, is told only where a road with another limit meets it.
 //
 //   terrain::Corridors land(*terrainMesh);
 //   const int road = land.addRoad({{-150, 0, 20}, {-20, 0, -30}, {150, 0, 40}});
