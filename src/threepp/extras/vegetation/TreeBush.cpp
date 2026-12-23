@@ -44,7 +44,7 @@ void TreeGenerator::buildBushSkeleton(const TreeParams& tp) {
 
     TreeNode stool;
     stool.position.set(0.f, -kStoolDepth, 0.f);
-    stool.radius = tp.trunkRadius;
+    stool.radius = std::max(tp.trunkRadius, 1.5f * tp.minBranchRadius);
     stool.trunk = true;
     nodes_.push_back(stool);
 
@@ -77,7 +77,7 @@ void TreeGenerator::buildBushSkeleton(const TreeParams& tp) {
         }
         length *= first ? 0.90f : sucker ? rng.nextFloat(0.35f, 0.65f) : rng.nextFloat(0.80f, 1.06f);
 
-        const float girth = first ? tp.trunkRadius : std::max(tp.trunkRadius * (sucker ? 0.3f : rng.nextFloat(0.55f, 0.95f)), 1.5f * tp.minBranchRadius);
+        const float girth = first ? stool.radius : std::max(tp.trunkRadius * (sucker ? 0.3f : rng.nextFloat(0.55f, 0.95f)), 1.5f * tp.minBranchRadius);
         int prev = 0;
         if (!first) {
             TreeNode n;

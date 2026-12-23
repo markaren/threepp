@@ -232,8 +232,8 @@ def main():
     panel.slider("seed", state, "seed", 1, 9999, 1, on_change=changed)
 
     trunk = panel.section("Trunk")
-    trunk.slider("height", state, "trunk_height", 1.0, 12.0, on_change=changed)
-    trunk.slider("radius", state, "trunk_radius", 0.02, 0.5, on_change=changed)
+    trunk.slider("height", state, "trunk_height", 0.1, 12.0, on_change=changed)
+    trunk.slider("radius", state, "trunk_radius", 0.01, 0.5, on_change=changed)
 
     crown = panel.section("Crown")
     crown.select("shape", state, "crown_shape", CROWN_NAMES, on_change=changed)
