@@ -66,8 +66,8 @@ namespace {
                 if (look) look();
             }
         }
-        void run(float seconds, const BuggyInput& input) {
-            run(seconds, [&] { return input; });
+        void run(float seconds, const BuggyInput& input, const std::function<void()>& look = {}) {
+            run(seconds, [&] { return input; }, look);
         }
         // Straight on, at this speed.
         void go(float seconds, float speed) {
@@ -77,6 +77,11 @@ namespace {
             return Vector3(x, y, z).applyQuaternion(car->quaternion);
         }
         [[nodiscard]] float speed() const { return drive.dynamics().speed(); }
+        // Radians that its nose points to the right of the way it goes, all round.
+        [[nodiscard]] float beside() const {
+            const auto& v = drive.dynamics().body.velocity;
+            return std::atan2(v.dot(axis(1.f, 0.f, 0.f)), v.dot(axis(0.f, 0.f, 1.f)));
+        }
     };
 
     // Triangles of what `object` draws, in the world.
@@ -254,11 +259,88 @@ TEST_CASE("The buggy settles on its springs and stays where it is") {
     CHECK(course.drive.dynamics().wheelsOnGround() == 4);
 }
 
+TEST_CASE("The buggy comes down from a jump and stays down") {
+
+    const float high = GENERATE(0.4f, 1.f, 2.f);
+    Course course;
+    const float rest = course.car->position.y;
+    course.drive.dynamics().place({0.f, high, 0.f}, 0.f);
+    bool landed = false;
+    float before = high, back = -1.f;// how far it comes up again
+    course.run(3.f, [] { return BuggyInput{}; }, [&] {
+        const float y = course.car->position.y - rest;
+        landed = landed || y > before;
+        if (landed) back = std::max(back, y);
+        before = y; });
+    CAPTURE(high, back);
+    CHECK(landed);
+    CHECK(back < 0.05f * high);
+}
+
+TEST_CASE("With the gas and a steering key held down the buggy goes round, and does not run wide") {
+
+    const float speed = GENERATE(8.f, 16.f);
+    Course course;
+    course.go(3.f + speed * 0.4f, speed);
+    float out = 0.f;
+    course.run(4.f, [] { return BuggyInput{1.f, 1.f}; }, [&] {
+        out = std::max(out, std::abs(course.beside())); });
+    const float radius = course.speed() / course.drive.dynamics().body.spin.y;
+    CAPTURE(speed, course.speed(), radius, out);
+    CHECK(radius > 0.f);
+    CHECK(radius < 22.f);
+    CHECK(out < 0.25f);// its tail stays behind it
+}
+
+TEST_CASE("The steering wheel goes where the driver turns it and nowhere else") {
+
+    const float speed = GENERATE(8.f, 16.f, 24.f);
+    Course course;
+    course.go(3.f + speed * 0.5f, speed);
+    const auto wheel = [&] { return course.drive.dynamics().wheels()[Buggy::FrontLeft].steer; };
+
+    // turned and held, with the handbrake on for a while: it does not turn back
+    float before = 0.f, back = 0.f;
+    int frame = 0;
+    course.run(1.5f, [&] { return BuggyInput{1.f, 1.f, frame >= 20 && frame < 50}; }, [&] {
+        back = std::max(back, before - wheel());
+        before = wheel();
+        if (++frame > 12) CHECK(wheel() > 0.05f); });
+    CHECK(back < 0.02f);
+
+    // and let go of in a slide it stands straight
+    course.go(3.f, speed);
+    course.drive.dynamics().body.spin.y = 2.5f;
+    course.run(1.f, BuggyInput{0.5f}, [&] { CHECK(std::abs(wheel()) < 0.01f); });
+    CHECK(std::abs(course.beside()) < 0.1f);// the car has caught itself
+}
+
+TEST_CASE("The handbrake brings the buggy's tail out, but not round") {
+
+    // speed, to which side, with how much gas, for how long
+    const auto [speed, side, gas, held] = GENERATE(table<float, float, float, float>({{12.f, 1.f, 0.f, 0.7f}, {12.f, -1.f, 1.f, 1.5f}, {18.f, -1.f, 0.f, 1.5f}, {18.f, 1.f, 1.f, 3.f}, {25.f, 1.f, 1.f, 0.7f}, {25.f, -1.f, 0.f, 1.5f}}));
+    Course course;
+    course.go(3.f + speed * 0.5f, speed);
+    float out = 0.f;
+    const auto look = [&, side = side] { if (course.drive.dynamics().body.velocity.length() > 2.f) out = std::max(out, -side * course.beside()); };
+    course.run(held, BuggyInput{gas, side, true}, look);
+    CAPTURE(speed, side, gas, held, out);
+    CHECK(out > 0.4f);
+    course.run(1.2f, BuggyInput{1.f}, look);
+    CHECK(out < 1.f);
+    CHECK(std::abs(course.beside()) < 0.1f);// straight again
+    CHECK(course.speed() > 3.f);            // and on its way
+}
+
 TEST_CASE("The gas drives the buggy on, the brake stops it, and then it backs away") {
 
     Course course;
-    course.run(4.f, BuggyInput{1.f});
-    CHECK(course.speed() > 18.f);
+    float hardest = 0.f, before = 0.f;
+    course.run(5.f, [] { return BuggyInput{1.f}; }, [&] {
+        hardest = std::max(hardest, (course.speed() - before) / kFrame);
+        before = course.speed(); });
+    CHECK(course.speed() > 15.f);
+    CHECK(hardest < 1.1f * vehicle::BuggyDynamics::Settings{}.pull);// it gathers speed, it does not leap
     CHECK(course.car->position.z > 30.f);
     CHECK_THAT(course.car->position.x, WithinAbs(0.f, 0.05f));
 

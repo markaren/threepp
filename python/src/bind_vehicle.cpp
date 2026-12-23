@@ -108,20 +108,21 @@ namespace threepp_py {
 
         const Settings usual;
         py::class_<Settings>(dynamics, "Settings")
-                .def(py::init([](float power, float topSpeed, float grip, float ride, float damping, float antiRoll, float rearDrive, float help, float gravity) {
-                         return Settings{power, topSpeed, grip, ride, damping, antiRoll, rearDrive, help, gravity};
+                .def(py::init([](float power, float pull, float topSpeed, float grip, float ride, float damping, float antiRoll, float rearDrive, float help, float gravity) {
+                         return Settings{power, pull, topSpeed, grip, ride, damping, antiRoll, rearDrive, help, gravity};
                      }),
-                     py::arg("power") = usual.power, py::arg("top_speed") = usual.topSpeed, py::arg("grip") = usual.grip, py::arg("ride") = usual.ride,
-                     py::arg("damping") = usual.damping, py::arg("anti_roll") = usual.antiRoll, py::arg("rear_drive") = usual.rearDrive,
+                     py::arg("power") = usual.power, py::arg("pull") = usual.pull, py::arg("top_speed") = usual.topSpeed, py::arg("grip") = usual.grip,
+                     py::arg("ride") = usual.ride, py::arg("damping") = usual.damping, py::arg("anti_roll") = usual.antiRoll, py::arg("rear_drive") = usual.rearDrive,
                      py::arg("help") = usual.help, py::arg("gravity") = usual.gravity)
                 .def_readwrite("power", &Settings::power, "kW")
+                .def_readwrite("pull", &Settings::pull, "m/s2 that full throttle speeds it up by, as long as the power lasts.")
                 .def_readwrite("top_speed", &Settings::topSpeed, "m/s")
                 .def_readwrite("grip", &Settings::grip, "Of the tyres, on ground that has none of its own.")
                 .def_readwrite("ride", &Settings::ride, "Hz that the body rises and falls at on its springs: lower is softer.")
                 .def_readwrite("damping", &Settings::damping, "A share of what suits it.")
                 .def_readwrite("anti_roll", &Settings::antiRoll, "Likewise.")
                 .def_readwrite("rear_drive", &Settings::rearDrive, "The rear wheels' share of the drive.")
-                .def_readwrite("help", &Settings::help, "How good the driver is, 0 to 1: catches a slide by themselves and lands a jump on four wheels.")
+                .def_readwrite("help", &Settings::help, "How much the car helps, 0 to 1: holds its tail, eases off the gas in a bend and lands a jump on four wheels.")
                 .def_readwrite("gravity", &Settings::gravity);
 
         py::class_<Dynamics::Body>(dynamics, "Body", "The car as a body, in the world.")

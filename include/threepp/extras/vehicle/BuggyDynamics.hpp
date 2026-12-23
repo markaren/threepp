@@ -28,14 +28,16 @@ namespace threepp::vehicle {
 
     public:
         struct Settings {
-            float power = 125.f;   // kW
-            float topSpeed = 36.f; // m/s
+            float power = 65.f;    // kW
+            float pull = 4.f;      // m/s2 that full throttle speeds it up by, as long as the power lasts
+            float topSpeed = 28.f; // m/s
             float grip = 1.15f;    // of the tyres, on ground that has none of its own
             float ride = 1.2f;     // Hz that the body rises and falls at on its springs: lower is softer
             float damping = 1.f;   // a share of what suits it
             float antiRoll = 1.f;  // likewise
             float rearDrive = 0.6f;// the rear wheels' share of the drive
-            // How good the driver is, 0 to 1: catches a slide by themselves and lands a jump on four wheels.
+            // How much the car helps, 0 to 1: holds its tail, eases off the gas in a bend and lands a jump on four
+            // wheels. The steering wheel it leaves alone.
             float help = 0.6f;
             float gravity = 9.81f;
         };
@@ -142,7 +144,8 @@ namespace threepp::vehicle {
 
         std::array<Wheel, 4> wheels_;
         std::array<Corner, 4> corners_;
-        float throttle_ = 0.f, brake_ = 0.f, steer_ = 0.f, steering_ = 0.f;
+        float throttle_ = 0.f, brake_ = 0.f, turned_ = 0.f, steer_ = 0.f, steering_ = 0.f;
+        float behind_ = 0.f, going_ = 0.f;// m/s: what it is slower by than the foot has asked for, and what it went
         float speed_ = 0.f, revs_ = 0.f, aloft_ = 0.f;
         bool reverse_ = false;
         int tick_ = 0;

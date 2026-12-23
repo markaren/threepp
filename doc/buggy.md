@@ -79,12 +79,16 @@ which one it has takes a `DrivenBuggy`:
 
 | setting | default | |
 | --- | --- | --- |
-| `power`, `topSpeed` | 125 kW, 36 m/s | |
+| `pull` | 4 m/s² | what full throttle speeds it up by, as long as the power lasts |
+| `power`, `topSpeed` | 65 kW, 28 m/s | |
 | `grip` | 1.15 | of the tyres |
 | `ride` | 1.2 Hz | how fast the body rises and falls on its springs: lower is softer |
 | `damping`, `antiRoll` | 1, 1 | a share of what suits the car |
 | `rearDrive` | 0.6 | the rear wheels' share of the drive |
-| `help` | 0.6 | how good the driver is, 0 to 1: catches a slide and lands a jump on four wheels |
+| `help` | 0.6 | how much the car helps, 0 to 1: holds its tail, eases off the gas in a bend and lands a jump on four wheels |
+
+The steering wheel goes where `steer` says and nowhere else. The handbrake with some steering brings the tail out by up to
+about 45 degrees, and it comes back when the handbrake is let go. With `help` at 0 nothing holds it.
 
 ## The driver
 

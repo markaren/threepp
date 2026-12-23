@@ -90,14 +90,14 @@ TEST_CASE("The buggy drives the same line with PhysX and without") {
     drive.place({});
 
     float t = 0.f;
-    const auto hands = [&] { return BuggyInput{t < 3.f ? 1.f : 0.3f, t < 2.f ? 0.f : 0.5f * std::sin(t)}; };
+    const auto hands = [&] { return BuggyInput{t < 3.f ? 1.f : 0.3f, t < 2.f ? 0.f : 0.5f * std::sin(t), t > 4.5f && t < 5.f}; };
     yard.run(8.f, hands, [&] {
         drive.input = hands();
         drive.update(kFrame);
         t += kFrame;
     });
     CAPTURE(yard.car->position.x, yard.car->position.z, car->position.x, car->position.z);
-    CHECK(car->position.length() > 60.f);
+    CHECK(car->position.length() > 50.f);
     CHECK(yard.car->position.distanceTo(car->position) < 0.02f * car->position.length());
     CHECK_THAT(yard.drive->dynamics().speed(), WithinAbs(drive.dynamics().speed(), 0.5f));
 }
@@ -113,7 +113,7 @@ TEST_CASE("The buggy goes through a stack of crates") {
             yard.world.add(*crates.back(), 60.f);// 20 kg
         }
     }
-    yard.run(3.5f, BuggyInput{1.f});
+    yard.run(5.f, BuggyInput{1.f});
     CHECK(yard.car->position.z > 31.f);
     CHECK(yard.drive->dynamics().speed() > 8.f);
     int moved = 0;
@@ -206,7 +206,7 @@ TEST_CASE("A wheel knocks a cone aside and does not climb it") {
     yard.scene->add(cone);
     yard.world.add(*cone, 60.f);// 3 kg
     float highest = 0.f;
-    yard.run(3.5f, [&] { return BuggyInput{std::clamp((10.f - yard.drive->dynamics().speed()) * 0.8f, 0.f, 1.f)}; }, [&] { highest = std::max(highest, yard.car->position.y); });
+    yard.run(4.5f, [&] { return BuggyInput{std::clamp((10.f - yard.drive->dynamics().speed()) * 0.8f, 0.f, 1.f)}; }, [&] { highest = std::max(highest, yard.car->position.y); });
     CHECK(yard.car->position.z > 24.f);
     CHECK(highest < 0.08f);
     CHECK(cone->position.distanceTo({0.8f, 0.3f, 25.f}) > 1.f);
@@ -322,7 +322,7 @@ TEST_CASE("The android gets into the buggy in a PhysxWorld, drives it through cr
     CHECK(yard.car->position.length() < 0.02f);// it stood still for him
 
     float loosest = 0.f;
-    for (int i = 0; i < 3 * 60; ++i) {
+    for (int i = 0; i < 270; ++i) {
         step(go);
         loosest = std::max(loosest, hips().distanceTo(Buggy::cockpit().hips));
     }
