@@ -620,6 +620,8 @@ set(sources
         "threepp/extras/terrain/CorridorMeshes.cpp"
         "threepp/extras/terrain/CorridorPlan.cpp"
         "threepp/extras/terrain/CorridorSides.cpp"
+        "threepp/extras/terrain/CorridorTrailMeshes.cpp"
+        "threepp/extras/terrain/CorridorTrails.cpp"
         "threepp/extras/terrain/CorridorTunnels.cpp"
         "threepp/extras/terrain/Fence.cpp"
         "threepp/extras/terrain/FenceMetal.cpp"

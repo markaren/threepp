@@ -87,7 +87,7 @@ float Corridors::Impl::drawnAt(float x, float z) const {
     const float da = land.da / static_cast<float>(partsOf(land.da)), db = land.db / static_cast<float>(partsOf(land.db));
     const float fa = ((land.aIsX ? x : z) - land.a0) / da, fb = ((land.aIsX ? z : x) - land.b0) / db;
     const float ia = std::floor(fa), ib = std::floor(fb), u = fa - ia, v = fb - ib;
-    if (dug && rimAway(x, z) < kFineAround) return heightAt(x, z);// where open() makes the triangles smaller
+    if ((dug && rimAway(x, z) < kFineAround) || trailDistance(x, z) < kTrailAround) return heightAt(x, z);// where open() makes the triangles smaller
     const auto h = [&](float i, float j) {
         const float a = land.a0 + (ia + i) * da, b = land.b0 + (ib + j) * db;
         return land.aIsX ? heightAt(a, b) : heightAt(b, a);
@@ -110,7 +110,7 @@ std::shared_ptr<FloatBufferAttribute> Corridors::Impl::detailOf(const std::vecto
     std::vector<float> detail(positions.size() / 3, 1.f);
     ThreadPool::shared().parallelFor(0, static_cast<int>(detail.size()), [&](int i) {
         const Vector3 v = Vector3(positions[i * 3], positions[i * 3 + 1], positions[i * 3 + 2]).applyMatrix4(world);
-        if (roadDistance(v.x, v.z) < 2.f || stepAway(v.x, v.z) < 2.f) detail[i] = kFiner;
+        if (roadDistance(v.x, v.z) < 2.f || stepAway(v.x, v.z) < 2.f || trailDistance(v.x, v.z) < kTrailAround) detail[i] = kFiner;
     });
     return FloatBufferAttribute::create(detail, 1);
 }
@@ -135,11 +135,12 @@ std::shared_ptr<BufferGeometry> Corridors::Impl::refine(const BufferGeometry& fr
                     any = refs((static_cast<float>(x) + 0.5f) * kSquare, (static_cast<float>(z) + 0.5f) * kSquare) != nullptr;
                 }
             }
+            any |= !trails.empty();
             for (int j = 0; any && j <= kb && !fine[ib * cellsA + ia]; ++j) {
                 for (int i = 0; i <= ka; ++i) {
                     const Vector2 v = placeOf(static_cast<float>(ia) + static_cast<float>(i) / static_cast<float>(ka),
                                               static_cast<float>(ib) + static_cast<float>(j) / static_cast<float>(kb));
-                    if (std::abs(heightAt(v.x, v.y) - land.at(v.x, v.y)) > 0.005f) {
+                    if (trailDistance(v.x, v.y) < kTrailAround || std::abs(heightAt(v.x, v.y) - land.at(v.x, v.y)) > 0.005f) {
                         fine[ib * cellsA + ia] = 1;
                         break;
                     }
@@ -262,7 +263,7 @@ std::shared_ptr<BufferGeometry> Corridors::Impl::refine(const BufferGeometry& fr
         if (n >= old) between(normals, 3, n - old, &normal[n * 3]);
         Vector3 m(normal[n * 3], normal[n * 3 + 1], normal[n * 3 + 2]);
         m.applyMatrix3(toWorld).normalize();
-        m.lerp(facingAt(p.x, p.y, side), smooth(0.f, 0.3f, std::abs(y - land.at(p.x, p.y)))).applyMatrix3(toLocal).normalize();
+        m = facingFrom(m, p.x, p.y, side, y - land.at(p.x, p.y)).applyMatrix3(toLocal).normalize();
         for (int c = 0; c < 3; ++c) normal[n * 3 + c] = m[c];
     });
     out->setAttribute("position", FloatBufferAttribute::create(position, 3));
@@ -274,9 +275,17 @@ std::shared_ptr<BufferGeometry> Corridors::Impl::refine(const BufferGeometry& fr
     return out;
 }
 
-Vector3 Corridors::Impl::facingAt(float x, float z, const PortalSide& side) const {
+Vector3 Corridors::Impl::facingFrom(const Vector3& before, float x, float z, const PortalSide& side, float moved) const {
 
-    constexpr float e = 0.6f;
+    const float by = trailDistance(x, z);
+    const bool isNear = by < kTrailMost;
+    Vector3 out(before);
+    out.lerp(facingAt(x, z, side, isNear ? 0.2f : 0.6f), std::max(smooth(0.f, 0.3f, std::abs(moved)), 1.f - smooth(0.5f, kTrailMost, by)));
+    return out;
+}
+
+Vector3 Corridors::Impl::facingAt(float x, float z, const PortalSide& side, float e) const {
+
     // How much it falls for each metre along an axis. The hill ends at a step: past it there is none to go by.
     const bool isHill = side.road >= 0 && side.zone == Zone::Open;
     const auto fall = [&](float dx, float dz) {
@@ -291,12 +300,12 @@ Vector3 Corridors::Impl::facingAt(float x, float z, const PortalSide& side) cons
     return Vector3(fall(e, 0.f), 1.f, fall(0.f, e)).normalize();
 }
 
-// By a tunnel's openings the terrain's triangles are made smaller, so that they follow the concrete round. Between the two
-// zones the ground makes a step there, along a line that has nothing to do with them: those that it goes through are cut,
-// and each part ends at its own height. One drives through between them.
+// The terrain's triangles are made smaller along the trails, so that these are there at all, and by a tunnel's openings, so
+// that they follow the concrete round. Between the two zones the ground makes a step there, along a line that has nothing
+// to do with them: those that it goes through are cut, and each part ends at its own height. One drives through between them.
 void Corridors::Impl::open(BufferGeometry& terrain, const Matrix4& world) const {
 
-    if (!dug) return;
+    if (!dug && trails.empty()) return;
     std::vector<unsigned int> index = terrain.getIndex()->array();
     struct Values {
         std::string name;
@@ -331,17 +340,19 @@ void Corridors::Impl::open(BufferGeometry& terrain, const Matrix4& world) const 
         return made;
     };
 
-    // Where the vertices are, and how far from the concrete. Asked for again it adds the new ones.
+    // Where the vertices are, and how far from the concrete and the trails. Asked for again it adds the new ones.
     std::vector<Vector3> at;
-    std::vector<float> away;
+    std::vector<float> away, trail;
     const auto locate = [&] {
         const auto known = static_cast<int>(at.size()), all = static_cast<int>(values[position].all.size() / 3);
         at.resize(all);
         away.resize(all);
+        trail.resize(all);
         ThreadPool::shared().parallelFor(known, all, [&](int i) {
             const float* p = &values[position].all[3 * static_cast<std::size_t>(i)];
             at[i].set(p[0], p[1], p[2]).applyMatrix4(world);
             away[i] = rimAway(at[i].x, at[i].z);
+            trail[i] = trailDistance(at[i].x, at[i].z);
         });
     };
 
@@ -356,12 +367,19 @@ void Corridors::Impl::open(BufferGeometry& terrain, const Matrix4& world) const 
     };
     const auto workOn = [&](const auto& isMeant) {
         Work work;
+        std::vector<char> meant(index.size());
+        ThreadPool::shared().parallelFor(0, static_cast<int>(index.size() / 3), [&](int t) {
+            for (int c = 0; c < 3; ++c) {
+                const auto [a, b] = std::minmax(index[3 * t + c], index[3 * t + (c + 1) % 3]);
+                meant[3 * t + c] = isMeant(a, b);
+            }
+        });
         std::unordered_map<std::uint64_t, int> places;
         for (std::size_t i = 0; i < index.size(); i += 3) {
             Work::Triangle triangle{i, {-1, -1, -1}};
             for (int c = 0; c < 3; ++c) {
+                if (!meant[i + c]) continue;
                 const auto [a, b] = std::minmax(index[i + c], index[i + (c + 1) % 3]);
-                if (!isMeant(a, b)) continue;
                 const auto [found, isNew] = places.try_emplace((static_cast<std::uint64_t>(a) << 32) | b, static_cast<int>(work.edges.size()));
                 if (isNew) work.edges.push_back({a, b});
                 triangle.edge[c] = found->second;
@@ -385,13 +403,16 @@ void Corridors::Impl::open(BufferGeometry& terrain, const Matrix4& world) const 
         any = true;
     };
 
-    // Near the concrete every edge is halved until it is short, whichever triangle it belongs to.
-    for (int round = 0; round < 6; ++round) {
+    // Near these every edge is halved until it is short, whichever triangle it belongs to.
+    for (int round = 0; round < 7; ++round) {
         locate();
         const Work work = workOn([&](unsigned int a, unsigned int b) {
-            constexpr float kLong = 1.5f * kFineCell;
-            const float dx = at[a].x - at[b].x, dz = at[a].z - at[b].z, l = dx * dx + dz * dz;
-            return l > kLong * kLong && std::min(away[a], away[b]) < kFineAround + 0.5f * std::sqrt(l);
+            constexpr float kLong = 1.5f * kFineCell, kLongOnTrail = 1.5f * kTrailCell, kOff = 0.006f;
+            const float dx = at[a].x - at[b].x, dz = at[a].z - at[b].z, l = std::sqrt(dx * dx + dz * dz);
+            if (l > kLong && std::min(away[a], away[b]) < kFineAround + 0.5f * l) return true;
+            if (std::min(trail[a], trail[b]) > kTrailAround + 0.5f * l) return false;
+            // On a trail also shorter ones, where the ground bends under them.
+            return l > kLongOnTrail || (l > 0.5f * kLongOnTrail && std::abs(heightAt(0.5f * (at[a].x + at[b].x), 0.5f * (at[a].z + at[b].z)) - 0.5f * (at[a].y + at[b].y)) > kOff);
         });
         if (work.edges.empty()) break;
         struct Middle {
@@ -406,8 +427,7 @@ void Corridors::Impl::open(BufferGeometry& terrain, const Matrix4& world) const 
             const float before = land.at(m.at.x, m.at.z);
             m.at.y = heightAt(m.at.x, m.at.z);
             if (normal < 0) return;
-            m.facing = facingOn(work.edges[i], 0.5f);
-            m.facing.lerp(facingAt(m.at.x, m.at.z, sideOf(m.at.x, m.at.z)), smooth(0.f, 0.3f, std::abs(m.at.y - before)));
+            m.facing = facingFrom(facingOn(work.edges[i], 0.5f), m.at.x, m.at.z, sideOf(m.at.x, m.at.z), m.at.y - before);
         });
         for (std::size_t i = 0; i < middles.size(); ++i) middles[i].vertex = add(work.edges[i][0], work.edges[i][1], 0.5f, middles[i].at, middles[i].facing);
         for (const auto& triangle : work.triangles) {
@@ -529,7 +549,7 @@ void Corridors::shape(Mesh& terrain) const {
                 return Land();// not a grid, so its vertices are all there is
             }
         }();
-        if (grid.na > 0 && (grid.cell() > kFinest || laid().dug)) {
+        if (grid.na > 0 && (grid.cell() > kFinest || laid().dug || !laid().trails.empty())) {
             const auto made = laid().refine(*from, grid, world);
             made->computeBoundingBox();
             made->computeBoundingSphere();
@@ -555,7 +575,7 @@ void Corridors::shape(Mesh& terrain) const {
     });
     position->needsUpdate();
     geometry->computeVertexNormals();
-    if (laid().dug) {
+    if (!laid().trails.empty() && geometry->getIndex()) {
         const auto opened = geometry->clone();
         laid().open(*opened, world);
         geometry = opened;

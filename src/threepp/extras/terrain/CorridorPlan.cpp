@@ -3,7 +3,7 @@
 // That is the order they were given in, but a road that ends on another comes after it. Where roads end together at one
 // spot, the two that go straightest on are one road there: its middle, some metres to either side, is laid first, as a
 // road of its own, the two carry on from its ends, and the others come in from the side. Where roads each end on the
-// next, all the way round, the last stretch of one of them is laid after the others.
+// next, all the way round, the last stretch of one of them is laid after the others. Walkways come after all of these.
 
 #include "CorridorsImpl.hpp"
 
@@ -85,6 +85,10 @@ private:
         }
         [[nodiscard]] bool near(float x, float z, float r) const { return x > x0 - r && x < x1 + r && z > z0 - r && z < z1 + r; }
     };
+
+    // The roads by when it is their turn: as they were given, the walkways last.
+    [[nodiscard]] int turnOf(int r) const { return lines[r].isWalkway ? count + r : r; }
+    [[nodiscard]] bool yields(int a, int b) const { return lines[a].isWalkway && !lines[b].isWalkway; }
 
     // What becomes of one end of a road.
     struct Fate {
@@ -174,6 +178,7 @@ Road Corridors::Impl::Plan::laid(int r, const std::vector<Vector3>& points) cons
 
     Road road;
     road.options = lines[r].options;
+    road.isWalkway = lines[r].isWalkway;
     road.closed = lines[r].closed;
     std::vector<Even> even;
     for (const auto& t : given[r].tunnels) {
@@ -204,6 +209,7 @@ void Corridors::Impl::Plan::openCircuit(int r) {
     points.push_back(p);
     Road road;
     road.options = lines[r].options;
+    road.isWalkway = lines[r].isWalkway;
     lay(road, points);
     lines[r] = std::move(road);
     boxes[r] = Box(lines[r]);
@@ -231,12 +237,12 @@ void Corridors::Impl::Plan::findEnds() {
             const auto& p = at({r, end});
             int onto = -1;
             for (int a = 0; a < count && onto < 0; ++a) {
-                if (a != r && lines[a].rings(p.x, p.z)) onto = a;
+                if (a != r && !yields(a, r) && lines[a].rings(p.x, p.z)) onto = a;
             }
             for (int a = 0; a < count && onto < 0; ++a) {
                 const float half = lines[a].half();
                 Foot f;
-                if (a == r) continue;
+                if (a == r || yields(a, r)) continue;
                 const bool on = foot(a, p.x, p.z, half, f) && (lines[a].closed || (f.s > half && f.s < lines[a].length - half));
                 if ((on || isCorner(a, p.x, p.z)) && !isLap({r, end}, {a, 0}) && !isLap({r, end}, {a, 1})) onto = a;
             }
@@ -280,7 +286,7 @@ void Corridors::Impl::Plan::findEnds() {
         if (arms.size() == 1) {
             for (int a = 0; a < count; ++a) {
                 Foot f;
-                if (a == arms[0].road || !foot(a, p.x, p.z, lines[a].half() + kReach, f) || f.past > 0.f) continue;
+                if (a == arms[0].road || yields(a, arms[0].road) || !foot(a, p.x, p.z, lines[a].half() + kReach, f) || f.past > 0.f) continue;
                 if (ends[a][0].onto == arms[0].road || ends[a][1].onto == arms[0].road) continue;// that one ends on this
                 ends[arms[0].road][arms[0].end].onto = a;
                 break;
@@ -288,8 +294,8 @@ void Corridors::Impl::Plan::findEnds() {
             continue;
         }
 
-        // The pieces of a one-way circuit, asphalt before gravel, then the straightest, then the first.
-        std::array<int, 5> least{};
+        // Roads before walkways, the pieces of a one-way circuit, asphalt before gravel, then the straightest, then the first.
+        std::array<int, 6> least{};
         std::pair<std::size_t, std::size_t> main;
         float turn = math::PI;
         for (std::size_t i = 0; i < arms.size(); ++i) {
@@ -299,7 +305,7 @@ void Corridors::Impl::Plan::findEnds() {
                 if (t > kTurnMost) continue;
                 const auto &a = lines[arms[i].road].options, &b = lines[arms[j].road].options;
                 const bool isRound = a.oneWay && b.oneWay && arms[i].end != arms[j].end;
-                const std::array<int, 5> rank{isRound ? 0 : 1, a.gravel + b.gravel, static_cast<int>(t / 0.2f), arms[i].road, arms[j].road};
+                const std::array<int, 6> rank{lines[arms[i].road].isWalkway + lines[arms[j].road].isWalkway, isRound ? 0 : 1, a.gravel + b.gravel, static_cast<int>(t / 0.2f), arms[i].road, arms[j].road};
                 if (turn < math::PI && rank >= least) continue;
                 least = rank;
                 main = {i, j};
@@ -307,6 +313,7 @@ void Corridors::Impl::Plan::findEnds() {
             }
         }
         if (turn >= math::PI) continue;
+        if (arms.size() == 2 && yields(arms[0].road, arms[1].road)) std::swap(arms[0], arms[1]);
 
         const bool alone = arms.size() == 2 && [&] {
             for (int a = 0; a < count; ++a) {
@@ -321,7 +328,8 @@ void Corridors::Impl::Plan::findEnds() {
         }
         std::swap(arms[0], arms[main.first]);
         std::swap(arms[1], arms[main.second]);// the second of a pair is never the first arm
-        if (lines[arms[0].road].options.gravel && !lines[arms[1].road].options.gravel) std::swap(arms[0], arms[1]);
+        const auto isLess = [&](const End& e) { return std::pair(lines[e.road].isWalkway, lines[e.road].options.gravel); };
+        if (isLess(arms[1]) < isLess(arms[0])) std::swap(arms[0], arms[1]);
         for (const auto& e : arms) ends[e.road][e.end].knot = static_cast<int>(knots.size());
         knots.push_back(std::move(knot));
     }
@@ -411,6 +419,7 @@ void Corridors::Impl::Plan::tie(Knot& knot) {
 
     Road middle;
     middle.options = lines[one.road].options;
+    middle.isWalkway = lines[one.road].isWalkway;
     float radius = std::max(middle.options.minRadius, lines[two.road].options.minRadius);
     // Where others come in, not so wide a bend that it leaves the spot they come to.
     if (junction && bend > 0.05f) radius = std::min(radius, 0.5f * middle.half() / (1.f / std::cos(0.5f * turn) - 1.f));
@@ -505,7 +514,7 @@ std::vector<Road> Corridors::Impl::Plan::order(std::vector<std::vector<Part>>& p
     std::vector<std::pair<int, int>> rank(n);
     std::vector<std::vector<int>> after(n);
     for (int r = 0; r < count; ++r) {
-        rank[m + r] = {r, 1};
+        rank[m + r] = {turnOf(r), 1};
         for (const auto& e : ends[r]) {
             if (e.onto >= 0) {
                 after[m + r].push_back(m + e.onto);
@@ -518,8 +527,8 @@ std::vector<Road> Corridors::Impl::Plan::order(std::vector<std::vector<Part>>& p
     }
     for (const auto& knot : knots) {
         if (knot.middle < 0) continue;
-        rank[knot.middle] = {count, 0};
-        for (const auto& arm : knot.arms) rank[knot.middle] = std::min(rank[knot.middle], {arm.road, 0});
+        rank[knot.middle] = {2 * count, 0};
+        for (const auto& arm : knot.arms) rank[knot.middle] = std::min(rank[knot.middle], {turnOf(arm.road), 0});
     }
     // What is left of a short road between two of them has no room to come from the level of one to that of the other: the
     // second one goes on from it.
@@ -564,7 +573,7 @@ std::vector<Road> Corridors::Impl::Plan::order(std::vector<std::vector<Part>>& p
             cut[r][e] += kTail;
             tails.push_back({r, e});
             place.push_back(-1);
-            rank.emplace_back(r, 2);
+            rank.emplace_back(turnOf(r), 2);
             after.push_back({best, m + onto});
             for (const auto& other : ends[onto]) {
                 if (other.joint >= 0) after.back().push_back(other.joint);
@@ -643,8 +652,9 @@ void Corridors::Impl::layOut() {
     }
     // Where a tunnel opens depends on its road's line and level there, and these on where it opens.
     constexpr int kRounds = 8;
+    bool isNew = false;
     for (int round = 0; round < kRounds; ++round) {
-        layRoads();
+        isNew |= layRoads();
         if (!findOpenings(round >= 2)) break;
     }
 
@@ -655,9 +665,33 @@ void Corridors::Impl::layOut() {
     for (std::size_t r = 0; r < given.size(); ++r) {
         for (const auto& p : given[r].crossings) cross(static_cast<int>(r), p);
     }
+    crossOnFoot();
+
+    layTrails(isNew);
 }
 
-void Corridors::Impl::layRoads() {
+// A crossing where a walkway comes in on one side of a road and goes on from the other. Where they drive faster than 50 km/h
+// there is to be none, says the Norwegian handbook on places to cross, 270 (draft of 2013): one goes under or over.
+void Corridors::Impl::crossOnFoot() {
+
+    constexpr int kFastest = 50;
+    for (auto& road : roads) {
+        if (road.isWalkway || road.options.gravel || road.options.speedLimit > kFastest) continue;
+        const auto isMeant = [&](const Opening& o) { return roads[o.road].isWalkway && given[roads[o.road].number[0]].hasCrossings; };
+        for (const auto& o : road.openings) {
+            if (o.side < 0 || !isMeant(o)) continue;
+            for (const auto& other : road.openings) {
+                if (other.side > 0 || !isMeant(other) || roads[other.road].number != roads[o.road].number) continue;
+                const float a = roads[o.road].mouths[o.mouth].mid, b = roads[other.road].mouths[other.mouth].mid;
+                if (road.apart(a, b) > road.options.width) continue;// it goes over at a sharp angle, or that is another place
+                const float s = road.wrap(a + 0.5f * (road.closed ? b - a - road.length * std::round((b - a) / road.length) : b - a));
+                if (std::none_of(road.crossings.begin(), road.crossings.end(), [&](float c) { return road.apart(c, s) < 4.f; })) road.crossings.push_back(s);
+            }
+        }
+    }
+}
+
+bool Corridors::Impl::layRoads() {
 
     auto next = Plan(given).order(parts);
     for (std::size_t r = 0; r < given.size(); ++r) {
@@ -692,7 +726,7 @@ void Corridors::Impl::layRoads() {
 
     // The first ones often stay as they are.
     const auto isSame = [](const Road& a, const Road& b) {
-        return a.number == b.number && a.joined[0] == b.joined[0] && a.joined[1] == b.joined[1] && a.length == b.length &&
+        return a.number == b.number && a.isWalkway == b.isWalkway && a.joined[0] == b.joined[0] && a.joined[1] == b.joined[1] && a.length == b.length &&
                std::equal(a.bores.begin(), a.bores.end(), b.bores.begin(), b.bores.end(), [](const Bore& p, const Bore& q) { return p.isSame(q); }) &&
                std::equal(a.stations.begin(), a.stations.end(), b.stations.begin(), b.stations.end(), [](const Station& p, const Station& q) { return p.x == q.x && p.z == q.z; });
     };
@@ -711,6 +745,7 @@ void Corridors::Impl::layRoads() {
         });
     };
     keep = std::find_if(roads.begin(), roads.begin() + static_cast<std::ptrdiff_t>(keep), isTouched) - roads.begin();
+    const bool isNew = keep < std::max(roads.size(), next.size());
     if (keep < roads.size()) {
         const auto isGone = [&](const auto& it) { return it.road >= static_cast<int>(keep); };
         roads.resize(keep);
@@ -727,6 +762,7 @@ void Corridors::Impl::layRoads() {
         slopes(r);
         index(r);
     }
+    return isNew;
 }
 
 void Corridors::Impl::cross(int number, const Vector3& place) {

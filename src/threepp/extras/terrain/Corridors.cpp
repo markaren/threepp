@@ -479,7 +479,7 @@ void Corridors::Impl::lay(Road& road, const std::vector<Vector3>& points, const 
         }
         if (radius <= least) throw std::invalid_argument("Corridors: the points turn too sharply for a road so wide");
     }
-    int n = static_cast<int>(line.size());
+    const int n = static_cast<int>(line.size());
     for (int pass = 0; pass < 8; ++pass) {// a bend comes on over a few metres
         const Line p = line;
         for (int i = road.closed ? 0 : 1; i < (road.closed ? n : n - 1); ++i) {
@@ -488,20 +488,24 @@ void Corridors::Impl::lay(Road& road, const std::vector<Vector3>& points, const 
     }
     if (!even.empty()) {
         line = resample(evened(line, road.closed, even, radius, least, isBound), road.closed, 1.0);
-        n = static_cast<int>(line.size());
     }
+    road.follow(line);
+}
 
+void Road::follow(const MapLine& line) {
+
+    const int n = static_cast<int>(line.size());
     double total = 0;
-    for (int i = 0; i < (road.closed ? n : n - 1); ++i) total += (line[(i + 1) % n] - line[i]).length();
-    road.length = static_cast<float>(total);
-    road.step = static_cast<float>(total / (road.closed ? n : n - 1));
-    road.stations.resize(n);
+    for (int i = 0; i < (closed ? n : n - 1); ++i) total += (line[(i + 1) % n] - line[i]).length();
+    length = static_cast<float>(total);
+    step = static_cast<float>(total / (closed ? n : n - 1));
+    stations.resize(n);
     for (int i = 0; i < n; ++i) {
-        const P2 a = i > 0 || road.closed ? line[(i + n - 1) % n] : line[0] * 2.0 - line[1];
-        const P2 b = i < n - 1 || road.closed ? line[(i + 1) % n] : line[n - 1] * 2.0 - line[n - 2];
+        const P2 a = i > 0 || closed ? line[(i + n - 1) % n] : line[0] * 2.0 - line[1];
+        const P2 b = i < n - 1 || closed ? line[(i + 1) % n] : line[n - 1] * 2.0 - line[n - 2];
         const P2 t = b - a, bend = a + b - line[i] * 2.0;
         const double len = t.length();
-        auto& st = road.stations[i];
+        auto& st = stations[i];
         st.x = static_cast<float>(line[i].x);
         st.z = static_cast<float>(line[i].z);
         st.tx = static_cast<float>(t.x / len);
@@ -1243,7 +1247,7 @@ float Corridors::Impl::rimAway(float x, float z) const {
 
 // ── the ground anywhere ─────────────────────────────────────────────────────
 
-float Corridors::Impl::heightAt(float x, float z, const PortalSide& side) const {
+float Corridors::Impl::withoutTrails(float x, float z, const PortalSide& side) const {
 
     const float ground = land.at(x, z);
     const auto* around = refs(x, z);
@@ -1507,6 +1511,7 @@ bool Corridors::Impl::blocks(float x, float z, float height) const {
         if (tall && std::abs(heightAt(x, z) - land.at(x, z)) > 0.5f) return true;
         if (dug && (stepAway(x, z) < 0.35f || sideOf(x, z).zone == Zone::Tunnel)) return true;
     }
+    if (const Worn worn = trails.empty() ? Worn{} : wornAt(x, z); worn.out < kTrailMost && worn.out < (tall ? worn.clearing : 0.f)) return true;
     for (const auto& line : lines) {
         if (height <= line.options.undergrowth) continue;
         for (std::size_t i = 1; i < line.points.size(); ++i) {
@@ -1535,7 +1540,7 @@ std::vector<Vector3> Corridors::Impl::poles(const PoleLine& line) const {
         for (float d = 0.f; d <= most; d += 0.5f) {
             for (const float s : {d, -d}) {
                 const Vector3 q = p + way * s;
-                if (roadDistance(q.x, q.z) >= 1.f && std::none_of(roads.begin(), roads.end(), [&](const Road& r) { return r.rings(q.x, q.z); })) {
+                if (roadDistance(q.x, q.z) >= 1.f && trailDistance(q.x, q.z) >= 0.5f && std::none_of(roads.begin(), roads.end(), [&](const Road& r) { return r.rings(q.x, q.z); })) {
                     at.copy(q);
                     at.y = heightAt(at.x, at.z);
                     return at;
@@ -1614,7 +1619,29 @@ Corridors::~Corridors() = default;
 Corridors::Corridors(Corridors&&) noexcept = default;
 Corridors& Corridors::operator=(Corridors&&) noexcept = default;
 
-int Corridors::addRoad(const std::vector<Vector3>& given, const RoadOptions& options) {
+int Corridors::addRoad(const std::vector<Vector3>& points, const RoadOptions& options) { return add(points, options, false, false); }
+
+int Corridors::addWalkway(const std::vector<Vector3>& points, const WalkwayOptions& options) {
+
+    RoadOptions o;
+    o.width = std::max(options.width, 1.2f);
+    o.shoulder = 0.25f;
+    o.gravel = options.gravel;
+    o.oneWay = false;
+    o.wear = 0.f;// that of wheels
+    o.junction = Junction::Driveway;
+    o.cornerRadius = 2.f;
+    o.guardrails = o.signs = false;
+    o.maxGrade = options.maxGrade;
+    o.minRadius = options.minRadius;
+    o.crestRadius = 40.f;
+    o.cutAngle = o.fillAngle = options.sideAngle;
+    o.clearing = options.clearing;
+    o.lowest = options.lowest;
+    return add(points, o, true, options.crossings);
+}
+
+int Corridors::add(const std::vector<Vector3>& given, const RoadOptions& options, bool isWalkway, bool hasCrossings) {
 
     std::vector<Vector3> points;
     for (const auto& p : given) {
@@ -1631,7 +1658,8 @@ int Corridors::addRoad(const std::vector<Vector3>& given, const RoadOptions& opt
 
     Road road;
     road.options = options;
-    road.options.width = std::max(options.width, 2.f);
+    road.isWalkway = isWalkway;
+    road.options.width = std::max(options.width, isWalkway ? 1.2f : 2.f);
     road.options.shoulder = std::max(options.shoulder, 0.f);
     road.options.maxGrade = std::max(options.maxGrade, 0.001f);
     road.options.crestRadius = std::max(options.crestRadius, 1.f);
@@ -1654,7 +1682,7 @@ int Corridors::addRoad(const std::vector<Vector3>& given, const RoadOptions& opt
         }
     }
 
-    pimpl_->given.push_back({std::move(points), std::move(road), {}, {}});
+    pimpl_->given.push_back({std::move(points), std::move(road), {}, hasCrossings, {}});
     pimpl_->stale = true;
     return static_cast<int>(pimpl_->given.size()) - 1;
 }
@@ -1724,6 +1752,7 @@ void Corridors::layAgain() const {
     pimpl_->roads.clear();
     pimpl_->planned.clear();
     pimpl_->squares.clear();
+    pimpl_->trodden = 0;
     pimpl_->kept.reset();
     pimpl_->stale = true;
 }
@@ -1799,6 +1828,14 @@ void Corridors::paint(std::vector<unsigned char>& albedo, int size, float worldS
         return mix(mix(noise::hash2(ix, iz, seed), noise::hash2(ix + 1, iz, seed), u),
                    mix(noise::hash2(ix, iz + 1, seed), noise::hash2(ix + 1, iz + 1, seed), u), v);
     };
+    // How far off the nearest gravel is. No wheel throws it out from a walkway.
+    const auto toGravel = [&](float x, float z) {
+        float best = 10.f;
+        if (const auto* around = laid().refs(x, z)) {
+            for (const auto& ref : *around) best = std::min(best, laid().away(ref, x, z, best) + (laid().roads[ref.road].isWalkway ? 0.7f : 0.f));
+        }
+        return best;
+    };
     // Square by square along the roads. The ground is measured every metre and read off between.
     std::vector<std::pair<int, int>> squares;
     for (const auto& [key, refs] : laid().squares) squares.emplace_back(static_cast<int>(key >> 32), static_cast<int>(static_cast<std::uint32_t>(key)));
@@ -1821,7 +1858,7 @@ void Corridors::paint(std::vector<unsigned char>& albedo, int size, float worldS
             for (int i = 0; i < kSide; ++i) {
                 const float x = x0 + static_cast<float>(i), z = z0 + static_cast<float>(j);
                 auto& s = spots[j * kSide + i];
-                s.away = std::min(laid().roadDistance(x, z), 10.f);
+                s.away = toGravel(x, z);
                 s.h = laid().heightAt(x, z);
                 s.moved = std::abs(s.h - laid().land.at(x, z));
                 s.bare = smooth(12.f, 26.f, laid().rimAway(x, z));
@@ -1871,6 +1908,29 @@ void Corridors::paint(std::vector<unsigned char>& albedo, int size, float worldS
                 lay({0.42f, 0.40f, 0.38f}, bare * smooth(0.85f, 1.15f, rise + 0.3f * (mid - 0.5f)) * smooth(0.5f, 1.5f, moved));
                 lay(kGravel, 1.f - smooth(0.3f, 1.1f, away + 0.35f * (mid - 0.5f) + 0.25f * (fine - 0.5f)));
                 for (int k = 0; k < 3; ++k) px[k] = noise::toByte(c[k]);
+            }
+        }
+    });
+
+    // The trails, whose squares are smaller: earth with needles and leaves on it, thinning out into what grows beside it.
+    squares.clear();
+    for (const auto& [key, refs] : laid().trailSquares) squares.emplace_back(static_cast<int>(key >> 32), static_cast<int>(static_cast<std::uint32_t>(key)));
+    ThreadPool::shared().parallelFor(0, static_cast<int>(squares.size()), [&](int n) {
+        const float x0 = static_cast<float>(squares[n].first) * kTrailSquare, z0 = static_cast<float>(squares[n].second) * kTrailSquare;
+        const auto first = [&](float v) { return std::clamp(static_cast<int>(std::ceil((v + 0.5f * worldSize) / texel - 0.5f)), 0, size); };
+        for (int r = first(z0); r < first(z0 + kTrailSquare); ++r) {
+            const float z = (static_cast<float>(r) + 0.5f) * texel - 0.5f * worldSize;
+            for (int column = first(x0); column < first(x0 + kTrailSquare); ++column) {
+                const float x = (static_cast<float>(column) + 0.5f) * texel - 0.5f * worldSize;
+                const auto worn = laid().wornAt(x, z);
+                if (worn.out > 1.f) continue;
+                const float mid = wave(x / 0.9f, z / 0.9f, 15u), fine = wave(x / 0.25f, z / 0.25f, 17u);
+                const float share = worn.share * (1.f - smooth(0.f, 0.5f, worn.out + 0.35f * (mid - 0.5f) + 0.25f * (fine - 0.5f)));
+                unsigned char* px = &albedo[(static_cast<std::size_t>(size - 1 - r) * size + column) * 4];
+                for (int k = 0; k < 3; ++k) {
+                    const float c = static_cast<float>(px[k]) / 255.f;
+                    px[k] = noise::toByte(mix(c, kSoil[k] * (0.88f + 0.24f * fine), share));
+                }
             }
         }
     });

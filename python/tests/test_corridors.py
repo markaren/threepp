@@ -1,4 +1,4 @@
-"""Roads and pole lines across a terrain."""
+"""Roads, walkways, trails and pole lines across a terrain."""
 import numpy as np
 import pytest
 import threepp as tp
@@ -80,6 +80,42 @@ def test_guardrails_and_signs():
     bare = tp.Corridors(lambda x, z: 0.5 * z)
     bare.add_road([(-150, 0), (150, 0)], guardrails=False, signs=False)
     assert bare.guardrails() == bare.signs() == []
+
+
+def test_a_walkway_gives_way_and_a_trail_goes_round_the_trees():
+    terrain = _terrain()
+    land = tp.Corridors(terrain)
+    walkway = land.add_walkway([(20, -90), (0, 0), (-30, 90)], width=2.5)
+    road = land.add_road([(-150, 0), (150, 10)], speed_limit=50)
+    assert (walkway, road) == (0, 1)
+    rng = np.random.default_rng(4)
+    trees = np.array([(x + rng.uniform(-1, 1), z + rng.uniform(-1, 1)) for x in range(-120, -40, 5) for z in range(20, 100, 5)])
+    trail = land.add_trail([(-30, 90), (-110, 30)], trees=trees)
+    assert trail == 0  # counted by themselves
+    line = np.array([(p.x, p.y, p.z) for p in land.trail(trail)])
+    assert np.hypot(line[0, 0] + 30, line[0, 2] - 90) < 0.1
+    away = np.hypot(line[:, 0, None] - trees[None, :, 0], line[:, 2, None] - trees[None, :, 1])
+    assert away.min() > 0.9
+    assert not land.blocks(trees[:, 0], trees[:, 1], 10.0).any()
+    assert land.blocks(line[10:-10, 0], line[10:-10, 2], 0.1).all()
+
+    middle = land.centreline(walkway)
+    y, along = np.array([p.y for p in middle]), np.hypot(np.diff([p.x for p in middle]), np.diff([p.z for p in middle]))
+    assert np.abs(np.diff(y) / along).max() < 1.1 / 12
+
+    land.shape(terrain)
+    names = []
+    land.build().traverse(lambda o: names.append(o.name))
+    assert names.count("trail surface") == 1
+    assert {"road marks", "trails", "trail 0"} <= set(names)  # the zebra crossing
+    assert all(p.x < 60 for p in land.beside(walkway, 3, 20))
+
+    plain = tp.Corridors(lambda x, z: 0.0)
+    plain.add_trail([(0, 0), (10, 5), tp.Vector3(20, 0, 0)], wander=0, width=0.6, max_grade=0.1, clearing=1, lowest=-5)
+    x = [p.x for p in plain.trail(0)]
+    assert x == sorted(x)
+    with pytest.raises(ValueError):
+        plain.add_trail([(0, 0)])
 
 
 def test_a_tunnel_takes_a_road_through_a_hill():

@@ -2,6 +2,7 @@
 // CorridorPlan.cpp finds which road runs through where several meet, Corridors.cpp lays them out and grades the ground,
 // CorridorTunnels.cpp takes them through the hills, and CorridorMeshes.cpp builds what is seen of them.
 // CorridorSides.cpp says where the guardrails and signs stand, and CorridorFurniture.cpp builds those.
+// CorridorTrails.cpp finds the trails' way and wears them into the ground, and CorridorTrailMeshes.cpp builds them.
 
 #ifndef THREEPP_CORRIDORSIMPL_HPP
 #define THREEPP_CORRIDORSIMPL_HPP
@@ -41,6 +42,10 @@ namespace threepp::terrain {
 
     // The gravel beside a road, sRGB: its shoulder, and what of it has strayed onto the ground.
     inline constexpr std::array<float, 3> kGravel{0.50f, 0.47f, 0.43f};
+    inline constexpr std::array<float, 3> kStoneDust{0.55f, 0.51f, 0.45f};
+
+    // The earth of a trail, on the whole.
+    inline constexpr std::array<float, 3> kSoil{0.345f, 0.280f, 0.205f};
 
     inline constexpr float kFinest = 1.25f;// the terrain's vertices are no further apart than this along a road
     // Into how many parts a cell so wide is divided there.
@@ -105,6 +110,12 @@ namespace threepp::terrain {
         [[nodiscard]] float at(float x, float z) const { return height ? height(x, z) : lattice(x, z); }
 
         [[nodiscard]] float cell() const { return std::max(std::abs(da), std::abs(db)); }
+
+        // Whether a mesh, if it is one, has ground there.
+        [[nodiscard]] bool covers(float x, float z) const {
+            const float a = ((aIsX ? x : z) - a0) / da, b = ((aIsX ? z : x) - b0) / db;
+            return na == 0 || (a >= 0.f && b >= 0.f && a <= static_cast<float>(na - 1) && b <= static_cast<float>(nb - 1));
+        }
 
         // The mesh's vertices run along the first axis, a, then along b. `aIsX`: which of them is x.
         bool aIsX = true, otherDiagonal = false;
@@ -216,6 +227,7 @@ namespace threepp::terrain {
 
     struct Road {
         RoadOptions options;
+        bool isWalkway = false;// gives way to every road that is none
         bool closed = false;
         float step = 1, length = 0;
         std::vector<Station> stations;
@@ -263,8 +275,27 @@ namespace threepp::terrain {
         [[nodiscard]] Frame frame(float s) const;
         // Only from s0 to s1 of it. For a road without heights.
         void keep(float s0, float s1);
+        // Its stations along a line in points evenly apart, without their heights.
+        void follow(const MapLine& line);
         // The surface as the road itself would have it, at (s, l); beyond the asphalt level with its edge.
         [[nodiscard]] float own(const Frame& f, float l) const;
+    };
+
+    // What is worn into the ground by those who walk there, in metres.
+    inline constexpr float kTrailCell = 0.2f; // the terrain's vertices are about so far apart along it
+    inline constexpr float kTrailStep = 0.5f; // and its stations
+    inline constexpr float kTrailFringe = 0.5f;// what is drawn of it on either side of what is worn bare
+    inline constexpr float kTrailAround = 0.9f;// further out the ground is as it was, but on a steep slope
+    inline constexpr float kTrailMost = 2.2f;  // and there
+    inline constexpr float kTrailSink = 0.03f; // the ground under it lies so far below its surface
+    inline constexpr float kTrailSquare = 4.f;
+
+    struct Trail {
+        TrailOptions options;
+        std::vector<Vector3> points;
+        Road line;// where it goes, its height that of the ground it was worn into
+        std::vector<float> half;// how wide it is worn at each station, to one side
+        std::vector<float> share;// 1, and at an end in the wood down to 0
     };
 
     struct PoleLine {
@@ -282,6 +313,7 @@ namespace threepp::terrain {
             std::vector<Vector3> points;
             Road line;
             std::vector<Vector3> crossings;
+            bool hasCrossings = false;// a walkway's own
             struct Dig {
                 Vector3 from, to;
                 TunnelOptions options;
@@ -335,11 +367,12 @@ namespace threepp::terrain {
         std::atomic<bool> stale = false;
         mutable std::mutex laying;
         void layOut();
-        void layRoads();
+        bool layRoads();// false if they are as they were
         // Whether a tunnel opens elsewhere than where its road was made even for. The next time it is made even for that;
         // if `isLate` only where it opens further out.
         bool findOpenings(bool isLate);
         void cross(int number, const Vector3& place);
+        void crossOnFoot();
         // Where a place is on what was laid of a given road; -1 if nothing of it was.
         [[nodiscard]] static std::pair<int, float> placeOn(const std::vector<Road>& laid, const std::vector<Part>& parts, const Vector3& place);
         bool dug = false;// whether there is any tunnel
@@ -390,9 +423,33 @@ namespace threepp::terrain {
         [[nodiscard]] float surface(int road, const Foot& f, float x, float z) const;
 
         [[nodiscard]] float heightAt(float x, float z, const PortalSide& side = {}) const;
+        [[nodiscard]] float withoutTrails(float x, float z, const PortalSide& side = {}) const;
 
-        // Which way the ground faces there.
-        [[nodiscard]] Vector3 facingAt(float x, float z, const PortalSide& side) const;
+        std::vector<Trail> trails;
+        std::size_t trodden = 0;// so many of them have been laid
+        struct TrailRef {
+            int trail, station;
+        };
+        std::unordered_map<std::int64_t, std::vector<TrailRef>> trailSquares;// those that reach a square of 4 m
+        void layTrails(bool areRoadsNew);
+
+        // The trails at a point: how far it is outside what is worn bare, below 0 on it and a large number far away; how
+        // much of the ground is theirs, 0 to 1; and at which height that would be.
+        struct Worn {
+            float out = 1e6f, share = 0, level = 0;
+            float reach = 0;   // so far out it has met the ground beside it
+            float clearing = 0;// what the nearest one wants free of trees
+        };
+        [[nodiscard]] Worn wornAt(float x, float z) const;
+        // Only the first of these.
+        [[nodiscard]] float trailDistance(float x, float z) const { return trails.empty() ? 1e6f : wornAt(x, z).out; }
+        // The surface one walks on, a little above heightAt().
+        [[nodiscard]] float trailSurface(float x, float z) const;
+
+        // Which way the ground faces there, by the heights so far to either side.
+        [[nodiscard]] Vector3 facingAt(float x, float z, const PortalSide& side, float around = 0.6f) const;
+        // The same of ground that faced this way before anything was done to it: less where less was.
+        [[nodiscard]] Vector3 facingFrom(const Vector3& before, float x, float z, const PortalSide& side, float moved) const;
 
         // The zone that it is in, for what is measured across a little ground.
         [[nodiscard]] PortalSide sideOf(float x, float z) const;
@@ -473,6 +530,7 @@ namespace threepp::terrain {
         [[nodiscard]] std::shared_ptr<Group> buildRails() const;
         [[nodiscard]] std::shared_ptr<Group> buildTunnels() const;
         [[nodiscard]] std::shared_ptr<Group> buildSigns() const;
+        [[nodiscard]] std::shared_ptr<Group> buildTrails() const;
     };
 
 }// namespace threepp::terrain

@@ -2735,11 +2735,13 @@ class ConvexShape:
         ...
 class Corridors:
     """
-    Roads and pole lines across a terrain, and what they do to the land they cross. A road is given as a few points on the map and finds its own level; the ground is graded to it with slopes and no walls, the marks and signs are laid out where roads meet, guardrails stand along the drops, tunnels go through hills, and the trees in the way go.
+    Roads, walkways, forest trails and pole lines across a terrain, and what they do to the land they cross. A road is given as a few points on the map and finds its own level; the ground is graded to it with slopes and no walls, the marks and signs are laid out where roads meet, guardrails stand along the drops, tunnels go through hills, and the trees in the way go.
     
         land = tp.Corridors(terrain)
         road = land.add_road([(-150, 20), (-20, -30), (150, 40)])
         land.add_pole_line(land.beside(road, 7, 40))
+        land.add_walkway([(-20, -30), (10, 40), (60, 60)])
+        land.add_trail([(60, 60), (140, 120)], trees=places)
         land.shape(terrain)
         land.clear(forest)
         scene.add(land.build())
@@ -2770,9 +2772,17 @@ class Corridors:
         """
         Through the points, (x, z) or (x, y, z) with y not used. Ending on the point it starts from, the road is a circuit; one_way makes a roundabout of that. A road that ends on another gives way to it as junction says, whichever was added first; of two that cross the later one does; and of several that end at one spot the two that go straightest on run through. Add all roads before you ask for anything: they are laid out together, when something first is. Lengths in metres, angles in degrees, max_grade in metres up per metre along; lowest is a height its asphalt stays above, over water. speed_limit, in km/h, decides which drops get a guardrail, which bends a sign and how wide a bend in a tunnel is. Returns the road's number.
         """
+    def add_trail(self, points: collections.abc.Iterable, *, width: typing.SupportsFloat | typing.SupportsIndex = 0.800000011920929, wander: typing.SupportsFloat | typing.SupportsIndex = 1.0, max_grade: typing.SupportsFloat | typing.SupportsIndex = 0.20000000298023224, clearing: typing.SupportsFloat | typing.SupportsIndex = 0.6000000238418579, trees: collections.abc.Iterable | None = None, lowest: typing.SupportsFloat | typing.SupportsIndex | None = None) -> int:
+        """
+        A forest trail, worn into the soil by those who walk there. It finds its own way from each point to the next: along a slope rather than up it, to and fro where it would be steeper than max_grade, and round the trees, whose places are (x, z) or (x, y, z) and whose roots lie across it where they stand close. wander is how much it winds besides; 0 takes it evenly through the points, whatever is there. width is of what is worn bare, about. Given on a road, a walkway or another trail it begins or ends there, else it is lost in the wood. lowest keeps it above a lake or the sea. Returns the trail's number, counted apart from the roads'.
+        """
     def add_tunnel(self, road: typing.SupportsInt | typing.SupportsIndex, start: typing.Any, end: typing.Any, *, headroom: typing.SupportsFloat | typing.SupportsIndex = 4.599999904632568, verge: typing.SupportsFloat | typing.SupportsIndex = 1.0, concrete: typing.SupportsFloat | typing.SupportsIndex = 0.4000000059604645, wet: typing.SupportsFloat | typing.SupportsIndex = 0.4000000059604645, lamp_spacing: typing.SupportsFloat | typing.SupportsIndex = 15.0, lamp_color: Color = ..., lamp_intensity: typing.SupportsFloat | typing.SupportsIndex = 1.0, seed: typing.SupportsInt | typing.SupportsIndex = 1) -> None:
         """
         Take a road through the hill between two places near it, on a circuit the one the road comes to first as start. Best give the foot of the hill on this side and on that: up to there the road follows the ground, it opens where the hill first covers it, and only shape() opens a terrain there. The road goes through as the Norwegian rules for tunnels want it, straight or in one even bend, wide enough for its speed_limit, from well before the one opening to well behind the other, and no steeper than 5 percent. Points that would have it wind there only say about where it goes. Another road can pass over the hill and meets this one no more. headroom is free out to the road's edges, verge goes from there to the wall, concrete is how much of the rock is sprayed and wet how much water comes through, 0 to 1; lamp_spacing 0 leaves out the lamps. VulkanRenderer lights the tunnel from its lamps, for GLRenderer add Tunnel.create_lights(). ValueError when the roads are laid out, if the hill is too low, the road turns too much for one such bend or another one meets it in the tunnel.
+        """
+    def add_walkway(self, points: collections.abc.Iterable, *, width: typing.SupportsFloat | typing.SupportsIndex = 3.0, gravel: bool = False, crossings: bool = True, max_grade: typing.SupportsFloat | typing.SupportsIndex = 0.0833333358168602, min_radius: typing.SupportsFloat | typing.SupportsIndex = 8.0, side_angle: typing.SupportsFloat | typing.SupportsIndex = 33.70000076293945, clearing: typing.SupportsFloat | typing.SupportsIndex = 1.0, lowest: typing.SupportsFloat | typing.SupportsIndex | None = None) -> int:
+        """
+        A narrow road for those on foot, asphalt or, with gravel, stone dust. It gives way to every road, whichever was added first, and with crossings there is a zebra crossing where it goes over a road with asphalt and a limit of 50 km/h or less. The measures are those of the Norwegian guide for walkways: 2.5 to 4 m wide, no steeper than 1:12, or 1:20 for a wheelchair. Returns its number, which is one among the roads': beside() finds places for its lamps, centreline() its middle.
         """
     def beside(self, road: typing.SupportsInt | typing.SupportsIndex, offset: typing.SupportsFloat | typing.SupportsIndex, spacing: typing.SupportsFloat | typing.SupportsIndex) -> list[Vector3]:
         """
@@ -2781,14 +2791,14 @@ class Corridors:
     @typing.overload
     def blocks(self, x: numpy.ndarray, z: numpy.ndarray, height: typing.SupportsFloat | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.bool]:
         """
-        Whether a plant height metres tall cannot stand here; arrays give an array. It cannot on a road, nor, unless it is low, in a cleared strip, inside a roundabout or on ground that was dug away or filled.
+        Whether a plant height metres tall cannot stand here; arrays give an array. It cannot on a road or a trail, nor, unless it is low, in a cleared strip, inside a roundabout or on ground that was dug away or filled.
         """
     @typing.overload
     def blocks(self, x: typing.SupportsFloat | typing.SupportsIndex, z: typing.SupportsFloat | typing.SupportsIndex, height: typing.SupportsFloat | typing.SupportsIndex) -> bool:
         ...
     def build(self) -> Group:
         """
-        The roads with their rails and signs, the tunnels (each a Tunnel), the poles and the wires.
+        The roads with their rails and signs, the trails, the tunnels (each a Tunnel), the poles and the wires.
         """
     def centreline(self, road: typing.SupportsInt | typing.SupportsIndex) -> list[Vector3]:
         """
@@ -2805,14 +2815,14 @@ class Corridors:
     @typing.overload
     def height_at(self, x: numpy.ndarray, z: numpy.ndarray) -> numpy.typing.NDArray[numpy.float32]:
         """
-        The ground with the roads in it; arrays give an array. Under a road it is a little below the surface.
+        The ground with the roads and trails in it; arrays give an array. Under these it is a little below the surface.
         """
     @typing.overload
     def height_at(self, x: typing.SupportsFloat | typing.SupportsIndex, z: typing.SupportsFloat | typing.SupportsIndex) -> float:
         ...
     def paint(self, albedo: typing.Annotated[numpy.typing.ArrayLike, numpy.uint8], world_size: typing.SupportsFloat | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.uint8]:
         """
-        The albedo map with what the work leaves on the ground: gravel along the roads, soil and rock on fresh slopes. RGBA8 of shape (size, size, 4), as TerrainGenerator.bake_surface_maps gives it.
+        The albedo map with what the work leaves on the ground: gravel along the roads, soil and rock on fresh slopes, trodden earth along the trails. RGBA8 of shape (size, size, 4), as TerrainGenerator.bake_surface_maps gives it.
         """
     def poles(self, line: typing.SupportsInt | typing.SupportsIndex) -> list[Vector3]:
         """
@@ -2820,11 +2830,15 @@ class Corridors:
         """
     def shape(self, terrain: Mesh) -> None:
         """
-        Bring a terrain to the new ground, with its normals and bounds. Where its vertices are too far apart for a road it gets finer cells along it, in a new geometry. Can be called again after more roads.
+        Bring a terrain to the new ground, with its normals and bounds. Where its vertices are too far apart for a road or a trail it gets finer cells along it, in a new geometry. Can be called again after more roads.
         """
     def signs(self) -> list[RoadSign]:
         """
         The signs beside the roads as they are now.
+        """
+    def trail(self, number: typing.SupportsInt | typing.SupportsIndex) -> list[Vector3]:
+        """
+        The middle of a trail, a point for about every half metre, y the height of its surface.
         """
     def tunnels(self) -> list[RoadTunnel]:
         """

@@ -1,13 +1,15 @@
-// Roads and pole lines across wooded hills, and what they do to the ground and the trees.
+// Roads, walkways, forest trails and pole lines across wooded hills, and what they do to the ground and the trees.
 //
-//   roads [--vulkan | --gl] [--view over | junction | roundabout | crossing | poles | gravel | cutting | bank | tunnel | inside]
+//   roads [--vulkan | --gl] [--view over | junction | roundabout | crossing | poles | gravel | cutting | bank | tunnel | inside |
+//                                   walkway | trail | slope]
 //         [--before] [--cam ex ey ez tx ty tz]
 //
 // Pick what to lay in the panel, click its points on the ground and press Enter: the road finds its own
 // height, the ground is graded to it, the trees in the way go and the marks are laid out where it meets
-// another road. A tunnel takes two clicks, about where a road is to go into a hill and where it is to come out.
-// Backspace takes the last point back. `--before` shows the land without any of it, and the heights of `--cam` are
-// above the ground, or above the road in a tunnel.
+// another road. A walkway gives way to every road and gets a zebra crossing over a slow one, and a trail finds its
+// own way from click to click, round the trees. A tunnel takes two clicks, about where a road is to go into a
+// hill and where it is to come out. Backspace takes the last point back. `--before` shows the land without any
+// of it, and the heights of `--cam` are above the ground, or above the road in a tunnel.
 
 #include "renderer_factory.hpp"
 
@@ -192,6 +194,8 @@ namespace {
             q.setFromAxisAngle({0, 1, 0}, u01() * math::TWO_PI);
             Matrix4 m;
             m.compose(Vector3(x, gen.heightAt(x, z, params) - 0.12f, z), q, Vector3(size, size, size));
+            vegetation::followSlope(m, 0.5f * (gen.heightAt(x + 1.f, z, params) - gen.heightAt(x - 1.f, z, params)),
+                                    0.5f * (gen.heightAt(x, z + 1.f, params) - gen.heightAt(x, z - 1.f, params)));
             kinds[kind].places.push_back(m);
         }
     }
@@ -212,13 +216,12 @@ namespace {
             }
         }
 
-        [[nodiscard]] std::shared_ptr<Group> grow(const Corridors& land, int roads) const {
+        [[nodiscard]] std::shared_ptr<Group> grow(const Corridors& land, const std::vector<std::vector<Vector3>>& lines) const {
             constexpr float cell = 0.62f;
             constexpr int reach = 24;
             const auto n = static_cast<int>(worldSize / cell);
             std::vector<float> here(static_cast<std::size_t>(n) * n, 0.f);// 1 on a road, 0 where the plants end
-            for (int r = 0; r < roads; ++r) {
-                const auto middle = land.centreline(r);
+            for (const auto& middle : lines) {
                 for (std::size_t i = 0; i < middle.size(); i += 3) {
                     const int x = static_cast<int>((middle[i].x / worldSize + 0.5f) * static_cast<float>(n)), z = static_cast<int>((middle[i].z / worldSize + 0.5f) * static_cast<float>(n));
                     for (int j = std::max(z - reach, 0); j < std::min(z + reach, n); ++j) {
@@ -262,6 +265,16 @@ namespace {
         RoadOptions options;
     };
 
+    struct WalkwayPlan {
+        std::vector<Vector3> points;
+        WalkwayOptions options;
+    };
+
+    struct TrailPlan {
+        std::vector<Vector3> points;
+        TrailOptions options;
+    };
+
     struct TunnelPlan {
         int road;
         Vector3 from, to;
@@ -270,6 +283,8 @@ namespace {
     enum class Tool { None,
                       Road,
                       Gravel,
+                      Walkway,
+                      Trail,
                       Poles,
                       Tunnel };
 
@@ -362,9 +377,15 @@ int main(int argc, char** argv) {
 
     auto trees = growTrees();
     plantTrees(trees, gen, params);
+    std::vector<Vector3> standing;
+    for (const auto& kind : trees) {
+        for (const auto& m : kind.places) standing.push_back(Vector3().setFromMatrixPosition(m));
+    }
 
     // ── the plan ────────────────────────────────────────────────────────────
     std::vector<RoadPlan> roads;
+    std::vector<WalkwayPlan> walkways;
+    std::vector<TrailPlan> trails;
     std::vector<TunnelPlan> tunnels;
     std::vector<std::vector<Vector3>> poleLines;
     const auto start = [&] {
@@ -375,13 +396,16 @@ int main(int argc, char** argv) {
         }
         ring.push_back(ring.front());
         roads = {{ring, {.width = 7.f, .oneWay = true, .minRadius = 10.f}},
-                 {{{75, 0, 17}, {20, 0, 5}, {-90, 0, -30}, {-200, 0, 10}, {-358, 0, -20}}, {}},
+                 {{{75, 0, 17}, {20, 0, 5}, {-90, 0, -30}, {-200, 0, 10}, {-358, 0, -20}}, {.speedLimit = 50}},
                  {{{105, 0, 22}, {170, 0, 45}, {260, 0, 5}, {358, 0, 30}}, {}},
                  {{{88, 0, 35}, {80, 0, 110}, {130, 0, 220}, {95, 0, 358}}, {}},
                  {{{-90, 0, -30}, {-75, 0, -110}, {-140, 0, -220}, {-100, 0, -358}}, {.width = 6.f}},
                  {{{-200, 0, 10}, {-205, 0, 70}, {-140, 0, 150}, {-190, 0, 250}}, {.width = 3.5f, .gravel = true, .maxGrade = 0.13f, .minRadius = 12.f}},
                  {{{-143, 0, -11}, {-80, 0, 80}, {10, 0, 180}, {123, 0, 272}}, {.speedLimit = 50}}};
         tunnels = {{6, {-110, 0, 36}, {40, 0, 206}}};
+        walkways = {{{{50, 0, -90}, {52, 0, -35}, {48, 0, 11}, {52, 0, 50}, {30, 0, 95}}, {}}};
+        trails = {{{{30, 0, 95}, {-40, 0, 60}, {-110, 0, 36}}, {}},
+                  {{{50, 0, -90}, {45, 0, -140}, {76, 0, -150}, {100, 0, -110}, {52, 0, -35}}, {}}};
         poleLines = {{{-355, 0, 120}, {-60, 0, 108}, {60, 0, 100}, {355, 0, 150}}};
     };
     start();
@@ -396,7 +420,12 @@ int main(int argc, char** argv) {
         land = std::make_unique<Corridors>(*wild);
         for (const auto& r : roads) land->addRoad(r.points, r.options);
         for (const auto& t : tunnels) land->addTunnel(t.road, t.from, t.to);
-        if (roads.size() > 5) land->addCrossing(1, {48.f, 0, 11.f});
+        for (const auto& w : walkways) land->addWalkway(w.points, w.options);
+        for (auto t : trails) {
+            t.options.trees = standing;
+            t.options.clearing = 1.3f;// a spruce has branches down to the ground
+            land->addTrail(t.points, t.options);
+        }
         for (const auto& points : poleLines) land->addPoleLine(points);
         if (roads.size() > 5) land->addPoleLine(land->beside(4, 8.f, 42.f), {.wires = 1});
 
@@ -422,7 +451,14 @@ int main(int argc, char** argv) {
         scene.add(forest);
 
         if (plants) scene.remove(*plants);
-        plants = verge.grow(*land, static_cast<int>(roads.size()));
+        std::vector<std::vector<Vector3>> lines;
+        for (std::size_t r = 0; r < roads.size() + walkways.size(); ++r) lines.push_back(land->centreline(static_cast<int>(r)));
+        for (std::size_t t = 0; t < trails.size(); ++t) {
+            const auto line = land->trail(static_cast<int>(t));
+            auto& some = lines.emplace_back();
+            for (std::size_t i = 0; i < line.size(); i += 2) some.push_back(line[i]);
+        }
+        plants = verge.grow(*land, lines);
         scene.add(plants);
 
         if (built) scene.remove(*built);
@@ -434,7 +470,7 @@ int main(int argc, char** argv) {
             for (const auto& l : lights) built->add(l);
         }
         took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        std::cout << roads.size() << " roads laid in " << took << " ms, " << felled << " trees felled" << std::endl;
+        std::cout << roads.size() << " roads, " << walkways.size() << " walkways and " << trails.size() << " trails laid in " << took << " ms, " << felled << " trees felled" << std::endl;
     };
     lay();
 
@@ -450,8 +486,15 @@ int main(int argc, char** argv) {
             {"cutting", {-205, 2, 9.5f, -255, 1, 6}},
             {"bank", {-62, 9, 44, 4, 7, -4}},
             {"tunnel", {-103, 2, 51, -78, 3, 82}},
-            {"inside", {-64, 1.4f, 102, -23, 1.8f, 146}}};
-    const auto& v = cam ? *cam : views.contains(view) ? views.at(view) : views.at("over");
+            {"inside", {-64, 1.4f, 102, -23, 1.8f, 146}},
+            {"walkway", {30, 3, 2, 52, 0, 14}}};
+    auto v = cam ? *cam : views.contains(view) ? views.at(view) : views.at("over");
+    if (const auto number = view == "trail" ? 0u : 1u; !cam && (view == "trail" || view == "slope") && number < trails.size()) {// as one who walks there sees it
+        const auto line = land->trail(static_cast<int>(number));
+        const std::size_t at = line.size() * (number == 0 ? 8 : 7) / 20;
+        const auto &p = line[at], &q = line[std::min(at + 14, line.size() - 1)];
+        v = {p.x, 1.7f, p.z, q.x, 0.3f, q.z};
+    }
     const auto level = [&](float x, float z) {// of the ground, or of the road under it
         float y = land->heightAt(x, z);
         for (const auto& t : tunnels) {
@@ -467,6 +510,8 @@ int main(int argc, char** argv) {
     controls.update();
     const auto clear = [&] {
         roads.clear();
+        walkways.clear();
+        trails.clear();
         tunnels.clear();
         poleLines.clear();
         lay();
@@ -484,6 +529,7 @@ int main(int argc, char** argv) {
     int meets = 0;
     RoadOptions options;
     auto limit = static_cast<float>(options.speedLimit);
+    float trailWidth = TrailOptions{}.width, wander = TrailOptions{}.wander;
     std::vector<Vector3> points;
     std::string refused;
     auto marks = Group::create();
@@ -514,10 +560,12 @@ int main(int argc, char** argv) {
     };
     const auto finish = [&] {
         if (points.size() > 1) {
-            const auto was = std::tuple(roads, tunnels, poleLines);
+            const auto was = std::tuple(roads, walkways, trails, tunnels, poleLines);
             options.junction = static_cast<Junction>(meets);
             auto o = options;
             switch (static_cast<Tool>(tool)) {
+                case Tool::Walkway: walkways.push_back({points, {}}); break;
+                case Tool::Trail: trails.push_back({points, {.width = trailWidth, .wander = wander}}); break;
                 case Tool::Poles: poleLines.push_back(points); break;
                 case Tool::Tunnel:
                     if (!roads.empty()) tunnels.push_back({nearestRoad(points.front()), points.front(), points.back()});
@@ -533,7 +581,7 @@ int main(int argc, char** argv) {
                 lay();
             } catch (const std::invalid_argument& e) {// too sharp a turn, across itself, or not enough hill for a tunnel
                 refused = e.what();
-                std::tie(roads, tunnels, poleLines) = was;
+                std::tie(roads, walkways, trails, tunnels, poleLines) = was;
                 lay();
             }
         }
@@ -577,7 +625,7 @@ int main(int argc, char** argv) {
     if (!shot) {
         auto& panel = ui.add<ui::Panel>("Roads");
         panel.setStyle("width: 320px");
-        panel.select("Lay", tool, {"Nothing", "Road", "Gravel road", "Pole line", "Tunnel"}).onChange([&](int) {
+        panel.select("Lay", tool, {"Nothing", "Road", "Gravel road", "Walkway", "Forest trail", "Pole line", "Tunnel"}).onChange([&](int) {
             points.clear();
             showPoints();
         });
@@ -593,6 +641,8 @@ int main(int argc, char** argv) {
         panel.slider("Side slopes (deg)", options.cutAngle, 20.f, 45.f).onChange([&](float) { options.fillAngle = options.cutAngle; });
         panel.slider("Wear", options.wear, 0.f, 1.f);
         panel.slider("Speed limit (km/h)", limit, 30.f, 90.f, 10.f).onChange([&](float) { options.speedLimit = static_cast<int>(std::lround(limit)); });
+        panel.slider("Trail width", trailWidth, 0.5f, 1.5f);
+        panel.slider("How much a trail winds", wander, 0.f, 2.f);
         panel.checkbox("Guardrails", options.guardrails);
         panel.checkbox("Signs", options.signs);
         panel.button("Take the last road away", [&] {

@@ -360,6 +360,7 @@ std::vector<Corridors::Impl::Rail> Corridors::Impl::findRails() const {
                 if (d < 2.6f) shut[i] = 1;
             }
             const float off = offset(p), x = p.x + p.nx * off, z = p.z + p.nz * off;
+            if (trailDistance(x, z) < 0.4f) shut[i] = 1;
             if (const auto* around = refs(x, z)) {
                 for (const auto& ref : *around) {
                     // A side road is laid on to the middle of this one, and at a sharp angle comes near its other side.

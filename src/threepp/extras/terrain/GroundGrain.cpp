@@ -38,6 +38,7 @@ namespace {
         switch (grain) {
             case Grain::Turf: return {0.5f, 0.17f, 1.6f};
             case Grain::Stones: return {1.f, 0.16f, 5.f};
+            case Grain::StoneDust: return {1.25f, 0.09f, 1.6f};
             case Grain::Rock: return {1.f / kRockSide, 0.13f, kSize / kRockSide};
             case Grain::SprayedConcrete: return {1.f / kSpraySide, 0.10f, kSize / kSpraySide};
             case Grain::Concrete: return {1.f / kCastSide, 0.055f, kSize / kCastSide};
@@ -210,6 +211,7 @@ namespace {
         switch (grain) {
             case Grain::Turf: return turf();
             case Grain::Stones: return stones(36, 92, 0.4f, 0.8f);
+            case Grain::StoneDust: return stones(130, 300, 0.22f, 0.9f);
             case Grain::Rock: return rock();
             case Grain::SprayedConcrete: return sprayedConcrete();
             case Grain::Concrete: return castConcrete();

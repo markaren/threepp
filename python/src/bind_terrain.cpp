@@ -218,13 +218,15 @@ namespace threepp_py {
         };
 
         py::class_<PyCorridors>(m, "Corridors",
-                              "Roads and pole lines across a terrain, and what they do to the land they cross. A road is given as a "
+                              "Roads, walkways, forest trails and pole lines across a terrain, and what they do to the land they cross. A road is given as a "
                               "few points on the map and finds its own level; the ground is graded to it with slopes and no walls, "
                               "the marks and signs are laid out where roads meet, guardrails stand along the drops, tunnels go "
                               "through hills, and the trees in the way go.\n\n"
                               "    land = tp.Corridors(terrain)\n"
                               "    road = land.add_road([(-150, 20), (-20, -30), (150, 40)])\n"
                               "    land.add_pole_line(land.beside(road, 7, 40))\n"
+                              "    land.add_walkway([(-20, -30), (10, 40), (60, 60)])\n"
+                              "    land.add_trail([(60, 60), (140, 120)], trees=places)\n"
                               "    land.shape(terrain)\n"
                               "    land.clear(forest)\n"
                               "    scene.add(land.build())")
@@ -271,6 +273,39 @@ namespace threepp_py {
                      "together, when something first is. Lengths in metres, angles in degrees, max_grade in metres up per "
                      "metre along; lowest is a height its asphalt stays above, over water. speed_limit, in km/h, decides which drops "
                      "get a guardrail, which bends a sign and how wide a bend in a tunnel is. Returns the road's number.")
+                .def("add_walkway", [](PyCorridors& c, const py::iterable& points, float width, bool gravel, bool crossings, float maxGrade,
+                                       float minRadius, float sideAngle, float clearing, const std::optional<float>& lowest) {
+                         WalkwayOptions o{width, gravel, crossings, maxGrade, minRadius, sideAngle, clearing};
+                         if (lowest) o.lowest = *lowest;
+                         const auto places = to_places(points);
+                         return c.run([&] { return c.addWalkway(places, o); });
+                     },
+                     py::arg("points"), py::kw_only(), py::arg("width") = 3.f, py::arg("gravel") = false, py::arg("crossings") = true,
+                     py::arg("max_grade") = 1.f / 12.f, py::arg("min_radius") = 8.f, py::arg("side_angle") = 33.7f, py::arg("clearing") = 1.f,
+                     py::arg("lowest") = py::none(),
+                     "A narrow road for those on foot, asphalt or, with gravel, stone dust. It gives way to every road, whichever was added "
+                     "first, and with crossings there is a zebra crossing where it goes over a road with asphalt and a limit of 50 km/h or "
+                     "less. The measures are those of the Norwegian guide for walkways: 2.5 to 4 m wide, no steeper than 1:12, or 1:20 "
+                     "for a wheelchair. Returns its number, which is one among the roads': beside() finds places for its lamps, "
+                     "centreline() its middle.")
+                .def("add_trail", [](PyCorridors& c, const py::iterable& points, float width, float wander, float maxGrade, float clearing,
+                                     const std::optional<py::iterable>& trees, const std::optional<float>& lowest) {
+                         TrailOptions o{width, wander, maxGrade, clearing};
+                         if (trees) o.trees = to_places(*trees);
+                         if (lowest) o.lowest = *lowest;
+                         const auto places = to_places(points);
+                         return c.run([&] { return c.addTrail(places, o); });
+                     },
+                     py::arg("points"), py::kw_only(), py::arg("width") = 0.8f, py::arg("wander") = 1.f, py::arg("max_grade") = 0.2f,
+                     py::arg("clearing") = 0.6f, py::arg("trees") = py::none(), py::arg("lowest") = py::none(),
+                     "A forest trail, worn into the soil by those who walk there. It finds its own way from each point to the next: along a "
+                     "slope rather than up it, to and fro where it would be steeper than max_grade, and round the trees, whose "
+                     "places are (x, z) or (x, y, z) and whose roots lie across it where they stand close. wander is how much it winds "
+                     "besides; 0 takes it evenly through the points, whatever is there. width is of what is worn bare, about. Given on a "
+                     "road, a walkway or another trail it begins or ends there, else it is lost in the wood. lowest keeps it above a "
+                     "lake or the sea. Returns the trail's number, counted apart from the roads'.")
+                .def("trail", [](const PyCorridors& c, int number) { return c.run([&] { return c.trail(number); }); }, py::arg("number"),
+                     "The middle of a trail, a point for about every half metre, y the height of its surface.")
                 .def("add_crossing", [](PyCorridors& c, int road, const py::iterable& place) {
                          c.addCrossing(road, to_places(py::make_tuple(place)).front());
                      }, py::arg("road"), py::arg("place"), "A zebra crossing over a road, where it passes nearest to place.")
@@ -327,19 +362,19 @@ namespace threepp_py {
                 .def("height_at", [each](const PyCorridors& c, const py::array& x, const py::array& z) {
                          return each(c, x, z, 0.f, [&](float a, float b) { return c.heightAt(a, b); });
                      }, py::arg("x"), py::arg("z"),
-                     "The ground with the roads in it; arrays give an array. Under a road it is a little below the surface.")
+                     "The ground with the roads and trails in it; arrays give an array. Under these it is a little below the surface.")
                 .def("height_at", [](const PyCorridors& c, float x, float z) { return c.run([&] { return c.heightAt(x, z); }); },
                      py::arg("x"), py::arg("z"))
                 .def("blocks", [each](const PyCorridors& c, const py::array& x, const py::array& z, float height) {
                          return each(c, x, z, false, [&](float a, float b) { return c.blocks(a, b, height); });
                      }, py::arg("x"), py::arg("z"), py::arg("height"),
-                     "Whether a plant height metres tall cannot stand here; arrays give an array. It cannot on a road, nor, unless "
+                     "Whether a plant height metres tall cannot stand here; arrays give an array. It cannot on a road or a trail, nor, unless "
                      "it is low, in a cleared strip, inside a roundabout or on ground that was dug away or filled.")
                 .def("blocks", [](const PyCorridors& c, float x, float z, float height) { return c.run([&] { return c.blocks(x, z, height); }); },
                      py::arg("x"), py::arg("z"), py::arg("height"))
                 .def("shape", [](const PyCorridors& c, Mesh& terrain) { c.run([&] { c.shape(terrain); }); }, py::arg("terrain"),
                      "Bring a terrain to the new ground, with its normals and bounds. Where its vertices are too far apart for a "
-                     "road it gets finer cells along it, in a new geometry. Can be called again after more roads.")
+                     "road or a trail it gets finer cells along it, in a new geometry. Can be called again after more roads.")
                 .def("paint", [](const PyCorridors& c, const py::array_t<uint8_t, py::array::c_style | py::array::forcecast>& albedo, float worldSize) {
                          if (albedo.ndim() != 3 || albedo.shape(0) != albedo.shape(1) || albedo.shape(2) != 4) {
                              throw py::value_error("the albedo map is not an array of shape (size, size, 4)");
@@ -352,7 +387,7 @@ namespace threepp_py {
                          return out;
                      }, py::arg("albedo"), py::arg("world_size"),
                      "The albedo map with what the work leaves on the ground: gravel along the roads, soil and rock on fresh "
-                     "slopes. RGBA8 of shape (size, size, 4), as TerrainGenerator.bake_surface_maps gives it.")
+                     "slopes, trodden earth along the trails. RGBA8 of shape (size, size, 4), as TerrainGenerator.bake_surface_maps gives it.")
                 .def("clear", [](const PyCorridors& c, const py::handle& plants) {
                          const auto object = as_object3d(plants);
                          return c.run([&] { return c.clear(*object); });
@@ -360,7 +395,7 @@ namespace threepp_py {
                      "Take the plants that blocks() says no to out of every InstancedMesh in and under plants, and put the others on "
                      "the new ground. Trunk and crown at one place go together. For plants on the land as it was: call it once. "
                      "Returns how many went.")
-                .def("build", [](const PyCorridors& c) { return c.run([&] { return c.build(); }); }, "The roads with their rails and signs, the tunnels (each a Tunnel), the poles and the wires.");
+                .def("build", [](const PyCorridors& c) { return c.run([&] { return c.build(); }); }, "The roads with their rails and signs, the trails, the tunnels (each a Tunnel), the poles and the wires.");
     }
 
     void init_terrain(py::module_& m) {

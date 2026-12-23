@@ -1,6 +1,6 @@
-// Roads and pole lines across a terrain, and what they do to the land they cross.
+// Roads, walkways, forest trails and pole lines across a terrain, and what they do to the land they cross.
 //
-// Both are given as a few points on the map; the heights come from the land. A road finds its own
+// All are given as a few points on the map; the heights come from the land. A road finds its own
 // level: it follows the ground as closely as a steepest grade and a sharpest crest let it, so it
 // digs through the rises and stands on a bank over the hollows. The ground is then graded to it.
 // The sides of a cutting or a bank slope by an angle of the caller's, and end where they meet the
@@ -40,6 +40,16 @@
 // in one even bend, so wide that one can stop within what one sees, from well before the one opening to well behind the
 // other; no steeper than 5 percent, and leaning one way all through. Points that would have it wind there only say about
 // where it goes.
+//
+// A walkway is a narrow road for those on foot. It gives way to every road, whichever was added first, and where it goes
+// across a slow one with asphalt there is a zebra crossing. Along a road: land.addWalkway(land.beside(road, 8.f, 12.f)).
+//
+// A trail was made by those who walked it. Nobody dug for it: it goes from point to point as the ground lets it, along a
+// slope rather than up it, round the trees, and is worn a little into the soil, a step's width of it nearly level on a
+// hillside. Where a tree stands close its roots lie across.
+//
+//   land.addWalkway({{-20, 0, -30}, {10, 0, 40}, {60, 0, 60}});
+//   land.addTrail({{60, 0, 60}, {140, 0, 120}}, {.trees = places});
 //
 // Plant after shape() and there is nothing to clear: ask blocks() about each place and heightAt()
 // for the ground there. Everything is in metres, Y up.
@@ -130,6 +140,33 @@ namespace threepp::terrain {
         float lowest = -std::numeric_limits<float>::infinity();
     };
 
+    // The measures are those of the Norwegian guide for walkways and trails, V-0939 (2008).
+    struct WalkwayOptions {
+        float width = 3.f;    // 2.5 to 4 m
+        bool gravel = false;  // stone dust, else asphalt
+        bool crossings = true;// a zebra crossing where it goes over a road with asphalt and a limit of 50 km/h or less
+
+        float maxGrade = 1.f / 12.f;// 1:20 for a wheelchair
+        float minRadius = 8.f;
+        float sideAngle = 33.7f;// degrees, 1:1.5: the sides of a cutting or a bank
+        float clearing = 1.f;   // no trees so far out to each side
+
+        float lowest = -std::numeric_limits<float>::infinity();// as a road's
+    };
+
+    struct TrailOptions {
+        float width = 0.8f;   // of what is worn bare, about: 0.5 to 1.5 m
+        float wander = 1.f;   // how much it winds on its way between the points; 0: evenly through them, whatever is there
+        float maxGrade = 0.2f;// it goes round about, or to and fro up a slope, rather than steeper
+        float clearing = 0.6f;// no trees so far out to each side
+
+        // Where trees stand: it goes round them, so that none of these has to go. Only x and z count.
+        std::vector<Vector3> trees;
+
+        // It keeps to ground above this height: off a lake or the sea.
+        float lowest = -std::numeric_limits<float>::infinity();
+    };
+
     // A tunnel as it was dug.
     struct RoadTunnel {
         int road = 0;
@@ -170,6 +207,18 @@ namespace threepp::terrain {
         // its width, for a road that crosses itself: that is two roads, and for one that is there already.
         int addRoad(const std::vector<Vector3>& points, const RoadOptions& options = {});
 
+        // The same for a walkway. It is one of the roads, with a number among theirs: beside() finds places for its
+        // lamps, centreline() its middle.
+        int addWalkway(const std::vector<Vector3>& points, const WalkwayOptions& options = {});
+
+        // Through the points or near them: it finds its own way from each to the next. Given on a road, a walkway or another
+        // trail it begins or ends there; else it is lost in the wood. Returns the trail's number, counted apart from the
+        // roads'. Throws std::invalid_argument for fewer than two points.
+        int addTrail(const std::vector<Vector3>& points, const TrailOptions& options = {});
+
+        // The middle of a trail, a point for about every half metre, y the height of its surface.
+        [[nodiscard]] std::vector<Vector3> trail(int number) const;
+
         // A zebra crossing over a road, where it passes nearest to `place`.
         void addCrossing(int road, const Vector3& place);
 
@@ -204,24 +253,25 @@ namespace threepp::terrain {
 
         [[nodiscard]] std::vector<RoadTunnel> tunnels() const;
 
-        // The ground with the roads in it. Under a road it is a little below the surface, over a tunnel it is the hill's.
-        // Any thread may ask, while nothing is being added.
+        // The ground with the roads and trails in it. Under these it is a little below the surface, over a tunnel it is the
+        // hill's. Any thread may ask, while nothing is being added.
         [[nodiscard]] float heightAt(float x, float z) const;
 
-        // Whether a plant `height` metres tall cannot stand here: on a road, or, for more than bushes, in a
+        // Whether a plant `height` metres tall cannot stand here: on a road or a trail, or, for more than bushes, in a
         // cleared strip, inside a roundabout, or on ground that was dug away or filled.
         [[nodiscard]] bool blocks(float x, float z, float height) const;
 
         // Moves the vertices of a terrain up or down to heightAt() and makes its normals and bounds anew. A grid
         // with cells wider than 1.25 m is given a new geometry with finer cells along the roads, its old
-        // vertices first in it; the gravel beside a road is laid on just these triangles, without a step. The
-        // land as it was is kept here, so a terrain can be shaped again after more roads. Only this opens it for a
-        // tunnel: vertices that you bring to heightAt() yourself stand like a curtain before the opening.
+        // vertices first in it, and still finer ones along the trails; the gravel beside a road is laid on just these
+        // triangles, without a step. The land as it was is kept here, so a terrain can be shaped again after more
+        // roads. Only this opens it for a tunnel: vertices that you bring to heightAt() yourself stand like a curtain
+        // before the opening, and show through a trail if they are more than 0.45 m apart.
         void shape(Mesh& terrain) const;
 
         // Paints what the work leaves on the ground into an albedo map, `size` x `size` sRGB RGBA8 laid out as
         // TerrainGenerator::bakeSurfaceMaps' for a terrain `worldSize` wide about the origin: gravel along the
-        // roads, soil and rock on fresh slopes.
+        // roads, soil and rock on fresh slopes, trodden earth along the trails.
         void paint(std::vector<unsigned char>& albedo, int size, float worldSize) const;
 
         // Takes the places that blocks() says no to out of the list and puts the others on the new ground.
@@ -233,7 +283,7 @@ namespace threepp::terrain {
         // Meshes with an instance at one place (trunk and crown, or levels of detail) lose it together.
         std::size_t clear(Object3D& plants) const;
 
-        // The roads with their rails and signs, the tunnels (each a Tunnel), the poles and the wires.
+        // The roads with their rails and signs, the trails, the tunnels (each a Tunnel), the poles and the wires.
         [[nodiscard]] std::shared_ptr<Group> build() const;
 
     protected:
@@ -246,6 +296,8 @@ namespace threepp::terrain {
 
         // With the roads laid out.
         [[nodiscard]] const Impl& laid() const;
+
+        int add(const std::vector<Vector3>& points, const RoadOptions& options, bool isWalkway, bool hasCrossings);
     };
 
 }// namespace threepp::terrain
