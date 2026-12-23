@@ -199,13 +199,13 @@ namespace threepp::vulkan {
             img = createStorageSampledImage(outWidth, outHeight,
                                             VK_FORMAT_R16G16B16A16_SFLOAT,
                                             "vmaCreateImage(taa.history)");
-        // Motion blur: per-64px-tile dominant velocity + (when RCAS is also
+        // Motion blur: per-tile dominant velocity + (when RCAS is also
         // active) the pre-sharpen blurred frame. Both at the OUTPUT extent —
         // the blur runs on the resolved full-res image.
-        tilesX_ = (outWidth  + 63u) / 64u;// kTilePx in motion_blur_velocity.glsl
-        tilesY_ = (outHeight + 63u) / 64u;
+        // Room for the smallest tiles; larger ones (recordMotionBlur) use a part.
         for (auto& img : tileMax_)
-            img = createStorageSampledImage(tilesX_, tilesY_,
+            img = createStorageSampledImage((outWidth + kLeastTilePx - 1u) / kLeastTilePx,
+                                            (outHeight + kLeastTilePx - 1u) / kLeastTilePx,
                                             VK_FORMAT_R16G16_SFLOAT,
                                             "vmaCreateImage(taa.mblurTileMax)");
         for (uint32_t f = 0; f < mblurOut_.size(); ++f)
@@ -751,7 +751,8 @@ namespace threepp::vulkan {
                                    const float* depthLin,
                                    float mblurShutter,
                                    float jitterTexX,
-                                   float jitterTexY) {
+                                   float jitterTexY,
+                                   uint32_t pictureHeight) {
         // Physical (full texture) sizes default to the region sizes → scale 1.
         if (physInW == 0)  physInW  = inWidth;
         if (physInH == 0)  physInH  = inHeight;
@@ -822,7 +823,7 @@ namespace threepp::vulkan {
             // runs after us. No barrier before it: its first dispatch does not
             // read the resolve's output, so the GPU may overlap the two.
             recordMotionBlur(cb, frame, sharpenHere ? mblurOutSets_[frame] : mblurSwapSets_[descIdx],
-                             outWidth, outHeight, {mblurShutter, skyReproj, depthLin});
+                             outWidth, outHeight, {mblurShutter, skyReproj, depthLin, pictureHeight});
         }
 
         if (sharpenHere) {
@@ -851,19 +852,28 @@ namespace threepp::vulkan {
 
     void TaaResolve::recordMotionBlur(VkCommandBuffer cb, uint32_t frame, VkDescriptorSet pictureSet,
                                       uint32_t width, uint32_t height, const MotionBlur& blur) {
-        // TileMax: dominant velocity per 64px tile, from the G-buffer motion.
+        // A tile is as wide as a streak reaches to either side at most. That is
+        // a share of the picture's height, or a frame rendered at twice the size
+        // would blur half as far.
+        const uint32_t picture = blur.pictureHeight > 0u ? blur.pictureHeight : height;
+        const uint32_t tilePx  = kLeastTilePx * std::max(1u, (picture + 540u) / 1080u);
+        const uint32_t tilesX  = (width  + tilePx - 1u) / tilePx;
+        const uint32_t tilesY  = (height + tilePx - 1u) / tilePx;
+
+        // TileMax: dominant velocity per tile, from the G-buffer motion.
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, tilemaxPipe_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 tilemaxPipeLayout_, 0, 1,
                                 &tilemaxSets_[frame], 0, nullptr);
         float tpc[24] = {};
-        const uint32_t tdims[4] = {width, height, tilesX_, tilesY_};
+        const uint32_t tdims[4] = {width, height, tilesX, tilesY};
         std::memcpy(&tpc[0], tdims, 16);
         tpc[4] = blur.shutter;
+        std::memcpy(&tpc[5], &tilePx, 4);
         std::memcpy(&tpc[8], blur.skyReproj, 64);// mat4 @32
         vkCmdPushConstants(cb, tilemaxPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
                            0, sizeof(tpc), tpc);
-        vkCmdDispatch(cb, tilesX_, tilesY_, 1);// one workgroup per tile
+        vkCmdDispatch(cb, tilesX, tilesY, 1);// one workgroup per tile
 
         // The picture (when a dispatch of this pass wrote it) + tilemax's
         // velocity write → the reconstruction's reads.
@@ -877,6 +887,7 @@ namespace threepp::vulkan {
         float mpc[28] = {};
         std::memcpy(&mpc[0], tdims, 16);
         mpc[4] = blur.shutter;
+        std::memcpy(&mpc[5], &tilePx, 4);
         std::memcpy(&mpc[8], blur.skyReproj, 64);// mat4 @32
         if (blur.depthLin) std::memcpy(&mpc[24], blur.depthLin, 16);// vec4 @96
         vkCmdPushConstants(cb, mblurPipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT,

@@ -1909,7 +1909,8 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     view().taa_->recordPostFinalize(c, f, imageIndex,
                                                     region().swapExt.width, region().swapExt.height,
                                                     sharpen, sharpenStrength_, denoised,
-                                                    {mblur, view().taaSkyReproj_.data(), view().taaDepthLin_.data()});
+                                                    {mblur, view().taaSkyReproj_.data(), view().taaDepthLin_.data(),
+                                                     view().lensRigFace ? ctx->swapchainExtent().height : 0u});
                 });
                 if (mblur > 0.f) {
                     fin.use(motion, rg::sampled(kShaderRO));
@@ -2226,7 +2227,8 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                                                static_cast<uint32_t>(region().dstX), static_cast<uint32_t>(region().dstY),
                                                ptExt.width, ptExt.height, ext.width, ext.height,
                                                view().taaDepthLin_.data(), mblur,
-                                               view().taaJitterTexels_[0], view().taaJitterTexels_[1]);
+                                               view().taaJitterTexels_[0], view().taaJitterTexels_[1],
+                                               view().lensRigFace ? ctx->swapchainExtent().height : 0u);
                     gpuTimings_->end(c, TP_TAA, f);
                 });
                 taa.use(motion, rg::sampled(kShaderRO))

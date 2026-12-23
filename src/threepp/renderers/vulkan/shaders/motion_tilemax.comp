@@ -2,7 +2,7 @@
 #extension GL_GOOGLE_include_directive : enable
 
 // Motion blur — TILE MAX (McGuire et al. 2012, "A Reconstruction Filter for
-// Plausible Motion Blur"). One workgroup per kTilePx×kTilePx tile of the
+// Plausible Motion Blur"). One workgroup per tilePx×tilePx tile of the
 // OUTPUT (post-TAA) frame: finds the dominant (longest) blur velocity in the
 // tile so the reconstruction pass can gather along it. Velocities are the
 // G-buffer motion vectors (curr − prev, converted to output pixels), scaled
@@ -26,13 +26,13 @@ layout(push_constant) uniform Pc {
     uint  tilesX;
     uint  tilesY;
     float shutter;   // exposure as a fraction of the frame interval (0.5 = 180° shutter)
-    uint  pad0;
+    uint  tilePx;    // tile size = max blur radius (px), a multiple of 64
     uint  pad1;
     uint  pad2;
     mat4  skyReproj; // prevVPunjit · currVPunjit⁻¹ at the far plane (see taa_resolve)
 } pc;
 
-#include "motion_blur_velocity.glsl"// kTilePx + blurVelocityPx, shared with motion_blur.comp
+#include "motion_blur_velocity.glsl"// blurVelocityPx, shared with motion_blur.comp
 
 shared vec2  sVel[64];
 shared float sLen[64];
@@ -41,15 +41,15 @@ void main() {
     const ivec2 tile = ivec2(gl_WorkGroupID.xy);
     const uint  t    = gl_LocalInvocationIndex;
 
-    // 64 threads × an 8×8 sub-block each cover the 64×64 tile.
-    const ivec2 sub  = ivec2(gl_LocalInvocationID.xy) * 8;
-    const ivec2 base = tile * int(kTilePx) + sub;
+    // 64 threads × a square block each cover the tile.
+    const int   block = int(pc.tilePx) / 8;
+    const ivec2 base = tile * int(pc.tilePx) + ivec2(gl_LocalInvocationID.xy) * block;
     const vec2  sz   = vec2(float(pc.width), float(pc.height));
 
     vec2  vMax = vec2(0.0);
     float lMax = 0.0;
-    for (int y = 0; y < 8; ++y) {
-        for (int x = 0; x < 8; ++x) {
+    for (int y = 0; y < block; ++y) {
+        for (int x = 0; x < block; ++x) {
             const ivec2 px = base + ivec2(x, y);
             if (px.x >= int(pc.width) || px.y >= int(pc.height)) continue;
             const vec2  uv = (vec2(px) + 0.5) / sz;

@@ -22,9 +22,14 @@
 // fast one, and its edge would be dotted. Where the pixel's own surface moves
 // another way, some of them follow that.
 //
-// The 3×3 tile neighbor-max is folded in here (9 cached texel fetches per
-// pixel — every pixel of a tile reads the same 9, so this replaces the
-// separate NeighborMax pass and its image at no measurable cost).
+// The tile neighbor-max is folded in here (16 cached texel fetches per pixel,
+// which replaces the separate NeighborMax pass and its image at no measurable
+// cost). A streak reaches one tile at most, so what crosses a pixel comes from
+// its own tile or one beside it. Of just those 3×3, the way the samples lie
+// along turns from one tile to the next, and a road that rushes by shows the
+// tiles as blocks. So one more row and column join in, for a share of the pixels
+// that grows towards that side: the change from tile to tile is spread out as by
+// Guertin et al.'s dithered tile, and no pixel loses one of the nine.
 //
 // Runs AFTER the temporal resolve — the jitter must therefore be STATIC
 // (IGN without a frame term): there is no accumulator behind this pass to
@@ -46,7 +51,7 @@ layout(push_constant) uniform Pc {
     uint  tilesX;
     uint  tilesY;
     float shutter;  // exposure as a fraction of the frame interval
-    uint  pad0;
+    uint  tilePx;   // tile size = max blur radius (px)
     uint  pad1;
     uint  pad2;
     mat4  skyReproj;// prevVPunjit · currVPunjit⁻¹ at the far plane
@@ -56,11 +61,10 @@ layout(push_constant) uniform Pc {
     vec4  depthLin;
 } pc;
 
-#include "motion_blur_velocity.glsl"// kTilePx + blurVelocityPx, shared with motion_tilemax.comp
+#include "motion_blur_velocity.glsl"// blurVelocityPx, shared with motion_tilemax.comp
 
-const int kSamples    = 15;// for a streak that reaches kSamplesPx; a longer one gets more, and closer together
+const int kSamples    = 15;// for a streak half as long as they get; a longer one gets more, and closer together
 const int kOwnSamples = 6;// of them, along the pixel's own way where it is another
-const float kSamplesPx = 32.0;
 
 // Linear view distance from the motion buffer's prev-NDC reversed-Z depth.
 // abs() makes the result convention-agnostic (the projection's view Z may
@@ -84,15 +88,19 @@ void main() {
 
     const vec4 center = texelFetch(resolvedTex, px, 0);
 
-    // 3×3 neighbor-max: the longest velocity in this tile's neighborhood.
+    // Neighbor-max: the longest velocity in this tile's neighborhood.
     // Neighboring tiles matter because an object's streak reaches INTO tiles
-    // it isn't in — without the dilate, streaks clip at tile borders.
-    const ivec2 tile = px / int(kTilePx);
+    // it isn't in — without the dilate, streaks clip at tile borders. Rows and
+    // columns -2 to 1 from this tile, or -1 to 2 (see above). The dither is
+    // another one than the samples' below, or the pixels that took the same
+    // tiles would have their samples at the same places.
+    const vec2  dither = fract(vec2(px) * 0.7548776662 + vec2(px.yx) * 0.5698402910);
+    const ivec2 first = ivec2(floor(vec2(px) / float(pc.tilePx) + dither)) - 2;
     vec2  vN = vec2(0.0);
     float lN2 = 0.0;
-    for (int dy = -1; dy <= 1; ++dy) {
-        for (int dx = -1; dx <= 1; ++dx) {
-            const ivec2 tc = clamp(tile + ivec2(dx, dy), ivec2(0),
+    for (int dy = 0; dy < 4; ++dy) {
+        for (int dx = 0; dx < 4; ++dx) {
+            const ivec2 tc = clamp(first + ivec2(dx, dy), ivec2(0),
                                    ivec2(int(pc.tilesX) - 1, int(pc.tilesY) - 1));
             const vec2  v = texelFetch(tileMaxTex, tc, 0).rg;
             const float l = dot(v, v);
@@ -121,10 +129,14 @@ void main() {
     // Whether the pixel's own surface moves another way than the longest
     // velocity (the streak is the same both ways).
     // Closer, because the jitter's pattern shows more the longer the streaks are.
-    const float over = max(lN / kSamplesPx, 1.0);
+    const float over = max(lN / (0.5 * float(pc.tilePx)), 1.0);
     const float more = over * sqrt(over);
     const int nAll = int(ceil(float(kSamples) * more));
-    const int nOwn = lC >= 0.5 && abs(dot(vC, vN)) < 0.95 * lC * lN ? int(ceil(float(kOwnSamples) * more)) : 0;
+    const bool other = lC >= 0.5 && abs(dot(vC, vN)) < 0.95 * lC * lN;
+    const int nOwn = other ? int(ceil(float(kOwnSamples) * more)) : 0;
+    // Nearly the same way at much the same speed is one surface: its own way,
+    // which changes smoothly over it, not the tile's.
+    if (!other && lC > 0.5 * lN) vN = vC * (lN / lC);
 
     vec4 inFront = vec4(0.0);// rgb weighted by a, a = part of the time
     vec4 level   = vec4(0.0);

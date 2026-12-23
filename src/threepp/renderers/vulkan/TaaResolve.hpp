@@ -135,7 +135,8 @@ namespace threepp::vulkan {
                            const float* depthLin = nullptr,// 4 floats: reverse-Z viewZ linearization (A,B,C,D)
                            float mblurShutter = 0.f,
                            float jitterTexX = 0.f,
-                           float jitterTexY = 0.f);
+                           float jitterTexY = 0.f,
+                           uint32_t pictureHeight = 0);// MotionBlur's
 
         // Render-graph declaration of recordResolve for this frame. The caller
         // imports and declares the G-buffer inputs (motion, current and
@@ -248,6 +249,10 @@ namespace threepp::vulkan {
             float        shutter   = 0.f;    // recordResolve's mblurShutter; 0 = no blur
             const float* skyReproj = nullptr;// mat4: prevVP * inverse(currVP), unjittered
             const float* depthLin  = nullptr;// recordResolve's
+            // The height of the whole picture this one is a part of (a
+            // fisheye's side view), which the longest streak is a share of;
+            // 0 = this one is all of it.
+            uint32_t     pictureHeight = 0;
         };
         void recordPostFinalize(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex,
                                 uint32_t width, uint32_t height,
@@ -300,13 +305,13 @@ namespace threepp::vulkan {
         std::vector<VkDescriptorSet> rcasSets_;
 
         // Post-resolve motion blur (folded into this pass, like RCAS).
-        // TileMax finds each 32px tile's dominant velocity; reconstruction
+        // TileMax finds each tile's dominant velocity; reconstruction
         // gathers the resolved frame along it. When RCAS is also active the
         // blur writes mblurOut_ and RCAS reads that instead of the history
         // slot; otherwise the blur writes the swapchain directly.
-        std::vector<Image2D> tileMax_; // [framesInFlight] tilesX×tilesY rg16f
+        std::vector<Image2D> tileMax_; // [framesInFlight] rg16f, a texel a tile
         std::vector<Image2D> mblurOut_;// [framesInFlight] output extent bgra8
-        uint32_t tilesX_ = 0, tilesY_ = 0;
+        static constexpr uint32_t kLeastTilePx = 64;
         VkPipelineLayout tilemaxPipeLayout_ = VK_NULL_HANDLE;// reuses rcasDsLayout_ (sampler@0 + storage@1)
         VkPipeline       tilemaxPipe_       = VK_NULL_HANDLE;
         VkDescriptorSetLayout mblurDsLayout_   = VK_NULL_HANDLE;// samplers@0-2 + storage@3
