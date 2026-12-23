@@ -523,7 +523,7 @@ float shadowRayVisTo(vec3 orig, vec3 P, uint gi, vec2 xi, uint cellBase) {
         dir  = toL;
         tMax = dist - 1e-2;
     }
-    const vec3  o = skinWrapOrigin(orig, dir);// skin past its edge between light and shadow: orig off skin
+    const vec3  o = shadowRayOrigin(P, orig, dir);
     float       v = shadowVis(o, dir, tMax);
     if (gLitPicture && v > 0.0) v *= standInVis(o, dir, tMax);
     return v > 0.0 ? v * glassTransmittance(o, dir, tMax) : 0.0;// the glass the light comes through
@@ -757,7 +757,7 @@ vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         if (topUp) {
             vec3        Ls     = normalize(lights.dirLights[0].direction);
             murkSunLeg(orig, Ls);// submerged: refracted leg
-            const float sunVis = sunShadowVis(skinWrapOrigin(orig, Ls), Ls, pc.sunTanHalfAngle, /*cheapHit=*/false);
+            const float sunVis = sunShadowVis(shadowRayOrigin(P, orig, Ls), Ls, pc.sunTanHalfAngle, /*cheapHit=*/false);
             // THE OTHER LIGHTS get rays of their own. visEst above drew the sun
             // among them, so its mean holds the sun already: folding sunVis into
             // it by the sun's share took the rest down by (1 - share) a second

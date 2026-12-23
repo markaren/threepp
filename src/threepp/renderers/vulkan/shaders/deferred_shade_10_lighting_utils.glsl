@@ -1114,6 +1114,21 @@ vec3 skinWrapOrigin(vec3 orig, vec3 L) {
     const float s     = kappa > 0.0 ? min((0.05 - d) / kappa, reach) : reach;
     return orig + t * (s / tl) + gSkinNb * (0.2 * s);
 }
+
+// A LEAF (MaterialDesc.translucency > 0, hair and skin aside: they have rules of their own): whether the PRIMARY
+// surface is one, set by main() beside the hair and cleared with it.
+bool gLeaf = false;
+// Where a shadow ray of the primary surface toward L starts: orig (P lifted along the shading normal), moved over
+// the skin's edge between light and shadow on skin. A leaf's ray starts on the side of the leaf its light comes
+// from, whichever side the shading normal is on. Grass and leaf cards have their normals bent, up or out of the
+// crown, to be lit as the lawn or the crown they are part of, and the light is then often on the other side of the
+// blade than that normal: lifted along the normal, the ray ran into its own blade. A blade narrower than the lift
+// (it grows with the distance from the world's origin, SHADOW_EPS) let it past its edge and a wide one did not, so
+// the same bank of grass took 0.025 of a low sun at the origin and 0.046 1.5 km from it, and blades five times as
+// wide, a farther level's, two thirds of that.
+vec3 shadowRayOrigin(vec3 P, vec3 orig, vec3 L) {
+    return gLeaf ? P + L * SHADOW_EPS : skinWrapOrigin(orig, L);
+}
 // The origin of a skin pixel's shadow ray in the denoised shadow channel: moved
 // along the surface by a draw from the profile of one channel's light (a Gaussian
 // picked by that channel's weight, then a point of it, at most three of its widths

@@ -425,7 +425,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         const float smV = (kSM && doShadows && !cheapHit && i == 0u)
                 ? smSunVis(P, N, vec2(gl_GlobalInvocationID.xy)) : -1.0;
         const float vis = (smV >= 0.0 ? smV
-                : doShadows ? sunShadowVis(skinWrapOrigin(shadowOrig, L), L, pc.sunTanHalfAngle, cheapHit)
+                : doShadows ? sunShadowVis(shadowRayOrigin(P, shadowOrig, L), L, pc.sunTanHalfAngle, cheapHit)
                 : i == 0u ? gSunThrough : 1.0) * wDir;
         if (vis <= 0.0) continue;
         // The dapple, on the INLINE path (denoise off, dispatch B, glass/sheen)
@@ -549,7 +549,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         }
         const float smV = (kSM && doShadows && !cheapHit)
                 ? smLampVis(slot, isSpot, P, N, lampPos, vec2(gl_GlobalInvocationID.xy)) : -1.0;
-        const float vis = (smV >= 0.0 ? smV : doShadows ? lampShadowVis(skinWrapOrigin(shadowOrig, toL), toL, dist - 1e-2, cheapHit) : 1.0) * w;
+        const float vis = (smV >= 0.0 ? smV : doShadows ? lampShadowVis(shadowRayOrigin(P, shadowOrig, toL), toL, dist - 1e-2, cheapHit) : 1.0) * w;
         if (vis <= 0.0) continue;
         lit += evalLight(N, V, toL, NdotV, F0, albedo, roughness, metalness, sheenColor, sheenRoughness)
                * color * atten * vis;
