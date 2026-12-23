@@ -24,6 +24,7 @@
 //   scene.add(fence)
 //   fence.swing(0, 1)                  # opens the gate
 #include "bindings.hpp"
+#include "list_copies.hpp"
 
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/extras/industrial/FactoryHall.hpp"
@@ -39,24 +40,6 @@
 
 #include <utility>
 #include <vector>
-
-namespace {
-
-    // To read and to assign a list of structs by value. The items of the list that def_readwrite gives point
-    // into the vector, and are left hanging when another list is assigned.
-    template<class Params, class Item>
-    auto copyOf(std::vector<Item> Params::* list) {
-
-        return [list](const Params& p) { return p.*list; };
-    }
-
-    template<class Params, class Item>
-    auto assignTo(std::vector<Item> Params::* list) {
-
-        return [list](Params& p, std::vector<Item> items) { p.*list = std::move(items); };
-    }
-
-}// namespace
 
 namespace threepp_py {
 

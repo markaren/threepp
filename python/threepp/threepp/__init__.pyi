@@ -1327,7 +1327,7 @@ class CatmullRomCurve3(Curve3):
         A list COPY in both directions: assign the property to change it; appending to, or indexing into, what the getter returned changes nothing.
         """
     @points.setter
-    def points(self, arg0: collections.abc.Sequence[Vector3]) -> None:
+    def points(self, arg1: collections.abc.Sequence[Vector3]) -> None:
         ...
     @property
     def tension(self) -> float:
@@ -5822,10 +5822,10 @@ class HumanoidAnimator:
         @property
         def ahead(self) -> list[HumanoidAnimator.Motion.Ahead]:
             """
-            Where the body will be over the next second, soonest first: without it the velocity is taken to last. Assign the whole list.
+            Where the body will be over the next second, soonest first: without it the velocity is taken to last. A copy: assign a list to change it.
             """
         @ahead.setter
-        def ahead(self, arg0: collections.abc.Sequence[HumanoidAnimator.Motion.Ahead]) -> None:
+        def ahead(self, arg1: collections.abc.Sequence[HumanoidAnimator.Motion.Ahead]) -> None:
             ...
         @property
         def crouch(self) -> float:
@@ -10581,7 +10581,7 @@ class MountainBackdropOptions:
         List of Massif (a copy: assign a new list to change it).
         """
     @massifs.setter
-    def massifs(self, arg0: collections.abc.Sequence[Massif]) -> None:
+    def massifs(self, arg1: collections.abc.Sequence[Massif]) -> None:
         ...
     @property
     def outer_radius(self) -> float:
@@ -12657,7 +12657,7 @@ class ParticleField(Mesh):
             This frame's lines (a copy: assign the list, or set_sources).
             """
         @sources.setter
-        def sources(self, arg0: collections.abc.Sequence[ParticleField.Spray.Source]) -> None:
+        def sources(self, arg1: collections.abc.Sequence[ParticleField.Spray.Source]) -> None:
             ...
         @property
         def turbulence(self) -> float:
@@ -16696,7 +16696,7 @@ class SplineCurve(Curve2):
         A list COPY in both directions: assign the property to change it; appending to, or indexing into, what the getter returned changes nothing.
         """
     @points.setter
-    def points(self, arg0: collections.abc.Sequence[Vector2]) -> None:
+    def points(self, arg1: collections.abc.Sequence[Vector2]) -> None:
         ...
 class SpotLight(Light):
     def __init__(self, color: Color = ..., intensity: typing.SupportsFloat | typing.SupportsIndex = 1.0, distance: typing.SupportsFloat | typing.SupportsIndex = 0.0, angle: typing.SupportsFloat | typing.SupportsIndex = 1.0471975803375244, penumbra: typing.SupportsFloat | typing.SupportsIndex = 0.0, decay: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
