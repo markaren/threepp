@@ -115,7 +115,7 @@ TEST_CASE("property commands are dropped on scene replace instead of dangling", 
 
     auto* raw = box.get();
     h.stack.execute(makeProperty<std::string>(
-            "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "Box", "Crate"));
+            *raw, "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "Box", "Crate"));
     CHECK(box->name == "Crate");
     CHECK(h.stack.canUndo());
 
@@ -260,7 +260,7 @@ TEST_CASE("unresolvable commands are pruned, the rest keep working", "[editor]")
 
     auto* raw = box.get();
     h.stack.execute(makeProperty<std::string>(
-            "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "Box", "Crate"));
+            *raw, "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "Box", "Crate"));
 
     auto t3 = t2;
     t3.position.x = 5.f;
@@ -294,7 +294,7 @@ TEST_CASE("the undo history survives play and stop whole", "[editor]") {
     // A raw capture, which a rebind would have to drop.
     auto* raw = box.get();
     h.stack.execute(makeProperty<std::string>(
-            "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "Box", "Crate"));
+            *raw, "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "Box", "Crate"));
     REQUIRE(h.stack.undoCount() == 2);
 
     h.playRound();

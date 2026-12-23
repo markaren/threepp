@@ -942,7 +942,7 @@ int EditorApp::run() {
 
     // Closing the window is File > Quit: unsaved changes get the same prompt.
     canvas_.setCloseRequestCallback([this] {
-        if (!document_.dirty()) return true;
+        if (!hasUnsavedWork()) return true;
         pendingAction_ = PendingAction::Quit;
         // A discard given for another action does not answer this one.
         discardConfirmed_ = false;
@@ -982,6 +982,18 @@ void EditorApp::frameFailed(const std::string& what) {
     if (what != lastFrameFailure_) logError("frame failed: " + what + " - the editor keeps running");
     lastFrameFailure_ = what;
 
+    // The play sessions step, and the renderer draws, before the interface does. One
+    // that throws on every frame would leave no Stop to press and no way to save.
+    if (isPlaying()) {
+        try {
+            stopPlay();
+        } catch (const std::exception& e) {
+            logError(std::string("stopping play failed: ") + e.what());
+        } catch (...) {
+            logError("stopping play failed: unknown exception");
+        }
+    }
+
     if (recoveryWritten_ || !document_.dirty()) return;
     // While playing, the scene is the simulation's copy, not the document.
     if (isPlaying()) return;
@@ -1003,7 +1015,8 @@ void EditorApp::frameFailed(const std::string& what) {
     try {
         std::error_code ec;
         std::filesystem::create_directories(path.parent_path(), ec);
-        RenderConfig::capture(*renderer_).write(document_.scene(), renderDefaults_);
+        stopAnimationPreview();
+        RenderConfig::store(*renderer_, document_.scene(), renderDefaults_);
         if (!document_.exportSubtree(document_.scene(), path, &error) && error.empty()) error = "not written";
     } catch (const std::exception& e) {
         error = e.what();
@@ -1105,6 +1118,7 @@ void EditorApp::frame(float dt) {
 void EditorApp::updateWindowTitle() {
 
     auto title = "threepp editor - " + document_.title();
+    if (!document_.dirty() && hasUnsavedWork()) title += "*";
     if (title == lastWindowTitle_) return;
     lastWindowTitle_ = title;
     glfwSetWindowTitle(canvas_.windowPtr(), title.c_str());
@@ -1334,7 +1348,7 @@ void EditorApp::drawUi() {
     // Unsaved-changes guard for New / Open / Quit.
     if (savingForPending_) {
         // Waiting on that Save As: raising the prompt again would close it.
-    } else if (pendingAction_ != PendingAction::None && document_.dirty() && !discardConfirmed_) {
+    } else if (pendingAction_ != PendingAction::None && hasUnsavedWork() && !discardConfirmed_) {
         ImGui::OpenPopup("Unsaved changes");
     } else if (pendingAction_ != PendingAction::None) {
         const auto action = pendingAction_;
@@ -1359,9 +1373,23 @@ void EditorApp::drawUi() {
     if (pendingAction_ == PendingAction::None && !fileBrowser_.isOpen()) discardConfirmed_ = false;
 
     if (ImGui::BeginPopupModal("Unsaved changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        ImGui::TextUnformatted("The scene has unsaved changes.");
+        std::string unapplied, orphaned;
+        for (const auto* script : unappliedScripts()) {
+            auto& names = script->missing ? orphaned : unapplied;
+            names += (names.empty() ? "" : ", ") + script->label;
+        }
+        ImGui::PushTextWrapPos(420 * contentScale_);
+        if (document_.dirty()) ImGui::TextUnformatted("The scene has unsaved changes.");
+        if (!unapplied.empty()) ImGui::Text("Script text that is not applied yet: %s.", unapplied.c_str());
+        if (!orphaned.empty()) {
+            ImGui::Text("Script text that cannot be saved, because its object is gone: %s.", orphaned.c_str());
+        }
+        ImGui::PopTextWrapPos();
         ImGui::Spacing();
         if (ImGui::Button("Save", {110 * contentScale_, 0})) {
+            // Neither the scene nor a script can be written while playing.
+            stopPlay();
+            for (auto* script : unappliedScripts()) applyScriptEditor(*script);
             saveScene();
             // An untitled scene is asked where to go first.
             savingForPending_ = pendingDialog_ == PendingDialog::SaveAs && fileBrowser_.isOpen();
@@ -1468,6 +1496,7 @@ void EditorApp::newScene() {
     dockCamera_.reset();
     document_.newScene();
     ++documentGeneration_;
+    resetScriptEditors();
     exampleSlug_.clear();
     buildTemplateScene();
     // A new document is a document: it renders the way the editor starts,
@@ -1538,6 +1567,7 @@ void EditorApp::openScene(const std::filesystem::path& path) {
     // dock) exactly as it was.
     dockCamera_.reset();
     ++documentGeneration_;
+    resetScriptEditors();
     exampleSlug_.clear();
     commands_.clear();
     logWarnings();
@@ -1572,6 +1602,7 @@ void EditorApp::openExample(const std::string& slug) {
     }
     dockCamera_.reset();
     ++documentGeneration_;
+    resetScriptEditors();
     exampleSlug_ = slug;
     commands_.clear();
     logWarnings();
@@ -1705,12 +1736,14 @@ void EditorApp::saveSceneAs(const std::filesystem::path& path) {
 
     if (rejectWhilePlaying("Save As")) return;
 
+    // A preview moves the document's own nodes.
+    stopAnimationPreview();
 
     // The look goes into the file with the geometry. Written as a difference
     // from the editor's startup state, so a document nobody adjusted the
-    // renderer for carries no render block at all (write() erases it) and one
+    // renderer for carries no render block at all (store() erases it) and one
     // that did carries only what was adjusted.
-    RenderConfig::capture(*renderer_).write(document_.scene(), renderDefaults_);
+    RenderConfig::store(*renderer_, document_.scene(), renderDefaults_);
 
     std::string error;
     if (!document_.saveAs(path, &error)) {
@@ -1733,7 +1766,8 @@ void EditorApp::exportSceneJson(const std::filesystem::path& path) {
     if (rejectWhilePlaying("Export")) return;
 
     // What Save would write, render block included.
-    RenderConfig::capture(*renderer_).write(document_.scene(), renderDefaults_);
+    stopAnimationPreview();
+    RenderConfig::store(*renderer_, document_.scene(), renderDefaults_);
 
     std::string error;
     if (!document_.exportJson(path, &error)) {
@@ -1775,7 +1809,7 @@ void EditorApp::unlinkSelectedAsset() {
 
     auto* target = selected;
     commands_.execute(makeProperty<std::string>(
-            "Unlink Asset", "assetSource:" + selected->uuid,
+            *target, "Unlink Asset", "assetSource:" + selected->uuid,
             [target](const std::string& value) { setAssetSource(*target, utils::pathFromUtf8(value)); },
             utils::pathToUtf8(source), std::string{}));
     document_.setDirty(true);
@@ -2329,7 +2363,7 @@ void EditorApp::assignTextureToSlot(const std::filesystem::path& path) {
         return;
     }
 
-    applyTextureToSlot(path, {material.get(), match->set, match->current, match->name, match->srgb}, "");
+    applyTextureToSlot(path, {material, match->set, match->current, match->name, match->srgb}, "");
 }
 
 void EditorApp::assignTextureToSelection(const std::filesystem::path& path) {
@@ -2363,7 +2397,7 @@ void EditorApp::assignTextureToSelection(const std::filesystem::path& path) {
     // material has one.
     const auto& slot = inferred ? *match : slots.front();
 
-    applyTextureToSlot(path, {material.get(), slot.set, slot.current, slot.name, slot.srgb},
+    applyTextureToSlot(path, {material, slot.set, slot.current, slot.name, slot.srgb},
                        inferred ? " (matched by name)" : "");
 }
 
@@ -2418,7 +2452,7 @@ void EditorApp::applyTextureToSlot(const std::filesystem::path& path,
     }
 
     commands_.execute(std::make_unique<SetMaterialMapCommand>(
-            *target.material, target.slot, target.setter, target.current, texture));
+            target.material, target.slot, target.setter, target.current, texture));
     document_.setDirty(true);
     remember(settings_.textureDir, path.parent_path());
     log(target.slot + " set from " + toUtf8(path.filename()) + note);
@@ -2443,7 +2477,7 @@ void EditorApp::assignScript(Object3D& object, const std::filesystem::path& path
 
     auto* target = &object;
     commands_.execute(makeProperty<ScriptConfig>(
-            path.empty() ? "Clear Script" : "Set Script", "script:" + object.uuid,
+            *target, path.empty() ? "Clear Script" : "Set Script", "script:" + object.uuid,
             [target](const ScriptConfig& value) { value.write(*target); },
             before, after));
     document_.setDirty(true);
@@ -2476,7 +2510,7 @@ void EditorApp::assignSound(Object3D& object, const std::filesystem::path& path)
 
     auto* target = &object;
     commands_.execute(makeProperty<SoundAuthoring>(
-            path.empty() ? "Clear Sound File" : "Set Sound File", "sound:" + object.uuid,
+            *target, path.empty() ? "Clear Sound File" : "Set Sound File", "sound:" + object.uuid,
             [target](const SoundAuthoring& value) { value.write(*target); },
             before, after));
     document_.setDirty(true);
@@ -2510,7 +2544,7 @@ void EditorApp::setInlineScript(Object3D& object, const std::string& source, con
 
     auto* target = &object;
     commands_.execute(makeProperty<ScriptConfig>(
-            label, "scriptSource:" + object.uuid,
+            *target, label, "scriptSource:" + object.uuid,
             [target](const ScriptConfig& value) { value.write(*target); },
             before, after));
     document_.setDirty(true);
@@ -2593,24 +2627,26 @@ namespace {
         RegenerateCommand(Object3D& carrier, std::shared_ptr<Object3D> previous,
                           std::shared_ptr<Object3D> next, GeneratorConfig before,
                           GeneratorConfig after, std::string label)
-            : carrier_(&carrier), previous_(std::move(previous)), next_(std::move(next)),
+            : carrier_(carrier), previous_(std::move(previous)), next_(std::move(next)),
               before_(std::move(before)), after_(std::move(after)), label_(std::move(label)),
               carrierUuid_(carrier.uuid) {}
 
         void redo() override {
 
             if (previous_) previous_->removeFromParent();
-            if (!carrier_) return;
-            if (next_) carrier_->add(next_);
-            after_.write(*carrier_);
+            auto* carrier = carrier_.get();
+            if (!carrier) return;
+            if (next_) carrier->add(next_);
+            after_.write(*carrier);
         }
 
         void undo() override {
 
             if (next_) next_->removeFromParent();
-            if (!carrier_) return;
-            if (previous_) carrier_->add(previous_);
-            before_.write(*carrier_);
+            auto* carrier = carrier_.get();
+            if (!carrier) return;
+            if (previous_) carrier->add(previous_);
+            before_.write(*carrier);
         }
 
         [[nodiscard]] std::string name() const override { return label_; }
@@ -2635,12 +2671,14 @@ namespace {
                 if (!found && o.uuid == carrierUuid_) found = &o;
             });
             if (!found) return false;
-            carrier_ = found;
+            carrier_ = ObjectRef<Object3D>(*found);
             return true;
         }
 
+        [[nodiscard]] bool gone() const override { return !carrier_.get(); }
+
     private:
-        Object3D* carrier_;
+        ObjectRef<Object3D> carrier_;
         std::shared_ptr<Object3D> previous_;
         std::shared_ptr<Object3D> next_;
         GeneratorConfig before_;
@@ -2792,7 +2830,7 @@ std::string EditorApp::applyGeneratorSource(Object3D& target, const std::string&
 
     auto* carrier = &target;
     commands_.execute(makeProperty<GeneratorConfig>(
-            "Edit Generator", "generator:" + target.uuid,
+            *carrier, "Edit Generator", "generator:" + target.uuid,
             [carrier](const GeneratorConfig& value) { value.write(*carrier); }, before, after));
     document_.setDirty(true);
     return after.source;
@@ -3003,6 +3041,7 @@ void EditorApp::deleteSelected() {
 void EditorApp::duplicateSelected() {
 
     if (rejectWhilePlaying("Duplicate")) return;
+    stopAnimationPreview();
 
     const auto label = forSelection("Duplicate");
     const auto* target = gizmoTarget();
@@ -3062,7 +3101,7 @@ void EditorApp::setSelectedVisible(bool visible) {
     for (auto* object : selection_.all()) {
         if (object->visible == visible) continue;
         parts.push_back(makeProperty<bool>(
-                what, {}, [object](const bool& value) { object->visible = value; }, !visible, visible));
+                *object, what, {}, [object](const bool& value) { object->visible = value; }, !visible, visible));
     }
     if (parts.empty()) return;
 
@@ -3150,6 +3189,8 @@ void EditorApp::beginSavePrefab(Object3D& object) {
 }
 
 void EditorApp::savePrefab(Object3D& object, const std::filesystem::path& path) {
+
+    stopAnimationPreview();
 
     std::string error;
     if (!document_.exportSubtree(object, path, &error)) {
@@ -3274,12 +3315,15 @@ void EditorApp::undo() {
     // Not just for symmetry: the stack replays setters into the scene, and
     // while playing that is the simulation's scene, which Stop then discards.
     if (rejectWhilePlaying("Undo")) return;
+    // The preview holds the nodes it moves, and the step may take some of them away.
+    if (commands_.canUndo()) stopAnimationPreview();
     if (commands_.undo()) document_.setDirty(true);
 }
 
 void EditorApp::redo() {
 
     if (rejectWhilePlaying("Redo")) return;
+    if (commands_.canRedo()) stopAnimationPreview();
     if (commands_.redo()) document_.setDirty(true);
 }
 

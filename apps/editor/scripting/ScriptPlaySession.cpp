@@ -122,6 +122,11 @@ struct ScriptPlaySession::Impl {
     };
 
     std::vector<Instance> instances;
+
+    // What editor.world() hands to the scripts, from before their first start() to after
+    // their last stop(). A mesh a script gives a body is kept by this object and no other,
+    // while the world writes to it after every step.
+    py::object worldForScripts;
     // Kept across stop() so the inspector can still show what went wrong.
     std::unordered_map<std::string, std::string> errors;
     std::function<void(const std::string&)> logger;
@@ -1032,7 +1037,7 @@ struct ScriptPlaySession::Impl {
         // "no instances" is not evidence that it is empty — and a task surviving
         // into the next Play would be pumped by a session that never started it.
         const bool tasks = scripting::taskCount() > 0;
-        if (instances.empty() && !tasks) return;
+        if (instances.empty() && !tasks && !worldForScripts) return;
         if (!scripting::interpreterStarted()) {
             // Nothing was ever created; the py::objects are all null.
             instances.clear();
@@ -1041,6 +1046,7 @@ struct ScriptPlaySession::Impl {
         py::gil_scoped_acquire gil;
         dropTasks(false);
         instances.clear();
+        worldForScripts = py::object();
     }
 };
 
@@ -1119,6 +1125,11 @@ void ScriptPlaySession::start(Scene& scene) {
     }
 
     py::gil_scoped_acquire gil;
+
+    // A build without PhysX has no world() to call.
+    if (const auto editor = py::module_::import("threepp").attr("editor"); py::hasattr(editor, "world")) {
+        impl_->worldForScripts = editor.attr("world")();
+    }
 
     // ---- phase 1: bring every instance up ---------------------------------
     //
@@ -1322,7 +1333,7 @@ void ScriptPlaySession::stop() {
     // being empty says nothing about whether a callback is still registered.
     impl_->detachFromPhysics();
 
-    if ((!impl_->instances.empty() || scripting::taskCount() > 0) &&
+    if ((!impl_->instances.empty() || scripting::taskCount() > 0 || impl_->worldForScripts) &&
         scripting::interpreterStarted()) {
         py::gil_scoped_acquire gil;
         // Coroutines unwind BEFORE stop(), not after it. A task is work in
@@ -1353,6 +1364,8 @@ void ScriptPlaySession::stop() {
         // Inside the same GIL scope: dropping the last reference to a script
         // instance runs its __del__ and frees Python memory.
         impl_->instances.clear();
+        // Physics goes down after this session, without another step.
+        impl_->worldForScripts = py::object();
         return;
     }
     // No instances, or no interpreter to run stop() in. The release is still

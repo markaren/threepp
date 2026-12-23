@@ -164,11 +164,18 @@ inline void keepWorldAlive(const py::handle& handle, PhysxWorld& world) {
     py::detail::keep_alive_impl(handle, py::cast(&world, py::return_value_policy::reference));
 }
 
-// The other way round: `world` writes a pose into every robot link's mesh when it steps, and a
-// finalized robot is in the scene until the world goes, whatever becomes of its Articulation. So
-// the world keeps the mesh, as keep_alive<1, 2> does for a body's on world.add.
-inline void keepInWorld(const py::handle& mesh, PhysxWorld& world) {
+// The other way round: a world writes a pose into the mesh of every body and link after each
+// step, whoever still has the mesh, so it keeps them, as keep_alive<1, 2> on add() has it do.
+inline void keepMeshAlive(PhysxWorld& world, const py::handle& mesh) {
     py::detail::keep_alive_impl(py::cast(&world, py::return_value_policy::reference), mesh);
+}
+
+// The meshes a loader made, as the list that goes to the caller.
+template<class Meshes>
+py::typing::List<Mesh> keptMeshes(PhysxWorld& world, Meshes&& made) {
+    py::typing::List<Mesh> meshes = py::cast(std::forward<Meshes>(made));
+    for (const auto& mesh : meshes) keepMeshAlive(world, mesh);
+    return meshes;
 }
 
 // The substep callbacks a world was given from Python, for close() to remove. Each holds a
@@ -548,7 +555,8 @@ namespace threepp_py {
                          ::physx::PxMaterial* mat = material.is_none() ? nullptr : material.cast<PhysxMaterial*>()->raw();
                          auto link = a.addLink(p, mesh, density, axis, anchor, limited, lo, hi,
                                                stiffness, damping, max_force, drive_target, joint_type, joint_friction, mat);
-                         keepInWorld(py::cast(&mesh, py::return_value_policy::reference), a.world());
+                         // The link stays in the world when the articulation's handle goes.
+                         keepMeshAlive(a.world(), py::cast(&mesh, py::return_value_policy::reference));
                          return link;
                      },
                      py::arg("mesh"), py::arg("parent") = py::none(), py::arg("density") = 1000.f,
@@ -1476,8 +1484,8 @@ namespace threepp_py {
                          // The tuple is no weakref nurse: the articulation keeps the world alive itself.
                          NamedObject<Articulation> articulation = py::cast(std::move(r.articulation));
                          keepWorldAlive(articulation, w);
-                         for (const auto& mesh : r.meshes) keepInWorld(py::cast(mesh), w);
-                         return py::make_tuple(std::move(articulation), std::move(r.meshes), std::move(r.jointNames));
+                         return py::make_tuple(std::move(articulation), keptMeshes(w, std::move(r.meshes)),
+                                               std::move(r.jointNames));
                      },
                      py::arg("path"), py::arg("fixed_base") = false,
                      py::arg("base_position") = std::array<float, 3>{0.f, 0.f, 0.f},
@@ -1493,8 +1501,9 @@ namespace threepp_py {
                      "lists the actuated joints in drive-target order. Per-link handles are on the "
                      "articulation itself: articulation.link('tool_link_name') resolves every URDF link "
                      "name to its ArticulationLink (for add_force on a tool link, per-link poses...). "
-                     "Collision is primitive/bbox, mass "
-                     "from <inertial> (else default_density x volume); fixed joints are collapsed. "
+                     "Collision is primitive or convex hull, mass "
+                     "from <inertial> (else default_density x volume); a link on a fixed joint is one body "
+                     "with its parent, which gets its collider, mass and visual. "
                      "stiffness/damping/max_force set a PD drive on every joint. scale reinterprets the "
                      "file's length units (a millimetre URDF in a metre world is 0.001) - shapes, joint "
                      "frames and prismatic limits are built scaled, masses stay as authored, and a "
@@ -1539,9 +1548,9 @@ namespace threepp_py {
                          // The tuple is no weakref nurse: the articulation keeps the world alive itself.
                          NamedObject<Articulation> articulation = py::cast(std::move(r.articulation));
                          keepWorldAlive(articulation, w);
-                         for (const auto& mesh : r.meshes) keepInWorld(py::cast(mesh), w);
-                         return py::make_tuple(std::move(articulation), std::move(r.meshes), std::move(r.jointNames),
-                                               std::move(r.diagnostics), std::move(r.scene), std::move(mimics));
+                         return py::make_tuple(std::move(articulation), keptMeshes(w, std::move(r.meshes)),
+                                               std::move(r.jointNames), std::move(r.diagnostics), std::move(r.scene),
+                                               std::move(mimics));
                      },
                      py::arg("path"), py::arg("fixed_base") = py::none(), py::arg("self_collision") = py::none(),
                      py::arg("solver_position_iterations") = py::none(), py::arg("stiffness") = py::none(),

@@ -7,6 +7,7 @@
 #include "threepp/extras/editor/ObjectFactory.hpp"
 #include "threepp/extras/editor/Selection.hpp"
 
+#include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/Mesh.hpp"
@@ -71,7 +72,7 @@ TEST_CASE("CommandStack applies, undoes and redoes", "[editor]") {
 
     auto* raw = object.get();
     stack.execute(makeProperty<std::string>(
-            "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "a", "b"));
+            *raw, "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "a", "b"));
 
     CHECK(object->name == "b");
     CHECK(stack.canUndo());
@@ -92,12 +93,12 @@ TEST_CASE("a new command clears the redo branch", "[editor]") {
     CommandStack stack;
 
     stack.execute(makeProperty<std::string>(
-            "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "a", "b"));
+            *raw, "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "a", "b"));
     REQUIRE(stack.undo());
     REQUIRE(stack.canRedo());
 
     stack.execute(makeProperty<std::string>(
-            "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "a", "c"));
+            *raw, "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "a", "c"));
 
     CHECK_FALSE(stack.canRedo());
     CHECK(object->name == "c");
@@ -459,7 +460,7 @@ TEST_CASE("a held deletion survives unrelated edits pushed after it", "[editor]"
 
     for (int i = 0; i < 5; ++i) {
         stack.execute(makeProperty<std::string>(
-                "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "box", "renamed"));
+                *raw, "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "box", "renamed"));
     }
 
     CHECK(stack.undoCount() == 6);
@@ -499,7 +500,7 @@ TEST_CASE("the count cap reports a dropped entry that was holding memory", "[edi
     // Two more edits: the cap is 2, so the deletion falls off the bottom.
     for (int i = 0; i < 2; ++i) {
         stack.execute(makeProperty<std::string>(
-                "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "box", "renamed"));
+                *raw, "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "box", "renamed"));
     }
 
     CHECK(stack.undoCount() == 2);
@@ -598,7 +599,7 @@ TEST_CASE("an ordinary editing session retains nothing", "[editor]") {
     CommandStack stack;
     for (int i = 0; i < 50; ++i) {
         stack.execute(makeProperty<std::string>(
-                "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "a", "b"));
+                *raw, "Rename", {}, [raw](const std::string& v) { raw->name = v; }, "a", "b"));
     }
 
     CHECK(stack.retainedBytes() == 0);
@@ -937,4 +938,103 @@ TEST_CASE("ObjectFactory primitives are usable meshes", "[editor]") {
         CHECK(mesh->material());
         CHECK(mesh->geometry()->getAttribute<float>("position") != nullptr);
     }
+}
+
+TEST_CASE("undo passes over what was destroyed outside the history", "[editor]") {
+
+    // As a generator does with its parts when its settings change.
+    Scene scene;
+    auto kept = named("kept");
+    auto part = named("part");
+    auto child = named("child");
+    auto material = MeshStandardMaterial::create();
+    scene.add(kept);
+    scene.add(part);
+    part->add(child);
+
+    const auto was = SetTransformCommand::read(*kept);
+    auto moved = was;
+    moved.position.x = 3.f;
+
+    int calls = 0;
+    const auto count = [&calls](const int&) { ++calls; };
+
+    CommandStack stack;
+    stack.execute(std::make_unique<SetTransformCommand>(*kept, was, moved, "Move kept"));
+    stack.execute(std::make_unique<SetTransformCommand>(*part, was, moved, "Move part"));
+    stack.execute(makeProperty<int>(*part, "Edit part", {}, count, 0, 1));
+    stack.execute(makeProperty<int>(material, "Edit material", {}, count, 0, 1));
+    stack.execute(std::make_unique<SetMaterialMapCommand>(
+            material, "map", [&calls](const std::shared_ptr<Texture>&) { ++calls; }, nullptr, nullptr));
+    stack.execute(std::make_unique<AddObjectCommand>(*part, named("added"), "Add to part"));
+    stack.execute(std::make_unique<RemoveObjectCommand>(*child, "Delete from part"));
+    CHECK(stack.undoName() == "Delete from part");
+    const int before = calls;
+
+    scene.remove(*part);
+    part.reset();
+    material.reset();
+
+    CHECK(stack.undoName() == "Move kept");
+    CHECK(stack.undo());
+    CHECK(kept->position.x == 0.f);
+    CHECK(calls == before);
+    CHECK_FALSE(stack.canUndo());
+    CHECK_FALSE(stack.undo());
+    CHECK(stack.redo());
+    CHECK(kept->position.x == 3.f);
+}
+
+TEST_CASE("a step on several objects is undone for those that are left", "[editor]") {
+
+    Scene scene;
+    auto kept = named("kept");
+    auto part = named("part");
+    scene.add(kept);
+    scene.add(part);
+
+    const auto was = SetTransformCommand::read(*kept);
+    auto moved = was;
+    moved.position.x = 3.f;
+
+    std::vector<std::unique_ptr<Command>> parts;
+    parts.push_back(std::make_unique<SetTransformCommand>(*kept, was, moved));
+    parts.push_back(std::make_unique<SetTransformCommand>(*part, was, moved));
+    CommandStack stack;
+    stack.execute(combine(std::move(parts), "Move 2 Objects"));
+
+    scene.remove(*part);
+    part.reset();
+    CHECK(stack.undo());
+    CHECK(kept->position.x == 0.f);
+
+    scene.remove(*kept);
+    kept.reset();
+    CHECK_FALSE(stack.canRedo());
+}
+
+TEST_CASE("an object comes back from a parent that was destroyed", "[editor]") {
+
+    Scene scene;
+    auto part = named("part");
+    scene.add(part);
+    Object3D* object = nullptr;
+    {
+        auto owned = named("object");
+        object = owned.get();
+        scene.add(owned);
+    }
+
+    CommandStack stack;
+    stack.execute(std::make_unique<ReparentCommand>(*object, *part));
+    REQUIRE(object->parent == part.get());
+
+    scene.remove(*part);
+    part.reset();
+    REQUIRE(stack.undo());
+    CHECK(object->parent == &scene);
+    CHECK(childNames(scene) == "object");
+    CHECK_FALSE(object->weak_from_this().expired());
+    // And there is nowhere to move it to again.
+    CHECK_FALSE(stack.canRedo());
 }

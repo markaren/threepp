@@ -1593,7 +1593,7 @@ class SawMill:
             // obviously spinning, and it drags rather than launches. The cut
             // comes from the wedge, not from the spin.
             joint.damping = 40.f;
-            joint.velocity = 10.f;// rad/s, about 95 rpm
+            joint.velocity = -10.f;// rad/s, about 95 rpm
             joint.maxForce = 8e3f;
             joint.write(*spindle);
         }

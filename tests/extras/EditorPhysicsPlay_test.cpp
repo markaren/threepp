@@ -7,6 +7,7 @@
 #include "threepp/extras/editor/PhysicsPlaySession.hpp"
 #include "threepp/extras/editor/SceneDocument.hpp"
 
+#include "threepp/objects/Group.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/scenes/Scene.hpp"
 
@@ -138,6 +139,77 @@ TEST_CASE("PhysicsPlaySession simulates userData-authored bodies", "[editor][phy
 
     session.stop();
     CHECK(session.bodyCount() == 0);
+}
+
+TEST_CASE("a mirrored group falls and is shown where it lies", "[editor][physx]") {
+
+    const auto lowestOf = [](Object3D& root) {
+        float lowest = 1e9f;
+        root.updateWorldMatrix(true, true);
+        root.traverseType<Mesh>([&](Mesh& mesh) {
+            const auto* positions = mesh.geometry()->getAttribute<float>("position");
+            for (unsigned i = 0; i < positions->count(); ++i) {
+                Vector3 v(positions->getX(i), positions->getY(i), positions->getZ(i));
+                lowest = std::min(lowest, v.applyMatrix4(*mesh.matrixWorld).y);
+            }
+        });
+        return lowest;
+    };
+
+    for (int signs = 1; signs < 8; ++signs) {
+        CAPTURE(signs);
+        SceneDocument document;
+        auto& scene = document.scene();
+        scene.add(makeGround(scene));
+
+        // A post with an arm: upside down, or turned, it would lie otherwise.
+        auto group = Group::create();
+        auto post = ObjectFactory::createPrimitive(Primitive::Cylinder, scene);
+        post->scale.set(0.2f, 1.5f, 0.2f);
+        auto arm = ObjectFactory::createPrimitive(Primitive::Cone, scene);
+        arm->position.set(0.5f, 0.7f, 0.1f);
+        arm->rotation.z = 1.f;
+        arm->scale.set(0.3f, 0.8f, 0.3f);
+        group->add(post);
+        group->add(arm);
+        group->position.y = 2.f;
+        group->scale.set(signs & 1 ? -1.f : 1.f, signs & 2 ? -1.f : 1.f, signs & 4 ? -1.f : 1.f);
+        PhysicsConfig config;
+        config.enabled = true;
+        config.body = PhysicsConfig::Body::Dynamic;
+        config.shape = PhysicsConfig::Shape::Auto;
+        config.write(*group);
+        scene.add(group);
+
+        PhysicsPlaySession session;
+        session.start(scene);
+        REQUIRE(session.bodyCount() == 2);
+        run(session, 240);
+        using Catch::Matchers::WithinAbs;
+        CHECK_THAT(lowestOf(*group), WithinAbs(0.f, 0.03f));
+        session.stop();
+    }
+}
+
+TEST_CASE("an object with a scale of 0 gets no body", "[editor][physx]") {
+
+    SceneDocument document;
+    auto& scene = document.scene();
+    scene.add(makeGround(scene));
+    auto flat = makeFallingBox(scene, PhysicsConfig::Shape::Box);
+    flat->scale.y = 0.f;
+    scene.add(flat);
+    auto box = makeFallingBox(scene, PhysicsConfig::Shape::Convex);
+    scene.add(box);
+
+    PhysicsPlaySession session;
+    session.start(scene);
+    CHECK(session.bodyCount() == 2);
+    run(session, 180);
+    using Catch::Matchers::WithinAbs;
+    CHECK_THAT(box->position.y, WithinAbs(0.5f, 0.05f));
+    CHECK(flat->position.y == 4.f);
+    session.stop();
 }
 
 TEST_CASE("soft body config round-trips through the userData string", "[editor][physx]") {

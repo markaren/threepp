@@ -369,6 +369,23 @@ std::string RenderConfig::encode(const RenderConfig& base) const {
     return out;
 }
 
+std::string RenderConfig::encodeOver(const std::string& stored, const RenderConfig& base,
+                                     const std::function<bool(std::string_view)>& keep) const {
+
+    std::string out;
+    const auto put = [&out](std::string_view key, std::string_view value) {
+        if (!out.empty()) out += ';';
+        out.append(key).append("=").append(value);
+    };
+    codec::parsePairs(encode(base), [&](std::string_view key, std::string_view value) {
+        if (!keep(key)) put(key, value);
+    });
+    codec::parsePairs(stored, [&](std::string_view key, std::string_view value) {
+        if (keep(key)) put(key, value);
+    });
+    return out;
+}
+
 RenderConfig RenderConfig::decode(const std::string& text, const RenderConfig& base) {
 
     RenderConfig config = base;
@@ -506,4 +523,32 @@ void RenderConfig::write(Object3D& object, const RenderConfig& base) const {
 void RenderConfig::erase(Object3D& object) {
 
     object.userData.erase(userDataKey);
+}
+
+void RenderConfig::store(const Renderer& renderer, Object3D& object, const RenderConfig& base) {
+
+    const auto now = capture(renderer);
+    const auto stored = readString(object, userDataKey);
+
+    bool vulkan = false;
+    bool replaced = false;
+#ifdef THREEPP_WITH_VULKAN
+    if (const auto* vk = dynamic_cast<const VulkanRenderer*>(&renderer)) {
+        vulkan = true;
+        const auto wanted = decode(stored, base).upscaler;
+        const bool missing = (wanted == Upscaler::Dlss && !vk->dlssAvailable()) ||
+                             (wanted == Upscaler::Fsr && !vk->fsrAvailable());
+        replaced = missing && now.upscaler == Upscaler::Taa;
+    }
+#endif
+
+    const auto encoded = now.encodeOver(stored, base, [&](std::string_view key) {
+        if (vulkan) return replaced && key == "upscaler";
+        return key != "tonemap" && key != "exposure" && key != "shadows" && key != "shadowtype";
+    });
+    if (encoded.empty()) {
+        erase(object);
+        return;
+    }
+    object.userData[userDataKey] = encoded;
 }

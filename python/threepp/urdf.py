@@ -15,15 +15,15 @@ A thin wrapper over the C++ URDF articulation loader (threepp's `URDFLoader` →
 `Articulation`) — ONE parser shared with C++, xacro supported. It builds the kinematic tree, places each
 link by forward kinematics, and creates the articulation:
 
-  * collision: `<box>` / `<sphere>` / `<cylinder>` (→ capsule) directly; `<mesh>` by its **bounding box**
-    (articulation links take primitive shapes, not trimeshes).
+  * collision: `<box>` / `<sphere>` / `<cylinder>` (→ capsule) directly; `<mesh>` by its **convex hull**
+    (articulation links take convex shapes, not trimeshes).
   * mass: from `<inertial>` if present, else `default_density` × shape volume.
-  * joints: revolute / prismatic become DOFs (with limits + an optional PD drive); `fixed` joints are
-    collapsed into their parent frame.
+  * joints: revolute / prismatic become DOFs (with limits + an optional PD drive); a link on a `fixed`
+    joint is one body with its parent, which gets its collider, mass and visual.
   * with `render_visuals` (default), each link's `<visual><mesh>` is parented under its (hidden) collider
     so the robot renders as its real geometry while the primitive colliders drive the physics.
 
-It's an approximation (primitive/bbox collision), not a digital twin. Needs a PhysX-enabled threepp
+It's an approximation (primitive/convex-hull collision), not a digital twin. Needs a PhysX-enabled threepp
 build (`tp.HAS_PHYSX`).
 """
 import os

@@ -189,6 +189,7 @@ namespace {
             "multi-select",
             "menus",
             "play-lock",
+            "play-failure",
             "play-gizmo",
             "play-overlays",
             "follow-selection",
@@ -196,6 +197,7 @@ namespace {
             "texture-dialog",
             "soft-body",
             "script-rigid-body",
+            "script-spawn",
             "script-fixed-update",
             "script-collision",
             "script-trigger",
@@ -220,6 +222,7 @@ namespace {
             "tpz-archive",
             "prefabs",
             "renderer-look",
+            "unsaved-work",
             "urdf",
             "urdf-scale",
             "texture-drop",
@@ -1590,6 +1593,17 @@ int EditorApp::runSelfTest() {
         input.key(input.window, key, 0, 0, mods);
         step(2);
     };
+    const auto type = [&](const std::string& text) {
+        // As the window says it: the key goes down, the letter, the key comes up.
+        for (const char c : text) {
+            const int key = std::toupper(static_cast<unsigned char>(c));
+            input.key(input.window, key, 0, 1, 0);
+            input.character(input.window, static_cast<unsigned int>(c));
+            step();
+            input.key(input.window, key, 0, 0, 0);
+            step();
+        }
+    };
     // Frames go by faster than anybody clicks: without a pause, two presses on
     // a row are a double click.
     const auto pause = [&] {
@@ -1606,17 +1620,6 @@ int EditorApp::runSelfTest() {
         newScene();
         step(3);
 
-        const auto type = [&](const std::string& text) {
-            // As the window says it: the key goes down, the letter, the key comes up.
-            for (const char c : text) {
-                const int key = std::toupper(static_cast<unsigned char>(c));
-                input.key(input.window, key, 0, 1, 0);
-                input.character(input.window, static_cast<unsigned int>(c));
-                step();
-                input.key(input.window, key, 0, 0, 0);
-                step();
-            }
-        };
         const auto rowOf = [&](const std::string& name) -> Vector2 {
             for (std::size_t i = 0; i < hierarchyTree_->count(); ++i) {
                 const auto* row = hierarchyTree_->row(i);
@@ -1651,6 +1654,54 @@ int EditorApp::runSelfTest() {
         button(0, true);
         button(0, false);
         check(selection_.get() == nullptr, "the space below the rows deselects");
+
+        // A field of the inspector has the same id for every object. What was typed
+        // stays with the object it was typed for when another is selected.
+        const auto openField = [&](const char* of, const char* label, int part = -1) {
+            auto id = ImGui::GetIDWithSeed(label, nullptr, ImGui::FindWindowByName("Inspector")->GetID(of));
+            if (part >= 0) id = ImGui::GetIDWithSeed("", nullptr, ImGui::GetIDWithSeed(part, id));
+            ImGui::ActivateItemByID(id);
+            ImGui::GetCurrentContext()->NavNextActivateFlags = ImGuiActivateFlags_PreferInput;
+            step(3);
+            return ImGui::GetIO().WantTextInput;
+        };
+        clickRow("Box");
+        check(openField("Object", "##name"), "the name field opens");
+        type("wheel");
+        clickRow("Ground");
+        step(2);
+        check(selection_.get() == ground && ground->name == "Ground", "a click on another row does not rename that object");
+        check(box->name == "wheel" && commands_.undoName() == "Rename", "and the name typed is the first one's, to be undone");
+        undo();
+        step(2);
+        check(box->name == "Box", "as it is");
+
+        const auto boxX = box->position.x, groundX = ground->position.x;
+        clickRow("Box");
+        check(openField("Transform", "Position", 0), "the position field opens");
+        type("25");
+        clickRow("Ground");
+        step(2);
+        check(ground->position.x == groundX, "nor does a number go to the other object");
+        check(std::abs(box->position.x - 25.f) < 1e-3f, "but to the one it was typed for");
+        undo();
+        step(2);
+        check(std::abs(box->position.x - boxX) < 1e-4f, "as one step");
+
+        // An import that is done selects what it brought, whatever is being edited.
+        clickRow("Box");
+        openField("Object", "##name");
+        type("whe");
+        selectObject(ground);
+        type("el");
+        press(kEnter);
+        step(2);
+        check(box->name == "wheel" && ground->name == "Ground", "an edit goes on where it began when the selection changes");
+        undo();
+        step(2);
+        check(inspected_.get() == ground, "and the inspector then shows what is selected");
+        selectObject(nullptr);
+        step(2);
 
         // The wheel and a drag in the tree are not the camera's.
         pointer(rowOf("Box").x, rowOf("Box").y);
@@ -2240,6 +2291,44 @@ int EditorApp::runSelfTest() {
         document_.setDirty(false);
         selectObject(nullptr);
         pointer(width * 0.5f, height * 0.4f);
+        step(2);
+    }
+
+    // What throws while playing throws on every frame, before the interface is drawn.
+    if (section("play-failure")) {
+
+        struct Failing: PlaySession {
+            bool fails = false;
+            void start(Scene&) override {}
+            void update(float) override {
+                if (fails) throw std::runtime_error("selftest: a session that fails");
+            }
+            void stop() override {}
+        };
+        const auto failing = std::make_shared<Failing>();
+        play_.addSession(failing);
+
+        newScene();
+        step(2);
+        auto* authored = document_.scene().getObjectByName("Box");
+        startPlay();
+        step(2);
+        check(isPlaying() && document_.scene().getObjectByName("Box") != authored, "Play runs on a copy");
+        failing->fails = true;
+        try {
+            frame(1.f / 60.f);
+            check(false, "the frame throws");
+        } catch (const std::exception& e) {
+            frameFailed(e.what());// as run() does
+        }
+        check(!isPlaying(), "a frame that fails while playing stops Play");
+        check(document_.scene().getObjectByName("Box") == authored, "and the authored scene is back, to be saved");
+        step(2);
+        failing->fails = false;
+        startPlay();
+        step(2);
+        check(isPlaying(), "Play can be started again");
+        stopPlay();
         step(2);
     }
 
@@ -2938,6 +3027,59 @@ int EditorApp::runSelfTest() {
             deleteSelected();
         }
         selectObject(nullptr);
+        step();
+    }
+
+    // A script gives a mesh a body, takes the mesh out of the scene and lets go of it. The
+    // world goes on writing the body's pose to the mesh after every step.
+    if (section("script-spawn")) {
+
+        newScene();
+        PhysicsConfig config;
+        config.enabled = true;
+        config.body = PhysicsConfig::Body::Static;
+        config.write(*document_.scene().getObjectByName("Ground"));
+        const auto spawner = Group::create();
+        spawner->name = "Spawner";
+        addObject(spawner, document_.scene(), "Add Spawner");
+        setInlineScript(*spawner,
+                        "import gc, weakref\n"
+                        "import threepp\n"
+                        "from threepp import editor\n"
+                        "\n"
+                        "class Spawner:\n"
+                        "    def start(self, obj):\n"
+                        "        self.obj, self.frame = obj, 0\n"
+                        "        self.crate = threepp.Mesh(threepp.BoxGeometry(), threepp.MeshStandardMaterial())\n"
+                        "        self.crate.position.set(4, 50, 0)\n"
+                        "        editor.scene().add(self.crate)\n"
+                        "        editor.world().add(self.crate)\n"
+                        "\n"
+                        "    def update(self, dt):\n"
+                        "        self.frame += 1\n"
+                        "        if self.frame == 5:\n"
+                        "            editor.scene().remove(self.crate)\n"
+                        "            self.ref, self.crate = weakref.ref(self.crate), None\n"
+                        "        if self.frame == 15:\n"
+                        "            gc.collect()\n"
+                        "            crate = self.ref()\n"
+                        "            self.obj.name = 'freed' if crate is None else 'falls' if crate.position.y < 50 else 'hangs'\n",
+                        "Spawner Script");
+        step();
+
+        const auto uuid = spawner->uuid;
+        startPlay();
+        stepFixed(20);
+        const auto* live = findByUuid(document_.scene(), uuid);
+        check(live && live->name == "falls", "a mesh the physics writes to stays when the script lets go of it");
+        check(sessions_.scripts && sessions_.scripts->errorFor(uuid).empty(), "and nothing was raised");
+        stopPlay();
+        step();
+        startPlay();
+        stepFixed(20);
+        check(isPlaying() && sessions_.scripts && sessions_.scripts->errorFor(uuid).empty(), "a second Play has a world of its own");
+        stopPlay();
+        newScene();
         step();
     }
 
@@ -4608,7 +4750,7 @@ int EditorApp::runSelfTest() {
             if (!target) return;
             const auto before = SplineConfig::read(*target).value_or(SplineConfig{});
             commands_.execute(makeProperty<SplineConfig>(
-                    label, "spline:" + target->uuid,
+                    *target, label, "spline:" + target->uuid,
                     [target](const SplineConfig& value) { value.write(*target); },
                     before, after));
         };
@@ -5502,7 +5644,7 @@ int EditorApp::runSelfTest() {
             auto* node = live;
             const auto before = ParticleFieldConfig::read(*live).value_or(ParticleFieldConfig{});
             commands_.execute(makeProperty<ParticleFieldConfig>(
-                    "Particles Rain", "particles:" + live->uuid,
+                    *node, "Particles Rain", "particles:" + live->uuid,
                     [node](const ParticleFieldConfig& value) { value.write(*node); },
                     before, ParticleFieldConfig::rain()));
             step();
@@ -5658,7 +5800,7 @@ int EditorApp::runSelfTest() {
         const auto edit = [&](const PalletRackConfig& after) {
             auto* rack = rackNow();
             commands_.execute(makeProperty<PalletRackConfig>(
-                    "Rack Bays", "palletRack:" + rack->uuid,
+                    *rack, "Rack Bays", "palletRack:" + rack->uuid,
                     [rack](const PalletRackConfig& value) { value.write(*rack); },
                     PalletRackConfig::read(*rack).value_or(PalletRackConfig{}), after));
             step(2);
@@ -5678,6 +5820,24 @@ int EditorApp::runSelfTest() {
         commands_.undo();
         step(2);
         check(PalletRackConfig::read(*rackNow()) == before && uprights() == 6, "undo gives back the rack it was");
+
+        // Its parts can be edited as any object, and the next change of the rack
+        // frees them.
+        if (auto* part = parts() ? parts()->children.front() : nullptr) {
+            const auto was = SetTransformCommand::read(*part);
+            auto moved = was;
+            moved.position.x += 1.f;
+            commands_.execute(std::make_unique<SetTransformCommand>(*part, was, moved, "Move part"));
+            const auto material = part->material();
+            commands_.execute(makeProperty<bool>(
+                    material, "Edit part", {}, [raw = material.get()](const bool& v) { raw->visible = v; }, true, false));
+        }
+        check(commands_.undoName() == "Edit part", "a part of the rack can be edited");
+        edit(after);
+        commands_.undo();
+        step(2);
+        check(uprights() == 6 && commands_.undoName() == "Add Pallet Rack",
+              "undo passes over a part that is gone");
         edit(after);
         if (parts()) parts()->removeFromParent();
         step(2);
@@ -5733,7 +5893,7 @@ int EditorApp::runSelfTest() {
         const auto edit = [&](const LadderConfig& after) {
             auto* ladder = ladderNow();
             commands_.execute(makeProperty<LadderConfig>(
-                    "Ladder Height", "ladder:" + ladder->uuid,
+                    *ladder, "Ladder Height", "ladder:" + ladder->uuid,
                     [ladder](const LadderConfig& value) { value.write(*ladder); },
                     LadderConfig::read(*ladder).value_or(LadderConfig{}), after));
             step(2);
@@ -5857,7 +6017,7 @@ int EditorApp::runSelfTest() {
         const auto edit = [&](const SafetyFenceConfig& after) {
             auto* owner = fenceNow();
             commands_.execute(makeProperty<SafetyFenceConfig>(
-                    "Fence Height", "safetyFence:" + owner->uuid,
+                    *owner, "Fence Height", "safetyFence:" + owner->uuid,
                     [owner](const SafetyFenceConfig& value) { value.write(*owner); }, fence(), after));
             step(2);
         };
@@ -5990,7 +6150,7 @@ int EditorApp::runSelfTest() {
         const auto edit = [&](const RockConfig& after) {
             auto* rock = rockNow();
             commands_.execute(makeProperty<RockConfig>(
-                    "Rock Look", "rock:" + rock->uuid,
+                    *rock, "Rock Look", "rock:" + rock->uuid,
                     [rock](const RockConfig& value) { value.write(*rock); },
                     RockConfig::read(*rock).value_or(RockConfig{}), after));
             step(2);
@@ -6083,7 +6243,7 @@ int EditorApp::runSelfTest() {
         const auto edit = [&](const FactoryHallConfig& after) {
             auto* hall = hallNow();
             commands_.execute(makeProperty<FactoryHallConfig>(
-                    "Hall Bays", "factoryHall:" + hall->uuid,
+                    *hall, "Hall Bays", "factoryHall:" + hall->uuid,
                     [hall](const FactoryHallConfig& value) { value.write(*hall); },
                     FactoryHallConfig::read(*hall).value_or(FactoryHallConfig{}), after));
             step(2);
@@ -6183,7 +6343,7 @@ int EditorApp::runSelfTest() {
             after.roamRadius = 12.f;
             after.birdCount = 24;
             commands_.execute(makeProperty<FlockConfig>(
-                    "Flock Roam Radius", "flock:" + live->uuid,
+                    *node, "Flock Roam Radius", "flock:" + live->uuid,
                     [node](const FlockConfig& value) { value.write(*node); },
                     before, after));
             step();
@@ -6277,7 +6437,7 @@ int EditorApp::runSelfTest() {
             after.rate = 12000.f;
             after.cohesion = 0.3f;
             commands_.execute(makeProperty<GranularConfig>(
-                    "Granular Spacing", "granular:" + live->uuid,
+                    *node, "Granular Spacing", "granular:" + live->uuid,
                     [node](const GranularConfig& value) { value.write(*node); },
                     before, after));
             step();
@@ -6630,8 +6790,124 @@ int EditorApp::runSelfTest() {
         }
 #endif
 
+        // What this renderer or this machine does not have is passed on, not dropped.
+        auto& stored = document_.scene().userData[RenderConfig::userDataKey];
+        if (!usingVulkan()) {
+            stored = std::string("exposure=0.5;bloom=0.4;heightfog=1;fogdensity=0.05");
+            saveSceneAs(renderPath);
+            check(entry() == "exposure=1.75;bloom=0.4;heightfog=1;fogdensity=0.05",
+                  "a save under OpenGL keeps what only Vulkan has");
+        }
+#ifdef THREEPP_WITH_VULKAN
+        if (const auto* vk = dynamic_cast<VulkanRenderer*>(renderer_.get()); vk && !vk->fsrAvailable()) {
+            stored = std::string("upscaler=fsr");
+            applyDocumentRender();
+            step(2);
+            saveSceneAs(renderPath);
+            check(entry().find("upscaler=fsr") != std::string::npos,
+                  "and an upscaler that is missing here is still asked for elsewhere");
+        }
+#endif
+
         std::error_code renderEc;
         std::filesystem::remove(renderPath, renderEc);
+        newScene();
+        step(2);
+    }
+
+    // --- What a save and a close must not lose ---------------------------------
+    if (section("unsaved-work")) {
+
+        newScene();
+        step(2);
+        const auto path = std::filesystem::temp_directory_path() / "threepp_editor_unsaved.json";
+        auto* box = document_.scene().getObjectByName("Box");
+        const auto uuid = box->uuid;
+
+        setInlineScript(*box, "class A:\n    pass\n", "Add Script");
+        openScriptEditor(*box);
+        step(3);
+        saveSceneAs(path);
+        step();
+        check(!hasUnsavedWork(), "a saved scene leaves nothing to ask about");
+
+        for (int i = 0; i < 30 && !ImGui::GetIO().WantTextInput; ++i) step();
+        check(ImGui::GetIO().WantTextInput, "the script's box gets the keyboard");
+        type("speed");
+        const auto typed = scriptEditorFor(uuid)->buffer;
+        check(typed != scriptEditorFor(uuid)->committed, "and takes what is typed");
+        press(kEscape);
+        check(!ImGui::GetIO().WantTextInput && scriptEditorFor(uuid)->buffer == typed,
+              "Escape leaves the box and keeps the text");
+        check(!document_.dirty() && hasUnsavedWork(), "script text that is not applied is unsaved work");
+
+        scriptEditorFor(uuid)->open = false;
+        step(2);
+        check(scriptEditors_.empty() && hasUnsavedWork(), "also when its tab is closed");
+        openScriptEditor(*box, false);
+        step(2);
+        check(scriptEditorFor(uuid)->buffer == typed, "and it comes back with the tab");
+
+        assignScript(*box, {});// Clear
+        step(2);
+        check(!scriptEditorFor(uuid) && unappliedScripts().empty(), "a script that was cleared is not asked about");
+        undo();
+        step(2);
+        openScriptEditor(*box, false);
+        step(2);
+        check(scriptEditorFor(uuid)->buffer == typed, "but after Ctrl+Z its tab has the text again");
+
+        // The question before New, Open and Quit, and its answers.
+        const auto answer = [&](const char* with) {
+            pendingAction_ = PendingAction::New;
+            step(3);
+            auto* prompt = ImGui::FindWindowByName("Unsaved changes");
+            const bool asked = prompt && prompt->Active && findByUuid(document_.scene(), uuid);
+            if (asked) ImGui::ActivateItemByID(prompt->GetID(with));
+            step(4);
+            return asked && !findByUuid(document_.scene(), uuid);
+        };
+        saveSceneAs(path);
+        step();
+        check(!document_.dirty() && answer("Save"), "New asks about a script in a scene that is saved");
+        openScene(path);
+        step(2);
+        auto* read = findByUuid(document_.scene(), uuid);
+        check(read && ScriptConfig::read(*read).value_or(ScriptConfig{}).source == typed,
+              "and Save writes the text with the scene");
+        if (read) {
+            openScriptEditor(*read, false);
+            step(2);
+            scriptEditorFor(uuid)->buffer = "class B:\n    pass\n";
+            check(answer("Discard"), "Discard goes on without it");
+            check(!hasUnsavedWork() && scriptEditors_.empty(), "and does not ask again");
+        }
+
+        // A preview moves the document's own nodes.
+        const auto animated = Group::create();
+        animated->name = "Animated";
+        const std::vector<float> times{0.f, 1.f}, values{0.f, 0.f, 0.f, 3.f, 0.f, 0.f};
+        animated->animations.push_back(std::make_shared<AnimationClip>(
+                "move", 1.f,
+                std::vector<std::shared_ptr<KeyframeTrack>>{
+                        std::make_shared<VectorKeyframeTrack>(".position", times, values)}));
+        addObject(animated, document_.scene(), "Add Animated");
+        startAnimationPreview(*animated, "", true, 1.f);
+        stepFixed(20);
+        check(animated->position.x > 0.1f, "a preview moves the object");
+        saveSceneAs(path);
+        check(!isPreviewing(*animated) && animated->position.x == 0.f, "a save ends it, and has the authored pose");
+        startAnimationPreview(*animated, "", true, 1.f);
+        step(5);
+        undo();
+        check(!isPreviewing(*animated) && !animated->parent, "and so does an undo, before it takes the object away");
+        openScene(path);
+        step(2);
+        const auto* saved = document_.scene().getObjectByName("Animated");
+        check(saved && saved->position.x == 0.f, "the file has the authored pose");
+
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
         newScene();
         step(2);
     }
@@ -7196,7 +7472,7 @@ int EditorApp::runSelfTest() {
 
             const auto setMap = [material](const std::shared_ptr<Texture>& t) { material->map = t; };
             commands_.execute(std::make_unique<SetMaterialMapCommand>(
-                    *material, "map", setMap, material->map, texture));
+                    mesh->material(), "map", setMap, material->map, texture));
             step(2);
             check(material->map == texture, "the checker lands in the map slot");
 
@@ -7209,7 +7485,7 @@ int EditorApp::runSelfTest() {
 
             auto tiling = uvTransformOf(*texture);
             tiling.repeat.set(4, 4);
-            applyUvTransform(*material, maps, tiling, "Tiling");
+            applyUvTransform(mesh->material(), maps, tiling, "Tiling");
             check(texture->repeat.x == 4.f && texture->repeat.y == 4.f,
                   "the UV transform block tiles every assigned map");
 
@@ -7221,7 +7497,7 @@ int EditorApp::runSelfTest() {
             sampling.minFilter = Filter::NearestMipmapLinear;
             sampling.magFilter = Filter::Nearest;
             sampling.anisotropy = 4;
-            applyTextureSampling(*material, texture, sampling, "Texture Wrap");
+            applyTextureSampling(mesh->material(), texture, sampling, "Texture Wrap");
             check(texture->wrapS == TextureWrapping::Repeat && texture->wrapT == TextureWrapping::Repeat,
                   "the slot popup writes both wrap axes");
             check(texture->magFilter == Filter::Nearest, "and the filtering");
@@ -7873,7 +8149,7 @@ int EditorApp::runSelfTest() {
         after.depth = 0.f;
         auto* target = text.get();
         commands_.execute(makeProperty<TextConfig>(
-                "Edit Text", "text:" + text->uuid,
+                *target, "Edit Text", "text:" + text->uuid,
                 [target](const TextConfig& value) { value.apply(*target); },
                 before, after));
 
@@ -7996,7 +8272,7 @@ int EditorApp::runSelfTest() {
             after.params.trunkHeight = before.params.trunkHeight * 2.f;
             auto* target = tree;
             commands_.execute(makeProperty<TreeConfig>(
-                    "Tree Height", "tree:" + tree->uuid,
+                    *target, "Tree Height", "tree:" + tree->uuid,
                     [target](const TreeConfig& value) { value.write(*target); },
                     before, after));
         }
@@ -8034,7 +8310,7 @@ int EditorApp::runSelfTest() {
             recolored.params.leafColor = {0.82f, 0.34f, 0.08f};
             auto* target = tree;
             commands_.execute(makeProperty<TreeConfig>(
-                    "Tree Leaf Color", "tree:" + tree->uuid,
+                    *target, "Tree Leaf Color", "tree:" + tree->uuid,
                     [target](const TreeConfig& value) { value.write(*target); },
                     now, recolored));
         }
@@ -8151,7 +8427,7 @@ int EditorApp::runSelfTest() {
             auto* target = sound.get();
             const auto before = SoundAuthoring::read(*sound);
             commands_.execute(makeProperty<SoundAuthoring>(
-                    "Edit Sound", "sound:" + soundUuid,
+                    *target, "Edit Sound", "sound:" + soundUuid,
                     [target](const SoundAuthoring& value) { value.write(*target); },
                     before, SoundAuthoring{authored, wav.generic_string()}));
             step();
@@ -8310,7 +8586,7 @@ int EditorApp::runSelfTest() {
             auto* target = wall.get();
             const auto before = AcousticSurfaceConfig::read(*wall).value_or(AcousticSurfaceConfig{});
             commands_.execute(makeProperty<AcousticSurfaceConfig>(
-                    "Enable Acoustic Surface", "acoustics:" + wallUuid,
+                    *target, "Enable Acoustic Surface", "acoustics:" + wallUuid,
                     [target](const AcousticSurfaceConfig& value) { value.write(*target); },
                     before, authored));
             step();
@@ -8469,7 +8745,7 @@ int EditorApp::runSelfTest() {
             auto* target = joint.get();
             const auto before = JointConfig::read(*joint).value_or(JointConfig{});
             commands_.execute(makeProperty<JointConfig>(
-                    "Edit Joint", "joint:" + jointUuid + ":selftest",
+                    *target, "Edit Joint", "joint:" + jointUuid + ":selftest",
                     [target](const JointConfig& value) { value.write(*target); },
                     before, authored));
             step();
@@ -8646,7 +8922,7 @@ int EditorApp::runSelfTest() {
             auto* target = car.get();
             const auto before = VehicleConfig::read(*car).value_or(VehicleConfig{});
             commands_.execute(makeProperty<VehicleConfig>(
-                    "Edit Vehicle", "vehicle:" + carUuid + ":selftest",
+                    *target, "Edit Vehicle", "vehicle:" + carUuid + ":selftest",
                     [target](const VehicleConfig& value) { value.write(*target); },
                     before, authored));
             step();

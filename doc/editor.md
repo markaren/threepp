@@ -556,6 +556,10 @@ What is different from every other config in the editor is that the string is a
 * On **save**, only the fields that differ from that baseline are written. A
   document nobody re-lit therefore carries no `render` key at all, and the four
   keys above are the whole of what one that was re-lit says.
+* A renderer writes the settings it has. Saved under **OpenGL**, the document
+  keeps every key but `tonemap`, `exposure`, `shadows` and `shadowtype` as it was
+  read, and an `upscaler` the machine does not have stays too, although the
+  picture on it is TAA's (`RenderConfig::store()`).
 * On **open**, the text is layered over the same baseline key by key. A document
   that says nothing about fog gets *the editor's* fog — not the ground mist the
   previously open document left on the renderer. That inheritance is the bug the
@@ -765,7 +769,8 @@ autoplay=1;loop=1;speed=1.25;clip=Walk
 on any object that carries clips: pick the clip, toggle *Play on Start* and
 *Loop*, set the speed, and *Preview* it right in the viewport — preview records
 every node transform (and morph influences) up front and restores them on stop,
-so it never dirties the document or the undo stack.
+so it never dirties the document or the undo stack. Saving, exporting, duplicating,
+undo and redo stop it first.
 
 During Play, `AnimationPlaySession` (always registered) walks the scene and
 plays the authored clip on every object with `autoplay` on — the default for
@@ -887,7 +892,10 @@ within min/max metres, its stiffness/damping pair acting as the tether's spring
 instead of a motor. Drives are **force mode**, so stiffness/damping/max-force
 mean the same as they do in `userData["articulation"]` — and each half gates
 its own input: the drive force is `stiffness·(target−x) + damping·(velocity−v)`,
-so **Target acts through stiffness and Velocity through damping**. The
+so **Target acts through stiffness and Velocity through damping**. A positive
+velocity turns the hinge towards larger angles, the way its limits and target are
+counted, and max-force is what the drive can give at most, in newtons (N·m for a
+hinge). The
 inspector makes that structural: a **Driven** checkbox (a **Spring** one for
 Distance) that seeds both to the articulation defaults (500/50) when ticked —
 "driven" is not a stored flag, it *is* stiffness/damping > 0, exactly the
@@ -1305,7 +1313,9 @@ fixedbase=1;stiffness=500;damping=50;maxforce=1000000;selfcollision=0;iterations
 
 The colliders PhysX simulates are an **approximation**: box/sphere/capsule for a
 `<collision>` primitive, and a link's `<mesh>` collision by **one convex hull**
-of that mesh — not the visual meshes, which still render exactly as imported. The
+of that mesh — not the visual meshes, which still render exactly as imported. A
+link on a fixed joint is one body with the link it is fixed to, with its collider
+and its mass; a link without a collider collides with nothing. The
 hull is a large improvement on the *bounding box* this used to produce (a slab
 that swallowed every concavity between a robot's links); it is still a physical
 twin, not a digital one, which is the right trade for grasping, balancing and
@@ -2098,7 +2108,8 @@ entry per open script, labelled with its object and carrying an asterisk while
 its buffer differs from the document. Each keeps its own text, its own undo
 position in the box and its own syntax error until you close it with its ×, so
 writing two scripts that talk to each other is a click between tabs rather than
-a round trip through the hierarchy. When more are open than fit, the ▾ button at
+a round trip through the hierarchy. Text that was not applied when a tab was
+closed is there again when it is opened. When more are open than fit, the ▾ button at
 the left of the bar lists them all by name. Still **one script per object** —
 that is `ScriptConfig`'s rule; this is one tab per object.
 
@@ -2130,7 +2141,10 @@ least one script is.
   refuses to let go of what you typed is a worse editor.
 * **Revert** reloads the committed text; **Clear** in the inspector removes the
   script and closes the tab (one `Ctrl+Z` away, and the buffer is still there
-  if you reopen the object).
+  if you reopen the object). `Esc` leaves the box and keeps the text.
+* Text that is not applied counts as an unsaved change. New, Open and Quit name
+  the scripts, and **Save** in that question applies them before it writes the
+  scene. An ordinary Save writes the scene as it is, without them.
 * It is read-only while playing, like the inspector: an edit would land in the
   play copy, which Stop throws away.
 
@@ -3218,6 +3232,10 @@ class Spawner:
         editor.scene().add(crate)     # it renders
         editor.world().add(crate)     # ...and it falls
 ```
+
+To take a spawned object away while playing, remove both halves:
+`editor.scene().remove(crate)`, and `editor.world().remove(body)` with what
+`add()` returned. A body whose mesh is gone from the scene is still there, unseen.
 
 Do not confuse this with [`editor.add()`](#generators-in-userdata), which is a
 *generator* verb: that one writes into the **document**, as one undoable step,

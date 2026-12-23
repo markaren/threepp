@@ -43,6 +43,8 @@
 #include "threepp/objects/SplatCloud.hpp"
 #include "threepp/extras/imgui/ImguiContext.hpp"
 
+#include <imgui_internal.h>// ActiveIdWindow
+
 #include "threepp/cameras/PerspectiveCamera.hpp"
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/core/Clock.hpp"
@@ -232,6 +234,26 @@ void EditorApp::clearThumbnailCache() {
     thumbnailCache().clear();
 }
 
+Object3D* EditorApp::inspectedObject() {
+
+    auto* selected = selection_.get();
+    if (auto* shown = inspected_.get(); shown && shown != selected) {
+        // The fields have the same ids for every object, and an active one writes
+        // its text to the object it is drawn for. The hierarchy selects on the press
+        // and an import when it is done, both before ImGui has seen the click that
+        // ends the edit, so the edit is ended first, on the object it began on.
+        const auto* active = ImGui::GetCurrentContext()->ActiveIdWindow;
+        const auto* inspector = ImGui::GetCurrentContext()->CurrentWindow;
+        if (active && active->RootWindowPopupTree == inspector->RootWindowPopupTree) {
+            for (const Object3D* up = shown; up; up = up->parent) {
+                if (up == &document_.scene()) return shown;
+            }
+        }
+    }
+    inspected_ = selected ? ObjectRef<Object3D>(*selected) : ObjectRef<Object3D>();
+    return selected;
+}
+
 void EditorApp::drawInspector() {
 
     const auto* viewport = ImGui::GetMainViewport();
@@ -247,7 +269,7 @@ void EditorApp::drawInspector() {
 
     if (ImGui::Begin("Inspector", nullptr, layout::panelFlags)) {
 
-        auto* selected = selection_.get();
+        auto* selected = inspectedObject();
         if (!selected) {
             ImGui::TextColored(theme::muted(), "Nothing selected.");
             ImGui::TextWrapped("Click an object in the viewport or the hierarchy.");
@@ -351,7 +373,7 @@ void EditorApp::drawObjectSection(Object3D& object) {
         const std::string after = object.name;
         object.name = before;// let the command make the change, so undo is exact
         commands_.execute(makeProperty<std::string>(
-                "Rename", {}, [target](const std::string& value) { target->name = value; },
+                *target, "Rename", {}, [target](const std::string& value) { target->name = value; },
                 before, after));
         document_.setDirty(true);
     }
@@ -360,7 +382,7 @@ void EditorApp::drawObjectSection(Object3D& object) {
         bool value = object.*member;
         if (ImGui::Checkbox(label, &value)) {
             commands_.execute(makeProperty<bool>(
-                    action, {},
+                    *target, action, {},
                     [target, member](const bool& v) { target->*member = v; },
                     !value, value));
             document_.setDirty(true);
@@ -379,7 +401,7 @@ void EditorApp::drawObjectSection(Object3D& object) {
     const bool changed = ImGui::DragInt("Render order", &renderOrder, 0.1f);
     committed(commands_, changed, [&] {
         commands_.execute(makeProperty<int>(
-                "Render Order", "renderOrder:" + object.uuid,
+                *target, "Render Order", "renderOrder:" + object.uuid,
                 [target](const int& v) { target->renderOrder = v; },
                 object.renderOrder, renderOrder));
         document_.setDirty(true);
@@ -471,7 +493,7 @@ EditorApp::TextureSampling EditorApp::samplingOf(const Texture& texture) {
             texture.anisotropy, texture.colorSpace};
 }
 
-void EditorApp::applyUvTransform(Material& material,
+void EditorApp::applyUvTransform(const std::shared_ptr<Material>& material,
                                  const std::vector<std::shared_ptr<Texture>>& textures,
                                  const UvTransform& after, const char* label) {
 
@@ -481,9 +503,9 @@ void EditorApp::applyUvTransform(Material& material,
     before.reserve(textures.size());
     for (const auto& texture : textures) before.push_back(uvTransformOf(*texture));
 
-    auto* raw = &material;
+    auto* raw = material.get();
     commands_.execute(makeProperty<std::vector<UvTransform>>(
-            label, "uv:" + material.uuid() + ":" + label,
+            material, label, "uv:" + material->uuid() + ":" + label,
             [textures, raw](const std::vector<UvTransform>& values) {
                 for (std::size_t i = 0; i < textures.size() && i < values.size(); ++i) {
                     auto& texture = *textures[i];
@@ -502,12 +524,12 @@ void EditorApp::applyUvTransform(Material& material,
     document_.setDirty(true);
 }
 
-void EditorApp::applyTextureSampling(Material& material, const std::shared_ptr<Texture>& texture,
+void EditorApp::applyTextureSampling(const std::shared_ptr<Material>& material, const std::shared_ptr<Texture>& texture,
                                      const TextureSampling& after, const char* label) {
 
-    auto* raw = &material;
+    auto* raw = material.get();
     commands_.execute(makeProperty<TextureSampling>(
-            label, "sampling:" + texture->uuid(),
+            material, label, "sampling:" + texture->uuid(),
             [texture, raw](const TextureSampling& value) {
                 texture->wrapS = value.wrapS;
                 texture->wrapT = value.wrapT;
@@ -527,7 +549,7 @@ void EditorApp::applyTextureSampling(Material& material, const std::shared_ptr<T
     document_.setDirty(true);
 }
 
-void EditorApp::drawUvTransformBlock(Material& material,
+void EditorApp::drawUvTransformBlock(const std::shared_ptr<Material>& material,
                                      const std::vector<std::shared_ptr<Texture>>& textures) {
 
     if (textures.empty()) return;
@@ -611,7 +633,7 @@ void EditorApp::drawUvTransformBlock(Material& material,
     ImGui::Separator();
 }
 
-void EditorApp::drawTextureSettingsPopup(Material& material, const std::shared_ptr<Texture>& texture) {
+void EditorApp::drawTextureSettingsPopup(const std::shared_ptr<Material>& material, const std::shared_ptr<Texture>& texture) {
 
     if (!ImGui::BeginPopup("settings")) return;
 
@@ -715,7 +737,7 @@ void EditorApp::drawTextureSettingsPopup(Material& material, const std::shared_p
     ImGui::EndPopup();
 }
 
-void EditorApp::drawTextureSlot(const Object3D& owner, Material& material, const char* label,
+void EditorApp::drawTextureSlot(const Object3D& owner, const std::shared_ptr<Material>& material, const char* label,
                                 const std::shared_ptr<Texture>& current,
                                 const std::function<void(const std::shared_ptr<Texture>&)>& setter,
                                 bool srgb) {
@@ -767,7 +789,7 @@ void EditorApp::drawTextureSlot(const Object3D& owner, Material& material, const
     // material cannot outlive what they point at.
     const auto rowMin = ImGui::GetItemRectMin();
     const auto rowMax = ImGui::GetItemRectMax();
-    frameTextureSlots_.push_back({{&material, setter, current, label, srgb},
+    frameTextureSlots_.push_back({{material, setter, current, label, srgb},
                                   rowMin.x, rowMin.y, rowMax.x, rowMax.y});
 
     // After the rect is taken, and outside both groups: a popup is its own
@@ -813,7 +835,7 @@ void EditorApp::drawMaterialSection(Object3D& object) {
         const bool changed = ImGui::ColorEdit3("Color", rgb);
         committed(commands_, changed, [&] {
             commands_.execute(makeProperty<Color>(
-                    "Color", "color:" + raw->uuid(),
+                    material, "Color", "color:" + raw->uuid(),
                     sync([withColor](const Color& v) { withColor->color = v; }),
                     withColor->color, fromSrgbFloats(rgb)));
             touched();
@@ -826,7 +848,7 @@ void EditorApp::drawMaterialSection(Object3D& object) {
         const bool changed = ImGui::ColorEdit3("Emissive", rgb);
         committed(commands_, changed, [&] {
             commands_.execute(makeProperty<Color>(
-                    "Emissive", "emissive:" + raw->uuid(),
+                    material, "Emissive", "emissive:" + raw->uuid(),
                     sync([withEmissive](const Color& v) { withEmissive->emissive = v; }),
                     withEmissive->emissive, fromSrgbFloats(rgb)));
             touched();
@@ -836,7 +858,7 @@ void EditorApp::drawMaterialSection(Object3D& object) {
         const bool ch = ImGui::DragFloat("Emissive intensity", &intensity, 0.01f, 0.f, 100.f);
         committed(commands_, ch, [&] {
             commands_.execute(makeProperty<float>(
-                    "Emissive Intensity", "emissiveIntensity:" + raw->uuid(),
+                    material, "Emissive Intensity", "emissiveIntensity:" + raw->uuid(),
                     sync([withEmissive](const float& v) { withEmissive->emissiveIntensity = v; }),
                     withEmissive->emissiveIntensity, intensity));
             touched();
@@ -846,7 +868,7 @@ void EditorApp::drawMaterialSection(Object3D& object) {
     const auto floatField = [&](const char* label, const std::string& key, float* value,
                                 float speed, float min, float max,
                                 const std::function<void(const float&)>& setter) {
-        dragProperty(commands_, label, key + raw->uuid(), value, speed, min, max,
+        dragProperty(commands_, material, label, key + raw->uuid(), value, speed, min, max,
                      sync(setter), touched);
     };
 
@@ -866,7 +888,7 @@ void EditorApp::drawMaterialSection(Object3D& object) {
         bool transparent = raw->transparent;
         if (ImGui::Checkbox("Transparent", &transparent)) {
             commands_.execute(makeProperty<bool>(
-                    "Transparent", {},
+                    material, "Transparent", {},
                     sync([raw](const bool& v) { raw->transparent = v; }),
                     !transparent, transparent));
             touched();
@@ -878,7 +900,7 @@ void EditorApp::drawMaterialSection(Object3D& object) {
         int side = static_cast<int>(raw->side);
         if (ImGui::Combo("Side", &side, sides, IM_ARRAYSIZE(sides))) {
             commands_.execute(makeProperty<int>(
-                    "Side", {},
+                    material, "Side", {},
                     sync([raw](const int& v) { raw->side = static_cast<Side>(v); }),
                     static_cast<int>(raw->side), side));
             touched();
@@ -900,7 +922,7 @@ void EditorApp::drawMaterialSection(Object3D& object) {
         int shadowSide = encode(raw->shadowSide);
         if (ImGui::Combo("Shadow side", &shadowSide, shadowSides, IM_ARRAYSIZE(shadowSides))) {
             commands_.execute(makeProperty<int>(
-                    "Shadow side", {},
+                    material, "Shadow side", {},
                     sync([raw](const int& v) {
                         if (v == 0) {
                             raw->shadowSide.reset();
@@ -923,7 +945,7 @@ void EditorApp::drawMaterialSection(Object3D& object) {
         bool wireframe = withWireframe->wireframe;
         if (ImGui::Checkbox("Wireframe", &wireframe)) {
             commands_.execute(makeProperty<bool>(
-                    "Wireframe", {},
+                    material, "Wireframe", {},
                     sync([withWireframe](const bool& v) { withWireframe->wireframe = v; }),
                     !wireframe, wireframe));
             touched();
@@ -935,7 +957,7 @@ void EditorApp::drawMaterialSection(Object3D& object) {
         bool flat = withFlat->flatShading;
         if (ImGui::Checkbox("Flat shading", &flat)) {
             commands_.execute(makeProperty<bool>(
-                    "Flat Shading", {},
+                    material, "Flat Shading", {},
                     sync([withFlat](const bool& v) { withFlat->flatShading = v; }),
                     !flat, flat));
             touched();
@@ -967,10 +989,10 @@ void EditorApp::drawMaterialSection(Object3D& object) {
                 assigned.push_back(slot.current);
             }
         }
-        drawUvTransformBlock(*raw, assigned);
+        drawUvTransformBlock(material, assigned);
 
         for (const auto& slot : slots) {
-            drawTextureSlot(object, *raw, slot.name.c_str(), slot.current, slot.set, slot.srgb);
+            drawTextureSlot(object, material, slot.name.c_str(), slot.current, slot.set, slot.srgb);
         }
 
         ImGui::TreePop();
@@ -1026,7 +1048,7 @@ void EditorApp::drawGeneratorSection(Object3D& object) {
     // edit, coalesced by a per-object merge key so typing is not 400 undo steps.
     const auto commit = [&](GeneratorConfig after, const std::string& label) {
         commands_.execute(makeProperty<GeneratorConfig>(
-                label, "generator:" + object.uuid,
+                *target, label, "generator:" + object.uuid,
                 [target](const GeneratorConfig& value) { value.write(*target); },
                 config, std::move(after)));
         document_.setDirty(true);
@@ -1195,7 +1217,7 @@ void EditorApp::drawSplatSection(Object3D& object) {
 
         const auto commit = [&](Config after, std::string label) {
             commands_.execute(makeProperty<Config>(
-                    std::move(label), "splatSurface:" + object.uuid,
+                    *target, std::move(label), "splatSurface:" + object.uuid,
                     [target](const Config& value) { value.write(*target); },
                     config, std::move(after)));
             document_.setDirty(true);
@@ -1437,7 +1459,7 @@ void EditorApp::drawInstancingSection(Object3D& object) {
     // no authoring verb for them yet (picking one is all this pass offers).
     ImGui::Text("Instances %d", static_cast<int>(instanced->count()));
 
-    if (selectedInstance_) {
+    if (selectedInstance_ && selection_.get() == &object) {
         ImGui::TextColored(theme::accent(), "Picked instance %d", *selectedInstance_);
         const auto size = instanceBox_.getSize();
         ImGui::TextColored(theme::muted(), "Bounds %.2f x %.2f x %.2f", size.x, size.y, size.z);
@@ -1467,7 +1489,7 @@ void EditorApp::drawLightSection(Object3D& object) {
         const bool changed = ImGui::ColorEdit3("Color", rgb);
         committed(commands_, changed, [&] {
             commands_.execute(makeProperty<Color>(
-                    "Light Color", "lightColor:" + object.uuid,
+                    object, "Light Color", "lightColor:" + object.uuid,
                     [light](const Color& v) { light->color = v; },
                     light->color, fromSrgbFloats(rgb)));
             document_.setDirty(true);
@@ -1477,7 +1499,7 @@ void EditorApp::drawLightSection(Object3D& object) {
     const auto floatField = [&](const char* label, const std::string& key, float* value,
                                 float speed, float min, float max,
                                 const std::function<void(const float&)>& setter) {
-        dragProperty(commands_, label, key + object.uuid, value, speed, min, max, setter,
+        dragProperty(commands_, object, label, key + object.uuid, value, speed, min, max, setter,
                      [this] { document_.setDirty(true); });
     };
 
@@ -1498,7 +1520,7 @@ void EditorApp::drawLightSection(Object3D& object) {
         const bool changed = ImGui::DragFloat("Angle", &angleDegrees, 0.2f, 1.f, 89.f, "%.1f deg");
         committed(commands_, changed, [&] {
             commands_.execute(makeProperty<float>(
-                    "Angle", "angle:" + object.uuid,
+                    object, "Angle", "angle:" + object.uuid,
                     [spot](const float& v) { spot->angle = v; },
                     spot->angle, math::degToRad(angleDegrees)));
             document_.setDirty(true);
@@ -1515,7 +1537,7 @@ void EditorApp::drawLightSection(Object3D& object) {
         toSrgbFloats(hemisphere->groundColor, rgb);
         if (ImGui::ColorEdit3("Ground color", rgb)) {
             commands_.execute(makeProperty<Color>(
-                    "Ground Color", "groundColor:" + object.uuid,
+                    object, "Ground Color", "groundColor:" + object.uuid,
                     [hemisphere](const Color& v) { hemisphere->groundColor = v; },
                     hemisphere->groundColor, fromSrgbFloats(rgb)));
             document_.setDirty(true);
@@ -1528,7 +1550,7 @@ void EditorApp::drawLightSection(Object3D& object) {
     bool castShadow = object.castShadow;
     if (ImGui::Checkbox("Cast shadow##light", &castShadow)) {
         commands_.execute(makeProperty<bool>(
-                "Toggle Cast Shadow", {},
+                *target, "Toggle Cast Shadow", {},
                 [target](const bool& v) { target->castShadow = v; },
                 !castShadow, castShadow));
         document_.setDirty(true);
@@ -1570,7 +1592,7 @@ void EditorApp::drawLightShadowSection(Object3D& object) {
 
             if (!before.equals(after)) {
                 commands_.execute(makeProperty<Vector3>(
-                        "Fit Shadow Camera", "shadowfit:" + object.uuid,
+                        object, "Fit Shadow Camera", "shadowfit:" + object.uuid,
                         [camera](const Vector3& v) {
                             camera->left = -v.x;
                             camera->right = v.x;
@@ -1597,7 +1619,7 @@ void EditorApp::drawLightShadowSection(Object3D& object) {
     const auto cameraField = [&](const char* label, const std::string& key, float* value,
                                  float speed, float min, float max,
                                  const std::function<void(const float&)>& setter) {
-        dragProperty(commands_, label, key + object.uuid, value, speed, min, max, setter,
+        dragProperty(commands_, object, label, key + object.uuid, value, speed, min, max, setter,
                      [this] { document_.setDirty(true); });
     };
 
@@ -1610,7 +1632,7 @@ void EditorApp::drawLightShadowSection(Object3D& object) {
     extent = std::clamp(extent, 0.1f, 5000.f);
     committed(commands_, extentChanged, [&] {
         commands_.execute(makeProperty<float>(
-                "Shadow Extent", "shadowextent:" + object.uuid,
+                object, "Shadow Extent", "shadowextent:" + object.uuid,
                 [camera](const float& v) {
                     camera->left = -v;
                     camera->right = v;
@@ -1638,7 +1660,7 @@ void EditorApp::drawLightShadowSection(Object3D& object) {
     if (ImGui::Combo("Map size", &picked, sizes, IM_ARRAYSIZE(sizes))) {
         const float chosen = static_cast<float>(512 << picked);
         commands_.execute(makeProperty<float>(
-                "Shadow Map Size", "shadowmapsize:" + object.uuid,
+                object, "Shadow Map Size", "shadowmapsize:" + object.uuid,
                 [shadow](const float& v) {
                     shadow->mapSize.set(v, v);
                     // The targets were built for the old size; drop them so the
@@ -1672,7 +1694,7 @@ void EditorApp::drawCameraSection(Object3D& object) {
     const auto floatField = [&](const char* label, const std::string& key, float* value,
                                 float speed, float min, float max,
                                 const std::function<void(const float&)>& setter) {
-        dragProperty(commands_, label, key + object.uuid, value, speed, min, max, setter,
+        dragProperty(commands_, object, label, key + object.uuid, value, speed, min, max, setter,
                      [this] { document_.setDirty(true); });
     };
 
@@ -1715,7 +1737,7 @@ void EditorApp::drawAnimationSection(Object3D& object) {
 
     const auto commit = [&](AnimationConfig after, const char* label) {
         commands_.execute(makeProperty<AnimationConfig>(
-                label, "animation:" + object.uuid,
+                *target, label, "animation:" + object.uuid,
                 [target](const AnimationConfig& value) { value.write(*target); },
                 before, after));
         document_.setDirty(true);
@@ -1860,7 +1882,7 @@ void EditorApp::drawJointsSection(Object3D& object) {
         if (ImGui::Checkbox("Show Colliders", &show)) {
             auto* target = robot;
             commands_.execute(makeProperty<bool>(
-                    show ? "Show Colliders" : "Hide Colliders", "colliders:" + object.uuid,
+                    *target, show ? "Show Colliders" : "Hide Colliders", "colliders:" + object.uuid,
                     [target](const bool& value) {
                         target->showColliders(value);
                         auto updated = RobotConfig::read(*target).value_or(RobotConfig{});
@@ -1914,7 +1936,7 @@ void EditorApp::drawJointsSection(Object3D& object) {
             const float before = robot->getJointValue(i);
             const float after = revolute ? math::degToRad(shown) : shown;
             commands_.execute(makeProperty<float>(
-                    "Joint " + label, "joint:" + object.uuid + ":" + std::to_string(i),
+                    *target, "Joint " + label, "joint:" + object.uuid + ":" + std::to_string(i),
                     [this, target, i](const float& value) { setJointValue(*target, i, value); },
                     before, after));
             document_.setDirty(true);
@@ -1932,7 +1954,7 @@ void EditorApp::drawJointsSection(Object3D& object) {
             const float before = robot->getJointValue(i);
             if (before == 0.f) continue;
             commands_.execute(makeProperty<float>(
-                    "Home Joints", "home:" + object.uuid + ":" + std::to_string(i),
+                    *target, "Home Joints", "home:" + object.uuid + ":" + std::to_string(i),
                     [this, target, i](const float& value) { setJointValue(*target, i, value); },
                     before, 0.f));
         }
@@ -1969,7 +1991,7 @@ void EditorApp::drawJointAuthoringSection(Object3D& object) {
 
     const auto commit = [&](const JointConfig& after, const char* label, const char* field) {
         commands_.execute(makeProperty<JointConfig>(
-                label, "joint:" + object.uuid + ":" + field,
+                *target, label, "joint:" + object.uuid + ":" + field,
                 [target](const JointConfig& value) { value.write(*target); },
                 before, after));
         document_.setDirty(true);
@@ -2266,7 +2288,7 @@ void EditorApp::drawVehicleSection(Object3D& object) {
     if (ImGui::Checkbox("Simulate as Vehicle", &simulate)) {
         const auto was = VehicleConfig::read(object);
         commands_.execute(makeProperty<std::optional<VehicleConfig>>(
-                simulate ? "Add Vehicle" : "Remove Vehicle",
+                *target, simulate ? "Add Vehicle" : "Remove Vehicle",
                 "vehicle:" + object.uuid + ":presence",
                 [target](const std::optional<VehicleConfig>& value) {
                     if (value) {
@@ -2295,7 +2317,7 @@ void EditorApp::drawVehicleSection(Object3D& object) {
 
     const auto commit = [&](const VehicleConfig& after, const char* label, const char* field) {
         commands_.execute(makeProperty<VehicleConfig>(
-                label, "vehicle:" + object.uuid + ":" + field,
+                *target, label, "vehicle:" + object.uuid + ":" + field,
                 [target](const VehicleConfig& value) { value.write(*target); },
                 before, after));
         document_.setDirty(true);
@@ -2583,7 +2605,7 @@ void EditorApp::drawCharacterSection(Object3D& object) {
     if (ImGui::Checkbox("Simulate as Character", &simulate)) {
         const auto was = CharacterConfig::read(object);
         commands_.execute(makeProperty<std::optional<CharacterConfig>>(
-                simulate ? "Add Character" : "Remove Character",
+                *target, simulate ? "Add Character" : "Remove Character",
                 "character:" + object.uuid + ":presence",
                 [target](const std::optional<CharacterConfig>& value) {
                     if (value) {
@@ -2614,7 +2636,7 @@ void EditorApp::drawCharacterSection(Object3D& object) {
 
     const auto commit = [&](const CharacterConfig& after, const char* label, const char* field) {
         commands_.execute(makeProperty<CharacterConfig>(
-                label, "character:" + object.uuid + ":" + field,
+                *target, label, "character:" + object.uuid + ":" + field,
                 [target](const CharacterConfig& value) { value.write(*target); },
                 before, after));
         document_.setDirty(true);
@@ -2870,7 +2892,7 @@ void EditorApp::drawScriptSection(Object3D& object) {
 
     const auto commit = [&](ScriptConfig after, const std::string& label) {
         commands_.execute(makeProperty<ScriptConfig>(
-                label, "script:" + object.uuid,
+                *target, label, "script:" + object.uuid,
                 [target](const ScriptConfig& value) { value.write(*target); },
                 config, std::move(after)));
         document_.setDirty(true);
@@ -3396,7 +3418,7 @@ void EditorApp::drawSoundSection(Object3D& object) {
     const auto commit = [&](SoundConfig after, const char* label) {
         SoundAuthoring value{after, before.file};
         commands_.execute(makeProperty<SoundAuthoring>(
-                label, "sound:" + object.uuid,
+                *target, label, "sound:" + object.uuid,
                 [target](const SoundAuthoring& v) { v.write(*target); },
                 before, std::move(value)));
         document_.setDirty(true);
@@ -3598,7 +3620,7 @@ void EditorApp::drawSoundSection(Object3D& object) {
     if (ImGui::SmallButton("Remove sound")) {
         if (isAuditioning(object)) stopAudition();
         commands_.execute(makeProperty<SoundAuthoring>(
-                "Remove Sound", "sound:" + object.uuid,
+                *target, "Remove Sound", "sound:" + object.uuid,
                 [target](const SoundAuthoring& v) { v.write(*target); },
                 before, SoundAuthoring{}));
         document_.setDirty(true);
@@ -3627,7 +3649,7 @@ void EditorApp::drawAcousticsSection(Object3D& object) {
 
     const auto commit = [&](AcousticSurfaceConfig after, const char* label) {
         commands_.execute(makeProperty<AcousticSurfaceConfig>(
-                label, "acoustics:" + object.uuid,
+                *target, label, "acoustics:" + object.uuid,
                 [target](const AcousticSurfaceConfig& value) { value.write(*target); },
                 config, after));
         document_.setDirty(true);
@@ -3778,7 +3800,7 @@ namespace {
         };
 
         TerrainEditCommand(Object3D& target, Snapshot before, Snapshot after, std::string label)
-            : target_(&target), before_(std::move(before)), after_(std::move(after)),
+            : target_(target), before_(std::move(before)), after_(std::move(after)),
               label_(std::move(label)), uuid_(target.uuid) {}
 
         void redo() override { restore(after_); }
@@ -3802,20 +3824,23 @@ namespace {
 
             auto* found = findByUuid(root, uuid_);
             if (!found) return false;
-            target_ = found;
+            target_ = ObjectRef<Object3D>(*found);
             return true;
         }
+
+        [[nodiscard]] bool gone() const override { return !target_.get(); }
 
     private:
         void restore(const Snapshot& snapshot) {
 
-            if (!target_ || !snapshot.geometry) return;
-            if (auto* mesh = target_->as<Mesh>()) mesh->setGeometry(snapshot.geometry);
-            TerrainConfig::applyAlbedo(*target_, snapshot.albedo, snapshot.dim);
-            snapshot.config.write(*target_);
+            auto* target = target_.get();
+            if (!target || !snapshot.geometry) return;
+            if (auto* mesh = target->as<Mesh>()) mesh->setGeometry(snapshot.geometry);
+            TerrainConfig::applyAlbedo(*target, snapshot.albedo, snapshot.dim);
+            snapshot.config.write(*target);
         }
 
-        Object3D* target_;
+        ObjectRef<Object3D> target_;
         Snapshot before_;
         Snapshot after_;
         std::string label_;
@@ -4122,7 +4147,7 @@ void EditorApp::drawTreeSection(Object3D& object) {
     // what keeps undo cheap: the command carries forty floats, not a canopy.
     const auto commit = [&](TreeConfig after, std::string label) {
         commands_.execute(makeProperty<TreeConfig>(
-                std::move(label), "tree:" + object.uuid,
+                *target, std::move(label), "tree:" + object.uuid,
                 [target](const TreeConfig& value) { value.write(*target); },
                 config, std::move(after)));
         document_.setDirty(true);
@@ -4417,7 +4442,7 @@ void EditorApp::drawConveyorSection(Object3D& object) {
         const auto before = ConveyorWallConfig::read(object).value_or(ConveyorWallConfig{});
         const auto commitWall = [&](ConveyorWallConfig after, const char* label) {
             commands_.execute(makeProperty<ConveyorWallConfig>(
-                    label, "conveyorWall:" + object.uuid,
+                    *target, label, "conveyorWall:" + object.uuid,
                     [target](const ConveyorWallConfig& value) { value.write(*target); },
                     before, after));
             document_.setDirty(true);
@@ -4480,7 +4505,7 @@ void EditorApp::drawConveyorSection(Object3D& object) {
         const auto wpBefore = ConveyorWaypointConfig::read(object);
         const auto commitWp = [&](ConveyorWaypointConfig after, const char* label) {
             commands_.execute(makeProperty<ConveyorWaypointConfig>(
-                    label, "conveyorWp:" + object.uuid,
+                    *node, label, "conveyorWp:" + object.uuid,
                     [node](const ConveyorWaypointConfig& value) { value.write(*node); },
                     wpBefore, after));
             document_.setDirty(true);
@@ -5959,22 +5984,25 @@ namespace {
     public:
         MoveSensorToCameraCommand(Object3D& host, std::shared_ptr<Object3D> camera,
                                   SensorConfig config)
-            : host_(&host), camera_(std::move(camera)), config_(config),
+            : host_(host), camera_(std::move(camera)), config_(config),
               hostUuid_(host.uuid), cameraUuid_(camera_->uuid) {}
 
         void redo() override {
 
-            if (!host_ || !camera_) return;
-            host_->add(camera_);
+            auto* host = host_.get();
+            if (!host || !camera_) return;
+            host->add(camera_);
             config_.write(*camera_);
-            SensorConfig::erase(*host_);
+            SensorConfig::erase(*host);
         }
 
         void undo() override {
 
             if (camera_) camera_->removeFromParent();
-            if (host_) config_.write(*host_);
+            if (auto* host = host_.get()) config_.write(*host);
         }
+
+        [[nodiscard]] bool gone() const override { return !host_.get(); }
 
         [[nodiscard]] std::string name() const override { return "Move Sensor To Camera"; }
 
@@ -5991,7 +6019,7 @@ namespace {
 
             auto* host = findByUuid(root, hostUuid_);
             if (!host || !camera_) return false;
-            host_ = host;
+            host_ = ObjectRef<Object3D>(*host);
             // Same contract as AddObjectCommand: after a scene replace the
             // camera usually came back as a fresh instance behind the same
             // uuid, and undo must remove THAT one. Absent from the new graph
@@ -6006,7 +6034,7 @@ namespace {
         }
 
     private:
-        Object3D* host_;
+        ObjectRef<Object3D> host_;
         std::shared_ptr<Object3D> camera_;
         SensorConfig config_;
         std::string hostUuid_;

@@ -119,6 +119,39 @@ EditorApp::ScriptEditorState* EditorApp::activeScriptEditor() {
     return scriptEditors_.empty() ? nullptr : &scriptEditors_.front();
 }
 
+std::vector<EditorApp::ScriptEditorState*> EditorApp::unappliedScripts() {
+
+    std::vector<ScriptEditorState*> unapplied;
+    for (auto& state : scriptEditors_) {
+        if (state.buffer != state.committed) unapplied.push_back(&state);
+    }
+    for (auto& state : closedScripts_) {
+        const auto* object = findByUuid(document_.scene(), state.uuid);
+        if (!object) continue;
+        // One whose script was cleared is not put back by a save.
+        const auto source = ScriptConfig::read(*object).value_or(ScriptConfig{}).source;
+        if (!source.empty() && source != state.buffer) unapplied.push_back(&state);
+    }
+    return unapplied;
+}
+
+bool EditorApp::hasUnsavedWork() {
+
+    return document_.dirty() || !unappliedScripts().empty();
+}
+
+void EditorApp::resetScriptEditors() {
+
+    closedScripts_.clear();
+    for (auto& state : scriptEditors_) {
+        const auto* object = findByUuid(document_.scene(), state.uuid);
+        state.committed = object ? ScriptConfig::read(*object).value_or(ScriptConfig{}).source : std::string{};
+        state.buffer = state.committed;
+        state.status.clear();
+    }
+    std::erase_if(scriptEditors_, [](const ScriptEditorState& state) { return state.committed.empty(); });
+}
+
 void EditorApp::openScriptEditor(const Object3D& object, bool reveal) {
 
     const auto config = ScriptConfig::read(object).value_or(ScriptConfig{});
@@ -126,8 +159,15 @@ void EditorApp::openScriptEditor(const Object3D& object, bool reveal) {
     auto* state = scriptEditorFor(object.uuid);
     if (!state) {
         state = &scriptEditors_.emplace_back();
-        state->uuid = object.uuid;
-        state->buffer = config.source;
+        const auto closed = std::find_if(closedScripts_.begin(), closedScripts_.end(),
+                                         [&](const ScriptEditorState& s) { return s.uuid == object.uuid; });
+        if (closed != closedScripts_.end()) {
+            *state = std::move(*closed);
+            closedScripts_.erase(closed);
+        } else {
+            state->uuid = object.uuid;
+            state->buffer = config.source;
+        }
     }
     // An object that already has a tab keeps its working text and its syntax
     // error: both describe the buffer, and the buffer is still there. Closing a
@@ -188,8 +228,11 @@ void EditorApp::updateScriptEditors() {
 
     const auto closed = [](const ScriptEditorState& state) { return !state.open; };
 
-    // Tabs closed by their × last frame. Buried here rather than mid-draw: the
+    // Tabs closed by their × last frame. Taken out here rather than mid-draw: the
     // inner tab bar holds a pointer into this vector for the length of a frame.
+    for (auto& state : scriptEditors_) {
+        if (closed(state) && state.buffer != state.committed) closedScripts_.push_back(std::move(state));
+    }
     std::erase_if(scriptEditors_, closed);
 
     // Selecting an object that already has a tab raises it. That is what
@@ -227,15 +270,19 @@ void EditorApp::updateScriptEditors() {
         // The document is the truth. An undo, or Clear in the inspector, moves
         // the committed text under the tab, and the unsaved marker has to
         // reflect that rather than the state at open time.
+        const bool typed = state.buffer != state.committed;
         state.committed = ScriptConfig::read(*target).value_or(ScriptConfig{}).source;
         state.label = target->name.empty() ? target->type() : target->name;
 
         // The object's inline script is gone (Clear in the inspector, an undo,
         // or an Apply of an empty buffer): there is nothing left to edit, so
         // the tab goes away. Nothing is lost by it — the removal is one Ctrl+Z
-        // away and the text stays in the buffer, so reopening the object brings
-        // it back.
-        if (state.committed.empty()) state.open = false;
+        // away, and text that was not applied is there again when the object's
+        // tab is opened.
+        if (state.committed.empty()) {
+            state.open = false;
+            if (typed) closedScripts_.push_back(std::move(state));
+        }
     }
 
     // And the ones that just lost their script, in the same frame the document
@@ -403,11 +450,17 @@ void EditorApp::drawScriptTab(ScriptEditorState& state) {
     // cleanly, and the other one starts from the buffer.
     const char* boxId = locked ? "##scriptSourceLocked" : "##scriptSource";
 
+    // Escape in a box of ImGui's puts back what it held when it was clicked into: here
+    // all that was typed since. It is to leave the box, and nothing else.
+    const bool escape = !locked && ImGui::IsKeyPressed(ImGuiKey_Escape);
+    const std::string kept = escape ? state.buffer : std::string{};
+
     const float footer = ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
     if (ImGui::InputTextMultiline(boxId, state.buffer.data(), state.buffer.capacity() + 1,
                                   {-FLT_MIN, -footer}, flags, growBuffer, &state.buffer)) {
         if (!locked) applyScriptEditor(state);
     }
+    if (escape) state.buffer = kept;
 
 #ifdef THREEPP_EDITOR_WITH_PYTHON
     ImGui::TextColored(theme::muted(),

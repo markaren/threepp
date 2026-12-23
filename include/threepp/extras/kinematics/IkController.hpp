@@ -681,6 +681,11 @@ namespace threepp {
             return carries_[body * joints_.size() + joint] != 0;
         }
 
+        // Whether both bodies go along with variable `i`, as they do with the base.
+        [[nodiscard]] bool carriesBoth(size_t i, size_t bodyA, size_t bodyB) const {
+            return i >= variables_.size() || (carries(variables_[i], bodyA) && carries(variables_[i], bodyB));
+        }
+
         [[nodiscard]] size_t variableCount() const {
             return variables_.size() + (options_.freeBase ? 6 : 0);
         }
@@ -744,6 +749,13 @@ namespace threepp {
             double* opens = opens_.data() + first;
             double brake = 0.0, most = 0.0;
             for (size_t i = 0; i < n; ++i) {
+                // What carries both solids does not change the gap between them. The two
+                // points say so only when they lie along the normal, and those of solids
+                // that touch or overlap do not: a closed gripper would drive the arm.
+                if (!fixedB && carriesBoth(i, bodyA, bodyB)) {
+                    opens[i] = 0.0;
+                    continue;
+                }
                 const auto a = motion(i, bodyA, gap.onFirst);
                 double s = a[0] * gap.normal[0] + a[1] * gap.normal[1] + a[2] * gap.normal[2];
                 if (!fixedB) {

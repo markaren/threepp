@@ -144,7 +144,7 @@ void EditorApp::buildHierarchy() {
         auto* target = objectOf(id);
         if (!target || isPlaying() || target->name == after) return;
         commands_.execute(makeProperty<std::string>(
-                "Rename", {}, [target](const std::string& value) { target->name = value; }, target->name, after));
+                *target, "Rename", {}, [target](const std::string& value) { target->name = value; }, target->name, after));
         document_.setDirty(true);
     });
     tree.setMovable(

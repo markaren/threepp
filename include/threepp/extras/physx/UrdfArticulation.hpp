@@ -10,8 +10,8 @@
 // Builds the kinematic tree by forward kinematics, creating a reduced-coordinate Articulation: collision
 // is box/sphere/cylinder(->capsule) directly and <mesh> by ONE convex hull of that mesh; mass comes from
 // <inertial> (else default_density x shape volume); revolute/prismatic joints become DOFs (with limits +
-// an optional PD drive); fixed joints are collapsed into their parent (the child's collision is dropped,
-// as in the Python helper). An approximation (primitive/convex-hull collision), not a digital twin — but
+// an optional PD drive); a child on a fixed joint is one body with its parent: its collider, mass and
+// visual go to the parent's link, and it has no link of its own. An approximation (primitive/convex-hull collision), not a digital twin — but
 // it turns "hand-build the robot" into one call, from C++ as well as Python.
 #ifndef THREEPP_PHYSX_URDFARTICULATION_HPP
 #define THREEPP_PHYSX_URDFARTICULATION_HPP
@@ -109,61 +109,48 @@ namespace threepp {
 
     namespace physx_detail {
 
-        // Build the collider mesh for a parsed collision primitive; returns (mesh, volume). Volume converts
-        // a target <inertial> mass to the density PhysX's updateMassAndInertia wants.
-        inline std::pair<std::shared_ptr<Mesh>, float> makeColliderMesh(const URDFArticulationDesc::Collision& c) {
+        // The radius of the ball that stands in for the body of a link without a collider.
+        constexpr float kFrameRadius = 0.02f;
+
+        // Build the collider mesh for a parsed collision primitive.
+        inline std::shared_ptr<Mesh> makeColliderMesh(const URDFArticulationDesc::Collision& c) {
             using Shape = URDFArticulationDesc::Collision::Shape;
             auto mat = MeshStandardMaterial::create();
             std::shared_ptr<Mesh> mesh;
-            float vol = 0.f;
             switch (c.shape) {
                 case Shape::Box: {
                     const float x = 2.f * c.halfExtents.x, y = 2.f * c.halfExtents.y, z = 2.f * c.halfExtents.z;
                     mesh = Mesh::create(BoxGeometry::create(x, y, z), mat);
-                    vol = std::abs(x * y * z);
                     break;
                 }
                 case Shape::Sphere: {
                     mesh = Mesh::create(SphereGeometry::create(c.radius), mat);
-                    vol = 4.f / 3.f * math::PI * c.radius * c.radius * c.radius;
                     break;
                 }
                 case Shape::Capsule: {
                     const float len = 2.f * c.halfHeight;
                     mesh = Mesh::create(CapsuleGeometry::create(c.radius, len), mat);
-                    vol = math::PI * c.radius * c.radius * len + 4.f / 3.f * math::PI * c.radius * c.radius * c.radius;
                     break;
                 }
                 case Shape::Hull: {
                     // A <mesh> collision: wrap the collected hull points in a
                     // geometry the link builder cooks into a convex shape. The
                     // material is hidden — like the None proxy, only the visual
-                    // subtree should render. Volume is approximated from the
-                    // point AABB (it only sets the density fallback, and the
-                    // link usually carries an <inertial><mass> anyway).
+                    // subtree should render.
                     auto geometry = BufferGeometry::create();
                     geometry->setAttribute("position",
                                            FloatBufferAttribute::create(c.hullPoints, 3));
-                    geometry->computeBoundingBox();
                     mesh = Mesh::create(geometry, mat);
                     mat->visible = false;
-                    if (geometry->boundingBox) {
-                        Vector3 size;
-                        geometry->boundingBox->getSize(size);
-                        vol = std::max(std::abs(size.x * size.y * size.z), 1e-6f);
-                    } else {
-                        vol = 1e-6f;
-                    }
                     break;
                 }
                 default: {// None -> a tiny invisible proxy so a frame-only link still becomes a body
-                    mesh = Mesh::create(SphereGeometry::create(0.02f), mat);
+                    mesh = Mesh::create(SphereGeometry::create(kFrameRadius), mat);
                     mat->visible = false;
-                    vol = 4.f / 3.f * math::PI * 0.02f * 0.02f * 0.02f;
                     break;
                 }
             }
-            return {mesh, vol};
+            return mesh;
         }
 
     }// namespace physx_detail
@@ -203,6 +190,12 @@ namespace threepp {
         const std::size_t n = desc.links.size();
         std::vector<Matrix4> worldT(n);                  // each link's world transform at the zero config
         std::vector<ArticulationLink*> artLinkOf(n, nullptr);// the articulation link a child attaches to
+        // A child on a fixed joint is one body with its parent. bodyOf names the
+        // link that has the articulation link; the mesh of the body and the mass of
+        // each of its parts are under that index.
+        std::vector<std::size_t> bodyOf(n);
+        std::vector<std::shared_ptr<Mesh>> meshOf(n);
+        std::vector<std::vector<::physx::PxMassProperties>> partsOf(n);
         std::vector<ArticulationLink> linkStore;         // stable storage; reserve so &back() stays valid
         linkStore.reserve(n);
 
@@ -219,12 +212,16 @@ namespace threepp {
             worldT[i] = parentWorld.multiply(L.jointOrigin);// jointOrigin is identity for the root
 
             const bool isRoot = (L.parent < 0);
-            if (!isRoot && L.jointType == Robot::JointType::Fixed) {
-                artLinkOf[i] = artLinkOf[L.parent];// collapse: weld into parent, children attach to it
-                continue;
-            }
+            const bool welded = !isRoot && L.jointType == Robot::JointType::Fixed;
+            bodyOf[i] = welded ? bodyOf[L.parent] : i;
+            if (welded) artLinkOf[i] = artLinkOf[L.parent];// its own children attach there too
 
-            auto [mesh, volume] = physx_detail::makeColliderMesh(L.collision);
+            const bool hasCollider = L.collision.shape != URDFArticulationDesc::Collision::Shape::None;
+            const bool hasMass = L.hasMass && L.mass > 0.f;
+            const bool hasVisual = opts.renderVisuals && L.visual;
+            if (welded && !hasCollider && !hasMass && !hasVisual) continue;// a frame, and no part of the body
+
+            auto mesh = physx_detail::makeColliderMesh(L.collision);
             Matrix4 meshWorld = worldT[i];
             meshWorld.multiply(L.collision.origin);
             Vector3 mp, ms;
@@ -233,39 +230,56 @@ namespace threepp {
             mesh->position.copy(mp);
             mesh->quaternion.copy(mq);
 
-            const bool hasAuthoredMass = L.hasMass && volume > 1e-9f;
-            if (!hasAuthoredMass) ++densityLinks;
-            const float density = hasAuthoredMass ? (L.mass / volume) : opts.defaultDensity;
+            if (!hasMass && (hasCollider || !welded)) ++densityLinks;
 
-            ArticulationLink linkResult = [&]() -> ArticulationLink {
-                if (isRoot) {
-                    return art->addLink(nullptr, *mesh, density, {0.f, 0.f, 1.f}, {0.f, 0.f, 0.f},
-                                        false, 0.f, 0.f, 0.f, 0.f, opts.maxForce, 0.f, "revolute", 0.f, nullptr);
+            ::physx::PxShape* shape = nullptr;
+            if (welded) {
+                if (hasCollider) shape = &art->addCollider(*artLinkOf[i], *mesh);
+            } else {
+                ArticulationLink linkResult = [&]() -> ArticulationLink {
+                    if (isRoot) {
+                        return art->addLink(nullptr, *mesh, opts.defaultDensity, {0.f, 0.f, 1.f}, {0.f, 0.f, 0.f},
+                                            false, 0.f, 0.f, 0.f, 0.f, opts.maxForce, 0.f, "revolute", 0.f, nullptr);
+                    }
+                    Vector3 posI, sclI;
+                    Quaternion quatI;
+                    worldT[i].decompose(posI, quatI, sclI);
+                    Vector3 axisW = L.jointAxis;
+                    axisW.applyQuaternion(quatI).normalize();// joint axis -> world frame
+                    const bool limited = L.range.has_value();
+                    const float lo = limited ? L.range->min : 0.f;
+                    const float hi = limited ? L.range->max : 0.f;
+                    const std::string jt = (L.jointType == Robot::JointType::Prismatic) ? "prismatic" : "revolute";
+                    return art->addLink(artLinkOf[L.parent], *mesh, opts.defaultDensity,
+                                        {axisW.x, axisW.y, axisW.z}, {posI.x, posI.y, posI.z},
+                                        limited, lo, hi, opts.stiffness, opts.damping, opts.maxForce, 0.f, jt, 0.f, nullptr);
+                }();
+                if (!isRoot) {
+                    result.jointNames.push_back(L.jointName.empty() ? L.name : L.jointName);
+                    // Index-aligned with jointNames: a sensor that knows a joint name
+                    // gets the link to measure without redoing the add-order walk.
+                    result.links.push_back(linkResult);
                 }
-                Vector3 posI, sclI;
-                Quaternion quatI;
-                worldT[i].decompose(posI, quatI, sclI);
-                Vector3 axisW = L.jointAxis;
-                axisW.applyQuaternion(quatI).normalize();// joint axis -> world frame
-                const bool limited = L.range.has_value();
-                const float lo = limited ? L.range->min : 0.f;
-                const float hi = limited ? L.range->max : 0.f;
-                const std::string jt = (L.jointType == Robot::JointType::Prismatic) ? "prismatic" : "revolute";
-                return art->addLink(artLinkOf[L.parent], *mesh, density,
-                                    {axisW.x, axisW.y, axisW.z}, {posI.x, posI.y, posI.z},
-                                    limited, lo, hi, opts.stiffness, opts.damping, opts.maxForce, 0.f, jt, 0.f, nullptr);
-            }();
-            if (!isRoot) {
-                result.jointNames.push_back(L.jointName.empty() ? L.name : L.jointName);
-                // Index-aligned with jointNames: a sensor that knows a joint name
-                // gets the link to measure without redoing the add-order walk.
-                result.links.push_back(linkResult);
+
+                linkStore.push_back(linkResult);
+                artLinkOf[i] = &linkStore.back();
+                linkStore.back().raw()->getShapes(&shape, 1);
+                if (!hasCollider) {
+                    // The ball is no part of the robot: it collides with nothing.
+                    shape->setFlag(::physx::PxShapeFlag::eSIMULATION_SHAPE, false);
+                    shape->setFlag(::physx::PxShapeFlag::eSCENE_QUERY_SHAPE, false);
+                }
             }
 
-            linkStore.push_back(linkResult);
-            artLinkOf[i] = &linkStore.back();
+            if (hasCollider || hasMass) {
+                // A mass without a collider sits at the link's frame, as a ball.
+                auto part = shape ? ::physx::PxRigidBodyExt::computeMassPropertiesFromShapes(&shape, 1)
+                                  : ::physx::PxMassProperties(::physx::PxSphereGeometry(physx_detail::kFrameRadius));
+                if (!shape) part.centerOfMass = artLinkOf[i]->creationPose().transformInv(toPxVec3(mp));
+                partsOf[bodyOf[i]].push_back(part * (hasMass ? L.mass / part.mass : opts.defaultDensity));
+            }
 
-            if (opts.renderVisuals && L.visual) {
+            if (hasVisual) {
                 // parent the visual under the collider, undoing the collision origin so it lands in the link
                 // frame; hide the collider primitive so only the real mesh shows.
                 Matrix4 inv = L.collision.origin;
@@ -281,7 +295,30 @@ namespace threepp {
                 mesh->add(holder);
                 if (mesh->material()) mesh->material()->visible = false;
             }
-            result.meshes.push_back(mesh);
+            if (!welded) {
+                meshOf[i] = mesh;
+                result.meshes.push_back(mesh);
+            } else if (hasCollider || hasVisual) {
+                // Under the mesh of its body, which follows the simulation.
+                auto& carrier = *meshOf[bodyOf[i]];
+                carrier.updateMatrix();
+                Matrix4 local;
+                local.copy(*carrier.matrix).invert().multiply(meshWorld);
+                local.decompose(mesh->position, mesh->quaternion, ms);
+                carrier.add(mesh);
+            }
+        }
+
+        // Each body has the mass of its parts together. One of frames alone keeps
+        // that of the ball.
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto& parts = partsOf[i];
+            if (parts.empty()) continue;
+            const std::vector<::physx::PxTransform> inPlace(parts.size(), ::physx::PxTransform(::physx::PxIdentity));
+            const auto whole = ::physx::PxMassProperties::sum(parts.data(), inPlace.data(), static_cast<::physx::PxU32>(parts.size()));
+            ::physx::PxQuat axes;
+            const auto inertia = ::physx::PxMassProperties::getMassSpaceInertia(whole.inertiaTensor, axes);
+            artLinkOf[i]->setMassProperties(whole.mass, fromPxVec3(whole.centerOfMass), fromPxQuat(axes), fromPxVec3(inertia));
         }
 
         // A robot scaled UP whose masses come from the density fallback gets
@@ -303,10 +340,8 @@ namespace threepp {
                     "density, or author <inertial> masses in the URDF");
         }
 
-        // Every desc link, root and fixed-collapsed alike, mapped to the
-        // articulation link that governs it — artLinkOf already welded fixed
-        // children into their parents, so this is a read-out, not new
-        // bookkeeping.
+        // Every desc link, root and fixed children alike, mapped to the
+        // articulation link that governs it.
         for (std::size_t i = 0; i < n; ++i) {
             if (!artLinkOf[i]) continue;
             result.linkForName.emplace_back(desc.links[i].name, *artLinkOf[i]);

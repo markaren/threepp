@@ -338,7 +338,7 @@ def test_a_loaded_articulation_keeps_its_world_alive(tmp_path):
     assert articulation.link("upper").position.distance_to(articulation.link("base").position) > 0.05
     del articulation
     _a_world_is_gone_and_a_new_one_can_be_made(world_ref)
-    assert len(meshes) == 2  # the caller holds the meshes too, so they outlive the world
+    assert len(meshes) == 2  # the caller's list keeps its meshes when the world is gone
 
 
 @needs_physx
@@ -369,6 +369,33 @@ def test_a_world_keeps_the_meshes_of_a_robot_nobody_holds(how, tmp_path):
     del world
     _a_world_is_gone_and_a_new_one_can_be_made(world_ref)
     assert _alive(refs) == [], "the meshes outlived the world that kept them"
+
+
+@needs_physx
+def test_a_world_keeps_the_meshes_it_writes_to(tmp_path):
+    # A step ends with a pose written into the mesh of every link. Once the list that
+    # load_articulation returned was gone, or the handle of an articulation made by hand,
+    # it was written into freed memory.
+    path = tmp_path / "arm.urdf"
+    path.write_text(ARM_URDF)
+    world = tp.PhysxWorld(gravity=tp.Vector3(0, -9.81, 0))
+    articulation, meshes, _ = world.load_articulation(str(path))
+    refs = {f"loaded {i}": weakref.ref(mesh) for i, mesh in enumerate(meshes)}
+    del meshes
+    built, box = world.create_articulation(), _a_box()
+    built.add_link(box)
+    built.finalize()
+    refs["added"] = weakref.ref(box)
+    del built, box
+    assert _alive(refs) == ["loaded 0", "loaded 1", "added"]
+    for _ in range(10):
+        world.step(1.0 / 60.0)
+    assert refs["loaded 0"]().position.y < 0 and refs["added"]().position.y < 0
+
+    world_ref = weakref.ref(world)
+    del world, articulation
+    _a_world_is_gone_and_a_new_one_can_be_made(world_ref)
+    assert _alive(refs) == []
 
 
 @needs_physx

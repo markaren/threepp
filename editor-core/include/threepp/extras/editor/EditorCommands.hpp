@@ -9,6 +9,10 @@
 // trip, so the commands here that target scene nodes re-resolve themselves in
 // rebind(); the ones that cannot (type-erased setters capturing raw pointers)
 // keep the base-class default and are dropped by CommandStack::rebind().
+//
+// Within one scene a target can go too: a generator frees the parts it built.
+// Commands therefore watch what they change (ObjectRef, CommandTarget) and say
+// so in gone().
 
 #ifndef THREEPP_EDITOR_EDITORCOMMANDS_HPP
 #define THREEPP_EDITOR_EDITORCOMMANDS_HPP
@@ -16,6 +20,7 @@
 #include "threepp/extras/editor/Command.hpp"
 
 #include "threepp/core/Object3D.hpp"
+#include "threepp/core/ObjectRef.hpp"
 #include "threepp/math/Matrix4.hpp"
 #include "threepp/math/Quaternion.hpp"
 #include "threepp/math/Vector3.hpp"
@@ -56,11 +61,30 @@ namespace threepp::editor {
     [[nodiscard]] Object3D* findByUuid(Object3D& root, const std::string& uuid);
 
 
+    // What a command changes: an object, or something that objects share, such as
+    // a material. It is watched and not owned. An object that no shared_ptr owns
+    // has to outlive the command.
+    class CommandTarget {
+
+    public:
+        CommandTarget(Object3D& object): CommandTarget(object.weak_from_this().lock()) {}
+
+        template<class T>
+        CommandTarget(const std::shared_ptr<T>& target): target_(target), watched_(target != nullptr) {}
+
+        [[nodiscard]] bool gone() const { return watched_ && target_.expired(); }
+
+    private:
+        std::weak_ptr<const void> target_;
+        bool watched_;
+    };
+
+
     // ------------------------------------------------------------------ several
 
     // Several commands as one undo step: what is done to a selection of more
     // than one object. They are undone in the reverse order, so each finds the
-    // scene as it left it.
+    // scene as it left it. One whose target is gone is passed over.
     class CompositeCommand: public Command {
 
     public:
@@ -76,6 +100,7 @@ namespace threepp::editor {
         [[nodiscard]] bool rebind(Object3D& root) override;
         void retainedRoots(std::vector<Object3D*>& out) const override;
         [[nodiscard]] std::size_t ownedBytes() const override;
+        [[nodiscard]] bool gone() const override;
 
         [[nodiscard]] std::size_t size() const { return parts_.size(); }
 
@@ -114,11 +139,12 @@ namespace threepp::editor {
         [[nodiscard]] std::string mergeKey() const override { return mergeKey_; }
         bool mergeWith(const Command& newer) override;
         [[nodiscard]] bool rebind(Object3D& root) override;
+        [[nodiscard]] bool gone() const override { return !object_.get(); }
 
     private:
         void apply(const Trs& trs);
 
-        Object3D* object_;
+        ObjectRef<Object3D> object_;
         std::string uuid_;
         Trs before_;
         Trs after_;
@@ -137,17 +163,20 @@ namespace threepp::editor {
     // field needs (material->needsUpdate(), camera->updateProjectionMatrix()).
     // It is also what ties the command to one scene: the lambda captures raw
     // pointers that cannot be re-resolved by uuid, so this command keeps the
-    // default rebind() and is dropped when the scene is replaced.
+    // default rebind() and is dropped when the scene is replaced. `target` is what
+    // the setter writes to: with it gone, the setter is not called again.
     template<class T>
     class PropertyCommand: public Command {
 
     public:
-        PropertyCommand(std::string label,
+        PropertyCommand(CommandTarget target,
+                        std::string label,
                         std::string mergeKey,
                         std::function<void(const T&)> setter,
                         T before,
                         T after)
-            : label_(std::move(label)),
+            : target_(std::move(target)),
+              label_(std::move(label)),
               mergeKey_(std::move(mergeKey)),
               setter_(std::move(setter)),
               before_(std::move(before)),
@@ -166,7 +195,10 @@ namespace threepp::editor {
             return true;
         }
 
+        [[nodiscard]] bool gone() const override { return target_.gone(); }
+
     private:
+        CommandTarget target_;
         std::string label_;
         std::string mergeKey_;
         std::function<void(const T&)> setter_;
@@ -175,14 +207,15 @@ namespace threepp::editor {
     };
 
     template<class T>
-    std::unique_ptr<Command> makeProperty(std::string label,
+    std::unique_ptr<Command> makeProperty(CommandTarget target,
+                                          std::string label,
                                           std::string mergeKey,
                                           std::function<void(const T&)> setter,
                                           T before,
                                           T after) {
 
         return std::make_unique<PropertyCommand<T>>(
-                std::move(label), std::move(mergeKey), std::move(setter),
+                std::move(target), std::move(label), std::move(mergeKey), std::move(setter),
                 std::move(before), std::move(after));
     }
 
@@ -209,11 +242,12 @@ namespace threepp::editor {
         bool mergeWith(const Command&) override { return false; }
         [[nodiscard]] bool rebind(Object3D& root) override;
         void retainedRoots(std::vector<Object3D*>& out) const override;
+        [[nodiscard]] bool gone() const override { return !parent_.get(); }
 
         [[nodiscard]] Object3D* object() const { return object_.get(); }
 
     private:
-        Object3D* parent_;
+        ObjectRef<Object3D> parent_;
         std::shared_ptr<Object3D> object_;
         std::string parentUuid_;
         std::string objectUuid_;
@@ -235,15 +269,16 @@ namespace threepp::editor {
         bool mergeWith(const Command&) override { return false; }
         [[nodiscard]] bool rebind(Object3D& root) override;
         void retainedRoots(std::vector<Object3D*>& out) const override;
+        [[nodiscard]] bool gone() const override { return !valid(); }
 
-        [[nodiscard]] Object3D* object() const { return raw_; }
+        [[nodiscard]] Object3D* object() const { return raw_.get(); }
         // Checked before execution: object_ (the retained ownership) is only
         // populated by redo(), so validity must rest on the raw target.
-        [[nodiscard]] bool valid() const { return parent_ != nullptr && raw_ != nullptr; }
+        [[nodiscard]] bool valid() const { return parent_.get() && raw_.get(); }
 
     private:
-        Object3D* parent_;
-        Object3D* raw_;
+        ObjectRef<Object3D> parent_;
+        ObjectRef<Object3D> raw_;
         std::string parentUuid_;
         std::string objectUuid_;
         std::shared_ptr<Object3D> object_;
@@ -270,11 +305,17 @@ namespace threepp::editor {
         // descendant of the object). Callers must not push an invalid command.
         [[nodiscard]] bool valid() const { return valid_; }
 
+        // The new parent is not needed to undo the move of an object that is owned
+        // here: it goes back also when that parent is gone.
+        [[nodiscard]] bool gone() const override {
+            return !object_.get() || !oldParent_.get() || (!owned_ && !newParent_.get());
+        }
+
     private:
-        Object3D* object_;
+        ObjectRef<Object3D> object_;
         std::shared_ptr<Object3D> owned_;
-        Object3D* oldParent_;
-        Object3D* newParent_;
+        ObjectRef<Object3D> oldParent_;
+        ObjectRef<Object3D> newParent_;
         std::string objectUuid_;
         std::string oldParentUuid_;
         std::string newParentUuid_;
@@ -297,7 +338,7 @@ namespace threepp::editor {
     class SetMaterialMapCommand: public Command {
 
     public:
-        SetMaterialMapCommand(Material& material,
+        SetMaterialMapCommand(std::shared_ptr<Material> material,
                               std::string slot,
                               std::function<void(const std::shared_ptr<Texture>&)> setter,
                               std::shared_ptr<Texture> before,
@@ -308,11 +349,12 @@ namespace threepp::editor {
 
         [[nodiscard]] std::string name() const override { return label_; }
         bool mergeWith(const Command&) override { return false; }
+        [[nodiscard]] bool gone() const override { return material_.expired(); }
 
     private:
         void apply(const std::shared_ptr<Texture>& texture);
 
-        Material* material_;
+        std::weak_ptr<Material> material_;
         std::function<void(const std::shared_ptr<Texture>&)> setter_;
         std::shared_ptr<Texture> before_;
         std::shared_ptr<Texture> after_;

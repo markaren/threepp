@@ -168,12 +168,10 @@ namespace threepp {
                             joint->setDrive(PxD6Drive::eTWIST, drive);
                             joint->setDrivePosition(
                                     PxTransform(PxQuat(params.target, PxVec3(1, 0, 0))));
-                            joint->setDriveVelocity(PxVec3(PxZero), PxVec3(params.velocity, 0, 0));
                             break;
                         case Type::Prismatic:
                             joint->setDrive(PxD6Drive::eX, drive);
                             joint->setDrivePosition(PxTransform(PxVec3(params.target, 0, 0)));
-                            joint->setDriveVelocity(PxVec3(params.velocity, 0, 0), PxVec3(PxZero));
                             break;
                         case Type::Spherical:
                             joint->setDrive(PxD6Drive::eSLERP, drive);
@@ -184,7 +182,11 @@ namespace threepp {
                             break;// nothing to drive
                     }
                 }
+                // maxForce is in newtons (N*m): without this PhysX takes it as an
+                // impulse per substep.
+                joint->setConstraintFlag(PxConstraintFlag::eDRIVE_LIMITS_ARE_FORCES, true);
                 joint_ = joint;
+                setDriveVelocity(params.velocity);
             }
 
             if (params.breakForce > 0.f || params.breakTorque > 0.f) {
@@ -273,7 +275,9 @@ namespace threepp {
             auto* d6 = live()->is<PxD6Joint>();
             if (!d6) return;
             if (type_ == Type::Revolute) {
-                d6->setDriveVelocity(PxVec3(PxZero), PxVec3(value, 0, 0));
+                // PhysX's twist drive counts the other way from the twist angle,
+                // which position(), velocity() and the drive's target go by.
+                d6->setDriveVelocity(PxVec3(PxZero), PxVec3(-value, 0, 0));
             } else if (type_ == Type::Prismatic) {
                 d6->setDriveVelocity(PxVec3(value, 0, 0), PxVec3(PxZero));
             }

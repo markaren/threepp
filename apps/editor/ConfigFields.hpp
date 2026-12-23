@@ -87,7 +87,8 @@ namespace threepp::editor {
     // Same ceremony, different destination: the widget shows the live value and
     // one merging PropertyCommand records the step, so undo and redo replay
     // `setter` alone.
-    inline void dragProperty(CommandStack& commands, const char* label, std::string mergeKey,
+    inline void dragProperty(CommandStack& commands, const CommandTarget& target,
+                             const char* label, std::string mergeKey,
                              float* value, float speed, float min, float max,
                              std::function<void(const float&)> setter,
                              const std::function<void()>& onEdit) {
@@ -98,7 +99,7 @@ namespace threepp::editor {
         // the bounded one. As in ConfigFields::dragFloat, min >= max means no bound.
         if (min < max) edited = std::clamp(edited, min, max);
         committed(commands, changed, [&] {
-            commands.execute(makeProperty<float>(label, std::move(mergeKey), std::move(setter),
+            commands.execute(makeProperty<float>(target, label, std::move(mergeKey), std::move(setter),
                                                  *value, edited));
             if (onEdit) onEdit();
         });
@@ -269,7 +270,7 @@ namespace threepp::editor {
             if (normalize_) normalize_(after);
             auto* target = object_;
             commands_.execute(makeProperty<Config>(
-                    std::move(action), std::move(mergeKey),
+                    *target, std::move(action), std::move(mergeKey),
                     [target, writer = writer_](const Config& value) { writer(value, *target); },
                     before_, after));
             // The widgets below this one in the same frame should show what was

@@ -108,6 +108,18 @@ namespace {
         return best;
     }
 
+    // The step that undo or redo takes next, or nullptr.
+    const Command* next(const std::vector<std::unique_ptr<Command>>& stack) {
+
+        const auto it = std::find_if(stack.rbegin(), stack.rend(), [](const auto& c) { return !c->gone(); });
+        return it == stack.rend() ? nullptr : it->get();
+    }
+
+    void dropGone(std::vector<std::unique_ptr<Command>>& stack) {
+
+        while (!stack.empty() && stack.back()->gone()) stack.pop_back();
+    }
+
 }// namespace
 
 
@@ -145,7 +157,7 @@ void CommandStack::push(std::unique_ptr<Command> command) {
     if (transactionDepth_ > 0 && undo_.size() > transactionStart_) {
         auto& top = undo_.back();
         const auto key = command->mergeKey();
-        if (!key.empty() && key == top->mergeKey() && top->mergeWith(*command)) {
+        if (!key.empty() && key == top->mergeKey() && !top->gone() && top->mergeWith(*command)) {
             notify();
             return;
         }
@@ -159,6 +171,7 @@ void CommandStack::push(std::unique_ptr<Command> command) {
 
 bool CommandStack::undo() {
 
+    dropGone(undo_);
     if (undo_.empty()) return false;
 
     auto command = std::move(undo_.back());
@@ -179,6 +192,7 @@ bool CommandStack::undo() {
 
 bool CommandStack::redo() {
 
+    dropGone(redo_);
     if (redo_.empty()) return false;
 
     auto command = std::move(redo_.back());
@@ -196,22 +210,24 @@ bool CommandStack::redo() {
 
 bool CommandStack::canUndo() const {
 
-    return !undo_.empty();
+    return next(undo_) != nullptr;
 }
 
 bool CommandStack::canRedo() const {
 
-    return !redo_.empty();
+    return next(redo_) != nullptr;
 }
 
 std::string CommandStack::undoName() const {
 
-    return undo_.empty() ? std::string{} : undo_.back()->name();
+    const auto* command = next(undo_);
+    return command ? command->name() : std::string{};
 }
 
 std::string CommandStack::redoName() const {
 
-    return redo_.empty() ? std::string{} : redo_.back()->name();
+    const auto* command = next(redo_);
+    return command ? command->name() : std::string{};
 }
 
 void CommandStack::rebind(Object3D& root) {
