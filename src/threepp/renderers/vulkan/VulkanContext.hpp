@@ -16,6 +16,7 @@
 #include <vulkan/vulkan.h>
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -112,7 +113,9 @@ namespace threepp::vulkan {
         // cheap, and the write happens only when that size has moved since the
         // last save, i.e. when a pipeline was genuinely compiled in this
         // process. The first check runs after the first frame, which is where
-        // the startup compiles have all just landed.
+        // the startup compiles have all just landed. The write runs on a thread
+        // of its own where shade variants compile on one
+        // (backgroundShadeCompile()), so the picture does not stop for it.
         void savePipelineCacheIfChanged();
         // The same save, now and unthrottled (still a no-op when the size has
         // not moved): for a caller that has just compiled a batch on purpose.
@@ -129,7 +132,7 @@ namespace threepp::vulkan {
         // canvas that shows its frames. A headless one (films, tests, sensors)
         // compiles it where it is asked for, so every frame it reads back is
         // drawn with the kernel it asked for. THREEPP_VK_SHADE_BACKGROUND=0/1
-        // overrides.
+        // overrides. The saves of the pipeline cache go by it too.
         bool backgroundShadeCompile() const { return backgroundShadeCompile_; }
 
         VkSurfaceKHR surface() const { return surface_; }
@@ -349,6 +352,8 @@ namespace threepp::vulkan {
         // them. A save reads a file that has changed since.
         CacheFileStamp heldBlobFile_, heldSecondFile_;
         size_t pipelineCacheCapBytes_ = 0;// the size cap at the start
+        struct CacheSave;
+        std::unique_ptr<CacheSave> cacheSave_;// the one that runs in the background
         uint32_t pipelineCacheTick_ = 0;
         bool leaveDeviceAtExit_ = false;
 
@@ -361,9 +366,16 @@ namespace threepp::vulkan {
         // Load the on-disk pipeline cache (validated against this device) at
         // startup; persist it back to disk at shutdown.
         void createPipelineCache();
-        // `wait`: for another program that has the files. Without it nothing is
-        // written while one has.
+        // On this thread. `wait`: for another program that has the files. Without
+        // it nothing is written while one has.
         void savePipelineCache(bool wait);
+        // What a save has to write, or null when nothing has been compiled since
+        // the last. `apart`: it runs while this thread goes on compiling.
+        std::unique_ptr<CacheSave> prepareCacheSave(bool apart) const;
+        void takeCacheSave(const CacheSave& save);
+        // Takes over the save in the background. False while it runs (without
+        // `wait`), and when it can no longer end.
+        bool collectCacheSave(bool wait);
         void createSwapchain();
         void createSwapchainImageViews();
         void destroySwapchainResources();

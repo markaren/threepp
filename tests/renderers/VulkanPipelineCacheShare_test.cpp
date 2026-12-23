@@ -291,6 +291,7 @@ int main() {
         const uint32_t n1 = number();
         Program a;
         a.compile(n1, a.ctx.pipelineCache());
+        std::unique_ptr<Program> b;// ends after the lock, which its last save would wait for
         {
             const utils::FileLock other(lockFile, std::chrono::milliseconds(0));
             check(other.held(), "the test holds the lock");
@@ -299,13 +300,93 @@ int main() {
             check(msSince(t0) < 100.0, "a save between two frames does not wait for another program");
             check(!fs::exists(file), "and leaves the file to it");
             const auto t1 = std::chrono::steady_clock::now();
-            const Program b;
+            b = std::make_unique<Program>();
             check(msSince(t1) < 15000.0, "nor does a program that starts");
         }
+        b.reset();
         for (int i = 0; i < 120; ++i) a.ctx.savePipelineCacheIfChanged();
         const Program c;
         check(c.inFile(file, {n1}) == 1, "it writes the next time it looks");
     }
+
+    // A renderer with a window compiles its shade variants on another thread,
+    // and saves the cache on one too.
+    vktest::setEnv("THREEPP_VK_SHADE_BACKGROUND", "1");
+    {
+        // The save waits for the other program there, and goes on by itself.
+        // What is compiled meanwhile is saved later.
+        removeFiles();
+        const uint32_t n1 = number(), n2 = number();
+        auto a = std::make_unique<Program>();
+        a->compile(n1, a->ctx.compiledCache());
+        {
+            const utils::FileLock other(lockFile, std::chrono::milliseconds(0));
+            const auto t0 = std::chrono::steady_clock::now();
+            a->ctx.savePipelineCacheIfChanged();
+            check(msSince(t0) < 100.0, "in the background: the frame does not wait for the save");
+            check(!fs::exists(file), "which waits for the other program");
+            a->compile(n2, a->ctx.compiledCache());
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        while (!fs::exists(file) && msSince(t0) < 10000.0) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        check(fs::exists(file), "and then writes without being asked again");
+        a.reset();
+        const Program c;
+        check(c.inFile(file, {n1, n2}) == 2 && c.inFile(second, {n1, n2}) == 2,
+              "what was compiled during the save is saved at the end");
+    }
+
+    {
+        // A program that ends while its save waits.
+        removeFiles();
+        const uint32_t n1 = number();
+        auto a = std::make_unique<Program>();
+        a->compile(n1, a->ctx.pipelineCache());
+        auto other = std::make_unique<utils::FileLock>(lockFile, std::chrono::milliseconds(0));
+        a->ctx.savePipelineCacheIfChanged();
+        std::thread release([&other] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            other.reset();
+        });
+        a.reset();
+        release.join();
+        const Program c;
+        check(c.inFile(file, {n1}) == 1, "a program that ends finishes the save it has begun");
+    }
+
+    {
+        // Frames that compile while saves run, in both ways there are: into the
+        // cache, and merged into it from a finished compile's own.
+        removeFiles();
+        std::vector<uint32_t> inBlob, inCompiled;
+        {
+            Program a;
+            for (int i = 0; i < 1200; ++i) {
+                if (i % 60 == 0) {
+                    inBlob.push_back(number());
+                    a.compile(inBlob.back(), a.ctx.pipelineCache());
+                }
+                if (i % 10 == 0) {
+                    inCompiled.push_back(number());
+                    VkPipelineCacheCreateInfo ci{};
+                    ci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+                    VkPipelineCache own = VK_NULL_HANDLE;
+                    Program::require(vkCreatePipelineCache(a.ctx.device(), &ci, nullptr, &own));
+                    a.compile(inCompiled.back(), own);
+                    const VkPipelineCache into = a.ctx.compiledCache();
+                    Program::require(vkMergePipelineCaches(a.ctx.device(), into, 1, &own));
+                    vkDestroyPipelineCache(a.ctx.device(), own, nullptr);
+                }
+                a.ctx.savePipelineCacheIfChanged();
+            }
+        }
+        const Program c;
+        const int n = c.inFile(file, inBlob) + c.inFile(file, inCompiled) + c.inFile(second, inCompiled);
+        const auto all = inBlob.size() + 2 * inCompiled.size();
+        check(n == static_cast<int>(all), "frames that compile during the saves lose nothing: " + std::to_string(n) +
+                                                  " of " + std::to_string(all));
+    }
+    vktest::setEnv("THREEPP_VK_SHADE_BACKGROUND", "");
 
     {
         // A file over the size cap is dropped at the start. The save must not

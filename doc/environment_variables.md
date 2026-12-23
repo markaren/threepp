@@ -165,7 +165,7 @@ cancelled: a renderer destroyed while one runs leaves it to process exit, or wit
 
 | Variable | Kind | Default | Effect | Read | Notes |
 |---|---|---|---|---|---|
-| `THREEPP_VK_SHADE_BACKGROUND` | flag | on for a canvas that shows its frames, off headless | Compiles a shade variant first needed mid-run on a worker thread, as above. `1` does so on a headless canvas too; `0` always compiles where the variant is asked for. | per renderer | A/B hatch |
+| `THREEPP_VK_SHADE_BACKGROUND` | flag | on for a canvas that shows its frames, off headless | Compiles a shade variant first needed mid-run on a worker thread, as above. The pipeline cache is then saved on a thread too. `1` does so on a headless canvas too; `0` always compiles where the variant is asked for. | per renderer | A/B hatch |
 | `THREEPP_VK_SHADE_SPEC_MASK` | integer (decimal or `0x` hex) | 0 | Extra shade push-constant flag bits made compile-time specialisation constants, ORed onto the MSAA bits, so the driver drops the code they turn off. | per renderer | diagnostic |
 | `THREEPP_VK_SHADE_SPEC_PROBE` | flag | off | Makes the probe GI gate of the deferred shade a compile-time constant. | per renderer | diagnostic |
 | `THREEPP_VK_PROBE_CASCADES` | integer | unset: the renderer's setting (default 0) | Probe cascade count, clamped to 0..4 (0 = scene fit always); when set it wins over `setCascades`. | per renderer | |

@@ -27,6 +27,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -228,6 +229,38 @@ namespace threepp::vulkan {
     namespace {
         std::atomic<bool> g_processExiting{false};
     }
+
+    // One save of the pipeline cache, with all it needs, so that run() may be
+    // called on another thread. Defined up here for the constructor and the
+    // destructor, which own one.
+    struct VulkanContext::CacheSave {
+        VkDevice device = VK_NULL_HANDLE;
+        VkPhysicalDeviceProperties props{};
+        std::filesystem::path blob;
+        size_t capBytes = 0;
+        std::chrono::milliseconds lockWait{0};
+        // pipelineCache_, secondCache_, and compiledCache_ or a copy of it (null
+        // when the run has compiled nothing for it).
+        VkPipelineCache loaded = VK_NULL_HANDLE;
+        VkPipelineCache second = VK_NULL_HANDLE;
+        VkPipelineCache compiled = VK_NULL_HANDLE;
+        bool ownsCompiled = false;
+        bool compiledIsNew = false;// since the last save: the second file is written too
+        // The sizes it was prepared at.
+        size_t loadedBytes = 0;
+        size_t compiledBytes = 0;
+
+        // In and out: heldBlobFile_ and heldSecondFile_.
+        CacheFileStamp heldBlob, heldSecond;
+        bool written = false;
+        std::atomic<bool> done{false};
+        std::thread thread;
+
+        void run() noexcept;
+
+    private:
+        bool write();
+    };
 
     void setProcessExiting(bool exiting) { g_processExiting.store(exiting); }
     bool processExiting() { return g_processExiting.load(); }
@@ -557,11 +590,11 @@ namespace threepp::vulkan {
             return dir / "threepp_pipeline_cache.lock";
         }
 
-        // How long a save that cannot come back later waits for the lock. A save
-        // of a 180 MB cache takes about 2 s (RTX 4060 laptop, 2026-12-23), so
-        // this is ten programs that end together. After it the save goes on
-        // without the lock: a program stopped in a debugger may hold it for
-        // hours.
+        // How long a save waits for the lock, but for one between two frames on
+        // the render thread. A save of a 180 MB cache takes up to 2 s (RTX 4060
+        // laptop, 2026-12-23), so this is ten programs that end together. After
+        // it the save goes on without the lock: a program stopped in a debugger
+        // may hold it for hours.
         constexpr std::chrono::seconds kPipelineCacheLockWait{20};
 
         // Process id, decimal, for the temp file name. <process.h> and
@@ -846,86 +879,174 @@ namespace threepp::vulkan {
         }
     }
 
-    void VulkanContext::savePipelineCache(bool wait) {
-        if (pipelineCache_ == VK_NULL_HANDLE) return;
-        size_t loadedSz = 0, compiledSz = 0;
-        if (vkGetPipelineCacheData(device_, pipelineCache_, &loadedSz, nullptr) != VK_SUCCESS || loadedSz == 0) return;
-        if (compiledCache_ != VK_NULL_HANDLE &&
-            vkGetPipelineCacheData(device_, compiledCache_, &compiledSz, nullptr) != VK_SUCCESS) return;
-        // Nothing compiled since the last write: the blob on disk is this one.
-        // The gate lives here rather than only in savePipelineCacheIfChanged
-        // because the destructor calls this directly, and without it every
-        // clean exit rewrote the whole blob for a run that added nothing.
-        if (loadedSz == savedPipelineCacheBytes_ && compiledSz == savedCompiledCacheBytes_) return;
+    void VulkanContext::CacheSave::run() noexcept {
+        try {
+            written = write();
+        } catch (...) {
+            // Out of memory for the blob, most likely. The next check tries
+            // again.
+            written = false;
+        }
+        if (ownsCompiled) vkDestroyPipelineCache(device, compiled, nullptr);
+        done.store(true, std::memory_order_release);
+    }
 
-        VkPhysicalDeviceProperties props{};
-        vkGetPhysicalDeviceProperties(physicalDevice_, &props);
-        const auto path = pipelineCachePath(pipelineCacheKey(props.pipelineCacheUUID));
-        if (path.empty()) return;
-
-        // From here to the end no other program saves. Between two frames there
-        // is no waiting for one that does: the sizes stay as they are, so the
-        // next check tries again.
-        const utils::FileLock lock(pipelineCacheLockPath(),
-                                   wait ? std::chrono::milliseconds(kPipelineCacheLockWait) : std::chrono::milliseconds(0));
-        if (lock.busy() && !wait) return;
+    bool VulkanContext::CacheSave::write() {
+        // From here to the end no other program saves.
+        const utils::FileLock lock(pipelineCacheLockPath(), lockWait);
+        if (lock.busy() && lockWait == std::chrono::milliseconds(0)) return false;
 
         // Writes `file` from `first`, `last` and what other programs have put in
         // it since `held`, which goes ahead of both or between them.
-        const auto write = [&](const std::filesystem::path& file, CacheFileStamp& held, bool othersFirst,
-                               VkPipelineCache first, VkPipelineCache last) {
+        const auto writeFile = [&](const std::filesystem::path& file, CacheFileStamp& held, bool othersFirst,
+                                   VkPipelineCache first, VkPipelineCache last) {
             VkPipelineCache others = VK_NULL_HANDLE;
             const CacheFileStamp now = cacheFileStamp(file);
             // A file over the cap is what a start drops, and what a run that has
             // dropped it must not bring back.
-            if (now.bytes > 0 && now != held && now.bytes <= pipelineCacheCapBytes_) {
+            if (now.bytes > 0 && now != held && now.bytes <= capBytes) {
                 const std::vector<char> data = readPipelineCacheFile(file);
                 VkPipelineCacheCreateInfo ci{};
                 ci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
                 ci.initialDataSize = data.size();
                 ci.pInitialData = data.data();
                 if (isPipelineCacheOf(props, data) &&
-                    vkCreatePipelineCache(device_, &ci, nullptr, &others) != VK_SUCCESS) {
+                    vkCreatePipelineCache(device, &ci, nullptr, &others) != VK_SUCCESS) {
                     others = VK_NULL_HANDLE;
                 }
             }
-            const bool written = othersFirst ? writePipelineCacheFile(device_, file, {others, first, last})
-                                             : writePipelineCacheFile(device_, file, {first, others, last});
+            const bool ok = othersFirst ? writePipelineCacheFile(device, file, {others, first, last})
+                                        : writePipelineCacheFile(device, file, {first, others, last});
             // With others' pipelines in it the file holds more than this program
             // does, so the next save reads it again.
-            if (written) held = others == VK_NULL_HANDLE && lock.held() ? cacheFileStamp(file) : CacheFileStamp{};
+            if (ok) held = others == VK_NULL_HANDLE && lock.held() ? cacheFileStamp(file) : CacheFileStamp{};
             if (others != VK_NULL_HANDLE) {
-                vkDestroyPipelineCache(device_, others, nullptr);
+                vkDestroyPipelineCache(device, others, nullptr);
                 THREEPP_LOG(kLogPipelineCache, Debug) << "merged with what another program saved in " << file.string();
             }
-            return written;
+            return ok;
         };
 
         // The order of the two merges is the point (see secondCache()): this
         // run's shade compiles go ahead in the second file and behind in the
         // blob.
-        const bool compiled = compiledSz > emptyCacheBytes_;
-        if (compiled && compiledSz != savedCompiledCacheBytes_ &&
-            !write(secondPipelineCachePath(path), heldSecondFile_, /*othersFirst*/ false, compiledCache_, secondCache_)) return;
-        if (!write(path, heldBlobFile_, /*othersFirst*/ true, pipelineCache_,
-                   compiled ? compiledCache_ : VK_NULL_HANDLE)) return;
-        savedPipelineCacheBytes_ = loadedSz;
-        savedCompiledCacheBytes_ = compiledSz;
+        if (compiledIsNew && !writeFile(secondPipelineCachePath(blob), heldSecond, /*othersFirst*/ false, compiled, second)) {
+            return false;
+        }
+        return writeFile(blob, heldBlob, /*othersFirst*/ true, loaded, compiled);
+    }
+
+    std::unique_ptr<VulkanContext::CacheSave> VulkanContext::prepareCacheSave(bool apart) const {
+        if (pipelineCache_ == VK_NULL_HANDLE) return nullptr;
+        size_t loadedSz = 0, compiledSz = 0;
+        if (vkGetPipelineCacheData(device_, pipelineCache_, &loadedSz, nullptr) != VK_SUCCESS || loadedSz == 0) return nullptr;
+        if (compiledCache_ != VK_NULL_HANDLE &&
+            vkGetPipelineCacheData(device_, compiledCache_, &compiledSz, nullptr) != VK_SUCCESS) return nullptr;
+        // Nothing compiled since the last write: the blob on disk is this one.
+        // The gate lives here rather than only in savePipelineCacheIfChanged
+        // because the destructor saves too, and without it every clean exit
+        // rewrote the whole blob for a run that added nothing.
+        if (loadedSz == savedPipelineCacheBytes_ && compiledSz == savedCompiledCacheBytes_) return nullptr;
+
+        auto save = std::make_unique<CacheSave>();
+        vkGetPhysicalDeviceProperties(physicalDevice_, &save->props);
+        save->blob = pipelineCachePath(pipelineCacheKey(save->props.pipelineCacheUUID));
+        if (save->blob.empty()) return nullptr;
+        save->device = device_;
+        save->capBytes = pipelineCacheCapBytes_;
+        save->loaded = pipelineCache_;
+        save->second = secondCache_;
+        save->loadedBytes = loadedSz;
+        save->compiledBytes = compiledSz;
+        save->heldBlob = heldBlobFile_;
+        save->heldSecond = heldSecondFile_;
+        if (compiledSz > emptyCacheBytes_) {
+            save->compiled = compiledCache_;
+            save->compiledIsNew = compiledSz != savedCompiledCacheBytes_;
+            if (apart) {
+                // A copy: a finished background compile is merged into
+                // compiledCache_, which Vulkan does not synchronise with a read
+                // on another thread. It does so for the compiles into the other
+                // two. This run's variants only, a few megabytes each.
+                VkPipelineCacheCreateInfo ci{};
+                ci.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+                VkPipelineCache copy = VK_NULL_HANDLE;
+                if (vkCreatePipelineCache(device_, &ci, nullptr, &copy) != VK_SUCCESS) return nullptr;
+                if (vkMergePipelineCaches(device_, copy, 1, &compiledCache_) != VK_SUCCESS) {
+                    vkDestroyPipelineCache(device_, copy, nullptr);
+                    return nullptr;
+                }
+                save->compiled = copy;
+                save->ownsCompiled = true;
+            }
+        }
+        return save;
+    }
+
+    void VulkanContext::takeCacheSave(const CacheSave& save) {
+        // Also after a save that failed: it may have written the second file.
+        heldBlobFile_ = save.heldBlob;
+        heldSecondFile_ = save.heldSecond;
+        if (!save.written) return;
+        savedPipelineCacheBytes_ = save.loadedBytes;
+        savedCompiledCacheBytes_ = save.compiledBytes;
+    }
+
+    bool VulkanContext::collectCacheSave(bool wait) {
+        if (!cacheSave_) return true;
+        if (!wait && !cacheSave_->done.load(std::memory_order_acquire)) return false;
+        cacheSave_->thread.join();
+        if (!cacheSave_->done.load(std::memory_order_acquire)) {
+            // A context destroyed so late in the process's exit that its threads
+            // are gone, this one with the save half done. It still has the lock,
+            // so another save would only wait for it.
+            (void) cacheSave_.release();
+            return false;
+        }
+        takeCacheSave(*cacheSave_);
+        cacheSave_.reset();
+        return true;
+    }
+
+    void VulkanContext::savePipelineCache(bool wait) {
+        if (!collectCacheSave(/*wait*/ true)) return;
+        const auto save = prepareCacheSave(/*apart*/ false);
+        if (!save) return;
+        save->lockWait = wait ? std::chrono::milliseconds(kPipelineCacheLockWait) : std::chrono::milliseconds(0);
+        save->run();
+        takeCacheSave(*save);
     }
 
     void VulkanContext::savePipelineCacheIfChanged() {
         if (pipelineCache_ == VK_NULL_HANDLE) return;
+        // One save at a time. What is compiled while it runs waits for the next.
+        if (!collectCacheSave(/*wait*/ false)) return;
         // The first call lands right after the first frame, where the startup
         // compiles have all just finished; after that every 120th. The size
         // query is a driver call rather than free, and pipelines arrive in
         // bursts, so per-frame polling would buy nothing.
         const uint32_t tick = pipelineCacheTick_++;
         if (tick != 0 && tick % 120 != 0) return;
-        // Synchronous on the render thread: a blob of tens of megabytes costs
-        // on the order of 100 ms, once, immediately after a compile burst that
-        // itself took seconds (2 s for one of 140 MB, see
-        // kPipelineCacheLockWait). Nothing in the frame's state is touched.
-        savePipelineCache(/*wait*/ false);
+        // On this thread a save stops the picture: 0.3 to 1.3 s for files of 200
+        // MB together (RTX 4060 laptop, 2026-12-23). A headless canvas has none
+        // to stop, and a short script on one may end before a thread is done.
+        if (!backgroundShadeCompile_) {
+            savePipelineCache(/*wait*/ false);
+            return;
+        }
+        auto save = prepareCacheSave(/*apart*/ true);
+        if (!save) return;
+        save->lockWait = kPipelineCacheLockWait;
+        try {
+            save->thread = std::thread([s = save.get()] { s->run(); });
+        } catch (const std::system_error&) {
+            // No thread to be had: here, then, but without waiting.
+            save->lockWait = std::chrono::milliseconds(0);
+            save->run();
+            takeCacheSave(*save);
+            return;
+        }
+        cacheSave_ = std::move(save);
     }
 
     void VulkanContext::createInstance(bool enableValidation) {
