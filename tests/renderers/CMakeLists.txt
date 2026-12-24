@@ -424,6 +424,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # the same canvas afterwards presents through a callback of its own.
     add_vulkan_test(VulkanRendererLifetime_test)
 
+    # The first render() after a resize draws at the new size, and what it drew
+    # can be read back: pixels, scene capture, depth, deferred reads, a HUD and a
+    # viewport, inside the canvas's loop and outside it (headless, validation on).
+    add_vulkan_test(VulkanResize_test NORT)
+
     # A renderer whose construction fails (a headless canvas larger than any
     # storage image) throws, undoes the steps it had made, and a renderer made
     # afterwards draws (headless, validation on).

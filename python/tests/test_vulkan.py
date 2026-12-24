@@ -304,6 +304,51 @@ def test_one_call_draws_one_frame(vk_renderer):
             r.path_trace_stop()
 
 
+@pytest.mark.parametrize("camera", ["perspective", "orthographic"])
+def test_the_first_frame_after_a_resize_can_be_read(vk_canvas, vk_renderer, camera, tmp_path):
+    """canvas.set_size() and one call: the frame it draws has the new size, and
+    so has what is read of it. The resize was made when that frame had ended,
+    and the picture went with it."""
+    r = vk_renderer
+    scene, cam = make_scene()
+    if camera == "orthographic":
+        cam = tp.OrthographicCamera(-2, 2, 1.5, -1.5, 0.1, 100)
+        cam.position.set(1.5, 1.5, 3.0)
+        cam.look_at(0, 0, 0)
+
+    def after_render(read):
+        r.render(scene, cam)
+        return read()
+
+    def saved():
+        path = str(tmp_path / "frame.png")
+        r.save_frame(scene, cam, path)
+        return tp.TextureLoader(False).load(path, False).to_numpy()[..., :3]
+
+    reads = {
+        "read_pixels": lambda: after_render(r.read_pixels),
+        "save_frame": saved,
+        "read_scene_pixels": lambda: after_render(r.read_scene_pixels),
+        "read_depth": lambda: r.read_depth(scene, cam),
+    }
+    r.scene_capture = True
+    try:
+        for i, (name, read) in enumerate(reads.items()):
+            w, h = [(400, 300), (280, 210)][i % 2]
+            vk_canvas.set_size(w, h)
+            img = read()
+            assert img.shape[:2] == (h, w), name
+            box, background = img[h // 2, w // 2], img[5, 5]
+            if name == "read_depth":
+                assert 2.0 < box < 4.0 and not 2.0 < background < 4.0, f"{name}: {box}, {background}"
+            else:
+                assert int(box[0]) > int(background[0]) + 60, f"{name}: {box}, {background}"
+    finally:
+        r.scene_capture = False
+        vk_canvas.set_size(W, H)                           # the shared fixture's size
+        r.render(scene, cam)
+
+
 def test_deferred_read_pixels_gives_the_same_frames_one_call_late():
     """read_pixels(deferred=True) returns the frame the call before queued, without waiting for
     the one just rendered. The frames are the ones read_pixels() gives, bit for bit: a new

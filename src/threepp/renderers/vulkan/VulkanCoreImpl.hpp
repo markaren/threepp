@@ -3880,6 +3880,9 @@ namespace threepp {
         void reallocateRenderExtentResources();
 
         void recreateSwapchainAndDescriptors();
+        // Makes the resize that is due (needsResize), if one is and no frame is
+        // open. render() calls it, before its frame.
+        void applyResize();
 
         // Runtime render-scale change. Reallocates every render-extent
         // resource and resets accumulation. Issues a vkDeviceWaitIdle.

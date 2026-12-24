@@ -748,18 +748,18 @@ void VulkanRenderer::Impl::reallocateRenderExtentResources() {
         }
 
 void VulkanRenderer::Impl::recreateSwapchainAndDescriptors() {
+            // Owed until it is done. A size the device cannot make throws below
+            // and leaves no images: the next render() has to come back here,
+            // not draw.
+            needsResize = true;
             // A minimised window: no swapchain can be made at its 0x0 extent.
-            // Keep the old one and owe the recreate (needsResize): render()
-            // drops frames until the window is back, and the first present
-            // after that makes it.
-            if (swapchainSuspended()) {
-                needsResize = true;
-                return;
-            }
+            // Keep the old one. render() drops frames until the window is back,
+            // and the first one after that comes here again.
+            if (swapchainSuspended()) return;
             // Logged because a recreate reallocates the render-extent resources
             // and with them every temporal history: a run that recreates and a
-            // run that does not cannot agree on a frame afterwards. The present
-            // path recreates on VK_SUBOPTIMAL_KHR as well as on a real resize,
+            // run that does not cannot agree on a frame afterwards. A present
+            // asks for one on VK_SUBOPTIMAL_KHR as well as on a real resize,
             // and the compositor hands SUBOPTIMAL to a hidden window whenever
             // another process is presenting, so a replay audit has to be able
             // to see it happen (frame index, not wall time).
@@ -769,9 +769,8 @@ void VulkanRenderer::Impl::recreateSwapchainAndDescriptors() {
             // ring or headless surface), so tell the context what that is now.
             ctx->setRequestedExtent({static_cast<uint32_t>(std::max(canvas.size().width(), 1)),
                                      static_cast<uint32_t>(std::max(canvas.size().height(), 1))});
+            swapImagesHoldFrame_ = false;// new images, nothing rendered into them
             ctx->recreateSwapchain();// device-idles internally
-            swapImagesHoldFrame_  = false;// new images, nothing rendered into them
-            resizeHeldByReadback_ = false;// whatever readRGBPixels held back, this was it
             // imageCount_ is pinned, not refreshed — see its declaration for why
             // (TaaResolve's set arrays were SIZED from it at construction, so the
             // scalar and the arrays have to move together or not at all). Nothing
@@ -794,6 +793,11 @@ void VulkanRenderer::Impl::recreateSwapchainAndDescriptors() {
             reallocateRenderExtentResources();
             size = WindowSize{static_cast<int>(ctx->swapchainExtent().width),
                               static_cast<int>(ctx->swapchainExtent().height)};
+            needsResize = false;
+        }
+
+void VulkanRenderer::Impl::applyResize() {
+            if (needsResize && frameState_ == FrameState::Idle) recreateSwapchainAndDescriptors();
         }
 
 void VulkanRenderer::Impl::setRenderScale(float scale) {
@@ -1701,10 +1705,10 @@ void VulkanRenderer::Impl::endFrame() {
             // Advance serial + slot together, only on a SUBMITTED frame. A
             // failed acquire returns before endFrame(), so serial never runs
             // ahead of slot — keeping the retire queue's serial↔slot fence
-            // invariant exact (VulkanRetireQueue.hpp). Here, before the present
-            // and any swapchain recreate, not after: a present error or a
-            // recreate that throws must find this frame closed, or the next
-            // render() records into and resubmits a command buffer still pending.
+            // invariant exact (VulkanRetireQueue.hpp). Here, before the present,
+            // not after: a present error that throws must find this frame
+            // closed, or the next render() records into and resubmits a command
+            // buffer still pending.
             ++frameSerial_;
             // The scene-built dump runs before the first frame records, so the
             // per-frame tables (draw info, indirect commands, motion matrices)
@@ -1722,17 +1726,11 @@ void VulkanRenderer::Impl::endFrame() {
             currentFrame  = (currentFrame + 1) % kFramesInFlight;
             frameState_   = FrameState::Idle;
 
-            if (suppressPresent) {
-                // Nothing to present to. The image stays app-owned in PRESENT_SRC
-                // (recordOverlayAndPresentTransition left it there, which is what
-                // readRGBPixels expects), and this slot re-renders into the same
-                // image next time round. Resize is the one thing that still has
-                // to be honoured — normally it rides in on the present's result.
-                if (needsResize && !holdResizeForReadback_) {
-                    needsResize = false;
-                    recreateSwapchainAndDescriptors();
-                }
-            } else {
+            // Suppressed: nothing to present to. The image stays app-owned in
+            // PRESENT_SRC (recordOverlayAndPresentTransition left it there,
+            // which is what readRGBPixels expects), and this slot re-renders
+            // into the same image next time round.
+            if (!suppressPresent) {
                 VkPresentInfoKHR pi{};
                 pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
                 pi.waitSemaphoreCount = 1;
@@ -1742,22 +1740,16 @@ void VulkanRenderer::Impl::endFrame() {
                 pi.pSwapchains = &sc;
                 pi.pImageIndices = &imageIndex;
 
-                // Brace the present ALONE — the recreate path below is a swapchain
-                // rebuild, not a present, and must not wear this label. With vsync off
-                // this should be near zero; if it is not, the present mode is a
-                // confound for every fps number measured through this renderer.
+                // Brace the present ALONE. With vsync off this should be near
+                // zero; if it is not, the present mode is a confound for every
+                // fps number measured through this renderer.
                 VkResult pr;
                 {
                     THREEPP_CPUPROF("frame.K3_present");
                     pr = vkQueuePresentKHR(ctx->presentQueue(), &pi);
                 }
-                if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR || needsResize) {
-                    if (holdResizeForReadback_) {
-                        needsResize = true;// made by the next render(), after the readback's copy
-                    } else {
-                        needsResize = false;
-                        recreateSwapchainAndDescriptors();
-                    }
+                if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) {
+                    needsResize = true;// the surface has changed: the next render() follows it
                 } else if (pr != VK_SUCCESS) {
                     check(pr, "vkQueuePresentKHR");
                 }
@@ -1772,7 +1764,6 @@ void VulkanRenderer::Impl::endFrame() {
             // causing the per-pixel FC=4096 running mean to slowly absorb the
             // single deterministic sample — image visibly resets from converged
             // toward biased noise. 16M ≈ 75 hours at 60 fps, no longer reachable.
-            // After the recreate above, which restarts the sequence at 0.
             if (sampleIndex < (1u << 24)) ++sampleIndex;
         }
 

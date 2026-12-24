@@ -102,15 +102,13 @@ namespace threepp::vulkan::impl {
         std::array<uint32_t, kFramesInFlight> acquiredSwapImage_{};
 
         uint32_t currentFrame = 0;
+        // A resize is due: the canvas has a new size, setSize() was called, or
+        // the surface no longer fits its swapchain. render() makes it before it
+        // opens a frame (applyResize), so that frame is the first at the new
+        // size. Never at the end of a frame: the picture just drawn would go
+        // with its image before anyone had read it. Set until the resize is
+        // done, so one that throws or has to wait is tried again.
         bool needsResize = false;
-        // readRGBPixels sets this around the endFrame() it calls, so a resize
-        // due at that frame end is not made there: recreating the swapchain (or
-        // the headless ring) first would leave it copying a fresh, never-rendered
-        // image. endFrame() leaves needsResize set instead, readRGBPixels sets
-        // resizeHeldByReadback_, and the next render() makes the resize before
-        // its frame starts. Any recreate clears resizeHeldByReadback_.
-        bool holdResizeForReadback_ = false;
-        bool resizeHeldByReadback_  = false;
         // True from a frame's submit until the swapchain images are next
         // recreated: the image at frameImageIndex_ holds that frame's pixels and
         // is in presentLayout(). False before the first frame and after a resize.

@@ -627,10 +627,6 @@ namespace threepp {
             return;
         }
 
-        // The upscaler this frame goes through exists before the scene build
-        // reads which one it is (it is made at the first frame that wants it).
-        core()->resolveUpscalers();
-
         // This canvas iteration's frame is already over: a readback finished
         // it (see readRGBPixels), or it was dropped. An ortho HUD pass or a
         // split-screen pane only ever extends an open frame; from Idle it would
@@ -651,6 +647,31 @@ namespace threepp {
             }
             return;
         }
+
+        // A resize is made here, so everything below, the pane and the scene
+        // build included, is worked out for the size this frame is drawn at. A
+        // frame that is still open keeps its size and holds the resize back
+        // until it has ended.
+        //
+        // The predicate: has the CANVAS changed since we last looked, not
+        // does the canvas disagree with the swapchain. The two can disagree
+        // permanently — the platform grants the extent, and e.g. Windows
+        // enforces a minimum window width on the hidden-window headless
+        // fallback, so a 128-wide canvas gets a 232-wide swapchain no matter
+        // how often it is recreated. Comparing against core()->size (pinned to
+        // the swapchain extent) re-triggered a full swapchain + render-extent
+        // recreate every frame in that state.
+        const auto cur = core()->canvas.size();
+        if (cur != core()->lastCanvasSize) {
+            core()->lastCanvasSize = cur;
+            core()->needsResize = true;
+        }
+        core()->applyResize();
+
+        // The upscaler this frame goes through exists before the scene build
+        // reads which one it is (it is made at the first frame that wants it,
+        // for the size above).
+        core()->resolveUpscalers();
 
         // An empty pane draws nothing, as in GL: an empty scissor rect
         // (multiple_scenes with its slider at the window's edge) or a viewport
@@ -745,26 +766,6 @@ namespace threepp {
             }
         } overscanRestore{&camera, applyOverscan, savedP0, savedP5};
 
-        // Resize predicate: has the CANVAS changed since we last looked, not
-        // does the canvas disagree with the swapchain. The two can disagree
-        // permanently — the platform grants the extent, and e.g. Windows
-        // enforces a minimum window width on the hidden-window headless
-        // fallback, so a 128-wide canvas gets a 232-wide swapchain no matter
-        // how often it is recreated. Comparing against core()->size (pinned to
-        // the swapchain extent) re-triggered a full swapchain + render-extent
-        // recreate every frame in that state.
-        const auto cur = core()->canvas.size();
-        if (cur != core()->lastCanvasSize) {
-            core()->lastCanvasSize = cur;
-            core()->needsResize = true;
-        }
-        // A resize that readRGBPixels held back at the end of the last frame:
-        // made here, before this frame starts, so this frame renders at the new
-        // size and the readback's caller saw the old size with the old pixels.
-        if (core()->resizeHeldByReadback_ && core()->frameState_ == Impl::FrameState::Idle) {
-            core()->needsResize = false;
-            core()->recreateSwapchainAndDescriptors();
-        }
         // Mirror Renderer-base tone-mapping state into the Impl so renderFrame
         // can push it as a single 16-byte block. Done every render() so users
         // can flip toneMapping / toneMappingExposure freely between frames.
@@ -818,7 +819,10 @@ namespace threepp {
             // Scoped to exactly the case that runs the scene build — the HUD
             // ortho pass and the split-screen secondary pane both skip this
             // block and must keep extending the open frame, not end it.
-            if (core()->frameState_ != Impl::FrameState::Idle) core()->endFrame();
+            if (core()->frameState_ != Impl::FrameState::Idle) {
+                core()->endFrame();
+                core()->applyResize();// one that frame held back
+            }
             // Once per frame: the scene-building render() is the frame's one.
             core()->advanceHeadlessClock();
             const auto sceneStart = std::chrono::high_resolution_clock::now();
@@ -989,8 +993,7 @@ namespace threepp {
         // accumulator misses it (all of a one-pass session, which then read
         // back the session before it). A device wait does not help, there is
         // nothing in flight to wait for. Finish the frame first, so what is
-        // read is what was just rendered. Before the extent is sampled: the
-        // present can recreate the swapchain.
+        // read is what was just rendered.
         //
         // The frame is then over for this canvas iteration, which is what the
         // caller's order asked for (pixels as of this point). An overlay pass
@@ -1003,23 +1006,13 @@ namespace threepp {
         // newest submitted frame is the one before, and for a call that frees
         // buffers the open frame has recorded into.
         //
-        // A resize due at that frame end waits for the next render() instead
-        // (holdResizeForReadback_): recreating the swapchain or headless ring
-        // now would destroy the image the frame was just rendered into, and the
-        // caller sizes these pixels by framebufferSize(), which has to stay the
-        // old extent until then.
+        // A resize that is due does not touch it: the next render() makes that
+        // (needsResize), and until then the pixels, and framebufferSize(), which
+        // the caller sizes them by, are this frame's.
         template<class Impl>
         void finishOpenFrameForReadback(Impl& impl) {
             if (impl.frameState_ == Impl::FrameState::Idle) return;
-            impl.holdResizeForReadback_ = true;
-            try {
-                impl.endFrame();
-            } catch (...) {
-                impl.holdResizeForReadback_ = false;
-                throw;
-            }
-            impl.holdResizeForReadback_ = false;
-            if (impl.needsResize) impl.resizeHeldByReadback_ = true;
+            impl.endFrame();
             impl.frameClosed_ = impl.canvas.isInsideAnimateLoop() ? Impl::FrameClosed::ByReadback
                                                                   : Impl::FrameClosed::No;
         }
