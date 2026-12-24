@@ -264,11 +264,12 @@ namespace threepp {
 
     // Thin-leaf / foliage two-sided subsurface. Light reaching the BACK of a thin
     // card is partially transmitted to the front, so backlit canopies GLOW rather
-    // than going flat-dark. Consumed by the Vulkan deferred renderer only: a
-    // raster-primary sun term (wrap back-light + view-dependent forward scatter)
-    // plus a small back-normal ambient term. The GL renderer and every ray-hit
-    // shading path (probe GI, reflections, lidar) ignore it. translucency == 0 →
-    // no effect at all (bit-exact for existing content).
+    // than going flat-dark. Consumed by the Vulkan renderer only: where the leaf is
+    // seen, in a mirror or a pane too, a sun term (wrap back-light + view-dependent
+    // forward scatter) plus the light that reaches it from behind; in the light
+    // that bounces between surfaces, and in the path tracer, what the leaf passes on
+    // of every light. The GL renderer and the lidar ignore it. translucency == 0 →
+    // no effect at all.
     struct MaterialWithTranslucency: virtual Material {
 
         float translucency = 0.f;         // 0..1 transmission strength (0 = off)

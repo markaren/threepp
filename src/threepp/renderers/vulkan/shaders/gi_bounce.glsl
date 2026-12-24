@@ -10,6 +10,7 @@
 //           cluster_lights.glsl): hit_lamps.glsl, included below, reads it;
 //           and with GI_BOUNCE_LAMP_GRID defined, clusterGrid[] (binding 48)
 //   float rnd(inout uint seed)
+//   PI and SHADOW_EPS (what a shadow ray starts off its surface)
 //   float shadowVis(vec3 origin, vec3 dir, float tMax)
 //   vec3  emissiveIrradiance(vec3 P, vec3 N, int samples, bool doShadows, inout uint seed)
 //   vec3  giSunLeg(vec3 P, inout vec3 L) — a directional light's leg to P:
@@ -122,12 +123,34 @@ uint pickAnalyticLight(vec3 P, inout uint seed, out float wPick) {
 
 // The lights of a hit in a scene with more lamps than the UBO's lists hold.
 #include "hit_lamps.glsl"
+#include "leaf_light.glsl"
+
+// A LEAF at the end of a ray (`thru`, what it passes on over pi: leafThrough's; 0 on everything else) is lit from both
+// sides. A light behind it is weighed by `thru` in place of `diff`, and either way the shadow ray starts on the light's
+// side of the leaf, as the primary surface's does (shadowRayOrigin), or it would run into the leaf itself.
+vec3 hitLobe(vec3 diff, vec3 thru, float ndl) { return ndl > 0.0 ? diff * ndl : thru * -ndl; }
+// The light from all round it (the emitters' samples, the probes) is asked for on one side a ray, drawn by what each
+// side passes on: `all` = what the asked side returns of that light, over the chance of the draw. Returns that side's
+// normal. No number is drawn for a hit that is no leaf.
+vec3 leafSide(vec3 hitN, vec3 thru, inout vec3 all, inout uint seed) {
+    const vec3  LUM  = vec3(0.2126, 0.7152, 0.0722);
+    const float far  = dot(thru, LUM);
+    if (far <= 0.0) return hitN;
+    const float p    = clamp(far / (far + dot(all, LUM)), 0.1, 1.0);
+    if (rnd(seed) < p) {
+        all = thru / p;
+        return -hitN;
+    }
+    all /= max(1.0 - p, 1e-3);
+    return hitN;
+}
 
 // Direct light leaving a GI ray's hit toward the ray origin: the analytic
 // lights and a 2-sample emitter NEE, times the hit's Lambert term
 // diff = albedo·(1 − metalness)/π. No emission of the hit itself, no
 // specular, no indirect — the callers add what their energy accounting owns.
-// shadowOrig = hitP offset along hitN by the caller's shadow epsilon.
+// shadowOrig = hitP offset along hitN by the caller's shadow epsilon. thru: hitLobe
+// above; allN and all: leafSide's, the emitters' samples are taken there.
 //
 // With MANY lights, sample ONE (×wL compensation, unbiased) — the GI channel
 // and the probe EMA both average the selection noise, and this keeps lamp-heavy
@@ -138,8 +161,9 @@ uint pickAnalyticLight(vec3 P, inout uint seed, out float wPick) {
 // nLights<=8 loop them ALL (deterministic, ~nLights shadow rays/hit) — mirrors
 // the cheapHit reflection path; the 1-pick stays only where looping all would
 // be the real cost.
-vec3 giHitDirect(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, bool doShadows, inout uint seed) {
+vec3 giHitDirect(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, vec3 thru, vec3 allN, vec3 all, bool doShadows, inout uint seed) {
     vec3 lit = vec3(0.0);
+    const bool leaf = any(greaterThan(thru, vec3(0.0)));
     const uint nLights = lights.dirCount + lights.pointCount + lights.spotCount;
     // With lamps past the UBO's lists the hit's lights are a selection out of
     // the cluster buffer's, all of them (hit_lamps.glsl).
@@ -149,7 +173,7 @@ vec3 giHitDirect(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, bool doShadow
     float wL = 1.0;
     const uint pick = pickOne ? pickAnalyticLight(hitP, seed, wL) : 0xFFFFFFFFu;
     HitLights sel = noHitLights();
-    if (selLamps) sel = pickHitLights(hitP, hitN, false, kGiHitLampExact, seed);
+    if (selLamps) sel = pickHitLights(hitP, hitN, leaf, kGiHitLampExact, seed);
 
     for (uint i = 0u; i < lights.dirCount; ++i) {
         if (pickOne && i != pick) continue;
@@ -161,9 +185,9 @@ vec3 giHitDirect(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, bool doShadow
         vec3        L   = normalize(lights.dirLights[i].direction);
         const vec3  leg = giSunLeg(hitP, L);
         const float ndl = dot(hitN, L);
-        if (ndl <= 0.0) continue;
-        const float vis = doShadows ? shadowVis(shadowOrig, L, 1e30) : 1.0;
-        lit += diff * ndl * lights.dirLights[i].color * (vis * wDir * leg);
+        if (ndl <= 0.0 && !leaf) continue;
+        const float vis = doShadows ? shadowVis(leaf ? hitP + L * SHADOW_EPS : shadowOrig, L, 1e30) : 1.0;
+        lit += hitLobe(diff, thru, ndl) * lights.dirLights[i].color * (vis * wDir * leg);
     }
     // The selection's lamps: the spot loop below on the cluster record (a point
     // light's cone term is exactly 1).
@@ -181,15 +205,15 @@ vec3 giHitDirect(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, bool doShadow
         if (dist < 1e-4 || lampPastReach(li, dist)) continue;
         toL /= dist;
         const float ndl = dot(hitN, toL);
-        if (ndl <= 0.0) continue;
+        if (ndl <= 0.0 && !leaf) continue;
         const float spotAtten = smoothstep(clusterLights[li].cosAngleOuter, clusterLights[li].cosAngleInner,
                                            dot(-toL, clusterLights[li].direction));
         if (spotAtten <= 0.0) continue;
         float atten = spotAtten / max(distFalloff(dist, clusterLights[li].decay), 0.01);
         atten *= lightRangeWindow(dist, clusterLights[li].range);
         if (atten <= 1e-6) continue;
-        const float vis = doShadows ? shadowVis(shadowOrig, toL, dist - 1e-2) : 1.0;
-        lit += diff * ndl * clusterLights[li].color * (atten * vis * wLamp);
+        const float vis = doShadows ? shadowVis(leaf ? hitP + toL * SHADOW_EPS : shadowOrig, toL, dist - 1e-2) : 1.0;
+        lit += hitLobe(diff, thru, ndl) * clusterLights[li].color * (atten * vis * wLamp);
     }
     for (uint i = 0u; !allLamps && i < lights.pointCount; ++i) {
         if (pickOne && (lights.dirCount + i) != pick) continue;
@@ -198,12 +222,12 @@ vec3 giHitDirect(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, bool doShadow
         if (dist < 1e-4) continue;
         toL /= dist;
         const float ndl = dot(hitN, toL);
-        if (ndl <= 0.0) continue;
+        if (ndl <= 0.0 && !leaf) continue;
         float atten = 1.0 / max(distFalloff(dist, lights.pointLights[i].decay), 0.01);
         atten *= lightRangeWindow(dist, lights.pointLights[i].range);
         if (atten <= 1e-6) continue;
-        const float vis = doShadows ? shadowVis(shadowOrig, toL, dist - 1e-2) : 1.0;
-        lit += diff * ndl * lights.pointLights[i].color * (atten * vis * wL);
+        const float vis = doShadows ? shadowVis(leaf ? hitP + toL * SHADOW_EPS : shadowOrig, toL, dist - 1e-2) : 1.0;
+        lit += hitLobe(diff, thru, ndl) * lights.pointLights[i].color * (atten * vis * wL);
     }
     for (uint i = 0u; !allLamps && i < lights.spotCount; ++i) {
         if (pickOne && (lights.dirCount + lights.pointCount + i) != pick) continue;
@@ -212,7 +236,7 @@ vec3 giHitDirect(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, bool doShadow
         if (dist < 1e-4) continue;
         toL /= dist;
         const float ndl = dot(hitN, toL);
-        if (ndl <= 0.0) continue;
+        if (ndl <= 0.0 && !leaf) continue;
         const float spotCos   = dot(-toL, lights.spotLights[i].direction);
         const float spotAtten = smoothstep(lights.spotLights[i].cosAngleOuter,
                                            lights.spotLights[i].cosAngleInner, spotCos);
@@ -220,11 +244,11 @@ vec3 giHitDirect(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, bool doShadow
         float atten = spotAtten / max(distFalloff(dist, lights.spotLights[i].decay), 0.01);
         atten *= lightRangeWindow(dist, lights.spotLights[i].range);
         if (atten <= 1e-6) continue;
-        const float vis = doShadows ? shadowVis(shadowOrig, toL, dist - 1e-2) : 1.0;
-        lit += diff * ndl * lights.spotLights[i].color * (atten * vis * wL);
+        const float vis = doShadows ? shadowVis(leaf ? hitP + toL * SHADOW_EPS : shadowOrig, toL, dist - 1e-2) : 1.0;
+        lit += hitLobe(diff, thru, ndl) * lights.spotLights[i].color * (atten * vis * wL);
     }
     // Emitter 1-bounce (e.g. enclosed scene lit only by an emissive sphere) —
     // cheap small-sample diffuse NEE so the colour bleed survives the denoiser.
-    lit += diff * emissiveIrradiance(hitP, hitN, 2, doShadows, seed);
+    lit += all * emissiveIrradiance(hitP, allN, 2, doShadows, seed);
     return lit;
 }

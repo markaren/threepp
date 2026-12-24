@@ -494,12 +494,14 @@ void shadeMain() {
     const bool gatherPath    = !edgePass() && !giSkip && !glassSkip && aoOn && !noDiffuse;
     const bool gatherProbeOn = gatherPath && probesOn && demodIndirect && probeGatherW > 0.0 && probeFarW < 1.0;
     vec3       gathered      = vec3(0.0);
+    float      leafFill      = 1.0;// a leaf's light from behind that no ray of the gather brings (leafGlow)
     if (kGiHalf != 0u) {
         // Half-res GI: no gather here. A pixel the denoiser does not reach (glass, a
         // blend) takes the sky it can see, as it does where there are probes.
         if (gatherPath) {
             if (demodIndirect && !giMiss) {
                 gathered   = giHalfE;
+                leafFill   = probesOn ? 1.0 - probeGatherW * (1.0 - probeFarW) : 0.0;
                 gGiMovFrac = giHalfMoved;
             } else {
                 gathered = mix(sampleEnvDiffuse(bentN) * gtaoMultiBounce(rtSkyVis, albedo),
@@ -507,12 +509,19 @@ void shadeMain() {
             }
         }
     } else if (kRR && kShadesPlain) {
-        if (gatherProbeOn || (gatherPath && !probesOn)) gathered = imageLoad(indirectImage, px).rgb;// traced ahead (gi_trace.comp)
+        if (gatherProbeOn || (gatherPath && !probesOn)) {
+            gathered = imageLoad(indirectImage, px).rgb;// traced ahead (gi_trace.comp)
+            leafFill = probesOn ? 1.0 - probeGatherW * (1.0 - probeFarW) : 0.0;
+        }
     } else if (gatherProbeOn || (gatherPath && !probesOn)) {
         float openness;
         gGiMovFrac = 0.0;// set by gatherEnv: fraction of GI rays hitting moving geometry
         rayCatSet(kRayCatGi);
         gHairGather = pmHair > 0.0;// a hair card's rays pass the cards round it
+        if (demodIndirect || kRR) {
+            leafSidesSet(pm, albedo, metalness);
+            leafFill = probesOn ? 1.0 - probeGatherW * (1.0 - probeFarW) : 0.0;
+        }
         // Under RR the inline pixels (glass, blends) take the stochastic gather
         // too, one ray, in place of the deterministic 64: RR denoises them.
         gathered = gatherEnv(worldPos, N, Ng, camPos - worldPos, px, pc.frame, shadowsOn, demodIndirect || kRR, giSpp,
@@ -780,53 +789,11 @@ void shadeMain() {
     gLeaf = false;
     rayCatSet(kRayCatOther);
 
-    // ── Foliage translucency (MaterialWithTranslucency) — RASTER PRIMARY ONLY ──
-    // Thin leaf cards transmit the light that reaches their BACK face, so a
-    // backlit canopy GLOWS instead of going flat-dark. Per directional (sun)
-    // light: a wrapped back-diffuse (peaks with the sun straight behind the leaf)
-    // plus a view-dependent forward-scatter halo (looking toward the sun THROUGH
-    // the leaf), gated by the SUN'S OWN shadow — plus a small env fill at -N for
-    // shaded interiors. Added straight into `lit` (a smooth, low-frequency term
-    // that needs no shadow-channel denoise). The demod shadow split
-    // (analyticDirectSplit) can't supply this visibility: it only sums the
-    // FRONT-lit hemisphere (dot(N,L) > 0) and returns visEst = 1 for exactly the
-    // backlit pixels translucency targets, so a shadowed backlit leaf would glow
-    // wrongly. One cheap sun shadow ray per translucent pixel is therefore the
-    // minimal correct cost — and it is paid ONLY where translucency > 0, so every
-    // existing opaque material is byte-for-byte unchanged (no new rays, no term).
-    // Ray-hit shading (reflections / GI / lidar / probes) never reaches main(), so
-    // those paths are untouched, matching the detail-layer precedent.
+    // ── Foliage translucency (MaterialWithTranslucency): the light from behind the leaf (leafGlow). Added straight
+    // into `lit`: a smooth, low-frequency term that needs no shadow-channel denoise.
     if (pm.translucency > 0.0 && !glassSkip) {
         rayCatSet(kRayCatTrans);
-        const vec3  tCol  = albedo * pm.translucencyColor;
-        vec3        tSum  = vec3(0.0);
-        for (uint i = 0u; i < lights.dirCount; ++i) {
-            vec3        L    = normalize(lights.dirLights[i].direction);
-            const vec3  leg  = murkSunLeg(worldPos, L);// submerged: refracted, attenuated
-            const float ndl  = dot(N, L);
-            const float back = max(-ndl, 0.0);// sun behind the card
-            const float fwd  = pow(max(dot(V, -L), 0.0), kTransScatterPower) * kTransScatterWeight;
-            const float w    = back + fwd;
-            if (w <= 0.0) continue;
-            // Offset toward the LIGHT's side of the card, per light: the back-lit
-            // term fires exactly when L is on the -N side, and a +N (camera-side)
-            // origin re-crosses the card's own plane at t ≈ EPS/|ndl| — where the
-            // cutout alpha test re-samples this fragment's own solid texel and
-            // commits: vis was identically 0 and the whole wrapped back-light
-            // vanished whenever shadows were on (the backlit canopy read flat).
-            const vec3 tOrig = worldPos + (leaf ? L : (ndl < 0.0) ? -N : N) * SHADOW_EPS;
-            // kSM: the map, with the receiver offset toward the light's side.
-            const float smV = (kSM && shadowsOn && i == 0u)
-                    ? smSunVis(worldPos, (ndl < 0.0) ? -N : N, vec2(SHADE_THREAD)) : -1.0;
-            const float vis = smV >= 0.0 ? smV
-                    : shadowsOn ? sunShadowVis(tOrig, L, pc.sunTanHalfAngle, /*cheapHit=*/true)
-                    : 1.0;
-            tSum += lights.dirLights[i].color * (w * vis * leg);
-        }
-        // Back-face env fill: sky/env irradiance reaching the shaded underside so
-        // canopy interiors are dim, not dead black. Cheap env LOD tap (no rays).
-        const vec3 backEnv = sampleEnvDiffuse(-N);
-        lit += pm.translucency * tCol * (tSum + backEnv * kTransAmbient);
+        lit += leafGlow(worldPos, N, V, albedo, pm.translucency, pm.translucencyColor, leaf, shadowsOn, true, leaf ? leafFill : 1.0);
     }
     gSmPlaneN = vec3(0.0);// the points below are other surfaces'
 

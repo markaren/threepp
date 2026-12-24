@@ -41,6 +41,7 @@ void gather() {
         const vec3 Ng = depthGeometricNormal(px, msSampleIdx, ndc, id, rasterPos, V, N);
         float openness;
         rayCatSet(kRayCatGi);
+        leafSidesSet(pm, albedo, am.a);
         light = gatherEnv(worldPos, N, Ng, camPos - worldPos, px, pc.frame, shadowsOn, true, 1, pm.envMapIntensity,
                           openness);
     }

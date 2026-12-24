@@ -257,6 +257,7 @@ vec3 probeSeaLight(vec3 P, vec2 xi) {
 // (hit_lamps.glsl): the store's average over frames takes the draw's noise.
 #define GI_BOUNCE_LAMP_STRATA 16
 #include "gi_bounce.glsl"
+#include "leaf_side.glsl"
 
 // A probe ray's traversal, to its committed hit.
 void traceProbe(rayQueryEXT rq, vec3 origin, vec3 dir, float tMax) {
@@ -381,7 +382,7 @@ vec3 probeRayRadiance(vec3 origin, vec3 dir, bool doShadows, inout uint seed,
     }
 
     // The surface the ray ended on, or the milky water (seaP) in its stead.
-    vec3 hitP = seaP, hitN = seaN, diff = milkDiff;
+    vec3 hitP = seaP, hitN = seaN, diff = milkDiff, thru = vec3(0.0);
     if (!milk) {
         const int          hitId  = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
         const MaterialDesc hm     = entryMat(hitId);
@@ -424,12 +425,16 @@ vec3 probeRayRadiance(vec3 origin, vec3 dir, bool doShadows, inout uint seed,
             hMetal *= textureLod(albedoMaps[nonuniformEXT(clamp(hm.metalnessTexIndex, 0, int(kMaxMaterialTextures) - 1))],
                                  (hm.uvTransformRoughMetal * vec3(hitUv, 1.0)).xy, 0.0).b;
         diff = hAlbedo * (1.0 - hMetal) * (1.0 / PI);
+        if (hm.translucency > 0.0 && hm.hair <= 0.0 && hm.skin <= 0.0)
+            thru = leafThrough(hm.translucency, hm.translucencyColor, hAlbedo, hAlbedo * (1.0 - hMetal)) * (1.0 / PI);
     }
     SHADOW_EPS = max(1e-3, max(max(abs(hitP.x), abs(hitP.y)), abs(hitP.z)) * 1e-5);
     const vec3 shadowOrig = hitP + hitN * SHADOW_EPS;
     // Analytic lights + emitter NEE at the hit (gi_bounce.glsl, the same
     // shading giRadiance uses).
-    vec3 lit = giHitDirect(hitP, hitN, shadowOrig, diff, doShadows, seed);
+    vec3       all  = diff;
+    const vec3 allN = leafSide(hitN, thru, all, seed);
+    vec3 lit = giHitDirect(hitP, hitN, shadowOrig, diff, thru, allN, all, doShadows, seed);
     if (milk) return tput * (lit + diff * col.light);
     // First-order light reached this point: whatever it is the inside of, it
     // is not sealed off. Tested BEFORE the feedback tap, which leaks a little
@@ -438,7 +443,9 @@ vec3 probeRayRadiance(vec3 origin, vec3 dir, bool doShadows, inout uint seed,
     if (max(max(lit.r, lit.g), lit.b) > 1e-6) sealedDark = 0.0;
     // FEEDBACK: the hit surface's own indirect — last update's probe field.
     // This single tap is the multi-bounce recursion (bounce N reads N-1).
-    lit += diff * probeIrradiance(hitP, hitN);
+    // (on a leaf's far side only where it is clear: leaf_side.glsl)
+    if (dot(allN, hitN) > 0.0 || shadowVis(hitP + allN * SHADOW_EPS, allN, leafSideReach(hitP)) > 0.0)
+        lit += all * probeIrradiance(hitP, allN);
     return rad + tput * lit;
 }
 

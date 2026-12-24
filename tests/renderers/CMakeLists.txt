@@ -475,6 +475,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # mirror, behind and inside glass, in the sea, and in the light it throws back.
     add_vulkan_test(VulkanHitVertexColor_test)
 
+    # The light that comes through a leaf, where a ray meets the leaf: on the floor under
+    # it, in a mirror and behind a pane.
+    add_vulkan_test(VulkanLeafBounce_test)
+
     # Camera-model geometry: film gauge / focal length round-trip and the
     # reported cameraIntrinsics() checked against the renderer's own
     # projection. Numeric (not pixel) claims, so unlike the goldens this is
