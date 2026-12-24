@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace threepp;
@@ -57,6 +59,7 @@ namespace {
             const float u1 = uv[index[i + 1] * 2] - u0, v1 = uv[index[i + 1] * 2 + 1] - v0;
             const float u2 = uv[index[i + 2] * 2] - u0, v2 = uv[index[i + 2] * 2 + 1] - v0;
             const float det = u1 * v2 - u2 * v1;
+            if (std::abs(det) < 1e-12f) continue;// a sliver between three vertices in a row
             Vector3 du, dv, n;
             du.addScaledVector(e1, v2 / det).addScaledVector(e2, -v1 / det);
             dv.addScaledVector(e1, -u2 / det).addScaledVector(e2, u1 / det);
@@ -135,7 +138,7 @@ TEST_CASE("a rock is closed, faces outwards and keeps its shape from level to le
     for (const auto shape : shapes) {
         INFO("shape " << static_cast<int>(shape));
         const auto rock = makeRock(small(shape, 3));
-        const std::size_t triangles[] = {294912, 73728, 18432, 4608, 1152, 288};
+        const std::size_t quads[] = {384, 192, 96, 48, 24, 12};// a side, before the smooth parts are thinned
         REQUIRE(rock.levels.size() == 6);
         float finest = 0.f;
         for (std::size_t l = 0; l < rock.levels.size(); ++l) {
@@ -143,7 +146,8 @@ TEST_CASE("a rock is closed, faces outwards and keeps its shape from level to le
             const auto& p = rock.levels[l]->getAttribute<float>("position")->array();
             const auto& n = rock.levels[l]->getAttribute<float>("normal")->array();
             const auto& index = rock.levels[l]->getIndex()->array();
-            REQUIRE(index.size() == 3 * triangles[l]);
+            CHECK(index.size() / 3 < 2 * quads[l] * quads[l]);
+            CHECK(index.size() / 3 > 2 * quads[l] * quads[l] / 10);
             CHECK(std::all_of(p.begin(), p.end(), [](float v) { return std::isfinite(v); }));
             float volume = 0.f;
             for (std::size_t i = 0; i < index.size(); i += 3) {
@@ -160,16 +164,23 @@ TEST_CASE("a rock is closed, faces outwards and keeps its shape from level to le
             CHECK(bad == 0);
 
             // The square's edges fold in their middles onto themselves: no gap along the seams.
-            const int side = static_cast<int>(std::lround(std::sqrt(static_cast<float>(p.size() / 3)))) - 1;
-            float gap = 0.f, turn = 1.f;
-            for (int i = 0; i <= side; ++i) {
-                const auto at = [&](int x, int y) { return static_cast<unsigned int>(y * (side + 1) + x); };
-                const std::pair<unsigned int, unsigned int> seams[] = {
-                        {at(i, 0), at(side - i, 0)}, {at(i, side), at(side - i, side)}, {at(0, i), at(0, side - i)}, {at(side, i), at(side, side - i)}};
-                for (const auto& [a, b] : seams) {
-                    gap = std::max(gap, row(p, a).distanceTo(row(p, b)));
-                    turn = std::min(turn, row(n, a).dot(row(n, b)));
+            std::set<std::pair<unsigned int, unsigned int>> open;// sides that no other triangle has
+            for (std::size_t i = 0; i < index.size(); i += 3) {
+                for (std::size_t k = 0; k < 3; ++k) {
+                    const auto a = index[i + k], b = index[i + (k + 1) % 3];
+                    if (!open.erase({b, a})) open.insert({a, b});
                 }
+            }
+            CHECK(open.size() >= quads[l]);
+            float gap = 0.f, turn = 1.f;
+            for (const auto& [a, b] : open) {// each lies on one that runs the other way
+                float nearest = 1e9f, facing = 0.f;
+                for (const auto& [c, d] : open) {
+                    const float away = std::max(row(p, a).distanceTo(row(p, d)), row(p, b).distanceTo(row(p, c)));
+                    if (away < nearest) nearest = away, facing = std::min(row(n, a).dot(row(n, d)), row(n, b).dot(row(n, c)));
+                }
+                gap = std::max(gap, nearest);
+                turn = std::min(turn, facing);
             }
             CHECK(gap < 2e-3f);
             CHECK(turn > 0.98f);
@@ -235,8 +246,8 @@ TEST_CASE("a rock's finest triangles are small whatever its size") {
         for (std::size_t i = 0; i < index.size(); i += 3) sides.push_back(row(position, index[i]).distanceTo(row(position, index[i + 1])));
         std::nth_element(sides.begin(), sides.begin() + static_cast<std::ptrdiff_t>(sides.size() / 2), sides.end());
         INFO("size " << size);
-        CHECK(sides[sides.size() / 2] < (size > 2.f ? 0.04f : 0.012f));
-        CHECK(rock.levels.back()->getIndex()->count() == 3 * 288);
+        CHECK(sides[sides.size() / 2] < (size > 2.f ? 0.052f : 0.016f));
+        CHECK(rock.levels.back()->getIndex()->count() <= 3 * 288);
     }
 }
 

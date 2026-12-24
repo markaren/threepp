@@ -65,7 +65,7 @@ namespace threepp::fauna {
     };
 
     struct Fish {
-        // From the finest, each with about a quarter of the triangles of the one before. All take `material`.
+        // From the finest, each cut half as finely as the one before, and thinned where the fish is smooth. All take `material`.
         std::vector<std::shared_ptr<BufferGeometry>> levels;
         // Colour, normal, roughness and metalness maps of this very fish, its skin wet but not evenly so.
         std::shared_ptr<MeshPhysicalMaterial> material;

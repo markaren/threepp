@@ -988,7 +988,7 @@ namespace threepp_py {
         py::class_<Rock>(m, "Rock", "The meshes and the material of one generated rock. Its origin is on the ground in the "
                                     "middle of its footprint, and what is below y = 0 is the part in the soil.")
                 .def_property_readonly("levels", [](const Rock& r) { return r.levels; },
-                                       "Geometries from the finest, each with a quarter of the triangles of the one before.")
+                                       "Geometries from the finest, each cut half as finely as the one before, and thinned where the stone is smooth.")
                 .def_property_readonly("material", [](const Rock& r) { return material_to_py(r.material); })
                 .def_property_readonly("min", [](const Rock& r) { return r.min; }, "Corner of the bounds.")
                 .def_property_readonly("max", [](const Rock& r) { return r.max; }, "Corner of the bounds.")

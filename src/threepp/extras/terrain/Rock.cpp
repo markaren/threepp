@@ -7,6 +7,7 @@
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/math/Rng.hpp"
 #include "threepp/objects/Mesh.hpp"
+#include "threepp/utils/BufferGeometryUtils.hpp"
 #include "threepp/utils/ThreadPool.hpp"
 
 #include <algorithm>
@@ -1223,7 +1224,13 @@ Rock threepp::terrain::makeRock(const RockParams& given) {
     const Mesher mesher(grid, body, params.size);
 
     Rock rock;
-    for (int step = 1; n / step >= kCoarsestGrid; step *= 2) rock.levels.push_back(mesher.geometry(step));
+    // Each level is as close to the rock as its grid's quads are small, in the fewest triangles that take it there. The edges of
+    // the square, which are folded onto themselves, stay as they are.
+    for (int step = 1; n / step >= kCoarsestGrid; step *= 2) rock.levels.emplace_back();
+    ThreadPool::shared().parallelFor(0, static_cast<int>(rock.levels.size()), [&](int l) {
+        const int step = 1 << l;
+        rock.levels[static_cast<std::size_t>(l)] = thinGeometry(*mesher.geometry(step), 0.06f * 2.f * params.size * static_cast<float>(step) / static_cast<float>(n), true);
+    });
     rock.levels.front()->computeBoundingBox();
     rock.min = rock.levels.front()->boundingBox->min();
     rock.max = rock.levels.front()->boundingBox->max();
@@ -1258,9 +1265,9 @@ std::shared_ptr<LOD> threepp::terrain::createRock(const Rock& rock) {
         mesh->castShadow = mesh->receiveShadow = true;
         mesh->name = "Level " + std::to_string(lod->getLevels().size() + 1);
         lod->addLevel(mesh, distance, 0.1f);
-        // A level of n quads a side has 2 n^2 triangles, and the next one half as many quads.
-        const float n = 0.5f * std::sqrt(static_cast<float>(level->getIndex()->count()) / 6.f);
-        distance = 1160.f * 2.f * size / n / 3.f;
+        // The next one has half as many quads a side, and the last of all kCoarsestGrid.
+        const auto after = static_cast<int>(rock.levels.size() - lod->getLevels().size()) - 1;
+        distance = 1160.f * 2.f * size / std::ldexp(static_cast<float>(kCoarsestGrid), after) / 3.f;
     }
     return lod;
 }

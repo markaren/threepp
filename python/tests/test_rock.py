@@ -23,7 +23,9 @@ def _triangles(geometry):
 def test_rock_has_its_levels_and_textures():
     rock = tp.make_rock(_params(shape=tp.RockShape.Slab, stone=tp.Stone.Basalt, seed=3))
     counts = [_triangles(g) for g in rock.levels]
-    assert counts == [73728, 18432, 4608, 1152, 288]
+    grids = [2 * quads**2 for quads in (192, 96, 48, 24, 12)]
+    assert len(counts) == len(grids)
+    assert all(grid / 10 < count < grid for count, grid in zip(counts, grids))  # thinned where the stone is smooth
     assert rock.density == 2900
     assert isinstance(rock.material, tp.MeshStandardMaterial)
     assert rock.material.map is not None and rock.material.normal_map is not None

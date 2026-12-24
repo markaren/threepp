@@ -88,7 +88,7 @@ TEST_CASE("Every triangle faces the way its normals point, on every level") {
             CHECK(turned == 0);
             CHECK(bad == 0);
             CHECK(notUnit == 0);
-            if (before > 0) CHECK(index.size() < before / 2);
+            if (before > 0) CHECK(index.size() < 2 * before / 3);
             before = index.size();
         }
     }

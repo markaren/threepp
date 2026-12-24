@@ -8,6 +8,7 @@
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/math/Rng.hpp"
 #include "threepp/objects/Mesh.hpp"
+#include "threepp/utils/BufferGeometryUtils.hpp"
 #include "threepp/utils/ThreadPool.hpp"
 
 #include <algorithm>
@@ -386,6 +387,7 @@ namespace {
             fins(std::max(rings / 12, 2), std::max(rings / 6, 4));
             eyes(std::max(around / 10, 1), std::max(around / 2, 6));
             if (body.a.barbel > 0.f && !rough) barbel();
+            thin(0.06f / static_cast<float>(std::max(rings, 44)));
         }
 
         // The mesh with its mouth open so far, 0 to 1. `morph` adds the way from there to 1 as a morph target.
@@ -460,6 +462,44 @@ namespace {
 
         // 1 for the lower jaw's, -1 for the upper's.
         [[nodiscard]] int jawOf(std::size_t i) const { return jaw_[i] != 0 ? jaw_[i] : overMouth(place_[i]) < 0.f ? 1 : -1; }
+
+        // Leaves out the vertices it can be without and still be within `off` of its lengths of itself: shut, gaping, and
+        // bent as it is in swimming. Which they are does not hang on how far its mouth is open.
+        void thin(float off) {
+
+            const auto g = geometry(0.f, true, true);
+            const auto &position = g->getAttribute<float>("position")->array(), &index = g->getAttribute<float>("skinIndex")->array(), &weight = g->getAttribute<float>("skinWeight")->array();
+            for (const bool level : {true, false}) {
+                std::vector<float> bent(position.size());
+                for (std::size_t i = 0; i < place_.size(); ++i) {
+                    for (std::size_t k = 0; k < 4; ++k) {
+                        const float w = weight[4 * i + k];
+                        const auto bone = static_cast<std::size_t>(index[4 * i + k]);
+                        // Every other joint turned one way and the rest the other, about y and then about x.
+                        const float angle = bone < kJoints.size() ? (bone % 2 == 0 ? 0.12f : -0.12f) : 0.f, c = std::cos(angle), s = std::sin(angle);
+                        const float foot = bone < kJoints.size() ? (0.5f - kJoints[bone]) * length_ : 0.f;
+                        const float x = position[3 * i], y = position[3 * i + 1], z = position[3 * i + 2] - foot;
+                        bent[3 * i] += w * ((level ? x * c + z * s : x) - position[3 * i]);
+                        bent[3 * i + 1] += w * ((level ? y : y * c - z * s) - position[3 * i + 1]);
+                        bent[3 * i + 2] += w * ((level ? z * c - x * s : z * c + y * s) + foot - position[3 * i + 2]);
+                    }
+                }
+                g->getOrCreateMorphAttribute("position")->emplace_back(FloatBufferAttribute::create(bent, 3));
+            }
+
+            index_ = thinnedIndex(*g, off * length_);
+            std::vector<unsigned int> to(place_.size(), ~0u);
+            for (const auto i : index_) to[i] = 0;
+            unsigned int kept = 0;
+            for (std::size_t i = 0; i < to.size(); ++i) {
+                if (to[i] == ~0u) continue;
+                place_[kept] = place_[i], out_[kept] = out_[i], jaw_[kept] = jaw_[i];
+                uv_[2 * kept] = uv_[2 * i], uv_[2 * kept + 1] = uv_[2 * i + 1];
+                to[i] = kept++;
+            }
+            place_.resize(kept), out_.resize(kept), jaw_.resize(kept), uv_.resize(2 * kept);
+            for (auto& i : index_) i = to[i];
+        }
 
         void hang(BufferGeometry& g) const {
 
@@ -1190,10 +1230,11 @@ Fish threepp::fauna::makeFish(const FishParams& params) {
     Fish fish;
     fish.length = params.length > 0.f ? params.length : anatomy.usual;
     fish.mass = kFlesh * body.volume() * fish.length * fish.length * fish.length;
-    for (int i = 0; i < 4; ++i) {
+    fish.levels.resize(4);
+    ThreadPool::shared().parallelFor(0, 4, [&](int i) {
         const int rings = 176 >> i, around = 72 >> i;
-        fish.levels.push_back(Mesher(body, fish.length, pose, rings, around, i > 1).geometry(params.rig ? 0.f : params.mouth, params.mouthMorph, params.rig));
-    }
+        fish.levels[static_cast<std::size_t>(i)] = Mesher(body, fish.length, pose, rings, around, i > 1).geometry(params.rig ? 0.f : params.mouth, params.mouthMorph, params.rig);
+    });
     fish.min = fish.levels.front()->boundingBox->min();
     fish.max = fish.levels.front()->boundingBox->max();
     const auto place = [&](float x, float y) { return Vector3(0.f, y * fish.length, (0.5f - x) * fish.length); };
