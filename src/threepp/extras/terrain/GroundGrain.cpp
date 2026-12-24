@@ -15,6 +15,7 @@
 #include <array>
 #include <cmath>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -269,9 +270,9 @@ namespace {
     // One of each kind for all the materials that have it.
     Maps mapsOf(Grain grain) {
         static std::mutex mutex;
-        static std::array<std::pair<std::weak_ptr<Texture>, std::weak_ptr<Texture>>, 6> made;
+        static std::map<Grain, std::pair<std::weak_ptr<Texture>, std::weak_ptr<Texture>>> made;
         const std::lock_guard lock(mutex);
-        auto& [colour, relief] = made[static_cast<std::size_t>(grain)];
+        auto& [colour, relief] = made[grain];
         Maps maps{colour.lock(), relief.lock()};
         if (!maps.colour || !maps.relief) {
             maps = bake(grain);

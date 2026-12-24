@@ -427,8 +427,9 @@ namespace threepp {
         void setRayCastShadow(std::optional<bool> cast);
         [[nodiscard]] std::optional<bool> rayCastShadow() const { return rayCastShadow_; }
         // Bumped by any of the four setters above on any object: a renderer
-        // re-resolves them when it moves.
-        [[nodiscard]] static uint64_t rayShadowEpoch() { return rayShadowEpoch_.load(std::memory_order_relaxed); }
+        // re-resolves them when it moves. Not inline: a program that links
+        // threepp as a DLL would read its own copy of the counter, always 0.
+        [[nodiscard]] static uint64_t rayShadowEpoch();
 
     protected:
         virtual std::shared_ptr<Object3D> createDefault() {

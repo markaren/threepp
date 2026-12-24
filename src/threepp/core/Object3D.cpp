@@ -420,6 +420,11 @@ void Object3D::setRayCastShadow(std::optional<bool> cast) {
     ++rayShadowEpoch_;
 }
 
+uint64_t Object3D::rayShadowEpoch() {
+
+    return rayShadowEpoch_.load(std::memory_order_relaxed);
+}
+
 void Object3D::clear() {
 
     if (!this->children.empty()) structureChanged();
