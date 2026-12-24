@@ -11,7 +11,38 @@
 
 #include "VulkanCoreImpl.hpp"
 
+#include <bit>
+
 namespace threepp {
+
+    // A bit for each entry, the set ones found a word at a time: a frame sets a
+    // handful of them, or none, among the tens of thousands of a planted scene.
+    class EntryBits {
+
+    public:
+        void reset(size_t entries) {
+            size_ = entries;
+            words_.assign((entries + 63u) / 64u, 0u);
+        }
+        void set(size_t i) { words_[i >> 6] |= uint64_t(1) << (i & 63u); }
+        [[nodiscard]] bool operator[](size_t i) const { return ((words_[i >> 6] >> (i & 63u)) & 1u) != 0u; }
+        [[nodiscard]] size_t size() const { return size_; }
+        // The first set entry from `i` on; size() when there is none.
+        [[nodiscard]] size_t next(size_t i) const {
+            if (i >= size_) return size_;
+            size_t w = i >> 6;
+            uint64_t bits = words_[w] & (~uint64_t(0) << (i & 63u));
+            while (bits == 0u) {
+                if (++w == words_.size()) return size_;
+                bits = words_[w];
+            }
+            return (w << 6) + static_cast<size_t>(std::countr_zero(bits));
+        }
+
+    private:
+        std::vector<uint64_t> words_;
+        size_t size_ = 0;
+    };
 
     struct VulkanRenderer::Impl::SceneBuildFrame {
         // displacementMap refinement: the focus, taken once (and again after
@@ -55,18 +86,16 @@ namespace threepp {
         bool tetDirtyAny = false;
         bool geomDirtyAny = false;
         bool morphDirtyAny = false;
-        std::vector<bool> entryGeomDirty;
+        EntryBits entryGeomDirty;
 
-        // Per-entry "material values bumped" bits — the ONLY entries whose
-        // MaterialDesc must be re-derived in the material-values fast path
-        // (materialFromMesh is a ~25-dynamic_cast + shared_ptr-churn walk).
-        // Filled by both the LEAN in-place diff and the generic compare so
-        // a single material toggle costs O(changed) instead of O(scene).
-        std::vector<bool> entryMatDirty;
-        // The same entries as runs [first, first + count), so that the patch goes
-        // straight to them: one material edited every frame (running water, a
-        // lamp that dims) must not cost a walk through a planted scene. A run may
-        // come twice; patching an entry again changes nothing.
+        // The entries whose material values bumped, as runs [first, first +
+        // count): the ONLY entries whose MaterialDesc must be re-derived in the
+        // material-values fast path (materialFromMesh is a ~25-dynamic_cast +
+        // shared_ptr-churn walk). Filled by both the LEAN in-place diff and the
+        // generic compare, and the patch goes straight to them: one material
+        // edited every frame (running water, a lamp that dims) must not cost a
+        // walk through a planted scene. A run may come twice; patching an entry
+        // again changes nothing.
         std::vector<std::pair<uint32_t, uint32_t>> matDirtyRuns;
 
         // LEAN IN-PLACE DIFF: prevSceneFingerprint IS this frame's
@@ -94,13 +123,13 @@ namespace threepp {
         // skinned meshes mark dirty so the structural-rebuild path skins
         // before its first ray trace. Gated on the cached isSkinned flag
         // so non-skinned entries skip the type probe entirely.
-        std::vector<bool> entryBonesDirty;
+        EntryBits entryBonesDirty;
 
         // DisplacedMesh — intrinsically dirty every frame (FFT spectrum
         // advances continuously). Same per-entry-bool pattern as bones,
         // routed through the cached isDisplaced flag instead of a fresh
         // dynamic_cast every frame.
-        std::vector<bool> entryDisplacedDirty;
+        EntryBits entryDisplacedDirty;
 
         // GrassMesh — intrinsically dirty every frame (wind advances) UNLESS
         // the field is frozen by the distance gate (params.maxAnimDistance).
@@ -111,7 +140,7 @@ namespace threepp {
         // casting shadows and appearing in reflections/GI. Grass keeps no
         // prevVertex buffer, so a skipped frame reports zero per-vertex motion
         // exactly like an animated frame — no TAA ghosting from the freeze.
-        std::vector<bool> entryGrassDirty;
+        EntryBits entryGrassDirty;
 
         // Morphed meshes — dirty when morphTargetInfluences changed.
         // Skinned meshes that also carry morph targets are handled by the
@@ -119,7 +148,7 @@ namespace threepp {
         // skip them here. Both predicates come from the cached fingerprint flags;
         // the getMorphAttributes hash lookup + SkinnedMesh dynamic_cast
         // used to run for every entry every frame.
-        std::vector<bool> entryMorphDirty;
+        EntryBits entryMorphDirty;
 
         // Geometries whose prevVertex was re-snapshotted (to OLD
         // positions) this frame. The prevVertex re-sync pass below

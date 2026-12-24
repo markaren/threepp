@@ -606,6 +606,7 @@ set(sources
         "threepp/core/Clock.cpp"
         "threepp/core/EventDispatcher.cpp"
         "threepp/core/Layers.cpp"
+        "threepp/core/MatrixWorldWalk.cpp"
         "threepp/core/Object3D.cpp"
         "threepp/core/Raycaster.cpp"
         "threepp/core/Uniform.cpp"

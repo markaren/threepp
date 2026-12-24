@@ -39,6 +39,11 @@ namespace threepp {
 
         DrawRange drawRange{0, std::numeric_limits<int>::max() / 2};
 
+    private:
+        // Kept beside drawRange: a renderer reads the two of every mesh every frame, so they share a cache line.
+        unsigned int attributesVersion_ = 0;// see attributesVersion()
+
+    public:
         BufferGeometry();
 
         BufferGeometry(const BufferGeometry&) = delete;
@@ -164,7 +169,6 @@ namespace threepp {
         std::unique_ptr<IntBufferAttribute> index_;
         std::unordered_map<std::string, std::shared_ptr<BufferAttribute>> attributes_;
         std::unordered_map<std::string, std::vector<std::shared_ptr<BufferAttribute>>> morphAttributes_;
-        unsigned int attributesVersion_ = 0;// see attributesVersion()
 
         inline static std::atomic<unsigned int> _id{0};
     };

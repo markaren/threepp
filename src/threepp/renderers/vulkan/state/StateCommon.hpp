@@ -71,6 +71,7 @@
 #include "threepp/canvas/Canvas.hpp"
 #include "threepp/core/AttributeView.hpp"
 #include "threepp/core/InterleavedBufferAttribute.hpp"
+#include "threepp/core/MatrixWorldWalk.hpp"
 #include "threepp/core/Object3D.hpp"
 #include "threepp/lights/AmbientLight.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
@@ -110,6 +111,7 @@
 #include "threepp/renderers/vulkan/water/OceanFFT.hpp"
 #include "threepp/scenes/Scene.hpp"
 #include "threepp/textures/Texture.hpp"
+#include "threepp/utils/Prefetch.hpp"
 #include "threepp/renderers/common/BC7Encode.hpp"
 #include "threepp/renderers/common/BCnDecode.hpp"
 #include <GLFW/glfw3.h>

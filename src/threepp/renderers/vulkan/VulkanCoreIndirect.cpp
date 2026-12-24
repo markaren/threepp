@@ -141,7 +141,10 @@ namespace threepp {
         // The mesh's material decides both (one material table record for
         // all its entries).
         f.wantCull = (i < lastVisibleCullMode_.size()) ? lastVisibleCullMode_[i] : VK_CULL_MODE_BACK_BIT;
-        f.isDecal  = (i < geomDescsCached_.size()) && (entryMat(i).alphaCutoff == -2.0f);
+        if (i < geomDescsCached_.size()) {
+            f.isDecal    = entryMat(i).alphaCutoff == -2.0f;
+            f.clusterMat = clusterMaterial(entryMat(i));
+        }
         if (geom) {
             Box3 box;// the record's box: a displacementMap's moved positions
             if (boundsOf(*geom, box)) {
@@ -167,6 +170,7 @@ namespace threepp {
         else if (f.vtxColor != kept.vtxColor) field = "vertex colours";
         else if (f.wantCull != kept.wantCull) field = "cull mode";
         else if (f.isDecal != kept.isDecal) field = "decal";
+        else if (f.clusterMat != kept.clusterMat) field = "cluster material";
         else if (f.drawStart != kept.drawStart || f.drawCount != kept.drawCount) field = "draw range";
         else if (f.boundsValid != kept.boundsValid ||
                  (f.boundsValid && (std::memcmp(f.center, kept.center, sizeof(f.center)) != 0 ||
@@ -175,6 +179,8 @@ namespace threepp {
         else if (kept.idsKnown && (classIdForObject(*en.mesh) != kept.classId ||
                                    stableIdIfAssigned(*en.mesh) != kept.stableId))
             field = "ids";
+        else if (kept.occlBitKnown && occlCullBitFor(en) != kept.occlBit)
+            field = "occlusion bit";
         if (!field) return;
         THREEPP_LOGF(vulkan::kLogScene, Error, "draw facts of mesh %u (entry %zu) stale: %s", en.mesh->id, i, field);
         std::abort();
@@ -443,6 +449,54 @@ namespace threepp {
         size_t            factsSpan    = 0;      // the span cursor (spans tile the entries in order)
         const bool        factsOn      = !versionsDisabled();
         static const bool factsCheck   = vulkan::env::flag("THREEPP_VK_DRAW_FACTS_CHECK");
+        // A mesh's facts, `i` its first entry here: its span's kept ones, else
+        // derived. `kept`: where the span keeps them, null for a mesh that can
+        // keep none: what the build reads per frame by design (a deformer's
+        // record and a displacement-mapped box move under it, a field draws its
+        // proxy, interop records belong to their producer).
+        DrawFacts derivedFacts;
+        const auto factsOf = [&](const MeshEntry& en, size_t i, EntrySpan* span, DrawFacts*& kept) -> const DrawFacts& {
+            kept = nullptr;
+            const bool keeps = span && factsOn && !en.isParticleField && !en.isSkinned && !en.isDisplaced && !en.isGrass &&
+                               !en.isTet && !en.isMorphed && !en.isVertexInterop && !en.isDisplacementMapped &&
+                               i < prevSceneFingerprint.size();
+            if (!keeps) return derivedFacts = drawFactsOf(en, i);
+            DrawFacts& slot = span->drawFacts;
+            const MeshFingerprint& fp = prevSceneFingerprint[i];
+            if (slot.epoch == drawFactsEpoch_ && slot.meshId == fp.meshId && slot.geomId == fp.geomId && slot.matId == fp.matId &&
+                slot.matVersion == fp.matVersion && slot.geomVersion == fp.geomVersion) {
+                if (factsCheck) checkDrawFacts(slot, en, i);
+                kept = &slot;
+                return slot;
+            }
+            derivedFacts = drawFactsOf(en, i);
+            // Kept by the primary's build alone (the views preparing after it
+            // only read), and never without a record: one may be built for the
+            // mesh later.
+            if (!vc.secondary && derivedFacts.rec) {
+                derivedFacts.epoch       = drawFactsEpoch_;
+                derivedFacts.meshId      = fp.meshId;
+                derivedFacts.geomId      = fp.geomId;
+                derivedFacts.matId       = fp.matId;
+                derivedFacts.matVersion  = fp.matVersion;
+                derivedFacts.geomVersion = fp.geomVersion;
+                slot = derivedFacts;
+                kept = &slot;
+            }
+            return derivedFacts;
+        };
+        // Its class and stable ids, for a mesh with an entry drawn. As the
+        // primary's build met them (it hands the auto id out); the views
+        // preparing after it only read.
+        const auto idsOf = [&](const Mesh& mesh, DrawFacts* kept) {
+            if (kept && kept->idsKnown) return std::pair{kept->classId, kept->stableId};
+            const std::pair ids{classIdForObject(mesh), stableIdForObject(mesh)};
+            if (kept && !vc.secondary) {
+                std::tie(kept->classId, kept->stableId) = ids;
+                kept->idsKnown = true;
+            }
+            return ids;
+        };
         // Material-derived per-mesh memos.
         uint32_t          memoMatFlags = 0u;// double-sided / tex-anim bits
         bool              memoVtxColor = false;
@@ -475,9 +529,9 @@ namespace threepp {
         // THREEPP_VK_SPAN_DRAW_CACHE=0: every span through the per-entry loop (A/B).
         static const bool spanDrawCacheOn = vulkan::env::flag("THREEPP_VK_SPAN_DRAW_CACHE", true);
         if (!gpuDrawGenCheck_ && spanDrawCacheOn) {
-            for (uint32_t s = 0; s < entrySpans_.size(); ++s) {
+            for (const uint32_t s : spanKinds_.instanced) {
                 const EntrySpan& sp = entrySpans_[s];
-                if (!sp.inst || sp.isFree || sp.hidden || sp.count < kSpanDrawCacheMinRows) continue;
+                if (sp.hidden || sp.count < kSpanDrawCacheMinRows) continue;
                 if (gpuDraws && drawGenEligibleRecord(sp)) continue;// draw_gen.comp writes it
                 const MeshEntry& e0 = lastVisibleEntries_[sp.first];
                 if (!e0.isInstanced || e0.isOverlay || e0.sensorOnly || e0.isParticleField || e0.isVertexInterop ||
@@ -511,50 +565,29 @@ namespace threepp {
         };
         const auto emitCachedSpan = [&](const SpanDrawPlan& cp) -> bool {
             THREEPP_CPUPROF("frame.D1_cachedSpans");
-            const EntrySpan& sp = entrySpans_[cp.span];
+            EntrySpan& sp = entrySpans_[cp.span];
             const MeshEntry& e0 = lastVisibleEntries_[cp.first];
-            const BlasRecord* rec = resolveBlasForEntry(e0);
+            DrawFacts* kept = nullptr;
+            const DrawFacts& facts = factsOf(e0, cp.first, &sp, kept);
+            const BlasRecord* rec = facts.rec;
             if (!rec || rec->vertex.handle == VK_NULL_HANDLE) return false;
-            const BlasRecord* vrec = clustersOn ? clusterRecordFor(e0, cp.first) : nullptr;
+            const BlasRecord* vrec = clustersOn ? clusterRecordFor(e0, facts) : nullptr;
             bool virt = vrec != nullptr;
-            // The per-mesh facts, as the loop's memo derives them.
-            const auto matSp = e0.mesh->material();
-            const Material* sm = matSp.get();
-            uint32_t matFlags = 0u;
-            if (sm && sm->side == Side::Double) matFlags |= kInstFlagDoubleSided;
-            if (sm && sm->textureAnimatedHint) matFlags |= kInstFlagTexAnim;
-            const bool vtxColor = sm && sm->vertexColors;
-            float polyOff = 0.f;
-            if (sm && sm->polygonOffset) {
-                const float uf = sm->polygonOffsetUnits + sm->polygonOffsetFactor;
-                polyOff = (uf != 0.f) ? (-uf * 1.0e-6f) : 4.0e-6f;
-            }
             const bool indexed = rec->index.handle != VK_NULL_HANDLE;
-            uint32_t drawStart = 0u, drawCount = 0xFFFFFFFFu;
-            bool boundsValid = false;
+            const bool boundsValid = facts.boundsValid;
             float center[3]{}, half[3]{};
-            if (auto geom = e0.mesh->geometry()) {
-                Box3 box;
-                if (boundsOf(*geom, box)) {
-                    const Vector3 c = box.getCenter();
-                    const Vector3 h = box.getSize() * 0.5f;
-                    center[0] = c.x; center[1] = c.y; center[2] = c.z;
-                    half[0] = h.x + sp.swayPad; half[1] = h.y + sp.swayPad; half[2] = h.z + sp.swayPad;
-                    boundsValid = true;
+            if (boundsValid) {
+                for (int k = 0; k < 3; ++k) {
+                    center[k] = facts.center[k];
+                    half[k]   = facts.half[k] + sp.swayPad;
                 }
-                const auto& dr = geom->drawRange;
-                drawStart = dr.start > 0 ? static_cast<uint32_t>(dr.start) : 0u;
-                drawCount = dr.count > 0 ? static_cast<uint32_t>(dr.count) : 0u;
             }
-            if (virt && !drawsWholeRange(*rec, drawStart, drawCount)) virt = false;
+            if (virt && !drawsWholeRange(*rec, facts.drawStart, facts.drawCount)) virt = false;
             uint32_t vcount = indexed ? rec->indexCount : rec->vertexCount;
-            const uint32_t vfirst = std::min(drawStart, vcount);
-            vcount = vulkan::impl::wholeTriangles(std::min(vcount - vfirst, drawCount));
+            const uint32_t vfirst = std::min(facts.drawStart, vcount);
+            vcount = vulkan::impl::wholeTriangles(std::min(vcount - vfirst, facts.drawCount));
             if (vcount == 0u) return true;// the loop draws none of its rows either
-            const VkCullModeFlags wantCull =
-                    cp.first < lastVisibleCullMode_.size() ? lastVisibleCullMode_[cp.first] : VK_CULL_MODE_BACK_BIT;
-            const bool isDecal = cp.first < geomDescsCached_.size() && entryMat(cp.first).alphaCutoff == -2.0f;
-            const int b = isDecal ? 3 : bucketOf(wantCull);
+            const int b = facts.isDecal ? 3 : bucketOf(facts.wantCull);
 
             // The rows' matrices: the moved ones re-read, all of them on anything else.
             // Only rows moved THIS frame are in meshMovedBits_ (and rows whose
@@ -752,10 +785,10 @@ namespace threepp {
                                        ? rec->prevVertex.address
                                        : rec->vertex.address;
             tmpl.indexAddr   = indexed ? rec->index.address : 0ull;
-            tmpl.colorAddr   = (rec->color.handle != VK_NULL_HANDLE && vtxColor) ? rec->color.address : 0ull;
+            tmpl.colorAddr   = (rec->color.handle != VK_NULL_HANDLE && facts.vtxColor) ? rec->color.address : 0ull;
             tmpl.indexed     = vulkan::impl::drawIndexedWord(indexed, vfirst);
             tmpl.packedAttrs = rec->packedMask;
-            tmpl.polygonOffset = polyOff;
+            tmpl.polygonOffset = facts.polyOff;
             bool idsValid = false;
             if (spanRecords) {
                 // The runs of drawn rows, eight bytes of cull and fade answers
@@ -819,9 +852,9 @@ namespace threepp {
                 e.runEnd = static_cast<uint32_t>(spanRuns.size());
                 if (e.runEnd != e.runBegin) {
                     // Lazily, at the first drawn row, as the loop assigns them.
-                    const uint16_t classId = classIdForObject(*e0.mesh);
-                    tmpl.stableId = stableIdForObject(*e0.mesh);
-                    tmpl.flags    = matFlags | ((static_cast<uint32_t>(classId) & 0xFFu) << 8) |
+                    const auto [classId, stableId] = idsOf(*e0.mesh, kept);
+                    tmpl.stableId = stableId;
+                    tmpl.flags    = facts.matFlags | ((static_cast<uint32_t>(classId) & 0xFFu) << 8) |
                                     (virt ? uint32_t(kInstFlagClusters) : 0u);// the shade lifts the ray origins of these pixels alone
                     for (uint32_t r = e.runBegin; r < e.runEnd; ++r) stats.cachedDrawn += spanRuns[r].count;
                 }
@@ -836,9 +869,9 @@ namespace threepp {
                 if (lodFadeDrawsNone(fade)) continue;
                 if (!idsValid) {
                     // Lazily, at the first drawn row, as the loop assigns them.
-                    const uint16_t classId = classIdForObject(*e0.mesh);
-                    tmpl.stableId = stableIdForObject(*e0.mesh);
-                    tmpl.flags    = matFlags | ((static_cast<uint32_t>(classId) & 0xFFu) << 8);
+                    const auto [classId, stableId] = idsOf(*e0.mesh, kept);
+                    tmpl.stableId = stableId;
+                    tmpl.flags    = facts.matFlags | ((static_cast<uint32_t>(classId) & 0xFFu) << 8);
                     idsValid = true;
                 }
                 ++stats.cachedDrawn;
@@ -854,6 +887,35 @@ namespace threepp {
                 ++globalIdx;
             }
             return true;
+        };
+        // Ahead of the mesh at work: what the loop reads of the drawn meshes to
+        // come, asked for early. It lies in three arrays and a BlasRecord of
+        // the geometry's own, a dozen cache lines a mesh, and some thousands of
+        // meshes are more than the cache keeps from one frame to the next.
+        const std::vector<uint32_t>& spanFirst = spanKinds_.first;
+        std::vector<uint32_t>& ahead = vc.prep.visibleSpans;
+        ahead.clear();
+        for (uint32_t s = 0; s < spanFirst.size(); ++s) {
+            const size_t end = s + 1u < spanFirst.size() ? spanFirst[s + 1u] : lastVisibleEntries_.size();
+            if (end - spanFirst[s] < kSpanDrawCacheMinRows && inView(spanFirst[s])) ahead.push_back(s);
+        }
+        size_t aheadNext = 0, aheadMesh = 0, aheadRecord = 0;
+        const auto lookAhead = [&](size_t i) {
+            while (aheadNext < ahead.size() && spanFirst[ahead[aheadNext]] <= i) ++aheadNext;
+            for (const size_t end = std::min(ahead.size(), aheadNext + 16u); aheadMesh < end; ++aheadMesh) {
+                const EntrySpan& sp = entrySpans_[ahead[aheadMesh]];
+                const size_t first = spanFirst[ahead[aheadMesh]];
+                prefetch(&lastVisibleEntries_[first], &lastVisibleEntries_[first] + 1);
+                if (first < prevSceneFingerprint.size()) prefetch(&prevSceneFingerprint[first].meshId, &prevSceneFingerprint[first].geomVersion);
+                prefetch(&sp.mesh, &sp.count);
+                prefetch(&sp.drawFacts, &sp.drawFacts + 1);
+            }
+            for (const size_t end = std::min(ahead.size(), aheadNext + 8u); aheadRecord < end; ++aheadRecord) {
+                const DrawFacts& f = entrySpans_[ahead[aheadRecord]].drawFacts;
+                if (f.epoch != drawFactsEpoch_ || !f.rec) continue;
+                prefetch(&f.rec->vertex, &f.rec->prevVertex + 1);
+                if (clustersOn) prefetch(&f.rec->clusterHeaders, &f.rec->clusterGeomVersion);
+            }
         };
         for (size_t i = 0; i < lastVisibleEntries_.size(); ++i) {
             if (gpuNext < gpuPlans.size() && i == gpuPlans[gpuNext].first) {
@@ -913,65 +975,28 @@ namespace threepp {
             if (en.mesh != memoMesh) {
                 memoMesh     = en.mesh;
                 memoIdsValid = false;
-                memoKept     = nullptr;
-                // Its span's kept facts, when this mesh can keep any: not what
-                // the build reads per frame by design (a deformer's record and
-                // a displacement-mapped box move under it, a field draws its
-                // proxy, interop records belong to their producer).
-                DrawFacts* slot = nullptr;
-                const MeshFingerprint* fp = nullptr;
-                if (factsOn && !en.isParticleField && !en.isSkinned && !en.isDisplaced && !en.isGrass &&
-                    !en.isTet && !en.isMorphed && !en.isVertexInterop && !en.isDisplacementMapped &&
-                    i < prevSceneFingerprint.size()) {
-                    while (factsSpan + 1u < entrySpans_.size() && entrySpans_[factsSpan + 1u].first <= i) ++factsSpan;
-                    if (factsSpan < entrySpans_.size()) {
-                        EntrySpan& sp = entrySpans_[factsSpan];
-                        if (sp.mesh == en.mesh && sp.first <= i && i < size_t(sp.first) + sp.count) {
-                            slot = &sp.drawFacts;
-                            fp   = &prevSceneFingerprint[i];
-                        }
-                    }
-                }
-                DrawFacts derived;
-                const DrawFacts* f = nullptr;
-                if (slot && slot->epoch == drawFactsEpoch_ && slot->meshId == fp->meshId &&
-                    slot->geomId == fp->geomId && slot->matId == fp->matId && slot->matVersion == fp->matVersion &&
-                    slot->geomVersion == fp->geomVersion) {
-                    if (factsCheck) checkDrawFacts(*slot, en, i);
-                    f = memoKept = slot;
-                } else {
-                    derived = drawFactsOf(en, i);
-                    f = &derived;
-                    // Kept by the primary's build alone (the views preparing
-                    // after it only read), and never without a record: one may
-                    // be built for the mesh later.
-                    if (slot && !vc.secondary && derived.rec) {
-                        derived.epoch       = drawFactsEpoch_;
-                        derived.meshId      = fp->meshId;
-                        derived.geomId      = fp->geomId;
-                        derived.matId       = fp->matId;
-                        derived.matVersion  = fp->matVersion;
-                        derived.geomVersion = fp->geomVersion;
-                        *slot = derived;
-                        memoKept = slot;
-                    }
-                }
-                memoRec         = f->rec;
-                memoCluster     = clustersOn ? clusterRecordFor(en, i) : nullptr;
-                memoMatFlags    = f->matFlags;
-                memoVtxColor    = f->vtxColor;
-                memoPolyOff     = f->polyOff;
-                memoBoundsValid = f->boundsValid;
-                std::copy(f->center, f->center + 3, memoCenter);
-                std::copy(f->half, f->half + 3, memoHalf);
-                // A swaying mesh leans past its box (the occlusion cull's boxes).
-                if (const float pad = swayPadOf(*en.mesh); pad > 0.f)
+                lookAhead(i);
+                while (factsSpan + 1u < spanFirst.size() && spanFirst[factsSpan + 1u] <= i) ++factsSpan;
+                EntrySpan* span = factsSpan < entrySpans_.size() ? &entrySpans_[factsSpan] : nullptr;
+                if (span && (span->mesh != en.mesh || i < span->first || i >= size_t(span->first) + span->count)) span = nullptr;
+                const DrawFacts& f = factsOf(en, i, span, memoKept);
+                memoRec         = f.rec;
+                memoCluster     = clustersOn ? clusterRecordFor(en, f) : nullptr;
+                memoMatFlags    = f.matFlags;
+                memoVtxColor    = f.vtxColor;
+                memoPolyOff     = f.polyOff;
+                memoBoundsValid = f.boundsValid;
+                std::copy(f.center, f.center + 3, memoCenter);
+                std::copy(f.half, f.half + 3, memoHalf);
+                // A swaying mesh, always an instanced one, leans past its box
+                // (the occlusion cull's boxes).
+                if (const float pad = en.isInstanced ? swayPadOf(*en.mesh) : 0.f; pad > 0.f)
                     for (float& h : memoHalf) h += pad;
-                memoDrawStart   = f->drawStart;
-                memoDrawCount   = f->drawCount;
+                memoDrawStart   = f.drawStart;
+                memoDrawCount   = f.drawCount;
                 if (memoCluster && !drawsWholeRange(*memoCluster, memoDrawStart, memoDrawCount)) memoCluster = nullptr;
-                memoWantCull    = f->wantCull;
-                memoIsDecal     = f->isDecal;
+                memoWantCull    = f.wantCull;
+                memoIsDecal     = f.isDecal;
             }
             const BlasRecord* rec = memoRec;
             if (!rec || rec->vertex.handle == VK_NULL_HANDLE) continue;
@@ -1055,20 +1080,7 @@ namespace threepp {
             // every flag bit-test (they mask the low byte) and carried
             // through the MSAA resolve. Read back via outIds.z >> 8.
             if (!memoIdsValid) {
-                if (memoKept && memoKept->idsKnown) {
-                    memoClassId  = memoKept->classId;
-                    memoStableId = memoKept->stableId;
-                } else {
-                    memoClassId  = classIdForObject(*en.mesh);
-                    memoStableId = stableIdForObject(*en.mesh);
-                    // As the primary's build met them (it hands the auto id
-                    // out); the views preparing after it only read.
-                    if (memoKept && !vc.secondary) {
-                        memoKept->classId  = memoClassId;
-                        memoKept->stableId = memoStableId;
-                        memoKept->idsKnown = true;
-                    }
-                }
+                std::tie(memoClassId, memoStableId) = idsOf(*en.mesh, memoKept);
                 memoIdsValid = true;
             }
             flags |= (static_cast<uint32_t>(memoClassId) & 0xFFu) << 8;
@@ -1130,8 +1142,17 @@ namespace threepp {
                 vulkan::OcclusionCull::CullMeta cm{};
                 // Per-INSTANCE visibility bit (per-mesh base + instanceIndex)
                 // — NOT di.stableId, which is per-object and made phase 1
-                // all-or-nothing for InstancedMesh (see occlCullBitFor).
-                cm.cullBit = occlCullBitFor(en);
+                // all-or-nothing for InstancedMesh (see occlCullBitFor). A
+                // plain mesh's one bit never changes, and is kept.
+                if (memoKept && !en.isInstanced) {
+                    if (!memoKept->occlBitKnown) {
+                        memoKept->occlBit      = occlCullBitFor(en);
+                        memoKept->occlBitKnown = true;
+                    }
+                    cm.cullBit = memoKept->occlBit;
+                } else {
+                    cm.cullBit = occlCullBitFor(en);
+                }
                 // ParticleField: always draw. The occlusion path copies draw
                 // records with instanceCount zeroed and never compacts them
                 // ("records never move"), and a field's CPU-side world AABB is

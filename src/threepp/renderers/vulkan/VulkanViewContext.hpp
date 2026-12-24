@@ -305,6 +305,7 @@ namespace threepp::vulkan::impl {
         std::array<std::vector<vulkan::OcclusionCull::CullMeta>, 4> occl;
         std::array<std::vector<uint32_t>, 4>                        cpuPos;
         std::vector<SpanDrawPlan>                                   spanDrawPlans;
+        std::vector<uint32_t>                                       visibleSpans;
         std::vector<SpanEmit>                                       spanEmits;
         std::vector<SpanRun>                                        spanRuns;
         // The shadow maps' caster walk (buildShadowDrawData) and its chunk

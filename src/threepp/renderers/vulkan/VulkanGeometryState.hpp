@@ -25,6 +25,7 @@
 #include "threepp/core/Object3D.hpp"
 #include "threepp/materials/Material.hpp"
 #include "threepp/renderers/vulkan/water/OceanFFT.hpp"
+#include "threepp/renderers/vulkan/water/OceanLod.hpp"
 #include "threepp/textures/Texture.hpp"
 
 #include <array>
@@ -158,6 +159,8 @@ namespace threepp::vulkan::impl {
         // array the AS was built from). The raster keeps `index`.
         Buffer   rtIndex;
         uint32_t rtIndexCount = 0;
+        uint32_t vertexCount = 0;
+        uint32_t indexCount  = 0;
         Buffer normal;
         Buffer uv;   // .handle == VK_NULL_HANDLE if geometry has no "uv"
         // Second UV set ("uv2", glTF TEXCOORD_1), tightly-packed float, read
@@ -225,8 +228,6 @@ namespace threepp::vulkan::impl {
         // the first upload) also left the raster and ray hits reading the old
         // values while geomVersion said the record was current.
         AttrVersions attrVersions{};
-        uint32_t vertexCount = 0;
-        uint32_t indexCount  = 0;
         // BufferGeometry::drawRange snapshot, compared every frame by the
         // enqueue loop in ensureSceneBuilt. drawRange is not covered by any
         // BufferAttribute version, so without this the DrawInfo skip
@@ -749,35 +750,14 @@ namespace threepp::vulkan::impl {
         // state: 0 park it, 1 kept, 2 new this frame, 3 parked already).
         uint32_t lodSlots = 0;
         bool     lodShore = false;// a waterline is near: the finest levels are laid for it (updateOceanLod)
-        struct LodKey {
-            float x, z, s;
-            bool operator==(const LodKey& o) const { return x == o.x && z == o.z && s == o.s; }
-        };
-        // A patch's corner is a multiple of its spacing, a power of two, so the
-        // floats' low mantissa bits are all zero; multiplying them by odd
-        // constants keeps them zero, and the map takes its bucket from the low
-        // bits. Every key then fell in one bucket and each lookup scanned all
-        // of them: 3000 patches cost 15 ms a frame. A finalizer (splitmix64)
-        // spreads every input bit over the whole hash.
-        struct LodKeyHash {
-            static uint64_t mix(uint64_t x) {
-                x ^= x >> 30;
-                x *= 0xBF58476D1CE4E5B9ull;
-                x ^= x >> 27;
-                x *= 0x94D049BB133111EBull;
-                x ^= x >> 31;
-                return x;
-            }
-            size_t operator()(const LodKey& k) const {
-                uint32_t a, b, c;
-                std::memcpy(&a, &k.x, 4);
-                std::memcpy(&b, &k.z, 4);
-                std::memcpy(&c, &k.s, 4);
-                return size_t(mix((uint64_t(a) << 32 | b) ^ mix(uint64_t(c) + 0x9E3779B97F4A7C15ull)));
-            }
-        };
-        std::unordered_map<LodKey, uint32_t, LodKeyHash> lodSlotOf;// the patch each used slot holds
-        std::vector<std::array<float, 4>> lodHome;                // per slot: x, z, spacing (0 = never used), parked
+        // The last selection, in the tree's order (Patch::at) under lodRoot,
+        // and the slot of each: the next one is matched against it in one pass
+        // over the two, some thousands of patches each.
+        std::vector<water::lod::Patch> lodPatches, lodSelected;// (the second: the one being made)
+        std::vector<uint32_t> lodSlotOf, lodSelectedSlot;
+        water::lod::Root lodRoot;
+        std::vector<uint32_t> lodPatchIn;         // per slot: 1 + the patch it holds, 0 none (updateOceanLod's own)
+        std::vector<std::array<float, 4>> lodHome;// per slot: x, z, spacing (0 = never used), parked
         std::array<Buffer, kFramesInFlight> lodTable{};
         float lodPrev[4] = {0.f, 0.f, 0.f, 0.f};                   // the last dispatch's eye: x, z, height, valid
         std::array<float, 4 * 8> lodPrevFoci{};
@@ -940,6 +920,12 @@ namespace threepp::vulkan::impl {
         unsigned int meshId = 0;
         unsigned int geomId = 0;
         unsigned int matId  = 0;
+        unsigned int matVersion = 0;// Material::version() — bumped by needsUpdate(),
+                                    // KHR_animation_pointer, etc. Lets us skip the
+                                    // 8 texture-of dynamic_casts + materialFromMesh
+                                    // (~21 dynamic_casts/mesh) when nothing on the
+                                    // material has changed since last frame.
+        unsigned int geomVersion = 0;// GeomAttrRefs::combinedVersion of the geometry
         MaterialTexSet tex;// a map swapped on the same material
         uint32_t instanceIndex;// 0 for non-instanced; distinguishes sub-instances
         // TLAS membership. An overlay flip (e.g. material.wireframe toggled)
@@ -952,12 +938,6 @@ namespace threepp::vulkan::impl {
         // MeshEntry::classBits(). A change (bones bound to a SkinnedMesh, a
         // move to the sensor-only layer) takes the structural build.
         uint8_t classBits = 0;
-        unsigned int matVersion = 0;// Material::version() — bumped by needsUpdate(),
-                                    // KHR_animation_pointer, etc. Lets us skip the
-                                    // 8 texture-of dynamic_casts + materialFromMesh
-                                    // (~21 dynamic_casts/mesh) when nothing on the
-                                    // material has changed since last frame.
-        unsigned int geomVersion = 0;// GeomAttrRefs::combinedVersion of the geometry
         std::array<float, 16> matrix{};
         std::array<float, 15> pbr{};// VulkanRenderer::Impl::pbrKeyOf
         // TYPED views + attribute-pointer cache for the snapshot lean diff

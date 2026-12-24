@@ -109,6 +109,7 @@ namespace threepp::vulkan::impl {
                 kSnapWire | kSnapTet | kSnapParticle | kSnapUiBlend | kSnapMatHidden;
         static constexpr uint32_t kSnapNodeState = kSnapOverlay | kSnapSensorOnly | kSnapPosed;
         std::vector<SnapNode> sceneSnapshot_;
+        MatrixWorldWalk matrixWalk_;// scene.updateMatrixWorld(), from a list of its nodes
         // The full expansion's reuse of the last one (VulkanCoreScene.cpp,
         // reuseNode): the last walk's nodes, and their index by object (built
         // only when the walk meets a node out of the last walk's order).
@@ -229,11 +230,22 @@ namespace threepp::vulkan::impl {
         std::vector<MotionJob> motionJobs_;
         vulkan::par::RowLists  motionRows_;
         std::vector<std::vector<MotionRun>> motionChunkRuns_;
-        // Bumped wherever entrySpans_ is laid out anew (the rebuild, a slot
-        // edit): VulkanRenderer::admitted's mesh-id index is rebuilt from it
-        // only when it moved, so a streamer asking about every pending mesh
-        // every frame pays a lookup each, not a scan of every span.
+        // Bumped wherever entrySpans_ is laid out anew (spansLaidOut: the
+        // rebuild, a slot edit): VulkanRenderer::admitted's mesh-id index is
+        // rebuilt from it only when it moved, so a streamer asking about every
+        // pending mesh every frame pays a lookup each, not a scan of every span.
         uint64_t spansVersion_ = 0;
+        // The spans of the kinds that passes ask for by themselves, as indices
+        // into entrySpans_, in span order. A kind is settled where a span is
+        // laid out and never after, and a scene of thousands of plain meshes
+        // has a few of each: a pass that looked for its own kind read every
+        // span and its first entry, two cache misses a mesh, and a frame has a
+        // dozen such passes.
+        struct SpanKinds {
+            std::vector<uint32_t> skinned, displaced, grass, morphed, tet, particle, overlay, instanced;
+            std::vector<uint32_t> first;// every span's first entry, ascending
+        };
+        SpanKinds spanKinds_;
         std::unordered_map<unsigned int, uint32_t> admitIndex_;
         uint64_t admitIndexVersion_ = ~0ull;
         // Entry-aligned previous-frame world matrices for the motion-matrix
@@ -323,10 +335,37 @@ namespace threepp::vulkan::impl {
             std::vector<SplatCloud*> splats;
         };
         SceneCensus sceneCensus_;
+        // What a census can list, shown or hidden, with every node over it, in
+        // scene order (a parent ahead of its children). Kept from frame to
+        // frame while the root's structureVersion stands, so a census reads
+        // the visible flags of these few nodes instead of walking the scene:
+        // 0.5 ms a frame at 6k nodes. Two, for a scene and the HUD over it.
+        struct CensusNodes {
+            struct Node {
+                Object3D* obj = nullptr;
+                int32_t parent = -1;// in `nodes`; -1: the root
+                CensusLightKind lightKind = CensusLightKind::Other;
+                Light* light = nullptr;// the node as what it is listed for, one of the three or none
+                Sprite* sprite = nullptr;
+                SplatCloud* splat = nullptr;
+            };
+            const Object3D* root = nullptr;
+            unsigned int rootId = 0;
+            uint64_t version = 0;// root->structureVersion() when listed
+            std::vector<Node> nodes;
+            std::vector<uint8_t> shown;// scratch: each node's effective visibility
+        };
+        std::array<CensusNodes, 2> censusNodes_;
+        uint32_t censusNodesNext_ = 0;// the one the next scene takes
 
         uint32_t admitPendingSpans_ = 0;
 
         bool stableIdsPending_ = false;
+        // The shown spans that have none yet, and which ids had been given when
+        // they were last asked about: how many, and drawFactsEpoch_
+        // (setInstanceId moves it).
+        std::vector<uint32_t> spansWithoutId_;
+        std::pair<size_t, uint64_t> stableIdsGiven_{0u, 0u};
     };
 
 }// namespace threepp::vulkan::impl

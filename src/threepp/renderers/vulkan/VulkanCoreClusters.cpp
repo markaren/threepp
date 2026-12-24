@@ -41,18 +41,16 @@ namespace threepp {
         }
     }// namespace
 
-    const VulkanRenderer::Impl::BlasRecord* VulkanRenderer::Impl::clusterRecordFor(const MeshEntry& e, size_t entryIndex) const {
+    const VulkanRenderer::Impl::BlasRecord* VulkanRenderer::Impl::clusterRecordFor(const MeshEntry& e, const DrawFacts& facts) const {
         if (e.isOverlay || e.isParticle || e.sensorOnly || e.isParticleField || e.isVertexInterop || e.isSkinned ||
             e.isDisplaced || e.isGrass || e.isMorphed || e.isTet || e.isDisplacementMapped || e.camAttached)
             return nullptr;
-        const BlasRecord* rec = resolveBlasForEntry(e);
+        const BlasRecord* rec = facts.rec;
         if (rec && rec->clusterState == 2 && rec->clusterGeomVersion != rec->geomVersion) vgeoStaleSeen_ = true;
         if (!rec || rec->clusterState != 2 || rec->clusterGeomVersion != rec->geomVersion ||
             rec->vertex.handle == VK_NULL_HANDLE || rec->clusterHeaders.handle == VK_NULL_HANDLE)
             return nullptr;
-        if (entryIndex >= geomDescsCached_.size()) return nullptr;
-        if (!clusterMaterial(entryMat(entryIndex))) return nullptr;
-        return rec;
+        return facts.clusterMat ? rec : nullptr;
     }
 
     void VulkanRenderer::Impl::uncountHierarchy(BlasRecord& rec) {

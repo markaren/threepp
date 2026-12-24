@@ -128,6 +128,7 @@ namespace threepp::vulkan::impl {
         // comments travel with them).
         using CachedTexture = vulkan::impl::CachedTexture;
         std::unordered_map<const Texture*, CachedTexture> textureCache;
+        uint64_t textureEditsSeen_ = ~0ull;// Texture::edits() when refreshDirtyMaterialTextures last found every one up to date
         std::vector<uint32_t> freeTextureSlots;// slots reclaimed by prune
         // Slots whose cache entry was found STALE at lookup (the original
         // Texture died and a brand-new one was allocated at the recycled

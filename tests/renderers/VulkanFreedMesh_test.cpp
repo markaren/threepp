@@ -34,6 +34,10 @@
 //                with no remove(): the scene's structure version moves with it
 //                (Object3D's destructor), so the renderer drops it from its
 //                entries and the picture.
+//   6. shared    enableVertexInterop on one of two live meshes that share a
+//                geometry, while a third moves. The swap frees what both were
+//                traced with, so the instances of both must name the new
+//                structure from the next frame on, though neither moved.
 //
 // After each: the doomed allocation really was freed (the poison count moved:
 // nothing kept the mesh alive, so the round tested what it says), three more
@@ -59,6 +63,7 @@
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/renderers/vulkan/ValidationReport.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/utils/Log.hpp"
 #include "vulkan_test_util.hpp"
 
 #include <cstdint>
@@ -82,6 +87,10 @@ namespace {
 
     // Blocks freed through PoisonAllocator so far.
     int poisonedBlocks = 0;
+
+    // Instances of the TLAS that were not what their mesh says
+    // (THREEPP_VULKAN_WALK_CHECK) so far.
+    int staleInstances = 0;
 
     // std::allocate_shared puts the control block and the object in one block
     // from this allocator, and returns it when the last shared_ptr and weak_ptr
@@ -148,9 +157,15 @@ int main(int argc, char** argv) {
     }
 #ifdef _WIN32
     _putenv_s("THREEPP_VULKAN_VALIDATION", "1");
+    _putenv_s("THREEPP_VULKAN_WALK_CHECK", "1");
 #else
     setenv("THREEPP_VULKAN_VALIDATION", "1", 1);
+    setenv("THREEPP_VULKAN_WALK_CHECK", "1", 1);
 #endif
+    log::setSink([](const log::Record& r) {
+        if (r.message.find("TLAS row check") != std::string_view::npos) ++staleInstances;
+        std::fprintf(stderr, "[%.*s] %.*s\n", int(r.category.size()), r.category.data(), int(r.message.size()), r.message.data());
+    });
 
     auto vk = vktest::openHeadlessVulkan("VulkanFreedMesh_test", kW, kH);
     if (!vk) return kSkipCode;
@@ -330,6 +345,43 @@ int main(int argc, char** argv) {
         check(lit > 150u, "the unowned mesh is drawn while it lives");
         check(gone < 100u && gone + 80u < lit, "the unowned mesh is gone from the picture once it died");
     }
+
+    if (only < 0 || only == 6) {
+        std::printf("round 6: vertex interop on one of two meshes sharing a geometry\n");
+        auto geometry = SphereGeometry::create(0.4f, 24, 16);
+        auto armed    = Mesh::create(geometry, emissiveMaterial(Color(1.f, 0.6f, 0.2f)));
+        auto partner  = Mesh::create(geometry, emissiveMaterial(Color(0.2f, 0.6f, 1.f)));
+        auto mover    = Mesh::create(SphereGeometry::create(0.2f, 24, 16), MeshStandardMaterial::create());
+        armed->position.set(1.f, 0.5f, 0.f);
+        partner->position.set(-1.f, 0.5f, 0.f);
+        mover->position.set(-1.f, 0.2f, 1.f);
+        for (const auto& m : {armed, partner, mover}) scene.add(m);
+        const auto step = [&] {
+            mover->position.x += 0.002f;
+            frame();
+        };
+        for (int i = 0; i < 12; ++i) step();
+        const auto before = renderer.tlasStats();
+        step();
+        const auto quiet = renderer.tlasStats();
+        // Taken back at once: the swap is what is tested, not the mesh's new
+        // owner (armed, its vertices would be whatever the exported memory holds).
+        const auto h = renderer.enableVertexInterop(*armed, [] {});
+        if (!h.posHandle) {
+            std::printf("  [info] no vertex interop on this device: the round only renders\n");
+            step();
+        } else {
+            renderer.disableVertexInterop(*armed);
+            step();
+            const auto after = renderer.tlasStats();
+            check(quiet.fullRebuilds == before.fullRebuilds && quiet.updates > before.updates,
+                  "with one mesh moving the TLAS is updated");
+            check(after.fullRebuilds == quiet.fullRebuilds + 1, "it is built anew around the structure that replaced the freed one");
+        }
+        for (int i = 0; i < 3; ++i) step();
+        check(frameIsDrawn(), "the next frames render");
+    }
+    check(staleInstances == 0, "every instance of the TLAS was what its mesh says (" + std::to_string(staleInstances) + " were not)");
 
     const std::uint32_t errors = vulkan::validationErrorCount() - errorsBefore;
     check(errors == 0, "no validation errors (" + std::to_string(errors) + ")");

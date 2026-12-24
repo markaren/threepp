@@ -968,10 +968,15 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
             // this wait) the memcpy raced the in-flight frames' copies, and
             // sampleHeight() returned a field whose age and tearing depended
             // on host pacing; this is a fixed kFramesInFlight-frame latency.
-            for (auto& [dmPtr, stPtr, tsec] : pendingDisplacedDeforms_) {
-                (void)tsec;
-                mirrorDisplacedHeightfields(*dmPtr, *stPtr);
-            }
+            // Nothing in the frame reads the mirrors, and they are megabytes:
+            // copied beside the draw build, further down.
+            const auto mirrorSeas = [this] {
+                THREEPP_CPUPROF("frame.0d_seaMirror");
+                for (auto& [dmPtr, stPtr, tsec] : pendingDisplacedDeforms_) {
+                    (void)tsec;
+                    mirrorDisplacedHeightfields(*dmPtr, *stPtr);
+                }
+            };
 
             // Apply any setter requests deferred from mid-frame. setRenderScale
             // / resetAccumulation issue vkDeviceWaitIdle + reallocate descriptor
@@ -1106,10 +1111,25 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                     // visits them all once, as before.
                     const bool all = stickyWalkSpansVersion_ != spansVersion_;
                     stickyWalkSpansVersion_ = spansVersion_;
-                    for (size_t i = 0; i < geomDescsCached_.size(); ++i) {
-                        const uint32_t w = static_cast<uint32_t>(i) >> 5u;
-                        const uint32_t bit = 1u << (static_cast<uint32_t>(i) & 31u);
-                        bool movedNow = (w < meshMovedBits_.size() && (meshMovedBits_[w] & bit)) || swayEntryMoving(i);
+                    const size_t n = geomDescsCached_.size();
+                    size_t blockEnd = 0;
+                    uint32_t blockMoved = 0u;
+                    for (size_t i = 0; i < n; ++i) {
+                        if (i == blockEnd) {
+                            // The next 32, a word of the bit masks: passed over
+                            // whole where none moved and none counts down.
+                            blockEnd = std::min(n, i + 32u);
+                            blockMoved = movedWord(i >> 5u);
+                            if (blockMoved == 0u && !all) {
+                                uint32_t counting = 0u;
+                                for (size_t k = i; k < blockEnd; ++k) counting |= meshMovedSticky_[k];
+                                if (counting == 0u) {
+                                    i = blockEnd - 1u;
+                                    continue;
+                                }
+                            }
+                        }
+                        bool movedNow = ((blockMoved >> (i & 31u)) & 1u) != 0u;
                         // A placed row (its slot handed to another object) is
                         // that object's first frame there, not a move: it is
                         // not moving, whatever the slot's last owner was doing.
@@ -1166,32 +1186,42 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                 THREEPP_CPUPROF("frame.2c_virtualGeometry");
                 pumpVirtualization();
             }
-            // Two chains that read the same scene and write disjoint state:
+            // Chains that read the same scene and write disjoint state:
             // the frustum cull (tags every entry with `inFrustum`), the
             // per-frame camera VPs (curr jittered, curr unjittered, prev
             // unjittered) and the DrawInfo + indirect-cmd build the gbuf
-            // pass consumes, in that order; and the view's shadow maps
+            // pass consumes, in that order; the view's shadow maps
             // (ShadowMode::ShadowMaps): the fit, the caster list and the UBO,
-            // or the dummies back in its deferred set. They run at once
-            // (THREEPP_VK_CPU_TASKS=0: one after the other), once the view's
-            // shadow pass exists: its creation allocates descriptor sets,
-            // which is the frame thread's to do. The cull derives the span
-            // bounds the shadow fit reads too, so a cull that will walk has
-            // them derived first, here (boxSpansForCull): the fit then reads
-            // what the cull-then-fit order gives it, not a span half written.
-            const bool forkChains = vulkan::par::tasksOn() && view().shadowMaps_ != nullptr;
-            if (forkChains && cullWouldWalk(camera)) boxSpansForCull();
-            vulkan::par::tasks(
-                    forkChains,
-                    [&] {
-                        cullEntriesAgainstFrustum(camera);
-                        {
-                            THREEPP_CPUPROF("frame.2_ensureHybridRes");
-                            uploadRasterCameraUbo(currentFrame, camera);
-                        }
-                        buildIndirectDrawData(currentFrame);
-                    },
-                    [&] { prepareShadowMaps(camera); });
+            // or the dummies back in its deferred set; and the seas' height
+            // mirrors (mirrorSeas, above). They run at once
+            // (THREEPP_VK_CPU_TASKS=0: one after the other), the shadow maps'
+            // once the view's shadow pass exists: its creation allocates
+            // descriptor sets, which is the frame thread's to do. The cull
+            // derives the span bounds the shadow fit reads too, so a cull that
+            // will walk has them derived first, here (boxSpansForCull): the fit
+            // then reads what the cull-then-fit order gives it, not a span half
+            // written.
+            const bool forkShadows = vulkan::par::tasksOn() && view().shadowMaps_ != nullptr;
+            const bool forkMirrors = vulkan::par::tasksOn() && !pendingDisplacedDeforms_.empty();
+            if (forkShadows && cullWouldWalk(camera)) boxSpansForCull();
+            const auto drawChain = [&] {
+                cullEntriesAgainstFrustum(camera);
+                {
+                    THREEPP_CPUPROF("frame.2_ensureHybridRes");
+                    uploadRasterCameraUbo(currentFrame, camera);
+                }
+                buildIndirectDrawData(currentFrame);
+            };
+            const auto shadowChain = [&] { prepareShadowMaps(camera); };
+            if (forkShadows && forkMirrors) {
+                vulkan::par::tasks(true, drawChain, shadowChain, mirrorSeas);
+            } else if (forkMirrors) {
+                vulkan::par::tasks(true, drawChain, mirrorSeas);
+                shadowChain();
+            } else {
+                vulkan::par::tasks(forkShadows, drawChain, shadowChain);
+                mirrorSeas();
+            }
             // GPU per-instance world matrices — the producer half only; nothing
             // above or below reads its output yet (stage 1 of
             // plans/gpu-driven-instances.md). Placed after ensureHybridResources

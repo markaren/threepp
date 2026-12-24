@@ -1202,12 +1202,18 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                 }
                 flatWatchGen_ = snapshotGen_;
             }
-            // Per geometry: an attribute added, replaced or removed.
-            for (const auto& [g, ver] : flatGeoms_)
-                if (g->attributesVersion() != ver) return false;
+            // Per geometry: an attribute added, replaced or removed. (The version
+            // lies beside the draw range.) Here and below the objects to come
+            // are asked for ahead: a scene of some thousands of them is more
+            // than the cache keeps from one frame to the next.
+            for (size_t i = 0; i < flatGeoms_.size(); ++i) {
+                if (i + 24u < flatGeoms_.size()) prefetch(&flatGeoms_[i + 24u].first->drawRange);
+                if (flatGeoms_[i].first->attributesVersion() != flatGeoms_[i].second) return false;
+            }
             // Per material: its routing, and a map swapped (a moved version,
             // then the replay's own test on each of its meshes).
-            for (FlatMaterial& fm : flatMats_) {
+            for (size_t i = 0; i < flatMats_.size(); ++i) {
+                FlatMaterial& fm = flatMats_[i];
                 if (routingOf(snap[fm.first]) != fm.bits) return false;
                 const unsigned int v = fm.mat->version();
                 if (v == fm.version) continue;
@@ -1259,7 +1265,9 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                 }
                 return v;
             };
-            for (const uint32_t k : flatWatch_) {
+            for (size_t w = 0; w < flatWatch_.size(); ++w) {
+                const uint32_t k = flatWatch_[w];
+                if (w + 12u < flatWatch_.size()) prefetch(&snap[flatWatch_[w + 12u]].obj->visible);
                 const SnapNode& sn = snap[k];
                 Object3D& o = *sn.obj;
                 const bool vis = effVis(k);
@@ -1684,7 +1692,13 @@ void VulkanRenderer::Impl::cullEntriesAgainstFrustum(Camera& camera) {
             // that straddle the frustum pay a per-entry test (a world-sphere
             // test — conservative vs the old box test, so it can only KEEP
             // more, never cull more).
-            for (auto& sp : entrySpans_) {
+            const std::vector<uint32_t>& firsts = spanKinds_.first;
+            for (size_t s = 0; s < entrySpans_.size(); ++s) {
+                if (s + 12u < firsts.size()) {// what the ones to come are asked
+                    prefetch(&entrySpans_[s + 12u], &entrySpans_[s + 12u].aabbValid);
+                    prefetch(&entries[firsts[s + 12u]].isOverlay, &entries[firsts[s + 12u]].isVertexInterop);
+                }
+                EntrySpan& sp = entrySpans_[s];
                 MeshEntry& e0 = entries[sp.first];
                 // Hidden at run time (MeshEntry::hidden): drawn in no view.
                 if (sp.hidden) {
@@ -1932,8 +1946,8 @@ void VulkanRenderer::Impl::prepareSceneBuild(SceneBuildFrame& sb, Object3D& scen
                     return std::find(pendingDynamicPrevResyncs_.begin(), pendingDynamicPrevResyncs_.end(), r) !=
                            pendingDynamicPrevResyncs_.end();
                 };
-                for (auto& [_, rec] : blasCache)
-                    if (dropped(rec.get())) rec->dynPrevResyncPending = true;
+                for (auto& [geom, rec] : blasCache)
+                    if (dropped(rec.get())) noteResync(geom, rec->dynPrevResyncPending);
                 for (auto& [_, st] : skinnedMeshStates)
                     if (st->blas && dropped(st->blas.get())) st->prevResyncPending = true;
             }
@@ -1945,7 +1959,8 @@ void VulkanRenderer::Impl::prepareSceneBuild(SceneBuildFrame& sb, Object3D& scen
             // ms/frame on Bistro's node count, static or not).
             {
                 THREEPP_CPUPROF("scene.1_updateMatrixWorld");
-                scene.updateMatrixWorld();
+                if (versionsDisabled()) scene.updateMatrixWorld();
+                else matrixWalk_.update(scene);
             }
             // A parentless camera (the common case — not add()ed to the scene)
             // is untouched by the scene's updateMatrixWorld, but the LOD level
@@ -2424,7 +2439,7 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
             lastVisibleEntries_ = std::move(built);
             lastVisibleLines_   = std::move(builtLines);
             entrySpans_         = std::move(builtSpans);
-            ++spansVersion_;
+            spansLaidOut();
             particleFields_     = std::move(builtFields);
             }
         }
@@ -2481,6 +2496,22 @@ void VulkanRenderer::Impl::captureRayCamera(SceneBuildFrame& sb, Camera& camera)
 // fingerprint path decides.
 // Needs: sb.snapLean, sb.dispEpochNow. Leaves: sb.leanOk, the change flags, the
 // per-entry geometry/material dirty bits.
+namespace {
+
+    // The lines the lean diff compares, asked for some spans ahead: a mesh's
+    // fingerprint first, then, once that is here, what it points to.
+    void prefetchFingerprint(const vulkan::impl::MeshFingerprint* fp) {
+        prefetch(&fp->matVersion);
+        prefetch(&fp->matTyped, &fp->attrs.index);
+    }
+    void prefetchCompared(const vulkan::impl::MeshFingerprint* fp) {
+        if (fp->geomTyped) prefetch(&fp->geomTyped->drawRange);
+        for (const BufferAttribute* a : {fp->attrs.position, fp->attrs.normal, fp->attrs.uv, fp->attrs.uv2, fp->attrs.color, fp->attrs.index})
+            if (a) prefetch(&a->version);
+    }
+
+}// namespace
+
 void VulkanRenderer::Impl::diffLeanEntries(SceneBuildFrame& sb) {
             std::vector<MeshEntry>& entries = lastVisibleEntries_;// canonical list, cached across frames
             const auto& dispEpochNow = sb.dispEpochNow;
@@ -2490,17 +2521,10 @@ void VulkanRenderer::Impl::diffLeanEntries(SceneBuildFrame& sb) {
             auto& materialValuesSame = sb.materialValuesSame;
             auto& geomDirtyAny = sb.geomDirtyAny;
             auto& entryGeomDirty = sb.entryGeomDirty;
-            auto& entryMatDirty = sb.entryMatDirty;
             auto& leanOk = sb.leanOk;
             // Change flags shared by the LEAN in-place diff and the generic
             // compare loop below — exactly one of the two fills them.
-            entryGeomDirty.assign(entries.size(), false);
-            // Per-entry "material values bumped" bits — the ONLY entries whose
-            // MaterialDesc must be re-derived in the material-values fast path
-            // (materialFromMesh is a ~25-dynamic_cast + shared_ptr-churn walk).
-            // Filled by both the LEAN in-place diff and the generic compare so
-            // a single material toggle costs O(changed) instead of O(scene).
-            entryMatDirty.assign(entries.size(), false);
+            entryGeomDirty.reset(entries.size());
             sb.matDirtyRuns.clear();
 
             // LEAN IN-PLACE DIFF: prevSceneFingerprint IS this frame's
@@ -2536,8 +2560,14 @@ void VulkanRenderer::Impl::diffLeanEntries(SceneBuildFrame& sb) {
                     std::array<float, 15> pbr;
                 };
                 std::optional<std::unordered_map<const Material*, EditedMaterial>> edited;
-                for (auto& sp : entrySpans_) {
+                const size_t spans = entrySpans_.size();
+                for (size_t s = 0; s < spans; ++s) {
                     if (!leanOk) break;
+                    // Ahead: the fingerprint, then what it points to.
+                    if (s + 16u < spans) prefetchFingerprint(prevSceneFingerprint.data() + entrySpans_[s + 16u].first);
+                    if (s + 8u < spans && entrySpans_[s + 8u].count != 0u)
+                        prefetchCompared(prevSceneFingerprint.data() + entrySpans_[s + 8u].first);
+                    EntrySpan& sp = entrySpans_[s];
                     MeshFingerprint& fp0 = prevSceneFingerprint[sp.first];
                     const bool xfmChanged = sp.movedThisFrame;
                     bool matChanged = false;
@@ -2569,6 +2599,12 @@ void VulkanRenderer::Impl::diffLeanEntries(SceneBuildFrame& sb) {
                             fp.attrs = attrs;
                         }
                     }
+                    // No version covers the draw range: it is compared here, where
+                    // the geometry is read anyway (enqueueVertexInterop acts on it).
+                    if (g->drawRange.start != sp.drawRange.start || g->drawRange.count != sp.drawRange.count) {
+                        sp.drawRange    = g->drawRange;
+                        interopScanDue_ = true;
+                    }
                     const unsigned int gv = fp0.attrs.combinedVersion();// = geomVersionOf(*g)
                     const bool geomChanged = (gv != fp0.geomVersion);
                     // A material edit that moved its displacementMap re-displaces
@@ -2586,7 +2622,7 @@ void VulkanRenderer::Impl::diffLeanEntries(SceneBuildFrame& sb) {
                         if (!entries[sp.first].isParticle) {
                             geomDirtyAny = true;
                             for (uint32_t j = 0; j < sp.count; ++j) {
-                                entryGeomDirty[sp.first + j] = true;
+                                entryGeomDirty.set(sp.first + j);
                                 entries[sp.first + j].boundsDirty = true;
                             }
                             // boundingBox invalidation — mirrors the generic loop.
@@ -2599,8 +2635,6 @@ void VulkanRenderer::Impl::diffLeanEntries(SceneBuildFrame& sb) {
                     if (xfmChanged) matricesSame = false;// fp.matrix refreshed with the span above
                     if (matChanged) {
                         materialValuesSame = false;
-                        for (uint32_t j = 0; j < sp.count; ++j)
-                            entryMatDirty[sp.first + j] = true;
                         sb.matDirtyRuns.emplace_back(sp.first, sp.count);
                     }
                     // An instance-matrix edit alone marked its own entries
@@ -2620,7 +2654,7 @@ void VulkanRenderer::Impl::diffLeanEntries(SceneBuildFrame& sb) {
                     matricesSame = true;
                     materialValuesSame = true;
                     geomDirtyAny = false;
-                    entryGeomDirty.assign(entries.size(), false);
+                    entryGeomDirty.reset(entries.size());
                 }
             }
         }
@@ -2732,8 +2766,9 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                 Vector3 up(0.f, 1.f, 0.f), ax(1.f, 0.f, 0.f), origin;
                 bool exact = false, any = false;
                 VkDeviceAddress shore = 0, lod = 0;
-                for (const auto& sp : entrySpans_) {
-                    if (exact || !entries[sp.first].isDisplaced) continue;
+                for (const uint32_t s : spanKinds_.displaced) {
+                    if (exact) break;
+                    const auto& sp = entrySpans_[s];
                     const auto& w = entries[sp.first].worldMatrix;
                     const Vector3 x(w[0], w[1], w[2]), y(w[4], w[5], w[6]);
                     if (!(x.lengthSq() > 0.f) || !(y.lengthSq() > 0.f)) continue;
@@ -2774,7 +2809,7 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
             // skinned meshes mark dirty so the structural-rebuild path skins
             // before its first ray trace. Gated on the cached isSkinned flag
             // so non-skinned entries skip the type probe entirely.
-            entryBonesDirty.assign(entries.size(), false);
+            entryBonesDirty.reset(entries.size());
             // A deforming mesh's draw range, on the record of its own (a shared
             // record's: enqueueVertexInterop). Its next refresh rebuilds the
             // BLAS for it.
@@ -2787,20 +2822,19 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
             };
             {
             THREEPP_CPUPROF("scene.6_deformerScans");
-            // Deformer flags are per-MESH — gate on the span's first entry so
-            // a non-deformer span (the 100k-instance common case) costs one
-            // bool read, not count() of them.
-            for (const auto& sp : entrySpans_) {
-                if (!entries[sp.first].isSkinned) continue;
+            // Deformer kinds are per-MESH: each scan goes over the spans of its
+            // own (SpanKinds).
+            for (const uint32_t s : spanKinds_.skinned) {
+                const auto& sp = entrySpans_[s];
                 for (size_t i = sp.first; i < size_t(sp.first) + sp.count; ++i) {
                 auto* sm = static_cast<SkinnedMesh*>(entries[i].mesh);
                 auto stIt = skinnedMeshStates.find(sm);
                 if (stIt == skinnedMeshStates.end()) {
-                    entryBonesDirty[i] = true;
+                    entryBonesDirty.set(i);
                     continue;
                 }
                 if (rangeMoved(*stIt->second, *sm)) {
-                    entryBonesDirty[i] = true;
+                    entryBonesDirty.set(i);
                     continue;
                 }
                 sm->skeleton->update();
@@ -2811,7 +2845,7 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                     std::memcmp(bm.data(), stIt->second->prevBoneMats.data(),
                                 bm.size() * sizeof(float)) != 0 ||
                     stIt->second->prevBindInverse != sm->bindMatrixInverse.elements) {
-                    entryBonesDirty[i] = true;
+                    entryBonesDirty.set(i);
                     continue;
                 }
                 // A face that talks while the body stands still: its morph
@@ -2821,7 +2855,7 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                     const auto& prev = stIt->second->prevInfluences;
                     if (inf.size() != prev.size() ||
                         std::memcmp(inf.data(), prev.data(), inf.size() * sizeof(float)) != 0) {
-                        entryBonesDirty[i] = true;
+                        entryBonesDirty.set(i);
                     }
                 }
                 }
@@ -2832,13 +2866,10 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
             // advances continuously). Same per-entry-bool pattern as bones,
             // routed through the cached isDisplaced flag instead of a fresh
             // dynamic_cast every frame.
-            entryDisplacedDirty.assign(entries.size(), false);
-            {
-                THREEPP_CPUPROF("scene.6_deformerScans");
-                for (const auto& sp : entrySpans_) {
-                    if (!entries[sp.first].isDisplaced) continue;
-                    for (uint32_t j = 0; j < sp.count; ++j) entryDisplacedDirty[sp.first + j] = true;
-                }
+            entryDisplacedDirty.reset(entries.size());
+            for (const uint32_t s : spanKinds_.displaced) {
+                const auto& sp = entrySpans_[s];
+                for (uint32_t j = 0; j < sp.count; ++j) entryDisplacedDirty.set(sp.first + j);
             }
 
             // GrassMesh — intrinsically dirty every frame (wind advances) UNLESS
@@ -2850,14 +2881,14 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
             // casting shadows and appearing in reflections/GI. Grass keeps no
             // prevVertex buffer, so a skipped frame reports zero per-vertex motion
             // exactly like an animated frame — no TAA ghosting from the freeze.
-            entryGrassDirty.assign(entries.size(), false);
+            entryGrassDirty.reset(entries.size());
             {
                 THREEPP_CPUPROF("scene.6_deformerScans");
                 // Camera world position (translation column of matrixWorld).
                 const auto& cw = camera.matrixWorld->elements;
                 const Vector3 camPos(cw[12], cw[13], cw[14]);
-                for (const auto& sp : entrySpans_) {
-                    if (!entries[sp.first].isGrass) continue;
+                for (const uint32_t s : spanKinds_.grass) {
+                    const auto& sp = entrySpans_[s];
                     // A field the slot path admitted takes its first deform here.
                     // One whose state was built for a geometry it no longer draws
                     // (swapped, its new state still to be admitted) takes none.
@@ -2867,8 +2898,8 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                     if (stIt == grassStates.end() || stIt->second->liveCheck.lock() != gm->geometry()) continue;
                     for (uint32_t j = 0; j < sp.count; ++j) {
                         const size_t i = size_t(sp.first) + j;
-                        entryGrassDirty[i] = grassWantsDeform(*stIt->second, entries[i].hidden,
-                                                              grassShouldAnimate(entries[i], camPos));
+                        if (grassWantsDeform(*stIt->second, entries[i].hidden, grassShouldAnimate(entries[i], camPos)))
+                            entryGrassDirty.set(i);
                     }
                 }
             }
@@ -2880,20 +2911,21 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
             // them here. Both predicates come from the cached fingerprint
             // flags; the getMorphAttributes hash lookup + SkinnedMesh
             // dynamic_cast used to run for every entry every frame.
-            entryMorphDirty.assign(entries.size(), false);
+            entryMorphDirty.reset(entries.size());
             {
             THREEPP_CPUPROF("scene.6_deformerScans");
-            for (const auto& sp : entrySpans_) {
-                if (!entries[sp.first].isMorphed || entries[sp.first].isSkinned) continue;
+            for (const uint32_t s : spanKinds_.morphed) {
+                const auto& sp = entrySpans_[s];
+                if (entries[sp.first].isSkinned) continue;
                 for (size_t i = sp.first; i < size_t(sp.first) + sp.count; ++i) {
                 Mesh* m = entries[i].mesh;
                 auto mIt = morphedMeshStates.find(m);
                 if (mIt == morphedMeshStates.end()) {
-                    entryMorphDirty[i] = true;
+                    entryMorphDirty.set(i);
                     continue;
                 }
                 if (rangeMoved(*mIt->second, *m)) {
-                    entryMorphDirty[i] = true;
+                    entryMorphDirty.set(i);
                     continue;
                 }
                 auto* morphObj = m->as<ObjectWithMorphTargetInfluences>();
@@ -2902,7 +2934,7 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                 const auto& prev = mIt->second->prevInfluences;
                 if (inf.size() != prev.size() ||
                     std::memcmp(inf.data(), prev.data(), inf.size() * sizeof(float)) != 0) {
-                    entryMorphDirty[i] = true;
+                    entryMorphDirty.set(i);
                 }
                 }
             }
@@ -2913,9 +2945,11 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
             // and the *DirtyAny flags exactly like the generic loop does.
             if (leanOk) {
                 THREEPP_CPUPROF("scene.6_deformerScans");
-                for (const auto& sp : entrySpans_) {
+                const SpanKinds& kinds = spanKinds_;
+                for (const auto* list : {&kinds.skinned, &kinds.displaced, &kinds.grass, &kinds.morphed})
+                for (const uint32_t s : *list) {
+                    const auto& sp = entrySpans_[s];
                     const auto& e0 = entries[sp.first];
-                    if (!(e0.isSkinned || e0.isDisplaced || e0.isGrass || e0.isMorphed)) continue;
                     const bool placedNow = e0.isGrass && !grassPlacedThisFrame_.empty() &&
                                            std::find(grassPlacedThisFrame_.begin(), grassPlacedThisFrame_.end(),
                                                      sp.mesh) != grassPlacedThisFrame_.end();
@@ -3020,7 +3054,6 @@ void VulkanRenderer::Impl::compareFingerprints(SceneBuildFrame& sb) {
             auto& geomDirtyAny = sb.geomDirtyAny;
             auto& morphDirtyAny = sb.morphDirtyAny;
             auto& entryGeomDirty = sb.entryGeomDirty;
-            auto& entryMatDirty = sb.entryMatDirty;
             const auto& leanOk = sb.leanOk;
             auto& entryBonesDirty = sb.entryBonesDirty;
             auto& entryDisplacedDirty = sb.entryDisplacedDirty;
@@ -3086,7 +3119,6 @@ void VulkanRenderer::Impl::compareFingerprints(SceneBuildFrame& sb) {
                 if (xfmChanged) matricesSame = false;
                 if (matChanged) {
                     materialValuesSame = false;
-                    entryMatDirty[i] = true;
                     const auto at = static_cast<uint32_t>(i);
                     if (!sb.matDirtyRuns.empty() && sb.matDirtyRuns.back().first + sb.matDirtyRuns.back().second == at)
                         ++sb.matDirtyRuns.back().second;
@@ -3107,7 +3139,7 @@ void VulkanRenderer::Impl::compareFingerprints(SceneBuildFrame& sb) {
                 // billboard pass re-uploads their vertex cache itself.
                 if ((geomChanged || dispMoved) && !entries[i].isParticle) {
                     geomDirtyAny = true;
-                    entryGeomDirty[i] = true;
+                    entryGeomDirty.set(i);
                     entries[i].boundsDirty = true;
                     // Invalidate the cached boundingBox so the next
                     // cullEntriesAgainstFrustum recomputes it from the
@@ -3150,18 +3182,17 @@ void VulkanRenderer::Impl::compareFingerprints(SceneBuildFrame& sb) {
 
 // Instance colours, which no fingerprint sees: polled per span and routed through
 // the material-values patch.
-// Leaves: sb.materialValuesSame, sb.entryMatDirty and moved bits for changed spans.
+// Leaves: sb.materialValuesSame, sb.matDirtyRuns and moved bits for changed spans.
 void VulkanRenderer::Impl::pollInstanceColors(SceneBuildFrame& sb) {
             auto& materialValuesSame = sb.materialValuesSame;
-            auto& entryMatDirty = sb.entryMatDirty;
             // Instance colors live in the entries' GeometryDescs (see
             // setGeomInstanceColor), but no fingerprint sees them: they are
             // neither a material version nor a geometry attribute. Poll
             // the attribute per span and route a change through the
             // material-values patch. Only consumed when structuralSame; a
             // structural rebuild re-derives every desc and re-records.
-            for (auto& sp : entrySpans_) {
-                if (!sp.inst) continue;
+            for (const uint32_t s : spanKinds_.instanced) {
+                auto& sp = entrySpans_[s];
                 const FloatBufferAttribute* col = sp.inst->instanceColor();
                 const unsigned int colVer = col ? col->version : ~0u;
                 if (col == sp.instColorAttr && colVer == sp.instColorVersion) continue;
@@ -3171,10 +3202,7 @@ void VulkanRenderer::Impl::pollInstanceColors(SceneBuildFrame& sb) {
                 const size_t lastW = (size_t(sp.first) + sp.count - 1) >> 5;
                 if (lastW >= meshMovedBits_.size()) meshMovedBits_.resize(lastW + 1, 0u);
                 sb.matDirtyRuns.emplace_back(sp.first, sp.count);
-                for (uint32_t i = sp.first; i < sp.first + sp.count; ++i) {
-                    entryMatDirty[i] = true;
-                    meshMovedBits_[i >> 5] |= (1u << (i & 31u));
-                }
+                for (uint32_t i = sp.first; i < sp.first + sp.count; ++i) meshMovedBits_[i >> 5] |= (1u << (i & 31u));
             }
         }
 
@@ -3200,8 +3228,7 @@ void VulkanRenderer::Impl::queueDeformerRefits(SceneBuildFrame& sb) {
                 // — the TLAS caches that AABB at build/refit time, so
                 // without a TLAS refit rays get culled before they
                 // reach the BLAS, clipping the silhouette.
-                for (size_t i = 0; i < entries.size(); ++i) {
-                    if (!entryBonesDirty[i]) continue;
+                for (size_t i = entryBonesDirty.next(0); i < entries.size(); i = entryBonesDirty.next(i + 1u)) {
                     auto* sm = static_cast<SkinnedMesh*>(entries[i].mesh);
                     auto stIt = skinnedMeshStates.find(sm);
                     if (stIt == skinnedMeshStates.end()) continue;
@@ -3227,17 +3254,16 @@ void VulkanRenderer::Impl::queueDeformerRefits(SceneBuildFrame& sb) {
                 // from the readback slot that fence proves complete.
                 const float now = static_cast<float>(frameNowSec());
                 std::vector<std::pair<DisplacedMesh*, DisplacedMeshState*>> drawn;
-                for (const auto& sp : entrySpans_) {
-                    const auto& e = entries[sp.first];
-                    if (!e.isDisplaced || e.hidden) continue;
+                for (const uint32_t s : spanKinds_.displaced) {
+                    const auto& e = entries[entrySpans_[s].first];
+                    if (e.hidden) continue;
                     auto*      dm   = static_cast<DisplacedMesh*>(e.mesh);
                     const auto stIt = displacedStates.find(dm);
                     if (stIt != displacedStates.end() && deformStateMatches(*stIt->second, *dm))
                         drawn.emplace_back(dm, stIt->second.get());
                 }
                 shareOceanInputs(drawn);
-                for (size_t i = 0; i < entries.size(); ++i) {
-                    if (!entryDisplacedDirty[i]) continue;
+                for (size_t i = entryDisplacedDirty.next(0); i < entries.size(); i = entryDisplacedDirty.next(i + 1u)) {
                     auto* dm = static_cast<DisplacedMesh*>(entries[i].mesh);
                     // A hidden sea nobody asks the height of rests: no FFT, no
                     // shore, no BLAS (2 ms). It runs on from the clock the
@@ -3256,8 +3282,7 @@ void VulkanRenderer::Impl::queueDeformerRefits(SceneBuildFrame& sb) {
                 // BLAS refit are recorded into the frame command buffer
                 // by the "deform.grass" pass (no blocking submit), mirroring
                 // the skinned-mesh path. One mesh = one TLAS instance.
-                for (size_t i = 0; i < entries.size(); ++i) {
-                    if (!entryGrassDirty[i]) continue;
+                for (size_t i = entryGrassDirty.next(0); i < entries.size(); i = entryGrassDirty.next(i + 1u)) {
                     auto* gm = static_cast<GrassMesh*>(entries[i].mesh);
                     auto stIt = grassStates.find(gm);
                     if (stIt == grassStates.end()) continue;
@@ -3268,8 +3293,7 @@ void VulkanRenderer::Impl::queueDeformerRefits(SceneBuildFrame& sb) {
             if (morphDirtyAny) {
                 THREEPP_CPUPROF("scene.6b_morphQueue");
                 std::unordered_set<Mesh*> refreshed;
-                for (size_t i = 0; i < entries.size(); ++i) {
-                    if (!entryMorphDirty[i]) continue;
+                for (size_t i = entryMorphDirty.next(0); i < entries.size(); i = entryMorphDirty.next(i + 1u)) {
                     Mesh* m = entries[i].mesh;
                     if (!refreshed.insert(m).second) continue;
                     auto mIt = morphedMeshStates.find(m);
@@ -3291,8 +3315,8 @@ void VulkanRenderer::Impl::refreshTetMeshes(SceneBuildFrame& sb) {
             // the tetPos write ring, whose depth only covers the in-flight
             // frames if it moves once per submission.
             std::unordered_set<Mesh*> tetRefreshed;
-            for (const auto& sp : entrySpans_) {
-                if (!entries[sp.first].isTet) continue;
+            for (const uint32_t s : spanKinds_.tet) {
+                const auto& sp = entrySpans_[s];
                 for (size_t i = sp.first; i < size_t(sp.first) + sp.count; ++i) {
                     if (!tetRefreshed.insert(entries[i].mesh).second) continue;
                     auto tIt = tetMeshStates.find(entries[i].mesh);
@@ -3325,6 +3349,14 @@ void VulkanRenderer::Impl::enqueueVertexInterop(SceneBuildFrame& sb) {
             // quietly diverge from the rasterized one while the picture
             // looked fine. Same reasoning, same answer as the tet path
             // pushing pendingTetRebuilds_ every frame regardless.
+            //
+            // The scan finds nothing on a frame when no record is armed, none
+            // was made or armed or disarmed since the last one
+            // (interopScanDue_) and no geometry's draw range moved (the lean
+            // diff compares them and raises the same flag).
+            if (hiddenFlippedThisFrame_ || slotsEditedThisFrame_ || !sb.leanOk) interopScanDue_ = true;
+            if (!interopScanDue_) return;
+            interopScanDue_ = false;
             if (!blasCache.empty()) {
                 std::unordered_set<const BufferGeometry*> interopEnqueued;
                 // One plain entry: its isVertexInterop, its record's drawRange
@@ -3369,13 +3401,14 @@ void VulkanRenderer::Impl::enqueueVertexInterop(SceneBuildFrame& sb) {
                             ++drawFactsEpoch_;// the kept draw ranges (no version shows it)
                             if (!r0.interop && r0.as != VK_NULL_HANDLE) {
                                 geomDirtyAny = true;
-                                entryGeomDirty[i] = true;
+                                entryGeomDirty.set(i);
                             }
                         }
                     }
                     const bool iop = (cIt != blasCache.end() && cIt->second->interop);
                     entries[i].isVertexInterop = iop;
                     if (!iop) return false;
+                    interopScanDue_ = true;// queued every frame
                     auto& rec = *cIt->second;
 
                     // Interop requires FIXED-CAPACITY geometry: the
@@ -3405,7 +3438,7 @@ void VulkanRenderer::Impl::enqueueVertexInterop(SceneBuildFrame& sb) {
 
                     pendingDynamicGeomRefits_.push_back({geomKey, &rec});
                     rec.lastDirtyFrame = frameSerial_;
-                    rec.dynPrevResyncPending = true;
+                    noteResync(geomKey, rec.dynPrevResyncPending);
                     interopDirtyAny = true;
                     // The surface deforms every frame, so its pixels'
                     // temporal history is invalid every frame — same bit
@@ -3496,9 +3529,7 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                 bool topologyChanged = false;
                 std::unordered_set<const BufferGeometry*> refreshedGeoms;
                 std::vector<GeomRefreshOp> refreshOps;
-                refreshOps.reserve(entries.size());
-                for (size_t i = 0; i < entries.size(); ++i) {
-                    if (!entryGeomDirty[i]) continue;
+                for (size_t i = entryGeomDirty.next(0); i < entries.size(); i = entryGeomDirty.next(i + 1u)) {
                     // A soft body's shape is its nodes', whatever its vertices
                     // say (PhysxSoftBody writes them too).
                     if (entries[i].isTet) continue;
@@ -3634,7 +3665,7 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                         // Settles through the frame cb (dynPrevResyncPending);
                         // the draining host-side resync pass stays out.
                         rec.prevVertexResyncPending = false;
-                        rec.dynPrevResyncPending = true;
+                        noteResync(geomKey, rec.dynPrevResyncPending);
                         pendingDynamicGeomRefits_.push_back({geomKey, &rec});
                     } else {
                         refreshOps.push_back({geomKey, &rec});
@@ -3675,8 +3706,8 @@ void VulkanRenderer::Impl::queueSkinnedPrevResyncs(SceneBuildFrame& sb) {
             // the deform.dynGeom pass, which the graph orders before
             // deform.skin; a resyncing state is not pending this frame)
             // collapses its motion to zero, as for a graduated record.
-            for (const auto& sp : entrySpans_) {
-                if (!entries[sp.first].isSkinned) continue;
+            for (const uint32_t s : spanKinds_.skinned) {
+                const auto& sp = entrySpans_[s];
                 for (size_t i = sp.first; i < size_t(sp.first) + sp.count; ++i) {
                     if (entryBonesDirty[i]) continue;
                     auto stIt = skinnedMeshStates.find(static_cast<SkinnedMesh*>(entries[i].mesh));
@@ -3711,8 +3742,12 @@ void VulkanRenderer::Impl::resyncPrevVertices(SceneBuildFrame& sb) {
             {
                 THREEPP_CPUPROF("scene.6e_resyncScan");
                 std::vector<BlasRecord*> resyncRecs;
-                for (auto& [geomKey, recPtr] : blasCache) {
-                    BlasRecord* rec = recPtr.get();
+                size_t waiting = 0;
+                for (size_t k = 0; k < resyncGeoms_.size(); ++k) {
+                    const BufferGeometry* geomKey = resyncGeoms_[k];
+                    const auto recIt = blasCache.find(geomKey);
+                    if (recIt == blasCache.end()) continue;
+                    BlasRecord* rec = recIt->second.get();
                     // Graduated records settle through the frame cb — a
                     // drain here would defeat the whole path. The first
                     // CLEAN frame after a dirty run records one
@@ -3725,14 +3760,19 @@ void VulkanRenderer::Impl::resyncPrevVertices(SceneBuildFrame& sb) {
                             pendingDynamicPrevResyncs_.push_back(rec);
                             rec->dynPrevResyncPending = false;
                         }
+                        if (rec->dynPrevResyncPending || rec->prevVertexResyncPending) resyncGeoms_[waiting++] = geomKey;
                         continue;
                     }
                     if (!rec->prevVertexResyncPending) continue;
                     // Re-snapshotted this frame → keep its change-frame
                     // motion; settle on the next clean frame instead.
-                    if (geomRefreshedThisFrame.count(geomKey)) continue;
+                    if (geomRefreshedThisFrame.count(geomKey)) {
+                        resyncGeoms_[waiting++] = geomKey;
+                        continue;
+                    }
                     resyncRecs.push_back(rec);
                 }
+                resyncGeoms_.resize(waiting);
                 if (!resyncRecs.empty()) {
                     THREEPP_CPUPROF("scene.6y_prevResyncDrain");
                     // Same in-flight hazard as the refresh above: prior
@@ -3768,8 +3808,9 @@ void VulkanRenderer::Impl::collectInstanceClassChanges(SceneBuildFrame& sb) {
             // visibility class flipped (a blinker crossing the emitter threshold,
             // opacity dropping below 1) sets instClassChanged, which forces the
             // fill even on a frame with no motion, and a full build.
-            // A BLAS compacted since the last fill (compactAsync): every
-            // instance of it re-referenced, a full build.
+            // A BLAS compacted (compactAsync) or rebuilt for vertex interop
+            // since the last fill: every instance of it re-referenced, a full
+            // build.
             if (blasRereferenced_) {
                 blasRereferenced_ = false;
                 instClassChanged = true;
@@ -3799,11 +3840,10 @@ void VulkanRenderer::Impl::collectInstanceClassChanges(SceneBuildFrame& sb) {
 
 // The material-values patch: re-derives the dirty entries' material records and
 // instance colours, flagging class and emitter changes.
-// Needs: sb.entryMatDirty. Leaves: sb.instClassChanged.
+// Needs: sb.matDirtyRuns. Leaves: sb.instClassChanged.
 void VulkanRenderer::Impl::patchMaterialDescs(SceneBuildFrame& sb) {
             std::vector<MeshEntry>& entries = lastVisibleEntries_;// canonical list, cached across frames
             const auto& materialValuesSame = sb.materialValuesSame;
-            auto& entryMatDirty = sb.entryMatDirty;
             auto& instClassChanged = sb.instClassChanged;
             if (!materialValuesSame) {
                 THREEPP_CPUPROF("scene.8_matDescPatch");
@@ -3824,7 +3864,7 @@ void VulkanRenderer::Impl::patchMaterialDescs(SceneBuildFrame& sb) {
                 // colour changed rewrites the colour in its GeometryDesc.
                 // Overlay/skipped entries keep record 0.
                 // TARGETED PATCH: only entries whose material version
-                // actually bumped (entryMatDirty) get their MaterialDesc
+                // actually bumped (matDirtyRuns) get their MaterialDesc
                 // re-derived. materialFromMesh is a ~25-dynamic_cast walk
                 // (plus each albedoTexOf/…/occlusionTexOf is another typed
                 // probe + shared_ptr churn); re-deriving EVERY entry here
@@ -3999,14 +4039,14 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                 bool tlasInPlace = tlasFillInPlaceOn && tlasFillValid_ &&
                                    tlasFillEntryCount_ == entries.size() && tlasFillGenOn_ == tlasGenOn &&
                                    !gpuDrawGenCheck_ && instances.size() <= entries.size();
-                // Stable spans first, in entry order, then the volatile ones.
+                // Nor was any span laid out anew, hidden, shown, given another
+                // mask or flags, or a BLAS that moved: a row can then differ
+                // only where a bit names it (a moved mesh's bits are all set),
+                // so the fill goes to those spans and leaves the others unread.
+                // One car moving in a town of 3500 meshes cost 0.7 ms.
+                bool tlasMovedOnly = tlasInPlace && !tlasGenOn && tlasFillSpansVersion_ == spansVersion_ &&
+                                     !instClassChanged && !blasRefsChanged_;
                 auto& tlasOrder = tlasSpanOrder_;
-                tlasOrder.clear();
-                tlasOrder.reserve(entrySpans_.size());
-                for (uint32_t s = 0; s < entrySpans_.size(); ++s)
-                    if (!entrySpans_[s].tlasVolatile) tlasOrder.push_back(s);
-                for (uint32_t s = 0; s < entrySpans_.size(); ++s)
-                    if (entrySpans_[s].tlasVolatile) tlasOrder.push_back(s);
                 constexpr size_t kTlasRunGap = 32u;// rewritten rows this close upload as one range
                 const auto tlasRowsWritten = [&](size_t first, size_t count) {
                     for (auto& d : tlasInstDirty_) d.mark(static_cast<uint32_t>(first), static_cast<uint32_t>(count));
@@ -4014,8 +4054,20 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                 };
             tlasFillPass:
                 if (!tlasInPlace) {
+                    tlasMovedOnly = false;
                     instances.clear();
                     instances.reserve(entries.size());
+                }
+                if (tlasMovedOnly) {
+                    listMovedTlasSpans(tlasOrder);
+                } else {
+                    // Stable spans first, in entry order, then the volatile ones.
+                    tlasOrder.clear();
+                    tlasOrder.reserve(entrySpans_.size());
+                    for (uint32_t s = 0; s < entrySpans_.size(); ++s)
+                        if (!entrySpans_[s].tlasVolatile) tlasOrder.push_back(s);
+                    for (uint32_t s = 0; s < entrySpans_.size(); ++s)
+                        if (entrySpans_[s].tlasVolatile) tlasOrder.push_back(s);
                 }
                 const bool tlasFromEmpty = !tlasInPlace;
                 size_t tlasAppendFrom = SIZE_MAX;
@@ -4041,6 +4093,7 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                     sp.tlasInstBase  = ~0u;
                     sp.tlasInstCount = 0;
                     sp.tlasSig       = 0;
+                    if (tlasMovedOnly) tlasCursor = prevTlasBase;// its rows are where they were
                     const MeshEntry& e0 = entries[sp.first];
                     if (e0.isOverlay) continue;// raster-overlay only
                     VkGeometryInstanceFlagsKHR spanFlags =
@@ -4093,6 +4146,11 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                     // Deformers are rewritten every fill (their BLAS moves under them).
                     const uint64_t tlasSig = isDeformer ? 0ull
                             : spanTlasSig(sp, spanMask, spanFlags, spanCutout, rec, blas0);
+                    if (tlasMovedOnly && (prevTlasBase == ~0u || (!isDeformer && prevTlasCount != sp.count))) {
+                        // It had none, or another number of them: every span's turn again.
+                        tlasInPlace = false;
+                        goto tlasFillPass;
+                    }
                     if (tlasInPlace && !sinkTlas &&
                         (prevTlasBase != tlasCursor || (!isDeformer && prevTlasCount != sp.count))) {
                         // This span's rows moved: it and the rest are written anew from here.
@@ -4263,7 +4321,9 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                     tlasCursor       = tlasWrite;
                 }
                 // Rows left past the last span's (the layout shrank): dropped.
-                if (tlasInPlace && tlasCursor != instances.size()) instances.resize(tlasCursor);
+                if (tlasInPlace && !tlasMovedOnly && tlasCursor != instances.size()) instances.resize(tlasCursor);
+                static const bool tlasRowCheck = vulkan::env::flag("THREEPP_VULKAN_WALK_CHECK");
+                if (tlasMovedOnly && tlasRowCheck) checkTlasRows();
                 if (tlasFromEmpty) {
                     for (auto& d : tlasInstDirty_) d.markWhole();
                     tlasDrift_.placed(0u, instances.size());
@@ -4273,6 +4333,7 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
                 std::fill(tlasRowDirty_.begin(), tlasRowDirty_.end(), 0u);// consumed
                 tlasFillValid_       = true;
                 tlasFillEntryCount_  = entries.size();
+                tlasFillSpansVersion_ = spansVersion_;
                 tlasFillGenOn_       = tlasGenOn;
                 ++drawStats_.tlasFills;
                 drawStats_.tlasRows += instances.size();
@@ -4325,6 +4386,7 @@ void VulkanRenderer::Impl::refitTlasInPlace(SceneBuildFrame& sb) {
 // remaps the per-entry history by identity and grows the entry-indexed buffers.
 // Needs: every phase above; updateSceneInPlace did not finish the build.
 void VulkanRenderer::Impl::rebuildScene(SceneBuildFrame& sb, Camera& camera) {
+            interopScanDue_ = true;// records are made anew below
             pruneDeadSceneResources();
             // admitRebuildEntries opens a batch that buildRebuildTlas flushes.
             const OneShotBatchScope batch(*this);
@@ -5437,6 +5499,29 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::buildMaterialDesc(Mesh&
             return md;
         }
 
+void VulkanRenderer::Impl::spansLaidOut() {
+            ++spansVersion_;
+            interopScanDue_ = true;
+            SpanKinds& k = spanKinds_;
+            for (auto* list : {&k.skinned, &k.displaced, &k.grass, &k.morphed, &k.tet, &k.particle, &k.overlay, &k.instanced, &k.first})
+                list->clear();
+            k.first.reserve(entrySpans_.size());
+            for (uint32_t s = 0; s < entrySpans_.size(); ++s) {
+                const EntrySpan& sp = entrySpans_[s];
+                k.first.push_back(sp.first);
+                if (sp.isFree || sp.count == 0u) continue;
+                const MeshEntry& e0 = lastVisibleEntries_[sp.first];
+                if (e0.isSkinned) k.skinned.push_back(s);
+                if (e0.isDisplaced) k.displaced.push_back(s);
+                if (e0.isGrass) k.grass.push_back(s);
+                if (e0.isMorphed) k.morphed.push_back(s);
+                if (e0.isTet) k.tet.push_back(s);
+                if (e0.isParticle) k.particle.push_back(s);
+                if (e0.isOverlay) k.overlay.push_back(s);
+                if (sp.inst) k.instanced.push_back(s);
+            }
+        }
+
 void VulkanRenderer::Impl::refreshSpanMatrices() {
             // Per SPAN: a span's entry world matrices are a pure function of
             // (mesh->matrixWorld, instanceMatrix contents); see the lean path.
@@ -5444,7 +5529,15 @@ void VulkanRenderer::Impl::refreshSpanMatrices() {
             // themselves are walked after, in chunks.
             matrixJobs_.clear();
             matrixRows_.clear();
-            for (auto& sp : entrySpans_) {
+            const size_t spans = entrySpans_.size();
+            for (size_t s = 0; s < spans; ++s) {
+                // Ahead: the mesh's pointer to its matrix, then the matrix.
+                if (s + 16u < spans) prefetch(&entrySpans_[s + 16u].mesh->matrixWorld);
+                if (s + 8u < spans) {
+                    const auto& world = entrySpans_[s + 8u].mesh->matrixWorld->elements;
+                    prefetch(&world.front(), &world.back());
+                }
+                EntrySpan& sp = entrySpans_[s];
                 sp.movedThisFrame = false;
                 sp.instancesMoved = false;
                 const float* mw = sp.mesh->matrixWorld->elements.data();
@@ -5707,6 +5800,70 @@ uint64_t VulkanRenderer::Impl::spanTlasSig(const EntrySpan& sp, uint8_t mask, Vk
     return h | 1ull;// 0 means "rewrite"
 }
 
+void VulkanRenderer::Impl::listMovedTlasSpans(std::vector<uint32_t>& out) const {
+    out.clear();
+    const SpanKinds& kinds = spanKinds_;
+    for (const auto* list : {&kinds.skinned, &kinds.displaced, &kinds.grass, &kinds.morphed, &kinds.tet})
+        out.insert(out.end(), list->begin(), list->end());
+    const std::vector<uint32_t>& first = kinds.first;
+    size_t s = 0;
+    for (size_t w = 0; w < tlasRowDirty_.size(); ++w) {
+        uint32_t bits = tlasWordBits(w);
+        const size_t base = w << 5;
+        while (bits != 0u) {
+            const size_t i = base + static_cast<size_t>(std::countr_zero(bits));
+            while (s + 1u < first.size() && first[s + 1u] <= i) ++s;
+            if (out.empty() || out.back() != s) out.push_back(static_cast<uint32_t>(s));
+            // On to the rows of the next span, if any are in this word.
+            const size_t end = s + 1u < first.size() ? first[s + 1u] : ~size_t(0);
+            if (end >= base + 32u) break;
+            bits &= ~0u << (end - base);
+        }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+}
+
+void VulkanRenderer::Impl::checkTlasRows() const {
+    const auto& entries   = lastVisibleEntries_;
+    const auto& instances = pendingTlasInstances_;
+    size_t rows = 0;
+    for (const EntrySpan& sp : entrySpans_) {
+        const MeshEntry& e0 = entries[sp.first];
+        if (sp.tlasInstBase != ~0u) rows += sp.tlasInstCount;
+        if (e0.isOverlay || e0.isSkinned || e0.isDisplaced || e0.isGrass || e0.isTet || e0.isMorphed) continue;
+        const auto it = blasCache.find(e0.mesh->geometry().get());
+        const BlasRecord* rec = it != blasCache.end() ? it->second.get() : nullptr;
+        if ((sp.tlasInstBase != ~0u) != (rec != nullptr) || (rec && sp.tlasInstCount != sp.count)) {
+            THREEPP_LOGF(vulkan::kLogScene, Error, "TLAS row check: '%s' has %u rows, not %u", sp.mesh->name.c_str(),
+                         sp.tlasInstBase != ~0u ? sp.tlasInstCount : 0u, rec ? sp.count : 0u);
+            continue;
+        }
+        if (!rec) continue;
+        const MaterialDesc* md = sp.first < geomDescsCached_.size() ? &entryMat(sp.first) : nullptr;
+        const uint8_t mask = tlasRayMask(e0, md, sp.hidden);
+        const VkGeometryInstanceFlagsKHR flags = md ? tlasInstanceFlags(*md) : VkGeometryInstanceFlagsKHR(VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR);
+        const bool cutout = md && cutoutRayDistance_ > 0.f && cutoutCaster(*md);
+        for (uint32_t j = 0; j < sp.count; ++j) {
+            const size_t i = size_t(sp.first) + j;
+            const MeshEntry& en = entries[i];
+            VkAccelerationStructureInstanceKHR want{};
+            copyTlasTransform(want.transform, en.worldMatrix);
+            want.instanceCustomIndex = static_cast<uint32_t>(i);
+            want.mask  = entryRayMask(mask, en, sp.fadeAny ? entryLodFade_[i] : 0u);
+            want.flags = cutout && en.rayFarOpaque ? (flags | VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR) : flags;
+            want.accelerationStructureReference = rec->address;
+            const size_t at = size_t(sp.tlasInstBase) + j;
+            if (at < instances.size() && std::memcmp(&instances[at], &want, sizeof(want)) == 0) continue;
+            THREEPP_LOGF(vulkan::kLogScene, Error, "TLAS row check: row %zu of '%s' (entry %zu) is not what its span says", at,
+                         sp.mesh->name.c_str(), i);
+            break;
+        }
+    }
+    if (rows != instances.size())
+        THREEPP_LOGF(vulkan::kLogScene, Error, "TLAS row check: %zu rows in the spans, %zu in the array", rows, instances.size());
+}
+
 bool VulkanRenderer::Impl::classifyRayShadow(const float camPos[3]) {
     // No object has ever set a knob: every state is 0 and stays so.
     const uint64_t epoch = Object3D::rayShadowEpoch();
@@ -5808,13 +5965,7 @@ void VulkanRenderer::Impl::cacheCullFlags() {
                 lastVisibleCullMode_[i] = cullModeOf(entryMat(i));
         }
 
-const VulkanRenderer::Impl::SceneCensus& VulkanRenderer::Impl::sceneCensus(Object3D& scene) {
-            auto& c = sceneCensus_;
-            if (c.root == &scene) return c;
-            c.root = &scene;
-            c.lights.clear();
-            c.sprites.clear();
-            c.splats.clear();
+void VulkanRenderer::Impl::listCensusNodes(Object3D& scene, CensusNodes& list) {
             // A light's kind, by the casts updateLightsUbo's gather asked of it, in that order: a
             // cast's answer is the dynamic type's, so it is made once per type, as nodeKind does.
             const auto lightKind = [](Light& l) -> CensusLightKind {
@@ -5831,17 +5982,70 @@ const VulkanRenderer::Impl::SceneCensus& VulkanRenderer::Impl::sceneCensus(Objec
                 kinds.emplace(t, k);
                 return k;
             };
-            auto visit = [&](Object3D& o, bool vis, bool) {
-                const uint32_t kind = nodeKind(o);
-                if (vis && (kind & kNodeLight)) {
-                    Light* const light = dynamic_cast<Light*>(&o);
-                    c.lights.push_back({light, lightKind(*light)});
+            list.nodes.clear();
+            // The nodes from the root to the one at hand, each with its place in the list (-1: not
+            // listed). One is listed when something below it is.
+            std::vector<std::pair<Object3D*, int32_t>> path;
+            const auto listPath = [&] {
+                int32_t parent = -1;
+                for (auto& [o, at] : path) {
+                    if (at < 0) {
+                        at = static_cast<int32_t>(list.nodes.size());
+                        CensusNodes::Node& n = list.nodes.emplace_back();
+                        n.obj = o;
+                        n.parent = parent;
+                    }
+                    parent = at;
                 }
-                if (vis && (kind & kNodeSprite)) c.sprites.push_back(dynamic_cast<Sprite*>(&o));
-                if (kind & kNodeSplat) c.splats.push_back(dynamic_cast<SplatCloud*>(&o));
+                return parent;
+            };
+            auto visit = [&](Object3D& o, bool, bool) {
+                path.emplace_back(&o, -1);
+                const uint32_t kind = nodeKind(o);
+                if (kind & (kNodeLight | kNodeSprite | kNodeSplat)) {
+                    CensusNodes::Node& n = list.nodes[static_cast<size_t>(listPath())];
+                    if (kind & kNodeLight) {
+                        n.light = dynamic_cast<Light*>(&o);
+                        n.lightKind = lightKind(*n.light);
+                    }
+                    if (kind & kNodeSprite) n.sprite = dynamic_cast<Sprite*>(&o);
+                    if (kind & kNodeSplat) n.splat = dynamic_cast<SplatCloud*>(&o);
+                }
                 return false;
             };
-            walkSceneGraph(scene, true, false, visit);
+            auto leave = [&](Object3D&) { path.pop_back(); };
+            walkSceneGraph(scene, true, false, visit, leave);
+        }
+
+const VulkanRenderer::Impl::SceneCensus& VulkanRenderer::Impl::sceneCensus(Object3D& scene) {
+            auto& c = sceneCensus_;
+            if (c.root == &scene) return c;
+            c.root = &scene;
+            c.lights.clear();
+            c.sprites.clear();
+            c.splats.clear();
+            CensusNodes* list = nullptr;
+            for (CensusNodes& l : censusNodes_)
+                if (l.root == &scene) list = &l;
+            if (!list) {
+                list = &censusNodes_[censusNodesNext_];
+                censusNodesNext_ = (censusNodesNext_ + 1u) % static_cast<uint32_t>(censusNodes_.size());
+            }
+            if (list->root != &scene || list->rootId != scene.id || list->version != scene.structureVersion() || versionsDisabled()) {
+                listCensusNodes(scene, *list);
+                list->root = &scene;
+                list->rootId = scene.id;
+                list->version = scene.structureVersion();
+            }
+            list->shown.resize(list->nodes.size());
+            for (size_t k = 0; k < list->nodes.size(); ++k) {
+                const CensusNodes::Node& n = list->nodes[k];
+                const bool vis = (n.parent < 0 || list->shown[static_cast<size_t>(n.parent)] != 0u) && n.obj->visible;
+                list->shown[k] = vis ? 1u : 0u;
+                if (vis && n.light) c.lights.push_back({n.light, n.lightKind});
+                if (vis && n.sprite) c.sprites.push_back(n.sprite);
+                if (n.splat) c.splats.push_back(n.splat);
+            }
             return c;
         }
 
@@ -6758,9 +6962,22 @@ void VulkanRenderer::Impl::pollMaterialEdits(Object3D& scene) {
             const size_t n = materialWatch_.size();
             const unsigned chunks =
                     n < 512 ? 1u : static_cast<unsigned>(std::min<size_t>(vulkan::par::config().chunks, n / 256));
+            // The lines a material keeps its values and maps in, asked for
+            // while the ones before it are compared.
+            const auto prefetchMaterial = [](const MaterialWatch& w) {
+                const MaterialViews& v = w.views;
+                for (const void* part : std::initializer_list<const void*>{
+                             v.col, v.map, v.rough, v.metal, v.emis, v.normal, v.trans, v.coat, v.atten, v.ao, v.detail, v.terrain,
+                             v.spec, v.transl, v.hair, v.skin, v.sheen, v.irid, v.disp})
+                    if (part) prefetch(part);
+                prefetch(&w.mat->fog, &w.mat->transparent);
+                prefetch(&w.mat->polygonOffset);
+                prefetch(&w.mat->visible);
+            };
             vulkan::par::run(chunks, [&](unsigned c) {
                 const size_t end = n * (c + 1u) / chunks;
                 for (size_t i = n * c / chunks; i < end; ++i) {
+                    if (standing && i + 3u < end) prefetchMaterial(materialWatch_[i + 3u]);
                     MaterialWatch& w = materialWatch_[i];
                     std::shared_ptr<Material> held;
                     Material* mat = w.mat;

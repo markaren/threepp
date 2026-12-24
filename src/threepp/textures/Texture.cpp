@@ -9,6 +9,12 @@
 
 using namespace threepp;
 
+namespace {
+
+    std::atomic<uint64_t> textureEdits{0};
+
+}// namespace
+
 Mapping Texture::DEFAULT_MAPPING = Mapping::UV;
 
 Texture::EncodedImage Texture::EncodedImage::from(std::vector<unsigned char> bytes, bool flipY) {
@@ -118,6 +124,12 @@ void Texture::dispose() {
 void Texture::needsUpdate() {
 
     this->version_++;
+    textureEdits.fetch_add(1u, std::memory_order_relaxed);
+}
+
+uint64_t Texture::edits() {
+
+    return textureEdits.load(std::memory_order_relaxed);
 }
 
 unsigned int Texture::version() const {

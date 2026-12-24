@@ -1119,16 +1119,15 @@ void VulkanRenderer::Impl::prepareOverlayDepthImport() {
             overlayDepthImportSerials_[currentFrame] = serial;
 }
 
-// The entries the overlay pass draws, gathered a span at a time: isOverlay and
-// isParticle come from the mesh's snapshot flags, so they are uniform across a
-// span's expansion, and a span whose first entry lacks the flag is skipped
-// whole. A free (tombstone) span's first entry has neither flag.
+// The entries the overlay pass draws, gathered from the spans of the kind
+// (SpanKinds: isOverlay and isParticle are uniform across a span's expansion).
 void VulkanRenderer::Impl::overlaySpanEntries(bool particle) {
             overlayEntryScratch_.clear();
-            for (const auto& sp : entrySpans_) {
-                if (sp.count == 0u || sp.first >= lastVisibleEntries_.size()) continue;
+            for (const uint32_t s : particle ? spanKinds_.particle : spanKinds_.overlay) {
+                const auto& sp = entrySpans_[s];
+                if (sp.first >= lastVisibleEntries_.size()) continue;
                 const auto& head = lastVisibleEntries_[sp.first];
-                if (!(particle ? head.isParticle : head.isOverlay) || !head.mesh) continue;
+                if (!head.mesh) continue;
                 const uint32_t end = std::min<uint32_t>(sp.first + sp.count,
                                                         static_cast<uint32_t>(lastVisibleEntries_.size()));
                 for (uint32_t i = sp.first; i < end; ++i) overlayEntryScratch_.push_back(i);
@@ -4954,8 +4953,9 @@ void VulkanRenderer::Impl::prepareParticleLighting() {
 
             particleCenterScratch_.clear();
             uint32_t base = 0;
-            for (const auto& en : lastVisibleEntries_) {
-                if (!en.isParticle || !en.mesh) continue;
+            overlaySpanEntries(/*particle=*/true);
+            for (const uint32_t i : overlayEntryScratch_) {
+                const auto& en = lastVisibleEntries_[i];
                 auto geomSp = en.mesh->geometry();
                 BufferGeometry* geom = geomSp.get();
                 if (!geom) continue;
