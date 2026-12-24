@@ -20821,6 +20821,12 @@ class WildPlant:
       Grass : Plain grass: a patch of turf half a metre wide, 0.2 m.
     
       Bilberry : A low bush of oval leaves, blue berries under them, 0.35 m.
+    
+      WoodFern : The lady fern: a shuttlecock of finely cut fronds, 0.7 m.
+    
+      WoodSorrel : A carpet of heart-shaped leaves in threes, 0.08 m.
+    
+      FeatherMoss : A piece of the ragged carpet under spruces, 0.04 m: its shoots run into the next piece's.
     """
     Bilberry: typing.ClassVar[WildPlant]  # value = <WildPlant.Bilberry: 15>
     Bracken: typing.ClassVar[WildPlant]  # value = <WildPlant.Bracken: 3>
@@ -20830,6 +20836,7 @@ class WildPlant:
     CowParsley: typing.ClassVar[WildPlant]  # value = <WildPlant.CowParsley: 5>
     Cranesbill: typing.ClassVar[WildPlant]  # value = <WildPlant.Cranesbill: 13>
     Daisy: typing.ClassVar[WildPlant]  # value = <WildPlant.Daisy: 11>
+    FeatherMoss: typing.ClassVar[WildPlant]  # value = <WildPlant.FeatherMoss: 18>
     Fireweed: typing.ClassVar[WildPlant]  # value = <WildPlant.Fireweed: 1>
     Grass: typing.ClassVar[WildPlant]  # value = <WildPlant.Grass: 14>
     HairGrass: typing.ClassVar[WildPlant]  # value = <WildPlant.HairGrass: 7>
@@ -20838,7 +20845,9 @@ class WildPlant:
     Moss: typing.ClassVar[WildPlant]  # value = <WildPlant.Moss: 2>
     Nettle: typing.ClassVar[WildPlant]  # value = <WildPlant.Nettle: 4>
     SedgeTussock: typing.ClassVar[WildPlant]  # value = <WildPlant.SedgeTussock: 9>
-    __members__: typing.ClassVar[dict[str, WildPlant]]  # value = {'Heather': <WildPlant.Heather: 0>, 'Fireweed': <WildPlant.Fireweed: 1>, 'Moss': <WildPlant.Moss: 2>, 'Bracken': <WildPlant.Bracken: 3>, 'Nettle': <WildPlant.Nettle: 4>, 'CowParsley': <WildPlant.CowParsley: 5>, 'MeadowGrass': <WildPlant.MeadowGrass: 6>, 'HairGrass': <WildPlant.HairGrass: 7>, 'CottonGrass': <WildPlant.CottonGrass: 8>, 'SedgeTussock': <WildPlant.SedgeTussock: 9>, 'Buttercup': <WildPlant.Buttercup: 10>, 'Daisy': <WildPlant.Daisy: 11>, 'Clover': <WildPlant.Clover: 12>, 'Cranesbill': <WildPlant.Cranesbill: 13>, 'Grass': <WildPlant.Grass: 14>, 'Bilberry': <WildPlant.Bilberry: 15>}
+    WoodFern: typing.ClassVar[WildPlant]  # value = <WildPlant.WoodFern: 16>
+    WoodSorrel: typing.ClassVar[WildPlant]  # value = <WildPlant.WoodSorrel: 17>
+    __members__: typing.ClassVar[dict[str, WildPlant]]  # value = {'Heather': <WildPlant.Heather: 0>, 'Fireweed': <WildPlant.Fireweed: 1>, 'Moss': <WildPlant.Moss: 2>, 'Bracken': <WildPlant.Bracken: 3>, 'Nettle': <WildPlant.Nettle: 4>, 'CowParsley': <WildPlant.CowParsley: 5>, 'MeadowGrass': <WildPlant.MeadowGrass: 6>, 'HairGrass': <WildPlant.HairGrass: 7>, 'CottonGrass': <WildPlant.CottonGrass: 8>, 'SedgeTussock': <WildPlant.SedgeTussock: 9>, 'Buttercup': <WildPlant.Buttercup: 10>, 'Daisy': <WildPlant.Daisy: 11>, 'Clover': <WildPlant.Clover: 12>, 'Cranesbill': <WildPlant.Cranesbill: 13>, 'Grass': <WildPlant.Grass: 14>, 'Bilberry': <WildPlant.Bilberry: 15>, 'WoodFern': <WildPlant.WoodFern: 16>, 'WoodSorrel': <WildPlant.WoodSorrel: 17>, 'FeatherMoss': <WildPlant.FeatherMoss: 18>}
     def __eq__(self, other: typing.Any) -> bool:
         ...
     def __getstate__(self) -> int:
@@ -21306,9 +21315,9 @@ def make_wild_plant(plant: WildPlant, seed: typing.SupportsInt | typing.Supports
     """
     A wild plant, its foot at the origin, the colours in the vertices: make a few and instance them with make_wild_plant_material(). level goes from 0, close up, to WILD_PLANT_LEVELS - 1, a few dozen triangles for far off: the same plant for the same seed, so one can take the other's place (GroundCover fades between them at the distances of wild_plant_distances()).
     """
-def make_wild_plant_material() -> typing.Any:
+def make_wild_plant_material(plant: WildPlant | None = None) -> typing.Any:
     """
-    What the plants of make_wild_plant() are drawn with. Single-sided: their leaves have two faces of their own.
+    What the plants of make_wild_plant() are drawn with. Single-sided: their leaves have two faces of their own. With a plant, the one that suits it: the mosses are matt.
     """
 def make_wild_plant_stand(plant: WildPlant, seed: typing.SupportsInt | typing.SupportsIndex, plants: typing.SupportsInt | typing.SupportsIndex, radius: typing.SupportsFloat | typing.SupportsIndex, level: typing.SupportsInt | typing.SupportsIndex = 3) -> BufferGeometry:
     """

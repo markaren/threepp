@@ -6,6 +6,7 @@
 #include "threepp/textures/DataTexture.hpp"
 
 #include <algorithm>
+#include <array>
 #include <memory>
 
 using namespace threepp;
@@ -369,6 +370,24 @@ void vegetation::applyPreset(int preset, TreeParams& p) {
         }
         default: break;// Custom — leave params unchanged
     }
+}
+
+void vegetation::applyAutumn(int preset, TreeParams& p, float autumn) {
+    // The last colour of each, sRGB as leafColor is.
+    std::array<float, 3> last;
+    switch (preset) {
+        case 0: last = {0.640f, 0.430f, 0.165f}; break;// oak: ochre
+        case 2: last = {0.800f, 0.640f, 0.170f}; break;// birch: clear yellow
+        case 3: last = {0.700f, 0.640f, 0.240f}; break;
+        case 5: last = {0.720f, 0.610f, 0.200f}; break;
+        case 6: last = {0.620f, 0.570f, 0.260f}; break;
+        default: return;
+    }
+    autumn = std::clamp(autumn, 0.f, 1.f);
+    // They turn before they fall: half way they have nearly their last colour, and nearly all still hang.
+    const float turned = 1.f - (1.f - autumn) * (1.f - autumn);
+    for (size_t k = 0; k < 3; ++k) p.leafColor[k] += (last[k] - p.leafColor[k]) * turned;
+    p.leafDensity *= 1.f - 0.85f * autumn * autumn;
 }
 
 std::shared_ptr<DataTexture> vegetation::makeFoliageTexture(const TreeParams& p, unsigned int size) {

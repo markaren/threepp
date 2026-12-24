@@ -39,6 +39,11 @@ namespace {
         return path.back();
     }
 
+    // How many sides the foot of a trunk of R sides has: a multiple of them.
+    int footSides(int R, const TreeDetail& level) {
+        return R * std::max(1, static_cast<int>(std::round((level.roundness < 0.5f ? 46.f : 110.f) * level.roundness / static_cast<float>(R))));
+    }
+
     // ── The foot of the trunk ───────────────────────────────────────
     //
     // Below its flare a rooted trunk is one more surface, from the rim of the
@@ -78,11 +83,16 @@ namespace {
         // ── The trunk's own part ────────────────────────────────────
         const bool far = level.roundness < 0.5f;
         const int R = static_cast<int>(rim.size());
-        const int K = std::max(1, static_cast<int>(std::round((far ? 46.f : 110.f) * level.roundness / static_cast<float>(R))));
+        const int K = footSides(R, level) / R;
         const int M = R * K;
         std::vector<float> heights;
         for (const float f : {1.f, 0.74f, 0.55f, 0.40f, 0.29f, 0.20f, 0.13f, 0.075f, 0.03f, 0.f}) {
             if (far && f != 1.f && f != 0.40f && f != 0.13f) continue;
+            if (level.evenTo > 0.f && !heights.empty()) {
+                const float from = heights.back(), side = kTau * R0 / static_cast<float>(M);
+                const int parts = static_cast<int>(std::ceil((from - f * top) / std::max(side, 0.005f)));
+                for (int k = 1; k < parts; ++k) heights.push_back(from + (f * top - from) * static_cast<float>(k) / static_cast<float>(parts));
+            }
             heights.push_back(f * top);
         }
         heights.push_back(-0.9f * R0);
@@ -490,11 +500,28 @@ std::shared_ptr<BufferGeometry> TreeGenerator::makeTrunkGeometry(const TreeParam
         rings.push_back(path.back());
         rings.back().radius *= 0.4f;// the tip closes
 
-        const int len = static_cast<int>(rings.size());
         const float girth = isRoot ? pathAt(path, path.front().position.y).radius : rings[1].radius;
         const float relative = std::clamp(girth / std::max(tp.trunkRadius, 1e-4f), 0.f, 1.f);
-        const int R = std::max(3, static_cast<int>(std::round(
+        int R = std::max(3, static_cast<int>(std::round(
                 2.f * static_cast<float>(tp.radialSegments) * std::sqrt(relative) * level.roundness)));
+        if (isRoot && level.evenTo > 0.f) {
+            if (rooted) R = footSides(R, level);// the foot has as many, and they meet one to one
+            const float side = std::max(6.28318530718f * girth / static_cast<float>(R), 0.005f);
+            std::vector<Ring> even;
+            for (size_t i = 0; i + 1 < rings.size(); ++i) {
+                even.push_back(rings[i]);
+                if (rings[i].position.y >= level.evenTo) continue;
+                const Ring &from = rings[i], &to = rings[i + 1];
+                const int parts = static_cast<int>(std::ceil(from.position.distanceTo(to.position) / side));
+                for (int k = 1; k < parts; ++k) {
+                    const float t = static_cast<float>(k) / static_cast<float>(parts);
+                    even.push_back({from.position + (to.position - from.position) * t, from.radius + (to.radius - from.radius) * t});
+                }
+            }
+            even.push_back(rings.back());
+            rings.swap(even);
+        }
+        const int len = static_cast<int>(rings.size());
 
         auto tangentAt = [&](int i) {
             Vector3 t;

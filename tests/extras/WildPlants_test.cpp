@@ -65,7 +65,7 @@ TEST_CASE("a wild plant stands on its foot, one of its own for every seed") {
             a->computeBoundingBox();
             CHECK(a->boundingBox->min().y > -0.1f);
             CHECK(a->boundingBox->min().y < 0.1f);
-            CHECK(a->boundingBox->max().y > (plant == WildPlant::Moss ? 0.02f : 0.1f));
+            CHECK(a->boundingBox->max().y > (plant == WildPlant::Moss || plant == WildPlant::FeatherMoss ? 0.02f : plant == WildPlant::WoodSorrel ? 0.05f : 0.1f));
             CHECK(a->boundingBox->max().y < 1.7f);
         }
     }
@@ -95,10 +95,10 @@ TEST_CASE("a wild plant's vertices are finite and its normals of length one") {
 
 TEST_CASE("a leaf shows from both sides of a single-sided material") {
 
-    // What a leaf's front adds to the sum of the area vectors, its back takes away. The moss and the sedge stand on a
+    // What a leaf's front adds to the sum of the area vectors, its back takes away. The mosses and the sedge stand on a
     // mound that is open underneath.
     for (const auto plant : wildPlants) {
-        if (plant == WildPlant::Moss || plant == WildPlant::SedgeTussock) continue;
+        if (plant == WildPlant::Moss || plant == WildPlant::FeatherMoss || plant == WildPlant::SedgeTussock) continue;
         for (int level = 0; level < kWildPlantLevels; ++level) {
             const Mass m = massOf(*makeWildPlant(plant, 3, level));
             INFO(name(plant, level));

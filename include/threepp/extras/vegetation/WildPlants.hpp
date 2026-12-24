@@ -1,5 +1,5 @@
 // The wild plants of a Norwegian summer, each one small mesh grown from a seed: the heath's (heather, hair grass),
-// the wood's floor and edge (bilberry, moss, bracken, fireweed, nettle), the meadow's (tall grass, buttercup, daisy, clover,
+// the wood's floor and edge (bilberry, moss, bracken, wood fern, wood sorrel, fireweed, nettle), the meadow's (tall grass, buttercup, daisy, clover,
 // cranesbill, cow parsley, and plain grass) and the bog's (cotton grass, sedge tussock). Sizes are in metres, the foot at the origin;
 // colours are linear, in the vertices, with the shade inside the plant, and an instance's own colour multiplies them.
 //
@@ -44,14 +44,18 @@ namespace threepp::vegetation {
         Clover,      // red clover, 0.2 m
         Cranesbill,  // the wood cranesbill, 0.45 m
         Grass,       // plain grass: a patch of turf half a metre wide, 0.2 m
-        Bilberry     // a low bush of oval leaves, blue berries under them, 0.35 m
+        Bilberry,    // a low bush of oval leaves, blue berries under them, 0.35 m
+        WoodFern,    // the lady fern: a shuttlecock of finely cut fronds round one crown, 0.7 m
+        WoodSorrel,  // a carpet a hand deep of heart-shaped leaves in threes, 0.08 m
+        FeatherMoss  // a piece of the ragged carpet under spruces: arching feathered shoots that run into the next piece's, 0.04 m
     };
 
-    inline constexpr std::array<WildPlant, 16> wildPlants{
+    inline constexpr std::array<WildPlant, 19> wildPlants{
             WildPlant::Heather, WildPlant::Fireweed, WildPlant::Moss, WildPlant::Bracken, WildPlant::Nettle,
             WildPlant::CowParsley, WildPlant::MeadowGrass, WildPlant::HairGrass, WildPlant::CottonGrass, WildPlant::SedgeTussock,
             WildPlant::Buttercup, WildPlant::Daisy, WildPlant::Clover, WildPlant::Cranesbill, WildPlant::Grass,
-            WildPlant::Bilberry};
+            WildPlant::Bilberry, WildPlant::WoodFern, WildPlant::WoodSorrel,
+            WildPlant::FeatherMoss};
 
     inline constexpr int kWildPlantLevels = 4;
 
@@ -81,6 +85,8 @@ namespace threepp::vegetation {
 
     // For all of them.
     [[nodiscard]] std::shared_ptr<MeshPhysicalMaterial> makeWildPlantMaterial();
+    // The one that suits this plant: a moss is matt.
+    [[nodiscard]] std::shared_ptr<MeshPhysicalMaterial> makeWildPlantMaterial(WildPlant plant);
 
 }// namespace threepp::vegetation
 

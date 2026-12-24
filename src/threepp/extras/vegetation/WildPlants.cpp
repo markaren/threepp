@@ -91,6 +91,7 @@ namespace {
         bool toothed = false;   // every other segment out, the next in
         float cut = 0.86f;      // what is left of the width between two teeth: low for a lobed leaf
         bool oblong = false;    // the teeth blunt leaflets leaning forward, three segments to each
+        float notch = 0.f;      // how far the tip is cut in, a share of the length: a heart
     };
 
     class Grower {
@@ -241,6 +242,7 @@ namespace {
                 }
                 centre += turned(d0, across, -b.curl * (t + 0.5f / static_cast<float>(segments))) * step;
             }
+            if (b.notch > 0.f) p.back() -= turned(d0, across, -b.curl) * (b.notch * b.length);
             // Rows of (middle, right, left), but one point at either end.
             const auto row = [&](int k) { return static_cast<unsigned int>(k == 0 ? 0 : 3 * k - 2); };
             tri.push_back({0u, row(1) + 1u, row(1)});
@@ -407,6 +409,7 @@ namespace {
             float forward = 0.35f, droop = 0.25f;
             float ribRadius = 0.0016f;
             bool oblong = false;// the lobes, close up
+            float belly = 0.f;  // where along it the blade is widest; 0: at its foot, a triangle
         };
         void frond(math::Rng& r, const Path& path, const Vector3& across, const Frond& f, float tone) {
             const float share = by(1.f, 1.f, 1.f, 0.36f), g = grown(share);
@@ -417,7 +420,9 @@ namespace {
                 const Vector3 d = path.along(t), n = cross(across, d);
                 for (int side = 0; side < 2; ++side) {
                     const float sign = side ? 1.f : -1.f, jitter = r.nextFloat(-0.10f, 0.10f), lift = r.nextFloat(-0.12f, 0.12f), lit = tone * r.nextFloat(0.88f, 1.14f);
-                    const float length = 0.5f * f.width * std::pow(1.f - s, 0.78f) * mix(0.86f, 1.f, smooth(0.f, 0.14f, s)) * r.nextFloat(0.92f, 1.08f) + 0.02f * f.width;
+                    const float form = f.belly > 0.f ? std::pow(std::max(std::sin(kPi * std::pow(mix(0.05f, 1.f, s), std::log(0.5f) / std::log(f.belly))), 0.f), 0.80f)
+                                                    : std::pow(1.f - s, 0.78f) * mix(0.86f, 1.f, smooth(0.f, 0.14f, s));
+                    const float length = 0.5f * f.width * form * r.nextFloat(0.92f, 1.08f) + 0.02f * f.width;
                     const float reach = std::min(2.f * length / f.width, 1.f), broad = f.pinna * std::pow(reach, 0.6f);
                     const Vector3 at = path.at(t + 0.012f * sign), way = unit(across * sign + d * (f.forward + jitter) + n * (lift - 0.4f * f.droop));
                     deposit(at + way * (0.3f * length), 0.35f * length * broad);
@@ -504,6 +509,9 @@ namespace {
         void clover();
         void cranesbill();
         void bilberry();
+        void woodFern();
+        void woodSorrel();
+        void featherMoss();
     };
 
     // Ling: a dome of wiry sprigs from one root, each braided in scale leaves, most ending in a spire of small bells.
@@ -1485,6 +1493,143 @@ namespace {
         }
     }
 
+    // The lady fern: its fronds in a ring round one crown, up and out and over like a shuttlecock's feathers, each blade widest
+    // at the middle and cut twice, down to toothed leaflets a centimetre long.
+    void Grower::woodFern() {
+        heart_ = {0.f, 0.20f, 0.f};
+        lean_ = by(0.20f, 0.30f, 0.42f, 0.45f);
+        upward_ = 0.7f;
+        occlusion_ = 0.7f;
+        const Rgb low{0.052f, 0.108f, 0.017f}, high{0.088f, 0.170f, 0.026f}, turnedLow{0.230f, 0.180f, 0.030f}, turnedHigh{0.340f, 0.250f, 0.045f};
+        const Rgb stalk{0.130f, 0.140f, 0.045f}, foot{0.060f, 0.034f, 0.018f};
+        math::Rng whole = stream();
+        const int fronds = whole.nextInt(8, 11);
+        for (int i = 0; i < fronds; ++i) {
+            math::Rng r = stream();
+            // The young ones in the middle stand up; the outer ones have sunk.
+            const bool inner = i % 3 == 2;
+            const float yaw = 2.f * kPi * static_cast<float>(i) / static_cast<float>(fronds) + r.nextFloat(-0.22f, 0.22f), length = r.nextFloat(0.55f, 0.78f) * (inner ? 0.85f : 1.f), bare = r.nextFloat(0.07f, 0.13f);
+            const float tone = r.nextFloat(0.86f, 1.14f) * (inner ? 1.12f : 1.f), old = r.nextFloat(), lean = (inner ? 0.22f : 0.52f) * r.nextFloat(0.8f, 1.25f), over = (inner ? 1.15f : 1.75f) * r.nextFloat(0.85f, 1.12f), roll = r.nextFloat(-0.22f, 0.22f), swing = r.nextFloat(-0.25f, 0.25f);
+            const Vector3 side = heading(yaw), start = unit(side * lean + kUp), away = heading(yaw + swing);
+            const Path stipe = bend(side * 0.025f, start, unit(side * (lean + 0.08f) + kUp), bare, 4);
+            const Path blade = bend(stipe.at(1.f), unit(side * (lean + 0.10f) + kUp), unit(away * std::sin(over) + kUp * std::cos(over)), length, 14);
+            const bool gone = old < 0.10f && !inner;
+            const Rgb rib = gone ? turnedLow : stalk;
+            stem(stipe, by(0.0034f, 0.0036f, 0.0046f, 0.0070f), by(0.0026f, 0.0028f, 0.0038f, 0.0060f), foot, rib, by(6, 3, 3, 3), by(4, 2, 1, 1));
+            const Vector3 across = turned(unit(cross(side, kUp)) * -1.f, side, roll);
+            Frond f{0.34f * length, 25, 10, 0.f, 0.030f, 0.30f, gone ? turnedLow : low, gone ? turnedHigh : high, rib, 0.22f, 0.30f, 0.0024f, false};
+            f.belly = 0.42f;
+            frond(r, blade, across * -1.f, f, tone);
+        }
+    }
+
+    // Wood sorrel: three hearts to a stalk, folded along the middle and hanging a little, so close that they shut out the ground.
+    void Grower::woodSorrel() {
+        heart_ = {0.f, -0.10f, 0.f};
+        lean_ = by(0.16f, 0.24f, 0.40f, 0.45f);
+        upward_ = 0.85f;
+        const Rgb low{0.080f, 0.165f, 0.026f}, high{0.112f, 0.225f, 0.036f}, mark{0.150f, 0.260f, 0.060f}, stalk{0.190f, 0.120f, 0.060f};
+        constexpr int leaves = 58;
+        const float share = by(1.f, 0.85f, 0.45f, 0.20f), g = grown(share);
+        for (int i = 0; i < leaves; ++i) {
+            math::Rng r = stream();
+            const float out = 0.135f * std::sqrt((static_cast<float>(i) + 0.5f) / static_cast<float>(leaves)), yaw = kGolden * static_cast<float>(i) + r.nextFloat(-0.4f, 0.4f), height = r.nextFloat(0.040f, 0.088f) * mix(1.f, 0.72f, out / 0.135f), size = r.nextFloat(0.012f, 0.021f);
+            const float lit = r.nextFloat(0.80f, 1.20f), turn = r.nextFloat(0.f, 2.f * kPi), hang = r.nextFloat(0.05f, 0.55f), tx = r.nextFloat(-0.28f, 0.28f), tz = r.nextFloat(-0.28f, 0.28f), lean = r.nextFloat(-0.4f, 0.4f);
+            const Path path = bend(heading(yaw) * out, unit(heading(turn) * lean + kUp), unit(heading(turn) * (0.4f * lean) + kUp), height, 4);
+            deposit(path.at(1.f), 2.f * size * size);
+            if (!kept(i, share)) continue;
+            if (level < 2) stem(path, 0.0007f, 0.0005f, stalk, mix(stalk, high, 0.5f), 3, by(4, 2, 1, 1));
+            const Vector3 facing = unit({tx, 1.f, tz}), first = unit(heading(turn) - facing * heading(turn).dot(facing));
+            for (int q = 0; q < 3; ++q) {
+                const Vector3 way = turned(first, facing, 2.f * kPi * static_cast<float>(q) / 3.f), d = unit(way - facing * hang);
+                Blade b{size, 1.16f * size, 0.66f, 0.62f, 0.30f, 0.30f, shade(low, lit), shade(high, lit), shade(mark, lit)};
+                b.notch = by(0.26f, 0.22f, 0.f, 0.f);
+                b.length *= g * by(1.f, 1.f, 0.9f, 0.9f);
+                b.width *= g;
+                leaf(path.at(1.f), d, unit(facing + way * hang), b, by(8, 4, 1, 1));
+            }
+        }
+    }
+
+    // Feather moss, the stair-step and the red-stemmed kind: shoots a few centimetres long that arch over each other every way,
+    // each a flat feather of fine branchlets, bright at the growing tip and dead brown underneath. They reach out past the rim,
+    // so that pieces laid side by side are one carpet.
+    void Grower::featherMoss() {
+        heart_ = {0.f, -0.10f, 0.f};
+        lean_ = by(0.30f, 0.36f, 0.45f, 0.45f);
+        upward_ = 0.6f;
+        occlusion_ = 0.75f;
+        const Rgb dead{0.050f, 0.033f, 0.014f}, deep{0.034f, 0.050f, 0.009f}, green{0.092f, 0.138f, 0.018f}, tip{0.215f, 0.255f, 0.034f}, red{0.150f, 0.048f, 0.022f};
+        constexpr int shoots = 74;
+        constexpr float radius = 0.088f;
+        const float share = by(1.f, 0.85f, 0.60f, 0.24f), g = grown(share);
+
+        // The dead lower shoots, a low dark mat under the living: only what little shows between them. Its rim goes down into
+        // what it grows on, which may be a log no thicker than a thigh. Farther off, where fewer shoots hide it, it runs out in
+        // fingers: past an edge a round one shows as a slab.
+        const int sides = by(18, 12, 14, 10);
+        const float slab = by(0.40f, 0.42f, 0.50f, 0.70f), inner = by(0.62f, 0.62f, 0.50f, 0.52f);
+        math::Rng under = stream();
+        const auto lump = [&](float a) { return 1.f + 0.22f * std::sin(3.f * a + 1.7f) + 0.10f * std::sin(7.f * a); };
+        const float high = 0.034f * slab;
+        const Rgb mat = by(dead, mix(dead, deep, 0.4f), mix(deep, green, 0.20f), mix(deep, green, 0.75f));
+        const auto middle = vertex({0.f, high, 0.f}, kUp, mat);
+        for (const float k : {inner, 1.f}) {
+            for (int i = 0; i < sides; ++i) {
+                const float a = 2.f * kPi * static_cast<float>(i) / static_cast<float>(sides), r = by(0.84f, 0.88f, 1.02f, 1.04f) * radius * k * lump(a) * (level > 1 && k == 1.f && i % 2 != 0 ? 0.62f : 1.f);
+                const Vector3 out = heading(a);
+                vertex({out.x * r, k < 1.f ? high * under.nextFloat(0.6f, 0.95f) : -0.030f, out.z * r}, unit(kUp + out * (k < 1.f ? 0.25f : 1.f)), shade(mat, k < 1.f ? under.nextFloat(0.7f, 1.2f) : 0.6f));
+            }
+        }
+        const auto n = static_cast<unsigned int>(sides);
+        for (unsigned int i = 0; i < n; ++i) {
+            const unsigned int j = (i + 1u) % n, a = middle + 1u, b = a + n;
+            triangle(middle, a + j, a + i);
+            triangle(a + i, a + j, b + j);
+            triangle(a + i, b + j, b + i);
+        }
+
+        for (int i = 0; i < shoots; ++i) {
+            math::Rng r = stream();
+            const float out = radius * std::sqrt((static_cast<float>(i) + 0.5f) / static_cast<float>(shoots)), yaw = kGolden * static_cast<float>(i) + r.nextFloat(-0.5f, 0.5f);
+            // Anywhere they please, but outward at the rim.
+            const float way = yaw + r.nextFloat(-kPi, kPi) * mix(1.f, 0.45f, out / radius), length = r.nextFloat(0.034f, 0.062f), rise = r.nextFloat(0.35f, 1.05f), over = r.nextFloat(1.25f, 1.95f);
+            const float tone = r.nextFloat(0.76f, 1.24f), age = r.nextFloat(), roll = r.nextFloat(-0.45f, 0.45f), young = r.nextFloat(), base = r.nextFloat(0.004f, 0.014f) * mix(1.f, 0.4f, out / radius);
+            const Vector3 side = heading(way), foot = heading(yaw) * out - side * (0.30f * length) + kUp * base;
+            const Path path = bend(foot, unit(side * std::sin(rise) + kUp * std::cos(rise)), unit(side * std::sin(over) + kUp * std::cos(over)), length, 8);
+            for (const float t : {0.35f, 0.7f, 1.f}) deposit(path.at(t), 0.28f * length * 0.016f);
+            if (!kept(i, share)) continue;
+            const bool brown = age < 0.07f;
+            const Rgb low = shade(brown ? dead : deep, tone), mid = shade(brown ? mix(dead, tip, 0.25f) : green, tone), end = shade(brown ? mix(dead, tip, 0.4f) : mix(green, tip, 0.45f + 0.55f * young), tone);
+            const Vector3 across = turned(unit(cross(kUp, side)), side, roll);
+            const auto colour = [&](float t) { return t < 0.45f ? mix(low, mid, t / 0.45f) : mix(mid, end, (t - 0.45f) / 0.55f); };
+            const float half = r.nextFloat(0.0070f, 0.0105f);// the longest branchlet
+            const auto form = [&](float t) { return std::pow(std::max(std::sin(kPi * std::pow(mix(0.10f, 0.985f, t), 0.62f)), 0.f), 0.75f); };
+            if (level == 3) {
+                // The whole feather in one leaf.
+                const Vector3 d = unit(path.at(1.f) - path.at(0.f)), face = unit(cross(across, d));
+                Blade b{1.25f * length, 1.75f * half * g, 0.42f, 0.8f, -0.12f, 0.7f, colour(0.25f), colour(0.92f)};
+                leaf(path.at(0.f), unit(d + (face.y < 0.f ? face * -1.f : face) * 0.42f), face.y < 0.f ? face * -1.f : face, b, 1);
+                continue;
+            }
+            if (level == 0) stem(path, 0.00055f, 0.00030f, shade(red, tone), mix(red, end, 0.6f), 3, 6);
+            const int pairs = by(15, 7, 4, 1);
+            for (int k = 0; k < pairs; ++k) {
+                const float t = (static_cast<float>(k) + 0.6f) / static_cast<float>(pairs), l = half * form(t);
+                const Vector3 d = path.along(t), up = unit(cross(across, d));
+                for (const float s : {-1.f, 1.f}) {
+                    math::Rng own = r.fork(static_cast<std::uint64_t>(k * by(1, 2, 4, 1)) * 2u + (s > 0.f ? 1u : 0u));
+                    const float jitter = own.nextFloat(-0.16f, 0.16f), droop = own.nextFloat(-0.05f, 0.40f), lit = own.nextFloat(0.82f, 1.18f), size = own.nextFloat(0.82f, 1.12f);
+                    const Vector3 branch = unit(across * s + d * (0.55f + jitter) - up * droop);
+                    Blade b{l * size * by(1.f, 1.08f, 1.2f, 1.f), by(0.0021f, 0.0048f, 0.0088f * g, 0.f), 0.38f, 0.9f, 0.f, 0.35f, shade(colour(t * 0.92f), 0.86f * lit), shade(colour(std::min(t + 0.12f, 1.f)), lit)};
+                    leaf(path.at(t), branch, up.y < 0.f ? up * -1.f : up, b, 1);
+                }
+            }
+            // The growing tip.
+            if (level < 2) leaf(path.at(0.97f), path.along(1.f), unit(cross(across, path.along(1.f))), {0.0055f, 0.0024f, 0.4f, 0.9f, 0.f, 0.3f, colour(0.9f), shade(tip, tone)}, 1);
+        }
+    }
+
     void Grower::grow(WildPlant plant) {
         switch (plant) {
             case WildPlant::Heather: heather(); break;
@@ -1503,6 +1648,9 @@ namespace {
             case WildPlant::Cranesbill: cranesbill(); break;
             case WildPlant::Grass: grass(); break;
             case WildPlant::Bilberry: bilberry(); break;
+            case WildPlant::WoodFern: woodFern(); break;
+            case WildPlant::WoodSorrel: woodSorrel(); break;
+            case WildPlant::FeatherMoss: featherMoss(); break;
         }
     }
 
@@ -1635,13 +1783,29 @@ std::array<float, 3> vegetation::wildPlantDistances(WildPlant plant) {
     switch (plant) {
         case WildPlant::Fireweed:
         case WildPlant::Bracken:
+        case WildPlant::WoodFern:
         case WildPlant::Nettle:
         case WildPlant::CowParsley:
         case WildPlant::SedgeTussock: return {4.f, 12.f, 38.f};
+        case WildPlant::FeatherMoss: return {1.2f, 3.f, 10.f};// a carpet of it is hundreds of pieces to the square metre
+        case WildPlant::WoodSorrel: return {1.8f, 5.f, 16.f};
         case WildPlant::Moss:
         case WildPlant::Clover: return {2.5f, 7.f, 22.f};
         default: return {3.f, 9.f, 28.f};
     }
+}
+
+std::shared_ptr<MeshPhysicalMaterial> vegetation::makeWildPlantMaterial(WildPlant plant) {
+
+    auto material = makeWildPlantMaterial();
+    // Moss has no wax: under a low sun it stays green where a leaf shines white.
+    if (plant == WildPlant::Moss || plant == WildPlant::FeatherMoss) {
+        material->roughness = 0.95f;
+        material->specularIntensity = 0.08f;
+        material->translucency = 0.45f;
+        material->translucencyColor = Color(0.95f, 1.f, 0.40f);
+    }
+    return material;
 }
 
 std::shared_ptr<MeshPhysicalMaterial> vegetation::makeWildPlantMaterial() {

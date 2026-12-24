@@ -31,6 +31,7 @@
 #ifndef THREEPP_EXTRAS_VEGETATION_TREELOD_HPP
 #define THREEPP_EXTRAS_VEGETATION_TREELOD_HPP
 
+#include "threepp/extras/vegetation/BarkRelief.hpp"
 #include "threepp/extras/vegetation/TreeGenerator.hpp"
 #include "threepp/extras/vegetation/TreeTextures.hpp"
 #include "threepp/loaders/TextureLoader.hpp"
@@ -84,9 +85,10 @@ namespace threepp::vegetation {
     };
 
     // Drawn in code from the species' parameters: no files needed.
-    inline TreeSkin makeTreeSkin(const TreeParams& params) {
+    // barkSize: texels a side, for half a metre round the trunk by a metre up it.
+    inline TreeSkin makeTreeSkin(const TreeParams& params, unsigned int barkSize = 512) {
         TreeSkin skin;
-        const auto bark = makeBarkTextures(512, params.seed, params.barkColor, params.barkStyle);
+        const auto bark = makeBarkTextures(barkSize, params.seed, params.barkColor, params.barkStyle);
         for (const auto& t : {bark.first, bark.second}) t->repeat.set(kBarkRepeatU, kBarkRepeatV);
         skin.bark = bark.first;
         skin.barkNormal = bark.second;
@@ -119,6 +121,10 @@ namespace threepp::vegetation {
             skin.specular = foliageIsSlivers(params) ? 0.50f : 0.30f;
             skin.translucency = 0.45f;
             skin.translucencyColor.setRGB(0.60f, 0.75f, 0.45f);
+        } else if (params.leafColor[0] > params.leafColor[1]) {
+            // Turned leaves have no green left to colour the light by, and are thin: against the sun they glow.
+            skin.translucency = 0.60f;
+            skin.translucencyColor.setRGB(1.00f, 0.80f, 0.34f);
         }
         return skin;
     }
@@ -179,6 +185,10 @@ namespace threepp::vegetation {
         int farClusters = 16;
         unsigned int farCellSize = 24;
         float farPieces = 1900.f;  // leaves a birch has in its far level (a spruce as many twigs, a pine twice as many slivers); four times that one level nearer
+        // Over 0: one more level before the others, for a tree within so many metres of the camera. Its bole has the bark's
+        // ridges and furrows in the mesh (BarkRelief) up to three metres: some hundred thousand triangles, a million on an old oak.
+        float closeBark = 0.f;
+        float barkCell = 0.007f;// of that mesh (m)
     };
 
     // The detail of a tree that a whole stand is instanced from, drawn at every
@@ -583,141 +593,183 @@ namespace threepp::vegetation {
         return result;
     }
 
-    // Every level of one tree, nearest first.
+    namespace detail {
+        // The nearest of the levels, again, with its bark carved.
+        inline TreeLevel carvedLevel(const TreeGenerator& generator, const TreeLevel& near, const TreeParams& params, const TreeLodOptions& options) {
+            const float cell = options.barkCell * std::clamp(params.trunkRadius / 0.25f, 1.f, 1.6f);// an old tree's ridges are wide
+            const BarkRelief relief(params.seed, params.barkStyle, cell);
+            TreeLevel level = near;
+            constexpr float top = 3.f, step = 0.1f;
+            const auto trunk = generator.makeTrunkGeometry(params, TreeDetail{0.f, 1.f, 1.f, 0.07f, top});
+            const float R = std::max(params.trunkRadius, 0.01f);
+            // The bole's middle and radius, every tenth of a metre up.
+            std::vector<std::array<float, 3>> bole;
+            for (const auto& node : generator.nodes()) {
+                if (!node.trunk && node.parent >= 0) continue;
+                while (static_cast<float>(bole.size()) * step <= std::min(node.position.y, top + 1.f)) bole.push_back({node.position.x, node.position.z, node.radius});
+            }
+            if (bole.empty()) bole.push_back({0.f, 0.f, R});
+            // Less of it on a thin stem, and on the roots as they thin out; none on the branches, whose bark is as thin as they are.
+            level.trunk = relief.carve(*trunk, cell, top, {kBarkRepeatU, kBarkRepeatV}, [&](const Vector3& p) {
+                const auto& [x, z, r] = bole[std::min(static_cast<size_t>(std::max(p.y, 0.f) / step), bole.size() - 1)];
+                const float d = std::hypot(p.x - x, p.z - z), low = std::clamp(1.f - p.y / std::max(4.f * R, 0.3f), 0.f, 1.f);
+                const float reach = 1.45f * r + 5.f * R * low * low, out = std::clamp((d / R - 1.6f) / 2.2f, 0.f, 1.f);
+                return std::clamp(R / 0.30f, 0.25f, 1.f) * (1.f - 0.7f * out) * std::clamp((1.2f * reach - d) / (0.2f * reach), 0.f, 1.f);
+            });
+            auto bark = near.trunkMaterial->clone<MeshStandardMaterial>();
+            bark->normalScale.set(0.9f, 0.9f);// the grain and the pits, too fine for the mesh
+            level.trunkMaterial = bark;
+            level.distance = 0.f;
+            return level;
+        }
+
+        // The four that stand in for each other from a few metres on.
+        inline std::vector<TreeLevel> fartherLevels(const TreeGenerator& generator, const TreeParams& params, const TreeSkin& skin,
+                                                    const TreeLodOptions& options) {
+            auto bark = MeshStandardMaterial::create();
+            bark->map = skin.bark;
+            bark->normalMap = skin.barkNormal;
+            bark->roughness = 0.92f;
+            bark->metalness = 0.f;
+            bark->vertexColors = true;// twig darkening
+
+            auto leafMaterial = [&](const std::shared_ptr<Texture>& map, const std::shared_ptr<Texture>& normals, float alphaTest) {
+                auto leaf = MeshPhysicalMaterial::create();
+                leaf->map = map;
+                leaf->normalMap = normals;
+                leaf->roughness = skin.roughness;
+                leaf->metalness = 0.f;
+                leaf->specularIntensity = skin.specular;
+                leaf->translucency = skin.translucency;
+                leaf->translucencyColor = skin.translucencyColor;
+                leaf->alphaTest = alphaTest;
+                leaf->side = Side::Double;
+                return leaf;
+            };
+            auto leaf = leafMaterial(skin.leaf, skin.leafNormal, skin.alphaTest);
+            leaf->vertexColors = true;// canopy occlusion, and each leaf its own shade
+
+            // The reduced level is drawn farther out, where a cutout's mips have
+            // averaged toward its coverage: the threshold of the full level would
+            // take a pine's needles off at 70 m.
+            const bool brushes = params.leafStyle == LeafStyle::Frond && params.sprayWidth < 0.6f;
+            auto leafFarther = leafMaterial(skin.leaf, skin.leafNormal, skin.alphaTest * (brushes ? 0.74f : 0.80f));
+            leafFarther->vertexColors = true;
+            TreeDetail reduced = closeDetail(params, options);
+            TreeParams farther = params;
+            if (brushes) {
+                // A pine's shoots close up as their needles blur together: fewer do,
+                // and smaller ones.
+                reduced.foliage *= 0.6f;
+                farther.leafSize *= 0.74f;
+            }
+
+            std::vector<TreeLevel> levels(4);
+            levels[0].trunk = generator.makeTrunkGeometry(params);
+            levels[0].foliage = generator.makeLeafGeometry(params);
+            levels[1].trunk = generator.makeTrunkGeometry(params, reduced);
+            levels[1].foliage = generator.makeLeafGeometry(farther, reduced);
+            for (int i : {0, 1}) {
+                levels[static_cast<size_t>(i)].trunkMaterial = bark;
+                levels[static_cast<size_t>(i)].foliageMaterial = i == 0 ? leaf : leafFarther;
+            }
+
+            // A tree without leaves is as high as its wood.
+            const auto& top = levels[0].foliage->boundingBox ? levels[0].foliage->boundingBox : levels[0].trunk->boundingBox;
+            const float height = top ? std::max(top->max().y, 1.f) : 1.f;
+            levels[1].distance = height * options.reducedFrom;
+            levels[2].distance = height * options.impostorFrom;
+            levels[3].distance = height * options.farFrom;
+            if (params.leafStyle == LeafStyle::Leaf || foliageIsSlivers(params)) {
+                // Leaves, or a pine's needles, all the way out, fewer and larger: thin pieces with sky
+                // between them hold the crown's grain and outline where a picture
+                // on a card averages away. The first hand-over goes by the size of
+                // a leaf (a dozen pixels off, its outline is gone), and half of the
+                // leaves stay. The far ones go by the size of the tree in the frame,
+                // so they have a number of pieces and not a share of the leaves: an
+                // old tree of a quarter of a million leaves costs what a young one does.
+                const auto* index = levels[0].foliage->getIndex();
+                const auto triangles = index ? index->count() / 3 : 0;
+                // A needle is one triangle and so is a sliver, and a thinned leaf is two.
+                const bool slivers = foliageIsSlivers(params);
+                const float leaves = static_cast<float>(triangles) / static_cast<float>(slivers ? 1 : TreeGenerator::leafTriangles(params.leafShape));
+                auto pieces = [&](float n) { return std::min(0.5f, (slivers ? 2.f : 1.f) * n / std::max(leaves, 1.f)); };
+                const float wood = std::max(height, 5.f);// a bush's is no finer than a small tree's
+                const std::array<TreeDetail, 3> thinner{closeDetail(params, options),
+                                                        TreeDetail{wood * 0.0009f, pieces(options.farPieces * 4.f), 0.35f, 0.40f},
+                                                        TreeDetail{wood * 0.0016f, pieces(options.farPieces), 0.25f, 0.60f}};
+                // A bush's leaves are large for its height, so it hands over later.
+                const bool bush = params.branchingMode == BranchingMode::Bush;
+                levels[1].distance = std::min(levels[1].distance * (bush ? 1.4f : 1.f), 250.f * params.leafSize);
+                levels[2].distance *= bush ? 1.3f : 0.73f;
+                levels[3].distance *= bush ? 1.5f : 0.83f;
+                for (size_t i = 1; i < 4; ++i) {
+                    levels[i].trunk = generator.makeTrunkGeometry(params, thinner[i - 1]);
+                    levels[i].foliage = generator.makeLeafGeometry(params, thinner[i - 1]);
+                    levels[i].trunkMaterial = bark;
+                    levels[i].foliageMaterial = leaf;
+                }
+                return levels;
+            }
+            if (params.leafStyle == LeafStyle::Needle) {
+                // A spruce too: its fine tips are what a picture loses first, and
+                // they are its outline. Every twig a sliver, then a share of them;
+                // on an old tree a number of them, as above.
+                TreeDetail every = standDetail(params, options);
+                levels[2].foliage = generator.makeLeafGeometry(params, every);
+                const auto* index = levels[2].foliage->getIndex();
+                const float twigs = std::max(index ? static_cast<float>(index->count() / 3) : 0.f, 1.f);
+                const float all = every.foliage;
+                if (twigs > options.farPieces * 4.f) {
+                    every.foliage = all * options.farPieces * 4.f / twigs;
+                    levels[2].foliage = generator.makeLeafGeometry(params, every);
+                }
+                every.minRadius = std::max(every.minRadius, height * 0.0018f);
+                const TreeDetail some{height * 0.0025f, all * std::min(0.5f, options.farPieces / twigs), 0.25f, 0.60f};
+                levels[2].trunk = generator.makeTrunkGeometry(params, every);
+                levels[3].trunk = generator.makeTrunkGeometry(params, some);
+                levels[3].foliage = generator.makeLeafGeometry(params, some);
+                for (const size_t i : {2, 3}) {
+                    levels[i].trunkMaterial = bark;
+                    levels[i].foliageMaterial = leafFarther;
+                }
+                return levels;
+            }
+            const std::array<std::pair<int, unsigned int>, 2> pictures{std::pair{options.clusters, options.cellSize},
+                                                                       std::pair{options.farClusters, options.farCellSize}};
+            // (Pictures of the crown: the roots stay geometry and are left out.)
+            TreeParams rootless = params;
+            rootless.surfaceRoots = 0;
+            const auto wood = params.surfaceRoots > 0 ? generator.makeTrunkGeometry(rootless) : levels[0].trunk;
+            for (size_t i = 0; i < pictures.size(); ++i) {
+                const auto& picture = pictures[i];
+                const auto impostor = bakeTreeImpostor(*wood, *levels[0].foliage, skin, picture.first,
+                                                       picture.second, params.trunkRadius, params.seed);
+                auto& level = levels[2 + i];
+                level.trunk = generator.makeTrunkGeometry(params, TreeDetail{params.trunkRadius * 0.45f, 1.f, i == 0 ? 0.45f : 0.2f, 0.35f});
+                level.trunkMaterial = bark;
+                level.foliage = impostor.cards;
+                // Drawn a little under the threshold the pictures were fitted to: each
+                // level is seen out to twice the distance it takes over at, deeper in
+                // the mips, where that one would wear the crown away.
+                level.foliageMaterial = leafMaterial(impostor.map, impostor.normalMap, impostor.alphaTest * 0.77f);
+            }
+
+            return levels;
+        }
+    }// namespace detail
+
+    // Every level of one tree, nearest first: four, or five with options.closeBark.
     inline std::vector<TreeLevel> buildTreeLevels(const TreeParams& params, const TreeSkin& skin,
                                                   const TreeLodOptions& options = {}) {
         TreeGenerator generator(params.seed);
         generator.buildSkeleton(params);
-
-        auto bark = MeshStandardMaterial::create();
-        bark->map = skin.bark;
-        bark->normalMap = skin.barkNormal;
-        bark->roughness = 0.92f;
-        bark->metalness = 0.f;
-        bark->vertexColors = true;// twig darkening
-
-        auto leafMaterial = [&](const std::shared_ptr<Texture>& map, const std::shared_ptr<Texture>& normals, float alphaTest) {
-            auto leaf = MeshPhysicalMaterial::create();
-            leaf->map = map;
-            leaf->normalMap = normals;
-            leaf->roughness = skin.roughness;
-            leaf->metalness = 0.f;
-            leaf->specularIntensity = skin.specular;
-            leaf->translucency = skin.translucency;
-            leaf->translucencyColor = skin.translucencyColor;
-            leaf->alphaTest = alphaTest;
-            leaf->side = Side::Double;
-            return leaf;
-        };
-        auto leaf = leafMaterial(skin.leaf, skin.leafNormal, skin.alphaTest);
-        leaf->vertexColors = true;// canopy occlusion, and each leaf its own shade
-
-        // The reduced level is drawn farther out, where a cutout's mips have
-        // averaged toward its coverage: the threshold of the full level would
-        // take a pine's needles off at 70 m.
-        const bool brushes = params.leafStyle == LeafStyle::Frond && params.sprayWidth < 0.6f;
-        auto leafFarther = leafMaterial(skin.leaf, skin.leafNormal, skin.alphaTest * (brushes ? 0.74f : 0.80f));
-        leafFarther->vertexColors = true;
-        TreeDetail reduced = closeDetail(params, options);
-        TreeParams farther = params;
-        if (brushes) {
-            // A pine's shoots close up as their needles blur together: fewer do,
-            // and smaller ones.
-            reduced.foliage *= 0.6f;
-            farther.leafSize *= 0.74f;
+        auto levels = detail::fartherLevels(generator, params, skin, options);
+        if (options.closeBark > 0.f) {
+            levels.front().distance = options.closeBark;
+            for (size_t i = 1; i < levels.size(); ++i) levels[i].distance = std::max(levels[i].distance, options.closeBark * (1.f + 0.5f * static_cast<float>(i)));
+            levels.insert(levels.begin(), detail::carvedLevel(generator, levels.front(), params, options));
         }
-
-        std::vector<TreeLevel> levels(4);
-        levels[0].trunk = generator.makeTrunkGeometry(params);
-        levels[0].foliage = generator.makeLeafGeometry(params);
-        levels[1].trunk = generator.makeTrunkGeometry(params, reduced);
-        levels[1].foliage = generator.makeLeafGeometry(farther, reduced);
-        for (int i : {0, 1}) {
-            levels[static_cast<size_t>(i)].trunkMaterial = bark;
-            levels[static_cast<size_t>(i)].foliageMaterial = i == 0 ? leaf : leafFarther;
-        }
-
-        // A tree without leaves is as high as its wood.
-        const auto& top = levels[0].foliage->boundingBox ? levels[0].foliage->boundingBox : levels[0].trunk->boundingBox;
-        const float height = top ? std::max(top->max().y, 1.f) : 1.f;
-        levels[1].distance = height * options.reducedFrom;
-        levels[2].distance = height * options.impostorFrom;
-        levels[3].distance = height * options.farFrom;
-        if (params.leafStyle == LeafStyle::Leaf || foliageIsSlivers(params)) {
-            // Leaves, or a pine's needles, all the way out, fewer and larger: thin pieces with sky
-            // between them hold the crown's grain and outline where a picture
-            // on a card averages away. The first hand-over goes by the size of
-            // a leaf (a dozen pixels off, its outline is gone), and half of the
-            // leaves stay. The far ones go by the size of the tree in the frame,
-            // so they have a number of pieces and not a share of the leaves: an
-            // old tree of a quarter of a million leaves costs what a young one does.
-            const auto* index = levels[0].foliage->getIndex();
-            const auto triangles = index ? index->count() / 3 : 0;
-            // A needle is one triangle and so is a sliver, and a thinned leaf is two.
-            const bool slivers = foliageIsSlivers(params);
-            const float leaves = static_cast<float>(triangles) / static_cast<float>(slivers ? 1 : TreeGenerator::leafTriangles(params.leafShape));
-            auto pieces = [&](float n) { return std::min(0.5f, (slivers ? 2.f : 1.f) * n / std::max(leaves, 1.f)); };
-            const float wood = std::max(height, 5.f);// a bush's is no finer than a small tree's
-            const std::array<TreeDetail, 3> thinner{closeDetail(params, options),
-                                                    TreeDetail{wood * 0.0009f, pieces(options.farPieces * 4.f), 0.35f, 0.40f},
-                                                    TreeDetail{wood * 0.0016f, pieces(options.farPieces), 0.25f, 0.60f}};
-            // A bush's leaves are large for its height, so it hands over later.
-            const bool bush = params.branchingMode == BranchingMode::Bush;
-            levels[1].distance = std::min(levels[1].distance * (bush ? 1.4f : 1.f), 250.f * params.leafSize);
-            levels[2].distance *= bush ? 1.3f : 0.73f;
-            levels[3].distance *= bush ? 1.5f : 0.83f;
-            for (size_t i = 1; i < 4; ++i) {
-                levels[i].trunk = generator.makeTrunkGeometry(params, thinner[i - 1]);
-                levels[i].foliage = generator.makeLeafGeometry(params, thinner[i - 1]);
-                levels[i].trunkMaterial = bark;
-                levels[i].foliageMaterial = leaf;
-            }
-            return levels;
-        }
-        if (params.leafStyle == LeafStyle::Needle) {
-            // A spruce too: its fine tips are what a picture loses first, and
-            // they are its outline. Every twig a sliver, then a share of them;
-            // on an old tree a number of them, as above.
-            TreeDetail every = standDetail(params, options);
-            levels[2].foliage = generator.makeLeafGeometry(params, every);
-            const auto* index = levels[2].foliage->getIndex();
-            const float twigs = std::max(index ? static_cast<float>(index->count() / 3) : 0.f, 1.f);
-            const float all = every.foliage;
-            if (twigs > options.farPieces * 4.f) {
-                every.foliage = all * options.farPieces * 4.f / twigs;
-                levels[2].foliage = generator.makeLeafGeometry(params, every);
-            }
-            every.minRadius = std::max(every.minRadius, height * 0.0018f);
-            const TreeDetail some{height * 0.0025f, all * std::min(0.5f, options.farPieces / twigs), 0.25f, 0.60f};
-            levels[2].trunk = generator.makeTrunkGeometry(params, every);
-            levels[3].trunk = generator.makeTrunkGeometry(params, some);
-            levels[3].foliage = generator.makeLeafGeometry(params, some);
-            for (const size_t i : {2, 3}) {
-                levels[i].trunkMaterial = bark;
-                levels[i].foliageMaterial = leafFarther;
-            }
-            return levels;
-        }
-        const std::array<std::pair<int, unsigned int>, 2> pictures{std::pair{options.clusters, options.cellSize},
-                                                                   std::pair{options.farClusters, options.farCellSize}};
-        // (Pictures of the crown: the roots stay geometry and are left out.)
-        TreeParams rootless = params;
-        rootless.surfaceRoots = 0;
-        const auto wood = params.surfaceRoots > 0 ? generator.makeTrunkGeometry(rootless) : levels[0].trunk;
-        for (size_t i = 0; i < pictures.size(); ++i) {
-            const auto& picture = pictures[i];
-            const auto impostor = bakeTreeImpostor(*wood, *levels[0].foliage, skin, picture.first,
-                                                   picture.second, params.trunkRadius, params.seed);
-            auto& level = levels[2 + i];
-            level.trunk = generator.makeTrunkGeometry(params, TreeDetail{params.trunkRadius * 0.45f, 1.f, i == 0 ? 0.45f : 0.2f, 0.35f});
-            level.trunkMaterial = bark;
-            level.foliage = impostor.cards;
-            // Drawn a little under the threshold the pictures were fitted to: each
-            // level is seen out to twice the distance it takes over at, deeper in
-            // the mips, where that one would wear the crown away.
-            level.foliageMaterial = leafMaterial(impostor.map, impostor.normalMap, impostor.alphaTest * 0.77f);
-        }
-
         return levels;
     }
 
