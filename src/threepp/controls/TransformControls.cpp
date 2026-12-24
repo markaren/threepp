@@ -71,7 +71,7 @@ struct TransformControls::Impl {
     PeripheralsEventSource& canvas;
     Object3D* object = nullptr;
 
-    State state;
+    TransformControlsState state;
 
     std::shared_ptr<TransformControlsGizmo> _gizmo;
     std::shared_ptr<TransformControlsPlane> _plane;
@@ -151,7 +151,7 @@ struct TransformControls::Impl {
 
     Impl(TransformControls& scope, Camera& camera, PeripheralsEventSource& canvas)
         : scope(scope), canvas(canvas),
-          state(State(scope.enabled, scope.showX, scope.showY, scope.showZ)),
+          state(TransformControlsState(scope.enabled, scope.showX, scope.showY, scope.showZ)),
           _gizmo(std::make_shared<TransformControlsGizmo>(state)),
           _plane(std::make_shared<TransformControlsPlane>(state)),
           myMouseListener(*this) {
