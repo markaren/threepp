@@ -45,6 +45,10 @@ namespace threepp_py {
                 .value("Walk", Flock::Gait::Walk)
                 .export_values();
 
+        py::enum_<Flock::Species>(m, "BirdSpecies")
+                .value("Songbird", Flock::Species::Songbird)
+                .value("HerringGull", Flock::Species::HerringGull);
+
         // ---- look ------------------------------------------------------------
         py::class_<fauna::BirdShape>(m, "BirdShape")
                 .def(py::init<>())
@@ -67,6 +71,8 @@ namespace threepp_py {
         // ---- params ----------------------------------------------------------
         py::class_<Flock::Params>(m, "FlockParams")
                 .def(py::init<>())
+                .def_static("herring_gull", &Flock::Params::herringGull,
+                            "A herring gull's look, size and way of flying. Set the territory and the number after.")
                 .def_readwrite("seed", &Flock::Params::seed)
                 .def_readwrite("bird_count", &Flock::Params::birdCount,
                                "Hard-clamped to [0, 256]: neighbour search is O(N^2).")
@@ -77,6 +83,8 @@ namespace threepp_py {
                 .def_readwrite("altitude_spread", &Flock::Params::altitudeSpread)
                 .def_readwrite("home_drift_rate", &Flock::Params::homeDriftRate)
                 // species
+                .def_readwrite("species", &Flock::Params::species,
+                               "What the birds look like. HerringGull has its own colours and is shape.body_length long.")
                 .def_readwrite("mass_kg", &Flock::Params::massKg, "drives wingbeat_hz allometrically")
                 .def_readwrite("wingbeat_hz", &Flock::Params::wingbeatHz, "0 => derived from mass_kg")
                 .def_readwrite("gait", &Flock::Params::gait)
