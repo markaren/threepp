@@ -1554,6 +1554,22 @@ if (THREEPP_WITH_VULKAN)
     # the set from VulkanContext::rayQuerySupported().
     compile_vulkan_shader(threepp "${_vk_shaders}/deferred_shade.comp" kDeferredShadeNoRtCompSpv
         VARIANT_SUFFIX nort DEFINES THREEPP_NO_RAY_QUERY LOCAL_CSE)
+    # The frame's pixels sorted by what shading them takes, a list a class, each
+    # drawn by a kernel of its own. See DeferredShade::recordSorted.
+    compile_vulkan_shader(threepp "${_vk_shaders}/shade_sort.comp" kShadeSortCompSpv FOLD_FIRST)
+    # Those kernels: deferred_shade.comp once for each class (kShadeClass*,
+    # vulkan_shared.h, in this order). The class is a constant of the module, so
+    # that what its pixels have no use for never reaches the driver's compiler.
+    set(_shade_class 0)
+    foreach (_name Sky Matte Glossy Water Special)
+        math(EXPR _shade_class "${_shade_class} + 1")
+        string(TOLOWER ${_name} _suffix)
+        compile_vulkan_shader(threepp "${_vk_shaders}/deferred_shade.comp" kDeferredShade${_name}CompSpv
+            VARIANT_SUFFIX ${_suffix} DEFINES SHADE_CLASS=${_shade_class}u FOLD_FIRST)
+    endforeach ()
+    # The matte and glossy pixels' bounce ray under Ray Reconstruction, traced
+    # ahead of their kernels by one that does nothing else.
+    compile_vulkan_shader(threepp "${_vk_shaders}/gi_trace.comp" kGiTraceCompSpv FOLD_FIRST)
     # Demodulated-lighting filter + composite stages (formerly the two channels
     # of deferred_denoise.comp; shared pieces in deferred_filter_common.glsl,
     # picked up automatically by compile_vulkan_shader's *.glsl DEPENDS glob):

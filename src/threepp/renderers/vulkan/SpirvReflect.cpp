@@ -25,6 +25,7 @@ namespace threepp::vulkan {
             OpTypeAccelerationStructureKHR = 5341,
         };
         enum : uint32_t {
+            DecSpecId = 1,
             DecBlock = 2,
             DecBufferBlock = 3,
             DecNonWritable = 24,
@@ -201,6 +202,20 @@ namespace threepp::vulkan {
         }
         out.resize(kept);
         return out;
+    }
+
+    uint32_t reflectSpecConstants(const uint32_t* words, size_t wordCount) {
+        uint32_t ids = 0;
+        if (!words || wordCount < 5 || words[0] != 0x07230203u) return ids;
+        for (size_t i = 5; i < wordCount;) {
+            const uint32_t len = words[i] >> 16u;
+            if (len == 0 || i + len > wordCount) break;
+            if ((words[i] & 0xFFFFu) == OpDecorate && len >= 4u && words[i + 2] == DecSpecId && words[i + 3] < 32u) {
+                ids |= 1u << words[i + 3];
+            }
+            i += len;
+        }
+        return ids;
     }
 
 }// namespace threepp::vulkan

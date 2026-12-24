@@ -1,0 +1,53 @@
+#version 460
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : enable
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_KHR_shader_subgroup_vote : require
+
+// The light that comes to a plain pixel by one bounce, a ray a pixel, ahead of the deferred shade and in a kernel of its
+// own. For DLSS Ray Reconstruction, which takes one ray at every pixel; without it the pixel's own kernel traces them,
+// more or fewer by how long the pixel has been in view.
+//
+// The ray and what it lands on were over half of what a matte pixel's shade costs, inside a kernel that also keeps the
+// pixel's own material, lights and air for afterwards. All of that sat in registers while the ray was under way, and a
+// kernel with more to keep runs fewer rays at once. Here the ray has the registers to itself.
+//
+// It draws the matte and the glossy lists (shade_sort.comp) and starts from the shade's own prologue, so its point,
+// normal, offset and random numbers are the shade's for that pixel and so is the light. That goes to the pixel's texel of
+// the indirect light's image, where the pixel's own kernel finds it and later leaves the finished value.
+//
+// Shares the DeferredShade descriptor set and push block.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#define SHADE_THREAD uvec2(gPixelCoord)
+#define SHADE_CLASS kShadeKernelTrace
+#include "deferred_shade_00_common.glsl"
+#include "shade_class.glsl"
+#include "cluster_snap.glsl"// the prologue's: a pixel's own ray against the surfaces the rays trace
+
+void gather() {
+#define SHADE_PIXEL shadeThreadPixel()
+#define SHADE_MET shadeMet(px)
+#include "deferred_shade_05_prologue_pixel.glsl"
+#define SHADE_PROLOGUE_NO_OCEAN
+#include "deferred_shade_06_prologue_surface.glsl"
+
+    vec3 light = vec3(0.0);
+    if (am.a < 1.0 || flagOn(16u)) {// (a metal has no use for it: the shade's noDiffuse)
+        const vec3 Ng = depthGeometricNormal(px, msSampleIdx, ndc, id, rasterPos, V, N);
+        float openness;
+        rayCatSet(kRayCatGi);
+        light = gatherEnv(worldPos, N, Ng, camPos - worldPos, px, pc.frame, shadowsOn, true, 1, pm.envMapIntensity,
+                          openness);
+    }
+    imageStore(indirectImage, px, vec4(min(light, vec3(6.5e4)), 0.0));// fp16's range
+}
+
+void main() {
+    gather();
+    rayCountFlush();
+}

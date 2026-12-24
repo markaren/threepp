@@ -6,7 +6,10 @@
 
 #include "threepp/renderers/vulkan/shaders/bloom_down.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/cluster_build.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/deferred_shade.comp.matte.spv.h"
 #include "threepp/renderers/vulkan/shaders/deferred_shade.comp.spv.h"
+
+#include <iterator>
 
 using namespace threepp::vulkan;
 using Kind = SpirvBinding::Kind;
@@ -74,8 +77,23 @@ TEST_CASE("deferred_shade: only statically used bindings, arrays sized") {
     CHECK(accel);
 }
 
+TEST_CASE("specialization constants: those a module still reads") {
+    const auto     has  = [](uint32_t ids, uint32_t id) { return (ids & (1u << id)) != 0u; };
+    const uint32_t full = reflectSpecConstants(kDeferredShadeCompSpv, std::size(kDeferredShadeCompSpv));
+    CHECK(has(full, 5));      // Ray Reconstruction
+    CHECK(has(full, 7));      // the ocean's chop normals
+    CHECK_FALSE(has(full, 6));// retired
+    // The kernel of the matte pixels has the first and no ocean.
+    const uint32_t matte = reflectSpecConstants(kDeferredShadeMatteCompSpv, std::size(kDeferredShadeMatteCompSpv));
+    CHECK(has(matte, 5));
+    CHECK_FALSE(has(matte, 7));
+    CHECK(reflectSpecConstants(kBloomDownCompSpv, std::size(kBloomDownCompSpv)) == 0u);
+}
+
 TEST_CASE("a malformed module reflects to nothing") {
+    CHECK(reflectSpecConstants(nullptr, 0) == 0u);
     const uint32_t junk[] = {0xdeadbeef, 1, 2, 3, 4, 5};
+    CHECK(reflectSpecConstants(junk, std::size(junk)) == 0u);
     CHECK(reflectSpirvBindings(junk).empty());
     CHECK(reflectSpirvBindings(nullptr, 0).empty());
 }

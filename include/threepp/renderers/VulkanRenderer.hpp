@@ -903,12 +903,12 @@ namespace threepp {
         // the cache in the temp directory
         // (threepp_pipeline_cache.<device>.shade_history.txt), kept across
         // shader builds. After a shader edit each permutation is the full
-        // compile, minutes each on a laptop, and the first frame that needs one
-        // otherwise pays it on the render thread; this pays them all at once,
-        // in parallel. A permutation the cache holds takes about a millisecond.
-        // maxThreads 0 is half the hardware threads, or fewer when the free
-        // memory has no room for as many compiles (5 GB each with ray tracing,
-        // 2 GB without). Returns the number built.
+        // compile, up to minutes each on a laptop, and the first frame that
+        // needs one otherwise pays it on the render thread; this pays them all
+        // at once, in parallel. A permutation the cache holds takes about a
+        // millisecond. maxThreads 0 is half the hardware threads, or fewer when
+        // the free memory has no room for as many compiles (with ray tracing up
+        // to 5 GB each, without 2 GB). Returns the number built.
         std::size_t prewarmShadePermutations(unsigned maxThreads = 0);
 
         // ── Shadows ──────────────────────────────────────────────────────

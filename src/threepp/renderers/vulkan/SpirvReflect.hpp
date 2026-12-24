@@ -50,6 +50,10 @@ namespace threepp::vulkan {
         return reflectSpirvBindings(spv, N);
     }
 
+    // The ids (below 32) of the specialization constants the module still has, a bit
+    // each: spirv-opt drops one that nothing reads.
+    uint32_t reflectSpecConstants(const uint32_t* words, size_t wordCount);
+
 }// namespace threepp::vulkan
 
 #endif//THREEPP_VULKAN_SPIRV_REFLECT_HPP

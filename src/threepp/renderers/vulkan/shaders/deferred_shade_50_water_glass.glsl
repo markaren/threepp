@@ -1597,7 +1597,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
             if (atten <= 1e-6) continue;
             const float smV = (kSM && doShadows)
                     ? smLampVis(clusterLights[li].shadowSlot, clusterLights[li].type > 0.5, P, N,
-                                clusterLights[li].position, vec2(gl_GlobalInvocationID.xy)) : -1.0;
+                                clusterLights[li].position, vec2(SHADE_THREAD)) : -1.0;
             const float vis = smV >= 0.0 ? smV : doShadows ? shadowVis(sunOrig, toL, dist - 1e-2) : 1.0;
             if (vis <= 0.0) continue;
             float spec = waterGlint(N, V, toL, NdotV, ndl, r0, specRough, kG, pm.clearcoat, ccRough, 0.0);
@@ -2420,7 +2420,7 @@ vec3 shadeGlassEnd(vec3 P, vec3 N, vec3 V, MaterialDesc pm, vec3 albedo, bool do
         // them); a parallel projection has no cells along a ray and goes
         // without. A lamp's shadow ray is cast only for a glint worth one.
         if (pc.clusterLightCount > 0u && cam.camAux.x < 0.5) {
-            const uint cellBase = clusterCellBase(ivec2(gl_GlobalInvocationID.xy),
+            const uint cellBase = clusterCellBase(ivec2(SHADE_THREAD),
                                                   max(dot(P - gPrimaryOrigin, cam.camAux.yzw), 0.0));
             const uint cCnt     = min(clusterGrid[cellBase], kClusterMaxPerCell);
             for (uint ci = 0u; ci < cCnt; ++ci) {
@@ -2454,7 +2454,7 @@ vec3 shadeGlassEnd(vec3 P, vec3 N, vec3 V, MaterialDesc pm, vec3 albedo, bool do
                 if (max(max(c.r, c.g), c.b) < 1e-4) continue;
                 if (doShadows) {
                     const float smV = kSM ? smLampVis(clusterLights[li].shadowSlot, clusterLights[li].type > 0.5, P, N,
-                                                      clusterLights[li].position, vec2(gl_GlobalInvocationID.xy))
+                                                      clusterLights[li].position, vec2(SHADE_THREAD))
                                           : -1.0;
                     c *= smV >= 0.0 ? smV : shadowVis(P + N * SHADOW_EPS, toL, dist - 1e-2);
                 }

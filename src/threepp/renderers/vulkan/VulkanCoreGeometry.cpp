@@ -1762,6 +1762,7 @@ VulkanRenderer::Impl::enableVertexInterop(const Mesh& mesh, std::function<void()
                     gd.foamAddress   = recPtr->isOceanSurface
                                                ? (recPtr->oceanWakeTable ? recPtr->oceanWakeTable : 1ull)
                                                : gd.foamAddress;
+                    noteShadeClass(gd, entryMat(i));
                     // The slot keeps the vertex-colour decision the structural
                     // rebuild made from the material (a colour buffer exists for
                     // the same geometry packed or not), so the material is not

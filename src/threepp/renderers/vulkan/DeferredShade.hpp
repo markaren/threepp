@@ -16,12 +16,14 @@
 #ifndef THREEPP_VULKAN_DEFERRED_SHADE_HPP
 #define THREEPP_VULKAN_DEFERRED_SHADE_HPP
 
+#include "threepp/renderers/vulkan/VulkanResources.hpp"
 #include "threepp/renderers/vulkan/RenderGraph.hpp"
 #include "threepp/renderers/vulkan/SpirvReflect.hpp"
 #include "threepp/renderers/vulkan/shaders/vulkan_shared.h"// ShadePush
 
 #include <vulkan/vulkan.h>
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -39,7 +41,9 @@ namespace threepp::vulkan {
     class DeferredShade {
 
     public:
-        DeferredShade(VulkanContext& ctx, uint32_t framesInFlight);
+        // retire: where a buffer goes that a recording outgrows. The frames in flight
+        // may still use it.
+        DeferredShade(VulkanContext& ctx, uint32_t framesInFlight, RetireBufferFn retire);
         ~DeferredShade();
         DeferredShade(const DeferredShade&) = delete;
         DeferredShade& operator=(const DeferredShade&) = delete;
@@ -304,7 +308,7 @@ namespace threepp::vulkan {
             // dispatch A can weight complex pixels by their dominant-cluster
             // fraction; 1 = no weighting, MS G-buffer bindings unused. Also
             // picks the shade pipeline: each sample count is its own
-            // specialization (see shadePipeline).
+            // specialization (see shadeKey).
             uint32_t gbufMsaaSamples = 1;
             // 0 = dispatch A (always). 1 = dispatch B, the MSAA per-sample
             // edge-shading pass — only when gbufMsaaSamples > 1, AFTER
@@ -389,8 +393,11 @@ namespace threepp::vulkan {
             bool shadowMaps = false;
             // No rect area light and no emissive triangle in the frame: the
             // shade's kSceneBare permutation (constant_id 10), on a headless
-            // canvas (see shadePipeline).
+            // canvas (see shadeKey).
             bool sceneBare = false;
+            // The pixel classes the scene's materials give beside the sky and the
+            // plain ones (1u << kShadeClassWater, 1u << kShadeClassSpecial).
+            uint32_t classes = 0u;
             // The kRayBudget* features whose knobs are on (vulkan_shared.h):
             // the shade's kRayBudget permutation (constant_id 4).
             uint32_t rayBudget = 0;
@@ -577,16 +584,46 @@ namespace threepp::vulkan {
         VkDescriptorSetLayout dsLayout_     = VK_NULL_HANDLE;
         VkPipelineLayout      pipeLayout_   = VK_NULL_HANDLE;
         // The shade is a set of specialization permutations, built on first use
-        // (see shadePipeline). The mask always holds the MSAA sample-count bits,
+        // (see shadeKey). The mask always holds the MSAA sample-count bits,
         // so the default path has one pipeline per sample count in use; the
         // THREEPP_VK_SHADE_* knobs read at construction add diagnostics to it.
         uint32_t              specMask_     = 0;    // kShadeSpecMsaa | THREEPP_VK_SHADE_SPEC_MASK
         bool                  specProbe_    = false;// THREEPP_VK_SHADE_SPEC_PROBE
-        VkShaderModule        shadeMod_     = VK_NULL_HANDLE;// kept for the lazy creates
+        // Kept for the lazy creates: one a pixel class (kShadeClass*), the first for
+        // any pixel, and the plain pixels' bounce ray (kShadeKernelTrace). Only the
+        // first without ray query.
+        std::array<VkShaderModule, kShadeKernelCount> shadeMods_{};
+        // The key bits each module has a use for (see classKey).
+        std::array<uint64_t, kShadeKernelCount> shadeKeyBits_{};
+        [[nodiscard]] VkShaderModule shadeModule(uint64_t key) const;
         std::vector<std::pair<uint64_t, VkPipeline>> shadePerms_;// key -> permutation
-        VkPipeline shadePipeline(uint32_t flags, bool probeGi, bool shadowMaps, uint32_t rayBudget, bool rayRecon,
-                                 bool oceanChop, bool oceanCrestFoam, bool oceanWaveReflect, uint32_t oceanClimate,
-                                 bool sceneBare, bool giHalf);
+        // The frame's key, as the kernel that shades any pixel has it.
+        [[nodiscard]] uint64_t shadeKey(uint32_t flags, const DispatchParams& p) const;
+        // The key of class `cls`'s kernel for a frame of `key`: without the switches
+        // its module has no use for, so one of them builds only what has it.
+        [[nodiscard]] uint64_t classKey(uint64_t key, uint32_t cls) const;
+
+        // THE SHADE BY PIXEL CLASS (kShadeClass*, vulkan_shared.h): shade_sort.comp puts
+        // every tile of pixels of one class on that class's list, and every other pixel
+        // on its own class's, 64 together, and a kernel for the class draws the list.
+        // Not at more than one sample a pixel, nor without ray query: there one kernel
+        // shades them all.
+        [[nodiscard]] bool sortsPixels(const DispatchParams& p) const;
+        void recordSorted(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p, ShadePush push);
+        // The kernels a frame of `key` with these classes is drawn by, a bit each:
+        // theirs, and under Ray Reconstruction the plain pixels' bounce ray.
+        [[nodiscard]] static uint32_t kernelsFor(uint64_t key, uint32_t classes);
+        // What to draw each of those with now. Those that must be compiled for that
+        // are, side by side.
+        std::array<VkPipeline, kShadeKernelCount> classPipelines(uint64_t key, uint32_t classes);
+        // On a canvas that shows its frames: a class the scene has not got yet is
+        // built behind them, so that the first glass or water stops nothing. One that
+        // comes before its kernel is ready waits for the rest of the compile.
+        void buildAhead(uint64_t key, uint32_t classes);
+        VkPipeline sortPipe_  = VK_NULL_HANDLE;// shade_sort.comp
+        Buffer     sort_{};                    // its lists (shade_class.glsl's ShadeSortBuf)
+        RetireBufferFn retire_;
+
         VkPipeline createShadePipeline(uint64_t key);
         // The create itself. It reads only the module, the layout, the masks
         // and the context's pipeline caches (internally synchronised), so
@@ -599,21 +636,35 @@ namespace threepp::vulkan {
         // A create's bookkeeping, on the calling thread: the history line, the
         // timing line and the pipeline statistics.
         void noteShadePipeline(uint64_t key, VkPipeline perm, double ms, bool background = false);
-        // A variant first needed mid-run (see shadePipeline): the pipeline to
-        // draw `want` with now, the ones built, being built or failed.
+        // Builds `keys` on up to `threads` threads and adds them. `saveEach`: the
+        // cache goes to disk after every one but the last.
+        void buildShadePipelines(const std::vector<uint64_t>& keys, unsigned threads, bool saveEach);
+        // The kernel that shades any pixel, for a frame of `want`.
         VkPipeline resolveShadePipeline(uint64_t want);
+        // The pipeline to draw class `cls` of a frame of `key` with now: its own, or
+        // while a worker compiles that the closest one. None: it must be compiled here.
+        VkPipeline readyShadePipeline(uint64_t key, uint32_t cls);
+        // Whether something built draws class `cls` of a frame of `key`; if not, a
+        // worker is on it (see switchReady).
+        bool kernelReady(uint64_t key, uint32_t cls);
         [[nodiscard]] VkPipeline findShadePipeline(uint64_t key) const;
-        // The built kernel closest to `want` that draws a frame of it.
-        [[nodiscard]] VkPipeline standInShadePipeline(uint64_t want) const;
+        // The built kernel closest to it that draws class `cls` of a frame of `key`.
+        [[nodiscard]] VkPipeline standInShadePipeline(uint64_t key, uint32_t cls) const;
         bool compileInBackground(uint64_t key, const char* meanwhile);
+        // The memory `key`'s compile may take, in MB.
+        [[nodiscard]] uint32_t compileMB(uint64_t key) const;
+        // The free memory has room for that beside what the worker compiles. With
+        // nothing under way what a frame asks for always starts; `ahead`: none does yet.
+        [[nodiscard]] bool roomToCompile(uint64_t key, bool ahead) const;
         void takeFinished();// the worker's, into shadePerms_
         void addShadePipeline(uint64_t key, VkPipeline perm);
         void reportFailed(uint64_t key, const std::exception_ptr& error);
         [[nodiscard]] bool hasFailed(uint64_t key) const;
-        // shadeMod_, giGatherMod_, pipeLayout_ and dsLayout_, which a background
+        // shadeMods_, giGatherMod_, pipeLayout_ and dsLayout_, which a background
         // compile holds too: destroyed with the last holder.
         std::shared_ptr<const void> shadeHandles_;
         std::optional<uint64_t> wantedKey_;// the last frame's
+        uint32_t wantedClasses_ = 0u;      // and the classes it drew, if its pixels can be sorted
         bool water_ = false;// the last frame had an ocean (see standInShadePipeline)
         VkPipeline boundShade_ = VK_NULL_HANDLE;// dispatch A's, which B reuses
         std::vector<uint64_t> pending_;         // keys this instance gave the worker
@@ -634,7 +685,7 @@ namespace threepp::vulkan {
             uint64_t key   = 0;
             bool operator==(const ShadeHistoryEntry&) const = default;
         };
-        bool shadeModuleRt_      = false;// shadeMod_ is the ray-query module
+        bool shadeModuleRt_      = false;// shadeMods_ are the ray-query modules
         bool shadeHistoryLoaded_ = false;
         std::vector<ShadeHistoryEntry> shadeHistory_;
         void loadShadeHistory();

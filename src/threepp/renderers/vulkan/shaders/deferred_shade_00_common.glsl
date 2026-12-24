@@ -23,6 +23,10 @@ const float TWO_PI     = 6.28318530717959;
 // flickers under the directional light in large outdoor scenes. The per-pixel
 // rescale floors at 1e-3, so geometry within ~100 units of origin is unchanged.
 float SHADOW_EPS = 1e-3;
+// ...for the surface at P, `eyeDist` from the eye (what each term is for: deferred_shade_06_prologue_surface.glsl).
+float surfaceEps(vec3 P, float eyeDist) {
+    return max(1e-3, max(max(max(abs(P.x), abs(P.y)), abs(P.z)), eyeDist) * 1e-5);
+}
 
 // Foliage translucency (MaterialWithTranslucency) tuning. The direct term is a
 // wrapped back-light plus a view-dependent forward-scatter lobe; the ambient
@@ -61,6 +65,11 @@ float gNearPointY = 0.0;
 // own; threading it down would grow four signatures to hand one value to one
 // hash. Set beside gPrimaryOrigin, so every reader below sees this pixel's.
 ivec2 gPixelCoord = ivec2(0);
+// The place in the thread grid that the stages below seed and look up by. A kernel whose threads take their pixels from a
+// list (deferred_shade.comp) names its pixel instead, the same number over the whole view.
+#ifndef SHADE_THREAD
+#define SHADE_THREAD gl_GlobalInvocationID.xy
+#endif
 // The ParticleField dust transmittance of the LAST leg applyParticleFog
 // marched (1 = no dust on it). The lit path reads it straight after its
 // camera-leg call and stores 1 - T in demodColorImage.a (the cloud layer's,
@@ -435,6 +444,15 @@ layout(constant_id = 10) const uint kSceneBare = 0u;
 // (giHalfGather) and gathers nothing itself, so the gather is not compiled in.
 layout(constant_id = 13) const uint kGiHalf = 0u;
 const bool kSM = kShadowMaps != 0u;
+// The pixel class this module is for (kShadeClass*, vulkan_shared.h), a define of its build (src/CMakeLists.txt): 0, the
+// default, shades any pixel. What the class has no use for is gone before the driver sees the module.
+#ifndef SHADE_CLASS
+#define SHADE_CLASS kShadeClassAll
+#endif
+const uint kShadeClass = SHADE_CLASS;
+const bool kShadesSky   = kShadeClass == kShadeClassAll || kShadeClass == kShadeClassSky;
+const bool kShadesWater = kShadeClass == kShadeClassAll || kShadeClass == kShadeClassWater;
+const bool kShadesPlain = kShadeClass == kShadeClassMatte || kShadeClass == kShadeClassGlossy;// opaque, no special material
 bool probesEnabled() { return kProbeGi == 0u ? probeGrid.enabled > 0.5 : kProbeGi == 2u; }
 // probe_common.glsl's own gate, made the same test here (its default is the UBO).
 #define PROBE_GRID_OFF (!probesEnabled())
@@ -563,6 +581,16 @@ layout(push_constant) uniform Pc { ShadePush pc; };
 // Every pc.flags read in the shade goes through these (see kSpecMask above).
 uint effFlags() { return (pc.flags & ~kSpecMask) | (kSpecFlags & kSpecMask); }
 bool flagOn(uint bits) { return (effFlags() & bits) != 0u; }
+// Dispatch B (shadeMode == 1): never in a class's kernel, whose pixels have one sample.
+bool edgePass() { return kShadeClass == kShadeClassAll && pc.shadeMode == 1u; }
+// pc.lodTolPx, in world units at a surface `eyeDist` from the eye.
+float lodTolWorld(float eyeDist) {
+    return pc.lodTolPx * ((cam.camAux.x > 0.5 ? 1.0 : eyeDist) * 2.0 * cam.projInverse[1][1] / max(float(pc.height), 1.0));
+}
+// What the pixel's own ray against the traced surfaces (cluster_snap.glsl) can have met besides one of the pixel's own, at its
+// distance: none, and one the pixel draws instead of its own, whose triangle takes the ray to know.
+const float kShadeMetNone  = -1.0;
+const float kShadeMetOther = 0.0;
 // The share of the ambient lights that reaches a point the probes light. All of
 // it with RT AO off, as main() then gives the surfaces seen directly.
 float ambientShare(float open) { return flagOn(2u) ? open : 1.0; }

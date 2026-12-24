@@ -5029,6 +5029,7 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
                 const uint32_t matIdx = matTableSlot(matKey, memoIt->second, *m);
                 setGeomMatIdx(geomDescs[i], matIdx);
                 matTableRef(matIdx);// geomDescs becomes geomDescsCached_ below
+                noteShadeClass(geomDescs[i], matTable_[matIdx]);
                 const MaterialDesc& md = matTable_[matIdx];
                 // Visibility group, and what the entry's fade makes of it.
                 if (!instances.empty()) {
@@ -6047,6 +6048,7 @@ void VulkanRenderer::Impl::setGeomInstanceColor(GeometryDesc& gd, const MeshEntr
 
 void VulkanRenderer::Impl::matTableReset() {
             matTable_.assign(1, MaterialDesc{});
+            shadeClasses_ = 0u;
             matTableKeys_.assign(1, MatTableKey{});
             matTableRefs_.assign(1, 0u);
             matTableMats_.assign(1, {});

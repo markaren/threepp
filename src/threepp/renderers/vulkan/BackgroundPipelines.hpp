@@ -1,8 +1,8 @@
 // BackgroundPipelines — compute pipelines compiled while frames keep drawing.
 //
 // A driver compiles a pipeline on the thread that asks for it, and the deferred
-// shade takes about a minute: a variant first needed mid-run (a rect light, an
-// ocean feature, MSAA) froze the app for that long. start() asks on a thread of
+// shade's longest kernels take a minute and more: a variant first needed mid-run
+// (a rect light, an ocean feature, MSAA) froze the app for that long. start() asks on a thread of
 // its own, with a pipeline cache of its own: a copy of the run's compiles, which
 // the render thread merges into and so a worker may not read. take() hands the
 // finished pipeline to the render thread and merges that cache back, from which
@@ -65,13 +65,14 @@ namespace threepp::vulkan {
         }
 
         // Runs `build` for `key` on a thread of its own, with a cache that starts
-        // as a copy of `seed`. False when there is a job for the key already, or
-        // no thread or cache could be made.
-        bool start(VkDevice device, uint64_t key, std::shared_ptr<const void> keepAlive, VkPipelineCache seed,
-                   Build build) {
+        // as a copy of `seed`. `mb`: the memory it may take (busyMB). False when
+        // there is a job for the key already, or no thread or cache could be made.
+        bool start(VkDevice device, uint64_t key, uint32_t mb, std::shared_ptr<const void> keepAlive,
+                   VkPipelineCache seed, Build build) {
             if (find(key) != jobs_.end()) return false;
             auto job       = std::make_shared<Job>();
             job->key       = key;
+            job->mb        = mb;
             job->keepAlive = std::move(keepAlive);
             job->build     = std::move(build);
             std::vector<char> data;
@@ -123,6 +124,13 @@ namespace threepp::vulkan {
             return std::any_of(jobs_.begin(), jobs_.end(), [](const auto& job) { return !job->finished(); });
         }
 
+        // The memory the jobs still compiling may take, in MB. 0: there are none.
+        [[nodiscard]] uint64_t busyMB() const {
+            uint64_t mb = 0;
+            for (const auto& job : jobs_) mb += job->finished() ? 0u : job->mb;
+            return mb;
+        }
+
         // The job for `key`. While it compiles nothing changes; a finished one
         // leaves the list, its cache merged into `mergeInto`.
         Result take(VkDevice device, VkPipelineCache mergeInto, uint64_t key) {
@@ -165,6 +173,7 @@ namespace threepp::vulkan {
     private:
         struct Job {
             uint64_t key = 0;
+            uint32_t mb = 0;
             VkPipelineCache cache = VK_NULL_HANDLE;
             std::shared_ptr<const void> keepAlive;
             Build build;

@@ -33,7 +33,7 @@
     // minority, a documented approximation.
     const uint idsW0 = texelFetch(gbufIdsTex, px, 0).w;
     const bool isComplex = (idsW0 & 0x8000u) != 0u;
-    if (pc.shadeMode == 1u && !isComplex) return;
+    if (edgePass() && !isComplex) return;
 
     // Coverage accounting at complex pixels — the three weights sum to
     // exactly 1.0: dispatch A stores domWeight·lit PLUS skyEdgeW·sky (the
@@ -47,7 +47,7 @@
     const uint domMask0 = idsW0 & 0xFu;
     float domWeight = 1.0;
     float skyEdgeW  = 0.0;
-    if (pc.shadeMode == 0u && isComplex && K > 1) {
+    if (!edgePass() && isComplex && K > 1) {
         const uint domIdx0 = (idsW0 >> 4u) & 0x3u;
         int skyCount = 0, geoMinCount = 0;
         int repIdx = -1, repCount = 0;// dispatch B's minority representative (mirror its selection exactly)
@@ -85,7 +85,7 @@
 
     int msSampleIdx = -1;// >=0 selects the MS per-sample taps below
     float msWeight = 1.0;// dispatch-B contribution weight (geo-minority population / K)
-    if (pc.shadeMode == 1u) {
+    if (edgePass()) {
         const uint domMask = idsW0 & 0xFu;
         const uint domIdx  = (idsW0 >> 4u) & 0x3u;
         int bestCluster = -1, bestCount = 0, geoMinCount = 0;
