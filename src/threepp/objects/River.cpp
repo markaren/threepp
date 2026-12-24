@@ -250,7 +250,9 @@ void River::Impl::build(const River::Site& site) {
         float level;
         int   cell;
     };
-    const auto inside = [&](int c) { return c % nx > 1 && c % nx < nx - 2 && c / nx > 1 && c / nx < nz - 2; };
+    // Two rows of cells round it stay dry, three where z is highest: the surface reaches a cell further than the water, looks
+    // at the cells beside that, and at the velocity through their far sides.
+    const auto inside = [&](int c) { return c % nx > 1 && c % nx < nx - 2 && c / nx > 1 && c / nx < nz - 3; };
     std::vector<float> spill(cells, 1e9f), reached(cells, -1e9f);
     {
         const auto                                                       higher = [](const Node& a, const Node& b) { return a.level > b.level; };

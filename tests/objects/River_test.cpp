@@ -241,6 +241,19 @@ TEST_CASE("River: it goes round what stands in it, and nowhere it cannot get to"
     CHECK(r->cellCount() > 25u * 90u);
 }
 
+TEST_CASE("River: water all over its site stops where the surface can still look at the cells beside it") {
+    River::Site s;
+    s.width = s.length = 3.2f;
+    s.cellSize = 0.1f;
+    s.bed      = [](float, float) { return 0.f; };
+    s.level    = [](float, float) { return 0.5f; };
+    const auto r = River::create(s);
+    CHECK(r->cellCount() == 28u * 27u);
+    CHECK(r->at(1.65f, 2.85f).depth == Approx(0.5f));
+    CHECK(r->at(1.65f, 2.95f).depth == 0.f);// the next row's velocities are the last there are
+    run(*r, 0.5f);
+}
+
 TEST_CASE("River: reset, and sites that are none") {
     auto s    = channel(1.f, 4.f, 0.1f, [](float) { return 0.f; });
     s.level   = [](float, float) { return 0.2f; };
