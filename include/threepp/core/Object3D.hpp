@@ -438,6 +438,13 @@ namespace threepp {
         }
 
     private:
+        // What updateMatrix() and updateMatrixWorld() do at this one object
+        // (core/MatrixWorldWalk.hpp). The second says whether matrixWorld was
+        // written: the children's follow.
+        void composeOwnMatrix();
+        bool updateOwnMatrixWorld(bool force);
+        friend class MatrixWorldWalk;
+
         // Warns when createDefault built another type than the source's.
         static void checkCloneType(const Object3D& source, const Object3D& clone);
 

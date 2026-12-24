@@ -18,9 +18,16 @@
 #define THREEPP_VULKAN_WATER_OCEANLOD_HPP
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <vector>
+
+#if !defined(THREEPP_NO_SIMD) && (defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+#define THREEPP_OCEANLOD_SSE2
+#include <emmintrin.h>
+#endif
 
 namespace threepp::water::lod {
 
@@ -109,12 +116,19 @@ namespace threepp::water::lod {
     struct Patch {
         float x = 0.f, z = 0.f;// the patch's corner (least x, least z)
         float spacing = 0.f;
+        uint64_t at = 0;// its place in the tree: the children taken from the root down, two bits each from the top
+    };
+
+    struct Root {
+        float x = 0.f, z = 0.f, spacing = 0.f;
+        bool operator==(const Root&) const = default;
     };
 
     // The root: its corner and cell spacing. A bounded water's root is the
     // least that holds it with its corner on its own lattice (the lattice
     // stays fixed while the water's centre does).
-    inline void root(const View& v, float& x0, float& z0, float& spacing) {
+    inline Root root(const View& v) {
+        float x0, z0, spacing;
         if (v.halfX > 0.f && v.halfZ > 0.f) {
             const float half = std::max(v.halfX, v.halfZ);
             spacing = std::max(v.finest, std::exp2(std::ceil(std::log2(2.f * half / float(kCells)))));
@@ -132,55 +146,143 @@ namespace threepp::water::lod {
             x0 = std::floor(v.eyeX / kHorizonSpacing) * kHorizonSpacing - 0.5f * width;
             z0 = std::floor(v.eyeZ / kHorizonSpacing) * kHorizonSpacing - 0.5f * width;
         }
+        return {x0, z0, spacing};
     }
 
-    // The normalised distance of the box [x, x + w] x [z, z + w] at a level of
-    // spacing s (w = 0: a point).
-    inline float norm(const View& v, float x, float z, float w, float s) {
-        const float cx = std::clamp(v.eyeX, x, x + w) - v.eyeX;
-        const float cz = std::clamp(v.eyeZ, z, z + w) - v.eyeZ;
-        float n = std::sqrt(cx * cx + cz * cz + v.height * v.height) / (kCameraK * s);
-        for (uint32_t f = 0; f < v.focusCount; ++f) {
-            const Focus& fo = v.foci[f];
+    // Which of `foci` (a bit each; the eye's is 1 << kMaxFoci) reach the box
+    // [x, x + w] x [z, z + w] at a level of spacing s: those less than one reach
+    // from it, kCameraK s for the eye and kFocusK s past its radius for a focus.
+    inline uint32_t reaching(const View& v, uint32_t foci, float x, float z, float w, float s) {
+        constexpr uint32_t kEye = 1u << kMaxFoci;
+        uint32_t out = 0u;
+        if (foci & kEye) {
+            const float cx = std::clamp(v.eyeX, x, x + w) - v.eyeX;
+            const float cz = std::clamp(v.eyeZ, z, z + w) - v.eyeZ;
+            if (std::sqrt(cx * cx + cz * cz + v.height * v.height) / (kCameraK * s) < 1.f) out = kEye;
+        }
+        for (uint32_t bits = foci & (kEye - 1u); bits != 0u; bits &= bits - 1u) {
+            const Focus& fo = v.foci[std::countr_zero(bits)];
             if (s < fo.minSpacing * 0.999f) continue;
             const float fx = std::clamp(fo.x, x, x + w) - fo.x;
             const float fz = std::clamp(fo.z, z, z + w) - fo.z;
-            n = std::min(n, std::max(std::sqrt(fx * fx + fz * fz) - fo.radius, 0.f) / (kFocusK * s));
+            if (std::max(std::sqrt(fx * fx + fz * fz) - fo.radius, 0.f) / (kFocusK * s) < 1.f) out |= bits & (0u - bits);
         }
-        return n;
+        return out;
     }
 
-    // The patches to lay: the leaves of the quadtree within the water. When
-    // they outnumber `slots`, the finest level goes until they fit.
-    inline std::vector<Patch> select(View v, uint32_t slots) {
-        std::vector<Patch> out;
-        float x0, z0, s0;
-        root(v, x0, z0, s0);
+    // The selection without its finest level: the patches of it give way to
+    // their parents, four (or fewer, at the water's edge) to one. What the
+    // tree would be if it had stopped a level sooner, since a node's own split
+    // depends on nothing below it. False: the root is all there is.
+    inline bool dropFinest(const Root& top, std::vector<Patch>& out) {
+        float finest = top.spacing;
+        for (const Patch& p : out) finest = std::min(finest, p.spacing);
+        if (!(finest < top.spacing)) return false;
+        uint32_t shift = 64u;
+        for (float s = top.spacing; s > finest; s *= 0.5f) shift -= 2u;
+        const float w = float(kCells) * finest;
+        size_t n = 0;
+        for (Patch p : out) {
+            if (p.spacing == finest) {
+                const uint64_t child = (p.at >> shift) & 3u;
+                p = {(child & 1u) ? p.x - w : p.x, (child & 2u) ? p.z - w : p.z, 2.f * finest, p.at & ~(uint64_t(3) << shift)};
+                if (n > 0u && out[n - 1u].at == p.at && out[n - 1u].spacing == p.spacing) continue;
+            }
+            out[n++] = p;
+        }
+        out.resize(n);
+        return true;
+    }
+
+    // The patches to lay, into `out`: the leaves of the quadtree within the
+    // water, in rising order of Patch::at. When they outnumber `slots`, the
+    // finest level goes until they fit. A focus that does not reach a node's
+    // children reaches nothing below them (they are no nearer, and each level
+    // reaches half as far), so it is asked about no more there: of a sea's
+    // several hulls, a node far down answers to one or two.
+    inline Root select(View v, uint32_t slots, std::vector<Patch>& out) {
+        const Root top = root(v);
         const bool bounded = v.halfX > 0.f && v.halfZ > 0.f;
-        auto visit = [&](auto&& self, float x, float z, float s) -> void {
+        auto visit = [&](auto&& self, float x, float z, float s, uint32_t foci, uint64_t at, uint32_t shift) -> void {
             const float w = float(kCells) * s;
             if (bounded && (x > v.centerX + v.halfX || x + w < v.centerX - v.halfX ||
                             z > v.centerZ + v.halfZ || z + w < v.centerZ - v.halfZ)) return;
             const float c = 0.5f * s;
-            if (c >= v.finest * 0.999f && norm(v, x, z, w, c) < 1.f) {
+            foci = c >= v.finest * 0.999f ? reaching(v, foci, x, z, w, c) : 0u;
+            if (foci != 0u) {
                 const float h = 0.5f * w;
-                self(self, x, z, c);
-                self(self, x + h, z, c);
-                self(self, x, z + h, c);
-                self(self, x + h, z + h, c);
+                self(self, x, z, c, foci, at, shift - 2u);
+                self(self, x + h, z, c, foci, at | (uint64_t(1) << shift), shift - 2u);
+                self(self, x, z + h, c, foci, at | (uint64_t(2) << shift), shift - 2u);
+                self(self, x + h, z + h, c, foci, at | (uint64_t(3) << shift), shift - 2u);
             } else {
-                out.push_back({x, z, s});
+                out.push_back({x, z, s, at});
             }
         };
-        for (int tries = 0; tries < 12; ++tries) {
-            out.clear();
-            visit(visit, x0, z0, s0);
-            if (out.size() <= slots) break;
-            v.finest *= 2.f;
-        }
-        if (out.size() > slots) out.resize(slots);// (never with the slot counts Ocean::create makes)
-        return out;
+        out.clear();
+        visit(visit, top.x, top.z, top.spacing, (1u << kMaxFoci) | ((1u << v.focusCount) - 1u), 0u, 62u);
+        while (out.size() > slots && dropFinest(top, out)) {}
+        return top;
     }
+
+    // Patch::at of `p` under another root (the open sea's moves with the eye,
+    // 16 km at a time). False: p is no node of that tree.
+    inline bool placeUnder(const Root& top, Patch& p) {
+        float x = top.x, z = top.z, s = top.spacing;
+        const float w0 = float(kCells) * s;
+        if (!(p.x >= x && p.x < x + w0 && p.z >= z && p.z < z + w0)) return false;
+        uint64_t at = 0u;
+        for (uint32_t shift = 62u; s > p.spacing && shift < 64u; shift -= 2u) {
+            const float h = 0.5f * float(kCells) * s;
+            uint64_t child = 0u;
+            if (p.x >= x + h) child |= 1u, x += h;
+            if (p.z >= z + h) child |= 2u, z += h;
+            at |= child << shift;
+            s *= 0.5f;
+        }
+        p.at = at;
+        return s == p.spacing && x == p.x && z == p.z;
+    }
+
+    // Points in the plane and the nearest of them to another: the first of
+    // several as near.
+    struct PlanePoints {
+        std::vector<float> x, z;
+        void clear() { x.clear(), z.clear(); }
+        void add(float px, float pz) { x.push_back(px), z.push_back(pz); }
+        // The last one takes i's place.
+        void remove(size_t i) {
+            x[i] = x.back(), z[i] = z.back();
+            x.pop_back(), z.pop_back();
+        }
+        [[nodiscard]] size_t size() const { return x.size(); }
+        [[nodiscard]] size_t nearest(float cx, float cz) const {
+            const size_t n = x.size();
+            size_t best = 0, q = 0;
+            float bestD = std::numeric_limits<float>::infinity();
+#ifdef THREEPP_OCEANLOD_SSE2
+            const __m128 px = _mm_set1_ps(cx), pz = _mm_set1_ps(cz);
+            __m128 least = _mm_set1_ps(bestD);
+            for (; q + 4u <= n; q += 4u) {
+                const __m128 dx = _mm_sub_ps(_mm_loadu_ps(x.data() + q), px);
+                const __m128 dz = _mm_sub_ps(_mm_loadu_ps(z.data() + q), pz);
+                const __m128 d = _mm_add_ps(_mm_mul_ps(dx, dx), _mm_mul_ps(dz, dz));
+                if (_mm_movemask_ps(_mm_cmplt_ps(d, least)) == 0) continue;
+                alignas(16) float four[4];
+                _mm_store_ps(four, d);
+                for (size_t k = 0; k < 4u; ++k)
+                    if (four[k] < bestD) bestD = four[k], best = q + k;
+                least = _mm_set1_ps(bestD);
+            }
+#endif
+            for (; q < n; ++q) {
+                const float dx = x[q] - cx, dz = z[q] - cz;
+                const float d = dx * dx + dz * dz;
+                if (d < bestD) bestD = d, best = q;
+            }
+            return best;
+        }
+    };
 
 }// namespace threepp::water::lod
 

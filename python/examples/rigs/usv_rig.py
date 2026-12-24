@@ -1554,11 +1554,11 @@ class Wash:
         if math.hypot(p[0] - x0, p[1] - z0) > 0.5 * self.size:
             x0, z0 = p[0], p[1]                # she was moved, not sailed
         if (push or flux) and self.ripples:
+            # by position: arguments by name made this call five times as dear, and the boats put a hundred of them a frame
             self.ocean.add_wake_source(float(p[0]), float(p[1]), float(vel[0]), float(vel[1]), float(radius),
                                        float(foam), float(aeration), float(turbulence), float(lane), float(x0), float(z0),
-                                       push=float(push), ax=float(axis[0]), az=float(axis[1]), patch=self.index,
-                                       **({"draft": float(draft)} if draft > 0.0 else {}),
-                                       **({"flux": float(flux)} if flux else {}))
+                                       float(push), float(axis[0]), float(axis[1]), self.index, 0.0, max(float(draft), 0.0),
+                                       float(flux))
         else:
             self.ocean.add_wake_source(float(p[0]), float(p[1]), float(vel[0]), float(vel[1]), float(radius),
                                        float(foam), float(aeration), float(turbulence), float(lane), float(x0), float(z0))

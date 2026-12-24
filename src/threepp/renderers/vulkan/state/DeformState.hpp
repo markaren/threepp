@@ -50,6 +50,15 @@ namespace threepp::vulkan::impl {
         // motion vectors collapse back to zero (frame-cb twin of the
         // prevVertexResyncPending pass).
         std::vector<vulkan::impl::BlasRecord*> pendingDynamicPrevResyncs_;
+        // The geometries whose blasCache record has a resync pending, of either
+        // kind (noteResync): resyncPrevVertices goes over these and not every
+        // record. By key, since a record can go while it waits.
+        std::vector<const BufferGeometry*> resyncGeoms_;
+
+        // enqueueVertexInterop has something to find: a record was made, armed
+        // or disarmed, or a draw range moved, since it last looked, or a record
+        // is armed (those are queued every frame).
+        bool interopScanDue_ = true;
 
         // DisplacedMesh (FFT water) deforms queued in ensureSceneBuilt and
         // recorded into the frame command buffer by the "deform.water" pass — the

@@ -8,6 +8,7 @@
 #include "threepp/math/MathUtils.hpp"
 
 #include "threepp/core/BufferGeometry.hpp"
+#include "threepp/core/MatrixWorldWalk.hpp"
 #include "threepp/core/Raycaster.hpp"
 
 #include "threepp/lights/Light.hpp"
@@ -514,76 +515,12 @@ void Object3D::traverseAncestors(const std::function<void(Object3D&)>& callback)
 
 void Object3D::updateMatrix() {
 
-    // Early-out when nothing moved since the last compose. matrixAutoUpdate
-    // recomposes EVERY object EVERY frame, so a large static scene paid
-    // thousands of composes plus the cascading world multiplies (the compose
-    // unconditionally raised matrixWorldNeedsUpdate) — several ms/frame of
-    // pure CPU on scenes like Bistro. Comparing the source values keeps the
-    // three.js polling contract bit-identical: mutations to position/
-    // rotation/quaternion/scale are picked up on the very next frame with no
-    // user-side notification; comparing the composed matrix bytes too means a
-    // direct user write to `matrix` while matrixAutoUpdate is on still gets
-    // clobbered by the recompose, exactly as before. (NaN compares unequal,
-    // so degenerate values safely fall through to the recompose.)
-    const std::array<float, 10> pqs{position.x, position.y, position.z,
-                                    quaternion.x, quaternion.y, quaternion.z, quaternion.w,
-                                    scale.x, scale.y, scale.z};
-    if (composedValid_ && pqs == composedPqs_ &&
-        std::memcmp(matrix->elements.data(), composedMatrix_.data(), sizeof(composedMatrix_)) == 0) {
-        return;// unchanged — matrixWorldNeedsUpdate stays as-is, subtree multiply skipped
-    }
-
-    this->matrix->compose(this->position, this->quaternion, this->scale);
-
-    composedPqs_ = pqs;
-    std::memcpy(composedMatrix_.data(), matrix->elements.data(), sizeof(composedMatrix_));
-    composedValid_ = true;
-
-    this->matrixWorldNeedsUpdate = true;
+    composeOwnMatrix();
 }
 
 void Object3D::updateMatrixWorld(bool force) {
 
-    if (this->matrixAutoUpdate) {
-
-        this->updateMatrix();
-
-    } else if (!composedValid_ ||
-               std::memcmp(matrix->elements.data(), composedMatrix_.data(), sizeof(composedMatrix_)) != 0) {
-
-        // matrixAutoUpdate == false means `matrix` is driven externally:
-        // it may alias another object's matrixWorld, loaders bake static transforms, users write it directly.
-        // These writes used to propagate only because the unconditional
-        // every-frame compose at the scene root force-cascaded the world
-        // multiply to every descendant; with updateMatrix()'s early-out that
-        // cascade is gone, so poll the matrix bytes here instead. Mutations
-        // still show up on the very next frame, unchanged matrices still skip
-        // the multiply.
-        std::memcpy(composedMatrix_.data(), matrix->elements.data(), sizeof(composedMatrix_));
-        // Poison the PQS snapshot: if matrixAutoUpdate is re-enabled, the
-        // external matrix must be clobbered by a recompose (NaN never
-        // compares equal, so updateMatrix() cannot early-out on it).
-        composedPqs_.fill(std::numeric_limits<float>::quiet_NaN());
-        composedValid_ = true;
-
-        this->matrixWorldNeedsUpdate = true;
-    }
-
-    if (this->matrixWorldNeedsUpdate || force) {
-
-        if (!this->parent) {
-
-            this->matrixWorld->copy(*this->matrix);
-
-        } else {
-
-            this->matrixWorld->multiplyMatrices(*this->parent->matrixWorld, *this->matrix);
-        }
-
-        this->matrixWorldNeedsUpdate = false;
-
-        force = true;
-    }
+    force = updateOwnMatrixWorld(force);
 
     // update children
 
@@ -707,7 +644,8 @@ Object3D::Object3D(Object3D&& source) noexcept: Object3D() {
             // The parent owns the source's storage through a shared_ptr, which
             // cannot follow a move to a new address. Leave the hollowed-out
             // source attached where its owner expects it; this object starts
-            // detached.
+            // detached. Its children leave the tree with it, below.
+            source.structureChanged();
         } else {
             this->parent = p;
             source.parent = nullptr;

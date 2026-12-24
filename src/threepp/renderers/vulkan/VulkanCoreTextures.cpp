@@ -218,12 +218,17 @@ int32_t VulkanRenderer::Impl::ensureMaterialTexture(const std::shared_ptr<Textur
 
 void VulkanRenderer::Impl::refreshDirtyMaterialTextures() {
             repaintedMaps_.clear();
+            const uint64_t edits = Texture::edits();
+            if (edits == textureEditsSeen_) return;// each was cached at the version it had
             bool any = false;
             for (auto& kv : textureCache) {
                 const auto sp = kv.second.ref.lock();
                 if (sp && sp->version() != kv.second.version) { any = true; break; }
             }
-            if (!any) return;
+            if (!any) {
+                textureEditsSeen_ = edits;
+                return;
+            }
             // No device drain: prior in-flight frames may still sample the OLD
             // images, so we RETIRE them (they stay alive until their referencing
             // frames provably complete — VulkanRetireQueue.hpp) and swap the

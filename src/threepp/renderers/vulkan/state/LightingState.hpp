@@ -137,6 +137,9 @@ namespace threepp::vulkan::impl {
         // Entries the last walk found emissive, as meshMovedBits_ words: only a
         // moved emitter invalidates the cache (buildAndUploadEmissiveTris).
         std::vector<uint32_t> cachedEmissiveEntryBits_;
+        // The spans that walk met as emitters, ascending: while only places
+        // have changed since, the next walk goes over these alone.
+        std::vector<uint32_t> cachedEmissiveSpans_;
         uint32_t cachedEmissiveVersion_ = 0;
         // What each emissive map leaves of its meshes (the walk's pieces). A map
         // edited since the walk invalidates the cache.

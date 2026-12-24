@@ -541,8 +541,9 @@ namespace threepp {
                 emitterMoved = (meshMovedBits_[w] & cachedEmissiveEntryBits_[w]) != 0u;
         }
         const bool entriesUnchanged = (cachedEmissiveEntryCount_ == entries.size());
-        if (!emitterMoved && entriesUnchanged && cachedGlowOnlyVersion_ == glowOnlyVersion_ &&
-            !emitterPieces_.stale()) {
+        // The emitters are the ones the last walk met, wherever they are now.
+        const bool sameEmitters = entriesUnchanged && cachedGlowOnlyVersion_ == glowOnlyVersion_ && !emitterPieces_.stale();
+        if (!emitterMoved && sameEmitters) {
             emissiveTriCountThisFrame_   = cachedEmissiveTriCount_;
             emissiveTotalPowerThisFrame_ = cachedEmissiveTotalPower_;
             if (cachedEmissiveTriCount_ == 0) {
@@ -584,6 +585,7 @@ namespace threepp {
         float lightEntry[8] = {-1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f, -1.f};
         // Which entries this walk read as emitters: the fast path's gate.
         std::vector<uint32_t> emitterBits((entries.size() + 31u) / 32u, 0u);
+        std::vector<uint32_t> emitterSpans;
         // The triangles a map lights: which record each is, its corners' uv and
         // its entry, for the path tracer's emitter NEE.
         std::vector<vulkan::EmitterMappedTri> mapped;
@@ -592,7 +594,7 @@ namespace threepp {
         std::vector<vulkan::EmitterBlock> blocks;
         std::unordered_map<uint32_t, size_t> blockOfEntry;// built when the order moved
 
-        // `reuse` false: every instance anew, for the check below.
+        // `reuse` false: every span asked and every instance anew, for the check below.
         const auto walkEmitters = [&](bool reuse) {
         data.clear();
         data.reserve(std::max<size_t>(64 * 16, cachedEmissiveData_.size()));
@@ -602,6 +604,7 @@ namespace threepp {
         lightCount = 0;
         std::fill(lightEntry, lightEntry + 8, -1.f);
         std::fill(emitterBits.begin(), emitterBits.end(), 0u);
+        emitterSpans.clear();
         mapped.clear();
         blocks.clear();
         blocks.reserve(emitterBlocks_.size());
@@ -612,7 +615,11 @@ namespace threepp {
         // material() shared_ptr + a cross-hierarchy dynamic_cast per INSTANCE
         // whenever anything in the scene moved — ~220 ms/frame on a 100k-
         // instance moving field with zero emissives.
-        for (const auto& sp : entrySpans_) {
+        const bool known = reuse && sameEmitters;
+        const size_t spans = known ? cachedEmissiveSpans_.size() : entrySpans_.size();
+        for (size_t s = 0; s < spans; ++s) {
+            const uint32_t spanIndex = known ? cachedEmissiveSpans_[s] : static_cast<uint32_t>(s);
+            const EntrySpan& sp = entrySpans_[spanIndex];
             const auto& e0 = entries[sp.first];
             if (e0.isOverlay) continue;// raster-overlay only — no emissive contribution to the traced scene
             if (e0.sensorOnly) continue;// sensor target — lights nothing
@@ -626,6 +633,7 @@ namespace threepp {
             const float emB = em->emissive.b * em->emissiveIntensity;
             const float emLum = 0.2126f * emR + 0.7152f * emG + 0.0722f * emB;
             if (emLum < 1e-6f) continue;
+            emitterSpans.push_back(spanIndex);
             // The faces a camera ray finds it from (path_trace.comp's
             // cameraCandidateHits: a transmissive surface from both).
             float emSides = em->side == Side::Front ? 1.f : em->side == Side::Back ? 2.f : 0.f;
@@ -975,6 +983,7 @@ namespace threepp {
         cachedEmissiveTotalPower_     = cumPower;
         cachedEmissiveEntryCount_     = entries.size();
         cachedEmissiveEntryBits_      = std::move(emitterBits);
+        cachedEmissiveSpans_          = std::move(emitterSpans);
         cachedGlowOnlyVersion_        = glowOnlyVersion_;
         cachedEmissiveVersion_++;
         // Force per-frame upload below; mark this slot as up-to-date

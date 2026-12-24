@@ -41,10 +41,11 @@ namespace threepp::vulkan::impl {
         std::vector<VkAccelerationStructureInstanceKHR> pendingTlasInstances_;
         bool pendingTlasRefit_ = false;
         bool pendingTlasFullBuild_ = false;
-        // A structure the TLAS references moved (a record turned dynamic and
-        // took new storage, or was rebuilt for vertex interop): the instances
-        // are refilled and the TLAS fully built, since an update may not
-        // re-reference a BLAS. Reset by ensureSceneBuilt.
+        // A structure the TLAS references moved within this scene build (a
+        // record turned dynamic and took new storage): the instances are
+        // refilled and the TLAS fully built, since an update may not
+        // re-reference a BLAS. ensureSceneBuilt starts by clearing it; what
+        // moves one between two builds sets blasRereferenced_.
         bool blasRefsChanged_ = false;
 
         // How far the rows have strayed from where the last full build found
@@ -84,6 +85,7 @@ namespace threepp::vulkan::impl {
         // so a slot edit keeps the rows ahead of the first span it changed.
         bool     tlasFillValid_        = false;
         size_t   tlasFillEntryCount_   = 0;
+        uint64_t tlasFillSpansVersion_ = ~0ull;// spansVersion_ then: while it stands, a fill can go to the moved spans alone
         bool     tlasFillGenOn_        = false;
         std::array<DescDirtyRanges, kFramesInFlight> tlasInstDirty_{DescDirtyRanges{.maxRanges = 1024},
                                                                     DescDirtyRanges{.maxRanges = 1024}};

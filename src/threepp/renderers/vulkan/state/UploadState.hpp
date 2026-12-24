@@ -44,6 +44,9 @@ namespace threepp::vulkan::impl {
         };
         std::vector<AsyncOneShot> asyncOneShots_;
 
+        // Structures the TLAS references moved between two scene builds (one
+        // compacted, or rebuilt for vertex interop): the next build refills the
+        // instances and builds the TLAS, as blasRefsChanged_ does within one.
         bool blasRereferenced_ = false;
 
         // ── Static BLAS compaction ───────────────────────────────────────────

@@ -299,7 +299,10 @@ namespace threepp::vulkan::impl {
         uint32_t stableId = 0u;
         uint16_t classId = 0u;
         bool vtxColor = false, isDecal = false, boundsValid = false;
+        bool clusterMat = false;// Impl::clusterMaterial of the entries' record
         bool idsKnown = false;// stableId and classId as the primary's build met them
+        bool occlBitKnown = false;
+        uint32_t occlBit = 0u;// a plain mesh's occlCullBitFor
     };
 
     // One contiguous run of entries sharing a single source Mesh: an
@@ -330,6 +333,16 @@ namespace threepp::vulkan::impl {
         // is placed again with today's synchronous admission.
         bool admitPending = false;
         bool prepStarted = false;
+        // The frustum cull reads the members from `mesh` to here of every span
+        // in the scene, every frame: one cache line. localBoundsValid is for
+        // localCenter, localHalf and localRadius below.
+        bool  localBoundsValid = false;
+        // Span-wide world AABB: union of the entries' world bounding spheres,
+        // recomputed whenever the span's matrices are refreshed. Lets the
+        // frustum cull answer fully-inside / fully-outside once per span and
+        // fall back to per-entry sphere tests only on partial intersection.
+        float aabbMin[3]{}, aabbMax[3]{};
+        bool  aabbValid = false;
         // Matrix change detection. A span's entry world matrices are a pure
         // function of (mesh->matrixWorld, instanceMatrix contents); the lean
         // path refreshes them ONLY when one of these moved. instanceMatrix
@@ -346,6 +359,8 @@ namespace threepp::vulkan::impl {
         // diff records it when it patches the descs.
         const FloatBufferAttribute* instColorAttr = nullptr;
         unsigned int instColorVersion = ~0u;
+        // The geometry's drawRange at the last lean diff, which no version covers.
+        DrawRange drawRange{};
         // The LOD fade source last packed into entryLodFade_ for this span
         // (refreshLodFades): InstancedMesh::instanceFade() pointer + version,
         // and the mesh-wide Mesh::fade / fadeComplement. fadeAny: some entry
@@ -405,12 +420,6 @@ namespace threepp::vulkan::impl {
         // span (set when a moved span writes real deltas; the next static
         // frame resets its blocks to identity once and clears this).
         bool motionNonIdentity = false;
-        // Span-wide world AABB: union of the entries' world bounding spheres,
-        // recomputed whenever the span's matrices are refreshed. Lets the
-        // frustum cull answer fully-inside / fully-outside once per span and
-        // fall back to per-entry sphere tests only on partial intersection.
-        float aabbMin[3]{}, aabbMax[3]{};
-        bool  aabbValid = false;
         // Chunked world AABBs (fixed-size runs of entries) for large instanced
         // spans, rebuilt together with the span AABB. The frustum cull
         // classifies a whole chunk at a time and runs per-entry tests only
@@ -430,7 +439,6 @@ namespace threepp::vulkan::impl {
         // geometry is edited in place, re-derived lazily.
         float localCenter[3]{}, localHalf[3]{};
         float localRadius = 0.f;
-        bool  localBoundsValid = false;
         // A swaying span (InstancedMesh::sway, VulkanCoreSway.cpp): how far,
         // in object units, its geometry can lean past those bounds. Every cull
         // widens them by it; set and kept by syncSway, 0 on a span that stands.

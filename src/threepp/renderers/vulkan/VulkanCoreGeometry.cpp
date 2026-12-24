@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -1692,12 +1693,13 @@ VulkanRenderer::Impl::enableVertexInterop(const Mesh& mesh, std::function<void()
             //
             // The drain retires every in-flight reader of the old buffers; the
             // stale ADDRESSES that outlive them live only in host-side arrays
-            // (geomDescs / drawInfos / TLAS instances). blasRefsChanged_ plus
-            // the interop record's own unconditional per-frame enqueue (which sets
-            // the TLAS-refit gate) republish all three through the ordinary
-            // machinery before the next submit, so nothing here hand-rolls a
-            // descriptor update — and, unlike a forced structural rebuild, the
-            // interop enqueue still runs on that frame.
+            // (geomDescs / drawInfos / TLAS instances). blasRereferenced_ has
+            // the next scene build write every TLAS row anew, those of the
+            // geometry's other meshes too, and the interop record's own
+            // unconditional per-frame enqueue republishes the rest through the
+            // ordinary machinery before the next submit, so nothing here
+            // hand-rolls a descriptor update — and, unlike a forced structural
+            // rebuild, the interop enqueue still runs on that frame.
             //
             // The same rebuild also runs for a record that is ALREADY unpacked
             // (THREEPP_NO_PACK=1, or geometry whose attributes never packed)
@@ -1727,7 +1729,7 @@ VulkanRenderer::Impl::enableVertexInterop(const Mesh& mesh, std::function<void()
                 if (cIt == blasCache.end()) return {};// cannot happen: rec came from here
                 destroyBlasRecord(*cIt->second);
                 cIt->second = std::move(fresh);
-                blasRefsChanged_ = true;
+                blasRereferenced_ = true;// (blasRefsChanged_ would not last: the next scene build starts by clearing it)
                 recPtr = cIt->second.get();
 
                 // The swap just freed every buffer the entries-indexed
@@ -1849,6 +1851,7 @@ VulkanRenderer::Impl::enableVertexInterop(const Mesh& mesh, std::function<void()
             rec.interopValidate = validate && rec.sanitizeDS != VK_NULL_HANDLE;
             rec.externalCopy = std::move(deviceCopy);
             rec.interop = true;
+            interopScanDue_ = true;
             rec.interopWorldStatic = !stableCorrespondence;
 
             // Force the graduated per-frame residency rather than waiting for
@@ -1909,6 +1912,7 @@ void VulkanRenderer::Impl::disableVertexInterop(const Mesh& mesh) {
             if (!recPtr || !recPtr->interop) return;
             auto& rec = *recPtr;
             rec.interop = false;
+            interopScanDue_ = true;
             rec.externalCopy = nullptr;
             rec.interopValidate = false;
             // MeshEntry::isVertexInterop goes back to false on its own: the
@@ -2089,7 +2093,7 @@ void VulkanRenderer::Impl::refreshGeomBlasBatch(const std::vector<VulkanRenderer
                     // the change frame's motion vector, but must be re-synced to
                     // the new positions on the next clean frame (see the resync
                     // pass in ensureSceneBuilt) or the mesh shakes forever.
-                    rec.prevVertexResyncPending = true;
+                    noteResync(ops[k].geom, rec.prevVertexResyncPending);
                     any = true;
                 }
                 if (any) {
@@ -4152,7 +4156,30 @@ VkDeviceAddress VulkanRenderer::Impl::updateOceanLod(DisplacedMesh& dm, Displace
             }
             view.foci = foci.data();
             view.focusCount = focusCount;
-            const std::vector<Patch> selected = select(view, slots);
+            std::vector<Patch>& selected = st.lodSelected;
+            const Root top = select(view, slots, selected);
+            if (!(top == st.lodRoot)) {
+                // The last selection's places in the new tree; what is no node
+                // of it lets go of its slot, as a patch no longer selected does.
+                size_t kept = 0;
+                for (size_t k = 0; k < st.lodPatches.size(); ++k)
+                    if (placeUnder(top, st.lodPatches[k])) {
+                        st.lodPatches[kept] = st.lodPatches[k];
+                        st.lodSlotOf[kept++] = st.lodSlotOf[k];
+                    }
+                std::vector<uint32_t> order(kept);
+                std::iota(order.begin(), order.end(), 0u);
+                std::sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return st.lodPatches[a].at < st.lodPatches[b].at; });
+                std::vector<Patch> patches;
+                std::vector<uint32_t> slotOf;
+                for (const uint32_t k : order) {
+                    patches.push_back(st.lodPatches[k]);
+                    slotOf.push_back(st.lodSlotOf[k]);
+                }
+                st.lodPatches = std::move(patches);
+                st.lodSlotOf = std::move(slotOf);
+                st.lodRoot = top;
+            }
 
             // Slots: a patch that stays keeps its slot; the rest are freed. A new
             // patch takes, of the free slots the ray-tracing structure holds
@@ -4164,18 +4191,21 @@ VkDeviceAddress VulkanRenderer::Impl::updateOceanLod(DisplacedMesh& dm, Displace
             // every line), the others the slots after them; either goes to the
             // other's when its own are all taken.
             if (st.lodHome.size() != slots) st.lodHome.assign(slots, {0.f, 0.f, 0.f, 0.f});
-            std::unordered_map<DisplacedMeshState::LodKey, uint32_t, DisplacedMeshState::LodKeyHash> next;
-            next.reserve(selected.size() * 2u);
-            std::vector<uint8_t> used(slots, 0u), fresh(slots, 0u);
-            std::vector<const Patch*> pending;
-            for (const Patch& p : selected) {
-                const DisplacedMeshState::LodKey key{p.x, p.z, p.spacing};
-                const auto it = st.lodSlotOf.find(key);
-                if (it != st.lodSlotOf.end()) {
-                    next.emplace(key, it->second);
-                    used[it->second] = 1u;
+            std::vector<uint32_t>& slotOf = st.lodSelectedSlot;
+            std::vector<uint32_t>& patchIn = st.lodPatchIn;
+            constexpr uint32_t kFresh = 0x80000000u;// in patchIn: the slot is new to its patch this frame
+            slotOf.assign(selected.size(), 0u);
+            patchIn.assign(slots, 0u);
+            std::vector<uint32_t> pending;
+            // Both in rising order of `at`, each place once: one pass finds the patches that stay.
+            for (size_t k = 0, o = 0; k < selected.size(); ++k) {
+                const Patch& p = selected[k];
+                while (o < st.lodPatches.size() && st.lodPatches[o].at < p.at) ++o;
+                if (o < st.lodPatches.size() && st.lodPatches[o].at == p.at && st.lodPatches[o].spacing == p.spacing) {
+                    slotOf[k] = st.lodSlotOf[o];
+                    patchIn[slotOf[k]] = uint32_t(k) + 1u;
                 } else {
-                    pending.push_back(&p);
+                    pending.push_back(uint32_t(k));
                 }
             }
             if (!pending.empty()) {
@@ -4183,50 +4213,47 @@ VkDeviceAddress VulkanRenderer::Impl::updateOceanLod(DisplacedMesh& dm, Displace
                 const uint32_t fineEnd = std::min(kRtFineSlots, slots);
                 struct Pool {
                     uint32_t lo, hi, nextFree;
-                    std::vector<uint32_t> near;
+                    std::vector<uint32_t> free;
+                    PlanePoints centres;// of the last patch of each of `free`
                 };
-                std::array<Pool, 2> pools{Pool{0u, fineEnd, 0u, {}}, Pool{fineEnd, slots, 0u, {}}};
+                std::array<Pool, 2> pools{Pool{0u, fineEnd, 0u, {}, {}}, Pool{fineEnd, slots, 0u, {}, {}}};
                 for (Pool& pl : pools) {
-                    for (uint32_t j = pl.lo; j < std::min(pl.hi, traced); ++j)
-                        if (!used[j]) pl.near.push_back(j);
+                    for (uint32_t j = pl.lo; j < std::min(pl.hi, traced); ++j) {
+                        if (patchIn[j] != 0u) continue;
+                        pl.free.push_back(j);
+                        const auto& h = st.lodHome[j];
+                        if (h[2] > 0.f) pl.centres.add(h[0] + 8.f * h[2], h[1] + 8.f * h[2]);
+                        else pl.centres.add(1e15f, 0.f);// never used: farther than any patch, all alike
+                    }
                     pl.nextFree = std::max(pl.lo, traced);
                 }
                 auto take = [&](Pool& pl, const Patch& p, uint32_t& slot) {
-                    if (!pl.near.empty()) {
-                        const float cx = p.x + 8.f * p.spacing, cz = p.z + 8.f * p.spacing;
-                        size_t best = 0;
-                        float bestD = std::numeric_limits<float>::infinity();
-                        for (size_t q = 0; q < pl.near.size(); ++q) {
-                            const auto& h = st.lodHome[pl.near[q]];
-                            const float dx = h[0] + 8.f * h[2] - cx, dz = h[1] + 8.f * h[2] - cz;
-                            const float d = h[2] > 0.f ? dx * dx + dz * dz : 1e30f;
-                            if (d < bestD) {
-                                bestD = d;
-                                best = q;
-                            }
-                        }
-                        slot = pl.near[best];
-                        pl.near[best] = pl.near.back();
-                        pl.near.pop_back();
+                    if (!pl.free.empty()) {
+                        const size_t best = pl.centres.nearest(p.x + 8.f * p.spacing, p.z + 8.f * p.spacing);
+                        slot = pl.free[best];
+                        pl.free[best] = pl.free.back();
+                        pl.free.pop_back();
+                        pl.centres.remove(best);
                         return true;
                     }
-                    while (pl.nextFree < pl.hi && used[pl.nextFree]) ++pl.nextFree;
+                    while (pl.nextFree < pl.hi && patchIn[pl.nextFree] != 0u) ++pl.nextFree;
                     if (pl.nextFree >= pl.hi) return false;
                     slot = pl.nextFree;
                     return true;
                 };
-                for (const Patch* p : pending) {
-                    const size_t own = p->spacing <= view.finest * 1.001f ? 0u : 1u;
+                for (const uint32_t k : pending) {
+                    const Patch& p = selected[k];
+                    const size_t own = p.spacing <= view.finest * 1.001f ? 0u : 1u;
                     uint32_t slot = 0;
-                    if (!take(pools[own], *p, slot)) take(pools[1u - own], *p, slot);// (selected never outnumbers the slots)
-                    st.lodHome[slot] = {p->x, p->z, p->spacing, 0.f};
-                    next.emplace(DisplacedMeshState::LodKey{p->x, p->z, p->spacing}, slot);
-                    used[slot] = 1u;
-                    fresh[slot] = 1u;
+                    if (!take(pools[own], p, slot)) take(pools[1u - own], p, slot);// (selected never outnumbers the slots)
+                    st.lodHome[slot] = {p.x, p.z, p.spacing, 0.f};
+                    slotOf[k] = slot;
+                    patchIn[slot] = (k + 1u) | kFresh;
                 }
                 st.lodChangedSinceBuild += uint32_t(pending.size());
             }
-            st.lodSlotOf = std::move(next);
+            std::swap(st.lodPatches, st.lodSelected);
+            std::swap(st.lodSlotOf, st.lodSelectedSlot);
 
             // The table, this frame's slot of the ring.
             if (st.lodTable[0].handle == VK_NULL_HANDLE) {
@@ -4264,32 +4291,27 @@ VkDeviceAddress VulkanRenderer::Impl::updateOceanLod(DisplacedMesh& dm, Displace
             check(vmaMapMemory(ctx->allocator(), tb.alloc, &mapped), "vmaMapMemory(ocean lod)");
             auto* dst = static_cast<uint8_t*>(mapped);
             std::memcpy(dst, &hd, sizeof(Header));
+            // (In slot order: the memory is write-combined.)
             auto* tiles = reinterpret_cast<float*>(dst + sizeof(Header));
-            std::vector<uint8_t> active(slots, 0u);
             st.lodActiveSlots = 0u;
-            for (const auto& [key, slot] : st.lodSlotOf) {
-                active[slot] = 1u;
-                st.lodActiveSlots = std::max(st.lodActiveSlots, slot + 1u);
-                float* t = tiles + 4u * slot;
-                t[0] = key.x;
-                t[1] = key.z;
-                t[2] = key.s;
-                t[3] = (fresh[slot] || !(st.lodPrev[3] > 0.f)) ? 2.f : 1.f;
-            }
             for (uint32_t j = 0; j < slots; ++j) {
-                if (active[j]) {
-                    st.lodHome[j][3] = 0.f;
-                    continue;
+                auto& h = st.lodHome[j];// (the corner and spacing of the patch it holds, or held last)
+                float state;
+                if (patchIn[j] != 0u) {
+                    st.lodActiveSlots = j + 1u;
+                    state = ((patchIn[j] & kFresh) != 0u || !(st.lodPrev[3] > 0.f)) ? 2.f : 1.f;
+                    h[3] = 0.f;
+                } else {
+                    // A free slot lies flat at its last patch's corner: written
+                    // once (0), then left (3).
+                    state = h[3] > 0.f ? 3.f : 0.f;
+                    h[3] = 1.f;
                 }
-                // A free slot lies flat at its last patch's corner: written once
-                // (0), then left (3).
-                auto& h = st.lodHome[j];
                 float* t = tiles + 4u * j;
                 t[0] = h[0];
                 t[1] = h[1];
                 t[2] = h[2];
-                t[3] = h[3] > 0.f ? 3.f : 0.f;
-                h[3] = 1.f;
+                t[3] = state;
             }
             flushHostWrites(ctx->allocator(), tb.alloc);
             vmaUnmapMemory(ctx->allocator(), tb.alloc);

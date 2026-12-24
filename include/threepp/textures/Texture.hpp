@@ -163,6 +163,10 @@ namespace threepp {
 
         [[nodiscard]] unsigned int version() const;
 
+        // How many edits (needsUpdate) textures have had, all of them together:
+        // while it stands, no texture's version has moved.
+        [[nodiscard]] static uint64_t edits();
+
         Texture& copy(const Texture& source);
 
         [[nodiscard]] std::shared_ptr<Texture> clone() const;

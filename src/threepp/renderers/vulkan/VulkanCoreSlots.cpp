@@ -797,7 +797,7 @@ bool VulkanRenderer::Impl::trySlotEdit(std::vector<MeshEntry>& built, std::vecto
             }
 #endif
             entrySpans_ = std::move(sorted);
-            ++spansVersion_;
+            spansLaidOut();
             // The fields at their spans' places, in the walk's order (the order
             // the rebuild gives them).
             if (!builtFields.empty()) {
@@ -1175,7 +1175,7 @@ bool VulkanRenderer::Impl::trySlotDelta(SceneDelta& d) {
                 THREEPP_ASSERT(at == newSize);
             }
 #endif
-            ++spansVersion_;
+            spansLaidOut();
             // The new nodes at their spans; then the in-place visibility flips.
             for (size_t b = 0; b < d.spanSnap.size(); ++b) d.snap[d.spanSnap[b]].spanIndex = newOfSpan[b];
             sceneSnapshot_.swap(d.snap);
@@ -1538,22 +1538,31 @@ void VulkanRenderer::Impl::pumpHiddenAdmissions() {
         }
 
 void VulkanRenderer::Impl::refreshPendingStableIds() {
-            if (!stableIdsPending_) return;
-            bool still = false;
-            for (const EntrySpan& sp : entrySpans_) {
+            // An id comes with a mesh's first draw: a scene with meshes nobody
+            // has looked at yet waits, and looks again when one is given.
+            const std::pair<size_t, uint64_t> given{autoStableIds_.size(), drawFactsEpoch_};
+            if (!stableIdsPending_ && (spansWithoutId_.empty() || given == stableIdsGiven_)) return;
+            const auto waits = [this](uint32_t s) {
+                const EntrySpan& sp = entrySpans_[s];
                 if (sp.isFree || sp.hidden || sp.count == 0u || size_t(sp.first) + sp.count > entryStableIds_.size())
-                    continue;
-                if (entryStableIds_[sp.first] != 0u) continue;
+                    return false;
+                if (entryStableIds_[sp.first] != 0u) return false;
                 const MeshEntry& e0 = lastVisibleEntries_[sp.first];
-                if (e0.isOverlay || e0.isParticle || e0.isParticleField) continue;
+                if (e0.isOverlay || e0.isParticle || e0.isParticleField) return false;
                 const uint32_t id = stableIdIfAssigned(*sp.mesh);
-                if (id == 0u) {
-                    still = true;// not drawn yet: its id comes with its first draw
-                    continue;
-                }
+                if (id == 0u) return true;// not drawn yet
                 for (uint32_t i = sp.first; i < sp.first + sp.count; ++i) entryStableIds_[i] = id;
+                return false;
+            };
+            if (stableIdsPending_) {
+                spansWithoutId_.clear();
+                for (uint32_t s = 0; s < entrySpans_.size(); ++s)
+                    if (waits(s)) spansWithoutId_.push_back(s);
+            } else {
+                std::erase_if(spansWithoutId_, [&](uint32_t s) { return !waits(s); });
             }
-            stableIdsPending_ = still;
+            stableIdsPending_ = false;
+            stableIdsGiven_ = given;
         }
 
 void VulkanRenderer::Impl::reapRetiredRecords(bool all) {

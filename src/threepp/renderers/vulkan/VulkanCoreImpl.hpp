@@ -663,6 +663,12 @@ namespace threepp {
             return (w < meshMovedBits_.size() ? meshMovedBits_[w] : 0u) |
                    (w < tlasRowDirty_.size() ? tlasRowDirty_[w] : 0u);
         }
+        // The spans with a row to rewrite, and every deformer (its BLAS moves
+        // under it, so each fill writes its row), in span order.
+        void listMovedTlasSpans(std::vector<uint32_t>& out) const;
+        // THREEPP_VULKAN_WALK_CHECK: every span's rows against the instance
+        // array after a fill that went to the moved spans alone.
+        void checkTlasRows() const;
         // A neighbour's bit in an edge word counts too: harmless.
         [[nodiscard]] bool tlasRowsChangedIn(uint32_t first, uint32_t count) const {
             if (count == 0u) return false;
@@ -799,6 +805,16 @@ namespace threepp {
         // The lean path's per-span world-matrix refresh (scene.3), shared with
         // the frame trySlotEdit edited.
         void refreshSpanMatrices();
+        // A record's prevVertex resync is raised here, so that it is found again
+        // without a walk of the records (resyncGeoms_).
+        void noteResync(const BufferGeometry* geom, bool& flag) {
+            if (flag) return;
+            flag = true;
+            resyncGeoms_.push_back(geom);
+        }
+        // entrySpans_ was laid out anew over the rows it names now: a new
+        // spansVersion_, and spanKinds_ listed from it.
+        void spansLaidOut();
         // A mesh's MaterialDesc before its instance color, with every map
         // admitted to the bindless array. One function for the structural
         // rebuild, the material patch and the slot path.
@@ -1327,11 +1343,13 @@ namespace threepp {
         void resetSwayHistory() { swayHaveLast_ = false; }
         // Entry i stands otherwise than last frame by the sway: it leans and the
         // wind moved, or its rows were written anew in a blowing wind.
-        [[nodiscard]] bool swayEntryMoving(size_t i) const {
-            const auto bit = [i](const std::vector<uint32_t>& bits) {
-                return (i >> 5u) < bits.size() && ((bits[i >> 5u] >> (i & 31u)) & 1u) != 0u;
-            };
-            return (swayMoving_ && bit(swayBits_)) || (swayPoseChanged_ && bit(swayPoseBits_));
+        [[nodiscard]] uint32_t swayMovingWord(size_t w) const {
+            const auto word = [w](const std::vector<uint32_t>& bits) { return w < bits.size() ? bits[w] : 0u; };
+            return (swayMoving_ ? word(swayBits_) : 0u) | (swayPoseChanged_ ? word(swayPoseBits_) : 0u);
+        }
+        // Entries [32 w, 32 w + 32) that moved this frame, sway included.
+        [[nodiscard]] uint32_t movedWord(size_t w) const {
+            return (w < meshMovedBits_.size() ? meshMovedBits_[w] : 0u) | swayMovingWord(w);
         }
         [[nodiscard]] float swayPadOf(const Mesh& mesh) const {
             if (swaySpans_.empty()) return 0.f;
@@ -1364,7 +1382,7 @@ namespace threepp {
         // ── Virtualized geometry (VulkanCoreClusters.cpp) ───────────────────
         // The record when the entry draws from its cluster hierarchy in the primary view this frame (the record has
         // one, built from the geometry as it is now, and the entry is a static opaque mesh), else null.
-        [[nodiscard]] const BlasRecord* clusterRecordFor(const MeshEntry& e, size_t entryIndex) const;
+        [[nodiscard]] const BlasRecord* clusterRecordFor(const MeshEntry& e, const DrawFacts& facts) const;
         // The material a cluster draw can take: opaque, so no alpha test (> 0), no blend or decal (< 0), no transmission.
         // The one test for the draw build, the scan for geometry that needs a hierarchy, and the material patch.
         [[nodiscard]] static bool clusterMaterial(const MaterialDesc& m) {
@@ -1481,10 +1499,8 @@ namespace threepp {
             // with only particles still triggers the depth prepass + overlay
             // pass the billboard loop needs. A hidden windscreen keeps its
             // entry and asks for neither.
-            for (const auto& sp : entrySpans_) {
-                const MeshEntry& e0 = lastVisibleEntries_[sp.first];
-                if (e0.isOverlay && !e0.hidden) return true;
-            }
+            for (const uint32_t s : spanKinds_.overlay)
+                if (!lastVisibleEntries_[entrySpans_[s].first].hidden) return true;
             return false;
         }
         // As sceneHasOverlayMeshes, without the windscreens: a pane in front of
@@ -1494,10 +1510,8 @@ namespace threepp {
         bool sceneHasOverlayMeshesBesideWindscreens() const {
             if (!lastVisibleLines_.empty()) return true;
             if (!lastVisibleSprites_.empty()) return true;
-            for (const auto& sp : entrySpans_) {
-                const MeshEntry& e0 = lastVisibleEntries_[sp.first];
-                if (e0.isOverlay && !e0.isWindscreen) return true;
-            }
+            for (const uint32_t s : spanKinds_.overlay)
+                if (!lastVisibleEntries_[entrySpans_[s].first].isWindscreen) return true;
             return false;
         }
         bool sceneHasOverlayContent() const {
@@ -1538,9 +1552,9 @@ namespace threepp {
         bool overlayDepthNeedsSceneDraw() const {
             if (!overlayDepthFromGbuffer_) return sceneHasOverlayMeshesBesideWindscreens();
             if (!lastVisibleLines_.empty()) return true;
-            for (const auto& sp : entrySpans_) {
-                const MeshEntry& e0 = lastVisibleEntries_[sp.first];
-                if (!e0.isOverlay || e0.isParticle || !e0.mesh) continue;
+            for (const uint32_t s : spanKinds_.overlay) {
+                const MeshEntry& e0 = lastVisibleEntries_[entrySpans_[s].first];
+                if (e0.isParticle || !e0.mesh) continue;
                 const auto mat = e0.mesh->material();
                 if (auto* wf = dynamic_cast<const MaterialWithWireframe*>(mat.get()); wf && wf->wireframe) return true;
             }
@@ -3524,11 +3538,13 @@ namespace threepp {
         // allocated for, so the first live particle does not pay for them.
         [[nodiscard]] bool sceneHasFieldBillboardRepr() const;
 
-        // The scene's SceneCensus for this render(): one walk on the first ask,
-        // a per-type answer for each node, so a scene of plain meshes pays no
-        // failed cast per node per collector (about 75 ns a cast on MSVC, and
-        // there were four such walks a frame).
+        // The scene's SceneCensus for this render(), made on the first ask from
+        // the nodes it can list (CensusNodes), which are listed again only when
+        // the scene's structure version has moved.
         const SceneCensus& sceneCensus(Object3D& scene);
+        // One walk of the scene for them, with a per-type answer for each node
+        // (a failed cast is about 75 ns on MSVC).
+        static void listCensusNodes(Object3D& scene, CensusNodes& list);
 
         // Snapshot the census's world-space Sprites (screenSpace == false) with
         // a texture map, their world transform + material, into
