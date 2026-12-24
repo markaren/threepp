@@ -1,13 +1,16 @@
 // The bark TreeGenerator's trunks wear when no scan is given: a height field for
 // each BarkStyle, and the colour and the normals that follow from it.
 
+#include "threepp/extras/vegetation/BarkRelief.hpp"
 #include "threepp/extras/vegetation/TreeTextures.hpp"
 
+#include "threepp/core/BufferGeometry.hpp"
 #include "threepp/utils/ThreadPool.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <utility>
 #include <vector>
 
@@ -318,4 +321,283 @@ vegetation::makeBarkTextures(unsigned int size, unsigned int seed, const std::ar
     texgen::finishTexture(albedo, true, true, 8);
     texgen::finishTexture(normal, false, true, 8);
     return {albedo, normal};
+}
+
+// ---- as relief --------------------------------------------------------------------------------------------------------------
+
+namespace {
+
+    // A number to a key, 0 until it is given one. Room for `most` keys; flat, as there are millions of look-ups.
+    class Known {
+
+    public:
+        explicit Known(size_t most) {
+            size_t size = 64;
+            while (size < 2 * most) size *= 2;
+            keys_.assign(size, ~0ull);
+            values_.assign(size, 0u);
+        }
+
+        unsigned int& of(std::uint64_t key) {
+            size_t i = static_cast<size_t>((key ^ key >> 29) * 0x9e3779b97f4a7c15ull >> 20) & (keys_.size() - 1);
+            while (keys_[i] != key && keys_[i] != ~0ull) i = (i + 1) & (keys_.size() - 1);
+            if (keys_[i] != key && ++used_ > keys_.size() / 2) {
+                grow();
+                return of(key);
+            }
+            keys_[i] = key;
+            return values_[i];
+        }
+        [[nodiscard]] unsigned int find(std::uint64_t key) const {
+            size_t i = static_cast<size_t>((key ^ key >> 29) * 0x9e3779b97f4a7c15ull >> 20) & (keys_.size() - 1);
+            while (keys_[i] != key && keys_[i] != ~0ull) i = (i + 1) & (keys_.size() - 1);
+            return keys_[i] == key ? values_[i] : 0u;
+        }
+
+    private:
+        std::vector<std::uint64_t> keys_;
+        std::vector<unsigned int> values_;
+        size_t used_ = 0;
+
+        void grow() {
+            const auto keys = std::move(keys_);
+            const auto values = std::move(values_);
+            keys_.assign(2 * keys.size(), ~0ull);
+            values_.assign(2 * keys.size(), 0u);
+            used_ = 0;
+            for (size_t i = 0; i < keys.size(); ++i) {
+                if (keys[i] != ~0ull) of(keys[i]) = values[i];
+            }
+        }
+    };
+
+}// namespace
+
+BarkRelief::BarkRelief(unsigned int seed, BarkStyle style, float cell)
+    : nu_(256), nv_(512), depth_(style == BarkStyle::Papery ? 0.006f : style == BarkStyle::Plated ? 0.012f : 0.034f), height_(static_cast<size_t>(nu_) * nv_) {
+
+    const Papery paper(seed);
+    ThreadPool::shared().parallelFor(0, nv_, [&](int y) {
+        for (int x = 0; x < nu_; ++x) {
+            const float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(nu_), v = (static_cast<float>(y) + 0.5f) / static_cast<float>(nv_);
+            height_[static_cast<size_t>(y) * nu_ + x] = (style == BarkStyle::Papery ? paper.at(u, v) : style == BarkStyle::Plated ? plated(u, v, seed) : furrowed(u, v, seed)).height;
+        }
+    });
+    // Two passes of a box each way, half a cell to a side: what a mesh of such cells can hold.
+    const auto pass = [&](int along, int across, bool turned, int radius) {
+        std::vector<float> line(static_cast<size_t>(along));
+        for (int j = 0; j < across; ++j) {
+            const auto at = [&](int i) -> float& { return turned ? height_[static_cast<size_t>(i) * nu_ + j] : height_[static_cast<size_t>(j) * nu_ + i]; };
+            for (int i = 0; i < along; ++i) {
+                float sum = 0.f;
+                for (int d = -radius; d <= radius; ++d) sum += at(wrapCell(i + d, along));
+                line[static_cast<size_t>(i)] = sum / static_cast<float>(2 * radius + 1);
+            }
+            for (int i = 0; i < along; ++i) at(i) = line[static_cast<size_t>(i)];
+        }
+    };
+    const int ru = std::clamp(static_cast<int>(std::lround(0.4f * cell / kBarkTileWidth * static_cast<float>(nu_))), 0, 24), rv = std::clamp(static_cast<int>(std::lround(0.4f * cell / kBarkTileHeight * static_cast<float>(nv_))), 0, 24);
+    for (int k = 0; k < 2; ++k) {
+        if (ru > 0) pass(nu_, nv_, false, ru);
+        if (rv > 0) pass(nv_, nu_, true, rv);
+    }
+    // In metres about its mean. The scale leaves out the hundredth at either end.
+    std::vector<float> sorted = height_;
+    std::sort(sorted.begin(), sorted.end());
+    const float low = sorted[sorted.size() / 100], high = sorted[sorted.size() - 1 - sorted.size() / 100];
+    double mean = 0.;
+    for (const float h : height_) mean += static_cast<double>(h) / static_cast<double>(height_.size());
+    for (float& h : height_) h = depth_ * (std::clamp(h, low, high) - static_cast<float>(mean)) / std::max(high - low, 1e-4f);
+}
+
+float BarkRelief::at(float u, float v) const {
+
+    const float x = (u - std::floor(u)) * static_cast<float>(nu_) - 0.5f, y = (v - std::floor(v)) * static_cast<float>(nv_) - 0.5f;
+    const int i = static_cast<int>(std::floor(x)), j = static_cast<int>(std::floor(y));
+    const float a = x - static_cast<float>(i), b = y - static_cast<float>(j);
+    const auto h = [&](int p, int q) { return height_[static_cast<size_t>(wrapCell(j + q, nv_)) * nu_ + static_cast<size_t>(wrapCell(i + p, nu_))]; };
+    return mix(mix(h(0, 0), h(1, 0), a), mix(h(0, 1), h(1, 1), a), b);
+}
+
+std::shared_ptr<BufferGeometry> BarkRelief::carve(const BufferGeometry& wood, float cell, float top, const Vector2& repeat, const std::function<float(const Vector3&)>& share) const {
+
+    struct Point {
+        Vector3 at, normal;
+        std::array<float, 3> color;
+        Vector2 uv;
+    };
+    std::vector<Point> points;
+    const auto* position = wood.getAttribute<float>("position");
+    const auto* normal = wood.getAttribute<float>("normal");
+    const auto* color = wood.hasAttribute("color") ? wood.getAttribute<float>("color") : nullptr;
+    const auto* uv = wood.getAttribute<float>("uv");
+    for (int i = 0; i < position->count(); ++i) {
+        points.push_back({{position->getX(i), position->getY(i), position->getZ(i)}, {normal->getX(i), normal->getY(i), normal->getZ(i)},
+                          color ? std::array<float, 3>{color->getX(i), color->getY(i), color->getZ(i)} : std::array<float, 3>{1.f, 1.f, 1.f}, {uv->getX(i), uv->getY(i)}});
+    }
+    const auto& given = wood.getIndex()->array();
+    std::vector<unsigned int> index(given.begin(), given.end());
+
+    // The vertices at one place, on either side of a seam of the maps, share its number. A twentieth of a millimetre apart is one
+    // place; 21 bits each way are a hundred metres.
+    const auto placeOf = [](const Vector3& p) {
+        const auto cellOf = [](float x) { return static_cast<std::uint64_t>(std::llround(x * 20000.) + (1LL << 20)) & 0x1fffffu; };
+        return cellOf(p.x) << 42 | cellOf(p.y) << 21 | cellOf(p.z);
+    };
+    std::vector<unsigned int> place;
+    {
+        Known places(points.size());
+        unsigned int count = 0;
+        for (const Point& p : points) {
+            unsigned int& known = places.of(placeOf(p.at));
+            if (known == 0u) known = ++count;
+            place.push_back(known);
+        }
+    }
+    unsigned int placeCount = 0;
+    for (const unsigned int k : place) placeCount = std::max(placeCount, k);
+
+    const auto tooLong = [&](unsigned int a, unsigned int b) {
+        const Vector3 &p = points[a].at, &q = points[b].at;
+        const float length = (p - q).lengthSq();
+        if (length <= cell * cell) return false;
+        const float over = std::max({0.f, std::min(p.y, q.y) - top, -0.04f - std::max(p.y, q.y)}), bare = share ? ramp(0.10f, 0.f, share((p + q) * 0.5f)) : 0.f;
+        const float most = cell * (1.f + 30.f * over + 60.f * bare);
+        return length > most * most;
+    };
+    const auto edge = [&](unsigned int a, unsigned int b) {
+        const std::uint64_t i = place[a], j = place[b];
+        return i < j ? i << 32 | j : j << 32 | i;
+    };
+    // While an edge is longer than the cell there it is halved, in every triangle only together with the longest one: a narrow
+    // triangle grows shorter by that and never narrower. Both sides of an edge are told by its places, so no gap opens.
+    for (int round = 0; round < 60; ++round) {
+        const size_t before = points.size(), corners = index.size();
+        Known cuts(corners);
+        std::vector<unsigned char> longest(corners / 3);
+        bool any = false;
+        for (size_t t = 0; t < corners; t += 3) {
+            std::array<std::pair<float, std::uint64_t>, 3> edges;
+            for (size_t k = 0; k < 3; ++k) {
+                const unsigned int i = index[t + k], j = index[t + (k + 1) % 3];
+                edges[k] = {(points[i].at - points[j].at).lengthSq(), edge(i, j)};
+            }
+            const size_t k = static_cast<size_t>(std::max_element(edges.begin(), edges.end()) - edges.begin());
+            longest[t / 3] = static_cast<unsigned char>(k);
+            if (tooLong(index[t + k], index[t + (k + 1) % 3])) {
+                cuts.of(edges[k].second) = 1u;
+                any = true;
+            }
+        }
+        if (!any) break;
+        for (bool more = true; more;) {
+            more = false;
+            for (size_t t = 0; t < corners; t += 3) {
+                const size_t k = longest[t / 3];
+                unsigned int& own = cuts.of(edge(index[t + k], index[t + (k + 1) % 3]));
+                if (own != 0u) continue;
+                if (cuts.find(edge(index[t + (k + 1) % 3], index[t + (k + 2) % 3])) != 0u || cuts.find(edge(index[t + (k + 2) % 3], index[t + k])) != 0u) {
+                    own = 1u;
+                    more = true;
+                }
+            }
+        }
+        // From here on the cut edges know the number of their middle's place, and its vertices are made, one to a side of a seam.
+        Known halves(corners);
+        const auto half = [&](unsigned int a, unsigned int b) -> unsigned int {
+            if (cuts.find(edge(a, b)) == 0u) return 0u;
+            if (a > b) std::swap(a, b);
+            unsigned int& known = halves.of(static_cast<std::uint64_t>(a) << 32 | b);
+            if (known == 0u) {
+                known = static_cast<unsigned int>(points.size());// never 0: the wood's own come first
+                Point p = points[a], q = points[b];
+                if (place[a] > place[b]) std::swap(p, q);// the same sum on both sides
+                Point m;
+                // Half way along the arc that the two normals say the surface is between them: a round trunk stays round.
+                m.at = (p.at + q.at) * 0.5f;
+                const Vector3 onP = m.at - p.normal * (m.at - p.at).dot(p.normal), onQ = m.at - q.normal * (m.at - q.at).dot(q.normal);
+                m.at = m.at * 0.5f + (onP + onQ) * 0.25f;
+                m.normal = p.normal + q.normal;
+                if (m.normal.lengthSq() < 1e-8f) m.normal = p.normal;
+                m.normal.normalize();
+                for (size_t k = 0; k < 3; ++k) m.color[k] = 0.5f * (p.color[k] + q.color[k]);
+                m.uv.set(0.5f * (p.uv.x + q.uv.x), 0.5f * (p.uv.y + q.uv.y));
+                points.push_back(m);
+                unsigned int& number = cuts.of(edge(a, b));
+                if (number == 1u) number = ++placeCount + 1u;
+                place.push_back(number - 1u);
+            }
+            return known;
+        };
+        std::vector<unsigned int> next;
+        next.reserve(2 * corners);
+        const auto put = [&](unsigned int a, unsigned int b, unsigned int c) { next.insert(next.end(), {a, b, c}); };
+        for (size_t t = 0; t < corners; t += 3) {
+            const size_t k = longest[t / 3];
+            const unsigned int a = index[t + k], b = index[t + (k + 1) % 3], c = index[t + (k + 2) % 3];
+            const unsigned int ab = half(a, b), bc = half(b, c), ca = half(c, a);
+            if (ab == 0u) {
+                put(a, b, c);
+                continue;
+            }
+            // First from the middle of the longest edge to the corner across.
+            if (bc != 0u) {
+                put(ab, b, bc);
+                put(ab, bc, c);
+            } else {
+                put(ab, b, c);
+            }
+            if (ca != 0u) {
+                put(a, ab, ca);
+                put(ab, c, ca);
+            } else {
+                put(a, ab, c);
+            }
+        }
+        index.swap(next);
+        if (points.size() == before) break;
+    }
+
+    // Out and in, less and less toward the top.
+    std::vector<bool> moved(points.size(), false);
+    for (size_t i = 0; i < points.size(); ++i) {
+        Point& p = points[i];
+        const float much = ramp(top, top - std::min(0.7f, 0.4f * top), p.at.y) * (share ? std::clamp(share(p.at), 0.f, 1.f) : 1.f);
+        if (much <= 0.f) continue;
+        p.at += p.normal * (much * at(p.uv.x * repeat.x, p.uv.y * repeat.y));
+        moved[i] = true;
+    }
+
+    // The normals of the new surface, one to a place: along a seam two vertices share it.
+    std::vector<Vector3> facing(placeCount + 1u);
+    for (size_t t = 0; t + 2 < index.size(); t += 3) {
+        const Vector3 &a = points[index[t]].at, &b = points[index[t + 1]].at, &c = points[index[t + 2]].at;
+        const Vector3 n = Vector3().crossVectors(b - a, c - a);
+        for (int k = 0; k < 3; ++k) {
+            facing[place[index[t + static_cast<size_t>(k)]]] += n;
+        }
+    }
+    std::vector<float> outP, outN, outC, outT;
+    for (size_t i = 0; i < points.size(); ++i) {
+        Point& p = points[i];
+        if (moved[i]) {
+            if (Vector3 n = facing[place[i]]; n.lengthSq() > 1e-24f) {
+                n.normalize();
+                if (n.dot(p.normal) > 0.f) p.normal = n;// a fold keeps what it had
+            }
+        }
+        outP.insert(outP.end(), {p.at.x, p.at.y, p.at.z});
+        outN.insert(outN.end(), {p.normal.x, p.normal.y, p.normal.z});
+        outC.insert(outC.end(), {p.color[0], p.color[1], p.color[2]});
+        outT.insert(outT.end(), {p.uv.x, p.uv.y});
+    }
+    auto out = BufferGeometry::create();
+    out->setIndex(index);
+    out->setAttribute("position", FloatBufferAttribute::create(outP, 3));
+    out->setAttribute("normal", FloatBufferAttribute::create(outN, 3));
+    out->setAttribute("color", FloatBufferAttribute::create(outC, 3));
+    out->setAttribute("uv", FloatBufferAttribute::create(outT, 2));
+    out->computeBoundingBox();
+    out->computeBoundingSphere();
+    return out;
 }

@@ -30,8 +30,8 @@ float surfaceEps(vec3 P, float eyeDist) {
 
 // Foliage translucency (MaterialWithTranslucency) tuning. The direct term is a
 // wrapped back-light plus a view-dependent forward-scatter lobe; the ambient
-// term samples env irradiance at -N. Everything is gated behind translucency>0
-// (deferred_shade only, raster-primary hits) → zero cost/change when off.
+// term samples env irradiance at -N where no probe and no ray does (leafGlow). Everything is gated behind
+// translucency>0 → zero cost/change when off.
 const float kTransScatterPower  = 4.0; // forward-scatter lobe tightness
 const float kTransScatterWeight = 0.5; // forward-scatter strength vs back-wrap
 const float kTransAmbient       = 0.4; // back-face env fill strength

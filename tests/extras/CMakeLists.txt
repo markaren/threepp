@@ -77,6 +77,7 @@ add_test_executable(TerrainGenerator_test)
 add_test_executable(TerrainTilesShutdown_test)
 add_test_executable(TreeGenerator_test)
 add_test_executable(Tunnel_test)
+add_test_executable(ForestLitter_test)
 add_test_executable(WildPlants_test)
 
 # Imu_test needs the PhysX SDK, which is an optional vcpkg dependency (feature

@@ -694,10 +694,8 @@ bool oceanAbove(vec3 P) {
 // the base scaled by 1 − 0.157·max(sheenColor)), and clearcoat (a GGX coat
 // with F0 = 0.04 on the vertex normal, the layer below dimmed by the coat's
 // Fresnel toward the view). Foliage translucency (MaterialWithTranslucency)
-// is a Lambertian transmission lobe on the far side of the surface:
-// kt = π · translucency · albedo · translucencyColor, the term the deferred
-// shade adds for a back-lit card (translucency × tint × light × cos, with
-// no 1/π), scaled down where kd + kt would pass 0.98. Directions are kept on the
+// is a Lambertian transmission lobe on the far side of the surface
+// (leaf_light.glsl). Directions are kept on the
 // geometric side they belong to: a reflection must leave on V's side of the
 // triangle, a transmission on the other, whatever the shading normal says.
 struct Surf {
@@ -2414,14 +2412,7 @@ vec3 tracePaths(uvec2 px, uint idx, uint s, uint end) {
         s.alpha = rough * rough;
         s.kt    = vec3(0.0);
         if (hm.translucency > 0.0) {
-            // Scaled as a whole (not clamped per channel, which would shift
-            // its hue) until no channel reflects and transmits more than 98 %.
-            const vec3 kt   = PI * hm.translucency * albedo * hm.translucencyColor;
-            const vec3 room = max(vec3(0.98) - s.kd, vec3(0.0));
-            float      sc   = 1.0;
-            for (int c = 0; c < 3; ++c)
-                if (kt[c] > room[c]) sc = min(sc, room[c] / kt[c]);
-            s.kt = kt * sc;
+            s.kt = leafThrough(hm.translucency, hm.translucencyColor, albedo, s.kd);
         }
         s.sheen      = max(hm.sheenColor, vec3(0.0));
         s.sheenAlpha = max(hm.sheenRoughness * hm.sheenRoughness, 1e-3);

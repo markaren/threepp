@@ -1105,6 +1105,8 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
                                               hm.iridescence, hm.iridescenceIOR, hm.iridescenceThicknessNm, seed,
                                               /*addEmissive=*/true,// reflected hit: no per-pixel RIS pick → coherent emissiveNEE
                                               /*cheapHit=*/cheapHits);// caller decides (see header comment)
+        if (hm.translucency > 0.0 && hm.hair <= 0.0 && hm.skin <= 0.0)
+            radiance += tput * hitAlpha * leafGlow(hitP, hitN, hitV, hAlbedo, hm.translucency, hm.translucencyColor, true, doShadows, false, 1.0);
         gHitClusterCell  = kNoClusterCell;
         gSunFixedPattern = false;
         gShadingHit      = false;
@@ -1243,11 +1245,15 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
 // lobe's shape (emissiveSpecNEE at every GI hit cost 0.15-0.65 ms of the shade at 540
 // rows): `soft`, what the hit returns of light from all round, is diff and the lobe's
 // albedo over pi, so a room of emitters loses none of it at a bounce. giHitDirect
-// stays as it is for the probe rays.
+// stays as it is for the probe rays. A leaf's thru and allN: gi_bounce.glsl; open:
+// whether the probes may be asked on the side allN (leaf_side.glsl).
+#include "leaf_side.glsl"
 const float kGiSpecRoughFloor = 0.3;
-vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, vec3 soft, bool glossy, vec3 V, vec3 F0, float rough,
-              bool doShadows, inout uint seed) {
+vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, vec3 thru, vec3 allN, vec3 soft, bool glossy, vec3 V, vec3 F0,
+              float rough, bool doShadows, inout uint seed, out bool open) {
     vec3 lit = vec3(0.0);
+    open     = true;
+    const bool leaf = any(greaterThan(thru, vec3(0.0)));
     const float NdotV = max(dot(hitN, V), 1e-4);
     const uint nLights = lights.dirCount + lights.pointCount + lights.spotCount;
     // With lamps past the UBO's lists the hit's lights are a selection out of
@@ -1258,10 +1264,10 @@ vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, vec3 soft, bool 
     float wL = 1.0;
     const uint pick = pickOne ? pickAnalyticLight(hitP, seed, wL) : 0xFFFFFFFFu;
     HitLights sel = noHitLights();
-    if (selLamps) sel = pickHitLights(hitP, hitN, false, kGiHitLampExact, seed);
+    if (selLamps) sel = pickHitLights(hitP, hitN, leaf, kGiHitLampExact, seed);
     // One loop over the four kinds, in the order they were four loops (the sun
     // and the other directional lights, the selection's lamps, the UBO's point
-    // and spot lists), so one shadow ray and one lobe: each inline ray-query
+    // and spot lists), and the look behind a leaf last, so one shadow ray and one lobe: each inline ray-query
     // site costs the driver's compile on its own, and giHitLit is inlined into
     // every copy of giRadiance.
     const uint nDir   = lights.dirCount;
@@ -1269,8 +1275,10 @@ vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, vec3 soft, bool 
     const uint nPoint = allLamps ? 0u : lights.pointCount;
     const uint nSpot  = allLamps ? 0u : lights.spotCount;
     const uint nAll   = nDir + nLamp + nPoint + nSpot;
-    for (uint j = 0u; j < nAll; ++j) {
+    const uint nRays  = nAll + (leaf && dot(allN, hitN) < 0.0 ? 1u : 0u);
+    for (uint j = 0u; j < nRays; ++j) {
         const bool sun   = j < nDir;
+        const bool side  = j == nAll;
         vec3       L     = vec3(0.0);
         float      tMax  = 1e30;
         float      ndl   = 0.0;
@@ -1288,8 +1296,10 @@ vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, vec3 soft, bool 
             L   = normalize(lights.dirLights[i].direction);
             leg = giSunLeg(hitP, L);
             ndl = dot(hitN, L);
-            if (ndl <= 0.0) continue;
+            if (ndl <= 0.0 && !leaf) continue;
             color = lights.dirLights[i].color;
+        } else if (side) {
+            L = allN; tMax = leafSideReach(hitP);
         } else if (j < nDir + nLamp) {
             // The selection's lamps: the spot case below on the cluster record (a
             // point light's cone term is exactly 1).
@@ -1306,7 +1316,7 @@ vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, vec3 soft, bool 
             if (dist < 1e-4 || lampPastReach(li, dist)) continue;
             toL /= dist;
             ndl = dot(hitN, toL);
-            if (ndl <= 0.0) continue;
+            if (ndl <= 0.0 && !leaf) continue;
             const float spotAtten = smoothstep(clusterLights[li].cosAngleOuter, clusterLights[li].cosAngleInner,
                                                dot(-toL, clusterLights[li].direction));
             if (spotAtten <= 0.0) continue;
@@ -1322,7 +1332,7 @@ vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, vec3 soft, bool 
             if (dist < 1e-4) continue;
             toL /= dist;
             ndl = dot(hitN, toL);
-            if (ndl <= 0.0) continue;
+            if (ndl <= 0.0 && !leaf) continue;
             atten = 1.0 / max(distFalloff(dist, lights.pointLights[i].decay), 0.01);
             atten *= lightRangeWindow(dist, lights.pointLights[i].range);
             if (atten <= 1e-6) continue;
@@ -1335,7 +1345,7 @@ vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, vec3 soft, bool 
             if (dist < 1e-4) continue;
             toL /= dist;
             ndl = dot(hitN, toL);
-            if (ndl <= 0.0) continue;
+            if (ndl <= 0.0 && !leaf) continue;
             const float spotAtten = smoothstep(lights.spotLights[i].cosAngleOuter, lights.spotLights[i].cosAngleInner,
                                                dot(-toL, lights.spotLights[i].direction));
             if (spotAtten <= 0.0) continue;
@@ -1344,12 +1354,16 @@ vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, vec3 soft, bool 
             if (atten <= 1e-6) continue;
             L = toL; tMax = dist - 1e-2; color = lights.spotLights[i].color;
         }
-        const float vis = doShadows ? shadowVis(shadowOrig, L, tMax) : 1.0;
+        const float vis = doShadows || side ? shadowVis(leaf ? hitP + L * SHADOW_EPS : shadowOrig, L, tMax) : 1.0;
+        if (side) {
+            open = vis > 0.0;
+            break;
+        }
         const vec3  rad = sun ? color * (vis * w * leg) : color * (atten * vis * w);
-        lit += diff * ndl * rad;
-        if (glossy) lit += evalLight(hitN, V, L, NdotV, F0, vec3(0.0), rough, 0.0, vec3(0.0), 0.0) * rad;
+        lit += hitLobe(diff, thru, ndl) * rad;
+        if (glossy && ndl > 0.0) lit += evalLight(hitN, V, L, NdotV, F0, vec3(0.0), rough, 0.0, vec3(0.0), 0.0) * rad;
     }
-    lit += soft * emissiveIrradiance(hitP, hitN, 2, doShadows, seed);
+    lit += soft * emissiveIrradiance(hitP, allN, 2, doShadows, seed);
     return lit;
 }
 
@@ -1468,7 +1482,7 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
     if (deep) return rad + sky;
     // The surface the ray ended on, or the milky water (seaP) in its stead.
     int   hitId = 0;
-    vec3  hitP = seaP, hitN = seaN, diff = milkDiff, hF0 = vec3(0.04), glow = vec3(0.0);
+    vec3  hitP = seaP, hitN = seaN, diff = milkDiff, hF0 = vec3(0.04), glow = vec3(0.0), thru = vec3(0.0);
     float hRough = 1.0, tHit = 0.0;
     bool  glossy = false;
     if (!milk) {
@@ -1497,6 +1511,8 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
             hMetal *= textureLod(albedoMaps[nonuniformEXT(clamp(hm.metalnessTexIndex, 0, int(kMaxMaterialTextures) - 1))],
                                  (hm.uvTransformRoughMetal * vec3(hitUv, 1.0)).xy, 0.0).b;
         diff = hAlbedo * (1.0 - hMetal) * (1.0 / PI);
+        if (hm.translucency > 0.0 && hm.hair <= 0.0 && hm.skin <= 0.0)
+            thru = leafThrough(hm.translucency, hm.translucencyColor, hAlbedo, hAlbedo * (1.0 - hMetal)) * (1.0 / PI);
 
         // Emitter EMISSION is SUPPRESSED in the GI bounce. The DIRECT term (emitter → the
         // shaded surface) is owned by ReSTIR DI / emissiveNEE at the primary, so re-adding
@@ -1532,8 +1548,10 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
     }
     vec3 soft = diff;
     if (glossy) soft += envSpecularWeight(hF0, envBRDFApprox(max(dot(hitN, -dir), 1e-4), hRough)) * (1.0 / PI);
-    vec3 lit = giHitLit(hitP, hitN, hitP + hitN * SHADOW_EPS, diff, soft, glossy, -dir, hF0,
-                        max(hRough, kGiSpecRoughFloor), doShadows, seed);
+    const vec3 allN = leafSide(hitN, thru, soft, seed);
+    bool open;
+    vec3 lit = giHitLit(hitP, hitN, hitP + hitN * SHADOW_EPS, diff, thru, allN, soft, glossy, -dir, hF0,
+                        max(hRough, kGiSpecRoughFloor), doShadows, seed, open);
     if (milk) return tput * (lit + diff * col.light * cover);
     // PROBE GRID (multi-bounce, on by default): the hit's INDIRECT irradiance from
     // the world-space SH-L1 cache — the bounce 2..∞ light plus the sky the
@@ -1543,6 +1561,6 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
     // counts (see probe_common.glsl). vec3(0) when probeGrid.enabled == 0.
     // A hit facing the origin across a gap the grid cannot resolve takes the
     // lower of its own lookup and the origin's (probeIrradianceAtHit).
-    lit += soft * probeIrradianceAtHit(hitP, hitN, origin, orgN, orgClear, first ? tHit : 1e30);
+    if (open) lit += soft * probeIrradianceAtHit(hitP, allN, origin, orgN, orgClear, first ? tHit : 1e30);
     return rad + tput * (lit + glow);
 }

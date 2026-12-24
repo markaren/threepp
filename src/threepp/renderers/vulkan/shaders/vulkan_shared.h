@@ -391,9 +391,11 @@ namespace threepp::vulkan_pt {
         // downwash.glsl). 0 = off. Took the old pad word: no layout change.
         float ripples;
         // Foliage translucency / two-sided subsurface (MaterialWithTranslucency):
-        // strength 0..1 + tint. Raster primary visibility only — deferred_shade
-        // adds a wrap back-light + forward-scatter sun term plus a small back-N
-        // ambient term; ray-hit shading (probe GI, reflections, lidar) skips it.
+        // strength 0..1 + tint. Where the leaf is seen, deferred_shade adds a
+        // wrap back-light + forward-scatter sun term (leafGlow) and the gather
+        // the light from behind it (gLeafSides); a GI, probe or path tracer's ray
+        // that ends on it takes the light it passes on (leaf_light.glsl). The lidar
+        // skips it.
         // translucency == 0 → bit-exact no-op for all existing content.
         float translucencyColor[3];
         float translucency;
@@ -536,7 +538,7 @@ struct MaterialDesc {
     float detailRoughStrength; // 0..1 roughness modulation strength
     float ripples;             // downwash rings on the G-buffer normal; 0 = off
     vec3  translucencyColor;// foliage two-sided subsurface tint
-    float translucency;     // 0 = off (raster primary shading only)
+    float translucency;     // 0 = off
     int   terrainWeightTexIndex;// terrain band-weight map; -1 = not terrain
     int   terrainNormalTexIndex;// world-space normal map; -1 = vertex normals
     float terrainBandStrength;  // 0..1 albedo-overlay modulation

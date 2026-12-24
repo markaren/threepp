@@ -101,7 +101,8 @@ bool giHalfGather(ivec2 px, vec3 P, vec3 N, vec3 Ng, float viewDist, out vec3 E,
         const vec3  Na   = normalize(texelFetch(gbufNormalTex, a, 0).xyz * 2.0 - 1.0);
         const bool  same = abs(dot(way, Ng)) <= tol && dot(Na, Ng) > 0.5;
         if (!same && dot(way, way) > 100.0 * tol * tol) continue;
-        const vec3  from = imageLoad(giHalfDirImage, tp).xyz;
+        const vec4  way4 = imageLoad(giHalfDirImage, tp);
+        const vec3  from = way4.a > 0.5 ? -way4.xyz : way4.xyz;// (from the far side of a leaf: by that side's normals)
         const float len2 = dot(from, from);// 1 for one ray, less the more its rays spread
         if (len2 > 1e-6) {
             const vec3  d      = from * inversesqrt(len2);
@@ -160,6 +161,20 @@ float giBlueNoiseRR(uvec2 px, uint frame, uint salt) {
 // (the probe final gather) that was a black band along the rim. Normal maps and
 // smooth-shaded low-poly meshes lean the same way. Where N and Ng agree the
 // mirror never fires. toEye = from P to the eye (giRadiance's orgClear).
+#include "leaf_light.glsl"
+// A leaf's gather (MaterialWithTranslucency) sends its rays from either side, drawn ray by ray by what each passes on to
+// the eye: the light from behind it is then what is there, the next leaves and the sky between them, for no ray more.
+// What comes back stays in the front's terms, light still to be multiplied by the diffuse colour: rgb is what the leaf
+// passes on over that colour, a the chance of the far side (0: no leaf). Set before gatherEnv, cleared by it.
+vec4 gLeafSides = vec4(0.0);
+void leafSidesSet(MaterialDesc m, vec3 albedo, float metalness) {
+    if (m.translucency <= 0.0 || m.hair > 0.0 || m.skin > 0.0) return;
+    const vec3  LUM  = vec3(0.2126, 0.7152, 0.0722);
+    const vec3  kd   = albedo * (1.0 - metalness);
+    const vec3  kt   = leafThrough(m.translucency, m.translucencyColor, albedo, kd);
+    const float back = dot(kt, LUM);
+    if (back > 0.0) gLeafSides = vec4(kt / max(kd, vec3(1e-3)), clamp(back / (back + dot(kd, LUM)), 0.1, 0.9));
+}
 vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, vec3 toEye, ivec2 px, uint frame, bool doShadows, bool stochastic, int nGI, float envInt, out float openness) {
     const float maxLod  = float(max(pc.envMipCount, 1u) - 1u);
     const vec3 up = abs(N.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
@@ -167,6 +182,8 @@ vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, vec3 toEye, ivec2 px, uint frame, bool d
     const vec3 B  = cross(N, T);
     const vec3 orig = P + Ng * SHADOW_EPS;
     openness = 1.0;
+    const vec4 sides = gLeafSides;
+    gLeafSides = vec4(0.0);
 
     if (stochastic) {
         // Real stochastic 1-bounce GI (accumulated + denoised downstream).
@@ -200,7 +217,19 @@ vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, vec3 toEye, ivec2 px, uint frame, bool d
             const float dg   = dot(dir, Ng);
             if (dg < 0.0) dir -= (2.0 * dg) * Ng;// under the traced surface: mirror above it
             bool missed;
-            vec3 gi = giRadiance(orig, Ng, toEye, dir, doShadows, maxLod, seed, missed, envInt);// cheap 1-bounce; cosine pdf cancels
+            vec3 from = orig, side = Ng, clear = toEye, share = vec3(1.0);
+            if (sides.a > 0.0) {
+                const bool far = fract((float(s) + 0.5) / float(N_GI) + (kRR ? giBlueNoiseRR(uvec2(px), frame, 2u)
+                                                                            : blueNoiseDef(uvec2(px), frame, 2u))) < sides.a;
+                share = far ? sides.rgb / sides.a : vec3(1.0 / (1.0 - sides.a));
+                if (far) {// (the way to the eye is on the other side)
+                    dir   = -dir;
+                    side  = -Ng;
+                    from  = P - Ng * SHADOW_EPS;
+                    clear = vec3(0.0);
+                }
+            }
+            vec3 gi = share * giRadiance(from, side, clear, dir, doShadows, maxLod, seed, missed, envInt);// cheap 1-bounce; cosine pdf cancels
             if (gHairGather) gi *= hairGatherScale(gHairCrossed);// a hair pixel's ray past the cards round it
             if (missed) missN += 1.0;
             // No cap on the ray: giRadiance shades a hit's diffuse lobe only and its
@@ -300,6 +329,66 @@ float rectFormFactor(vec3 N, vec3 P, vec3 c0, vec3 c1, vec3 c2, vec3 c3) {
     f += acos(clamp(dot(v2, v3), -1.0, 1.0)) * dot(N, normalize(cross(v2, v3)));
     f += acos(clamp(dot(v3, v0), -1.0, 1.0)) * dot(N, normalize(cross(v3, v0)));
     return max(f * (1.0 / TWO_PI), 0.0);
+}
+
+// ── Foliage translucency (MaterialWithTranslucency): a leaf as it is SEEN, by the eye or in a mirror or a pane ──
+// Thin leaf cards transmit the light that reaches their BACK face, so a
+// backlit canopy GLOWS instead of going flat-dark. Per directional (sun)
+// light: a wrapped back-diffuse (peaks with the sun straight behind the leaf)
+// plus a view-dependent forward-scatter halo (looking toward the sun THROUGH
+// the leaf), gated by the SUN'S OWN shadow — plus a small env fill at -N for
+// shaded interiors. The demod shadow split
+// (analyticDirectSplit) can't supply this visibility: it only sums the
+// FRONT-lit hemisphere (dot(N,L) > 0) and returns visEst = 1 for exactly the
+// backlit pixels translucency targets, so a shadowed backlit leaf would glow
+// wrongly. One cheap sun shadow ray per translucent pixel is therefore the
+// minimal correct cost — and it is paid ONLY where translucency > 0, so every
+// opaque material is byte-for-byte unchanged (no new rays, no term).
+// What a leaf gives the surfaces round it is the bounce's (gi_bounce.glsl), with no halo.
+//
+// leaf: not hair or skin, which have the term too, with shadow rays of their own. primary: the pixel's own surface,
+// where a shadow map may answer for the sun. fill: the share of the light from all round behind it that is this
+// function's to add, what a pixel's gather (gLeafSides) has not.
+vec3 leafGlow(vec3 P, vec3 N, vec3 V, vec3 albedo, float translucency, vec3 tint, bool leaf, bool doShadows, bool primary, float fill) {
+    const vec3 tCol = albedo * tint;
+    vec3       tSum = vec3(0.0);
+    for (uint i = 0u; i < lights.dirCount; ++i) {
+        vec3        L    = normalize(lights.dirLights[i].direction);
+        const vec3  leg  = murkSunLeg(P, L);// submerged: refracted, attenuated
+        const float ndl  = dot(N, L);
+        const float back = max(-ndl, 0.0);// sun behind the card
+        const float fwd  = pow(max(dot(V, -L), 0.0), kTransScatterPower) * kTransScatterWeight;
+        const float w    = back + fwd;
+        if (w <= 0.0) continue;
+        // Offset toward the LIGHT's side of the card, per light: the back-lit
+        // term fires exactly when L is on the -N side, and a +N (camera-side)
+        // origin re-crosses the card's own plane at t ≈ EPS/|ndl| — where the
+        // cutout alpha test re-samples this fragment's own solid texel and
+        // commits: vis was identically 0 and the whole wrapped back-light
+        // vanished whenever shadows were on (the backlit canopy read flat).
+        const vec3 tOrig = P + (leaf ? L : (ndl < 0.0) ? -N : N) * SHADOW_EPS;
+        // kSM: the map, with the receiver offset toward the light's side.
+        const float smV = (kSM && doShadows && primary && i == 0u)
+                ? smSunVis(P, (ndl < 0.0) ? -N : N, vec2(SHADE_THREAD)) : -1.0;
+        const float vis = smV >= 0.0 ? smV
+                : doShadows ? sunShadowVis(tOrig, L, pc.sunTanHalfAngle, /*cheapHit=*/true)
+                : 1.0;
+        tSum += lights.dirLights[i].color * (w * vis * leg);
+    }
+    // The light from all round behind it, with no ray: a share of the open sky's, or the probes' where that is less, as
+    // it is inside a crown. They do not see how the leaves next to one another shade each other, so alone they light a
+    // bush flat. Looked up on the side the leaf is seen from: the other may be under the ground (leaf_side.glsl).
+    vec3 around = vec3(0.0);
+    if (fill > 0.0) {
+        around = sampleEnvDiffuse(-N) * kTransAmbient;
+        if (leaf && probesEnabled()) {
+            float conf;
+            const vec3 e = probeIrradianceConf(P, -N, N, conf) * (1.0 / PI);
+            around = mix(around, min(around, e * leafThrough(translucency, tint, albedo, albedo) / max(translucency * tCol, vec3(1e-4))),
+                         smoothstep(0.0, 0.25, conf));
+        }
+    }
+    return translucency * tCol * (tSum + around * fill);
 }
 
 // distFalloff, lightPickWeight, pickAnalyticLight and giHitDirect (the GI

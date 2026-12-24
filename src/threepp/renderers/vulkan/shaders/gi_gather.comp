@@ -47,7 +47,8 @@ layout(local_size_x = 8, local_size_y = 8) in;
 
 // This frame's rays, one block a texel. Light: what the gather returns (the mean
 // of its rays); .a is -1 for a block that has none (giHalfNone), else the share of
-// them that met something moving. Direction: their mean, each by its light.
+// them that met something moving. Direction: their mean, each by its light; .a is 1
+// where they left from the far side of a leaf.
 layout(set = 0, binding = 106, rgba16f) uniform writeonly image2D giHalfImage;
 layout(set = 0, binding = 107, rgba8_snorm) uniform writeonly image2D giHalfDirImage;
 // The guide, a tile's 256 directions in its own 16x16 texels: the light from each,
@@ -167,17 +168,25 @@ void gather() {
     const float ph   = t >= 0 ? texelFetch(giPrevTex, histTexel(hist, t), 0).a : 0.0;
     const int   rays = giRayTier(giEffectiveHistory(ph, hist.motion, worldPos, camPos));
 
+    // A leaf's rays leave from one side of it a frame, drawn as gatherEnv draws them (gLeafSides).
+    leafSidesSet(pm, albedo, am.a);
+    const vec4 sides  = gLeafSides;
+    const bool far    = sides.a > 0.0 && blueNoiseDef(uvec2(hp), pc.frame, 3u) < sides.a;
+    const vec3 through = sides.a > 0.0 ? (far ? sides.rgb / sides.a : vec3(1.0 / (1.0 - sides.a))) : vec3(1.0);
+    const vec3 Ns     = far ? -N : N;
+    const vec3 Ngs    = far ? -Ng : Ng;
+
     // The guide as this surface takes it: the sum its bins are drawn by.
     float all = 0.0, sum = 0.0;
     for (int g = 0; g < kGroups; ++g) all += gGroup[g].x;
     const float low = kGuideFloor * all / (4.0 * PI) + 1e-9;
-    for (int g = 0; g < kGroups; ++g) sum += groupWeight(g, N, low);
+    for (int g = 0; g < kGroups; ++g) sum += groupWeight(g, Ns, low);
     const float share = all > 0.0 ? kGuideShare : 0.0;
 
-    const vec3 up   = abs(N.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-    const vec3 T    = normalize(cross(up, N));
-    const vec3 B    = cross(N, T);
-    const vec3 orig = worldPos + Ng * SHADOW_EPS;
+    const vec3 up   = abs(Ns.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    const vec3 T    = normalize(cross(up, Ns));
+    const vec3 B    = cross(Ns, T);
+    const vec3 orig = worldPos + Ngs * SHADOW_EPS;
     // The dither counts in blocks: it is blue over the rays there are.
     const uvec2 np  = uvec2(hp);
     const vec3  bn  = vec3(blueNoiseDef(np, pc.frame, 0u), blueNoiseDef(np, pc.frame, 1u), blueNoiseDef(np, pc.frame, 2u));
@@ -197,7 +206,7 @@ void gather() {
             float left = (u3 / share) * sum, w = 0.0;
             int   g    = 0;
             for (;; ++g) {
-                w = groupWeight(g, N, low);
+                w = groupWeight(g, Ns, low);
                 if (left <= w || g == kGroups - 1) break;
                 left -= w;
             }
@@ -212,30 +221,30 @@ void gather() {
             const int  b = groupBin(g, k);
             const vec2 q = vec2(float(b % kGuideSide) + u1, float(b / kGuideSide) + u2);
             dir = octDir(q * (2.0 / float(kGuideSide)) - 1.0);
-            const float dn = dot(dir, N);
-            if (dn < 0.0) dir -= (2.0 * dn) * N;// a direction across the horizon is turned back up
+            const float dn = dot(dir, Ns);
+            if (dn < 0.0) dir -= (2.0 * dn) * Ns;// a direction across the horizon is turned back up
         } else {
             const float r   = sqrt(u1);
             const float phi = TWO_PI * u2;
-            dir = normalize(T * (r * cos(phi)) + B * (r * sin(phi)) + N * sqrt(max(0.0, 1.0 - u1)));
+            dir = normalize(T * (r * cos(phi)) + B * (r * sin(phi)) + Ns * sqrt(max(0.0, 1.0 - u1)));
         }
         // How likely that direction was, by either way of coming to it (turned back
         // up or not). What the ray brings counts by the cosine over that.
-        const float cosN = max(dot(dir, N), 1e-4);
+        const float cosN = max(dot(dir, Ns), 1e-4);
         float density = (1.0 - share) * cosN * (1.0 / PI);
         if (share > 0.0) {
-            const vec3 down = dir - (2.0 * cosN) * N;
-            density += share * (guideDensity(dir, N, low, sum) + guideDensity(down, N, low, sum));
+            const vec3 down = dir - (2.0 * cosN) * Ns;
+            density += share * (guideDensity(dir, Ns, low, sum) + guideDensity(down, Ns, low, sum));
         }
-        const float dg = dot(dir, Ng);
-        if (dg < 0.0) dir -= (2.0 * dg) * Ng;// under the traced surface: mirror above it (gatherEnv)
+        const float dg = dot(dir, Ngs);
+        if (dg < 0.0) dir -= (2.0 * dg) * Ngs;// under the traced surface: mirror above it (gatherEnv)
         bool missed;
-        vec3 gi = giRadiance(orig, Ng, camPos - worldPos, dir, shadowsOn, maxLod, rng, missed, pm.envMapIntensity);
+        vec3 gi = giRadiance(orig, Ngs, far ? vec3(0.0) : camPos - worldPos, dir, shadowsOn, maxLod, rng, missed, pm.envMapIntensity);
         if (gHairGather) gi *= hairGatherScale(gHairCrossed);
         if (any(isnan(gi)) || any(isinf(gi))) gi = vec3(0.0);// the mean would spread it to the neighbours
         const float l = dot(gi, vec3(0.2126, 0.7152, 0.0722));
         if (s == 0) gSeen[gl_LocalInvocationIndex] = vec2(float(octBin(dir)), l / density);
-        vec3 worth = gi * (cosN * (1.0 / PI) / density);
+        vec3 worth = through * gi * (cosN * (1.0 / PI) / density);
         const float w   = l * (cosN * (1.0 / PI) / density);
         light += worth;
         from  += dir * (w + 1e-6);
@@ -244,7 +253,7 @@ void gather() {
     }
     const float n = float(rays);
     imageStore(giHalfImage, hp, vec4(min(light / n, vec3(6.5e4)), moved / n));// fp16's range
-    imageStore(giHalfDirImage, hp, vec4(from / lum, 0.0));
+    imageStore(giHalfDirImage, hp, vec4(from / lum, far ? 1.0 : 0.0));
 }
 
 void main() {

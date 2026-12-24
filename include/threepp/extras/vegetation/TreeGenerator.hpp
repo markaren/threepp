@@ -388,6 +388,7 @@ namespace threepp::vegetation {
         float foliage = 1.f;        // share of the leaf cards kept; the kept ones grow to cover for the rest
         float roundness = 1.f;      // multiplier on the sides round a trunk or limb
         float bendTolerance = 0.07f;// radians a branch may turn between two rings
+        float evenTo = 0.f;         // up to this height (m) the trunk has its rings as close as its sides are wide, to be cut finer (BarkRelief)
     };
 
     // ── Generator ────────────────────────────────────────────────────────
@@ -483,6 +484,10 @@ namespace threepp::vegetation {
     constexpr int kTreePresetCount = 7;
 
     void applyPreset(int preset, TreeParams& p);
+
+    // Autumn: turns a preset's leaves toward their last colour, a birch's to yellow and an oak's to ochre, and lets them fall.
+    // 0 summer .. 1 the last few leaves. Call it once, after applyPreset; conifers stay as they are.
+    void applyAutumn(int preset, TreeParams& p, float autumn);
 
     // ── The textures a species wants ─────────────────────────────────────
     //

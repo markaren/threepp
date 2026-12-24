@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <vector>
 
 namespace threepp_py {
@@ -353,7 +354,10 @@ namespace threepp_py {
                 .value("Clover", WildPlant::Clover, "Red clover, 0.2 m.")
                 .value("Cranesbill", WildPlant::Cranesbill, "The wood cranesbill, 0.45 m.")
                 .value("Grass", WildPlant::Grass, "Plain grass: a patch of turf half a metre wide, 0.2 m.")
-                .value("Bilberry", WildPlant::Bilberry, "A low bush of oval leaves, blue berries under them, 0.35 m.");
+                .value("Bilberry", WildPlant::Bilberry, "A low bush of oval leaves, blue berries under them, 0.35 m.")
+                .value("WoodFern", WildPlant::WoodFern, "The lady fern: a shuttlecock of finely cut fronds, 0.7 m.")
+                .value("WoodSorrel", WildPlant::WoodSorrel, "A carpet of heart-shaped leaves in threes, 0.08 m.")
+                .value("FeatherMoss", WildPlant::FeatherMoss, "A piece of the ragged carpet under spruces, 0.04 m: its shoots run into the next piece's.");
         m.attr("WILD_PLANT_LEVELS") = kWildPlantLevels;
         m.def("make_wild_plant", &makeWildPlant, py::arg("plant"), py::arg("seed"), py::arg("level") = 0,
               "A wild plant, its foot at the origin, the colours in the vertices: make a few and instance them with "
@@ -373,8 +377,11 @@ namespace threepp_py {
               "stands each one to a cell of a grid, moved about in it.");
         m.def("wild_plant_distances", &wildPlantDistances, py::arg("plant"),
               "Where levels 1, 2 and 3 take over, in metres, in a picture 1080 pixels and 50 degrees high.");
-        m.def("make_wild_plant_material", [] { return material_to_py(makeWildPlantMaterial()); },
-              "What the plants of make_wild_plant() are drawn with. Single-sided: their leaves have two faces of their own.");
+        m.def("make_wild_plant_material",
+              [](std::optional<WildPlant> plant) { return material_to_py(plant ? makeWildPlantMaterial(*plant) : makeWildPlantMaterial()); },
+              py::arg("plant") = py::none(),
+              "What the plants of make_wild_plant() are drawn with. Single-sided: their leaves have two faces of their own. With a "
+              "plant, the one that suits it: the mosses are matt.");
 
         // ── threepp/ground_cover.py ──────────────────────────────────────
         m.def("_ground_cover_fades",

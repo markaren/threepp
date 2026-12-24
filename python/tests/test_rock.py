@@ -81,6 +81,11 @@ def test_wild_plants_stand_on_their_foot(plant):
         assert len(np.asarray(geometry.get_attribute("color"))) == len(y)
     assert len(tp.wild_plant_distances(plant)) == len(levels) - 1
     assert tp.make_wild_plant_material().side == tp.Side.Front
+    assert tp.make_wild_plant_material(plant).side == tp.Side.Front
+
+
+def test_moss_is_matt():
+    assert tp.make_wild_plant_material(tp.WildPlant.FeatherMoss).roughness > tp.make_wild_plant_material().roughness
 
 
 @needs_physx
