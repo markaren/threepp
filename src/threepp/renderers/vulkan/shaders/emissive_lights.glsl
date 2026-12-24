@@ -44,7 +44,7 @@
 //   then          only when kEmissiveCoverMaxLights < L ≤ kEmissiveGateMaxLights:
 //                 a second record per light, all that emPickBuild reads of it:
 //                   v0 as above, v1.xyz ½·Σ area·n̂ (0 for a double-sided light),
-//                   v1.w gate, v2.w luminance of Le
+//                   v1.w 0, v2.w luminance of Le
 //                   v2.xyz, emission.xyz the matrix M (xx yy zz, xy xz yz): the
 //                   light shows |M·w| + v1.xyz·w toward w (host: emitterFacing)
 //   then          N floats, each triangle's v1.w again, zero padded to a whole
@@ -397,15 +397,12 @@ float emPickLobe(in EmPick pk, vec3 L, float cosN, float a2) {
 }
 
 // The luminance light l gives, from its second record. Its size (spread, the sine of
-// the half angle it is seen under) rounds off the horizon and widens the lobe. `gate`
-// takes the light's term of emGateBound.
-float emPickWeight(in EmPick pk, vec3 P, uint l, inout float gate) {
+// the half angle it is seen under) rounds off the horizon and widens the lobe.
+float emPickWeight(in EmPick pk, vec3 P, uint l) {
     const EmTri r = emissiveTris[pc.emissiveCount + 1u + pk.L + l];
     const vec3  toC    = r.v0.xyz - P;
     const float d2     = max(dot(toC, toC), 1e-12);
     const float invD   = inversesqrt(d2);
-    const float clear  = max(d2 * invD - r.v0.w, 0.0);
-    gate = max(gate, r.v1.w / max(clear * clear, 1e-6));
     const vec3  dir    = toC * invD;
     const float spread = clamp(r.v0.w * invD, 1e-4, 1.0);
     float cosN = dot(pk.N, dir);
@@ -420,28 +417,27 @@ float emPickWeight(in EmPick pk, vec3 P, uint l, inout float gate) {
 }
 
 // a2 0: the diffuse cosine. No sample where no light reaches: the range gate
-// (emGateBound) is in here, its bound taken times `reach`.
+// (emGateBound) is in here, its bound taken times `reach`. It comes before the weights:
+// by daylight nearly every point is out of every lamp's range, and weighing a street's 18
+// lamps at each of them first took 0.4 to 0.8 ms of a 1080p frame (RTX 5080).
 EmPick emPickBuild(vec3 P, vec3 N, vec3 V, float a2, float f0, int EM, float reach) {
     EmPick pk;
     pk.count = 0; pk.N = N; pk.V = V; pk.a2 = a2; pk.f0 = f0;
     pk.L = 0u; pk.sum = 0.0; pk.at = 0u; pk.upTo = 0.0;
     gEmPickPlan.count = 0; gEmPickPlan.cover = false; gEmPickPlan.L = 0u; gEmPickPlan.proxyBits = 0u;
     gEmPickPlan.weighed = 0.0;
+    if (emGateBound(P) * reach < 1.0) return pk;
     const uint L = emLightCount();
     if (L <= uint(kEmissiveCoverMaxLights) || L > uint(kEmissiveGateMaxLights)) {
-        if (emGateBound(P) * reach < 1.0) return pk;
         gEmPickPlan = emPlanBuild(P, EM);
         pk.count = gEmPickPlan.count;
         return pk;
     }
     pk.L = L;
-    float gate = 0.0;
     for (uint l = 0u; l < L; ++l) {
-        gEmPickW[l] = emPickWeight(pk, P, l, gate);
+        gEmPickW[l] = emPickWeight(pk, P, l);
         pk.sum += gEmPickW[l];
     }
-    const float gateK = emissiveTris[pc.emissiveCount].v0.y;
-    if (gateK > 0.0 && gate * gateK * reach < 1.0) return pk;
     pk.upTo  = gEmPickW[0];
     // Half the strata do: they place the shadow rays only.
     pk.count = pk.sum > 0.0 ? max(EM / 2, min(EM, 4)) : 0;
