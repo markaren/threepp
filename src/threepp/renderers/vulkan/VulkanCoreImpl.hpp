@@ -1264,8 +1264,9 @@ namespace threepp {
         void addSensorPasses(vulkan::rg::RenderGraph& g, uint32_t imageIndex);
         // The side views' own DLSS SR (+ RR) features, brought in line with
         // the primary's at the top of each frame: created when the primary's
-        // DLSS runs, recreated on a size or preset change, released when it
-        // stops. Their RR guides follow the same way (ensureRrGuides).
+        // DLSS runs, recreated when an extent no longer fits the feature
+        // (DlssUpscaler::matches), released when it stops. Their RR guides
+        // follow the same way (ensureRrGuides).
         void syncSideViewDlss();
         // Does the CURRENT view feed its own DLSS this frame (the primary, or
         // a side view whose feature is live)?

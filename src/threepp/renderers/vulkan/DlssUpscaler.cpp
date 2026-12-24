@@ -23,6 +23,7 @@
 #include <windows.h>
 
 #include <nvsdk_ngx_vk.h>
+#include <nvsdk_ngx_helpers.h>// NGX_DLSS_GET_OPTIMAL_SETTINGS
 #include <nvsdk_ngx_helpers_vk.h>
 #include <nvsdk_ngx_helpers_dlssd_vk.h>
 
@@ -205,23 +206,24 @@ namespace threepp::vulkan {
         }
         ngxInited_ = true;
 
-        // Capability check: driver present + DLSS supported on this GPU.
-        NVSDK_NGX_Parameter* caps = nullptr;
-        NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_GetCapabilityParameters(&caps);
+        // Capability check: driver present + DLSS supported on this GPU. The
+        // map is kept: the range query in create() is a callback only this one
+        // carries, not the map AllocateParameters gives.
+        NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_GetCapabilityParameters(&caps_);
+        if (NVSDK_NGX_FAILED(r)) caps_ = nullptr;
         // The same map says whether Ray Reconstruction can run: the driver
         // supports it and NGX found nvngx_dlssd.dll on the search path.
         int available = 0;
         int rrAvailable = 0;
-        if (NVSDK_NGX_SUCCEED(r) && caps) {
-            NVSDK_NGX_Parameter_GetI(caps, NVSDK_NGX_Parameter_SuperSampling_Available, &available);
-            NVSDK_NGX_Parameter_GetI(caps, NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &rrAvailable);
-            NVSDK_NGX_VULKAN_DestroyParameters(caps);
+        if (caps_) {
+            NVSDK_NGX_Parameter_GetI(caps_, NVSDK_NGX_Parameter_SuperSampling_Available, &available);
+            NVSDK_NGX_Parameter_GetI(caps_, NVSDK_NGX_Parameter_SuperSamplingDenoising_Available, &rrAvailable);
         }
         rrAvailable_ = available && rrAvailable;
         startupMark("dlss: capabilities");
         if (!available) {
             THREEPP_LOGF(kLogUpscale, Warn, "DLSS is not available on this GPU or driver; FSR or TAA upscales instead");
-            releaseNgx();
+            shutdownNgx();
             return false;
         }
 
@@ -230,7 +232,7 @@ namespace threepp::vulkan {
             THREEPP_LOGF(kLogUpscale, Warn, "DLSS: parameter allocation failed (0x%08x); FSR or TAA upscales instead",
                          static_cast<unsigned>(r));
             params_ = nullptr;
-            releaseNgx();
+            shutdownNgx();
             return false;
         }
         return true;
@@ -244,6 +246,10 @@ namespace threepp::vulkan {
         if (params_) {
             NVSDK_NGX_VULKAN_DestroyParameters(params_);
             params_ = nullptr;
+        }
+        if (caps_) {
+            NVSDK_NGX_VULKAN_DestroyParameters(caps_);
+            caps_ = nullptr;
         }
         releaseNgx();
     }
@@ -278,20 +284,34 @@ namespace threepp::vulkan {
         if (displayWidth == 0 || displayHeight == 0) return false;
         if (!ensureNgx()) return false;
 
-        // The quality preset is keyed to the CURRENT upscale ratio. The feature
-        // is created with maxRenderSize == display (dynamic render subrects),
-        // so a renderScale change inside the preset's range needs no
-        // recreation; one that selects another preset does, because NGX
-        // rejects a subrect the preset cannot take (0xBAD00005): DLAA takes
-        // the display size and nothing smaller, and a renderScale set after
-        // the feature was created at scale 1 used to fail every frame until
-        // the self-heal recreated it. The display-extent funnel compares
-        // quality() with qualityFor() and recreates across a preset change.
+        // The quality preset is keyed to the CURRENT upscale ratio.
         const auto quality = static_cast<NVSDK_NGX_PerfQuality_Value>(qualityFor(renderWidth, displayWidth));
 
+        // NGX refuses to evaluate (0xBAD00005) a render extent outside the
+        // range its optimal-settings query reports for the preset (DLSS
+        // programming guide, 3.2.2). MaxQuality, Balanced and MaxPerf report
+        // half the display size up to all of it, DLAA the last percent: the
+        // feature is created at the display size and one serves the range.
+        // UltraPerformance reports a third of the display and nothing else, so
+        // no range reaches below one half. There the feature is created at the
+        // render extent itself, a size every preset takes, and again whenever
+        // that changes, as Ray Reconstruction's is.
+        VkExtent2D minRender{renderWidth, renderHeight};
+        VkExtent2D maxRender = minRender;
+        unsigned int optimalW = 0, optimalH = 0, minW = 0, minH = 0, maxW = 0, maxH = 0;
+        float sharpness = 0.f;
+        const NVSDK_NGX_Result range = NGX_DLSS_GET_OPTIMAL_SETTINGS(
+                caps_, displayWidth, displayHeight, quality, &optimalW, &optimalH,
+                &maxW, &maxH, &minW, &minH, &sharpness);
+        if (NVSDK_NGX_SUCCEED(range) && maxW >= displayWidth && maxH >= displayHeight &&
+            renderWidth >= minW && renderHeight >= minH) {
+            minRender = {minW, minH};
+            maxRender = {displayWidth, displayHeight};
+        }
+
         NVSDK_NGX_DLSS_Create_Params cp{};
-        cp.Feature.InWidth            = displayWidth; // max render size (dynamic subrect)
-        cp.Feature.InHeight           = displayHeight;
+        cp.Feature.InWidth            = maxRender.width;
+        cp.Feature.InHeight           = maxRender.height;
         cp.Feature.InTargetWidth      = displayWidth;
         cp.Feature.InTargetHeight     = displayHeight;
         cp.Feature.InPerfQualityValue = quality;
@@ -312,12 +332,14 @@ namespace threepp::vulkan {
             feature_ = nullptr;
             return false;
         }
-        displayW_ = displayWidth;
-        displayH_ = displayHeight;
-        quality_  = static_cast<int>(quality);
+        displayW_  = displayWidth;
+        displayH_  = displayHeight;
+        quality_   = static_cast<int>(quality);
+        minRender_ = minRender;
+        maxRender_ = maxRender;
         evalFails_ = 0;// fresh feature — clear any sticky-failure state
-        // Bias-mask scratch at the DISPLAY (== maxRenderSize) extent — the
-        // compute writes only the render sub-region each frame.
+        // Bias-mask scratch at the DISPLAY extent — the compute writes only
+        // the render sub-region each frame.
         createReactiveImages(displayWidth, displayHeight);
         startupMark("dlss: reactive images");
         THREEPP_LOGF(kLogUpscale, Info, "DLSS upscaler active (%ux%u display, quality mode %d)",
@@ -334,6 +356,15 @@ namespace threepp::vulkan {
         destroyReactiveImages();
         displayW_ = displayH_ = 0;
         quality_ = -1;
+        minRender_ = maxRender_ = {};
+    }
+
+    bool DlssUpscaler::matches(uint32_t displayWidth, uint32_t displayHeight,
+                               uint32_t renderWidth, uint32_t renderHeight) const {
+        return feature_ && displayW_ == displayWidth && displayH_ == displayHeight &&
+               quality_ == qualityFor(renderWidth, displayWidth) &&
+               renderWidth >= minRender_.width && renderWidth <= maxRender_.width &&
+               renderHeight >= minRender_.height && renderHeight <= maxRender_.height;
     }
 
     void DlssUpscaler::recordDispatch(const DispatchInputs& in) {
@@ -449,7 +480,9 @@ namespace threepp::vulkan {
         ev.InJitterOffsetX   = kJitterSignX * in.jitterX;
         ev.InJitterOffsetY   = kJitterSignY * in.jitterY;
         ev.InRenderSubrectDimensions = {in.renderWidth, in.renderHeight};
-        ev.InReset           = in.reset ? 1 : 0;
+        // Also after a refusal: NGX's history misses that frame, and any reset
+        // it asked for.
+        ev.InReset           = in.reset || evalFails_ > 0 ? 1 : 0;
         ev.InMVScaleX        = in.motionScaleX;
         ev.InMVScaleY        = in.motionScaleY;
         ev.InPreExposure     = in.preExposure > 0.f ? in.preExposure : 1.f;
@@ -465,17 +498,38 @@ namespace threepp::vulkan {
             // frame loop then falls back to FSR/TAA and recreates the feature.
             if (evalFails_ == 0) {
                 THREEPP_LOGF(kLogUpscale, Warn, "DLSS: evaluate failed (0x%08x): render %ux%u, "
-                             "display %ux%u, feature %ux%u; it recreates itself after 3 failures",
+                             "display %ux%u, feature %ux%u -> %ux%u; it recreates itself after 3 failures",
                              static_cast<unsigned>(r),
                              in.renderWidth, in.renderHeight,
                              in.displayWidth, in.displayHeight,
-                             displayW_, displayH_);
+                             maxRender_.width, maxRender_.height, displayW_, displayH_);
             }
             ++evalFails_;
+            recordPlainUpscale(in);
         } else {
             evalFails_ = 0;
         }
         restoreInputs(in);
+    }
+
+    void DlssUpscaler::recordPlainUpscale(const DispatchInputs& in) {
+        // NGX has written nothing: the output still holds an older frame or,
+        // after a reallocation, whatever that memory held before. Stretch the
+        // colour over it, so the frame shown is soft but this one.
+        broadTransition(in.cmd, in.colorImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+        broadTransition(in.cmd, in.outputImage, VK_IMAGE_LAYOUT_UNDEFINED,
+                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+        VkImageBlit blit{};
+        blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.srcOffsets[1]  = {static_cast<int32_t>(in.renderWidth), static_cast<int32_t>(in.renderHeight), 1};
+        blit.dstSubresource = blit.srcSubresource;
+        blit.dstOffsets[1]  = {static_cast<int32_t>(in.displayWidth), static_cast<int32_t>(in.displayHeight), 1};
+        vkCmdBlitImage(in.cmd, in.colorImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       in.outputImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+        broadTransition(in.cmd, in.outputImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                        VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
+        // restoreInputs hands the colour back from any layout.
     }
 
     void DlssUpscaler::restoreInputs(const DispatchInputs& in) {
@@ -528,7 +582,7 @@ namespace threepp::vulkan {
         ev.InJitterOffsetX   = kJitterSignX * in.jitterX;
         ev.InJitterOffsetY   = kJitterSignY * in.jitterY;
         ev.InRenderSubrectDimensions = {in.renderWidth, in.renderHeight};
-        ev.InReset           = in.reset ? 1 : 0;
+        ev.InReset           = in.reset || rrEvalFails_ > 0 ? 1 : 0;// as SR's
         ev.InMVScaleX        = in.motionScaleX;
         ev.InMVScaleY        = in.motionScaleY;
         ev.InPreExposure     = in.preExposure > 0.f ? in.preExposure : 1.f;
@@ -551,6 +605,7 @@ namespace threepp::vulkan {
                              rrRenderW_, rrRenderH_, displayW_, displayH_);
             }
             ++rrEvalFails_;
+            recordPlainUpscale(in);
         } else {
             rrEvalFails_ = 0;
         }

@@ -482,6 +482,15 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # for byte as it is, and stays out of secondary views.
     add_vulkan_test(VulkanMotionBlur_test)
 
+    # DLSS at every render scale while the scale changes, and what a frame shows
+    # when NGX refuses it. That last part drives the upscaler on a context of its
+    # own, so it sees the library's private include paths, as OceanFftShared_test.
+    if (THREEPP_WITH_DLSS)
+        add_vulkan_test(VulkanDlssScale_test SRC)
+        target_include_directories(VulkanDlssScale_test PRIVATE
+                $<TARGET_PROPERTY:threepp,INCLUDE_DIRECTORIES>)
+    endif ()
+
     # The sensor pass's camera realism: vignetting (cos^4 + mechanical), lateral
     # chromatic aberration (red/blue magnification, green bit-identical) and the
     # rolling shutter (row lean = motion x readout, labels lean with it), each

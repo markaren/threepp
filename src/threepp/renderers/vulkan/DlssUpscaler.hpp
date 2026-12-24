@@ -25,11 +25,13 @@
 // path, since a .pyd's directory is not searched by default.
 //
 // Lifetime mirrors FsrUpscaler: constructed once, its DLSS feature (re)created
-// for the current *display* (swapchain) extent. The feature is created with
-// maxRenderSize == display extent, so any renderScale in (0,1] is a valid
-// per-dispatch render subrect with no recreation — only a swapchain/display
-// resize recreates. NGX feature creation records GPU work, so create() takes a
-// one-shot command buffer the caller submits (and waits) afterwards.
+// for the current *display* (swapchain) extent. A feature takes a range of
+// render extents as per-dispatch subrects: from half the display size up it
+// covers a whole quality preset, below half it is made for the one render
+// extent (see create()). A display resize, and a renderScale that leaves the
+// range, recreate it (matches()). NGX feature creation records GPU work, so
+// create() takes a one-shot command buffer the caller submits (and waits)
+// afterwards.
 //
 // Layout contract (recordDispatch): NGX does not transition resources itself.
 // recordDispatch borrows the inputs into SHADER_READ_ONLY_OPTIMAL and the
@@ -83,10 +85,10 @@ namespace threepp::vulkan {
         // (Re)create the DLSS feature for the given display (swapchain) extent.
         // Idempotent — releases any existing feature first. NGX itself is
         // initialised lazily on the first call (needs the live device).
-        // renderW/H select the quality preset (qualityFor); the feature itself
-        // is created with maxRenderSize == display, so a renderScale change
-        // inside that preset's range needs no recreation, only a display resize
-        // or a change of preset does (see quality()).
+        // renderW/H select the quality preset (qualityFor) and, with it, the
+        // render extents the feature takes: NGX's range for the preset where
+        // that reaches down to renderW/H, else renderW/H alone. matches() says
+        // when another feature is needed.
         // Feature creation records initialisation GPU work into initCb — the
         // caller submits and waits it before the first recordDispatch. Returns
         // true on success; on failure the feature stays null (valid() == false)
@@ -96,18 +98,12 @@ namespace threepp::vulkan {
                     uint32_t renderWidth, uint32_t renderHeight);
         void destroy();
         [[nodiscard]] bool valid() const { return feature_ != nullptr; }
-        [[nodiscard]] uint32_t displayWidth() const { return displayW_; }
-        [[nodiscard]] uint32_t displayHeight() const { return displayH_; }
 
-        // The NGX quality preset a render/display ratio selects (DLAA at
-        // scale 1, then MaxQuality down to UltraPerformance), as the enum's
-        // integer, and the preset the live feature was created with. NGX
-        // evaluates a render subrect only inside the created preset's range —
-        // DLAA takes the display size and nothing smaller — so a renderScale
-        // whose preset differs from the feature's needs a recreate; the
-        // display-extent funnel compares the two. -1 until create() succeeds.
-        static int qualityFor(uint32_t renderWidth, uint32_t displayWidth);
-        [[nodiscard]] int quality() const { return quality_; }
+        // The live feature is the one create() would make for these extents.
+        // False (also without a feature): the caller creates it anew. NGX
+        // refuses to evaluate a render extent outside the feature's range.
+        [[nodiscard]] bool matches(uint32_t displayWidth, uint32_t displayHeight,
+                                   uint32_t renderWidth, uint32_t renderHeight) const;
 
         // All render-extent inputs unless noted. NGX binds by IMAGE VIEW (it
         // uses VK_NVX_image_view_handle), so views are required alongside the
@@ -196,7 +192,9 @@ namespace threepp::vulkan {
         };
 
         // Record the DLSS evaluate into in.cmd. No-op if !valid(). See the
-        // layout contract in the class header comment.
+        // layout contract in the class header comment. A refused evaluate still
+        // leaves this frame in the output: the colour, stretched
+        // (recordPlainUpscale).
         void recordDispatch(const DispatchInputs& in);
 
         // ── Ray Reconstruction (DLSS-D) ───────────────────────────────────
@@ -207,8 +205,8 @@ namespace threepp::vulkan {
         // is created AT the render extent and recreated when it changes. A
         // failed creation, or an evaluate failure the self-heal could not
         // clear (giveUpRayReconstruction), keeps RR off until the next
-        // create(), i.e. the next display resize or preset change; SR runs
-        // in the meantime.
+        // create(), i.e. the next display resize, preset change or renderScale
+        // below one half; SR runs in the meantime.
         [[nodiscard]] bool rayReconstructionAvailable() const { return rrAvailable_; }
         [[nodiscard]] bool rayReconstructionValid() const { return featureRR_ != nullptr; }
         [[nodiscard]] bool rayReconstructionFailing() const { return rrEvalFails_ >= 3; }
@@ -240,11 +238,18 @@ namespace threepp::vulkan {
         // init that already shut down inline is not shut down twice.
         bool                 ngxTried_  = false;
         bool                 ngxInited_ = false;
-        NVSDK_NGX_Parameter* params_    = nullptr;// capability/eval parameter map
+        NVSDK_NGX_Parameter* caps_      = nullptr;// capability map: the one that answers create()'s range query
+        NVSDK_NGX_Parameter* params_    = nullptr;// create/evaluate parameter map
         NVSDK_NGX_Handle*    feature_   = nullptr;// the DLSS SR feature
-        uint32_t displayW_ = 0, displayH_ = 0;
-        int      quality_  = -1;// the created feature's preset (see quality())
-        uint32_t evalFails_ = 0;// consecutive evaluate failures (see failing())
+        uint32_t   displayW_ = 0, displayH_ = 0;
+        int        quality_  = -1;// the created feature's preset (qualityFor)
+        VkExtent2D minRender_{}, maxRender_{};// the render extents it takes, both included
+        uint32_t   evalFails_ = 0;// consecutive evaluate failures (see failing())
+
+        // The NGX quality preset a render/display ratio selects (DLAA at
+        // scale 1, then MaxQuality down to UltraPerformance), as the enum's
+        // integer.
+        static int qualityFor(uint32_t renderWidth, uint32_t displayWidth);
 
         // Ray Reconstruction state (see the RR block above). rrAvailable_ is
         // NGX's SuperSamplingDenoising capability (driver + nvngx_dlssd.dll),
@@ -260,6 +265,7 @@ namespace threepp::vulkan {
                                      NVSDK_NGX_Resource_VK& color, NVSDK_NGX_Resource_VK& depth,
                                      NVSDK_NGX_Resource_VK& motion, NVSDK_NGX_Resource_VK& output,
                                      NVSDK_NGX_Resource_VK* mask);
+        void recordPlainUpscale(const DispatchInputs& in);
         void restoreInputs(const DispatchInputs& in);
 
         // Module directory (wide) kept alive for NGX's PathListInfo.
@@ -283,10 +289,10 @@ namespace threepp::vulkan {
         void releaseNgx();// drop this instance's NGX reference; the last one shuts NGX down
 
         // ── Bias-mask generator (fsr_reactive.comp, shared with FSR) ─────────
-        // R8 mask per frame-in-flight at DISPLAY (== maxRenderSize) extent; the
-        // compute writes only the render-extent sub-region each frame. Pipeline
-        // built once in the ctor; images (re)allocated in create(). Same shape
-        // as FsrUpscaler's reactive generator.
+        // R8 mask per frame-in-flight at DISPLAY extent, which no render extent
+        // exceeds; the compute writes only the render-extent sub-region each
+        // frame. Pipeline built once in the ctor; images (re)allocated in
+        // create(). Same shape as FsrUpscaler's reactive generator.
         std::vector<Image2D>  reactive_;
         VkSampler             idsSampler_        = VK_NULL_HANDLE;// NEAREST (uint texelFetch)
         VkDescriptorSetLayout reactiveDsLayout_  = VK_NULL_HANDLE;

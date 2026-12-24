@@ -706,23 +706,17 @@ void VulkanRenderer::Impl::reallocateRenderExtentResources() {
             }
 #endif
 #if defined(THREEPP_WITH_DLSS)
-            // FSR's display-extent rule, plus the quality preset: the DLSS
-            // feature is created with maxRenderSize == display, so a
-            // renderScale change inside its preset's range is covered by the
-            // per-dispatch render subrect, but one that selects another preset
-            // needs a new feature. The feature made at init is DLAA (scale 1),
-            // which takes no subrect smaller than the display, so a renderScale
-            // set after init failed to evaluate on every frame until the
-            // self-heal in renderFrame recreated it (spot_slam, 2026-10-18).
+            // FSR's display-extent rule, plus the render extent: the DLSS
+            // feature takes the range of render extents it was created for
+            // (DlssUpscaler::create), and a renderScale outside it needs a new
+            // one. With the old feature every evaluate fails until the
+            // self-heal in renderFrame recreates it.
             if (dlss_ && !dlssPending_) {
-                const VkExtent2D disp = ctx->swapchainExtent();
-                if (!dlssActive_ || dlss_->displayWidth() != disp.width ||
-                    dlss_->displayHeight() != disp.height ||
-                    dlss_->quality() != vulkan::DlssUpscaler::qualityFor(renderExtent().width, disp.width)) {
+                const VkExtent2D disp   = ctx->swapchainExtent();
+                const VkExtent2D render = renderExtent();
+                if (!dlssActive_ || !dlss_->matches(disp.width, disp.height, render.width, render.height)) {
                     VkCommandBuffer initCb = beginOneShot();
-                    dlssActive_ = dlss_->create(initCb, disp.width, disp.height,
-                                                renderExtent().width,
-                                                renderExtent().height);
+                    dlssActive_ = dlss_->create(initCb, disp.width, disp.height, render.width, render.height);
                     endAndSubmitOneShot(initCb, "DLSS feature recreate");
                     dlssResetNext_ = true;
                     dlssHealTries_ = 0;// fresh extents → fresh self-heal budget
@@ -2037,9 +2031,10 @@ void VulkanRenderer::Impl::renderFrame(Object3D& scene, Camera& camera) {
                             dlssResetNext_ = true;
                             if (view().taa_) view().taa_->invalidateHistory();
                         } else {
-                            dlssActive_ = false;// give up until the next resize
+                            dlssActive_ = false;// give up until the resize funnel runs again
                             THREEPP_LOGF(vulkan::kLogUpscale, Warn, "DLSS keeps failing to evaluate; it is off until "
-                                                                    "the next display resize, and FSR or TAA upscales instead");
+                                                                    "the display size or the render scale changes, and "
+                                                                    "FSR or TAA upscales instead");
                         }
                     }
                     // A deferred setRenderScale / setGbufferMsaa is applied in
@@ -2404,9 +2399,7 @@ void VulkanRenderer::Impl::syncSideViewDlss() {
                 }
                 if (!s.up) s.up = std::make_unique<vulkan::DlssUpscaler>(*ctx, kFramesInFlight);
                 const VkExtent2D disp = v.outExt, render = v.renderExt;
-                bool create = !s.active || s.up->displayWidth() != disp.width ||
-                              s.up->displayHeight() != disp.height ||
-                              s.up->quality() != vulkan::DlssUpscaler::qualityFor(render.width, disp.width);
+                bool create = !s.active || !s.up->matches(disp.width, disp.height, render.width, render.height);
                 if (s.active && s.up->failing()) {
                     // The primary's self-heal, for this feature: recreate a
                     // few times, then fall back to the TAA for this view
