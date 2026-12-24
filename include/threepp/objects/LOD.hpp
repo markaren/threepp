@@ -44,7 +44,8 @@ namespace threepp {
 
         [[nodiscard]] const std::vector<Level>& getLevels() const;
 
-        void update(Camera& camera);
+        // Called by the renderers for each LOD they meet, before it is drawn, unless autoUpdate is off.
+        virtual void update(Camera& camera);
 
         void copy(const Object3D& source, bool recursive = false) override;
 
