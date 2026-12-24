@@ -951,11 +951,11 @@ void VulkanRenderer::Impl::createRasterGbufImages(uint32_t w, uint32_t h) {
             // frame (its attachments use initialLayout = UNDEFINED, so it
             // ignores whatever we set here), but the temporal consumers sample a
             // slot that has not been rasterised yet on the first frame(s) it is
-            // the "previous" slot — TaaResolve reads gbufIdsPrevTex for its
-            // same-mesh reproject guard, and the deferred shade reads the
-            // per-frame gbuffer. Without a defined starting layout that read
-            // finds the image in UNDEFINED and trips VUID-vkCmdDraw-None-09600 /
-            // -vkCmdDispatch-None-09600. This only sets the LAYOUT; the contents
+            // the "previous" slot — TaaResolve reads its depth and motion, and
+            // the deferred shade reads the per-frame gbuffer. Without a defined
+            // starting layout that read finds the image in UNDEFINED and trips
+            // VUID-vkCmdDraw-None-09600 / -vkCmdDispatch-None-09600. This only
+            // sets the LAYOUT; the contents
             // are defined by clearGbufImages, which every caller of this
             // function runs after it (init, a new view, a render-extent
             // reallocation) and on every temporal reset, and which zeroes these

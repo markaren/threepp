@@ -84,9 +84,8 @@ namespace {
     // Every frame of every scene renders at this one simulation time. The
     // shade's time inputs (the water's drift, the ocean spectrum, the cloud
     // clock) otherwise follow a clock that keeps running across the scenes, so
-    // a scene's picture would depend on its place in the list; a still clock
-    // also leaves the TAA blend at its one-frame weight, as the stepped
-    // headless clock did.
+    // a scene's picture would depend on its place in the list. The TAA counts
+    // a frame in which it stands still as one.
     constexpr double kSimTime = 10.0;
 
     // Raw-RGB PPM I/O — what readRGBPixels gives us, byte-exact both ways.

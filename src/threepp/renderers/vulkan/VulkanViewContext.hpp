@@ -442,13 +442,12 @@ namespace threepp::vulkan::impl {
         bool    sensorSurfaces = false;
         // Temporal anti-aliasing for this view (VulkanRenderer::setViewTaa).
         // ON by default. OFF means: no sub-pixel raster jitter, and the
-        // resolve runs with blend alpha 1 (history weight 0), so the output
+        // resolve runs without its history, so the output
         // IS the current frame, a plain centre read of the shade output. A
         // sensor that scores sub-pixel positions against ground truth wants
-        // that: the TAA history lags a moving edge by about 0.2 px at one
-        // GPU frame per step. The primary honours it only while no upscaler
-        // is active, because DLSS and FSR reconstruct from the jitter
-        // (Impl::viewTaaOff).
+        // that: under TAA a moving edge lies up to about 0.2 px off the model.
+        // The primary honours it only while no upscaler is active, because
+        // DLSS and FSR reconstruct from the jitter (Impl::viewTaaOff).
         bool    taaEnabled = true;
         // May this view rasterize SplatClouds (VulkanRenderer::setViewSplats)?
         // Off by default because the splat sort scales with splat count rather
@@ -600,18 +599,14 @@ namespace threepp::vulkan::impl {
                                             0.f, 1.f, 0.f, 0.f,
                                             0.f, 0.f, 1.f, 0.f,
                                             0.f, 0.f, 0.f, 1.f};
-        // Reverse-Z view-depth linearization (A,B,C,D) for the TAA depth
-        // disocclusion gate: viewZ = (A·d + B)/(C·d + D). Set each frame in
+        // Reverse-Z view-depth linearization (A,B,C,D) for the TAA's test for
+        // uncovered surfaces: viewZ = (A·d + B)/(C·d + D). Set each frame in
         // uploadRasterCameraUbo from the inverse reverse-Z projection. Zero
-        // until the first real frame ⇒ shader leaves the depth gate off.
+        // until the first real frame ⇒ the shader finds none.
         std::array<float, 4> taaDepthLin_{};
-        // This frame's Halton jitter in RENDER TEXELS for the TAA resolve's
-        // current-sample jitter cancellation (taa_resolve re-anchors every
-        // current-frame read at the unjittered pixel center — without it
-        // the composed output translates with the 8-phase jitter: the
-        // systemic "everything shakes"). {0, 0} whenever the raster renders
-        // unjittered (MSAA mode, event camera) — the resolve then runs
-        // bit-identical to its pre-cancellation arithmetic.
+        // This frame's Halton jitter in RENDER TEXELS for the TAA resolve: where
+        // between the output pixels this frame's samples fell. {0, 0} whenever
+        // the raster renders unjittered (MSAA mode, event camera).
         float taaJitterTexels_[2]{};
         float rasterPrevJitter_[2]{};
         bool  rasterPrevJitterValid_ = false;

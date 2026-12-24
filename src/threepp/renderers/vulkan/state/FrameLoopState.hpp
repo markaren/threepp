@@ -28,12 +28,12 @@ namespace threepp::vulkan::impl {
         // render()), TAA/DLSS/FSR frame-dt, the shade's timeSec, foam decay,
         // deform timestamps and the cloud clock all advance on simulation
         // time, which is what makes two same-seed runs produce the same
-        // pixels (wall time in the TAA blend alpha alone is enough to make
+        // pixels (wall time in the TAA alone is enough to make
         // every run diverge from the first history frame onward).
         double simTimeSec_ = -1.0;
         // A headless canvas (ctx->presentSuppressed()) with no setSimTime has
         // no wall clock worth reading: a stepped loop renders as fast as the
-        // GPU allows, so the TAA blend and the FSR/DLSS dt would think it runs
+        // GPU allows, so the TAA and the FSR/DLSS dt would think it runs
         // at hundreds of fps and ghost. advanceHeadlessClock steps this clock
         // 1/60 s per scene-building render() instead (0 on the first), and
         // says so once. Negative = not in use. setSimTime always wins.

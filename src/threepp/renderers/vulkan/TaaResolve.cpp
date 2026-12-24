@@ -3,18 +3,63 @@
 
 #include "threepp/renderers/vulkan/VulkanContext.hpp"
 
+#include "threepp/renderers/vulkan/shaders/taa_change.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/taa_resolve.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/rcas.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/motion_tilemax.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/motion_blur.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/rr_settle.comp.spv.h"
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstring>
 
 namespace threepp::vulkan {
 
     namespace {
+
+        // taa_change.comp's push constants.
+        struct ChangePush {
+            uint32_t inSize;// this and the next five: w | h << 16
+            uint32_t outSize;
+            uint32_t physIn;
+            uint32_t physOut;
+            uint32_t prevInSize;
+            uint32_t prevOutSize;
+            float    jitter[2];
+            float    prevJitter[2];
+            float    dtFrames;
+            float    cameraJerk;
+            float    skyReproj[16];
+            float    depthLin[4];
+        };
+        static_assert(sizeof(ChangePush) == 128);
+
+        // taa_resolve.comp's push constants.
+        struct ResolvePush {
+            uint32_t outSize[2];
+            uint32_t inSize[2];
+            uint32_t physOut;
+            uint32_t physIn;
+            uint32_t dstOffset;
+            uint32_t flags;
+            float    jitter[2];
+            uint32_t prevOutSize;
+            uint32_t pad;// the mat4 aligns to 16
+            float    skyReproj[16];
+        };
+        static_assert(sizeof(ResolvePush) == 112);
+        constexpr uint32_t kFlagWriteSwap = 1u;
+        constexpr uint32_t kFlagNoHistory = 2u;
+
+        // Their bindings, in order.
+        constexpr VkDescriptorType kSampled = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        constexpr VkDescriptorType kStorage = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        constexpr VkDescriptorType kChangeTypes[10] = {kSampled, kSampled, kSampled, kSampled, kSampled,
+                                                       kSampled, kStorage, kStorage, kStorage, kSampled};
+        constexpr VkDescriptorType kResolveTypes[9] = {kSampled, kSampled, kSampled, kStorage, kStorage,
+                                                       kSampled, kSampled, kSampled, kSampled};
 
         // rr_settle.comp's push constants.
         struct SettlePush {
@@ -63,6 +108,7 @@ namespace threepp::vulkan {
         : ctx_(ctx), cmdPool_(cmdPool),
           imageCount_(imageCount), framesInFlight_(framesInFlight) {
         inputImagesPP_.resize(framesInFlight_);
+        change_.resize(framesInFlight_);
         tileMax_.resize(framesInFlight_);
         mblurOut_.resize(framesInFlight_);
         createPipeline();
@@ -74,6 +120,9 @@ namespace threepp::vulkan {
         if (pipeline_)       vkDestroyPipeline(d, pipeline_, nullptr);
         if (pipelineLayout_) vkDestroyPipelineLayout(d, pipelineLayout_, nullptr);
         if (dsLayout_)       vkDestroyDescriptorSetLayout(d, dsLayout_, nullptr);
+        if (changePipe_)       vkDestroyPipeline(d, changePipe_, nullptr);
+        if (changePipeLayout_) vkDestroyPipelineLayout(d, changePipeLayout_, nullptr);
+        if (changeDsLayout_)   vkDestroyDescriptorSetLayout(d, changeDsLayout_, nullptr);
         if (rcasPipe_)       vkDestroyPipeline(d, rcasPipe_, nullptr);
         if (rcasPipeLayout_) vkDestroyPipelineLayout(d, rcasPipeLayout_, nullptr);
         if (rcasDsLayout_)   vkDestroyDescriptorSetLayout(d, rcasDsLayout_, nullptr);
@@ -94,11 +143,13 @@ namespace threepp::vulkan {
         VkDevice d = ctx_.device();
         for (auto& img : inputImagesPP_)   destroyImage2D(ctx_.allocator(), d, img);
         for (auto& img : historyImagesPP_) destroyImage2D(ctx_.allocator(), d, img);
+        for (auto& img : variation_)       destroyImage2D(ctx_.allocator(), d, img);
+        for (auto& img : change_)          destroyImage2D(ctx_.allocator(), d, img);
+        for (auto& img : light_)           destroyImage2D(ctx_.allocator(), d, img);
         for (auto& img : tileMax_)         destroyImage2D(ctx_.allocator(), d, img);
         for (auto& img : mblurOut_)        destroyImage2D(ctx_.allocator(), d, img);
         for (auto& img : rrOut_)           destroyImage2D(ctx_.allocator(), d, img);
         for (auto& img : settled_)         destroyImage2D(ctx_.allocator(), d, img);
-        historyValid_ = false;
         historyInvalidResolves_ = 2;
         settledValid_ = false;
     }
@@ -199,6 +250,19 @@ namespace threepp::vulkan {
             img = createStorageSampledImage(outWidth, outHeight,
                                             VK_FORMAT_R16G16B16A16_SFLOAT,
                                             "vmaCreateImage(taa.history)");
+        for (auto& img : variation_)
+            img = createStorageSampledImage(inWidth, inHeight,
+                                            VK_FORMAT_R16G16B16A16_SFLOAT,
+                                            "vmaCreateImage(taa.variation)");
+        for (uint32_t f = 0; f < change_.size(); ++f)
+            change_[f] = createStorageSampledImage(inWidth, inHeight,
+                                                   VK_FORMAT_R8G8B8A8_UNORM,
+                                                   "vmaCreateImage(taa.change)", transientSlot(f));
+        // A texel per workgroup of taa_change.comp.
+        for (auto& img : light_)
+            img = createStorageSampledImage((inWidth + 7u) / 8u, (inHeight + 7u) / 8u,
+                                            VK_FORMAT_R16G16B16A16_SFLOAT,
+                                            "vmaCreateImage(taa.light)");
         // Motion blur: per-tile dominant velocity + (when RCAS is also
         // active) the pre-sharpen blurred frame. Both at the OUTPUT extent —
         // the blur runs on the resolved full-res image.
@@ -219,7 +283,7 @@ namespace threepp::vulkan {
             VkSamplerCreateInfo sci{};
             sci.sType        = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
             // LINEAR filter — required by the Catmull-Rom 5-tap history
-            // reconstruction in taa_resolve.comp (each tap fuses 4 texels
+            // read in taa_resolve.comp (each tap fuses 4 texels
             // via the bilinear sampler). A naive single bilinear sample
             // would compound a half-pixel blur every frame on translating
             // close objects — the long-standing "everything smears" bug.
@@ -233,61 +297,40 @@ namespace threepp::vulkan {
             check(vkCreateSampler(ctx_.device(), &sci, nullptr, &sampler_),
                   "vkCreateSampler(taa)");
         }
-        // Descriptor set layout — 8 bindings:
-        //   0..2: combined image samplers — taaInput, historyRead, gbufMotion
-        //   3..4: storage images          — swapOut, historyWrite
-        //   5..6: combined image samplers — gbufIds (curr + prev)
-        //   7:    combined image sampler  — prev-frame depth
-        VkDescriptorSetLayoutBinding bindings[8]{};
-        for (int i = 0; i < 3; ++i) {
-            bindings[i].binding         = i;
-            bindings[i].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            bindings[i].descriptorCount = 1;
-            bindings[i].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
-        }
-        bindings[3].binding         = 3;
-        bindings[3].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        bindings[3].descriptorCount = 1;
-        bindings[3].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
-        bindings[4].binding         = 4;
-        bindings[4].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        bindings[4].descriptorCount = 1;
-        bindings[4].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
-        bindings[5].binding         = 5;
-        bindings[5].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        bindings[5].descriptorCount = 1;
-        bindings[5].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
-        bindings[6].binding         = 6;
-        bindings[6].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        bindings[6].descriptorCount = 1;
-        bindings[6].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
-        // Binding 7: prev-frame depth (sampled) for depth-based disocclusion.
-        bindings[7].binding         = 7;
-        bindings[7].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        bindings[7].descriptorCount = 1;
-        bindings[7].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+        // The two passes of the resolve. Bindings: kChangeTypes / kResolveTypes,
+        // in the order the shaders declare them.
+        const auto makePass = [&](const VkDescriptorType* types, uint32_t count, uint32_t pushSize,
+                                  VkDescriptorSetLayout& setLayout, VkPipelineLayout& layout) {
+            std::vector<VkDescriptorSetLayoutBinding> bindings(count);
+            for (uint32_t i = 0; i < count; ++i) {
+                bindings[i].binding         = i;
+                bindings[i].descriptorType  = types[i];
+                bindings[i].descriptorCount = 1;
+                bindings[i].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+            }
+            VkDescriptorSetLayoutCreateInfo dlci{};
+            dlci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+            dlci.bindingCount = count;
+            dlci.pBindings    = bindings.data();
+            check(vkCreateDescriptorSetLayout(ctx_.device(), &dlci, nullptr, &setLayout),
+                  "vkCreateDescriptorSetLayout(taa)");
 
-        VkDescriptorSetLayoutCreateInfo dlci{};
-        dlci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        dlci.bindingCount = 8;
-        dlci.pBindings    = bindings;
-        check(vkCreateDescriptorSetLayout(ctx_.device(), &dlci, nullptr, &dsLayout_),
-              "vkCreateDescriptorSetLayout(taa)");
-
-        VkPushConstantRange pcRange{};
-        pcRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-        pcRange.offset     = 0;
-        pcRange.size       = 128;// scalars + dstOffset(@28) + mat4 skyReproj(@32) + phys dims(@96) + depthLin(@112)
-
-        VkPipelineLayoutCreateInfo plci{};
-        plci.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-        plci.setLayoutCount         = 1;
-        plci.pSetLayouts            = &dsLayout_;
-        plci.pushConstantRangeCount = 1;
-        plci.pPushConstantRanges    = &pcRange;
-        check(vkCreatePipelineLayout(ctx_.device(), &plci, nullptr, &pipelineLayout_),
-              "vkCreatePipelineLayout(taa)");
-
+            VkPushConstantRange pcRange{};
+            pcRange.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+            pcRange.size       = pushSize;
+            VkPipelineLayoutCreateInfo plci{};
+            plci.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+            plci.setLayoutCount         = 1;
+            plci.pSetLayouts            = &setLayout;
+            plci.pushConstantRangeCount = 1;
+            plci.pPushConstantRanges    = &pcRange;
+            check(vkCreatePipelineLayout(ctx_.device(), &plci, nullptr, &layout),
+                  "vkCreatePipelineLayout(taa)");
+        };
+        makePass(kChangeTypes, 10, sizeof(ChangePush), changeDsLayout_, changePipeLayout_);
+        queueComputePipeline(ctx_, changePipe_, changePipeLayout_, kTaaChangeCompSpv,
+                             sizeof(kTaaChangeCompSpv), "taa.change");
+        makePass(kResolveTypes, 9, sizeof(ResolvePush), dsLayout_, pipelineLayout_);
         queueComputePipeline(ctx_, pipeline_, pipelineLayout_, kTaaResolveCompSpv,
                              sizeof(kTaaResolveCompSpv), "taa");
 
@@ -424,20 +467,20 @@ namespace threepp::vulkan {
     void TaaResolve::createDescriptorPool() {
         const uint32_t totalSets = imageCount_ * framesInFlight_;
         VkDescriptorPoolSize sizes[2]{};
-        // Main resolve set: 6 sampled + 2 storage. RCAS set: 1 sampled + 1
-        // storage (× 2 families: history-slot RCAS + FSR/DLSS postFinalize
-        // RCAS). Motion blur: tilemax (1+1) + mblur→out (3+1) per frame,
+        // Main resolve set: 7 sampled + 2 storage, and per frame the change
+        // pass's 7 + 3. RCAS set: 1 sampled + 1 storage (× 2 families:
+        // history-slot RCAS + FSR/DLSS postFinalize RCAS). Motion blur: tilemax (1+1) + mblur→out (3+1) per frame,
         // mblur→swap (3+1) + rcas-from-mblur (1+1) per frame×image; the two
         // mblur families twice, for the upscaler path's picture. The RR
         // temporal average: (3+3) per frame. All families share this pool.
         sizes[0].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        sizes[0].descriptorCount = totalSets * (6 + 1 + 3 + 3 + 1 + 1) + framesInFlight_ * (1 + 3 + 3 + 3);
+        sizes[0].descriptorCount = totalSets * (7 + 1 + 3 + 3 + 1 + 1) + framesInFlight_ * (7 + 1 + 3 + 3 + 3);
         sizes[1].type            = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        sizes[1].descriptorCount = totalSets * (2 + 1 + 1 + 1 + 1 + 1) + framesInFlight_ * (1 + 1 + 1 + 3);
+        sizes[1].descriptorCount = totalSets * (2 + 1 + 1 + 1 + 1 + 1) + framesInFlight_ * (3 + 1 + 1 + 1 + 3);
 
         VkDescriptorPoolCreateInfo dpci{};
         dpci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        dpci.maxSets       = totalSets * 6 + framesInFlight_ * 4;// main + rcas + mblurSwap ×2 + rcasMb + postFinalizeRcas + tilemax + mblurOut ×2 + rr.settle
+        dpci.maxSets       = totalSets * 6 + framesInFlight_ * 5;// main + rcas + mblurSwap ×2 + rcasMb + postFinalizeRcas + change + tilemax + mblurOut ×2 + rr.settle
         dpci.poolSizeCount = 2;
         dpci.pPoolSizes    = sizes;
         check(vkCreateDescriptorPool(ctx_.device(), &dpci, nullptr, &descPool_),
@@ -455,6 +498,7 @@ namespace threepp::vulkan {
             check(vkAllocateDescriptorSets(ctx_.device(), &ai, out.data()), what);
         };
         allocSets(dsLayout_,      totalSets,       descSets_,      "vkAllocateDescriptorSets(taa)");
+        allocSets(changeDsLayout_, framesInFlight_, changeSets_,   "vkAllocateDescriptorSets(taa.change)");
         allocSets(rcasDsLayout_,  totalSets,       rcasSets_,      "vkAllocateDescriptorSets(rcas)");
         allocSets(rcasDsLayout_,  framesInFlight_, tilemaxSets_,   "vkAllocateDescriptorSets(mblur.tilemax)");
         allocSets(mblurDsLayout_, totalSets,       mblurSwapSets_, "vkAllocateDescriptorSets(mblur.swap)");
@@ -521,85 +565,64 @@ namespace threepp::vulkan {
 
     void TaaResolve::rewriteDescriptors(const DescriptorWriteInputs& inputs) {
         gbufSampler_ = inputs.gbufSampler;// recordSettle writes its sets itself
+        constexpr VkImageLayout kGeneral  = VK_IMAGE_LAYOUT_GENERAL;
+        constexpr VkImageLayout kShaderRO = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        constexpr VkImageLayout kDepthRO  = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        const auto writeSet = [&](VkDescriptorSet set, const VkDescriptorType* types,
+                                  const VkDescriptorImageInfo* infos, uint32_t count) {
+            std::vector<VkWriteDescriptorSet> w(count);
+            for (uint32_t b = 0; b < count; ++b) {
+                w[b].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                w[b].dstSet          = set;
+                w[b].dstBinding      = b;
+                w[b].descriptorCount = 1;
+                w[b].descriptorType  = types[b];
+                w[b].pImageInfo      = &infos[b];
+            }
+            vulkan::updateDescriptorSets(ctx_.device(), count, w.data(), 0, nullptr);
+        };
         for (uint32_t f = 0; f < framesInFlight_; ++f) {
+            // The previous G-buffer is the OTHER frame-in-flight slot.
+            const uint32_t prevFrame = (f + (framesInFlight_ - 1u)) % framesInFlight_;
+            const uint32_t readSlot  = 1u - (f & 1u);
+            const uint32_t writeSlot = (f & 1u);
+            {
+                const VkDescriptorImageInfo change[10] = {
+                        {sampler_, inputImagesPP_[f].view, kGeneral},
+                        {sampler_, historyImagesPP_[readSlot].view, kGeneral},
+                        {inputs.gbufSampler, inputs.gbufMotionPerFrame[f], kShaderRO},
+                        {inputs.gbufSampler, inputs.gbufMotionPerFrame[prevFrame], kShaderRO},
+                        {inputs.gbufSampler, inputs.gbufDepthPerFrame[prevFrame], kDepthRO},
+                        {sampler_, variation_[readSlot].view, kGeneral},
+                        {VK_NULL_HANDLE, variation_[writeSlot].view, kGeneral},
+                        {VK_NULL_HANDLE, change_[f].view, kGeneral},
+                        {VK_NULL_HANDLE, light_[writeSlot].view, kGeneral},
+                        {sampler_, light_[readSlot].view, kGeneral}};
+                writeSet(changeSets_[f], kChangeTypes, change, 10);
+            }
             for (uint32_t i = 0; i < imageCount_; ++i) {
                 const uint32_t idx = f * imageCount_ + i;
-                const uint32_t readSlot  = 1u - (f & 1u);
-                const uint32_t writeSlot = (f & 1u);
-
-                VkDescriptorImageInfo inputI{};
-                inputI.sampler     = sampler_;
-                inputI.imageView   = inputImagesPP_[f].view;
-                inputI.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-
-                VkDescriptorImageInfo histReadI{};
-                histReadI.sampler     = sampler_;
-                histReadI.imageView   = historyImagesPP_[readSlot].view;
-                histReadI.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
 
                 VkDescriptorImageInfo motionI{};
                 motionI.sampler     = inputs.gbufSampler;
                 motionI.imageView   = inputs.gbufMotionPerFrame[f];
-                motionI.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                motionI.imageLayout = kShaderRO;
 
                 VkDescriptorImageInfo swapI{};
                 swapI.imageView   = inputs.swapchainViews[i];
-                swapI.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                swapI.imageLayout = kGeneral;
 
-                VkDescriptorImageInfo histWriteI{};
-                histWriteI.imageView   = historyImagesPP_[writeSlot].view;
-                histWriteI.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-
-                // Curr / prev gbuffer IDs for mesh-ID rejection + skinned
-                // detection. Prev gbuffer is the OTHER frame-in-flight slot.
-                const uint32_t prevFrame = (f + (framesInFlight_ - 1u)) % framesInFlight_;
-                VkDescriptorImageInfo idsCurrI{};
-                idsCurrI.sampler     = inputs.gbufSampler;
-                idsCurrI.imageView   = inputs.gbufIdsPerFrame[f];
-                idsCurrI.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                VkDescriptorImageInfo idsPrevI{};
-                idsPrevI.sampler     = inputs.gbufSampler;
-                idsPrevI.imageView   = inputs.gbufIdsPerFrame[prevFrame];
-                idsPrevI.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-                // Binding 7: PREV-frame depth (the other fif slot), sampled at the
-                // reprojected UV for depth-based disocclusion. DEPTH_STENCIL_READ_ONLY
-                // layout — the same image+layout the deferred shade pass already reads.
-                // Fallback to the motion view (type-safe float sampler2D) if no depth
-                // source is supplied; the shader's depthLin is then zero → never sampled.
-                VkDescriptorImageInfo depthPrevI{};
-                depthPrevI.sampler     = inputs.gbufSampler;
-                depthPrevI.imageView   = inputs.gbufDepthPerFrame
-                                             ? inputs.gbufDepthPerFrame[prevFrame]
-                                             : inputs.gbufMotionPerFrame[prevFrame];
-                depthPrevI.imageLayout = inputs.gbufDepthPerFrame
-                                             ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
-                                             : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-                VkWriteDescriptorSet w[8]{};
-                for (int b = 0; b < 8; ++b) {
-                    w[b].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                    w[b].dstSet          = descSets_[idx];
-                    w[b].dstBinding      = static_cast<uint32_t>(b);
-                    w[b].descriptorCount = 1;
-                }
-                w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                w[0].pImageInfo = &inputI;
-                w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                w[1].pImageInfo = &histReadI;
-                w[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                w[2].pImageInfo = &motionI;
-                w[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-                w[3].pImageInfo = &swapI;
-                w[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-                w[4].pImageInfo = &histWriteI;
-                w[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                w[5].pImageInfo = &idsCurrI;
-                w[6].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                w[6].pImageInfo = &idsPrevI;
-                w[7].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                w[7].pImageInfo = &depthPrevI;
-                vulkan::updateDescriptorSets(ctx_.device(), 8, w, 0, nullptr);
+                const VkDescriptorImageInfo resolve[9] = {
+                        {sampler_, inputImagesPP_[f].view, kGeneral},
+                        {sampler_, historyImagesPP_[readSlot].view, kGeneral},
+                        motionI,
+                        swapI,
+                        {VK_NULL_HANDLE, historyImagesPP_[writeSlot].view, kGeneral},
+                        {sampler_, change_[f].view, kGeneral},
+                        {inputs.gbufSampler, inputs.gbufDepthPerFrame[f], kDepthRO},
+                        {inputs.gbufSampler, inputs.gbufIdsPerFrame[f], kShaderRO},
+                        {sampler_, light_[writeSlot].view, kGeneral}};
+                writeSet(descSets_[idx], kResolveTypes, resolve, 9);
 
                 // RCAS set: this frame's resolved output lives in the history
                 // WRITE slot (writeSlot) → sample it, sharpen, write swapchain.
@@ -737,7 +760,7 @@ namespace threepp::vulkan {
                                    uint32_t inHeight,
                                    uint32_t outWidth,
                                    uint32_t outHeight,
-                                   float blendAlpha,
+                                   bool useHistory,
                                    float dtFrames,
                                    bool sharpen,
                                    float sharpenAmount,
@@ -768,51 +791,79 @@ namespace threepp::vulkan {
         // The TAA input, both history slots and the G-buffer inputs are made
         // visible by the render graph (declareResolve + the caller's
         // declarations); the barriers below order this pass's own dispatches.
+        const bool     history       = useHistory && historyInvalidResolves_ == 0;
+        const uint32_t descIdx       = frame * imageCount_ + imageIndex;
+        const uint32_t packedDst     = (dstX & 0xFFFFu) | (dstY << 16);
+        const uint32_t packedPhysIn  = (physInW & 0xFFFFu) | (physInH << 16);
+        const uint32_t packedPhysOut = (physOutW & 0xFFFFu) | (physOutH << 16);
+        const uint32_t packedIn      = (inWidth & 0xFFFFu) | (inHeight << 16);
+        const uint32_t packedOut     = (outWidth & 0xFFFFu) | (outHeight << 16);
+        // The history has the last frame's pane, which may have been of another
+        // size (a slider between two pictures).
+        const uint32_t packedPrevIn  = history ? prevInSize_ : packedIn;
+        const uint32_t packedPrevOut = history ? prevOutSize_ : packedOut;
+        prevInSize_                  = packedIn;
+        prevOutSize_                 = packedOut;
+        // The raster shifted the picture by (-jx, +jy) texels, y down.
+        const std::array<float, 2> jitter{jitterTexX, -jitterTexY};
+
+        // How unevenly the camera turns: the most the sky's motion changed since
+        // the last frame, at the picture's centre and corners.
+        float cameraJerk = 0.f;
+        for (size_t i = 0; i < 5; ++i) {
+            static constexpr float kAt[5][2] = {{0.f, 0.f}, {-1.f, -1.f}, {1.f, -1.f}, {-1.f, 1.f}, {1.f, 1.f}};
+            const float x = kAt[i][0], y = kAt[i][1];
+            const auto  row = [&](int r) { return skyReproj[r] * x + skyReproj[4 + r] * y + skyReproj[12 + r]; };
+            const float w  = row(3);
+            const float mx = std::abs(w) > 1e-6f ? (row(0) / w - x) * 0.5f * static_cast<float>(outWidth) : 0.f;
+            const float my = std::abs(w) > 1e-6f ? (row(1) / w - y) * 0.5f * static_cast<float>(outHeight) : 0.f;
+            cameraJerk = std::max(cameraJerk, std::hypot(mx - prevSkyMotion_[2 * i], my - prevSkyMotion_[2 * i + 1]));
+            prevSkyMotion_[2 * i]     = mx;
+            prevSkyMotion_[2 * i + 1] = my;
+        }
+
+        ChangePush cpc{};
+        cpc.inSize        = packedIn;
+        cpc.outSize       = packedOut;
+        cpc.physIn        = packedPhysIn;
+        cpc.physOut       = packedPhysOut;
+        cpc.prevInSize    = packedPrevIn;
+        cpc.prevOutSize   = packedPrevOut;
+        cpc.jitter[0]     = jitter[0];
+        cpc.jitter[1]     = jitter[1];
+        cpc.prevJitter[0] = prevJitter_[0];
+        cpc.prevJitter[1] = prevJitter_[1];
+        cpc.dtFrames      = history ? dtFrames : 0.f;
+        cpc.cameraJerk    = cameraJerk;
+        std::memcpy(cpc.skyReproj, skyReproj, 64);
+        // Null leaves zeros, which make every distance NaN: nothing is uncovered.
+        if (depthLin) std::memcpy(cpc.depthLin, depthLin, 16);
+        prevJitter_ = jitter;
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, changePipe_);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, changePipeLayout_, 0, 1,
+                                &changeSets_[frame], 0, nullptr);
+        vkCmdPushConstants(cb, changePipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(cpc), &cpc);
+        vkCmdDispatch(cb, (inWidth + 7u) / 8u, (inHeight + 7u) / 8u, 1);
+        computeBarrier(cb);
+
+        ResolvePush pc{};
+        pc.outSize[0]  = outWidth;
+        pc.outSize[1]  = outHeight;
+        pc.inSize[0]   = inWidth;
+        pc.inSize[1]   = inHeight;
+        pc.physOut     = packedPhysOut;
+        pc.physIn      = packedPhysIn;
+        pc.dstOffset   = packedDst;
+        pc.flags       = (sharpenHere || mblur ? 0u : kFlagWriteSwap) | (history ? 0u : kFlagNoHistory);
+        pc.jitter[0]   = jitter[0];
+        pc.jitter[1]   = jitter[1];
+        pc.prevOutSize = packedPrevOut;
+        std::memcpy(pc.skyReproj, skyReproj, 64);
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
-        const uint32_t descIdx = frame * imageCount_ + imageIndex;
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 pipelineLayout_, 0, 1,
                                 &descSets_[descIdx], 0, nullptr);
-        // First-frame history is undefined → force alpha=1 so the resolved
-        // output is purely the current frame and garbage doesn't bleed into
-        // a permanent history. Subsequent frames use the caller's alpha.
-        const float alpha = (historyInvalidResolves_ > 0) ? 1.0f : blendAlpha;
-        uint32_t alphaBits;
-        std::memcpy(&alphaBits, &alpha, sizeof(alphaBits));
-        // Layout: blendAlpha, output w/h (history + dispatch + writes),
-        // input w/h (the render extent the samples were traced at).
-        // Layout mirrors the shader's std430 push block: 7 scalars, 4 bytes
-        // of pad, then the column-major mat4 at offset 32. physIn/physOut are
-        // each packed into ONE uint (w|h<<16, like dstOffset). Offsets 104/108
-        // carry this frame's jitter (jitterTexX/Y — the slots double as the
-        // padding that keeps depthLin 16-byte-aligned at offset 112).
-        float pc[32] = {};
-        std::memcpy(&pc[0], &alphaBits, 4);
-        const uint32_t dims[4] = {outWidth, outHeight, inWidth, inHeight};
-        std::memcpy(&pc[1], dims, 16);
-        // bit0 = writeSwap (this pass writes the swapchain directly — only
-        // when nothing downstream needs the history/swap split).
-        const uint32_t writeSwapBit = (sharpenHere || mblur) ? 0u : 1u;
-        const uint32_t flags = writeSwapBit;
-        std::memcpy(&pc[5], &flags, 4);
-        pc[6] = dtFrames;
-        const uint32_t packedDst = (dstX & 0xFFFFu) | (dstY << 16);
-        std::memcpy(&pc[7], &packedDst, 4);// offset 28: swapchain write offset
-        std::memcpy(&pc[8], skyReproj, 64);// offset 32: mat4 (verbatim — never patched)
-        const uint32_t packedPhysIn  = (physInW  & 0xFFFFu) | (physInH  << 16);
-        const uint32_t packedPhysOut = (physOutW & 0xFFFFu) | (physOutH << 16);
-        std::memcpy(&pc[24], &packedPhysIn,  4);// offset 96
-        std::memcpy(&pc[25], &packedPhysOut, 4);// offset 100
-        // This frame's jitter (RENDER TEXELS) in its own slots (offsets
-        // 104/108) — the resolve's jitter cancellation reads pc.jitterTexX/Y.
-        pc[26] = jitterTexX;
-        pc[27] = jitterTexY;
-        // offset 112: reverse-Z viewZ linearization (A,B,C,D) for depth
-        // disocclusion. Null ⇒ leave zero ⇒ shader disables the gate.
-        if (depthLin) std::memcpy(&pc[28], depthLin, 16);
-        vkCmdPushConstants(cb, pipelineLayout_,
-                           VK_SHADER_STAGE_COMPUTE_BIT,
-                           0, sizeof(pc), pc);
+        vkCmdPushConstants(cb, pipelineLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
         // Dispatch covers the output extent — one thread per full-res pixel.
         const uint32_t gx = (outWidth  + 7u) / 8u;
         const uint32_t gy = (outHeight + 7u) / 8u;
@@ -847,7 +898,6 @@ namespace threepp::vulkan {
         }
 
         if (historyInvalidResolves_ > 0) --historyInvalidResolves_;
-        historyValid_ = (historyInvalidResolves_ == 0);
     }
 
     void TaaResolve::recordMotionBlur(VkCommandBuffer cb, uint32_t frame, VkDescriptorSet pictureSet,
@@ -966,6 +1016,23 @@ namespace threepp::vulkan {
                                               VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_GENERAL);
         pass.use(hWrite, rg::storageReadWrite());
         pass.use(hWrite, rg::sampled(VK_IMAGE_LAYOUT_GENERAL));
+        const auto vRead = graph.importImage("taa.variation", variation_[1u - writeSlotFor(frame)].image,
+                                             VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_GENERAL);
+        pass.use(vRead, rg::sampled(VK_IMAGE_LAYOUT_GENERAL));
+        const auto vWrite = graph.importImage("taa.variation", variation_[writeSlotFor(frame)].image,
+                                              VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_GENERAL);
+        pass.use(vWrite, rg::storageWrite());
+        const auto change = graph.importImage("taa.change", change_[frame].image,
+                                              VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_GENERAL);
+        pass.use(change, rg::storageReadWrite());
+        pass.use(change, rg::sampled(VK_IMAGE_LAYOUT_GENERAL));
+        const auto lRead = graph.importImage("taa.light", light_[1u - writeSlotFor(frame)].image,
+                                             VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_GENERAL);
+        pass.use(lRead, rg::sampled(VK_IMAGE_LAYOUT_GENERAL));
+        const auto light = graph.importImage("taa.light", light_[writeSlotFor(frame)].image,
+                                             VK_IMAGE_ASPECT_COLOR_BIT, 1, VK_IMAGE_LAYOUT_GENERAL);
+        pass.use(light, rg::storageReadWrite());
+        pass.use(light, rg::sampled(VK_IMAGE_LAYOUT_GENERAL));
         declareMotionBlur(graph, pass, frame);
     }
 
@@ -983,6 +1050,7 @@ namespace threepp::vulkan {
                                         uint32_t width, uint32_t height,
                                         bool sharpen, float sharpenAmount, bool denoised,
                                         const MotionBlur& blur) {
+        historyInvalidResolves_ = 2;// the history slots hold the upscaler's picture
         const uint32_t descIdx = frame * imageCount_ + imageIndex;
         const bool     mblur   = blur.shutter > 0.f;
         if (mblur) {

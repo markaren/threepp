@@ -108,16 +108,8 @@ namespace threepp::vulkan::impl {
         float sharpenStrength_ = 0.5f;// post-TAA RCAS amount; 0 = off
         float motionBlurAmount_ = 0.f;// post-TAA motion blur: shutter open fraction
                                       // of the frame interval (0.5 = 180°); 0 = off
-        float taaBlendAlpha_ = 0.16f;// 10% current, 90% history at the reference rate;
-                                    // frame-rate-corrected per frame (see taaPrevTimeSec_)
-        // Wall-clock anchor for the frame-rate-aware TAA blend. taaBlendAlpha_ is a
-        // per-frame new-sample weight, so holding it fixed ties the history half-life
-        // to frame count: the same 90 %/frame retention is an invisible ~10 ms ghost
-        // at 200 fps but a long visible smear at 30 fps. Each frame the
-        // weight is re-solved (in addUpscaleAndPostPasses, against kTaaRefFps) so
-        // (1-alpha) is held constant in wall-clock time instead of per frame; the
-        // shader's velocity/deviation gates are already per-frame-displacement based,
-        // so only this base weight needs the correction.
+        // When the last frame was resolved: the TAA's memory of what its jitter
+        // does fades in wall-clock time, not per frame (addUpscaleAndPostPasses).
         double taaPrevTimeSec_ = -1.0;
 
         // ── Lower-resolution render mode ────────────────────────────────
