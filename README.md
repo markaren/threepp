@@ -75,8 +75,8 @@ controls, material fixes, the newer post-processing passes).
 
 **Content and tooling**
 
-* Procedural terrain, rocks, trees, wild plants, grass, fences, conveyors, pallet racks, factory halls, ladders, bird
-  flocks and a log cabin; real-world terrain built from Norwegian open data (`terrain::GeoScene`)
+* Procedural terrain, rocks, trees, wild plants, grass, fences, conveyors, pallet racks, factory halls, ladders and
+  bird flocks; real-world terrain built from Norwegian open data (`terrain::GeoScene`)
 * Roads, walkways, forest trails and pole lines from a few points on the map (`terrain::Corridors`): the ground is
   graded to them, the trees in their way go, junctions, roundabouts and crossings get their marks and signs, guardrails
   stand along the drops, tunnels go through the hills, and trails wind along the slopes and round the trees
