@@ -207,10 +207,10 @@ namespace {
 
     public:
         Verge() {
-            const auto material = vegetation::makeWildPlantMaterial();
             for (std::size_t k = 0; k < kinds_.size(); ++k) {
                 const auto plant = k < 2 ? vegetation::WildPlant::Grass : vegetation::WildPlant::Bilberry;
                 const auto far = vegetation::wildPlantDistances(plant);
+                const auto material = vegetation::makeWildPlantMaterial(plant);
                 for (int l = 0; l < vegetation::kWildPlantLevels; ++l) {
                     kinds_[k].push_back({nullptr, vegetation::makeWildPlant(plant, static_cast<int>(k) + 3, l), nullptr, material, l == 0 ? 0.f : far[l - 1]});
                 }

@@ -7,6 +7,7 @@
 #include "threepp/math/ImprovedNoise.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/math/Rng.hpp"
+#include "threepp/utils/BufferGeometryUtils.hpp"
 #include "threepp/utils/ThreadPool.hpp"
 
 #include <algorithm>
@@ -587,6 +588,29 @@ namespace {
         return finish(std::move(position), std::move(normal), {}, std::move(color), std::move(index), std::move(weight), s.index, scale);
     }
 
+    // The skin in as few triangles as it takes to stay within `off` (m) of it, at rest and with every joint bent.
+    std::shared_ptr<BufferGeometry> thinned(const BufferGeometry& skin, const std::array<Vector3, SquirrelRig::count>& rest, float off) {
+        const auto &position = skin.getAttribute<float>("position")->array(), &index = skin.getAttribute<float>("skinIndex")->array(), &weight = skin.getAttribute<float>("skinWeight")->array();
+        const auto posed = skin.clone();
+        for (const Vector3& axis : {Vector3{1.f, 0.f, 0.f}, Vector3{0.f, 1.f, 0.f}}) {
+            std::vector<float> bent;
+            for (size_t i = 0; i < position.size() / 3; ++i) {
+                const Vector3 at{position[3 * i], position[3 * i + 1], position[3 * i + 2]};
+                Vector3 to;
+                for (size_t k = 0; k < 4; ++k) {
+                    const auto bone = static_cast<size_t>(index[4 * i + k]);
+                    // Every other joint one way and the rest the other.
+                    to += (rest[bone] + (at - rest[bone]).applyAxisAngle(axis, bone % 2 == 0 ? 0.3f : -0.3f)) * weight[4 * i + k];
+                }
+                bent.insert(bent.end(), {to.x, to.y, to.z});
+            }
+            posed->getOrCreateMorphAttribute("position")->emplace_back(FloatBufferAttribute::create(bent, 3));
+        }
+        const auto thin = skin.clone();
+        thin->setIndex(thinnedIndex(*posed, off));
+        return thinGeometry(*thin, 0.f);// without the vertices that are left over
+    }
+
     // The skin of one level with all that sits in it but the eyes.
     Skin skinOf(const Fineness& f, const Palette& colours, Skin* furred) {
         const auto body = trunk(), face = skull();
@@ -791,7 +815,7 @@ SquirrelBody fauna::makeSquirrel(const SquirrelParams& params) {
     for (size_t l = 0; l < kLevels.size(); ++l) {
         const Fineness& f = kLevels[l];
         Skin furred;
-        body.levels[l].skin = finish(skinOf(f, colours, &furred), scale);
+        body.levels[l].skin = thinned(*finish(skinOf(f, colours, &furred), scale), body.rig.rest, 0.10f * f.paw * scale);
         Hairs h = furOf(f, std::move(furred), colours, math::Rng(params.seed * 104729u + 31u));
         body.levels[l].fur = finish(std::move(h.position), std::move(h.normal), std::move(h.uv), std::move(h.color), std::move(h.index), std::move(h.weight), h.triangles, scale);
         Skin eyes;

@@ -5,6 +5,7 @@
 #include "threepp/objects/DisplacedMesh.hpp"
 #include "threepp/objects/GrassMesh.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
+#include "threepp/utils/ThreadPool.hpp"
 
 #include <meshoptimizer.h>
 
@@ -14,6 +15,8 @@
 #include <iostream>
 #include <limits>
 #include <map>
+#include <numeric>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -466,6 +469,226 @@ std::shared_ptr<BufferGeometry> threepp::mergeVertices(const BufferGeometry& geo
         result->addGroup(group.start, group.count, group.materialIndex);
     }
 
+    return result;
+}
+
+namespace {
+
+    // A mesh as it stands, or as a morph target of its shape and normals has it: which way its triangles face.
+    struct FacingPose {
+        std::vector<float> at, normal;
+
+        [[nodiscard]] bool turned(unsigned int a, unsigned int b, unsigned int c) const {
+            const auto row = [](const std::vector<float>& of, unsigned int i) { return Vector3{of[3 * i], of[3 * i + 1], of[3 * i + 2]}; };
+            const Vector3 o = row(at, a), face = Vector3().crossVectors(row(at, b) - o, row(at, c) - o);
+            return face.dot(row(normal, a) + row(normal, b) + row(normal, c)) < 0.f;
+        }
+    };
+
+    std::vector<FacingPose> facingPoses(const BufferGeometry& geometry, const std::vector<float>& at) {
+        const auto* normal = geometry.getAttribute<float>("normal");
+        if (!normal || normal->array().size() != at.size()) return {};
+        std::vector<FacingPose> poses{{at, normal->array()}};
+        const auto& morphs = geometry.getMorphAttributes();
+        if (!morphs.contains("position") || !morphs.contains("normal")) return poses;
+        for (size_t i = 0; i < std::min(morphs.at("position").size(), morphs.at("normal").size()); ++i) {
+            const auto *to = dynamic_cast<const TypedBufferAttribute<float>*>(morphs.at("position")[i].get()), *turned = dynamic_cast<const TypedBufferAttribute<float>*>(morphs.at("normal")[i].get());
+            if (!to || !turned || to->array().size() != at.size() || turned->array().size() != at.size()) continue;
+            FacingPose pose{to->array(), turned->array()};
+            for (size_t k = 0; geometry.morphTargetsRelative && k < at.size(); ++k) pose.at[k] += at[k], pose.normal[k] += normal->array()[k];
+            poses.push_back(std::move(pose));
+        }
+        return poses;
+    }
+
+}// namespace
+
+std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, float off, bool keepRim) {
+
+    const auto* position = geometry.getAttribute<float>("position");
+    if (!position) return {};
+    const auto vertices = static_cast<size_t>(position->count());
+
+    std::vector<unsigned int> from;
+    if (const auto* index = geometry.getIndex()) {
+        from = index->array();
+    } else {
+        from.resize(vertices);
+        std::iota(from.begin(), from.end(), 0u);
+    }
+    from.resize(from.size() / 3 * 3);
+    if (from.empty() || !(off > 0.f)) return from;
+
+    std::vector<float> at(3 * vertices);
+    for (size_t i = 0; i < vertices; ++i) {
+        const auto v = static_cast<unsigned int>(i);
+        at[3 * i] = position->getX(v), at[3 * i + 1] = position->getY(v), at[3 * i + 2] = position->getZ(v);
+    }
+
+    // What a vertex carries, with how far off a unit of each counts: a length, or below 0 so many times what is allowed.
+    std::vector<std::pair<const TypedBufferAttribute<float>*, float>> carried;
+    int components = 0;
+    const auto carry = [&](const TypedBufferAttribute<float>* attribute, float unit) {
+        constexpr int most = 32;// that the simplifier takes
+        if (!attribute || static_cast<size_t>(attribute->count()) != vertices || components + attribute->itemSize() > most) return;
+        carried.emplace_back(attribute, unit);
+        components += attribute->itemSize();
+    };
+    carry(geometry.getAttribute<float>("normal"), -8.f);
+    carry(geometry.getAttribute<float>("color"), -8.f);
+    const auto* uv = geometry.getAttribute<float>("uv");
+    if (uv && static_cast<size_t>(uv->count()) != vertices) uv = nullptr;
+    const auto areas = [&](unsigned int a, unsigned int b, unsigned int c) {// on the surface and in the texture, both twice
+        const Vector3 o{at[3 * a], at[3 * a + 1], at[3 * a + 2]};
+        return std::pair{Vector3().crossVectors(Vector3{at[3 * b], at[3 * b + 1], at[3 * b + 2]} - o, Vector3{at[3 * c], at[3 * c + 1], at[3 * c + 2]} - o).length(),
+                         std::abs((uv->getX(b) - uv->getX(a)) * (uv->getY(c) - uv->getY(a)) - (uv->getX(c) - uv->getX(a)) * (uv->getY(b) - uv->getY(a)))};
+    };
+    float texel = 0.f;// how long one unit of the texture is on the surface
+    if (uv) {
+        double surface = 0., texture = 0.;
+        for (size_t t = 0; t < from.size(); t += 3) {
+            const auto [real, flat] = areas(from[t], from[t + 1], from[t + 2]);
+            surface += real, texture += flat;
+        }
+        if (texture > 1e-12) texel = static_cast<float>(std::sqrt(surface / texture));
+        if (texel > 0.f) carry(uv, texel);
+    }
+    if (const auto& morphs = geometry.getMorphAttributes(); morphs.contains("position")) {
+        for (const auto& target : morphs.at("position")) carry(dynamic_cast<const TypedBufferAttribute<float>*>(target.get()), 1.f);
+    }
+
+    std::vector<float> values, weights;
+    values.reserve(vertices * static_cast<size_t>(components));
+    for (const auto& [attribute, weight] : carried) weights.insert(weights.end(), static_cast<size_t>(attribute->itemSize()), weight);
+    for (size_t i = 0; i < vertices; ++i) {
+        for (const auto& [attribute, weight] : carried) {
+            const auto size = static_cast<size_t>(attribute->itemSize());
+            for (size_t k = 0; k < size; ++k) values.push_back(attribute->array()[i * size + k]);
+        }
+    }
+
+    // Where two sheets lie close, as in a fin, a triangle can come out turned over: a hole in a mesh that is seen from its front
+    // only. And along an edge of the texture one can come out as a line in it, its picture smeared. The vertices round such a
+    // place are kept, and it is done again. Such triangles as the mesh came with are its own.
+    const auto poses = facingPoses(geometry, at);
+    const auto turned = [&](unsigned int a, unsigned int b, unsigned int c) {
+        return std::ranges::any_of(poses, [&](const FacingPose& pose) { return pose.turned(a, b, c); });
+    };
+    const auto smeared = [&](unsigned int a, unsigned int b, unsigned int c) {
+        if (texel <= 0.f) return false;
+        const auto [real, flat] = areas(a, b, c);
+        if (flat * texel * texel >= 0.02f * real) return false;
+        const auto apart = [&](unsigned int i, unsigned int j) { return Vector3{at[3 * i] - at[3 * j], at[3 * i + 1] - at[3 * j + 1], at[3 * i + 2] - at[3 * j + 2]}.length(); };
+        return real > 3.f * off * std::max({apart(a, b), apart(b, c), apart(c, a)});// a thinner one is not seen
+    };
+    size_t turnedOwn = 0, smearedOwn = 0;
+    std::vector<unsigned char> own(vertices, 0);
+    for (size_t t = 0; t < from.size(); t += 3) {
+        const auto a = from[t], b = from[t + 1], c = from[t + 2];
+        const bool over = turned(a, b, c), line = smeared(a, b, c);
+        turnedOwn += over, smearedOwn += line;
+        if (over || line) own[a] = own[b] = own[c] = 1;
+    }
+    // Where there are many, the normals say nothing of the faces, or the texture is not laid out on them.
+    const bool mindTurned = turnedOwn * 3 <= from.size() / 50, mindSmeared = texel > 0.f && smearedOwn * 3 <= from.size() / 50;
+    const auto spoilt = [&](unsigned int a, unsigned int b, unsigned int c) {
+        if (own[a] || own[b] || own[c]) return false;
+        return (mindTurned && turned(a, b, c)) || (mindSmeared && smeared(a, b, c));
+    };
+
+    // Some of the triangles, in fewer that stay within `within` of them. Their outer edge can be kept.
+    const auto lean = [&](std::span<const unsigned int> of, float within, bool keepEdge) {
+        std::vector<unsigned int> mine(of.begin(), of.end());// the vertices of these triangles
+        std::ranges::sort(mine);
+        mine.erase(std::ranges::unique(mine).begin(), mine.end());
+        const size_t n = mine.size(), m = static_cast<size_t>(components);
+        std::vector<unsigned int> here(of.size());
+        for (size_t i = 0; i < of.size(); ++i) here[i] = static_cast<unsigned int>(std::ranges::lower_bound(mine, of[i]) - mine.begin());
+        std::vector<float> place(3 * n), with(m * n), weight(weights);
+        for (size_t i = 0; i < n; ++i) {
+            std::copy_n(at.begin() + static_cast<std::ptrdiff_t>(3 * size_t{mine[i]}), 3, place.begin() + static_cast<std::ptrdiff_t>(3 * i));
+            std::copy_n(values.begin() + static_cast<std::ptrdiff_t>(m * mine[i]), m, with.begin() + static_cast<std::ptrdiff_t>(m * i));
+        }
+        std::vector<unsigned int> thin(here);
+        const float scale = meshopt_simplifyScale(place.data(), n, 3 * sizeof(float));
+        for (float& w : weight) w = (w < 0.f ? -w * within : w) / scale;
+        std::vector<unsigned char> kept(n, 0);
+        for (int attempt = 0; scale > 0.f; ++attempt) {
+            thin.resize(here.size());
+            thin.resize(meshopt_simplifyWithAttributes(
+                    thin.data(), here.data(), here.size(), place.data(), n, 3 * sizeof(float),
+                    with.data(), m * sizeof(float), weight.data(), m,
+                    kept.data(), 0, within / scale, keepEdge ? meshopt_SimplifyLockBorder : 0u, nullptr));
+
+            std::vector<unsigned char> near(n, 0);
+            bool whole = true;
+            for (size_t t = 0; t < thin.size(); t += 3) {
+                if (!spoilt(mine[thin[t]], mine[thin[t + 1]], mine[thin[t + 2]])) continue;
+                near[thin[t]] = near[thin[t + 1]] = near[thin[t + 2]] = 1;
+                whole = false;
+            }
+            if (whole || attempt == 12) break;
+            for (int ring = 0; ring <= attempt; ++ring) {
+                const auto inner = near;
+                for (size_t t = 0; t < here.size(); t += 3) {
+                    if (inner[here[t]] || inner[here[t + 1]] || inner[here[t + 2]]) near[here[t]] = near[here[t + 1]] = near[here[t + 2]] = 1;
+                }
+            }
+            for (size_t i = 0; i < n; ++i) kept[i] |= near[i];
+        }
+        for (auto& i : thin) i = mine[i];
+        return thin;
+    };
+
+    // A large mesh goes through it in pieces first, side by side: 0.8 off and then 0.6, each its own way, are 1 together.
+    constexpr size_t piece = 3 * 12000;
+    if (from.size() < 3 * piece) return lean(from, off, keepRim);
+    const size_t pieces = (from.size() + piece - 1) / piece;
+    std::vector<std::vector<unsigned int>> parts(pieces);
+    ThreadPool::shared().parallelFor(0, static_cast<int>(pieces), [&](int i) {
+        const size_t first = static_cast<size_t>(i) * piece;
+        parts[static_cast<size_t>(i)] = lean(std::span(from).subspan(first, std::min(piece, from.size() - first)), 0.8f * off, true);
+    }, 1);
+    std::vector<unsigned int> joined;
+    for (const auto& part : parts) joined.insert(joined.end(), part.begin(), part.end());
+    return lean(joined, 0.6f * off, keepRim);
+}
+
+std::shared_ptr<BufferGeometry> threepp::thinGeometry(const BufferGeometry& geometry, float off, bool keepRim) {
+
+    std::vector<std::pair<std::string, WeldedAttribute>> attributes;
+    for (const auto& [name, attribute] : geometry.getAttributes()) attributes.emplace_back(name, WeldedAttribute(*attribute));
+    const auto morphsBegin = attributes.size();
+    for (const auto& [name, targets] : geometry.getMorphAttributes()) {
+        for (const auto& target : targets) attributes.emplace_back(name, WeldedAttribute(*target));
+    }
+    if (!geometry.getAttribute<float>("position") || !geometry.groups.empty() ||
+        std::ranges::any_of(attributes, [](const auto& a) { return !a.second.readable(); })) {
+
+        THREEPP_LOG(kLog, Warn) << "thinGeometry: a geometry with groups, without a float 'position' or with an attribute of an unsupported type is left as it is";
+        return geometry.clone();
+    }
+
+    auto index = thinnedIndex(geometry, off, keepRim);
+    std::vector<unsigned int> place(static_cast<size_t>(geometry.getAttribute<float>("position")->count()), ~0u);
+    unsigned int kept = 0;
+    for (auto& i : index) {
+        if (place[i] == ~0u) {
+            for (auto& [name, attribute] : attributes) attribute.keep(i);
+            place[i] = kept++;
+        }
+        i = place[i];
+    }
+
+    auto result = BufferGeometry::create();
+    for (size_t i = 0; i < attributes.size(); ++i) {
+        const auto& [name, attribute] = attributes[i];
+        if (i < morphsBegin) result->setAttribute(name, attribute.result());
+        else
+            result->getOrCreateMorphAttribute(name)->emplace_back(attribute.result());
+    }
+    result->morphTargetsRelative = geometry.morphTargetsRelative;
+    result->setIndex(index);
     return result;
 }
 

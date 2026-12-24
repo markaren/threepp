@@ -93,20 +93,22 @@ TEST_CASE("a wild plant's vertices are finite and its normals of length one") {
     }
 }
 
-TEST_CASE("a leaf shows from both sides of a single-sided material") {
+TEST_CASE("a leaf shows from both sides") {
 
-    // What a leaf's front adds to the sum of the area vectors, its back takes away. The mosses and the sedge stand on a
-    // mound that is open underneath.
+    // Either the material shows a sheet from both sides, or the leaf has two faces: what its front adds to the sum of the area
+    // vectors, its back takes away. The moss and the sedge stand on a mound that is open underneath.
     for (const auto plant : wildPlants) {
-        if (plant == WildPlant::Moss || plant == WildPlant::FeatherMoss || plant == WildPlant::SedgeTussock) continue;
+        if (makeWildPlantMaterial(plant)->side == Side::Double || plant == WildPlant::Moss || plant == WildPlant::SedgeTussock) continue;
         for (int level = 0; level < kWildPlantLevels; ++level) {
             const Mass m = massOf(*makeWildPlant(plant, 3, level));
             INFO(name(plant, level));
             CHECK(m.areaVector.length() < 0.02f * m.area);
         }
     }
-    CHECK(makeWildPlantMaterial()->side == Side::Front);
-    CHECK(makeWildPlantMaterial()->vertexColors);
+    // Two faces in one place, shown from both sides, would flicker.
+    CHECK(makeWildPlantMaterial(WildPlant::Grass)->side == Side::Front);
+    CHECK(makeWildPlantMaterial(WildPlant::Bilberry)->side == Side::Double);
+    CHECK(makeWildPlantMaterial(WildPlant::Bilberry)->vertexColors);
 }
 
 TEST_CASE("a wild plant's levels are one plant, each much lighter than the last") {

@@ -90,9 +90,10 @@ namespace {
     class Plants: public Group {
 
     public:
-        Plants(vegetation::WildPlant plant, int seed, const std::shared_ptr<Material>& material, std::vector<Matrix4> places, bool packed)
+        Plants(vegetation::WildPlant plant, int seed, std::vector<Matrix4> places, bool packed)
             : hands_(vegetation::wildPlantDistances(plant)), places_(std::move(places)) {
 
+            const auto material = vegetation::makeWildPlantMaterial(plant);
             for (std::size_t l = 0; l < levels_.size(); ++l) {
                 levels_[l].init(vegetation::makeWildPlant(plant, seed, static_cast<int>(l)), material, places_.size(), l < hands_.size() ? most((1.f + kBand) * hands_[l]) : places_.size(), packed);
                 add(levels_[l].mesh);
@@ -281,7 +282,6 @@ namespace {
         }
 
         using vegetation::WildPlant;
-        const auto material = vegetation::makeWildPlantMaterial();
         const auto place = [&](std::vector<Matrix4>& places, float x, float z, float smallest, float largest) {
             for (const auto& t : taken) {
                 if (std::hypot(t.x - x, t.y - z) < 0.72f * t.z) return;
@@ -294,7 +294,7 @@ namespace {
             places.push_back(m);
         };
         const auto grow = [&](WildPlant plant, int s, std::vector<Matrix4> places) {
-            plants.push_back(std::make_shared<Plants>(plant, s, material, std::move(places), packed));
+            plants.push_back(std::make_shared<Plants>(plant, s, std::move(places), packed));
             field->add(plants.back());
         };
 

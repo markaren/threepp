@@ -1,6 +1,7 @@
 
 add_test_executable(AttributeCompression_test)
 add_test_executable(BVH_test)
+add_test_executable(BufferGeometryUtils_test)
 add_test_executable(Base64_test)
 add_test_executable(ClusterBuilder_test)
 add_test_executable(Log_test)

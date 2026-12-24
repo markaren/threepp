@@ -153,7 +153,7 @@ namespace {
                 places[k].emplace_back().compose({x, 0.f, z}, q, {s, s, s});
             }
         }
-        const auto material = vegetation::makeWildPlantMaterial();
+        const auto material = vegetation::makeWildPlantMaterial(WildPlant::Grass);
         for (int k = 0; k < 3; ++k) {
             auto tufts = InstancedMesh::create(vegetation::makeWildPlant(WildPlant::Grass, 11 + k, 1), material, places[k].size());
             for (std::size_t i = 0; i < places[k].size(); ++i) tufts->setMatrixAt(i, places[k][i]);

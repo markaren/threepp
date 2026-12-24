@@ -25,6 +25,17 @@ namespace threepp {
 
     std::shared_ptr<BufferGeometry> simplifyGeometry(const BufferGeometry& geometry, float ratio, float error = 1e-2f);
 
+    // The same surface in as few triangles as stay within `off` of it, in the geometry's own units: they stand where it bends, and
+    // where it is flat there are few. Vertices are left out and none is moved, so every attribute and morph target of the others
+    // is as it was. What they carry is kept as closely as the shape: a texture slides by no more than `off`, a morph target counts
+    // as a shape of its own, and a normal turned by an eighth of a radian, or a colour an eighth off, counts as `off`.
+    // `keepRim` leaves the vertices along open edges alone, for a mesh whose edges meet others. Where two edges of the mesh itself
+    // lie exactly on each other, as at a seam of the texture, both are thinned alike.
+    std::shared_ptr<BufferGeometry> thinGeometry(const BufferGeometry& geometry, float off, bool keepRim = false);
+
+    // The triangles thinGeometry() keeps, three each of the geometry's own vertices.
+    std::vector<unsigned int> thinnedIndex(const BufferGeometry& geometry, float off, bool keepRim = false);
+
     // Which attributes compressAttributes() should narrow. Each is only rewritten
     // when it is currently float and its values fit the target range; anything
     // that would lose data is left alone.

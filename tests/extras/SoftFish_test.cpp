@@ -231,7 +231,7 @@ TEST_CASE("a limp one hangs over a bar, bent in the body and not in the head, an
     const auto now = skin(*f, 0);
     const auto strain = [&](float from, float to) {
         std::vector<std::size_t> piece;
-        for (std::size_t i = 0; i < rest.size(); i += 5) {
+        for (std::size_t i = 0; i < rest.size(); i += 2) {
             if (rest[i].z > from * length && rest[i].z < to * length) piece.push_back(i);
         }
         REQUIRE(piece.size() > 20);

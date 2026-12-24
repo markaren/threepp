@@ -1,0 +1,140 @@
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+
+#include "threepp/core/BufferGeometry.hpp"
+#include "threepp/geometries/PlaneGeometry.hpp"
+#include "threepp/geometries/SphereGeometry.hpp"
+#include "threepp/math/Vector3.hpp"
+#include "threepp/utils/BufferGeometryUtils.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <set>
+#include <utility>
+#include <vector>
+
+using namespace threepp;
+
+namespace {
+
+    Vector3 row(const BufferGeometry& g, const char* name, unsigned int i) {
+
+        const auto& from = g.getAttribute<float>(name)->array();
+        return {from[3 * i], from[3 * i + 1], from[3 * i + 2]};
+    }
+
+    // Sides that only one triangle has.
+    size_t openSides(const std::vector<unsigned int>& index) {
+
+        std::set<std::pair<unsigned int, unsigned int>> open;
+        for (size_t t = 0; t < index.size(); t += 3) {
+            for (size_t k = 0; k < 3; ++k) {
+                const auto a = index[t + k], b = index[t + (k + 1) % 3];
+                if (!open.erase({b, a})) open.insert({a, b});
+            }
+        }
+        return open.size();
+    }
+
+}// namespace
+
+TEST_CASE("a flat sheet is thinned to a few triangles, its rim kept when asked") {
+
+    const auto sheet = PlaneGeometry::create(2.f, 2.f, 40, 40);
+    REQUIRE(sheet->getIndex()->count() == 3 * 3200);
+
+    const auto thin = thinGeometry(*sheet, 0.001f);
+    CHECK(thin->getIndex()->count() < 3 * 32);
+    thin->computeBoundingBox();
+    CHECK_THAT(thin->boundingBox->max().x - thin->boundingBox->min().x, Catch::Matchers::WithinAbs(2.f, 1e-6f));
+    CHECK_THAT(thin->boundingBox->max().y - thin->boundingBox->min().y, Catch::Matchers::WithinAbs(2.f, 1e-6f));
+
+    const auto rimmed = thinnedIndex(*sheet, 0.001f, true);
+    CHECK(rimmed.size() < 3 * 800);
+    CHECK(openSides(rimmed) == 160);
+}
+
+TEST_CASE("nothing is thinned where nothing may be off") {
+
+    const auto sheet = PlaneGeometry::create(1.f, 1.f, 8, 8);
+    CHECK(thinnedIndex(*sheet, 0.f) == sheet->getIndex()->array());
+    CHECK(thinGeometry(*sheet, 0.f)->getIndex()->count() == sheet->getIndex()->count());
+}
+
+TEST_CASE("a thinned mesh keeps to the surface, with vertices of the old one") {
+
+    // The larger goes through it in pieces.
+    for (const int fine : {64, 256}) {
+        INFO("rings " << fine);
+        const auto ball = SphereGeometry::create(1.f, 2 * fine, fine);
+        constexpr float off = 0.002f;
+        const auto thin = thinGeometry(*ball, off);
+        const auto& index = thin->getIndex()->array();
+        CHECK(index.size() < ball->getIndex()->array().size() / (fine > 100 ? 8 : 2));
+        CHECK(index == thinGeometry(*ball, off)->getIndex()->array());// the same every time
+
+        std::set<std::pair<float, float>> known;
+        for (unsigned int i = 0; i < static_cast<unsigned int>(ball->getAttribute<float>("position")->count()); ++i) known.emplace(row(*ball, "position", i).x, row(*ball, "position", i).y);
+        float sunk = 0.f, turned = 1.f;
+        for (size_t t = 0; t < index.size(); t += 3) {
+            const auto a = row(*thin, "position", index[t]), b = row(*thin, "position", index[t + 1]), c = row(*thin, "position", index[t + 2]);
+            CHECK(known.contains({a.x, a.y}));
+            const Vector3 middle = (a + b + c) * (1.f / 3.f);
+            sunk = std::max(sunk, 1.f - middle.length());
+            Vector3 face = Vector3().crossVectors(b - a, c - a);
+            if (face.length() > 1e-9f) turned = std::min(turned, face.normalize().dot(middle.clone().normalize()));
+        }
+        CHECK(sunk < 3.f * off);
+        CHECK(turned > 0.f);
+    }
+}
+
+TEST_CASE("what is painted on a flat sheet stays") {
+
+    const auto sheet = PlaneGeometry::create(2.f, 2.f, 40, 40);
+    const auto count = static_cast<unsigned int>(sheet->getAttribute<float>("position")->count());
+    std::vector<float> colour;
+    for (unsigned int i = 0; i < count; ++i) {
+        const auto p = row(*sheet, "position", i);
+        const float c = std::hypot(p.x - 0.3f, p.y) < 0.4f ? 1.f : 0.f;
+        colour.insert(colour.end(), {c, c, c});
+    }
+    const size_t bare = thinnedIndex(*sheet, 0.001f).size();
+    sheet->setAttribute("color", FloatBufferAttribute::create(colour, 3));
+    const auto thin = thinGeometry(*sheet, 0.001f);
+    const auto& index = thin->getIndex()->array();
+    CHECK(index.size() > 2 * bare);
+
+    // The painted area, weighed by the colour, is what it was.
+    const auto painted = [](const BufferGeometry& g) {
+        const auto& of = g.getIndex()->array();
+        float sum = 0.f;
+        for (size_t t = 0; t < of.size(); t += 3) {
+            const auto a = row(g, "position", of[t]);
+            const float area = 0.5f * Vector3().crossVectors(row(g, "position", of[t + 1]) - a, row(g, "position", of[t + 2]) - a).length();
+            sum += area * (row(g, "color", of[t]).x + row(g, "color", of[t + 1]).x + row(g, "color", of[t + 2]).x) / 3.f;
+        }
+        return sum;
+    };
+    CHECK_THAT(painted(*thin), Catch::Matchers::WithinRel(painted(*sheet), 0.05f));
+}
+
+TEST_CASE("a morph target's shape stays too") {
+
+    // Flat at rest, and a ridge when it is moved.
+    const auto sheet = PlaneGeometry::create(2.f, 2.f, 40, 40);
+    const auto count = static_cast<unsigned int>(sheet->getAttribute<float>("position")->count());
+    std::vector<float> moved;
+    for (unsigned int i = 0; i < count; ++i) {
+        const auto p = row(*sheet, "position", i);
+        moved.insert(moved.end(), {0.f, 0.f, std::max(0.f, 0.4f - std::abs(p.x))});
+    }
+    const size_t bare = thinnedIndex(*sheet, 0.001f).size();
+    sheet->getOrCreateMorphAttribute("position")->push_back(FloatBufferAttribute::create(moved, 3));
+    const auto thin = thinGeometry(*sheet, 0.001f);
+    CHECK(static_cast<size_t>(thin->getIndex()->count()) > bare);
+    const auto& targets = thin->getMorphAttributes().at("position");
+    REQUIRE(targets.size() == 1);
+    CHECK(targets[0]->count() == thin->getAttribute<float>("position")->count());
+}
