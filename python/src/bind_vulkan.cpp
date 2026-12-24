@@ -991,7 +991,7 @@ namespace threepp_py {
                      py::arg("handle"), py::arg("enabled"),
                      "Temporal anti-aliasing on ONE view (0 = the primary). On by default. Off, "
                      "the view rasterizes unjittered and its resolve passes the current frame "
-                     "through (blend alpha 1): no history, no sub-pixel lag, and no anti-aliasing. "
+                     "through: no history, no sub-pixel lag, and no anti-aliasing. "
                      "For sensor views scored against sub-pixel ground truth. The primary honours "
                      "it only while DLSS and FSR are off. False for an unknown handle.")
                 .def("view_taa",
@@ -1496,7 +1496,7 @@ namespace threepp_py {
                               "default). Pinned, it drives every renderer-side animated field: the\n"
                               "ocean/DisplacedMesh FFT deform and its foam decay, grass wind, the\n"
                               "clouds, the shared shader timeSec (water, particle lights, splats),\n"
-                              "the TAA blend dt and the DLSS/FSR frame deltas. Set it once per frame\n"
+                              "the TAA's frame time and the DLSS/FSR frame deltas. Set it once per frame\n"
                               "BEFORE render(), monotonically non-decreasing; stepping it by a fixed\n"
                               "dt makes ocean/grass/particle animation deterministic and frame-rate\n"
                               "independent, and the output replayable bit-for-bit. Unpinned, an\n"

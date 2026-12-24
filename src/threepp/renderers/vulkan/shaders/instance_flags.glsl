@@ -11,12 +11,16 @@
 //     motion vectors cannot express: a persistent deformer's normals /
 //     stretch / contact shadowing swing in place (near-zero screen motion,
 //     full shading change), and animated textures move their pattern with
-//     ZERO geometric motion. The TAA resolve floors its blend α toward the
-//     current frame on this signal. Scoping the deformer term to persistent
+//     ZERO geometric motion. Scoping the deformer term to persistent
 //     deformers rather than all skinned meshes is deliberate: the old
 //     is_skinned force-high-α hack paid every walking character's temporal
 //     AA for a per-frame-shading problem skinned meshes don't inherently
 //     have.
+//
+//     The built-in TAA (taa_resolve.comp) takes the two apart. What turns in
+//     the light as it moves (ifTurnsAsItMoves: soft bodies, and waves) keeps
+//     its history while it rests; what has a pattern running over it
+//     (ifPatternRuns) never says when it stands still.
 //
 //   ifIrradianceReactivity — the demodulated GI INTEGRAND itself is
 //     non-stationary: a deformer re-orients the gather hemisphere every
@@ -48,6 +52,9 @@ float ifShadingReactivity(uint z) {
     // splats contribute no demodulated GI integrand at all.
     return ((z & (kInstFlagDeformer | kInstFlagTexAnim | kInstFlagSplat)) != 0u) ? 1.0 : 0.0;
 }
+
+bool ifTurnsAsItMoves(uint z) { return (z & (kInstFlagWater | kInstFlagDeformer)) != 0u; }
+bool ifPatternRuns(uint z)    { return (z & (kInstFlagTexAnim | kInstFlagSplat)) != 0u; }
 
 float ifIrradianceReactivity(uint z) {
     return ((z & kInstFlagDeformer) != 0u) ? 1.0 : 0.0;

@@ -1183,7 +1183,7 @@ namespace threepp {
     // jitterOffset matches the render. The gbuf-reading event camera still
     // wins (a real DVS sees no jitter).
     // setViewTaa(handle, false): unjittered raster, and the resolve
-    // passes the current frame through (viewTaaOff, blend alpha 1).
+    // passes the current frame through (viewTaaOff).
     bool VulkanRenderer::Impl::cameraJitterOn() const {
         return !eventCamReadsGbuf() && !viewTaaOff() &&
                (useFsr() || useDlss() || gbufMsaaSamples_ <= 1);

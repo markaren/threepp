@@ -1686,38 +1686,21 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                                                    VkExtent2D ext, VkExtent2D ptExt,
                                                    uint32_t exposureBits, float preExp,
                                                    bool secondary) {
-            // Frame-rate-aware history blend: keep the ghost-decay time constant in
-            // wall-clock seconds, not frames (see taaPrevTimeSec_). taaBlendAlpha_ is
-            // authored to look good at kTaaRefFps; at or above that rate this is a
-            // no-op (effAlpha == taaBlendAlpha_, so the demos that already look clean
-            // are byte-unchanged), and BELOW it the new-sample weight is raised so a
-            // moving object's trail clears in the same real time it would at the
-            // reference rate instead of lingering for a fixed frame count. `frames` is
-            // (1-alpha)'s exponent = how many reference-frames this real frame spans;
-            // clamped to [1, 6] so we never reduce alpha (preserving the high-fps
-            // look) and a one-off hitch (loading stall, alt-tab) can't spike it toward
-            // 1 and strobe the frame to raw jittered input.
+            // This frame's length in reference frames, clamped so that a hitch
+            // (a loading stall, alt-tab) does not count for more than a few: what
+            // the TAA has learned about its jitter fades by it.
             constexpr float kTaaRefFps = 90.0f;
-            float effAlpha = taaBlendAlpha_;
-            float taaDtFrames = 1.0f;// also pushed to the shader, which scales its
-                                     // own per-frame constants (deviation-streak
-                                     // ramp, soft-clip rate) by it — without that,
-                                     // low fps leaves discrete stale edge bands
-                                     // (one per ramp frame) behind moving objects.
-            // A secondary view blends at the authored alpha: the frame-rate
-            // clock below belongs to the primary (it keeps taaPrevTimeSec_).
+            float taaDtFrames = 1.0f;
+            // A secondary view counts every frame as one: the clock below belongs
+            // to the primary (it keeps taaPrevTimeSec_).
             if (!secondary) {
-                // frameNowSec, not glfwGetTime: this dt sets the history blend
-                // weight, so wall time here made the beauty frame irreproducible
-                // — every run blended with different alphas from the first
-                // history frame onward (found by the replay-audit harness).
+                // frameNowSec, not glfwGetTime: wall time here would make the
+                // picture differ from run to run (found by the replay-audit
+                // harness).
                 const double now = frameNowSec();
                 if (taaPrevTimeSec_ >= 0.0) {
                     const double dt = now - taaPrevTimeSec_;
-                    if (dt > 0.0) {
-                        taaDtFrames = std::clamp(static_cast<float>(dt) * kTaaRefFps, 1.0f, 6.0f);
-                        effAlpha = 1.0f - std::pow(1.0f - taaBlendAlpha_, taaDtFrames);
-                    }
+                    if (dt > 0.0) taaDtFrames = std::clamp(static_cast<float>(dt) * kTaaRefFps, 1.0f, 6.0f);
                 }
                 taaPrevTimeSec_ = now;
             }
@@ -1749,7 +1732,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             const auto depth     = g.importImage("gbuf.depth", gb[f].depth.image, kDepth, 1, kDepthRO);
             const auto motion    = g.importImage("gbuf.motion", gb[f].motion.image, kColor, 1, kShaderRO);
             const auto ids       = g.importImage("gbuf.ids", gb[f].ids.image, kColor, 1, kShaderRO);
-            const auto idsPrev   = g.importImage("gbuf.ids.prev", gbPrev.ids.image, kColor, 1, kShaderRO);
+            const auto motionPrev = g.importImage("gbuf.motion.prev", gbPrev.motion.image, kColor, 1, kShaderRO);
             const auto depthPrev = g.importImage("gbuf.depth.prev", gbPrev.depth.image, kDepth, 1, kDepthRO);
             // A secondary view's TaaResolve writes its own colour target (its
             // one-image "swapchain"), which lives in GENERAL for good.
@@ -2198,13 +2181,16 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 view().post_->declare(g, post);
 
                 // Raster TAA / temporal upsampler. Reads the post composite's
-                // output from the TAA input image (render extent), blends with
-                // reprojected history (rgba16f, swapchain extent), writes the
-                // result straight to the swapchain. When renderScale < 1 the
+                // output from the TAA input image (render extent), averages it
+                // into the reprojected history (rgba16f, swapchain extent),
+                // writes the result straight to the swapchain. When renderScale < 1 the
                 // input is lower-res than the output, so this pass IS the
                 // upscaler — jittered low-res samples accumulate into the
                 // full-res history, reconstructing detail (no separate blit).
-                const float alpha = viewTaaOff() ? 1.0f : effAlpha;
+                // setViewTaa(0, false), no upscaler: the resolve passes the
+                // current frame through; the camera uploads already zeroed the
+                // jitter.
+                const bool useHistory = !viewTaaOff();
                 // Sharpening and motion blur are display-stage choices of the
                 // primary; a secondary view is a plain temporal resolve,
                 // unless it is a fisheye side view, whose pixels are the
@@ -2213,15 +2199,12 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 const bool  displayStage = !secondary || view().lensRigFace;
                 const bool  sharpen      = displayStage && sharpenStrength_ > 0.0f;
                 const float mblur        = displayStage ? motionBlurAmount_ : 0.f;
-                auto taa = g.addPass("taa", [this, f, imageIndex, alpha, taaDtFrames, ext, ptExt, sharpen, mblur](VkCommandBuffer c) {
+                auto taa = g.addPass("taa", [this, f, imageIndex, useHistory, taaDtFrames, ext, ptExt, sharpen, mblur](VkCommandBuffer c) {
                     gpuTimings_->begin(c, TP_TAA, f);
                     view().taa_->recordResolve(c, f, imageIndex,
                                                region().renderExt.width, region().renderExt.height,
                                                region().swapExt.width, region().swapExt.height,
-                                               // setViewTaa(0, false), no upscaler: alpha 1 makes the
-                                               // resolve a copy of the current frame; the camera
-                                               // uploads already zeroed the jitter.
-                                               alpha, taaDtFrames,
+                                               useHistory, taaDtFrames,
                                                sharpen, sharpen ? sharpenStrength_ : 0.f,
                                                view().taaSkyReproj_.data(),
                                                static_cast<uint32_t>(region().dstX), static_cast<uint32_t>(region().dstY),
@@ -2233,7 +2216,8 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 });
                 taa.use(motion, rg::sampled(kShaderRO))
                         .use(ids, rg::sampled(kShaderRO))
-                        .use(idsPrev, rg::sampled(kShaderRO))
+                        .use(depth, rg::sampled(kDepthRO))
+                        .use(motionPrev, rg::sampled(kShaderRO))
                         .use(depthPrev, rg::sampled(kDepthRO))
                         .use(swap, rg::storageWrite());
                 view().taa_->declareResolve(g, taa, f);

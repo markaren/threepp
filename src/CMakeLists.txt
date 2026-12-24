@@ -1889,8 +1889,10 @@ if (THREEPP_WITH_VULKAN)
     # image). See GbufResolve.{hpp,cpp}.
     compile_vulkan_shader(threepp "${_vk_shaders}/gbuf_resolve.comp" kGbufResolveCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/gbuf_resolve_depth.frag" kGbufResolveDepthFragSpv)
-    # Hybrid raster TAA: the temporal resolve after the post composite. Reads taaInput +
-    # history + gbufMotion → writes swapchain + new history.
+    # Hybrid raster TAA: the temporal resolve after the post composite. The first pass
+    # finds where the history no longer holds; the second averages taaInput into it →
+    # swapchain + new history.
+    compile_vulkan_shader(threepp "${_vk_shaders}/taa_change.comp" kTaaChangeCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/taa_resolve.comp" kTaaResolveCompSpv)
     # Post-TAA RCAS sharpen (FidelityFX-style) — restores detail the temporal
     # resolve softens. See vulkan/TaaResolve.cpp (folded into that pass).

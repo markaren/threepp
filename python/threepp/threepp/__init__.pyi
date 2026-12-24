@@ -19922,7 +19922,7 @@ class VulkanRenderer:
         """
     def set_view_taa(self, handle: typing.SupportsInt | typing.SupportsIndex, enabled: bool) -> bool:
         """
-        Temporal anti-aliasing on ONE view (0 = the primary). On by default. Off, the view rasterizes unjittered and its resolve passes the current frame through (blend alpha 1): no history, no sub-pixel lag, and no anti-aliasing. For sensor views scored against sub-pixel ground truth. The primary honours it only while DLSS and FSR are off. False for an unknown handle.
+        Temporal anti-aliasing on ONE view (0 = the primary). On by default. Off, the view rasterizes unjittered and its resolve passes the current frame through: no history, no sub-pixel lag, and no anti-aliasing. For sensor views scored against sub-pixel ground truth. The primary honours it only while DLSS and FSR are off. False for an unknown handle.
         """
     def set_viewport(self, x: typing.SupportsInt | typing.SupportsIndex, y: typing.SupportsInt | typing.SupportsIndex, width: typing.SupportsInt | typing.SupportsIndex, height: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
@@ -20517,7 +20517,7 @@ class VulkanRenderer:
         default). Pinned, it drives every renderer-side animated field: the
         ocean/DisplacedMesh FFT deform and its foam decay, grass wind, the
         clouds, the shared shader timeSec (water, particle lights, splats),
-        the TAA blend dt and the DLSS/FSR frame deltas. Set it once per frame
+        the TAA's frame time and the DLSS/FSR frame deltas. Set it once per frame
         BEFORE render(), monotonically non-decreasing; stepping it by a fixed
         dt makes ocean/grass/particle animation deterministic and frame-rate
         independent, and the output replayable bit-for-bit. Unpinned, an

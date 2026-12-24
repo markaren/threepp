@@ -188,12 +188,11 @@ def _centre(img):
 
 
 def _change_background(renderer, scene, colour):
-    """Change the background and restart the temporal history. TAA weights a new
-    frame by its duration (the blend is anchored at 90 fps), so without the reset
-    the first frame after a full-screen change is mostly the old picture when
-    frames come fast: (202, 53, 0) for red to green at 1.4 ms a frame, green
-    alone from 50 ms. With the reset that frame is the new picture at any frame
-    rate, and a readback of an older swapchain image still reads the old one."""
+    """Change the background and restart the temporal history. The TAA takes a
+    frame to tell a change from its own jitter, so without the reset the first
+    frame after a full-screen change is still the old picture: (248, 7, 0) for
+    red to green. With the reset that frame is the new picture, and a readback of
+    an older swapchain image still reads the old one."""
     scene.background = colour
     renderer.reset_temporal_history()
 

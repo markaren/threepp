@@ -1,10 +1,11 @@
 // TaaResolve — temporal anti-aliasing resolve pass.
 //
 // Reads PostComposite's LDR output (`inputView(frame)` — the post composite
-// writes this image when the built-in TAA runs), reprojects last frame's
-// history via the raster G-buffer's motion vector, blends with
-// neighborhood-AABB clamp, writes the result to the swapchain + a fresh
-// history slot for next frame.
+// writes this image when the built-in TAA runs) and gathers its jittered
+// samples into a full-size history, along the raster G-buffer's motion
+// vectors. Two dispatches: taa_change.comp finds, at the render extent, where
+// the history no longer holds; taa_resolve.comp averages, and writes the
+// result to the swapchain and to a fresh history slot for the next frame.
 //
 // Extracted from VulkanRenderer.cpp during the file split. Owns its
 // pipeline, descriptor set layout + pool + sets, sampler, input/history
@@ -72,16 +73,16 @@ namespace threepp::vulkan {
             VkSampler          gbufSampler         = VK_NULL_HANDLE;
             const VkImageView* gbufMotionPerFrame  = nullptr;// [framesInFlight]
             const VkImageView* gbufIdsPerFrame     = nullptr;// [framesInFlight]
-            const VkImageView* gbufDepthPerFrame   = nullptr;// [framesInFlight] (prev slot → depth disocclusion)
+            const VkImageView* gbufDepthPerFrame   = nullptr;// [framesInFlight]
             const VkImageView* swapchainViews      = nullptr;// [imageCount]
         };
         void rewriteDescriptors(const DescriptorWriteInputs& inputs);
 
-        // Per-frame dispatch. Records barrier on input/history images, binds
-        // pipeline + descriptor set + push constants, dispatches over the
-        // OUTPUT extent in 8×8 groups (each thread reconstructs one full-res
-        // pixel; the input may be lower-res). Auto-flips history-valid to
-        // true after the first dispatch.
+        // Per-frame dispatches: taa_change.comp over the input extent, then
+        // taa_resolve.comp over the OUTPUT extent (each thread reconstructs one
+        // full-res pixel; the input may be lower-res).
+        // `useHistory` false makes the output this frame alone (setViewTaa off:
+        // the raster is not jittered then, so at renderScale 1 it is a copy).
         // When `sharpen` is true the temporal resolve skips its swapchain
         // write and a post-resolve RCAS pass (sharpenAmount ~0.2–0.6) reads
         // the resolved frame back from the history slot and writes the
@@ -95,9 +96,8 @@ namespace threepp::vulkan {
         // phys != region). History stays UNBLURRED (the blur never feeds
         // back into next frame's temporal accumulation).
         // `dtFrames` = this frame's duration in reference frames (dt · 90 fps,
-        // clamped [1, 6] by the caller; 1 at high fps). The shader scales its
-        // per-frame temporal constants (deviation-streak ramp, soft-clip rate)
-        // by it so ghost decay is constant in wall-clock time, not frames.
+        // clamped [1, 6] by the caller; 1 at high fps): what taa_change.comp has
+        // learned about the jitter fades by it, in wall-clock time, not frames.
         // Split-screen: the pane content is rendered region-sized AT THE IMAGE
         // ORIGIN of the (full-size) input/history textures. inWidth/inHeight and
         // outWidth/outHeight are the PANE (region) sizes; physInW/H and
@@ -108,12 +108,8 @@ namespace threepp::vulkan {
         // `jitterTexX/Y` = this frame's Halton sub-pixel jitter in RENDER
         // TEXELS (the raw jx/jy the raster projection was offset by — NOT
         // clip units), or (0, 0) when the raster is unjittered (MSAA mode,
-        // event camera). The resolve uses it to re-anchor every current-
-        // frame read at the output pixel's UNJITTERED center — without this
-        // the composed output translates with the 8-phase jitter pattern
-        // (the systemic "everything shakes", measured ±0.9 px global shift).
-        // Carried in its own push-constant slots at offsets 104/108 (which
-        // double as the padding that keeps depthLin 16-byte-aligned).
+        // event camera). It says where between the output pixels this frame's
+        // samples fell; without it the picture would shift with the jitter.
         void recordResolve(VkCommandBuffer cb,
                            uint32_t frame,
                            uint32_t imageIndex,
@@ -121,7 +117,7 @@ namespace threepp::vulkan {
                            uint32_t inHeight,
                            uint32_t outWidth,
                            uint32_t outHeight,
-                           float blendAlpha,
+                           bool useHistory,
                            float dtFrames,
                            bool sharpen,
                            float sharpenAmount,
@@ -139,9 +135,10 @@ namespace threepp::vulkan {
                            uint32_t pictureHeight = 0);// MotionBlur's
 
         // Render-graph declaration of recordResolve for this frame. The caller
-        // imports and declares the G-buffer inputs (motion, current and
-        // previous ids, previous depth) and the output target; this declares
-        // the TAA input, both history slots and the motion-blur scratch.
+        // imports and declares the G-buffer inputs (current and
+        // previous motion and depth, current ids) and the output target; this
+        // declares the TAA input, both history slots, taa_change.comp's images
+        // and the motion-blur scratch.
         void declareResolve(rg::RenderGraph& graph, rg::PassBuilder& pass, uint32_t frame) const;
         // The motion-blur scratch alone, for a recordPostFinalize that blurs.
         void declareMotionBlur(rg::RenderGraph& graph, rg::PassBuilder& pass, uint32_t frame) const;
@@ -181,15 +178,14 @@ namespace threepp::vulkan {
         [[nodiscard]] static uint32_t writeSlotFor(uint32_t frame) { return frame & 1u; }
 
         // First-frame history is undefined. Caller sets this to false on
-        // resetAccumulation; the next recordResolves use alpha=1 so we don't
-        // bleed garbage into history. TWO of them, not one: the history
+        // resetAccumulation; the next recordResolves use no history so we don't
+        // bleed garbage into it. TWO of them, not one: the history
         // ping-pongs across two images by frame parity, so a single forced
         // resolve rewrites one slot and leaves the other, written before the
         // invalidation, to be read by the resolve after it. The sensor
         // determinism audit measured exactly that: exact on the frame after a
         // reset, then a residue from the third frame on.
         void invalidateHistory() {
-            historyValid_ = false;
             historyInvalidResolves_ = 2;
             settledValid_ = false;
         }
@@ -288,7 +284,16 @@ namespace threepp::vulkan {
         // RGBA16F (higher precision than the rgba8 input) so the running
         // mix() doesn't re-quantize to uint8 each frame, which produced
         // visible iso-luminance "lines" on smooth specular surfaces.
+        // Alpha: how many frames the pixel's average holds (on the DLSS / FSR
+        // path the slots carry the upscaler's output instead).
         std::array<Image2D, 2> historyImagesPP_{};
+        // taa_change.comp's, at the render extent: what the jitter makes a
+        // sample differ by at each place, and how the light changed (rgba16f, a
+        // texel per tile of 8 x 8), both read one slot and write the other, like
+        // the history; and what it found this frame (rgba8).
+        std::array<Image2D, 2> variation_{};
+        std::array<Image2D, 2> light_{};
+        std::vector<Image2D>   change_;// [framesInFlight]
         VkSampler sampler_ = VK_NULL_HANDLE;
 
         VkDescriptorSetLayout dsLayout_       = VK_NULL_HANDLE;
@@ -296,6 +301,11 @@ namespace threepp::vulkan {
         VkPipeline            pipeline_       = VK_NULL_HANDLE;
         VkDescriptorPool      descPool_       = VK_NULL_HANDLE;
         std::vector<VkDescriptorSet> descSets_;
+
+        VkDescriptorSetLayout changeDsLayout_   = VK_NULL_HANDLE;
+        VkPipelineLayout      changePipeLayout_ = VK_NULL_HANDLE;
+        VkPipeline            changePipe_       = VK_NULL_HANDLE;
+        std::vector<VkDescriptorSet> changeSets_;// [frame]
 
         // Post-resolve RCAS sharpen (folded into this pass). Reads the just-
         // written history slot (the resolved frame) and writes the swapchain.
@@ -347,8 +357,13 @@ namespace threepp::vulkan {
         std::vector<VkDescriptorSet> settleSets_;// [frame], written at each record
         VkSampler gbufSampler_ = VK_NULL_HANDLE;// rewriteDescriptors' (not owned)
 
-        bool historyValid_ = false;
-        uint32_t historyInvalidResolves_ = 2;// forced-alpha resolves still owed
+        uint32_t historyInvalidResolves_ = 2;// resolves without a history still owed
+
+        // The last recordResolve's jitter, its pane's sizes (w | h << 16), and the
+        // sky's motion at the picture's centre and corners (output pixels).
+        std::array<float, 2>  prevJitter_{};
+        uint32_t              prevInSize_ = 0, prevOutSize_ = 0;
+        std::array<float, 10> prevSkyMotion_{};
 
         // Internal helpers.
         // poolSlots != 0: in pool_ (TransientPhase::Post), for those slots.

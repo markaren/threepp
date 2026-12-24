@@ -121,8 +121,8 @@ namespace threepp {
         if (sm && sm->side == Side::Double) f.matFlags |= kInstFlagDoubleSided;
         // TEXTURE-ANIMATED (scrolling UVs, video/live textures): the
         // pattern moves with NO geometric motion vectors, so the TAA
-        // resolve must hold a short history (α floor) instead of
-        // smearing it. TAA-only — the GI history accumulates
+        // resolve keeps next to no history of it, which would smear
+        // it. TAA-only — the GI history accumulates
         // DEMODULATED irradiance, which a texture animation doesn't
         // change, so bit 6 deliberately does NOT shorten the GI cap.
         if (sm && sm->textureAnimatedHint) f.matFlags |= kInstFlagTexAnim;
@@ -1033,8 +1033,14 @@ namespace threepp {
             // the GI temporal cap in deferred_shade.comp must not chase its
             // oscillating per-pixel motion magnitude (visible pumping on the
             // wobble). The shader pins a constant history cap on this bit;
-            // the TAA resolve floors its blend α (shading changes per frame).
-            if (en.isTet) flags |= kInstFlagDeformer;
+            // the TAA resolve cuts its history by how fast the surface moves.
+            if (en.isTet) {
+                flags |= kInstFlagDeformer;
+                // Not a River's: its ripples run over a surface that stays put.
+                const auto matSp = en.mesh->material();
+                const auto* st   = dynamic_cast<const MeshStandardMaterial*>(matSp.get());
+                if (st && st->flow > 0.f) flags |= kInstFlagTexAnim;
+            }
             // MOVED-STICKY mirrored into the flag word (same countdown the
             // GeometryDesc bit-0 stamp reads; that stamp runs earlier in this
             // same frame, so the two views agree). The reproject guards ask

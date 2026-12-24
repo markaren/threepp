@@ -1,0 +1,403 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+
+// First pass of the built-in TAA, at the RENDER extent: where, and by how much,
+// does the history no longer hold? taa_resolve.comp then drops that share of it.
+//
+// The jitter makes this hard. Each frame samples the scene at another sub-pixel
+// offset, so a sample differs from the history at its place even where nothing
+// changes, by up to the full contrast of an edge or a thin wire. A test on one
+// frame (a clip box round the neighbours' colours) cannot tell that from a
+// change: it either cuts good history away at every edge, every frame, which is
+// what makes edges shimmer, or lets a moving shadow's old picture stand.
+//
+// What tells them apart is time. The jitter never samples nearly the same spot
+// twice running, so the difference it makes is gone, or has turned round, in the
+// next frame. A real change is still there. So:
+//   * a difference of the same sign in two frames running is a change;
+//   * one that did not last is what the jitter does at this spot: remember how
+//     large it gets, for each sign, and expect that much from now on.
+// The history loses only the share the expected difference does not explain, so
+// slow changes (a light fading, the sun moving) are followed smoothly.
+//
+// A picture that something else replaces for one frame does not last either. But
+// that takes everything around with it, and the jitter only a strip along an edge.
+// What the surroundings did as well is not remembered, or the old picture would
+// stand for a second: any difference it left would be expected.
+//
+// What the jitter does at an edge goes away with the edge. Where one has just moved
+// on and left a smooth surface, it is forgotten in a few frames, or the last trace of
+// the edge would pass for jitter: a faint trail behind everything that moves slowly.
+//
+// The price is one frame: a change without motion shows a frame late.
+//
+// The light is another matter: a lamp that flickers, a cloud before the sun. It
+// changes everything around by one factor, and all colours the same way, so each
+// tile of 8 x 8 texels looks for one, and the history is multiplied by it. That
+// keeps most of it, and is there in the same frame.
+//
+// Uncovered surfaces cannot wait a frame and need not: the previous frame's
+// depth and motion say that something nearer stood here and its edge has drawn
+// back. (An edge that only slides along itself uncovers nothing, though the jitter
+// shows now the one side of it and now the other.) Among leaves that is so nearly
+// everywhere, by a fraction of a pixel; where it is no more than that, the old
+// colour has to look wrong too.
+
+#include "motion_prev_depth.glsl"// motionPrevDepth
+#include "taa_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) uniform sampler2D taaInputTex;        // this frame, tone-mapped
+layout(set = 0, binding = 1) uniform sampler2D taaHistoryReadTex;  // linear, OUTPUT extent; .a = frames in it
+layout(set = 0, binding = 2) uniform sampler2D gbufMotionTex;
+layout(set = 0, binding = 3) uniform sampler2D gbufMotionPrevTex;
+layout(set = 0, binding = 4) uniform sampler2D gbufDepthPrevTex;
+// What the jitter does here: .r / .g the largest difference above / below the
+// history that did not last; .b this frame's difference, for the next one; .a 1 =
+// its neighbours have moved apart of late.
+layout(set = 0, binding = 5) uniform sampler2D taaVariationReadTex;// linear
+layout(set = 0, binding = 6, rgba16f) uniform writeonly image2D taaVariationWriteImg;
+// For the resolve: .r the share of the history that must go, .g 1 where the
+// surface was just uncovered, .b kTaaLeastHistory / the most frames that
+// neighbours moving apart leave it.
+layout(set = 0, binding = 7, rgba8) uniform writeonly image2D taaChangeImg;
+// ... and, a texel per tile, what the light multiplies the history by. .a: what
+// the tile's quarters agreed on, for the next frame.
+layout(set = 0, binding = 8, rgba16f) uniform writeonly image2D taaLightImg;
+layout(set = 0, binding = 9) uniform sampler2D taaLightPrevTex;// linear
+
+layout(push_constant) uniform Pc {
+    // Sizes, w | h << 16. In: the input and the G-buffer; out: the history.
+    uint  inSize;    // the pane's
+    uint  outSize;
+    uint  physIn;    // the textures', which it lies at the origin of (split screen)
+    uint  physOut;
+    uint  prevInSize;// the pane's in the last frame
+    uint  prevOutSize;
+    vec2  jitter;    // a texel's centre shows the picture this many texels right of and below it
+    vec2  prevJitter;// the same for the last frame
+    float dtFrames;  // this frame's length, in frames at 90 fps; 0 = the history does not hold, start again
+    float cameraJerk;// the most the sky's motion changed since the last frame, output pixels
+    mat4  skyReproj;
+    vec4  depthLin;  // view distance = (x d + y) / (z d + w)
+} pc;
+
+const float kNoise     = 0.005;// a difference this small is noise
+const float kMargin    = 2.0;  // over the largest one that did not last
+const float kForget    = 0.99; // how much of it is left after a 60 fps frame
+const float kAround    = 2.0;  // the surroundings: this far off, in texels, and twice that
+const vec2  kShared    = vec2(0.3, 0.7);// they did the same if they show this much of a texel's difference (from .. to)
+const float kLearn     = 0.25; // it grows by this share of a change, so a restless spot is left alone in the end
+const float kParted    = 0.045;// neighbours that move apart, by this much of a difference in colour a frame,
+const float kLately    = 0.9;  // ... or did (what is left of that after a frame),
+const vec2  kSmooth    = vec2(0.02, 0.08);// ... and now show no more contrast than this (from .. to):
+const float kMovedOn   = 0.7;  // it loses this share a frame
+const float kSlack     = 1.5;  // a change may be this much larger than it was a frame ago
+const float kNearer    = 0.03; // something stood in front: nearer by this share of the distance
+const float kPassed    = 0.35; // ... and has drawn back by this much, output pixels
+const float kSurely    = 0.35; // ... and by this much more: uncovered, whatever the colours say
+const float kClash     = 0.02; // else a difference this large over kMargin times the usual one says so
+const float kCarried   = 0.2;  // the most colour that neighbours moving apart may carry off within the history
+// The light, as a share of what it was.
+const float kLightNoise = 0.003;// a change this small is noise
+const float kDark       = 0.02; // added on both sides, or black would brighten a thousandfold
+const vec2  kLeftOver   = vec2(0.2, 0.5);// one factor is right if it leaves this share of the texels' changes, wrong from the second on
+const vec2  kOpposed    = vec2(0.1, 0.3);// it is not the light if one colour goes up by this share of what another goes down (from .. to), or the reverse
+
+const vec3 kLuma = vec3(0.25, 0.5, 0.25);
+
+const int kSide = 10;// the tile's 8 x 8 texels and a border of one
+shared vec4 gNow[kSide * kSide];   // this frame; .a 1 = the texel counts for the tile's light
+shared vec4 gWas[kSide * kSide];   // the history at its place, .r below 0 = none; .a the light's change a frame ago
+shared vec3 gMotion[kSide * kSide];// output pixels; .z how near it was, the last frame's depth (reversed Z)
+// Over each quarter of the tile: the sums of gNow, of gWas, and of the texels' own
+// changes (log2 of the factor: .x) and their squares (.y).
+shared vec4 gNowSum[4];
+shared vec4 gWasSum[4];
+shared vec2 gFactorSum[4];
+
+int slot(ivec2 p) { return p.y * kSide + p.x; }
+
+vec2 inSize()  { return vec2(unpackDims(pc.inSize)); }
+vec2 outSize() { return vec2(unpackDims(pc.outSize)); }
+
+// A place in the last frame's picture -> where its pane's textures have it, half a
+// texel clear of the edge. `texel`: their texel, in pixels of the pane.
+vec2 inLast(vec2 uv, uint size, uint phys, float texel) {
+    const vec2 pane = vec2(unpackDims(size)) / texel;
+    return clamp(uv * pane, vec2(0.5), max(pane - 0.5, vec2(0.5))) / ceil(vec2(unpackDims(phys)) / texel);
+}
+
+float distanceOf(float d) {
+    return abs((pc.depthLin.x * d + pc.depthLin.y) / (pc.depthLin.z * d + pc.depthLin.w));
+}
+
+struct Texel {
+    vec4  motionTap;
+    vec2  motion;// UV
+    vec2  prevUv;
+    bool  held;  // the history has this place
+    float frames;// ... with this many frames in it
+};
+
+Texel load(ivec2 p, int s) {
+    p = clamp(p, ivec2(0), ivec2(inSize()) - 1);
+    const vec2 uv = (vec2(p) + 0.5 + pc.jitter) / inSize();
+    Texel t;
+    t.motionTap = texelFetch(gbufMotionTex, p, 0);
+    t.motion    = taaMotionUv(t.motionTap, uv, pc.skyReproj);
+    t.prevUv    = uv + t.motion;
+    t.held      = taaOnScreen(t.prevUv);
+    t.frames    = 0.0;
+    gNow[s] = vec4(texelFetch(taaInputTex, p, 0).rgb, 0.0);
+    gWas[s] = vec4(-1.0, -1.0, -1.0, 0.0);
+    if (t.held) {
+        const vec4 h = textureLod(taaHistoryReadTex, inLast(t.prevUv, pc.prevOutSize, pc.physOut, 1.0), 0.0);
+        gWas[s].rgb  = h.rgb;
+        t.frames     = h.a;
+    }
+    gMotion[s] = vec3(t.motion * outSize(), motionPrevDepth(t.motionTap));
+    return t;
+}
+
+// If the previous frame had something nearer at this surface's place: how far its
+// edge has drawn back since, in output pixels beyond what may be an error. 0 or
+// less: this surface was in sight.
+float drawnBack(Texel t) {
+    const vec2  pane = vec2(unpackDims(pc.prevInSize));
+    const float mine = distanceOf(motionPrevDepth(t.motionTap));
+    // The four samples round the place, in that frame's own jittered texels.
+    const ivec2 q = clamp(ivec2(floor(t.prevUv * pane - pc.prevJitter - 0.5)), ivec2(0), max(ivec2(pane) - 2, ivec2(0)));
+    ivec2 nearest = q, farthest = q;
+    float dNear = -1.0, dFar = 2.0;// reversed Z: nearer is larger
+    int   nearer  = 0;        // how many show something nearer
+    vec2  outward = vec2(0.0);// ... and the way from those to the others
+    for (int j = 0; j < 2; ++j) {
+        for (int i = 0; i < 2; ++i) {
+            const ivec2 p = q + ivec2(i, j);
+            const float d = texelFetch(gbufDepthPrevTex, p, 0).x;
+            if (d > dNear) { dNear = d; nearest = p; }
+            if (d < dFar) { dFar = d; farthest = p; }
+            if (distanceOf(d) < mine * (1.0 - kNearer)) {
+                ++nearer;
+                outward += 0.5 - vec2(i, j);
+            }
+        }
+    }
+    if (nearer == 0) return 0.0;
+
+    // Against how this surface itself moved then, where it was in sight: both
+    // motions have the camera's of that frame in them, so a camera that speeds up
+    // or stops does not make the two sides of a still edge look like they parted.
+    // Where it was not, this frame's motion stands in, less that uncertainty.
+    const vec2 toPixels = vec2(0.5, -0.5) * outSize();
+    vec2  own   = t.motion * outSize();
+    float error = kPassed + kSlack * pc.cameraJerk;
+    if (dFar > 0.0 && abs(distanceOf(dFar) - mine) < kNearer * mine) {
+        own   = texelFetch(gbufMotionPrevTex, farthest, 0).xy * toPixels;
+        error = kPassed;
+    }
+    const vec2 past = texelFetch(gbufMotionPrevTex, nearest, 0).xy * toPixels - own;// the way it came from
+
+    // Its edge runs between the samples, if they do not all show it. Then only the
+    // motion across the edge counts, and only backwards: one that advances would
+    // cover this place now, unless it has gone all the way over it.
+    if (nearer == 4 || outward == vec2(0.0)) return length(past) - error;
+    const float back = dot(past, normalize(outward));
+    return max(back, -back - outSize().x / inSize().x) - error;
+}
+
+// How far the surroundings did the same in the last frame as this texel, which was
+// at `place` then and differed by `before`: 0 .. 1. Two neighbouring diagonals have
+// to show it, near and far: at the edge of a picture that was exchanged, that much
+// lies inside it, while a thin line or the edge of something still has no two.
+float sharedAround(vec2 place, float before) {
+    const vec2 pane = vec2(unpackDims(pc.prevInSize));
+    vec4 share = vec4(1e9);
+    for (int i = 0; i < 8; ++i) {
+        const int  k = i & 3;// the diagonals, in their order round the texel
+        const vec2 p = place + vec2(k == 1 || k == 2 ? 1.0 : -1.0, k > 1 ? 1.0 : -1.0) * (i < 4 ? kAround : 2.0 * kAround) / inSize();
+        // What differed there, with the part its tile had put down to the light.
+        const vec3 light = texelFetch(taaLightPrevTex, ivec2(clamp(p * pane, vec2(0.0), pane - 1.0) / kTaaTile), 0).rgb;
+        float all = textureLod(taaVariationReadTex, inLast(p, pc.prevInSize, pc.physIn, 1.0), 0.0).z;
+        if (light != vec3(1.0)) {
+            const vec3 h = textureLod(taaHistoryReadTex, inLast(p, pc.prevOutSize, pc.physOut, 1.0), 0.0).rgb;
+            all += dot(h - h / light, kLuma);
+        }
+        share[k] = min(share[k], all / before);
+    }
+    const vec4 two = min(share, share.yzwx);
+    return smoothstep(kShared.x, kShared.y, max(max(two.x, two.y), max(two.z, two.w)));
+}
+
+void sumQuarter(int quarter) {
+    const ivec2 corner = 4 * ivec2(quarter & 1, quarter >> 1) + 1;
+    vec4 now = vec4(0.0), was = vec4(0.0);
+    vec2 factors = vec2(0.0);
+    for (int i = 0; i < 16; ++i) {
+        const int s = slot(corner + ivec2(i & 3, i >> 2));
+        if (gNow[s].a == 0.0) continue;
+        now += gNow[s];
+        was += gWas[s];
+        const float factor = log2((dot(gNow[s].rgb, kLuma) + kDark) / (dot(gWas[s].rgb, kLuma) + kDark));
+        factors += vec2(factor, factor * factor);
+    }
+    gNowSum[quarter]    = now;
+    gWasSum[quarter]    = was;
+    gFactorSum[quarter] = factors;
+}
+
+// How the light over the tile has changed since the history, as a share of what
+// it was. `agreed`: what this frame leaves for the next one's test.
+vec3 lightChange(out float agreed) {
+    vec3 least = vec3(1e9), most = vec3(-1e9);
+    vec4 now = vec4(0.0), was = vec4(0.0);
+    vec2 factors = vec2(0.0);
+    int  quarters = 0;
+    for (int i = 0; i < 4; ++i) {
+        const float texels = gNowSum[i].a;
+        if (texels < 4.0) continue;// outside the picture, or just come into sight
+        const vec3 change = (gNowSum[i].rgb - gWasSum[i].rgb) / (gWasSum[i].rgb + kDark * texels);
+        least = min(least, change);
+        most  = max(most, change);
+        now += gNowSum[i];
+        was += gWasSum[i];
+        factors += gFactorSum[i];
+        ++quarters;
+    }
+    agreed = 0.0;
+    if (quarters < 2) return vec3(0.0);
+
+    // If all its texels changed by one factor, it is the light. By their factors,
+    // not their colours: in a black tile with one bright row at an edge, that row
+    // is all the colour there is, and the jitter moves it in and out.
+    const vec3  whole = (now.rgb - was.rgb) / (was.rgb + kDark * now.a);
+    const float left  = 1.0 - factors.x * factors.x / max(now.a * factors.y, 1e-9);// their spread, as a share
+    const float sure  = 1.0 - smoothstep(kLeftOver.x, kLeftOver.y, left);
+
+    // If not, it may still be a slow change under what the jitter does to a fine
+    // texture. That is what every quarter of the tile shows (the edge of a shadow
+    // that passes is not in all four), in two frames running.
+    const vec3 each = max(least, 0.0) + min(most, 0.0);
+    agreed = dot(each, kLuma);
+    const float last    = was.a / now.a;
+    const float lasting = agreed * last > 0.0 ? min(kSlack * abs(last) / abs(agreed), 1.0) : 0.0;
+
+    const vec3 change = mix(each * lasting, whole, sure);
+
+    // Where one colour goes up and another down, something was exchanged. By their
+    // factors again: twice as bright weighs as much as half as bright.
+    const vec3  factor = log(1.0 + change);
+    const float up     = max(factor.r, max(factor.g, factor.b));
+    const float down   = -min(factor.r, min(factor.g, factor.b));
+    const float size   = max(max(up, down), 1e-6);
+    return change * (1.0 - smoothstep(kOpposed.x, kOpposed.y, min(up, down) / size)) * clamp(1.0 - kLightNoise / size, 0.0, 1.0);
+}
+
+void main() {
+    const ivec2 local  = ivec2(gl_LocalInvocationID.xy);
+    const ivec2 base   = ivec2(gl_WorkGroupID.xy) * 8;
+    const ivec2 px     = base + local;
+    const int   index  = int(gl_LocalInvocationIndex);
+    const bool  inside = all(lessThan(px, ivec2(inSize())));
+
+    if (pc.dtFrames <= 0.0) {// the same for the whole dispatch
+        if (inside) {
+            imageStore(taaVariationWriteImg, px, vec4(0.0));
+            imageStore(taaChangeImg, px, vec4(0.0));
+        }
+        if (index == 0) imageStore(taaLightImg, ivec2(gl_WorkGroupID.xy), vec4(1.0, 1.0, 1.0, 0.0));
+        return;
+    }
+
+    // Its own texel each, and the border shared out over the first 36.
+    const Texel t      = load(px, slot(local + 1));
+    const float passed = t.held ? drawnBack(t) : 0.0;
+    if (index < 36) {
+        const ivec2 b = index < 10   ? ivec2(index, 0)
+                        : index < 20 ? ivec2(index - 10, 9)
+                        : index < 28 ? ivec2(0, index - 19)
+                                     : ivec2(9, index - 27);
+        load(base - 1 + b, slot(b));
+    }
+    // From the texel's centre, not from where its sample fell: the image is read and
+    // written once a frame, and the jitter would smear it.
+    const vec2 place = (vec2(px) + 0.5) / inSize() + t.motion;
+    vec4 was = vec4(0.0);
+    if (inside && t.held) {
+        was = textureLod(taaVariationReadTex, inLast(place, pc.prevInSize, pc.physIn, 1.0), 0.0);
+        gNow[slot(local + 1)].a = passed > 0.0 ? 0.0 : 1.0;
+        gWas[slot(local + 1)].a = textureLod(taaLightPrevTex, inLast(place, pc.prevInSize, pc.physIn, kTaaTile), 0.0).a;
+    }
+    memoryBarrierShared();
+    barrier();
+
+    if (index < 4) sumQuarter(index);
+    memoryBarrierShared();
+    barrier();
+    float agreed;
+    const vec3 light = 1.0 + clamp(lightChange(agreed), -0.75, 3.0);
+    if (index == 0) imageStore(taaLightImg, ivec2(gl_WorkGroupID.xy), vec4(light, agreed));
+    if (!inside) return;
+
+    // Smoothed over the neighbours: a sample's own difference is mostly where it
+    // happened to fall.
+    vec3  sum = vec3(0.0);
+    float darkest = 1e9, brightest = -1e9;
+    vec3  apart = vec3(0.0);// .xy how the neighbour that moves least like this surface does so, .z how near that is
+    for (int j = -1; j <= 1; ++j) {
+        for (int i = -1; i <= 1; ++i) {
+            const int s = slot(local + 1 + ivec2(i, j));
+            if (gWas[s].r >= 0.0) sum += (gNow[s].rgb - light * gWas[s].rgb) * float((2 - abs(i)) * (2 - abs(j)));
+            const float y = dot(gNow[s].rgb, kLuma);
+            darkest   = min(darkest, y);
+            brightest = max(brightest, y);
+            const vec2 m = gMotion[s].xy - gMotion[slot(local + 1)].xy;
+            if (dot(m, m) > dot(apart.xy, apart.xy)) apart = vec3(m, gMotion[s].z);
+        }
+    }
+    sum /= 16.0;
+    const vec3  size = abs(sum);
+    const float now  = size.r > size.g && size.r > size.b ? sum.r : (size.g >= size.b ? sum.g : sum.b);
+
+    const bool bare = passed > kSurely || passed > 0.0 && abs(now) > kMargin * (now > 0.0 ? was.x : was.y) + kClash;
+    if (bare) was = vec4(0.0);
+
+    // A neighbour that moves apart leaves its colour behind in the history. How
+    // much that spoils is how the history looks here against where the neighbour's
+    // motion leads: not at all on one colour, or along a straight edge. It spoils
+    // the farther side only: the nearer one has its outline along with it.
+    float carried = 0.0;
+    if (t.held && apart.xy != vec2(0.0) && apart.z >= kTaaSameDepth * gMotion[slot(local + 1)].z) {
+        const vec2 there = inLast(t.prevUv + apart.xy / outSize(), pc.prevOutSize, pc.physOut, 1.0);
+        const vec3 d     = abs(textureLod(taaHistoryReadTex, there, 0.0).rgb - gWas[slot(local + 1)].rgb);
+        carried = max(d.r, max(d.g, d.b));
+    }
+
+    const float steps  = pc.dtFrames / kTaaFramesPerStep;
+    const float lately = max(min(carried / kParted, 1.0), was.w * pow(kLately, steps));
+    const float even   = 1.0 - smoothstep(kSmooth.x, kSmooth.y, brightest - darkest);
+    const float keep   = pow(kForget * (1.0 - kMovedOn * lately * even), steps);
+    float above = was.x * keep, below = was.y * keep;
+    const float before = was.z;
+
+    const bool  same = now * before > 0.0;
+    const float stay = same ? min(abs(now), kSlack * abs(before)) : 0.0;// there in both frames
+    // There in the last one only, less what the history has since taken over from it.
+    float gone = max(abs(before) * (1.0 - 1.0 / max(t.frames, 1.0)) - (same ? abs(now) : 0.0), 0.0);
+    if (gone > kNoise) gone *= 1.0 - sharedAround(place, before);
+    if (before > 0.0) above = max(above, gone);
+    else              below = max(below, gone);
+    float expected = now > 0.0 ? above : below;
+    // A young history is itself still off by what its few samples missed.
+    const float most    = expected * kMargin + kNoise * (1.0 + 2.0 / (t.frames + 0.25));
+    const float changed = clamp(1.0 - most / max(stay, 1e-5), 0.0, 1.0);
+    if (changed > 0.0) expected = max(expected, mix(expected, stay, kLearn));
+    if (now > 0.0) above = expected;
+    else           below = expected;
+
+    imageStore(taaVariationWriteImg, px,
+               bare ? vec4(0.0) : vec4(above, below, now * (1.0 - clamp(changed * 4.0, 0.0, 1.0)), lately));
+    imageStore(taaChangeImg, px, vec4(changed, bare ? 1.0 : 0.0, min(carried * (kTaaLeastHistory / kCarried), 1.0), 0.0));
+}

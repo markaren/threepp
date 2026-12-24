@@ -4192,8 +4192,8 @@ namespace threepp {
         // Depth of field, bloom, the temporal resolve / upscaler and the post
         // composite, as passes of the frame graph.
         // `secondary`: a secondary view's reduced chain — no DoF, no DLSS/FSR,
-        // no sharpening or motion blur, the authored TAA alpha, and its own
-        // colour target in place of the swapchain.
+        // no sharpening or motion blur, a TAA that counts every frame as one,
+        // and its own colour target in place of the swapchain.
         void addUpscaleAndPostPasses(vulkan::rg::RenderGraph& g, uint32_t imageIndex,
                                      VkExtent2D ext, VkExtent2D ptExt,
                                      uint32_t exposureBits, float preExp,
@@ -4387,7 +4387,7 @@ namespace threepp {
         // never upscales, so its flag is final; the primary can only drop TAA
         // while no upscaler runs, because DLSS and FSR reconstruct from the
         // jitter. Read by both camera UBO uploads (the raster jitter gate)
-        // and by the two resolve calls (blend alpha 1 = passthrough).
+        // and by the two resolve calls (no history = passthrough).
         [[nodiscard]] bool viewTaaOff() const {
             return !view().taaEnabled && (view().secondary || !(useFsr() || useDlss()));
         }

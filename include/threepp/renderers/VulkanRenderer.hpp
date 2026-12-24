@@ -640,14 +640,14 @@ namespace threepp {
         void dispose() override;
 
         // ── Deterministic frame clock ─────────────────────────────────────
-        // Pins every wall-clock read the frame path makes — the TAA blend dt,
+        // Pins every wall-clock read the frame path makes — the TAA's frame time,
         // the shade's animation timeSec, DLSS/FSR frame deltas, ocean foam
         // decay, deform timestamps, the cloud clock — to an app-supplied
         // simulation time. Call once per frame BEFORE render() with a
         // monotonically non-decreasing value; stepping it by a fixed dt makes
         // the rendered output replayable bit-for-bit across runs (raster AOVs
         // already are; the beauty frame additionally needs this because its
-        // temporal-blend weights are otherwise functions of real frame time).
+        // temporal passes otherwise depend on the real frame time).
         // Negative disables and returns to the wall clock (the default).
         // Sensor pipelines should drive this with the same sim clock that
         // stamps their measurements (see extras/sensors/Sensor.hpp).
@@ -2037,11 +2037,11 @@ namespace threepp {
 
         // Per-view temporal anti-aliasing switch. ON by default for every
         // view. OFF: the view rasterizes unjittered and its resolve writes the
-        // current frame alone (blend alpha 1), so the output is the shade's
+        // current frame alone, so the output is the shade's
         // plain centre read: no history, no sub-pixel lag. Meant for sensor
-        // views scored against sub-pixel ground truth (a moving edge lags
-        // about 0.2 px behind the model under TAA at one GPU frame per step
-        // and 1.7 px per frame, 0.08 px at 10 px per frame). It costs the
+        // views scored against sub-pixel ground truth (under TAA, at full
+        // render scale, a moving edge lies up to about 0.2 px off the model
+        // and strays by as much from frame to frame). It costs the
         // anti-aliasing: silhouettes alias and thin detail shimmers. Handle 0
         // is the primary; there the switch is honoured only while no
         // upscaler (DLSS, FSR) is active, because both reconstruct from the
