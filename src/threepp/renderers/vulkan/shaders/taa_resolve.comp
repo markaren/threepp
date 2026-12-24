@@ -51,6 +51,7 @@ layout(push_constant) uniform Pc {
     vec2  jitter;   // an input texel's centre shows the picture this many texels
                     // right of and below it; (0, 0) = the raster is not jittered
     uint  prevOutSize;// outSize in the last frame, w | h << 16
+    uint  resolves; // frames since the history began
     mat4  skyReproj;// @48: prevVP * inverse(currVP), unjittered
 } pc;
 
@@ -86,6 +87,21 @@ vec3 clipToBox(vec3 lo, vec3 hi, vec3 q) {
     const vec3 a = abs(v / extent);
     const float m = max(a.x, max(a.y, a.z));
     return m > 1.0 ? centre + v / m : q;
+}
+
+// `c` rounded to what the 16-bit history can hold, up or down by turns. One frame
+// moves a long average by a step of a 16-bit float or less, and how the store
+// rounds that is up to the GPU. Cut off, it darkens the average a little every
+// frame, and a trace up to eight levels of 255 too dark never fades; to the
+// nearest, one of four levels, dark or bright, does not. Here a quarter of a step
+// goes up in one frame of four, so the average gets all of it. Less than a 32nd
+// moves nothing: what stands still ends up still.
+vec3 storable(vec3 c, ivec2 px) {
+    const float turn = (float((uint(px.x) * 3u + uint(px.y) * 7u + pc.resolves * 5u) & 15u) + 0.5) / 16.0;
+    ivec3 e;
+    frexp(c, e);
+    const vec3 unit = ldexp(vec3(1.0), max(e - 11, ivec3(-24)));// 11 significant bits; 2^-24 is the smallest
+    return floor(c / unit + turn) * unit;
 }
 
 float largest(vec4 v) { return max(max(v.x, v.y), max(v.z, v.w)); }
@@ -233,7 +249,7 @@ void main() {
         if (changed > 0.0) h = mix(h, clipToBox(lo, hi, h), changed);
         result = mix(h, colour, weight / (frames + weight));
     }
-    const vec3 rgb = max(YCoCg_to_RGB(result), vec3(0.0));
+    const vec3 rgb = storable(max(YCoCg_to_RGB(result), vec3(0.0)), px);
 
     // The history lies at the texture's origin; only the swapchain write goes to
     // the pane's place.

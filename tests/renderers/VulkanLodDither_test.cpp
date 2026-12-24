@@ -60,6 +60,9 @@ namespace {
     constexpr float kFront = 0.01f;// the front quad's offset toward the camera
     constexpr float kShareTol = 0.02f;
     constexpr float kBlendTol = 0.04f;
+    // The temporal resolve averages up to 64 frames, and it takes a step of the
+    // fade for more of the dither's own noise: two averages' length to settle.
+    constexpr int kSettleFrames = 128;
 
     using vktest::check;
     using vktest::failures;
@@ -355,7 +358,7 @@ int main() {
     place(0.f, 0.f);
     const auto settled = [&](float fa, float fb) {
         fades(fa, fb);
-        frames(48);
+        frames(kSettleFrames);
         return meanColour(renderer.readRGBPixels(), mask);
     };
     const Colour pureA = settled(1.f, 0.f);

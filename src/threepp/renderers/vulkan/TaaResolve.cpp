@@ -46,7 +46,7 @@ namespace threepp::vulkan {
             uint32_t flags;
             float    jitter[2];
             uint32_t prevOutSize;
-            uint32_t pad;// the mat4 aligns to 16
+            uint32_t resolves;
             float    skyReproj[16];
         };
         static_assert(sizeof(ResolvePush) == 112);
@@ -858,6 +858,8 @@ namespace threepp::vulkan {
         pc.jitter[0]   = jitter[0];
         pc.jitter[1]   = jitter[1];
         pc.prevOutSize = packedPrevOut;
+        resolves_      = history ? resolves_ + 1u : 0u;
+        pc.resolves    = resolves_;
         std::memcpy(pc.skyReproj, skyReproj, 64);
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,

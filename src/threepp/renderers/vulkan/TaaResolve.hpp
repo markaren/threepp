@@ -358,6 +358,7 @@ namespace threepp::vulkan {
         VkSampler gbufSampler_ = VK_NULL_HANDLE;// rewriteDescriptors' (not owned)
 
         uint32_t historyInvalidResolves_ = 2;// resolves without a history still owed
+        uint32_t resolves_               = 0;// since the history began
 
         // The last recordResolve's jitter, its pane's sizes (w | h << 16), and the
         // sky's motion at the picture's centre and corners (output pixels).

@@ -1860,7 +1860,10 @@ int main() {
         // AND the "unaffected" assertion's baseline.
         check(!sparks->billboardRepr().enabled,
               "BillboardRepr is off until it is asked for");
-        for (int i = 0; i < 24; ++i) frame();
+        // Settled first: the temporal resolve averages up to 64 frames, and the
+        // last level of 255 of the ground that stood here goes with them.
+        constexpr int kSettled = 128;
+        for (int i = 0; i < kSettled; ++i) frame();
         const auto offA = renderer.readRGBPixels();
         for (int i = 0; i < 8; ++i) frame();
         const auto offB = renderer.readRGBPixels();
@@ -2198,7 +2201,7 @@ int main() {
 
         // (c) Turn it off again and the frame must come back to the control.
         sparks->billboardRepr().enabled = false;
-        for (int i = 0; i < 24; ++i) frame();
+        for (int i = 0; i < kSettled; ++i) frame();
         const auto offC = renderer.readRGBPixels();
         const long long backDiff = diffBytesV(offA, offC);
         std::printf("[info] billboards off again: bytes vs the original off "
