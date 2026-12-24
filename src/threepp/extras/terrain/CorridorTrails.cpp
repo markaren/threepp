@@ -5,14 +5,11 @@
 // washed out, so builders keep to half the slope's own steepness or less. It keeps clear of the trees, and otherwise some
 // ground is a little easier than other ground, for no reason that can be seen: that is what makes it wind.
 
-#include "CorridorsImpl.hpp"
+#include "CorridorWay.hpp"
 
-#include "threepp/extras/core/NoiseUtils.hpp"
 #include "threepp/extras/curves/CatmullRomCurve3.hpp"
 #include "threepp/utils/ThreadPool.hpp"
 
-#include <limits>
-#include <queue>
 #include <stdexcept>
 
 using namespace threepp;
@@ -24,77 +21,7 @@ namespace {
     constexpr float kLean = 1.f / 12.f;  // across it at most
     constexpr float kTrunk = 0.2f;       // a tree's
 
-    std::int64_t squareKey(int ix, int iz) {
-        return (static_cast<std::int64_t>(ix) << 32) ^ static_cast<std::uint32_t>(iz);
-    }
     int trailSquareOf(float v) { return static_cast<int>(std::floor(v / kTrailSquare)); }
-
-    // From 0 to 1, a crest about every `size` metres.
-    float wave(float x, float z, float size, unsigned int seed) {
-        x /= size;
-        z /= size;
-        const int ix = static_cast<int>(std::floor(x)), iz = static_cast<int>(std::floor(z));
-        const float u = noise::fade(x - static_cast<float>(ix)), v = noise::fade(z - static_cast<float>(iz));
-        return mix(mix(noise::hash2(ix, iz, seed), noise::hash2(ix + 1, iz, seed), u),
-                   mix(noise::hash2(ix, iz + 1, seed), noise::hash2(ix + 1, iz + 1, seed), u), v);
-    }
-
-    double lengthOf(const MapLine& line) {
-        double out = 0;
-        for (std::size_t i = 1; i < line.size(); ++i) out += (line[i] - line[i - 1]).length();
-        return out;
-    }
-
-    // The same line in points evenly apart, straight from one of the old ones to the next.
-    MapLine spaced(const MapLine& line, double step) {
-        const double total = lengthOf(line);
-        const int n = std::max(4, static_cast<int>(std::lround(total / step)));
-        MapLine out;
-        out.reserve(n + 1);
-        std::size_t i = 1;
-        double before = 0, span = (line[1] - line[0]).length();
-        for (int k = 0; k <= n; ++k) {
-            const double want = total * k / n;
-            while (i + 1 < line.size() && before + span < want) {
-                before += span;
-                ++i;
-                span = (line[i] - line[i - 1]).length();
-            }
-            out.push_back(line[i - 1] + (line[i] - line[i - 1]) * (span > 1e-9 ? std::min((want - before) / span, 1.0) : 0.0));
-        }
-        return out;
-    }
-
-    bool isBy(const MapLine& places, const MapPoint& p) {
-        return std::ranges::any_of(places, [&](const MapPoint& q) { return (q - p).length() < 0.8; });
-    }
-
-    // Its ends stay where they are, and it goes on through these places.
-    void ease(MapLine& line, const MapLine& through, int rounds) {
-        for (int round = 0; round < rounds; ++round) {
-            const MapLine p = line;
-            for (std::size_t i = 1; i + 1 < p.size(); ++i) {
-                if (!isBy(through, p[i])) line[i] = p[i] * 0.5 + (p[i - 1] + p[i + 1]) * 0.25;
-            }
-        }
-    }
-
-    // Bends sharper than this radius made wider, each where it is.
-    void widen(MapLine& line, const MapLine& through, double radius) {
-        for (int round = 0; round < 60; ++round) {
-            const MapLine p = line;
-            bool any = false;
-            for (std::size_t i = 2; i + 2 < p.size(); ++i) {
-                const MapPoint a = p[i] - p[i - 2], b = p[i + 2] - p[i];
-                const double turn = std::abs(std::atan2(a.x * b.z - a.z * b.x, a.x * b.x + a.z * b.z));
-                if (turn * radius <= 0.5 * (a.length() + b.length()) || isBy(through, p[i])) continue;
-                any = true;
-                for (std::size_t k = i - 1; k <= i + 1; ++k) line[k] = p[k] * 0.5 + (p[k - 1] + p[k + 1]) * 0.25;
-            }
-            if (!any) return;
-            if (round % 10 == 9) line = spaced(line, kTrailStep);
-        }
-    }
 
     // The trees by where they stand, for the nearest one within 4 m.
     class Trunks {
@@ -128,32 +55,30 @@ namespace {
     };
 
     // The land between two places in squares, and the easiest way over it.
-    class Ground {
+    class Ground: public WayGrid {
 
     public:
         // `others`: where trails are already, and `own` is this one.
-        Ground(const auto& land, const TrailOptions& options, const Trunks& trunks, const MapLine& others, const MapLine& own, const MapPoint& from, const MapPoint& to): options_(options) {
+        Ground(const auto& land, const TrailOptions& options, const Trunks& trunks, const MapLine& others, const MapLine& own, const MapPoint& from, const MapPoint& to)
+            : WayGrid(from, to, std::clamp(0.35 * (to - from).length(), 12.0, 90.0), 1.25), options_(options) {
 
-            const double run = (to - from).length(), around = std::clamp(0.35 * run, 12.0, 90.0);
-            const double wide = std::abs(to.x - from.x) + 2 * around, high = std::abs(to.z - from.z) + 2 * around;
-            cell_ = std::max(1.25, std::sqrt(wide * high / 60000.0));
-            x0_ = std::min(from.x, to.x) - around;
-            z0_ = std::min(from.z, to.z) - around;
-            nx_ = static_cast<int>(wide / cell_) + 2;
-            nz_ = static_cast<int>(high / cell_) + 2;
-            height_.resize(static_cast<std::size_t>(nx_) * nz_);
+            height_.resize(count());
             toll_.resize(height_.size());
             steep_.resize(height_.size());
             ThreadPool::shared().parallelFor(0, nz_, [&](int j) {
                 for (int i = 0; i < nx_; ++i) {
                     const MapPoint p = place(i, j);
                     const auto x = static_cast<float>(p.x), z = static_cast<float>(p.z);
-                    const float h = land.withoutTrails(x, z);
+                    float h = land.withoutTrails(x, z, {}, Streambed::None), wet = 0;
+                    if (!land.streams.empty() && !land.bridgeOver(x, z, h)) {// through a stream once, and then square to it
+                        wet = 1.f - smooth(0.f, 1.5f, land.channelAt(x, z).out);
+                    }
                     height_[at(i, j)] = h;
                     float toll = 1.f + options.wander * (1.5f * wave(x, z, 13.f, 61u) + 1.0f * wave(x, z, 5.f, 62u));
                     // Across a road, not along it or its banks.
                     toll += 1.5f * (1.f - smooth(0.f, 4.f, land.roadDistance(x, z)));
                     if (h < options.lowest || !land.land.covers(x, z)) toll += 80.f;
+                    toll += 12.f * wet;
                     MapPoint tree;
                     const auto free = static_cast<float>(trunks.nearest(p, tree)), need = needOf(options);
                     if (free < need) toll += 4.f + 14.f * (1.f - free / need);
@@ -189,82 +114,13 @@ namespace {
         // How far a trail's middle is to be from the middle of a trunk.
         [[nodiscard]] static float needOf(const TrailOptions& o) { return 0.6f * o.width + o.clearing + kTrunk; }
 
-        // `heading`: which way one comes from the leg before, or -1; and then from this one.
         [[nodiscard]] MapLine way(const MapPoint& from, const MapPoint& to, int& heading) const {
-
-            static constexpr std::array<std::pair<int, int>, 16> kMoves{{{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1},
-                                                                         {2, 1}, {2, -1}, {-2, 1}, {-2, -1}, {1, 2}, {1, -2}, {-1, 2}, {-1, -2}}};
-            const auto nearest = [&](const MapPoint& p) {
-                return std::pair{std::clamp(static_cast<int>(std::lround((p.x - x0_) / cell_)), 0, nx_ - 1), std::clamp(static_cast<int>(std::lround((p.z - z0_) / cell_)), 0, nz_ - 1)};
-            };
-            const auto [si, sj] = nearest(from);
-            const auto [gi, gj] = nearest(to);
-            // By place and by the way one came there, for to turn costs something too: else it would go to and fro up a slope
-            // in steps of a metre.
-            constexpr int kWays = static_cast<int>(kMoves.size());
-            constexpr float kSquareTurn = 6.f;// metres' worth
-            std::array<std::array<float, kWays>, kWays> turning{};
-            for (int k = 0; k < kWays; ++k) {
-                for (int l = 0; l < kWays; ++l) {
-                    const auto [a, b] = kMoves[k];
-                    const auto [c, d] = kMoves[l];
-                    const auto back = static_cast<float>(1.0 - (a * c + b * d) / (std::hypot(a, b) * std::hypot(c, d)));
-                    turning[k][l] = kSquareTurn * back * back;
-                }
-            }
-            const int start = static_cast<int>(at(si, sj)), goal = static_cast<int>(at(gi, gj));
-            std::vector<float> cost(height_.size() * kWays, std::numeric_limits<float>::max());
-            std::vector<int> before(cost.size(), -1);
-            std::vector<char> done(cost.size(), 0);
-            std::priority_queue<std::pair<float, int>, std::vector<std::pair<float, int>>, std::greater<>> next;
-            const auto left = [&, gi = gi, gj = gj](int i, int j) { return static_cast<float>(cell_ * std::hypot(i - gi, j - gj)); };
-            for (int k = 0; k < kWays; ++k) {
-                if (heading >= 0 && k != heading) continue;
-                cost[start * kWays + k] = 0;
-                next.emplace(left(si, sj), start * kWays + k);
-            }
-            int last = -1;
-            while (!next.empty()) {
-                const int state = next.top().second, here = state / kWays, came = state % kWays;
-                next.pop();
-                if (done[state]) continue;
-                done[state] = 1;
-                if (here == goal) {
-                    last = state;
-                    break;
-                }
-                const int i = here % nx_, j = here / nx_;
-                for (int k = 0; k < kWays; ++k) {
-                    const auto [di, dj] = kMoves[k];
-                    const int a = i + di, b = j + dj;
-                    if (a < 0 || b < 0 || a >= nx_ || b >= nz_) continue;
-                    const std::size_t there = at(a, b), into = there * kWays + k;
-                    if (done[into]) continue;
-                    if (here == start && heading >= 0 && turning[came][k] > kSquareTurn) continue;// nor straight back from a point
-                    const auto run = static_cast<float>(cell_ * std::hypot(di, dj));
-                    const float c = cost[state] + turning[came][k] + run * effort(here, there, run);
-                    if (c >= cost[into]) continue;
-                    cost[into] = c;
-                    before[into] = state;
-                    next.emplace(c + left(a, b), static_cast<int>(into));
-                }
-            }
-            heading = last < 0 ? -1 : last % kWays;
-            MapLine out{to};
-            for (int k = last < 0 ? -1 : before[last]; k >= 0 && k / kWays != start; k = before[k]) out.push_back(place(k / kWays % nx_, k / kWays / nx_));
-            out.push_back(from);
-            std::reverse(out.begin(), out.end());
-            return out;
+            return easiest(from, to, heading, 6.f, [&](std::size_t a, std::size_t b, float run) { return effort(a, b, run); });
         }
 
     private:
         TrailOptions options_;
-        double x0_, z0_, cell_;
-        int nx_, nz_;
         std::vector<float> height_, toll_, steep_;
-
-        [[nodiscard]] std::size_t at(int i, int j) const { return static_cast<std::size_t>(j) * nx_ + i; }
-        [[nodiscard]] MapPoint place(int i, int j) const { return {x0_ + i * cell_, z0_ + j * cell_}; }
 
         // To walk a metre from the one to the other; at least 1.
         [[nodiscard]] float effort(std::size_t a, std::size_t b, float run) const {
@@ -313,7 +169,8 @@ namespace {
             for (std::size_t i = 1; i + 1 < p.size(); ++i) {
                 const MapPoint way = p[i + 1] - p[i - 1];
                 const auto x = static_cast<float>(p[i].x), z = static_cast<float>(p[i].z);
-                const float fall = 0.5f * std::hypot(land.withoutTrails(x + 1.f, z) - land.withoutTrails(x - 1.f, z), land.withoutTrails(x, z + 1.f) - land.withoutTrails(x, z - 1.f));
+                const auto h = [&](float dx, float dz) { return land.withoutTrails(x + dx, z + dz, {}, Streambed::None); };
+                const float fall = 0.5f * std::hypot(h(1, 0) - h(-1, 0), h(0, 1) - h(0, -1));
                 const double aside = o.wander * (1.f - smooth(0.05f, 0.25f, fall)) * (1.3f * (wave(x, z, 7.f, 63u) - 0.5f) + 0.5f * (wave(x, z, 3.f, 64u) - 0.5f));
                 if (!isBy(through, p[i])) line[i] = p[i] + MapPoint{-way.z, way.x} * (aside / std::max(way.length(), 1e-6));
             }
@@ -330,11 +187,97 @@ namespace {
             }
             ease(line, through, round < 5 ? 3 : 1);
         }
-        widen(line, through, std::max(1.4, 0.5 * o.width + 0.8));
+        widen(line, through, std::max(1.4, 0.5 * o.width + 0.8), kTrailStep);
         return spaced(line, kTrailStep);
     }
 
 }// namespace
+
+MapLine Corridors::Impl::overStreams(Trail& trail, MapLine line) const {
+
+    trail.logs.clear();
+    if (streams.empty()) return line;
+    constexpr float kOnBank = 0.35f, kUp = 0.13f;// the logs lie so far in on the bank, and one treads so high above it
+    const auto channelBy = [&](const MapPoint& p) {
+        const auto x = static_cast<float>(p.x), z = static_cast<float>(p.z);
+        float level;
+        return bridgeOver(x, z, level) ? Channel{} : channelAt(x, z);
+    };
+    const auto isWet = [&](const MapPoint& p, int stream) {
+        const Channel c = channelBy(p);
+        return c.stream >= 0 && c.out < 0.25f && (stream < 0 || c.stream == stream);
+    };
+    MapLine held;
+    for (std::size_t i = 1; i + 1 < trail.points.size(); ++i) held.push_back({trail.points[i].x, trail.points[i].z});
+    MapLine out;
+    for (std::size_t i = 0; i < line.size();) {
+        if (!isWet(line[i], -1)) {
+            out.push_back(line[i++]);
+            continue;
+        }
+        const int k = channelBy(line[i]).stream;
+        const Stream& st = streams[k];
+        std::size_t j = i;
+        while (j < line.size() && isWet(line[j], k)) ++j;
+        if (i == 0 || j == line.size()) {// it begins or ends in the water
+            out.insert(out.end(), line.begin() + static_cast<std::ptrdiff_t>(i), line.begin() + static_cast<std::ptrdiff_t>(j));
+            i = j;
+            continue;
+        }
+        const auto footOf = [&](const MapPoint& p) {
+            Foot f;
+            footOn(st.line, static_cast<float>(p.x), static_cast<float>(p.z), f);
+            return f;
+        };
+        const auto halfAt = [&](float s) { return st.half[std::min(static_cast<std::size_t>(std::max(s, 0.f) / st.line.step), st.half.size() - 1)]; };
+        const auto beside = [&](float s, float l) {
+            const Frame f = st.line.frame(s);
+            return MapPoint{f.x - f.tz * l, f.z + f.tx * l};
+        };
+        const Foot a = footOf(line[i - 1]), b = footOf(line[j]);
+        const float side = a.l > 0.f ? 1.f : -1.f;
+        if ((a.l > 0.f) == (b.l > 0.f)) {// along beside it
+            for (; i < j; ++i) {
+                const float s = footOf(line[i]).s;
+                out.push_back(beside(s, side * (halfAt(s) + 0.9f)));
+            }
+            continue;
+        }
+        const float s = 0.5f * (a.s + b.s);
+        const auto bank = [&](float to) {
+            float off = 0.3f;
+            for (; off < 5.f; off += 0.1f) {
+                const MapPoint p = beside(s, to * (halfAt(s) + off));
+                const auto x = static_cast<float>(p.x), z = static_cast<float>(p.z);
+                const Channel c = channelAt(x, z);
+                const float ground = withoutTrails(x, z, {}, Streambed::None);
+                if (c.stream != k || (c.height > ground - 0.1f && ground > c.top + 0.2f)) break;
+            }
+            const MapPoint p = beside(s, to * (halfAt(s) + off + kOnBank));
+            const auto x = static_cast<float>(p.x), z = static_cast<float>(p.z);
+            return Vector3(x, withoutTrails(x, z, {}, Streambed::None) + kUp, z);
+        };
+        Trail::Logs logs;
+        logs.stream = k;
+        logs.from = bank(side);
+        logs.to = bank(-side);
+        const MapPoint from{logs.from.x, logs.from.z}, to{logs.to.x, logs.to.z}, way = (to - from) * (1.0 / std::max((to - from).length(), 0.1));
+        // What comes there comes there straight.
+        const auto isBefore = [&](const MapPoint& p) { const MapPoint d = p - from; return d.x * way.x + d.z * way.z < -1.2 || d.length() > 4.0; };
+        const auto isBehind = [&](const MapPoint& p) { const MapPoint d = p - to; return d.x * way.x + d.z * way.z > 1.2 || d.length() > 4.0; };
+        while (out.size() > 1 && !isBefore(out.back())) out.pop_back();
+        while (j + 1 < line.size() && !isBehind(line[j])) ++j;
+        for (const auto& p : spaced({from - way * 0.8, to + way * 0.8}, kTrailStep)) {
+            out.push_back(p);
+            held.push_back(p);
+        }
+        trail.logs.push_back(logs);
+        i = j;
+    }
+    out = spaced(out, kTrailStep);
+    ease(out, held, 5);
+    return spaced(out, kTrailStep);
+}
 
 void Corridors::Impl::layTrails(bool areRoadsNew) {
 
@@ -343,7 +286,15 @@ void Corridors::Impl::layTrails(bool areRoadsNew) {
     MapLine others;
     for (std::size_t number = 0; number < trails.size(); ++number) {
         auto& line = trails[number].line;
-        if (number >= trodden) line.follow(wayOf(*this, trails[number], others));
+        if (number >= trodden) {
+            line.follow(overStreams(trails[number], wayOf(*this, trails[number], others)));
+            for (auto& logs : trails[number].logs) {
+                Foot a, b;
+                footOn(line, logs.from.x, logs.from.z, a);
+                footOn(line, logs.to.x, logs.to.z, b);
+                logs.s0 = a.s, logs.s1 = b.s;
+            }
+        }
         for (const auto& st : line.stations) others.push_back({st.x, st.z});
     }
     trodden = trails.size();
@@ -376,10 +327,17 @@ void Corridors::Impl::layTrails(bool areRoadsNew) {
             float share = 1.f;
             if (isLost[0]) share *= smooth(0.f, 3.f, s);
             if (isLost[1]) share *= smooth(0.f, 3.f, length - s);
+            const auto logs = std::ranges::find_if(trail.logs, [&](const Trail::Logs& l) { return s > l.s0 && s < l.s1; });
+            const bool isOnLogs = logs != trail.logs.end();
+            if (isOnLogs) share *= 1.f - smooth(0.2f, 0.5f, std::min(s - logs->s0, logs->s1 - s));
             trail.share[i] = share;
             trail.half[i] = 0.5f * trail.options.width * (0.72f + 0.36f * wave(s, seed, 4.3f, 71u) + 0.2f * wave(s, seed, 1.3f, 72u)) * share;
 
             const auto ground = [&](float l) { return withoutTrails(st.x - st.tz * l, st.z + st.tx * l); };
+            if (isOnLogs) {
+                level[i] = mix(logs->from.y, logs->to.y, (s - logs->s0) / (logs->s1 - logs->s0)) - 0.13f;
+                return;
+            }
             const float out = 0.5f * trail.options.width + 0.25f, left = ground(-out), right = ground(out);
             level[i] = 0.5f * ground(0.f) + 0.25f * (left + right);
             lean[i] = 0.5f * (right - left) / out;
@@ -491,8 +449,17 @@ int Corridors::addTrail(const std::vector<Vector3>& points, const TrailOptions& 
 
 std::vector<Vector3> Corridors::trail(int number) const {
 
-    const auto& line = laid().trails.at(number).line;
+    const Trail& trail = laid().trails.at(number);
     std::vector<Vector3> out;
-    for (const auto& st : line.stations) out.emplace_back(st.x, laid().trailSurface(st.x, st.z), st.z);
+    for (std::size_t i = 0; i < trail.line.stations.size(); ++i) {
+        const auto& st = trail.line.stations[i];
+        const float s = static_cast<float>(i) * trail.line.step;
+        float y;
+        if (!laid().bridgeOver(st.x, st.z, y)) y = laid().trailSurface(st.x, st.z);
+        for (const auto& logs : trail.logs) {
+            if (s >= logs.s0 && s <= logs.s1) y = mix(logs.from.y, logs.to.y, (s - logs.s0) / (logs.s1 - logs.s0));
+        }
+        out.emplace_back(st.x, y, st.z);
+    }
     return out;
 }

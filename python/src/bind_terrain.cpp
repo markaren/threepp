@@ -12,6 +12,7 @@
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/Mesh.hpp"
+#include "threepp/objects/River.hpp"
 #include "threepp/textures/DataTexture.hpp"
 #include "threepp/textures/Texture.hpp"
 
@@ -172,6 +173,24 @@ namespace threepp_py {
                     return "<RoadTunnel of " + std::to_string(std::lround(t.length)) + " m on road " + std::to_string(t.road) + ">";
                 });
 
+        py::enum_<Passage>(m, "Passage", "How something gets over a stream.")
+                .value("Culvert", Passage::Culvert, "A pipe under a road or a walkway.")
+                .value("Bridge",  Passage::Bridge)
+                .value("Logs",    Passage::Logs,    "Split ones, side by side, for a trail.");
+
+        py::class_<StreamCrossing>(m, "StreamCrossing", "Where something goes over a stream of Corridors.")
+                .def_readonly("passage",   &StreamCrossing::passage)
+                .def_readonly("stream",    &StreamCrossing::stream)
+                .def_readonly("way",       &StreamCrossing::way,       "The road or the walkway, or the trail.")
+                .def_readonly("is_trail",  &StreamCrossing::isTrail)
+                .def_readonly("position",  &StreamCrossing::position,  "On its surface, over the middle of the stream.")
+                .def_readonly("span",      &StreamCrossing::span,      "Of a bridge from abutment to abutment, of logs their length, of a culvert the pipe's inner diameter.")
+                .def_readonly("clearance", &StreamCrossing::clearance, "From the water, as it usually runs, up to what is over it.")
+                .def("__repr__", [](const StreamCrossing& c) {
+                    return "<StreamCrossing " + py::str(py::cast(c.passage).attr("name")).cast<std::string>() + " of " + (c.isTrail ? "trail " : "road ") +
+                           std::to_string(c.way) + " over stream " + std::to_string(c.stream) + ">";
+                });
+
         const auto tunnelOptions = [](float headroom, float verge, float concrete, float wet, float lampSpacing, const Color& lampColor,
                                       float lampIntensity, std::uint64_t seed) {
             return TunnelOptions{headroom, verge, concrete, wet, lampSpacing, lampColor, lampIntensity, seed};
@@ -218,10 +237,10 @@ namespace threepp_py {
         };
 
         py::class_<PyCorridors>(m, "Corridors",
-                              "Roads, walkways, forest trails and pole lines across a terrain, and what they do to the land they cross. A road is given as a "
+                              "Roads, walkways, forest trails, streams and pole lines across a terrain, and what they do to the land they cross. A road is given as a "
                               "few points on the map and finds its own level; the ground is graded to it with slopes and no walls, "
                               "the marks and signs are laid out where roads meet, guardrails stand along the drops, tunnels go "
-                              "through hills, and the trees in the way go.\n\n"
+                              "through hills, bridges and pipes over streams, and the trees in the way go.\n\n"
                               "    land = tp.Corridors(terrain)\n"
                               "    road = land.add_road([(-150, 20), (-20, -30), (150, 40)])\n"
                               "    land.add_pole_line(land.beside(road, 7, 40))\n"
@@ -306,6 +325,42 @@ namespace threepp_py {
                      "lake or the sea. Returns the trail's number, counted apart from the roads'.")
                 .def("trail", [](const PyCorridors& c, int number) { return c.run([&] { return c.trail(number); }); }, py::arg("number"),
                      "The middle of a trail, a point for about every half metre, y the height of its surface.")
+                .def("add_stream", [](PyCorridors& c, const py::iterable& points, float width, float depth, float bank, float bankAngle, float wander,
+                                      float flow, float stones, float clearing, std::optional<float> mouth) {
+                         StreamOptions o;
+                         o.width = width;
+                         o.depth = depth;
+                         o.bank = bank;
+                         o.bankAngle = bankAngle;
+                         o.wander = wander;
+                         o.flow = flow;
+                         o.stones = stones;
+                         o.clearing = clearing;
+                         if (mouth) o.mouth = *mouth;
+                         const auto places = to_places(points);
+                         return c.run([&] { return c.addStream(places, o); });
+                     },
+                     py::arg("points"), py::kw_only(), py::arg("width") = 2.f, py::arg("depth") = 0.35f, py::arg("bank") = 0.45f,
+                     py::arg("bank_angle") = 35.f, py::arg("wander") = 1.f, py::arg("flow") = 0.f, py::arg("stones") = 1.f,
+                     py::arg("clearing") = 0.8f, py::arg("mouth") = py::none(),
+                     "A stream, from its source on down. It finds the lowest way from each point to the next and digs its own bed there, never "
+                     "uphill: pools and riffles, and runs between stones with a fall now and then where it is steep. What crosses it gets over it: a road on a bridge, or "
+                     "over a pipe where the stream is small, a walkway on a footbridge, a trail on logs. width and depth are of the water as it "
+                     "usually runs, flow in m^3/s (0: what fills such a bed), stones how many lie in it, mouth the level of the lake or the "
+                     "sea it runs out into. river() gives its water. Returns the stream's number.")
+                .def("stream", [](const PyCorridors& c, int number) { return c.run([&] { return c.stream(number); }); }, py::arg("number"),
+                     "The middle of a stream, a point for about every quarter of a metre, y the water's surface as it usually is.")
+                .def("stream_crossings", [](const PyCorridors& c) { return c.run([&] { return c.streamCrossings(); }); },
+                     "Where roads, walkways and trails go over the streams.")
+                .def("river", [](const PyCorridors& c, int stream, const py::iterable& obstacles, const std::shared_ptr<Material>& material) {
+                         std::vector<std::shared_ptr<Object3D>> kept;
+                         for (const auto& o : obstacles) kept.push_back(as_object3d(o));
+                         std::vector<Object3D*> given;
+                         for (const auto& o : kept) given.push_back(o.get());
+                         return c.run([&] { return c.river(stream, given, material); });
+                     }, py::arg("stream"), py::arg("obstacles") = py::tuple(), py::arg("material") = py::none(),
+                     "The water of a stream, running already: add it to the scene and step() it every frame. It goes through the pipes, and round "
+                     "the stones that build() makes and whatever else is given as obstacles. Call it when all roads are there.")
                 .def("add_crossing", [](PyCorridors& c, int road, const py::iterable& place) {
                          c.addCrossing(road, to_places(py::make_tuple(place)).front());
                      }, py::arg("road"), py::arg("place"), "A zebra crossing over a road, where it passes nearest to place.")
@@ -362,13 +417,13 @@ namespace threepp_py {
                 .def("height_at", [each](const PyCorridors& c, const py::array& x, const py::array& z) {
                          return each(c, x, z, 0.f, [&](float a, float b) { return c.heightAt(a, b); });
                      }, py::arg("x"), py::arg("z"),
-                     "The ground with the roads and trails in it; arrays give an array. Under these it is a little below the surface.")
+                     "The ground with the roads, trails and streams in it; arrays give an array. Under these it is a little below the surface.")
                 .def("height_at", [](const PyCorridors& c, float x, float z) { return c.run([&] { return c.heightAt(x, z); }); },
                      py::arg("x"), py::arg("z"))
                 .def("blocks", [each](const PyCorridors& c, const py::array& x, const py::array& z, float height) {
                          return each(c, x, z, false, [&](float a, float b) { return c.blocks(a, b, height); });
                      }, py::arg("x"), py::arg("z"), py::arg("height"),
-                     "Whether a plant height metres tall cannot stand here; arrays give an array. It cannot on a road or a trail, nor, unless "
+                     "Whether a plant height metres tall cannot stand here; arrays give an array. It cannot on a road or a trail or in a stream, nor, unless "
                      "it is low, in a cleared strip, inside a roundabout or on ground that was dug away or filled.")
                 .def("blocks", [](const PyCorridors& c, float x, float z, float height) { return c.run([&] { return c.blocks(x, z, height); }); },
                      py::arg("x"), py::arg("z"), py::arg("height"))
@@ -386,7 +441,7 @@ namespace threepp_py {
                          std::memcpy(out.mutable_data(), pixels.data(), pixels.size());
                          return out;
                      }, py::arg("albedo"), py::arg("world_size"),
-                     "The albedo map with what the work leaves on the ground: gravel along the roads, soil and rock on fresh "
+                     "The albedo map with what the work leaves on the ground: gravel along the roads and streams, soil and rock on fresh "
                      "slopes, trodden earth along the trails. RGBA8 of shape (size, size, 4), as TerrainGenerator.bake_surface_maps gives it.")
                 .def("clear", [](const PyCorridors& c, const py::handle& plants) {
                          const auto object = as_object3d(plants);

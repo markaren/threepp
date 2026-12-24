@@ -3,6 +3,7 @@
 
 #include "CorridorSurface.hpp"
 #include "CorridorsImpl.hpp"
+#include "GroundPicture.hpp"
 #include "RockRelief.hpp"
 
 #include "threepp/extras/core/NoiseUtils.hpp"
@@ -10,7 +11,6 @@
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/math/Rng.hpp"
 #include "threepp/objects/Group.hpp"
-#include "threepp/textures/DataTexture.hpp"
 #include "threepp/utils/ThreadPool.hpp"
 
 #include <mutex>
@@ -25,52 +25,14 @@ namespace {
     constexpr float kWorn = 0.8f, kWide = kWorn + 2 * kTrailFringe, kLong = 14.f;
     constexpr float kTexelX = kWide / kAcross, kTexelY = kLong / kAlong;
 
-    using Colour = std::array<float, 3>;
-
-    std::shared_ptr<DataTexture> textureOf(std::vector<unsigned char> px, int w, int h, bool isColour) {
-        auto t = DataTexture::create(ImageData{std::move(px)}, w, h);
-        if (isColour) t->colorSpace = ColorSpace::sRGB;
-        t->magFilter = Filter::Linear;
-        t->minFilter = Filter::LinearMipmapLinear;
-        t->generateMipmaps = true;
-        t->anisotropy = 16;
-        t->wrapS = t->wrapT = TextureWrapping::Repeat;
-        return t;
-    }
+    using Colour = GroundPicture::Colour;
 
     // The earth as a picture, from below what lies on it to the topmost needle.
-    struct Earth {
-
-        std::vector<float> height = std::vector<float>(static_cast<std::size_t>(kAcross) * kAlong);// metres
-        std::vector<Colour> colour = std::vector<Colour>(height.size());
-        std::vector<float> there = std::vector<float>(height.size());// 1 where there is any
+    struct Earth: GroundPicture {
 
         // How far from the middle, and how much it is walked on.
         static float aside(float x) { return std::abs(x - 0.5f * kWide); }
         static float walked(float x) { return 1.f - smooth(0.12f, 0.46f, aside(x)); }
-
-        // Lays something over the texels about a place: `at(dx, dy)`, in metres from it, says how much of it is there and
-        // how high it is.
-        struct Bit {
-            float cover, up;
-            Colour colour;
-        };
-        template<class Fn>
-        void lay(float x, float y, float reach, Fn&& at) {
-            const int i0 = std::max(static_cast<int>((x - reach) / kTexelX), 0), i1 = std::min(static_cast<int>((x + reach) / kTexelX) + 1, kAcross - 1);
-            const int j0 = static_cast<int>(std::floor((y - reach) / kTexelY)), j1 = static_cast<int>(std::ceil((y + reach) / kTexelY));
-            for (int j = j0; j <= j1; ++j) {
-                const std::size_t row = static_cast<std::size_t>(((j % kAlong) + kAlong) % kAlong) * kAcross;
-                for (int i = i0; i <= i1; ++i) {
-                    const Bit bit = at((static_cast<float>(i) + 0.5f) * kTexelX - x, (static_cast<float>(j) + 0.5f) * kTexelY - y);
-                    if (bit.cover <= 0.f) continue;
-                    const std::size_t k = row + i;
-                    for (int c = 0; c < 3; ++c) colour[k][c] = mix(colour[k][c], bit.colour[c], bit.cover);
-                    height[k] += bit.up * bit.cover;
-                    there[k] = std::max(there[k], bit.cover);
-                }
-            }
-        }
 
         // A straight piece of something thin, in a texel or more.
         void stroke(float x, float y, float way, float length, float half, float up, const Colour& c, float cover) {
@@ -82,7 +44,7 @@ namespace {
             });
         }
 
-        Earth() {
+        Earth(): GroundPicture(kAcross, kAlong, kWide, kLong, false) {
             soil();
             math::Rng rng(2008);
             const RepeatingNoise heaps(4, kWide, kLong, 0.3f, 0.3f, 2);
@@ -170,26 +132,6 @@ namespace {
         }
     };
 
-    struct Maps {
-        std::shared_ptr<Texture> colour, relief;
-    };
-
-    Maps bakeEarth() {
-        const Earth earth;
-        std::vector<unsigned char> colour(earth.height.size() * 4), relief(colour.size(), 255);
-        ThreadPool::shared().parallelFor(0, kAlong, [&](int j) {
-            const auto h = [&](int i, int row) { return earth.height[static_cast<std::size_t>((row + kAlong) % kAlong) * kAcross + std::clamp(i, 0, kAcross - 1)]; };
-            for (int i = 0; i < kAcross; ++i) {
-                const std::size_t k = static_cast<std::size_t>(j) * kAcross + i;
-                for (int c = 0; c < 3; ++c) colour[4 * k + c] = noise::toByte(earth.colour[k][c]);
-                colour[4 * k + 3] = noise::toByte(earth.there[k]);
-                const Vector3 n = Vector3((h(i - 1, j) - h(i + 1, j)) / (2 * kTexelX), (h(i, j - 1) - h(i, j + 1)) / (2 * kTexelY), 1.f).normalize();
-                for (int c = 0; c < 3; ++c) relief[4 * k + c] = noise::toByte(0.5f + 0.5f * n[c]);
-            }
-        });
-        return {textureOf(std::move(colour), kAcross, kAlong, true), textureOf(std::move(relief), kAcross, kAlong, false)};
-    }
-
     // Bark that boots have polished, its grain along v.
     std::shared_ptr<Texture> bakeRoot() {
         constexpr int w = 64, h = 512;
@@ -203,7 +145,7 @@ namespace {
                 for (int k = 0; k < 3; ++k) px[(static_cast<std::size_t>(y) * w + x) * 4 + k] = noise::toByte(c[k] * light);
             }
         }
-        return textureOf(std::move(px), w, h, true);
+        return groundTexture(std::move(px), w, h, true);
     }
 
     // One of each for all the trails there are.
@@ -214,9 +156,9 @@ namespace {
         static std::mutex mutex;
         static std::weak_ptr<Texture> keptColour, keptRelief, keptRoot;
         const std::lock_guard lock(mutex);
-        Maps maps{keptColour.lock(), keptRelief.lock()};
+        GroundPicture::Maps maps{keptColour.lock(), keptRelief.lock()};
         if (!maps.colour || !maps.relief) {
-            maps = bakeEarth();
+            maps = Earth().maps();
             keptColour = maps.colour;
             keptRelief = maps.relief;
         }
@@ -266,7 +208,7 @@ namespace {
             x += kPiece * std::cos(way);
             z += kPiece * std::sin(way);
         }
-        if (std::ranges::any_of(middle, [&](const Vector3& p) { return land.roadDistance(p.x, p.z) < 0.5f; })) return;
+        if (std::ranges::any_of(middle, [&](const Vector3& p) { return land.roadDistance(p.x, p.z) < 0.5f || land.streamDistance(p.x, p.z) < 0.4f; })) return;
         const auto first = static_cast<unsigned int>(to.position.size() / 3);
         for (int i = 0; i <= n; ++i) {
             const Vector3 ahead = (middle[std::min(i + 1, n)] - middle[std::max(i - 1, 0)]).normalize();

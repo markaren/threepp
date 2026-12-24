@@ -14,7 +14,18 @@
 #include <utility>
 #include <vector>
 
+namespace threepp {
+
+    class MeshStandardMaterial;
+
+}// namespace threepp
+
 namespace threepp::terrain {
+
+    // Hot-dip galvanised steel after some years: dull, and in patches. A metre to each round of its texture.
+    [[nodiscard]] std::shared_ptr<MeshStandardMaterial> galvanisedSteel();
+    // Grey from the sun and the rain, its grain along v.
+    [[nodiscard]] std::shared_ptr<MeshStandardMaterial> weatheredWood();
 
     struct Surface {
         std::vector<float> position, normal, uv;

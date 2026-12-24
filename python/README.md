@@ -420,7 +420,8 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
 - **Cloth**: `ClothMesh` simulates a flag, a sail or a curtain on the CPU. It needs no PhysX.
 - **Outdoor scenes**: `Sky` (daylight from the sun's height), `TerrainGenerator`, `TreeGenerator`,
   `Corridors` for roads, walkways and pole lines that grade the terrain and clear the trees in their way, with road marks,
-  signs, guardrails and tunnels, and for forest trails that wind between the trees,
+  signs, guardrails and tunnels, for forest trails that wind between the trees, and for streams with their beds, stones,
+  water, bridges and culverts,
   `MountainBackdrop` for the horizon, `Flock` for birds, and `GeoScene` for real terrain.
 - **Rocks and wild plants**: `make_rock(params)` generates a boulder, block, slab, cobble or outcrop from a seed, and
   `RockParams.dress` gives it a look, from freshly broken to mossy. `create_rock` draws it with levels of detail, and

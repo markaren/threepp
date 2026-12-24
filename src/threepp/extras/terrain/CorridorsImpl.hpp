@@ -3,6 +3,8 @@
 // CorridorTunnels.cpp takes them through the hills, and CorridorMeshes.cpp builds what is seen of them.
 // CorridorSides.cpp says where the guardrails and signs stand, and CorridorFurniture.cpp builds those.
 // CorridorTrails.cpp finds the trails' way and wears them into the ground, and CorridorTrailMeshes.cpp builds them.
+// CorridorStreams.cpp does the same for the streams and says how the others get over them, CorridorStreamMeshes.cpp builds
+// their beds, and CorridorBridges.cpp the bridges and culverts.
 
 #ifndef THREEPP_CORRIDORSIMPL_HPP
 #define THREEPP_CORRIDORSIMPL_HPP
@@ -60,6 +62,10 @@ namespace threepp::terrain {
     inline constexpr float kSignTube = 0.03f;// the post's radius
     inline constexpr float kSignFace = kSignTube + 0.035f;// from the middle of the post to the face
 
+    inline std::int64_t squareKey(int ix, int iz) {
+        return (static_cast<std::int64_t>(ix) << 32) ^ static_cast<std::uint32_t>(iz);
+    }
+
     inline constexpr float kSquare = 16.f;
     inline int squareOf(float v) { return static_cast<int>(std::floor(v / kSquare)); }
 
@@ -69,6 +75,12 @@ namespace threepp::terrain {
     }
 
     inline float mix(float a, float b, float t) { return a + (b - a) * t; }
+
+    // How far a slope has got `away` metres from a bed: it comes on over the first ones, rounding the edge.
+    inline float climb(float away, float margin) {
+        const float w = std::min(margin, 3.f);
+        return std::sqrt(away * away + w * w) - w;
+    }
 
     // The sides of a cutting or a bank keep their angle where that brings them to the land within kSlopeSoon metres.
     // Where it does not they are steeper, to 45 degrees; and then they go on, to kSlopeMost metres.
@@ -144,6 +156,8 @@ namespace threepp::terrain {
 
         int mouth = -1;// the one near by, where an earlier road sets its level
 
+        int bridge = 0;// 2: between the steps in the ground behind a bridge's abutments, 1: right before that
+
         int bore = -1;// the tunnel it is in, between the edges of its roof
         std::array<int, 2> portal{-1, -1};// the next opening back and the next one on, if near: 2 * bore + its end
     };
@@ -218,12 +232,34 @@ namespace threepp::terrain {
         Open, // the hill, and the road before it
         Tunnel// the road under it
     };
-    // Which of them is meant by a road's openings, wherever a point is. Without a road: the one that it is in.
+    // Which of them is meant by a road's openings, wherever a point is. Without a road: the one that it is in. The same for
+    // the step at the wall round a culvert's mouth: 2 * culvert + its end.
     struct PortalSide {
         int road = -1;
         Zone zone = Zone::Open;
+        int wall = -1;
+        bool isBefore = true;// where the stream is, else where the road is
     };
     inline constexpr PortalSide kAllOpen{-2, Zone::Open};// by every road's
+
+    // Where a road goes over a stream.
+    struct Over {
+        int stream = 0;
+        float s = 0, at = 0;// of the road, and of the stream, where their middles meet
+        float lowest = 0;   // the road's surface is no lower there
+        bool isBridge = false;
+
+        // Of a bridge: the abutments' faces, from s0 so far on, how deep it is from the road's surface to its underside, and
+        // the level of the water when the stream is full to the top of its banks.
+        float s0 = 0, length = 0;
+        float deep = 0;
+        float flood = 0;
+    };
+    inline constexpr float kWidestPiped = 1.6f;// of a stream; over a wider one there is a bridge
+    inline constexpr float kPipeWall = 0.09f;
+    inline constexpr float kBesideAbutment = 0.5f; // the step in the ground lies so far behind an abutment's face
+    inline constexpr float kUnderBridge = 0.45f;// from the ground at an abutment up to the bridge
+    inline constexpr float kEdgeBeam = 0.5f;// of a road's bridge, beyond the shoulder
 
     struct Road {
         RoadOptions options;
@@ -235,6 +271,7 @@ namespace threepp::terrain {
         std::vector<Opening> openings;
         std::vector<float> crossings;
         std::vector<Bore> bores;
+        std::vector<Over> overs;
         std::vector<char> hidden;// which stations lie under an earlier road
         int joined[2] = {-1, -1};// the earlier road whose end the start and the end carry on from
         // Which of the roads that were given this is of: up to `spot` the first, beyond it the second.
@@ -248,6 +285,8 @@ namespace threepp::terrain {
         [[nodiscard]] bool rings(float x, float z) const;
         [[nodiscard]] bool meetsItself(bool endsMeet = false) const;// whose ends may be at one spot
         [[nodiscard]] float outer() const { return half() + options.shoulder + kSkirt; }
+        // Of its bridges, from the middle to the outside.
+        [[nodiscard]] float deckHalf() const { return half() + options.shoulder + (isWalkway ? 0.f : kEdgeBeam); }
         [[nodiscard]] bool hasCentre() const { return !options.gravel && !options.oneWay && options.width >= 6.f; }
         [[nodiscard]] bool hasEdges() const { return !options.gravel && options.width >= 5.f; }
         [[nodiscard]] float wrap(float s) const;
@@ -272,6 +311,8 @@ namespace threepp::terrain {
         [[nodiscard]] const Bore* boreAt(float s, float before = 0.f) const;
         [[nodiscard]] const Bore* tunnelAt(float s, float before = 0.f) const;
         [[nodiscard]] const Bore* boreAsked(float s) const;// where it was asked for
+        // The bridge that s is on, or no more than so far before or behind.
+        [[nodiscard]] const Over* bridgeAt(float s, float before = 0.f) const;
         [[nodiscard]] Frame frame(float s) const;
         // Only from s0 to s1 of it. For a road without heights.
         void keep(float s0, float s1);
@@ -296,7 +337,62 @@ namespace threepp::terrain {
         Road line;// where it goes, its height that of the ground it was worn into
         std::vector<float> half;// how wide it is worn at each station, to one side
         std::vector<float> share;// 1, and at an end in the wood down to 0
+
+        // Over a stream, from one place on the bank to the other: where one treads there.
+        struct Logs {
+            int stream = 0;
+            float s0 = 0, s1 = 0;
+            Vector3 from, to;
+        };
+        std::vector<Logs> logs;
     };
+    inline constexpr float kLongestLogs = 5.f;// a trail gets a bridge for more, with something to hold on to
+
+    // Running water, in metres.
+    inline constexpr float kStreamStep = 0.25f;// its stations
+    inline constexpr float kStreamAround = 1.6f;// the terrain's vertices are nearer to each other no further out than this
+    inline constexpr float kStreamStrip = 0.95f;// what is drawn of its bed goes on so far outside the water
+    inline constexpr float kStreamSink = 0.05f;// the ground lies so far below that
+    inline constexpr float kNowhere = 1e6f;
+
+    struct Stream {
+        StreamOptions options;
+        std::vector<Vector3> points;
+        Road line;               // the way it runs
+        std::vector<float> half; // of the water's width at each station
+        std::vector<float> natural;// the level of its bed before anything was built over it
+        std::vector<float> bed, top;// the deepest of the bed, and the water's surface as it usually runs
+        std::vector<float> slant, arc;// how far its falls and bars lie further up at the right bank, and at both, as shares of `half`
+        std::vector<float> lips;      // the stations where it falls
+        float flow = 0;          // m^3/s
+        float rough = 0.045f;    // Manning's n
+
+        // The station whose bed and water are found so far to the right of s, and where to look for those of s.
+        [[nodiscard]] float over(float s, float l) const;
+        [[nodiscard]] float under(float s, float l) const;
+        [[nodiscard]] float topAt(float s, float l) const;
+    };
+    // What the ground is wanted for: under what is drawn of a stream's bed, as the bed itself, or as if there were no stream.
+    enum class Streambed { Drawn, Bare, None };
+
+    // Under a road or several, from one wall to another.
+    struct Culvert {
+        int stream = 0, road = 0;
+        float s = 0;
+        float radius = 0;// inside
+        struct End {
+            float at = 0;   // the stream's station
+            Vector3 middle; // on the stones in it
+            Vector3 along;  // the wall's way, level, to the right for one who looks out of the pipe
+            Vector3 out;    // square to that, to where the stream is
+            float low = 0, high = 0;  // from where to where it is to be seen
+            float left = 6, right = 6;// how far to each side; measured when all is dug
+        };
+        std::array<End, 2> ends;// the stream runs in by the first
+    };
+    inline constexpr float kPipeStones = 0.18f;// so much of a pipe's inner diameter is filled with the bed's stones
+    // How light it is so far into a pipe: by how much of what is outside is seen from there.
+    inline float lightInPipe(float depth, float radius) { return 0.06f + 0.8f / (1.f + depth * depth / (radius * radius)); }
 
     struct PoleLine {
         PoleLineOptions options;
@@ -423,7 +519,75 @@ namespace threepp::terrain {
         [[nodiscard]] float surface(int road, const Foot& f, float x, float z) const;
 
         [[nodiscard]] float heightAt(float x, float z, const PortalSide& side = {}) const;
-        [[nodiscard]] float withoutTrails(float x, float z, const PortalSide& side = {}) const;
+        [[nodiscard]] float withoutTrails(float x, float z, const PortalSide& side = {}, Streambed bed = Streambed::Drawn) const;
+        // Without the streams.
+        [[nodiscard]] float graded(float x, float z, const std::vector<Ref>& around, const PortalSide& side) const;
+
+        // A point by a road that has a bridge there.
+        struct ByBridge {
+            int road = -1, station = 0;
+            float nearest = 1e30f;
+            const Over* over = nullptr;
+            float most = kNowhere;// the ground is no higher
+        };
+        int byBridges(float x, float z, const std::vector<Ref>& around, std::array<ByBridge, 4>& out) const;
+
+        std::vector<Stream> streams;
+        struct StreamRef {
+            int stream, station;
+        };
+        std::unordered_map<std::int64_t, std::vector<StreamRef>> streamSquares;// those that reach a square of 4 m
+        std::vector<Culvert> culverts;
+        std::vector<std::array<MapPoint, 2>> wallLines;// where the ground makes a step, at these and at the bridges' abutments
+        bool isBridged = false;
+        void layStreams();
+        void indexStreams();
+        // No higher than this from the one station to the other.
+        struct Lowered {
+            float from, to, level0, level1;
+        };
+        void digBed(Stream& stream, const std::vector<Lowered>& lowered) const;
+        void findOvers(int road);  // where it goes over streams, for a road without heights
+        void setBridges(int road); // and with them
+        void takeUnder();          // the streams under the roads that there are
+        void checkOvers() const;
+
+        // The nearest stream at a point, before anything was built.
+        [[nodiscard]] bool streamFoot(float x, float z, int& stream, Foot& out) const;
+        // What a stream makes of the ground at a point: how far outside the water that is, below 0 in it, how high its bed or
+        // bank is there, and the water.
+        struct Channel {
+            int stream = -1;
+            float s = 0;
+            float out = kNowhere, height = kNowhere, top = 0;
+        };
+        [[nodiscard]] Channel channelAt(float x, float z, const PortalSide& side = {}, bool isUneven = false) const;
+        [[nodiscard]] Channel channelOf(int stream, float s, float l, float x, float z, bool isUneven) const;
+        // The culvert's wall near a point, and on which side of it that is; none far from them.
+        [[nodiscard]] PortalSide wallSide(float x, float z) const;
+        // How far outside the nearest stream's water; below 0 in it, a large number far away.
+        [[nodiscard]] float streamDistance(float x, float z) const { return streams.empty() ? kNowhere : channelAt(x, z).out; }
+        // How far it is to the nearest wall round a culvert's mouth, or abutment of a bridge.
+        [[nodiscard]] float wallAway(float x, float z) const;
+        // The bridge at a point and the level of its road there; null beside it.
+        [[nodiscard]] const Over* bridgeOver(float x, float z, float& level) const;
+        // What a guardrail or a post stands on.
+        [[nodiscard]] float footing(float x, float z) const;
+        // The bed that the water of a stream runs over, in a culvert too; far up where it cannot get.
+        [[nodiscard]] float waterBed(int stream, float x, float z) const;
+        // A stone in a stream or beside it, and which kind it is of.
+        struct StreamStone {
+            Vector3 at, up;
+            float size = 0, turn = 0;
+            float out = 0;// of the water
+            int kind = 0;
+        };
+        [[nodiscard]] std::vector<StreamStone> stonesOf(int stream) const;
+        // Those that the water has to go round.
+        [[nodiscard]] std::shared_ptr<Group> stonesInWater(int stream) const;
+        struct StoneKinds;
+        [[nodiscard]] const StoneKinds& stoneKinds() const;
+        mutable std::shared_ptr<const StoneKinds> keptStones;
 
         std::vector<Trail> trails;
         std::size_t trodden = 0;// so many of them have been laid
@@ -432,6 +596,8 @@ namespace threepp::terrain {
         };
         std::unordered_map<std::int64_t, std::vector<TrailRef>> trailSquares;// those that reach a square of 4 m
         void layTrails(bool areRoadsNew);
+        // A trail's line straight over each stream, from the top of one bank to that of the other, where it finds logs.
+        [[nodiscard]] MapLine overStreams(Trail& trail, MapLine line) const;
 
         // The trails at a point: how far it is outside what is worn bare, below 0 on it and a large number far away; how
         // much of the ground is theirs, 0 to 1; and at which height that would be.
@@ -531,6 +697,8 @@ namespace threepp::terrain {
         [[nodiscard]] std::shared_ptr<Group> buildTunnels() const;
         [[nodiscard]] std::shared_ptr<Group> buildSigns() const;
         [[nodiscard]] std::shared_ptr<Group> buildTrails() const;
+        [[nodiscard]] std::shared_ptr<Group> buildStreams() const;
+        [[nodiscard]] std::shared_ptr<Group> buildBridges() const;
     };
 
 }// namespace threepp::terrain

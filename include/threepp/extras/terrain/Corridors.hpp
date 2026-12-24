@@ -1,4 +1,4 @@
-// Roads, walkways, forest trails and pole lines across a terrain, and what they do to the land they cross.
+// Roads, walkways, forest trails, streams and pole lines across a terrain, and what they do to the land they cross.
 //
 // All are given as a few points on the map; the heights come from the land. A road finds its own
 // level: it follows the ground as closely as a steepest grade and a sharpest crest let it, so it
@@ -51,6 +51,19 @@
 //   land.addWalkway({{-20, 0, -30}, {10, 0, 40}, {60, 0, 60}});
 //   land.addTrail({{60, 0, 60}, {140, 0, 120}}, {.trees = places});
 //
+// A stream runs from the higher of its ends to the lower, finds the hollows on its way, winds where the ground is gentle
+// and tumbles down between stones, with a fall now and then, where it is steep. It digs its own bed. The water in it is a River (objects/River.hpp):
+//
+//   const int brook = land.addStream({{-120, 0, 80}, {130, 0, -40}}, {.width = 2.5f});
+//   auto water = land.river(brook);
+//   scene.add(water);                                 // and water->step(dt) every frame
+//
+// What crosses it gets over by itself, whichever was added first. A road goes over a stream up to 1.6 m wide on its own
+// bank, with the water in a pipe under it, and over a wider one on a bridge: from a span of 2.5 m it is one, says the
+// Norwegian handbook N401. It keeps so high that there is half a metre free under the bridge when the stream is full to
+// the top of its banks, as N400 asks for over a flood. A walkway gets a bridge of timber and a trail some split logs,
+// of the kind that the guide for trails has for spans up to 5 m.
+//
 // Plant after shape() and there is nothing to clear: ask blocks() about each place and heightAt()
 // for the ground there. Everything is in metres, Y up.
 
@@ -71,8 +84,10 @@
 namespace threepp {
 
     class Group;
+    class Material;
     class Mesh;
     class Object3D;
+    class River;
 
 }// namespace threepp
 
@@ -167,6 +182,37 @@ namespace threepp::terrain {
         float lowest = -std::numeric_limits<float>::infinity();
     };
 
+    struct StreamOptions {
+        float width = 2.f;     // of the water: 0.4 to 12 m
+        float depth = 0.35f;   // in the middle, as it usually runs
+        float bank = 0.45f;    // its banks are at least so high above the water
+        float bankAngle = 35.f;// degrees: about, for they are steeper outside a bend and gentler inside it
+        float wander = 1.f;    // how much it winds; 0: evenly through the points, whatever is there
+        float flow = 0.f;      // m^3/s; 0: what fills such a bed
+        float stones = 1.f;    // how many lie in it and beside it; 0: none
+        float clearing = 0.8f; // no trees so close to the water
+
+        // The level of the lake or the sea that it runs out into.
+        float mouth = -std::numeric_limits<float>::infinity();
+    };
+
+    // How something gets over a stream.
+    enum class Passage {
+        Culvert,// a pipe under a road or a walkway
+        Bridge,
+        Logs// split ones, side by side, for a trail
+    };
+
+    struct StreamCrossing {
+        Passage passage = Passage::Bridge;
+        int stream = 0;
+        int way = 0;         // the road or the walkway, or the trail
+        bool isTrail = false;
+        Vector3 position;    // on its surface, over the middle of the stream
+        float span = 0;      // of a bridge from abutment to abutment, of logs their length, of a culvert the pipe's inner diameter
+        float clearance = 0; // from the water, as it usually runs, up to what is over it
+    };
+
     // A tunnel as it was dug.
     struct RoadTunnel {
         int road = 0;
@@ -219,6 +265,24 @@ namespace threepp::terrain {
         // The middle of a trail, a point for about every half metre, y the height of its surface.
         [[nodiscard]] std::vector<Vector3> trail(int number) const;
 
+        // From the higher end of the points to the lower, through the points or near them. Returns the stream's number, counted
+        // apart from the others'. Where the land rises on its way it digs through. Throws std::invalid_argument for fewer than
+        // two points, and when all is laid out for a road that runs along in the stream instead of over it, and for one that
+        // meets another on a bridge.
+        int addStream(const std::vector<Vector3>& points, const StreamOptions& options = {});
+
+        // The middle of a stream the way it runs, a point for about every quarter of a metre, y the water's surface as it
+        // usually is.
+        [[nodiscard]] std::vector<Vector3> stream(int number) const;
+
+        // Where roads, walkways and trails go over the streams.
+        [[nodiscard]] std::vector<StreamCrossing> streamCrossings() const;
+
+        // The water of a stream, running already: add it to the scene and step() it. It goes through the pipes, and round the
+        // stones that build() makes and whatever else is given. Call it when all roads are there. Its cells are small enough
+        // for its width up to some 250 m of stream, and larger for a longer one.
+        [[nodiscard]] std::shared_ptr<River> river(int stream, const std::vector<Object3D*>& obstacles = {}, const std::shared_ptr<Material>& material = nullptr) const;
+
         // A zebra crossing over a road, where it passes nearest to `place`.
         void addCrossing(int road, const Vector3& place);
 
@@ -253,17 +317,17 @@ namespace threepp::terrain {
 
         [[nodiscard]] std::vector<RoadTunnel> tunnels() const;
 
-        // The ground with the roads and trails in it. Under these it is a little below the surface, over a tunnel it is the
-        // hill's. Any thread may ask, while nothing is being added.
+        // The ground with the roads, trails and streams in it. Under these it is a little below the surface, over a tunnel it is
+        // the hill's, and under a bridge it is the stream's. Any thread may ask, while nothing is being added.
         [[nodiscard]] float heightAt(float x, float z) const;
 
-        // Whether a plant `height` metres tall cannot stand here: on a road or a trail, or, for more than bushes, in a
+        // Whether a plant `height` metres tall cannot stand here: on a road or a trail, in a stream, or, for more than bushes, in a
         // cleared strip, inside a roundabout, or on ground that was dug away or filled.
         [[nodiscard]] bool blocks(float x, float z, float height) const;
 
         // Moves the vertices of a terrain up or down to heightAt() and makes its normals and bounds anew. A grid
         // with cells wider than 1.25 m is given a new geometry with finer cells along the roads, its old
-        // vertices first in it, and still finer ones along the trails; the gravel beside a road is laid on just these
+        // vertices first in it, and still finer ones along the trails and streams; the gravel beside a road is laid on just these
         // triangles, without a step. The land as it was is kept here, so a terrain can be shaped again after more
         // roads. Only this opens it for a tunnel: vertices that you bring to heightAt() yourself stand like a curtain
         // before the opening, and show through a trail if they are more than 0.45 m apart.
@@ -271,7 +335,7 @@ namespace threepp::terrain {
 
         // Paints what the work leaves on the ground into an albedo map, `size` x `size` sRGB RGBA8 laid out as
         // TerrainGenerator::bakeSurfaceMaps' for a terrain `worldSize` wide about the origin: gravel along the
-        // roads, soil and rock on fresh slopes, trodden earth along the trails.
+        // roads and streams, soil and rock on fresh slopes, trodden earth along the trails.
         void paint(std::vector<unsigned char>& albedo, int size, float worldSize) const;
 
         // Takes the places that blocks() says no to out of the list and puts the others on the new ground.
@@ -283,7 +347,8 @@ namespace threepp::terrain {
         // Meshes with an instance at one place (trunk and crown, or levels of detail) lose it together.
         std::size_t clear(Object3D& plants) const;
 
-        // The roads with their rails and signs, the trails, the tunnels (each a Tunnel), the poles and the wires.
+        // The roads with their rails and signs, the trails, the tunnels (each a Tunnel), the streams' beds and stones, the
+        // bridges and culverts, the poles and the wires.
         [[nodiscard]] std::shared_ptr<Group> build() const;
 
     protected:

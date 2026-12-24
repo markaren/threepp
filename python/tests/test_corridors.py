@@ -147,6 +147,34 @@ def test_a_tunnel_takes_a_road_through_a_hill():
         low.tunnels()
 
 
+def test_streams_and_what_crosses_them():
+    land = tp.Corridors(lambda x, z: 20 - 0.03 * z + 0.002 * x * x)
+    road = land.add_road([(-60, 0), (60, 0)])
+    path = land.add_walkway([(-60, 40), (60, 40)])
+    trail = land.add_trail([(-30, -40), (30, -40)])
+    stream = land.add_stream([(0, -70), (0, 70)], width=2.5, depth=0.3)
+    water = np.array([(p.x, p.y, p.z) for p in land.stream(stream)])
+    assert (np.diff(water[:, 1]) <= 1e-4).all() and len(water) > 500
+    over = {(c.is_trail, c.way): c for c in land.stream_crossings()}
+    assert over[False, road].passage == over[False, path].passage == tp.Passage.Bridge
+    assert over[True, trail].passage == tp.Passage.Logs
+    assert all(c.stream == stream and c.clearance > 0.1 for c in over.values())
+    assert "Logs of trail 0" in repr(over[True, trail])
+
+    small = tp.Corridors(lambda x, z: 20 - 0.03 * z)
+    small.add_road([(-40, 0), (40, 0)])
+    small.add_stream([(0, -16), (0, 16)], width=1, stones=0)
+    (pipe,) = small.stream_crossings()
+    assert pipe.passage == tp.Passage.Culvert and 0.8 <= pipe.span <= 1.6
+    names = set()
+    small.build().traverse(lambda o: names.add(o.name))
+    assert {"stream 0", "culvert"} <= names
+    river, at = small.river(0), small.stream(0)[24]
+    assert isinstance(river, tp.River) and river.at(at.x, at.z).depth > 0
+    with pytest.raises(ValueError):
+        small.add_stream([(0, 0)])
+
+
 def test_a_tunnel_by_itself():
     tunnel = tp.Tunnel([(0, 0, 0), (20, 0.5, 0), (40, 1, 0)], bank=[0, 0.03, 0], width=5, lamp_spacing=0)
     assert tunnel.length == pytest.approx(40, abs=0.1)

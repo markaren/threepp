@@ -1,13 +1,14 @@
-// Roads, walkways, forest trails and pole lines across wooded hills, and what they do to the ground and the trees.
+// Roads, walkways, forest trails, streams and pole lines across wooded hills, and what they do to the ground and the trees.
 //
 //   roads [--vulkan | --gl] [--view over | junction | roundabout | crossing | poles | gravel | cutting | bank | tunnel | inside |
-//                                   walkway | trail | slope]
+//                                   walkway | trail | slope | stream | bridge | footbridge | logs | culvert | brook]
 //         [--before] [--cam ex ey ez tx ty tz]
 //
 // Pick what to lay in the panel, click its points on the ground and press Enter: the road finds its own
 // height, the ground is graded to it, the trees in the way go and the marks are laid out where it meets
 // another road. A walkway gives way to every road and gets a zebra crossing over a slow one, and a trail finds its
-// own way from click to click, round the trees. A tunnel takes two clicks, about where a road is to go into a
+// own way from click to click, round the trees. A stream is drawn from its source on down and digs its own bed, and what
+// crosses it gets over it: a road on a bridge or over a pipe, a walkway on a footbridge, a trail on logs. A tunnel takes two clicks, about where a road is to go into a
 // hill and where it is to come out. Backspace takes the last point back. `--before` shows the land without any
 // of it, and the heights of `--cam` are above the ground, or above the road in a tunnel.
 
@@ -21,6 +22,7 @@
 #include "threepp/loaders/RGBELoader.hpp"
 #include "threepp/math/ImprovedNoise.hpp"
 #include "threepp/math/Rng.hpp"
+#include "threepp/objects/River.hpp"
 #include "threepp/textures/DataTexture.hpp"
 #include "threepp/threepp.hpp"
 #include "threepp/ui/ui.hpp"
@@ -275,6 +277,11 @@ namespace {
         TrailOptions options;
     };
 
+    struct StreamPlan {
+        std::vector<Vector3> points;
+        StreamOptions options;
+    };
+
     struct TunnelPlan {
         int road;
         Vector3 from, to;
@@ -285,8 +292,15 @@ namespace {
                       Gravel,
                       Walkway,
                       Trail,
+                      Stream,
                       Poles,
                       Tunnel };
+
+    // Where the low ground has filled with water, and to what level: the streams run out there.
+    struct Tarn {
+        float x, z, wide, high, level;
+    };
+    constexpr std::array<Tarn, 2> tarns{{{140, 335, 100, 50, 26.f}, {-25, -12, 90, 80, 40.f}}};
 
 }// namespace
 
@@ -386,6 +400,7 @@ int main(int argc, char** argv) {
     std::vector<RoadPlan> roads;
     std::vector<WalkwayPlan> walkways;
     std::vector<TrailPlan> trails;
+    std::vector<StreamPlan> streams;
     std::vector<TunnelPlan> tunnels;
     std::vector<std::vector<Vector3>> poleLines;
     const auto start = [&] {
@@ -403,9 +418,14 @@ int main(int argc, char** argv) {
                  {{{-200, 0, 10}, {-205, 0, 70}, {-140, 0, 150}, {-190, 0, 250}}, {.width = 3.5f, .gravel = true, .maxGrade = 0.13f, .minRadius = 12.f}},
                  {{{-143, 0, -11}, {-80, 0, 80}, {10, 0, 180}, {123, 0, 272}}, {.speedLimit = 50}}};
         tunnels = {{6, {-110, 0, 36}, {40, 0, 206}}};
-        walkways = {{{{50, 0, -90}, {52, 0, -35}, {48, 0, 11}, {52, 0, 50}, {30, 0, 95}}, {}}};
+        walkways = {{{{50, 0, -90}, {52, 0, -35}, {48, 0, 11}, {52, 0, 50}, {30, 0, 95}}, {}},
+                    {{{118, 0, 252}, {84, 0, 262}, {52, 0, 268}, {10, 0, 300}}, {}}};
         trails = {{{{30, 0, 95}, {-40, 0, 60}, {-110, 0, 36}}, {}},
-                  {{{50, 0, -90}, {45, 0, -140}, {76, 0, -150}, {100, 0, -110}, {52, 0, -35}}, {}}};
+                  {{{50, 0, -90}, {45, 0, -140}, {76, 0, -150}, {100, 0, -110}, {52, 0, -35}}, {}},
+                  {{{30, 0, 95}, {46, 0, 140}, {62, 0, 184}, {112, 0, 182}}, {}}};
+        streams = {{{{68, 0, 150}, {78, 0, 192}, {84, 0, 214}, {70, 0, 240}, {72, 0, 262}, {88, 0, 288}, {114, 0, 297}, {130, 0, 303}, {139, 0, 318}, {137, 0, 336}}, {.width = 2.6f, .mouth = tarns[0].level}},
+                   {{{-19, 0, 82}, {-24, 0, 58}, {-34, 0, 38}, {-32, 0, 9}}, {.width = 1.1f, .depth = 0.22f, .mouth = tarns[1].level}},
+                   {{{-122, 0, -160}, {-90, 0, -128}, {-52, 0, -98}, {-32, 0, -44}}, {.width = 1.3f, .depth = 0.25f, .mouth = tarns[1].level}}};
         poleLines = {{{-355, 0, 120}, {-60, 0, 108}, {60, 0, 100}, {355, 0, 150}}};
     };
     start();
@@ -413,11 +433,13 @@ int main(int argc, char** argv) {
 
     std::unique_ptr<Corridors> land;
     std::shared_ptr<Object3D> built, forest, plants;
+    std::vector<std::shared_ptr<River>> rivers;
     std::size_t felled = 0;
     double took = 0;
     const auto lay = [&] {
         const auto t0 = std::chrono::steady_clock::now();
         land = std::make_unique<Corridors>(*wild);
+        for (const auto& s : streams) land->addStream(s.points, s.options);
         for (const auto& r : roads) land->addRoad(r.points, r.options);
         for (const auto& t : tunnels) land->addTunnel(t.road, t.from, t.to);
         for (const auto& w : walkways) land->addWalkway(w.points, w.options);
@@ -458,21 +480,42 @@ int main(int argc, char** argv) {
             auto& some = lines.emplace_back();
             for (std::size_t i = 0; i < line.size(); i += 2) some.push_back(line[i]);
         }
+        for (std::size_t s = 0; s < streams.size(); ++s) {
+            const auto line = land->stream(static_cast<int>(s));
+            auto& some = lines.emplace_back();
+            for (std::size_t i = 0; i < line.size(); i += 4) some.push_back(line[i]);
+        }
         plants = verge.grow(*land, lines);
         scene.add(plants);
 
         if (built) scene.remove(*built);
         built = land->build();
         scene.add(built);
+        for (const auto& river : rivers) scene.remove(*river);
+        rivers.clear();
+        for (std::size_t s = 0; s < streams.size(); ++s) scene.add(rivers.emplace_back(land->river(static_cast<int>(s))));
         if (!isVulkan) {// which lights the tunnels from their lamps' glass
             std::vector<std::shared_ptr<Group>> lights;
             built->traverseType<Tunnel>([&](Tunnel& tunnel) { lights.push_back(tunnel.createLights()); });
             for (const auto& l : lights) built->add(l);
         }
         took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        std::cout << roads.size() << " roads, " << walkways.size() << " walkways and " << trails.size() << " trails laid in " << took << " ms, " << felled << " trees felled" << std::endl;
+        std::cout << roads.size() << " roads, " << walkways.size() << " walkways, " << trails.size() << " trails and " << streams.size() << " streams laid in " << took << " ms, " << felled << " trees felled" << std::endl;
     };
     lay();
+
+    {// still water, brown from the bogs
+        auto water = MeshStandardMaterial::create();
+        water->color = Color(0.035f, 0.032f, 0.02f);
+        water->roughness = 0.04f;
+        for (const auto& t : tarns) {
+            auto mesh = Mesh::create(PlaneGeometry::create(t.wide, t.high), water);
+            mesh->rotateX(-math::PI / 2.f);
+            mesh->position.set(t.x, t.level, t.z);
+            mesh->receiveShadow = true;
+            scene.add(mesh);
+        }
+    }
 
     // ── looking at it ───────────────────────────────────────────────────────
     PerspectiveCamera camera(45.f, canvas.aspect(), 0.2f, 4000.f);
@@ -495,6 +538,29 @@ int main(int argc, char** argv) {
         const auto &p = line[at], &q = line[std::min(at + 14, line.size() - 1)];
         v = {p.x, 1.7f, p.z, q.x, 0.3f, q.z};
     }
+    if (!cam && (view == "stream" || view == "brook") && !streams.empty()) {// up it, from its bank
+        const auto line = land->stream(view == "stream" ? 0 : 1);
+        const std::size_t at = line.size() * (view == "stream" ? 13 : 9) / 20;
+        const auto &p = line[at], &q = line[at - 40];
+        const float dx = p.x - q.x, dz = p.z - q.z, d = 2.6f / std::hypot(dx, dz);
+        v = {p.x - dz * d, 1.7f, p.z + dx * d, q.x, 0.2f, q.z};
+    }
+    if (!cam) {
+        const std::map<std::string, std::pair<Passage, bool>> over{{"bridge", {Passage::Bridge, false}}, {"footbridge", {Passage::Bridge, true}}, {"logs", {Passage::Logs, false}}, {"culvert", {Passage::Culvert, false}}};
+        for (const auto& c : land->streamCrossings()) {
+            if (!over.contains(view) || c.passage != over.at(view).first || (!c.isTrail && c.way >= static_cast<int>(roads.size())) != over.at(view).second) continue;
+            const auto line = land->stream(c.stream);
+            std::size_t near = 0;
+            for (std::size_t i = 0; i < line.size(); ++i) {
+                if (std::hypot(line[i].x - c.position.x, line[i].z - c.position.z) < std::hypot(line[near].x - c.position.x, line[near].z - c.position.z)) near = i;
+            }
+            while (near + 60 < line.size() && land->heightAt(line[near].x, line[near].z) > line[near].y + 0.3f) ++near;// out of the pipe
+            const auto &p = line[std::min<std::size_t>(near + (c.isTrail ? 22 : 40), line.size() - 1)], &q = line[near];// from below it, beside the water
+            const float dx = p.x - q.x, dz = p.z - q.z, d = 1.6f / std::hypot(dx, dz);
+            v = {p.x - dz * d, 1.7f, p.z + dx * d, q.x, 0.8f, q.z};
+            break;
+        }
+    }
     const auto level = [&](float x, float z) {// of the ground, or of the road under it
         float y = land->heightAt(x, z);
         for (const auto& t : tunnels) {
@@ -512,6 +578,7 @@ int main(int argc, char** argv) {
         roads.clear();
         walkways.clear();
         trails.clear();
+        streams.clear();
         tunnels.clear();
         poleLines.clear();
         lay();
@@ -529,7 +596,7 @@ int main(int argc, char** argv) {
     int meets = 0;
     RoadOptions options;
     auto limit = static_cast<float>(options.speedLimit);
-    float trailWidth = TrailOptions{}.width, wander = TrailOptions{}.wander;
+    float trailWidth = TrailOptions{}.width, wander = TrailOptions{}.wander, streamWidth = StreamOptions{}.width;
     std::vector<Vector3> points;
     std::string refused;
     auto marks = Group::create();
@@ -560,12 +627,13 @@ int main(int argc, char** argv) {
     };
     const auto finish = [&] {
         if (points.size() > 1) {
-            const auto was = std::tuple(roads, walkways, trails, tunnels, poleLines);
+            const auto was = std::tuple(roads, walkways, trails, streams, tunnels, poleLines);
             options.junction = static_cast<Junction>(meets);
             auto o = options;
             switch (static_cast<Tool>(tool)) {
                 case Tool::Walkway: walkways.push_back({points, {}}); break;
                 case Tool::Trail: trails.push_back({points, {.width = trailWidth, .wander = wander}}); break;
+                case Tool::Stream: streams.push_back({points, {.width = streamWidth}}); break;
                 case Tool::Poles: poleLines.push_back(points); break;
                 case Tool::Tunnel:
                     if (!roads.empty()) tunnels.push_back({nearestRoad(points.front()), points.front(), points.back()});
@@ -581,7 +649,7 @@ int main(int argc, char** argv) {
                 lay();
             } catch (const std::invalid_argument& e) {// too sharp a turn, across itself, or not enough hill for a tunnel
                 refused = e.what();
-                std::tie(roads, walkways, trails, tunnels, poleLines) = was;
+                std::tie(roads, walkways, trails, streams, tunnels, poleLines) = was;
                 lay();
             }
         }
@@ -625,7 +693,7 @@ int main(int argc, char** argv) {
     if (!shot) {
         auto& panel = ui.add<ui::Panel>("Roads");
         panel.setStyle("width: 320px");
-        panel.select("Lay", tool, {"Nothing", "Road", "Gravel road", "Walkway", "Forest trail", "Pole line", "Tunnel"}).onChange([&](int) {
+        panel.select("Lay", tool, {"Nothing", "Road", "Gravel road", "Walkway", "Forest trail", "Stream", "Pole line", "Tunnel"}).onChange([&](int) {
             points.clear();
             showPoints();
         });
@@ -643,6 +711,7 @@ int main(int argc, char** argv) {
         panel.slider("Speed limit (km/h)", limit, 30.f, 90.f, 10.f).onChange([&](float) { options.speedLimit = static_cast<int>(std::lround(limit)); });
         panel.slider("Trail width", trailWidth, 0.5f, 1.5f);
         panel.slider("How much a trail winds", wander, 0.f, 2.f);
+        panel.slider("Stream width (m)", streamWidth, 0.6f, 6.f);
         panel.checkbox("Guardrails", options.guardrails);
         panel.checkbox("Signs", options.signs);
         panel.button("Take the last road away", [&] {
@@ -659,7 +728,11 @@ int main(int argc, char** argv) {
         panel.body().add<ui::RendererSettings>(*renderer);
     }
 
+    Clock clock;
     canvas.animate([&] {
+        const float dt = std::min(clock.getDelta(), 0.1f);
+        for (const auto& river : rivers) river->step(dt);
+
         // The shadows go where one looks.
         Vector3 at = controls.target;
         const float reach = camera.position.distanceTo(controls.target);

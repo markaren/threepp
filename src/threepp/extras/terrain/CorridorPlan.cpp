@@ -650,6 +650,7 @@ void Corridors::Impl::layOut() {
     for (auto& g : given) {
         for (auto& t : g.tunnels) t.openings = {t.from, t.to}, t.out = {};
     }
+    layStreams();
     // Where a tunnel opens depends on its road's line and level there, and these on where it opens.
     constexpr int kRounds = 8;
     bool isNew = false;
@@ -660,6 +661,7 @@ void Corridors::Impl::layOut() {
 
     dug = std::any_of(roads.begin(), roads.end(), [](const Road& r) { return !r.bores.empty(); });
     if (dug) checkTunnels();
+    takeUnder();
 
     for (auto& road : roads) road.crossings.clear();
     for (std::size_t r = 0; r < given.size(); ++r) {
@@ -757,7 +759,9 @@ bool Corridors::Impl::layRoads() {
     for (int r = static_cast<int>(keep); r < static_cast<int>(planned.size()); ++r) {
         roads.push_back(planned[r]);
         meet(r);
+        findOvers(r);
         level(r);
+        setBridges(r);
         dig(r);
         slopes(r);
         index(r);

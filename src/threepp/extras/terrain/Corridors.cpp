@@ -20,9 +20,6 @@ namespace {
 
     constexpr float kSlopeEnd = 12.f;// further out a station has no more say
 
-    std::int64_t squareKey(int ix, int iz) {
-        return (static_cast<std::int64_t>(ix) << 32) ^ static_cast<std::uint32_t>(iz);
-    }
 
     // The lesser and the greater of two heights, rounded where they pass each other within `k`.
     float softMin(float a, float b, float k) {
@@ -31,12 +28,6 @@ namespace {
         return std::min(a, b) - h * h * k * 0.25f;
     }
     float softMax(float a, float b, float k) { return -softMin(-a, -b, k); }
-
-    // How far a slope has got `away` metres from a bed: it comes on over the first ones, rounding the edge.
-    float climb(float away, float margin) {
-        const float w = std::min(margin, 3.f);
-        return std::sqrt(away * away + w * w) - w;
-    }
 
     // ── the line on the map ─────────────────────────────────────────────────
 
@@ -804,7 +795,7 @@ void Corridors::Impl::level(int b) {
         }
         want[i] = sum / 15.0 + 0.2;
         // Through a hill evenly from one side to the other, whatever is above it.
-        if (road.boreAsked(s)) weight[i] = 0.0;
+        if (road.boreAsked(s) || road.bridgeAt(s)) weight[i] = 0.0;
 
         const int m = road.stations[std::min(n - 1, static_cast<int>(std::lround(s / road.step)))].mouth;
         if (m < 0) continue;
@@ -908,6 +899,20 @@ void Corridors::Impl::level(int b) {
                 highest[i] = std::min(highest[i], level + most);
             }
         }
+        // Over a stream as high as that asks for, but no higher than it can get to from the nearest junction: what is then
+        // missing the stream is dug deeper.
+        for (const auto& o : road.overs) {
+            const auto s = static_cast<float>(i * step), around = static_cast<float>(step) + 0.5f;
+            const float from = o.isBridge ? o.s0 : o.s - 0.5f, past = road.on(from - around, s);
+            if (weight[i] >= 500.0 || past < 0.f || past > (o.isBridge ? o.length : 1.f) + 2.f * around) continue;
+            double most = o.lowest + 0.05;
+            for (int j = 0; j < count; ++j) {
+                if (weight[j] < 500.0) continue;
+                const float run = road.apart(static_cast<float>(j * step), s);
+                most = std::min(most, want[j] + 0.6 * road.options.maxGrade * std::max(run - 8.f, 0.f));
+            }
+            lowest[i] = std::max(lowest[i], most);
+        }
         // Its edges are lower than its middle, and so are those of a side road that begins at its edge.
         lowest[i] = std::max(lowest[i], road.options.lowest + 2 * std::max({fall[0], fall[1], 0.0}));
         highest[i] = std::max(highest[i], lowest[i]);
@@ -970,7 +975,7 @@ void Corridors::Impl::slopes(int b) {
             }
             return;
         }
-        if (road.tunnelAt(s)) return;
+        if (road.tunnelAt(s) || st.bridge == 2) return;
 
         // The land seen from the edge of the bed: metres up, or down, for each metre out.
         std::array<std::array<float, kSlopeMost>, 2> rise{};
@@ -1196,6 +1201,7 @@ int Corridors::Impl::byTunnels(float x, float z, const std::vector<Ref>& around,
 
 PortalSide Corridors::Impl::sideOf(float x, float z) const {
 
+    if (const PortalSide wall = wallSide(x, z); wall.wall >= 0) return wall;
     const auto* around = dug ? refs(x, z) : nullptr;
     if (!around) return {};
     std::array<ByTunnel, 4> by;
@@ -1247,11 +1253,40 @@ float Corridors::Impl::rimAway(float x, float z) const {
 
 // ── the ground anywhere ─────────────────────────────────────────────────────
 
-float Corridors::Impl::withoutTrails(float x, float z, const PortalSide& side) const {
+float Corridors::Impl::withoutTrails(float x, float z, const PortalSide& side, Streambed bed) const {
+
+    const auto* around = refs(x, z);
+    float h = around ? graded(x, z, *around, side) : land.at(x, z);
+    if (streams.empty() || bed == Streambed::None || (side.road >= 0 && side.zone == Zone::Tunnel)) return h;
+    const Channel c = channelAt(x, z, side, bed == Streambed::Bare);
+    if (c.stream < 0) return h;
+
+    // On a road's bed, and a metre beside it, the stream has no say: the bank is as steep there as it has to be.
+    float share = 1.f;
+    if (around) {
+        for (const auto& ref : *around) {
+            const Road& road = roads[ref.road];
+            const auto& st = road.stations[ref.station];
+            if (ref.corner >= 0 || st.bridge == 2) continue;
+            const float dx = x - st.x, dz = z - st.z, a = std::abs(dx * st.tx + dz * st.tz) - road.step, l = std::abs(dz * st.tx - dx * st.tz) - st.bed;
+            if (a > 1.f || l > 1.f) continue;
+            float level;
+            if (st.bridge == 1 && bridgeOver(x, z, level)) continue;
+            share = std::min(share, smooth(0.f, 1.f, std::hypot(std::max(a, 0.f), std::max(l, 0.f))));
+        }
+    }
+    float dug = softMin(h, c.height, 0.3f);
+    if (bed == Streambed::Drawn) {
+        dug -= kStreamSink * (1.f - smooth(0.5f * kStreamStrip, kStreamStrip, c.out));
+        if (c.out < 0.f) dug -= 0.35f * std::max(c.top - c.height, 0.f);// as uneven as the bed is
+    }
+    return mix(h, dug, share);
+}
+
+float Corridors::Impl::graded(float x, float z, const std::vector<Ref>& all, const PortalSide& side) const {
 
     const float ground = land.at(x, z);
-    const auto* around = refs(x, z);
-    if (!around) return ground;
+    const auto* around = &all;
 
     // Every station lets the ground rise from its bed by one slope and makes it fall no faster than by another.
     float top = kFar, bottom = -kFar;
@@ -1287,11 +1322,17 @@ float Corridors::Impl::withoutTrails(float x, float z, const PortalSide& side) c
         }
     }
 
+    // Under a bridge it is no higher than so much below that, and no road lies on it.
+    std::array<ByBridge, 4> bridges;
+    const int over = isBridged ? byBridges(x, z, *around, bridges) : 0;
+    const auto isUnderBridge = [&](int road) { return std::any_of(bridges.begin(), bridges.begin() + over, [&](const ByBridge& b) { return b.road == road && b.over; }); };
+
     for (const auto& ref : *around) {
         const Road& road = roads[ref.road];
         const auto& st = road.stations[ref.station];
         const float dx = x - st.x, dz = z - st.z;
         float away, base, off;
+        if (st.bridge == 2 && ref.corner < 0) continue;
 
         Own* of = nullptr;
         if (!road.bores.empty()) {
@@ -1363,7 +1404,7 @@ float Corridors::Impl::withoutTrails(float x, float z, const PortalSide& side) c
             (of ? of->bottomAway : bottomAway) = clear;
         }
 
-        if (away < 1.f) {
+        if (away < 1.f && !(over > 0 && isUnderBridge(ref.road))) {
             for (auto& o : on) {
                 if (o.road != ref.road && o.road != -1) continue;
                 o.road = ref.road;
@@ -1421,6 +1462,7 @@ float Corridors::Impl::withoutTrails(float x, float z, const PortalSide& side) c
         const float round = std::min(std::max(0.6f, 1.2f * margin), top - bottom);
         h = softMax(softMin(ground, top, round), bottom, round);
     }
+    for (int k = 0; k < over; ++k) h = std::min(h, bridges[k].most);
     // On the bed itself, exactly under the surface, and under the gravel, which is level with the asphalt's edge. Between
     // two roads evenly from the shoulder of one to that of the other; on the asphalt of both the later one's surface is
     // that of both.
@@ -1511,6 +1553,7 @@ bool Corridors::Impl::blocks(float x, float z, float height) const {
         if (tall && std::abs(heightAt(x, z) - land.at(x, z)) > 0.5f) return true;
         if (dug && (stepAway(x, z) < 0.35f || sideOf(x, z).zone == Zone::Tunnel)) return true;
     }
+    if (const Channel c = streams.empty() ? Channel{} : channelAt(x, z); c.stream >= 0 && c.out < (tall ? std::max(streams[c.stream].options.clearing, 0.1f) : 0.1f)) return true;
     if (const Worn worn = trails.empty() ? Worn{} : wornAt(x, z); worn.out < kTrailMost && worn.out < (tall ? worn.clearing : 0.f)) return true;
     for (const auto& line : lines) {
         if (height <= line.options.undergrowth) continue;
@@ -1540,7 +1583,7 @@ std::vector<Vector3> Corridors::Impl::poles(const PoleLine& line) const {
         for (float d = 0.f; d <= most; d += 0.5f) {
             for (const float s : {d, -d}) {
                 const Vector3 q = p + way * s;
-                if (roadDistance(q.x, q.z) >= 1.f && trailDistance(q.x, q.z) >= 0.5f && std::none_of(roads.begin(), roads.end(), [&](const Road& r) { return r.rings(q.x, q.z); })) {
+                if (roadDistance(q.x, q.z) >= 1.f && trailDistance(q.x, q.z) >= 0.5f && (streams.empty() || channelAt(q.x, q.z).out >= 0.7f) && std::none_of(roads.begin(), roads.end(), [&](const Road& r) { return r.rings(q.x, q.z); })) {
                     at.copy(q);
                     at.y = heightAt(at.x, at.z);
                     return at;
@@ -1859,7 +1902,7 @@ void Corridors::paint(std::vector<unsigned char>& albedo, int size, float worldS
                 const float x = x0 + static_cast<float>(i), z = z0 + static_cast<float>(j);
                 auto& s = spots[j * kSide + i];
                 s.away = toGravel(x, z);
-                s.h = laid().heightAt(x, z);
+                s.h = laid().channelAt(x, z).stream < 0 ? laid().heightAt(x, z) : laid().withoutTrails(x, z, laid().sideOf(x, z), Streambed::None);// no one dug the stream
                 s.moved = std::abs(s.h - laid().land.at(x, z));
                 s.bare = smooth(12.f, 26.f, laid().rimAway(x, z));
                 any |= s.away < 3.f || s.moved > 0.25f;
@@ -1930,6 +1973,37 @@ void Corridors::paint(std::vector<unsigned char>& albedo, int size, float worldS
                 for (int k = 0; k < 3; ++k) {
                     const float c = static_cast<float>(px[k]) / 255.f;
                     px[k] = noise::toByte(mix(c, kSoil[k] * (0.88f + 0.24f * fine), share));
+                }
+            }
+        }
+    });
+
+    // The streams: gravel in the bed and what a flood has thrown up beside it, dark where it is wet.
+    squares.clear();
+    for (const auto& [key, refs] : laid().streamSquares) squares.emplace_back(static_cast<int>(key >> 32), static_cast<int>(static_cast<std::uint32_t>(key)));
+    ThreadPool::shared().parallelFor(0, static_cast<int>(squares.size()), [&](int n) {
+        const float x0 = static_cast<float>(squares[n].first) * kTrailSquare, z0 = static_cast<float>(squares[n].second) * kTrailSquare;
+        const auto first = [&](float v) { return std::clamp(static_cast<int>(std::ceil((v + 0.5f * worldSize) / texel - 0.5f)), 0, size); };
+        for (int r = first(z0); r < first(z0 + kTrailSquare); ++r) {
+            const float z = (static_cast<float>(r) + 0.5f) * texel - 0.5f * worldSize;
+            for (int column = first(x0); column < first(x0 + kTrailSquare); ++column) {
+                const float x = (static_cast<float>(column) + 0.5f) * texel - 0.5f * worldSize;
+                const auto c = laid().channelAt(x, z);
+                if (c.stream < 0 || c.out > 3.f) continue;
+                const float mid = wave(x / 0.9f, z / 0.9f, 25u), fine = wave(x / 0.25f, z / 0.25f, 27u), broad = wave(x / 5.f, z / 5.f, 29u);
+                float level;
+                const bool isUnder = c.out > 0.f && laid().bridgeOver(x, z, level);// stones up to the abutments, as nothing grows there
+                const float out = c.out + 0.7f * (mid - 0.5f) + 0.3f * (fine - 0.5f), up = c.height - c.top + 0.12f * (mid - 0.5f) + 0.1f * (fine - 0.5f);
+                // Pebbles lie no higher than a flood takes them, and stay on no steep bank: that is earth, with roots in it.
+                const float low = 1.f - smooth(0.14f, 0.30f, up), gravel = isUnder ? 1.f - smooth(2.f, 3.f, c.out) : low * (1.f - smooth(0.35f, 0.75f + 0.8f * broad, out)), damp = isUnder ? 0.f : 1.f - smooth(0.4f, 2.6f, out);
+                const float bare = isUnder ? 0.f : (1.f - low) * smooth(0.55f, 0.85f, c.height > c.top ? (c.height - c.top) / std::max(c.out, 0.05f) : 0.f) * (1.f - smooth(0.7f, 1.3f, out));
+                const float wet = mix(0.62f, 1.f, smooth(-0.05f, 0.25f, c.out));
+                unsigned char* px = &albedo[(static_cast<std::size_t>(size - 1 - r) * size + column) * 4];
+                constexpr std::array<float, 3> kPebbles{0.375f, 0.345f, 0.290f}, kDamp{0.72f, 0.82f, 0.70f};
+                for (int k = 0; k < 3; ++k) {
+                    float now = static_cast<float>(px[k]) / 255.f * mix(1.f, kDamp[k], damp);
+                    now = mix(now, kSoil[k] * (0.8f + 0.3f * fine), 0.75f * bare);
+                    px[k] = noise::toByte(mix(now, kPebbles[k] * wet * (0.82f + 0.36f * fine), gravel));
                 }
             }
         }
