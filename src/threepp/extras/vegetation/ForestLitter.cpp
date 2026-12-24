@@ -697,14 +697,16 @@ std::shared_ptr<BufferGeometry> vegetation::makeLitter(Litter kind, int seed, in
 
 std::array<float, 3> vegetation::litterDistances(Litter kind) {
 
+    // From where a level is less than a pixel off the one before it (its 95th percentile), and none nearer than 4 m: a change
+    // that is under a pixel in shape still shows in the light on it.
     switch (kind) {
-        case Litter::OakLeaf:
-        case Litter::HazelLeaf:
-        case Litter::Cone:
-        case Litter::Twig: return {1.1f, 3.f, 9.f};
-        case Litter::Needles:
-        case Litter::Crumbs: return {0.9f, 2.4f, 6.f};
-        default: return {0.8f, 2.2f, 7.f};
+        case Litter::Cone: return {7.f, 27.f, 60.f};
+        case Litter::Twig: return {4.f, 5.f, 25.f};
+        case Litter::BarkFlake: return {5.f, 6.f, 9.f};
+        case Litter::Needles: return {12.f, 19.f, 37.f};
+        case Litter::Crumbs: return {4.5f, 8.f, 14.f};
+        case Litter::AspenLeaf: return {4.f, 5.f, 30.f};
+        default: return {4.f, 5.f, 9.f};
     }
 }
 

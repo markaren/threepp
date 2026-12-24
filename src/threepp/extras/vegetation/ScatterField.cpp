@@ -96,10 +96,10 @@ void ScatterField::update(const Vector3& camera, bool compact) {
 
     if (meshes_.empty() || camera.distanceTo(seen_) < step_) return;
     seen_ = camera;
-    // An eighth of the way to the first change, more or less for each field: a mesh whose rows change costs a renderer the same
+    // A twentieth of the way to the first change, more or less for each field: a mesh whose rows change costs a renderer the same
     // for one row as for all, and a wood has a hundred such fields, which are not all to change on one frame.
     turn_ = turn_ * 1664525u + 1013904223u;
-    step_ = std::min(held_.size() > 1 ? held_[1].from : farthest_, 5.f) * (0.06f + 0.12f * static_cast<float>(turn_ >> 8) / 16777216.f);
+    step_ = std::min(held_.size() > 1 ? held_[1].from : farthest_, 5.f) * (0.025f + 0.05f * static_cast<float>(turn_ >> 8) / 16777216.f);
     const int levels = static_cast<int>(held_.size());
     // All that leave their level first, so that no level holds more than it has room for.
     std::vector<std::pair<std::uint32_t, int>> comes;

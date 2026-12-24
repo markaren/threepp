@@ -132,15 +132,24 @@ namespace {
     public:
         using Make = std::function<std::shared_ptr<BufferGeometry>(int seed, int level)>;
 
-        Kinds(int seeds, const Make& make, const std::array<float, 3>& from, const std::shared_ptr<Material>& material, const std::vector<ScatterField::Place>& places, float farthest = 1e9f) {
-            std::vector<std::vector<ScatterField::Place>> of(static_cast<size_t>(seeds));
-            for (size_t i = 0; i < places.size(); ++i) of[i % of.size()].push_back(places[i]);
+        // `under`: the places that lie beneath others. What lies there is never the finest shape, however near one is.
+        Kinds(int seeds, const Make& make, const std::array<float, 3>& from, const std::shared_ptr<Material>& material, const std::vector<ScatterField::Place>& places, float farthest = 1e9f, const std::vector<bool>& under = {}) {
+            std::vector<std::array<std::vector<ScatterField::Place>, 2>> of(static_cast<size_t>(seeds));
+            for (size_t i = 0; i < places.size(); ++i) of[i % of.size()][!under.empty() && under[i] ? 1 : 0].push_back(places[i]);
             for (int s = 0; s < seeds; ++s) {
-                if (of[static_cast<size_t>(s)].empty()) continue;
+                const auto& [above, beneath] = of[static_cast<size_t>(s)];
+                if (above.empty() && beneath.empty()) continue;
                 std::vector<ScatterField::Level> levels;
                 for (int l = 0; l < 4; ++l) levels.push_back({make(s, l), l == 0 ? 0.f : from[static_cast<size_t>(l - 1)]});
-                fields_.push_back(std::make_shared<ScatterField>(levels, material, of[static_cast<size_t>(s)], farthest));
-                add(fields_.back());
+                const auto lay = [&](const std::vector<ScatterField::Place>& there) {
+                    if (there.empty()) return;
+                    fields_.push_back(std::make_shared<ScatterField>(levels, material, there, farthest));
+                    add(fields_.back());
+                };
+                lay(above);
+                levels.erase(levels.begin());
+                levels.front().from = 0.f;
+                lay(beneath);
             }
         }
 
@@ -412,7 +421,9 @@ int main(int argc, char** argv) {
     std::vector<std::shared_ptr<Kinds>> kinds;
     const auto grow = [&](WildPlant plant, int seeds, const std::vector<ScatterField::Place>& places, float farthest = 1e9f) {
         const auto material = makeWildPlantMaterial(plant);
-        auto k = std::make_shared<Kinds>(seeds, [plant](int s, int l) { return makeWildPlant(plant, s, l); }, wildPlantDistances(plant), material, places, farthest);
+        auto from = wildPlantDistances(plant);
+        from[0] = std::max(from[0], 4.f);// this is looked at from close by
+        auto k = std::make_shared<Kinds>(seeds, [plant](int s, int l) { return makeWildPlant(plant, s, l); }, from, material, places, farthest);
         scene.add(k);
         kinds.push_back(k);
     };
@@ -454,7 +465,11 @@ int main(int argc, char** argv) {
         int count, seeds;
         float youngest, oldest, loft;
     };
-    std::map<Litter, std::vector<ScatterField::Place>> lying;
+    struct Lying {
+        ScatterField::Place place;
+        bool under;// of the layer that came down first
+    };
+    std::map<Litter, std::vector<Lying>> lying;
     std::map<Litter, int> shapes;
     const auto fall = [&](const Fallen& f) {
         shapes[f.kind] = f.seeds;
@@ -473,7 +488,7 @@ int main(int argc, char** argv) {
             if (leaves) share *= 1.f - 0.80f * mossy(x, z);
             if (raised(x, z) > 0.05f) share *= 0.30f;
             if (chance > share) continue;
-            if (const auto at = bed.drop(p)) lying[f.kind].push_back({*at, litterColor(f.kind, age, hue)});
+            if (const auto at = bed.drop(p)) lying[f.kind].push_back({{*at, litterColor(f.kind, age, hue)}, (leaves || f.kind == Litter::Crumbs) && f.oldest >= 1.f});
         }
     };
     fall({Litter::Crumbs, 21000, 6, 0.f, 1.f, 0.0015f});
@@ -490,11 +505,14 @@ int main(int argc, char** argv) {
     fall({Litter::Cone, 70, 4, 0.f, 0.8f, 0.018f});
     fall({Litter::Twig, 260, 10, 0.f, 1.f, 0.004f});
     size_t pieces = 0;
-    for (auto& [kind, places] : lying) {
-        pieces += places.size();
+    for (auto& [kind, all] : lying) {
+        pieces += all.size();
         // Any of its shapes anywhere: the old and the new ones share them.
-        dice.shuffle(places.begin(), places.end());
-        auto k = std::make_shared<Kinds>(shapes[kind], [kind = kind](int s, int l) { return makeLitter(kind, s, l); }, litterDistances(kind), makeLitterMaterial(kind), places);
+        dice.shuffle(all.begin(), all.end());
+        std::vector<ScatterField::Place> places;
+        std::vector<bool> under;
+        for (const auto& one : all) places.push_back(one.place), under.push_back(one.under);
+        auto k = std::make_shared<Kinds>(shapes[kind], [kind = kind](int s, int l) { return makeLitter(kind, s, l); }, litterDistances(kind), makeLitterMaterial(kind), places, 1e9f, under);
         scene.add(k);
         kinds.push_back(k);
     }

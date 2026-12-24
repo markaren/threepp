@@ -268,6 +268,17 @@ TEST_CASE("a picture of the litter is covered with leaves and repeats") {
     CHECK(lit > 256u * 256 / 2);
 }
 
+TEST_CASE("no piece of litter changes level close to the eye") {
+
+    for (const auto kind : litterKinds) {
+        const auto d = litterDistances(kind);
+        CHECK(d[0] >= 4.f);
+        // Each holds over more than the camera moves before the field looks again (ScatterField::update: 0.4 m at most).
+        CHECK(d[1] >= d[0] + 1.f);
+        CHECK(d[2] >= d[1] + 1.f);
+    }
+}
+
 TEST_CASE("a field draws every copy once, at the level its distance calls for") {
 
     math::Rng r(9u);

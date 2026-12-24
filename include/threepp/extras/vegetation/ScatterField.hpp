@@ -37,9 +37,10 @@ namespace threepp {
             // `levels` from the nearest on. Beyond `farthest` nothing is drawn.
             ScatterField(const std::vector<Level>& levels, const std::shared_ptr<Material>& material, std::vector<Place> places, float farthest = 1e9f);
 
-            // Once a frame, before it is rendered. It looks again when the camera has moved a tenth or two of the way to
-            // where the first level ends. `compact` for the GL renderer: it draws a mesh's rows up to its count, so only
-            // those in use should count. The Vulkan renderer wants the count to stand still.
+            // Once a frame, before it is rendered. It looks again when the camera has moved a twentieth or so of the way to
+            // where the first level ends, so a copy changes at most that much nearer than its distance says. `compact` for
+            // the GL renderer: it draws a mesh's rows up to its count, so only those in use should count. The Vulkan
+            // renderer wants the count to stand still.
             void update(const Vector3& camera, bool compact = false);
 
             [[nodiscard]] const std::vector<std::shared_ptr<InstancedMesh>>& meshes() const;// one to a level

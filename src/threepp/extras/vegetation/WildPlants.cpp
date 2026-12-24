@@ -1781,14 +1781,14 @@ std::shared_ptr<BufferGeometry> vegetation::mergeWildPlants(WildPlant plant, con
 std::array<float, 3> vegetation::wildPlantDistances(WildPlant plant) {
 
     switch (plant) {
+        case WildPlant::WoodFern: return {5.f, 12.f, 38.f};
         case WildPlant::Fireweed:
         case WildPlant::Bracken:
-        case WildPlant::WoodFern:
         case WildPlant::Nettle:
         case WildPlant::CowParsley:
         case WildPlant::SedgeTussock: return {4.f, 12.f, 38.f};
-        case WildPlant::FeatherMoss: return {1.2f, 3.f, 10.f};// a carpet of it is hundreds of pieces to the square metre
-        case WildPlant::WoodSorrel: return {1.8f, 5.f, 16.f};
+        case WildPlant::FeatherMoss: return {4.f, 7.f, 21.f};
+        case WildPlant::WoodSorrel: return {8.f, 30.f, 60.f};
         case WildPlant::Moss:
         case WildPlant::Clover: return {2.5f, 7.f, 22.f};
         default: return {3.f, 9.f, 28.f};
