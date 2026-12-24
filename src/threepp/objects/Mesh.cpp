@@ -295,6 +295,10 @@ void Mesh::raycast(const Raycaster& raycaster, std::vector<Intersection>& inters
     const auto side = material()->side;
     const auto groups = geometry_->groups;
     const auto drawRange = geometry_->drawRange;
+    // Null for a group without a material, which the renderer leaves out too.
+    const auto materialOf = [this](const GeometryGroup& group) -> Material* {
+        return group.materialIndex < materials_.size() ? materials_[group.materialIndex].get() : nullptr;
+    };
 
     if (index != nullptr) {
 
@@ -304,7 +308,8 @@ void Mesh::raycast(const Raycaster& raycaster, std::vector<Intersection>& inters
 
             for (auto& group : groups) {
 
-                auto& groupMaterial = materials_[group.materialIndex];
+                auto* const groupMaterial = materialOf(group);
+                if (!groupMaterial) continue;
 
                 const auto start = std::max(group.start, drawRange.start);
                 const auto end = std::min(index->count(), std::min((group.start + group.count), (drawRange.start + drawRange.count)));
@@ -363,7 +368,8 @@ void Mesh::raycast(const Raycaster& raycaster, std::vector<Intersection>& inters
 
             for (auto& group : groups) {
 
-                auto& groupMaterial = materials_[group.materialIndex];
+                auto* const groupMaterial = materialOf(group);
+                if (!groupMaterial) continue;
 
                 const auto start = std::max(group.start, drawRange.start);
                 const auto end = std::min(position->count(), std::min((group.start + group.count), (drawRange.start + drawRange.count)));

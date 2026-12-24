@@ -558,11 +558,13 @@ namespace threepp::vulkan {
         // Builds every shade permutation in this machine's shade history (see
         // shadeHistory_) that matches this instance's module and masks and is
         // not built yet, on up to maxThreads worker threads (0: half the
-        // hardware threads). One the pipeline cache holds takes about a
-        // millisecond; one it does not is the full compile, which otherwise the
-        // first frame that needs it pays on the render thread. Returns how
-        // many it built. Does nothing under THREEPP_VULKAN_PIPELINE_STATS,
-        // which bypasses the cache.
+        // hardware threads, or fewer when the free memory has no room for as
+        // many). One the pipeline cache holds takes about a millisecond; one it
+        // does not is the full compile, which otherwise the first frame that
+        // needs it pays on the render thread. The cache is saved after each
+        // compile but the last, which is the caller's to save. Returns how many
+        // it built. Does nothing under THREEPP_VULKAN_PIPELINE_STATS, which
+        // bypasses the cache.
         std::size_t prewarmPermutations(unsigned maxThreads = 0);
 
     private:

@@ -3,6 +3,7 @@
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/loaders/ColladaLoader.hpp"
 #include "threepp/materials/interfaces.hpp"
+#include "threepp/math/Box3.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/textures/Texture.hpp"
 
@@ -197,4 +198,39 @@ TEST_CASE("ColladaLoader tags a diffuse texture sRGB") {
 
     std::filesystem::remove(path);
     std::filesystem::remove(png);
+}
+
+TEST_CASE("ColladaLoader applies the file's unit of length") {
+
+    // The unit was not read: a model in centimetres came out 100 times too large.
+    const auto load = [](const std::string& asset, bool ignoreUpDirection = false) {
+        auto dae = quadDae("0 1 2 0 2 3");
+        const std::string before = "<up_axis>Y_UP</up_axis>";
+        dae.replace(dae.find(before), before.size(), asset);
+        const auto path = writeTempFile("threepp_collada_unit.dae", dae);
+        ColladaLoader loader;
+        auto scene = loader.setIgnoreUpDirection(ignoreUpDirection).load(path);
+        std::filesystem::remove(path);
+        REQUIRE(scene);
+        scene->updateMatrixWorld(true);
+        return Box3().setFromObject(*scene);
+    };
+    const auto close = [](const Vector3& a, const Vector3& b) { return a.distanceTo(b) < 1e-6f; };
+
+    CHECK(close(load("<up_axis>Y_UP</up_axis>").max(), {1, 1, 0}));// 1 m when the file does not say
+    CHECK(close(load(R"(<unit name="meter" meter="1"/>)").max(), {1, 1, 0}));
+    CHECK(close(load(R"(<unit name="centimeter" meter="0.01"/>)").max(), {0.01f, 0.01f, 0}));
+    CHECK(close(load(R"(<unit name="inch" meter="0.0254"/><up_axis>Y_UP</up_axis>)").max(), {0.0254f, 0.0254f, 0}));
+    CHECK(close(load(R"(<unit meter=" 1e-3 "/>)").max(), {0.001f, 0.001f, 0}));
+
+    // Together with the up axis, and also when that is left to the caller.
+    const std::string inchesZUp = R"(<unit name="inch" meter="0.0254"/><up_axis>Z_UP</up_axis>)";
+    CHECK(close(load(inchesZUp).min(), {0, 0, -0.0254f}));
+    CHECK(close(load(inchesZUp, true).max(), {0.0254f, 0.0254f, 0}));
+
+    // Not a length: read as 1.
+    for (const std::string meter : {"", "0", "-1", "nan", "inf", "cm"}) {
+        INFO(meter);
+        CHECK(close(load("<unit meter=\"" + meter + "\"/>").max(), {1, 1, 0}));
+    }
 }

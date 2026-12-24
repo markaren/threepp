@@ -30,6 +30,7 @@
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <functional>
 #include "threepp/utils/Log.hpp"
@@ -831,11 +832,22 @@ struct ColladaLoader::Impl {
             return nullptr;
         }
 
-        // Parse up-axis (default Y_UP per Collada spec)
+        // Parse up-axis and unit of length (default Y_UP and 1 m per Collada spec)
         std::string upAxis = "Y_UP";
+        float metresPerUnit = 1.f;
         if (const auto asset = root.child("asset")) {
             const std::string ua = asset.child_value("up_axis");
             if (!ua.empty()) upAxis = ua;
+
+            if (const auto meter = asset.child("unit").attribute("meter")) {
+                const auto text = utils::trim(meter.value());
+                float value{};
+                if (detail::parseNumber(text, value) && std::isfinite(value) && value > 0.f) {
+                    metresPerUnit = value;
+                } else {
+                    THREEPP_LOG(kLog, Warn) << path.string() << ": the unit's meter=\"" << meter.value() << "\" is not a length; it reads as 1";
+                }
+            }
         }
 
         // Parse geometries
@@ -1197,7 +1209,9 @@ struct ColladaLoader::Impl {
         // Apply up-axis conversion so the returned model is Y-up.
         // Collada permits X_UP, Y_UP or Z_UP; three.js/threepp is Y_UP.
         // Skipped when this loader is being used by an outer system (URDF/SDF/...)
-        // that owns the coordinate frame.
+        // that owns the coordinate frame. The unit is applied there too: those
+        // systems measure in metres.
+        sceneGroup->scale.setScalar(metresPerUnit);
         if (!ignoreUpDirection) {
             if (upAxis == "Z_UP") {
                 sceneGroup->rotation.set(-math::PI / 2.f, 0.f, 0.f);

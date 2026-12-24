@@ -17,7 +17,6 @@
 #include <map>
 #include "threepp/utils/Log.hpp"
 #include <optional>
-#include <regex>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -302,7 +301,9 @@ namespace {
             startObject("", false);
         }
 
-        void startObject(const std::string& name, bool fromDeclaration = false) {
+        // fromDeclaration: an `o` or `g` line of the file names it. The object there is before the first of
+        // them has no name of its own and takes that one's.
+        void startObject(const std::string& name, bool fromDeclaration) {
 
             if (object) {
                 if (!object->fromDeclaration) {
@@ -312,17 +313,23 @@ namespace {
                 }
             }
 
+            // The material and the smoothing hold until the next `usemtl` and `s`.
             std::shared_ptr<OBJMaterial> previousMaterial;
+            bool smooth = true;
             if (object) {
                 previousMaterial = object->currentMaterial();
+                smooth = object->smooth;
                 object->finalize(true);
             }
 
-            object = std::make_shared<OBJObject>(name, fromDeclaration, true);
+            object = std::make_shared<OBJObject>(name, fromDeclaration, smooth);
             if (previousMaterial && !previousMaterial->name.empty()) {
 
                 auto declared = std::make_shared<OBJMaterial>(*previousMaterial);
                 declared->index = 0;
+                declared->groupStart = 0;
+                declared->groupEnd = -1;
+                declared->groupCount = -1;
                 declared->inherited = true;
                 object->materials.emplace_back(declared);
             }
@@ -686,15 +693,13 @@ struct OBJLoader::Impl {
                     material->smooth = state.object->smooth;
                 }
 
+            } else if ((lineFirstChar == 'o' || lineFirstChar == 'g') && (line.size() == 1 || isSpace(line[1]))) {
+
+                // `o name` or `g name`. A `g` alone is the default group, which has no name.
+                state.startObject(std::string(trimmed(line.substr(1))), true);
+
             } else {
                 const std::string statement{line};
-                static std::regex r("^[og]\\s+(.*)");
-                std::smatch match;
-                if (std::regex_match(statement, match, r)) {
-                    std::string name = utils::trim(match[1]);
-                    state.startObject(name);
-                    continue;
-                }
                 if (statement.find("usemtl ") != std::string::npos) {
                     state.object->startMaterial(utils::trim(statement.substr(7)), state.materialLibraries);
                     continue;

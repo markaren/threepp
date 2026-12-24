@@ -418,6 +418,8 @@ set(privateHeaders
 
         "threepp/utils/Base64.hpp"
         "threepp/utils/RegexUtil.hpp"
+        "threepp/utils/FileLock.hpp"
+        "threepp/utils/SystemMemory.hpp"
         "threepp/utils/TriangleIntersect.hpp"
         "threepp/utils/NumberText.hpp"
         "threepp/utils/ZipCrc.hpp"
@@ -883,6 +885,7 @@ set(sources
         "threepp/utils/Log.cpp"
         "threepp/utils/StbImageWrite.cpp"
         "threepp/utils/StringUtils.cpp"
+        "threepp/utils/SystemMemory.cpp"
         "threepp/utils/TaskManager.cpp"
         "threepp/utils/TriangleIntersect.cpp"
         "threepp/utils/WebDownload.cpp"

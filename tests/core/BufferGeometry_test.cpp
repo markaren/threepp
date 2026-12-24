@@ -184,6 +184,59 @@ TEST_CASE("computeVertexNormals averages shared vertices and keeps soup corners 
     CHECK(s->getZ(3) == s->getZ(5));
 }
 
+TEST_CASE("computeVertexNormals follows a geometry that is rebuilt with another vertex count") {
+
+    // A square of cells by cells in the xy plane.
+    const auto build = [](BufferGeometry& geometry, unsigned int cells, bool indexed) {
+        std::vector<float> corners;
+        std::vector<unsigned int> index;
+        const unsigned int row = cells + 1;
+        for (unsigned int y = 0; y < row; ++y) {
+            for (unsigned int x = 0; x < row; ++x) {
+                corners.insert(corners.end(), {static_cast<float>(x), static_cast<float>(y), 0.f});
+            }
+        }
+        for (unsigned int y = 0; y < cells; ++y) {
+            for (unsigned int x = 0; x < cells; ++x) {
+                const unsigned int a = y * row + x;
+                index.insert(index.end(), {a, a + 1, a + row + 1, a, a + row + 1, a + row});
+            }
+        }
+        if (indexed) {
+            geometry.setAttribute("position", FloatBufferAttribute::create(corners, 3));
+            geometry.setIndex(index);
+            return;
+        }
+        std::vector<float> soup;
+        for (const auto i : index) soup.insert(soup.end(), {corners[i * 3], corners[i * 3 + 1], corners[i * 3 + 2]});
+        geometry.setAttribute("position", FloatBufferAttribute::create(soup, 3));
+    };
+
+    for (const bool indexed : {true, false}) {
+
+        INFO((indexed ? "indexed" : "not indexed"));
+        auto geometry = BufferGeometry::create();
+
+        // more vertices, then fewer
+        for (const unsigned int cells : {2u, 40u, 3u}) {
+
+            INFO(cells << " cells a side");
+            build(*geometry, cells, indexed);
+            geometry->computeVertexNormals();
+
+            const auto* position = geometry->getAttribute<float>("position");
+            const auto* normal = geometry->getAttribute<float>("normal");
+            REQUIRE(normal->count() >= position->count());
+
+            int wrong = 0;
+            for (int i = 0; i < position->count(); ++i) {
+                if (normal->getX(i) != 0.f || normal->getY(i) != 0.f || normal->getZ(i) != 1.f) ++wrong;
+            }
+            CHECK(wrong == 0);
+        }
+    }
+}
+
 TEST_CASE("normalizeNormals on a geometry without normals does nothing") {
 
     auto geometry = BufferGeometry::create();

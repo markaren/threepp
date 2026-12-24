@@ -7,6 +7,7 @@
 #include "threepp/renderers/vulkan/shaders/vulkan_shared.h"// kMaxMaterialTextures
 
 #include "threepp/renderers/vulkan/EnvKnob.hpp"
+#include "threepp/utils/SystemMemory.hpp"
 
 #include "threepp/renderers/vulkan/shaders/deferred_shade.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/deferred_gi_filter.comp.spv.h"
@@ -30,6 +31,8 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <condition_variable>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -1588,8 +1591,17 @@ namespace threepp::vulkan {
 
         unsigned threads = maxThreads ? maxThreads : std::max(1u, std::thread::hardware_concurrency() / 2);
         threads          = static_cast<unsigned>(std::min<std::size_t>(threads, keys.size()));
-        THREEPP_LOGF(kLogShade, Info, "prewarming %zu deferred shade permutation(s) on %u thread(s)", keys.size(),
-                     threads);
+        const auto free  = utils::availableMemory();
+        if (maxThreads == 0u) {
+            // What the driver's compiler takes for one permutation grows until it
+            // is done: to 5.1 GB for one that traces rays and 1.8 GB for one that
+            // does not (NVIDIA 621.14, 2026-12-24). Half of 22 hardware threads
+            // would have needed more than the 32 GB of the laptop this is from.
+            constexpr std::uint64_t kMB = 1ull << 20u;
+            threads = utils::threadsForMemory(threads, (shadeModuleRt_ ? 5200u : 2000u) * kMB, 3000u * kMB, free);
+        }
+        THREEPP_LOGF(kLogShade, Info, "prewarming %zu deferred shade permutation(s) on %u thread(s), %.1f GB of memory free",
+                     keys.size(), threads, static_cast<double>(free.value_or(0)) / static_cast<double>(1ull << 30u));
         std::fflush(stderr);
 
         // Each worker takes the next key; the results land in their own slots,
@@ -1597,20 +1609,28 @@ namespace threepp::vulkan {
         std::vector<VkPipeline> perms(keys.size(), VK_NULL_HANDLE);
         std::vector<double>     ms(keys.size(), 0.0);
         std::atomic<std::size_t> next{0};
-        std::mutex               errorMutex;
+        std::mutex               mutex;// of the three below
+        std::condition_variable  finished;
+        std::size_t              done = 0;
         std::exception_ptr       error;
         const auto               t0 = std::chrono::steady_clock::now();
         {
             const auto worker = [&] {
                 for (std::size_t i = next.fetch_add(1); i < keys.size(); i = next.fetch_add(1)) {
                     const auto s = std::chrono::steady_clock::now();
+                    std::exception_ptr failed;
                     try {
                         perms[i] = buildShadePipeline(keys[i]);
                     } catch (...) {
-                        std::lock_guard lock(errorMutex);
-                        if (!error) error = std::current_exception();
+                        failed = std::current_exception();
                     }
                     ms[i] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s).count();
+                    {
+                        std::lock_guard lock(mutex);
+                        if (failed && !error) error = failed;
+                        ++done;
+                    }
+                    finished.notify_one();
                 }
             };
             std::vector<std::thread> pool;
@@ -1625,6 +1645,19 @@ namespace threepp::vulkan {
                 }
             }
             if (pool.empty()) worker();
+            // Each compile goes to the cache on disk when it is there, not only
+            // when all are: a run that is stopped goes on from there next time.
+            for (std::size_t saved = 0; saved < keys.size();) {
+                {
+                    std::unique_lock lock(mutex);
+                    finished.wait(lock, [&] { return done > saved; });
+                    saved = done;
+                }
+                if (saved == keys.size()) break;// the caller saves
+                ctx_.savePipelineCacheNow();
+                const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                if (s >= 1.0) THREEPP_LOGF(kLogShade, Info, "prewarmed %zu of %zu after %.0f s", saved, keys.size(), s);
+            }
             for (auto& th : pool) th.join();
         }
         if (error) {
