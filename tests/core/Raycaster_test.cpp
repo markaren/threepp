@@ -6,6 +6,7 @@
 #include "threepp/cameras/PerspectiveCamera.hpp"
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/core/Raycaster.hpp"
+#include "threepp/geometries/CylinderGeometry.hpp"
 #include "threepp/geometries/SphereGeometry.hpp"
 #include "threepp/geometries/TorusKnotGeometry.hpp"
 #include "threepp/materials/MeshBasicMaterial.hpp"
@@ -341,6 +342,35 @@ TEST_CASE("a group that runs past the index is cut at the index") {
     REQUIRE(hits.size() == 1);
     CHECK(hits[0].faceIndex == 0);
     CHECK(hits[0].face->materialIndex == 1u);
+}
+
+TEST_CASE("a group without a material is not hit") {
+
+    // Three groups, side, top and bottom, and materials for two of them. The
+    // renderer leaves the bottom out.
+    std::shared_ptr<BufferGeometry> geometry = CylinderGeometry::create(1.f, 1.f, 2.f, 16);
+    SECTION("indexed") {}
+    SECTION("not indexed") { geometry = geometry->toNonIndexed(); }
+    REQUIRE(geometry->groups.size() == 3);
+
+    const auto side = MeshBasicMaterial::create();
+    const auto top = MeshBasicMaterial::create();
+    const std::vector<std::vector<std::shared_ptr<Material>>> lists{{side, top}, {side, top, nullptr}};
+
+    for (const auto& materials : lists) {
+
+        INFO(materials.size() << " places in the list");
+        const auto mesh = Mesh::create(geometry, materials);
+        mesh->updateMatrixWorld();
+
+        Raycaster below({0.3f, -5.f, 0.2f}, {0.f, 1.f, 0.f});
+        CHECK(below.intersectObject(*mesh).empty());
+
+        Raycaster above({0.3f, 5.f, 0.2f}, {0.f, -1.f, 0.f});
+        const auto hits = above.intersectObject(*mesh);
+        REQUIRE(hits.size() == 1);
+        CHECK(hits.front().face->materialIndex == 1u);
+    }
 }
 
 TEST_CASE("an indexed mesh without a position attribute is skipped") {
