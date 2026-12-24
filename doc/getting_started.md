@@ -881,11 +881,16 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
   terrain and buildings from Norwegian open data (`GeoTerrain.hpp`, `GeoBuildings.hpp`, `GeoScene`).
 - `extras/vegetation/` — `TreeGenerator` (five trees and two bushes, hazel and grey willow), `GrassField`, `buildGrassTiles`, `buildCanopyForest`, and the
   wild plants of `WildPlants.hpp` (heather, bilberry, fireweed, moss, bracken, plain grass, meadow and bog plants).
-- `extras/terrain/Corridors.hpp` — roads and pole lines across a terrain, each from a few points on the map. A road
+- `extras/terrain/Corridors.hpp` — roads, walkways, forest trails, streams and pole lines across a terrain, each from a few points on the map. A road
   finds its own level within a steepest grade; the ground is graded to it, with slopes and no walls; junctions,
   roundabouts and crossings get their corners, marks and signs; guardrails stand along the drops and arrows round
   the sharp bends, both by the speed limit; tunnels go through the hills (`addTunnel()`; `extras/terrain/Tunnel.hpp`
-  is one by itself, for ground of your own); and the trees in the way go. See
+  is one by itself, for ground of your own); and the trees in the way go. A walkway (`addWalkway()`) is a narrow road
+  for those on foot, which gives way to the others and crosses the slow ones by zebra crossings. A trail (`addTrail()`) finds
+  its own way along the slopes and round the trees, and is worn into the soil. A stream (`addStream()`) finds the lowest way
+  and digs its own bed, with pools, riffles and stones, and a fall now and then where it is steep; `river()` gives its water, a `River`
+  that runs already. What crosses it gets over it: a road on a bridge, or over a pipe where the stream is small, a walkway
+  on a footbridge, a trail on logs. See
   [roads.cpp](../examples/extras/terrain/roads.cpp), where you lay them by clicking.
 - `extras/road/` — `RoadNetwork` and `RoadGenerator`, the roads of `GeoScene`'s real-world maps, and road surfaces.
 - `extras/fauna/` (`Flock`, bird flocks; `makeFish`, a saithe, cod or mackerel, `School`, many that swim, and `SoftFish`,

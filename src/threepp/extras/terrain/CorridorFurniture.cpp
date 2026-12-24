@@ -23,44 +23,73 @@
 using namespace threepp;
 using namespace threepp::terrain;
 
+std::shared_ptr<MeshStandardMaterial> terrain::galvanisedSteel() {
+
+    constexpr int n = 256, cells = 40;// to the metre
+    std::vector<unsigned char> px(n * n * 4, 255);
+    for (int y = 0; y < n; ++y) {
+        for (int x = 0; x < n; ++x) {
+            const float fx = static_cast<float>(x * cells) / n, fy = static_cast<float>(y * cells) / n;
+            const int ix = static_cast<int>(fx), iy = static_cast<int>(fy);
+            float nearest = 9.f, tone = 0;
+            for (int j = iy - 1; j <= iy + 1; ++j) {
+                for (int i = ix - 1; i <= ix + 1; ++i) {
+                    const int wi = (i + cells) % cells, wj = (j + cells) % cells;
+                    const float dx = static_cast<float>(i) + noise::hash2(wi, wj, 5u) - fx, dy = static_cast<float>(j) + noise::hash2(wi, wj, 6u) - fy;
+                    if (const float d = dx * dx + dy * dy; d < nearest) {
+                        nearest = d;
+                        tone = noise::hash2(wi, wj, 7u);
+                    }
+                }
+            }
+            const float v = 0.70f + 0.06f * (tone - 0.5f) + 0.03f * (noise::hash2(x, y, 8u) - 0.5f);
+            px[(y * n + x) * 4] = noise::toByte(v);
+            px[(y * n + x) * 4 + 1] = noise::toByte(v + 0.006f);
+            px[(y * n + x) * 4 + 2] = noise::toByte(v + 0.012f);
+        }
+    }
+    auto t = DataTexture::create(ImageData{std::move(px)}, n, n);
+    texgen::finishTexture(t, true, true, 8);
+    auto m = MeshStandardMaterial::create();
+    m->map = t;
+    m->metalness = 0.55f;
+    m->roughness = 0.5f;
+    return m;
+}
+
+std::shared_ptr<MeshStandardMaterial> terrain::weatheredWood() {
+
+    constexpr int w = 64, h = 256;
+    std::vector<unsigned char> px(w * h * 4, 255);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const auto streak = [&](int across, int along, unsigned int seed) {
+                const float fy = static_cast<float>(y) * static_cast<float>(along) / h;
+                const int iy = static_cast<int>(fy), ix = x * across / w;
+                return mix(noise::hash2(ix, iy, seed), noise::hash2(ix, (iy + 1) % along, seed), fy - static_cast<float>(iy));
+            };
+            const float g = 0.5f * streak(64, 8, 3u) + 0.3f * streak(21, 4, 5u) + 0.2f * streak(64, 64, 7u);
+            const std::array<float, 3> c = {0.33f + 0.20f * g, 0.29f + 0.19f * g, 0.24f + 0.18f * g};
+            for (int k = 0; k < 3; ++k) px[(y * w + x) * 4 + k] = noise::toByte(c[k]);
+        }
+    }
+    auto t = DataTexture::create(ImageData{std::move(px)}, w, h);
+    t->colorSpace = ColorSpace::sRGB;
+    t->magFilter = Filter::Linear;
+    t->minFilter = Filter::LinearMipmapLinear;
+    t->generateMipmaps = true;
+    t->anisotropy = 8;
+    t->wrapS = t->wrapT = TextureWrapping::Repeat;
+    auto m = MeshStandardMaterial::create();
+    m->map = t;
+    m->roughness = 0.95f;
+    return m;
+}
+
 namespace {
 
     using Outline = std::vector<Vector2>;
     using Rgb = std::array<float, 3>;
-
-    // Hot-dip galvanised steel after some years: dull, and in patches.
-    std::shared_ptr<MeshStandardMaterial> steel() {
-        constexpr int n = 256, cells = 40;// to the metre
-        std::vector<unsigned char> px(n * n * 4, 255);
-        for (int y = 0; y < n; ++y) {
-            for (int x = 0; x < n; ++x) {
-                const float fx = static_cast<float>(x * cells) / n, fy = static_cast<float>(y * cells) / n;
-                const int ix = static_cast<int>(fx), iy = static_cast<int>(fy);
-                float nearest = 9.f, tone = 0;
-                for (int j = iy - 1; j <= iy + 1; ++j) {
-                    for (int i = ix - 1; i <= ix + 1; ++i) {
-                        const int wi = (i + cells) % cells, wj = (j + cells) % cells;
-                        const float dx = static_cast<float>(i) + noise::hash2(wi, wj, 5u) - fx, dy = static_cast<float>(j) + noise::hash2(wi, wj, 6u) - fy;
-                        if (const float d = dx * dx + dy * dy; d < nearest) {
-                            nearest = d;
-                            tone = noise::hash2(wi, wj, 7u);
-                        }
-                    }
-                }
-                const float v = 0.70f + 0.06f * (tone - 0.5f) + 0.03f * (noise::hash2(x, y, 8u) - 0.5f);
-                px[(y * n + x) * 4] = noise::toByte(v);
-                px[(y * n + x) * 4 + 1] = noise::toByte(v + 0.006f);
-                px[(y * n + x) * 4 + 2] = noise::toByte(v + 0.012f);
-            }
-        }
-        auto t = DataTexture::create(ImageData{std::move(px)}, n, n);
-        texgen::finishTexture(t, true, true, 8);
-        auto m = MeshStandardMaterial::create();
-        m->map = t;
-        m->metalness = 0.55f;
-        m->roughness = 0.5f;
-        return m;
-    }
 
     // ── a guardrail's beam ──────────────────────────────────────────────────
 
@@ -434,7 +463,7 @@ std::shared_ptr<Group> Corridors::Impl::buildRails() const {
     if (all.empty()) return nullptr;
     auto group = Group::create();
     group->name = "guardrails";
-    const auto material = steel();
+    const auto material = galvanisedSteel();
     const Profile profile;
     const auto rows = static_cast<unsigned int>(profile.at.size());
 
@@ -521,14 +550,16 @@ std::shared_ptr<Group> Corridors::Impl::buildRails() const {
         // A post at every joint, as long as the beam is well above the ground, and the bolts.
         for (int joint = 0; joint <= n / 4 - (rail.closed ? 1 : 0); ++joint) {
             const Vector3 &p = line[4 * joint], t = way(4 * joint), near = towards(t);
-            const float ground = heightAt(p.x - near.x * 0.06f, p.z - near.z * 0.06f);
+            const float ground = footing(p.x - near.x * 0.06f, p.z - near.z * 0.06f);
             if (p.y - ground < 0.12f) continue;
             const Vector3 along(t.x, 0, t.z);
+            float deck;
+            const bool isOnBridge = bridgeOver(p.x, p.z, deck);// whose parapet it is fixed to
             // An open section, its back to the beam.
             const Outline section{{-0.028f, -0.100f}, {-0.012f, -0.100f}, {-0.012f, -0.096f}, {-0.024f, -0.096f}, {-0.024f, -0.004f}, {0.024f, -0.004f},
                                {0.024f, -0.096f}, {0.012f, -0.096f}, {0.012f, -0.100f}, {0.028f, -0.100f}, {0.028f, 0.f}, {-0.028f, 0.f}};
             const float high = std::min(p.y + 0.10f, ground + 0.74f);
-            column(to, section, p, along, near, ground - 0.5f, high);
+            if (!isOnBridge) column(to, section, p, along, near, ground - 0.5f, high);
             // closed at the top, seen from above
             const auto cap = [&](std::array<int, 4> corners) {
                 std::array<unsigned int, 4> v{};
@@ -538,9 +569,11 @@ std::shared_ptr<Group> Corridors::Impl::buildRails() const {
                 }
                 to.quad(v[0], v[1], v[2], v[3]);
             };
-            cap({4, 5, 10, 11});
-            cap({0, 3, 4, 11});
-            cap({9, 10, 5, 6});
+            if (!isOnBridge) {
+                cap({4, 5, 10, 11});
+                cap({0, 3, 4, 11});
+                cap({9, 10, 5, 6});
+            }
 
             Vector3 up(near);
             up.cross(t);
@@ -644,7 +677,7 @@ std::shared_ptr<Group> Corridors::Impl::buildSigns() const {
     grey->color = Color(0.19f, 0.20f, 0.21f);
     grey->roughness = 0.6f;
     put(backs, grey, "sign backs");
-    put(tubes, steel(), "sign posts");
+    put(tubes, galvanisedSteel(), "sign posts");
     return group;
 }
 

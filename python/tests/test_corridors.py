@@ -1,4 +1,4 @@
-"""Roads and pole lines across a terrain."""
+"""Roads, walkways, trails and pole lines across a terrain."""
 import numpy as np
 import pytest
 import threepp as tp
@@ -82,6 +82,42 @@ def test_guardrails_and_signs():
     assert bare.guardrails() == bare.signs() == []
 
 
+def test_a_walkway_gives_way_and_a_trail_goes_round_the_trees():
+    terrain = _terrain()
+    land = tp.Corridors(terrain)
+    walkway = land.add_walkway([(20, -90), (0, 0), (-30, 90)], width=2.5)
+    road = land.add_road([(-150, 0), (150, 10)], speed_limit=50)
+    assert (walkway, road) == (0, 1)
+    rng = np.random.default_rng(4)
+    trees = np.array([(x + rng.uniform(-1, 1), z + rng.uniform(-1, 1)) for x in range(-120, -40, 5) for z in range(20, 100, 5)])
+    trail = land.add_trail([(-30, 90), (-110, 30)], trees=trees)
+    assert trail == 0  # counted by themselves
+    line = np.array([(p.x, p.y, p.z) for p in land.trail(trail)])
+    assert np.hypot(line[0, 0] + 30, line[0, 2] - 90) < 0.1
+    away = np.hypot(line[:, 0, None] - trees[None, :, 0], line[:, 2, None] - trees[None, :, 1])
+    assert away.min() > 0.9
+    assert not land.blocks(trees[:, 0], trees[:, 1], 10.0).any()
+    assert land.blocks(line[10:-10, 0], line[10:-10, 2], 0.1).all()
+
+    middle = land.centreline(walkway)
+    y, along = np.array([p.y for p in middle]), np.hypot(np.diff([p.x for p in middle]), np.diff([p.z for p in middle]))
+    assert np.abs(np.diff(y) / along).max() < 1.1 / 12
+
+    land.shape(terrain)
+    names = []
+    land.build().traverse(lambda o: names.append(o.name))
+    assert names.count("trail surface") == 1
+    assert {"road marks", "trails", "trail 0"} <= set(names)  # the zebra crossing
+    assert all(p.x < 60 for p in land.beside(walkway, 3, 20))
+
+    plain = tp.Corridors(lambda x, z: 0.0)
+    plain.add_trail([(0, 0), (10, 5), tp.Vector3(20, 0, 0)], wander=0, width=0.6, max_grade=0.1, clearing=1, lowest=-5)
+    x = [p.x for p in plain.trail(0)]
+    assert x == sorted(x)
+    with pytest.raises(ValueError):
+        plain.add_trail([(0, 0)])
+
+
 def test_a_tunnel_takes_a_road_through_a_hill():
     def hill(x, z):
         return 26 * float(np.exp(-(abs(x) / 62) ** 2.6))
@@ -109,6 +145,34 @@ def test_a_tunnel_takes_a_road_through_a_hill():
     low.add_tunnel(low.add_road([(-155, 0), (155, 0)]), (-62, 0), (62, 0))
     with pytest.raises(ValueError, match="nowhere high enough"):
         low.tunnels()
+
+
+def test_streams_and_what_crosses_them():
+    land = tp.Corridors(lambda x, z: 20 - 0.03 * z + 0.002 * x * x)
+    road = land.add_road([(-60, 0), (60, 0)])
+    path = land.add_walkway([(-60, 40), (60, 40)])
+    trail = land.add_trail([(-30, -40), (30, -40)])
+    stream = land.add_stream([(0, -70), (0, 70)], width=2.5, depth=0.3)
+    water = np.array([(p.x, p.y, p.z) for p in land.stream(stream)])
+    assert (np.diff(water[:, 1]) <= 1e-4).all() and len(water) > 500
+    over = {(c.is_trail, c.way): c for c in land.stream_crossings()}
+    assert over[False, road].passage == over[False, path].passage == tp.Passage.Bridge
+    assert over[True, trail].passage == tp.Passage.Logs
+    assert all(c.stream == stream and c.clearance > 0.1 for c in over.values())
+    assert "Logs of trail 0" in repr(over[True, trail])
+
+    small = tp.Corridors(lambda x, z: 20 - 0.03 * z)
+    small.add_road([(-40, 0), (40, 0)])
+    small.add_stream([(0, -16), (0, 16)], width=1, stones=0)
+    (pipe,) = small.stream_crossings()
+    assert pipe.passage == tp.Passage.Culvert and 0.8 <= pipe.span <= 1.6
+    names = set()
+    small.build().traverse(lambda o: names.add(o.name))
+    assert {"stream 0", "culvert"} <= names
+    river, at = small.river(0), small.stream(0)[24]
+    assert isinstance(river, tp.River) and river.at(at.x, at.z).depth > 0
+    with pytest.raises(ValueError):
+        small.add_stream([(0, 0)])
 
 
 def test_a_tunnel_by_itself():

@@ -25,6 +25,8 @@ namespace threepp::terrain {
         Stones, // gravel, one to four centimetres
         Asphalt,// worn aggregate of about a centimetre
 
+        StoneDust,// crushed stone of a few millimetres and less, packed: walkways are made of it
+
         Rock,           // broken faces of a hand's breadth and less
         SprayedConcrete,// rough and lumpy, as it is shot on rock
         Concrete        // cast, with small holes where air was

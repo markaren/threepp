@@ -39,7 +39,8 @@ namespace {
         kNoShoulder = 4,
         kHideEdge = 16, // the strip is there, its line is not
         kHideCentre = 64,
-        kWarn = 128
+        kWarn = 128,
+        kNoSurface = 256// a bridge's planks are there
     };
 
     struct Span {
@@ -103,6 +104,7 @@ struct Corridors::Impl::Builder {
     }
 
     std::shared_ptr<Material> surfaceOf(const Road& road, bool warning, int variant) {
+        if (isStoneDust(road)) return shoulder(road);
         const auto& o = road.options;
         const Centre centre = !road.hasCentre() ? Centre::None : warning ? Centre::Warning : Centre::Lane;
         const bool solid = o.width >= 6.f;
@@ -168,20 +170,29 @@ struct Corridors::Impl::Builder {
         }
     }
 
-    // The gravel of the shoulders, as paint() has it on the ground beside them.
-    std::shared_ptr<MeshStandardMaterial> gravel;
-    std::shared_ptr<Material> shoulder() {
+    // Stone dust is even from edge to edge: such a walkway and its shoulders are one surface.
+    static bool isStoneDust(const Road& road) { return road.isWalkway && road.options.gravel; }
+
+    // The gravel of the shoulders, as paint() has it on the ground beside them; or the stone dust.
+    std::array<std::shared_ptr<MeshStandardMaterial>, 2> gravels;
+    std::shared_ptr<Material> shoulder(const Road& road) {
+        const bool isDust = isStoneDust(road);
+        auto& gravel = gravels[isDust];
         if (gravel) return gravel;
-        constexpr int n = 256, period = 23;// about 0.35 m
+        constexpr int n = 256;
         std::vector<unsigned char> px(n * n * 4, 255);
         for (int y = 0; y < n; ++y) {
             for (int x = 0; x < n; ++x) {
-                const float fx = static_cast<float>(x * period) / n, fy = static_cast<float>(y * period) / n;
-                const int ix = static_cast<int>(fx), iy = static_cast<int>(fy);
-                const auto h = [&](int i, int j) { return noise::hash2(i % period, j % period, 33u); };
-                const float u = smooth(0.f, 1.f, fx - static_cast<float>(ix)), v = smooth(0.f, 1.f, fy - static_cast<float>(iy));
-                const float fine = mix(mix(h(ix, iy), h(ix + 1, iy), u), mix(h(ix, iy + 1), h(ix + 1, iy + 1), u), v);
-                for (int c = 0; c < 3; ++c) px[(y * n + x) * 4 + c] = noise::toByte(kGravel[c] * (0.86f + 0.28f * fine));
+                const auto uneven = [&](int period) {
+                    const float fx = static_cast<float>(x * period) / n, fy = static_cast<float>(y * period) / n;
+                    const int ix = static_cast<int>(fx), iy = static_cast<int>(fy);
+                    const auto h = [&](int i, int j) { return noise::hash2(i % period, j % period, 33u); };
+                    const float u = smooth(0.f, 1.f, fx - static_cast<float>(ix)), v = smooth(0.f, 1.f, fy - static_cast<float>(iy));
+                    return mix(mix(h(ix, iy), h(ix + 1, iy), u), mix(h(ix, iy + 1), h(ix + 1, iy + 1), u), v);
+                };
+                const float fine = uneven(23);// about 0.35 m
+                const float light = isDust ? 0.90f + 0.13f * uneven(6) + 0.07f * fine : 0.86f + 0.28f * fine;
+                for (int c = 0; c < 3; ++c) px[(y * n + x) * 4 + c] = noise::toByte((isDust ? kStoneDust : kGravel)[c] * light);
             }
         }
         auto t = DataTexture::create(ImageData{std::move(px)}, n, n);
@@ -194,7 +205,7 @@ struct Corridors::Impl::Builder {
         gravel = MeshStandardMaterial::create();
         gravel->map = t;
         gravel->roughness = 1.f;
-        addGrain(*gravel, Grain::Stones);
+        addGrain(*gravel, isDust ? Grain::StoneDust : Grain::Stones);
         return gravel;
     }
 
@@ -299,6 +310,9 @@ struct Corridors::Impl::Builder {
             const float run = bore.shape.run;
             const float from = road.wrap(bore.portals[0].s - run);
             out.push_back({from, from + road.on(bore.portals[0].s, bore.portals[1].s) + 2.f * run, 3 * kNoShoulder});
+        }
+        for (const auto& o : road.overs) {// and the bridge's
+            if (o.isBridge) out.push_back({o.s0 - kBesideAbutment, o.s0 + o.length + kBesideAbutment, 3 * kNoShoulder | (road.isWalkway ? kNoSurface : 0u)});
         }
         for (const float s : road.crossings) {
             out.push_back({s - 1.9f, s + 1.9f, kHideCentre | 3 * kHideEdge});
@@ -528,7 +542,7 @@ struct Corridors::Impl::Builder {
                 const Frame f = road.frame(s);
                 const float ex = f.x - f.tz * edge, ez = f.z + f.tx * edge;
                 const float x = f.x - f.tz * l, z = f.z + f.tx * l;
-                const bool foot = (c <= 1 || c >= kColumns - 2) && !road.tunnelAt(road.wrap(s));
+                const bool foot = (c <= 1 || c >= kColumns - 2) && !road.tunnelAt(road.wrap(s)) && !road.bridgeAt(road.wrap(s), kBesideAbutment + 0.02f);
                 arm.normals[i][c] = foot || rows[i].ends ? groundFacing(x, z) : facing(r, s, ex, ez);
                 arm.points[i][c].set(x, (foot && (c == 0 || c == kColumns - 1)) || rows[i].ends ? onGround(x, z) : height(r, s, ex, ez) - fall(std::abs(l) - road.half(), road.options.shoulder) - rows[i].drop, z);
             }
@@ -548,7 +562,7 @@ struct Corridors::Impl::Builder {
             if (!piece.index.empty()) {
                 to.add(piece.mesh(surfaceOf(road, warning, ((tile % 2) + 2) % 2), "road surface"));
             }
-            if (!sides.index.empty()) to.add(sides.mesh(shoulder(), "road shoulder"));
+            if (!sides.index.empty()) to.add(sides.mesh(shoulder(road), "road shoulder"));
             piece = sides = {};
             before.fill(-1);
         };
@@ -571,7 +585,7 @@ struct Corridors::Impl::Builder {
                 const unsigned int what = whatAt(road, roadSpans, at, true) | whatAt(road, arm.spans, at, false);
                 const unsigned int side = k < 5 ? 1 : 2;
                 const bool beside = k <= 1 || k >= 9, outer = k == 2 || k == 8;
-                if ((beside && what & side * kNoShoulder) || (outer && what & side * kNoEdge)) {
+                if ((beside && what & side * kNoShoulder) || (outer && what & side * kNoEdge) || what & kNoSurface) {
                     before[k] = -1;
                     continue;
                 }
@@ -592,8 +606,13 @@ struct Corridors::Impl::Builder {
                         sides.add(p1, arm.normals[j][k + 1], p1.x / kGravelTile, p1.z / kGravelTile);
                         return static_cast<int>(a);
                     }
-                    const auto a = piece.add(arm.points[j][k], arm.normals[j][k], across(col[k]), arm.rows[j].s[k] / kTile);
-                    piece.add(arm.points[j][k + 1], arm.normals[j][k + 1], across(col[k + 1]), arm.rows[j].s[k + 1] / kTile);
+                    const auto put = [&](int c) {
+                        const auto& at = arm.points[j][c];
+                        return isStoneDust(road) ? piece.add(at, arm.normals[j][c], at.x / kGravelTile, at.z / kGravelTile)
+                                                 : piece.add(at, arm.normals[j][c], across(col[c]), arm.rows[j].s[c] / kTile);
+                    };
+                    const auto a = put(k);
+                    put(k + 1);
                     return static_cast<int>(a);
                 };
                 const int a = before[k] >= 0 ? before[k] : row(i);
@@ -655,7 +674,9 @@ struct Corridors::Impl::Builder {
 
         const float band = m.lined ? kEdgeStrip : 0.f;
         const Frame origin = road.frame(c.s0);
+        const bool isDust = isStoneDust(road) && !m.lined;
         const auto onPlain = [&](float x, float z) {
+            if (isDust) return std::pair{x / kGravelTile, z / kGravelTile};
             const float dx = x - origin.x, dz = z - origin.z;
             return std::pair{(dz * origin.tx - dx * origin.tz) / 8.f, (dx * origin.tx + dz * origin.tz) / kTile};
         };
@@ -710,9 +731,9 @@ struct Corridors::Impl::Builder {
             beforeRim = strip;
             beforeSide = foot;
         }
-        to.add(asphalt.mesh(plain(road.options.gravel && !m.lined), "road corner"));
+        to.add(asphalt.mesh(isDust ? shoulder(road) : plain(road.options.gravel && !m.lined), "road corner"));
         if (band > 0.f) to.add(rim.mesh(surfaceOf(lines, false, 0), "road corner edge"));
-        to.add(side.mesh(shoulder(), "road shoulder"));
+        to.add(side.mesh(shoulder(road), "road shoulder"));
     }
 
     // ── what is painted across a road ───────────────────────────────────────
@@ -812,34 +833,6 @@ struct Corridors::Impl::Builder {
     // ── poles and wires ─────────────────────────────────────────────────────
 
     // Grey weathered wood, its grain along v.
-    static std::shared_ptr<Material> wood() {
-        constexpr int w = 64, h = 256;
-        std::vector<unsigned char> px(w * h * 4, 255);
-        for (int y = 0; y < h; ++y) {
-            for (int x = 0; x < w; ++x) {
-                const auto streak = [&](int across, int along, unsigned int seed) {
-                    const float fy = static_cast<float>(y) * static_cast<float>(along) / h;
-                    const int iy = static_cast<int>(fy), ix = x * across / w;
-                    return mix(noise::hash2(ix, iy, seed), noise::hash2(ix, (iy + 1) % along, seed), fy - static_cast<float>(iy));
-                };
-                const float g = 0.5f * streak(64, 8, 3u) + 0.3f * streak(21, 4, 5u) + 0.2f * streak(64, 64, 7u);
-                const std::array<float, 3> c = {0.33f + 0.20f * g, 0.29f + 0.19f * g, 0.24f + 0.18f * g};
-                for (int k = 0; k < 3; ++k) px[(y * w + x) * 4 + k] = noise::toByte(c[k]);
-            }
-        }
-        auto t = DataTexture::create(ImageData{std::move(px)}, w, h);
-        t->colorSpace = ColorSpace::sRGB;
-        t->magFilter = Filter::Linear;
-        t->minFilter = Filter::LinearMipmapLinear;
-        t->generateMipmaps = true;
-        t->anisotropy = 8;
-        t->wrapS = t->wrapT = TextureWrapping::Repeat;
-        auto m = MeshStandardMaterial::create();
-        m->map = t;
-        m->roughness = 0.95f;
-        return m;
-    }
-
     void poleLines() {
         std::shared_ptr<Material> timber, glass, metal;
         for (std::size_t number = 0; number < land.lines.size(); ++number) {
@@ -849,7 +842,7 @@ struct Corridors::Impl::Builder {
             const int n = static_cast<int>(feet.size());
             if (n < 2) continue;
             if (!timber) {
-                timber = wood();
+                timber = weatheredWood();
                 auto g = MeshStandardMaterial::create();
                 g->color = Color(0.10f, 0.13f, 0.12f);
                 g->roughness = 0.25f;
@@ -1000,7 +993,7 @@ std::shared_ptr<Group> Corridors::Impl::build() const {
     b.group->name = "corridors";
     b.roads();
     b.poleLines();
-    for (const auto& beside : {buildTunnels(), buildRails(), buildSigns()}) {
+    for (const auto& beside : {buildTrails(), buildTunnels(), buildStreams(), buildBridges(), buildRails(), buildSigns()}) {
         if (beside) b.group->add(beside);
     }
     return b.group;

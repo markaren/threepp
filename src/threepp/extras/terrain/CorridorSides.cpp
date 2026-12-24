@@ -360,6 +360,7 @@ std::vector<Corridors::Impl::Rail> Corridors::Impl::findRails() const {
                 if (d < 2.6f) shut[i] = 1;
             }
             const float off = offset(p), x = p.x + p.nx * off, z = p.z + p.nz * off;
+            if (trailDistance(x, z) < 0.4f) shut[i] = 1;
             if (const auto* around = refs(x, z)) {
                 for (const auto& ref : *around) {
                     // A side road is laid on to the middle of this one, and at a sharp angle comes near its other side.
@@ -374,6 +375,10 @@ std::vector<Corridors::Impl::Rail> Corridors::Impl::findRails() const {
                 }
             }
             if (shut[i]) return;
+            if (road.bridgeAt(road.wrap(p.s), 1.f)) {
+                need[i] = 1;
+                return;
+            }
 
             // The ground beside it: how high and how steep the parts are that fall faster than 1:4.
             const int station = std::clamp(static_cast<int>(std::lround(p.s / road.step)), 0, static_cast<int>(road.stations.size()) - 1);
@@ -503,7 +508,7 @@ std::vector<Corridors::Impl::Rail> Corridors::Impl::findRails() const {
                 const float t = std::clamp((s - at[q - 1]) / std::max(at[q] - at[q - 1], 1e-4f), 0.f, 1.f);
                 Vector3 p = line[q - 1] + (line[q] - line[q - 1]) * t;
                 ramp[c] = p.y;
-                ground[c] = heightAt(p.x, p.z);
+                ground[c] = footing(p.x, p.z);
                 rail.line.push_back(p);
             }
             for (int c = 0; c <= count; ++c) {// as even as the road, whatever the ground does
@@ -544,11 +549,11 @@ std::vector<Corridors::Impl::SignPost> Corridors::Impl::signPosts() const {
     const auto put = [&](int r, float s, int way, bool left, const Plates& plates, bool bothWays) -> SignPost* {
         const Road& road = roads[r];
         const auto& o = road.options;
-        if (!o.signs || (o.oneWay && way < 0) || (!road.closed && (s < 1.f || s > road.length - 1.f)) || road.tunnelAt(road.wrap(s), kSignFree)) return nullptr;
+        if (!o.signs || (o.oneWay && way < 0) || (!road.closed && (s < 1.f || s > road.length - 1.f)) || road.tunnelAt(road.wrap(s), kSignFree) || road.bridgeAt(road.wrap(s), 1.5f)) return nullptr;
         const Frame f = road.frame(s);
         const auto dir = static_cast<float>(way);
         const float l = (left ? -dir : dir) * (road.half() + o.shoulder + kSignOut), x = f.x - f.tz * l, z = f.z + f.tx * l;
-        if (roadDistance(x, z) < 0.3f || std::any_of(roads.begin(), roads.end(), [&](const Road& q) { return q.rings(x, z); })) return nullptr;
+        if (roadDistance(x, z) < 0.3f || streamDistance(x, z) < 0.5f || std::any_of(roads.begin(), roads.end(), [&](const Road& q) { return q.rings(x, z); })) return nullptr;
         const Vector3 facing(-f.tx * dir, 0, -f.tz * dir);
         const bool low = isArrow(plates.back().sign);
         for (const auto& t : taken) {
