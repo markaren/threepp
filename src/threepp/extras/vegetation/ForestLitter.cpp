@@ -8,6 +8,7 @@
 #include "threepp/math/Quaternion.hpp"
 #include "threepp/math/Rng.hpp"
 #include "threepp/textures/DataTexture.hpp"
+#include "threepp/utils/BufferGeometryUtils.hpp"
 #include "threepp/utils/ThreadPool.hpp"
 
 #include <algorithm>
@@ -303,6 +304,9 @@ namespace {
         }
     };
 
+    // How far a leaf of each level may be off the leaf it stands for (m).
+    constexpr std::array<float, 4> kLeafOff{0.0002f, 0.0012f, 0.0025f, 0.0050f};
+
     template<class T>
     T by(int level, T close, T near, T middle, T far) { return level == 0 ? close : level == 1 ? near : level == 2 ? middle : far; }
 
@@ -355,6 +359,8 @@ namespace {
         }
     };
 
+    using Triangles = std::vector<std::array<unsigned int, 3>>;
+
     std::shared_ptr<BufferGeometry> leaf(Litter kind, int seed, int level) {
         const int which = ((seed % kOutlines) + kOutlines) % kOutlines;
         const LeafPlan plan(kind, which);
@@ -365,9 +371,9 @@ namespace {
         const float stalkBend = r.nextFloat(-0.9f, 0.9f), stalkTurn = r.nextFloat(-0.8f, 0.8f);
 
         // The outline cut out of a grid: whole cells inside it, and those it runs through up to where it crosses them.
-        const int nu = by(level, 36, 15, 8, 4), nv = by(level, 50, 21, 11, 5);
+        constexpr int nu = 36, nv = 50;
         std::vector<Vector2> flat;
-        std::vector<std::array<unsigned int, 3>> cut;
+        Triangles cut;
         {
             const auto grid = [&](int i, int j) { return Vector2{static_cast<float>(i) / static_cast<float>(nu), static_cast<float>(j) / static_cast<float>(nv)}; };
             std::vector<float> field(static_cast<size_t>(nu + 1) * (nv + 1));
@@ -397,7 +403,7 @@ namespace {
                             if ((fa <= 0.f) != (fb <= 0.f)) {
                                 const auto lo = std::min(id(a[0], a[1]), id(b[0], b[1])), hi = std::max(id(a[0], a[1]), id(b[0], b[1]));
                                 Vector2 pa = grid(a[0], a[1]), pb = grid(b[0], b[1]);
-                                // On the outline itself, however coarse the grid is.
+                                // On the outline itself.
                                 float in = fa <= 0.f ? 0.f : 1.f, off = 1.f - in;
                                 for (int k = 0; k < 7; ++k) {
                                     const float m = 0.5f * (in + off);
@@ -418,24 +424,39 @@ namespace {
             const Vector3 n = Vector3().crossVectors(bent[t[2]] - bent[t[0]], bent[t[1]] - bent[t[0]]);
             for (const unsigned int k : t) facing[k] += n;
         }
+        for (Vector3& n : facing) {
+            if (n.lengthSq() < 1e-20f) n.set(0.f, 1.f, 0.f);
+            n.normalize();
+        }
+        {
+            auto sheet = BufferGeometry::create();
+            std::vector<unsigned int> index;
+            for (const auto& t : cut) index.insert(index.end(), t.begin(), t.end());
+            sheet->setIndex(index);
+            sheet->setFromPoints(bent);
+            std::vector<float> normal;
+            for (const Vector3& n : facing) normal.insert(normal.end(), {n.x, n.y, n.z});
+            sheet->setAttribute("normal", FloatBufferAttribute::create(normal, 3));
+            index = thinnedIndex(*sheet, kLeafOff[static_cast<size_t>(level)]);
+            cut.resize(index.size() / 3);
+            for (size_t i = 0; i < index.size(); ++i) cut[i / 3][i % 3] = index[i];
+        }
         Shape shape;
         const Rgb white{1.f, 1.f, 1.f};
         for (const bool under : {false, true}) {
-            const auto base = static_cast<unsigned int>(shape.position.size());
-            for (size_t i = 0; i < flat.size(); ++i) {
-                Vector3 n = facing[i].lengthSq() > 1e-20f ? facing[i] : Vector3{0.f, 1.f, 0.f};
-                n.normalize();
-                shape.vertex(bent[i], under ? n * -1.f : n, white, inMaps(which, under, flat[i].x, flat[i].y));
-            }
+            std::vector<unsigned int> row(flat.size(), ~0u);
             for (const auto& t : cut) {
-                if (under) shape.triangle(base + t[0], base + t[1], base + t[2]);
-                else shape.triangle(base + t[0], base + t[2], base + t[1]);
+                for (const unsigned int i : t) {
+                    if (row[i] == ~0u) row[i] = shape.vertex(bent[i], under ? facing[i] * -1.f : facing[i], white, inMaps(which, under, flat[i].x, flat[i].y));
+                }
+                if (under) shape.triangle(row[t[0]], row[t[1]], row[t[2]]);
+                else shape.triangle(row[t[0]], row[t[2]], row[t[1]]);
             }
         }
 
         // The stalk goes on from the midrib.
         if (level < 3) {
-            const int sides = level == 0 ? 6 : 3, segments = by(level, 7, 3, 1, 1);
+            const int sides = level == 0 ? 4 : 3, segments = by(level, 5, 2, 1, 1);
             Vector3 p = curl.at(plan.axis(kFoot), kFoot + 0.05f, 0.f), d = (curl.at(plan.axis(kFoot), kFoot, 0.f) - p).normalize();
             const Vector3 side{0.f, 0.f, 1.f};
             const Vector2 t = inMaps(which, false, plan.axis(0.3f), 0.3f);
@@ -584,7 +605,8 @@ namespace {
     }
 
     // A flat uneven chip: two faces and the broken edge between them.
-    void chip(Shape& shape, math::Rng& r, const Vector3& at, float size, float long_, float thick, float yaw, const Vector3& lean, int corners, const Rgb& top, const Rgb& under) {
+    // `faces`: 3 all of it, 2 what shows of one that lies on something, 1 its top alone.
+    void chip(Shape& shape, math::Rng& r, const Vector3& at, float size, float long_, float thick, float yaw, const Vector3& lean, int corners, const Rgb& top, const Rgb& under, int faces = 3) {
         const Vector3 up = (Vector3{0.f, 1.f, 0.f} + lean).normalize(), side = Vector3{std::cos(yaw), 0.f, std::sin(yaw)}, u = (side - up * side.dot(up)).normalize(), v = Vector3().crossVectors(up, u);
         std::vector<Vector3> rim;
         std::vector<Rgb> tone;
@@ -598,7 +620,8 @@ namespace {
             const auto a = static_cast<size_t>(i), b = static_cast<size_t>((i + 1) % corners);
             const Vector3 out = ((rim[a] + rim[b]) * 0.5f - at).normalize();
             shape.facet(high, rim[a], rim[b], up, top, tone[a], tone[b]);
-            shape.facet(low, rim[a] + down, rim[b] + down, up * -1.f, under, under, under);
+            if (faces > 2) shape.facet(low, rim[a] + down, rim[b] + down, up * -1.f, under, under, under);
+            if (faces < 2) continue;
             shape.facet(rim[a], rim[b], rim[a] + down, out, tone[a], tone[b], under);
             shape.facet(rim[b], rim[b] + down, rim[a] + down, out, tone[b], under, under);
         }
@@ -651,9 +674,10 @@ namespace {
             if (f - std::floor(f) >= share) continue;
             // Mould, bits of leaf, bits of bark and a little pale wood.
             const Rgb c = kind < 0.45f ? mix(Rgb{0.018f, 0.011f, 0.007f}, Rgb{0.045f, 0.029f, 0.018f}, own.nextFloat()) : kind < 0.80f ? mix(Rgb{0.085f, 0.044f, 0.020f}, Rgb{0.210f, 0.115f, 0.050f}, own.nextFloat()) : kind < 0.94f ? Rgb{0.080f, 0.062f, 0.050f} : Rgb{0.27f, 0.19f, 0.11f};
-            const bool flat = kind >= 0.45f;
+            // Most are a few millimetres across: those have fewer corners, and the thin ones of them no edge.
+            const bool flat = kind >= 0.45f, small = size < 0.0055f;
             chip(shape, own, {out * std::cos(a), 0.3f * size * (flat ? 0.3f : 1.f), out * std::sin(a)}, g * size, flat ? own.nextFloat(1.f, 2.2f) : 1.1f, size * (flat ? 0.10f : 0.55f), own.nextFloat(0.f, 2.f * kPi),
-                 Vector3{own.nextFloat(-0.4f, 0.4f), 0.f, own.nextFloat(-0.4f, 0.4f)}, by(level, 6, 5, 4, 3), c, shade(c, 0.7f));
+                 Vector3{own.nextFloat(-0.4f, 0.4f), 0.f, own.nextFloat(-0.4f, 0.4f)}, small ? by(level, 4, 3, 3, 3) : by(level, 6, 5, 4, 3), c, shade(c, 0.7f), flat && (small || level > 0) ? 1 : 2);
         }
         return shape.finish();
     }
@@ -704,7 +728,8 @@ std::array<float, 3> vegetation::litterDistances(Litter kind) {
         case Litter::Twig: return {4.f, 5.f, 25.f};
         case Litter::BarkFlake: return {5.f, 6.f, 9.f};
         case Litter::Needles: return {12.f, 19.f, 37.f};
-        case Litter::Crumbs: return {4.5f, 8.f, 14.f};
+        case Litter::Crumbs: return {5.5f, 8.5f, 14.f};
+        case Litter::BirchLeaf: return {4.f, 5.f, 11.f};
         case Litter::AspenLeaf: return {4.f, 5.f, 30.f};
         default: return {4.f, 5.f, 9.f};
     }
