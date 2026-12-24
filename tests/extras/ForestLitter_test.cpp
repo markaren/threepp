@@ -324,6 +324,65 @@ TEST_CASE("a field draws every copy once, at the level its distance calls for") 
     }
 }
 
+TEST_CASE("copies of a field that move are still drawn once each, where they are now") {
+
+    math::Rng r(4u);
+    std::vector<ScatterField::Place> places(900);
+    const auto anywhere = [&](float half) { return Vector3{r.nextFloat(-half, half), 0.f, r.nextFloat(-half, half)}; };
+    for (size_t i = 0; i < places.size(); ++i) {
+        places[i].at.setPosition(anywhere(5.f));
+        places[i].color.setRGB(static_cast<float>(i) / 900.f, 0.f, 0.f);
+    }
+    ScatterField field({{makeLitter(Litter::Cone, 1, 1), 0.f}, {makeLitter(Litter::Cone, 1, 2), 1.f}, {makeLitter(Litter::Cone, 1, 3), 3.f}}, makeLitterMaterial(Litter::Cone), places, 6.f);
+    Vector3 camera{0.f, 0.4f, 0.f};
+    for (int step = 0; step < 80; ++step) {
+        // The camera stands still half of the time; at the end all of them gather in one spot.
+        if (step % 2) camera = {r.nextFloat(-4.f, 4.f), 0.4f, r.nextFloat(-4.f, 4.f)};
+        for (int k = 0; k < (step < 60 ? 40 : 300); ++k) {
+            const auto i = static_cast<size_t>(r.nextInt(0, 899));
+            Matrix4 at;
+            at.setPosition(step < 60 ? anywhere(7.f) : anywhere(0.4f));
+            field.move(i, at, k % 3 == 0);
+        }
+        field.update(camera);
+        std::vector<int> times(places.size(), 0);
+        bool right = true;
+        for (size_t l = 0; l < 3; ++l) {
+            auto& mesh = *field.meshes()[l];
+            for (size_t k = 0; k < mesh.count(); ++k) {
+                Matrix4 m;
+                mesh.getMatrixAt(k, m);
+                if (k >= field.drawn(l)) {
+                    right = right && m.elements[0] < 1e-3f;// parked
+                    continue;
+                }
+                Color c;
+                mesh.getColorAt(k, c);
+                const auto i = static_cast<size_t>(std::lround(c.r * 900.f));
+                ++times[i];
+                right = right && m.elements == field.places()[i].at.elements;
+            }
+        }
+        for (size_t i = 0; i < places.size(); ++i) {
+            const auto& e = field.places()[i].at.elements;
+            const float d = camera.distanceTo({e[12], e[13], e[14]});
+            right = right && (d < 6.f ? times[i] == 1 : d > 6.4f ? times[i] == 0 : times[i] <= 1);
+        }
+        INFO("step " << step);
+        REQUIRE(right);
+    }
+    field.paint(7, Color(0.f, 1.f, 0.f));
+    int green = 0;
+    for (size_t l = 0; l < 3; ++l) {
+        for (size_t k = 0; k < field.drawn(l); ++k) {
+            Color c;
+            field.meshes()[l]->getColorAt(k, c);
+            green += c.g > 0.5f;
+        }
+    }
+    CHECK(green == 1);
+}
+
 TEST_CASE("bark's relief repeats, is about as deep as it says, and lies about its mean") {
 
     for (const auto style : {BarkStyle::Furrowed, BarkStyle::Plated, BarkStyle::Papery}) {

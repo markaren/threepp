@@ -54,7 +54,7 @@ namespace {
 }// namespace
 
 ScatterField::ScatterField(const std::vector<Level>& levels, const std::shared_ptr<Material>& material, std::vector<Place> places, float farthest)
-    : places_(std::move(places)), level_(places_.size(), -1), row_(places_.size(), 0u), farthest_(farthest) {
+    : places_(std::move(places)), level_(places_.size(), -1), row_(places_.size(), 0u), how_(places_.size(), 0u), farthest_(farthest) {
 
     if (places_.empty() || levels.empty()) return;
     turn_ = static_cast<std::uint32_t>(std::abs(places_.front().at.elements[12]) * 1e5f) ^ static_cast<std::uint32_t>(std::abs(places_.front().at.elements[14]) * 1e6f);
@@ -73,9 +73,11 @@ ScatterField::ScatterField(const std::vector<Level>& levels, const std::shared_p
         mesh->frustumCulled = false;// its rows change
         add(mesh);
         meshes_.push_back(mesh);
-        held_.push_back({l == 0 ? 0.f : levels[l].from, {}, most, 0});
+        held_.push_back({l == 0 ? 0.f : levels[l].from, {}, most, 0, most, 0});
     }
 }
+
+const std::vector<ScatterField::Place>& ScatterField::places() const { return places_; }
 
 const std::vector<std::shared_ptr<InstancedMesh>>& ScatterField::meshes() const { return meshes_; }
 
@@ -92,54 +94,114 @@ void ScatterField::write(size_t level, size_t row, const Matrix4& at, const Colo
     h.hi = std::max(h.hi, row + 1);
 }
 
+void ScatterField::move(size_t place, const Matrix4& at, bool placed) {
+
+    places_[place].at = at;
+    foot_[place].set(at.elements[12], at.elements[13], at.elements[14]);
+    if (!how_[place]) moved_.push_back(static_cast<std::uint32_t>(place));
+    how_[place] = std::max<std::uint8_t>(how_[place], placed ? 2 : 1);
+}
+
+void ScatterField::paint(size_t place, const Color& color) {
+
+    places_[place].color = color;
+    if (level_[place] < 0) return;
+    const float rgb[3]{color.r, color.g, color.b};
+    meshes_[static_cast<size_t>(level_[place])]->setColors(row_[place], 1, rgb);
+}
+
+int ScatterField::levelAt(size_t place, const Vector3& camera) const {
+
+    const float d = camera.distanceTo(foot_[place]);
+    const int was = level_[place];
+    int now = static_cast<int>(held_.size()) - 1;
+    while (now > 0 && d < held_[static_cast<size_t>(now)].from * (was >= 0 && was < now ? 1.f + kHysteresis : 1.f)) --now;
+    return d > farthest_ * (was < 0 ? 1.f : 1.f + kHysteresis) ? -1 : now;
+}
+
+// The last row in use moves into the one it leaves.
+void ScatterField::leave(size_t place) {
+
+    const int was = level_[place];
+    if (was < 0) return;
+    Held& h = held_[static_cast<size_t>(was)];
+    const std::uint32_t row = row_[place], last = static_cast<std::uint32_t>(h.of.size() - 1), other = h.of[last];
+    if (row != last) {
+        h.of[row] = other;
+        row_[other] = row;
+        write(static_cast<size_t>(was), row, places_[other].at, places_[other].color);
+    }
+    h.of.pop_back();
+    write(static_cast<size_t>(was), last, parked_, places_[place].color);
+    level_[place] = -1;
+}
+
+void ScatterField::enter(size_t place, int level) {
+
+    // Copies that have gathered in one spot can be more than a level has room for: such a one is drawn at the next with room.
+    const auto full = [&](int l) { return held_[static_cast<size_t>(l)].of.size() >= static_cast<size_t>(meshes_[static_cast<size_t>(l)]->instanceMatrix()->count()); };
+    const int levels = static_cast<int>(held_.size()), wanted = level;
+    for (int off = 1; full(level) && off < levels; ++off) {
+        if (wanted + off < levels) level = wanted + off;
+        if (full(level) && wanted - off >= 0) level = wanted - off;
+    }
+    if (full(level)) return;
+    const auto l = static_cast<size_t>(level);
+    Held& h = held_[l];
+    const size_t row = h.of.size();
+    h.of.push_back(static_cast<std::uint32_t>(place));
+    row_[place] = static_cast<std::uint32_t>(row);
+    level_[place] = level;
+    write(l, row, places_[place].at, places_[place].color);
+}
+
 void ScatterField::update(const Vector3& camera, bool compact) {
 
-    if (meshes_.empty() || camera.distanceTo(seen_) < step_) return;
-    seen_ = camera;
-    // A twentieth of the way to the first change, more or less for each field: a mesh whose rows change costs a renderer the same
-    // for one row as for all, and a wood has a hundred such fields, which are not all to change on one frame.
-    turn_ = turn_ * 1664525u + 1013904223u;
-    step_ = std::min(held_.size() > 1 ? held_[1].from : farthest_, 5.f) * (0.025f + 0.05f * static_cast<float>(turn_ >> 8) / 16777216.f);
-    const int levels = static_cast<int>(held_.size());
-    // All that leave their level first, so that no level holds more than it has room for.
-    std::vector<std::pair<std::uint32_t, int>> comes;
-    for (size_t i = 0; i < places_.size(); ++i) {
-        const float d = camera.distanceTo(foot_[i]);
-        const int was = level_[i];
-        int now = levels - 1;
-        while (now > 0 && d < held_[static_cast<size_t>(now)].from * (was >= 0 && was < now ? 1.f + kHysteresis : 1.f)) --now;
-        if (d > farthest_ * (was < 0 ? 1.f : 1.f + kHysteresis)) now = -1;
-        if (now == was) continue;
-        if (was >= 0) {
-            // The last row in use moves into the one it leaves.
-            Held& h = held_[static_cast<size_t>(was)];
-            const std::uint32_t row = row_[i], last = static_cast<std::uint32_t>(h.of.size() - 1), moved = h.of[last];
-            if (row != last) {
-                h.of[row] = moved;
-                row_[moved] = row;
-                write(static_cast<size_t>(was), row, places_[moved].at, places_[moved].color);
-            }
-            h.of.pop_back();
-            write(static_cast<size_t>(was), last, parked_, places_[i].color);
+    if (meshes_.empty()) return;
+    const bool looks = camera.distanceTo(seen_) >= step_;
+    if (!looks && moved_.empty()) return;
+    if (looks) {
+        seen_ = camera;
+        // A twentieth of the way to the first change, more or less for each field: a mesh whose rows change hands costs a renderer
+        // the same for one row as for all, and a wood has a hundred such fields, which are not all to change on one frame.
+        turn_ = turn_ * 1664525u + 1013904223u;
+        step_ = std::min(held_.size() > 1 ? held_[1].from : farthest_, 5.f) * (0.025f + 0.05f * static_cast<float>(turn_ >> 8) / 16777216.f);
+        // All that leave their level first, so that no level holds more than it has room for.
+        std::vector<std::pair<std::uint32_t, int>> comes;
+        for (size_t i = 0; i < places_.size(); ++i) {
+            const int now = levelAt(i, camera);
+            if (now == level_[i]) continue;
+            leave(i);
+            if (now >= 0) comes.emplace_back(static_cast<std::uint32_t>(i), now);
         }
-        level_[i] = -1;
-        if (now >= 0) comes.emplace_back(static_cast<std::uint32_t>(i), now);
+        for (const auto& [i, now] : comes) enter(i, now);
     }
-    for (const auto& [i, now] : comes) {
-        const auto l = static_cast<size_t>(now);
-        Held& h = held_[l];
-        const size_t row = h.of.size();
-        if (row >= meshes_[l]->count() && row >= static_cast<size_t>(meshes_[l]->instanceMatrix()->count())) continue;// it comes when there is room
-        h.of.push_back(i);
-        row_[i] = static_cast<std::uint32_t>(row);
-        level_[i] = now;
-        write(l, row, places_[i].at, places_[i].color);
+    for (const std::uint32_t i : moved_) {
+        const int was = level_[i], now = levelAt(i, camera);
+        if (now != was) {
+            leave(i);
+            if (now >= 0) enter(i, now);
+        } else if (was >= 0) {
+            Held& h = held_[static_cast<size_t>(was)];
+            const size_t row = row_[i];
+            meshes_[static_cast<size_t>(was)]->setMatrixAt(row, places_[i].at);
+            if (how_[i] == 2) {
+                h.lo = std::min(h.lo, row);
+                h.hi = std::max(h.hi, row + 1);
+            } else {
+                h.movedLo = std::min(h.movedLo, row);
+                h.movedHi = std::max(h.movedHi, row + 1);
+            }
+        }
+        how_[i] = 0;
     }
+    moved_.clear();
     for (size_t l = 0; l < held_.size(); ++l) {
         Held& h = held_[l];
         if (h.lo < h.hi) meshes_[l]->markMatrixRows(h.lo, h.hi - h.lo, true);
-        h.lo = meshes_[l]->instanceMatrix()->count();
-        h.hi = 0;
+        if (h.movedLo < h.movedHi) meshes_[l]->markMatrixRows(h.movedLo, h.movedHi - h.movedLo);
+        h.lo = h.movedLo = meshes_[l]->instanceMatrix()->count();
+        h.hi = h.movedHi = 0;
         if (compact) {
             meshes_[l]->setCount(h.of.size());
             meshes_[l]->visible = !h.of.empty();

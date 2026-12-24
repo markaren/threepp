@@ -181,6 +181,40 @@ TEST_CASE("Its bones keep their lengths and its limbs reach their feet") {
     CHECK(missed < 0.020f);
 }
 
+TEST_CASE("It digs with both hands by turns, and stands on them again") {
+
+    Squirrel s;
+    s.act(Squirrel::Act::Stand, 0.5f).act(Squirrel::Act::Dig, 3.f).act(Squirrel::Act::Stand, 1.f);
+    std::array<float, 2> front{-1.f, -1.f}, back{1.f, 1.f};
+    int strokes = 0, both = 0;
+    float slid = 0.f, jump = 0.f, before = 0.f;
+    const std::array<Vector3, 2> feet{s.sole(2), s.sole(3)};
+    std::array<Vector3, 2> was{s.sole(0), s.sole(1)};
+    while (s.busy()) {
+        s.update(1.f / 120.f);
+        for (int k = 0; k < 2; ++k) {
+            const auto i = static_cast<size_t>(k);
+            jump = std::max(jump, (s.sole(k) - was[i]).length());
+            slid = std::max(slid, (s.sole(k + 2) - feet[i]).length());
+            was[i] = s.sole(k);
+            if (s.planted(k)) continue;
+            front[i] = std::max(front[i], s.sole(k).z), back[i] = std::min(back[i], s.sole(k).z);
+        }
+        const float way = s.sole(0).z - s.sole(1).z;
+        if (!s.planted(0) && !s.planted(1)) ++both;
+        if (way * before < 0.f) ++strokes;
+        if (way != 0.f) before = way;
+    }
+    CHECK(strokes > 10);
+    CHECK(both > 60);
+    CHECK(front[0] - back[0] > 0.04f);
+    CHECK(front[1] - back[1] > 0.04f);
+    CHECK(jump < 0.018f);// 2 m/s
+    CHECK(slid < 1e-5f);
+    CHECK(s.planted(0));
+    CHECK(s.planted(1));
+}
+
 TEST_CASE("It moves alike at any rate of frames, and stays finite") {
 
     const auto run = [](float dt) {

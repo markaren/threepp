@@ -43,6 +43,13 @@ namespace threepp {
             // renderer wants the count to stand still.
             void update(const Vector3& camera, bool compact = false);
 
+            // Puts one copy somewhere else, from the next update() on, camera or no camera. `placed`: it did not go there, it is
+            // simply there now, and leaves no trail.
+            void move(size_t place, const Matrix4& at, bool placed = false);
+            // Its colour, from then on too. Costlier than a move: a renderer looks at the colours of a mesh all at once.
+            void paint(size_t place, const Color& color);
+
+            [[nodiscard]] const std::vector<Place>& places() const;
             [[nodiscard]] const std::vector<std::shared_ptr<InstancedMesh>>& meshes() const;// one to a level
             [[nodiscard]] size_t drawn(size_t level) const;                                // copies at that level now
 
@@ -50,12 +57,15 @@ namespace threepp {
             struct Held {
                 float from = 0.f;
                 std::vector<std::uint32_t> of;// which place each row in use holds
-                size_t lo = 0, hi = 0;        // the rows this update has written
+                size_t lo = 0, hi = 0;        // the rows this update has given to a copy
+                size_t movedLo = 0, movedHi = 0;// those whose copy has moved
             };
             std::vector<Place> places_;
             std::vector<Vector3> foot_;
             std::vector<int> level_;// of each place, -1 none
             std::vector<std::uint32_t> row_;
+            std::vector<std::uint32_t> moved_;// since the last update
+            std::vector<std::uint8_t> how_;   // of each place: 0 not moved, 1 moved, 2 placed anew
             std::vector<Held> held_;
             std::vector<std::shared_ptr<InstancedMesh>> meshes_;
             float farthest_;
@@ -65,6 +75,9 @@ namespace threepp {
             std::uint32_t turn_ = 1u;// its own numbers for that
 
             void write(size_t level, size_t row, const Matrix4& at, const Color& color);
+            [[nodiscard]] int levelAt(size_t place, const Vector3& camera) const;
+            void leave(size_t place);
+            void enter(size_t place, int level);
         };
 
     }// namespace vegetation
