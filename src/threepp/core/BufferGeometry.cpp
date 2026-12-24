@@ -680,7 +680,9 @@ void BufferGeometry::computeVertexNormals() {
 
         auto normalAttribute = this->getAttribute<float>("normal");
 
-        if (!normalAttribute) {
+        // A geometry rebuilt with more vertices still has the normals of the
+        // old ones, too few to write to.
+        if (!normalAttribute || normalAttribute->count() < positionAttribute->count()) {
 
             this->setAttribute("normal", FloatBufferAttribute::create(std::vector<float>(positionAttribute->count() * 3), 3));
             normalAttribute = this->getAttribute<float>("normal");
