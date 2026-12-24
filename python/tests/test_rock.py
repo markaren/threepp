@@ -82,12 +82,21 @@ def test_wild_plants_stand_on_their_foot(plant):
         assert -0.1 < y.min() < 0.1 and y.min() < y.max() < 1.7
         assert len(np.asarray(geometry.get_attribute("color"))) == len(y)
     assert len(tp.wild_plant_distances(plant)) == len(levels) - 1
-    assert tp.make_wild_plant_material().side == tp.Side.Front
-    assert tp.make_wild_plant_material(plant).side == tp.Side.Front
+
+
+@pytest.mark.parametrize("plant", list(tp.WildPlant.__members__.values()), ids=lambda p: p.name)
+def test_wild_plants_have_backs(plant):
+    # A leaf has two faces, which cancel, or a material that shows it from both sides. The moss stands on an open mound.
+    geometry = tp.make_wild_plant(plant, 1, 0)
+    at = np.asarray(geometry.get_attribute("position")).reshape(-1, 3)[np.asarray(geometry.get_index()).reshape(-1, 3)]
+    faces = np.cross(at[:, 1] - at[:, 0], at[:, 2] - at[:, 0])
+    lopsided = np.linalg.norm(faces.sum(0)) / np.linalg.norm(faces, axis=1).sum()
+    two_faced = lopsided < 0.1 or plant == tp.WildPlant.Moss
+    assert two_faced or tp.make_wild_plant_material(plant).side == tp.Side.Double
 
 
 def test_moss_is_matt():
-    assert tp.make_wild_plant_material(tp.WildPlant.FeatherMoss).roughness > tp.make_wild_plant_material().roughness
+    assert tp.make_wild_plant_material(tp.WildPlant.FeatherMoss).roughness > tp.make_wild_plant_material(tp.WildPlant.Bracken).roughness
 
 
 @needs_physx

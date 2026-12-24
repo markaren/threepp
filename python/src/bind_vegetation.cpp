@@ -361,7 +361,7 @@ namespace threepp_py {
         m.attr("WILD_PLANT_LEVELS") = kWildPlantLevels;
         m.def("make_wild_plant", &makeWildPlant, py::arg("plant"), py::arg("seed"), py::arg("level") = 0,
               "A wild plant, its foot at the origin, the colours in the vertices: make a few and instance them with "
-              "make_wild_plant_material(). level goes from 0, close up, to WILD_PLANT_LEVELS - 1, a few dozen triangles for "
+              "make_wild_plant_material(plant). level goes from 0, close up, to WILD_PLANT_LEVELS - 1, a few dozen triangles for "
               "far off: the same plant for the same seed, so one can take the other's place (GroundCover fades between them "
               "at the distances of wild_plant_distances()).");
         m.def("make_wild_plant_stand", &makeWildPlantStand, py::arg("plant"), py::arg("seed"), py::arg("plants"), py::arg("radius"),
@@ -378,10 +378,9 @@ namespace threepp_py {
         m.def("wild_plant_distances", &wildPlantDistances, py::arg("plant"),
               "Where levels 1, 2 and 3 take over, in metres, in a picture 1080 pixels and 50 degrees high.");
         m.def("make_wild_plant_material",
-              [](std::optional<WildPlant> plant) { return material_to_py(plant ? makeWildPlantMaterial(*plant) : makeWildPlantMaterial()); },
-              py::arg("plant") = py::none(),
-              "What the plants of make_wild_plant() are drawn with. Single-sided: their leaves have two faces of their own. With a "
-              "plant, the one that suits it: the mosses are matt.");
+              [](WildPlant plant) { return material_to_py(makeWildPlantMaterial(plant)); }, py::arg("plant"),
+              "What this plant of make_wild_plant(), or a stand of it, is drawn with. A broad leaf is one sheet and shown from both "
+              "sides; a blade of grass has two faces of its own. With another plant's material, leaves can be missing from below.");
 
         // ── threepp/ground_cover.py ──────────────────────────────────────
         m.def("_ground_cover_fades",

@@ -532,9 +532,10 @@ namespace forestfloor {
                     }
                 }
 
+                const auto material = vegetation::makeWildPlantMaterial(kind.plant);
                 const auto level = [&](const std::shared_ptr<BufferGeometry>& shape, const Places& places,
                                        std::optional<PlantLevel::Band> in, PlantLevel::Band out, bool toStands = false) {
-                    add(levels_.emplace_back(std::make_unique<PlantLevel>(shape, material_, places.at, map.half(), in, out, toStands ? &places.stand : nullptr))->mesh);
+                    add(levels_.emplace_back(std::make_unique<PlantLevel>(shape, material, places.at, map.half(), in, out, toStands ? &places.stand : nullptr))->mesh);
                 };
                 // Each stands among many here, so it gives way to its simpler self sooner than one alone.
                 auto hands = vegetation::wildPlantDistances(kind.plant);
@@ -588,7 +589,6 @@ namespace forestfloor {
                 {vegetation::WildPlant::Cranesbill, 1.f, 0.9f, 1.2f, 70.f},
                 {vegetation::WildPlant::Bilberry, 1.4f, 0.85f, 1.25f, 60.f},
         }};
-        std::shared_ptr<Material> material_ = vegetation::makeWildPlantMaterial();
         std::deque<Places> plants_;// the levels read them
         std::vector<std::unique_ptr<PlantLevel>> levels_;
 

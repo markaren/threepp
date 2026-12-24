@@ -5,6 +5,7 @@
 #include "threepp/materials/MeshPhysicalMaterial.hpp"
 #include "threepp/math/Rng.hpp"
 #include "threepp/math/Vector3.hpp"
+#include "threepp/utils/BufferGeometryUtils.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -94,11 +95,29 @@ namespace {
         float notch = 0.f;      // how far the tip is cut in, a share of the length: a heart
     };
 
+    // Leaves that lie or hang more than they stand: the light on one sheet, turned for its other side, is right on both. An
+    // upright blade, or an arching frond of bracken, needs two faces, each leaning out of the plant, or its back is dark.
+    constexpr bool broadLeaved(WildPlant plant) {
+        switch (plant) {
+            case WildPlant::Fireweed:
+            case WildPlant::Nettle:
+            case WildPlant::CowParsley:
+            case WildPlant::Daisy:
+            case WildPlant::Clover:
+            case WildPlant::Cranesbill:
+            case WildPlant::Bilberry:
+            case WildPlant::WoodFern:
+            case WildPlant::WoodSorrel:
+            case WildPlant::FeatherMoss: return true;
+            default: return false;
+        }
+    }
+
     class Grower {
 
     public:
         Grower(WildPlant plant, int seed, int level)
-            : level(level), rng_(math::Rng(static_cast<std::uint32_t>(seed)).fork(static_cast<std::uint64_t>(plant))) {}
+            : level(level), rng_(math::Rng(static_cast<std::uint32_t>(seed)).fork(static_cast<std::uint64_t>(plant))), single_(broadLeaved(plant)) {}
 
         const int level;
 
@@ -116,6 +135,7 @@ namespace {
         // How the plant is lit as a mass: a leaf's normal leans `lean_` of the way to the direction out of the plant.
         Vector3 heart_{0.f, 0.f, 0.f};
         float lean_ = 0.35f, upward_ = 0.5f;
+        bool single_;// a sheet is one surface, for a material that shows it from both sides
         float occlusion_ = 0.8f;
 
         struct Deposit {
@@ -171,6 +191,7 @@ namespace {
                    const std::vector<std::array<unsigned int, 3>>& triangles) {
             const float lean = std::min(lean_, 0.45f);// under a half: the two never cancel
             for (const float side : {1.f, -1.f}) {
+                if (single_ && side < 0.f) break;
                 const auto base = static_cast<unsigned int>(position_.size());
                 for (size_t i = 0; i < p.size(); ++i) vertex(p[i], unit(n[i] * (side * (1.f - lean)) + outward(p[i]) * lean), c[i]);
                 for (const auto& t : triangles) {
@@ -463,7 +484,7 @@ namespace {
             static const std::vector<Ring> close{{0.57f, -0.80f, 0.62f, 0.f}, {0.95f, -0.32f, 1.25f, 0.f}, {0.98f, 0.24f, 1.80f, 0.f}, {0.76f, 0.68f, 2.35f, 0.f}, {0.52f, 0.86f, 2.75f, 0.15f}, {0.43f, 0.77f, 3.14f, 0.9f}};
             static const std::vector<Ring> near{{0.88f, -0.42f, 1.10f, 0.f}, {0.88f, 0.42f, 2.04f, 0.f}};
             const auto& rings = level == 0 ? close : near;
-            const auto sides = static_cast<unsigned int>(level == 0 ? 11 : 5);
+            const auto sides = static_cast<unsigned int>(level == 0 ? 8 : 5);
             const Vector3 u = beside(way), v = cross(way, u);
             const Rgb floor = mix(skin, bloom, 0.45f);
             const auto foot = vertex(at - way * (0.96f * radius), way * -1.f, skin);
@@ -1451,12 +1472,12 @@ namespace {
                 const Rgb turnedTo = age < 0.010f ? red : yellow;
                 const float turning = age < 0.030f ? by(0.75f, 0.75f, 0.60f, 0.f) : 0.f;
                 // Afar the leaves take on the colour of the pale twigs and ribs that are left out.
-                const float bright = lit * by(1.f, 0.94f, 1.f, 0.96f), pale = by(1.f, 1.f, 1.16f, 1.13f);
+                const float bright = lit * by(1.f, 0.95f, 1.02f, 0.99f), pale = by(1.f, 1.f, 1.16f, 1.13f);
                 const auto tint = [&](const Rgb& c) {
                     const Rgb now = mix(c, turnedTo, turning);
                     return Rgb{now[0] * bright * pale, now[1] * bright, now[2] * bright * pale};
                 };
-                leaf(at + way * (0.05f * size), way, face, {size * g, 0.63f * size * g, 0.45f, 0.74f, 0.20f, droop, tint(low), tint(high), tint(rib)}, by(6, 2, 1, 1));
+                leaf(at + way * (0.05f * size), way, face, {size * g, 0.63f * size * g, 0.45f, 0.74f, 0.20f, droop, tint(low), tint(high), tint(rib)}, by(5, 2, 1, 1));
             }
         };
 
@@ -1467,14 +1488,14 @@ namespace {
             const float lean = 0.05f + 0.45f * out + r.nextFloat(-0.10f, 0.12f), length = r.nextFloat(0.20f, 0.36f) * mix(1.f, 0.90f, out), tone = r.nextFloat(0.86f, 1.16f);
             const Vector3 side = heading(yaw), square = heading(yaw + 0.5f * kPi);
             const Path path = crooked(bend(side * (0.14f * out) - kUp * 0.004f, unit(side * (1.4f * lean) + kUp), unit(side * (0.6f * lean) + kUp), length, 9), square, 0.0022f);
-            stem(path, by(0.0017f, 0.0018f, 0.0026f, 0.0040f), by(0.0008f, 0.0009f, 0.0016f, 0.0028f), wood, twig, by(5, 3, 3, 3), by(9, 4, 1, 1));
+            stem(path, by(0.0017f, 0.0018f, 0.0026f, 0.0040f), by(0.0008f, 0.0009f, 0.0016f, 0.0028f), wood, twig, by(4, 3, 3, 3), by(9, 4, 1, 1));
             dress(r, path, around(path.along(0.8f), r.nextFloat(0.f, kPi)), 8, 0.46f, 0.026f, tone);
 
             for (int k = 0; k < branches; ++k) {
                 const float f = (static_cast<float>(k) + 0.5f) / static_cast<float>(branches), t = mix(0.17f, 0.90f, f), angle = kGolden * static_cast<float>(k) + r.nextFloat(-0.5f, 0.5f), reach = mix(0.135f, 0.060f, f) * r.nextFloat(0.80f, 1.18f);
                 const Vector3 d = path.along(t), away = around(d, angle), flat = unit(cross(away, kUp) + away * 0.01f);
                 const Path branch = crooked(bend(path.at(t), unit(away * 0.95f + d * 0.8f), unit(away * 0.65f + kUp * 0.75f), reach, 8), flat, 0.0012f);
-                if (level < 2) stem(branch, by(0.0010f, 0.0011f, 0.f, 0.f), by(0.0006f, 0.0007f, 0.f, 0.f), twig, twig, by(4, 3, 3, 3), by(8, 2, 1, 1));
+                if (level < 2) stem(branch, by(0.0011f, 0.0011f, 0.f, 0.f), by(0.0007f, 0.0007f, 0.f, 0.f), twig, twig, 3, by(8, 2, 1, 1));
                 dress(r, branch, flat, 8, 0.14f, 0.028f, tone);
 
                 for (int q = 0; q < 2; ++q) {
@@ -1553,7 +1574,8 @@ namespace {
 
     // Feather moss, the stair-step and the red-stemmed kind: shoots a few centimetres long that arch over each other every way,
     // each a flat feather of fine branchlets, bright at the growing tip and dead brown underneath. They reach out past the rim,
-    // so that pieces laid side by side are one carpet.
+    // so that pieces laid side by side are one carpet. There are hundreds of pieces to a square metre and thousands of branchlets to
+    // a piece, so a branchlet is two triangles, seen from both sides, and a stem a narrow band.
     void Grower::featherMoss() {
         heart_ = {0.f, -0.10f, 0.f};
         lean_ = by(0.30f, 0.36f, 0.45f, 0.45f);
@@ -1612,7 +1634,21 @@ namespace {
                 leaf(path.at(0.f), unit(d + (face.y < 0.f ? face * -1.f : face) * 0.42f), face.y < 0.f ? face * -1.f : face, b, 1);
                 continue;
             }
-            if (level == 0) stem(path, 0.00055f, 0.00030f, shade(red, tone), mix(red, end, 0.6f), 3, 6);
+            if (level == 0) {
+                constexpr int joints = 4;
+                std::vector<Vector3> p, n;
+                std::vector<Rgb> c;
+                std::vector<std::array<unsigned int, 3>> t;
+                for (int k = 0; k <= joints; ++k) {
+                    const float s = static_cast<float>(k) / static_cast<float>(joints);
+                    const Vector3 at = path.at(s), side = across * mix(0.00055f, 0.00030f, s), up = unit(cross(across, path.along(s)));
+                    p.insert(p.end(), {at - side, at + side});
+                    n.insert(n.end(), {up, up});
+                    c.insert(c.end(), 2, mix(shade(red, tone), mix(red, end, 0.6f), s));
+                    if (const auto i = static_cast<unsigned int>(2 * k); k > 0) t.insert(t.end(), {{i - 2u, i - 1u, i + 1u}, {i - 2u, i + 1u, i}});
+                }
+                sheet(p, n, c, t);
+            }
             const int pairs = by(15, 7, 4, 1);
             for (int k = 0; k < pairs; ++k) {
                 const float t = (static_cast<float>(k) + 0.6f) / static_cast<float>(pairs), l = half * form(t);
@@ -1699,7 +1735,8 @@ namespace {
         geometry->setAttribute("position", FloatBufferAttribute::create(position, 3));
         geometry->setAttribute("normal", FloatBufferAttribute::create(normal, 3));
         geometry->setAttribute("color", FloatBufferAttribute::create(color, 3));
-        return geometry;
+        // The two nearest levels are finer than single sheets bend. Two faces in one place hold each other, and are lean as they are.
+        return single_ && level < 2 ? thinGeometry(*geometry, by(0.0001f, 0.0005f, 0.f, 0.f)) : geometry;
     }
 
     // Plants gathered into one mesh.
@@ -1787,8 +1824,9 @@ std::array<float, 3> vegetation::wildPlantDistances(WildPlant plant) {
         case WildPlant::Nettle:
         case WildPlant::CowParsley:
         case WildPlant::SedgeTussock: return {4.f, 12.f, 38.f};
-        case WildPlant::FeatherMoss: return {4.f, 7.f, 21.f};
-        case WildPlant::WoodSorrel: return {8.f, 30.f, 60.f};
+        case WildPlant::FeatherMoss: return {4.f, 11.f, 21.f};
+        case WildPlant::WoodSorrel: return {12.f, 46.f, 80.f};
+        case WildPlant::Bilberry: return {4.f, 9.f, 28.f};
         case WildPlant::Moss:
         case WildPlant::Clover: return {2.5f, 7.f, 22.f};
         default: return {3.f, 9.f, 28.f};
@@ -1797,19 +1835,6 @@ std::array<float, 3> vegetation::wildPlantDistances(WildPlant plant) {
 
 std::shared_ptr<MeshPhysicalMaterial> vegetation::makeWildPlantMaterial(WildPlant plant) {
 
-    auto material = makeWildPlantMaterial();
-    // Moss has no wax: under a low sun it stays green where a leaf shines white.
-    if (plant == WildPlant::Moss || plant == WildPlant::FeatherMoss) {
-        material->roughness = 0.95f;
-        material->specularIntensity = 0.08f;
-        material->translucency = 0.45f;
-        material->translucencyColor = Color(0.95f, 1.f, 0.40f);
-    }
-    return material;
-}
-
-std::shared_ptr<MeshPhysicalMaterial> vegetation::makeWildPlantMaterial() {
-
     auto material = MeshPhysicalMaterial::create();
     material->vertexColors = true;
     material->roughness = 0.72f;
@@ -1817,6 +1842,13 @@ std::shared_ptr<MeshPhysicalMaterial> vegetation::makeWildPlantMaterial() {
     material->specularIntensity = 0.4f;
     material->translucency = 0.35f;
     material->translucencyColor = Color(0.95f, 1.f, 0.62f);
-    material->side = Side::Front;
+    material->side = broadLeaved(plant) ? Side::Double : Side::Front;
+    // Moss has no wax: under a low sun it stays green where a leaf shines white.
+    if (plant == WildPlant::Moss || plant == WildPlant::FeatherMoss) {
+        material->roughness = 0.95f;
+        material->specularIntensity = 0.08f;
+        material->translucency = 0.45f;
+        material->translucencyColor = Color(0.95f, 1.f, 0.40f);
+    }
     return material;
 }

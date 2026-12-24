@@ -268,7 +268,6 @@ namespace {
                 int       count;
                 float     from, patch;// how far from the water it begins, and how much of the ground it leaves bare
             };
-            const auto                            material = vegetation::makeWildPlantMaterial();
             std::mt19937                          rng(7);
             std::uniform_real_distribution<float> u(0.f, 1.f);
             for (const auto& kind : {Kind{WildPlant::Grass, 5200, 0.35f, 0.05f}, {WildPlant::Moss, 1700, 0.15f, -0.3f}, {WildPlant::Bilberry, 1300, 1.1f, -0.1f},
@@ -291,6 +290,7 @@ namespace {
                     places.push_back(m);
                 }
                 const auto                                   hands = vegetation::wildPlantDistances(kind.plant);
+                const auto                                   material = vegetation::makeWildPlantMaterial(kind.plant);
                 std::optional<forestfloor::PlantLevel::Band> in;
                 for (int l = 0; l < vegetation::kWildPlantLevels; ++l) {
                     const auto out = l < 3 ? forestfloor::PlantLevel::Band{0.85f * hands[l], 1.15f * hands[l]} : forestfloor::PlantLevel::Band{80.f, 100.f};

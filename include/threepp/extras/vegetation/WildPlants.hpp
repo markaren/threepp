@@ -7,8 +7,9 @@
 // level keeps an even share of the pieces of the one before it, grown to the same cover. Make a few seeds of each,
 // instance them with makeWildPlantMaterial(), and change level at the distances of wildPlantDistances().
 //
-// There are no textures and no cut-outs: a leaf is geometry, with two faces of its own, each lit for its side. So the
-// material is single-sided.
+// There are no textures and no cut-outs: a leaf is geometry. An upright blade, of grass or of heather, has two faces of its own,
+// each lit for its side; a broad leaf is one sheet, which its material shows from both sides. So each plant needs its own
+// material: with another's, leaves can be missing from below.
 
 #ifndef THREEPP_EXTRAS_VEGETATION_WILDPLANTS_HPP
 #define THREEPP_EXTRAS_VEGETATION_WILDPLANTS_HPP
@@ -83,9 +84,7 @@ namespace threepp::vegetation {
     // Where levels 1, 2 and 3 take over, in metres, in a picture 1080 pixels and 50 degrees high.
     [[nodiscard]] std::array<float, 3> wildPlantDistances(WildPlant plant);
 
-    // For all of them.
-    [[nodiscard]] std::shared_ptr<MeshPhysicalMaterial> makeWildPlantMaterial();
-    // The one that suits this plant: a moss is matt.
+    // What this plant, or a stand of it, is drawn with.
     [[nodiscard]] std::shared_ptr<MeshPhysicalMaterial> makeWildPlantMaterial(WildPlant plant);
 
 }// namespace threepp::vegetation

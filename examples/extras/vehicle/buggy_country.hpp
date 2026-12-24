@@ -50,8 +50,17 @@ namespace buggydemo {
 
     // A plant for far off, where its blades and sprigs are thinner than a pixel. Lit each by the way it faces, bright ones
     // beside dark ones, they would flicker there with every move of the camera. These are all lit as level ground is.
-    inline std::shared_ptr<BufferGeometry> evenlyLit(const BufferGeometry& plant) {
+    // `sheets`: its leaves are single, and get their other faces here, or they would be lit from below.
+    inline std::shared_ptr<BufferGeometry> evenlyLit(const BufferGeometry& plant, bool sheets) {
         auto out = plant.clone();
+        if (sheets) {
+            auto index = plant.getIndex()->array();
+            for (std::size_t i = 0, n = index.size(); i < n; i += 3) {
+                const auto a = index[i], b = index[i + 1], c = index[i + 2];
+                index.insert(index.end(), {a, c, b});
+            }
+            out->setIndex(index);
+        }
         auto& normals = out->getAttribute<float>("normal")->array();
         for (std::size_t i = 0; i < normals.size(); ++i) normals[i] = i % 3 == 1 ? 1.f : 0.f;
         return out;
@@ -659,15 +668,16 @@ namespace buggydemo {
                 }
             }
 
-            const auto material = vegetation::makeWildPlantMaterial(), matt = vegetation::makeWildPlantMaterial();
-            matt->roughness = 1.f;
-            matt->specularIntensity = 0.f;
             for (std::size_t k = 0; k < kinds.size(); ++k) {
                 const auto& kind = kinds[k];
                 const auto hands = vegetation::wildPlantDistances(kind.plant);
+                const auto material = vegetation::makeWildPlantMaterial(kind.plant), matt = vegetation::makeWildPlantMaterial(kind.plant);
+                matt->roughness = 1.f;
+                matt->specularIntensity = 0.f;
+                matt->side = Side::Front;
                 const auto forms = [&](const auto& grow, float end) {
                     const auto last = grow(3);
-                    return std::vector<Form>{{grow(1), material, 0.5f * hands[1]}, {grow(2), material, 0.5f * hands[2]}, {last, material, 32.f}, {evenlyLit(*last), matt, end}};
+                    return std::vector<Form>{{grow(1), material, 0.5f * hands[1]}, {grow(2), material, 0.5f * hands[2]}, {last, material, 32.f}, {evenlyLit(*last, material->side == Side::Double), matt, end}};
                 };
                 strew(std::move(plants[k]), forms([&](int level) { return vegetation::makeWildPlant(kind.plant, kind.seed, level); }, 80.f));// and then the ground's own colour does
                 strew(std::move(patches[k]), forms([&](int level) { return vegetation::makeWildPlantStand(kind.plant, kind.seed, kind.patch, 1.35f, level); }, kFar));

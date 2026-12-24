@@ -21313,11 +21313,11 @@ def make_tree(params: TreeParams, skin_folder: str = '', skin_name: str = '') ->
     """
 def make_wild_plant(plant: WildPlant, seed: typing.SupportsInt | typing.SupportsIndex, level: typing.SupportsInt | typing.SupportsIndex = 0) -> BufferGeometry:
     """
-    A wild plant, its foot at the origin, the colours in the vertices: make a few and instance them with make_wild_plant_material(). level goes from 0, close up, to WILD_PLANT_LEVELS - 1, a few dozen triangles for far off: the same plant for the same seed, so one can take the other's place (GroundCover fades between them at the distances of wild_plant_distances()).
+    A wild plant, its foot at the origin, the colours in the vertices: make a few and instance them with make_wild_plant_material(plant). level goes from 0, close up, to WILD_PLANT_LEVELS - 1, a few dozen triangles for far off: the same plant for the same seed, so one can take the other's place (GroundCover fades between them at the distances of wild_plant_distances()).
     """
-def make_wild_plant_material(plant: WildPlant | None = None) -> typing.Any:
+def make_wild_plant_material(plant: WildPlant) -> typing.Any:
     """
-    What the plants of make_wild_plant() are drawn with. Single-sided: their leaves have two faces of their own. With a plant, the one that suits it: the mosses are matt.
+    What this plant of make_wild_plant(), or a stand of it, is drawn with. A broad leaf is one sheet and shown from both sides; a blade of grass has two faces of its own. With another plant's material, leaves can be missing from below.
     """
 def make_wild_plant_stand(plant: WildPlant, seed: typing.SupportsInt | typing.SupportsIndex, plants: typing.SupportsInt | typing.SupportsIndex, radius: typing.SupportsFloat | typing.SupportsIndex, level: typing.SupportsInt | typing.SupportsIndex = 3) -> BufferGeometry:
     """
