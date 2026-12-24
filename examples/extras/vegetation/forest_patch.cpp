@@ -1,16 +1,21 @@
-// A few metres of the floor of an autumn wood, seen from knee height against a low sun.
+// A few metres of the floor of an autumn wood, seen from knee height against a low sun, and the squirrel that lives there.
 //
 // Everything in it is made by the generators under extras, from seeds: no picture, scan or model is loaded. The fallen leaves,
 // twigs and cones are vegetation::makeLitter's and come to rest on a LitterBed, one on another; the log is makeFallenLog's; the
 // ferns, sorrel, moss and bilberry are WildPlants; the wood round it is TreeGenerator's, in bark drawn in code; the stones are
-// terrain::makeRock's; the light is threepp::Sky's.
+// terrain::makeRock's; the squirrel is a fauna::Squirrel; the light is threepp::Sky's.
 //
 //   forest_patch [--vulkan|--gl] [--shot out.png] [--frames N] [--size W H] [--pathtrace SAMPLES]
-//                [--cam x y z] [--target x y z] [--fov degrees] [--timing] [--no-dof]
+//                [--cam x y z] [--target x y z] [--fov degrees] [--timing] [--no-dof] [--no-squirrel]
+//                [--at SECONDS]       begin that far into what the squirrel does
+//                [--follow x y z]     the camera stays that far from the squirrel
+//                [--film FOLDER]      --frames pictures, 30 a second
 
 #include "renderer_factory.hpp"
 
 #include "threepp/extras/core/NoiseUtils.hpp"
+#include "threepp/extras/fauna/Squirrel.hpp"
+#include "threepp/extras/geometry/DistanceField.hpp"
 #include "threepp/extras/terrain/Rock.hpp"
 #include "threepp/extras/vegetation/DeadWood.hpp"
 #include "threepp/extras/vegetation/ForestLitter.hpp"
@@ -52,6 +57,7 @@ namespace {
 
     constexpr float kPi = 3.14159265f;
     constexpr float kPatch = 5.2f; // half of the square that is laid leaf by leaf (m)
+    constexpr int kWarm = 40;      // frames before the first picture of a film
     constexpr float kWood = 78.f;  // how far the trees go
 
     float ramp(float a, float b, float x) {
@@ -154,11 +160,65 @@ namespace {
         std::vector<std::shared_ptr<ScatterField>> fields_;
     };
 
+    // How far out a standing trunk goes, all round it and up to where the squirrel climbs. Its mesh is open at the foot, so a
+    // distance to it does not tell the wood from the air.
+    class TrunkFace {
+
+    public:
+        TrunkFace(const BufferGeometry& geometry, const Matrix4& at)
+            : foot_(at.elements[12], at.elements[13] - kBelow, at.elements[14]), out_(static_cast<size_t>(kRound) * kUp, 0.f) {
+            const auto& p = geometry.getAttribute<float>("position")->array();
+            const auto* index = geometry.getIndex();
+            const size_t corners = index ? index->count() : p.size() / 3;
+            const auto corner = [&](size_t i) {
+                const size_t v = index ? static_cast<size_t>(index->array()[i]) : i;
+                return Vector3(p[3 * v], p[3 * v + 1], p[3 * v + 2]).applyMatrix4(at) - foot_;
+            };
+            const float top = kCell * kUp;
+            for (size_t t = 0; t + 2 < corners; t += 3) {
+                const Vector3 a = corner(t), ab = corner(t + 1) - a, ac = corner(t + 2) - a;
+                if (a.y > top + 0.1f || std::hypot(a.x, a.z) > 1.6f) continue;
+                const int n = 1 + static_cast<int>(std::max({ab.length(), ac.length(), (ac - ab).length()}) / (0.4f * kCell));
+                for (int i = 0; i <= n; ++i) {
+                    for (int j = 0; i + j <= n; ++j) {
+                        const Vector3 q = a + ab * (static_cast<float>(i) / static_cast<float>(n)) + ac * (static_cast<float>(j) / static_cast<float>(n));
+                        if (float* cell = find(q)) *cell = std::max(*cell, std::hypot(q.x, q.z));
+                    }
+                }
+            }
+        }
+        [[nodiscard]] bool within(const Vector3& p) const {
+            const Vector3 q = p - foot_;
+            const float* cell = const_cast<TrunkFace*>(this)->find(q);
+            return cell && std::hypot(q.x, q.z) < *cell;
+        }
+        // On the bark that high over its foot, so far round it from +z toward +x.
+        [[nodiscard]] Vector3 at(float up, float round) const {
+            const Vector3 way{std::sin(round), 0.f, std::cos(round)};
+            const float* cell = const_cast<TrunkFace*>(this)->find(way + Vector3{0.f, up + kBelow, 0.f});
+            return foot_ + Vector3{0.f, up + kBelow, 0.f} + way * ((cell ? *cell : 0.f) + 0.005f);
+        }
+
+    private:
+        static constexpr int kRound = 540, kUp = 300;
+        static constexpr float kCell = 0.01f, kBelow = 0.3f;
+        Vector3 foot_;
+        std::vector<float> out_;
+
+        float* find(const Vector3& q) {
+            const int up = static_cast<int>(std::floor(q.y / kCell)), round = static_cast<int>((std::atan2(q.z, q.x) / (2.f * math::PI) + 0.5f) * kRound) % kRound;
+            return up < 0 || up >= kUp ? nullptr : &out_[static_cast<size_t>(up) * kRound + static_cast<size_t>(round)];
+        }
+    };
+
 }// namespace
 
 int main(int argc, char** argv) {
 
-    std::string shot;
+    std::string shot, film;
+    bool withSquirrel = true;
+    float startAt = 0.f;
+    std::optional<Vector3> beside;
     std::optional<GraphicsAPI> api;
     int frames = 90, width = 1600, height = 900;
     [[maybe_unused]] int samples = 0;
@@ -181,10 +241,17 @@ int main(int argc, char** argv) {
         else if (a == "--exposure") exposure = number();
         else if (a == "--timing") timing = true;
         else if (a == "--no-dof") dof = false;
+        else if (a == "--no-squirrel") withSquirrel = false;
+        else if (a == "--at") startAt = number();
+        else if (a == "--follow") {
+            const float x = number(), y = number();
+            beside = Vector3{x, y, number()};
+        } else if (a == "--film") film = next();
         else if (a == "--vulkan") api = GraphicsAPI::Vulkan;
         else if (a == "--gl") api = GraphicsAPI::OpenGL;
     }
-    const bool capturing = !shot.empty() || timing;
+    const bool capturing = !shot.empty() || !film.empty() || timing;
+    if (!film.empty()) std::filesystem::create_directories(film);
     const auto began = std::chrono::steady_clock::now();
     const auto said = [&](const std::string& what) {
         std::cout << what << ", " << std::chrono::duration<float>(std::chrono::steady_clock::now() - began).count() << " s" << std::endl;
@@ -279,6 +346,7 @@ int main(int argc, char** argv) {
     };
 
     // ---- what is too large to be moved: log, stones and the feet of the trees ----
+    SurfaceSet solids, trunk;// what the squirrel climbs: the log, and the old oak
     LitterBed bed({-kPatch - 0.3f, -kPatch - 0.3f}, {kPatch + 0.3f, kPatch + 0.3f}, groundAt, 0.01f);
     {
         LogParams p;
@@ -307,6 +375,7 @@ int main(int argc, char** argv) {
             lying->add(mesh);
         }
         bed.settle(*log.levels[1], *lying->matrixWorld);
+        solids.addGeometry(*log.levels[1], *lying->matrixWorld);
         scene.add(lying);
     }
     struct Stone {
@@ -332,6 +401,7 @@ int main(int argc, char** argv) {
             if (std::max(std::abs(m.elements[12]), std::abs(m.elements[14])) < kPatch + 1.f) bed.settle(*levels(kind)[1].trunk, m, 0.8f);
         }
     }
+    if (withSquirrel) trunk.addGeometry(*levels(4)[1].trunk, at[4].front());
     said("log, stones and the trees by them");
 
     // ---- where the moss, the sorrel and the leaves are ----
@@ -522,6 +592,52 @@ int main(int argc, char** argv) {
         said("wood, " + std::to_string(taken.size()) + " trees");
     }
 
+    // ---- who lives here: it eats and forages in front of the log, runs along it and climbs the old oak ----
+    std::shared_ptr<fauna::Squirrel> squirrel;
+    std::function<void()> itsDay;
+    if (withSquirrel) {
+        const Vector3 oakFoot{at[4].front().elements[12], at[4].front().elements[13], at[4].front().elements[14]};
+        const auto floor = [&, oakFoot](float x, float z) {
+            const float ground = groundAt(x, z), top = std::max(std::abs(x), std::abs(z)) < kPatch ? bed.height(x, z) : ground;
+            // Seen from above the foot of the oak is a hill; the trunk itself is what it climbs there.
+            return top - ground > 0.12f && std::hypot(x - oakFoot.x, z - oakFoot.z) < 1.3f ? ground : top;
+        };
+        const TrunkFace bark(*levels(4)[1].trunk, at[4].front());
+        const auto solid = [&, floor, bark](const Vector3& p) {
+            const float over = p.y - floor(p.x, p.z), e = 0.02f;
+            const float sx = (floor(p.x + e, p.z) - floor(p.x - e, p.z)) / (2.f * e), sz = (floor(p.x, p.z + e) - floor(p.x, p.z - e)) / (2.f * e);
+            return std::min({over / std::sqrt(1.f + std::min(sx * sx + sz * sz, 8.f)), solids.distance(p, 0.4f), bark.within(p) ? -trunk.distance(p, 0.4f) : trunk.distance(p, 0.4f)});
+        };
+        fauna::SquirrelParams p;
+        p.seed = 2;
+        squirrel = std::make_shared<fauna::Squirrel>(p, solid);
+        scene.add(squirrel);
+        const auto on = [floor](float x, float z) { return Vector3{x, floor(x, z) + 0.01f, z}; };
+        const auto onLog = [floor, on](float x) {// the crown of it there
+            float best = -1.f, crown = -1.f;
+            for (float z = -1.9f; z < -0.6f; z += 0.02f) {
+                const float low = std::min({floor(x, z - 0.05f), floor(x, z), floor(x, z + 0.05f)}) - groundAt(x, z);
+                if (low > best) best = low, crown = z;
+            }
+            return on(x, crown);
+        };
+        squirrel->place(on(0.42f, 1.02f), {-1.f, 0.f, 0.30f});
+        itsDay = [s = squirrel.get(), on, onLog, bark] {
+            using Act = fauna::Squirrel::Act;
+            s->act(Act::Eat, 9.f).act(Act::Rise, 2.5f).go({on(0.05f, 0.45f)}).act(Act::Forage, 3.f).go({on(-0.10f, -0.35f)}).act(Act::Stand, 1.5f);
+            s->go({on(-0.16f, -0.62f)}).go({onLog(-0.20f)}, 0.55f).go({onLog(0.20f), onLog(0.60f)}, 0.22f).act(Act::Sit, 4.f);
+            s->go({onLog(0.20f), onLog(-0.30f)}, 0.22f).go({on(-0.62f, -1.45f)}, 0.60f).go({on(-1.55f, -2.35f)});
+            s->go({bark.at(0.20f, 0.70f), bark.at(0.60f, 0.70f), bark.at(1.40f, 0.60f)}, 0.18f).act(Act::Cling, 3.f).go({bark.at(0.70f, 0.70f), bark.at(0.25f, 0.70f)}, 0.18f).go({on(-1.55f, -2.35f)}, 0.22f).go({on(-1.45f, -2.2f), on(-0.72f, -1.32f)});
+            s->go({onLog(-0.55f)}, 0.55f).go({on(-0.42f, -0.42f)}, 0.60f).act(Act::Forage, 3.f).go({on(0.42f, 1.02f), on(0.30f, 1.06f)});
+        };
+        itsDay();
+        for (float t = 0.f; t < startAt; t += 1.f / 60.f) {
+            squirrel->update(1.f / 60.f);
+            if (!squirrel->busy()) itsDay();
+        }
+        said("squirrel");
+    }
+
     // ---- the camera ----
     PerspectiveCamera camera(fov, canvas.aspect(), 0.03f, 6000.f);
     camera.position.copy(cam);
@@ -535,7 +651,7 @@ int main(int argc, char** argv) {
 
 #ifdef THREEPP_WITH_VULKAN
     if (vk) {
-        if (!shot.empty()) vk->setRenderScale(1.f);
+        if (!shot.empty() || !film.empty()) vk->setRenderScale(1.f);
         vk->setSunAngularRadius(0.35f);
         vk->setFogAnisotropy(0.72f);
         vk->setBloomIntensity(0.10f);
@@ -555,11 +671,12 @@ int main(int argc, char** argv) {
 
     Clock clock;
     float time = 0.f;
+    [[maybe_unused]] float focus = 0.f;
     int frame = 0;
     std::vector<float> took;// with --timing: every frame of a walk round the log, looking about (ms)
     auto last = std::chrono::steady_clock::now();
     canvas.animate([&] {
-        const float dt = capturing ? 1.f / 60.f : clock.getDelta();
+        const float dt = !film.empty() && frame > kWarm ? 1.f / 30.f : (capturing ? 1.f / 60.f : clock.getDelta());
         time += dt;
         controls.update();
         if (timing) {
@@ -571,6 +688,32 @@ int main(int argc, char** argv) {
             camera.position.y = groundAt(camera.position.x, camera.position.z) + 0.75f + 0.25f * std::sin(3.f * a);
             const float look = a + math::PI + 0.9f * std::sin(5.f * a);
             camera.lookAt(camera.position + Vector3{std::sin(look), -0.15f, std::cos(look)});
+        }
+        if (squirrel) {
+            // Every level of it is made ready in the first frame too.
+            squirrel->levels().autoUpdate = frame > 0;
+            for (const auto& level : squirrel->levels().children) level->visible = frame == 0 || level->visible;
+            squirrel->update(dt);
+            if (!squirrel->busy()) itsDay();
+            const Vector3 it = squirrel->joint(fauna::SquirrelRig::Chest);
+            if (beside) {
+                const float ease = frame == 0 ? 1.f : 1.f - std::exp(-3.5f * dt);
+                controls.target.lerp(it, ease);
+                camera.position.copy(controls.target + *beside);
+                camera.position.y = std::max(camera.position.y, groundAt(camera.position.x, camera.position.z) + 0.10f);
+                camera.lookAt(controls.target);
+            }
+#ifdef THREEPP_WITH_VULKAN
+            // The lens is on its head as long as that is near and in view, or else on what the camera is turned about.
+            if (vk && !timing) {
+                Vector3 sight;
+                camera.getWorldDirection(sight);
+                const Vector3 toHead = squirrel->joint(fauna::SquirrelRig::Head) - camera.position;
+                const float away = toHead.length(), aim = away < 5.f && toHead.dot(sight) > 0.86f * away ? away : camera.position.distanceTo(controls.target);
+                focus += (aim - focus) * (frame == 0 ? 1.f : std::min(1.f, 4.f * dt));
+                vk->setFocusDistance(focus);
+            }
+#endif
         }
         scene.wind = {Vector2(0.8f, 0.6f), 0.35f, time};
         for (const auto& k : kinds) k->update(camera.position, !vk);
@@ -591,6 +734,14 @@ int main(int argc, char** argv) {
             size_t triangles = 0;
             for (const auto& k : kinds) triangles += k->triangles();
             said("first frame, " + std::to_string(triangles / 1000) + " thousand triangles on the floor");
+        }
+        if (!film.empty()) {
+            if (frame > kWarm) {
+                const auto n = std::to_string(frame - kWarm - 1);
+                renderer->writeFramebuffer(std::filesystem::path(film) / (std::string(4 - std::min<size_t>(4, n.size()), '0') + n + ".png"));
+            }
+            if (frame < kWarm + frames) return;
+            std::exit(0);
         }
         if (!capturing || frame < frames) return;
         if (!took.empty()) {
