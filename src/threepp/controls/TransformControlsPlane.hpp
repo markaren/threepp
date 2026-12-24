@@ -15,7 +15,7 @@ class TransformControlsPlane: public Mesh {
 
 public:
 
-    explicit TransformControlsPlane(State& state)
+    explicit TransformControlsPlane(TransformControlsState& state)
         : state(state), Mesh(PlaneGeometry::create(100000, 100000, 2, 2),
                              MeshBasicMaterial::create(MeshBasicMaterial::Params{}.visible(false).wireframe(true).side(Side::Double).transparent(true).opacity(0.1f).toneMapped(false))) {}
 
@@ -80,7 +80,7 @@ public:
 
 private:
 
-    State& state;
+    TransformControlsState& state;
 
     Vector3 _tempVector;
     Quaternion _identityQuaternion;

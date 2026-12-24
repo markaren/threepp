@@ -6,9 +6,9 @@
 #include "threepp/math/Vector3.hpp"
 
 
-using namespace threepp;
+namespace threepp {
 
-struct State {
+struct TransformControlsState {
 
     Vector3 eye;
     Vector3 worldPosition;
@@ -37,8 +37,10 @@ struct State {
 
     Camera* camera = nullptr;
 
-    explicit State(bool& enabled, bool& showX, bool& showY, bool& showZ)
+    explicit TransformControlsState(bool& enabled, bool& showX, bool& showY, bool& showZ)
         : enabled(enabled), showX(showX), showY(showY), showZ(showZ) {}
 };
+
+}// namespace threepp
 
 #endif//THREEPP_TRANSFORMCONTROLSSTATE_HPP

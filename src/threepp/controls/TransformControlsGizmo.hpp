@@ -34,7 +34,7 @@ public:
     std::unordered_map<std::string, Object3D*> picker;
     std::unordered_map<std::string, Object3D*> helper;
 
-    explicit TransformControlsGizmo(State& state): state(state) {
+    explicit TransformControlsGizmo(TransformControlsState& state): state(state) {
 
         auto gizmoMaterial = MeshBasicMaterial::create();
         gizmoMaterial->depthTest = false;
@@ -817,7 +817,7 @@ public:
     }
 private:
 
-    State& state;
+    TransformControlsState& state;
 
     Vector3 _tempVector;
     Vector3 _zeroVector;
