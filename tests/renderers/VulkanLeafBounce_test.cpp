@@ -11,6 +11,9 @@
 //     wall. What they pass on is not the light on the other side of the ground.
 // [4] A leaf under a bright sky, seen directly, with nothing behind it and with a
 //     black wall there: the light from behind it is what is there, not the sky's.
+// [5] What lets light through (a leaf, hair, skin), lit from behind and drawn from
+//     clusters (setVirtualizedGeometry), against the same drawn the ordinary way:
+//     its rays to the light do not run into itself.
 //
 // Plain exit-code program, the same shape as the other Vulkan tests here.
 // Exits 42 (CTest "Skipped") without a Vulkan GPU that traces rays.
@@ -284,6 +287,70 @@ namespace {
         check(std::abs(shut.g / shutTruth.g - 1.) < 0.15, "and not through the wall (" + std::to_string(shut.g / shutTruth.g) + ")");
     }
 
+    void fromClusters(VulkanRenderer& renderer) {
+        std::printf("\n[5] lit from behind: drawn the ordinary way, and from clusters\n");
+        renderer.setVirtualizedCacheDir("");
+        const auto usual = renderer.virtualizedMinTriangles();
+        renderer.setVirtualizedMinTriangles(256);
+        enum class What { Leaf,
+                          Hair,
+                          Skin };
+        const auto look = [&](What what, bool sun, bool clusters, float turned) {
+            renderer.setVirtualizedGeometry(clusters);
+            Scene scene;
+            auto around = vktest::constantEnv(sun ? 0.f : 0.8f);
+            scene.environment = around;
+            scene.background = around;
+            std::shared_ptr<BufferGeometry> shape = PlaneGeometry::create(2.f, 2.f, 24, 24);
+            std::shared_ptr<Material> material = leaf(0.5f);
+            if (what != What::Leaf) {
+                auto m = MeshPhysicalMaterial::create();
+                m->color = Color(0.6f, 0.4f, 0.3f);
+                m->roughness = 0.6f;
+                if (what == What::Hair) {
+                    m->hair = 1.f;
+                    m->translucency = 0.5f;
+                    m->side = Side::Double;
+                } else {
+                    m->skin = 1.f;
+                    shape = BoxGeometry::create(2.f, 2.f, 0.003f, 16, 16, 1);
+                }
+                material = m;
+            }
+            auto thing = Mesh::create(shape, material);
+            thing->rotateY(turned);
+            scene.add(thing);
+            if (sun) {
+                auto light = DirectionalLight::create(Color(1.f, 1.f, 1.f), 3.f);
+                light->position.set(0.5f, 0.4f, -1.f);
+                scene.add(light);
+            }
+            PerspectiveCamera camera(40.f, static_cast<float>(kW) / kH, 0.05f, 100.f);
+            camera.position.set(0.f, 0.f, 3.f);
+            camera.lookAt({0.f, 0.f, 0.f});
+            renderer.render(scene, camera);
+            if (clusters) renderer.waitForVirtualization();
+            const Rgb c = live(renderer, scene, camera, 40, 40);
+            check((renderer.virtualizedStats().meshesDrawn > 0) == clusters, clusters ? "drawn from clusters" : "drawn the ordinary way");
+            return c;
+        };
+        const auto same = [&](What what, bool sun, float turned, const char* name) {
+            const Rgb plain = look(what, sun, false, turned), cut = look(what, sun, true, turned);
+            std::printf("  %s\n", name);
+            print("the ordinary way", plain);
+            print("from clusters", cut);
+            check(plain.r > 0.01, "light comes through it");
+            check(std::abs(cut.r / plain.r - 1.) < 0.05 && std::abs(cut.g / plain.g - 1.) < 0.05, std::string(name) + ": as much from clusters (" + std::to_string(cut.r / std::max(plain.r, 1e-6)) + ")");
+        };
+        same(What::Leaf, true, 0.f, "a leaf before the sun");
+        same(What::Leaf, true, 0.7f, "a leaf turned half away");
+        same(What::Leaf, false, 0.f, "a leaf under the sky");
+        same(What::Hair, true, 0.f, "hair before the sun");
+        same(What::Skin, true, 0.f, "an ear before the sun");
+        renderer.setVirtualizedGeometry(true);
+        renderer.setVirtualizedMinTriangles(usual);
+    }
+
 }// namespace
 
 int main() {
@@ -307,6 +374,7 @@ int main() {
         seenByARay(renderer);
         onTheGround(renderer);
         whatIsBehind(renderer, "as it is denoised here");
+        fromClusters(renderer);
         renderer.setDlssRayReconstruction(false);
         whatIsBehind(renderer, "without Ray Reconstruction");
     } catch (const std::exception& e) {

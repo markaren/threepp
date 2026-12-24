@@ -60,9 +60,15 @@
         if (snap.t == kShadeMetOther)
             swapSurface = clusterSnapPixel(gPrimaryOrigin, gPrimaryDir, worldPos, normalize(nTap.xyz * 2.0 - 1.0), SHADOW_EPS,
                                            tolW, int(id - 1u), clusters, snap);
-        if (clusters ? snap.t > 0.0 : swapSurface)
-            worldPos = gPrimaryOrigin + gPrimaryDir * (snap.t - 2.0 * SHADOW_EPS);// on the eye's side of it
-        else if (clusters)
+        // On the eye's side of it, clear of it. Not where light comes through it (a leaf, hair, skin): its rays leave on
+        // both sides, each lifted its own way by a SHADOW_EPS, and from two on the eye's side the one to a light behind it
+        // ran into the surface it had started on. A leaf before the sun kept a tenth to a third of its light, hair and
+        // an ear none, and it changed in one frame, when the mesh's hierarchy landed.
+        if (clusters ? snap.t > 0.0 : swapSurface) {
+            const MaterialDesc mm      = clusterSnapMaterial(swapSurface ? snap.entry : int(id - 1u));// (a leaf's class is a plain one)
+            const bool         through = mm.translucency > 0.0 || mm.skin > 0.0;
+            worldPos = gPrimaryOrigin + gPrimaryDir * (through ? snap.t : snap.t - 2.0 * SHADOW_EPS);
+        } else if (clusters)
             SHADOW_EPS = max(SHADOW_EPS, kClusterSnapLift * tolW);
     }
     if (swapSurface) {
