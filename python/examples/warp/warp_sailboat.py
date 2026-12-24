@@ -1872,29 +1872,12 @@ for s in SAILS:
 #  threepp's own ambient flock (extras/fauna): boids that fly, bank into their
 #  turns, land, walk about and lift off again. The islet is scanned for landable
 #  rock at startup, so they really do sit on it.
-gull = tp.FlockParams()
+gull = tp.FlockParams.herring_gull()
 gull.seed = 4711
 gull.bird_count = cli_arg("--birds", 34, int)
 gull.home = tp.Vector3(ISLET_X, ISLET_H + 12.0, ISLET_Z)
 gull.roam_radius = 76.0
 gull.cruise_altitude = 15.0
-gull.cruise_speed = 10.5
-gull.max_speed = 19.0
-gull.mass_kg = 0.95                # herring gull, not a finch
-gull.gait = tp.Gait.Walk
-gull.shape.body_length = 0.58
-gull.shape.body_radius = 0.075
-gull.shape.wing_span = 1.42
-gull.shape.tail_fork = 0.15
-gull.plumage.back = tp.Color(0.48, 0.52, 0.57)      # grey mantle
-gull.plumage.belly = tp.Color(0.88, 0.88, 0.86)     # white underside
-gull.plumage.cap = tp.Color(0.80, 0.78, 0.72)
-gull.plumage.leg = tp.Color(0.85, 0.62, 0.22)
-gull.plumage.wingtip_dark = 0.22                    # black primaries
-gull.w_cohesion = 0.30                              # gulls are loose, not starlings
-gull.w_alignment = 0.45
-gull.loner_fraction = 0.30
-gull.perching = True
 gull.perch_search_radius = 70.0
 gull.max_perched_fraction = 0.45
 gull.birds_cast_shadow = False
