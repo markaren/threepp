@@ -19,6 +19,7 @@
 #include "threepp/extras/terrain/Rock.hpp"
 #include "threepp/extras/vegetation/DeadWood.hpp"
 #include "threepp/extras/vegetation/ForestLitter.hpp"
+#include "threepp/extras/vegetation/LooseLitter.hpp"
 #include "threepp/extras/vegetation/ScatterField.hpp"
 #include "threepp/extras/vegetation/TreeGenerator.hpp"
 #include "threepp/extras/vegetation/TreeLod.hpp"
@@ -141,32 +142,94 @@ namespace {
                 if (above.empty() && beneath.empty()) continue;
                 std::vector<ScatterField::Level> levels;
                 for (int l = 0; l < 4; ++l) levels.push_back({make(s, l), l == 0 ? 0.f : from[static_cast<size_t>(l - 1)]});
-                const auto lay = [&](const std::vector<ScatterField::Place>& there) {
+                const auto lay = [&](const std::vector<ScatterField::Place>& there, bool low) {
                     if (there.empty()) return;
-                    fields_.push_back(std::make_shared<ScatterField>(levels, material, there, farthest));
-                    add(fields_.back());
+                    fields_.emplace_back(std::make_shared<ScatterField>(levels, material, there, farthest), low);
+                    add(fields_.back().first);
                 };
-                lay(above);
+                lay(above, false);
                 levels.erase(levels.begin());
                 levels.front().from = 0.f;
-                lay(beneath);
+                lay(beneath, true);
             }
         }
 
         void update(const Vector3& camera, bool compact) {
-            for (const auto& f : fields_) f->update(camera, compact);
+            for (const auto& [f, under] : fields_) f->update(camera, compact);
+        }
+
+        // Its pieces can be moved from now on.
+        void loosen(LooseLitter& loose, Litter kind) {
+            for (const auto& [f, under] : fields_) loose.add(f, kind, !under);
         }
 
         [[nodiscard]] size_t triangles() const {
             size_t sum = 0;
-            for (const auto& f : fields_) {
+            for (const auto& [f, under] : fields_) {
                 for (size_t l = 0; l < f->meshes().size(); ++l) sum += f->drawn(l) * static_cast<size_t>(f->meshes()[l]->geometry()->getIndex()->count()) / 3;
             }
             return sum;
         }
 
     private:
-        std::vector<std::shared_ptr<ScatterField>> fields_;
+        std::vector<std::pair<std::shared_ptr<ScatterField>, bool>> fields_;// and whether they lie beneath
+    };
+
+    // What the squirrel moves among the leaves: its hands and feet, its body, its head and its tail, each a ball that goes with it.
+    class Stir {
+
+    public:
+        void operator()(const fauna::Squirrel& it, LooseLitter& loose) {
+            using Rig = fauna::SquirrelRig;
+            std::vector<std::pair<Vector3, float>> now;
+            for (int f = 0; f < 4; ++f) now.emplace_back(it.sole(f) + Vector3{0.f, 0.006f, 0.f}, f < 2 ? 0.0095f : 0.011f);
+            for (const auto j : {Rig::Pelvis, Rig::Back, Rig::Chest}) now.emplace_back(it.joint(j), 0.030f);
+            now.emplace_back((it.joint(Rig::Chest) + it.joint(Rig::Neck)) * 0.5f, 0.031f);
+            now.emplace_back(it.joint(Rig::Neck), 0.026f);
+            now.emplace_back(it.joint(Rig::Head), 0.021f);
+            now.emplace_back(it.joint(Rig::Head) * 1.8f - it.joint(Rig::Neck) * 0.8f, 0.014f);// its nose
+            for (int k = 2; k < Rig::tail; k += 2) now.emplace_back(it.joint(static_cast<Rig::Joint>(Rig::Tail + k)), 0.022f);
+            for (size_t i = 0; i < was_.size(); ++i) loose.push(was_[i].first, now[i].first, now[i].second);
+            was_ = std::move(now);
+        }
+
+    private:
+        std::vector<std::pair<Vector3, float>> was_;
+    };
+
+    // Now and then a gust goes through the wood, a front a few metres deep. It takes the loosest leaves along down here, and
+    // some off the trees.
+    class Gusts {
+
+    public:
+        // Of the air at a place, 0 between gusts and 1 in the midst of one.
+        [[nodiscard]] float at(const Vector3& p) const {
+            const float along = 0.8f * p.x + 0.6f * p.z, d = (since_ - 2.f - along / 3.2f) / 0.8f;
+            return std::exp(-d * d);
+        }
+        [[nodiscard]] Vector3 air(const Vector3& p) const {
+            const float much = at(p);
+            if (much < 0.02f) return {};
+            const float over = p.y - groundAt(p.x, p.z), patch = ramp(0.35f, 0.65f, noiseAt(1.1f * p.x + 9.f, 1.1f * p.z, 71, 2));
+            // Among the leaves the ground holds it back.
+            const float speed = much * std::lerp(1.50f, 2.4f, ramp(0.05f, 1.5f, over)) * std::lerp(0.72f, 1.f, patch);
+            return {0.8f * speed, 0.f, 0.6f * speed};
+        }
+        void update(float dt, LooseLitter& loose, const std::function<bool(const Vector3&)>& unseen) {
+            since_ += dt;
+            if (since_ > next_) since_ = 0.f, next_ = dice_.nextFloat(13.f, 21.f), leaves_ = dice_.nextInt(13, 18);
+            // They come off as it passes over the crowns, so as to fall through the light in the gap.
+            if (leaves_ > 0 && since_ > 0.6f && dice_.nextFloat() < 7.f * dt) {
+                --leaves_;
+                const float x = dice_.nextFloat(-1.9f, 0.9f), z = dice_.nextFloat(-2.4f, 0.6f);
+                loose.fall({x, groundAt(x, z) + dice_.nextFloat(2.2f, 3.8f), z}, unseen);
+            }
+        }
+
+    private:
+        math::Rng dice_{77u};
+        float since_ = 100.f, next_ = 106.f;
+        int leaves_ = 0;
     };
 
     // How far out a standing trunk goes, all round it and up to where the squirrel climbs. Its mesh is open at the foot, so a
@@ -505,6 +568,7 @@ int main(int argc, char** argv) {
     fall({Litter::Cone, 70, 4, 0.f, 0.8f, 0.018f});
     fall({Litter::Twig, 260, 10, 0.f, 1.f, 0.004f});
     size_t pieces = 0;
+    LooseLitter loose(bed, 3u);
     for (auto& [kind, all] : lying) {
         pieces += all.size();
         // Any of its shapes anywhere: the old and the new ones share them.
@@ -513,6 +577,7 @@ int main(int argc, char** argv) {
         std::vector<bool> under;
         for (const auto& one : all) places.push_back(one.place), under.push_back(one.under);
         auto k = std::make_shared<Kinds>(shapes[kind], [kind = kind](int s, int l) { return makeLitter(kind, s, l); }, litterDistances(kind), makeLitterMaterial(kind), places, 1e9f, under);
+        k->loosen(loose, kind);
         scene.add(k);
         kinds.push_back(k);
     }
@@ -642,11 +707,11 @@ int main(int argc, char** argv) {
         squirrel->place(on(0.42f, 1.02f), {-1.f, 0.f, 0.30f});
         itsDay = [s = squirrel.get(), on, onLog, bark] {
             using Act = fauna::Squirrel::Act;
-            s->act(Act::Eat, 9.f).act(Act::Rise, 2.5f).go({on(0.05f, 0.45f)}).act(Act::Forage, 3.f).go({on(-0.10f, -0.35f)}).act(Act::Stand, 1.5f);
+            s->act(Act::Eat, 9.f).act(Act::Rise, 2.5f).go({on(0.62f, 0.70f), on(0.34f, 0.76f)}, 0.20f).act(Act::Dig, 4.5f).go({on(0.05f, 0.45f)}).act(Act::Forage, 3.f).go({on(-0.10f, -0.35f)}).act(Act::Stand, 1.5f);
             s->go({on(-0.16f, -0.62f)}).go({onLog(-0.20f)}, 0.55f).go({onLog(0.20f), onLog(0.60f)}, 0.22f).act(Act::Sit, 4.f);
             s->go({onLog(0.20f), onLog(-0.30f)}, 0.22f).go({on(-0.62f, -1.45f)}, 0.60f).go({on(-1.55f, -2.35f)});
             s->go({bark.at(0.20f, 0.70f), bark.at(0.60f, 0.70f), bark.at(1.40f, 0.60f)}, 0.18f).act(Act::Cling, 3.f).go({bark.at(0.70f, 0.70f), bark.at(0.25f, 0.70f)}, 0.18f).go({on(-1.55f, -2.35f)}, 0.22f).go({on(-1.45f, -2.2f), on(-0.72f, -1.32f)});
-            s->go({onLog(-0.55f)}, 0.55f).go({on(-0.42f, -0.42f)}, 0.60f).act(Act::Forage, 3.f).go({on(0.42f, 1.02f), on(0.30f, 1.06f)});
+            s->go({onLog(-0.55f)}, 0.55f).go({on(-0.42f, -0.42f)}, 0.60f).act(Act::Dig, 4.f).go({on(0.42f, 1.02f), on(0.30f, 1.06f)});
         };
         itsDay();
         for (float t = 0.f; t < startAt; t += 1.f / 60.f) {
@@ -686,6 +751,11 @@ int main(int argc, char** argv) {
         camera.updateProjectionMatrix();
         renderer->setSize(size);
     });
+
+    Stir stir;
+    Gusts gusts;
+    loose.air([&](const Vector3& p) { return gusts.air(p); });
+    Frustum view;// of the last frame
 
     Clock clock;
     float time = 0.f;
@@ -733,6 +803,9 @@ int main(int argc, char** argv) {
             }
 #endif
         }
+        gusts.update(dt, loose, [&](const Vector3& p) { return !view.containsPoint(p); });
+        if (squirrel) stir(*squirrel, loose);
+        loose.update(dt);
         scene.wind = {Vector2(0.8f, 0.6f), 0.35f, time};
         for (const auto& k : kinds) k->update(camera.position, !vk);
         // Every level of the near trees is in the first frame, so that none is made ready as one walks up to it.
@@ -747,6 +820,7 @@ int main(int argc, char** argv) {
         if (frame == 0) showAll(true);
         renderer->render(scene, camera);
         if (frame == 0) showAll(false);
+        view.setFromProjectionMatrix(Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
         ++frame;
         if (frame == 1) {
             size_t triangles = 0;

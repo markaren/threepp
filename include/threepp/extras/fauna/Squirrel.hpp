@@ -108,6 +108,7 @@ namespace threepp::fauna {
             Eat,   // sitting, a hazelnut between its paws
             Rise,  // up on its hind legs to see farther
             Forage,// nose down among the leaves
+            Dig,   // the same, and its hands rake the leaves back under it by turns
             Cling  // flat against a trunk, head out from it
         };
 
