@@ -118,7 +118,10 @@ namespace threepp_py {
             }
             if (PyObject_SetAttr(self.ptr(), key.ptr(), value.ptr()) != 0) {
                 // The setter's own error lists the types it takes but not which keyword it is about.
-                py::raise_from(PyExc_TypeError,
+                // Fetched before type_name looks anything up: a lookup may drop an error that is still
+                // pending (CPython 3.12 does), and raise_from crashes without one.
+                py::error_already_set cause;
+                py::raise_from(cause, PyExc_TypeError,
                                (type_name(self) + "(): bad value for '" + name + "', got " + type_name(value)).c_str());
                 throw py::error_already_set();
             }
