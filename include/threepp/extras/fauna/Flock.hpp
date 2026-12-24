@@ -22,6 +22,10 @@
 // the user picked at the prompt. Every crease in this mesh comes from split
 // vertices, which work identically on both.
 //
+// A flock of herring gulls (Params::herringGull()) also has bodies of their own,
+// fauna::Gull, for the birds that look near: skinned meshes that both backends
+// draw as any other. Those birds are folded up in the merged mesh meanwhile.
+//
 // THE FLOCK NODE SHOULD STAY AT IDENTITY. The simulation runs in world space
 // and vertices are written through a cached inverse of *matrixWorld, so a
 // transformed node is correct — but with ONE FRAME OF MATRIX LAG, because
@@ -84,6 +88,7 @@
 #include "threepp/core/BufferAttribute.hpp"
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/extras/fauna/BirdGeometry.hpp"
+#include "threepp/extras/fauna/Gull.hpp"
 #include "threepp/extras/fauna/PerchIndex.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/math/MathUtils.hpp"
@@ -92,6 +97,7 @@
 #include "threepp/math/Rng.hpp"
 #include "threepp/math/Vector2.hpp"
 #include "threepp/math/Vector3.hpp"
+#include "threepp/objects/LOD.hpp"
 #include "threepp/objects/Mesh.hpp"
 
 #include <algorithm>
@@ -126,6 +132,12 @@ namespace threepp {
 
         enum class Gait : std::uint8_t { Hop = 0,
                                          Walk = 1 };
+
+        // What the birds look like: the generic one, in Params::shape and
+        // plumage, or a herring gull as long as shape.bodyLength, which has its
+        // own colours. Params::herringGull() also flies like one.
+        enum class Species : std::uint8_t { Songbird = 0,
+                                            HerringGull = 1 };
 
         struct Params {
             unsigned int seed = 1337u;
@@ -229,6 +241,7 @@ namespace threepp {
             float postFlushCalmMax = 60.f;
 
             // ── Look ─────────────────────────────────────────────────────
+            Species species = Species::Songbird;
             fauna::BirdShape shape{};
             fauna::BirdPlumage plumage{};
             float sizeVariation = 0.10f;  // ± fraction, per bird
@@ -237,12 +250,45 @@ namespace threepp {
             Vector2 wind{0.7f, 0.7f};     // world XZ; perched birds face into it
 
             bool operator==(const Params&) const = default;
+
+            // A loose company of herring gulls.
+            static Params herringGull() {
+
+                Params p;
+                p.species = Species::HerringGull;
+                p.shape = fauna::gullShape();
+                p.sizeVariation = 0.06f;
+                p.birdsCastShadow = true;
+
+                p.massKg = 0.95f;
+                p.wingbeatHz = 3.1f;
+                p.cruiseSpeed = 10.5f;
+                p.maxSpeed = 19.f;
+
+                const auto kin = fauna::gullKinematics();
+                p.strokeDown = kin.strokeDown;
+                p.strokeUp = kin.strokeUp;
+                p.downstrokeFrac = kin.downstrokeFrac;
+                p.spanLagCycles = kin.spanLagCycles;
+                p.twistAmp = kin.twistAmp;
+                p.wristFlex = kin.wristFlex;
+                p.glideDihedral = kin.glideDihedral;
+
+                p.separationDistance = 2.5f;
+                p.wAlignment = 0.45f;
+                p.wCohesion = 0.30f;
+                p.lonerFraction = 0.30f;
+                p.settleTime = 0.5f;
+                p.perch.perchMinSeparation = 0.8f;
+                return p;
+            }
         };
 
         explicit Flock(const Params& params)
             : Mesh(BufferGeometry::create(), defaultMaterial()),
               params_(sanitise(params)),
-              tmpl_(fauna::makeBirdTemplate(params_.shape)) {
+              tmpl_(params_.species == Species::HerringGull ? fauna::gullTemplate(params_.shape.bodyLength)
+                                                            : fauna::makeBirdTemplate(params_.shape)) {
 
             build();
         }
@@ -791,7 +837,133 @@ namespace threepp {
             seedRng();
             buildGeometry();
             buildBirds();
+            buildBodies();
             bakeVertices();
+        }
+
+        // ── Bodies of their own ──────────────────────────────────────────
+        //
+        // The birds that look near are drawn as fauna::Gulls. There are only so
+        // many, made at the start: a node added while the scene is running costs
+        // a frame its time.
+        static constexpr int kMaxBodies = 32;
+        static constexpr float kBodyReach = 50.f;// m, for a bird of kGullLength
+
+        struct Body {
+            std::shared_ptr<fauna::Gull> gull;
+            int bird = -1;
+        };
+
+        // The renderers update every LOD they meet for the camera they draw
+        // with. This one has no levels and tells the flock how it is seen.
+        class Eyes: public LOD {
+
+        public:
+            explicit Eyes(Flock& flock): flock_(flock) {}
+
+            void update(Camera& camera) override {
+
+                flock_.seenBy(camera);
+            }
+
+        private:
+            Flock& flock_;
+        };
+
+        void buildBodies() {
+
+            if (params_.species != Species::HerringGull || count_ == 0) return;
+
+            // Nobody has looked yet: they may all be near.
+            seenAt_.assign(static_cast<std::size_t>(count_), 0.f);
+            bodyOf_.assign(static_cast<std::size_t>(count_), -1);
+            for (int k = 0; k < std::min(count_, kMaxBodies); ++k) {
+                bodies_.push_back({fauna::Gull::create(params_.shape.bodyLength), -1});
+                bodies_.back().gull->visible = false;
+                add(bodies_.back().gull);
+            }
+            add(std::make_shared<Eyes>(*this));
+        }
+
+        // How far off each bird looks, to the nearest of the cameras that have
+        // drawn since the last update().
+        void seenBy(const Camera& camera) {
+
+            if (!seen_) std::ranges::fill(seenAt_, std::numeric_limits<float>::max());
+            seen_ = true;
+            for (std::size_t i = 0; i < seenAt_.size(); ++i) {
+                seenAt_[i] = std::min(seenAt_[i], fauna::apparentDistance(camera, prev_[i].pos));
+            }
+        }
+
+        void lendBodies() {
+
+            if (bodies_.empty()) return;
+            seen_ = false;
+
+            const float reach = kBodyReach * params_.shape.bodyLength / fauna::kGullLength;
+            const auto seenAt = [&](int bird) { return seenAt_[static_cast<std::size_t>(bird)]; };
+
+            // A body that was seen on one bird is on none for a frame before it
+            // is on another, so that nothing takes the way between them for motion.
+            std::vector<int> free;
+            for (int k = 0; k < static_cast<int>(bodies_.size()); ++k) {
+                Body& body = bodies_[static_cast<std::size_t>(k)];
+                if (body.bird < 0) {
+                    free.push_back(k);
+                } else if (seenAt(body.bird) > 1.1f * reach) {
+                    takeBack(body);
+                }
+            }
+
+            std::vector<int> want;
+            for (int i = 0; i < count_; ++i) {
+                if (bodyOf_[static_cast<std::size_t>(i)] < 0 && seenAt(i) < reach) want.push_back(i);
+            }
+            std::ranges::stable_sort(want, {}, seenAt);
+            for (std::size_t w = 0; w < want.size(); ++w) {
+                if (w < free.size()) {
+                    bodies_[static_cast<std::size_t>(free[w])].bird = want[w];
+                    bodyOf_[static_cast<std::size_t>(want[w])] = free[w];
+                    continue;
+                }
+                // None left: one much farther off gives up its own.
+                Body* farthest = nullptr;
+                for (auto& body : bodies_) {
+                    if (body.bird >= 0 && (!farthest || seenAt(body.bird) > seenAt(farthest->bird))) farthest = &body;
+                }
+                if (!farthest || seenAt(farthest->bird) < 1.3f * seenAt(want[w])) break;
+                takeBack(*farthest);
+            }
+        }
+
+        void takeBack(Body& body) {
+
+            bodyOf_[static_cast<std::size_t>(body.bird)] = -1;
+            birds_[static_cast<std::size_t>(body.bird)].baked = false;
+            body.bird = -1;
+            body.gull->visible = false;
+        }
+
+        // Shows bird i as a gull of its own if it has one, and folds it up in
+        // the merged mesh.
+        bool poseBody(int i, const fauna::BirdPose& pose, std::vector<float>& pos) {
+
+            const int k = bodyOf_.empty() ? -1 : bodyOf_[static_cast<std::size_t>(i)];
+            if (k < 0) return false;
+
+            auto& gull = *bodies_[static_cast<std::size_t>(k)].gull;
+            gull.pose(pose, kin_);
+            gull.castShadows(castShadow);
+            gull.visible = true;
+
+            const auto first = static_cast<std::size_t>(i) * fauna::kVertsPerBird * 3u;
+            for (std::size_t v = first; v < first + fauna::kVertsPerBird * 3u; v += 3u) {
+                pos[v] = pose.pos.x;
+                pos[v + 1u] = pose.pos.y;
+                pos[v + 2u] = pose.pos.z;
+            }
+            return true;
         }
 
         void buildGeometry() {
@@ -800,6 +972,7 @@ namespace threepp {
             // six-argument poseBird(). Without this the five-argument form would
             // quietly use the stock constants and Params' whole "Wingbeat
             // kinematics" block would be dead code that still autocompletes.
+            if (params_.species == Species::HerringGull) kin_ = fauna::gullKinematics(params_.shape.bodyLength);
             kin_.strokeDown = params_.strokeDown;
             kin_.strokeUp = params_.strokeUp;
             kin_.downstrokeFrac = params_.downstrokeFrac;
@@ -822,8 +995,7 @@ namespace threepp {
             auto geo = geometry_;
             geo->setAttribute("position", FloatBufferAttribute::create(std::move(positions), 3));
             geo->setAttribute("normal", FloatBufferAttribute::create(std::move(normals), 3));
-            geo->setAttribute("color", FloatBufferAttribute::create(
-                                               fauna::makeFlockColors(tmpl_, params_.plumage, count_, params_.seed), 3));
+            geo->setAttribute("color", FloatBufferAttribute::create(makeColors(), 3));
             geo->setIndex(fauna::makeFlockIndices(count_));
 
             posAttr_ = geo->getAttribute<float>("position");
@@ -849,6 +1021,19 @@ namespace threepp {
             castShadow = params_.birdsCastShadow;
             receiveShadow = false;
             name = "Flock";
+        }
+
+        [[nodiscard]] std::vector<float> makeColors() const {
+
+            if (params_.species != Species::HerringGull) return fauna::makeFlockColors(tmpl_, params_.plumage, count_, params_.seed);
+
+            const auto colors = fauna::gullColors(tmpl_);
+            std::vector<float> out;
+            out.reserve(static_cast<std::size_t>(count_) * colors.size() * 3u);
+            for (int i = 0; i < count_; ++i) {
+                for (const auto& c : colors) out.insert(out.end(), {c.r, c.g, c.b});
+            }
+            return out;
         }
 
         void seedRng() {
@@ -2732,6 +2917,7 @@ namespace threepp {
             const float lodFar2 = params_.lodFarDistance * params_.lodFarDistance;
 
             fauna::BirdPose pose;
+            lendBodies();
 
             for (int i = 0; i < count_; ++i) {
 
@@ -2754,14 +2940,15 @@ namespace threepp {
                 // wingbeat with distance — frequency and amplitude are the
                 // entire read at range, and a distant bird whose beat is
                 // decimated stops being a bird and becomes a moving dot.
-                if (lod && b.baked && d.pos.distanceToSquared(eye) > lodFar2 &&
+                const bool hasBody = !bodyOf_.empty() && bodyOf_[static_cast<std::size_t>(i)] >= 0;
+                if (lod && !hasBody && b.baked && d.pos.distanceToSquared(eye) > lodFar2 &&
                     ((frame_ + static_cast<std::uint64_t>(i)) % 2u) != 0u) {
                     continue;
                 }
 
                 fillPose(i, b, d, pose);
                 toLocal(pose);
-                fauna::poseBird(tmpl_, pose, kin_, pos, nrm, i * fauna::kVertsPerBird);
+                if (!poseBody(i, pose, pos)) fauna::poseBird(tmpl_, pose, kin_, pos, nrm, i * fauna::kVertsPerBird);
                 b.baked = true;
             }
 
@@ -2843,6 +3030,11 @@ namespace threepp {
         std::vector<int> nbrIdx_;
         std::vector<int> nbrCount_;
         std::vector<float> rngDraws_;
+
+        std::vector<Body> bodies_;
+        std::vector<int> bodyOf_;   // for each bird, or -1
+        std::vector<float> seenAt_; // m, for each bird
+        bool seen_ = false;
 
         fauna::PerchIndex perch_;
         std::vector<int> claimedBy_;

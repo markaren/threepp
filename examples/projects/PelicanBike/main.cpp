@@ -234,25 +234,13 @@ int main(int argc, char** argv) {
     }
     std::vector<std::shared_ptr<Flock>> gulls;
     for (const auto& [x, y, z, roam] : {std::array<float, 4>{-30, 13, 74, 30}, {40, 16, 66, 32}, {10, 22, 8, 34}, {-96, 12, -30, 28}, {84, 21, -30, 30}, {-50, 15, 60, 26}}) {
-        Flock::Params p;
+        auto p = Flock::Params::herringGull();
         p.seed = 300u + 7u * static_cast<unsigned>(gulls.size());
         p.birdCount = 2;
         p.home.set(x, y, z);
         p.roamRadius = roam;
         p.cruiseAltitude = y;
         p.perching = false;
-        p.cruiseSpeed = 10.5f;
-        p.maxSpeed = 19.f;
-        p.massKg = 0.95f;
-        p.shape.bodyLength = 0.58f;
-        p.shape.bodyRadius = 0.075f;
-        p.shape.wingSpan = 1.42f;
-        p.shape.tailFork = 0.15f;
-        p.plumage.back = Color(0.48f, 0.52f, 0.57f);
-        p.plumage.belly = Color(0.88f, 0.88f, 0.86f);
-        p.plumage.cap = Color(0.80f, 0.78f, 0.72f);
-        p.plumage.leg = Color(0.85f, 0.62f, 0.22f);
-        p.plumage.wingtipDark = 0.22f;
         gulls.push_back(Flock::create(p));
         scene->add(gulls.back());
     }

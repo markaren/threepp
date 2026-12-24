@@ -133,6 +133,11 @@ namespace threepp::fauna {
         float legLength = 0.f;             // m, hip to foot at full extension
         float tailLength = 0.f;            // m
         std::array<float, kWingStations> segSpan{};// m; segSpan[0] is unused (0)
+
+        // Where v32..v71 are when the wings are folded, for a bird whose folded wing is a shape of its own. Without it
+        // the wing's line folds by BirdKinematics::perchSweep and perchLift.
+        bool hasFoldedWings = false;
+        std::array<Vector3, 40> foldedPos{}, foldedNrm{};
     };
 
     // ── Wingbeat kinematics ──────────────────────────────────────────────
@@ -156,6 +161,10 @@ namespace threepp::fauna {
         float glideDihedral = 0.10f; // rad, static dihedral held while gliding
         float perchSweep = 1.35f;    // rad, folded-wing sweep
         float perchLift = 0.20f;     // rad, folded-wing lift
+        float tipDroop = 0.f;        // rad, how far the tip hangs below the line of the arm in flight
+        float perchPitch = 0.f;      // rad, how far a standing bird raises its breast, about its hips
+        float perchNeckUp = 0.f;     // m, and its head above where that leaves it, the neck between
+        float perchNeckBack = 0.f;   // m
 
         bool operator==(const BirdKinematics&) const = default;
     };
@@ -804,6 +813,144 @@ namespace threepp::fauna {
     }
 
 
+    // ── One wing, as posed ───────────────────────────────────────────────
+    //
+    // Where each station is on the line of the wing, in body space and without the pose's bodyLift, and the frame it has
+    // there: x outward along the wing, y its upper side, z forward. Everything that hangs on a wing hangs on this.
+    struct WingLine {
+        std::array<Vector3, kWingStations> at{}, x{}, y{}, z{};
+    };
+
+    [[nodiscard]] inline WingLine poseWing(const BirdTemplate& tmpl, const BirdPose& pose, const BirdKinematics& kin, int w) {
+
+        WingLine line;
+        const float flapWeight = std::clamp(pose.flapWeight, 0.f, 1.f);
+        const float perchFold = std::clamp(pose.perchFold, 0.f, 1.f);
+
+        const float sx = (w == 0) ? 1.f : -1.f;
+        const float asym = (w == 0) ? pose.wingAsym : -pose.wingAsym;
+        const float A = std::clamp(flapWeight * pose.beatAmp * (1.f - perchFold) + asym, 0.f, 1.6f);
+        const float kD = std::clamp(kin.downstrokeFrac, 0.05f, 0.95f);
+
+        std::array<float, kWingStations> theta{}, twist{}, sweepExtra{}, liftExtra{}, spanScale{};
+
+        for (int t = 0; t < kWingStations; ++t) {
+
+            const std::size_t ti = static_cast<std::size_t>(t);
+            const std::size_t v0 = static_cast<std::size_t>(32 + 20 * w + 4 * t);
+            const float s = tmpl.span[v0];
+
+            // SPANWISE TRAVELLING WAVE. The tip reaches its extreme about an
+            // eighth of a cycle after the root, exactly as a flexible
+            // cantilever does. One subtraction, and it is the difference
+            // between a wing and a plank.
+            const float p_t = detail::frac01(pose.cyclePos - kin.spanLagCycles * detail::kSpanLagPow[ti]);
+
+            // DUTY WARP: the downstroke is the power stroke. A raw cosine gives
+            // a symmetric wing-wiper; a real wing snaps down and eases up.
+            //
+            // The warp's breakpoint lands at q = 0.5 — the bottom of the
+            // stroke — where sin(2πq) is exactly zero. That is what keeps the
+            // DIHEDRAL C¹ across it: dk/dp carries a factor of sin(2πq) and so
+            // vanishes from both sides, no matter how lopsided dq/dp is. The
+            // elevation, which is the whole silhouette at range, therefore has
+            // no kink. Twist and wrist fold do have one there and at the 0/1
+            // wrap — see the fold below; that break is deliberate and it is
+            // where a real wrist actually snaps.
+            const float q_t = (p_t < kD) ? 0.5f * p_t / kD
+                                         : 0.5f + 0.5f * (p_t - kD) / (1.f - kD);
+
+            const float k_t = std::cos(math::TWO_PI * q_t);// +1 top, -1 bottom
+            const float sn = std::sin(math::TWO_PI * q_t);
+
+            // ARC ASYMMETRY, C¹. The wing goes ~50° below horizontal and only
+            // ~33° above. Blending the two MAGNITUDES by (0.5 + 0.5k) and
+            // multiplying by k keeps the derivative continuous at the
+            // horizontal crossing; a `k > 0 ? a : b` branch steps dθ/dk by 50 %
+            // exactly where the wing is fastest, twice a beat, which the eye
+            // reads as a mechanical tick.
+            const float ampMag = math::lerp(kin.strokeDown, kin.strokeUp, 0.5f + 0.5f * k_t);
+
+            theta[ti] = A * ampMag * k_t * (0.55f + 0.45f * s) +
+                        (1.f - flapWeight) * kin.glideDihedral * (0.3f + 0.7f * s) +
+                        perchFold * kin.perchLift * s -
+                        (1.f - perchFold) * kin.tipDroop * s * s;
+
+            // TWIST IS IN QUADRATURE WITH DIHEDRAL, NOT IN PHASE. Feathering
+            // has to peak at mid-stroke where the wing is fastest and pass
+            // through zero at the top and bottom where it is momentarily
+            // stationary. In phase, the wing pronates when it should be neutral
+            // and the whole cue collapses into an unmotivated roll wobble.
+            twist[ti] = A * kin.twistAmp * s * s * sn;// + = leading edge down
+
+            // WRIST FOLD, AND IT MUST BE ON THE UPSTROKE HALF. max(0, -sin) is
+            // exactly zero through the entire downstroke and peaks at
+            // mid-upstroke. This term alone produces the tip's closed loop
+            // (outer arc down at full span, inner arc up at reduced span),
+            // which is why there is no separate sweep term: a sweep in phase
+            // with elevation traces a line, not an ellipse.
+            //
+            // The max() puts a slope break in the fold RATE at the bottom of
+            // the stroke and again at the 0/1 wrap: position and velocity stay
+            // finite (measured max |dp/dcyclePos| ≈ 0.93 m per cycle) but
+            // acceleration jumps. That is the one place in this file where the
+            // pose is C⁰-with-bounded-derivative rather than C¹, it is
+            // deliberate, and it is at the exact phase where the dihedral rate
+            // is zero — so the hand starts folding out of a stationary wing,
+            // which is what a wrist snap looks like. Every STATE blend the
+            // caller drives (flapWeight, perchFold, tailSpread, legExtend)
+            // stays C¹; do not confuse the two when reading §4's C¹ claim.
+            const float u = std::max(0.f, -sn);
+            const float fold = A * kin.wristFlex * u * ((s >= 0.5f) ? 1.f : 0.25f);
+
+            sweepExtra[ti] = fold + perchFold * kin.perchSweep * s;
+            liftExtra[ti] = 0.35f * fold;
+            spanScale[ti] = 1.f - 0.45f * perchFold * ((t >= 2) ? 1.f : 0.33f);
+        }
+
+        // A RUNNING FRAME, ONE FIXED-LENGTH SEGMENT AT A TIME. Fixed segment
+        // lengths mean the wing cannot stretch whatever the constants say, and
+        // the normal falls out of the same orthonormal frame.
+        //
+        // The fold shortens the PROJECTED span from 0.445 m to 0.263 m over a
+        // beat — a 41 % pulse, measured, not estimated. Past ~40 m the wing's
+        // shape is no longer resolvable but its horizontal extent still is, and
+        // a non-pulsing extent reads as a flapping cross-shaped kite. Do not
+        // remove this term to save a max().
+        Vector3 Fx{sx, 0, 0}, Fy{0, 1, 0}, Fz{0, 0, 1};
+        Vector3 P = tmpl.wingRoot[static_cast<std::size_t>(w)];
+
+        for (int t = 0; t < kWingStations; ++t) {
+
+            const std::size_t ti = static_cast<std::size_t>(t);
+            const float dTheta = theta[ti] - (t ? theta[ti - 1] : 0.f);
+            const float dTwist = twist[ti] - (t ? twist[ti - 1] : 0.f);
+            const float dSweep = sweepExtra[ti] - (t ? sweepExtra[ti - 1] : 0.f);
+            const float dLift = liftExtra[ti] - (t ? liftExtra[ti - 1] : 0.f);
+
+            // ROTATION ORDER IS FIXED: dihedral+lift about Fz, sweep about Fy,
+            // twist about Fx — all applied to the RUNNING frame, in that order.
+            // Signs are per wing INDEX via sx, so the two wings are exact
+            // mirrors and anatomical handedness never enters the code. The
+            // sweep sign is the one worth checking by hand: for wing 0 a
+            // positive dSweep must move Fx toward -Z (aft), which is what
+            // rotating the frame about +Y by +dSweep does.
+            detail::rotateAboutAxis(Fx, Fy, Fz, Fz, sx * (dTheta + dLift));
+            detail::rotateAboutAxis(Fx, Fy, Fz, Fy, sx * dSweep);
+            detail::rotateAboutAxis(Fx, Fy, Fz, Fx, sx * dTwist);
+
+            if (t > 0) P.addScaledVector(Fx, tmpl.segSpan[ti] * spanScale[ti]);
+
+            line.at[ti] = P;
+            line.x[ti] = Fx;
+            line.y[ti] = Fy;
+            line.z[ti] = Fz;
+        }
+
+        return line;
+    }
+
+
     // ── The per-frame pose bake ──────────────────────────────────────────
     //
     // Writes exactly kVertsPerBird positions and kVertsPerBird normals in WORLD
@@ -840,8 +987,15 @@ namespace threepp::fauna {
         // vertices 0..21 alone shears the head off the neck by up to a neck radius
         // at the exact moment the eye is watching the touchdown.
         const float lift = pose.bodyLift;
-        const float flapWeight = std::clamp(pose.flapWeight, 0.f, 1.f);
+
+        // Standing, a bird may hold its breast up: everything but the head turns about the hips.
         const float perchFold = std::clamp(pose.perchFold, 0.f, 1.f);
+        const float pitch = perchFold * kin.perchPitch;
+        const bool perched = pitch != 0.f;
+        const float pitchSin = std::sin(pitch), pitchCos = std::cos(pitch);
+        const Vector3 hips{0.f, tmpl.hipAnchor[0].y, tmpl.hipAnchor[0].z};
+        const auto turn = [&](const Vector3& n) { return Vector3{n.x, n.y * pitchCos + n.z * pitchSin, n.z * pitchCos - n.y * pitchSin}; };
+        const auto raise = [&](const Vector3& p) { return hips + turn(p - hips); };
 
         // ── Pass 1a: body, v0..v21 ───────────────────────────────────────
         for (int v = 0; v <= 21; ++v) {
@@ -858,10 +1012,21 @@ namespace threepp::fauna {
             detail::rotateAboutAxis(Hx, Hy, Hz, Hx, pose.headPitch);
             detail::rotateAboutAxis(Hx, Hy, Hz, Hz, pose.headRoll);
 
+            // The head stays level when the breast comes up, and the neck's end goes with it.
+            Vector3 neck = tmpl.neckPivot, crown = neck;
+            if (perched) {
+                const Vector3 up{0.f, perchFold * kin.perchNeckUp, -perchFold * kin.perchNeckBack};
+                neck = raise(neck);
+                crown = neck + up;
+                neck += up * 0.4f;
+                lp[21] = neck;
+                lp[21].y += lift;
+            }
+
             for (int v = 22; v <= 31; ++v) {
                 const std::size_t vi = static_cast<std::size_t>(v);
                 const Vector3 o = tmpl.pos[vi] - tmpl.neckPivot;
-                lp[vi] = tmpl.neckPivot + detail::mapFrame(Hx, Hy, Hz, o);
+                lp[vi] = (v >= 27 ? crown : neck) + detail::mapFrame(Hx, Hy, Hz, o);
                 lp[vi].y += lift;
                 lp[vi].z += pose.headLead;
                 ln[vi] = detail::mapFrame(Hx, Hy, Hz, tmpl.nrm[vi]);
@@ -871,118 +1036,18 @@ namespace threepp::fauna {
         // ── Pass 1c: wings, v32..v71 ─────────────────────────────────────
         for (int w = 0; w < 2; ++w) {
 
-            const float sx = (w == 0) ? 1.f : -1.f;
-            const float asym = (w == 0) ? pose.wingAsym : -pose.wingAsym;
-            const float A = std::clamp(flapWeight * pose.beatAmp * (1.f - perchFold) + asym, 0.f, 1.6f);
-            const float kD = std::clamp(kin.downstrokeFrac, 0.05f, 0.95f);
-
-            std::array<float, kWingStations> theta{}, twist{}, sweepExtra{}, liftExtra{}, spanScale{};
-
-            for (int t = 0; t < kWingStations; ++t) {
-
-                const std::size_t ti = static_cast<std::size_t>(t);
-                const std::size_t v0 = static_cast<std::size_t>(32 + 20 * w + 4 * t);
-                const float s = tmpl.span[v0];
-
-                // SPANWISE TRAVELLING WAVE. The tip reaches its extreme about an
-                // eighth of a cycle after the root, exactly as a flexible
-                // cantilever does. One subtraction, and it is the difference
-                // between a wing and a plank.
-                const float p_t = detail::frac01(pose.cyclePos - kin.spanLagCycles * detail::kSpanLagPow[ti]);
-
-                // DUTY WARP: the downstroke is the power stroke. A raw cosine gives
-                // a symmetric wing-wiper; a real wing snaps down and eases up.
-                //
-                // The warp's breakpoint lands at q = 0.5 — the bottom of the
-                // stroke — where sin(2πq) is exactly zero. That is what keeps the
-                // DIHEDRAL C¹ across it: dk/dp carries a factor of sin(2πq) and so
-                // vanishes from both sides, no matter how lopsided dq/dp is. The
-                // elevation, which is the whole silhouette at range, therefore has
-                // no kink. Twist and wrist fold do have one there and at the 0/1
-                // wrap — see the fold below; that break is deliberate and it is
-                // where a real wrist actually snaps.
-                const float q_t = (p_t < kD) ? 0.5f * p_t / kD
-                                             : 0.5f + 0.5f * (p_t - kD) / (1.f - kD);
-
-                const float k_t = std::cos(math::TWO_PI * q_t);// +1 top, -1 bottom
-                const float sn = std::sin(math::TWO_PI * q_t);
-
-                // ARC ASYMMETRY, C¹. The wing goes ~50° below horizontal and only
-                // ~33° above. Blending the two MAGNITUDES by (0.5 + 0.5k) and
-                // multiplying by k keeps the derivative continuous at the
-                // horizontal crossing; a `k > 0 ? a : b` branch steps dθ/dk by 50 %
-                // exactly where the wing is fastest, twice a beat, which the eye
-                // reads as a mechanical tick.
-                const float ampMag = math::lerp(kin.strokeDown, kin.strokeUp, 0.5f + 0.5f * k_t);
-
-                theta[ti] = A * ampMag * k_t * (0.55f + 0.45f * s) +
-                            (1.f - flapWeight) * kin.glideDihedral * (0.3f + 0.7f * s) +
-                            perchFold * kin.perchLift * s;
-
-                // TWIST IS IN QUADRATURE WITH DIHEDRAL, NOT IN PHASE. Feathering
-                // has to peak at mid-stroke where the wing is fastest and pass
-                // through zero at the top and bottom where it is momentarily
-                // stationary. In phase, the wing pronates when it should be neutral
-                // and the whole cue collapses into an unmotivated roll wobble.
-                twist[ti] = A * kin.twistAmp * s * s * sn;// + = leading edge down
-
-                // WRIST FOLD, AND IT MUST BE ON THE UPSTROKE HALF. max(0, -sin) is
-                // exactly zero through the entire downstroke and peaks at
-                // mid-upstroke. This term alone produces the tip's closed loop
-                // (outer arc down at full span, inner arc up at reduced span),
-                // which is why there is no separate sweep term: a sweep in phase
-                // with elevation traces a line, not an ellipse.
-                //
-                // The max() puts a slope break in the fold RATE at the bottom of
-                // the stroke and again at the 0/1 wrap: position and velocity stay
-                // finite (measured max |dp/dcyclePos| ≈ 0.93 m per cycle) but
-                // acceleration jumps. That is the one place in this file where the
-                // pose is C⁰-with-bounded-derivative rather than C¹, it is
-                // deliberate, and it is at the exact phase where the dihedral rate
-                // is zero — so the hand starts folding out of a stationary wing,
-                // which is what a wrist snap looks like. Every STATE blend the
-                // caller drives (flapWeight, perchFold, tailSpread, legExtend)
-                // stays C¹; do not confuse the two when reading §4's C¹ claim.
-                const float u = std::max(0.f, -sn);
-                const float fold = A * kin.wristFlex * u * ((s >= 0.5f) ? 1.f : 0.25f);
-
-                sweepExtra[ti] = fold + perchFold * kin.perchSweep * s;
-                liftExtra[ti] = 0.35f * fold;
-                spanScale[ti] = 1.f - 0.45f * perchFold * ((t >= 2) ? 1.f : 0.33f);
+            // A wing with a folded shape stays spread on its line, and goes from there to that.
+            const bool folds = tmpl.hasFoldedWings && perchFold > 0.f;
+            BirdPose spread = pose;
+            if (folds) {
+                spread.perchFold = 0.f;
+                spread.beatAmp *= 1.f - perchFold;
             }
-
-            // A RUNNING FRAME, ONE FIXED-LENGTH SEGMENT AT A TIME. Fixed segment
-            // lengths mean the wing cannot stretch whatever the constants say, and
-            // the normal falls out of the same orthonormal frame.
-            //
-            // The fold shortens the PROJECTED span from 0.445 m to 0.263 m over a
-            // beat — a 41 % pulse, measured, not estimated. Past ~40 m the wing's
-            // shape is no longer resolvable but its horizontal extent still is, and
-            // a non-pulsing extent reads as a flapping cross-shaped kite. Do not
-            // remove this term to save a max().
-            Vector3 Fx{sx, 0, 0}, Fy{0, 1, 0}, Fz{0, 0, 1};
-            Vector3 P = tmpl.wingRoot[static_cast<std::size_t>(w)];
+            const WingLine line = poseWing(tmpl, spread, kin, w);
 
             for (int t = 0; t < kWingStations; ++t) {
 
                 const std::size_t ti = static_cast<std::size_t>(t);
-                const float dTheta = theta[ti] - (t ? theta[ti - 1] : 0.f);
-                const float dTwist = twist[ti] - (t ? twist[ti - 1] : 0.f);
-                const float dSweep = sweepExtra[ti] - (t ? sweepExtra[ti - 1] : 0.f);
-                const float dLift = liftExtra[ti] - (t ? liftExtra[ti - 1] : 0.f);
-
-                // ROTATION ORDER IS FIXED: dihedral+lift about Fz, sweep about Fy,
-                // twist about Fx — all applied to the RUNNING frame, in that order.
-                // Signs are per wing INDEX via sx, so the two wings are exact
-                // mirrors and anatomical handedness never enters the code. The
-                // sweep sign is the one worth checking by hand: for wing 0 a
-                // positive dSweep must move Fx toward -Z (aft), which is what
-                // rotating the frame about +Y by +dSweep does.
-                detail::rotateAboutAxis(Fx, Fy, Fz, Fz, sx * (dTheta + dLift));
-                detail::rotateAboutAxis(Fx, Fy, Fz, Fy, sx * dSweep);
-                detail::rotateAboutAxis(Fx, Fy, Fz, Fx, sx * dTwist);
-
-                if (t > 0) P.addScaledVector(Fx, tmpl.segSpan[ti] * spanScale[ti]);
 
                 // The station's own origin: the span point on the wing axis. All
                 // four corners of a station share it, so reading its x off any of
@@ -995,9 +1060,14 @@ namespace threepp::fauna {
                 for (int c = 0; c < 4; ++c) {
                     const std::size_t vi = v0 + static_cast<std::size_t>(c);
                     const Vector3 o = tmpl.pos[vi] - origin;
-                    lp[vi] = P + detail::mapFrame(Fx, Fy, Fz, o);
+                    lp[vi] = line.at[ti] + detail::mapFrame(line.x[ti], line.y[ti], line.z[ti], o);
                     lp[vi].y += lift;
-                    ln[vi] = detail::mapFrame(Fx, Fy, Fz, tmpl.nrm[vi]);
+                    ln[vi] = detail::mapFrame(line.x[ti], line.y[ti], line.z[ti], tmpl.nrm[vi]);
+
+                    if (folds) {
+                        lp[vi].lerp(tmpl.foldedPos[vi - 32] + Vector3{0.f, lift, 0.f}, perchFold);
+                        ln[vi] = detail::safeNormalized(ln[vi] + (tmpl.foldedNrm[vi - 32] - ln[vi]) * perchFold, ln[vi]);
+                    }
                 }
             }
         }
@@ -1026,6 +1096,17 @@ namespace threepp::fauna {
                 lp[vi] = tmpl.tailRoot + detail::mapFrame(Tx, Ty, Tz, o);
                 lp[vi].y += lift;
                 ln[vi] = detail::mapFrame(Tx, Ty, Tz, tmpl.nrm[vi]);
+            }
+        }
+
+        if (perched) {
+            for (int v = 0; v < detail::kLocalVerts; ++v) {
+                if (v >= 21 && v <= 31) continue;// the neck and the head are where they should be
+                const std::size_t vi = static_cast<std::size_t>(v);
+                lp[vi].y -= lift;
+                lp[vi] = raise(lp[vi]);
+                lp[vi].y += lift;
+                ln[vi] = turn(ln[vi]);
             }
         }
 

@@ -33,7 +33,7 @@ namespace threepp::vulkan {
         // Max simultaneous skinned meshes. Each set holds kBindingCount storage buffers.
         // Bump if scenes ever exceed; allocateMeshDescriptorSet throws a
         // clearer error with the live count when the pool is exhausted.
-        static constexpr uint32_t kMaxSkinnedMeshes = 256;
+        static constexpr uint32_t kMaxSkinnedMeshes = 512;
 
         // Bone-matrix ring depth, and the reason the pool is kBoneSlots times
         // bigger than the mesh count.

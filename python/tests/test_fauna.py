@@ -38,3 +38,19 @@ def test_perch_filter_rejects_by_name():
     flock.set_perch_filter(None)
     flock.bake_perches_blocking(scene)
     assert flock.perch_count() == unfiltered
+
+
+def test_herring_gulls_have_bodies_and_songbirds_have_none():
+    songbirds = tp.Flock(bird_count=4)
+    assert songbirds.params.species == tp.BirdSpecies.Songbird
+    assert len(songbirds.children) == 0
+
+    params = tp.FlockParams.herring_gull()
+    params.bird_count = 4
+    params.perching = False
+    gulls = tp.Flock(params)
+    for _ in range(30):
+        gulls.update(1 / 60)
+    assert gulls.params.species == tp.BirdSpecies.HerringGull
+    assert gulls.flying_count() == 4
+    assert sum(c.visible for c in gulls.children) >= 4

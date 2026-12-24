@@ -36,6 +36,7 @@
 //   flock_demo --shoot <dir>         six PNGs into <dir>, then exits
 //   flock_demo --shot <prefix>       the same, into <repo>/aaa_caps/
 //   --birds N  --seed N  --frames N  --no-ui  --fast-perch  --gl  --vulkan
+//   --gulls                          herring gulls instead of jackdaws
 //   --cam x,y,z  --look x,y,z        override the capture framing (capture_util)
 
 #include "capture_util.hpp"
@@ -268,6 +269,7 @@ namespace {
         unsigned int seed = 1337u;
         bool noUi = false;
         bool fastPerch = false;
+        bool gulls = false;
         bool selfTest = false;
         std::string shotPrefix;// --shot PREFIX  → <repo>/aaa_caps/
         std::string shootDir;  // --shoot DIR    → DIR/
@@ -287,6 +289,7 @@ namespace {
             else if (a == "--frames" && i + 1 < argc) o.frames = std::atoi(argv[++i]);
             else if (a == "--no-ui") o.noUi = true;
             else if (a == "--fast-perch") o.fastPerch = true;
+            else if (a == "--gulls") o.gulls = true;
             else if (a == "--selftest") o.selfTest = true;
             else if (a == "--gl") o.api = GraphicsAPI::OpenGL;
             else if (a == "--vulkan") o.api = GraphicsAPI::Vulkan;
@@ -303,7 +306,7 @@ namespace {
 
     [[nodiscard]] Flock::Params makeFlockParams(const Options& o) {
 
-        Flock::Params p;
+        auto p = o.gulls ? Flock::Params::herringGull() : Flock::Params{};
         p.seed = o.seed;
         p.birdCount = std::clamp(o.birds, 0, 256);
         // Slightly tighter and lower than the stock territory so the flock stays
@@ -325,10 +328,12 @@ namespace {
         // spanwise twist, the tail fan — is below the resolution of the image.
         // massKg drives the beat allometrically, so the bigger bird also gets
         // the slower, heavier stroke that goes with it (~5.2 Hz, not 8.5).
-        p.shape.bodyLength = 0.32f;
-        p.shape.bodyRadius = 0.042f;
-        p.shape.wingSpan = 0.66f;
-        p.massKg = 0.35f;
+        if (!o.gulls) {
+            p.shape.bodyLength = 0.32f;
+            p.shape.bodyRadius = 0.042f;
+            p.shape.wingSpan = 0.66f;
+            p.massKg = 0.35f;
+        }
 
         p.birdsCastShadow = true;// the deformation is in the verts, so it is correct
 
