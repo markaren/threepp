@@ -1,0 +1,158 @@
+#version 460
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : enable
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_KHR_shader_subgroup_vote : require
+
+// Sorts the frame's pixels by what shading them takes (kShadeClass*, vulkan_shared.h) and writes each class its list, for
+// the deferred shade to draw with a kernel of its own. In two dispatches (pc.sortClass):
+//   0  An 8x8 tile a workgroup, a pixel a thread. A tile of one class goes on that class's list.
+//   1  A 64x64 block of the view a workgroup, a tile a thread. The pixels of the block's mixed tiles are packed class by
+//      class, tile after tile and each tile in row order, and every 64 of them go on their class's list.
+// Which pixels are packed together is then up to the picture alone, not to which workgroup was first: the shade takes a vote
+// among them (analyticDirectSplit), and the same frame has to come out the same.
+//
+// With virtualized geometry each pixel's own ray is cast here against the surfaces the rays trace (cluster_snap.glsl). The
+// one it meets can be another mesh's, and then that mesh's class is the pixel's. Where it ends is kept for the kernels
+// (shadeMet), each of which would have to cast it again.
+//
+// Shares the DeferredShade descriptor set and push block. The host clears the buffer's head first.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "deferred_shade_00_common.glsl"
+#include "shade_class.glsl"
+#include "cluster_snap.glsl"
+
+// The pixel's class, and what shadeMet is to say of it.
+uint classOf(ivec2 px, out float met) {
+    met = kShadeMetNone;
+    const uvec4 ids = texelFetch(gbufIdsTex, px, 0);
+    if (ids.x == 0u) return kShadeClassSky;
+    const vec4 nTap = texelFetch(gbufNormalTex, px, 0);
+    if (nTap.w < 0.0) return kShadeClassSky;
+    const int  own = int(ids.x - 1u);
+    const uint mi  = matIdxOf(own);
+    if (mats[mi].transmission > 0.0 && geoms[own].foamAddress != 0ul) return kShadeClassWater;
+    const bool special = SHADE_SPECIAL_MATERIAL(mats[mi]);
+    if (pc.lodTolPx > 0.0) {
+        // The pixel's ray and point as the shade's prologue has them (deferred_shade_05_prologue_pixel.glsl and _06).
+        const vec2  uv       = (vec2(px) + 0.5) / vec2(float(pc.width), float(pc.height));
+        const vec2  ndc      = vec2(uv.x * 2.0 - 1.0, -(uv.y * 2.0 - 1.0)) + cam.jitter.xy;
+        const vec4  viewH    = cam.projInverse * vec4(ndc, texelFetch(gbufDepthTex, px, 0).x, 1.0);
+        const vec3  P        = (cam.viewInverse * vec4(viewH.xyz / viewH.w, 1.0)).xyz;
+        const float eyeDist  = length(viewH.xyz / viewH.w);
+        const bool  clusters = ifClusters(ids.z);
+        ClusterSnap snap;
+        if (clusterSnapPixel(camRayOrigin(ndc), camRayDir(ndc), P, normalize(nTap.xyz * 2.0 - 1.0), surfaceEps(P, eyeDist),
+                             lodTolWorld(eyeDist), own, clusters, snap)) {
+            met = kShadeMetOther;
+            // By either surface, for the kernel casts the ray anew; and the glossy one's shades a matte surface as well
+            // (whether it is one can be up to its maps).
+            return special || SHADE_SPECIAL_MATERIAL(mats[matIdxOf(snap.entry)]) ? kShadeClassSpecial : kShadeClassGlossy;
+        }
+        if (clusters) met = snap.t;
+    }
+    if (special) return kShadeClassSpecial;
+    return shadePlainClass(nTap.w, texelFetch(gbufAlbedoTex, px, 0).a);
+}
+
+shared uint sMaskLo[kShadeClassCount];  // the tile's pixels of each class, a bit a thread
+shared uint sMaskHi[kShadeClassCount];
+shared uint sCount[kShadeClassCount][64];// the packed pixels of each class in each of the block's tiles
+shared uint sFirst[kShadeClassCount];    // where the class's begin in the block's room
+
+void sortTile() {
+    const uint  me = gl_LocalInvocationIndex;
+    const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (me < kShadeClassCount) {
+        sMaskLo[me] = 0u;
+        sMaskHi[me] = 0u;
+    }
+    barrier();
+    const bool inside = px.x < int(pc.width) && px.y < int(pc.height);
+    float      met    = kShadeMetNone;
+    const uint cls    = inside ? classOf(px, met) : kShadeClassAll;
+    if (me < 32u) atomicOr(sMaskLo[cls], 1u << me);
+    else          atomicOr(sMaskHi[cls], 1u << (me - 32u));
+    barrier();
+    ShadeSortBuf dst  = ShadeSortBuf(packUint2x32(pc.sortAddr));
+    const uvec2  view = uvec2(pc.width, pc.height);
+    if (inside && pc.lodTolPx > 0.0) dst.entries[shadeMetSlot(view, uvec2(px))] = floatBitsToUint(met);
+    if (me < 6u) {
+        uint only = 0u, classes = 0u, word = 0u;
+        for (uint c = 1u; c < kShadeClassCount; ++c) {
+            if ((sMaskLo[c] | sMaskHi[c]) == 0u) continue;
+            only = c;
+            ++classes;
+            if ((c >> (me / 2u) & 1u) != 0u) word |= (me & 1u) == 0u ? sMaskLo[c] : sMaskHi[c];
+        }
+        // Nothing of a tile that is on a list already is packed.
+        dst.entries[shadeTileSlot(view, gl_WorkGroupID.xy) + me] = classes > 1u ? word : 0u;
+        if (me == 0u && classes == 1u) {
+            dst.entries[shadeListSlot(only, view, shadeListTake(dst, only, 1u))] = gl_WorkGroupID.x | (gl_WorkGroupID.y << 16u);
+        }
+    }
+    rayCountFlush();
+}
+
+void packBlock() {
+    ShadeSortBuf dst   = ShadeSortBuf(packUint2x32(pc.sortAddr));
+    const uvec2  view  = uvec2(pc.width, pc.height);
+    const uvec2  tile  = gl_GlobalInvocationID.xy;
+    const uint   me    = gl_LocalInvocationIndex;
+    uvec2        of[kShadeClassCount];// the tile's pixels of each class, a bit each
+    for (uint c = 0u; c < kShadeClassCount; ++c) of[c] = uvec2(0u);
+    if (all(lessThan(tile, shadeTiles(view)))) {
+        uvec2 bits[3];
+        for (uint b = 0u; b < 3u; ++b) {
+            const uint at = shadeTileSlot(view, tile) + 2u * b;
+            bits[b] = uvec2(dst.entries[at], dst.entries[at + 1u]);
+        }
+        for (uint c = 1u; c < kShadeClassCount; ++c) {
+            of[c] = ((c & 1u) != 0u ? bits[0] : ~bits[0]) & ((c & 2u) != 0u ? bits[1] : ~bits[1]) &
+                    ((c & 4u) != 0u ? bits[2] : ~bits[2]);
+        }
+    }
+    for (uint c = 1u; c < kShadeClassCount; ++c) sCount[c][me] = uint(bitCount(of[c].x) + bitCount(of[c].y));
+    barrier();
+    const uint room = (gl_WorkGroupID.y * shadeBlocks(view).x + gl_WorkGroupID.x) * kShadePackGroups;
+    if (me > 0u && me < kShadeClassCount) {
+        // The packs of the classes before this one, and this one's.
+        uint before = 0u, n = 0u;
+        for (uint c = 1u; c <= me; ++c) {
+            before += (n + 63u) / 64u;
+            n = 0u;
+            for (uint t = 0u; t < 64u; ++t) n += sCount[c][t];
+        }
+        const uint packs = (n + 63u) / 64u;
+        const uint first = shadePackSlot(view, room + before);
+        sFirst[me]       = first;
+        if (packs > 0u) {
+            const uint at = shadeListTake(dst, me, packs);
+            for (uint i = 0u; i < packs; ++i) dst.entries[shadeListSlot(me, view, at + i)] = (room + before + i) | kShadeListPacked;
+            for (uint i = n; i < packs * 64u; ++i) dst.entries[first + i] = 0xFFFFFFFFu;// outside any view
+        }
+    }
+    barrier();
+    for (uint c = 1u; c < kShadeClassCount; ++c) {
+        if (of[c] == uvec2(0u)) continue;
+        uint at = sFirst[c];
+        for (uint t = 0u; t < me; ++t) at += sCount[c][t];
+        for (uint half_ = 0u; half_ < 2u; ++half_) {
+            for (uint left = of[c][half_]; left != 0u; left &= left - 1u) {
+                const uint  i  = uint(findLSB(left)) + 32u * half_;
+                const uvec2 px = tile * 8u + uvec2(i & 7u, i >> 3u);
+                dst.entries[at++] = px.x | (px.y << 16u);
+            }
+        }
+    }
+}
+
+void main() {
+    if (pc.sortClass == 0u) sortTile();
+    else                    packBlock();
+}

@@ -973,7 +973,7 @@ float shadowVisOpaque(vec3 origin, vec3 dir, float tMax) {
 // medium. `opaque` takes the fog's opaque-cutout ray for the fallback.
 float primarySunVis(uint i, vec3 P, vec3 N, vec3 orig, vec3 L, bool opaque) {
     if (kSM && i == 0u) {
-        const float v = smSunVis(P, N, vec2(gl_GlobalInvocationID.xy));
+        const float v = smSunVis(P, N, vec2(SHADE_THREAD));
         if (v >= 0.0) return v;
     }
     return opaque ? shadowVisOpaque(orig, L, 1e30) : shadowVis(orig, L, 1e30);
@@ -1194,7 +1194,8 @@ float hash21(vec2 p) {
 // fixed shadow rays are 4 hard steps in a penumbra.
 vec3 emPickShift(uint salt) {
     if (!kRR) return kEmCoherent;
-    uint h = pcgHash(gl_GlobalInvocationID.x + pcgHash(gl_GlobalInvocationID.y + pcgHash(pc.frame * 26699u + 5u + salt)));
+    const uvec2 at = SHADE_THREAD;
+    uint h = pcgHash(at.x + pcgHash(at.y + pcgHash(pc.frame * 26699u + 5u + salt)));
     return vec3(rnd(h), rnd(h), rnd(h));
 }
 

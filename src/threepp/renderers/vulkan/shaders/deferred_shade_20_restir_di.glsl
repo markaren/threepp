@@ -84,8 +84,8 @@ vec3 restirEmissiveDI(vec3 P, vec3 N, float NdotV, vec3 F0, bool doShadows) {
     // Per-(pixel,frame) seed → the candidates vary each frame, and the denoiser's
     // accumulation integrates them. Stable spatial key (pixel index) + a clean
     // per-frame increment (a jittered-worldPos key did not converge).
-    uint seed = pcgHash(gl_GlobalInvocationID.x
-              + pcgHash(gl_GlobalInvocationID.y + pcgHash(pc.frame * 9781u + 1u)));
+    const uvec2 at = SHADE_THREAD;
+    uint seed = pcgHash(at.x + pcgHash(at.y + pcgHash(pc.frame * 9781u + 1u)));
 
     Reservoir r;
     r.lightPos = vec3(0.0); r.lightType = -2.0;
@@ -364,7 +364,7 @@ float sunShadowVisOpaque(vec3 orig, vec3 L, float tanR, bool cheapHit) {
             mode      = kSunFixed;
             rayCatWas = rayCatSet(kRayCatSoftSun);
         } else {
-            const uvec2 px = uvec2(gl_GlobalInvocationID.xy);
+            const uvec2 px = SHADE_THREAD;
             // static at primaries, animated at cheapHit
             const float bnRot = cheapHit ? blueNoiseAnim(px, pc.frame, 0u) : blueNoiseDef(px, 0u, 0u);
             bnRad = cheapHit ? blueNoiseAnim(px, pc.frame, 1u) : blueNoiseDef(px, 0u, 1u);
@@ -715,7 +715,16 @@ vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
     // no extra rays or storage. Vote semantics over ACTIVE lanes only; worst-
     // case divergence degrades to the per-pixel flag, never worse. The cost of
     // over-dilation is ≤8 px of briefly-short history beside a moving shadow.
+#ifdef SHADE_ONE_CLASS
+    // Of the pixels packed together, all of one block of the view (shade_sort.comp), those of the same tile vote with
+    // each other.
+    const uvec2 tile    = (uvec2(px) % kShadePackBlock) / 8u;
+    const uint  tileAt  = tile.y * 8u + tile.x;
+    const uvec2 tileBit = tileAt < 32u ? uvec2(1u << tileAt, 0u) : uvec2(0u, 1u << (tileAt - 32u));
+    gShadowMovingOccluder = (subgroupOr(gShadowMovingOccluder ? tileBit : uvec2(0u)) & tileBit) != uvec2(0u);
+#else
     gShadowMovingOccluder = subgroupAny(gShadowMovingOccluder);
+#endif
     // MOVING-CASTER SHADOW: a ray above (or a subgroup neighbour's) hit a MOVING
     // occluder (car sweeping its shadow over this pixel — gShadowMovingOccluder,
     // set in shadowVis). A sweeping shadow cannot be temporally accumulated —

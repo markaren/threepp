@@ -492,7 +492,7 @@ namespace threepp {
     // instead of letting a few strata pick among them (emissive_lights.glsl).
     // Between the two caps a second record per instance follows, for the pick
     // that weighs every light at the shaded point (emPickBuild): v0.xyz centre,
-    // v0.w radius, v1.xyz half the normal sum, v1.w gate, v2.xyz and
+    // v0.w radius, v1.xyz half the normal sum, v1.w 0, v2.xyz and
     // emission.xyz the matrix of emitterFacing (xx yy zz, xy xz yz), v2.w the
     // luminance of Le.
     // Last, the packed CDF: each triangle's v1.w again as one float, zero padded
@@ -893,7 +893,7 @@ namespace threepp {
                         half = 0.f;
                     }
                     const float rec[16] = {lf[0], lf[1], lf[2], lf[3],
-                                           half * lf[4], half * lf[5], half * lf[6], lf[15],
+                                           half * lf[4], half * lf[5], half * lf[6], 0.f,
                                            m[0], m[1], m[2], 0.2126f * lf[12] + 0.7152f * lf[13] + 0.0722f * lf[14],
                                            m[3], m[4], m[5], 0.f};
                     facing.insert(facing.end(), rec, rec + 16);

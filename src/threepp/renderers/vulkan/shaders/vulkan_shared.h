@@ -180,6 +180,30 @@
 // setFogMarchSteps' default: the most shadow-traced steps of the sun's fog march.
 #define kFogMarchSteps    12u
 
+// THE SHADE BY PIXEL CLASS. shade_sort.comp puts every pixel of the frame into one of these classes and writes each
+// class a list: the 8x8 tiles that are all its own, and its pixels in the others, 64 together. The deferred shade then
+// draws list by list, each with a kernel of its own: the same source built with the class as a constant
+// (src/CMakeLists.txt), so that it holds only what its class needs. A smaller kernel compiles in a fraction of the time
+// and takes fewer registers from the rays in flight. The rules are in shade_sort.comp (classOf), and the host's, for
+// which kernels a scene needs, in VulkanCoreImpl.hpp (noteShadeClass).
+#define kShadeClassAll     0u// no class: the kernel that shades any pixel
+#define kShadeClassSky     1u// the sky and unlit surfaces
+#define kShadeClassMatte   2u// opaque and plain, too rough for a traced reflection
+#define kShadeClassGlossy  3u// opaque and plain, with one
+#define kShadeClassWater   4u// a DisplacedMesh that transmits
+#define kShadeClassSpecial 5u// the rest: glass, blends, coats, sheen, thin films, skin, hair. Its kernel shades matte
+                             // and glossy pixels as well
+#define kShadeClassCount   6u
+#define kShadeKernelTrace  6u// not a class: the kernel that traces the plain pixels' bounce ray ahead of theirs (gi_trace.comp)
+#define kShadeKernelCount  7u
+#define kShadeListColumns  64u// workgroups side by side in the dispatch that draws a list, which is as deep as the list is
+                              // long: a side has at most 65535 of them, and a 4K view twice as many tiles
+#define kShadeListPacked   0x80000000u// on a list's entry: 64 pixels packed together, not a tile
+#define kShadePackBlock    64u// a side of the blocks of the view, in pixels, that the pixels packed together come from
+#define kShadePackGroups   69u// a block's room, in packs of 64: all its pixels, and a part-filled pack for each class
+// A material with something only the special class's kernel has. `m`: a MaterialDesc, here or on the host.
+#define SHADE_SPECIAL_MATERIAL(m) (m.transmission > 0.0 || m.clearcoat > 0.0 || m.skin > 0.0 || m.hair > 0.0 || m.iridescence > 0.0 || m.sheenColor[0] != 0.0 || m.sheenColor[1] != 0.0 || m.sheenColor[2] != 0.0)
+
 // Packed vertex data — BlasRecord::packedMask. Static geometry narrows its
 // attribute and index buffers when its BLAS is built, and this word says
 // which. It reaches the shaders twice: as DrawInfo.packedAttrs (the raster's
@@ -626,8 +650,10 @@ namespace threepp::vulkan {
         float oceanWindTheta;      // DisplacedMesh::Params::windTheta: the whitecaps' foam is drawn out along it
         float oceanPlume;          // the share of the deep water a fresh breaker's bubbles hide
         float historyCap;          // temporal histories no longer than this (frames) while the environment moves; 0 = no cap
+        uint32_t sortAddr[2];      // shade_sort.comp's buffer; 0 = one thread a pixel over the whole view
+        uint32_t sortClass;        // the kShadeClass* whose list this dispatch draws; shade_sort.comp: its step, 0 or 1
     };
-    static_assert(sizeof(ShadePush) == 96,
+    static_assert(sizeof(ShadePush) == 108,
                   "ShadePush size changed - update the GLSL mirror in this file "
                   "(the push range in DeferredShade::createPipeline is its size).");
 }
@@ -659,6 +685,8 @@ struct ShadePush {
     float oceanWindTheta;
     float oceanPlume;
     float historyCap;
+    uvec2 sortAddr;
+    uint  sortClass;
 };
 // Every consumer declares:
 //   layout(push_constant) uniform Pc { ShadePush pc; };

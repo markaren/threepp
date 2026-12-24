@@ -84,7 +84,7 @@ namespace threepp::vulkan {
         // the driver validates the on-disk blob against the device and it is
         // discarded if incompatible, so it can never affect correctness.
         VkPipelineCache pipelineCache() const { return pipelineCache_; }
-        // Two more for the deferred shade, whose compile takes minutes. A blob
+        // Two more for the deferred shade, whose compiles are the long ones. A blob
         // can hold an entry the driver will not hand to this program: on
         // NVIDIA (621.14) it depends on the executable's NAME, and the Vulkan
         // tests fell in two groups. A cache holds one entry per pipeline, and

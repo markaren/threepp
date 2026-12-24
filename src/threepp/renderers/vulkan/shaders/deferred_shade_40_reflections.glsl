@@ -1004,8 +1004,8 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
                         // lacked, one ray drawn fresh per pixel and per frame.
                         paneFill = true;
                         fillRays = kRR ? 1 : kPaneFillRays;
-                        paneSeed = pcgHash(uint(gl_GlobalInvocationID.x) + pcgHash(uint(gl_GlobalInvocationID.y) +
-                                                                                   pcgHash(pc.frame * 2654435761u + 11u)));
+                        const uvec2 at = SHADE_THREAD;
+                        paneSeed = pcgHash(at.x + pcgHash(at.y + pcgHash(pc.frame * 2654435761u + 11u)));
                     }
                 }
             }
@@ -1089,7 +1089,7 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
         // column of cluster cells, at its own depth (a perspective view's: the
         // grid's slices are view-space depth from the eye).
         if (gTraceAlongView && b == 0 && cam.camAux.x < 0.5)
-            gHitClusterCell = clusterCellBase(ivec2(gl_GlobalInvocationID.xy),
+            gHitClusterCell = clusterCellBase(ivec2(SHADE_THREAD),
                                               max(dot(hitP - gPrimaryOrigin, cam.camAux.yzw), 0.0));
         // What a thin pane or a blend sheet shows takes the sun's soft shadow
         // in one pattern for every pixel (sunShadowVis says why, and why solid

@@ -423,7 +423,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         // response keeps the exact L — only the occlusion test softens.
         // kSM: the shadow map answers the sun at a primary point it covers.
         const float smV = (kSM && doShadows && !cheapHit && i == 0u)
-                ? smSunVis(P, N, vec2(gl_GlobalInvocationID.xy)) : -1.0;
+                ? smSunVis(P, N, vec2(SHADE_THREAD)) : -1.0;
         const float vis = (smV >= 0.0 ? smV
                 : doShadows ? sunShadowVis(shadowRayOrigin(P, shadowOrig, L), L, pc.sunTanHalfAngle, cheapHit)
                 : i == 0u ? gSunThrough : 1.0) * wDir;
@@ -548,7 +548,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
             color = clusterLights[li].color; w = wLamp;
         }
         const float smV = (kSM && doShadows && !cheapHit)
-                ? smLampVis(slot, isSpot, P, N, lampPos, vec2(gl_GlobalInvocationID.xy)) : -1.0;
+                ? smLampVis(slot, isSpot, P, N, lampPos, vec2(SHADE_THREAD)) : -1.0;
         const float vis = (smV >= 0.0 ? smV : doShadows ? lampShadowVis(shadowRayOrigin(P, shadowOrig, toL), toL, dist - 1e-2, cheapHit) : 1.0) * w;
         if (vis <= 0.0) continue;
         lit += evalLight(N, V, toL, NdotV, F0, albedo, roughness, metalness, sheenColor, sheenRoughness)
@@ -612,7 +612,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                         // Under DLSS Ray Reconstruction (kRR) the primary takes the
                         // reflection hits' single animated ray too: RR integrates it.
                         const bool  oneRay = cheapHit || kRR;
-                        vec2 fpx = vec2(gl_GlobalInvocationID.xy);
+                        vec2 fpx = vec2(SHADE_THREAD);
                         if (oneRay) fpx += float(pc.frame & 0xFFFFu) * vec2(0.7548776662, 0.5698402910);
                         const float jx  = fract(52.9829189 * fract(dot(fpx,    vec2(0.06711056, 0.00583715))));
                         const float jy  = fract(52.9829189 * fract(dot(fpx.yx, vec2(0.06711056, 0.00583715)) + 0.5));

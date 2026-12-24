@@ -442,8 +442,16 @@ namespace threepp {
         [[nodiscard]] const MaterialDesc& entryMat(size_t i) const {
             return matTable_[geomMatIdx(geomDescsCached_[i])];
         }
+        // The pixel classes that need a kernel only some scenes do, water and special (kShadeClass*, a bit each), given by
+        // any entry since the last structural rebuild. The rules are shade_sort.comp's (classOf).
+        uint32_t shadeClasses_ = 0u;
+        void noteShadeClass(const GeometryDesc& gd, const MaterialDesc& md) {
+            if (md.transmission > 0.f && gd.foamAddress != 0ull) shadeClasses_ |= 1u << kShadeClassWater;
+            else if (SHADE_SPECIAL_MATERIAL(md)) shadeClasses_ |= 1u << kShadeClassSpecial;
+        }
         // Point entry `i` at record `idx`, dirtying its GeometryDesc on a change.
         void setEntryMat(size_t i, uint32_t idx) {
+            noteShadeClass(geomDescsCached_[i], matTable_[idx]);// the same record can have new values
             const uint32_t was = geomMatIdx(geomDescsCached_[i]);
             if (was == idx) return;
             matTableRef(idx);
@@ -454,6 +462,7 @@ namespace threepp {
         // Replace entry `i`'s whole GeometryDesc with `gd` naming record
         // `idx` (the caller marks the range dirty).
         void assignEntryGeom(size_t i, const GeometryDesc& gd, uint32_t idx) {
+            noteShadeClass(gd, matTable_[idx]);
             const uint32_t was = geomMatIdx(geomDescsCached_[i]);
             matTableRef(idx);
             geomDescsCached_[i] = gd;

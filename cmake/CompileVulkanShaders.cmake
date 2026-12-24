@@ -1,5 +1,5 @@
 # compile_vulkan_shader(<target> <shader_src> <var_name>
-#                       [VARIANT_SUFFIX <suffix>] [DEFINES <macro>...] [LOCAL_CSE])
+#                       [VARIANT_SUFFIX <suffix>] [DEFINES <macro>...] [LOCAL_CSE] [FOLD_FIRST])
 #
 # Compile a GLSL shader to SPIR-V with glslangValidator (from VULKAN_SDK or
 # vcpkg's glslang port), optimize it with spirv-opt (same SDK / vcpkg's
@@ -13,7 +13,8 @@
 # VARIANT_SUFFIX names a second compile of the same source (deferred_shade.comp
 # with and without ray query, say) so the outputs do not collide; DEFINES become
 # -D<macro> flags to glslangValidator. LOCAL_CSE swaps the optimizer's global
-# redundancy elimination for the local one (see the pass list).
+# redundancy elimination for the local one; FOLD_FIRST propagates constants
+# before anything is inlined (see the pass lists).
 
 if (NOT GLSLANG_VALIDATOR)
     find_program(GLSLANG_VALIDATOR
@@ -137,8 +138,39 @@ set(_THREEPP_SPIRV_OPT_PASSES
     --eliminate-dead-code-aggressive
     --cfg-cleanup)
 
+# FOLD_FIRST (the shade's kernels by pixel class): a module whose DEFINES turn most
+# of the source off. The list above inlines first and folds after, and by then a
+# condition that is constant through a variable is spread over every copy of the
+# function behind it: of the matte kernel it left 2.8 MB with 119 ray queries.
+# Folded while the functions are still whole, the calls go before they are copied:
+# 0.9 MB, 42 ray queries, in 6 s for 34 (2026-12-24). A second round takes what the
+# first one's dead branches held constant.
+#
+# No --private-to-local here: it makes a global that one function alone uses a local
+# of that function, which is right once everything is in main() and wrong before. A
+# global that keeps a value from one call to the next (emPickSample's gEmPickAtE)
+# would lose it.
+set(_THREEPP_SPIRV_FOLD_PASSES
+    --eliminate-dead-branches
+    --merge-return
+    --eliminate-local-single-block
+    --eliminate-local-single-store
+    --eliminate-local-multi-store
+    --ccp
+    --simplify-instructions
+    --eliminate-dead-branches
+    --merge-blocks
+    --eliminate-dead-code-aggressive
+    --eliminate-dead-functions
+    --eliminate-local-multi-store
+    --ccp
+    --simplify-instructions
+    --eliminate-dead-branches
+    --eliminate-dead-code-aggressive
+    --eliminate-dead-functions)
+
 function(compile_vulkan_shader target shader_src var_name)
-    cmake_parse_arguments(ARG "LOCAL_CSE" "VARIANT_SUFFIX" "DEFINES" ${ARGN})
+    cmake_parse_arguments(ARG "LOCAL_CSE;FOLD_FIRST" "VARIANT_SUFFIX" "DEFINES" ${ARGN})
     if (ARG_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "compile_vulkan_shader(${shader_src}): unexpected arguments "
                 "'${ARG_UNPARSED_ARGUMENTS}' (the output-header argument was removed)")
@@ -168,6 +200,12 @@ function(compile_vulkan_shader target shader_src var_name)
     set(_passes ${_THREEPP_SPIRV_OPT_PASSES})
     if (ARG_LOCAL_CSE)
         list(TRANSFORM _passes REPLACE "^--redundancy-elimination$" "--local-redundancy-elimination")
+    endif ()
+    # These run in every configuration, Debug too: without them each module for a
+    # class of pixels is the whole shade, and the driver compiles all of it.
+    set(_fold_passes "")
+    if (ARG_FOLD_FIRST)
+        set(_fold_passes ${_THREEPP_SPIRV_FOLD_PASSES})
     endif ()
     string(REPLACE ";" "$<SEMICOLON>" _opt_pass_list "${_passes}")
     set(_opt_passes "$<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:${_opt_pass_list}>")
@@ -203,6 +241,7 @@ function(compile_vulkan_shader target shader_src var_name)
         OUTPUT  "${_out_header}"
         BYPRODUCTS "${_opt_spv}"
         COMMAND "${SPIRV_OPT}" --target-env=vulkan1.3 --skip-validation
+                ${_fold_passes}
                 ${_opt_passes}
                 "${_raw_spv}"
                 -o   "${_opt_spv}"

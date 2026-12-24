@@ -203,7 +203,8 @@ VulkanRenderer::Impl::Impl(Canvas& c) : CoreState(c) {
             // created above by this point.
             // Without ray query it runs its no-ray-query shader variants, where
             // every traced ray misses.
-            view().deferredShade_ = std::make_unique<vulkan::DeferredShade>(*ctx, kFramesInFlight);
+            view().deferredShade_ = std::make_unique<vulkan::DeferredShade>(
+                    *ctx, kFramesInFlight, [this](Buffer&& b) { retire(std::move(b)); });
             vulkan::startupMark("deferred shade");
             // Probe grid backs the deferred set's bindings 36/37 (dummy-
             // free: real buffers from construction, sampling gated by the

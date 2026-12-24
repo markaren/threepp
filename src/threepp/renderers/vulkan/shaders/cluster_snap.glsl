@@ -131,4 +131,21 @@ bool clusterSnapEntryOn(vec3 o, vec3 d, float t0, float t1, int entry) {
     return on;
 }
 
+// The ray of a whole pixel: its origin o and direction d, the raster surface's point P and normal n there, `eps` what its rays
+// leave P by, tolW as above, the entry it shows, and whether that is drawn from clusters. True where the surface met hides
+// the entry's own and the shade can draw it: the pixel takes that one.
+bool clusterSnapPixel(vec3 o, vec3 d, vec3 P, vec3 n, float eps, float tolW, int own, bool clusters, out ClusterSnap s) {
+    const float tPix  = dot(P - o, d);
+    const float reach = clusterSnapReach(d, n, tolW);
+    if (clusters) {
+        s = clusterSnapTrace(o, d, max(tPix - reach, 0.0), tPix + reach, -1);
+        return s.t > 0.0 && s.entry != own && clusterSnapOpaque(own) && clusterSnapDrawable(s.entry) &&
+               clusterSnapEntryOn(o, d, s.t, tPix + reach, own);
+    }
+    s.t = -1.0;
+    if (!clusterSnapOpaque(own)) return false;
+    s = clusterSnapTrace(o, d, max(tPix - reach, 0.0), tPix - 2.0 * eps, own);
+    return s.t > 0.0 && clusterSnapDrawable(s.entry);
+}
+
 #endif// THREEPP_CLUSTER_SNAP_GLSL

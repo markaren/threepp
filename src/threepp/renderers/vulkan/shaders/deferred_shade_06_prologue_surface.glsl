@@ -2,6 +2,10 @@
 // early-outs): world position from depth, the self-intersection epsilon, N,
 // the material, V, the per-pixel RNG stream and the ocean's fine-cascade
 // tilt of N with its wake field (the gWake globals).
+    // A kernel that draws what shade_sort.comp sorted names what that found on the pixel's own ray.
+#ifndef SHADE_MET
+#define SHADE_MET kShadeMetOther
+#endif
     // Reconstruct world position from depth.
     const float depth    = (msSampleIdx >= 0) ? texelFetch(gbufDepthMS, px, msSampleIdx).x : texelFetch(gbufDepthTex, px, 0).x;
     const vec4  viewH    = cam.projInverse * vec4(ndc, depth, 1.0);
@@ -21,8 +25,8 @@
     // rebuilt a millimetre or more inside itself, its sun ray hit the roof, and
     // which pixels did so changed with the sub-pixel jitter: far surfaces
     // flickered in and out of their own shadow (1 cm at 1 km).
-    SHADOW_EPS = max(1e-3, max(max(max(abs(worldPos.x), abs(worldPos.y)), abs(worldPos.z)),
-                                length(viewH.xyz / viewH.w)) * 1e-5);
+    const float eyeDist = length(viewH.xyz / viewH.w);
+    SHADOW_EPS = surfaceEps(worldPos, eyeDist);
     // Virtualized geometry (ClusterPass): the raster surface of a mesh drawn from clusters sits up to pc.lodTolPx
     // pixels off the triangles the rays trace (the BLAS keeps level 0), on either side of them. An origin taken from
     // it can then lie inside the traced surface and shadow itself in patches the size of a cluster, or, lifted off
@@ -47,25 +51,19 @@
     vec4        swapUvTap   = vec4(0.0);// the surface met's UV (prologue 07), no AO map
     ClusterSnap snap;
     snap.t = -1.0;
-    if (pc.lodTolPx > 0.0) {
-        const float lodPixWorld = (cam.camAux.x > 0.5 ? 1.0 : length(viewH.xyz / viewH.w)) * 2.0 * cam.projInverse[1][1]
-                                  / max(float(pc.height), 1.0);
-        const float tolW  = pc.lodTolPx * lodPixWorld;
-        const float tPix  = dot(worldPos - gPrimaryOrigin, gPrimaryDir);
-        const vec3  nPix  = normalize(nTap.xyz * 2.0 - 1.0);
-        const float reach = clusterSnapReach(gPrimaryDir, nPix, tolW);
-        const int   own   = int(id - 1u);
-        if (ifClusters(idsTap.z)) {
-            snap = clusterSnapTrace(gPrimaryOrigin, gPrimaryDir, max(tPix - reach, 0.0), tPix + reach, -1);
-            if (snap.t > 0.0 && snap.entry != own && clusterSnapOpaque(own) && clusterSnapDrawable(snap.entry))
-                swapSurface = clusterSnapEntryOn(gPrimaryOrigin, gPrimaryDir, snap.t, tPix + reach, own);
-            if (snap.t > 0.0) worldPos = gPrimaryOrigin + gPrimaryDir * (snap.t - 2.0 * SHADOW_EPS);// on the eye's side of it
-            else              SHADOW_EPS = max(SHADOW_EPS, kClusterSnapLift * tolW);
-        } else if (clusterSnapOpaque(own)) {
-            snap = clusterSnapTrace(gPrimaryOrigin, gPrimaryDir, max(tPix - reach, 0.0), tPix - 2.0 * SHADOW_EPS, own);
-            swapSurface = snap.t > 0.0 && clusterSnapDrawable(snap.entry);
-            if (swapSurface) worldPos = gPrimaryOrigin + gPrimaryDir * (snap.t - 2.0 * SHADOW_EPS);
-        }
+    if (pc.lodTolPx > 0.0 && kShadeClass != kShadeClassWater) {// (water is neither opaque nor drawn from clusters)
+        const float tolW     = lodTolWorld(eyeDist);
+        const bool  clusters = ifClusters(idsTap.z);
+        // The sort has cast this ray (shade_sort.comp) and left where it ends. Only a pixel that takes another mesh's
+        // surface casts it again, for the triangle.
+        snap.t = SHADE_MET;
+        if (snap.t == kShadeMetOther)
+            swapSurface = clusterSnapPixel(gPrimaryOrigin, gPrimaryDir, worldPos, normalize(nTap.xyz * 2.0 - 1.0), SHADOW_EPS,
+                                           tolW, int(id - 1u), clusters, snap);
+        if (clusters ? snap.t > 0.0 : swapSurface)
+            worldPos = gPrimaryOrigin + gPrimaryDir * (snap.t - 2.0 * SHADOW_EPS);// on the eye's side of it
+        else if (clusters)
+            SHADOW_EPS = max(SHADOW_EPS, kClusterSnapLift * tolW);
     }
     if (swapSurface) {
         // The G-buffer pass's values for the triangle met: its smooth normal, turned to the eye on a back face as that
@@ -110,6 +108,14 @@
     const vec3  Nraster   = N;
 
     const MaterialDesc pm = entryMat(swapSurface ? uint(snap.entry) : id - 1u);
+    // What only a special material has: zero for every pixel of a plain class, as constants, so that its kernel is built
+    // without the code behind them.
+    const float pmTransmission = kShadesPlain ? 0.0 : pm.transmission;
+    const float pmClearcoat    = kShadesPlain ? 0.0 : pm.clearcoat;
+    const float pmSkin         = kShadesPlain ? 0.0 : pm.skin;
+    const float pmHair         = kShadesPlain ? 0.0 : pm.hair;
+    const float pmIridescence  = kShadesPlain ? 0.0 : pm.iridescence;
+    const vec3  pmSheen        = kShadesPlain ? vec3(0.0) : pm.sheenColor;
 
     // Crest foam: an ocean's UVs hold each vertex's drawn horizontal
     // displacement (water_displace.comp).
@@ -149,7 +155,7 @@
     // DisplacedMesh that is not water (an opaque displaced surface) has no
     // transmission and keeps its own normal.
 #ifndef SHADE_PROLOGUE_NO_OCEAN// (gi_gather.comp has turned back from water by now)
-    if (pm.transmission > 0.0 && pc.oceanFineTileSize > 0.0 && geoms[id - 1u].foamAddress != 0ul) {
+    if (kShadesWater && pmTransmission > 0.0 && pc.oceanFineTileSize > 0.0 && geoms[id - 1u].foamAddress != 0ul) {
         // The FFT DisplacedMesh's gbuffer normal comes out INVERTED (pointing down
         // into the water) → NdotV≈0 → Fresnel pinned at ~1 → the ocean read as a
         // flat, dull sky reflection with NO depth gradient. Water is

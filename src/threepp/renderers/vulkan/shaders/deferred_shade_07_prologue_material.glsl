@@ -51,10 +51,10 @@
     // A hair card keeps its strand in that .a instead (hair_strand.glsl): no aoMap.
     // A skin pixel keeps its curvature (1/m) beside the occlusion (skin_profile.glsl).
     float skinOcclusion = 0.0, skinKappa = 0.0;
-    if (pm.skin > 0.0) skinUnpackOcclusionCurvature(primUvTap.a, skinOcclusion, skinKappa);
+    if (pmSkin > 0.0) skinUnpackOcclusionCurvature(primUvTap.a, skinOcclusion, skinKappa);
     // (an ocean without one keeps where its water lies there: gFoamShift)
-    const float matAo     = pm.hair > 0.0 || (pm.occlusionTexIndex < 0 && geoms[id - 1u].foamAddress != 0ul) ? 1.0 : pm.skin > 0.0 ? 1.0 - skinOcclusion : 1.0 - primUvTap.a;
-    const vec3  hairStrand = pm.hair > 0.0 ? hairDecodeStrand(Nraster, primUvTap.a) : vec3(0.0);
+    const float matAo     = pmHair > 0.0 || (pm.occlusionTexIndex < 0 && geoms[id - 1u].foamAddress != 0ul) ? 1.0 : pmSkin > 0.0 ? 1.0 - skinOcclusion : 1.0 - primUvTap.a;
+    const vec3  hairStrand = pmHair > 0.0 ? hairDecodeStrand(Nraster, primUvTap.a) : vec3(0.0);
 
     const float NdotV = max(dot(N, V), 1e-4);
     const vec3  dielF0 = dielectricF0(pm.ior, pm.specularIntensity, pm.specularColor);
@@ -62,10 +62,10 @@
     // Thin-film iridescence (KHR_materials_iridescence). Modulates F0 with the
     // wavelength-dependent interference colour; lobe shape (GGX) is unchanged.
     // Skipped when factor == 0 → non-iridescent surfaces pay only the branch.
-    if (pm.iridescence > 0.0) {
+    if (pmIridescence > 0.0) {
         const vec3 irid = evalIridescence(1.0, pm.iridescenceIOR, NdotV,
                                           pm.iridescenceThicknessNm, F0);
-        F0 = mix(F0, irid, pm.iridescence);
+        F0 = mix(F0, irid, pmIridescence);
     }
     // CLEARCOAT (KHR_materials_clearcoat) on an opaque surface. The opaque shade had
     // none: a black-metal car paint under a mirror coat rendered as a matte grazing
@@ -79,8 +79,8 @@
     // each specular term (evalLight's gCoatBase, the env and the traced lobe).
     // Glass keeps its own path. ccW == 0 leaves every value bit-for-bit as it was.
     float ccW = 0.0, ccRough = 0.03, ccBase = 1.0;
-    if (pm.clearcoat > 0.0 && pm.transmission <= 0.0) {
-        ccW = clamp(hitTex(pm.clearcoatTexIndex, pm.uvTransformClearcoat, primUv, vec3(pm.clearcoat)).r, 0.0, 1.0);
+    if (pmClearcoat > 0.0 && pmTransmission <= 0.0) {
+        ccW = clamp(hitTex(pm.clearcoatTexIndex, pm.uvTransformClearcoat, primUv, vec3(pmClearcoat)).r, 0.0, 1.0);
         const float crMat = clamp(hitTex(pm.clearcoatRoughnessTexIndex, pm.uvTransformClearcoatRough, primUv,
                                          vec3(pm.clearcoatRoughness)).g, 0.03, 1.0);
         ccRough = min(sqrt(crMat * crMat + specAaKernelSq), 1.0);
@@ -97,7 +97,7 @@
     // the gather picks the right path: stochastic real GI ONLY for the demod path
     // (it gets accumulated/denoised); the INLINE path uses the DETERMINISTIC GI
     // (1-spp would just be noisy there — that was the transparent-quad wobble).
-    const bool denoiseOn = flagOn(4u);
+    const bool denoiseOn = kRR || flagOn(4u);// Ray Reconstruction runs with the denoiser on only
     // Dispatch B forces the INLINE path (demodIndirect=false) — same
     // precedent as glass: a self-contained pixel color with no
     // dependency on the demod GI accumulator's cross-frame state, which
@@ -106,4 +106,4 @@
     // factor from the G-buffer albedo and a scalar and the sheen response is
     // a vec3; the one-sample ReSTIR emissive light then reached a velvet
     // pixel raw and sparkled every frame. demodColor carries the vec3 now.
-    const bool demodIndirect = pc.shadeMode != 1u && denoiseOn && (pm.transmission <= 0.0);
+    const bool demodIndirect = !edgePass() && denoiseOn && (pmTransmission <= 0.0);
