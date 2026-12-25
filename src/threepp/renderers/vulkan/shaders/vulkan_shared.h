@@ -659,9 +659,10 @@ namespace threepp::vulkan {
         float oceanPlume;          // the share of the deep water a fresh breaker's bubbles hide
         float historyCap;          // temporal histories no longer than this (frames) while the environment moves; 0 = no cap
         uint32_t sortAddr[2];      // shade_sort.comp's buffer; 0 = one thread a pixel over the whole view
+        uint32_t riverNetAddr[2];  // river_net.comp's map of the light under running water; 0 = none this frame
         uint32_t sortClass;        // the kShadeClass* whose list this dispatch draws; shade_sort.comp: its step, 0 or 1
     };
-    static_assert(sizeof(ShadePush) == 108,
+    static_assert(sizeof(ShadePush) == 116,
                   "ShadePush size changed - update the GLSL mirror in this file "
                   "(the push range in DeferredShade::createPipeline is its size).");
 }
@@ -694,6 +695,7 @@ struct ShadePush {
     float oceanPlume;
     float historyCap;
     uvec2 sortAddr;
+    uvec2 riverNetAddr;
     uint  sortClass;
 };
 // Every consumer declares:

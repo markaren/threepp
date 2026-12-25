@@ -465,6 +465,7 @@ std::shared_ptr<MeshPhysicalMaterial> River::streamMaterial(const Color& tint, f
     m->metalness           = 0.f;
     m->transmission        = 1.f;
     m->ior                 = 1.333f;
+    m->side                = Side::Double;// it is seen from under water too
     m->thickness           = 0.3f;
     m->attenuationColor    = tint;
     m->attenuationDistance = clarity;

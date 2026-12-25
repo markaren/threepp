@@ -725,6 +725,7 @@ const float kCausticScale = 0.020;// of the light's way through the water: waves
 const float kCausticFine  = 0.025;// m: ... and the least of that
 const float kCausticSun   = 0.14; // the light's own width, and what it leaves of a focus: at most 1 / this
 const float kCausticPeak  = 4.0;
+const float kRiverNetPeak = 6.0;  // the same for a river, whose rays are counted
 const float kCausticFade  = 14.0; // m: scattering along the way washes the net out over this depth
 // Shaft gain. NOT a fudge for the single-scatter integral, which is complete:
 // applyMurk's ambient in-scatter is keyed on the env MEAN, and that mean already
@@ -945,10 +946,56 @@ vec3 murkSunScatter(vec3 ro, vec3 rd, float tMax, ivec2 px) {
 //
 // EXACT no-op — returns 1.0, and 1.0 multiplies bit-for-bit — with no ocean
 // (oceanFineTileSize == 0), no murk, or a point at or above the surface.
+//
+// RUNNING WATER (River) has no cascade, and its net is laid out ahead of the shade
+// (river_net.comp): riverSunCaustic, below, looks it up.
 float causticRise(vec2 q, float inv, float lod) { return textureLod(oceanFineHeight, q * inv, lod).r * inv; }
 
+// The size of a pixel at P, along and across the view.
+float causticFoot(vec3 P, vec3 up) {
+    const vec3  eye = P - cam.viewInverse[3].xyz;
+    const float far = max(length(eye), 1e-3);
+    const float pix = (cam.camAux.x > 0.5 ? 1.0 : far) * 2.0 * cam.projInverse[1][1] / max(float(pc.height), 1.0);
+    return pix / sqrt(max(abs(dot(eye, up)) / far, 0.05));
+}
+
+#include "river_net.glsl"
+float riverNetAt(RiverNetBuf net, ivec2 a, vec2 f, int k) {
+    const int o = (k * kRiverNetSide + a.y) * kRiverNetSide + a.x;
+    return mix(mix(float(net.light[o]), float(net.light[o + 1]), f.x),
+               mix(float(net.light[o + kRiverNetSide]), float(net.light[o + kRiverNetSide + 1]), f.x), f.y) /
+           (kRiverNetOne * float(kRiverNetRays * kRiverNetRays));
+}
+float riverSunCaustic(vec3 P, vec3 L) {
+    const float depth = fog.waterSurfaceY - P.y;
+    if (depth <= 0.0) return 1.0;
+    RiverNetBuf net = RiverNetBuf(packUint2x32(pc.riverNetAddr));
+    if (dot(net.toSun, L) < 0.9999) return 1.0;// the net is the brightest sun's
+    const vec3  sd = refract(-L, vec3(0.0, 1.0, 0.0), kMurkEtaAirWater);
+    const float leg = depth / max(-sd.y, 0.08);
+    const vec2  u  = (P.xz - sd.xz * leg - net.from) / net.cell - 0.5;
+    const float in01 = min(min(u.x, u.y), float(kRiverNetSide - 1) - max(u.x, u.y)) / float(kRiverNetSide);
+    if (in01 <= 0.02) return 1.0;
+    // Even at the surface, then from depth to depth.
+    int k = 0;
+    while (k < kRiverNetDepths && kRiverNetDepth[k] < depth) ++k;
+    const ivec2 a = ivec2(floor(u));
+    const vec2  f = u - vec2(a);
+    const float above = k == 0 ? 1.0 : riverNetAt(net, a, f, k - 1);
+    float       light = above;
+    if (k < kRiverNetDepths) {
+        const float d0 = k == 0 ? 0.0 : kRiverNetDepth[k - 1];
+        light = mix(above, riverNetAt(net, a, f, k), (depth - d0) / (kRiverNetDepth[k] - d0));
+    }
+    // Soft towards the map's edge, and where a pixel spans several of its cells.
+    const float fade = smoothstep(0.02, 0.10, in01) * (1.0 - smoothstep(1.5, 6.0, causticFoot(P, vec3(0.0, 1.0, 0.0)) / net.cell));
+    return mix(1.0, min(light, kRiverNetPeak), fade * exp(-leg / kCausticFade));
+}
+
 float murkSunCaustic(vec3 P, vec3 L) {
-    if (pc.oceanFineTileSize <= 0.0 || !murkLive()) return 1.0;
+    if (!murkLive()) return 1.0;
+    if (pc.riverNetAddr != uvec2(0u) && pc.oceanFineTileSize <= 0.0) return riverSunCaustic(P, L);
+    if (pc.oceanFineTileSize <= 0.0) return 1.0;
     const float depth = fog.waterSurfaceY - P.y;
     if (depth <= 0.01) return 1.0;
     const vec3  up = (dot(fog.worldUp, fog.worldUp) > 1e-6) ? normalize(fog.worldUp) : vec3(0.0, 1.0, 0.0);
@@ -958,12 +1005,7 @@ float murkSunCaustic(vec3 P, vec3 L) {
     sd = normalize(sd);
     const float leg = depth / max(-dot(sd, up), 0.08);  // m of water the light has come through
     const float inv = 1.0 / pc.oceanFineTileSize;
-    // The size of a pixel on the bed, along and across the view.
-    const vec3  eye  = P - cam.viewInverse[3].xyz;
-    const float far  = max(length(eye), 1e-3);
-    const float pix  = (cam.camAux.x > 0.5 ? 1.0 : far) * 2.0 * cam.projInverse[1][1] / max(float(pc.height), 1.0);
-    const float foot = pix / sqrt(max(abs(dot(eye, up)) / far, 0.05));
-    const float e    = max(max(kCausticScale * leg, kCausticFine), 0.75 * foot);
+    const float e    = max(max(kCausticScale * leg, kCausticFine), 0.75 * causticFoot(P, up));
     const float lod  = max(log2(0.9 * e * inv * float(textureSize(oceanFineHeight, 0).x)), 0.0);
     // The waves here are lower than the open sea's where the shore or the site's climate says so.
     const vec2  in0  = P.xz - sd.xz * leg;
@@ -1137,6 +1179,27 @@ vec3 airLegFog(vec3 col, vec3 from, vec3 dir, float hitT, float fromY) {
         open = airSkyOpen(from, to, od);
     }
     return toSky ? applySkyFog(col, dir, fromY, open) : heteroFog(col, dir, od, open);
+}
+// Whether P lies under running water (setFogWaterSurfaceY over a river: riverSunCaustic).
+bool underRiver(vec3 P) {
+    return pc.riverNetAddr != uvec2(0u) && pc.oceanFineTileSize <= 0.0 && P.y < fog.waterSurfaceY;
+}
+// How a way up through the water goes on in the air, level at the critical angle.
+vec3 outOfWater(vec3 dir) {
+    return normalize(vec3(dir.x * 1.333, sqrt(max(1.0 - 1.777 * (1.0 - dir.y * dir.y), 1e-3)), dir.z * 1.333));
+}
+// What a lobe too rough to be traced mirrors from there: the sky, bent and through the air it came through, and past the
+// critical angle the water. The caller takes it through the water over P.
+vec3 riverSkyLobe(vec3 dir, float lod, vec3 P) {
+    const float open = smoothstep(0.50, 0.85, dir.y);
+    vec3 col = applyMurkSky(dir);
+    if (open > 0.0) {
+        const vec3 up  = outOfWater(dir);
+        vec3       sky = sampleEnvLod(up, lod);
+        if (clouds.heteroActive > 0.5) sky = airLegFog(sky, vec3(P.x, fog.waterSurfaceY, P.z), up, -1.0, fog.waterSurfaceY);
+        col = mix(col, sky, open);
+    }
+    return col;
 }
 // ── Procedural star field (sky pixels) ───────────────────────────────────────
 // Hash-based stars evaluated in DIRECTION space — resolution-independent and

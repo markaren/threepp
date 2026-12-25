@@ -29,6 +29,7 @@
 #include "threepp/renderers/vulkan/shaders/rtao.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/fog_march.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/gi_gather.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/river_net.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/gi_trace.comp.spv.h"
 // No-ray-query variants (ray_query_stub.glsl): every ray misses.
 #include "threepp/renderers/vulkan/shaders/deferred_shade.comp.nort.spv.h"
@@ -287,6 +288,7 @@ namespace threepp::vulkan {
         if (sortPipe_) vkDestroyPipeline(d, sortPipe_, nullptr);
         if (lightPointsPipe_) vkDestroyPipeline(d, lightPointsPipe_, nullptr);
         destroyBuffer(ctx_.allocator(), sort_);
+        destroyBuffer(ctx_.allocator(), riverNet_);
         // shadeMods_, giGatherMod_, pipeLayout_ and dsLayout_ go with shadeHandles_.
         if (giFilterPipe_)   vkDestroyPipeline(d, giFilterPipe_, nullptr);
         if (reflFilterPipe_) vkDestroyPipeline(d, reflFilterPipe_, nullptr);
@@ -298,6 +300,7 @@ namespace threepp::vulkan {
         if (cloudSkyPipe_)        vkDestroyPipeline(d, cloudSkyPipe_, nullptr);
         if (rtaoPipe_)            vkDestroyPipeline(d, rtaoPipe_, nullptr);
         if (fogMarchPipe_)        vkDestroyPipeline(d, fogMarchPipe_, nullptr);
+        if (riverNetPipe_)        vkDestroyPipeline(d, riverNetPipe_, nullptr);
         if (giGatherPipe_)        vkDestroyPipeline(d, giGatherPipe_, nullptr);
         if (particleLightPipe_)   vkDestroyPipeline(d, particleLightPipe_, nullptr);
         if (particlePipeLayout_)  vkDestroyPipelineLayout(d, particlePipeLayout_, nullptr);
@@ -630,6 +633,7 @@ namespace threepp::vulkan {
             if (rt) refl_[static_cast<int>(Stage::Rtao)] = reflectSpirvBindings(kRtaoCompSpv);
             if (rt) refl_[static_cast<int>(Stage::FogMarch)] = reflectSpirvBindings(kFogMarchCompSpv);
             if (rt) refl_[static_cast<int>(Stage::GiGather)] = reflectSpirvBindings(kGiGatherCompSpv);
+            if (rt) refl_[static_cast<int>(Stage::RiverNet)] = reflectSpirvBindings(kRiverNetCompSpv);
             refl_[static_cast<int>(Stage::ParticleLight)]   = reflectSpirvBindings(particleSpv.words, particleSpv.count);
         }
         // The shade's modules: the one that shades any pixel, and where rays are
@@ -702,6 +706,8 @@ namespace threepp::vulkan {
                                  sizeof(kEmitterPointsCompSpv), "emitter_points");
             queueComputePipeline(ctx_, fogMarchPipe_, pipeLayout_, kFogMarchCompSpv,
                                  sizeof(kFogMarchCompSpv), "fog_march");
+            queueComputePipeline(ctx_, riverNetPipe_, pipeLayout_, kRiverNetCompSpv,
+                                 sizeof(kRiverNetCompSpv), "river_net");
             // The half-res GI gather is compiled when it is first asked for
             // (giGatherReady, giGatherPipeline).
             VkShaderModuleCreateInfo gci{};
@@ -2044,6 +2050,45 @@ namespace threepp::vulkan {
         vkCmdDispatch(cb, (hw + 7u) / 8u, (hh + 7u) / 8u, 1);
     }
 
+    void DeferredShade::recordRiverNet(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p) {
+        if (!riverNetPipe_) return;
+        constexpr uint32_t     kRiverNetSide = 512u, kRiverNetDepths = 6u;// river_net.glsl's
+        constexpr VkDeviceSize kHead = 24u, kBytes = kHead + VkDeviceSize{kRiverNetSide} * kRiverNetSide * kRiverNetDepths * sizeof(uint32_t);
+        if (riverNet_.handle == VK_NULL_HANDLE) {
+            riverNet_ = createBuffer(ctx_.allocator(), ctx_.device(), kBytes,
+                                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                             VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                     VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE);
+            ctx_.setObjectName(riverNet_.handle, "shade.riverNet");
+        }
+        // The map goes by its address, so the graph does not see it.
+        const auto barrier = [cb](VkPipelineStageFlags2 from, VkAccessFlags2 wrote, VkPipelineStageFlags2 to, VkAccessFlags2 then) {
+            VkMemoryBarrier2 mb{};
+            mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+            mb.srcStageMask  = from;
+            mb.srcAccessMask = wrote;
+            mb.dstStageMask  = to;
+            mb.dstAccessMask = then;
+            VkDependencyInfo dep{};
+            dep.sType              = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            dep.memoryBarrierCount = 1;
+            dep.pMemoryBarriers    = &mb;
+            vkCmdPipelineBarrier2(cb, &dep);
+        };
+        constexpr auto kShader = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+        constexpr auto kReadWrite = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        barrier(kShader, kReadWrite, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);// the frame before may still read it
+        vkCmdFillBuffer(cb, riverNet_.handle, 0, VK_WHOLE_SIZE, 0u);
+        barrier(VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, kShader, kReadWrite);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                pipeLayout_, 0, 1, &sets_[frame], 0, nullptr);
+        const ShadePush push = shadePush(p);
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, riverNetPipe_);
+        vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+        vkCmdDispatch(cb, kRiverNetSide / 8u, kRiverNetSide / 8u, 1);
+        barrier(kShader, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, kShader, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+    }
+
     // The gather's kernel is the shade's create with this module: the masks and
     // features it names are the runtime ones.
     bool DeferredShade::giGatherReady() {
@@ -2148,6 +2193,10 @@ namespace threepp::vulkan {
         push.emissiveTotalPower = p.emissiveTotalPower;
         push.fireflyClamp       = p.fireflyClamp;
         push.oceanFineTileSize  = p.oceanFineTileSize;
+        if (p.riverNet) {
+            push.riverNetAddr[0] = static_cast<uint32_t>(riverNet_.address & 0xFFFFFFFFull);
+            push.riverNetAddr[1] = static_cast<uint32_t>(riverNet_.address >> 32u);
+        }
         push.oceanFoamTileSize  = p.oceanFoamTileSize;
         push.oceanWindTheta     = p.oceanWindTheta;
         push.oceanPlume         = p.oceanPlume;

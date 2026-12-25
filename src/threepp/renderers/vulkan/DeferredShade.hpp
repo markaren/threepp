@@ -283,6 +283,7 @@ namespace threepp::vulkan {
             float oceanWindTheta     = 0.f;
             float oceanPlume         = 0.f;
             bool  oceanCrestFoam     = false;// crest foam on this frame: bindings 91 and 92 are live
+            bool  riverNet           = false;// recordRiverNet ran for this frame: the light under a river
             bool  oceanWaveReflections = false;// the water's mirror ray sees the column of a wave it dives into
             // The wave climate (spec constant 12): bit 0 the fine cascade's
             // per-pixel slope by the map (needs the chop normals), bit 1 the
@@ -435,6 +436,12 @@ namespace threepp::vulkan {
         // own graph pass (Stage::FogMarch). Not without ray query.
         void recordFogMarch(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p);
         [[nodiscard]] bool fogMarchAvailable() const { return fogMarchPipe_ != VK_NULL_HANDLE; }
+        // The net of light under running water (river_net.comp): the sun's rays
+        // through a river's ripples, counted where they arrive, in a map that the
+        // shade's submerged points look up. Its own graph pass (Stage::RiverNet),
+        // ahead of every other that shades. Not without ray query.
+        void recordRiverNet(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p);
+        [[nodiscard]] bool riverNetAvailable() const { return riverNetPipe_ != VK_NULL_HANDLE; }
         // The diffuse GI gather at half resolution (gi_gather.comp), for the shade
         // dispatch `p` describes (its flags, extent and frame; p.giHalf set). Record before that dispatch, as its own graph pass
         // (Stage::GiGather). Its pipeline comes from switchReady or is built at the
@@ -562,7 +569,7 @@ namespace threepp::vulkan {
         // SPIR-V, so each stage declares exactly that — no hand-written list.
         // The barriers BETWEEN a stage's own dispatches (froxel inject →
         // integrate, the à-trous chain) stay inside the record* functions.
-        enum class Stage { Shade, FilterComposite, ClusterBuild, Froxels, CloudMarch, CloudShadow, CloudSky, Rtao, ParticleLight, FogMarch, GiGather, Count };
+        enum class Stage { Shade, FilterComposite, ClusterBuild, Froxels, CloudMarch, CloudShadow, CloudSky, Rtao, ParticleLight, FogMarch, GiGather, RiverNet, Count };
         void declare(rg::RenderGraph& graph, rg::PassBuilder& pass, Stage stage, uint32_t frame,
                      VkDescriptorSet particleIoSet = VK_NULL_HANDLE) const;
 
@@ -708,6 +715,8 @@ namespace threepp::vulkan {
         VkPipeline            cloudSkyPipe_        = VK_NULL_HANDLE;// cloud panorama (cloud_sky.comp)
         VkPipeline            rtaoPipe_            = VK_NULL_HANDLE;// half-res ray-traced AO + bent normals (rtao.comp)
         VkPipeline            fogMarchPipe_        = VK_NULL_HANDLE;// half-res sun fog march (fog_march.comp)
+        VkPipeline            riverNetPipe_        = VK_NULL_HANDLE;// river_net.comp
+        Buffer                riverNet_{};                          // its map (river_net.glsl's RiverNetBuf)
         // The half-res GI gather (gi_gather.comp): its module, kept for the
         // pipeline, which is built on first use.
         VkShaderModule        giGatherMod_         = VK_NULL_HANDLE;

@@ -463,9 +463,11 @@ void main() {
     flowing.foam = 0.0;
     if (m.flow > 0.0 && m.normalTexIndex >= 0) {
         flowMap = clamp(m.normalTexIndex, 0, int(kMaxMaterialTextures) - 1);
-        flowing = flowWater(vWorldPos, N, vUv2, vUv.x, vUv.y, m.flow, max(m.flowTile, 1e-3), max(m.flowPeriod, 0.05),
+        // The ripples are the surface's own, whichever side of it is seen: from below they are the same, turned over.
+        const float side = N.y >= 0.0 ? 1.0 : -1.0;
+        flowing = flowWater(vWorldPos, side * N, vUv2, vUv.x, vUv.y, m.flow, max(m.flowTile, 1e-3), max(m.flowPeriod, 0.05),
                             m.flowTime, m.roughness, dFdx(vWorldPos), dFdy(vWorldPos));
-        N = flowing.normal;
+        N = side * flowing.normal;
     }
     const float flowFoamVis = flowing.foam;
 

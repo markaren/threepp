@@ -112,6 +112,36 @@ vec3 ptNormalMap(const MaterialDesc m, vec3 N, vec3 dpdu, vec2 uv) {
     return normalize(T * ns.x + B * ns.y + N * ns.z);
 }
 
+// Running water (MeshStandardMaterial::flow), its ripples and its foam as gbuffer.frag draws them, at the map's finest
+// texels: the samples of a pixel integrate what the frame has to filter. The velocity is the mesh's uv2, which stands
+// in GeometryDesc.colorAddress of a mesh without vertex colours. N: on either side; the normal comes back on the same.
+int ptFlowMap = 0;
+#define FLOW_TAP(uv, dx, dy) textureLod(albedoMaps[nonuniformEXT(ptFlowMap)], uv, 0.0)
+#include "../../../../shaders/ShaderChunk/flow_water.glsl"
+
+FlowWater ptRunningWater(int instIdx, int primId, vec2 bary, const MaterialDesc m, const PtHit h, vec3 P, vec3 N) {
+    FlowWater w;
+    w.normal    = N;
+    w.foam      = clamp(h.uv.x, 0.0, 1.0);
+    w.shade     = 0.5;
+    w.roughness = m.roughness;
+    if (m.normalTexIndex < 0) return w;
+    vec2               v = vec2(0.0);
+    const GeometryDesc g = geoms[instIdx];
+    if ((g.flags & kGeomFlagVertexColor) == 0u && g.colorAddress != 0ul) {
+        const uvec3 idx = gfetchTri(g, primId);
+        UvBuf       vb  = UvBuf(g.colorAddress);
+        v = (1.0 - bary.x - bary.y) * vec2(vb.u[idx.x * 2u], vb.u[idx.x * 2u + 1u]) +
+            bary.x * vec2(vb.u[idx.y * 2u], vb.u[idx.y * 2u + 1u]) + bary.y * vec2(vb.u[idx.z * 2u], vb.u[idx.z * 2u + 1u]);
+    }
+    ptFlowMap = clamp(m.normalTexIndex, 0, int(kMaxMaterialTextures) - 1);
+    const float side = N.y >= 0.0 ? 1.0 : -1.0;
+    w = flowWater(P, side * N, v, h.uv.x, h.uv.y, m.flow, max(m.flowTile, 1e-3), max(m.flowPeriod, 0.05), m.flowTime,
+                  m.roughness, vec3(0.0), vec3(0.0));
+    w.normal *= side;
+    return w;
+}
+
 // ── Stochastic tiling (Deliot & Heitz 2019), as gbuffer.frag runs it ────────
 struct PtLattice {
     vec2 v1, v2, v3;

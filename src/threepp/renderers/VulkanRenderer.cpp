@@ -157,7 +157,11 @@ namespace threepp {
                 for (size_t s = 1; s < matTable_.size() && s < matTableRefs_.size() && !photons; ++s)
                     photons = matTableRefs_[s] > 0 && matTable_[s].transmission > 0.f;
             }
-            const bool sunPhotons = oceanFineTileSize > 0.f && shadowSun_.valid && shadowSun_.dir[1] > 0.f;
+            // Running water (MeshStandardMaterial::flow) takes them as an ocean does.
+            bool openWater = oceanFineTileSize > 0.f;
+            for (size_t s = 1; s < matTable_.size() && s < matTableRefs_.size() && !openWater; ++s)
+                openWater = matTableRefs_[s] > 0 && matTable_[s].flow > 0.f && matTable_[s].transmission > 0.f;
+            const bool sunPhotons = openWater && shadowSun_.valid && shadowSun_.dir[1] > 0.f;
             pathTracer_->prepare(f, region().renderExt, region().swapExt, photons, sunPhotons);
             vulkan::PathTracer::FrameInputs pin;
             pin.sunTanHalfAngle   = std::tan(sunAngularRadiusDeg_ * 0.017453292519943295f);
@@ -423,6 +427,21 @@ namespace threepp {
         shadeParams.preExpBits         = preExpBits_;
         shadeParams.bgIsSolidColor     = envIsBgColor;
         shadeParams.probeGi            = probeGI_ && probeGIEnabled_;// what updateGridUbo wrote
+        // The net of light under a river that stands in murk (as the sea's: the murk
+        // says where the water is), ahead of every pass that shades what lies in it.
+        if (murkDensity_ > 0.f && fogWaterSurfaceY_ < 1e29f && oceanFineTileSize <= 0.f && view().deferredShade_->riverNetAvailable()) {
+            for (size_t s = 1; s < matTable_.size() && s < matTableRefs_.size() && !shadeParams.riverNet; ++s)
+                shadeParams.riverNet = matTableRefs_[s] > 0 && matTable_[s].flow > 0.f && matTable_[s].transmission > 0.f;
+        }
+        if (shadeParams.riverNet) {
+            auto pass = g.addPass("riverNet", [this, f, shadeParams](VkCommandBuffer c) {
+                gpuTimings_->begin(c, TP_RiverNet, f);
+                view().deferredShade_->recordRiverNet(c, f, shadeParams);
+                gpuTimings_->end(c, TP_RiverNet, f);
+            });
+            shade.declare(g, pass, Stage::RiverNet, f);
+            pass.afterAll();
+        }
         // setFogMarchHalfRes: the sun's fog march at half res, its own pass and
         // timer, ahead of the shade that upsamples it. Ray traced views only
         // (the shadow-map permutation's march reads the maps), and only while
