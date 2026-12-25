@@ -81,41 +81,53 @@ namespace threepp::industrial {
         std::vector<::physx::PxRigidActor*> pallets;
     };
 
-    // Whether `drawn` has the instanced meshes that `rack` has, so that bodies of the one can move the
-    // other.
-    inline bool drawsSameStock(const PalletRack& rack, const Object3D& drawn) {
+    // Whether `drawn` has the instanced meshes that `stock` tells of, so that bodies can move them.
+    inline bool drawsStock(const std::vector<PalletRack::Stock>& stock, const Object3D& drawn) {
 
-        return std::all_of(rack.stock().begin(), rack.stock().end(), [&](const auto& stock) {
-            const auto* mesh = stock.child < drawn.children.size() ? drawn.children[stock.child]->template as<InstancedMesh>() : nullptr;
-            return mesh && mesh->count() == stock.places.size();
+        return std::all_of(stock.begin(), stock.end(), [&](const auto& each) {
+            const auto* mesh = each.child < drawn.children.size() ? drawn.children[each.child]->template as<InstancedMesh>() : nullptr;
+            return mesh && mesh->count() == each.places.size();
         });
     }
 
-    // Bodies for `rack` where `drawn` stands. `drawn` is the rack, or an object with copies of its
-    // children in the same order, as a scene that was saved and loaded has. The loose pallets move the
-    // instances of the meshes under it, and are asleep until something touches them.
-    inline PalletRackBodies addPalletRack(PhysxWorld& world, const PalletRack& rack, Object3D& drawn, bool loose,
-                                          ::physx::PxMaterial* material = nullptr) {
+    inline bool drawsSameStock(const PalletRack& rack, const Object3D& drawn) { return drawsStock(rack.stock(), drawn); }
+
+    // An actor for the pallet at each of `places`, in the frame of `drawn`, and null where there is none.
+    // Loose ones move the instances that `stock` tells of, under `drawn`, and are asleep until something
+    // touches them.
+    template<class Places>
+    std::vector<::physx::PxRigidActor*> addPallets(PhysxWorld& world, const Places& places, const std::vector<PalletRack::Stock>& stock,
+                                                   Object3D& drawn, bool loose, ::physx::PxMaterial* material = nullptr) {
 
         drawn.updateWorldMatrix(true, true);
-        loose = loose && drawsSameStock(rack, drawn);
+        loose = loose && drawsStock(stock, drawn);
 
-        PalletRackBodies out;
-        out.steel = addColliderBoxes(world, rack.colliders(), *drawn.matrixWorld, false, material);
-        for (const auto& place : rack.places()) {
+        std::vector<::physx::PxRigidActor*> out;
+        for (const auto& place : places) {
             Matrix4 frame, turn;
             frame.makeTranslation(place.position.x, place.position.y, place.position.z);
             frame.multiply(turn.makeRotationY(place.yaw)).premultiply(*drawn.matrixWorld);
             auto* actor = addColliderBoxes(world, place.colliders, frame, loose, material);
             if (actor && loose) static_cast<::physx::PxRigidDynamic*>(actor)->putToSleep();
-            out.pallets.push_back(actor);
+            out.push_back(actor);
         }
         if (!loose) return out;
-        for (const auto& stock : rack.stock()) {
+        for (const auto& each : stock) {
             std::vector<::physx::PxRigidActor*> actors;
-            for (const auto place : stock.places) actors.push_back(out.pallets[place]);
-            world.bind(*drawn.children[stock.child]->as<InstancedMesh>(), std::move(actors));
+            for (const auto place : each.places) actors.push_back(out[place]);
+            world.bind(*drawn.children[each.child]->template as<InstancedMesh>(), std::move(actors));
         }
+        return out;
+    }
+
+    // Bodies for `rack` where `drawn` stands. `drawn` is the rack, or an object with copies of its
+    // children in the same order, as a scene that was saved and loaded has.
+    inline PalletRackBodies addPalletRack(PhysxWorld& world, const PalletRack& rack, Object3D& drawn, bool loose,
+                                          ::physx::PxMaterial* material = nullptr) {
+
+        PalletRackBodies out;
+        out.steel = addColliderBoxes(world, rack.colliders(), drawn, false, material);
+        out.pallets = addPallets(world, rack.places(), rack.stock(), drawn, loose, material);
         return out;
     }
 

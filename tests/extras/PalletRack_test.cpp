@@ -4,6 +4,7 @@
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/extras/industrial/Pallet.hpp"
 #include "threepp/extras/industrial/PalletRack.hpp"
+#include "threepp/math/MathUtils.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
 
 #include <algorithm>
@@ -276,4 +277,46 @@ TEST_CASE("A rack's colliders hold its steel, and its places the pallets on them
         CHECK(drawn[i] == (place.occupied ? 1 : 0) + (place.load == LoadKind::None ? 0 : 1));
         CHECK(place.colliders.empty() == !place.occupied);
     }
+}
+
+TEST_CASE("A rack of several runs has each of them where it was put") {
+
+    PalletRack::Params p;
+    p.levels = 2;
+    p.clearance = 0.15f;
+    p.labels = false;
+    p.runs = {{0.f, 0.f, 0.f, 2}, {5.f, 3.f, -0.5f * math::PI, 3}};
+    const auto rack = PalletRack::create(p);
+    CHECK(rack->runs() == p.runs);
+    REQUIRE(rack->places().size() == (2 + 3) * 3 * 3);
+    CHECK_FALSE(instances(*rack).contains("labels"));
+
+    // The second is as one alone would be, moved there.
+    auto single = p;
+    single.runs.clear();
+    single.bays = 3;
+    const auto alone = PalletRack::create(single);
+    REQUIRE(alone->runs().size() == 1);
+    Matrix4 stand;
+    stand.makeRotationY(-0.5f * math::PI).setPosition(5.f, 0.f, 3.f);
+    const auto steel = rack->colliders(), one = alone->colliders();
+    REQUIRE(steel.size() > one.size());
+    for (std::size_t i = 0; i < one.size(); ++i) {
+        const auto& box = steel[steel.size() - one.size() + i];
+        CHECK(box.center.distanceTo(Vector3(one[i].center).applyMatrix4(stand)) < 1e-4f);
+        CHECK(box.size.distanceTo(one[i].size) < 1e-5f);
+    }
+    std::size_t next = 0;
+    for (const auto& place : rack->places()) {
+        if (place.run == 0) continue;
+        const auto& like = alone->places().at(next++);
+        CHECK(place.bay == like.bay);
+        CHECK(place.level == like.level);
+        CHECK(place.column == like.column);
+        CHECK(place.position.distanceTo(Vector3(like.position).applyMatrix4(stand)) < 0.06f);// as crooked as they are put down
+    }
+    CHECK(next == alone->places().size());
+
+    // The goods leave the room asked for under the beam above.
+    for (const auto& place : rack->places()) CHECK(place.loadHeight <= p.levelHeight - 0.11f - kPalletHeight - p.clearance + 1e-3f);
 }
