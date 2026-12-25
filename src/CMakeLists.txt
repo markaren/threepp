@@ -1573,6 +1573,8 @@ if (THREEPP_WITH_VULKAN)
     # The frame's pixels sorted by what shading them takes, a list a class, each
     # drawn by a kernel of its own. See DeferredShade::recordSorted.
     compile_vulkan_shader(threepp "${_vk_shaders}/shade_sort.comp" kShadeSortCompSpv FOLD_FIRST)
+    # The light points of an emitter list of many lamps, drawn beside the sort.
+    compile_vulkan_shader(threepp "${_vk_shaders}/emitter_points.comp" kEmitterPointsCompSpv FOLD_FIRST)
     # Those kernels: deferred_shade.comp once for each class (kShadeClass*,
     # vulkan_shared.h, in this order). The class is a constant of the module, so
     # that what its pixels have no use for never reaches the driver's compiler.

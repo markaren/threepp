@@ -15,6 +15,7 @@
 #include "threepp/renderers/vulkan/shaders/deferred_shade.comp.sky.spv.h"
 #include "threepp/renderers/vulkan/shaders/deferred_shade.comp.special.spv.h"
 #include "threepp/renderers/vulkan/shaders/deferred_shade.comp.water.spv.h"
+#include "threepp/renderers/vulkan/shaders/emitter_points.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/shade_sort.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/deferred_gi_filter.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/deferred_refl_filter.comp.spv.h"
@@ -92,6 +93,7 @@ namespace threepp::vulkan {
     constexpr uint64_t kShadeKeyGiHalf      = 1ull << 49u;// the half-res GI gather's rays, none of its own
     constexpr uint32_t kShadeKeyClass       = 50u;// three bits, from here: kShadeClass*, kShadeKernelTrace
     constexpr uint64_t kShadeKeyClassBits   = 7ull << kShadeKeyClass;
+    constexpr uint64_t kShadeKeyLightPoints = 1ull << 53u;
     constexpr uint64_t kShadeKeyWaveReflect = 1ull << 56u;
     constexpr uint32_t kShadeKeyClimate     = 59u;// two bits, from here
 
@@ -102,10 +104,10 @@ namespace threepp::vulkan {
 
         // The key bits each specialization constant of the shade is made from
         // (createShadeComputePipeline), by its id.
-        constexpr std::array<uint64_t, 14> kShadeConstantBits{
+        constexpr std::array<uint64_t, 15> kShadeConstantBits{
                 0xFFFFFFFFull, 0ull, 0xFFull << 32u, kShadeKeyShadowMaps, uint64_t{kRayBudgetAll} << kShadeKeyRayBudget,
                 kShadeKeyRayRecon, 0ull, kShadeKeyOceanChop, kShadeKeyCrestFoam, kShadeKeyWaveReflect, kShadeKeyBare,
-                0ull, 3ull << kShadeKeyClimate, kShadeKeyGiHalf};
+                0ull, 3ull << kShadeKeyClimate, kShadeKeyGiHalf, kShadeKeyLightPoints};
 
         constexpr const char* kShadeClassNames[kShadeKernelCount] = {"full", "sky", "matte", "glossy", "water", "special", "bounce ray"};
 
@@ -173,7 +175,7 @@ namespace threepp::vulkan {
         VkResult createShadeComputePipeline(VkDevice device, VkShaderModule mod, VkPipelineLayout layout,
                                             uint32_t specMask, uint64_t key, VkPipelineCreateFlags flags,
                                             VkPipelineCache cache, VkPipeline* out) {
-            const std::array<uint32_t, 14> values{static_cast<uint32_t>(key & 0xFFFFFFFFu), specMask,
+            const std::array<uint32_t, 15> values{static_cast<uint32_t>(key & 0xFFFFFFFFu), specMask,
                                                   static_cast<uint32_t>((key >> 32u) & 0xFFu),
                                                   static_cast<uint32_t>((key & kShadeKeyShadowMaps) != 0u),
                                                   static_cast<uint32_t>((key >> kShadeKeyRayBudget) & kRayBudgetAll),
@@ -185,17 +187,18 @@ namespace threepp::vulkan {
                                                   static_cast<uint32_t>((key & kShadeKeyBare) != 0u),
                                                   0u,// spec constant 11 is retired
                                                   static_cast<uint32_t>((key >> kShadeKeyClimate) & 3u),
-                                                  static_cast<uint32_t>((key & kShadeKeyGiHalf) != 0u)};
-            std::array<VkSpecializationMapEntry, 14> entries{};
+                                                  static_cast<uint32_t>((key & kShadeKeyGiHalf) != 0u),
+                                                  static_cast<uint32_t>((key & kShadeKeyLightPoints) != 0u)};
+            std::array<VkSpecializationMapEntry, 15> entries{};
             // kSpecFlags, kSpecMask, kProbeGi, kShadowMaps, kRayBudget and
             // kRayRecon (0..5) always; kOceanChop (7), kOceanCrestFoam (8),
-            // kOceanWaveReflect (9), kSceneBare (10), kOceanClimate (12, two bits)
-            // and kGiHalf (13) are specialised only for a pipeline that has them on, so every
-            // other one passes the six entries it always did (the constants keep
-            // their default 0; 6 and 11 are retired).
+            // kOceanWaveReflect (9), kSceneBare (10), kOceanClimate (12, two bits),
+            // kGiHalf (13) and kLightPoints (14) are specialised only for a pipeline that
+            // has them on, so every other one passes the six entries it always did (the
+            // constants keep their default 0; 6 and 11 are retired).
             uint32_t entryCount = 0;
             uint32_t dataWords  = 0;
-            for (uint32_t i = 0; i < 14; ++i) {
+            for (uint32_t i = 0; i < values.size(); ++i) {
                 if (i >= 6u && values[i] == 0u) continue;
                 entries[entryCount].constantID = i;
                 entries[entryCount].offset     = i * sizeof(uint32_t);
@@ -282,6 +285,7 @@ namespace threepp::vulkan {
         VkDevice d = ctx_.device();
         for (auto& [key, perm] : shadePerms_) vkDestroyPipeline(d, perm, nullptr);
         if (sortPipe_) vkDestroyPipeline(d, sortPipe_, nullptr);
+        if (lightPointsPipe_) vkDestroyPipeline(d, lightPointsPipe_, nullptr);
         destroyBuffer(ctx_.allocator(), sort_);
         // shadeMods_, giGatherMod_, pipeLayout_ and dsLayout_ go with shadeHandles_.
         if (giFilterPipe_)   vkDestroyPipeline(d, giFilterPipe_, nullptr);
@@ -687,12 +691,15 @@ namespace threepp::vulkan {
                              sizeof(kCloudSkyCompSpv), "cloud_sky");
 
         // Half-res ray-traced AO + bent normals (rtao.comp), the pixels' sort
-        // (shade_sort.comp) and the half-res sun fog march, on the same set and
+        // (shade_sort.comp), the light points of a list of many lamps
+        // (emitter_points.comp) and the half-res sun fog march, on the same set and
         // push range. Not without ray query: they stay null and are never
         // recorded (the shade's AO term is then 1).
         if (rt) {
             queueComputePipeline(ctx_, rtaoPipe_, pipeLayout_, kRtaoCompSpv, sizeof(kRtaoCompSpv), "rtao");
             queueComputePipeline(ctx_, sortPipe_, pipeLayout_, kShadeSortCompSpv, sizeof(kShadeSortCompSpv), "shade_sort");
+            queueComputePipeline(ctx_, lightPointsPipe_, pipeLayout_, kEmitterPointsCompSpv,
+                                 sizeof(kEmitterPointsCompSpv), "emitter_points");
             queueComputePipeline(ctx_, fogMarchPipe_, pipeLayout_, kFogMarchCompSpv,
                                  sizeof(kFogMarchCompSpv), "fog_march");
             // The half-res GI gather is compiled when it is first asked for
@@ -1407,7 +1414,8 @@ namespace threepp::vulkan {
     // << 56 (9) and the wave climate's two bits << 59 (12); a frame with no
     // rect light and no emitter << 48 (10); the half-res GI gather << 49 (13);
     // the pixel class << 50 (three bits, 0 for the kernel that shades any
-    // pixel, see classKey); bits 53-55, 57 and 58 are free.
+    // pixel, see classKey); a list of emitters with light points << 53 (14);
+    // bits 54, 55, 57 and 58 are free.
     // Built on first use (see createPipeline). With no knob set the key is the
     // MSAA code and the shadow mode alone, so an app holds one set of kernels per
     // G-buffer sample count and shadow mode its views use, and one more for each
@@ -1429,7 +1437,8 @@ namespace threepp::vulkan {
                                  (p.oceanCrestFoam ? kShadeKeyCrestFoam : 0ull) |
                                  (p.oceanWaveReflections ? kShadeKeyWaveReflect : 0ull) |
                                  (static_cast<uint64_t>(p.oceanClimate & 3u) << kShadeKeyClimate) |
-                                 (p.giHalf ? kShadeKeyGiHalf : 0ull);
+                                 (p.giHalf ? kShadeKeyGiHalf : 0ull) |
+                                 (drawsLightPoints(p) ? kShadeKeyLightPoints : 0ull);
         // The lean kernel only where a variant compiles when it is asked for (a
         // headless canvas). Where frames draw while one compiles, lamps that
         // arrive after the first frame (a model loading in the background)
@@ -1528,6 +1537,8 @@ namespace threepp::vulkan {
         uint64_t key = *wantedKey_;
         if (msaaSamples) key = (key & ~uint64_t{kShadeSpecMsaa}) | shadeMsaaFlags(*msaaSamples);
         if (rayRecon) key = *rayRecon ? key | kShadeKeyRayRecon : key & ~kShadeKeyRayRecon;
+        // Light points are drawn for sorted pixels under Ray Reconstruction only (drawsLightPoints).
+        if ((key & kShadeKeyRayRecon) == 0u || (key & kShadeSpecMsaa) != 0u) key &= ~kShadeKeyLightPoints;
         if (giHalf) key = *giHalf ? key | kShadeKeyGiHalf : key & ~kShadeKeyGiHalf;
         // The half-res GI gather has a kernel of its own, asked for at once with the shade's.
         bool ready = (key & kShadeKeyGiHalf) == 0u || giGatherReady();
@@ -1933,14 +1944,16 @@ namespace threepp::vulkan {
         };
         static_assert(sizeof(Args) == 16);
         constexpr VkDeviceSize kHead = sizeof(Args) * kShadeClassCount;
-        // shade_class.glsl's order: the lists, the packed pixels, the tiles' classes, and with
-        // virtualized geometry what each pixel's own ray met.
+        constexpr VkDeviceSize kLightPointBytes = VkDeviceSize{kEmPointSets} * kEmSetPoints * 16u;
+        // shade_class.glsl's order: the light points, the lists, the packed pixels, the tiles'
+        // classes, and with virtualized geometry what each pixel's own ray met.
         const uint32_t     tilesX = (p.width + 7u) / 8u, tilesY = (p.height + 7u) / 8u;
         const uint32_t     blocksX = (p.width + kShadePackBlock - 1u) / kShadePackBlock;
         const uint32_t     blocksY = (p.height + kShadePackBlock - 1u) / kShadePackBlock;
         const VkDeviceSize tiles = VkDeviceSize(tilesX) * tilesY, blocks = VkDeviceSize(blocksX) * blocksY;
         const VkDeviceSize met  = p.lodTolerancePx > 0.f ? VkDeviceSize(p.width) * p.height : 0u;
-        const VkDeviceSize need = kHead + ((kShadeClassCount - 1u) * (tiles + blocks) + blocks * kShadePackGroups * 64u +
+        const VkDeviceSize need = kHead + kLightPointBytes +
+                                  ((kShadeClassCount - 1u) * (tiles + blocks) + blocks * kShadePackGroups * 64u +
                                            tiles * 6u + met) * sizeof(uint32_t);
         if (sort_.size < need) {
             if (sort_.handle != VK_NULL_HANDLE) retire_(std::move(sort_));
@@ -1981,6 +1994,12 @@ namespace threepp::vulkan {
         fullBarrier();
         push.sortAddr[0] = static_cast<uint32_t>(sort_.address & 0xFFFFFFFFull);
         push.sortAddr[1] = static_cast<uint32_t>(sort_.address >> 32u);
+        // The light points, beside the sort's first step, whose barrier is theirs too.
+        if (drawsLightPoints(p)) {
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, lightPointsPipe_);
+            vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+            vkCmdDispatch(cb, kEmPointSets * kEmSetPoints / 64u, 1, 1);
+        }
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, sortPipe_);
         const auto sort = [&](uint32_t step, uint32_t x, uint32_t y) {
             push.sortClass = step;

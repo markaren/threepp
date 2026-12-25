@@ -1137,6 +1137,7 @@ void shadeMain() {
         // filter leaves env misses unblurred, so the single read stayed on
         // screen as grain. The ray itself still decides hit or escape.
         gTraceDeferMiss = roughness >= kReflStochastic;
+        gEmDrawnHit     = kRR && gTraceDeferMiss;
         // Traced fill for a starved probe neighbourhood at the first hit: full
         // weight up to roughness 0.25, none from 0.35 (gReflStarvedFill).
         gReflStarvedFill = 1.0 - smoothstep(0.25, 0.35, roughness);
@@ -1166,6 +1167,7 @@ void shadeMain() {
     }
     if (opaqueReflTraced) {
         gTraceDeferMiss  = false;
+        gEmDrawnHit      = false;
         gReflStarvedFill = 0.0;
         vec3 rEnv = vec3(0.0);// the escape's environment, kept apart for the moving clamp below
         if (any(greaterThan(gTraceMissTput, vec3(0.0)))) {
