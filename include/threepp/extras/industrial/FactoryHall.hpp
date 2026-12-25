@@ -58,12 +58,28 @@ namespace threepp::industrial {
             bool operator==(const Opening&) const = default;
         };
 
+        // A piece of the floor.
+        struct Area {
+            float x0 = 0.f, x1 = 0.f, z0 = 0.f, z1 = 0.f;
+
+            bool operator==(const Area&) const = default;
+        };
+
+        static constexpr float wallThickness = 0.16f;// over the cladding
+        static constexpr float gableDepth = 0.43f;   // from the end frames to the gables' inner faces
+
         struct Params {
             int bays = 6;
             float bayLength = 6.f;  // between the frames
             float span = 20.f;      // between the long walls
             float clearHeight = 6.f;// floor to the underside of the trusses
             float roofPitch = 0.1f; // rise per metre
+            // Rows of columns between the long walls, z: one stands under every truss, and the trusses
+            // are as deep as the widest span left needs.
+            std::vector<float> innerColumns;
+            // The floor's height over the ground outside: the foundation reaches down to the ground, under
+            // gates and doors too.
+            float raised = 0.f;
 
             // The openings of standardOpenings(), which the numbers under it steer, or these instead.
             bool standard = true;
@@ -81,6 +97,10 @@ namespace threepp::industrial {
             float daylight = 3.f;      // radiance of the rooflights
 
             float aisleWidth = 4.f;// of the painted lane between the gables, 0 for none
+            std::vector<Area> markings;// painted as well
+            // Holes in the floor, pitDepth deep. One that reaches the outside of a wall is open there. A
+            // loading gate over one has no marks before it.
+            std::vector<Area> pits;
 
             Color steelColor{0x5f7480};
             Color wallColor{0xd9dcda};
@@ -92,6 +112,8 @@ namespace threepp::industrial {
 
             bool operator==(const Params&) const = default;
         };
+
+        static constexpr float pitDepth = 0.6f;
 
         static std::shared_ptr<FactoryHall> create();
         static std::shared_ptr<FactoryHall> create(const Params& params);
@@ -110,6 +132,9 @@ namespace threepp::industrial {
         // FactoryHallPhysics.hpp makes a PhysX body of them.
         [[nodiscard]] std::vector<ColliderBox> colliders() const;
         [[nodiscard]] static std::vector<ColliderBox> colliders(const Params& params);
+
+        // Middles of the columns inside the hall, on the floor.
+        [[nodiscard]] static std::vector<Vector3> innerColumns(const Params& params);
 
         // Between the walls' inner faces.
         [[nodiscard]] float innerLength() const;

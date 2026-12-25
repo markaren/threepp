@@ -72,6 +72,7 @@
 
 #include "threepp/canvas/Canvas.hpp"
 #include "threepp/cameras/PerspectiveCamera.hpp"
+#include "threepp/extras/industrial/PalletRack.hpp"
 #include "threepp/extras/vegetation/GrassTiles.hpp"
 #include "threepp/geometries/BoxGeometry.hpp"
 #include "threepp/geometries/ConeGeometry.hpp"
@@ -1155,6 +1156,109 @@ int main(int argc, char** argv) {
                     check("a LOD: added and removed as slot deltas",
                           t1.slotDeltas > t0.slotDeltas && t3.slotDeltas > t2.slotDeltas);
                 }
+            }
+        }
+
+        // ── A LOD whose update() swaps its mesh's geometry ──────────────────
+        // The renderer calls it in the middle of its look for changes, and
+        // has to see the swap in that very frame: a frame late, the rows are
+        // the new geometry's beside the old one's buffers, and the device is
+        // lost.
+        {
+            class Swap: public LOD {
+
+            public:
+                Swap(std::shared_ptr<BufferGeometry> near, std::shared_ptr<BufferGeometry> far, const std::shared_ptr<Material>& material)
+                    : near_(std::move(near)), far_(std::move(far)), mesh_(Mesh::create(near_, material)) { add(mesh_); }
+
+                void update(Camera& eye) override {
+                    Vector3 a, b;
+                    const auto& want = a.setFromMatrixPosition(*eye.matrixWorld).distanceTo(b.setFromMatrixPosition(*matrixWorld)) < 50.f ? near_ : far_;
+                    if (mesh_->geometry() == want) return;
+                    mesh_->setGeometry(want);
+                    ++swaps;
+                }
+                int swaps = 0;
+
+            private:
+                std::shared_ptr<BufferGeometry> near_, far_;
+                std::shared_ptr<Mesh> mesh_;
+            };
+            const auto lod = std::make_shared<Swap>(SphereGeometry::create(3.f, 48, 24), BoxGeometry::create(4.f, 4.f, 4.f), paint(Color(0.9f, 0.25f, 0.2f)));
+            scene.add(lod);
+            for (int f = 0; f < kGap; ++f) frame(-1, kGap);
+            const auto t0 = renderer.tlasStats();
+            const int swaps0 = lod->swaps;
+            int late = 0;
+            for (int sw = 0; sw < 6; ++sw) {
+                for (int f = 0; f < kGap; ++f) {
+                    if (sw % 2 == 0) lod->position.copy(camera.position).multiplyScalar(0.5f);
+                    else lod->position.set(0.f, 0.f, 0.f);
+                    const auto edits = renderer.tlasStats().slotEdits;
+                    const int swaps = lod->swaps;
+                    frame(-1, f);
+                    if (lod->swaps != swaps && renderer.tlasStats().slotEdits == edits) ++late;
+                }
+            }
+            const auto t1 = renderer.tlasStats();
+            scene.remove(*lod);
+            for (int f = 0; f < kGap; ++f) frame(-1, kGap);
+            std::printf("\na LOD that swaps its geometry: %d swaps, %llu slot edits, %d of them a frame late\n", lod->swaps - swaps0,
+                        static_cast<unsigned long long>(t1.slotEdits - t0.slotEdits), late);
+            check("a LOD that swaps its geometry: six swaps", lod->swaps - swaps0 == 6);
+            if (!slotsOff) {
+                check("a LOD that swaps its geometry: each drawn in its own frame", late == 0);
+                check("a LOD that swaps its geometry: no structural rebuild", t1.structuralRebuilds == t0.structuralRebuilds);
+            }
+        }
+
+        // ── A rack that comes and goes ───────────────────────────────────────
+        // A dozen such LODs, instanced and with a colour for each
+        // instance, that pass their distances one after the other.
+        {
+            const auto rack = industrial::PalletRack::create();
+            std::vector<LOD*> parts;
+            rack->traverseType<LOD>([&](LOD& part) { parts.push_back(&part); });
+            const auto farOnes = [&] {
+                return std::count_if(parts.begin(), parts.end(), [](const LOD* part) { return part->getCurrentLevel() == 1; });
+            };
+            const auto stand = [&](float off) {// this far before the camera, which orbits
+                Vector3 ahead;
+                camera.getWorldDirection(ahead);
+                rack->position.copy(camera.position).addScaledVector(ahead, off);
+            };
+            stand(8.f);
+            scene.add(rack);
+            for (int f = 0; f < kGap; ++f) {
+                stand(8.f);
+                frame(-1, f);
+            }
+            const auto t0 = renderer.tlasStats();
+            int late = 0, frames = 0;
+            bool allNear = true, allFar = true;
+            constexpr int kSteps = 24;// out and back
+            for (int step = 1; step <= 3 * kSteps; ++step) {
+                stand(26.f - 18.f * std::cos(math::TWO_PI * static_cast<float>(step) / kSteps));
+                const auto edits = renderer.tlasStats().slotEdits;
+                const auto before = farOnes();
+                frame(-1, step);
+                if (farOnes() != before) {
+                    ++frames;
+                    if (renderer.tlasStats().slotEdits == edits) ++late;
+                }
+                if (step % kSteps == 0) allNear = allNear && farOnes() == 0;
+                if (step % kSteps == kSteps / 2) allFar = allFar && farOnes() == static_cast<std::ptrdiff_t>(parts.size());
+            }
+            const auto t1 = renderer.tlasStats();
+            scene.remove(*rack);
+            for (int f = 0; f < kGap; ++f) frame(-1, kGap);
+            std::printf("\na rack of %zu parts: parts changed form in %d frames, %llu slot edits, %d of them a frame late\n", parts.size(), frames,
+                        static_cast<unsigned long long>(t1.slotEdits - t0.slotEdits), late);
+            check("a rack: every part simpler far off and detailed again close to", parts.size() > 10 && allNear && allFar && frames >= 12);
+            if (!slotsOff) {
+                check("a rack: each part drawn in the frame of its change", late == 0);
+                check("a rack: no structural rebuild", t1.structuralRebuilds == t0.structuralRebuilds);
+                check("a rack: no temporal history reset", t1.historyResets == t0.historyResets);
             }
         }
 

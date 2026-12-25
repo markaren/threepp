@@ -434,7 +434,10 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
 - **Characters**: `HumanoidModel` is an android, `HumanoidAnimator` computes its steps and gestures, and
   `CharacterController` walks it through the scene's meshes and up its ladders. See
   [`doc/character.md`](https://github.com/markaren/threepp/blob/master/doc/character.md).
-- **Warehouse**: `PalletRack` is a run of racking with loaded EUR pallets and `create_pallet` a single one.
+- **Warehouse**: `Warehouse(params)` lays out a whole one from its size, its trucks and its number of docks: racks, aisles,
+  docks, yard and ways for people. `warehouse.locations` has every place for a pallet with the code on its label, and
+  `warehouse.route(from_, to)` the way there along `warehouse.lanes`. `PhysxWorld.add_warehouse(warehouse)` gives it colliders.
+  `PalletRack` is a run of racking with loaded EUR pallets and `create_pallet` a single one.
   `PhysxWorld.add_pallet_rack(rack, loose=True)` gives it colliders and makes its pallets bodies that forks can lift.
   `Ladder` is a fixed or a leaning one, in steel, aluminium or timber, with a cage if it needs one.
 - **Guarding**: `SafetyFence(params)` stands along a line of corners, with panels of mesh, polycarbonate or sheet steel,

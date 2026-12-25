@@ -1,22 +1,23 @@
 
 #include "threepp/extras/industrial/PalletRack.hpp"
 
+#include "Goods.hpp"
+#include "PalletStock.hpp"
 #include "SolidBuilder.hpp"
+#include "Steelwork.hpp"
 
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/math/Rng.hpp"
-#include "threepp/objects/InstancedMesh.hpp"
 
-#include <array>
 #include <cmath>
-#include <map>
-#include <optional>
+#include <iterator>
 
 using namespace threepp;
 using namespace threepp::industrial;
 
 namespace {
 
+    using industrial::build::addInstances;
     using industrial::build::roundedPath;
     using industrial::build::SolidBuilder;
 
@@ -42,39 +43,42 @@ namespace {
         return m;
     }
 
-    void addInstanced(Object3D& to, const char* name, const std::shared_ptr<BufferGeometry>& geometry,
-                      const std::shared_ptr<Material>& material, const std::vector<Matrix4>& where,
-                      const std::vector<float>& tones = {}) {
+    // A part as `make` builds it, close to and from afar.
+    template<class F>
+    industrial::build::Form both(F&& make, float from = industrial::build::Form{}.from) {
 
-        if (where.empty()) return;
-        auto mesh = InstancedMesh::create(geometry, material, where.size());
-        mesh->name = name;
-        for (std::size_t i = 0; i < where.size(); ++i) {
-            mesh->setMatrixAt(i, where[i]);
-            if (!tones.empty()) mesh->setColorAt(i, Color(tones[i], tones[i], tones[i]));
-        }
-        mesh->instanceMatrix()->needsUpdate();
-        if (!tones.empty()) mesh->instanceColor()->needsUpdate();
-        mesh->computeBoundingSphere();
-        mesh->castShadow = true;
-        mesh->receiveShadow = true;
-        to.add(mesh);
+        return {make(false), make(true), from};
     }
 
     // ------------------------------------------------------------------ frames
 
-    // Its slotted face to +z, its section's middle on the y axis, standing on y = 0.
-    std::shared_ptr<BufferGeometry> uprightGeometry(float height) {
+    // Its slotted face to +z, its section's middle on the y axis, standing on y = 0. The groove down its face is not seen from afar.
+    std::shared_ptr<BufferGeometry> uprightGeometry(float height, bool afar) {
 
         constexpr float w = kUprightWidth * 0.5f, d = kUprightDepth * 0.5f;
-        const auto path = roundedPath({{-0.03f, -d}, {-0.03f, -0.01f}, {-w, 0.004f}, {-w, d}, {-0.016f, d}, {-0.009f, d - 0.008f},
-                                       {0.009f, d - 0.008f}, {0.016f, d}, {w, d}, {w, 0.004f}, {0.03f, -0.01f}, {0.03f, -d}},
-                                      0.004f);
+        const auto path = afar ? roundedPath({{-0.03f, -d}, {-0.03f, -0.01f}, {-w, 0.004f}, {-w, d}, {-0.016f, d}, {0.016f, d}, {w, d}, {w, 0.004f},
+                                              {0.03f, -0.01f}, {0.03f, -d}},
+                                             0.f)
+                               : roundedPath({{-0.03f, -d}, {-0.03f, -0.01f}, {-w, 0.004f}, {-w, d}, {-0.016f, d}, {-0.009f, d - 0.008f},
+                                              {0.009f, d - 0.008f}, {0.016f, d}, {w, d}, {w, 0.004f}, {0.03f, -0.01f}, {0.03f, -d}},
+                                             0.004f);
         industrial::build::Slots front{3};
+        front.first = 0.01f;
+        front.oneWay = true;
         industrial::build::Slots other = front;
-        other.straight = 7;
+        other.straight = afar ? 5 : 7;
         SolidBuilder b;
-        b.sheet(path, kUprightSheet, 0, height, {front, other});
+        b.afar = afar;
+        b.uvScale = industrial::build::paintScale();
+        // In pieces, each a half of the paint's picture: the lowest has the most wear and those over it have little.
+        constexpr float piece = 0.5f * industrial::build::kPaintLong;
+        const int pieces = std::max(1, static_cast<int>(std::ceil(height / piece - 0.1f)));
+        for (int i = 0; i < pieces; ++i) {
+            const bool top = i + 1 == pieces;
+            b.uvOffset.x = i > 0 ? 0.5f - 0.5f * static_cast<float>(i) : 0.f;
+            b.sheet(path, kUprightSheet, piece * static_cast<float>(i), top ? height : piece * static_cast<float>(i + 1), {front, other},
+                    (i > 0 ? SolidBuilder::Below : 0u) | (top ? 0u : SolidBuilder::Above));
+        }
         return b.build();
     }
 
@@ -127,15 +131,22 @@ namespace {
         return out;
     }
 
-    // One frame's channels and the bolts that hold them.
-    std::shared_ptr<BufferGeometry> bracingGeometry(float depth, float height) {
+    // One frame's channels and the bolts that hold them, whose heads are squares from afar.
+    std::shared_ptr<BufferGeometry> bracingGeometry(float depth, float height, bool afar) {
 
         SolidBuilder b;
+        b.afar = afar;
         constexpr float w = kBraceWidth * 0.5f, d = kBraceDepth * 0.5f;
-        const auto section = roundedPath({{-w, -d}, {-w, d}, {w, d}, {w, -d}}, 0.003f);
+        const auto section = roundedPath({{-w, -d}, {-w, d}, {w, d}, {w, -d}}, afar ? 0.f : 0.003f);
         const auto bolt = [&](float y, float z) {
             for (const float s : {-1.f, 1.f}) {
                 Matrix4 turn;
+                if (afar) {
+                    constexpr float side = 0.016f;
+                    b.frame.identity();
+                    b.patch({s * 0.0365f, y - 0.5f * side, z - 0.5f * side}, {0, side, 0}, {0, 0, side}, {s, 0, 0});
+                    continue;
+                }
                 b.frame.makeTranslation(s * 0.03f, y, z);
                 b.frame.multiply(turn.makeRotationZ(-s * math::PI * 0.5f));
                 b.prism({0, 0, 0}, 0.0095f, 0.0065f, 6);
@@ -154,11 +165,13 @@ namespace {
     constexpr float kGuardHeight = 0.4f, kGuardWidth = 0.18f, kGuardBack = -0.045f, kGuardFront = 0.08f;
 
     // A bent plate round the aisle side of an upright, whose middle is on the y axis.
-    std::shared_ptr<BufferGeometry> guardGeometry() {
+    std::shared_ptr<BufferGeometry> guardGeometry(bool afar) {
 
         SolidBuilder b;
+        b.afar = afar;
+        b.uvScale = industrial::build::paintScale();
         constexpr float w = kGuardWidth * 0.5f;
-        b.sheet(roundedPath({{-w, kGuardBack}, {-w, 0.052f}, {-0.06f, kGuardFront}, {0.06f, kGuardFront}, {w, 0.052f}, {w, kGuardBack}}, 0.014f, 4),
+        b.sheet(roundedPath({{-w, kGuardBack}, {-w, 0.052f}, {-0.06f, kGuardFront}, {0.06f, kGuardFront}, {w, 0.052f}, {w, kGuardBack}}, afar ? 0.f : 0.014f, 4),
                 0.005f, 0.f, kGuardHeight);
         return b.build();
     }
@@ -166,15 +179,20 @@ namespace {
     // ------------------------------------------------------------------- beams
 
     // The beam's top is y = 0, the uprights' faces are z = 0, its middle is x = 0.
-    std::shared_ptr<BufferGeometry> beamGeometry(float clear) {
+    std::shared_ptr<BufferGeometry> beamGeometry(float clear, bool afar) {
 
         SolidBuilder b;
+        b.afar = afar;
+        b.uvScale = industrial::build::paintScale();
+        b.uvOffset.y = 0.53f * b.uvScale.y;// where the paint is worn alike all along
         const float end = clear * 0.5f, t = kConnectorSheet;
         b.box({0, -kBeamHeight * 0.5f, t - kBeamDepth * 0.5f}, {clear - 2 * t, kBeamHeight, kBeamDepth}, 0.004f);
-        const auto right = roundedPath({{end - t, -0.054f}, {end - t, t}, {end + 0.047f, t}}, 0.006f);
-        const auto left = roundedPath({{-end - 0.047f, t}, {-end + t, t}, {-end + t, -0.054f}}, 0.006f);
+        const float bend = afar ? 0.f : 0.006f;
+        const auto right = roundedPath({{end - t, -0.054f}, {end - t, t}, {end + 0.047f, t}}, bend);
+        const auto left = roundedPath({{-end - 0.047f, t}, {-end + t, t}, {-end + t, -0.054f}}, bend);
         b.sheet(right, t, -0.17f, 0.02f);
         b.sheet(left, t, -0.17f, 0.02f);
+        if (afar) return b.build();
         // The hooks pressed out of the connectors.
         for (const float s : {-1.f, 1.f}) {
             for (int k = 0; k < 4; ++k) {
@@ -184,29 +202,37 @@ namespace {
         return b.build();
     }
 
-    // A location label, its middle at the origin, facing +z: bars above, white below.
-    std::shared_ptr<BufferGeometry> labelGeometry() {
+    // A location label, its middle at the origin, facing +z: bars above, white below. The bars are one grey from afar.
+    std::shared_ptr<BufferGeometry> labelGeometry(bool afar) {
 
         SolidBuilder b;
         constexpr float w = 0.11f, h = 0.062f, margin = 0.01f, split = -0.012f;
-        const auto cell = [&](float x0, float x1, float y0, float y1, bool dark) {
-            b.colour = dark ? Color(0x101010) : Color(0xf1f1ec);
+        const Color black(0x101010), white(0xf1f1ec);
+        const auto cell = [&](float x0, float x1, float y0, float y1, const Color& colour) {
+            b.colour = colour;
             b.patch({x0, y0, 0}, {x1 - x0, 0, 0}, {0, y1 - y0, 0}, {0, 0, 1});
         };
         const float top = h * 0.5f - 0.007f;
-        cell(-w * 0.5f, w * 0.5f, -h * 0.5f, split, false);
-        cell(-w * 0.5f, w * 0.5f, top, h * 0.5f, false);
-        cell(-w * 0.5f, -w * 0.5f + margin, split, top, false);
-        cell(w * 0.5f - margin, w * 0.5f, split, top, false);
+        cell(-w * 0.5f, w * 0.5f, -h * 0.5f, split, white);
+        cell(-w * 0.5f, w * 0.5f, top, h * 0.5f, white);
+        cell(-w * 0.5f, -w * 0.5f + margin, split, top, white);
+        cell(w * 0.5f - margin, w * 0.5f, split, top, white);
         constexpr int widths[] = {2, 1, 1, 2, 3, 1, 1, 1, 2, 2, 1, 3, 1, 1, 2, 1, 3, 2, 1, 1, 2, 1, 1, 2, 3, 1, 1, 2, 2};
-        int total = 0;
-        for (const int n : widths) total += n;
+        int total = 0, blacks = 0;
+        for (std::size_t i = 0; i < std::size(widths); ++i) {
+            total += widths[i];
+            if (i % 2 == 0) blacks += widths[i];
+        }
         const float unit = (w - 2 * margin) / static_cast<float>(total);
         float x = -w * 0.5f + margin;
+        if (afar) {
+            cell(x, -x, split, top, industrial::build::mixed(white, black, static_cast<float>(blacks) / static_cast<float>(total)));
+            return b.build();
+        }
         bool dark = true;
         for (const int n : widths) {
             const float next = x + unit * static_cast<float>(n);
-            cell(x, next, split, top, dark);
+            cell(x, next, split, top, dark ? black : white);
             x = next;
             dark = !dark;
         }
@@ -220,9 +246,9 @@ int PalletRack::palletsPerBay(float bayWidth) {
     return std::max(0, static_cast<int>((bayWidth - 0.05f) / (kPalletWidth + 0.065f)));
 }
 
-float PalletRack::length() const {
+float PalletRack::lengthOf(const Run& run) const {
 
-    return static_cast<float>(params_.bays) * (params_.bayWidth + kUprightWidth) + kUprightWidth;
+    return static_cast<float>(run.bays) * (params_.bayWidth + kUprightWidth) + kUprightWidth;
 }
 
 float PalletRack::height() const {
@@ -245,37 +271,47 @@ std::vector<ColliderBox> PalletRack::colliders() const {
     std::vector<ColliderBox> out;
     const float top = height(), z = (params_.depth - kUprightDepth) * 0.5f;
     const auto channels = braces(params_.depth, top);
-    for (int i = 0; i <= params_.bays; ++i) {
-        const float x = frameX(i);
-        for (const float s : {-1.f, 1.f}) out.push_back({{x, top * 0.5f, s * z}, {kUprightWidth, top, kUprightDepth}});
-        for (const auto& brace : channels) {
-            const auto frame = brace.frame();
-            Quaternion turn;
-            turn.setFromRotationMatrix(frame);
-            out.push_back({{x, frame[13], frame[14]}, {kBraceWidth, brace.length() + 2 * kBracePast, kBraceDepth}, turn});
+    for (const auto& run : runs_) {
+        const std::size_t first = out.size();
+        for (int i = 0; i <= run.bays; ++i) {
+            const float x = frameX(run, i);
+            for (const float s : {-1.f, 1.f}) out.push_back({{x, top * 0.5f, s * z}, {kUprightWidth, top, kUprightDepth}});
+            for (const auto& brace : channels) {
+                const auto frame = brace.frame();
+                Quaternion turn;
+                turn.setFromRotationMatrix(frame);
+                out.push_back({{x, frame[13], frame[14]}, {kBraceWidth, brace.length() + 2 * kBracePast, kBraceDepth}, turn});
+            }
+            if (params_.guards) {
+                out.push_back({{x, kGuardHeight * 0.5f, z + (kGuardBack + kGuardFront) * 0.5f}, {kGuardWidth, kGuardHeight, kGuardFront - kGuardBack}});
+            }
         }
-        if (params_.guards) {
-            out.push_back({{x, kGuardHeight * 0.5f, z + (kGuardBack + kGuardFront) * 0.5f}, {kGuardWidth, kGuardHeight, kGuardFront - kGuardBack}});
+        for (int bay = 0; bay < run.bays; ++bay) {
+            for (int level = 1; level <= params_.levels; ++level) {
+                const float y = static_cast<float>(level) * params_.levelHeight - kBeamHeight * 0.5f;
+                const float off = params_.depth * 0.5f + kConnectorSheet - kBeamDepth * 0.5f;
+                for (const float s : {-1.f, 1.f}) out.push_back({{bayX(run, bay), y, s * off}, {params_.bayWidth, kBeamHeight, kBeamDepth}});
+            }
         }
-    }
-    for (int bay = 0; bay < params_.bays; ++bay) {
-        for (int level = 1; level <= params_.levels; ++level) {
-            const float y = static_cast<float>(level) * params_.levelHeight - kBeamHeight * 0.5f;
-            const float off = params_.depth * 0.5f + kConnectorSheet - kBeamDepth * 0.5f;
-            for (const float s : {-1.f, 1.f}) out.push_back({{bayX(bay), y, s * off}, {params_.bayWidth, kBeamHeight, kBeamDepth}});
+        const auto stand = at(run.x, 0, run.z, run.yaw);
+        Quaternion turn;
+        turn.setFromAxisAngle({0, 1, 0}, run.yaw);
+        for (std::size_t i = first; i < out.size(); ++i) {
+            out[i].center.applyMatrix4(stand);
+            out[i].rotation.premultiply(turn);
         }
     }
     return out;
 }
 
-float PalletRack::frameX(int frame) const {
+float PalletRack::frameX(const Run& run, int frame) const {
 
-    return (kUprightWidth - length()) * 0.5f + static_cast<float>(frame) * (params_.bayWidth + kUprightWidth);
+    return (kUprightWidth - lengthOf(run)) * 0.5f + static_cast<float>(frame) * (params_.bayWidth + kUprightWidth);
 }
 
-float PalletRack::bayX(int bay) const {
+float PalletRack::bayX(const Run& run, int bay) const {
 
-    return (static_cast<float>(bay) - 0.5f * static_cast<float>(params_.bays - 1)) * (params_.bayWidth + kUprightWidth);
+    return (static_cast<float>(bay) - 0.5f * static_cast<float>(run.bays - 1)) * (params_.bayWidth + kUprightWidth);
 }
 
 PalletRack::PalletRack(const Params& params)
@@ -287,6 +323,10 @@ PalletRack::PalletRack(const Params& params)
     params_.depth = std::max(0.4f, params_.depth);
     params_.levelHeight = std::max(0.4f, params_.levelHeight);
     params_.headroom = std::max(0.05f, params_.headroom);
+    params_.clearance = std::max(0.f, params_.clearance);
+    for (auto& run : params_.runs) run.bays = std::max(1, run.bays);
+    runs_ = params_.runs;
+    if (runs_.empty()) runs_.push_back({0.f, 0.f, 0.f, params_.bays});
 
     name = "PalletRack";
     buildFrames();
@@ -297,22 +337,39 @@ PalletRack::PalletRack(const Params& params)
 void PalletRack::buildFrames() {
 
     const float top = height(), z = (params_.depth - kUprightDepth) * 0.5f;
-    std::vector<Matrix4> uprights, feet, frames, guards;
-    for (int i = 0; i <= params_.bays; ++i) {
-        const float x = frameX(i);
-        uprights.push_back(at(x, kFootPlate, z));
-        uprights.push_back(at(x, kFootPlate, -z, math::PI));
-        feet.push_back(at(x, 0, z));
-        feet.push_back(at(x, 0, -z, math::PI));
-        frames.push_back(at(x, 0, 0));
-        guards.push_back(at(x, 0, z));
-    }
     // Zinc spangle is matte, and a full metal is black in a scene without an environment.
-    const auto galvanised = steel("galvanised steel", Color(0xb4b9bd), 0.5f, 0.35f);
-    addInstanced(*this, "uprights", uprightGeometry(top - kFootPlate), steel("upright paint", params_.uprightColor, 0.45f, 0.f), uprights);
-    addInstanced(*this, "feet", footGeometry(), galvanised, feet);
-    addInstanced(*this, "bracing", bracingGeometry(params_.depth, top), galvanised, frames);
-    if (params_.guards) addInstanced(*this, "guards", guardGeometry(), steel("guard paint", params_.guardColor, 0.5f, 0.f), guards);
+    const auto galvanised = steel("galvanised steel", Color(0xb4b9bd), 0.5f, 0.35f), paint = build::wornPaint("upright paint", params_.uprightColor, 0.45f),
+               guarding = build::wornPaint("guard paint", params_.guardColor, 0.5f);
+    // A bright wall shines through the slots, and that is seen from farther off than anything else that is left out.
+    const auto upright = both([&](bool afar) { return uprightGeometry(top - kFootPlate, afar); }, 20.f);
+    const auto bracing = both([&](bool afar) { return bracingGeometry(params_.depth, top, afar); });
+    const auto guard = both(guardGeometry);
+    const build::Form foot{footGeometry(), nullptr};
+    // No two came out of the paint shop quite alike.
+    math::Rng rng = math::Rng(params_.seed).fork(2);
+    for (const auto& run : runs_) {
+        const auto stand = at(run.x, 0, run.z, run.yaw);
+        const auto on = [&stand](const Matrix4& m) {
+            Matrix4 out;
+            return out.multiplyMatrices(stand, m);
+        };
+        std::vector<float> tones;
+        std::vector<Matrix4> uprights, feet, frames, guards;
+        for (int i = 0; i <= run.bays; ++i) {
+            const float x = frameX(run, i);
+            uprights.push_back(on(at(x, kFootPlate, z)));
+            uprights.push_back(on(at(x, kFootPlate, -z, math::PI)));
+            for (int k = 0; k < 2; ++k) tones.push_back(rng.nextFloat(0.88f, 1.f));
+            feet.push_back(on(at(x, 0, z)));
+            feet.push_back(on(at(x, 0, -z, math::PI)));
+            frames.push_back(on(at(x, 0, 0)));
+            guards.push_back(on(at(x, 0, z)));
+        }
+        addInstances(*this, "uprights", upright, paint, uprights, tones);
+        addInstances(*this, "feet", foot, galvanised, feet);
+        addInstances(*this, "bracing", bracing, galvanised, frames);
+        if (params_.guards) addInstances(*this, "guards", guard, guarding, guards);
+    }
 }
 
 void PalletRack::buildBeams() {
@@ -320,129 +377,75 @@ void PalletRack::buildBeams() {
     const int columns = palletsPerBay(params_.bayWidth);
     const float gap = (params_.bayWidth - kPalletWidth * static_cast<float>(columns)) / static_cast<float>(columns + 1);
     const float z = params_.depth * 0.5f;
-    std::vector<Matrix4> beams, labels;
-    for (int bay = 0; bay < params_.bays; ++bay) {
-        const float x = bayX(bay);
-        for (int level = 1; level <= params_.levels; ++level) {
-            const float y = static_cast<float>(level) * params_.levelHeight;
-            beams.push_back(at(x, y, z));
-            beams.push_back(at(x, y, -z, math::PI));
-            for (int c = 0; c < columns; ++c) {
-                const float px = x - params_.bayWidth * 0.5f + gap + kPalletWidth * 0.5f + static_cast<float>(c) * (kPalletWidth + gap);
-                labels.push_back(at(px, y - kBeamHeight * 0.5f, z + kConnectorSheet + 0.001f));
+    const auto beam = both([&](bool afar) { return beamGeometry(params_.bayWidth, afar); }), label = both(labelGeometry);
+    const auto paint = build::wornPaint("beam paint", params_.beamColor, 0.42f), paper = steel("label", Color(1.f, 1.f, 1.f), 0.6f, 0.f);
+    paper->vertexColors = true;
+    math::Rng rng = math::Rng(params_.seed).fork(3);
+    for (const auto& run : runs_) {
+        const auto stand = at(run.x, 0, run.z, run.yaw);
+        const auto on = [&stand](const Matrix4& m) {
+            Matrix4 out;
+            return out.multiplyMatrices(stand, m);
+        };
+        std::vector<float> tones;
+        std::vector<Matrix4> beams, labels;
+        for (int bay = 0; bay < run.bays; ++bay) {
+            const float x = bayX(run, bay);
+            for (int level = 1; level <= params_.levels; ++level) {
+                const float y = static_cast<float>(level) * params_.levelHeight;
+                beams.push_back(on(at(x, y, z)));
+                beams.push_back(on(at(x, y, -z, math::PI)));
+                for (int k = 0; k < 2; ++k) tones.push_back(rng.nextFloat(0.86f, 1.f));
+                for (int c = 0; c < columns; ++c) {
+                    const float px = x - params_.bayWidth * 0.5f + gap + kPalletWidth * 0.5f + static_cast<float>(c) * (kPalletWidth + gap);
+                    labels.push_back(on(at(px, y - kBeamHeight * 0.5f, z + kConnectorSheet + 0.001f)));
+                }
             }
         }
+        addInstances(*this, "beams", beam, paint, beams, tones);
+        if (params_.labels) addInstances(*this, "labels", label, paper, labels);
     }
-    addInstanced(*this, "beams", beamGeometry(params_.bayWidth), steel("beam paint", params_.beamColor, 0.42f, 0.f), beams);
-    auto paper = steel("label", Color(1.f, 1.f, 1.f), 0.6f, 0.f);
-    paper->vertexColors = true;
-    addInstanced(*this, "labels", labelGeometry(), paper, labels);
 }
 
 void PalletRack::buildPallets() {
 
     const int columns = palletsPerBay(params_.bayWidth);
     const float gap = (params_.bayWidth - kPalletWidth * static_cast<float>(columns)) / static_cast<float>(columns + 1);
-    // Under the next beam, 80 mm to spare.
-    const float room = std::min(params_.levelHeight - kBeamHeight - kPalletHeight - 0.08f, 1.6f);
-
-    constexpr int palletKinds = 3;
-    struct Goods {
-        LoadKind kind;
-        float share;
-        int variants;
-    };
-    constexpr Goods goods[] = {
-            {LoadKind::Cartons, 0.58f, 6},
-            {LoadKind::Crates, 0.2f, 3},
-            {LoadKind::Sacks, 0.14f, 2},
-            {LoadKind::EmptyPallets, 0.08f, 2}};
-
-    struct Batch {
-        std::shared_ptr<BufferGeometry> geometry;
-        std::vector<ColliderBox> colliders;
-        std::vector<Matrix4> where;
-        std::vector<float> tones;
-        std::vector<std::size_t> places;
-    };
-    std::array<Batch, palletKinds> pallets;
-    std::map<std::pair<int, int>, Batch> loads;// by index into goods and variant
-    const auto wooden = palletColliders();
+    // Under the next beam.
+    build::PalletStock stock(params_.seed, std::min(params_.levelHeight - kBeamHeight - kPalletHeight - params_.clearance, 1.6f));
 
     const math::Rng seeds(params_.seed);
-    std::optional<std::pair<int, int>> before;// what the last place held: neighbours often hold the same
     std::uint64_t index = 0;
-    for (int level = params_.floorPallets ? 0 : 1; level <= params_.levels; ++level) {
-        for (int bay = 0; bay < params_.bays; ++bay) {
-            const float x = bayX(bay);
-            for (int c = 0; c < columns; ++c) {
-                math::Rng rng = seeds.fork(1000 + index++);
-                Place place;
-                place.bay = bay;
-                place.level = level;
-                place.column = c;
-                place.position.set(x - params_.bayWidth * 0.5f + gap + kPalletWidth * 0.5f + static_cast<float>(c) * (kPalletWidth + gap) +
-                                           rng.nextFloatSpread(0.03f),
-                                   static_cast<float>(level) * params_.levelHeight, rng.nextFloatSpread(0.04f));
-                place.yaw = math::PI * (rng.nextFloat() < 0.5f ? 0.5f : -0.5f) + rng.nextFloatSpread(0.02f);
-                place.occupied = rng.nextFloat() < params_.fill;
-                if (!place.occupied) {
-                    places_.push_back(place);
-                    continue;
+    for (std::size_t r = 0; r < runs_.size(); ++r) {
+        const auto& run = runs_[r];
+        const auto stand = at(run.x, 0, run.z, run.yaw);
+        for (int level = params_.floorPallets ? 0 : 1; level <= params_.levels; ++level) {
+            for (int bay = 0; bay < run.bays; ++bay) {
+                const float x = bayX(run, bay);
+                for (int c = 0; c < columns; ++c) {
+                    math::Rng rng = seeds.fork(1000 + index++);
+                    Place place;
+                    place.run = static_cast<int>(r);
+                    place.bay = bay;
+                    place.level = level;
+                    place.column = c;
+                    const float offZ = rng.nextFloatSpread(0.04f), offX = rng.nextFloatSpread(0.03f);
+                    place.position.set(x - params_.bayWidth * 0.5f + gap + kPalletWidth * 0.5f + static_cast<float>(c) * (kPalletWidth + gap) + offX,
+                                       static_cast<float>(level) * params_.levelHeight, offZ);
+                    place.position.applyMatrix4(stand);
+                    place.yaw = run.yaw + math::PI * (rng.nextFloat() < 0.5f ? 0.5f : -0.5f);
+                    place.yaw += rng.nextFloatSpread(0.02f);
+                    place.occupied = rng.nextFloat() < params_.fill;
+                    if (place.occupied) {
+                        auto laid = stock.lay(rng, at(place.position.x, place.position.y, place.position.z, place.yaw), places_.size());
+                        place.load = laid.load;
+                        place.loadHeight = laid.height;
+                        place.colliders = std::move(laid.colliders);
+                    }
+                    places_.push_back(std::move(place));
                 }
-
-                auto& pallet = pallets[static_cast<std::size_t>(rng.nextInt(0, palletKinds - 1))];
-                pallet.where.push_back(at(place.position.x, place.position.y, place.position.z, place.yaw));
-                pallet.tones.push_back(rng.nextFloat(0.86f, 1.06f));
-                pallet.places.push_back(places_.size());
-                place.colliders = wooden;
-
-                std::pair<int, int> pick;
-                if (before && rng.nextFloat() < 0.4f) {
-                    pick = *before;
-                } else {
-                    float u = rng.nextFloat();
-                    int k = 0;
-                    while (k < 3 && u >= goods[k].share) u -= goods[k++].share;
-                    pick = {k, rng.nextInt(0, goods[k].variants - 1)};
-                }
-                before = pick;
-
-                auto& load = loads[pick];
-                const auto kind = goods[pick.first].kind;
-                if (!load.geometry) {
-                    load.geometry = makeLoadGeometry(kind, room, params_.seed * 64 + static_cast<std::uint64_t>(pick.second), &load.colliders);
-                    if (load.geometry) load.geometry->translate(0, kPalletHeight, 0);
-                    for (auto& box : load.colliders) box.center.y += kPalletHeight;
-                }
-                if (load.geometry) {
-                    place.load = kind;
-                    place.loadHeight = load.geometry->boundingBox->max().y - kPalletHeight;
-                    load.where.push_back(pallet.where.back());
-                    load.tones.push_back(rng.nextFloat(0.92f, 1.05f));
-                    load.places.push_back(places_.size());
-                    place.colliders.insert(place.colliders.end(), load.colliders.begin(), load.colliders.end());
-                }
-                places_.push_back(place);
             }
         }
-    }
-
-    const auto put = [this](const char* what, const std::shared_ptr<BufferGeometry>& geometry,
-                            const std::shared_ptr<Material>& material, Batch& batch) {
-        if (batch.where.empty()) return;
-        stock_.push_back({children.size(), std::move(batch.places)});
-        addInstanced(*this, what, geometry, material, batch.where, batch.tones);
-    };
-    const auto wood = makePalletMaterial();
-    for (int i = 0; i < palletKinds; ++i) {
-        put("pallets", makePalletGeometry(params_.seed * 64 + static_cast<std::uint64_t>(i)), wood, pallets[static_cast<std::size_t>(i)]);
-    }
-    std::map<int, std::shared_ptr<Material>> materials{{3, wood}};
-    for (auto& [what, load] : loads) {
-        if (!load.geometry) continue;
-        auto& material = materials[what.first];
-        if (!material) material = makeLoadMaterial(goods[what.first].kind);
-        put("loads", load.geometry, material, load);
+        stock.addTo(*this, &stock_);
     }
 }

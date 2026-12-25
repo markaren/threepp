@@ -1,5 +1,5 @@
-// Pallets, pallet racking, the factory hall, ladders, safety fences and guard rails (extras/industrial),
-// and garden and farm fences (extras/terrain/Fence.hpp), exposed to Python.
+// Pallets, pallet racking, the factory hall, the warehouse, ladders, safety fences and guard rails
+// (extras/industrial), and garden and farm fences (extras/terrain/Fence.hpp), exposed to Python.
 //
 //   params = tp.PalletRackParams()
 //   params.bays = 4
@@ -11,6 +11,14 @@
 //   scene.add(hall)
 //   scene.add(hall.create_lights())    # for GLRenderer; VulkanRenderer lights the hall from its lamps
 //   world.add_factory_hall(hall)       # with PhysX
+//
+//   params = tp.WarehouseParams()
+//   params.docks = 6
+//   warehouse = tp.Warehouse(params)
+//   scene.add(warehouse)
+//   place = warehouse.find("03-12-2-1")                       # aisle, bay, level and place, as on its label
+//   way = warehouse.route(warehouse.docks[0].stand, place.stand)
+//   building, pallets, staged = world.add_warehouse(warehouse, loose=True)   # with PhysX
 //
 //   cell = tp.SafetyFenceParams.cell(5, 4)
 //   cell.openings = [tp.SafetyFenceOpening(tp.SafetyFenceOpeningKind.Door, side=0, at=2.5)]
@@ -33,11 +41,14 @@
 #include "threepp/extras/industrial/Pallet.hpp"
 #include "threepp/extras/industrial/PalletRack.hpp"
 #include "threepp/extras/industrial/SafetyFence.hpp"
+#include "threepp/extras/industrial/Warehouse.hpp"
 #include "threepp/extras/terrain/Fence.hpp"
 #include "threepp/materials/Material.hpp"
 
 #include <pybind11/stl.h>
 
+#include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -70,11 +81,13 @@ namespace threepp_py {
                 .def_readwrite("rotation", &ColliderBox::rotation)
                 .def_readwrite("density", &ColliderBox::density, "kg/m3 of the box, for a body that moves.");
 
-        m.def("make_pallet_geometry", &makePalletGeometry, py::arg("seed") = 0,
-              "An EUR pallet, 1.2 m along x and 0.8 m along z, standing on y = 0. The colours are in the vertices.");
-        m.def("make_load_geometry", [](LoadKind kind, float maxHeight, std::uint64_t seed) { return makeLoadGeometry(kind, maxHeight, seed); },
-              py::arg("kind"), py::arg("max_height") = 1.2f, py::arg("seed") = 0,
-              "The goods alone, standing on y = 0. None for LoadKind.Empty, and when nothing of the kind is low enough.");
+        m.def("make_pallet_geometry", &makePalletGeometry, py::arg("seed") = 0, py::arg("afar") = false,
+              "An EUR pallet, 1.2 m along x and 0.8 m along z, standing on y = 0. The colours are in the vertices. afar leaves out "
+              "what is smaller than a pixel from about 12 m on. A third of the triangles are left.");
+        m.def("make_load_geometry", [](LoadKind kind, float maxHeight, std::uint64_t seed, bool afar) { return makeLoadGeometry(kind, maxHeight, seed, nullptr, afar); },
+              py::arg("kind"), py::arg("max_height") = 1.2f, py::arg("seed") = 0, py::arg("afar") = false,
+              "The goods alone, standing on y = 0. None for LoadKind.Empty, and when nothing of the kind is low enough. afar is as for "
+              "a pallet: the same goods.");
         m.def("make_pallet_material", [] { return material_to_py(makePalletMaterial()); });
         m.def("make_load_material", [](LoadKind kind) { return material_to_py(makeLoadMaterial(kind)); }, py::arg("kind"));
         m.def("create_pallet", &createPallet, py::arg("kind") = LoadKind::Cartons, py::arg("max_height") = 1.2f, py::arg("seed") = 0,
@@ -83,16 +96,32 @@ namespace threepp_py {
               "The ColliderBoxes of create_pallet() with the same arguments. Forks go in from all four sides. "
               "PhysxWorld.add_collider_boxes makes a body of them.");
 
+        py::class_<PalletRack::Run>(m, "PalletRackRun", "Where a run of racking stands: its origin on the floor, its turn about y, and its bays.")
+                .def(py::init([](float x, float z, float yaw, int bays) { return PalletRack::Run{x, z, yaw, bays}; }),
+                     py::arg("x") = 0.f, py::arg("z") = 0.f, py::arg("yaw") = 0.f, py::arg("bays") = 1)
+                .def_readwrite("x", &PalletRack::Run::x)
+                .def_readwrite("z", &PalletRack::Run::z)
+                .def_readwrite("yaw", &PalletRack::Run::yaw)
+                .def_readwrite("bays", &PalletRack::Run::bays)
+                .def("__eq__", [](const PalletRack::Run& a, const PalletRack::Run& b) { return a == b; }, py::is_operator())
+                .def("__repr__", [](const PalletRack::Run& r) {
+                    return "PalletRackRun(x=" + std::to_string(r.x) + ", z=" + std::to_string(r.z) + ", yaw=" + std::to_string(r.yaw) + ", bays=" + std::to_string(r.bays) + ")";
+                });
+
         py::class_<PalletRack::Params>(m, "PalletRackParams", "Lengths in metres.")
                 .def(py::init<>())
                 .def_readwrite("bays", &PalletRack::Params::bays)
+                .def_property("runs", copyOf(&PalletRack::Params::runs), assignTo(&PalletRack::Params::runs),
+                              "Several runs, instead of one of `bays` at the origin. A copy: assign a list to change it.")
                 .def_readwrite("levels", &PalletRack::Params::levels, "Pairs of beams above each other.")
                 .def_readwrite("bay_width", &PalletRack::Params::bayWidth, "Clear width between uprights: 2.7 holds three pallets, 1.8 two.")
                 .def_readwrite("depth", &PalletRack::Params::depth, "Over the uprights. The pallets reach 50 mm out on both sides of 1.1.")
                 .def_readwrite("level_height", &PalletRack::Params::levelHeight, "Floor to the top of the first beam, and from beam to beam.")
                 .def_readwrite("headroom", &PalletRack::Params::headroom, "Uprights above the last beam.")
+                .def_readwrite("clearance", &PalletRack::Params::clearance, "Free height over the goods, up to the next beam.")
                 .def_readwrite("floor_pallets", &PalletRack::Params::floorPallets, "Pallets under the first beam too.")
                 .def_readwrite("guards", &PalletRack::Params::guards, "Column guards on the aisle side.")
+                .def_readwrite("labels", &PalletRack::Params::labels, "With bars, on the beams under the pallets.")
                 .def_readwrite("fill", &PalletRack::Params::fill, "Share of the places that hold a pallet.")
                 .def_readwrite("seed", &PalletRack::Params::seed)
                 .def_readwrite("upright_color", &PalletRack::Params::uprightColor)
@@ -100,6 +129,7 @@ namespace threepp_py {
                 .def_readwrite("guard_color", &PalletRack::Params::guardColor);
 
         py::class_<PalletRack::Place>(m, "PalletRackPlace", "A place for a pallet, in the rack's frame.")
+                .def_readonly("run", &PalletRack::Place::run, "Of PalletRackParams.runs.")
                 .def_readonly("bay", &PalletRack::Place::bay)
                 .def_readonly("level", &PalletRack::Place::level, "0 is the floor.")
                 .def_readonly("column", &PalletRack::Place::column, "Along the bay, from -x.")
@@ -113,12 +143,15 @@ namespace threepp_py {
         py::class_<PalletRack, Group, std::shared_ptr<PalletRack>>(
                 m, "PalletRack",
                 "A run of selective pallet racking with loaded EUR pallets, along x with its aisle side towards +z. "
-                "Its origin is on the floor, in the middle. Drawn instanced; the same params give the same rack.")
+                "Its origin is on the floor, in the middle. Drawn instanced; the same params give the same rack. Each child but the "
+                "feet is an LOD of two instanced meshes, the second with what is smaller than a pixel from 12 m on left out. A view "
+                "added with VulkanRenderer.add_view shows what the main camera chose: for a robot's camera, set auto_update of the "
+                "LODs to False before the first frame, and all stay detailed.")
                 .def(py::init([](const PalletRack::Params& params) { return PalletRack::create(params); }),
                      py::arg("params") = PalletRack::Params{})
                 .def_property_readonly("params", [](const PalletRack& r) { return r.params(); }, "A copy: a rack does not change.")
                 .def_property_readonly("places", [](const PalletRack& r) { return r.places(); })
-                .def_property_readonly("length", &PalletRack::length, "Over the uprights.")
+                .def_property_readonly("length", &PalletRack::length, "Over the uprights, of the first run.")
                 .def_property_readonly("height", &PalletRack::height)
                 .def("colliders", &PalletRack::colliders, "ColliderBoxes for the steel: uprights, bracing, beams and guards.")
                 .def_static("pallets_per_bay", &PalletRack::palletsPerBay, py::arg("bay_width"));
@@ -156,12 +189,27 @@ namespace threepp_py {
                            ", height=" + std::to_string(o.height) + ", sill=" + std::to_string(o.sill) + ", open=" + std::to_string(o.open) + ")";
                 });
 
+        py::class_<FactoryHall::Area>(m, "FactoryHallArea", "A piece of a FactoryHall's floor.")
+                .def(py::init([](float x0, float x1, float z0, float z1) { return FactoryHall::Area{x0, x1, z0, z1}; }),
+                     py::arg("x0"), py::arg("x1"), py::arg("z0"), py::arg("z1"))
+                .def_readwrite("x0", &FactoryHall::Area::x0)
+                .def_readwrite("x1", &FactoryHall::Area::x1)
+                .def_readwrite("z0", &FactoryHall::Area::z0)
+                .def_readwrite("z1", &FactoryHall::Area::z1)
+                .def("__eq__", [](const FactoryHall::Area& a, const FactoryHall::Area& b) { return a == b; }, py::is_operator())
+                .def("__repr__", [](const FactoryHall::Area& a) {
+                    return "FactoryHallArea(" + std::to_string(a.x0) + ", " + std::to_string(a.x1) + ", " + std::to_string(a.z0) + ", " + std::to_string(a.z1) + ")";
+                });
+
         py::class_<HallParams>(m, "FactoryHallParams", "Lengths in metres.")
                 .def(py::init<>())
                 .def_readwrite("bays", &HallParams::bays)
                 .def_readwrite("bay_length", &HallParams::bayLength, "Between the frames, along x.")
                 .def_readwrite("span", &HallParams::span, "Between the long walls, along z.")
                 .def_readwrite("clear_height", &HallParams::clearHeight, "Floor to the underside of the trusses.")
+                .def_property("inner_columns", copyOf(&HallParams::innerColumns), assignTo(&HallParams::innerColumns),
+                              "Rows of columns between the long walls, z: one stands under every truss. A copy: assign a list to change it.")
+                .def_readwrite("raised", &HallParams::raised, "The floor's height over the ground outside, which the foundation reaches down to.")
                 .def_readwrite("roof_pitch", &HallParams::roofPitch, "Rise per metre.")
                 .def_readwrite("standard", &HallParams::standard,
                                "The openings of FactoryHall.standard_openings(), which gate_width to windows steer, or `openings` instead.")
@@ -177,6 +225,9 @@ namespace threepp_py {
                 .def_readwrite("lamp_intensity", &HallParams::lampIntensity, "Radiance of the lamps.")
                 .def_readwrite("daylight", &HallParams::daylight, "Radiance of the rooflights.")
                 .def_readwrite("aisle_width", &HallParams::aisleWidth, "Of the painted lane between the gables, 0 for none.")
+                .def_property("markings", copyOf(&HallParams::markings), assignTo(&HallParams::markings), "Painted as well. A copy: assign a list to change it.")
+                .def_property("pits", copyOf(&HallParams::pits), assignTo(&HallParams::pits),
+                              "Holes in the floor, 0.6 m deep. One that reaches the outside of a wall is open there. A copy: assign a list to change it.")
                 .def_readwrite("steel_color", &HallParams::steelColor)
                 .def_readwrite("wall_color", &HallParams::wallColor)
                 .def_readwrite("outside_color", &HallParams::outsideColor)
@@ -199,6 +250,7 @@ namespace threepp_py {
                                        "Those that were built. One that does not fit between the columns is moved to where it does, and left out "
                                        "if it fits nowhere on its side.")
                 .def_static("standard_openings", &FactoryHall::standardOpenings, py::arg("params"))
+                .def_static("inner_columns", &FactoryHall::innerColumns, py::arg("params"), "Middles of the columns inside such a hall, on the floor.")
                 .def_property_readonly("inner_length", &FactoryHall::innerLength, "Between the walls' inner faces, along x.")
                 .def_property_readonly("inner_width", &FactoryHall::innerWidth)
                 .def_property_readonly("outer_length", &FactoryHall::outerLength)
@@ -213,6 +265,138 @@ namespace threepp_py {
                      "ray tracing, and those of direct=False without it. They cast no shadows.")
                 .def("colliders", [](const FactoryHall& h) { return h.colliders(); },
                      "ColliderBoxes for the floor, walls, gates, doors, roof, steel and lamps. PhysxWorld.add_factory_hall makes a body of them.");
+
+        // Points on the floor are (x, z) pairs on the Python side: a Vector2's y would read as height.
+        const auto toPairs = [](const std::vector<Vector2>& path) {
+            std::vector<std::pair<float, float>> out;
+            for (const auto& c : path) out.emplace_back(c.x, c.y);
+            return out;
+        };
+        const auto fromPairs = [](const std::vector<std::pair<float, float>>& pairs) {
+            std::vector<Vector2> out;
+            for (const auto& [x, z] : pairs) out.emplace_back(x, z);
+            return out;
+        };
+        const auto named = [](const auto& value) { return std::string(py::str(py::cast(value).attr("name"))); };
+        const auto toPair = [](const Vector2& v) { return std::pair(v.x, v.y); };
+
+        using House = Warehouse::Params;
+
+        py::enum_<Warehouse::Truck>(m, "WarehouseTruck", "What works in the aisles of a Warehouse, which says how wide they are.")
+                .value("Counterbalance", Warehouse::Truck::Counterbalance, "3.8 m.")
+                .value("Reach", Warehouse::Truck::Reach, "2.9 m.")
+                .value("Turret", Warehouse::Truck::Turret, "1.8 m: turns its forks and not itself.");
+
+        py::class_<House>(m, "WarehouseParams", "Lengths in metres.")
+                .def(py::init<>())
+                .def_readwrite("length", &House::length, "Inside the walls, along the docks. It becomes a whole number of aisles.")
+                .def_readwrite("width", &House::width, "Inside the walls. What it has over a whole number of bays goes to the goods by the docks.")
+                .def_readwrite("clear_height", &House::clearHeight, "Floor to the underside of the trusses.")
+                .def_readwrite("truck", &House::truck)
+                .def_readwrite("docks", &House::docks)
+                .def_readwrite("dock_height", &House::dockHeight, "Of the floor over the yard.")
+                .def_readwrite("dock_open", &House::dockOpen, "Of the docks' gates: 0 shut, 1 all the way up.")
+                .def_readwrite("yard", &House::yard, "Depth of the paving before the docks, 0 for none.")
+                .def_readwrite("drive_in", &House::driveIn, "A gate with a ramp up to it, at the end of the lane behind the docks.")
+                .def_readwrite("levels", &House::levels, "Pairs of beams above each other, 0 for as many as there is height for.")
+                .def_readwrite("level_height", &House::levelHeight, "From beam to beam.")
+                .def_readwrite("staging", &House::staging, "Depth of the floor for goods by the docks, at least.")
+                .def_readwrite("fill", &House::fill, "Share of the racks' places that hold a pallet.")
+                .def_readwrite("staging_fill", &House::stagingFill, "The same of the places on the floor by the docks.")
+                .def_readwrite("lamp_intensity", &House::lampIntensity, "Radiance of the lamps.")
+                .def_readwrite("daylight", &House::daylight, "Radiance of the rooflights.")
+                .def_readwrite("upright_color", &House::uprightColor)
+                .def_readwrite("beam_color", &House::beamColor)
+                .def_readwrite("guard_color", &House::guardColor)
+                .def_readwrite("steel_color", &House::steelColor)
+                .def_readwrite("wall_color", &House::wallColor)
+                .def_readwrite("outside_color", &House::outsideColor)
+                .def_readwrite("seed", &House::seed);
+
+        py::class_<Warehouse::Location>(m, "WarehouseLocation", "A place for a pallet in the racks of a Warehouse.")
+                .def_readonly("code", &Warehouse::Location::code, "As on its label: aisle, bay, level and place, \"03-12-2-1\".")
+                .def_readonly("aisle", &Warehouse::Location::aisle, "From 1, from -x.")
+                .def_readonly("bay", &Warehouse::Location::bay, "From 1, from the docks: odd ones on the aisle's -x side, even ones on the other.")
+                .def_readonly("level", &Warehouse::Location::level, "0 is the floor.")
+                .def_readonly("column", &Warehouse::Location::column, "From 1, from the docks.")
+                .def_readonly("place", &Warehouse::Location::place, "Its index in Warehouse.racks.places.")
+                .def_readonly("position", &Warehouse::Location::position, "Under the middle of the pallet.")
+                .def_property_readonly("stand", [toPair](const Warehouse::Location& l) { return toPair(l.stand); },
+                                       "The (x, z) on the floor in the middle of the aisle before it.")
+                .def_readonly("heading", &Warehouse::Location::heading, "About y, of one who stands there with +z ahead and faces it.")
+                .def("__repr__", [](const Warehouse::Location& l) { return "<WarehouseLocation " + l.code + ">"; });
+
+        py::enum_<Warehouse::Way>(m, "WarehouseWay", "What a lane of a Warehouse is for.")
+                .value("Aisle", Warehouse::Way::Aisle, "Between two rows of racks.")
+                .value("Cross", Warehouse::Way::Cross, "Across the aisles, with traffic both ways.")
+                .value("Dock", Warehouse::Way::Dock, "From the lane behind the docks onto a leveller.")
+                .value("DriveIn", Warehouse::Way::DriveIn, "Out through the gate to the top of the ramp: free when dock_open is 1.")
+                .value("Foot", Warehouse::Way::Foot, "For people.");
+
+        // "from" is a Python keyword.
+        py::class_<Warehouse::Lane>(m, "WarehouseLane", "A straight lane between two of Warehouse.nodes. Nothing stands in it over its whole width, but for a gate that is "
+                                                "not open in the one for driving in.")
+                .def_readonly("from_", &Warehouse::Lane::from)
+                .def_readonly("to", &Warehouse::Lane::to)
+                .def_readonly("width", &Warehouse::Lane::width)
+                .def_readonly("way", &Warehouse::Lane::way)
+                .def("__repr__", [named](const Warehouse::Lane& l) {
+                    return "<WarehouseLane " + named(l.way) + " from " + std::to_string(l.from) + " to " + std::to_string(l.to) + ">";
+                });
+
+        py::class_<Warehouse::Dock>(m, "WarehouseDock")
+                .def_readonly("number", &Warehouse::Dock::number, "From 1, from -x.")
+                .def_readonly("x", &Warehouse::Dock::x, "Its middle.")
+                .def_property_readonly("stand", [toPair](const Warehouse::Dock& d) { return toPair(d.stand); }, "The (x, z) on the floor behind its leveller.")
+                .def_readonly("width", &Warehouse::Dock::width, "Of its gate.")
+                .def_readonly("height", &Warehouse::Dock::height);
+
+        py::class_<Warehouse::Staged>(m, "WarehouseStaged", "A place for goods on the floor by the docks of a Warehouse.")
+                .def_readonly("dock", &Warehouse::Staged::dock, "The number of the one it is beside.")
+                .def_readonly("occupied", &Warehouse::Staged::occupied)
+                .def_readonly("load", &Warehouse::Staged::load)
+                .def_readonly("position", &Warehouse::Staged::position, "Under the middle of the pallet.")
+                .def_readonly("yaw", &Warehouse::Staged::yaw)
+                .def_readonly("colliders", &Warehouse::Staged::colliders, "In the frame of position and yaw.");
+
+        // Lists are made anew each time they are read.
+        py::class_<Warehouse, Group, std::shared_ptr<Warehouse>>(
+                m, "Warehouse",
+                "A pallet warehouse laid out from its size, its trucks and its docks: a FactoryHall with racking on both sides of every "
+                "aisle, places for goods by the docks, docks with levellers over a yard, ways for people, doors and stairs. The aisles run "
+                "along z, from the docks at -z. The origin is on the floor in the middle of the hall, and the ground round it lies at "
+                "ground_level. Its lamps light it like a FactoryHall's. The same params give the same warehouse.")
+                .def(py::init([](const House& params) { return Warehouse::create(params); }), py::arg("params") = House{})
+                .def_property_readonly("params", [](const Warehouse& w) { return w.params(); }, "A copy, as built: a warehouse does not change but for its light.")
+                .def_property_readonly("hall", &Warehouse::hall, py::return_value_policy::reference_internal)
+                .def_property_readonly("racks", &Warehouse::racks, py::return_value_policy::reference_internal, "All of them, as one PalletRack.")
+                .def_property_readonly("locations", [](const Warehouse& w) { return w.locations(); }, "All places in the racks, by their codes.")
+                .def("find", [](const Warehouse& w, const std::string& code) {
+                         const auto* found = w.find(code);
+                         return found ? std::optional(*found) : std::nullopt;
+                     },
+                     py::arg("code"), "The place with this code on its label, or None.")
+                .def_property_readonly("docks", [](const Warehouse& w) { return w.docks(); })
+                .def_property_readonly("staged", [](const Warehouse& w) { return w.staged(); }, "The places for goods by the docks.")
+                .def_property_readonly("nodes", [toPairs](const Warehouse& w) { return toPairs(w.nodes()); }, "Where the lanes meet and end, as (x, z).")
+                .def_property_readonly("lanes", [](const Warehouse& w) { return w.lanes(); }, "The map of the ways, between two of `nodes` each.")
+                .def("route", [toPairs](const Warehouse& w, std::pair<float, float> from, std::pair<float, float> to, bool onFoot) {
+                         return toPairs(w.route({from.first, from.second}, {to.first, to.second}, onFoot));
+                     },
+                     py::arg("from_"), py::arg("to"), py::arg("on_foot") = false,
+                     "The shortest way along the lanes, corner by corner as (x, z), from the place on them nearest to from_ to the one nearest to "
+                     "`to`. On foot it may go along every lane, else not along those for people.")
+                .def_property_readonly("exits", [toPairs](const Warehouse& w) { return toPairs(w.exits()); }, "Middles of the doors out, on the floor inside them, as (x, z).")
+                .def_property_readonly("farthest_from_exit", &Warehouse::farthestFromExit, "From the place on the lanes that is farthest from a way out.")
+                .def_property_readonly("aisles", &Warehouse::aisles)
+                .def_property_readonly("aisle_width", &Warehouse::aisleWidth, "From goods to goods.")
+                .def_property_readonly("ground_level", &Warehouse::groundLevel)
+                .def("set_lamp_intensity", &Warehouse::setLampIntensity, py::arg("radiance"))
+                .def("set_daylight", &Warehouse::setDaylight, py::arg("radiance"))
+                .def("create_lights", [](const Warehouse& w, bool direct) { return w.createLights(direct); }, py::arg("direct") = true, "As FactoryHall.create_lights.")
+                .def("colliders", &Warehouse::colliders,
+                     "ColliderBoxes for all that does not move: hall, racks, barriers, levellers, stairs, ramp and yard. PhysxWorld.add_warehouse "
+                     "makes bodies of these and of the pallets.");
 
         py::enum_<Ladder::Kind>(m, "LadderKind")
                 .value("Steel", Ladder::Kind::Steel, "Flat bar stiles and round rungs, welded.")
@@ -247,18 +431,6 @@ namespace threepp_py {
                 .def_property_readonly("spacing", &Ladder::spacing, "From rung to rung along the stiles.")
                 .def("colliders", &Ladder::colliders, "ColliderBoxes for all of it. PhysxWorld.add_collider_boxes makes a body of them.");
 
-        // The corners are (x, z) pairs on the Python side: a Vector2's y would read as height.
-        const auto toPairs = [](const std::vector<Vector2>& path) {
-            std::vector<std::pair<float, float>> out;
-            for (const auto& c : path) out.emplace_back(c.x, c.y);
-            return out;
-        };
-        const auto fromPairs = [](const std::vector<std::pair<float, float>>& pairs) {
-            std::vector<Vector2> out;
-            for (const auto& [x, z] : pairs) out.emplace_back(x, z);
-            return out;
-        };
-        const auto named = [](const auto& value) { return std::string(py::str(py::cast(value).attr("name"))); };
         const auto onOff = [](bool on) { return std::string(on ? "True" : "False"); };
 
         using Fence = SafetyFence;

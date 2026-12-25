@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 using namespace threepp;
 using namespace threepp::industrial;
@@ -239,13 +240,21 @@ FloorMeshes build::makeHallFloor(const FloorLayout& layout) {
         const float a = noise::fbm(x / 7.f + 100.f, z / 7.f + 100.f, 4096, seed, 3), b = noise::fbm(x / 1.7f + 300.f, z / 1.7f + 300.f, 4096, seed + 9u, 2);
         return 1.f + 0.34f * (a - 0.5f) + 0.16f * (b - 0.5f);
     };
+    // Those of the pieces that a row of cells meets.
+    const auto along = [](const std::vector<FloorRect>& pieces, float z) {
+        std::vector<FloorRect> out;
+        std::copy_if(pieces.begin(), pieces.end(), std::back_inserter(out), [z](const FloorRect& r) { return z > r.z0 && z < r.z1; });
+        return out;
+    };
     const auto lay = [&](const std::vector<float>& xs, const std::vector<float>& zs) {
         for (std::size_t j = 0; j + 1 < zs.size(); ++j) {
+            const float mz = (zs[j] + zs[j + 1]) * 0.5f;
+            const auto marks = along(layout.paint, mz), holes = along(layout.holes, mz);
             for (std::size_t i = 0; i + 1 < xs.size(); ++i) {
-                const float mx = (xs[i] + xs[i + 1]) * 0.5f, mz = (zs[j] + zs[j + 1]) * 0.5f;
-                bool marked = false;
-                for (const auto& p : layout.paint) marked = marked || (mx > p.x0 && mx < p.x1 && mz > p.z0 && mz < p.z1);
-                auto& b = marked ? paint : concrete;
+                const float mx = (xs[i] + xs[i + 1]) * 0.5f;
+                const auto in = [mx](const FloorRect& r) { return mx > r.x0 && mx < r.x1; };
+                if (std::any_of(holes.begin(), holes.end(), in)) continue;
+                auto& b = std::any_of(marks.begin(), marks.end(), in) ? paint : concrete;
 
                 const auto sx = within(slabX, mx), sz = within(slabZ, mz);
                 auto rng = seeds.fork(static_cast<std::uint64_t>(sx * 4096 + sz));
@@ -267,9 +276,11 @@ FloorMeshes build::makeHallFloor(const FloorLayout& layout) {
     };
 
     std::vector<float> xs = slabX, zs = slabZ;
-    for (const auto& p : layout.paint) {
-        for (const float x : {p.x0, p.x1}) xs.push_back(std::clamp(x, layout.area.x0, layout.area.x1));
-        for (const float z : {p.z0, p.z1}) zs.push_back(std::clamp(z, layout.area.z0, layout.area.z1));
+    for (const auto* pieces : {&layout.paint, &layout.holes}) {
+        for (const auto& p : *pieces) {
+            for (const float x : {p.x0, p.x1}) xs.push_back(std::clamp(x, layout.area.x0, layout.area.x1));
+            for (const float z : {p.z0, p.z1}) zs.push_back(std::clamp(z, layout.area.z0, layout.area.z1));
+        }
     }
     const auto gridX = divided(xs, 1.f), gridZ = divided(zs, 1.f);
     lay(gridX, gridZ);

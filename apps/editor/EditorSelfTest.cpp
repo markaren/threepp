@@ -5823,7 +5823,7 @@ int EditorApp::runSelfTest() {
 
         // Its parts can be edited as any object, and the next change of the rack
         // frees them.
-        if (auto* part = parts() ? parts()->children.front() : nullptr) {
+        if (auto* part = parts() ? parts()->getObjectByName<InstancedMesh>("uprights") : nullptr) {
             const auto was = SetTransformCommand::read(*part);
             auto moved = was;
             moved.position.x += 1.f;

@@ -2845,7 +2845,8 @@ bays=2;levels=3;bayWidth=2.7;depth=1.1;levelHeight=1.6;headroom=0.5;floorPallets
 | `loosePallets` | `0`, `1` | each pallet with its goods is a body of its own that can be lifted and pushed |
 | `friction` | number | of the steel, the pallets and the goods |
 
-The meshes are saved with the scene, so it shows its racks without the editor.
+The meshes are saved with the scene, so it shows its racks without the editor. Each
+part but the feet is an `LOD` of two of them, the second with fewer triangles.
 They follow the config: the inspector edits the entry, and the group's contents are
 replaced when it changes, so an edit made to a generated mesh by hand is lost with
 the next one. `PalletRackConfig::syncDerived()` does the same outside the editor.

@@ -49,9 +49,10 @@ namespace {
 
         float most = 0.f;
         for (const auto& stock : rack.stock()) {
-            auto& mesh = *drawn.children[stock.child]->as<InstancedMesh>();
-            for (std::size_t i = 0; i < stock.places.size(); ++i) {
-                most = std::max(most, drawnAt(mesh, i).distanceTo(fromPxVec3(bodies.pallets[stock.places[i]]->getGlobalPose().p)));
+            for (auto* mesh : meshesOf(stock, drawn)) {
+                for (std::size_t i = 0; i < stock.places.size(); ++i) {
+                    most = std::max(most, drawnAt(*mesh, i).distanceTo(fromPxVec3(bodies.pallets[stock.places[i]]->getGlobalPose().p)));
+                }
             }
         }
         return most;
@@ -217,8 +218,11 @@ TEST_CASE("A saved rack gets its bodies at play, and its loose pallets move its 
     auto* drawn = PalletRackConfig::derivedGroup(*owner);
     REQUIRE(drawn);
     REQUIRE(drawsSameStock(*rack, *drawn));
+    // The simpler version of a run follows the other in a rack, and is moved by itself in a copy of one.
+    CHECK(meshesOf(rack->stock().front(), *rack).size() == 1);
+    CHECK(meshesOf(rack->stock().front(), *rack->clone()).size() == 2);
     const auto& last = rack->stock().front();
-    auto& mesh = *drawn->children[last.child]->as<InstancedMesh>();
+    auto& mesh = *meshesOf(last, *drawn).at(0);
     const auto before = drawnAt(mesh, 0);
     if (loose) {
         ::physx::PxRigidDynamic* body = nullptr;

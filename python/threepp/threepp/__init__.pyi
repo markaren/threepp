@@ -11,7 +11,7 @@ from . import editor
 from . import imgui
 from . import plot
 from . import ui
-__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdSpecies', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Buggy', 'BuggyDrive', 'BuggyDust', 'BuggyDynamics', 'BuggyInput', 'BuggyPhysics', 'Bush', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'Corridors', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'DrivenBuggy', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Fence', 'FenceGate', 'FenceParams', 'FenceStyle', 'FenceTop', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'Junction', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'Papery', 'ParticleField', 'Pass', 'Passage', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'River', 'RoadSign', 'RoadTunnel', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Sign', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'StreamCrossing', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tunnel', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'write_wav']
+__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdSpecies', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Buggy', 'BuggyDrive', 'BuggyDust', 'BuggyDynamics', 'BuggyInput', 'BuggyPhysics', 'Bush', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'Corridors', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'DrivenBuggy', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallArea', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Fence', 'FenceGate', 'FenceParams', 'FenceStyle', 'FenceTop', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'Junction', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'PalletRackRun', 'Papery', 'ParticleField', 'Pass', 'Passage', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'River', 'RoadSign', 'RoadTunnel', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Sign', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'StreamCrossing', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tunnel', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'Warehouse', 'WarehouseDock', 'WarehouseLane', 'WarehouseLocation', 'WarehouseParams', 'WarehouseStaged', 'WarehouseTruck', 'WarehouseWay', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'write_wav']
 class AcousticMaterial:
     """
     Backscatter per unit area: Lambert mu cos^2 plus a Kirchhoff facet glint.
@@ -4416,6 +4416,11 @@ class FactoryHall(Group):
     A steel-framed industrial hall: columns, roof trusses, cladding, gates, doors, windows, rooflights, lamps and a concrete floor. Its length lies along x and its span along z. Its origin is in the middle of the floor, whose top is y = 0; ground around it belongs a little lower. The lamps and rooflights are emissive surfaces, from which VulkanRenderer with ray tracing lights the hall. For other renderers see create_lights(). The same params give the same hall.
     """
     @staticmethod
+    def inner_columns(params: FactoryHallParams) -> list[Vector3]:
+        """
+        Middles of the columns inside such a hall, on the floor.
+        """
+    @staticmethod
     def standard_openings(params: FactoryHallParams) -> list[FactoryHallOpening]:
         ...
     def __init__(self, params: FactoryHallParams = ...) -> None:
@@ -4463,6 +4468,41 @@ class FactoryHall(Group):
         """
     @property
     def ridge_height(self) -> float:
+        ...
+class FactoryHallArea:
+    """
+    A piece of a FactoryHall's floor.
+    """
+    __hash__: typing.ClassVar[None] = None
+    def __eq__(self, arg0: FactoryHallArea) -> bool:
+        ...
+    def __init__(self, x0: typing.SupportsFloat | typing.SupportsIndex, x1: typing.SupportsFloat | typing.SupportsIndex, z0: typing.SupportsFloat | typing.SupportsIndex, z1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    def __repr__(self) -> str:
+        ...
+    @property
+    def x0(self) -> float:
+        ...
+    @x0.setter
+    def x0(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def x1(self) -> float:
+        ...
+    @x1.setter
+    def x1(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def z0(self) -> float:
+        ...
+    @z0.setter
+    def z0(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def z1(self) -> float:
+        ...
+    @z1.setter
+    def z1(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
 class FactoryHallOpening:
     """
@@ -4635,6 +4675,14 @@ class FactoryHallParams:
     def gate_width(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
+    def inner_columns(self) -> list[float]:
+        """
+        Rows of columns between the long walls, z: one stands under every truss. A copy: assign a list to change it.
+        """
+    @inner_columns.setter
+    def inner_columns(self, arg1: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        ...
+    @property
     def lamp_intensity(self) -> float:
         """
         Radiance of the lamps.
@@ -4659,12 +4707,36 @@ class FactoryHallParams:
     def lamps_per_bay(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
         ...
     @property
+    def markings(self) -> list[FactoryHallArea]:
+        """
+        Painted as well. A copy: assign a list to change it.
+        """
+    @markings.setter
+    def markings(self, arg1: collections.abc.Sequence[FactoryHallArea]) -> None:
+        ...
+    @property
     def openings(self) -> list[FactoryHallOpening]:
         """
         Assign a list: what is read is a copy, and appending to it changes nothing.
         """
     @openings.setter
     def openings(self, arg1: collections.abc.Sequence[FactoryHallOpening]) -> None:
+        ...
+    @property
+    def pits(self) -> list[FactoryHallArea]:
+        """
+        Holes in the floor, 0.6 m deep. One that reaches the outside of a wall is open there. A copy: assign a list to change it.
+        """
+    @pits.setter
+    def pits(self, arg1: collections.abc.Sequence[FactoryHallArea]) -> None:
+        ...
+    @property
+    def raised(self) -> float:
+        """
+        The floor's height over the ground outside, which the foundation reaches down to.
+        """
+    @raised.setter
+    def raised(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def roof_pitch(self) -> float:
@@ -11677,7 +11749,7 @@ class PMREMGenerator:
         """
 class PalletRack(Group):
     """
-    A run of selective pallet racking with loaded EUR pallets, along x with its aisle side towards +z. Its origin is on the floor, in the middle. Drawn instanced; the same params give the same rack.
+    A run of selective pallet racking with loaded EUR pallets, along x with its aisle side towards +z. Its origin is on the floor, in the middle. Drawn instanced; the same params give the same rack. Each child but the feet is an LOD of two instanced meshes, the second with what is smaller than a pixel from 12 m on left out. A view added with VulkanRenderer.add_view shows what the main camera chose: for a robot's camera, set auto_update of the LODs to False before the first frame, and all stay detailed.
     """
     @staticmethod
     def pallets_per_bay(bay_width: typing.SupportsFloat | typing.SupportsIndex) -> int:
@@ -11694,7 +11766,7 @@ class PalletRack(Group):
     @property
     def length(self) -> float:
         """
-        Over the uprights.
+        Over the uprights, of the first run.
         """
     @property
     def params(self) -> PalletRackParams:
@@ -11726,6 +11798,14 @@ class PalletRackParams:
         ...
     @bays.setter
     def bays(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def clearance(self) -> float:
+        """
+        Free height over the goods, up to the next beam.
+        """
+    @clearance.setter
+    def clearance(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def depth(self) -> float:
@@ -11768,6 +11848,14 @@ class PalletRackParams:
     def headroom(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
+    def labels(self) -> bool:
+        """
+        With bars, on the beams under the pallets.
+        """
+    @labels.setter
+    def labels(self, arg0: bool) -> None:
+        ...
+    @property
     def level_height(self) -> float:
         """
         Floor to the top of the first beam, and from beam to beam.
@@ -11782,6 +11870,14 @@ class PalletRackParams:
         """
     @levels.setter
     def levels(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def runs(self) -> list[PalletRackRun]:
+        """
+        Several runs, instead of one of `bays` at the origin. A copy: assign a list to change it.
+        """
+    @runs.setter
+    def runs(self, arg1: collections.abc.Sequence[PalletRackRun]) -> None:
         ...
     @property
     def seed(self) -> int:
@@ -11828,10 +11924,50 @@ class PalletRackPlace:
         Under the middle of the pallet.
         """
     @property
+    def run(self) -> int:
+        """
+        Of PalletRackParams.runs.
+        """
+    @property
     def yaw(self) -> float:
         """
         About y, of a pallet with its length along x.
         """
+class PalletRackRun:
+    """
+    Where a run of racking stands: its origin on the floor, its turn about y, and its bays.
+    """
+    __hash__: typing.ClassVar[None] = None
+    def __eq__(self, arg0: PalletRackRun) -> bool:
+        ...
+    def __init__(self, x: typing.SupportsFloat | typing.SupportsIndex = 0.0, z: typing.SupportsFloat | typing.SupportsIndex = 0.0, yaw: typing.SupportsFloat | typing.SupportsIndex = 0.0, bays: typing.SupportsInt | typing.SupportsIndex = 1) -> None:
+        ...
+    def __repr__(self) -> str:
+        ...
+    @property
+    def bays(self) -> int:
+        ...
+    @bays.setter
+    def bays(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def x(self) -> float:
+        ...
+    @x.setter
+    def x(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def yaw(self) -> float:
+        ...
+    @yaw.setter
+    def yaw(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def z(self) -> float:
+        ...
+    @z.setter
+    def z(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
 class ParticleField(Mesh):
     class BillboardRepr:
         enabled: bool
@@ -14077,6 +14213,10 @@ class PhysxWorld:
     def add_static_trimesh_tree(self, root: typing.Any) -> list[RigidBody]:
         """
         Add every Mesh under `root` as its own static trimesh collider — e.g. turn an imported glTF environment straight into collision geometry. Returns a list.
+        """
+    def add_warehouse(self, warehouse: Warehouse, loose: bool = False, material: typing.Any = None) -> tuple[RigidBody, list[RigidBody | None], list[RigidBody | None]]:
+        """
+        Add a Warehouse where it stands. Returns (building, pallets, staged): one static body for all that is fixed, and a body or None for each of warehouse.racks.places and of warehouse.staged. With loose, a pallet and its goods are one dynamic body, as in add_pallet_rack. Do not move the warehouse afterwards.
         """
     def close(self) -> None:
         """
@@ -20717,6 +20857,437 @@ class VulkanRenderer:
         """
         What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory the landed hierarchies hold now (hierarchy_bytes: one that was dropped or freed is not counted) and that of the pass's lists, and last frame's measurement (clusters kept, clusters left out because other things hide them, triangles drawn, (instance, cluster) pairs tested; one frame behind), list_overflows (frames the lists ran out), ceiling_fallbacks (frames whose cluster work passed what the cull addresses, 2^32 pairs or 2^22 runs, and were drawn the ordinary way) and standard_frames (frames with hierarchies ready that drew the ordinary way all the same: gpu_instances, the frames after a ceiling fallback).
         """
+class Warehouse(Group):
+    """
+    A pallet warehouse laid out from its size, its trucks and its docks: a FactoryHall with racking on both sides of every aisle, places for goods by the docks, docks with levellers over a yard, ways for people, doors and stairs. The aisles run along z, from the docks at -z. The origin is on the floor in the middle of the hall, and the ground round it lies at ground_level. Its lamps light it like a FactoryHall's. The same params give the same warehouse.
+    """
+    def __init__(self, params: WarehouseParams = ...) -> None:
+        ...
+    def colliders(self) -> list[ColliderBox]:
+        """
+        ColliderBoxes for all that does not move: hall, racks, barriers, levellers, stairs, ramp and yard. PhysxWorld.add_warehouse makes bodies of these and of the pallets.
+        """
+    def create_lights(self, direct: bool = True) -> Group:
+        """
+        As FactoryHall.create_lights.
+        """
+    def find(self, code: str) -> WarehouseLocation | None:
+        """
+        The place with this code on its label, or None.
+        """
+    def route(self, from_: tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex], to: tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex], on_foot: bool = False) -> list[tuple[float, float]]:
+        """
+        The shortest way along the lanes, corner by corner as (x, z), from the place on them nearest to from_ to the one nearest to `to`. On foot it may go along every lane, else not along those for people.
+        """
+    def set_daylight(self, radiance: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    def set_lamp_intensity(self, radiance: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def aisle_width(self) -> float:
+        """
+        From goods to goods.
+        """
+    @property
+    def aisles(self) -> int:
+        ...
+    @property
+    def docks(self) -> list[WarehouseDock]:
+        ...
+    @property
+    def exits(self) -> list[tuple[float, float]]:
+        """
+        Middles of the doors out, on the floor inside them, as (x, z).
+        """
+    @property
+    def farthest_from_exit(self) -> float:
+        """
+        From the place on the lanes that is farthest from a way out.
+        """
+    @property
+    def ground_level(self) -> float:
+        ...
+    @property
+    def hall(self) -> FactoryHall:
+        ...
+    @property
+    def lanes(self) -> list[WarehouseLane]:
+        """
+        The map of the ways, between two of `nodes` each.
+        """
+    @property
+    def locations(self) -> list[WarehouseLocation]:
+        """
+        All places in the racks, by their codes.
+        """
+    @property
+    def nodes(self) -> list[tuple[float, float]]:
+        """
+        Where the lanes meet and end, as (x, z).
+        """
+    @property
+    def params(self) -> WarehouseParams:
+        """
+        A copy, as built: a warehouse does not change but for its light.
+        """
+    @property
+    def racks(self) -> PalletRack:
+        """
+        All of them, as one PalletRack.
+        """
+    @property
+    def staged(self) -> list[WarehouseStaged]:
+        """
+        The places for goods by the docks.
+        """
+class WarehouseDock:
+    @property
+    def height(self) -> float:
+        ...
+    @property
+    def number(self) -> int:
+        """
+        From 1, from -x.
+        """
+    @property
+    def stand(self) -> tuple[float, float]:
+        """
+        The (x, z) on the floor behind its leveller.
+        """
+    @property
+    def width(self) -> float:
+        """
+        Of its gate.
+        """
+    @property
+    def x(self) -> float:
+        """
+        Its middle.
+        """
+class WarehouseLane:
+    """
+    A straight lane between two of Warehouse.nodes. Nothing stands in it over its whole width, but for a gate that is not open in the one for driving in.
+    """
+    def __repr__(self) -> str:
+        ...
+    @property
+    def from_(self) -> int:
+        ...
+    @property
+    def to(self) -> int:
+        ...
+    @property
+    def way(self) -> WarehouseWay:
+        ...
+    @property
+    def width(self) -> float:
+        ...
+class WarehouseLocation:
+    """
+    A place for a pallet in the racks of a Warehouse.
+    """
+    def __repr__(self) -> str:
+        ...
+    @property
+    def aisle(self) -> int:
+        """
+        From 1, from -x.
+        """
+    @property
+    def bay(self) -> int:
+        """
+        From 1, from the docks: odd ones on the aisle's -x side, even ones on the other.
+        """
+    @property
+    def code(self) -> str:
+        """
+        As on its label: aisle, bay, level and place, "03-12-2-1".
+        """
+    @property
+    def column(self) -> int:
+        """
+        From 1, from the docks.
+        """
+    @property
+    def heading(self) -> float:
+        """
+        About y, of one who stands there with +z ahead and faces it.
+        """
+    @property
+    def level(self) -> int:
+        """
+        0 is the floor.
+        """
+    @property
+    def place(self) -> int:
+        """
+        Its index in Warehouse.racks.places.
+        """
+    @property
+    def position(self) -> Vector3:
+        """
+        Under the middle of the pallet.
+        """
+    @property
+    def stand(self) -> tuple[float, float]:
+        """
+        The (x, z) on the floor in the middle of the aisle before it.
+        """
+class WarehouseParams:
+    """
+    Lengths in metres.
+    """
+    beam_color: Color
+    guard_color: Color
+    outside_color: Color
+    steel_color: Color
+    truck: WarehouseTruck
+    upright_color: Color
+    wall_color: Color
+    def __init__(self) -> None:
+        ...
+    @property
+    def clear_height(self) -> float:
+        """
+        Floor to the underside of the trusses.
+        """
+    @clear_height.setter
+    def clear_height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def daylight(self) -> float:
+        """
+        Radiance of the rooflights.
+        """
+    @daylight.setter
+    def daylight(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def dock_height(self) -> float:
+        """
+        Of the floor over the yard.
+        """
+    @dock_height.setter
+    def dock_height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def dock_open(self) -> float:
+        """
+        Of the docks' gates: 0 shut, 1 all the way up.
+        """
+    @dock_open.setter
+    def dock_open(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def docks(self) -> int:
+        ...
+    @docks.setter
+    def docks(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def drive_in(self) -> bool:
+        """
+        A gate with a ramp up to it, at the end of the lane behind the docks.
+        """
+    @drive_in.setter
+    def drive_in(self, arg0: bool) -> None:
+        ...
+    @property
+    def fill(self) -> float:
+        """
+        Share of the racks' places that hold a pallet.
+        """
+    @fill.setter
+    def fill(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def lamp_intensity(self) -> float:
+        """
+        Radiance of the lamps.
+        """
+    @lamp_intensity.setter
+    def lamp_intensity(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def length(self) -> float:
+        """
+        Inside the walls, along the docks. It becomes a whole number of aisles.
+        """
+    @length.setter
+    def length(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def level_height(self) -> float:
+        """
+        From beam to beam.
+        """
+    @level_height.setter
+    def level_height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def levels(self) -> int:
+        """
+        Pairs of beams above each other, 0 for as many as there is height for.
+        """
+    @levels.setter
+    def levels(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def seed(self) -> int:
+        ...
+    @seed.setter
+    def seed(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def staging(self) -> float:
+        """
+        Depth of the floor for goods by the docks, at least.
+        """
+    @staging.setter
+    def staging(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def staging_fill(self) -> float:
+        """
+        The same of the places on the floor by the docks.
+        """
+    @staging_fill.setter
+    def staging_fill(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def width(self) -> float:
+        """
+        Inside the walls. What it has over a whole number of bays goes to the goods by the docks.
+        """
+    @width.setter
+    def width(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def yard(self) -> float:
+        """
+        Depth of the paving before the docks, 0 for none.
+        """
+    @yard.setter
+    def yard(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+class WarehouseStaged:
+    """
+    A place for goods on the floor by the docks of a Warehouse.
+    """
+    @property
+    def colliders(self) -> list[ColliderBox]:
+        """
+        In the frame of position and yaw.
+        """
+    @property
+    def dock(self) -> int:
+        """
+        The number of the one it is beside.
+        """
+    @property
+    def load(self) -> LoadKind:
+        ...
+    @property
+    def occupied(self) -> bool:
+        ...
+    @property
+    def position(self) -> Vector3:
+        """
+        Under the middle of the pallet.
+        """
+    @property
+    def yaw(self) -> float:
+        ...
+class WarehouseTruck:
+    """
+    What works in the aisles of a Warehouse, which says how wide they are.
+    
+    Members:
+    
+      Counterbalance : 3.8 m.
+    
+      Reach : 2.9 m.
+    
+      Turret : 1.8 m: turns its forks and not itself.
+    """
+    Counterbalance: typing.ClassVar[WarehouseTruck]  # value = <WarehouseTruck.Counterbalance: 0>
+    Reach: typing.ClassVar[WarehouseTruck]  # value = <WarehouseTruck.Reach: 1>
+    Turret: typing.ClassVar[WarehouseTruck]  # value = <WarehouseTruck.Turret: 2>
+    __members__: typing.ClassVar[dict[str, WarehouseTruck]]  # value = {'Counterbalance': <WarehouseTruck.Counterbalance: 0>, 'Reach': <WarehouseTruck.Reach: 1>, 'Turret': <WarehouseTruck.Turret: 2>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
+class WarehouseWay:
+    """
+    What a lane of a Warehouse is for.
+    
+    Members:
+    
+      Aisle : Between two rows of racks.
+    
+      Cross : Across the aisles, with traffic both ways.
+    
+      Dock : From the lane behind the docks onto a leveller.
+    
+      DriveIn : Out through the gate to the top of the ramp: free when dock_open is 1.
+    
+      Foot : For people.
+    """
+    Aisle: typing.ClassVar[WarehouseWay]  # value = <WarehouseWay.Aisle: 0>
+    Cross: typing.ClassVar[WarehouseWay]  # value = <WarehouseWay.Cross: 1>
+    Dock: typing.ClassVar[WarehouseWay]  # value = <WarehouseWay.Dock: 2>
+    DriveIn: typing.ClassVar[WarehouseWay]  # value = <WarehouseWay.DriveIn: 3>
+    Foot: typing.ClassVar[WarehouseWay]  # value = <WarehouseWay.Foot: 4>
+    __members__: typing.ClassVar[dict[str, WarehouseWay]]  # value = {'Aisle': <WarehouseWay.Aisle: 0>, 'Cross': <WarehouseWay.Cross: 1>, 'Dock': <WarehouseWay.Dock: 2>, 'DriveIn': <WarehouseWay.DriveIn: 3>, 'Foot': <WarehouseWay.Foot: 4>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
 class WaterProperties:
     """
     Iso-velocity water: Mackenzie (1981) sound speed, Francois & Garrison (1982) absorption.
@@ -21322,9 +21893,9 @@ def make_leaf_texture(size: typing.SupportsInt | typing.SupportsIndex = 256, see
     """
     RGBA leaf-sprig alpha-cutout DataTexture: a branchlet of small leaflets with the given blade outline. `variants` is the atlas grid side and must match TreeParams.leaf_atlas_cells. Use mat.alpha_test = 0.18: with a higher one a distant crown loses its leaves.
     """
-def make_load_geometry(kind: LoadKind, max_height: typing.SupportsFloat | typing.SupportsIndex = 1.2000000476837158, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> BufferGeometry:
+def make_load_geometry(kind: LoadKind, max_height: typing.SupportsFloat | typing.SupportsIndex = 1.2000000476837158, seed: typing.SupportsInt | typing.SupportsIndex = 0, afar: bool = False) -> BufferGeometry:
     """
-    The goods alone, standing on y = 0. None for LoadKind.Empty, and when nothing of the kind is low enough.
+    The goods alone, standing on y = 0. None for LoadKind.Empty, and when nothing of the kind is low enough. afar is as for a pallet: the same goods.
     """
 def make_load_material(kind: LoadKind) -> typing.Any:
     ...
@@ -21332,9 +21903,9 @@ def make_needle_frond_texture(size: typing.SupportsInt | typing.SupportsIndex = 
     """
     RGBA conifer needle-frond alpha-cutout DataTexture. Pair with LeafStyle.Frond + BranchingMode.Whorl. `variants` is the atlas grid side and must match TreeParams.leaf_atlas_cells. Use mat.alpha_test = 0.18: with a higher one a distant crown loses its needles.
     """
-def make_pallet_geometry(seed: typing.SupportsInt | typing.SupportsIndex = 0) -> BufferGeometry:
+def make_pallet_geometry(seed: typing.SupportsInt | typing.SupportsIndex = 0, afar: bool = False) -> BufferGeometry:
     """
-    An EUR pallet, 1.2 m along x and 0.8 m along z, standing on y = 0. The colours are in the vertices.
+    An EUR pallet, 1.2 m along x and 0.8 m along z, standing on y = 0. The colours are in the vertices. afar leaves out what is smaller than a pixel from about 12 m on. A third of the triangles are left.
     """
 def make_pallet_material() -> typing.Any:
     ...

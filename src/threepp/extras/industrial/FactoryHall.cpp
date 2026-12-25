@@ -32,11 +32,14 @@ namespace {
     constexpr float kPostDepth = 0.19f, kPostWidth = 0.2f;// of the posts in the gables
     constexpr float kGirt = 0.14f;                        // between the steel and the cladding
     constexpr float kChord = 0.12f, kWeb = 0.07f, kPurlin = 0.18f;
-    constexpr float kWall = 0.16f, kRoof = 0.2f;// over the cladding's outer faces
+    constexpr float kWall = FactoryHall::wallThickness, kRoof = 0.2f;// over the cladding's outer faces
     constexpr float kRibDepth = 0.032f, kDeckDepth = 0.045f;
-    constexpr float kPlinth = 0.4f;
+    constexpr float kPlinth = 0.4f, kFoundation = 0.3f;// over the floor, and under the ground
     // From the end frames to the gables' inner faces: half a truss, the posts and the girts.
     constexpr float kGable = kChord * 0.5f + 0.04f + kPostDepth + kGirt;
+    static_assert(kGable - FactoryHall::gableDepth < 1e-6f && FactoryHall::gableDepth - kGable < 1e-6f);
+    // The columns inside: square tubes, on plates that are narrow along the hall, where goods may stand beside them.
+    constexpr float kInner = 0.25f, kInnerBaseX = 0.3f, kInnerBaseZ = 0.46f;
     constexpr float kOverhang = 0.28f;// of the roof past the walls
     constexpr float kGatePanel = 0.042f, kGateBack = 0.09f;// the gate's middle inside the wall's face
     constexpr float kTrackBend = 0.38f;
@@ -57,12 +60,29 @@ namespace {
         // Middles of the chords, and the roof deck's lower face.
         [[nodiscard]] float bottomChord() const { return p.clearHeight + kChord * 0.5f; }
         [[nodiscard]] float topChord(float z) const {
-            return bottomChord() + std::max(0.6f, 0.045f * p.span) + p.roofPitch * (columnZ() - std::abs(z));
+            return bottomChord() + std::max(0.6f, 0.045f * freeSpan()) + p.roofPitch * (columnZ() - std::abs(z));
+        }
+        // The widest between two rows of columns.
+        [[nodiscard]] float freeSpan() const {
+            float from = -halfZ(), most = 0.f;
+            for (const float z : p.innerColumns) {
+                most = std::max(most, z - from);
+                from = z;
+            }
+            return std::max(most, halfZ() - from);
         }
         [[nodiscard]] float deck(float z) const { return topChord(z) + (kChord * 0.5f + kPurlin) / std::cos(slopeAngle()); }
         // Panels in half a truss.
         [[nodiscard]] int panels() const { return std::max(2, static_cast<int>(std::lround(columnFace() / 1.65f))); }
         [[nodiscard]] float nodeZ(float i) const { return columnFace() * (1.f - i / static_cast<float>(panels())); }
+        // Where two of a truss's diagonals meet on its lower chord: over a column inside, if one is near.
+        [[nodiscard]] float lowerNode(float side, int i) const {
+            const float z = side * nodeZ(static_cast<float>(i) + 0.5f), half = 0.5f * columnFace() / static_cast<float>(panels());
+            for (const float c : p.innerColumns) {
+                if (c > z - half && c <= z + half) return c;
+            }
+            return z;
+        }
         // Half the roof over x, and one side of it: z of its eave, and its length up the slope.
         [[nodiscard]] float eaveX() const { return halfX() + kWall + kOverhang; }
         [[nodiscard]] float eaveZ() const { return halfZ() + kWall + kOverhang; }
@@ -82,6 +102,16 @@ namespace {
         p.roofPitch = std::clamp(p.roofPitch, 0.f, 0.5f);
         p.lampRows = std::max(0, p.lampRows);
         p.lampsPerBay = std::max(0, p.lampsPerBay);
+        p.raised = std::max(0.f, p.raised);
+        // Rows of columns at least a truss's panel apart, and as far from the walls.
+        const float reach = 0.5f * p.span - 2.5f;
+        std::sort(p.innerColumns.begin(), p.innerColumns.end());
+        std::vector<float> rows;
+        for (const float z : p.innerColumns) {
+            if (std::abs(z) <= reach && (rows.empty() || z - rows.back() >= 2.5f)) rows.push_back(z);
+        }
+        p.innerColumns = std::move(rows);
+        std::erase_if(p.pits, [](const FactoryHall::Area& a) { return !(a.x1 > a.x0 && a.z1 > a.z0); });
         return p;
     }
 
@@ -258,6 +288,19 @@ namespace {
         return b.build();
     }
 
+    // Of a column inside the hall, between its foot and the truss's lower chord.
+    std::shared_ptr<BufferGeometry> innerColumnGeometry(const Shape& s) {
+
+        SolidBuilder b;
+        const float top = s.p.clearHeight;
+        b.bar(rectSection(kInner, kInner, 0.02f), {0, 0.055f, 0}, {0, top - 0.015f, 0}, {1, 0, 0});
+        b.box({0, top - 0.0075f, 0}, {0.27f, 0.015f, 0.42f}, 0.002f);
+        for (const float x : {-1.f, 1.f}) {
+            for (const float z : {-1.f, 1.f}) bolt(b, {x * 0.09f, top - 0.015f, z * 0.17f}, {0, -1, 0}, 0.012f);
+        }
+        return b.build();
+    }
+
     std::shared_ptr<BufferGeometry> groutGeometry(float width, float depth) {
 
         SolidBuilder b;
@@ -280,9 +323,9 @@ namespace {
             const float end = s.halfZ() - kGirt;
             out.push_back({{0, s.topChord(end), z * end}, {0, s.topChord(0), 0}, kChord, 0.014f});
             for (int i = 0; i < s.panels(); ++i) {
-                const float a = s.nodeZ(static_cast<float>(i)), m = s.nodeZ(static_cast<float>(i) + 0.5f), c = s.nodeZ(static_cast<float>(i) + 1.f);
-                out.push_back({{0, s.topChord(a), z * a}, {0, bottom, z * m}, i == 0 ? 0.09f : kWeb, i == 0 ? 0.011f : 0.009f});
-                out.push_back({{0, bottom, z * m}, {0, s.topChord(c), z * c}, kWeb, 0.009f});
+                const float a = s.nodeZ(static_cast<float>(i)), m = s.lowerNode(z, i), c = s.nodeZ(static_cast<float>(i) + 1.f);
+                out.push_back({{0, s.topChord(a), z * a}, {0, bottom, m}, i == 0 ? 0.09f : kWeb, i == 0 ? 0.011f : 0.009f});
+                out.push_back({{0, bottom, m}, {0, s.topChord(c), z * c}, kWeb, 0.009f});
             }
         }
         return out;
@@ -300,8 +343,10 @@ namespace {
                 for (const float y : {-0.09f, 0.09f}) bolt(b, {x, bottom + y, z * (face - 0.02f)}, {0, 0, -z});
             }
         }
-        // Splices in the middle: flanges on the lower chord, a plate over the ridge.
+        // Splices in the middle: flanges on the lower chord, unless a column carries it there, and a plate over the ridge.
+        const bool carried = std::any_of(s.p.innerColumns.begin(), s.p.innerColumns.end(), [](float z) { return std::abs(z) < 0.35f; });
         for (const float z : {-1.f, 1.f}) {
+            if (carried) continue;
             b.box({0, bottom, z * 0.0105f}, {0.23f, 0.23f, 0.02f}, 0.002f);
             for (const float x : {-0.088f, 0.088f}) {
                 for (const float y : {-0.088f, 0.088f}) bolt(b, {x, bottom + y, z * 0.0205f}, {0, 0, z});
@@ -738,6 +783,20 @@ namespace {
             for (int k = 1; k < pieces; ++k) out.push_back(a + (b - a) * static_cast<float>(k) / static_cast<float>(pieces));
             if (i + 2 < fixed.size()) out.push_back(b);
         }
+        // Beside the columns that stand under the end frames, on the side that is free.
+        constexpr float beside = 0.42f;
+        for (float& z : out) {
+            for (const float c : s.p.innerColumns) {
+                if (std::abs(z - c) >= beside) continue;
+                const auto free = [&](float at) {
+                    return std::none_of(openings.begin(), openings.end(), [&](const Opening& o) {
+                        return o.side == side && std::abs(o.at - at) < o.width * 0.5f + 0.1f + kPostWidth * 0.5f && o.kind != Kind::Window;
+                    });
+                };
+                const float near = z < c ? c - beside : c + beside;
+                z = free(near) ? near : 2.f * c - near;
+            }
+        }
         return out;
     }
 
@@ -769,8 +828,9 @@ namespace {
                 std::vector<float> steel;
                 float half = kColumnWidth * 0.5f;
                 if (gable) {
-                    half = kPostWidth * 0.5f;
+                    half = (s.p.innerColumns.empty() ? kPostWidth : std::max(kPostWidth, kInner)) * 0.5f;
                     steel = {-s.columnZ(), s.columnZ()};
+                    steel.insert(steel.end(), s.p.innerColumns.begin(), s.p.innerColumns.end());
                     if (kind != Kind::Gate) {
                         for (const float z : gablePosts(s, o.side, out)) steel.push_back(z);
                     }
@@ -928,7 +988,12 @@ namespace {
 
         std::vector<float> out;
         for (int r = 0; r < s.p.lampRows; ++r) {
-            out.push_back(-s.halfZ() + (static_cast<float>(r) + 0.5f) * s.p.span / static_cast<float>(s.p.lampRows));
+            float z = -s.halfZ() + (static_cast<float>(r) + 0.5f) * s.p.span / static_cast<float>(s.p.lampRows);
+            // Past the columns.
+            for (const float c : s.p.innerColumns) {
+                if (std::abs(z - c) < 0.35f) z = z < c ? c - 0.35f : c + 0.35f;
+            }
+            out.push_back(z);
         }
         return out;
     }
@@ -969,6 +1034,58 @@ namespace {
         return area;
     }
 
+    // What is left of a piece of floor.
+    std::vector<FactoryHall::Area> without(const FactoryHall::Area& all, const std::vector<FactoryHall::Area>& pits) {
+
+        std::vector<float> zs{all.z0, all.z1};
+        for (const auto& p : pits) {
+            for (const float z : {p.z0, p.z1}) {
+                if (z > all.z0 && z < all.z1) zs.push_back(z);
+            }
+        }
+        std::sort(zs.begin(), zs.end());
+        std::vector<FactoryHall::Area> out;
+        for (std::size_t i = 0; i + 1 < zs.size(); ++i) {
+            const float from = zs[i], to = zs[i + 1], middle = (from + to) * 0.5f;
+            if (to - from < 1e-4f) continue;
+            std::vector<std::pair<float, float>> gaps;
+            for (const auto& p : pits) {
+                if (middle > p.z0 && middle < p.z1) gaps.emplace_back(p.x0, p.x1);
+            }
+            std::sort(gaps.begin(), gaps.end());
+            float x = all.x0;
+            for (const auto& [a, b] : gaps) {
+                if (a > x + 1e-4f) out.push_back({x, std::min(a, all.x1), from, to});
+                x = std::max(x, b);
+            }
+            if (x < all.x1 - 1e-4f) out.push_back({x, all.x1, from, to});
+        }
+        return out;
+    }
+
+    // The foundation under a gate or a door of a raised hall: along the wall, and up to where.
+    struct Sill {
+        float from, to, top;
+    };
+
+    std::vector<Sill> sills(const Shape& s, const Opening& o) {
+
+        const float a = o.at - o.width * 0.5f, b = o.at + o.width * 0.5f;
+        std::vector<Sill> out;
+        float x = a;
+        auto pits = s.p.pits;
+        std::sort(pits.begin(), pits.end(), [](const FactoryHall::Area& p, const FactoryHall::Area& q) { return p.x0 < q.x0; });
+        for (const auto& p : pits) {
+            const bool crosses = (o.side == Side::Back && p.z0 < -s.halfZ() && p.z1 > -s.halfZ()) || (o.side == Side::Front && p.z1 > s.halfZ() && p.z0 < s.halfZ());
+            if (!crosses || p.x1 <= x || p.x0 >= b) continue;
+            if (p.x0 > x) out.push_back({x, p.x0, 0.f});
+            out.push_back({std::max(x, p.x0), std::min(b, p.x1), -FactoryHall::pitDepth});
+            x = std::min(b, p.x1);
+        }
+        if (x < b - 1e-4f) out.push_back({x, b, 0.f});
+        return out;
+    }
+
     // -------------------------------------------------------------- colliders
 
     struct Colliders {
@@ -1003,7 +1120,7 @@ namespace {
 
         const bool gable = isGable(side);
         const float sign = side == Side::Front || side == Side::Right ? 1.f : -1.f;
-        const float off = gable ? s.halfX() : s.halfZ(), top = s.deck(s.halfZ()), low = -0.3f;
+        const float off = gable ? s.halfX() : s.halfZ(), top = s.deck(s.halfZ()), low = -kFoundation - s.p.raised;
         const float half = gable ? s.halfZ() : s.halfX() + kWall;
         const auto slab = [&](float x0, float x1, float y0, float y1, float in, float out) {
             const float a = sign * (off + in), b = sign * (off + out), d0 = std::min(a, b), d1 = std::max(a, b);
@@ -1021,6 +1138,9 @@ namespace {
             slab(x, a, low, top, 0.f, kWall);
             slab(a, b, o.height, top, 0.f, kWall);
             if (o.kind == Kind::Door) slab(a, b, 0.f, o.height, 0.0225f, kWall);
+            if (s.p.raised > 0.f) {
+                for (const auto& l : sills(s, o)) slab(l.from, l.to, low, std::min(l.top, -kFoundation), 0.f, kWall);
+            }
             x = b;
         }
         slab(x, half, low, top, 0.f, kWall);
@@ -1085,7 +1205,9 @@ std::vector<ColliderBox> FactoryHall::colliders(const Params& params) {
     const float X = s.halfX(), Z = s.halfZ(), theta = s.slopeAngle();
     Colliders c;
 
-    c.box({-X - kWall, -0.3f, -Z - kWall}, {X + kWall, 0.f, Z + kWall});
+    const float under = p.pits.empty() ? kFoundation : pitDepth;// the pits' sides are the floor's
+    for (const auto& a : without({-X - kWall, X + kWall, -Z - kWall, Z + kWall}, p.pits)) c.box({a.x0, -under, a.z0}, {a.x1, 0.f, a.z1});
+    for (const auto& a : p.pits) c.box({a.x0, -pitDepth - 0.2f, a.z0}, {a.x1, -pitDepth, a.z1});
     for (const Side side : {Side::Front, Side::Back, Side::Right, Side::Left}) wallColliders(c, s, side, openings);
     for (const auto& o : openings) {
         if (o.kind == Kind::Gate) gateColliders(c, s, o);
@@ -1099,12 +1221,13 @@ std::vector<ColliderBox> FactoryHall::colliders(const Params& params) {
         c.box(basis({side, 0, 0}, up, normal, middle), {}, {2 * s.eaveX(), length, kRoof});
     }
 
-    const auto standing = [&](float x, float z, float width, float depth, float height, float base) {
+    const auto standing = [&](float x, float z, float width, float depth, float height, float baseX, float baseZ) {
         c.box({x - width * 0.5f, 0.f, z - depth * 0.5f}, {x + width * 0.5f, height, z + depth * 0.5f});
-        c.box({x - base * 0.5f, 0.f, z - base * 0.5f}, {x + base * 0.5f, 0.055f, z + base * 0.5f});
+        c.box({x - baseX * 0.5f, 0.f, z - baseZ * 0.5f}, {x + baseX * 0.5f, 0.055f, z + baseZ * 0.5f});
     };
+    for (const auto& v : innerColumns(p)) standing(v.x, v.z, kInner, kInner, p.clearHeight, kInnerBaseX, kInnerBaseZ);
     for (int i = 0; i <= p.bays; ++i) {
-        for (const float z : {-1.f, 1.f}) standing(s.frameX(i), z * s.columnZ(), kColumnWidth, kColumnDepth, s.columnHeight(), 0.42f);
+        for (const float z : {-1.f, 1.f}) standing(s.frameX(i), z * s.columnZ(), kColumnWidth, kColumnDepth, s.columnHeight(), 0.42f, 0.42f);
         for (const auto& t : trussTubes(s)) {
             const Vector3 at(s.frameX(i), 0, 0);
             c.bar(Vector3(t.a).add(at), Vector3(t.b).add(at), t.width, t.width, {1, 0, 0});
@@ -1112,7 +1235,7 @@ std::vector<ColliderBox> FactoryHall::colliders(const Params& params) {
     }
     for (const Side side : {Side::Left, Side::Right}) {
         const float x = (side == Side::Right ? 1.f : -1.f) * (X - kGirt - kPostDepth * 0.5f);
-        for (const float z : gablePosts(s, side, openings)) standing(x, z, kPostDepth, kPostWidth, s.postHeight(z), 0.32f);
+        for (const float z : gablePosts(s, side, openings)) standing(x, z, kPostDepth, kPostWidth, s.postHeight(z), 0.32f, 0.32f);
     }
     for (const auto& l : eavesBeams(s)) c.bar(l.a, l.b, 0.1f, 0.14f, {0, 0, 1});
     for (const auto& l : trussTies(s)) c.bar(l.a, l.b, 0.06f, 0.06f, {0, 0, 1});
@@ -1129,6 +1252,17 @@ std::vector<ColliderBox> FactoryHall::colliders(const Params& params) {
         c.box({h.x - kLampLength * 0.5f, h.y - kLampDrop, h.z - kLampWidth * 0.5f}, {h.x + kLampLength * 0.5f, h.y - kLampDrop + 0.1f, h.z + kLampWidth * 0.5f});
     }
     return std::move(c.boxes);
+}
+
+std::vector<Vector3> FactoryHall::innerColumns(const Params& params) {
+
+    const auto p = bounded(params);
+    const Shape s{p};
+    std::vector<Vector3> out;
+    for (int i = 0; i <= p.bays; ++i) {
+        for (const float z : p.innerColumns) out.emplace_back(s.frameX(i), 0.f, z);
+    }
+    return out;
 }
 
 std::shared_ptr<FactoryHall> FactoryHall::create() {
@@ -1255,6 +1389,13 @@ FactoryHall::FactoryHall(const Params& params)
     }
     addInstanced(*this, "post bases", baseGeometry(0.32f, 0.32f), steel, posts);
     addInstanced(*this, "column grout", groutGeometry(0.42f, 0.42f), concrete.cast, columns);
+    std::vector<Matrix4> inner;
+    for (const auto& v : innerColumns(params_)) inner.push_back(at(v.x, 0, v.z));
+    if (!inner.empty()) {
+        addInstanced(*this, "inner columns", innerColumnGeometry(s), steel, inner);
+        addInstanced(*this, "inner column bases", baseGeometry(kInnerBaseX, kInnerBaseZ), steel, inner);
+        addInstanced(*this, "inner column grout", groutGeometry(kInnerBaseX, kInnerBaseZ), concrete.cast, inner);
+    }
     addInstanced(*this, "post grout", groutGeometry(0.32f, 0.32f), concrete.cast, posts);
 
     for (const auto& l : eavesBeams(s)) parts.steel.bar(rectSection(0.1f, 0.14f, 0.01f), l.a, l.b, ez);
@@ -1324,10 +1465,24 @@ FactoryHall::FactoryHall(const Params& params)
         parts.plinth.uvScale = {0.5f, 0.5f};
         const float end = gable ? half : half + kWall + 0.02f;
         between(-end, end, 0.1f, holesIn(openings_, side, 0.02f, true), [&](float a, float b) {
-            parts.plinth.box({(a + b) * 0.5f, kPlinth * 0.5f - 0.15f, 0}, {b - a, kPlinth + 0.3f, kWall + 0.04f}, 0.012f);
+            const float under = kFoundation + params_.raised;
+            parts.plinth.box({(a + b) * 0.5f, kPlinth * 0.5f - under * 0.5f, 0}, {b - a, kPlinth + under, kWall + 0.04f}, 0.012f);
             parts.trim.box({(a + b) * 0.5f, kPlinth + 0.012f, kWall * 0.5f + 0.012f}, {b - a, 0.024f, 0.05f}, 0.004f);
             parts.trim.box({(a + b) * 0.5f, kPlinth + 0.012f, -kWall * 0.5f - 0.002f}, {b - a, 0.024f, 0.04f}, 0.004f);
         });
+
+        if (params_.raised > 0.f) {
+            const float low = -kFoundation - params_.raised;
+            for (const auto& o : openings_) {
+                if (o.side != side || o.kind == Kind::Window) continue;
+                const auto pieces = sills(s, o);
+                for (const auto& l : pieces) {
+                    // Its ends in the plinth's beside it, its top a little under the floor that lies on it.
+                    const float a = l.from - (&l == &pieces.front() ? 0.03f : 0.f), b = l.to + (&l == &pieces.back() ? 0.03f : 0.f), top = l.top - 0.003f;
+                    parts.plinth.box({(a + b) * 0.5f, (low + top) * 0.5f, 0}, {b - a, top - low, kWall + 0.036f}, 0.004f);
+                }
+            }
+        }
 
         parts.zinc.frame = Matrix4();
         for (const auto& l : girts(s, side, openings_)) channel(parts.zinc, kGirt, 0.055f, l.a, l.b, ey);
@@ -1436,8 +1591,9 @@ FactoryHall::FactoryHall(const Params& params)
             bool blocked = false;
             for (const auto& o : openings_) blocked = blocked || (o.side == (side > 0 ? Side::Front : Side::Back) && std::abs(o.at - x) < o.width * 0.5f + 0.15f);
             if (blocked) continue;
-            parts.trim.sweep(pipe, framesAlong({{x, gy - 0.07f, gz}, {x, gy - 0.24f, gz}, {x, gy - 0.55f, wallZ}, {x, 0.22f, wallZ}, {x, 0.1f, wallZ + side * 0.14f}}, ex, 0.07f, 6));
-            for (float y = 0.8f; y < gy - 0.7f; y += 1.7f) parts.trim.bar(roundSection(0.052f, 20), {x, y, wallZ}, {x, y + 0.03f, wallZ}, ex);
+            const float foot = 0.1f - params_.raised;
+            parts.trim.sweep(pipe, framesAlong({{x, gy - 0.07f, gz}, {x, gy - 0.24f, gz}, {x, gy - 0.55f, wallZ}, {x, foot + 0.12f, wallZ}, {x, foot, wallZ + side * 0.14f}}, ex, 0.07f, 6));
+            for (float y = 0.8f - params_.raised; y < gy - 0.7f; y += 1.7f) parts.trim.bar(roundSection(0.052f, 20), {x, y, wallZ}, {x, y + 0.03f, wallZ}, ex);
         }
     }
     {
@@ -1483,6 +1639,17 @@ FactoryHall::FactoryHall(const Params& params)
         const float half = params_.aisleWidth * 0.5f;
         for (const float z : {-half - line, half}) floor.paint.push_back({-X + 0.6f, X - 0.6f, z, z + line});
     }
+    for (const auto& m : params_.markings) floor.paint.push_back({m.x0, m.x1, m.z0, m.z1});
+    parts.plinth.frame = Matrix4();
+    for (const auto& h : params_.pits) {
+        floor.holes.push_back({h.x0, h.x1, h.z0, h.z1});
+        const float w = h.x1 - h.x0, d = h.z1 - h.z0, y = -pitDepth;
+        parts.plinth.patch({h.x0, y, h.z0}, {w, 0, 0}, {0, 0, d}, {0, 1, 0});
+        parts.plinth.patch({h.x0, y, h.z0}, {0, 0, d}, {0, pitDepth, 0}, {1, 0, 0});
+        parts.plinth.patch({h.x1, y, h.z0}, {0, 0, d}, {0, pitDepth, 0}, {-1, 0, 0});
+        if (h.z0 > -Z - kWall + 1e-3f) parts.plinth.patch({h.x0, y, h.z0}, {w, 0, 0}, {0, pitDepth, 0}, {0, 0, 1});
+        if (h.z1 < Z + kWall - 1e-3f) parts.plinth.patch({h.x0, y, h.z1}, {w, 0, 0}, {0, pitDepth, 0}, {0, 0, -1});
+    }
     const auto frame = [&](float x0, float x1, float z0, float z1) {
         floor.paint.insert(floor.paint.end(), {{x0, x1, z0, z0 + line}, {x0, x1, z1 - line, z1}, {x0, x0 + line, z0 + line, z1 - line}, {x1 - line, x1, z0 + line, z1 - line}});
     };
@@ -1498,7 +1665,8 @@ FactoryHall::FactoryHall(const Params& params)
         // Room to keep clear inside the loading gates.
         if (o.kind == Kind::Gate && !isGable(o.side)) {
             const float z0 = o.side == Side::Front ? Z - 3.2f : -Z + 0.6f, z1 = o.side == Side::Front ? Z - 0.6f : -Z + 3.2f;
-            frame(o.at - w - 0.2f, o.at + w + 0.2f, z0, z1);
+            const bool pit = std::any_of(params_.pits.begin(), params_.pits.end(), [&](const Area& p) { return p.x0 < o.at + w && p.x1 > o.at - w && p.z0 < z1 && p.z1 > z0; });
+            if (!pit) frame(o.at - w - 0.2f, o.at + w + 0.2f, z0, z1);
         }
     }
     const auto ground = makeHallFloor(floor);

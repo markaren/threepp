@@ -27,6 +27,7 @@ namespace threepp::industrial::build {
         std::vector<FloorRect> outside;// pieces that reach out under the gates, side by side with the area
         std::vector<float> cutsX, cutsZ;// saw cuts inside the area
         std::vector<FloorRect> paint;
+        std::vector<FloorRect> holes;
         std::uint64_t seed = 1;
     };
 

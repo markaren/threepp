@@ -15,9 +15,11 @@
 #include "threepp/extras/physx/PhysxWorld.hpp"
 #include "threepp/math/Matrix4.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
+#include "threepp/objects/LOD.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <typeinfo>
 #include <vector>
 
 namespace threepp::industrial {
@@ -81,41 +83,68 @@ namespace threepp::industrial {
         std::vector<::physx::PxRigidActor*> pallets;
     };
 
-    // Whether `drawn` has the instanced meshes that `rack` has, so that bodies of the one can move the
-    // other.
-    inline bool drawsSameStock(const PalletRack& rack, const Object3D& drawn) {
+    // The instanced meshes under `drawn` to move what `stock` tells of in. In a rack that is one, which its simpler
+    // version follows; in a copy of it, whose LODs are plain ones, it is both.
+    inline std::vector<InstancedMesh*> meshesOf(const PalletRack::Stock& stock, const Object3D& drawn) {
 
-        return std::all_of(rack.stock().begin(), rack.stock().end(), [&](const auto& stock) {
-            const auto* mesh = stock.child < drawn.children.size() ? drawn.children[stock.child]->template as<InstancedMesh>() : nullptr;
-            return mesh && mesh->count() == stock.places.size();
+        std::vector<InstancedMesh*> out;
+        if (stock.child >= drawn.children.size()) return out;
+        auto* child = drawn.children[stock.child];
+        if (auto* mesh = child->as<InstancedMesh>()) out.push_back(mesh);
+        for (auto* level : child->children) {
+            if (auto* mesh = level->as<InstancedMesh>()) out.push_back(mesh);
+        }
+        if (out.size() > 1 && typeid(*child) != typeid(LOD)) out.resize(1);
+        return out;
+    }
+
+    // Whether `drawn` has the instanced meshes that `stock` tells of, so that bodies can move them.
+    inline bool drawsStock(const std::vector<PalletRack::Stock>& stock, const Object3D& drawn) {
+
+        return std::all_of(stock.begin(), stock.end(), [&](const auto& each) {
+            const auto meshes = meshesOf(each, drawn);
+            return !meshes.empty() && std::all_of(meshes.begin(), meshes.end(), [&](const auto* mesh) { return mesh->count() == each.places.size(); });
         });
     }
 
-    // Bodies for `rack` where `drawn` stands. `drawn` is the rack, or an object with copies of its
-    // children in the same order, as a scene that was saved and loaded has. The loose pallets move the
-    // instances of the meshes under it, and are asleep until something touches them.
-    inline PalletRackBodies addPalletRack(PhysxWorld& world, const PalletRack& rack, Object3D& drawn, bool loose,
-                                          ::physx::PxMaterial* material = nullptr) {
+    inline bool drawsSameStock(const PalletRack& rack, const Object3D& drawn) { return drawsStock(rack.stock(), drawn); }
+
+    // An actor for the pallet at each of `places`, in the frame of `drawn`, and null where there is none.
+    // Loose ones move the instances that `stock` tells of, under `drawn`, and are asleep until something
+    // touches them.
+    template<class Places>
+    std::vector<::physx::PxRigidActor*> addPallets(PhysxWorld& world, const Places& places, const std::vector<PalletRack::Stock>& stock,
+                                                   Object3D& drawn, bool loose, ::physx::PxMaterial* material = nullptr) {
 
         drawn.updateWorldMatrix(true, true);
-        loose = loose && drawsSameStock(rack, drawn);
+        loose = loose && drawsStock(stock, drawn);
 
-        PalletRackBodies out;
-        out.steel = addColliderBoxes(world, rack.colliders(), *drawn.matrixWorld, false, material);
-        for (const auto& place : rack.places()) {
+        std::vector<::physx::PxRigidActor*> out;
+        for (const auto& place : places) {
             Matrix4 frame, turn;
             frame.makeTranslation(place.position.x, place.position.y, place.position.z);
             frame.multiply(turn.makeRotationY(place.yaw)).premultiply(*drawn.matrixWorld);
             auto* actor = addColliderBoxes(world, place.colliders, frame, loose, material);
             if (actor && loose) static_cast<::physx::PxRigidDynamic*>(actor)->putToSleep();
-            out.pallets.push_back(actor);
+            out.push_back(actor);
         }
         if (!loose) return out;
-        for (const auto& stock : rack.stock()) {
+        for (const auto& each : stock) {
             std::vector<::physx::PxRigidActor*> actors;
-            for (const auto place : stock.places) actors.push_back(out.pallets[place]);
-            world.bind(*drawn.children[stock.child]->as<InstancedMesh>(), std::move(actors));
+            for (const auto place : each.places) actors.push_back(out[place]);
+            for (auto* mesh : meshesOf(each, drawn)) world.bind(*mesh, actors);
         }
+        return out;
+    }
+
+    // Bodies for `rack` where `drawn` stands. `drawn` is the rack, or an object with copies of its
+    // children in the same order, as a scene that was saved and loaded has.
+    inline PalletRackBodies addPalletRack(PhysxWorld& world, const PalletRack& rack, Object3D& drawn, bool loose,
+                                          ::physx::PxMaterial* material = nullptr) {
+
+        PalletRackBodies out;
+        out.steel = addColliderBoxes(world, rack.colliders(), drawn, false, material);
+        out.pallets = addPallets(world, rack.places(), rack.stock(), drawn, loose, material);
         return out;
     }
 

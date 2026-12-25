@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace threepp;
@@ -428,4 +429,70 @@ TEST_CASE("A hall's colliders are where the hall is drawn") {
         CHECK(close >= 360);
         CHECK(nearby >= 392);
     }
+}
+
+TEST_CASE("Columns inside stand under every truss, clear of the lamps, and let the trusses be shallower") {
+
+    auto params = with(3, 6.f, 30.f, 7.f, 0.04f);
+    const float open = FactoryHall::create(params)->ridgeHeight();
+    params.innerColumns = {6.f, -5.f, -14.9f};// the last is too near to the wall
+    const auto hall = FactoryHall::create(params);
+    CHECK(hall->params().innerColumns == std::vector<float>{-5.f, 6.f});
+    CHECK(hall->ridgeHeight() < open);
+
+    const auto places = FactoryHall::innerColumns(params);
+    REQUIRE(places.size() == 2 * 4);
+    const auto& columns = dynamic_cast<const InstancedMesh&>(part(*hall, "inner columns"));
+    CHECK(columns.count() == places.size());
+    CHECK_THAT(columns.geometry()->boundingBox->max().y, WithinAbs(params.clearHeight, 0.01));
+    const Soup soup(*hall);
+    for (const auto& c : places) {
+        const float way = c.x > 0.f ? 1.f : -1.f;// as the gables' posts are on the other side
+        CHECK_THAT(soup.hit({c.x - way, 2.f, c.z}, {way, 0.f, 0.f}), WithinAbs(1.f - 0.125f, 2e-3));
+        for (const auto& lamp : hall->lamps()) CHECK(std::hypot(lamp.x - c.x, lamp.z - c.z) > 0.3f);
+    }
+}
+
+TEST_CASE("A raised hall stands on a foundation, and a pit in its floor is open to the outside where it reaches it") {
+
+    auto params = with(3, 6.f, 14.f, 5.f, 0.05f);
+    params.raised = 1.2f;
+    params.standard = false;
+    params.openings = {{Kind::Gate, Wall::Back, 0.f, 3.f, 3.f, 0.f, 1.f}, {Kind::Gate, Wall::Front, 0.f, 3.f, 3.f, 0.f, 1.f}};
+    constexpr float out = 7.f + FactoryHall::wallThickness, deep = FactoryHall::pitDepth;
+    params.pits = {{-1.f, 1.f, -out, -5.f}, {3.f, 4.f, 1.f, 2.f}};
+    const auto hall = FactoryHall::create(params);
+    for (const auto* child : hall->children) CHECK(badTriangles(*dynamic_cast<const Mesh&>(*child).geometry()) == 0);
+
+    const Soup soup(*hall);
+    const Vector3 down(0.f, -1.f, 0.f), in(0.f, 0.f, 1.f);
+    CHECK_THAT(soup.hit({0.f, 1.f, -4.5f}, down), WithinAbs(1., 1e-3));
+    CHECK_THAT(soup.hit({1.5f, 1.f, -6.f}, down), WithinAbs(1., 1e-3));
+    CHECK_THAT(soup.hit({0.f, 1.f, -6.f}, down), WithinAbs(1. + deep, 1e-3));
+    CHECK_THAT(soup.hit({3.5f, 1.f, 1.5f}, down), WithinAbs(1. + deep, 1e-3));
+    // From the ground outside: to the pit's far end, and against the foundation beside it, under it and under a gate without one.
+    CHECK_THAT(soup.hit({0.f, -0.3f, -out - 2.f}, in), WithinAbs(out + 2. - 5., 1e-3));
+    CHECK_THAT(soup.hit({1.3f, -0.3f, -out - 2.f}, in), WithinAbs(2., 0.03));
+    CHECK_THAT(soup.hit({0.f, -1.f, -out - 2.f}, in), WithinAbs(2., 0.03));
+    CHECK_THAT(soup.hit({0.f, -0.3f, out + 2.f}, {0.f, 0.f, -1.f}), WithinAbs(2., 0.03));
+
+    const auto boxes = hall->colliders();
+    const auto solid = [&](const Vector3& at) {
+        return std::any_of(boxes.begin(), boxes.end(), [&](const ColliderBox& b) {
+            Quaternion back = b.rotation;
+            Vector3 p = at;
+            p.sub(b.center).applyQuaternion(back.invert());
+            return std::abs(p.x) < b.size.x * 0.5f && std::abs(p.y) < b.size.y * 0.5f && std::abs(p.z) < b.size.z * 0.5f;
+        });
+    };
+    // A pit's sides are solid down to its bottom.
+    for (const float z : {-out + 0.05f, -6.f, -5.1f}) {
+        CHECK_FALSE(solid({0.f, -0.3f, z}));
+        CHECK(solid({0.f, -deep - 0.1f, z}));
+        for (const float y : {-0.1f, -deep + 0.05f}) CHECK((solid({-1.05f, y, z}) && solid({1.05f, y, z})));
+    }
+    CHECK_FALSE(solid({3.5f, -0.3f, 1.5f}));
+    for (const auto& [x, z] : {std::pair{2.95f, 1.5f}, std::pair{4.05f, 1.5f}, std::pair{3.5f, 0.95f}, std::pair{3.5f, 2.05f}}) CHECK(solid({x, -deep + 0.05f, z}));
+    CHECK(solid({1.3f, -1.f, -7.08f}));
+    CHECK(solid({0.f, -1.f, 7.08f}));
 }

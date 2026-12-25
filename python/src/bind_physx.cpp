@@ -29,6 +29,7 @@
 #include "threepp/core/Object3D.hpp"
 #include "threepp/extras/industrial/FactoryHallPhysics.hpp"
 #include "threepp/extras/industrial/PalletRackPhysics.hpp"
+#include "threepp/extras/industrial/WarehousePhysics.hpp"
 #include "threepp/extras/terrain/RockPhysics.hpp"
 #include "threepp/extras/physx/Articulation.hpp"
 #include "threepp/extras/physx/ArticulationTendon.hpp"
@@ -1359,6 +1360,23 @@ namespace threepp_py {
                      py::arg("hall"), py::arg("material") = py::none(), py::keep_alive<1, 2>(),
                      "Add a FactoryHall where it stands, as one static RigidBody: floor, walls, roof, steel and lamps. A gate that is "
                      "open can be driven through. Do not move the hall afterwards.")
+                .def("add_warehouse",
+                     [](PhysxWorld& w, industrial::Warehouse& warehouse, bool loose, const py::object& material) {
+                         ::physx::PxMaterial* mat = material.is_none() ? nullptr : material.cast<PhysxMaterial*>()->raw();
+                         const auto bodies = industrial::addWarehouse(w, warehouse, loose, mat);
+                         using Bodies = py::typing::List<std::optional<RigidBody>>;
+                         const auto each = [&w](const std::vector<::physx::PxRigidActor*>& actors) {
+                             Bodies out;
+                             for (auto* actor : actors) out.append(actor ? rigidBodyOf(actor, w) : py::object(py::none()));
+                             return out;
+                         };
+                         return py::typing::Tuple<RigidBody, Bodies, Bodies>(
+                                 py::make_tuple(rigidBodyOf(bodies.building, w), each(bodies.pallets), each(bodies.staged)));
+                     },
+                     py::arg("warehouse"), py::arg("loose") = false, py::arg("material") = py::none(), py::keep_alive<1, 2>(),
+                     "Add a Warehouse where it stands. Returns (building, pallets, staged): one static body for all that is fixed, and a "
+                     "body or None for each of warehouse.racks.places and of warehouse.staged. With loose, a pallet and its goods are one "
+                     "dynamic body, as in add_pallet_rack. Do not move the warehouse afterwards.")
                 .def("add_rock",
                      [](PhysxWorld& w, const terrain::Rock& rock, const py::handle& object, bool dynamic, const py::object& material) {
                          ::physx::PxMaterial* mat = material.is_none() ? nullptr : material.cast<PhysxMaterial*>()->raw();

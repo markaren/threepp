@@ -12,16 +12,22 @@
 // applied upwards from there. Only the case pybind11 would search is taken over; every
 // other load is its own.
 //
-// Every translation unit that binds or casts a scene object has to see this
-// specialisation, so bindings.hpp includes it.
+// The other way, a C++ object becomes the Python class of its exact type, and a plain
+// Object3D when that has none. A level node of a class the library keeps to itself (a
+// pallet rack's parts, a flock's) is an LOD to Python, whose auto_update can be set.
+//
+// Every translation unit that binds or casts a scene object has to see these
+// specialisations, so bindings.hpp includes them.
 #ifndef THREEPP_PY_SCENE_CASTER_HPP
 #define THREEPP_PY_SCENE_CASTER_HPP
 
 #include <pybind11/pybind11.h>
 
 #include "threepp/core/Object3D.hpp"
+#include "threepp/objects/LOD.hpp"
 
 #include <type_traits>
+#include <typeinfo>
 
 namespace threepp_py::scene_cast {
 
@@ -79,5 +85,23 @@ namespace pybind11::detail {
     };
 
 }// namespace pybind11::detail
+
+namespace pybind11 {
+
+    template<>
+    struct polymorphic_type_hook<threepp::Object3D> {
+        static const void* get(const threepp::Object3D* src, const std::type_info*& type) {
+            type = src ? &typeid(*src) : nullptr;
+            if (src && !detail::get_type_info(*type)) {
+                if (const auto* lod = dynamic_cast<const threepp::LOD*>(src)) {
+                    type = &typeid(threepp::LOD);
+                    return lod;
+                }
+            }
+            return dynamic_cast<const void*>(src);
+        }
+    };
+
+}// namespace pybind11
 
 #endif// THREEPP_PY_SCENE_CASTER_HPP
