@@ -95,14 +95,18 @@ ClusterSnap clusterSnapTrace(vec3 o, vec3 d, float t0, float t1, int skip) {
     if (!(t1 > t0)) return s;
     rayQueryEXT rq;
     rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoOpaqueEXT, kRayMaskOpaque, o + d * t0, 0.0, d, t1 - t0);
+    bool more = false;
     for (int i = 0; i < 48; ++i) {
-        if (!rayQueryProceedEXT(rq)) break;
+        more = rayQueryProceedEXT(rq);
+        if (!more) break;
         if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
         const int e = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
         if (e != skip && clusterSnapSolid(e, rayQueryGetIntersectionFrontFaceEXT(rq, false)))
             rayQueryConfirmIntersectionEXT(rq);
     }
-    rayQueryTerminateEXT(rq);
+    // Only where the loop's cap ended it: once Proceed has returned false, Terminate is undefined (SPV_KHR_ray_query,
+    // OpRayQueryTerminateKHR), and the hit is read right after it.
+    if (more) rayQueryTerminateEXT(rq);
     if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
         s.t          = t0 + rayQueryGetIntersectionTEXT(rq, true);
         s.entry      = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
@@ -121,13 +125,14 @@ bool clusterSnapEntryOn(vec3 o, vec3 d, float t0, float t1, int entry) {
     if (!(t1 > t0)) return false;
     rayQueryEXT rq;
     rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoOpaqueEXT, kRayMaskOpaque, o + d * t0, 0.0, d, t1 - t0);
-    bool on = false;
+    bool on = false, more = false;
     for (int i = 0; i < 48 && !on; ++i) {
-        if (!rayQueryProceedEXT(rq)) break;
+        more = rayQueryProceedEXT(rq);
+        if (!more) break;
         on = rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
              rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false) == entry;
     }
-    rayQueryTerminateEXT(rq);
+    if (more) rayQueryTerminateEXT(rq);// as in clusterSnapTrace
     return on;
 }
 
