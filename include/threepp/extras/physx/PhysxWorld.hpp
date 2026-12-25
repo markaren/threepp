@@ -1281,6 +1281,15 @@ namespace threepp {
         // without recreating the whole world.
         void removeActor(::physx::PxRigidActor* actor) {
             if (!actor) return;
+            forgetActor(*actor);
+            scene_->removeActor(*actor);
+            actor->release();
+        }
+
+        // All that the world and its sensors hold of a body that is about to be released by its owner, as the
+        // links of an articulation are. removeActor() does this for the others.
+        void forgetActor(::physx::PxRigidActor& gone) {
+            auto* actor = &gone;
             objBindings_.erase(
                     std::remove_if(objBindings_.begin(), objBindings_.end(),
                                    [&](const ObjBinding& b) { return b.actor == actor; }),
@@ -1321,8 +1330,6 @@ namespace threepp {
             // Same reasoning for contact watchers: a stale entry would otherwise
             // survive and could match a recycled pointer.
             contacts_.forget(actor);
-            scene_->removeActor(*actor);
-            actor->release();
         }
 
         // Low-level: explicit geometry + transform. Use when shape can't be inferred

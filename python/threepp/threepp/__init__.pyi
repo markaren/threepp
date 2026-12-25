@@ -11,7 +11,7 @@ from . import editor
 from . import imgui
 from . import plot
 from . import ui
-__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdSpecies', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Buggy', 'BuggyDrive', 'BuggyDust', 'BuggyDynamics', 'BuggyInput', 'BuggyPhysics', 'Bush', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'Corridors', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'DrivenBuggy', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallArea', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Fence', 'FenceGate', 'FenceParams', 'FenceStyle', 'FenceTop', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'Junction', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'PalletRackRun', 'Papery', 'ParticleField', 'Pass', 'Passage', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'River', 'RoadSign', 'RoadTunnel', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Sign', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'StreamCrossing', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tunnel', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'Warehouse', 'WarehouseDock', 'WarehouseLane', 'WarehouseLocation', 'WarehouseParams', 'WarehouseStaged', 'WarehouseTruck', 'WarehouseWay', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'write_wav']
+__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdSpecies', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Buggy', 'BuggyDrive', 'BuggyDust', 'BuggyDynamics', 'BuggyInput', 'BuggyPhysics', 'Bush', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'Corridors', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'DrivenBuggy', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallArea', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Fence', 'FenceGate', 'FenceParams', 'FenceStyle', 'FenceTop', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'Junction', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'PalletRackRun', 'Papery', 'ParticleField', 'Pass', 'Passage', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'ReachTruck', 'ReachTruckPhysics', 'ReachTruckPilot', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'River', 'RoadSign', 'RoadTunnel', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Sign', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'StreamCrossing', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tunnel', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'Warehouse', 'WarehouseDock', 'WarehouseLane', 'WarehouseLocation', 'WarehouseParams', 'WarehouseStaged', 'WarehouseTruck', 'WarehouseWay', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'write_wav']
 class AcousticMaterial:
     """
     Backscatter per unit area: Lambert mu cos^2 plus a Kirchhoff facet glint.
@@ -15303,6 +15303,332 @@ class Raycaster:
     @ray.setter
     def ray(self, arg0: Ray) -> None:
         ...
+class ReachTruck(Group):
+    """
+    An electric reach truck, for the pallets of a Warehouse. Every part of it is computed. Its origin is on the floor under the middle of the axle of its load wheels, and it faces +z, the way its forks point. ReachTruckPhysics drives it in a PhysxWorld, where it lifts what its forks are under, and ReachTruckPilot fetches a Warehouse's pallets with it.
+    """
+    class Controls:
+        """
+        What its driver asks of it.
+        """
+        def __init__(self, speed: typing.SupportsFloat | typing.SupportsIndex = 0.0, steer: typing.SupportsFloat | typing.SupportsIndex = 0.0, reach: typing.SupportsFloat | typing.SupportsIndex = 0.0, lift: typing.SupportsFloat | typing.SupportsIndex = 0.0, shift: typing.SupportsFloat | typing.SupportsIndex = 0.0, tilt: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+            ...
+        @property
+        def lift(self) -> float:
+            ...
+        @lift.setter
+        def lift(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def reach(self) -> float:
+            """
+            Where the mast is to go, as in Pose. So with the rest.
+            """
+        @reach.setter
+        def reach(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def shift(self) -> float:
+            ...
+        @shift.setter
+        def shift(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def speed(self) -> float:
+            """
+            m/s of the drive wheel over the floor, less than 0 with the forks behind.
+            """
+        @speed.setter
+        def speed(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def steer(self) -> float:
+            """
+            Radians the drive wheel is to be turned about y, from +z: to 2.1 each way.
+            """
+        @steer.setter
+        def steer(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def tilt(self) -> float:
+            ...
+        @tilt.setter
+        def tilt(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+    class Pose:
+        """
+        Where its wheels, its mast and its forks are.
+        """
+        def __init__(self, steer: typing.SupportsFloat | typing.SupportsIndex = 0.0, roll: typing.SupportsFloat | typing.SupportsIndex = 0.0, load_roll: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(2)"] = [0.0, 0.0], reach: typing.SupportsFloat | typing.SupportsIndex = 0.0, lift: typing.SupportsFloat | typing.SupportsIndex = 0.0, shift: typing.SupportsFloat | typing.SupportsIndex = 0.0, tilt: typing.SupportsFloat | typing.SupportsIndex = 0.0, brake: typing.SupportsFloat | typing.SupportsIndex = 0.0, load: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+            ...
+        @property
+        def brake(self) -> float:
+            """
+            0 to 1, for the lamps.
+            """
+        @brake.setter
+        def brake(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def lift(self) -> float:
+            """
+            Of the forks, 0 to what the truck was made with.
+            """
+        @lift.setter
+        def lift(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def load(self) -> float:
+            """
+            kg on the forks, for the driver's screen.
+            """
+        @load.setter
+        def load(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def load_roll(self) -> typing.Annotated[list[float], "FixedSize(2)"]:
+            """
+            Of the load wheels, left and right. Assign both.
+            """
+        @load_roll.setter
+        def load_roll(self, arg0: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(2)"]) -> None:
+            ...
+        @property
+        def reach(self) -> float:
+            """
+            Of the mast, 0 to ReachTruck.REACH.
+            """
+        @reach.setter
+        def reach(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def roll(self) -> float:
+            """
+            Of the drive wheel, radians forwards.
+            """
+        @roll.setter
+        def roll(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def shift(self) -> float:
+            """
+            Of the forks to the left, up to ReachTruck.SIDESHIFT each way.
+            """
+        @shift.setter
+        def shift(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def steer(self) -> float:
+            """
+            Radians the drive wheel is turned about y, from +z.
+            """
+        @steer.setter
+        def steer(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def tilt(self) -> float:
+            """
+            Of the forks, radians, their tips up.
+            """
+        @tilt.setter
+        def tilt(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+    CAPACITY: typing.ClassVar[float] = 1600.0
+    FORK_LENGTH: typing.ClassVar[float] = 1.149999976158142
+    FORK_LOW: typing.ClassVar[float] = 0.06499999761581421
+    MASS: typing.ClassVar[float] = 3300.0
+    REACH: typing.ClassVar[float] = 0.6600000262260437
+    SIDESHIFT: typing.ClassVar[float] = 0.07999999821186066
+    TOP_SPEED: typing.ClassVar[float] = 3.059999942779541
+    WHEELBASE: typing.ClassVar[float] = 1.440000057220459
+    WIDTH: typing.ClassVar[float] = 1.2699999809265137
+    def __init__(self, paint: Color = ..., frame: Color = ..., lift: typing.SupportsFloat | typing.SupportsIndex = 7.5, number: str = '07', driverless: bool = True) -> None:
+        """
+        `lift` is how far up the forks go, in metres. `number` is written on it. `driverless` gives it the scanners and the lamps of one that drives itself.
+        """
+    def colliders(self) -> dict[str, list[ColliderBox]]:
+        """
+        ColliderBoxes that stand in for its parts, in its frame with the mast back and the forks let down: "body", "mast" with its stages "middle" and "inner", "carriage" and "forks". ReachTruckPhysics needs no help with them.
+        """
+    def mast_height(self, lift: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> float:
+        """
+        Of the top of the mast, with the forks that far up.
+        """
+    def pose(self) -> ReachTruck.Pose:
+        """
+        A copy: hand it to set_pose() after a change.
+        """
+    def set_pose(self, pose: ReachTruck.Pose) -> None:
+        """
+        Moves its wheels, the mast's stages with their chains, and the forks. ReachTruckPhysics does this.
+        """
+    @property
+    def headlights(self) -> bool:
+        """
+        The lamps on the roof, with their beams.
+        """
+    @headlights.setter
+    def headlights(self, arg1: bool) -> None:
+        ...
+class ReachTruckPhysics:
+    """
+    Drives a ReachTruck in a PhysxWorld, where it takes up what its forks are under: nothing holds a pallet but its weight and the friction of the forks. Every frame: set `input`, world.step(dt), update(). The truck is to be a child of the scene, or of something at the origin, and is out of the world again when this is gone.
+    """
+    def __init__(self, world: PhysxWorld, truck: ReachTruck) -> None:
+        ...
+    def eyes(self) -> ReachTruckPilot.Eyes:
+        """
+        What ReachTruckPilot.eyes is to be: it sees the bodies of the world.
+        """
+    def place(self, position: Vector3, heading: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        """
+        Puts it on the floor there, at rest and with its forks let down. What is on them stays behind.
+        """
+    def pose(self) -> ReachTruck.Pose:
+        """
+        As the last step of the world left it.
+        """
+    def state(self) -> ReachTruckPilot.State:
+        """
+        For ReachTruckPilot.step().
+        """
+    def update(self) -> None:
+        """
+        After world.step(): moves the truck, its mast and its forks to where they are.
+        """
+    @property
+    def heading(self) -> float:
+        """
+        About y, 0 with the forks to +z.
+        """
+    @property
+    def input(self) -> ReachTruck.Controls:
+        """
+        ReachTruck.Controls. It stays so until it is changed.
+        """
+    @input.setter
+    def input(self, arg0: ReachTruck.Controls) -> None:
+        ...
+    @property
+    def load(self) -> float:
+        """
+        kg on the forks, as the pressure in the cylinder tells it: about, and while they do not move.
+        """
+    @property
+    def position(self) -> Vector3:
+        ...
+    @property
+    def speed(self) -> float:
+        """
+        Of the drive wheel, m/s.
+        """
+    @property
+    def truck(self) -> ReachTruck:
+        ...
+class ReachTruckPilot:
+    """
+    Drives a ReachTruck through a Warehouse, and moves its pallets by the codes of their places. Every frame: drive.input = pilot.step(drive.state(), dt). It only gives the controls that a driver has, and knows nothing of what holds the pallet: before a place it looks how the pallet there really stands, and takes it as it is.
+    """
+    class Eyes:
+        """
+        What it sees of the world: functions to set, or those of ReachTruckPhysics.eyes().
+        """
+        def __init__(self) -> None:
+            ...
+        @property
+        def free(self) -> collections.abc.Callable[[Matrix4, Vector3], bool]:
+            """
+            free(frame, size) -> whether nothing that can move is in a box of this size about the frame's origin, but for the truck and what is on its forks.
+            """
+        @free.setter
+        def free(self, arg0: collections.abc.Callable[[Matrix4, Vector3], bool]) -> None:
+            ...
+        @property
+        def pallet(self) -> collections.abc.Callable[[Vector3], Matrix4 | None]:
+            """
+            pallet(place) -> the frame of the pallet that stands at about this place, a Matrix4 under its middle with x along its length, or None.
+            """
+        @pallet.setter
+        def pallet(self, arg0: collections.abc.Callable[[Vector3], Matrix4 | None]) -> None:
+            ...
+    class State:
+        """
+        Where the truck is and what it does, in the world.
+        """
+        pose: ReachTruck.Pose
+        position: Vector3
+        def __init__(self, position: Vector3 = ..., heading: typing.SupportsFloat | typing.SupportsIndex = 0.0, speed: typing.SupportsFloat | typing.SupportsIndex = 0.0, pose: ReachTruck.Pose = ...) -> None:
+            ...
+        @property
+        def heading(self) -> float:
+            """
+            About y, 0 with the forks to +z.
+            """
+        @heading.setter
+        def heading(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def speed(self) -> float:
+            """
+            Of the drive wheel, m/s.
+            """
+        @speed.setter
+        def speed(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+    def __init__(self, warehouse: Warehouse) -> None:
+        ...
+    def fetch(self, code: str) -> bool:
+        """
+        Takes the pallet at that place on its forks, once all it was told before is done. False if there is no such place.
+        """
+    def fetch_staged(self, index: typing.SupportsInt | typing.SupportsIndex) -> bool:
+        """
+        The same with the places on the floor by the docks, Warehouse.staged.
+        """
+    def go(self, to: tuple[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex]) -> None:
+        """
+        To the place on the lanes nearest to (x, z), in the warehouse's frame: inside the hall.
+        """
+    def step(self, state: ReachTruckPilot.State, dt: typing.SupportsFloat | typing.SupportsIndex) -> ReachTruck.Controls:
+        """
+        What the driver does now, as ReachTruck.Controls. Once for every step of the world.
+        """
+    def stop(self) -> None:
+        """
+        Forgets what was still to do. The next step() stops the truck and its mast where they are.
+        """
+    def store(self, code: str) -> bool:
+        """
+        Sets the one on its forks down there.
+        """
+    def store_staged(self, index: typing.SupportsInt | typing.SupportsIndex) -> bool:
+        ...
+    @property
+    def busy(self) -> bool:
+        ...
+    @property
+    def doing(self) -> str:
+        """
+        What it is at, in a few words.
+        """
+    @property
+    def eyes(self) -> ReachTruckPilot.Eyes:
+        """
+        Without them it takes the pallets to stand where the warehouse put them, and its way to be free.
+        """
+    @eyes.setter
+    def eyes(self, arg1: ReachTruckPilot.Eyes) -> None:
+        ...
+    @property
+    def problem(self) -> str:
+        """
+        Why it gave up what it was told to do: empty while all is well, and again with the next order.
+        """
+    @property
+    def way(self) -> list[tuple[float, float]]:
+        """
+        The way it is driving, as (x, z) in the warehouse's frame.
+        """
 class RectAreaLight(Light):
     def __init__(self, color: Color = ..., intensity: typing.SupportsFloat | typing.SupportsIndex = 1.0, width: typing.SupportsFloat | typing.SupportsIndex = 1.0, height: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
         ...

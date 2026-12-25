@@ -897,6 +897,9 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
   many that flop and go limp), `extras/conveyor/`, `extras/industrial/` (`FactoryHall`, `PalletRack`, loaded pallets,
   `Warehouse`, which lays out a whole one with aisles, docks and labels, `SafetyFence`, `GuardRail`, and `Ladder`, which a character can climb;
   bodies: `FactoryHallPhysics.hpp`, `PalletRackPhysics.hpp`, `WarehousePhysics.hpp`).
+- `extras/vehicle/` — `Buggy`, a 4x4 to drive ([buggy.md](buggy.md)), and `ReachTruck`: `ReachTruckPhysics` drives it in a
+  `PhysxWorld`, where it lifts what its forks are under, and `ReachTruckPilot` fetches and stores the pallets of a `Warehouse`
+  by the codes on the racks. See [reach_truck.cpp](../examples/extras/vehicle/reach_truck.cpp).
 - `extras/pointcloud/` — `VoxelGrid`, marching cubes (`IsoMesh`), ICP registration.
 
 **Rendering extras** — `Ocean` (Vulkan: FFT water with foam), `ParticleField` (GPU

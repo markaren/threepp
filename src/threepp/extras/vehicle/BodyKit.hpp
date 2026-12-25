@@ -126,7 +126,7 @@ namespace threepp::vehicle::build {
     Path bent(const Path& path, float radius, int steps = 5);
     Path arc(const Vector3& centre, const Vector3& from, const Vector3& axis, float radians, int steps);
 
-    // What a part is made of; Buggy.cpp gives each a material.
+    // What a part is made of; each vehicle gives those that it has a material.
     enum class Slot : int {
         Paint,
         Trim,    // the painted stripes
@@ -153,6 +153,11 @@ namespace threepp::vehicle::build {
         Hook,
         Grille,
         Hot,     // the exhaust
+        Mast,    // painted steel that slides in painted steel
+        Fork,    // forged, worn bare
+        Tyre,    // polyurethane
+        Signal,  // the yellow of safety devices
+        Beacon,  // blue lamps
         Count
     };
 
