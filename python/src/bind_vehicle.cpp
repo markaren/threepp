@@ -1,4 +1,4 @@
-// The buggy (extras/vehicle), exposed to Python: a car made of nothing but numbers, and what drives it.
+// The buggy and the reach truck (extras/vehicle), exposed to Python: made of nothing but numbers, and what drives them.
 //
 //   car = tp.Buggy()
 //   scene.add(car)
@@ -11,6 +11,17 @@
 //
 //   controller.add_vehicle(drive)           # and the android gets in; see bind_character.cpp
 //
+//   truck = tp.ReachTruck()
+//   scene.add(truck)
+//   drive = tp.ReachTruckPhysics(world, truck)   # with PhysX; see bind_physx.cpp
+//   pilot = tp.ReachTruckPilot(warehouse)
+//   pilot.eyes = drive.eyes()
+//   pilot.fetch("03-12-2-1"); pilot.store("05-04-0-2")
+//   # every frame
+//   drive.input = pilot.step(drive.state(), dt)
+//   world.step(dt)
+//   drive.update()
+//
 // Buggy::cockpit(), and BuggyDynamics::step() for a ground that is neither of the two, are not bound.
 #include "bindings.hpp"
 
@@ -18,6 +29,8 @@
 #include "threepp/extras/vehicle/BuggyDrive.hpp"
 #include "threepp/extras/vehicle/BuggyDust.hpp"
 #include "threepp/extras/vehicle/BuggyDynamics.hpp"
+#include "threepp/extras/vehicle/ReachTruck.hpp"
+#include "threepp/extras/vehicle/ReachTruckPilot.hpp"
 #include "threepp/materials/Material.hpp"
 
 #include <pybind11/functional.h>
@@ -199,6 +212,116 @@ namespace threepp_py {
                               "m/s.")
                 .def("update", &BuggyDust::update, py::arg("dt"), py::arg("dynamics"), "Once the car has moved: update(dt, drive.dynamics).")
                 .def("clear", &BuggyDust::clear, "All of it gone at once, for a car that was put somewhere else.");
+
+        // ---- the reach truck -------------------------------------------------
+        py::class_<ReachTruck, Group, std::shared_ptr<ReachTruck>> truck(
+                m, "ReachTruck",
+                "An electric reach truck, for the pallets of a Warehouse. Every part of it is computed. Its origin is on the floor under the "
+                "middle of the axle of its load wheels, and it faces +z, the way its forks point. ReachTruckPhysics drives it in a PhysxWorld, "
+                "where it lifts what its forks are under, and ReachTruckPilot fetches a Warehouse's pallets with it.");
+
+        using Pose = ReachTruck::Pose;
+        py::class_<Pose>(truck, "Pose", "Where its wheels, its mast and its forks are.")
+                .def(py::init([](float steer, float roll, const std::array<float, 2>& loadRoll, float reach, float lift, float shift, float tilt, float brake, float load) {
+                         return Pose{steer, roll, loadRoll, reach, lift, shift, tilt, brake, load};
+                     }),
+                     py::arg("steer") = 0.f, py::arg("roll") = 0.f, py::arg("load_roll") = std::array<float, 2>{}, py::arg("reach") = 0.f,
+                     py::arg("lift") = 0.f, py::arg("shift") = 0.f, py::arg("tilt") = 0.f, py::arg("brake") = 0.f, py::arg("load") = 0.f)
+                .def_readwrite("steer", &Pose::steer, "Radians the drive wheel is turned about y, from +z.")
+                .def_readwrite("roll", &Pose::roll, "Of the drive wheel, radians forwards.")
+                .def_readwrite("load_roll", &Pose::loadRoll, "Of the load wheels, left and right. Assign both.")
+                .def_readwrite("reach", &Pose::reach, "Of the mast, 0 to ReachTruck.REACH.")
+                .def_readwrite("lift", &Pose::lift, "Of the forks, 0 to what the truck was made with.")
+                .def_readwrite("shift", &Pose::shift, "Of the forks to the left, up to ReachTruck.SIDESHIFT each way.")
+                .def_readwrite("tilt", &Pose::tilt, "Of the forks, radians, their tips up.")
+                .def_readwrite("brake", &Pose::brake, "0 to 1, for the lamps.")
+                .def_readwrite("load", &Pose::load, "kg on the forks, for the driver's screen.");
+
+        using Controls = ReachTruck::Controls;
+        py::class_<Controls>(truck, "Controls", "What its driver asks of it.")
+                .def(py::init([](float speed, float steer, float reach, float lift, float shift, float tilt) { return Controls{speed, steer, reach, lift, shift, tilt}; }),
+                     py::arg("speed") = 0.f, py::arg("steer") = 0.f, py::arg("reach") = 0.f, py::arg("lift") = 0.f, py::arg("shift") = 0.f, py::arg("tilt") = 0.f)
+                .def_readwrite("speed", &Controls::speed, "m/s of the drive wheel over the floor, less than 0 with the forks behind.")
+                .def_readwrite("steer", &Controls::steer, "Radians the drive wheel is to be turned about y, from +z: to 2.1 each way.")
+                .def_readwrite("reach", &Controls::reach, "Where the mast is to go, as in Pose. So with the rest.")
+                .def_readwrite("lift", &Controls::lift)
+                .def_readwrite("shift", &Controls::shift)
+                .def_readwrite("tilt", &Controls::tilt);
+
+        const ReachTruck::Params plain;
+        truck.def(py::init([](const Color& paint, const Color& frame, float lift, const std::string& number, bool driverless) {
+                      return ReachTruck::create(ReachTruck::Params{paint, frame, lift, number, driverless});
+                  }),
+                  py::arg("paint") = plain.paint, py::arg("frame") = plain.frame, py::arg("lift") = plain.lift, py::arg("number") = plain.number,
+                  py::arg("driverless") = plain.driverless,
+                  "`lift` is how far up the forks go, in metres. `number` is written on it. `driverless` gives it the scanners and the lamps of one "
+                  "that drives itself.")
+                .def("pose", [](const ReachTruck& t) { return t.pose(); }, "A copy: hand it to set_pose() after a change.")
+                .def("set_pose", [](ReachTruck& t, const Pose& to) { t.pose(to); }, py::arg("pose"),
+                     "Moves its wheels, the mast's stages with their chains, and the forks. ReachTruckPhysics does this.")
+                .def("mast_height", &ReachTruck::mastHeight, py::arg("lift") = 0.f, "Of the top of the mast, with the forks that far up.")
+                .def_property("headlights", &ReachTruck::headlights, &ReachTruck::setHeadlights, "The lamps on the roof, with their beams.")
+                .def("colliders", [](const ReachTruck& t) {
+                         auto c = t.colliders();
+                         return std::map<std::string, std::vector<industrial::ColliderBox>>{
+                                 {"body", std::move(c.body)}, {"mast", std::move(c.mast)}, {"middle", std::move(c.middle)},
+                                 {"inner", std::move(c.inner)}, {"carriage", std::move(c.carriage)}, {"forks", std::move(c.forks)}};
+                     },
+                     "ColliderBoxes that stand in for its parts, in its frame with the mast back and the forks let down: \"body\", \"mast\" with its "
+                     "stages \"middle\" and \"inner\", \"carriage\" and \"forks\". ReachTruckPhysics needs no help with them.");
+        truck.attr("WIDTH") = ReachTruck::width;
+        truck.attr("WHEELBASE") = ReachTruck::wheelbase;
+        truck.attr("REACH") = ReachTruck::reach;
+        truck.attr("SIDESHIFT") = ReachTruck::sideshift;
+        truck.attr("FORK_LENGTH") = ReachTruck::forkLength;
+        truck.attr("FORK_LOW") = ReachTruck::forkLow;// the top of the forks, let down
+        truck.attr("MASS") = ReachTruck::mass;
+        truck.attr("CAPACITY") = ReachTruck::capacity;
+        truck.attr("TOP_SPEED") = ReachTruck::topSpeed;
+
+        // ---- its pilot -------------------------------------------------------
+        using Pilot = ReachTruckPilot;
+        py::class_<Pilot> pilot(
+                m, "ReachTruckPilot",
+                "Drives a ReachTruck through a Warehouse, and moves its pallets by the codes of their places. Every frame: "
+                "drive.input = pilot.step(drive.state(), dt). It only gives the controls that a driver has, and knows nothing of what holds the "
+                "pallet: before a place it looks how the pallet there really stands, and takes it as it is.");
+        py::class_<Pilot::State>(pilot, "State", "Where the truck is and what it does, in the world.")
+                .def(py::init([](const Vector3& position, float heading, float speed, const Pose& pose) { return Pilot::State{position, heading, speed, pose}; }),
+                     py::arg("position") = Vector3(), py::arg("heading") = 0.f, py::arg("speed") = 0.f, py::arg("pose") = Pose{})
+                .def_readwrite("position", &Pilot::State::position)
+                .def_readwrite("heading", &Pilot::State::heading, "About y, 0 with the forks to +z.")
+                .def_readwrite("speed", &Pilot::State::speed, "Of the drive wheel, m/s.")
+                .def_readwrite("pose", &Pilot::State::pose);
+        py::class_<Pilot::Eyes>(pilot, "Eyes", "What it sees of the world: functions to set, or those of ReachTruckPhysics.eyes().")
+                .def(py::init<>())
+                .def_readwrite("pallet", &Pilot::Eyes::pallet,
+                               "pallet(place) -> the frame of the pallet that stands at about this place, a Matrix4 under its middle with x along its "
+                               "length, or None.")
+                .def_readwrite("free", &Pilot::Eyes::free,
+                               "free(frame, size) -> whether nothing that can move is in a box of this size about the frame's origin, but for the truck "
+                               "and what is on its forks.");
+        pilot.def(py::init<const industrial::Warehouse&>(), py::arg("warehouse"), py::keep_alive<1, 2>())
+                .def_property("eyes", py::cpp_function([](Pilot& p) -> Pilot::Eyes& { return p.eyes; }, py::return_value_policy::reference_internal),
+                              py::cpp_function([](Pilot& p, const Pilot::Eyes& eyes) { p.eyes = eyes; }, py::keep_alive<1, 2>()),
+                              "Without them it takes the pallets to stand where the warehouse put them, and its way to be free.")
+                .def("fetch", &Pilot::fetch, py::arg("code"),
+                     "Takes the pallet at that place on its forks, once all it was told before is done. False if there is no such place.")
+                .def("store", &Pilot::store, py::arg("code"), "Sets the one on its forks down there.")
+                .def("fetch_staged", &Pilot::fetchStaged, py::arg("index"), "The same with the places on the floor by the docks, Warehouse.staged.")
+                .def("store_staged", &Pilot::storeStaged, py::arg("index"))
+                .def("go", [](Pilot& p, const std::pair<float, float>& to) { p.go({to.first, to.second}); }, py::arg("to"),
+                     "To the place on the lanes nearest to (x, z), in the warehouse's frame: inside the hall.")
+                .def("stop", &Pilot::stop, "Forgets what was still to do. The next step() stops the truck and its mast where they are.")
+                .def_property_readonly("busy", &Pilot::busy)
+                .def_property_readonly("doing", &Pilot::doing, "What it is at, in a few words.")
+                .def_property_readonly("problem", &Pilot::problem, "Why it gave up what it was told to do: empty while all is well, and again with the next order.")
+                .def_property_readonly("way", [](const Pilot& p) {
+                         std::vector<std::pair<float, float>> out;
+                         for (const auto& v : p.way()) out.emplace_back(v.x, v.y);
+                         return out;
+                     }, "The way it is driving, as (x, z) in the warehouse's frame.")
+                .def("step", &Pilot::step, py::arg("state"), py::arg("dt"), "What the driver does now, as ReachTruck.Controls. Once for every step of the world.");
     }
 
 }// namespace threepp_py

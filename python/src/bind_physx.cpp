@@ -45,6 +45,7 @@
 #endif
 #include "threepp/extras/sensors/Imu.hpp"
 #include "threepp/extras/vehicle/BuggyPhysics.hpp"
+#include "threepp/extras/vehicle/ReachTruckPhysics.hpp"
 #include "threepp/math/Quaternion.hpp"
 #include "threepp/math/Vector3.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
@@ -2170,6 +2171,26 @@ namespace threepp_py {
                 .def("update", &BuggyPhysics::update, "After world.step(), which has moved the car: turns its wheels and shows what they do.")
                 .def_property_readonly("body", py::cpp_function([](const BuggyPhysics& b) { return RigidBody(&b.actor()); }, py::keep_alive<0, 1>()),
                                        "What stands in for it in the world.");
+
+        using vehicle::ReachTruckPhysics;
+        py::class_<ReachTruckPhysics>(
+                m, "ReachTruckPhysics",
+                "Drives a ReachTruck in a PhysxWorld, where it takes up what its forks are under: nothing holds a pallet but its weight and the "
+                "friction of the forks. Every frame: set `input`, world.step(dt), update(). The truck is to be a child of the scene, or of "
+                "something at the origin, and is out of the world again when this is gone.")
+                .def(py::init<PhysxWorld&, vehicle::ReachTruck&>(), py::arg("world"), py::arg("truck"), py::keep_alive<1, 2>(), py::keep_alive<1, 3>())
+                .def_readwrite("input", &ReachTruckPhysics::input, "ReachTruck.Controls. It stays so until it is changed.")
+                .def("place", &ReachTruckPhysics::place, py::arg("position"), py::arg("heading") = 0.f,
+                     "Puts it on the floor there, at rest and with its forks let down. What is on them stays behind.")
+                .def("update", &ReachTruckPhysics::update, "After world.step(): moves the truck, its mast and its forks to where they are.")
+                .def("state", &ReachTruckPhysics::state, "For ReachTruckPilot.step().")
+                .def("eyes", &ReachTruckPhysics::eyes, py::keep_alive<0, 1>(), "What ReachTruckPilot.eyes is to be: it sees the bodies of the world.")
+                .def("pose", [](const ReachTruckPhysics& t) { return t.pose(); }, "As the last step of the world left it.")
+                .def_property_readonly("position", &ReachTruckPhysics::position)
+                .def_property_readonly("heading", &ReachTruckPhysics::heading, "About y, 0 with the forks to +z.")
+                .def_property_readonly("speed", &ReachTruckPhysics::speed, "Of the drive wheel, m/s.")
+                .def_property_readonly("load", &ReachTruckPhysics::load, "kg on the forks, as the pressure in the cylinder tells it: about, and while they do not move.")
+                .def_property_readonly("truck", [](const ReachTruckPhysics& t) { return std::static_pointer_cast<vehicle::ReachTruck>(t.truck().shared_from_this()); });
     }
 
 }// namespace threepp_py
