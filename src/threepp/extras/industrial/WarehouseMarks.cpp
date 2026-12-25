@@ -80,7 +80,7 @@ namespace {
             std::vector<float> at{0.f};
             for (std::size_t i = 1; i < line.size(); ++i) at.push_back(at.back() + line[i].distanceTo(line[i - 1]));
             if (at.back() < 0.15f) return;
-            const float v0 = static_cast<float>(row) / Rows, v1 = static_cast<float>(row + 1) / Rows;
+            const float v0 = static_cast<float>(row) / static_cast<float>(Rows), v1 = static_cast<float>(row + 1) / static_cast<float>(Rows);
             // Either way round, so that no two are alike.
             const bool back = rng_.nextFloat() < 0.5f, over = rng_.nextFloat() < 0.5f;
             unsigned int left = 0, right = 0;

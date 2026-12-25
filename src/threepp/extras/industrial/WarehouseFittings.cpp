@@ -87,12 +87,12 @@ namespace {
         const auto &low = geometry->boundingBox->min(), &top = geometry->boundingBox->max();
         const float k = high / (top.y - low.y);
         std::vector<unsigned int> made;
-        for (unsigned int i = 0; i < position.count(); ++i) {
+        for (int i = 0; i < position.count(); ++i) {
             const float u = (position.getX(i) - 0.5f * (low.x + top.x)) * k, v = (position.getY(i) - 0.5f * (low.y + top.y)) * k;
             made.push_back(b.vertex({x + u, y + v, lift}, {0, 0, 1}, u, v));
         }
         const auto& index = *geometry->getIndex();
-        for (unsigned int i = 0; i + 2 < index.count(); i += 3) {
+        for (int i = 0; i + 2 < index.count(); i += 3) {
             b.triangle(made[index.getX(i)], made[index.getX(i + 1)], made[index.getX(i + 2)]);
         }
     }
