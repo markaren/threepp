@@ -1,0 +1,17 @@
+#version 460
+#extension GL_EXT_buffer_reference : require
+
+// Never run: primeShaderCompiler() (VulkanResources.hpp) compiles it before a
+// new device's other pipelines. kStart is another number each time, so that no
+// cache serves it.
+
+layout(local_size_x = 1) in;
+
+layout(constant_id = 0) const uint kStart = 0u;
+
+layout(buffer_reference, std430) writeonly buffer Word { uint value; };
+layout(push_constant) uniform Push { Word to; } pc;
+
+void main() {
+    pc.to.value = kStart;
+}

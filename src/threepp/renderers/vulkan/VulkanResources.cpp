@@ -3,10 +3,12 @@
 #include "threepp/renderers/vulkan/EnvKnob.hpp"
 #include "threepp/renderers/vulkan/DescriptorShadow.hpp"
 #include "threepp/renderers/vulkan/VulkanContext.hpp"// routes vkCreateShaderModule (NoContraction)
+#include "threepp/renderers/vulkan/shaders/first_compile.comp.spv.h"
 #include "threepp/utils/ThreadPool.hpp"
 
 #include <cstdlib>
 #include <mutex>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -116,6 +118,35 @@ namespace threepp::vulkan {
             return createComputePipeline(device, cache, layout, words.data(), words.size() * sizeof(uint32_t),
                                          name.c_str());
         });
+    }
+
+    void primeShaderCompiler(VkPhysicalDevice physicalDevice, VkDevice device) {
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(physicalDevice, &props);
+        if (props.vendorID != 0x10DEu) return;// NVIDIA
+
+        VkPushConstantRange push{};
+        push.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        push.size       = sizeof(VkDeviceAddress);
+        VkPipelineLayoutCreateInfo plci{};
+        plci.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        plci.pushConstantRangeCount = 1;
+        plci.pPushConstantRanges    = &push;
+        VkPipelineLayout layout = VK_NULL_HANDLE;
+        check(vkCreatePipelineLayout(device, &plci, nullptr, &layout), "vkCreatePipelineLayout(first compile)");
+        const struct Owned {// the compile may throw
+            VkDevice device;
+            VkPipelineLayout layout;
+            ~Owned() { vkDestroyPipelineLayout(device, layout, nullptr); }
+        } owned{device, layout};
+
+        const uint32_t start = std::random_device{}();
+        const VkSpecializationMapEntry entry{0, 0, sizeof(start)};
+        const VkSpecializationInfo spec{1, &entry, sizeof(start), &start};
+        vkDestroyPipeline(device,
+                          createComputePipeline(device, VK_NULL_HANDLE, layout, kFirstCompileCompSpv,
+                                                sizeof(kFirstCompileCompSpv), "first compile", &spec),
+                          nullptr);
     }
 
     namespace {

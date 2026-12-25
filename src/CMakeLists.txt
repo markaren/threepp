@@ -1495,6 +1495,9 @@ if (THREEPP_WITH_VULKAN)
 
     include(${PROJECT_SOURCE_DIR}/cmake/CompileVulkanShaders.cmake)
     set(_vk_shaders "${CMAKE_CURRENT_SOURCE_DIR}/threepp/renderers/vulkan/shaders")
+    # Compiled before a new device's other pipelines and never run
+    # (primeShaderCompiler(), vulkan/VulkanResources.hpp).
+    compile_vulkan_shader(threepp "${_vk_shaders}/first_compile.comp" kFirstCompileCompSpv)
     # Path-traced LIDAR scanner — private ray-tracing pipeline that emits
     # one beam per launched thread, evaluates the LIDAR equation in the
     # closest-hit shader, and writes per-beam returns back to the host
