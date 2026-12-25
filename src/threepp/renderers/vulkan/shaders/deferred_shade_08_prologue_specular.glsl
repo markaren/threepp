@@ -48,7 +48,8 @@
     // past it the lobe takes the gathered light by its albedo (roughSpecW).
     // PER LIGHT on top of that: a light whose strata are too far apart for this
     // lobe goes back to the ray, which draws its mirrored image where the strata
-    // drew separate highlights (emissive_lights.glsl, kEmRaySpacing0). The NEE
+    // drew separate highlights (emissive_lights.glsl, kEmRaySpacing0), and so does
+    // one so large that few of a pixel's own points see it (kEmRayDrawn0). The NEE
     // keeps 1 - share of each light and the hit scales the emitter it hit by
     // mix(1 - specNEET, 1, share), so the two still add to one. Only where
     // the ray's image is one it can hold: the DETERMINISTIC band (roughness <

@@ -448,8 +448,9 @@ layout(constant_id = 10) const uint kSceneBare = 0u;
 // (giHalfGather) and gathers nothing itself, so the gather is not compiled in.
 layout(constant_id = 13) const uint kGiHalf = 0u;
 // 1 = the emitter list has light points this frame (emissive_lights.glsl; under Ray
-// Reconstruction only): the code that reads them is compiled in. 0, every scene of
-// fewer lamps, drops it: a scene of 4 lamps paid 0.1 ms of 9 for it.
+// Reconstruction only): the code that reads them is compiled in. 0 drops it: a scene of
+// lamps without points paid 0.1 ms of 9 for it. 2 = and the list has more lamps than the
+// light table holds: the code for fewer is dropped (emLightCount).
 layout(constant_id = 14) const uint kLightPoints = 0u;
 const bool kSM = kShadowMaps != 0u;
 // The pixel class this module is for (kShadeClass*, vulkan_shared.h), a define of its build (src/CMakeLists.txt): 0, the

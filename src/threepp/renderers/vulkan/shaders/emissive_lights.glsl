@@ -30,19 +30,19 @@
 //                 + 4 * the path tracer's opaque share
 //   [N]           header: v0.x = light count L (float-int), v0.y = gateK (the range
 //                 gate's exposure term, 0 = gate off), v0.z = the float index of the
-//                 packed CDF (float-int); v1.xyzw, v2.xyzw = the TLAS
-//                 instanceCustomIndex of lights 0..7 (float-ints, -1 = none), written
-//                 when L <= kEmissiveCoverMaxLights (emLightOfInstance); when
-//                 L > kEmissiveGateMaxLights v1.xyz = the corner the light points'
+//                 packed CDF (float-int); v1.xyz = the corner the light points'
 //                 places are counted from and v1.w the step, 0 where the list has
-//                 none (emPointsOpen); rest 0
+//                 none (emPointsOpen); v2.xyzw, emission.xyzw = the TLAS
+//                 instanceCustomIndex of lights 0..7 (float-ints, -1 = none), written
+//                 when L <= kEmissiveCoverMaxLights (emLightOfInstance); rest 0
 //   [N+1, N+1+L)  EmLight records, written only when L ≤ kEmissiveGateMaxLights (the
 //                 coverage mode reads them only when L ≤ kEmissiveCoverMaxLights):
 //                   v0.xyz centre, v0.w bounding radius
 //                   v1.xyz Σ area·n̂ (world; ≈ 0 for a closed shell; n̂ the back's
 //                   for a light that shines from its back), v1.w CDF start
 //                   v2.x triBegin, v2.y triCount (float-ints; negative: never a
-//                   point proxy), v2.z area, v2.w power
+//                   point proxy, and a quarter more: a ball, emIsBall), v2.z area,
+//                   v2.w power
 //                   emission.rgb Le, emission.w gate = max(Le)·area
 //   then          only when kEmissiveCoverMaxLights < L ≤ kEmissiveGateMaxLights:
 //                 a second record per light, all that emPickBuild reads of it:
@@ -67,6 +67,16 @@
 // proxy's closed-shell term is A/4 (exact for a sphere, ~20 % off for a cylinder, up
 // to 50 % off face-on for a box), so a coarse box-like emitter keeps its area strata
 // instead: a lone 12-tri emissive cube renders bit-identically to the global pick.
+// In a highlight drawn from light points a light is one point only while it is small beside
+// the lobe, up to this times its alpha: a globe of 0.3 m, 3 m over a floor of roughness 0.3,
+// had a highlight 0.7 times as wide as the path trace's, and hard shadows in it.
+#define kEmPointLobe 0.3
+// Up to this many of its radii from a light's centre a sample takes all kEmPickPoints of its
+// light points.
+#define kEmBeside 1.5
+// (The radius of a ball just around a ball lamp's corners / its bounding radius, half the
+// diagonal of its box)^2: 1/3 and some room.
+#define kEmBallRim 0.36
 // A light's share of the spare strata, extra * power / areaPower, is an integer
 // for a lone area light (extra * P / P) and for lights of equal power (extra / k),
 // and the float quotient is that integer or one ulp under it depending on the
@@ -117,6 +127,12 @@
 #define kEmRaySpacing1 0.5
 #define kEmRayHit0     12.0
 #define kEmRayHit1     32.0
+// Light points leave no gaps, and the ray's image is sharper than the lobe's: a window over
+// a road of roughness 0.2 is 4 % off the path trace by them, 12 % by the ray. The ray is the
+// better one only for a lamp so large that few of the points fall in the lobe, and the
+// firefly clamp cuts those.
+#define kEmRayDrawn0   64.0
+#define kEmRayDrawn1   256.0
 #define kEmNoLight     0xFFFFFFFFu
 
 struct EmPlan {
@@ -158,7 +174,15 @@ float emShownFlat(in EmTri r, float c) {
     return sides == 1u || sides == 2u ? max(c, 0.0) : abs(c);
 }
 
-uint emLightCount() { return uint(emissiveTris[pc.emissiveCount].v0.x + 0.5); }
+// A kernel for a list longer than the light table knows no more than that: all the code for
+// fewer lamps goes. It stands in for another list's kernel only until that is compiled, and
+// picks by power till then.
+uint emLightCount() {
+#ifdef EM_POINT
+    if (kLightPoints == 2u) return uint(kEmissiveGateMaxLights) + 1u;
+#endif
+    return uint(emissiveTris[pc.emissiveCount].v0.x + 0.5);
+}
 
 // RANGE gate. A lamp that is on costs the frame its sampling at EVERY shaded point,
 // lit by it or not: a fishing boat's lanterns and twelve cars' tail lamps were 3 ms
@@ -181,7 +205,16 @@ float emGateBound(vec3 P) {
     return m * k;
 }
 
-EmPlan emPlanBuild(vec3 P, int EM) {
+// Whether the light of record r is a ball of one colour that shines outward (host: emitterBall).
+bool emIsBall(in EmTri r) { return fract(r.v2.y) > 0.0; }
+
+// Whether the light of record r has light points enough of its own to be drawn from them:
+// four in every set.
+bool emLightDrawn(in EmTri r) { return r.v2.w * float(kEmSetPoints) >= 4.0 * pc.emissiveTotalPower; }
+
+// `pointRatio`: up to this radius / distance a tessellated light drawn from light points is
+// one point instead.
+EmPlan emPlanBuild(vec3 P, int EM, float pointRatio) {
     EmPlan pl;
     pl.count = EM; pl.cover = false; pl.L = 0u; pl.proxyBits = 0u; pl.weighed = 0.0;
     for (int i = 0; i < kEmissiveCoverMaxLights; ++i) pl.n[i] = 0u;
@@ -194,7 +227,7 @@ EmPlan emPlanBuild(vec3 P, int EM) {
         const EmTri r = emissiveTris[pc.emissiveCount + 1u + l];
         pw[l] = r.v2.w;
         const float d = length(r.v0.xyz - P);
-        const bool proxy = (r.v0.w <= kEmProxyMaxRatio * d) && (int(r.v2.y) >= kEmProxyMinTris);
+        const bool proxy = (r.v0.w <= (emLightDrawn(r) || emIsBall(r) ? pointRatio : kEmProxyMaxRatio) * d) && (int(r.v2.y) >= kEmProxyMinTris);
         if (proxy) pl.proxyBits |= (1u << l); else areaPow += r.v2.w;
         pl.n[l] = 1u;// every light gets at least one
     }
@@ -258,6 +291,12 @@ const float kEmMaxSampleSolidAngle = EM_MAX_SAMPLE_SOLID_ANGLE;
 // each of kEmSetPoints equal shares of the list's power, as a pixel's strata had. The pixel
 // draws the set.
 //
+// A list of the coverage mode has them too, and a light takes those that lie on it (the
+// lights' shares of the power are stretches of the list): from four or eight fixed places a
+// lone lamp's highlight was as many blobs, and places of the pixel's own, looked up one by
+// one, made the frame of a room lit by a knot of 17 000 triangles 1.6 times as long. A ball
+// needs none (emPickBall).
+//
 // What the points of a frame get wrong of a lamp they get wrong for every pixel it lights,
 // and the denoiser takes that for a lamp that flickers. A lamp with n points in all is
 // seen by one pixel in kEmPointSets / n, so the pixels' own noise hides it as far as about
@@ -266,8 +305,8 @@ const float kEmMaxSampleSolidAngle = EM_MAX_SAMPLE_SOLID_ANGLE;
 // street lamps 60 times as bright.
 //
 // Without Ray Reconstruction all pixels take the same few samples (kEmCoherent) and the
-// search costs little; nor are there points for a list spread wider than their places
-// can be counted in (kEmPointReach), or for a frame whose pixels are not sorted.
+// search costs little; nor are there points for a list between those two, one spread wider
+// than their places can be counted in (kEmPointReach), or a frame whose pixels are not sorted.
 // kLightPoints says there are, and the frame is asked all the same: a kernel that has the
 // code may draw one that has none.
 #ifdef EM_POINT
@@ -289,7 +328,7 @@ void emPointsFind() {
     gEmPoints = EmPoints(counted.xyz, counted.w);
 }
 bool emPointsOpen() {
-    if (kLightPoints == 0u || pc.sortAddr == uvec2(0u) || emLightCount() <= uint(kEmissiveGateMaxLights)) return false;
+    if (kLightPoints == 0u || pc.sortAddr == uvec2(0u)) return false;
     emPointsFind();
     return gEmPoints.unit > 0.0;
 }
@@ -298,6 +337,18 @@ bool emPointsOpen() {
 uint emPointAt(int k, int count, float at, float set) {
     const uint share = uint((float(k) + at) / float(count) * float(kEmSetPoints));
     return min(uint(set * float(kEmPointSets)), uint(kEmPointSets - 1)) * uint(kEmSetPoints) + min(share, uint(kEmSetPoints - 1));
+}
+// How far into its place among the kEmPointSets * kEmSetPoints of the frame each point is.
+float emPointTurn() { return float((pc.frame * 3518319155u) >> 8u) / 16777216.0; }
+// The points of set `set` on a stretch of the list's power (from, how much): the first and how
+// many. Point k of a set is (k + its place) / kEmSetPoints of the way through the list.
+uvec2 emPointsOn(float set, vec2 stretch) {
+    const uint  s     = min(uint(set * float(kEmPointSets)), uint(kEmPointSets - 1));
+    const float share = float(kEmSetPoints) / pc.emissiveTotalPower;
+    const float place = (float(s) + emPointTurn()) / float(kEmPointSets);
+    const int   lo    = clamp(int(ceil(stretch.x * share - place)), 0, kEmSetPoints - 1);
+    const int   hi    = clamp(int(ceil((stretch.x + stretch.y) * share - place)), lo + 1, kEmSetPoints);
+    return uvec2(s * uint(kEmSetPoints) + uint(lo), uint(hi - lo));
 }
 // The words of a point at `at` on a triangle of normal n (of any length), sides and radiance
 // le. The place is counted in 23 bits an axis, the normal's in 12 on the octahedron.
@@ -500,6 +551,22 @@ float emPickWeight(in EmPick pk, vec3 P, uint l) {
          * emPickLobe(pk, dir, cosN, pk.a2 > 0.0 ? a * a : 0.0);
 }
 
+// Whether P is in the highlight of one of the first L lights or near it: some of the light
+// lies within kEmNearLobe times the lobe's width, where the lobe still has a hundredth of its
+// peak.
+#define kEmNearLobe 3.0
+bool emNearLobe(in EmPick pk, vec3 P, uint L) {
+    for (uint l = 0u; l < L; ++l) {
+        const vec4  c   = emissiveTris[pc.emissiveCount + 1u + l].v0;
+        const vec3  toC = c.xyz - P;
+        const float d   = max(length(toC), 1e-6);
+        const vec3  h   = pk.V + toC / d;// twice the half angle's cosine long
+        const float len = max(length(h), 1e-3), cosH = max(dot(pk.N, h) / len, 1e-3);
+        const float w   = kEmNearLobe * sqrt(pk.a2) + min(c.w / d, 1.0) / len;
+        if (1.0 - cosH * cosH <= w * w * cosH * cosH) return true;
+    }
+    return false;
+}
 // Set while what is lit was found along a ray drawn at random under Ray Reconstruction: a
 // rough surface's reflection. The next pixel's ray lands elsewhere and draws again.
 bool gEmDrawnHit = false;
@@ -512,6 +579,7 @@ int emPickRays(int EM) { return gEmDrawnHit ? 1 : max(EM / 2, min(EM, 4)); }
 // by daylight nearly every point is out of every lamp's range, and weighing a street's 18
 // lamps at each of them first took 0.4 to 0.8 ms of a 1080p frame (RTX 5080).
 EmPick emPickBuild(vec3 P, vec3 N, vec3 V, float a2, float f0, int EM, float reach) {
+    float pointRatio = kEmProxyMaxRatio;
     EmPick pk;
     pk.count = 0; pk.N = N; pk.V = V; pk.a2 = a2; pk.f0 = f0;
     pk.L = 0u; pk.sum = 0.0; pk.at = 0u; pk.upTo = 0.0; pk.points = 0;
@@ -523,11 +591,23 @@ EmPick emPickBuild(vec3 P, vec3 N, vec3 V, float a2, float f0, int EM, float rea
     if (emPointsOpen()) {
         pk.points = EM * kEmPickPoints;
         pk.count  = emPickRays(EM);
-        return pk;
+        if (L > uint(kEmissiveCoverMaxLights)) return pk;
+        // Few lamps, all lit from here: half the points do, and a quarter where a ray hits.
+        // Lamps ten times as bright as a shop's window lost a tenth of their highlight to the
+        // firefly clamp with half a highlight's points, a fifth with a quarter.
+        pk.points /= a2 > 0.0 ? 2 : 4;
+        EM = pk.count;
+        if (a2 > 0.0) {
+            pointRatio = min(pointRatio, kEmPointLobe * sqrt(a2));
+            if (!emNearLobe(pk, P, L)) {
+                pk.points /= EM;
+                EM = 1;
+            }
+        }
     }
 #endif
     if (L <= uint(kEmissiveCoverMaxLights) || L > uint(kEmissiveGateMaxLights)) {
-        gEmPickPlan = emPlanBuild(P, EM);
+        gEmPickPlan = emPlanBuild(P, EM, pointRatio);
         pk.count = gEmPickPlan.count;
         return pk;
     }
@@ -550,7 +630,7 @@ EmPick emPickBuild(vec3 P, vec3 N, vec3 V, float a2, float f0, int EM, float rea
 EmPlan emPlanBuildHit(vec3 P, vec3 N, int EM) {
     const uint L = emLightCount();
     if (L <= uint(kEmissiveCoverMaxLights) || L > uint(kEmissiveGateMaxLights)) {
-        EmPlan pl = emPlanBuild(P, EM);
+        EmPlan pl = emPlanBuild(P, EM, kEmProxyMaxRatio);
         if (emGateBound(P) < 1.0) pl.count = 0;
         return pl;
     }
@@ -623,17 +703,19 @@ vec3 emPickAim(int points, float xi) {
 }
 
 #ifdef EM_POINT
-// Sample s's light points: what the whole list would give at P if it were like them, and
-// one of them, `aim`, drawn by what it gives, `turn` in [0, 1) says which. shift.y draws the
-// set and shift.z the point in each share of it.
-vec3 emPickPoints(in EmPick pk, vec3 P, int s, vec3 shift, float turn, out vec3 aim) {
-    const int   n   = pk.points / pk.count;
-    const float set = fract(shift.y + float(s) * 0.6180339887);
+// `points` of sample s's light points, stratum k of `strata` on a stretch of the list's power
+// (from, how much): what the stretch would give at P if it were like them, and one of them,
+// `aim`, drawn by what it gives, `turn` in [0, 1) says which. shift.y draws the set and shift.z
+// the point in each share of it.
+vec3 emPickPoints(in EmPick pk, vec3 P, int s, int k, int strata, vec2 stretch, int points, vec3 shift, float turn, out vec3 aim) {
+    const uvec2 on = emPointsOn(fract(shift.y + float(s) * 0.6180339887), stretch);
+    const int   n  = clamp(points, 1, int(on.y));
     vec3  E   = vec3(0.0);
     float sum = 0.0;
     aim = P;
     for (int i = 0; i < n; ++i) {
-        const EmPoint p = emPointRead(emPointAt(s * n + i, pk.points, shift.z, set));
+        const float   at = (float(k * n + i) + shift.z) / float(strata * n);
+        const EmPoint p  = emPointRead(on.x + min(uint(at * float(on.y)), on.y - 1u));
         const vec3  toL   = p.at - P;
         const float dist2 = max(dot(toL, toL), 1e-8);
         const vec3  L     = toL * inversesqrt(dist2);
@@ -644,11 +726,42 @@ vec3 emPickPoints(in EmPick pk, vec3 P, int s, vec3 shift, float turn, out vec3 
         E   += p.hue * e;
         sum += e;
         // The draw goes on inside the part `turn` fell in, stretched to [0, 1) again.
-        const float chance = e / sum;
+        const float chance = e / max(sum, 1e-30);
         if (turn < chance) { aim = p.at; turn /= chance; }
         else turn = (turn - chance) / max(1.0 - chance, 1e-6);
     }
-    return E * (pc.emissiveTotalPower / float(n));
+    return E * (stretch.y / float(n));
+}
+
+// The same of a lamp that is a ball, its centre at toC from P (d2 its square): stratum k of
+// `strata` is a sector of the disc the ball is seen as, with `points` spread evenly over it by the
+// golden ratio. Half of a ball's light points are on its far side and the others crowd toward its
+// rim: the highlight of a globe on a floor of roughness 0.2 had five times the noise a frame, and
+// Ray Reconstruction left it as grain while the camera moved.
+vec3 emPickBall(in EmPick pk, vec3 P, in EmTri lamp, vec3 toC, float d2, int k, int strata, int points, vec3 shift, float turn, out vec3 aim) {
+    const float s2   = lamp.v2.z / (12.5663706 * d2);// the sine of the half angle it is seen under, squared
+    const float cap  = s2 / (1.0 + sqrt(1.0 - s2));  // 1 - its cosine
+    const vec3  axis = toC * inversesqrt(d2);
+    const vec3  t    = normalize(abs(axis.y) < 0.9 ? vec3(-axis.z, 0.0, axis.x) : vec3(0.0, axis.z, -axis.y));
+    const vec3  b    = cross(axis, t);
+    float sum = 0.0;
+    vec3  L   = axis;
+    for (int i = 0; i < points; ++i) {
+        const float x = cap * (float(i) + fract(shift.y + float(k) * 0.6180339887)) / float(points);
+        const float a = 6.2831853 / float(strata) * (float(k) + fract(shift.z + float(i) * 0.6180339887));
+        const vec3  w = (1.0 - x) * axis + sqrt(x * (2.0 - x)) * (cos(a) * t + sin(a) * b);
+        const float cosN = dot(pk.N, w);
+        if (cosN <= 0.01) continue;
+        const float e = emPickLobe(pk, w, cosN, pk.a2);
+        sum += e;
+        const float chance = e / max(sum, 1e-30);
+        if (turn < chance) { L = w; turn /= chance; }
+        else turn = (turn - chance) / max(1.0 - chance, 1e-6);
+    }
+    // The shadow ray ends where it enters a ball just around the lamp's corners.
+    const float along = dot(toC, L);
+    aim = P + L * (along - sqrt(max(along * along - d2 + kEmBallRim * lamp.v0.w * lamp.v0.w, 0.0)));
+    return lamp.emission.rgb * (sum * 6.2831853 * cap / float(points));
 }
 #endif
 
@@ -663,10 +776,35 @@ bool emPickSample(inout EmPick pk, int s, vec3 P, vec3 shift, out EmSample es) {
     es.light = kEmNoLight;
     es.w = 1.0; es.gw = 1.0; es.backoff = 0.0; es.lp = P;
     const float turn = fract(shift.x + float(s) * 0.7548776662);
+    // The sample stands for stratum k of n on a stretch of the list's power: all of the list,
+    // or in the coverage mode the light the plan gives the sample to.
+    const bool cover = gEmPickPlan.cover;
+    vec2  stretch = vec2(0.0, pc.emissiveTotalPower);// from, how much
+    int   k = s, n = pk.count, points = pk.points / pk.count;
+    bool  proxy = false;
+    float d2 = 0.0;// to the light's centre
+    EmTri lamp;
+    if (cover) {
+        uint l = 0u; int base = 0;
+        for (; l + 1u < gEmPickPlan.L && s >= base + int(gEmPickPlan.n[l]); ++l) base += int(gEmPickPlan.n[l]);
+        lamp     = emissiveTris[pc.emissiveCount + 1u + l];
+        proxy    = (gEmPickPlan.proxyBits & (1u << l)) != 0u;
+        stretch  = vec2(lamp.v1.w, lamp.v2.w);
+        k        = s - base;
+        n        = int(gEmPickPlan.n[l]);
+        d2       = dot(lamp.v0.xyz - P, lamp.v0.xyz - P);
+        es.light = l;
+        // Right beside a light a few of its points give most of its light, and the firefly
+        // clamp cuts those: the glow on a ceiling around its lamps, seen through a pane, lost
+        // up to a quarter of its light at 2 points a ray.
+        if (d2 < kEmBeside * kEmBeside * lamp.v0.w * lamp.v0.w) points = max(points, kEmPickPoints);
+    }
 #ifdef EM_POINT
-    if (pk.points > 0) {
-        es.w = 1.0 / float(pk.count);
-        E = emPickPoints(pk, P, s, shift, turn, es.lp);
+    const bool ball = cover && emIsBall(lamp) && d2 > 1.1 * kEmBallRim * lamp.v0.w * lamp.v0.w;
+    if (pk.points > 0 && (!cover || (!proxy && (ball || emLightDrawn(lamp))))) {
+        es.w = 1.0 / float(n);
+        E = ball ? emPickBall(pk, P, lamp, lamp.v0.xyz - P, d2, k, n, points, shift, turn, es.lp)
+                 : emPickPoints(pk, P, s, k, n, stretch, points, shift, turn, es.lp);
     } else
 #endif
     if (pk.L > 0u) {
@@ -708,27 +846,19 @@ bool emPickSample(inout EmPick pk, int s, vec3 P, vec3 shift, out EmSample es) {
             if (pk.upTo >= hi || pk.at + 1u >= pk.L) break;
             pk.upTo += gEmPickW[++pk.at];
         }
-    } else if (gEmPickPlan.cover) {
-        uint l = 0u; int base = 0;
-        for (; l + 1u < gEmPickPlan.L && s >= base + int(gEmPickPlan.n[l]); ++l) base += int(gEmPickPlan.n[l]);
-        const uint n = gEmPickPlan.n[l];
-        if (n >= 4u || (gEmPickPlan.proxyBits & (1u << l)) != 0u)
-            return emPlanSample(gEmPickPlan, s, P, /*far=*/false, kEmCoherent, es);
-        const EmTri r   = emissiveTris[pc.emissiveCount + 1u + l];
-        const vec3  toC = r.v0.xyz - P;
-        const uint  first = uint(r.v2.x + 0.5), tris = max(uint(abs(r.v2.y) + 0.5), 1u);
-        const bool  small = r.v0.w * r.v0.w <= kEmProxyMaxRatio * kEmProxyMaxRatio * dot(toC, toC);
-        const int   points = small ? kEmPickPoints / 2 : kEmPickPoints;
-        es.light = l;
-        es.w     = 1.0 / float(n);
-        E = emPickEval(pk, P, first, first + tris - 1u, r.v1.w, r.v2.w, float(s - base) * es.w, es.w, points,
-                       float(s), shift);
-        es.lp = emPickAim(points, turn);
+    } else if (cover && (n >= 4 || proxy)) {
+        return emPlanSample(gEmPickPlan, s, P, /*far=*/false, kEmCoherent, es);
     } else {
-        es.w = 1.0 / float(pk.count);
-        E = emPickEval(pk, P, 0u, pc.emissiveCount - 1u, 0.0, pc.emissiveTotalPower, float(s) * es.w, es.w,
-                       kEmPickPoints, float(s), shift);
-        es.lp = emPickAim(kEmPickPoints, turn);
+        uint first = 0u, last = pc.emissiveCount - 1u;
+        points = kEmPickPoints;
+        if (cover) {
+            first = uint(lamp.v2.x + 0.5);
+            last  = first + max(uint(abs(lamp.v2.y) + 0.5), 1u) - 1u;
+            if (lamp.v0.w * lamp.v0.w <= kEmProxyMaxRatio * kEmProxyMaxRatio * d2) points /= 2;
+        }
+        es.w  = 1.0 / float(n);
+        E     = emPickEval(pk, P, first, last, stretch.x, stretch.y, float(k) * es.w, es.w, points, float(s), shift);
+        es.lp = emPickAim(points, turn);
     }
     const vec3 toL = es.lp - P;
     es.dist = length(toL);
@@ -742,7 +872,7 @@ bool emPickSample(inout EmPick pk, int s, vec3 P, vec3 shift, out EmSample es) {
 // The reflection ray's share of light l's specular at P (see kEmRaySpacing0).
 // The solid angle is the point proxy's projected area over d^2: a one-sided
 // light by its facing (emShownFlat), a closed shell by A/4.
-float emSpecRayShare(in EmPlan pl, uint l, vec3 P, float roughness) {
+float emSpecRayShare(in EmPlan pl, uint l, vec3 P, float roughness, bool drawn) {
 #ifdef THREEPP_NO_RAY_QUERY
     return 0.0;// no ray hits anything: the strata are the light's only specular
 #else
@@ -756,6 +886,7 @@ float emSpecRayShare(in EmPlan pl, uint l, vec3 P, float roughness) {
     const float omega   = min(aProj / d2, 6.2831853);
     const float a       = roughness * roughness;
     const float y       = omega / (3.14159265 * max(a * a, 1e-8));
+    if (drawn) return smoothstep(kEmRayDrawn0, kEmRayDrawn1, y);
     return smoothstep(kEmRaySpacing0, kEmRaySpacing1, y / float(max(pl.n[l], 1u)))
          * smoothstep(kEmRayHit0, kEmRayHit1, y);
 #endif
@@ -763,11 +894,11 @@ float emSpecRayShare(in EmPlan pl, uint l, vec3 P, float roughness) {
 
 // Every light's share in 8 bits, lights 0..3 in .x and 4..7 in .y: the strata
 // and the reflection hit read the same quantised number.
-uvec2 emSpecRayShares(in EmPlan pl, vec3 P, float roughness, float scale) {
+uvec2 emSpecRayShares(in EmPlan pl, vec3 P, float roughness, float scale, bool drawn) {
     uvec2 bits = uvec2(0u);
     if (!pl.cover) return bits;
     for (uint l = 0u; l < pl.L; ++l) {
-        const uint q = uint(emSpecRayShare(pl, l, P, roughness) * scale * 255.0 + 0.5);
+        const uint q = uint(emSpecRayShare(pl, l, P, roughness, drawn) * scale * 255.0 + 0.5);
         bits[l >> 2u] |= q << (8u * (l & 3u));
     }
     return bits;
@@ -781,8 +912,8 @@ float emRayShareOf(uvec2 bits, uint l) {
 uint emLightOfInstance(int instanceId) {
     const uint L = emLightCount();
     if (L == 0u || L > uint(kEmissiveCoverMaxLights)) return kEmNoLight;
-    const vec4 lo = emissiveTris[pc.emissiveCount].v1;
-    const vec4 hi = emissiveTris[pc.emissiveCount].v2;
+    const vec4 lo = emissiveTris[pc.emissiveCount].v2;
+    const vec4 hi = emissiveTris[pc.emissiveCount].emission;
     for (uint l = 0u; l < L; ++l) {
         const float e = l < 4u ? lo[l] : hi[l - 4u];
         if (e >= 0.0 && int(e + 0.5) == instanceId) return l;

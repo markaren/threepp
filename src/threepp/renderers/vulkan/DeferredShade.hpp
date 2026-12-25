@@ -398,7 +398,8 @@ namespace threepp::vulkan {
             // The emitter list is one that light points are drawn over: with
             // rayRecon they are (emitter_points.comp), and the shade is its
             // kLightPoints permutation (constant_id 14).
-            bool lightPoints = false;
+            // 2: and it has more lamps than the light table holds.
+            uint32_t lightPoints = 0u;
             // The pixel classes the scene's materials give beside the sky and the
             // plain ones (1u << kShadeClassWater, 1u << kShadeClassSpecial).
             uint32_t classes = 0u;
@@ -626,7 +627,7 @@ namespace threepp::vulkan {
         void buildAhead(uint64_t key, uint32_t classes);
         // The frame's light points are drawn beside the sort, for the kernels that
         // read them.
-        [[nodiscard]] bool drawsLightPoints(const DispatchParams& p) const { return p.rayRecon && p.lightPoints && sortsPixels(p); }
+        [[nodiscard]] bool drawsLightPoints(const DispatchParams& p) const { return p.rayRecon && p.lightPoints != 0u && sortsPixels(p); }
         VkPipeline sortPipe_  = VK_NULL_HANDLE;// shade_sort.comp
         VkPipeline lightPointsPipe_ = VK_NULL_HANDLE;// emitter_points.comp
         Buffer     sort_{};                    // its lists (shade_class.glsl's ShadeSortBuf)
