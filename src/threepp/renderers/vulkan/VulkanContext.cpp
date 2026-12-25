@@ -46,6 +46,8 @@ namespace threepp::vulkan {
     // file's own). Registers the view for the render graph's descriptor shadow.
     VkResult createImageView(VkDevice device, const VkImageViewCreateInfo* info,
                              const VkAllocationCallbacks* allocator, VkImageView* view);
+    // Also there: the small pipeline a new device compiles first.
+    void primeShaderCompiler(VkPhysicalDevice physicalDevice, VkDevice device);
 
 #if defined(THREEPP_WITH_DLSS)
     // Defined in DlssUpscaler.cpp (free function so this TU doesn't pull in
@@ -455,6 +457,9 @@ namespace threepp::vulkan {
                                   env::flag("THREEPP_VK_SHADE_BACKGROUND", !preferHeadlessSurface);
         createPipelineCache();
         startupMark("context: pipeline cache");
+        // Never before or beside the load of the cache files (VulkanResources.hpp).
+        primeShaderCompiler(physicalDevice_, device_);
+        startupMark("context: shader compiler primed");
         createAllocator();
         startupMark("context: allocator");
         createSwapchain();

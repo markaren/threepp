@@ -60,6 +60,18 @@ namespace threepp::vulkan {
     void queueComputePipeline(VulkanContext& ctx, VkPipeline& out, VkPipelineLayout layout,
                               std::vector<uint32_t> words, const char* what);
 
+    // Compiles one small pipeline on a new device and drops it, before anything
+    // else is compiled there. When several threads start a device's first
+    // compiles at once, NVIDIA's driver (621.47) can build a ray query shader
+    // wrong: its light is wrong, and the pipeline cache keeps it for every
+    // later run (2026-12-25, three shaders on three threads: in 35 of 100
+    // programs; after this, in none). A compile served from a cache does not
+    // help, hence the constant that is another number each time.
+    // Call it AFTER the pipeline cache files are loaded: a device that compiled
+    // before that is refused the stored full shade kernel, a compile of 99 s.
+    // About 15 ms; on another vendor's device it does nothing.
+    void primeShaderCompiler(VkPhysicalDevice physicalDevice, VkDevice device);
+
     // Round x up to the nearest multiple of `align` (align must be a power of two).
     [[nodiscard]] inline uint32_t alignUp(uint32_t x, uint32_t align) {
         return (x + align - 1) & ~(align - 1);
