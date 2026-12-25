@@ -20,7 +20,9 @@
 //   [8] 65 lamps under DLSS Ray Reconstruction, which takes its light from points
 //       drawn for the whole frame (emitter_points.comp): the room, a mirror and a black
 //       floor against the path trace; and the highlights of windows on a road among
-//       lamps ten times the power of each. Skipped where there is none.
+//       lamps ten times the power of each. Then 6 large lamps, whose points each pixel
+//       draws itself (emPickEval): their highlights on a black floor have the trace's
+//       shape. Skipped where there is none.
 //
 // THREEPP_TEST_IMAGES=<dir>: the pictures are also written there as PPMs.
 // Exit 42 (SKIP) without a Vulkan device with ray query.
@@ -279,6 +281,20 @@ namespace {
         return scene;
     }
 
+    // Six large lamps low over a black floor that shines a little.
+    std::shared_ptr<Scene> panels() {
+        auto scene        = Scene::create();
+        scene->background = Color(0, 0, 0);
+        auto floor        = matt(0);
+        floor->roughness  = 0.3f;
+        scene->add(box(30.f, 0.2f, 30.f, 0, -0.1f, 0, floor));
+        auto lit               = matt(0);
+        lit->emissive          = Color(1.f, 1.f, 1.f);
+        lit->emissiveIntensity = 10.f;
+        for (int i = 0; i < 6; ++i) scene->add(box(2.4f, 0.06f, 1.8f, 3.4f * static_cast<float>(i % 3 - 1), 2.4f, i < 3 ? 1.f : -2.f, lit));
+        return scene;
+    }
+
 }// namespace
 
 int main() {
@@ -449,10 +465,19 @@ int main() {
             // Too few points a frame lose the windows' light among the lamps' (kEmPointSets).
             check(at(w, 0.5) > 0.9 && at(w, 0.5) < 1.1, text("windows' highlights on a road, median against the trace", at(w, 0.5)));
             check(at(w, 0.05) > 0.85 && at(w, 0.95) < 1.15, text("  5th percentile", at(w, 0.05)) + text(", 95th", at(w, 0.95)));
+
+            eye->position.set(0, 1.6f, 3.7f);
+            eye->lookAt(0, 0, 1.8f);
+            eye->updateMatrixWorld();
+            const auto [lit, exact] = against(*panels(), *eye, "panels_rr");
+            const auto r = ratios(lit, exact, true);
+            if (r.empty()) return 1;
+            // One number for a point's triangle and its place there: 0.88 to 1.11.
+            check(at(r, 0.05) > 0.95 && at(r, 0.95) < 1.05, "six large lamps' highlights against the trace:" + text(" 5th percentile", at(r, 0.05)) + text(", 95th", at(r, 0.95)));
         }
     }
 
-    renderer.readRGBPixels();// waits for the last frame
+    (void) renderer.readRGBPixels();// nothing left in flight
     std::printf("\n%s\n", vktest::failures ? "FAILED" : "all passed");
     return vktest::failures ? 1 : 0;
 }

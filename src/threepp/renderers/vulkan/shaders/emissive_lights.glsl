@@ -565,15 +565,24 @@ EmPlan emPlanBuildHit(vec3 P, vec3 N, int EM) {
 // The share [from, from + share) of the power of the triangles lo0..hi0 (of `power`,
 // their CDF from `cdf0`), at `points` points spread evenly over it (gEmPickAt). Returns
 // what all of the triangles would give if they were like this share.
+//
+// shift.y turns the points' places in the list. What a place has left over on its triangle,
+// as even as the place itself, is the point's position there; shift.z is the other way
+// across. With shift.y for the place and the position, each triangle was seen at some
+// positions often and at others never, and a shop window's highlight on a wet road
+// (roughness 0.3) had stripes from 0.64 to 1.4 times the path trace's. The fixed pattern
+// (kEmCoherent) has nothing to average and takes R2 for both ways across.
 vec3 emPickEval(in EmPick pk, vec3 P, uint lo0, uint hi0, float cdf0, float power, float from, float share,
                 int points, float salt, vec3 shift) {
     const uint  cdfFirst = EM_CDF_FIRST;
     const int   iters    = findMSB(max(hi0 - lo0, 1u)) + 1;
     const float turn     = fract(shift.y + salt * 0.6180339887);
+    const bool  drawn    = shift != kEmCoherent;
     vec3  E     = vec3(0.0);
     float total = 0.0;
     for (int i = 0; i < points; ++i) {
-        const float at = cdf0 + (from + (float(i) + turn) / float(points) * share) * power;
+        const float x  = (from + (float(i) + turn) / float(points) * share) * power;
+        const float at = cdf0 + x;
         uint lo = lo0, hi = hi0;
         for (int it = 0; it < iters; ++it) {
             if (lo >= hi) break;
@@ -582,8 +591,11 @@ vec3 emPickEval(in EmPick pk, vec3 P, uint lo0, uint hi0, float cdf0, float powe
         }
         const EmTri t = emissiveTris[lo];
         const float q   = salt * float(points) + float(i);
-        const float su1 = sqrt(fract(shift.y + q * 0.7548776662));
-        const float r2  =      fract(shift.z + q * 0.5698402909);
+        // Counted from cdf0, and wrapped: behind far stronger lamps `at` has no digits left
+        // for the parts of a weak one.
+        const float left = fract((x - (t.v1.w - cdf0)) / max(t.v2.w, 1e-20));
+        const float su1  = sqrt(drawn ? left : fract(shift.y + q * 0.7548776662));
+        const float r2   = fract(shift.z + q * 0.5698402909);
         const vec3  lp  = (1.0 - su1) * t.v0.xyz + (su1 * (1.0 - r2)) * t.v1.xyz + (su1 * r2) * t.v2.xyz;
         const vec3  toL   = lp - P;
         const float dist2 = max(dot(toL, toL), 1e-8);
@@ -612,7 +624,8 @@ vec3 emPickAim(int points, float xi) {
 
 #ifdef EM_POINT
 // Sample s's light points: what the whole list would give at P if it were like them, and
-// one of them, `aim`, drawn by what it gives, `turn` in [0, 1) says which.
+// one of them, `aim`, drawn by what it gives, `turn` in [0, 1) says which. shift.y draws the
+// set and shift.z the point in each share of it.
 vec3 emPickPoints(in EmPick pk, vec3 P, int s, vec3 shift, float turn, out vec3 aim) {
     const int   n   = pk.points / pk.count;
     const float set = fract(shift.y + float(s) * 0.6180339887);
@@ -620,7 +633,7 @@ vec3 emPickPoints(in EmPick pk, vec3 P, int s, vec3 shift, float turn, out vec3 
     float sum = 0.0;
     aim = P;
     for (int i = 0; i < n; ++i) {
-        const EmPoint p = emPointRead(emPointAt(s * n + i, pk.points, shift.x, set));
+        const EmPoint p = emPointRead(emPointAt(s * n + i, pk.points, shift.z, set));
         const vec3  toL   = p.at - P;
         const float dist2 = max(dot(toL, toL), 1e-8);
         const vec3  L     = toL * inversesqrt(dist2);
@@ -642,12 +655,14 @@ vec3 emPickPoints(in EmPick pk, vec3 P, int s, vec3 shift, float turn, out vec3 
 // Sample s, taken in order from 0 (the walk only goes forward). As emPlanSample, for
 // emitters facing P: es.L and es.lp are the shadow ray's, es.Le what the callers' BRDF
 // toward es.L has to be multiplied by for all the light the sample stands for. `shift`
-// turns the pattern; the plan's own strata keep kEmCoherent.
+// turns the pattern: y and z the points the light is taken at, x the one of them the shadow
+// ray goes to. One number for a point and for the ray would shade a lamp's penumbra wrong.
+// The plan's own strata keep kEmCoherent.
 bool emPickSample(inout EmPick pk, int s, vec3 P, vec3 shift, out EmSample es) {
     vec3 E = vec3(0.0);
     es.light = kEmNoLight;
     es.w = 1.0; es.gw = 1.0; es.backoff = 0.0; es.lp = P;
-    const float turn = fract(shift.z + float(s) * 0.7548776662);
+    const float turn = fract(shift.x + float(s) * 0.7548776662);
 #ifdef EM_POINT
     if (pk.points > 0) {
         es.w = 1.0 / float(pk.count);
