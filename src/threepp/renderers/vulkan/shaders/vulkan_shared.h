@@ -28,8 +28,8 @@
 // can reach with a visible amount of light skips the emitter NEE altogether.
 // Above it (Bistro's hundreds of lamps) there is no table and no gate.
 #define kEmissiveGateMaxLights 64
-// The LIGHT POINTS such a list has instead under Ray Reconstruction
-// (emissive_lights.glsl): the sets drawn a frame, and the points in one.
+// The LIGHT POINTS such a list has instead under Ray Reconstruction, and one of the
+// coverage mode too (emissive_lights.glsl): the sets drawn a frame, and the points in one.
 #define kEmPointSets 1024
 #define kEmSetPoints 64
 // A point's place is counted in this many steps an axis, 23 bits.

@@ -141,7 +141,7 @@ namespace threepp::vulkan::impl {
         // have changed since, the next walk goes over these alone.
         std::vector<uint32_t> cachedEmissiveSpans_;
         uint32_t cachedEmissiveVersion_ = 0;
-        bool emissiveListHasPoints_ = false;// light points can be drawn over it (its header's v1)
+        uint32_t emissiveListPoints_ = 0;// light points can be drawn over it (its header's v1): DispatchParams::lightPoints
         // What each emissive map leaves of its meshes (the walk's pieces). A map
         // edited since the walk invalidates the cache.
         vulkan::EmitterPieceCache emitterPieces_;

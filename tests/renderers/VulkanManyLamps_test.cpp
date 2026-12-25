@@ -4,7 +4,7 @@
 //
 //   [1] the area a lamp shows toward a direction, as the table holds it
 //       (vulkan::emitterFacing): right for a flat card, right in the mean for a
-//       closed box;
+//       closed box; and which lamps are balls (vulkan::emitterBall);
 //   [2] seen through a clear pane, 40 lamps light the room as the path trace has
 //       it, block by block. A pick by power alone shows the light of ten lamps
 //       beside one: blocks at 3 times the trace, and at a third;
@@ -20,9 +20,9 @@
 //   [8] 65 lamps under DLSS Ray Reconstruction, which takes its light from points
 //       drawn for the whole frame (emitter_points.comp): the room, a mirror and a black
 //       floor against the path trace; and the highlights of windows on a road among
-//       lamps ten times the power of each. Then 6 large lamps, whose points each pixel
-//       draws itself (emPickEval): their highlights on a black floor have the trace's
-//       shape. Skipped where there is none.
+//       lamps ten times the power of each. Then 6 large lamps, one alone, a globe and
+//       a knot, whose highlights come from such points too: on a black floor they have the
+//       trace's shape. Skipped where there is none.
 //
 // THREEPP_TEST_IMAGES=<dir>: the pictures are also written there as PPMs.
 // Exit 42 (SKIP) without a Vulkan device with ray query.
@@ -265,6 +265,37 @@ namespace {
         check(boxOff < 0.25, text("a box, off by at most (of its largest face)", boxOff));
     }
 
+    // Whether the lamps' records take `g` for a ball: off the origin, its height times `tall`, shining from `sides`.
+    bool ball(const std::shared_ptr<BufferGeometry>& g, float tall = 1.f, float sides = 1.f) {
+        const auto& at    = g->getAttribute<float>("position")->array();
+        const auto& index = g->getIndex()->array();
+        std::vector<float>   records;
+        vulkan::EmitterBlock block;
+        Box3                 bounds;
+        for (std::size_t t = 0; t + 2 < index.size(); t += 3) {
+            Vector3 c[3];
+            for (std::size_t k = 0; k < 3; ++k) {
+                const std::size_t i = index[t + k] * 3u;
+                c[k].set(at[i] + 3.f, at[i + 1] * tall - 2.f, at[i + 2] + 5.f);
+                bounds.expandByPoint(c[k]);
+                records.insert(records.end(), {c[k].x, c[k].y, c[k].z, 0.f});
+            }
+            records.insert(records.end(), {1.f, 1.f, 1.f, sides});
+            block.area += 0.5f * (c[1] - c[0]).cross(c[2] - c[0]).length();
+        }
+        for (int a = 0; a < 3; ++a) block.boxMin[a] = bounds.min()[a], block.boxMax[a] = bounds.max()[a];
+        return vulkan::emitterBall(records, block);
+    }
+
+    void balls() {
+        const auto globe = SphereGeometry::create(0.3f, 32, 20);
+        check(ball(globe) && ball(globe, 1.f, 3.f) && ball(SphereGeometry::create(2.f, 8, 6)), "a globe is a ball, a coarse one too");
+        check(!ball(globe, 1.f, 2.f), "a globe lit on its inside is none");
+        check(!ball(globe, 1.1f) && !ball(SphereGeometry::create(0.3f, 32, 20, 0.f, math::TWO_PI, 0.f, math::PI / 2.f)), "nor is a flattened one, or half of one");
+        check(!ball(BoxGeometry::create(1.f, 1.f, 1.f)) && !ball(CylinderGeometry::create(0.5f, 0.5f, 1.f, 32)) && !ball(TorusKnotGeometry::create(0.4f, 0.15f, 96, 16)),
+              "nor a box, a cylinder or a knot");
+    }
+
     // Dim windows across a black road from the eye, and far stronger street lamps behind it.
     std::shared_ptr<Scene> road() {
         auto scene        = Scene::create();
@@ -281,17 +312,21 @@ namespace {
         return scene;
     }
 
-    // Six large lamps low over a black floor that shines a little.
-    std::shared_ptr<Scene> panels() {
+    // Lamps low over a black floor that shines a little, the first in the middle.
+    std::shared_ptr<Scene> lampsOver(float roughness, int count, const std::shared_ptr<BufferGeometry>& lamp) {
         auto scene        = Scene::create();
         scene->background = Color(0, 0, 0);
         auto floor        = matt(0);
-        floor->roughness  = 0.3f;
+        floor->roughness  = roughness;
         scene->add(box(30.f, 0.2f, 30.f, 0, -0.1f, 0, floor));
         auto lit               = matt(0);
         lit->emissive          = Color(1.f, 1.f, 1.f);
         lit->emissiveIntensity = 10.f;
-        for (int i = 0; i < 6; ++i) scene->add(box(2.4f, 0.06f, 1.8f, 3.4f * static_cast<float>(i % 3 - 1), 2.4f, i < 3 ? 1.f : -2.f, lit));
+        for (int i = 0; i < count; ++i) {
+            auto one = Mesh::create(lamp, lit);
+            one->position.set(3.4f * static_cast<float>((i + 1) % 3 - 1), 2.4f, i < 3 ? 1.f : -2.f);
+            scene->add(one);
+        }
         return scene;
     }
 
@@ -301,6 +336,7 @@ int main() {
     std::printf("VulkanManyLamps_test\n");
     vktest::setEnv("THREEPP_VULKAN_EMITTER_CHECK", "1");
     facing();
+    balls();
 
     auto vk = vktest::openHeadlessVulkan("VulkanManyLamps_test", kW, kH);
     if (!vk) return vktest::failures ? 1 : vktest::kSkipCode;
@@ -466,14 +502,26 @@ int main() {
             check(at(w, 0.5) > 0.9 && at(w, 0.5) < 1.1, text("windows' highlights on a road, median against the trace", at(w, 0.5)));
             check(at(w, 0.05) > 0.85 && at(w, 0.95) < 1.15, text("  5th percentile", at(w, 0.05)) + text(", 95th", at(w, 0.95)));
 
+            int n = 0;
             eye->position.set(0, 1.6f, 3.7f);
             eye->lookAt(0, 0, 1.8f);
             eye->updateMatrixWorld();
-            const auto [lit, exact] = against(*panels(), *eye, "panels_rr");
-            const auto r = ratios(lit, exact, true);
-            if (r.empty()) return 1;
-            // One number for a point's triangle and its place there: 0.88 to 1.11.
-            check(at(r, 0.05) > 0.95 && at(r, 0.95) < 1.05, "six large lamps' highlights against the trace:" + text(" 5th percentile", at(r, 0.05)) + text(", 95th", at(r, 0.95)));
+            const auto panel = BoxGeometry::create(2.4f, 0.06f, 1.8f);
+            struct Case {
+                const char*                     name;
+                float                           roughness;
+                int                             count;
+                std::shared_ptr<BufferGeometry> lamp;
+                double                          low;
+            };
+            // At 0.22 a tenth of the highlight is the mirror ray's, sharper than the trace's.
+            for (const Case& c : {Case{"six large lamps", 0.3f, 6, panel, 0.95}, Case{"one large lamp", 0.3f, 1, panel, 0.95}, Case{"one large lamp", 0.22f, 1, panel, 0.8},
+                                  Case{"a globe", 0.3f, 1, SphereGeometry::create(0.3f, 32, 20), 0.95}, Case{"a knot", 0.3f, 1, TorusKnotGeometry::create(0.4f, 0.15f, 96, 16), 0.95}}) {
+                const auto [lit, exact] = against(*lampsOver(c.roughness, c.count, c.lamp), *eye, "over" + std::to_string(n++) + "_rr");
+                const auto r = ratios(lit, exact, true);
+                if (r.empty()) return 1;
+                check(at(r, 0.05) > c.low && at(r, 0.95) < 1.05, c.name + text(", roughness", c.roughness) + text(": the highlight's 5th percentile against the trace", at(r, 0.05)) + text(", 95th", at(r, 0.95)));
+            }
         }
     }
 

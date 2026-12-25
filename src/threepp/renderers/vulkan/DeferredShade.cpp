@@ -93,7 +93,8 @@ namespace threepp::vulkan {
     constexpr uint64_t kShadeKeyGiHalf      = 1ull << 49u;// the half-res GI gather's rays, none of its own
     constexpr uint32_t kShadeKeyClass       = 50u;// three bits, from here: kShadeClass*, kShadeKernelTrace
     constexpr uint64_t kShadeKeyClassBits   = 7ull << kShadeKeyClass;
-    constexpr uint64_t kShadeKeyLightPoints = 1ull << 53u;
+    constexpr uint32_t kShadeKeyPointsAt    = 53u;// two bits, from here: DispatchParams::lightPoints
+    constexpr uint64_t kShadeKeyLightPoints = 3ull << kShadeKeyPointsAt;
     constexpr uint64_t kShadeKeyWaveReflect = 1ull << 56u;
     constexpr uint32_t kShadeKeyClimate     = 59u;// two bits, from here
 
@@ -188,7 +189,7 @@ namespace threepp::vulkan {
                                                   0u,// spec constant 11 is retired
                                                   static_cast<uint32_t>((key >> kShadeKeyClimate) & 3u),
                                                   static_cast<uint32_t>((key & kShadeKeyGiHalf) != 0u),
-                                                  static_cast<uint32_t>((key & kShadeKeyLightPoints) != 0u)};
+                                                  static_cast<uint32_t>((key & kShadeKeyLightPoints) >> kShadeKeyPointsAt)};
             std::array<VkSpecializationMapEntry, 15> entries{};
             // kSpecFlags, kSpecMask, kProbeGi, kShadowMaps, kRayBudget and
             // kRayRecon (0..5) always; kOceanChop (7), kOceanCrestFoam (8),
@@ -691,7 +692,7 @@ namespace threepp::vulkan {
                              sizeof(kCloudSkyCompSpv), "cloud_sky");
 
         // Half-res ray-traced AO + bent normals (rtao.comp), the pixels' sort
-        // (shade_sort.comp), the light points of a list of many lamps
+        // (shade_sort.comp), the light points of an emitter list
         // (emitter_points.comp) and the half-res sun fog march, on the same set and
         // push range. Not without ray query: they stay null and are never
         // recorded (the shade's AO term is then 1).
@@ -1438,7 +1439,7 @@ namespace threepp::vulkan {
                                  (p.oceanWaveReflections ? kShadeKeyWaveReflect : 0ull) |
                                  (static_cast<uint64_t>(p.oceanClimate & 3u) << kShadeKeyClimate) |
                                  (p.giHalf ? kShadeKeyGiHalf : 0ull) |
-                                 (drawsLightPoints(p) ? kShadeKeyLightPoints : 0ull);
+                                 (drawsLightPoints(p) ? uint64_t{p.lightPoints} << kShadeKeyPointsAt : 0ull);
         // The lean kernel only where a variant compiles when it is asked for (a
         // headless canvas). Where frames draw while one compiles, lamps that
         // arrive after the first frame (a model loading in the background)

@@ -1204,12 +1204,20 @@ vec3 emPickShift(uint salt) {
 // shaded point (emShownCos), and nothing of it lies between. A double-sided lamp stops
 // it, its own light included: from outside, the points on its far sides are behind its
 // near ones. A glow that is no light (setEmissiveCastsLight(false)) passes it.
-bool emitterRayStops(int entry) {
+//
+// `side`: the side the ray meets, 0 front, 1 back, where a one-sided lamp is to stop it by
+// the side it draws; -1 where such a lamp passes it. In a lamp like a knot something does
+// lie between: its far loops, seen through the near ones, made its highlight a quarter too
+// bright. Only a highlight's drawn points ask for it. The diffuse light's few points seldom
+// meet the loop nearest a floor and the firefly clamp cuts those that do: without the far
+// loops' light the floor had a dark spot under the knot.
+bool emitterRayStops(int entry, int side) {
     const MaterialDesc hm = entryMat(entry);
     const vec3 hem = hm.emissive * hm.emissiveIntensity;
     if (max(max(hem.r, hem.g), hem.b) < 0.05) return true;
-    return hm.sideMode == 2 && (geoms[entry].flags & kGeomFlagGlowOnly) == 0u;
+    return (hm.sideMode == 2 || hm.sideMode == side) && (geoms[entry].flags & kGeomFlagGlowOnly) == 0u;
 }
+bool emitterRayStops(int entry) { return emitterRayStops(entry, -1); }
 
 // Emissive-mesh NEE: directly sample the emissive-triangle area lights (power
 // CDF), shadow-test, add the contribution. Clean (samples the emitter, not a
@@ -1342,7 +1350,7 @@ vec3 emissiveSpecNEE(vec3 P, vec3 N, vec3 V, float NdotV, vec3 F0,
     EmPick pick = emPickBuild(P, N, V, a2, dot(F0, vec3(0.2126, 0.7152, 0.0722)),
                               kEmSpecSamples, emSpecReach(a2, NdotV));
     const vec3 shift = emPickShift(1u);
-    if (rayShareScale > 0.0) rayShare = emSpecRayShares(gEmPickPlan, P, roughness, rayShareScale);
+    if (rayShareScale > 0.0) rayShare = emSpecRayShares(gEmPickPlan, P, roughness, rayShareScale, pick.points > 0);
     vec3 sum = vec3(0.0);
     for (int s = 0; s < pick.count; ++s) {
         EmSample es;
@@ -1367,8 +1375,8 @@ vec3 emissiveSpecNEE(vec3 P, vec3 N, vec3 V, float NdotV, vec3 F0,
         if (lum <= 1e-4) continue;// outside the lobe → skip the shadow ray
         if (lum > pc.fireflyClamp) c *= pc.fireflyClamp / lum;
         if (doShadows) {
-            // Emitter-skipping shadow ray (a light never shadows itself) — same
-            // query as emissiveNEE's (decals/glass don't block).
+            // emissiveNEE's query (decals/glass don't block), stopped as well by the side a
+            // lamp glows with if the points are drawn for each pixel (emitterRayStops).
             const vec3  toLs  = es.lp - shadowOrig;
             const float dists = length(toLs);
             const float tMax  = dists - es.backoff - 1e-2;
@@ -1378,7 +1386,8 @@ vec3 emissiveSpecNEE(vec3 P, vec3 N, vec3 V, float NdotV, vec3 F0,
                                       litShadowMask(), shadowOrig, 1e-3, toLs / max(dists, 1e-6), tMax);
                 while (rayQueryProceedEXT(rq)) {
                     if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT) {
-                        if (emitterRayStops(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false)))
+                        const int side = kRR ? (rayQueryGetIntersectionFrontFaceEXT(rq, false) ? 0 : 1) : -1;
+                        if (emitterRayStops(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false), side))
                             rayQueryConfirmIntersectionEXT(rq);
                     }
                 }

@@ -2,6 +2,7 @@
 
 #include "threepp/core/AttributeView.hpp"
 #include "threepp/core/BufferGeometry.hpp"
+#include "threepp/math/MathUtils.hpp"
 #include "threepp/renderers/common/BCnDecode.hpp"
 #include "threepp/textures/Texture.hpp"
 
@@ -368,6 +369,31 @@ namespace threepp::vulkan {
         // Never under 1: |M w| is at most the area it stands for.
         const float scale = mean > 0.f ? std::max(0.25f * area / mean, 1.f) : 0.f;
         for (float& v : m) v *= scale;
+    }
+
+    bool emitterBall(std::span<const float> records, const EmitterBlock& block) {
+        if (records.empty()) return false;
+        float c[3], r = 0.f;
+        for (int a = 0; a < 3; ++a) {
+            c[a] = 0.5f * (block.boxMin[a] + block.boxMax[a]);
+            r    = std::max(r, 0.5f * (block.boxMax[a] - block.boxMin[a]));
+        }
+        // A sphere of 8 by 6 segments has 0.92 of the area, a box 1.9. Few lamps get past this.
+        const float full = 4.f * math::PI * r * r;
+        if (block.area < 0.9f * full || block.area > 1.02f * full) return false;
+        double volume = 0;// six times it, over 0 with the fronts outward
+        for (std::size_t t = 0; t < records.size(); t += 16) {
+            float p[3][3];
+            for (int k = 0; k < 3; ++k) {
+                for (int a = 0; a < 3; ++a) p[k][a] = records[t + 4u * k + a] - c[a];
+                const float d2 = p[k][0] * p[k][0] + p[k][1] * p[k][1] + p[k][2] * p[k][2];
+                if (std::abs(d2 - r * r) > 0.04f * r * r) return false;
+            }
+            volume += p[0][0] * (p[1][1] * p[2][2] - p[1][2] * p[2][1]) + p[0][1] * (p[1][2] * p[2][0] - p[1][0] * p[2][2]) +
+                      p[0][2] * (p[1][0] * p[2][1] - p[1][1] * p[2][0]);
+        }
+        const auto sides = static_cast<std::uint32_t>(records[15]) & 3u;
+        return sides == 3u || (sides == 1u && volume > 0) || (sides == 2u && volume < 0);
     }
 
     void EmitterPieceCache::endWalk() {

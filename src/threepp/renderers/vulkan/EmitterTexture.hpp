@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <span>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -65,6 +66,7 @@ namespace threepp::vulkan {
         float         area = 0.f, normal[3]{}, boxMin[3]{}, boxMax[3]{};
         float         leArea[3]{}, gateArea = 0.f;// radiance by area, under a map
         float         faces[6]{};// sum of area * n n^T over its triangles: xx yy zz xy xz yz
+        bool          ball = false;// emitterBall
     };
 
     // The area a mesh shows toward the unit direction w is
@@ -73,6 +75,11 @@ namespace threepp::vulkan {
     // the same for a flat card, short of it for a closed shape. Returns M (xx yy zz xy
     // xz yz) scaled so that the mean of |M w| over the directions is right, area / 4.
     void emitterFacing(const float (&faces)[6], float area, float (&m)[6]);
+
+    // Whether an instance's records (16 floats each: the corners at 0, 4 and 8, the sides it
+    // shines from at 15) are a ball that shines outward: every corner as far from the middle of
+    // its box as the others, to 2 %, and nearly the area of a ball that large.
+    [[nodiscard]] bool emitterBall(std::span<const float> records, const EmitterBlock& block);
 
     class EmitterPieceCache {
     public:
