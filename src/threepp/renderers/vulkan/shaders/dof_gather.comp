@@ -20,7 +20,8 @@
 //        foregrounds do (and hard cuts don't).
 //
 // The near gather's radius comes from the DILATED tile max, so a big bokeh a
-// tile away is still found; tiles with no CoC early-out to a passthrough.
+// tile away is still found; tiles with no CoC early-out to a passthrough, and
+// the near field fades in from there (kNearFrom).
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -36,6 +37,17 @@ layout(push_constant) uniform Pc {
 const int kRingTaps[3]  = int[3](8, 16, 24);
 const float kRingR[3]   = float[3](1.0 / 3.0, 2.0 / 3.0, 1.0);
 const float kTapCount   = 49.0;
+
+// Where the near field starts and where it is all there, in the gather radius
+// (half-res px). A tap in focus counts too (its weight is 1 at the center), so
+// just past the passthrough the coverage is 1 whatever is in front: the field
+// is then the half-res picture, which is the first softness on either side of
+// the focus band. Without the fade it came in whole at one radius, and the
+// radius moves with the depth's jitter: along that line every pixel jumped
+// between the sharp picture and the half-res one from frame to frame, and after
+// ray reconstruction nothing averages it any more.
+const float kNearFrom = 0.3;
+const float kNearFull = 0.6;
 
 void main() {
     const ivec2 hp = ivec2(gl_GlobalInvocationID.xy);
@@ -58,9 +70,7 @@ void main() {
     const vec2  tm     = texture(tileTex, tileUV).rg;// bilinear (maxNear, maxFar)
     const float R      = max(tm.r, tm.g);
 
-    if (R < 0.4) {// whole neighbourhood sharp — passthrough (0.8 full-res px:
-        // low enough that the blur ONSET ramps in smoothly instead of whole
-        // tiles popping from sharp to blurred as the CoC crosses a threshold)
+    if (R <= kNearFrom) {// whole neighbourhood sharp: passthrough
         imageStore(farImg, hp, vec4(center.rgb, 0.0));
         imageStore(nearImg, hp, vec4(0.0));
         return;
@@ -137,7 +147,7 @@ void main() {
 
     const vec3  farC     = farAcc / max(farW, 1e-4);
     const vec3  nearC    = nearAcc / max(nearW, 1e-4);
-    const float coverage = clamp(nearW * (2.0 / kTapCount), 0.0, 1.0);
+    const float coverage = clamp(nearW * (2.0 / kTapCount), 0.0, 1.0) * smoothstep(kNearFrom, kNearFull, R);
     imageStore(farImg, hp, vec4(farC, 0.0));
     // PREMULTIPLIED by the coverage. The combine upsamples this field
     // bilinearly, and its neighbours include the passthrough texels above
