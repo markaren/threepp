@@ -10,6 +10,7 @@
 // --empty leaves out everything but the hall, --night the sky. --ambient is how much light comes from
 // everywhere where light is not traced.
 
+#include "hall_light.hpp"
 #include "renderer_factory.hpp"
 
 #include "threepp/extras/character/HumanoidAnimator.hpp"
@@ -166,35 +167,6 @@ namespace {
             animator->reset(motion);
         }
     };
-
-    // Part of the lamps' light straight down with shadows, which area lights do not cast on OpenGL.
-    void addShadows(Object3D& lights, const FactoryHall& hall) {
-
-        constexpr float share = 0.45f;
-        float down = 0.f;
-        for (auto* child : lights.children) {
-            if (auto* area = child->as<RectAreaLight>()) {
-                down += share * area->intensity * area->width * area->height;
-                area->intensity *= 1.f - share;
-            }
-        }
-        const float length = hall.innerLength(), width = hall.innerWidth(), top = hall.params().clearHeight - 0.2f;
-        auto light = DirectionalLight::create(Color(1.f, 0.985f, 0.95f), 0.8f * math::PI * down / (length * width));
-        // From under the trusses: what is over the shadow camera casts nothing.
-        light->position.set(0.f, top, 0.f);
-        light->castShadow = true;
-        light->shadow->mapSize.set(4096, 4096);
-        light->shadow->radius = 5.f;
-        light->shadow->bias = -0.0005f;
-        light->shadow->normalBias = 0.02f;
-        auto* camera = light->shadow->camera->as<OrthographicCamera>();
-        const float half = std::max(length, width) * 0.5f;
-        camera->left = camera->bottom = -half;
-        camera->right = camera->top = half;
-        camera->nearPlane = 0.01f;
-        camera->farPlane = top + 0.5f;
-        lights.add(light);
-    }
 
     std::shared_ptr<Group> makeContents(std::uint64_t seed) {
 
@@ -357,20 +329,7 @@ int main(int argc, char** argv) {
     ground->receiveShadow = true;
     scene.add(ground);
 
-    if (!traced && sky) {
-        auto sun = DirectionalLight::create(Color(1.f, 0.95f, 0.86f), 5.f);
-        sun->position.set(50.f, 74.f, 45.f);
-        sun->castShadow = true;
-        sun->shadow->mapSize.set(4096, 4096);
-        sun->shadow->bias = -0.0004f;
-        sun->shadow->normalBias = 0.03f;
-        auto* view = sun->shadow->camera->as<OrthographicCamera>();
-        view->left = view->bottom = -32.f;
-        view->right = view->top = 32.f;
-        view->nearPlane = 20.f;
-        view->farPlane = 180.f;
-        scene.add(sun);
-    }
+    if (!traced && sky) scene.add(makeSun(32.f));
 
     std::shared_ptr<FactoryHall> hall;
     std::shared_ptr<Group> lights;
