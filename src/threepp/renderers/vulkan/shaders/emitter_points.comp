@@ -1,0 +1,44 @@
+#version 460
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : enable
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_KHR_shader_subgroup_vote : require
+
+// Draws the frame's LIGHT POINTS (emissive_lights.glsl) over an emitter list of more lamps than the light table holds:
+// kEmPointSets sets of kEmSetPoints, for the deferred shade under Ray Reconstruction. They go into the pixel sort's buffer.
+//
+// A point a thread, one in each of as many equal shares of the list's power, at the same place in every share. Set s has
+// the shares s, s + kEmPointSets, ..: every set spans the list. Over the triangles go the points of neighbouring shares,
+// which are a lamp's, by the R2 sequence, and those of one set by the same with its axes changed over. The place in the
+// shares and both starts turn from frame to frame (R3), so that a few frames' points lie between each other.
+//
+// Shares the DeferredShade descriptor set and push block (recordSorted).
+
+layout(local_size_x = 64) in;
+
+#include "deferred_shade_00_common.glsl"
+#include "shade_class.glsl"
+
+// The fractions are 32-bit integers, which wrap by themselves.
+float fraction(uint turns) { return float(turns >> 8u) / 16777216.0; }
+
+void main() {
+    const uint i = gl_GlobalInvocationID.x, s = i % uint(kEmPointSets), k = i / uint(kEmPointSets);
+    const float xi = (float(i) + fraction(pc.frame * 3518319155u)) / float(kEmPointSets * kEmSetPoints) * pc.emissiveTotalPower;
+    const uint  cdfFirst = EM_CDF_FIRST;
+    uint lo = 0u, hi = pc.emissiveCount - 1u;
+    while (lo < hi) {
+        const uint mid = (lo + hi) >> 1u;
+        if (EM_CDF(cdfFirst, mid) < xi) lo = mid + 1u; else hi = mid;
+    }
+    const EmTri t  = emissiveTris[lo];
+    const float su = sqrt(fraction(pc.frame * 2882110345u + s * 3242174889u + k * 2447445414u));
+    const float r2 = fraction(pc.frame * 2360945575u + s * 2447445414u + k * 3242174889u);
+    const vec3  at = (1.0 - su) * t.v0.xyz + (su * (1.0 - r2)) * t.v1.xyz + (su * r2) * t.v2.xyz;
+    emPointsFind();
+    ShadeSortBuf(packUint2x32(pc.sortAddr)).points[s * uint(kEmSetPoints) + k] =
+            emPointPack(at, cross(t.v1.xyz - t.v0.xyz, t.v2.xyz - t.v0.xyz), uint(t.emission.w + 0.5) & 3u, t.emission.rgb);
+}

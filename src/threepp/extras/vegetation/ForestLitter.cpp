@@ -923,7 +923,7 @@ LitterBed::LitterBed(const Vector2& min, const Vector2& max, const std::function
     : min_(min), cell_(cell),
       nx_(std::max(2, static_cast<int>(std::ceil((max.x - min.x) / cell)) + 1)),
       nz_(std::max(2, static_cast<int>(std::ceil((max.y - min.y) / cell)) + 1)),
-      top_(static_cast<size_t>(nx_) * nz_) {
+      top_(static_cast<size_t>(nx_) * nz_), ground_(ground) {
 
     for (int j = 0; j < nz_; ++j) {
         for (int i = 0; i < nx_; ++i) top_[static_cast<size_t>(j) * nx_ + i] = ground(min_.x + static_cast<float>(i) * cell_, min_.y + static_cast<float>(j) * cell_);
@@ -1032,7 +1032,48 @@ float LitterBed::sample(const std::vector<float>& of, float x, float z) const {
     return mix(mix(of[k], of[k + 1], a), mix(of[k + nx_], of[k + nx_ + 1], a), b);
 }
 
-float LitterBed::height(float x, float z) const { return sample(top_, x, z); }
+// The cells a piece lies over, each with the height of its plane there and how far out that is, 0 its middle, 1 its rim.
+template<class F>
+void LitterBed::under(const Matrix4& at, const Vector2& size, F&& each) {
+
+    const auto& e = at.elements;
+    const Vector3 along{e[0], e[1], e[2]}, across{e[8], e[9], e[10]};
+    // Its shadow on the ground is an ellipse; a piece on its edge has next to none.
+    const float ax = 0.5f * size.x * along.x, az = 0.5f * size.x * along.z, bx = 0.5f * size.y * across.x, bz = 0.5f * size.y * across.z;
+    const float det = ax * bz - bx * az;
+    if (std::abs(det) < 0.1f * 0.25f * size.x * size.y * along.length() * across.length()) return;
+    const float x = (e[12] - min_.x) / cell_, z = (e[14] - min_.y) / cell_, wide = std::hypot(ax, bx) / cell_, deep = std::hypot(az, bz) / cell_;
+    for (int j = std::max(0, static_cast<int>(std::ceil(z - deep))); j <= std::min(nz_ - 1, static_cast<int>(std::floor(z + deep))); ++j) {
+        for (int i = std::max(0, static_cast<int>(std::ceil(x - wide))); i <= std::min(nx_ - 1, static_cast<int>(std::floor(x + wide))); ++i) {
+            const float dx = (static_cast<float>(i) - x) * cell_, dz = (static_cast<float>(j) - z) * cell_;
+            const float u = (dx * bz - bx * dz) / det, v = (ax * dz - dx * az) / det, out = u * u + v * v;
+            if (out <= 1.f) each(static_cast<size_t>(j) * nx_ + i, e[13] + 0.5f * (u * size.x * along.y + v * size.y * across.y), out);
+        }
+    }
+}
+
+void LitterBed::lay(const Matrix4& at, const Vector2& size, float loft) {
+
+    loft *= Vector3{at.elements[0], at.elements[1], at.elements[2]}.length();
+    // Not by more than what a piece is, however it leans.
+    under(at, size, [&](size_t k, float y, float out) { top_[k] = std::clamp(y + loft * (1.f - 0.5f * out), top_[k], top_[k] + 2.f * loft); });
+}
+
+void LitterBed::take(const Matrix4& at, const Vector2& size, float loft) {
+
+    loft *= Vector3{at.elements[0], at.elements[1], at.elements[2]}.length();
+    // Only where nothing lies over it.
+    under(at, size, [&](size_t k, float y, float out) {
+        const float own = loft * (1.f - 0.5f * out);
+        if (top_[k] < y + own + 0.6f * loft) top_[k] = std::max(top_[k] - own, bare_[k]);
+    });
+}
+
+float LitterBed::height(float x, float z) const {
+
+    const Vector2 most = high();
+    return x < min_.x || z < min_.y || x > most.x || z > most.y ? ground_(x, z) : sample(top_, x, z);
+}
 
 float LitterBed::depth(float x, float z) const { return std::max(sample(top_, x, z) - sample(bare_, x, z), 0.f); }
 

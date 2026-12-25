@@ -104,6 +104,7 @@ namespace {
     constexpr Posture kEat   {{33.f,-23.f, 66.f,  2.f,-12.f,-26.f,-10.f, 0, 0,  1.f, 1.f, 18.f,60.f, 24.f, 1.f, 0,  14.f, 58.f, 94.f,112.f,116.f,106.f, 82.f, 48.f, 16.f, -6.f}};
     constexpr Posture kRise  {{42.f,-19.f, 76.f,  8.f,  0.f, -8.f,  4.f, 0, 0,  1.f, 0.f, 18.f,60.f, 23.f, 1.f, 0, -14.f, -6.f,  0.f,  6.f, 14.f, 22.f, 26.f, 22.f, 10.f, -2.f}};
     constexpr Posture kForage{{56.f,-28.f, -4.f, -6.f,-14.f, -6.f,-42.f, 0, 0,  0.f, 0.f, 19.f,60.f, 22.f,.8f, 0,  14.f, 20.f, 32.f, 50.f, 62.f, 60.f, 46.f, 24.f,  4.f, -8.f}};
+    constexpr Posture kDig   {{54.f,-26.f,  2.f, -6.f,-10.f, -4.f,-52.f, 0, 0,  0.f, 0.f, 18.f,62.f, 22.f,.8f, 0,  14.f, 22.f, 38.f, 58.f, 70.f, 66.f, 48.f, 24.f,  4.f, -8.f}};
     constexpr Posture kCling {{38.f,-32.f,  0.f,  2.f, -2.f,  6.f, 14.f, 0, 0,  0.f, 0.f, 31.f,82.f, 32.f, 1.f, 0,   0.f, -2.f,  0.f,  2.f,  4.f,  4.f,  4.f,  4.f,  2.f,  0.f}};
 
     // One hop, from where the hind feet land to where they land again. The hands come down at kReach and leave at kLeave,
@@ -220,6 +221,12 @@ struct Squirrel::Impl {
     std::array<float, 2> ears{};
     std::optional<Vector3> target;
 
+    // digging
+    bool raking = false;
+    float stroke = 0.f, bout = 0.f, pause = 0.f;// strokes made; how many more; the wait before the next bout (s)
+    float aside = 0.f, farther = 0.f;           // where this bout is, to the side and ahead (mm)
+    std::array<Vector3, 2> lifted;              // where the hands were when it began
+
     std::array<Vector3, Rig::tail + 1> tail, tailSpeed;// the ends of its bones (m, in the object's frame)
     bool tailKnown = false;
 
@@ -285,9 +292,44 @@ struct Squirrel::Impl {
         s.from = s.at, s.to = where, s.upTo = up;
         s.t = 0.f, s.time = std::max(seconds, 0.02f), s.lift = lift, s.down = false;
     }
+    // The hands rake back what lies before it by turns, in short bouts; between them it puts its nose into the hole.
+    void rake(float dt) {
+        constexpr float rate = 5.2f, far = 82.f, near = 34.f;// strokes of each hand in a second; how far ahead they begin and end (mm)
+        const bool digs = doing == Act::Dig && left > 0.f && u < 0.f && still <= 0.f && !steep() && now[Hold] < 0.1f;
+        if (digs && !raking) {
+            pause -= dt;
+            if (pause <= 0.f && soles[0].down && soles[1].down) {
+                raking = true, stroke = 0.f, bout = static_cast<float>(dice.nextInt(4, 7));
+                // Never where the last one was.
+                aside = (aside > 0.f ? -1.f : 1.f) * dice.nextFloat(6.f, 17.f), farther = dice.nextFloat(0.f, 13.f);
+                for (size_t f = 0; f < 2; ++f) lifted[f] = soles[f].at;
+            }
+        }
+        if (!raking) return;
+        stroke += rate * dt;
+        const Vector3 up = here.up();
+        for (int f = 0; f < 2; ++f) {
+            Sole& s = soles[static_cast<size_t>(f)];
+            const float ph = stroke + 0.5f * static_cast<float>(f), t = ph - std::floor(ph);
+            // Forward through the air, then back through the leaves, and up at the end of it.
+            const bool back = t > 0.5f;
+            const float along = ramp(0.f, 1.f, back ? 2.f * t - 1.f : 2.f * t), z = back ? mix(far, near, along) : mix(near, far, along);
+            const float y = back ? mix(3.f, -7.f, std::sin(PI * std::min(1.f, 1.4f * (2.f * t - 1.f)))) + 9.f * ramp(0.75f, 1.f, 2.f * t - 1.f) : 12.f - 9.f * along + 15.f * std::sin(2.f * PI * t);
+            const Vector3 there = onto(out(here, {sideOf(f) * (back ? 14.f : 17.f) + aside, 0.f, z + farther}), up) + up * (y * mm);
+            s.at = mix(lifted[static_cast<size_t>(f)], there, ramp(0.f, 0.4f, stroke));
+            s.up = s.upTo = up;
+            s.down = false;
+            s.t = back ? 0.25f : 0.6f;// how far it is bent at the wrist
+        }
+        if (digs && stroke < bout) return;
+        raking = false;
+        pause = dice.nextFloat(0.5f, 1.1f);
+        for (int f = 0; f < 2; ++f) step(f, belongs(f, here, now), up, 0.10f, 5.f * mm);
+    }
     void carry(float dt) {
-        for (auto& s : soles) {
-            if (s.t >= 1.f) continue;
+        for (size_t f = 0; f < soles.size(); ++f) {
+            Sole& s = soles[f];
+            if (s.t >= 1.f || (raking && f < 2)) continue;
             const float before = s.t;
             s.t = std::min(1.f, s.t + dt / s.time);
             const float t = ramp(0.f, 1.f, s.t), arc = 4.f * s.t * (1.f - s.t);
@@ -305,6 +347,7 @@ struct Squirrel::Impl {
             case Act::Eat: return kEat;
             case Act::Rise: return kRise;
             case Act::Forage: return kForage;
+            case Act::Dig: return kDig;
             case Act::Cling: return kCling;
             default: return kStand;
         }
@@ -481,7 +524,7 @@ struct Squirrel::Impl {
         const bool going = u >= 0.f || gather < 0.09f;
         glance -= dt;
         if (glance <= 0.f) {
-            const bool busyMouth = doing == Act::Eat || doing == Act::Forage;
+            const bool busyMouth = doing == Act::Eat || doing == Act::Forage || doing == Act::Dig;
             const float wide = busyMouth ? 14.f : (doing == Act::Rise ? 62.f : 44.f);
             yaw = dice.nextFloat(-wide, wide);
             nod = dice.nextFloat(-7.f, 9.f) * (busyMouth ? 0.5f : 1.f);
@@ -525,7 +568,13 @@ struct Squirrel::Impl {
             if (chew > 0.f) bite = 0.5f - 0.5f * std::cos(2.f * PI * 7.2f * time);
             else aim[Raise] -= 0.16f;
             aim[HeadPitch] += chew * 2.2f * std::sin(2.f * PI * 7.2f * time);
-        } else if (doing == Act::Forage && u < 0.f && still <= 0.f) {
+        } else if (raking) {
+            // Its shoulders go with the hands, and it keeps its nose out of their way.
+            aim[HeadPitch] += 8.f;
+            aim[ChestPitch] += 3.f * std::sin(4.f * PI * stroke);
+            aim[HeadRoll] += 3.f * std::sin(2.f * PI * stroke);
+            aim[HeadYaw] += 0.9f * aside;
+        } else if ((doing == Act::Forage || doing == Act::Dig) && u < 0.f && still <= 0.f) {
             aim[HeadPitch] += 5.f * std::sin(2.f * PI * 1.3f * time);
             aim[ChestPitch] += 2.5f * std::sin(2.f * PI * 1.3f * time + 0.8f);
             aim[HeadYaw] += 9.f * std::sin(2.f * PI * 0.7f * time);
@@ -751,6 +800,7 @@ struct Squirrel::Impl {
             decide(h);
             fidget(h);
             spring(h);
+            rake(h);
             carry(h);
             const Station s = station();
             solve(s);
@@ -769,6 +819,7 @@ struct Squirrel::Impl {
             s.up = s.upTo = here.up();
         }
         u = -1.f, still = 0.f, gait = 0.f;
+        raking = false, pause = 0.f;
         tailKnown = false;
         const Station s = station();
         solve(s);

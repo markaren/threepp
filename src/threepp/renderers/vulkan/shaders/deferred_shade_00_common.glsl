@@ -191,6 +191,10 @@ layout(set = 0, binding = 12, scalar) readonly buffer EmissiveTriBuf { EmTri emi
 layout(set = 0, binding = 12, scalar) readonly buffer EmissiveCdfBuf { float emissiveCdf[]; };
 #define EM_CDF_FIRST uint(emissiveTris[pc.emissiveCount].v0.z + 0.5)
 #define EM_CDF(first, i) emissiveCdf[(first) + (i)]
+// The light points (emissive_lights.glsl), behind the dispatches in the pixel sort's
+// buffer (shade_class.glsl's ShadeSortBuf).
+layout(buffer_reference, scalar) readonly buffer LightPointBuf { uvec4 args[kShadeClassCount]; uvec4 points[]; };
+#define EM_POINT(i) LightPointBuf(packUint2x32(pc.sortAddr)).points[i]
 
 // Ocean FFT fine-cascade height (sub-mesh chop). Falls back to a 1×1 dummy
 // (and the tile-size push constant to 0) when no DisplacedMesh is in the
@@ -443,6 +447,10 @@ layout(constant_id = 10) const uint kSceneBare = 0u;
 // (without Ray Reconstruction only): the shade gives each pixel its neighbours' rays
 // (giHalfGather) and gathers nothing itself, so the gather is not compiled in.
 layout(constant_id = 13) const uint kGiHalf = 0u;
+// 1 = the emitter list has light points this frame (emissive_lights.glsl; under Ray
+// Reconstruction only): the code that reads them is compiled in. 0, every scene of
+// fewer lamps, drops it: a scene of 4 lamps paid 0.1 ms of 9 for it.
+layout(constant_id = 14) const uint kLightPoints = 0u;
 const bool kSM = kShadowMaps != 0u;
 // The pixel class this module is for (kShadeClass*, vulkan_shared.h), a define of its build (src/CMakeLists.txt): 0, the
 // default, shades any pixel. What the class has no use for is gone before the driver sees the module.

@@ -113,6 +113,7 @@ set(publicHeaders
         "threepp/extras/vegetation/BarkRelief.hpp"
         "threepp/extras/vegetation/DeadWood.hpp"
         "threepp/extras/vegetation/ForestLitter.hpp"
+        "threepp/extras/vegetation/LooseLitter.hpp"
         "threepp/extras/vegetation/ScatterField.hpp"
         "threepp/extras/vegetation/WildPlants.hpp"
         "threepp/extras/vehicle/Buggy.hpp"
@@ -656,6 +657,7 @@ set(sources
         "threepp/extras/vegetation/TreeWood.cpp"
         "threepp/extras/vegetation/DeadWood.cpp"
         "threepp/extras/vegetation/ForestLitter.cpp"
+        "threepp/extras/vegetation/LooseLitter.cpp"
         "threepp/extras/vegetation/ScatterField.cpp"
         "threepp/extras/vegetation/WildPlants.cpp"
         "threepp/extras/vehicle/BodyKit.cpp"
@@ -1580,6 +1582,8 @@ if (THREEPP_WITH_VULKAN)
     # The frame's pixels sorted by what shading them takes, a list a class, each
     # drawn by a kernel of its own. See DeferredShade::recordSorted.
     compile_vulkan_shader(threepp "${_vk_shaders}/shade_sort.comp" kShadeSortCompSpv FOLD_FIRST)
+    # The light points of an emitter list of many lamps, drawn beside the sort.
+    compile_vulkan_shader(threepp "${_vk_shaders}/emitter_points.comp" kEmitterPointsCompSpv FOLD_FIRST)
     # Those kernels: deferred_shade.comp once for each class (kShadeClass*,
     # vulkan_shared.h, in this order). The class is a constant of the module, so
     # that what its pixels have no use for never reaches the driver's compiler.

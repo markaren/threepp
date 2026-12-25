@@ -106,8 +106,18 @@ namespace threepp::vegetation {
         // fell beside the bed.
         std::optional<Matrix4> drop(const Piece& piece);
 
+        // A piece that has come to rest at `at` by itself, or one that lay there and is taken away: the bed rises or sinks by it.
+        // `size` and `loft` as in Piece, before the scale that `at` holds.
+        void lay(const Matrix4& at, const Vector2& size, float loft);
+        void take(const Matrix4& at, const Vector2& size, float loft);
+
+        // Beyond the bed that of the ground.
         [[nodiscard]] float height(float x, float z) const;
         [[nodiscard]] Vector3 normal(float x, float z) const;
+
+        // Its corners.
+        [[nodiscard]] const Vector2& low() const { return min_; }
+        [[nodiscard]] Vector2 high() const { return {min_.x + static_cast<float>(nx_ - 1) * cell_, min_.y + static_cast<float>(nz_ - 1) * cell_}; }
 
         // How deep the litter lies on what was there before it.
         [[nodiscard]] float depth(float x, float z) const;
@@ -117,7 +127,10 @@ namespace threepp::vegetation {
         float cell_;
         int nx_, nz_;
         std::vector<float> top_, bare_;
+        std::function<float(float, float)> ground_;
 
+        template<class F>
+        void under(const Matrix4& at, const Vector2& size, F&& each);
         [[nodiscard]] float sample(const std::vector<float>& of, float x, float z) const;
     };
 

@@ -1,6 +1,6 @@
 // A generated red squirrel that sits, eats, looks about, hops and climbs.
 //
-//   squirrel [--vulkan | --gl] [--act stand | sit | eat | rise | forage | cling | hop | climb | all] [--view side | front | head | back | quarter]
+//   squirrel [--vulkan | --gl] [--act stand | sit | eat | rise | forage | dig | cling | hop | climb | all] [--view side | front | head | back | quarter]
 //            [--level 0..3] [--winter f] [--seed N] [--at seconds] [--size W H] [--bare]
 //            [--shot FILE.png]           one picture, taken `--at` seconds in, without a window
 //            [--film FOLDER --seconds s] a picture for every 1/30 s from `--at` on
@@ -137,6 +137,7 @@ int main(int argc, char** argv) {
     else if (what == "eat") squirrel->act(Squirrel::Act::Eat, 1e6f);
     else if (what == "rise") squirrel->act(Squirrel::Act::Rise, 1e6f);
     else if (what == "forage") squirrel->act(Squirrel::Act::Forage, 1e6f);
+    else if (what == "dig") squirrel->act(Squirrel::Act::Dig, 1e6f);
     else if (what == "cling") squirrel->place({-0.56f, 0.55f, 0.25f}, {0.f, 1.f, 0.f}), squirrel->act(Squirrel::Act::Cling, 1e6f);
     else if (what == "hop") squirrel->place({-0.4f, 0.f, 1.6f}, {0.45f, 0.f, -1.f}), squirrel->go({{0.5f, 0.f, 0.2f}, {0.5f, 0.f, 1.6f}, {-0.4f, 0.f, 1.6f}, {0.5f, 0.f, 0.2f}});
     else if (what == "climb") squirrel->place({-0.1f, 0.f, 0.25f}, {-1.f, 0.f, 0.f}), squirrel->go({{-0.36f, 0.f, 0.25f}, {-0.56f, 0.32f, 0.25f}, {-0.57f, 1.2f, 0.25f}}, 0.17f);

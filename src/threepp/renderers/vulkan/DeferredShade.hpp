@@ -395,6 +395,10 @@ namespace threepp::vulkan {
             // shade's kSceneBare permutation (constant_id 10), on a headless
             // canvas (see shadeKey).
             bool sceneBare = false;
+            // The emitter list is one that light points are drawn over: with
+            // rayRecon they are (emitter_points.comp), and the shade is its
+            // kLightPoints permutation (constant_id 14).
+            bool lightPoints = false;
             // The pixel classes the scene's materials give beside the sky and the
             // plain ones (1u << kShadeClassWater, 1u << kShadeClassSpecial).
             uint32_t classes = 0u;
@@ -620,7 +624,11 @@ namespace threepp::vulkan {
         // built behind them, so that the first glass or water stops nothing. One that
         // comes before its kernel is ready waits for the rest of the compile.
         void buildAhead(uint64_t key, uint32_t classes);
+        // The frame's light points are drawn beside the sort, for the kernels that
+        // read them.
+        [[nodiscard]] bool drawsLightPoints(const DispatchParams& p) const { return p.rayRecon && p.lightPoints && sortsPixels(p); }
         VkPipeline sortPipe_  = VK_NULL_HANDLE;// shade_sort.comp
+        VkPipeline lightPointsPipe_ = VK_NULL_HANDLE;// emitter_points.comp
         Buffer     sort_{};                    // its lists (shade_class.glsl's ShadeSortBuf)
         RetireBufferFn retire_;
 
