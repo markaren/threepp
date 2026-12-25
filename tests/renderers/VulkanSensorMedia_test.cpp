@@ -20,7 +20,11 @@
 //     number of beams;
 //   * the event camera's own shading goes by the surface's normal; it took the
 //     stored one, which is packed into [0, 1], and so never faces away from a
-//     light on the positive side of an axis.
+//     light on the positive side of an axis;
+//   * a still picture under the event camera stands still. The camera turns
+//     the raster's sub-pixel jitter off, and DLSS and FSR were told of one all
+//     the same, so every edge moved with it;
+//   * the depth read back is the one that was drawn, whether FSR ran or not.
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -31,6 +35,7 @@
 #include "threepp/helpers/LidarTypes.hpp"
 #include "threepp/lights/AmbientLight.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
+#include "threepp/materials/MeshBasicMaterial.hpp"
 #include "threepp/materials/MeshPhysicalMaterial.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/objects/Mesh.hpp"
@@ -43,6 +48,7 @@
 #include <cstdint>
 #include <memory>
 #include <random>
+#include <utility>
 #include <vector>
 
 using namespace threepp;
@@ -53,9 +59,13 @@ namespace {
 
     struct Rig {
 
-        vktest::HeadlessVulkan gpu = vktest::openHeadlessVulkan("VulkanSensorMedia_test", kW, kH);
+        vktest::HeadlessVulkan gpu;
         Scene scene;
-        PerspectiveCamera camera{60.f, 1.f, 0.1f, 200.f};
+        PerspectiveCamera camera;
+
+        explicit Rig(int width = kW, int height = kH)
+            : gpu(vktest::openHeadlessVulkan("VulkanSensorMedia_test", width, height)),
+              camera(60.f, static_cast<float>(width) / static_cast<float>(height), 0.1f, 200.f) {}
 
         [[nodiscard]] bool traces() const { return gpu && gpu.renderer->rayTracingSupported(); }
 
@@ -416,4 +426,95 @@ TEST_CASE("Event camera: a light from behind a surface does not light it") {
     CHECK(eventsFrom({5, 0, -0.5f}) == 0);
     CHECK(eventsFrom({0, 5, -0.5f}) == 0);
     CHECK(eventsFrom({-5, 0, -0.5f}) == 0);
+}
+
+TEST_CASE("Event camera: a still picture stands still under an upscaler") {
+
+    Rig rig(640, 360);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    auto& renderer = *rig.gpu.renderer;
+    renderer.setAutoExposure(false);
+
+    struct Upscaler {
+        const char* name;
+        bool dlss, rr, fsr;
+    };
+    std::vector<Upscaler> upscalers;
+    if (renderer.dlssAvailable()) upscalers.push_back({"DLSS", true, false, false});
+    // FSR is made by the first frame that DLSS does not draw.
+    renderer.setDlss(false);
+    rig.frames(1);
+    if (renderer.fsrAvailable()) upscalers.push_back({"FSR", false, false, true});
+    if (upscalers.empty()) SKIP("neither DLSS nor FSR in this build or on this device");
+
+    // Thin slanted bars, unlit: the edges are all there is to move.
+    rig.scene.background = Color(0.02f, 0.02f, 0.03f);
+    auto material = MeshBasicMaterial::create();
+    material->color = Color(0.85f, 0.80f, 0.62f);
+    auto bar = BoxGeometry::create(0.04f, 6.f, 0.04f);
+    for (int i = 0; i < 25; ++i) {
+        auto mesh = Mesh::create(bar, material);
+        mesh->position.x = 0.25f * static_cast<float>(i - 12);
+        mesh->rotation.z = 0.2f;
+        rig.scene.add(mesh);
+    }
+    rig.camera.position.z = 4.f;
+
+    int frame = 0;
+    const auto use = [&](const Upscaler& u, bool eventCamera) {
+        renderer.setDlss(u.dlss);
+        renderer.setDlssRayReconstruction(u.rr);
+        renderer.setFsr(u.fsr);
+        renderer.setEventCameraEnabled(eventCamera);
+        renderer.resetTemporalHistory();
+        for (int i = 0; i < 48; ++i) {
+            renderer.setSimTime(frame++ / 60.0);
+            rig.frames(1);
+        }
+        REQUIRE(renderer.dlss() == u.dlss);
+        REQUIRE(renderer.fsr() == u.fsr);
+    };
+    // The mean change of a byte from one frame to the next, over more frames
+    // than the jitter takes to come round.
+    const auto shake = [&] {
+        double sum = 0;
+        size_t n = 0;
+        auto before = renderer.readRGBPixels();
+        for (int i = 0; i < 24; ++i) {
+            renderer.setSimTime(frame++ / 60.0);
+            rig.frames(1);
+            auto now = renderer.readRGBPixels();
+            REQUIRE(now.size() == before.size());
+            for (size_t k = 0; k < now.size(); ++k) sum += std::abs(int(now[k]) - int(before[k]));
+            n += now.size();
+            before = std::move(now);
+        }
+        return sum / static_cast<double>(n);
+    };
+    const auto depth = [&] {
+        std::vector<uint8_t> out;
+        int w = 0, h = 0, bytes = 0;
+        REQUIRE(renderer.readGBufferAOV(VulkanRenderer::GBufferAOV::Depth, out, w, h, bytes));
+        return out;
+    };
+
+    // The control: with the event camera on, what an upscaler is given is the
+    // same picture and the same depth every frame.
+    use({"TAA", false, false, false}, true);
+    const auto drawn = depth();
+    CHECK(shake() < 0.001);// 0.00004 measured
+    CHECK(depth() == drawn);
+
+    for (const auto& u : upscalers) {
+        INFO(u.name);
+        use(u, false);
+        const double jittered = shake();
+        use(u, true);
+        const double still = shake();
+        std::printf("%s: event camera off %.4f, on %.4f\n", u.name, jittered, still);
+        // 0.17 of it under DLSS and 0.44 under FSR; told of a jitter that was
+        // not drawn, 3.5 and 1.05.
+        CHECK(still < 0.7 * jittered);
+        CHECK(depth() == drawn);
+    }
 }

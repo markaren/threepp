@@ -1906,16 +1906,18 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             };
 
             // An external upscaler borrows its inputs into its own layouts and
-            // hands them back with UNDEFINED as the old layout (their contents
-            // are not needed afterwards), so to the graph it WRITES the colour
-            // and depth it reads. Its own barriers are full ALL_COMMANDS ones.
+            // hands them back: the colour with UNDEFINED as the old layout (its
+            // contents are not needed afterwards), the depth with its contents
+            // kept. A layout transition is a write, so to the graph it WRITES
+            // the colour and depth it reads. Its own barriers are full
+            // ALL_COMMANDS ones.
             const auto declareUpscaler = [&](rg::PassBuilder& pass, rg::ImageHandle history) {
                 const rg::Access discard{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                                          VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, kGeneral, true};
-                const rg::Access depthDiscard{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, kDepthRO, true};
+                const rg::Access depthBorrow{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                             VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, kDepthRO, true};
                 pass.use(sceneHdr, discard)
-                        .use(depth, depthDiscard)
+                        .use(depth, depthBorrow)
                         .use(motion, rg::sampled(kShaderRO))
                         .use(ids, rg::sampled(kShaderRO))
                         .use(history, rg::storageWrite());

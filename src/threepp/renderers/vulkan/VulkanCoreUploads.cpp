@@ -1144,15 +1144,17 @@ namespace threepp {
         // and deferred cameras both read the same haltonFrame_ index this frame,
         // so overriding both keeps their sub-pixel offset identical — and matches
         // the dispatch jitterOffset (VulkanCoreRecord). Also stash the sub-pixel
-        // offset + camera near/far/vertical-FOV for the dispatch (no camera there).
+        // offset + camera near/far/vertical-FOV for the dispatch (no camera there):
+        // zero when the raster is unjittered (cameraJitterOn).
         if (useFsr() && fsr_) {
             phaseCount = static_cast<uint32_t>(
                     fsr_->jitterPhaseCount(ext.width, viewOutExtent().width));
             if (phaseCount == 0u) phaseCount = 1u;
             fsr_->jitterOffset(static_cast<int>(view().haltonFrame_ % phaseCount),
                                static_cast<int>(phaseCount), jx, jy);
-            prepOut().fsrJitterX = jx;
-            prepOut().fsrJitterY = jy;
+            const bool jittered = cameraJitterOn();
+            prepOut().fsrJitterX = jittered ? jx : 0.f;
+            prepOut().fsrJitterY = jittered ? jy : 0.f;
             if (auto* pcam = dynamic_cast<PerspectiveCamera*>(&camera)) {
                 prepOut().fsrCamNear = pcam->nearPlane;
                 prepOut().fsrCamFar  = pcam->farPlane;
@@ -1179,12 +1181,14 @@ namespace threepp {
 #if defined(THREEPP_WITH_DLSS)
         // DLSS consumes the built-in Halton sequence (jitterPhaseCount_'s
         // FSR2-style scaling matches DLSS's recommended phase count); stash the
-        // sub-pixel offset for the dispatch (no camera at the record site).
+        // sub-pixel offset for the dispatch (no camera at the record site),
+        // zero when the raster is unjittered (cameraJitterOn).
         // When DLSS is active useFsr() is false, so jx/jy came from the built-in
         // branch above.
         if (useDlss()) {
-            prepOut().dlssJitterX = jx;
-            prepOut().dlssJitterY = jy;
+            const bool jittered = cameraJitterOn();
+            prepOut().dlssJitterX = jittered ? jx : 0.f;
+            prepOut().dlssJitterY = jittered ? jy : 0.f;
             prepOut().dlssWorldToView = camera.matrixWorldInverse.elements;
             // The projection the raster ran with, unjittered: reverse-Z, as the
             // depth buffer RR is given (the shade's projInverse, inverted back).
