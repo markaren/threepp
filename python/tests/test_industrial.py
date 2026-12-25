@@ -33,6 +33,9 @@ def test_pallet_with_goods():
     pallet = tp.create_pallet(tp.LoadKind.Sacks, 1.0, 2)
     assert [c.name for c in pallet.children] == ["pallet", "load"]
     assert tp.make_load_geometry(tp.LoadKind.Empty) is None
+    for make in (tp.make_pallet_geometry, lambda **kw: tp.make_load_geometry(tp.LoadKind.Crates, **kw)):
+        near, far = make(seed=2), make(seed=2, afar=True)
+        assert len(far.get_index()) < 0.5 * len(near.get_index())
     alone = tp.pallet_colliders()
     assert len(tp.pallet_colliders(tp.LoadKind.Sacks, 1.0, 2)) > len(alone)
     mass = sum(b.density * b.size.x * b.size.y * b.size.z for b in alone)
@@ -137,8 +140,10 @@ def test_a_pushed_pallet_moves_its_meshes():
     assert body.position.z > place.z - 3 + 0.5
     # The rack is only moved, not turned, so a mesh's instance is its body less the rack's place.
     drawn = []
-    for mesh in rack.children:
-        if mesh.name == "pallets":
+    for run in rack.children:
+        if run.name == "pallets":
+            assert isinstance(run, tp.LOD) and run.auto_update
+            mesh = run.children[0]  # the one that is drawn, of its two
             drawn += [np.asarray(mesh.get_matrix_at(i).elements())[12:15] + (5, 0, -3) for i in range(mesh.count)]
     assert len(drawn) == len(pallets)
     where = np.array([(b.position.x, b.position.y, b.position.z) for b in pallets])

@@ -11749,7 +11749,7 @@ class PMREMGenerator:
         """
 class PalletRack(Group):
     """
-    A run of selective pallet racking with loaded EUR pallets, along x with its aisle side towards +z. Its origin is on the floor, in the middle. Drawn instanced; the same params give the same rack.
+    A run of selective pallet racking with loaded EUR pallets, along x with its aisle side towards +z. Its origin is on the floor, in the middle. Drawn instanced; the same params give the same rack. Each child but the feet is an LOD of two instanced meshes, the second with what is smaller than a pixel from 12 m on left out. A view added with VulkanRenderer.add_view shows what the main camera chose: for a robot's camera, set auto_update of the LODs to False before the first frame, and all stay detailed.
     """
     @staticmethod
     def pallets_per_bay(bay_width: typing.SupportsFloat | typing.SupportsIndex) -> int:
@@ -21893,9 +21893,9 @@ def make_leaf_texture(size: typing.SupportsInt | typing.SupportsIndex = 256, see
     """
     RGBA leaf-sprig alpha-cutout DataTexture: a branchlet of small leaflets with the given blade outline. `variants` is the atlas grid side and must match TreeParams.leaf_atlas_cells. Use mat.alpha_test = 0.18: with a higher one a distant crown loses its leaves.
     """
-def make_load_geometry(kind: LoadKind, max_height: typing.SupportsFloat | typing.SupportsIndex = 1.2000000476837158, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> BufferGeometry:
+def make_load_geometry(kind: LoadKind, max_height: typing.SupportsFloat | typing.SupportsIndex = 1.2000000476837158, seed: typing.SupportsInt | typing.SupportsIndex = 0, afar: bool = False) -> BufferGeometry:
     """
-    The goods alone, standing on y = 0. None for LoadKind.Empty, and when nothing of the kind is low enough.
+    The goods alone, standing on y = 0. None for LoadKind.Empty, and when nothing of the kind is low enough. afar is as for a pallet: the same goods.
     """
 def make_load_material(kind: LoadKind) -> typing.Any:
     ...
@@ -21903,9 +21903,9 @@ def make_needle_frond_texture(size: typing.SupportsInt | typing.SupportsIndex = 
     """
     RGBA conifer needle-frond alpha-cutout DataTexture. Pair with LeafStyle.Frond + BranchingMode.Whorl. `variants` is the atlas grid side and must match TreeParams.leaf_atlas_cells. Use mat.alpha_test = 0.18: with a higher one a distant crown loses its needles.
     """
-def make_pallet_geometry(seed: typing.SupportsInt | typing.SupportsIndex = 0) -> BufferGeometry:
+def make_pallet_geometry(seed: typing.SupportsInt | typing.SupportsIndex = 0, afar: bool = False) -> BufferGeometry:
     """
-    An EUR pallet, 1.2 m along x and 0.8 m along z, standing on y = 0. The colours are in the vertices.
+    An EUR pallet, 1.2 m along x and 0.8 m along z, standing on y = 0. The colours are in the vertices. afar leaves out what is smaller than a pixel from about 12 m on. A third of the triangles are left.
     """
 def make_pallet_material() -> typing.Any:
     ...

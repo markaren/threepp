@@ -81,11 +81,13 @@ namespace threepp_py {
                 .def_readwrite("rotation", &ColliderBox::rotation)
                 .def_readwrite("density", &ColliderBox::density, "kg/m3 of the box, for a body that moves.");
 
-        m.def("make_pallet_geometry", &makePalletGeometry, py::arg("seed") = 0,
-              "An EUR pallet, 1.2 m along x and 0.8 m along z, standing on y = 0. The colours are in the vertices.");
-        m.def("make_load_geometry", [](LoadKind kind, float maxHeight, std::uint64_t seed) { return makeLoadGeometry(kind, maxHeight, seed); },
-              py::arg("kind"), py::arg("max_height") = 1.2f, py::arg("seed") = 0,
-              "The goods alone, standing on y = 0. None for LoadKind.Empty, and when nothing of the kind is low enough.");
+        m.def("make_pallet_geometry", &makePalletGeometry, py::arg("seed") = 0, py::arg("afar") = false,
+              "An EUR pallet, 1.2 m along x and 0.8 m along z, standing on y = 0. The colours are in the vertices. afar leaves out "
+              "what is smaller than a pixel from about 12 m on. A third of the triangles are left.");
+        m.def("make_load_geometry", [](LoadKind kind, float maxHeight, std::uint64_t seed, bool afar) { return makeLoadGeometry(kind, maxHeight, seed, nullptr, afar); },
+              py::arg("kind"), py::arg("max_height") = 1.2f, py::arg("seed") = 0, py::arg("afar") = false,
+              "The goods alone, standing on y = 0. None for LoadKind.Empty, and when nothing of the kind is low enough. afar is as for "
+              "a pallet: the same goods.");
         m.def("make_pallet_material", [] { return material_to_py(makePalletMaterial()); });
         m.def("make_load_material", [](LoadKind kind) { return material_to_py(makeLoadMaterial(kind)); }, py::arg("kind"));
         m.def("create_pallet", &createPallet, py::arg("kind") = LoadKind::Cartons, py::arg("max_height") = 1.2f, py::arg("seed") = 0,
@@ -141,7 +143,10 @@ namespace threepp_py {
         py::class_<PalletRack, Group, std::shared_ptr<PalletRack>>(
                 m, "PalletRack",
                 "A run of selective pallet racking with loaded EUR pallets, along x with its aisle side towards +z. "
-                "Its origin is on the floor, in the middle. Drawn instanced; the same params give the same rack.")
+                "Its origin is on the floor, in the middle. Drawn instanced; the same params give the same rack. Each child but the "
+                "feet is an LOD of two instanced meshes, the second with what is smaller than a pixel from 12 m on left out. A view "
+                "added with VulkanRenderer.add_view shows what the main camera chose: for a robot's camera, set auto_update of the "
+                "LODs to False before the first frame, and all stay detailed.")
                 .def(py::init([](const PalletRack::Params& params) { return PalletRack::create(params); }),
                      py::arg("params") = PalletRack::Params{})
                 .def_property_readonly("params", [](const PalletRack& r) { return r.params(); }, "A copy: a rack does not change.")
