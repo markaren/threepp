@@ -1,4 +1,4 @@
-"""Pallets, pallet racking, the factory hall, ladders, fences and guard rails, and their PhysX bodies."""
+"""Pallets, pallet racking, the factory hall, the warehouse, ladders, fences and guard rails, and their PhysX bodies."""
 import math
 
 import numpy as np
@@ -37,6 +37,85 @@ def test_pallet_with_goods():
     assert len(tp.pallet_colliders(tp.LoadKind.Sacks, 1.0, 2)) > len(alone)
     mass = sum(b.density * b.size.x * b.size.y * b.size.z for b in alone)
     assert mass == pytest.approx(25.0, rel=1e-3)
+
+
+def test_a_rack_of_several_runs():
+    params = tp.PalletRackParams()
+    params.runs = [tp.PalletRackRun(x=-3, bays=2), tp.PalletRackRun(x=3, z=1, yaw=math.pi, bays=1)]
+    assert params.runs[1] == tp.PalletRackRun(3, 1, math.pi, 1)
+    params.labels = False
+    rack = tp.PalletRack(params)
+    assert len(rack.places) == (2 + 1) * 4 * 3
+    assert {p.run for p in rack.places} == {0, 1}
+    assert all((p.position.x > 0) == (p.run == 1) for p in rack.places)
+    assert "labels" not in {c.name for c in rack.children}
+
+
+def _warehouse(**settings):
+    params = tp.WarehouseParams()
+    settings = {"length": 23, "width": 32, "docks": 3} | settings
+    for name, value in settings.items():
+        assert hasattr(params, name)
+        setattr(params, name, value)
+    return tp.Warehouse(params)
+
+
+def test_warehouse_places_have_codes_and_ways_to_them():
+    house = _warehouse(truck=tp.WarehouseTruck.Reach)
+    assert house.params.docks == 3
+    places = house.locations
+    assert len(places) == len(house.racks.places)
+    assert len({p.code for p in places}) == len(places)
+    place = house.find("02-05-1-3")
+    assert (place.aisle, place.bay, place.level, place.column) == (2, 5, 1, 3)
+    assert house.find("77-05-1-3") is None
+    # In front of the place, in the middle of its aisle.
+    reach = math.hypot(place.position.x - place.stand[0], place.position.z - place.stand[1])
+    assert reach == pytest.approx(house.aisle_width / 2 + 0.6, abs=0.03)
+
+    way = house.route(house.docks[0].stand, place.stand)
+    assert way[0] == pytest.approx(house.docks[0].stand, abs=1e-3)
+    assert way[-1] == pytest.approx(place.stand, abs=1e-3)
+    for (x0, z0), (x1, z1) in zip(way, way[1:]):
+        assert abs(x1 - x0) < 1e-3 or abs(z1 - z0) < 1e-3  # along the grid of lanes
+    out = house.route(place.stand, house.exits[0], on_foot=True)
+    assert out[-1] == pytest.approx(house.exits[0], abs=1e-3)
+    assert 0 < house.farthest_from_exit <= 50
+
+    ways = {lane.way for lane in house.lanes}
+    assert ways >= {tp.WarehouseWay.Aisle, tp.WarehouseWay.Cross, tp.WarehouseWay.Dock, tp.WarehouseWay.Foot}
+    assert all(0 <= lane.from_ < len(house.nodes) and 0 <= lane.to < len(house.nodes) for lane in house.lanes)
+    assert house.ground_level == pytest.approx(-1.2)
+    scene = tp.Scene()
+    scene.add(house)
+    assert house.hall.parent is house and house.racks.parent is house
+
+
+@needs_physx
+def test_warehouse_bodies():
+    house = _warehouse(staging_fill=1.0)
+    world = tp.PhysxWorld()
+    building, pallets, staged = world.add_warehouse(house, loose=True)
+    assert not building.is_dynamic
+    assert [b is not None for b in pallets] == [p.occupied for p in house.racks.places]
+    assert [b is not None for b in staged] == [p.occupied for p in house.staged]
+    first = next(i for i, b in enumerate(staged) if b is not None)
+    assert staged[first].is_dynamic
+    assert staged[first].position.x == pytest.approx(house.staged[first].position.x, abs=1e-4)
+
+
+def test_hall_with_columns_inside_and_a_raised_floor():
+    params = tp.FactoryHallParams()
+    params.inner_columns = [0.0]
+    params.raised = 1.2
+    params.pits = [tp.FactoryHallArea(-1, 1, 2, 4)]
+    params.markings = [tp.FactoryHallArea(-3, 3, 5, 5.1)]
+    assert params.pits == [tp.FactoryHallArea(-1, 1, 2, 4)]
+    columns = tp.FactoryHall.inner_columns(params)
+    assert len(columns) == params.bays + 1  # under every truss
+    assert all(c.z == 0 for c in columns)
+    lowest = min(b.center.y - b.size.y / 2 for b in tp.FactoryHall(params).colliders())
+    assert lowest <= -1.2
 
 
 @needs_physx
