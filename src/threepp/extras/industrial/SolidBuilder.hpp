@@ -78,6 +78,8 @@ namespace threepp::industrial::build {
         float height = 0.03f;
         float pitch = 0.05f;
         float first = 0.03f;
+        // The sheet's inner face is left whole: a slot is open to one who looks at the outer one, and to no other.
+        bool oneWay = false;
     };
 
     // The outline of a bar's section in (x, z), closed, with a normal per point; a sharp corner is
@@ -198,23 +200,37 @@ namespace threepp::industrial::build {
         Vector2 uvScale{1.f, 1.f};
         Vector2 uvOffset;
 
+        // The sides of a box, as bits.
+        enum Side : unsigned {
+            Left = 1,  // -x
+            Right = 2, // +x
+            Below = 4, // -y
+            Above = 8, // +y
+            Back = 16, // -z
+            Front = 32 // +z
+        };
+
         // A box about `centre` with rounded-looking edges: the bevel's faces blend the normals of
         // the two sides. uvs are metres times uvScale, u along `grain` (0 x, 1 y, 2 z). The two ends
         // across the grain take a small piece of the texture, so its streaks do not show there.
-        void box(const Vector3& centre, const Vector3& size, float bevel = 0.f, int grain = 0) {
+        // The sides in `without`, which stand against something, are left open and have no bevel.
+        void box(const Vector3& centre, const Vector3& size, float bevel = 0.f, int grain = 0, unsigned without = 0) {
 
             const std::array<float, 3> c{centre.x, centre.y, centre.z};
             const std::array<float, 3> h{size.x * 0.5f, size.y * 0.5f, size.z * 0.5f};
             const float r = std::min({bevel, h[0] * 0.9f, h[1] * 0.9f, h[2] * 0.9f});
+            const auto has = [&](int axis, bool far) { return !(without & 1u << (2 * axis + (far ? 1 : 0))); };
 
             // v[corner][axis]: the corner's vertex on the side facing along the axis.
             std::array<std::array<unsigned int, 3>, 8> v{};
             for (int corner = 0; corner < 8; ++corner) {
                 for (int axis = 0; axis < 3; ++axis) {
+                    if (!has(axis, (corner >> axis) & 1)) continue;
                     std::array<float, 3> p{}, n{};
                     for (int k = 0; k < 3; ++k) {
-                        const float sign = (corner >> k) & 1 ? 1.f : -1.f;
-                        p[k] = c[k] + sign * (k == axis ? h[k] : h[k] - r);
+                        const bool far = (corner >> k) & 1;
+                        const float sign = far ? 1.f : -1.f;
+                        p[k] = c[k] + sign * (k == axis || !has(k, far) ? h[k] : h[k] - r);
                         n[k] = k == axis ? sign : 0.f;
                     }
                     const int along = axis == grain ? (grain + 1) % 3 : grain;
@@ -226,21 +242,25 @@ namespace threepp::industrial::build {
             for (int axis = 0; axis < 3; ++axis) {
                 const int a = 1 << ((axis + 1) % 3), b = 1 << ((axis + 2) % 3), s = 1 << axis;
                 for (const int side : {0, s}) {
-                    quad(v[side][axis], v[side | a][axis], v[side | a | b][axis], v[side | b][axis]);
+                    if (has(axis, side != 0)) quad(v[side][axis], v[side | a][axis], v[side | a | b][axis], v[side | b][axis]);
                 }
                 if (r <= 0.f) continue;
                 // The four edges that run along this axis.
                 const int p = (axis + 1) % 3, q = (axis + 2) % 3;
-                for (const int e : {0, a, b, a | b}) quad(v[e][p], v[e | s][p], v[e | s][q], v[e][q]);
+                for (const int e : {0, a, b, a | b}) {
+                    if (has(p, e & a) && has(q, e & b)) quad(v[e][p], v[e | s][p], v[e | s][q], v[e][q]);
+                }
             }
             if (r > 0.f) {
-                for (const auto& corner : v) triangle(corner[0], corner[1], corner[2]);
+                for (int corner = 0; corner < 8; ++corner) {
+                    if (has(0, corner & 1) && has(1, corner & 2) && has(2, corner & 4)) triangle(v[corner][0], v[corner][1], v[corner][2]);
+                }
             }
         }
 
         // A sheet `thickness` thick whose outer face follows `path`, extruded along y from y0 to y1,
-        // both ends and both edges closed.
-        void sheet(const SheetPath& path, float thickness, float y0, float y1, const std::vector<Slots>& slots = {}) {
+        // both edges closed, and the ends but for those in `without`, Below or Above, where it goes on.
+        void sheet(const SheetPath& path, float thickness, float y0, float y1, const std::vector<Slots>& slots = {}, unsigned without = 0) {
 
             const std::size_t n = path.points.size();
             const auto at = [&](std::size_t i, bool inner) {
@@ -259,7 +279,7 @@ namespace threepp::industrial::build {
                     const Vector2 a = at(i, inner), b = at(i + 1, inner);
                     const Vector3 na(path.normals[i].x * sign, 0, path.normals[i].y * sign);
                     const Vector3 nb(path.normals[i + 1].x * sign, 0, path.normals[i + 1].y * sign);
-                    if (cut) {
+                    if (cut && !(inner && cut->oneWay)) {
                         slotted(a, b, na, y0, y1, *cut);
                         continue;
                     }
@@ -268,6 +288,7 @@ namespace threepp::industrial::build {
                 }
                 if (cut) slotWalls(at(i, false), at(i + 1, false), at(i, true), at(i + 1, true), y0, y1, *cut);
                 for (const float y : {y0, y1}) {
+                    if (without & (y == y0 ? Below : Above)) continue;
                     const Vector3 up(0, y == y0 ? -1.f : 1.f, 0);
                     const Vector2 a = at(i, false), b = at(i + 1, false), c = at(i + 1, true), d = at(i, true);
                     quad(vertex({a.x, y, a.y}, up, a.x, a.y), vertex({b.x, y, b.y}, up, b.x, b.y),

@@ -30,6 +30,14 @@ namespace threepp::industrial::build {
     std::shared_ptr<MeshStandardMaterial> finish(const char* name, const Color& colour, float roughness, float metalness = 0.f);
     std::shared_ptr<MeshStandardMaterial> galvanised(const Color& colour = Color(0xb4babd));
 
+    // Paint that has been knocked and rubbed: chips, scratches and streaks of rubber. A repeat is kPaintLong metres
+    // along u and kPaintHigh along v. Up to kPaintSplit along v most of it is in the first half of u, as it is on
+    // the foot of an upright; over that it is spread evenly.
+    inline constexpr float kPaintLong = 2.7f, kPaintHigh = 0.675f, kPaintSplit = 0.4f;
+    std::shared_ptr<MeshStandardMaterial> wornPaint(const char* name, const Color& colour, float roughness);
+    // For it, from uvs in metres.
+    inline Vector2 paintScale() { return {1.f / kPaintLong, 1.f / kPaintHigh}; }
+
     // Meshes that cast and receive shadows, one or many; none for an empty builder.
     void addSolid(Object3D& to, const char* name, const SolidBuilder& b, const std::shared_ptr<Material>& material);
     void addMany(Object3D& to, const char* name, const SolidBuilder& b, const std::shared_ptr<Material>& material, const std::vector<Matrix4>& where);

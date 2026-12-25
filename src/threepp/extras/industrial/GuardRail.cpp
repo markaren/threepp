@@ -370,10 +370,10 @@ GuardRail::GuardRail(const Params& params): params_(bounded(params)) {
     name = "GuardRail";
     const auto sides = industrial::build::sidesOf(params_.path, params_.closed);
     const auto zinc = industrial::build::galvanised();
-    const auto body = params_.painted ? industrial::build::finish("rail paint", params_.color, 0.42f) : industrial::build::galvanised(params_.color);
+    const auto body = params_.painted ? industrial::build::wornPaint("rail paint", params_.color, 0.42f) : industrial::build::galvanised(params_.color);
 
     SolidBuilder steel, bolts;
-    steel.uvScale.set(4.f, 4.f);
+    steel.uvScale = params_.painted ? industrial::build::paintScale() : Vector2(4.f, 4.f);
     bolts.uvScale.set(4.f, 4.f);
     if (params_.kind == Kind::Barrier) {
         posts_ = buildBarrier(steel, bolts, params_, sides);
