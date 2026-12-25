@@ -30,8 +30,9 @@ namespace threepp::industrial::build {
         std::vector<std::size_t> straight;
     };
 
-    // Rounds the corners of an open polyline with arcs of `radius`. The normal is to the left of
-    // the direction of travel in the (x, z) plane as seen with x right and z up.
+    // Rounds the corners of an open polyline with arcs of `radius`; with none they are sharp, two points
+    // in one place. The normal is to the left of the direction of travel in the (x, z) plane as seen
+    // with x right and z up.
     inline SheetPath roundedPath(const std::vector<Vector2>& corners, float radius, int steps = 3) {
 
         SheetPath out;
@@ -51,6 +52,12 @@ namespace threepp::industrial::build {
         put(corners[0], left(dir(0)));
         for (std::size_t i = 1; i < last; ++i) {
             const auto a = dir(i - 1), b = dir(i);
+            if (radius <= 0.f) {
+                put(corners[i], left(a));
+                put(corners[i], left(b));
+                out.straight.push_back(out.points.size() - 1);
+                continue;
+            }
             const float cross = a.x * b.y - a.y * b.x;
             const float turn = std::atan2(cross, a.x * b.x + a.y * b.y);
             const float side = turn > 0 ? 1.f : -1.f;
@@ -199,6 +206,9 @@ namespace threepp::industrial::build {
         Color colour{1.f, 1.f, 1.f};
         Vector2 uvScale{1.f, 1.f};
         Vector2 uvOffset;
+        // For what is only seen from afar: boxes without bevels, and sheets without edges and slots. A part
+        // that would have slots is darker by them.
+        bool afar = false;
 
         // The sides of a box, as bits.
         enum Side : unsigned {
@@ -218,7 +228,7 @@ namespace threepp::industrial::build {
 
             const std::array<float, 3> c{centre.x, centre.y, centre.z};
             const std::array<float, 3> h{size.x * 0.5f, size.y * 0.5f, size.z * 0.5f};
-            const float r = std::min({bevel, h[0] * 0.9f, h[1] * 0.9f, h[2] * 0.9f});
+            const float r = afar ? 0.f : std::min({bevel, h[0] * 0.9f, h[1] * 0.9f, h[2] * 0.9f});
             const auto has = [&](int axis, bool far) { return !(without & 1u << (2 * axis + (far ? 1 : 0))); };
 
             // v[corner][axis]: the corner's vertex on the side facing along the axis.
@@ -267,14 +277,19 @@ namespace threepp::industrial::build {
                 const float d = inner ? thickness : 0.f;
                 return Vector2(path.points[i].x - path.normals[i].x * d, path.points[i].y - path.normals[i].y * d);
             };
+            const Color whole = colour;
             float along = 0.f;
             for (std::size_t i = 0; i + 1 < n; ++i) {
                 const float length = path.points[i].distanceTo(path.points[i + 1]);
+                if (length <= 0.f) continue;
                 const Slots* cut = nullptr;
                 for (const auto& s : slots) {
                     if (path.straight.at(s.straight) == i) cut = &s;
                 }
+                const float light = afar && cut ? 1.f - kSlotShade * cut->width * cut->height / (cut->pitch * length) : 1.f;
+                if (afar) cut = nullptr;
                 for (const bool inner : {false, true}) {
+                    if (light < 1.f) colour = inner ? whole : Color(whole.r * light, whole.g * light, whole.b * light);
                     const float sign = inner ? -1.f : 1.f;
                     const Vector2 a = at(i, inner), b = at(i + 1, inner);
                     const Vector3 na(path.normals[i].x * sign, 0, path.normals[i].y * sign);
@@ -288,7 +303,7 @@ namespace threepp::industrial::build {
                 }
                 if (cut) slotWalls(at(i, false), at(i + 1, false), at(i, true), at(i + 1, true), y0, y1, *cut);
                 for (const float y : {y0, y1}) {
-                    if (without & (y == y0 ? Below : Above)) continue;
+                    if (afar || without & (y == y0 ? Below : Above)) continue;
                     const Vector3 up(0, y == y0 ? -1.f : 1.f, 0);
                     const Vector2 a = at(i, false), b = at(i + 1, false), c = at(i + 1, true), d = at(i, true);
                     quad(vertex({a.x, y, a.y}, up, a.x, a.y), vertex({b.x, y, b.y}, up, b.x, b.y),
@@ -296,6 +311,7 @@ namespace threepp::industrial::build {
                 }
                 along += length;
             }
+            if (afar) return;
             for (const std::size_t i : {std::size_t{0}, n - 1}) {
                 const Vector2 a = at(i, false), b = at(i, true);
                 const float sign = i == 0 ? 1.f : -1.f;
@@ -502,6 +518,9 @@ namespace threepp::industrial::build {
         }
 
     private:
+        // How much darker it is in a slot than on the face round it.
+        static constexpr float kSlotShade = 0.8f;
+
         std::vector<float> position_, normal_, uv_, colour_;
         std::vector<unsigned int> index_;
 

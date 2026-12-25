@@ -6,6 +6,7 @@
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/core/Object3D.hpp"
 #include "threepp/objects/Group.hpp"
+#include "threepp/objects/Mesh.hpp"
 
 #include <algorithm>
 #include <vector>
@@ -131,11 +132,10 @@ void PalletRackConfig::syncDerived(Object3D& rack) const {
         rack.add(made);
         group = made.get();
     }
-    for (auto* child : std::vector(group->children)) {
-        const auto geometry = child->geometry();
-        child->removeFromParent();
-        if (geometry) geometry->dispose();
-    }
+    group->traverseType<Mesh>([](Mesh& part) {
+        if (const auto geometry = part.geometry()) geometry->dispose();
+    });
+    for (auto* child : std::vector(group->children)) child->removeFromParent();
     const auto built = build();
     for (auto* child : std::vector(built->children)) group->add(child->shared_from_this());
 }

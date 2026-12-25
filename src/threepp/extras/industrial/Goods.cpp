@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <span>
 #include <utility>
 
 using namespace threepp;
@@ -98,7 +99,7 @@ namespace {
         Color board;
     };
 
-    // The edges round the sides that show, rubbed, each from the face on one side of it to that on the other.
+    // The edges round the sides that show, rubbed, each from the face on one side of it to that on the other. None from afar.
     void addEdges(SolidBuilder& b, math::Rng& rng, const Vector3& size, float r, unsigned shown) {
 
         const std::array<float, 3> h{0.5f * size.x, 0.5f * size.y, 0.5f * size.z};
@@ -120,12 +121,14 @@ namespace {
             for (const int e : {0, a, c, a | c}) {
                 if (!shows(p, e & a) && !shows(q, e & c)) continue;
                 const float part = std::min(1.f, 2.f * h[axis] / 0.6f), s = rng.nextFloat() * (1.f - part);
+                if (b.afar) continue;
                 b.quad(at(e, p, s, 0), at(e | far, p, s + part, 0), at(e | far, q, s + part, 1), at(e, q, s, 1));
             }
         }
         for (int corner = 0; corner < 8; ++corner) {
             if (!shows(0, corner & 1) && !shows(1, corner & 2) && !shows(2, corner & 4)) continue;
             const float s = rng.nextFloat(0.f, 0.95f);
+            if (b.afar) continue;
             b.triangle(at(corner, 0, s, 0), at(corner, 1, s + 0.01f, 0), at(corner, 2, s, 1));
         }
     }
@@ -146,7 +149,7 @@ namespace {
     // A carton with its long side along x, on y = 0. `shown` are the sides that can be seen.
     void addCarton(SolidBuilder& b, math::Rng& rng, const Vector3& size, unsigned shown, const Look& look) {
 
-        constexpr float r = 0.0035f, lift = 0.0008f;
+        const float r = b.afar ? 0.f : 0.0035f, lift = b.afar ? 0.004f : 0.0008f;
         const float hx = 0.5f * size.x - r, hz = 0.5f * size.z - r, tall = size.y - 2 * r;
         const Color board = shade(look.board, rng.nextFloat(0.88f, 1.07f));
         b.colour = board;
@@ -247,7 +250,7 @@ namespace {
             const bool end = k % 2 == 1, shown = shows(k);
             const float half = w.half;
             // The corners between two sides that show are cut.
-            const float cutLeft = shown && shows(k + 3) ? cut : 0.f, cutRight = shown && shows(k + 1) ? cut : 0.f;
+            const float cutLeft = shown && shows(k + 3) && !b.afar ? cut : 0.f, cutRight = shown && shows(k + 1) && !b.afar ? cut : 0.f;
             // Each side takes its wear from another part of the picture.
             const float shift = rng.nextFloat(-0.5f, 0.5f) * (0.6f - 2 * half) / 0.6f, up = rng.nextFloat() * (0.32f - crate.tall) / 0.32f, flip = rng.nextFloat() < 0.5f ? -1.f : 1.f;
             const auto spot = [&](float a, float y) { return Packaging::crate().at(std::clamp(0.5f + shift + flip * a / 0.6f, 0.f, 1.f), std::clamp(up + y / 0.32f, 0.f, 1.f)); };
@@ -301,10 +304,10 @@ namespace {
             }
             plate(-half + cutLeft, half - cutRight, under, body, 0.f);
             shelf(-half + cutLeft, half - cutRight, under, -rim, 0.f, -1.f);
-            // Two bands round it, and upright ribs.
+            // Two bands round it, and upright ribs. They are a pixel or less from afar.
             const float second = under - 0.022f, middle = 0.4f * crate.tall;
             for (const float y : {second, middle}) {
-                if (end && y == second) continue;// the grips are there
+                if (b.afar || (end && y == second)) continue;// the grips are there
                 const float o = -0.0035f, a0 = cutLeft > 0.f ? half + o - cut : half - rim, a1 = cutRight > 0.f ? half + o - cut : half - rim;
                 plate(-a0, a1, y, y + 0.007f, o);
                 shelf(-a0, a1, y + 0.007f, -rim, o, 1.f);
@@ -312,6 +315,7 @@ namespace {
                 if (y == middle) turn(y, y + 0.007f, o);
             }
             const auto rib = [&](float a, float y1) {
+                if (b.afar) return;
                 plate(a - 0.003f, a + 0.003f, 0.004f, y1, -0.003f);
                 cheek(a - 0.003f, 0.004f, y1, -rim, -0.003f, -1.f);
                 cheek(a + 0.003f, 0.004f, y1, -rim, -0.003f, 1.f);
@@ -321,9 +325,11 @@ namespace {
                 // The grip: a frame with a dark opening.
                 const float y0 = under - 0.05f, g = 0.078f;
                 plate(-g, g, y0, under, -0.001f);
-                shelf(-g, g, y0, -rim, -0.001f, -1.f);
-                cheek(-g, y0, under, -rim, -0.001f, -1.f);
-                cheek(g, y0, under, -rim, -0.001f, 1.f);
+                if (!b.afar) {
+                    shelf(-g, g, y0, -rim, -0.001f, -1.f);
+                    cheek(-g, y0, under, -rim, -0.001f, -1.f);
+                    cheek(g, y0, under, -rim, -0.001f, 1.f);
+                }
                 b.colour = shade(crate.colour, 0.1f);
                 face(b, w.at(-g + 0.018f, y0 + 0.011f, -0.0002f), Vector3(w.right.x * (2 * g - 0.036f), 0, w.right.z * (2 * g - 0.036f)), {0, 0.028f, 0}, Packaging::plain());
                 b.colour = plastic;
@@ -345,6 +351,8 @@ namespace {
             if (full) b.colour = mixed(Color(0xc9a47c), Color(0xa27b53), rng.nextFloat());
             const float y = full ? body - rng.nextFloat(0.02f, 0.07f) : 0.006f;
             face(b, {-ix, y, iz}, {2 * ix, 0, 0}, {0, 0, -2 * iz}, full ? Packaging::board() : lid);
+        } else if (crate.top == Crate::Lidded && b.afar) {
+            face(b, {-hl, crate.tall, hw}, {length, 0, 0}, {0, 0, -width}, lid);
         } else if (crate.top == Crate::Lidded) {
             // Its outline with the corners cut, and a rounded edge.
             constexpr float r = 0.005f;
@@ -382,9 +390,13 @@ namespace {
     template<class F>
     void addSack(SolidBuilder& b, math::Rng& rng, const Sack& sack, F&& seen) {
 
-        // Closer where it bends most.
-        constexpr std::array<float, 11> grid{-1.f, -0.965f, -0.87f, -0.68f, -0.35f, 0.f, 0.35f, 0.68f, 0.87f, 0.965f, 1.f};
-        constexpr int n = static_cast<int>(grid.size());
+        // Closer where it bends most. From afar each corner is as high as a point farther in, so that the straight pieces are
+        // as much above the curve as below it: else there are gaps between the layers.
+        static constexpr std::array<float, 11> fine{-1.f, -0.965f, -0.87f, -0.68f, -0.35f, 0.f, 0.35f, 0.68f, 0.87f, 0.965f, 1.f};
+        static constexpr std::array<float, 6> coarse{-1.f, -0.955f, -0.63f, 0.63f, 0.955f, 1.f}, farther{-1.f, -0.9f, -0.5f, 0.5f, 0.9f, 1.f};
+        const std::span<const float> grid = b.afar ? std::span<const float>(coarse) : std::span<const float>(fine);
+        const std::span<const float> rise = b.afar ? std::span<const float>(farther) : grid;
+        const int n = static_cast<int>(grid.size());
         const float phase = rng.nextFloat(0.f, math::TWO_PI), lumps = rng.nextFloat(0.05f, 0.12f), lean = rng.nextFloatSpread(0.05f), roll = rng.nextFloatSpread(0.07f);
         const float ripple = rng.nextFloat(0.008f, 0.02f), wave = rng.nextFloat(6.f, 9.f);
         const auto profile = [&](float x, float power) { return std::pow(std::max(0.f, 1.f - std::pow(std::abs(x), power)), 0.42f); };
@@ -396,24 +408,28 @@ namespace {
             return Vector2(s * 0.5f * sack.length * (1.f - 0.03f * (1.f - t * t) + ripple * std::sin(wave * t + phase)),
                            t * 0.5f * sack.width * (1.f - 0.045f * (1.f - s * s) + ripple * std::sin(wave * s - phase)));
         };
-        // How far the cloth has gone, from the middle to the seam, of 1.
+        // How far the cloth has gone at each line of the grid, from one seam to the other, of 1.
         const auto spent = [&](bool across) {
-            std::array<float, 11> out{};
+            std::array<float, fine.size()> gone{};
             const float half = 0.5f * (across ? sack.width : sack.length);
-            for (int i = 1; i < n; ++i) {
-                const float a = grid[static_cast<std::size_t>(i - 1)], c = grid[static_cast<std::size_t>(i)];
+            for (std::size_t i = 1; i < gone.size(); ++i) {
+                const float a = fine[i - 1], c = fine[i];
                 const float ha = across ? height(0, a) : height(a, 0), hc = across ? height(0, c) : height(c, 0);
-                out[static_cast<std::size_t>(i)] = out[static_cast<std::size_t>(i - 1)] + std::hypot((c - a) * half, hc - ha);
+                gone[i] = gone[i - 1] + std::hypot((c - a) * half, hc - ha);
             }
-            for (auto& x : out) x /= out.back();
+            for (auto& x : gone) x /= gone.back();
+            std::vector<float> out;
+            for (std::size_t i = 0; const float x : grid) {
+                while (fine[i] < x) ++i;
+                out.push_back(fine[i] == x ? gone[i] : math::lerp(gone[i - 1], gone[i], (x - fine[i - 1]) / (fine[i] - fine[i - 1])));
+            }
             return out;
         };
         const auto us = spent(false), vs = spent(true);
         const auto piece = Packaging::sack(sack.kind);
         for (const float up : {1.f, -1.f}) {
             constexpr auto none = static_cast<unsigned int>(-1);
-            std::array<unsigned int, n * n> ids{};
-            ids.fill(none);
+            std::vector<unsigned int> ids(grid.size() * grid.size(), none);
             const auto corner = [&](int i, int j) {
                 auto& made = ids[static_cast<std::size_t>(i * n + j)];
                 if (made != none) return made;
@@ -431,15 +447,22 @@ namespace {
                 // The under side, of which only the edges show, has the unprinted edge of the picture along both.
                 const float v = vs[static_cast<std::size_t>(j)];
                 const auto uv = piece.at(us[static_cast<std::size_t>(i)], up > 0 ? 1.f - v : 1.f - std::min(v, 1.f - v));
-                made = b.vertex({p.x, height(s, t) * up, p.y}, normal, uv.x, uv.y);
+                made = b.vertex({p.x, height(rise[static_cast<std::size_t>(i)], rise[static_cast<std::size_t>(j)]) * up, p.y}, normal, uv.x, uv.y);
                 return made;
+            };
+            const auto shows = [&](float s, float t) {
+                const auto p = place(s, t);
+                return seen(p.x, p.y, up > 0);
             };
             b.colour = sack.colour;
             for (int i = 0; i + 1 < n; ++i) {
                 for (int j = 0; j + 1 < n; ++j) {
-                    const float s = 0.5f * (grid[static_cast<std::size_t>(i)] + grid[static_cast<std::size_t>(i + 1)]), t = 0.5f * (grid[static_cast<std::size_t>(j)] + grid[static_cast<std::size_t>(j + 1)]);
-                    const auto p = place(s, t);
-                    if (seen(p.x, p.y, up > 0)) b.quad(corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1));
+                    const float s0 = grid[static_cast<std::size_t>(i)], s1 = grid[static_cast<std::size_t>(i + 1)];
+                    const float t0 = grid[static_cast<std::size_t>(j)], t1 = grid[static_cast<std::size_t>(j + 1)];
+                    // The large pieces from afar can show at one end only.
+                    if (b.afar ? shows(s0, t0) || shows(s1, t0) || shows(s0, t1) || shows(s1, t1) : shows(0.5f * (s0 + s1), 0.5f * (t0 + t1))) {
+                        b.quad(corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1));
+                    }
                 }
             }
         }

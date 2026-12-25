@@ -45,14 +45,15 @@ namespace threepp::industrial {
     };
 
     // A pallet's boards and blocks, each a little out of place and a little off in colour, by the seed.
-    std::shared_ptr<BufferGeometry> makePalletGeometry(std::uint64_t seed = 0);
+    // `afar` leaves out what is smaller than a pixel from about 12 m on. A third of the triangles are left.
+    std::shared_ptr<BufferGeometry> makePalletGeometry(std::uint64_t seed = 0, bool afar = false);
 
     // The goods alone, standing on y = 0 in the pallet's frame and no taller than maxHeight. Null for
     // LoadKind::None, and when nothing of the kind is low enough. `colliders`, when given, gets the
     // boxes that stand in for the goods: whole layers as one, a layer with cartons missing one by one.
-    // A crate's box is solid, also when the crate is open.
+    // A crate's box is solid, also when the crate is open. `afar` is as for a pallet: the same goods.
     std::shared_ptr<BufferGeometry> makeLoadGeometry(LoadKind kind, float maxHeight, std::uint64_t seed = 0,
-                                                     std::vector<ColliderBox>* colliders = nullptr);
+                                                     std::vector<ColliderBox>* colliders = nullptr, bool afar = false);
 
     // Materials for the two; both read the colour from the geometry's vertices.
     std::shared_ptr<Material> makePalletMaterial();

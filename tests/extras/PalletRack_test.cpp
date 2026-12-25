@@ -1,17 +1,24 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include "threepp/cameras/PerspectiveCamera.hpp"
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/extras/industrial/Pallet.hpp"
 #include "threepp/extras/industrial/PalletRack.hpp"
+#include "threepp/math/Box3.hpp"
 #include "threepp/math/MathUtils.hpp"
+#include "threepp/math/Rng.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
+#include "threepp/objects/LOD.hpp"
+#include "threepp/utils/BVH.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <map>
 #include <set>
 #include <string>
+#include <utility>
+#include <vector>
 
 using namespace threepp;
 using namespace threepp::industrial;
@@ -48,12 +55,55 @@ namespace {
         return bad;
     }
 
+    // How many rays, from above and from all sides, find a hole in `far` that `near` has not: they get 3 cm farther there than
+    // anywhere within 12 mm of them in the other, a pixel at 12 m. A slit of some millimetres does not count.
+    int holes(const BufferGeometry& near, const BufferGeometry& far) {
+
+        BVH detailed, simple;
+        detailed.build(near);
+        simple.build(far);
+        const auto middle = near.boundingBox->getCenter();
+        const float half = 0.5f * near.boundingBox->getSize().length();
+        int found = 0;
+        for (const Vector3& way : {Vector3(1, 0, 0), Vector3(-1, 0, 0), Vector3(0, 0, 1), Vector3(0, 0, -1), Vector3(0, -1, 0.01f),
+                                   Vector3(1, -0.6f, 0.7f), Vector3(-0.8f, -0.5f, 1), Vector3(0.9f, -0.4f, -1), Vector3(-1, -0.7f, -0.6f)}) {
+            const auto ahead = Vector3(way).normalize();
+            Vector3 right, up;
+            right.crossVectors(ahead, Vector3(0, 1, 0)).normalize();
+            up.crossVectors(right, ahead);
+            const auto depth = [&](const BVH& in, float u, float v) {
+                const auto hit = in.raycast(Ray(middle + right * u + up * v - ahead * (2.f * half), ahead), 4.f * half);
+                return hit ? hit->distance : 4.f * half;
+            };
+            constexpr int n = 80;
+            for (int k = 0; k < n * n; ++k) {
+                const float u = (2.f * (static_cast<float>(k % n) + 0.5f) / n - 1.f) * half, v = (2.f * (static_cast<float>(k / n) + 0.5f) / n - 1.f) * half;
+                float least = depth(simple, u, v), most = depth(detailed, u, v);
+                for (int i = 0; i < 8 && least > most + 0.03f; ++i) {
+                    const float c = std::cos(0.25f * math::PI * static_cast<float>(i)), s = std::sin(0.25f * math::PI * static_cast<float>(i));
+                    least = std::min(least, depth(simple, u + 0.004f * c, v + 0.004f * s));
+                    most = std::max(most, depth(detailed, u + 0.012f * c, v + 0.012f * s));
+                }
+                if (least > most + 0.03f) ++found;
+            }
+        }
+        return found;
+    }
+
+    // The instanced meshes of a child of a rack, the one that is drawn close to first.
+    std::vector<const InstancedMesh*> levels(const Object3D& child) {
+
+        const auto* lod = child.as<LOD>();
+        if (!lod) return {child.as<InstancedMesh>()};
+        std::vector<const InstancedMesh*> out;
+        for (const auto& level : lod->getLevels()) out.push_back(level.object->as<InstancedMesh>());
+        return out;
+    }
+
     std::map<std::string, std::size_t> instances(const PalletRack& rack) {
 
         std::map<std::string, std::size_t> out;
-        for (const auto* child : rack.children) {
-            if (const auto* mesh = dynamic_cast<const InstancedMesh*>(child)) out[mesh->name] += mesh->count();
-        }
+        for (const auto* child : rack.children) out[child->name] += levels(*child).at(0)->count();
         return out;
     }
 
@@ -157,11 +207,130 @@ TEST_CASE("A rack has a frame more than bays and a pair of beams per level") {
     CHECK_THAT(rack->length(), WithinAbs(4 * 2.8 + 0.1, 1e-4));
 
     for (const auto* child : rack->children) {
-        const auto* mesh = dynamic_cast<const InstancedMesh*>(child);
-        REQUIRE(mesh);
-        INFO(mesh->name);
-        CHECK(badTriangles(*mesh->geometry()) == 0);
+        INFO(child->name);
+        const auto forms = levels(*child);
+        REQUIRE(forms.size() == (child->name == "feet" ? 1 : 2));
+        for (const auto* mesh : forms) {
+            REQUIRE(mesh);
+            CHECK(mesh->count() == forms[0]->count());
+            CHECK(badTriangles(*mesh->geometry()) == 0);
+        }
     }
+}
+
+TEST_CASE("From afar a rack has fewer triangles in the same places") {
+
+    const auto extent = [](const BufferGeometry& g) { return std::pair(g.boundingBox->min(), g.boundingBox->max()); };
+    const auto triangles = [](const BufferGeometry& g) { return g.getIndex()->count() / 3; };
+    const auto compare = [&](const BufferGeometry& near, const BufferGeometry& far, float off) {
+        CHECK(triangles(far) * 3 < triangles(near) * (triangles(near) > 200 ? 1.1f : 3.f));
+        CHECK(badTriangles(far) == 0);
+        const auto [low, high] = extent(near);
+        const auto [farLow, farHigh] = extent(far);
+        CHECK(low.distanceTo(farLow) < off);
+        CHECK(high.distanceTo(farHigh) < off);
+    };
+    for (const auto kind : {LoadKind::Cartons, LoadKind::Crates, LoadKind::Sacks, LoadKind::EmptyPallets}) {
+        for (std::uint64_t seed = 0; seed < 12; ++seed) {
+            INFO("kind " << static_cast<int>(kind) << " seed " << seed);
+            const auto near = makeLoadGeometry(kind, 1.2f, seed), far = makeLoadGeometry(kind, 1.2f, seed, nullptr, true);
+            compare(*near, *far, 0.01f);
+            if (seed < 5) CHECK(holes(*near, *far) == 0);
+        }
+    }
+
+    PalletRack::Params p;
+    p.runs = {{0.f, 0.f, 0.f, 6}, {30.f, 5.f, 0.5f, 6}};
+    const auto rack = PalletRack::create(p);
+    rack->position.set(3.f, 0.f, -2.f);
+    rack->updateMatrixWorld(true);
+    PerspectiveCamera camera;
+    math::Rng rng(3);
+    std::size_t seen = 0;
+    std::map<const Object3D*, bool> before;
+    for (int k = 0; k < 200; ++k) {
+        camera.position.set(rng.nextFloat(-25.f, 55.f), rng.nextFloat(0.5f, 8.f), rng.nextFloat(-25.f, 25.f));
+        camera.updateMatrixWorld(true);
+        for (auto* child : rack->children) {
+            auto* lod = child->as<LOD>();
+            if (!lod) continue;
+            INFO(child->name);
+            lod->update(camera);
+            const auto forms = levels(*child);
+            const bool far = lod->getCurrentLevel() == 1;
+            CHECK(forms[0]->visible != far);
+            CHECK(forms[1]->visible == far);
+            // Always the same mesh: a renderer keeps what it has drawn once.
+            CHECK(child->children.at(0)->visible);
+            if (k == 0 || far != before[child]) compare(*forms[0]->geometry(), *forms[1]->geometry(), 0.012f);
+            if (k == 0) CHECK(holes(*forms[0]->geometry(), *forms[1]->geometry()) == 0);
+            before[child] = far;
+            // The nearest that an instance's box comes.
+            float nearest = 1e9f;
+            for (std::size_t i = 0; i < forms[0]->count(); ++i) {
+                Matrix4 m, other;
+                forms[0]->getMatrixAt(i, m);
+                forms[1]->getMatrixAt(i, other);
+                CHECK(m.elements == other.elements);
+                m.premultiply(*rack->matrixWorld);
+                nearest = std::min(nearest, Box3(*forms[0]->geometry()->boundingBox).applyMatrix4(m).distanceToPoint(camera.position));
+            }
+            const float from = child->name == "uprights" ? 20.f : 12.f;
+            if (far) ++seen;
+            if (far) CHECK(nearest > 0.91f * from);
+            // Another run's distance does not count, nor its own origin's.
+            if (nearest > from + 8.f) CHECK(far);
+        }
+    }
+    CHECK(seen > 500);
+
+    // A copy goes by the origin and is no nearer for it. It has both levels right, also of what was far away.
+    camera.position.set(0.f, 2.f, 200.f);
+    camera.updateMatrixWorld(true);
+    for (auto* child : rack->children) {
+        if (auto* lod = child->as<LOD>()) lod->update(camera);
+    }
+    const auto copy = rack->clone();
+    copy->updateMatrixWorld(true);
+    for (auto* each : copy->children) {
+        const auto* lod = each->as<LOD>();
+        if (!lod) continue;
+        INFO(each->name);
+        REQUIRE(lod->getLevels().size() == 2);
+        CHECK(lod->getLevels()[0].distance == 0.f);
+        CHECK(levels(*each).at(1)->visible);
+        compare(*levels(*each).at(0)->geometry(), *levels(*each).at(1)->geometry(), 0.012f);
+        float reach = 0.f;
+        const auto* near = levels(*each).at(0);
+        for (std::size_t i = 0; i < near->count(); ++i) {
+            Matrix4 m;
+            near->getMatrixAt(i, m);
+            const auto box = Box3(*near->geometry()->boundingBox).applyMatrix4(m);
+            for (const auto& corner : {box.min(), box.max()}) reach = std::max(reach, corner.length());
+        }
+        CHECK(lod->getLevels()[1].distance > reach + 11.f);
+    }
+
+    // One that is moved is moved in both, and is what the distance is measured to. So is one that is taken away.
+    auto& child = *rack->children.at(rack->stock().front().child);
+    auto& mesh = *child.children.at(0)->as<InstancedMesh>();
+    mesh.setMatrixAt(0, Matrix4().makeTranslation(0.f, 0.f, 90.f));
+    mesh.instanceMatrix()->needsUpdate();
+    camera.position.set(3.f, 1.f, 91.f);
+    camera.updateMatrixWorld(true);
+    child.as<LOD>()->update(camera);
+    CHECK(child.as<LOD>()->getCurrentLevel() == 0);
+    for (const auto* level : levels(child)) {
+        Matrix4 follows;
+        level->getMatrixAt(0, follows);
+        CHECK(follows[14] == 90.f);
+    }
+    mesh.setMatrixAt(0, Matrix4().makeTranslation(0.f, 0.f, 0.f));
+    mesh.instanceMatrix()->needsUpdate();
+    mesh.setCount(1);
+    child.as<LOD>()->update(camera);
+    CHECK(child.as<LOD>()->getCurrentLevel() == 1);
+    for (const auto* level : levels(child)) CHECK(level->count() == 1);
 }
 
 TEST_CASE("Pallets stand clear of each other, of the uprights and of the beams above") {
@@ -243,11 +412,10 @@ TEST_CASE("A rack's colliders hold its steel, and its places the pallets on them
     const auto rack = PalletRack::create(p);
     const auto steel = rack->colliders();
     for (const auto* child : rack->children) {
-        const auto* mesh = dynamic_cast<const InstancedMesh*>(child);
-        INFO(mesh->name);
-        if (mesh->name == "pallets" || mesh->name == "loads") continue;
+        INFO(child->name);
+        if (child->name == "pallets" || child->name == "loads") continue;
         // The foot plates' edges and the beams' connectors stand out from the boxes.
-        CHECK(farthest(*mesh, steel) < (mesh->name == "feet" ? 0.05f : 0.02f));
+        for (const auto* mesh : levels(*child)) CHECK(farthest(*mesh, steel) < (child->name == "feet" ? 0.05f : 0.02f));
     }
     // The steel stops at the uprights: a pallet's place is clear of it.
     for (const auto& place : rack->places()) CHECK(outside(Vector3(place.position).add({0, 0.4f, 0}), steel) > 0.2f);
@@ -255,7 +423,7 @@ TEST_CASE("A rack's colliders hold its steel, and its places the pallets on them
     std::vector<int> drawn(rack->places().size());
     REQUIRE_FALSE(rack->stock().empty());
     for (const auto& stock : rack->stock()) {
-        const auto* mesh = dynamic_cast<const InstancedMesh*>(rack->children.at(stock.child));
+        const auto* mesh = levels(*rack->children.at(stock.child)).at(0);
         REQUIRE(mesh);
         REQUIRE(mesh->count() == stock.places.size());
         for (std::size_t i = 0; i < stock.places.size(); ++i) {

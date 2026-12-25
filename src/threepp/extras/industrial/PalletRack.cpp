@@ -1,6 +1,7 @@
 
 #include "threepp/extras/industrial/PalletRack.hpp"
 
+#include "Goods.hpp"
 #include "PalletStock.hpp"
 #include "SolidBuilder.hpp"
 #include "Steelwork.hpp"
@@ -9,6 +10,7 @@
 #include "threepp/math/Rng.hpp"
 
 #include <cmath>
+#include <iterator>
 
 using namespace threepp;
 using namespace threepp::industrial;
@@ -41,21 +43,32 @@ namespace {
         return m;
     }
 
+    // A part as `make` builds it, close to and from afar.
+    template<class F>
+    industrial::build::Form both(F&& make, float from = industrial::build::Form{}.from) {
+
+        return {make(false), make(true), from};
+    }
+
     // ------------------------------------------------------------------ frames
 
-    // Its slotted face to +z, its section's middle on the y axis, standing on y = 0.
-    std::shared_ptr<BufferGeometry> uprightGeometry(float height) {
+    // Its slotted face to +z, its section's middle on the y axis, standing on y = 0. The groove down its face is not seen from afar.
+    std::shared_ptr<BufferGeometry> uprightGeometry(float height, bool afar) {
 
         constexpr float w = kUprightWidth * 0.5f, d = kUprightDepth * 0.5f;
-        const auto path = roundedPath({{-0.03f, -d}, {-0.03f, -0.01f}, {-w, 0.004f}, {-w, d}, {-0.016f, d}, {-0.009f, d - 0.008f},
-                                       {0.009f, d - 0.008f}, {0.016f, d}, {w, d}, {w, 0.004f}, {0.03f, -0.01f}, {0.03f, -d}},
-                                      0.004f);
+        const auto path = afar ? roundedPath({{-0.03f, -d}, {-0.03f, -0.01f}, {-w, 0.004f}, {-w, d}, {-0.016f, d}, {0.016f, d}, {w, d}, {w, 0.004f},
+                                              {0.03f, -0.01f}, {0.03f, -d}},
+                                             0.f)
+                               : roundedPath({{-0.03f, -d}, {-0.03f, -0.01f}, {-w, 0.004f}, {-w, d}, {-0.016f, d}, {-0.009f, d - 0.008f},
+                                              {0.009f, d - 0.008f}, {0.016f, d}, {w, d}, {w, 0.004f}, {0.03f, -0.01f}, {0.03f, -d}},
+                                             0.004f);
         industrial::build::Slots front{3};
         front.first = 0.01f;
         front.oneWay = true;
         industrial::build::Slots other = front;
-        other.straight = 7;
+        other.straight = afar ? 5 : 7;
         SolidBuilder b;
+        b.afar = afar;
         b.uvScale = industrial::build::paintScale();
         // In pieces, each a half of the paint's picture: the lowest has the most wear and those over it have little.
         constexpr float piece = 0.5f * industrial::build::kPaintLong;
@@ -118,15 +131,22 @@ namespace {
         return out;
     }
 
-    // One frame's channels and the bolts that hold them.
-    std::shared_ptr<BufferGeometry> bracingGeometry(float depth, float height) {
+    // One frame's channels and the bolts that hold them, whose heads are squares from afar.
+    std::shared_ptr<BufferGeometry> bracingGeometry(float depth, float height, bool afar) {
 
         SolidBuilder b;
+        b.afar = afar;
         constexpr float w = kBraceWidth * 0.5f, d = kBraceDepth * 0.5f;
-        const auto section = roundedPath({{-w, -d}, {-w, d}, {w, d}, {w, -d}}, 0.003f);
+        const auto section = roundedPath({{-w, -d}, {-w, d}, {w, d}, {w, -d}}, afar ? 0.f : 0.003f);
         const auto bolt = [&](float y, float z) {
             for (const float s : {-1.f, 1.f}) {
                 Matrix4 turn;
+                if (afar) {
+                    constexpr float side = 0.016f;
+                    b.frame.identity();
+                    b.patch({s * 0.0365f, y - 0.5f * side, z - 0.5f * side}, {0, side, 0}, {0, 0, side}, {s, 0, 0});
+                    continue;
+                }
                 b.frame.makeTranslation(s * 0.03f, y, z);
                 b.frame.multiply(turn.makeRotationZ(-s * math::PI * 0.5f));
                 b.prism({0, 0, 0}, 0.0095f, 0.0065f, 6);
@@ -145,12 +165,13 @@ namespace {
     constexpr float kGuardHeight = 0.4f, kGuardWidth = 0.18f, kGuardBack = -0.045f, kGuardFront = 0.08f;
 
     // A bent plate round the aisle side of an upright, whose middle is on the y axis.
-    std::shared_ptr<BufferGeometry> guardGeometry() {
+    std::shared_ptr<BufferGeometry> guardGeometry(bool afar) {
 
         SolidBuilder b;
+        b.afar = afar;
         b.uvScale = industrial::build::paintScale();
         constexpr float w = kGuardWidth * 0.5f;
-        b.sheet(roundedPath({{-w, kGuardBack}, {-w, 0.052f}, {-0.06f, kGuardFront}, {0.06f, kGuardFront}, {w, 0.052f}, {w, kGuardBack}}, 0.014f, 4),
+        b.sheet(roundedPath({{-w, kGuardBack}, {-w, 0.052f}, {-0.06f, kGuardFront}, {0.06f, kGuardFront}, {w, 0.052f}, {w, kGuardBack}}, afar ? 0.f : 0.014f, 4),
                 0.005f, 0.f, kGuardHeight);
         return b.build();
     }
@@ -158,17 +179,20 @@ namespace {
     // ------------------------------------------------------------------- beams
 
     // The beam's top is y = 0, the uprights' faces are z = 0, its middle is x = 0.
-    std::shared_ptr<BufferGeometry> beamGeometry(float clear) {
+    std::shared_ptr<BufferGeometry> beamGeometry(float clear, bool afar) {
 
         SolidBuilder b;
+        b.afar = afar;
         b.uvScale = industrial::build::paintScale();
         b.uvOffset.y = 0.53f * b.uvScale.y;// where the paint is worn alike all along
         const float end = clear * 0.5f, t = kConnectorSheet;
         b.box({0, -kBeamHeight * 0.5f, t - kBeamDepth * 0.5f}, {clear - 2 * t, kBeamHeight, kBeamDepth}, 0.004f);
-        const auto right = roundedPath({{end - t, -0.054f}, {end - t, t}, {end + 0.047f, t}}, 0.006f);
-        const auto left = roundedPath({{-end - 0.047f, t}, {-end + t, t}, {-end + t, -0.054f}}, 0.006f);
+        const float bend = afar ? 0.f : 0.006f;
+        const auto right = roundedPath({{end - t, -0.054f}, {end - t, t}, {end + 0.047f, t}}, bend);
+        const auto left = roundedPath({{-end - 0.047f, t}, {-end + t, t}, {-end + t, -0.054f}}, bend);
         b.sheet(right, t, -0.17f, 0.02f);
         b.sheet(left, t, -0.17f, 0.02f);
+        if (afar) return b.build();
         // The hooks pressed out of the connectors.
         for (const float s : {-1.f, 1.f}) {
             for (int k = 0; k < 4; ++k) {
@@ -178,29 +202,37 @@ namespace {
         return b.build();
     }
 
-    // A location label, its middle at the origin, facing +z: bars above, white below.
-    std::shared_ptr<BufferGeometry> labelGeometry() {
+    // A location label, its middle at the origin, facing +z: bars above, white below. The bars are one grey from afar.
+    std::shared_ptr<BufferGeometry> labelGeometry(bool afar) {
 
         SolidBuilder b;
         constexpr float w = 0.11f, h = 0.062f, margin = 0.01f, split = -0.012f;
-        const auto cell = [&](float x0, float x1, float y0, float y1, bool dark) {
-            b.colour = dark ? Color(0x101010) : Color(0xf1f1ec);
+        const Color black(0x101010), white(0xf1f1ec);
+        const auto cell = [&](float x0, float x1, float y0, float y1, const Color& colour) {
+            b.colour = colour;
             b.patch({x0, y0, 0}, {x1 - x0, 0, 0}, {0, y1 - y0, 0}, {0, 0, 1});
         };
         const float top = h * 0.5f - 0.007f;
-        cell(-w * 0.5f, w * 0.5f, -h * 0.5f, split, false);
-        cell(-w * 0.5f, w * 0.5f, top, h * 0.5f, false);
-        cell(-w * 0.5f, -w * 0.5f + margin, split, top, false);
-        cell(w * 0.5f - margin, w * 0.5f, split, top, false);
+        cell(-w * 0.5f, w * 0.5f, -h * 0.5f, split, white);
+        cell(-w * 0.5f, w * 0.5f, top, h * 0.5f, white);
+        cell(-w * 0.5f, -w * 0.5f + margin, split, top, white);
+        cell(w * 0.5f - margin, w * 0.5f, split, top, white);
         constexpr int widths[] = {2, 1, 1, 2, 3, 1, 1, 1, 2, 2, 1, 3, 1, 1, 2, 1, 3, 2, 1, 1, 2, 1, 1, 2, 3, 1, 1, 2, 2};
-        int total = 0;
-        for (const int n : widths) total += n;
+        int total = 0, blacks = 0;
+        for (std::size_t i = 0; i < std::size(widths); ++i) {
+            total += widths[i];
+            if (i % 2 == 0) blacks += widths[i];
+        }
         const float unit = (w - 2 * margin) / static_cast<float>(total);
         float x = -w * 0.5f + margin;
+        if (afar) {
+            cell(x, -x, split, top, industrial::build::mixed(white, black, static_cast<float>(blacks) / static_cast<float>(total)));
+            return b.build();
+        }
         bool dark = true;
         for (const int n : widths) {
             const float next = x + unit * static_cast<float>(n);
-            cell(x, next, split, top, dark);
+            cell(x, next, split, top, dark ? black : white);
             x = next;
             dark = !dark;
         }
@@ -308,7 +340,11 @@ void PalletRack::buildFrames() {
     // Zinc spangle is matte, and a full metal is black in a scene without an environment.
     const auto galvanised = steel("galvanised steel", Color(0xb4b9bd), 0.5f, 0.35f), paint = build::wornPaint("upright paint", params_.uprightColor, 0.45f),
                guarding = build::wornPaint("guard paint", params_.guardColor, 0.5f);
-    const auto upright = uprightGeometry(top - kFootPlate), foot = footGeometry(), bracing = bracingGeometry(params_.depth, top), guard = guardGeometry();
+    // A bright wall shines through the slots, and that is seen from farther off than anything else that is left out.
+    const auto upright = both([&](bool afar) { return uprightGeometry(top - kFootPlate, afar); }, 20.f);
+    const auto bracing = both([&](bool afar) { return bracingGeometry(params_.depth, top, afar); });
+    const auto guard = both(guardGeometry);
+    const build::Form foot{footGeometry(), nullptr};
     // No two came out of the paint shop quite alike.
     math::Rng rng = math::Rng(params_.seed).fork(2);
     for (const auto& run : runs_) {
@@ -341,7 +377,7 @@ void PalletRack::buildBeams() {
     const int columns = palletsPerBay(params_.bayWidth);
     const float gap = (params_.bayWidth - kPalletWidth * static_cast<float>(columns)) / static_cast<float>(columns + 1);
     const float z = params_.depth * 0.5f;
-    const auto beam = beamGeometry(params_.bayWidth), label = labelGeometry();
+    const auto beam = both([&](bool afar) { return beamGeometry(params_.bayWidth, afar); }), label = both(labelGeometry);
     const auto paint = build::wornPaint("beam paint", params_.beamColor, 0.42f), paper = steel("label", Color(1.f, 1.f, 1.f), 0.6f, 0.f);
     paper->vertexColors = true;
     math::Rng rng = math::Rng(params_.seed).fork(3);

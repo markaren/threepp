@@ -19,6 +19,13 @@
 
 namespace threepp::industrial::build {
 
+    // A part as it is close to, and a simpler one with the same outline that is drawn in its place from `from` metres on. Without
+    // the second it is the same at any distance.
+    struct Form {
+        std::shared_ptr<BufferGeometry> near, far;
+        float from = 12.f;
+    };
+
     class PalletStock {
 
     public:
@@ -47,7 +54,7 @@ namespace threepp::industrial::build {
         };
         struct Goods {
             bool made = false;
-            std::shared_ptr<BufferGeometry> geometry;
+            Form form;
             std::vector<ColliderBox> colliders;
             float height = 0.f;
             Batch batch;
@@ -56,16 +63,17 @@ namespace threepp::industrial::build {
         std::uint64_t seed_;
         float room_;
         std::vector<ColliderBox> wooden_;
-        std::array<std::shared_ptr<BufferGeometry>, kPallets> pallets_;
+        std::array<Form, kPallets> pallets_;
         std::array<Batch, kPallets> laid_;
         std::map<std::pair<int, int>, Goods> goods_;// by kind and variant
         std::map<int, std::shared_ptr<Material>> materials_;
         std::optional<std::pair<int, int>> before_;
     };
 
-    // Matte or coloured instances that cast and receive shadows; `tones` scale each one's colour.
-    void addInstances(Object3D& to, const char* name, const std::shared_ptr<BufferGeometry>& geometry,
-                      const std::shared_ptr<Material>& material, const std::vector<Matrix4>& where, const std::vector<float>& tones = {});
+    // Adds an instanced mesh that casts and receives shadows; `tones` scale each instance's colour. With a far form it is an LOD
+    // of two of them, whose second follows the instances of the first.
+    void addInstances(Object3D& to, const char* name, const Form& form, const std::shared_ptr<Material>& material,
+                      const std::vector<Matrix4>& where, const std::vector<float>& tones = {});
 
 }// namespace threepp::industrial::build
 

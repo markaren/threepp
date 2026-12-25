@@ -5,6 +5,12 @@
 // its footprint. Everything is drawn instanced, about twenty draws whatever the size of the run.
 // The same parameters give the same rack.
 //
+// What is smaller than a pixel from 12 m on, or 20 m for the uprights, is left out there: each child
+// but the feet is an LOD of two instanced meshes with the same instances. It goes by the nearest of
+// these. In a copy of the rack, or one from a saved scene, it goes by the rack's origin, and a long
+// run changes later. A view added with VulkanRenderer::addView shows what the main camera chose: for a
+// robot's camera, set autoUpdate of the LODs to false before the first frame, and all stay detailed.
+//
 // One rack can also be many runs, each where Params::runs puts it: all of them share their geometries
 // and materials, and each has its own draws, so that one out of sight costs none.
 
@@ -74,8 +80,9 @@ namespace threepp::industrial {
             std::vector<ColliderBox> colliders;
         };
 
-        // Which places an instanced mesh of pallets or goods draws: its instance i is at
-        // places()[places[i]]. A pallet and its goods have the same instance matrix.
+        // Which places a child of the rack draws, pallets or goods: instance i of its meshes is at places()[places[i]].
+        // To move one, move it in the first mesh, which is the one that is drawn. The second follows. In a copy of the
+        // rack, move it in both. A pallet and its goods have the same instance matrix.
         struct Stock {
             std::size_t child = 0;// index into the rack's children
             std::vector<std::size_t> places;

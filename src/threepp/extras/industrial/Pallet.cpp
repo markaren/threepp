@@ -76,18 +76,20 @@ namespace {
 
 }// namespace
 
-std::shared_ptr<BufferGeometry> threepp::industrial::makePalletGeometry(std::uint64_t seed) {
+std::shared_ptr<BufferGeometry> threepp::industrial::makePalletGeometry(std::uint64_t seed, bool afar) {
 
     SolidBuilder b;
+    b.afar = afar;
     math::Rng rng(seed);
     addPallet(b, rng);
     return b.build();
 }
 
 std::shared_ptr<BufferGeometry> threepp::industrial::makeLoadGeometry(LoadKind kind, float maxHeight, std::uint64_t seed,
-                                                                      std::vector<ColliderBox>* colliders) {
+                                                                      std::vector<ColliderBox>* colliders, bool afar) {
 
     SolidBuilder b;
+    b.afar = afar;
     Colliders solids;
     math::Rng rng = math::Rng(seed).fork(static_cast<std::uint64_t>(kind));
     switch (kind) {

@@ -98,7 +98,7 @@ TEST_CASE("A pallet by the docks that is pushed moves what is drawn of it, and t
 
     std::size_t seen = 0;
     for (const auto& stock : warehouse->stagedStock()) {
-        auto& mesh = *warehouse->stagedGoods().children[stock.child]->as<InstancedMesh>();
+        auto& mesh = *meshesOf(stock, warehouse->stagedGoods()).at(0);
         for (std::size_t i = 0; i < stock.places.size(); ++i) {
             Matrix4 m;
             mesh.getMatrixAt(i, m);

@@ -15,9 +15,11 @@
 #include "threepp/extras/physx/PhysxWorld.hpp"
 #include "threepp/math/Matrix4.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
+#include "threepp/objects/LOD.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <typeinfo>
 #include <vector>
 
 namespace threepp::industrial {
@@ -81,12 +83,27 @@ namespace threepp::industrial {
         std::vector<::physx::PxRigidActor*> pallets;
     };
 
+    // The instanced meshes under `drawn` to move what `stock` tells of in. In a rack that is one, which its simpler
+    // version follows; in a copy of it, whose LODs are plain ones, it is both.
+    inline std::vector<InstancedMesh*> meshesOf(const PalletRack::Stock& stock, const Object3D& drawn) {
+
+        std::vector<InstancedMesh*> out;
+        if (stock.child >= drawn.children.size()) return out;
+        auto* child = drawn.children[stock.child];
+        if (auto* mesh = child->as<InstancedMesh>()) out.push_back(mesh);
+        for (auto* level : child->children) {
+            if (auto* mesh = level->as<InstancedMesh>()) out.push_back(mesh);
+        }
+        if (out.size() > 1 && typeid(*child) != typeid(LOD)) out.resize(1);
+        return out;
+    }
+
     // Whether `drawn` has the instanced meshes that `stock` tells of, so that bodies can move them.
     inline bool drawsStock(const std::vector<PalletRack::Stock>& stock, const Object3D& drawn) {
 
         return std::all_of(stock.begin(), stock.end(), [&](const auto& each) {
-            const auto* mesh = each.child < drawn.children.size() ? drawn.children[each.child]->template as<InstancedMesh>() : nullptr;
-            return mesh && mesh->count() == each.places.size();
+            const auto meshes = meshesOf(each, drawn);
+            return !meshes.empty() && std::all_of(meshes.begin(), meshes.end(), [&](const auto* mesh) { return mesh->count() == each.places.size(); });
         });
     }
 
@@ -115,7 +132,7 @@ namespace threepp::industrial {
         for (const auto& each : stock) {
             std::vector<::physx::PxRigidActor*> actors;
             for (const auto place : each.places) actors.push_back(out[place]);
-            world.bind(*drawn.children[each.child]->template as<InstancedMesh>(), std::move(actors));
+            for (auto* mesh : meshesOf(each, drawn)) world.bind(*mesh, actors);
         }
         return out;
     }

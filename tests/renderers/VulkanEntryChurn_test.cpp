@@ -72,6 +72,7 @@
 
 #include "threepp/canvas/Canvas.hpp"
 #include "threepp/cameras/PerspectiveCamera.hpp"
+#include "threepp/extras/industrial/PalletRack.hpp"
 #include "threepp/extras/vegetation/GrassTiles.hpp"
 #include "threepp/geometries/BoxGeometry.hpp"
 #include "threepp/geometries/ConeGeometry.hpp"
@@ -1208,6 +1209,56 @@ int main(int argc, char** argv) {
             if (!slotsOff) {
                 check("a LOD that swaps its geometry: each drawn in its own frame", late == 0);
                 check("a LOD that swaps its geometry: no structural rebuild", t1.structuralRebuilds == t0.structuralRebuilds);
+            }
+        }
+
+        // ── A rack that comes and goes ───────────────────────────────────────
+        // A dozen such LODs, instanced and with a colour for each
+        // instance, that pass their distances one after the other.
+        {
+            const auto rack = industrial::PalletRack::create();
+            std::vector<LOD*> parts;
+            rack->traverseType<LOD>([&](LOD& part) { parts.push_back(&part); });
+            const auto farOnes = [&] {
+                return std::count_if(parts.begin(), parts.end(), [](const LOD* part) { return part->getCurrentLevel() == 1; });
+            };
+            const auto stand = [&](float off) {// this far before the camera, which orbits
+                Vector3 ahead;
+                camera.getWorldDirection(ahead);
+                rack->position.copy(camera.position).addScaledVector(ahead, off);
+            };
+            stand(8.f);
+            scene.add(rack);
+            for (int f = 0; f < kGap; ++f) {
+                stand(8.f);
+                frame(-1, f);
+            }
+            const auto t0 = renderer.tlasStats();
+            int late = 0, frames = 0;
+            bool allNear = true, allFar = true;
+            constexpr int kSteps = 24;// out and back
+            for (int step = 1; step <= 3 * kSteps; ++step) {
+                stand(26.f - 18.f * std::cos(math::TWO_PI * static_cast<float>(step) / kSteps));
+                const auto edits = renderer.tlasStats().slotEdits;
+                const auto before = farOnes();
+                frame(-1, step);
+                if (farOnes() != before) {
+                    ++frames;
+                    if (renderer.tlasStats().slotEdits == edits) ++late;
+                }
+                if (step % kSteps == 0) allNear = allNear && farOnes() == 0;
+                if (step % kSteps == kSteps / 2) allFar = allFar && farOnes() == static_cast<std::ptrdiff_t>(parts.size());
+            }
+            const auto t1 = renderer.tlasStats();
+            scene.remove(*rack);
+            for (int f = 0; f < kGap; ++f) frame(-1, kGap);
+            std::printf("\na rack of %zu parts: parts changed form in %d frames, %llu slot edits, %d of them a frame late\n", parts.size(), frames,
+                        static_cast<unsigned long long>(t1.slotEdits - t0.slotEdits), late);
+            check("a rack: every part simpler far off and detailed again close to", parts.size() > 10 && allNear && allFar && frames >= 12);
+            if (!slotsOff) {
+                check("a rack: each part drawn in the frame of its change", late == 0);
+                check("a rack: no structural rebuild", t1.structuralRebuilds == t0.structuralRebuilds);
+                check("a rack: no temporal history reset", t1.historyResets == t0.historyResets);
             }
         }
 
