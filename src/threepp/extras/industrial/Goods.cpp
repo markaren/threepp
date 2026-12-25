@@ -498,7 +498,8 @@ void build::addCartons(SolidBuilder& b, math::Rng& rng, float maxHeight, std::ui
         auto& first = stacks.front();
         first.layers = std::max(1, static_cast<int>(room * rng.nextFloat(0.35f, 0.6f) / first.tall));
         room -= static_cast<float>(first.layers) * first.tall;
-        stacks.push_back(stack((format + rng.nextInt(1, 5)) % 6, (print + rng.nextInt(1, 5)) % 6));
+        const int otherPrint = (print + rng.nextInt(1, 5)) % 6, otherFormat = (format + rng.nextInt(1, 5)) % 6;
+        stacks.push_back(stack(otherFormat, otherPrint));
         stacks.back().tall = std::min(stacks.back().tall, room);
     }
     stacks.back().layers = layersFor(rng, room, stacks.back().tall, 0.55f);
@@ -536,7 +537,8 @@ void build::addCartons(SolidBuilder& b, math::Rng& rng, float maxHeight, std::ui
                 }
                 if (partly) stand(solids, c.x, y, c.z, {2 * ex - gap, size.y, 2 * ez - gap}, kCartons);
                 if (!shown) continue;
-                b.frame = placed(base, c.x + rng.nextFloatSpread(0.005f), y, c.z + rng.nextFloatSpread(0.005f), quarter * math::PI * 0.5f + rng.nextFloatSpread(0.014f));
+                const float askew = rng.nextFloatSpread(0.014f), offZ = rng.nextFloatSpread(0.005f), offX = rng.nextFloatSpread(0.005f);
+                b.frame = placed(base, c.x + offX, y, c.z + offZ, quarter * math::PI * 0.5f + askew);
                 addCarton(b, rng, size, shown, s.look);
             }
         }
@@ -581,7 +583,8 @@ void build::addCrates(SolidBuilder& b, math::Rng& rng, float maxHeight, Collider
             for (int layer = 0; layer < count; ++layer) {
                 Crate crate;
                 crate.tall = tall;
-                crate.colour = shade(colours[rng.nextFloat() < mix ? other : main], rng.nextFloat(0.92f, 1.06f));
+                const float tone = rng.nextFloat(0.92f, 1.06f);
+                crate.colour = shade(colours[rng.nextFloat() < mix ? other : main], tone);
                 crate.shown = static_cast<unsigned>(i ? SolidBuilder::Right : SolidBuilder::Left) | static_cast<unsigned>(k ? SolidBuilder::Front : SolidBuilder::Back);
                 // Over a lower stack beside it.
                 if (layer >= counts[static_cast<std::size_t>(2 * (1 - i) + k)]) crate.shown |= static_cast<unsigned>(i ? SolidBuilder::Left : SolidBuilder::Right);
@@ -591,7 +594,8 @@ void build::addCrates(SolidBuilder& b, math::Rng& rng, float maxHeight, Collider
                     crate.top = u < 0.45f ? Crate::Lidded : u < 0.75f ? Crate::Filled : Crate::Open;
                 }
                 if (cards && rng.nextFloat() < 0.8f) crate.card = rng.nextInt(0, 1);
-                b.frame = placed(base, x + rng.nextFloatSpread(0.003f), static_cast<float>(layer) * tall, z + rng.nextFloatSpread(0.003f), rng.nextFloatSpread(0.004f));
+                const float askew = rng.nextFloatSpread(0.004f), offZ = rng.nextFloatSpread(0.003f), offX = rng.nextFloatSpread(0.003f);
+                b.frame = placed(base, x + offX, static_cast<float>(layer) * tall, z + offZ, askew);
                 addCrate(b, rng, crate);
             }
         }
@@ -621,7 +625,7 @@ void build::addSacks(SolidBuilder& b, math::Rng& rng, float maxHeight, Colliders
             const bool across = i < 3;
             const float x = across ? (static_cast<float>(i) - 1.f) * 0.395f : i == 3 ? -0.29f : 0.29f, z = across ? -0.15f : 0.238f;
             const float cx = way * x + rng.nextFloatSpread(0.018f), cz = way * z + rng.nextFloatSpread(0.012f);
-            const float yaw = (across ? 0.5f * math::PI : 0.f) + (rng.nextFloat() < 0.5f ? math::PI : 0.f) + rng.nextFloatSpread(0.05f);
+            const float turned = (across ? 0.5f * math::PI : 0.f) + (rng.nextFloat() < 0.5f ? math::PI : 0.f), yaw = turned + rng.nextFloatSpread(0.05f);
             Sack sack;
             sack.kind = kind;
             sack.length = across ? 0.52f : 0.575f;

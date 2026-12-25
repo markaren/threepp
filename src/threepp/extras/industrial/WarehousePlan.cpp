@@ -4,8 +4,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <queue>
+#include <utility>
 
 using namespace threepp;
 using namespace threepp::industrial;
@@ -58,7 +60,8 @@ namespace {
         p.clearHeight = std::clamp(p.clearHeight, 4.8f, 16.f);
         p.dockHeight = std::clamp(p.dockHeight, 1.f, 1.35f);
         p.dockOpen = std::clamp(p.dockOpen, 0.f, 1.f);
-        p.yard = std::max(0.f, p.yard);
+        p.yard = std::clamp(p.yard, 0.f, 200.f);
+        p.levels = std::clamp(p.levels, 0, 20);
         p.levelHeight = std::clamp(p.levelHeight, 0.8f, 3.f);
         p.staging = std::clamp(p.staging, 4.f, 30.f);
         p.fill = std::clamp(p.fill, 0.f, 1.f);
@@ -68,32 +71,35 @@ namespace {
         return p;
     }
 
-    // Rows of columns, z, so that no truss spans more than kFreeSpan: each in the middle of a bay of the racks.
+    // Rows of columns, z, each in the middle of a bay of the racks, as few as leave no truss much more than kFreeSpan
+    // to reach over. None can stand on the floor for goods: over a deep one the trusses reach as far as they must.
     std::vector<float> innerColumns(const WarehousePlan& plan) {
 
+        constexpr float most = kFreeSpan + 2.f;
         const float half = plan.halfZ();
         std::vector<float> places;
         for (const auto& b : plan.blocks) {
             for (int i = 0; i < b.bays; ++i) places.push_back(b.from + 0.5f * kFrame + (static_cast<float>(i) + 0.5f) * kBayPitch);
         }
-        std::vector<float> best;
-        for (int spans = std::max(1, static_cast<int>(std::ceil(2.f * half / kFreeSpan))); spans < 40; ++spans) {
-            std::vector<float> rows;
-            for (int i = 1; i < spans; ++i) {
-                const float wanted = -half + 2.f * half * static_cast<float>(i) / static_cast<float>(spans);
-                const float at = *std::min_element(places.begin(), places.end(), [&](float a, float b) { return std::abs(a - wanted) < std::abs(b - wanted); });
-                if (rows.empty() || at > rows.back() + 0.1f) rows.push_back(at);
-            }
-            float last = -half, most = 0.f;
-            for (const float z : rows) {
-                most = std::max(most, z - last);
-                last = z;
-            }
-            most = std::max(most, half - last);
-            best = rows;
-            if (most <= kFreeSpan + 2.f) break;
+        std::vector<float> first;
+        float from = -half;
+        if (places.front() - from > most) {
+            from = places.front();
+            first.push_back(from);
         }
-        return best;
+        for (int spans = std::max(1, static_cast<int>(std::ceil((half - from) / kFreeSpan)));; ++spans) {
+            auto rows = first;
+            float last = from, widest = 0.f;
+            for (int i = 1; i < spans; ++i) {
+                const float wanted = from + (half - from) * static_cast<float>(i) / static_cast<float>(spans);
+                const float at = *std::min_element(places.begin(), places.end(), [&](float a, float b) { return std::abs(a - wanted) < std::abs(b - wanted); });
+                if (at < last + 0.1f) continue;
+                widest = std::max(widest, at - last);
+                last = at;
+                rows.push_back(at);
+            }
+            if (std::max(widest, half - last) <= most || spans > static_cast<int>(places.size())) return rows;
+        }
     }
 
     struct Graph {
@@ -108,14 +114,16 @@ namespace {
             return static_cast<int>(nodes.size()) - 1;
         }
 
-        void lane(int a, int b, float width, Way way) {
+        void lane(const Vector2& from, const Vector2& to, float width, Way way) {
+            const int a = node(from.x, from.y);
+            const int b = node(to.x, to.y);
             if (a != b) lanes.push_back({a, b, width, way});
         }
 
         // Along x, through every one of the places.
         void along(std::vector<float> xs, float z, float width, Way way) {
             std::sort(xs.begin(), xs.end());
-            for (std::size_t i = 0; i + 1 < xs.size(); ++i) lane(node(xs[i], z), node(xs[i + 1], z), width, way);
+            for (std::size_t i = 0; i + 1 < xs.size(); ++i) lane({xs[i], z}, {xs[i + 1], z}, width, way);
         }
     };
 
@@ -307,10 +315,8 @@ WarehousePlan build::planWarehouse(const Warehouse::Params& params) {
         across.insert(across.end(), between.begin(), between.end());
         across.push_back(laneFront);
         for (const float z : across) map.along(ends, z, lane, Way::Cross);
-        for (int i = 0; i < plan.aisles; ++i) {
-            for (std::size_t k = 0; k + 1 < across.size(); ++k) {
-                map.lane(map.node(middles[static_cast<std::size_t>(i)], across[k]), map.node(middles[static_cast<std::size_t>(i)], across[k + 1]), plan.aisle - 0.1f, Way::Aisle);
-            }
+        for (const float x : middles) {
+            for (std::size_t k = 0; k + 1 < across.size(); ++k) map.lane({x, across[k]}, {x, across[k + 1]}, plan.aisle - 0.1f, Way::Aisle);
         }
 
         auto backFeet = middles, frontFeet = middles;
@@ -319,7 +325,7 @@ WarehousePlan build::planWarehouse(const Warehouse::Params& params) {
             if (o.side == Wall::Front) {
                 const Vector2 out(o.at, halfZ - 0.1f);
                 plan.exits.push_back(out);
-                map.lane(map.node(o.at, footFront), map.node(out.x, out.y), 1.f, Way::Foot);
+                map.lane({o.at, footFront}, out, 1.f, Way::Foot);
                 frontFeet.push_back(o.at);
                 continue;
             }
@@ -331,25 +337,25 @@ WarehousePlan build::planWarehouse(const Warehouse::Params& params) {
             for (const float each : between) z = std::abs(each - o.at) < std::abs(z - o.at) ? each : z;
             if (z == footBack) backFeet.push_back(in);
             if (z == footFront) frontFeet.push_back(in);
-            map.lane(map.node(in, z), map.node(in, o.at), 1.f, Way::Foot);
-            map.lane(map.node(in, o.at), map.node(x, o.at), 1.f, Way::Foot);
+            map.lane({in, z}, {in, o.at}, 1.f, Way::Foot);
+            map.lane({in, o.at}, {x, o.at}, 1.f, Way::Foot);
         }
         map.along(backFeet, footBack, kFoot, Way::Foot);
         map.along(frontFeet, footFront, kFoot, Way::Foot);
         for (int i = 0; i < plan.aisles; ++i) {
             const float x = middles[static_cast<std::size_t>(i)];
-            map.lane(map.node(x, laneFront), map.node(x, footFront), 1.1f, Way::Foot);
+            map.lane({x, laneFront}, {x, footFront}, 1.1f, Way::Foot);
             const bool isDock = std::find(dockAt.begin(), dockAt.end(), i) != dockAt.end();
-            map.lane(map.node(x, laneBack), map.node(x, footBack), isDock ? kGateWide : kFoot, isDock ? Way::Dock : Way::Foot);
-            if (isDock) map.lane(map.node(x, footBack), map.node(x, 0.3f - halfZ), kLevellerWidth, Way::Dock);
+            map.lane({x, laneBack}, {x, footBack}, isDock ? kGateWide : kFoot, isDock ? Way::Dock : Way::Foot);
+            if (isDock) map.lane({x, footBack}, {x, 0.3f - halfZ}, kLevellerWidth, Way::Dock);
         }
         if (farthest(plan.nodes, plan.lanes, plan.exits) <= kExitMost || doors == plan.aisles) break;
     }
     for (const auto& o : plan.openings) {
         if (o.kind == Kind::Gate && o.side == Wall::Right) {
-            plan.driveIn = &o;
+            plan.driveIn = o;
             Graph map{plan.nodes, plan.lanes};
-            map.lane(map.node(laneEnd, laneBack), map.node(halfX + 1.f, o.at), o.width - 0.2f, Way::DriveIn);
+            map.lane({laneEnd, laneBack}, {halfX + 1.f, o.at}, o.width - 0.2f, Way::DriveIn);
         }
     }
 

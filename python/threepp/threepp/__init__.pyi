@@ -20966,7 +20966,7 @@ class WarehouseDock:
         """
 class WarehouseLane:
     """
-    A straight lane between two of Warehouse.nodes. Nothing stands in it over its whole width.
+    A straight lane between two of Warehouse.nodes. Nothing stands in it over its whole width, but for a gate that is not open in the one for driving in.
     """
     def __repr__(self) -> str:
         ...
@@ -21252,7 +21252,7 @@ class WarehouseWay:
     
       Dock : From the lane behind the docks onto a leveller.
     
-      DriveIn : Out through the gate to the top of the ramp.
+      DriveIn : Out through the gate to the top of the ramp: free when dock_open is 1.
     
       Foot : For people.
     """

@@ -9,7 +9,10 @@
 #include "threepp/math/Rng.hpp"
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <map>
+#include <memory>
 #include <optional>
 #include <utility>
 #include <vector>

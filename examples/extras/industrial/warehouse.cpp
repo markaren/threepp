@@ -266,7 +266,7 @@ int main(int argc, char** argv) {
         auto& docks = panel.section("Docks");
         docks.slider("Docks", params.docks, 0, 16).onChange(again);
         docks.slider("Gates open", params.dockOpen, 0.f, 1.f, 0.05f).onChange(again);
-        docks.slider("Dock height (m)", params.dockHeight, 0.f, 1.4f, 0.05f).onChange(again);
+        docks.slider("Dock height (m)", params.dockHeight, 1.f, 1.35f, 0.05f).onChange(again);
         docks.checkbox("Gate with a ramp", params.driveIn).onChange(again);
         auto& goods = panel.section("Goods");
         goods.slider("In the racks", params.fill, 0.f, 1.f, 0.01f).onChange(again);

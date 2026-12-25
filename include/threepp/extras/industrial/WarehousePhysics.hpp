@@ -5,7 +5,8 @@
 //   const auto bodies = industrial::addWarehouse(world, *warehouse, true);
 //
 // All that is fixed is one static actor. Each pallet is an actor with its goods on it, as in
-// PalletRackPhysics.hpp. The world owns them.
+// PalletRackPhysics.hpp. The world owns them. The ground past the yard, at groundLevel(), is not
+// among them.
 
 #ifndef THREEPP_WAREHOUSEPHYSICS_HPP
 #define THREEPP_WAREHOUSEPHYSICS_HPP

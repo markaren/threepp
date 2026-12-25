@@ -6,7 +6,7 @@
 // The same parameters give the same rack.
 //
 // One rack can also be many runs, each where Params::runs puts it: all of them share their geometries
-// and materials.
+// and materials, and each has its own draws, so that one out of sight costs none.
 
 #ifndef THREEPP_PALLETRACK_HPP
 #define THREEPP_PALLETRACK_HPP

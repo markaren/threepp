@@ -325,11 +325,12 @@ namespace threepp_py {
                 .value("Aisle", Warehouse::Way::Aisle, "Between two rows of racks.")
                 .value("Cross", Warehouse::Way::Cross, "Across the aisles, with traffic both ways.")
                 .value("Dock", Warehouse::Way::Dock, "From the lane behind the docks onto a leveller.")
-                .value("DriveIn", Warehouse::Way::DriveIn, "Out through the gate to the top of the ramp.")
+                .value("DriveIn", Warehouse::Way::DriveIn, "Out through the gate to the top of the ramp: free when dock_open is 1.")
                 .value("Foot", Warehouse::Way::Foot, "For people.");
 
         // "from" is a Python keyword.
-        py::class_<Warehouse::Lane>(m, "WarehouseLane", "A straight lane between two of Warehouse.nodes. Nothing stands in it over its whole width.")
+        py::class_<Warehouse::Lane>(m, "WarehouseLane", "A straight lane between two of Warehouse.nodes. Nothing stands in it over its whole width, but for a gate that is "
+                                                "not open in the one for driving in.")
                 .def_readonly("from_", &Warehouse::Lane::from)
                 .def_readonly("to", &Warehouse::Lane::to)
                 .def_readonly("width", &Warehouse::Lane::width)

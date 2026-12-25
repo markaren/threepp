@@ -16,6 +16,8 @@
 #include <cmath>
 #include <map>
 #include <string>
+#include <tuple>
+#include <utility>
 
 using namespace threepp;
 using namespace threepp::industrial;

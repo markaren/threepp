@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace threepp;
@@ -484,12 +485,14 @@ TEST_CASE("A raised hall stands on a foundation, and a pit in its floor is open 
             return std::abs(p.x) < b.size.x * 0.5f && std::abs(p.y) < b.size.y * 0.5f && std::abs(p.z) < b.size.z * 0.5f;
         });
     };
+    // A pit's sides are solid down to its bottom.
     for (const float z : {-out + 0.05f, -6.f, -5.1f}) {
         CHECK_FALSE(solid({0.f, -0.3f, z}));
         CHECK(solid({0.f, -deep - 0.1f, z}));
-        CHECK(solid({1.3f, -0.1f, z}));
+        for (const float y : {-0.1f, -deep + 0.05f}) CHECK((solid({-1.05f, y, z}) && solid({1.05f, y, z})));
     }
     CHECK_FALSE(solid({3.5f, -0.3f, 1.5f}));
+    for (const auto& [x, z] : {std::pair{2.95f, 1.5f}, std::pair{4.05f, 1.5f}, std::pair{3.5f, 0.95f}, std::pair{3.5f, 2.05f}}) CHECK(solid({x, -deep + 0.05f, z}));
     CHECK(solid({1.3f, -1.f, -7.08f}));
     CHECK(solid({0.f, -1.f, 7.08f}));
 }

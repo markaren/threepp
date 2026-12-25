@@ -393,11 +393,12 @@ void PalletRack::buildPallets() {
                     place.bay = bay;
                     place.level = level;
                     place.column = c;
-                    place.position.set(x - params_.bayWidth * 0.5f + gap + kPalletWidth * 0.5f + static_cast<float>(c) * (kPalletWidth + gap) +
-                                               rng.nextFloatSpread(0.03f),
-                                       static_cast<float>(level) * params_.levelHeight, rng.nextFloatSpread(0.04f));
+                    const float offZ = rng.nextFloatSpread(0.04f), offX = rng.nextFloatSpread(0.03f);
+                    place.position.set(x - params_.bayWidth * 0.5f + gap + kPalletWidth * 0.5f + static_cast<float>(c) * (kPalletWidth + gap) + offX,
+                                       static_cast<float>(level) * params_.levelHeight, offZ);
                     place.position.applyMatrix4(stand);
-                    place.yaw = run.yaw + math::PI * (rng.nextFloat() < 0.5f ? 0.5f : -0.5f) + rng.nextFloatSpread(0.02f);
+                    place.yaw = run.yaw + math::PI * (rng.nextFloat() < 0.5f ? 0.5f : -0.5f);
+                    place.yaw += rng.nextFloatSpread(0.02f);
                     place.occupied = rng.nextFloat() < params_.fill;
                     if (place.occupied) {
                         auto laid = stock.lay(rng, at(place.position.x, place.position.y, place.position.z, place.yaw), places_.size());

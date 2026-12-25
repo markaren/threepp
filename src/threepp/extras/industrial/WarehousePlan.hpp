@@ -14,6 +14,7 @@
 #include "threepp/extras/industrial/GuardRail.hpp"
 #include "threepp/extras/industrial/Warehouse.hpp"
 
+#include <optional>
 #include <vector>
 
 namespace threepp::industrial::build {
@@ -61,7 +62,7 @@ namespace threepp::industrial::build {
             float way = 1.f;// along +x or +z, or against it
         };
         std::vector<Stairs> stairs;
-        const FactoryHall::Opening* driveIn = nullptr;// in openings
+        std::optional<FactoryHall::Opening> driveIn;
 
         [[nodiscard]] float rowX(int row) const { return (static_cast<float>(row) - 0.5f * static_cast<float>(aisles)) * module; }
         [[nodiscard]] float aisleX(int i) const { return rowX(i) + 0.5f * module; }

@@ -205,7 +205,8 @@ void build::addTyreMarks(Object3D& to, const WarehousePlan& plan) {
         }
     }
     // From one lane into another across it.
-    for (const auto& [i, lanes] : meeting) {
+    for (const auto& [key, lanes] : meeting) {
+        const int i = key;// which a lambda may capture in every compiler
         for (const auto one : lanes) {
             for (const auto other : lanes) {
                 const auto &l = plan.lanes[one], &m = plan.lanes[other];
@@ -226,12 +227,14 @@ void build::addTyreMarks(Object3D& to, const WarehousePlan& plan) {
         for (const auto& block : plan.blocks) {
             for (int n = std::max(1, static_cast<int>(0.9f * static_cast<float>(block.bays))); n > 0; --n) {
                 const float side = rng.nextFloat() < 0.5f ? -1.f : 1.f, ahead = rng.nextFloat() < 0.5f ? -1.f : 1.f;
-                const Vector2 middle(plan.aisleX(aisle) + side * rng.nextFloat(0.1f, 0.3f), block.from + bayLong * (0.2f + (static_cast<float>(block.bays) - 0.4f) * rng.nextFloat()));
+                const float off = side * rng.nextFloat(0.1f, 0.3f), along = 0.2f + (static_cast<float>(block.bays) - 0.4f) * rng.nextFloat();
+                const Vector2 middle(plan.aisleX(aisle) + off, block.from + bayLong * along);
                 // The wheel that drives goes from behind it in the aisle to over against the rack.
                 const float behind = ahead * 0.5f * math::PI, facing = side > 0.f ? math::PI : 0.f;
                 float swing = facing - behind;
                 swing -= math::TWO_PI * std::round(swing / math::TWO_PI);
-                brush.arc(middle, rng.nextFloat(1.2f, 1.42f), behind - 0.1f * swing, behind + swing * rng.nextFloat(0.8f, 1.f), 0.17f, Turned + (rng.nextFloat() < 0.5f ? 0 : 1));
+                const float radius = rng.nextFloat(1.2f, 1.42f), share = rng.nextFloat(0.8f, 1.f);
+                brush.arc(middle, radius, behind - 0.1f * swing, behind + swing * share, 0.17f, Turned + (rng.nextFloat() < 0.5f ? 0 : 1));
                 for (const float s : {-1.f, 1.f}) {
                     if (rng.nextFloat() < 0.6f) brush.arc(middle, 0.54f, behind + s * 0.5f * math::PI, behind + s * 0.5f * math::PI + swing, 0.12f, Driven + static_cast<int>(rng.nextFloat() * 2.99f));
                 }
@@ -249,7 +252,7 @@ void build::addTyreMarks(Object3D& to, const WarehousePlan& plan) {
     for (const auto& d : plan.docks) {
         for (int k = 0; k < 3; ++k) {
             const float x = d.x + yard.rng_.nextFloatSpread(0.16f), far = yard.rng_.nextFloat(0.55f, 0.85f) * plan.params.yard;
-            const float aside = yard.rng_.nextFloat(3.f, 9.f) * (yard.rng_.nextFloat() < 0.5f ? -1.f : 1.f);
+            const float turn = yard.rng_.nextFloat(3.f, 9.f), aside = yard.rng_.nextFloat() < 0.5f ? -turn : turn;
             yard.drive({{x, wall - 2.6f}, {x, wall - 0.6f * far}, {x + aside, wall - far}}, 11.f, lorry, 0.7f, 9.f);
         }
     }

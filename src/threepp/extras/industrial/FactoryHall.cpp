@@ -828,7 +828,7 @@ namespace {
                 std::vector<float> steel;
                 float half = kColumnWidth * 0.5f;
                 if (gable) {
-                    half = std::max(kPostWidth, kInner) * 0.5f;
+                    half = (s.p.innerColumns.empty() ? kPostWidth : std::max(kPostWidth, kInner)) * 0.5f;
                     steel = {-s.columnZ(), s.columnZ()};
                     steel.insert(steel.end(), s.p.innerColumns.begin(), s.p.innerColumns.end());
                     if (kind != Kind::Gate) {
@@ -1205,7 +1205,8 @@ std::vector<ColliderBox> FactoryHall::colliders(const Params& params) {
     const float X = s.halfX(), Z = s.halfZ(), theta = s.slopeAngle();
     Colliders c;
 
-    for (const auto& a : without({-X - kWall, X + kWall, -Z - kWall, Z + kWall}, p.pits)) c.box({a.x0, -kFoundation, a.z0}, {a.x1, 0.f, a.z1});
+    const float under = p.pits.empty() ? kFoundation : pitDepth;// the pits' sides are the floor's
+    for (const auto& a : without({-X - kWall, X + kWall, -Z - kWall, Z + kWall}, p.pits)) c.box({a.x0, -under, a.z0}, {a.x1, 0.f, a.z1});
     for (const auto& a : p.pits) c.box({a.x0, -pitDepth - 0.2f, a.z0}, {a.x1, -pitDepth, a.z1});
     for (const Side side : {Side::Front, Side::Back, Side::Right, Side::Left}) wallColliders(c, s, side, openings);
     for (const auto& o : openings) {

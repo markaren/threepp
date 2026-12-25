@@ -15,8 +15,9 @@
 //
 // The aisles run along z, from the docks in the back wall (-z) to the front (+z); x is along the
 // docks. The origin is on the floor in the middle of the hall, whose top is y = 0, and the ground
-// round it lies at groundLevel(), a dock's height lower. All sizes are in metres. The same parameters
-// give the same warehouse.
+// round it lies at groundLevel(), a dock's height lower. Of that ground only the yard before the
+// docks is built: what the stairs and the ramp end on is for the scene to add. All sizes are in
+// metres. The same parameters give the same warehouse.
 //
 // Where the measures come from:
 //   - the goods' room in the racks: 75 mm to each side, and above them 75 to 150 mm by their height,
@@ -113,11 +114,12 @@ namespace threepp::industrial {
             Aisle,  // between two rows of racks
             Cross,  // across the aisles, with traffic both ways
             Dock,   // from the lane behind the docks onto a leveller
-            DriveIn,// out through the gate to the top of the ramp
+            DriveIn,// out through the gate to the top of the ramp: free when Params::dockOpen is 1
             Foot    // for people
         };
 
-        // A straight lane between two of nodes(). Nothing stands in it over its whole width.
+        // A straight lane between two of nodes(). Nothing stands in it over its whole width, but for a
+        // gate that is not open in the one for driving in.
         struct Lane {
             int from = 0, to = 0;
             float width = 0.f;

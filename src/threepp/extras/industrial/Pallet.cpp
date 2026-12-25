@@ -28,10 +28,12 @@ namespace {
         b.uvScale.set(1.f / kWoodLength, 1.f / kWoodWidth);
         const auto piece = [&](const Vector3& centre, const Vector3& size, int grain, float loose, unsigned without = 0) {
             // Now and then one that was put in new.
-            b.colour = shade(rng.nextFloat() < 0.07f ? fresh : wood, rng.nextFloat(0.84f, 1.1f));
-            b.uvOffset.set(rng.nextFloat(), rng.nextFloat());
-            b.frame = placed(base, centre.x + rng.nextFloatSpread(0.004f) * loose, centre.y,
-                             centre.z + rng.nextFloatSpread(0.006f) * loose, rng.nextFloatSpread(0.008f) * loose);
+            const float tone = rng.nextFloat(0.84f, 1.1f);
+            b.colour = shade(rng.nextFloat() < 0.07f ? fresh : wood, tone);
+            const float v = rng.nextFloat(), u = rng.nextFloat();
+            b.uvOffset.set(u, v);
+            const float askew = rng.nextFloatSpread(0.008f), offZ = rng.nextFloatSpread(0.006f), offX = rng.nextFloatSpread(0.004f);
+            b.frame = placed(base, centre.x + offX * loose, centre.y, centre.z + offZ * loose, askew * loose);
             b.box({0, 0, 0}, size, 0.0025f, grain, without);
         };
 
@@ -65,8 +67,8 @@ namespace {
         if (count > 0) stand(solids, 0, 0, 0, {kPalletLength, kPalletHeight * static_cast<float>(count), kPalletWidth}, kStackedPallets);
         const Matrix4 base = b.frame;
         for (int i = 0; i < count; ++i) {
-            b.frame = placed(base, rng.nextFloatSpread(0.03f), static_cast<float>(i) * kPalletHeight,
-                             rng.nextFloatSpread(0.03f), rng.nextFloatSpread(0.03f));
+            const float askew = rng.nextFloatSpread(0.03f), offZ = rng.nextFloatSpread(0.03f), offX = rng.nextFloatSpread(0.03f);
+            b.frame = placed(base, offX, static_cast<float>(i) * kPalletHeight, offZ, askew);
             addPallet(b, rng);
         }
         b.frame = base;

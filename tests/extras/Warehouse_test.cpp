@@ -18,6 +18,7 @@
 #include <map>
 #include <numeric>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -163,7 +164,7 @@ namespace {
         p.driveIn = rng.nextFloat() < 0.7f;
         p.levels = static_cast<int>(rng.nextFloat(0.f, 7.f));
         p.levelHeight = rng.nextFloat(0.9f, 2.4f);
-        p.staging = rng.nextFloat(3.f, 14.f);
+        p.staging = rng.nextFloat(3.f, rng.nextFloat() < 0.7f ? 14.f : 32.f);
         p.seed = static_cast<std::uint64_t>(rng.nextFloat(1.f, 1000.f));
         return p;
     }
@@ -192,6 +193,33 @@ namespace {
             }
         }
         return seen.size();
+    }
+
+    // Triangles that are seen from the side their vertices' normals point away from.
+    int turned(const BufferGeometry& g) {
+
+        const auto& p = g.getAttribute<float>("position")->array();
+        const auto& n = g.getAttribute<float>("normal")->array();
+        const auto& index = g.getIndex()->array();
+        int count = 0;
+        for (std::size_t i = 0; i + 2 < index.size(); i += 3) {
+            std::array<Vector3, 3> at, normal;
+            for (std::size_t k = 0; k < 3; ++k) {
+                const auto v = static_cast<std::size_t>(index[i + k]) * 3;
+                at[k].set(p[v], p[v + 1], p[v + 2]);
+                normal[k].set(n[v], n[v + 1], n[v + 2]);
+            }
+            Vector3 face;
+            face.crossVectors(at[1].sub(at[0]), at[2].sub(at[0]));
+            if (face.length() < 1e-9f) continue;
+            for (const auto& each : normal) {
+                if (face.dot(each) < 0.f) {
+                    ++count;
+                    break;
+                }
+            }
+        }
+        return count;
     }
 
     const Mesh& part(const Object3D& in, const std::string& name) {
@@ -280,6 +308,17 @@ TEST_CASE("Whatever its size, nothing stands in a warehouse's lanes, and every p
         const auto front = std::count_if(plan.openings.begin(), plan.openings.end(), [](const auto& o) { return o.kind == FactoryHall::Opening::Kind::Door && o.side == FactoryHall::Side::Front; });
         CHECK((far <= build::kExitMost || front == plan.aisles));
 
+        // The trusses reach no farther than they must, and rest on no more columns than that takes.
+        std::vector<float> rests{-plan.halfZ()};
+        rests.insert(rests.end(), plan.hall.innerColumns.begin(), plan.hall.innerColumns.end());
+        rests.push_back(plan.halfZ());
+        for (std::size_t k = 0; k + 1 < rests.size(); ++k) {
+            const float reach = rests[k + 1] - rests[k];
+            const float first = plan.blocks.front().from + 1.45f - rests.front();// to the racks behind the goods by the docks
+            CHECK(reach <= (k == 0 ? std::max(26.f, first) : 26.f) + 1e-3f);
+            CHECK((rests.size() == 2 || reach > 8.f));
+        }
+
         // The topmost goods stay under the trusses.
         CHECK(static_cast<float>(plan.racks.levels + 1) * plan.racks.levelHeight - plan.racks.clearance <= std::max(plan.params.clearHeight - 0.3f, 2.f * plan.racks.levelHeight));
     }
@@ -307,6 +346,10 @@ TEST_CASE("What is built keeps out of the lanes, as it is drawn and as it collid
             pallets.insert(pallets.end(), boxes.begin(), boxes.end());
         }
         checkFree(lanes, standing(pallets), 2e-3f);
+        warehouse->traverseType<Mesh>([&](Mesh& m) {
+            INFO(m.name);
+            CHECK(turned(*m.geometry()) == 0);
+        });
         if (i == 0) continue;
 
         // Something may be drawn that has no collider.
@@ -565,7 +608,7 @@ TEST_CASE("The same parameters give the same warehouse, and what cannot be built
 
     Warehouse::Params tiny;
     tiny.length = tiny.width = tiny.clearHeight = 0.f;
-    tiny.levels = 50;
+    tiny.levels = std::numeric_limits<int>::max();
     tiny.docks = 50;
     tiny.yard = -1.f;
     const auto small = Warehouse::create(tiny);

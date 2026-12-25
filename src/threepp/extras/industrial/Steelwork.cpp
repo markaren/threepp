@@ -42,11 +42,13 @@ namespace {
             l.rubber = i % 3 == 0;
             l.y = rng.nextFloat(0.f, kPaintHigh);
             const bool foot = l.y < kPaintSplit && rng.nextFloat() < 0.75f;
-            l.x = foot ? rng.nextFloat(0.f, 1.f) * rng.nextFloat(0.3f, 1.25f) : rng.nextFloat(0.f, kPaintLong);
+            l.x = rng.nextFloat(0.f, foot ? 1.f : kPaintLong);
+            if (foot) l.x *= rng.nextFloat(0.3f, 1.25f);
             l.half = l.rubber ? rng.nextFloat(0.03f, 0.16f) : rng.nextFloat(0.008f, 0.075f);
             l.width = l.rubber ? rng.nextFloat(0.004f, 0.016f) : rng.nextFloat(0.0007f, 0.0016f);
             // Along the steel or across it, as the pallets and the forks go.
-            l.turn = (rng.nextFloat() < 0.6f ? 0.f : 0.5f * math::PI) + rng.nextFloatSpread(0.7f);
+            l.turn = rng.nextFloat() < 0.6f ? 0.f : 0.5f * math::PI;
+            l.turn += rng.nextFloatSpread(0.7f);
             l.strength = l.rubber ? rng.nextFloat(0.15f, 0.5f) : rng.nextFloat(0.25f, 0.8f);
             lines.push_back(l);
         }
@@ -175,6 +177,7 @@ std::shared_ptr<MeshStandardMaterial> build::wornPaint(const char* name, const C
     static std::mutex mutex;
     static std::map<unsigned int, std::weak_ptr<DataTexture>> made;// one for each colour in use
     const std::lock_guard lock(mutex);
+    std::erase_if(made, [](const auto& each) { return each.second.expired(); });
     auto& kept = made[colour.getHex()];
     auto t = kept.lock();
     if (!t) kept = t = bakePaint(colour);
