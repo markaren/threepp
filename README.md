@@ -88,6 +88,8 @@ controls, material fixes, the newer post-processing passes).
   and slopes included, who climbs ladders hand over hand, and a controller that needs no physics engine
 * A [buggy](doc/buggy.md) to drop into a scene: a 4x4 with working suspension, every part of it computed, that the
   character gets into and drives, with PhysX or without
+* A warehouse to work in (`industrial::Warehouse`), and a reach truck that fetches and stores its pallets by the codes
+  on the racks, lifting them with nothing but its forks in PhysX (`vehicle::ReachTruckPilot`)
 * A native [user interface](doc/ui.md): panels, controls, plots and labels styled with CSS, over the
   picture or on an object in the scene. The [Dear ImGui](https://github.com/ocornut/imgui) helpers are deprecated
 * Builds on Windows, Linux, macOS, MinGW and with Emscripten
