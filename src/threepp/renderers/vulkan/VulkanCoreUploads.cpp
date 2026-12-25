@@ -506,6 +506,10 @@ namespace threepp {
     // CDF: its corners' uv and its entry (-1 for a record no map lights), from
     // which the path tracer's NEE reads the texel under its point.
     //
+    // Over a list of more than kEmissiveGateMaxLights lights light points are
+    // drawn (emitter_points.comp): the header's v1 is the corner their places are
+    // counted from and the step.
+    //
     // Uniform-by-area within each tri × power-weighted picking across tris
     // gives a constant area-weighted-luminance pdf for closest_hit's NEE.
     //
@@ -937,6 +941,7 @@ namespace threepp {
         const uint32_t triCount = static_cast<uint32_t>(data.size() / 16);
         emissiveTriCountThisFrame_ = triCount;
         emissiveTotalPowerThisFrame_ = cumPower;
+        bool lightPoints = false;
         // Tail: the header (light count, the range gate's exposure term, where the
         // packed CDF starts), then the per-light table, only under the cap the shader
         // reads it at (bigger scenes use the global pick, have no gate and skip the
@@ -970,6 +975,27 @@ namespace threepp {
                     d[6] = m.entry;
                 }
             }
+            if (!table) {
+                float lo[3], reach = 0.f;
+                for (int c = 0; c < 3; ++c) {
+                    float hi = std::numeric_limits<float>::lowest();
+                    lo[c]    = std::numeric_limits<float>::max();
+                    for (const vulkan::EmitterBlock& b : blocks) {
+                        if (b.records == 0) continue;
+                        lo[c] = std::min(lo[c], b.boxMin[c]);
+                        hi    = std::max(hi, b.boxMax[c]);
+                    }
+                    reach = std::max(reach, hi - lo[c]);
+                }
+                // A list spread wider keeps the search (emPointsOpen): 2 mm a step.
+                constexpr float kEmPointReach = 16384.f;
+                lightPoints = reach > 0.f && reach <= kEmPointReach;
+                if (lightPoints) {
+                    float* header = &data[size_t(triCount) * 16u];
+                    std::copy(lo, lo + 3, header + 4);
+                    header[7] = reach / static_cast<float>(kEmPointSteps);
+                }
+            }
         }
         cachedEmissiveGateK_ = gateK;
 
@@ -980,6 +1006,7 @@ namespace threepp {
         emitterBlocks_                = std::move(blocks);
         emitterMapped_                = std::move(mapped);
         cachedEmissiveTriCount_       = triCount;
+        emissiveListHasPoints_        = lightPoints;
         cachedEmissiveTotalPower_     = cumPower;
         cachedEmissiveEntryCount_     = entries.size();
         cachedEmissiveEntryBits_      = std::move(emitterBits);

@@ -9,11 +9,13 @@
 // The sort's buffer. Each class has a list with an entry for each workgroup that draws it: x | y << 16 of an 8x8 tile that
 // is all the class's own, drawn in place as a dispatch over the view would draw it, so that what neighbours read and write
 // stays together; or, with kShadeListPacked, which 64 of the packed pixels, for its pixels in the other tiles.
-// First the indirect dispatch that draws each list. Then the lists; the packed pixels, x | y << 16, every block of the view
-// with a room of its own; each tile's classes, for the sort itself; and a float for each pixel of the view, where its own
-// ray meets the traced surfaces (shadeMet).
+// First the indirect dispatch that draws each list, and the frame's light points, which are drawn beside the sort
+// (emitter_points.comp). Then the lists; the packed pixels, x | y << 16, every block of the view with a room of its own; each
+// tile's classes, for the sort itself; and a float for each pixel of the view, where its own ray meets the traced surfaces
+// (shadeMet).
 layout(buffer_reference, scalar) buffer ShadeSortBuf {
     uvec4 args[kShadeClassCount];// xyz: the dispatch, w: the entries
+    uvec4 points[kEmPointSets * kEmSetPoints];
     uint  entries[];
 };
 

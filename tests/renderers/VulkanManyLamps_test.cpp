@@ -14,8 +14,13 @@
 //       hidden sides made it a quarter too bright;
 //   [5] one lamp over a floor, by the side its material draws and the way it faces:
 //       lit as the path trace has it, and dark from behind;
-//   [6] a lamp that moves leaves the other lamps' records word for word those of
-//       a walk from nothing (THREEPP_VULKAN_EMITTER_CHECK).
+//   [6] the lamps' light a black surface mirrors is the path trace's;
+//   [7] a lamp that moves leaves the other lamps' records word for word those of
+//       a walk from nothing (THREEPP_VULKAN_EMITTER_CHECK);
+//   [8] 65 lamps under DLSS Ray Reconstruction, which takes its light from points
+//       drawn for the whole frame (emitter_points.comp): the room, a mirror and a black
+//       floor against the path trace; and the highlights of windows on a road among
+//       lamps ten times the power of each. Skipped where there is none.
 //
 // THREEPP_TEST_IMAGES=<dir>: the pictures are also written there as PPMs.
 // Exit 42 (SKIP) without a Vulkan device with ray query.
@@ -61,6 +66,7 @@ namespace {
 
     struct Room {
         std::shared_ptr<Scene> scene = Scene::create();
+        std::shared_ptr<Mesh> floor;
         std::vector<std::shared_ptr<Mesh>> lamps;
 
         // cols x rows lamps under the ceiling, of the same power in all for every count.
@@ -69,7 +75,8 @@ namespace {
             scene->background = Color(0, 0, 0);
             const auto wall = matt(black > 0.f ? 0 : 0xa0a0a0), grey = matt(black > 0.f ? 0 : 0x909090);
             if (black > 0.f) wall->roughness = grey->roughness = black;
-            scene->add(box(kLength, 0.2f, kWidth, 0, -0.1f, 0, grey));
+            floor = box(kLength, 0.2f, kWidth, 0, -0.1f, 0, grey);
+            scene->add(floor);
             scene->add(box(kLength, 0.2f, kWidth, 0, kHeight + 0.1f, 0, wall));
             for (const float s : {-1.f, 1.f}) {
                 scene->add(box(kLength, kHeight, 0.2f, 0, kHeight / 2, s * (kWidth / 2 + 0.1f), wall));
@@ -148,10 +155,12 @@ namespace {
     }
 
     // seen / trace of every block the trace has neither black nor near white, sorted.
-    std::vector<double> ratios(const std::vector<double>& seen, const std::vector<double>& trace) {
+    // With `floor` only the blocks in the middle of the room's floor.
+    std::vector<double> ratios(const std::vector<double>& seen, const std::vector<double>& trace, bool floor = false) {
         std::vector<double> q;
-        for (int by = 0; by + kBlock <= kH; by += kBlock) {
-            for (int bx = 0; bx + kBlock <= kW; bx += kBlock) {
+        const int top = floor ? 120 : 0, bottom = floor ? 172 : kH, left = floor ? 60 : 0, right = floor ? 260 : kW;
+        for (int by = top; by + kBlock <= bottom; by += kBlock) {
+            for (int bx = left; bx + kBlock <= right; bx += kBlock) {
                 double s = 0, t = 0;
                 for (int y = by; y < by + kBlock; ++y) {
                     for (int x = bx * 3; x < (bx + kBlock) * 3; ++x) {
@@ -252,6 +261,22 @@ namespace {
         check(cardOff < 0.01 * area, text("a flat card, off by at most (of its area)", cardOff / area));
         check(std::abs(boxShown / boxTrue - 1.0) < 0.03, text("a box, mean over the directions against the true one", boxShown / boxTrue));
         check(boxOff < 0.25, text("a box, off by at most (of its largest face)", boxOff));
+    }
+
+    // Dim windows across a black road from the eye, and far stronger street lamps behind it.
+    std::shared_ptr<Scene> road() {
+        auto scene        = Scene::create();
+        scene->background = Color(0, 0, 0);
+        auto tar          = matt(0);
+        tar->roughness    = 0.42f;
+        scene->add(box(80.f, 0.2f, 24.f, 0, -0.1f, 0, tar));
+        auto window = matt(0), head = matt(0);
+        window->emissive = head->emissive = Color(1.f, 1.f, 1.f);
+        window->emissiveIntensity         = 4.f;
+        head->emissiveIntensity           = 260.f;
+        for (int i = -8; i <= 8; ++i) scene->add(box(1.4f, 1.3f, 0.06f, 3.f * static_cast<float>(i), 1.9f, 8.f, window));
+        for (int i = 0; i < 52; ++i) scene->add(box(0.7f, 0.1f, 0.3f, 3.f * static_cast<float>(i / 2) - 37.5f, 6.f, i % 2 ? -9.f : -11.f, head));
+        return scene;
     }
 
 }// namespace
@@ -375,6 +400,59 @@ int main() {
         check(renderer.tlasStats().emitterCheckMismatches == before, "the other lamps' records are kept as they were");
     }
 
+    std::printf("\n[8] 65 lamps under Ray Reconstruction\n");
+    renderer.setRenderScale(1.f);
+    renderer.setDlss(true);
+    renderer.setDlssRayReconstruction(true);
+    {
+        const auto against = [&](Scene& scene, Camera& view, const std::string& name) {
+            const auto trace = traced(renderer, scene, view, name);
+            // The last case's light leaves the history first.
+            for (int i = 0; i < 160; ++i) renderer.render(scene, view);
+            return std::pair{framed(renderer, scene, view, name), trace};
+        };
+        Room more(13, 5);
+        for (int i = 0; i < 4; ++i) renderer.render(*more.scene, *camera);
+        if (!renderer.dlssRayReconstruction()) {
+            std::printf("  [skip] no Ray Reconstruction\n");
+        } else {
+            const auto [frame, trace] = against(*more.scene, *camera, "lamps65_rr");
+            const auto q = ratios(frame, trace);
+            if (q.empty()) return 1;
+            // Ray Reconstruction draws this room a sixth darker than the trace, and what the
+            // metal mirrors of it a quarter, from each pixel's own samples of the list as well.
+            check(at(q, 0.5) > 0.78 && at(q, 0.5) < 1.08, text("the room, median against the trace", at(q, 0.5)));
+            check(at(q, 0.05) > 0.7 && at(q, 0.95) < 1.35, text("  5th percentile", at(q, 0.05)) + text(", 95th", at(q, 0.95)));
+            for (const auto& [roughness, least] : {std::pair{0.05f, 0.68}, std::pair{0.35f, 0.82}}) {
+                auto metal         = matt(0xd0d0d0);
+                metal->roughness   = roughness;
+                metal->metalness   = 1.f;
+                more.floor->setMaterial(metal);
+                const auto [f, t] = against(*more.scene, *camera, "mirror" + std::to_string(std::lround(roughness * 100)) + "_rr");
+                const double s = at(ratios(f, t, true), 0.5);
+                check(s > least && s < 1.12, text("a metal floor of roughness", roughness) + text(", median against the trace", s));
+            }
+            for (const float roughness : {0.3f, 0.8f}) {
+                Room dark(13, 5, roughness);
+                const auto [f, t] = against(*dark.scene, *camera, "sheen" + std::to_string(std::lround(roughness * 100)) + "_rr");
+                const double s = at(ratios(f, t, true), 0.5);
+                check(s > 0.8 && s < 1.12, text("a black floor of roughness", roughness) + text(", median against the trace", s));
+            }
+            const auto street = road();
+            auto       eye    = PerspectiveCamera::create(50, float(kW) / float(kH), 0.05f, 100.f);
+            eye->position.set(0, 1.6f, -4.f);
+            eye->lookAt(0, 0.2f, 4.f);
+            eye->updateMatrixWorld();
+            const auto [seen, truth] = against(*street, *eye, "windows_rr");
+            const auto w = ratios(seen, truth);
+            if (w.empty()) return 1;
+            // Too few points a frame lose the windows' light among the lamps' (kEmPointSets).
+            check(at(w, 0.5) > 0.9 && at(w, 0.5) < 1.1, text("windows' highlights on a road, median against the trace", at(w, 0.5)));
+            check(at(w, 0.05) > 0.85 && at(w, 0.95) < 1.15, text("  5th percentile", at(w, 0.05)) + text(", 95th", at(w, 0.95)));
+        }
+    }
+
+    renderer.readRGBPixels();// waits for the last frame
     std::printf("\n%s\n", vktest::failures ? "FAILED" : "all passed");
     return vktest::failures ? 1 : 0;
 }

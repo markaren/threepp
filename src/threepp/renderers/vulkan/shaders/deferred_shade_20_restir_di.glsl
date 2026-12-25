@@ -25,18 +25,20 @@ void updateReservoir(inout Reservoir r, vec3 pos, float ltype, float w, float p_
 }
 void finalizeReservoir(inout Reservoir r) { r.W = r.W_sum / max(r.M * r.p_hat, 1e-20); }
 
-// Reconstruct (dir, maxDist, Le) for an emissive-triangle reservoir sample.
+// Reconstruct (dir, maxDist, Le) for an emissive-triangle reservoir sample, or for a
+// light point's (`points`), whose hue stands for its radiance.
 struct LightInfoD { vec3 dir; float maxDist; vec3 Le; };
-LightInfoD evalLightInfoEm(int typeCode, vec3 lightPos, vec3 hitPos) {
+LightInfoD evalLightInfoEm(int typeCode, vec3 lightPos, vec3 hitPos, bool points) {
     LightInfoD o; o.dir = vec3(0.0); o.maxDist = 0.0; o.Le = vec3(0.0);
     const int eTi = typeCode - 1000;
-    if (eTi < 0 || eTi >= int(pc.emissiveCount)) return o;// bounds: stale/garbage reservoir guard
+    if (eTi < 0 || (!points && eTi >= int(pc.emissiveCount))) return o;// bounds: stale/garbage reservoir guard
     const vec3 toL = lightPos - hitPos;
     const float dist = length(toL);
     if (dist < 1e-12) return o;
     // Short of the light by less than the thickness of a lamp whose own near side is to
     // stop the ray (emitterRayStops): 1 cm lit a floor from both faces of a thin panel.
-    o.dir = toL / dist; o.maxDist = dist - min(SHADOW_EPS + 1e-3 * dist, 1e-2); o.Le = emissiveTris[eTi].emission.rgb;
+    o.dir = toL / dist; o.maxDist = dist - min(SHADOW_EPS + 1e-3 * dist, 1e-2);
+    o.Le  = points ? emPointRead(uint(eTi)).hue : emissiveTris[eTi].emission.rgb;
     return o;
 }
 
@@ -91,8 +93,24 @@ vec3 restirEmissiveDI(vec3 P, vec3 N, float NdotV, vec3 F0, bool doShadows) {
     r.lightPos = vec3(0.0); r.lightType = -2.0;
     r.W_sum = 0.0; r.M = 0.0; r.W = 0.0; r.p_hat = 0.0;
 
+    // Of a list with light points (emissive_lights.glsl) the candidates are those, one in
+    // each of kPointCandidates equal shares of its power: twice as many cost no more.
+    const bool points = emPointsOpen();
+    const int  kPointCandidates = 16;
+    const float set = points ? rnd(seed) : 0.0;
+    for (int s = 0; points && s < kPointCandidates; ++s) {
+        const uint    i = emPointAt(s, kPointCandidates, rnd(seed), fract(set + float(s) * 0.6180339887));
+        const EmPoint p = emPointRead(i);
+        const vec3  toL   = p.at - P;
+        const float dist2 = max(dot(toL, toL), 1e-8);
+        const vec3  L     = toL * inversesqrt(dist2);
+        const float NdotL    = dot(N, L);
+        const float cosLight = emShownCos(p.sides, dot(-L, p.n), doShadows);
+        if (NdotL <= 0.01 || cosLight <= 0.01) { r.M += 1.0; continue; }
+        updateReservoir(r, p.at, 1000.0 + float(i), NdotL * cosLight * pc.emissiveTotalPower / dist2, NdotL, seed);
+    }
     const int M_CANDIDATES = 8;// RIS candidates resampled to 1 (→ 1 shadow ray)
-    for (int s = 0; s < M_CANDIDATES; ++s) {
+    for (int s = 0; !points && s < M_CANDIDATES; ++s) {
         const float xi = rnd(seed) * pc.emissiveTotalPower;
         uint lo = 0u, hi = pc.emissiveCount - 1u;
         for (int it = 0; it < emIters; ++it) {
@@ -134,7 +152,7 @@ vec3 restirEmissiveDI(vec3 P, vec3 N, float NdotV, vec3 F0, bool doShadows) {
     // the pick may be occluded (a double-sided emitter's far face, a wall, the sphere's own
     // shadow); occluded, it contributes nothing this frame.
     if (r.W <= 0.0 || r.p_hat <= 0.0 || r.lightType < 999.5) return vec3(0.0);
-    const LightInfoD li = evalLightInfoEm(int(r.lightType), r.lightPos, P);
+    const LightInfoD li = evalLightInfoEm(int(r.lightType), r.lightPos, P, points);
     const float NdotL = max(dot(N, li.dir), 0.0);
     if (NdotL <= 0.0) return vec3(0.0);
     if (doShadows && restirOccluded(shadowOrig, li.dir, li.maxDist)) return vec3(0.0);
