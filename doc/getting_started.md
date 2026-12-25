@@ -895,7 +895,8 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
 - `extras/road/` — `RoadNetwork` and `RoadGenerator`, the roads of `GeoScene`'s real-world maps, and road surfaces.
 - `extras/fauna/` (`Flock`, bird flocks; `makeFish`, a saithe, cod or mackerel, `School`, many that swim, and `SoftFish`,
   many that flop and go limp), `extras/conveyor/`, `extras/industrial/` (`FactoryHall`, `PalletRack`, loaded pallets,
-  `SafetyFence`, `GuardRail`, and `Ladder`, which a character can climb; bodies: `FactoryHallPhysics.hpp`, `PalletRackPhysics.hpp`).
+  `Warehouse`, which lays out a whole one with aisles, docks and labels, `SafetyFence`, `GuardRail`, and `Ladder`, which a character can climb;
+  bodies: `FactoryHallPhysics.hpp`, `PalletRackPhysics.hpp`, `WarehousePhysics.hpp`).
 - `extras/pointcloud/` — `VoxelGrid`, marching cubes (`IsoMesh`), ICP registration.
 
 **Rendering extras** — `Ocean` (Vulkan: FFT water with foam), `ParticleField` (GPU
