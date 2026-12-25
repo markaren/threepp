@@ -1313,6 +1313,10 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                 f.matHidden = matHidden;
                 flips.push_back(f);
             }
+            // A LOD's update() may do more than show another level. A geometry
+            // it swapped is the walk's to find: rows filled with the new one
+            // beside the old one's buffers lose the device.
+            if (snap[0].ver != scene.structureVersion()) return false;
             for (const auto& [n, hidden] : groupFlips)
                 snap[n].flags = hidden ? (snap[n].flags | kSnapHidden) : (snap[n].flags & ~kSnapHidden);
             for (const SnapFlip& f : flips) {

@@ -1158,6 +1158,59 @@ int main(int argc, char** argv) {
             }
         }
 
+        // ── A LOD whose update() swaps its mesh's geometry ──────────────────
+        // The renderer calls it in the middle of its look for changes, and
+        // has to see the swap in that very frame: a frame late, the rows are
+        // the new geometry's beside the old one's buffers, and the device is
+        // lost.
+        {
+            class Swap: public LOD {
+
+            public:
+                Swap(std::shared_ptr<BufferGeometry> near, std::shared_ptr<BufferGeometry> far, const std::shared_ptr<Material>& material)
+                    : near_(std::move(near)), far_(std::move(far)), mesh_(Mesh::create(near_, material)) { add(mesh_); }
+
+                void update(Camera& eye) override {
+                    Vector3 a, b;
+                    const auto& want = a.setFromMatrixPosition(*eye.matrixWorld).distanceTo(b.setFromMatrixPosition(*matrixWorld)) < 50.f ? near_ : far_;
+                    if (mesh_->geometry() == want) return;
+                    mesh_->setGeometry(want);
+                    ++swaps;
+                }
+                int swaps = 0;
+
+            private:
+                std::shared_ptr<BufferGeometry> near_, far_;
+                std::shared_ptr<Mesh> mesh_;
+            };
+            const auto lod = std::make_shared<Swap>(SphereGeometry::create(3.f, 48, 24), BoxGeometry::create(4.f, 4.f, 4.f), paint(Color(0.9f, 0.25f, 0.2f)));
+            scene.add(lod);
+            for (int f = 0; f < kGap; ++f) frame(-1, kGap);
+            const auto t0 = renderer.tlasStats();
+            const int swaps0 = lod->swaps;
+            int late = 0;
+            for (int sw = 0; sw < 6; ++sw) {
+                for (int f = 0; f < kGap; ++f) {
+                    if (sw % 2 == 0) lod->position.copy(camera.position).multiplyScalar(0.5f);
+                    else lod->position.set(0.f, 0.f, 0.f);
+                    const auto edits = renderer.tlasStats().slotEdits;
+                    const int swaps = lod->swaps;
+                    frame(-1, f);
+                    if (lod->swaps != swaps && renderer.tlasStats().slotEdits == edits) ++late;
+                }
+            }
+            const auto t1 = renderer.tlasStats();
+            scene.remove(*lod);
+            for (int f = 0; f < kGap; ++f) frame(-1, kGap);
+            std::printf("\na LOD that swaps its geometry: %d swaps, %llu slot edits, %d of them a frame late\n", lod->swaps - swaps0,
+                        static_cast<unsigned long long>(t1.slotEdits - t0.slotEdits), late);
+            check("a LOD that swaps its geometry: six swaps", lod->swaps - swaps0 == 6);
+            if (!slotsOff) {
+                check("a LOD that swaps its geometry: each drawn in its own frame", late == 0);
+                check("a LOD that swaps its geometry: no structural rebuild", t1.structuralRebuilds == t0.structuralRebuilds);
+            }
+        }
+
         // ── A streamed world frees what it drops ─────────────────────────────
         // Tiles made of geometries and textures nobody else holds, added and
         // dropped again and again, the way a terrain quadtree streams: their
