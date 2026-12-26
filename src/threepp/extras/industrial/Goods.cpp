@@ -133,19 +133,57 @@ namespace {
         }
     }
 
-    // A label stuck to a side, a little askew.
-    void addSticker(SolidBuilder& b, math::Rng& rng, const Vector3& middle, const Vector3& right, float wide, float high, const Piece& piece) {
+    struct Sticker {
+        Vector3 corner, right, up;// as face() has them
+        Color colour;
+        Piece piece;
+    };
+
+    // A label on a side, a little askew.
+    Sticker sticker(math::Rng& rng, const Vector3& middle, const Vector3& right, float wide, float high, const Piece& piece) {
 
         const float turn = rng.nextFloatSpread(0.03f), c = std::cos(turn), s = std::sin(turn);
         const Vector3 x(right.x * c * wide, s * wide, right.z * c * wide), y(-right.x * s * high, c * high, -right.z * s * high);
-        b.colour = shade(Color(1.f, 1.f, 1.f), rng.nextFloat(0.9f, 1.f));
-        face(b, {middle.x - 0.5f * (x.x + y.x), middle.y - 0.5f * (x.y + y.y), middle.z - 0.5f * (x.z + y.z)}, x, y, piece);
+        return {{middle.x - 0.5f * (x.x + y.x), middle.y - 0.5f * (x.y + y.y), middle.z - 0.5f * (x.z + y.z)}, x, y, shade(Color(1.f, 1.f, 1.f), rng.nextFloat(0.9f, 1.f)), piece};
+    }
+
+    void addSticker(SolidBuilder& b, const Sticker& s) {
+
+        b.colour = s.colour;
+        face(b, s.corner, s.right, s.up, s.piece);
+    }
+
+    // The part of a label on the load that is stuck to this carton, if any. It tears where the cartons part.
+    bool addTorn(SolidBuilder& b, const LoadPiece& carton, const Vector3& size, float gap, const Sticker& s) {
+
+        const Vector3 axis(0.f, 1.f, 0.f);
+        const auto inside = [&](Vector3 v) { return v.applyAxisAngle(axis, -carton.yaw); };
+        const Vector3 corner = inside(s.corner - carton.position), right = inside(s.right), up = inside(s.up);
+        // Its side that the label looks away from: an end, or a long one.
+        const bool end = std::abs(right.z) > std::abs(right.x);
+        const int along = end ? 2 : 0, out = end ? 0 : 2;
+        const float half = 0.5f * size[out], away = corner[out] + 0.5f * (right[out] + up[out]);
+        const float looks = (end ? -right.z : right.x) > 0.f ? 1.f : -1.f;
+        if (std::abs(away * looks - half) > 0.03f) return false;
+        const auto between = [](float from, float by, float least, float most) {
+            const float p = (least - from) / by, q = (most - from) / by;
+            return std::pair(std::clamp(std::min(p, q), 0.f, 1.f), std::clamp(std::max(p, q), 0.f, 1.f));
+        };
+        const float wide = 0.5f * (size[along] + gap);
+        const auto [s0, s1] = between(corner[along] + 0.5f * up[along], right[along], -wide, wide);
+        const auto [t0, t1] = between(corner.y + 0.5f * right.y, up.y, 0.f, size.y + 0.001f);
+        if (s1 - s0 < 0.01f || t1 - t0 < 0.01f) return false;
+        Vector3 at = corner + right * s0 + up * t0, r = right * (s1 - s0), u = up * (t1 - t0);
+        at[out] = looks * (half + 0.0016f);
+        r[out] = u[out] = 0.f;
+        addSticker(b, {at, r, u, s.colour, s.piece.part(s0, s1, t0, t1)});
+        return true;
     }
 
     // What `draw` draws on y = 0 of a builder of its own, as a piece with one box. It is drawn a little askew of its place at
     // (x, z), into its neighbours. The box is not, as bodies that overlap push each other away.
     template<class F>
-    void addPiece(std::vector<LoadPiece>& to, const Vector3& position, float yaw, float x, float z, float square, const Vector3& size, float density, F&& draw) {
+    SolidBuilder addPiece(std::vector<LoadPiece>& to, const Vector3& position, float yaw, float x, float z, float square, const Vector3& size, float density, F&& draw) {
 
         SolidBuilder b;
         draw(b);
@@ -153,6 +191,7 @@ namespace {
         Vector3 off(x - position.x, 0.5f * size.y, z - position.z);
         off.applyAxisAngle(up, -yaw);
         to.push_back({b.build(), position, yaw, {{off, size, Quaternion().setFromAxisAngle(up, square - yaw), density}}});
+        return b;
     }
 
     // Of a piece that stands on its own.
@@ -205,10 +244,10 @@ namespace {
         const float wide = 0.148f * scale, high = 0.111f * scale, y = std::max(0.02f + 0.5f * high, 0.4f * size.y);
         const float askew = rng.nextFloatSpread(0.012f);
         if (shown & SolidBuilder::Right) {
-            addSticker(b, rng, {0.5f * size.x + lift, y, -std::max(0.f, 0.5f * size.z - 0.5f * wide - 0.025f) + askew}, {0, 0, -1}, wide, high, Packaging::label(look.label));
+            addSticker(b, sticker(rng, {0.5f * size.x + lift, y, -std::max(0.f, 0.5f * size.z - 0.5f * wide - 0.025f) + askew}, {0, 0, -1}, wide, high, Packaging::label(look.label)));
         }
         if (shown & SolidBuilder::Front) {
-            addSticker(b, rng, {0.5f * size.x - 0.5f * wide - 0.03f + askew, 0.02f + 0.5f * high, 0.5f * size.z + lift}, {1, 0, 0}, wide, high, Packaging::label(look.label));
+            addSticker(b, sticker(rng, {0.5f * size.x - 0.5f * wide - 0.03f + askew, 0.02f + 0.5f * high, 0.5f * size.z + lift}, {1, 0, 0}, wide, high, Packaging::label(look.label)));
         }
     }
 
@@ -554,6 +593,7 @@ void build::addCartons(SolidBuilder& b, math::Rng& rng, float maxHeight, std::ui
 
     constexpr float gap = 0.004f;
     const Matrix4 base = b.frame;
+    std::vector<std::pair<SolidBuilder, Vector3>> loose;// what draws each piece, and its size
     float y = 0.f;
     for (std::size_t k = 0; k < stacks.size(); ++k) {
         const auto& s = stacks[k];
@@ -582,10 +622,10 @@ void build::addCartons(SolidBuilder& b, math::Rng& rng, float maxHeight, std::ui
                 if (partly) stand(solids, c.x, y, c.z, {2 * ex - gap, size.y, 2 * ez - gap}, kCartons);
                 // By a copy of rng: the load is the same with and without its pieces.
                 const auto addTo = [&](std::vector<LoadPiece>& to, float px, float pz, float yaw) {
-                    addPiece(to, {px, y, pz}, yaw, c.x, c.z, quarter * math::PI * 0.5f, size, kCartons, [&, own = rng](SolidBuilder& o) mutable {
+                    loose.emplace_back(addPiece(to, {px, y, pz}, yaw, c.x, c.z, quarter * math::PI * 0.5f, size, kCartons, [&, own = rng](SolidBuilder& o) mutable {
                         addCarton(o, own, size, ~0u, s.look);
                         addUnderside(o, size, s.look.board, Packaging::top(1));
-                    });
+                    }), size);
                 };
                 if (!shown) {
                     if (pieces) addTo(*pieces, c.x, c.z, quarter * math::PI * 0.5f);
@@ -615,8 +655,15 @@ void build::addCartons(SolidBuilder& b, math::Rng& rng, float maxHeight, std::ui
         const auto piece = Packaging::palletLabel(rng.nextInt(0, Packaging::kPalletLabels - 1));
         const float at = std::min(tall - 0.12f, rng.nextFloat(0.4f, 0.75f));
         const float s = rng.nextFloat() < 0.5f ? 1.f : -1.f;
-        addSticker(b, rng, {s * (kHalfX + 0.006f), at, -s * 0.24f}, {0, 0, -s}, 0.21f, 0.15f, piece);
-        addSticker(b, rng, {s * 0.42f, at + 0.02f, s * (kHalfZ + 0.006f)}, {s, 0, 0}, 0.21f, 0.15f, piece);
+        const auto one = sticker(rng, {s * (kHalfX + 0.006f), at, -s * 0.24f}, {0, 0, -s}, 0.21f, 0.15f, piece);
+        const auto other = sticker(rng, {s * 0.42f, at + 0.02f, s * (kHalfZ + 0.006f)}, {s, 0, 0}, 0.21f, 0.15f, piece);
+        for (const auto& label : {one, other}) {
+            addSticker(b, label);
+            for (std::size_t i = 0; pieces && i < pieces->size(); ++i) {
+                auto& [carton, size] = loose[i];
+                if (addTorn(carton, (*pieces)[i], size, gap, label)) (*pieces)[i].geometry = carton.build();
+            }
+        }
     }
 }
 

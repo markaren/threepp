@@ -188,6 +188,51 @@ TEST_CASE("The same seed gives the same goods, another seed others") {
     CHECK(positions(3) != positions(4));
 }
 
+TEST_CASE("The label on a pallet's cartons stays on them when they come loose") {
+
+    // How large it is, by its place in the picture of the packaging, and whether it looks away from the carton it is on.
+    const auto labels = [](const BufferGeometry& g, const Box3* carton) {
+        const auto &p = g.getAttribute<float>("position")->array(), &uv = g.getAttribute<float>("uv")->array();
+        const auto& index = g.getIndex()->array();
+        const auto in = [&](unsigned int i) { return uv[2 * i] > 1792.f / 2048.f && uv[2 * i + 1] < 1.f - 768.f / 2048.f && uv[2 * i + 1] > 1.f - 1136.f / 2048.f; };
+        float area = 0.f;
+        for (std::size_t t = 0; t < index.size(); t += 3) {
+            if (!in(index[t]) || !in(index[t + 1]) || !in(index[t + 2])) continue;
+            const Vector3 a = row(p, index[t]);
+            Vector3 n;
+            n.crossVectors(row(p, index[t + 1]) - a, row(p, index[t + 2]) - a);
+            area += 0.5f * n.length();
+            if (!carton) continue;
+            n.normalize();
+            const auto off = a - carton->getCenter(), half = carton->getSize() * 0.5f;
+            CHECK_THAT(std::abs(n.x) > 0.5f ? off.x * n.x - half.x : off.z * n.z - half.z, WithinAbs(0., 0.004));
+        }
+        return area;
+    };
+    int found = 0, kept = 0, torn = 0;
+    for (std::uint64_t seed = 0; seed < 60; ++seed) {
+        INFO("seed " << seed);
+        const auto pieces = makeLoadPieces(LoadKind::Cartons, 1.2f, seed);
+        if (pieces.empty()) continue;
+        const float whole = labels(*makeLoadGeometry(LoadKind::Cartons, 1.2f, seed), nullptr);
+        float area = 0.f;
+        int on = 0;
+        for (const auto& piece : pieces) {
+            const float is = labels(*piece.geometry, &*piece.geometry->boundingBox);
+            area += is;
+            on += is > 0.f;
+        }
+        CHECK(area < 1.02f * whole + 1e-6f);
+        found += whole > 0.f;
+        kept += area > 0.97f * whole && whole > 0.f;
+        torn += on > 2;
+    }
+    CHECK(found > 15);
+    // Not where the cartons behind it have been taken from the top layer.
+    CHECK(kept > 0.8f * static_cast<float>(found));
+    CHECK(torn > 5);
+}
+
 TEST_CASE("A load in pieces looks the same as in one, and each piece has all of its sides") {
 
     int strapped = 0, stacks = 0;
