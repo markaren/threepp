@@ -65,6 +65,11 @@ namespace threepp::vulkan_lidar {
     //   fog fallback and the ParticleField density volumes are skipped; the
     //   dedicated LidarParams medium still applies.
     inline constexpr uint32_t kLidarFlagNoOpticalMedia = 2u;
+    //   EveryTriangle: lidar.rahit sees the force-opaque instances too. Set
+    //   when the TLAS holds cut-outs forced opaque by their distance from the
+    //   camera (setCutoutRayDistance), which is the picture's saving and not
+    //   what a sensor meets.
+    inline constexpr uint32_t kLidarFlagEveryTriangle = 4u;
 
     // 56-byte push constant block. Fits well within the 128-byte minimum
     // pushConstants size that every Vulkan implementation guarantees.
@@ -133,6 +138,7 @@ struct LidarResult {
 
 #define kLidarFlagPairedClean 1u
 #define kLidarFlagNoOpticalMedia 2u
+#define kLidarFlagEveryTriangle 4u
 
 #endif  // __cplusplus
 

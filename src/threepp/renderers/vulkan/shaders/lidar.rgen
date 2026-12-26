@@ -97,7 +97,7 @@ layout(push_constant) uniform Pc {
     // Sensor blind zone: first-leg tMin, so the beam passes through the
     // sensor's own housing instead of returning it.
     float minRange;
-    // kLidarFlagPairedClean | kLidarFlagNoOpticalMedia.
+    // The kLidarFlag* bits of lidar_shared.h.
     uint flags;
 } pc;
 
@@ -470,8 +470,9 @@ void main() {
         // their previous hit and must see everything.
         const float tMin = (totalRange == 0.0) ? max(pc.minRange, 0.001) : 0.001;
 
+        // Not force-opaque: lidar.rahit passes the holes of cut-outs.
         traceRayEXT(topAS,
-                    gl_RayFlagsOpaqueEXT,
+                    (pc.flags & kLidarFlagEveryTriangle) != 0u ? gl_RayFlagsNoOpaqueEXT : gl_RayFlagsNoneEXT,
                     0xEF, 0, 0, 0,// all but kRayMaskStandIn: what is not drawn returns nothing
                     rayOrigin, tMin,
                     rayDir,    segmentMax,

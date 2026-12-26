@@ -1519,6 +1519,7 @@ if (THREEPP_WITH_VULKAN)
     # via a small SSBO. See vulkan/LidarScanner.{hpp,cpp}.
     compile_vulkan_shader(threepp "${_vk_shaders}/lidar.rgen" kLidarRgenSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/lidar.rchit" kLidarRchitSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/lidar.rahit" kLidarRahitSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/lidar.rmiss" kLidarRmissSpv)
     # GPU event camera (DVS) detector — reads sceneCaptureBuf written by
     # the renderer's per-frame scene-capture path, updates per-pixel

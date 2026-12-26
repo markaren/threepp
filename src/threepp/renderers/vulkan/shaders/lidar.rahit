@@ -1,0 +1,68 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_GOOGLE_include_directive : enable
+
+// Path-traced LIDAR: any-hit shader.
+//
+// Lets the beam through where a surface's texture says there is none:
+//   alpha-tested (alphaCutoff > 0): a texel below the cutoff is a hole;
+//   blended (alphaCutoff < 0): the texel's alpha is the share of the surface
+//     that is there (a wire fence from afar), so that share of beams stops.
+// Every other surface stops the beam. Most of those are force-opaque in the
+// TLAS (tlasInstanceFlags) and never come here.
+
+#include "vulkan_shared.h"
+#include "geometry_fetch.glsl"// GeometryDesc, gfetch*
+
+layout(set = 0, binding = 1, scalar) readonly buffer GeomDescBuf { GeometryDesc geoms[]; };
+layout(set = 0, binding = 2, scalar) readonly buffer MatDescBuf { MaterialDesc mats[]; };
+layout(set = 0, binding = 7) uniform sampler2D albedoMaps[kMaxMaterialTextures];
+#include "hit_fetch.glsl"// fetchUvAt
+
+// The head of LidarPushConstants (lidar_shared.h).
+layout(push_constant) uniform Pc {
+    uint  numBeams;
+    float maxRange;
+    float laserPower;
+    float invReferenceIntensity;
+    float atmosphericExtinction;
+    float detectorThreshold;
+    uint  rngSeed;
+} pc;
+
+hitAttributeEXT vec2 bary;
+
+uint pcg(uint v) {
+    uint state = v * 747796405u + 2891336453u;
+    uint word  = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+// In [0, 1), by beam, scan and triangle. The same however often the traversal
+// asks, and in both legs of a paired trace. The direction tells the samples of
+// one beam apart.
+float beamRandom() {
+    uint h = pcg(pc.rngSeed ^ 0x5BD1E995u);
+    h = pcg(h ^ (gl_LaunchIDEXT.x % pc.numBeams));
+    h = pcg(h ^ floatBitsToUint(gl_WorldRayDirectionEXT.x));
+    h = pcg(h ^ floatBitsToUint(gl_WorldRayDirectionEXT.y));
+    h = pcg(h ^ floatBitsToUint(gl_WorldRayDirectionEXT.z));
+    h = pcg(h ^ uint(gl_InstanceCustomIndexEXT));
+    h = pcg(h ^ uint(gl_PrimitiveID));
+    return float(h >> 8u) / 16777216.0;
+}
+
+void main() {
+    const int inst = gl_InstanceCustomIndexEXT;
+    const MaterialDesc m = mats[geoms[inst].flags >> kGeomFlagMaterialShift];
+    if (m.albedoTexIndex < 0 || m.alphaCutoff == 0.0) return;
+
+    const vec2  uv = fetchUvAt(inst, gl_PrimitiveID, bary);
+    const int   ti = clamp(m.albedoTexIndex, 0, int(kMaxMaterialTextures) - 1);
+    const float a  = textureLod(albedoMaps[nonuniformEXT(ti)], (m.uvTransform * vec3(uv, 1.0)).xy, 0.0).a;
+    if (m.alphaCutoff > 0.0 ? a < m.alphaCutoff : a <= beamRandom()) ignoreIntersectionEXT;
+}

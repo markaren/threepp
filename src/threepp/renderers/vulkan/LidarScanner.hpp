@@ -83,6 +83,14 @@ namespace threepp::vulkan {
             VkDeviceSize majorantsSize = 0;
         };
 
+        // The material textures, for the alpha of cut-outs (lidar.rahit):
+        // kMaxMaterialTextures of them, every slot a valid view. A scan without
+        // them is all misses, as one of an unbuilt scene is.
+        struct TextureBinding {
+            const VkDescriptorImageInfo* infos = nullptr;
+            uint32_t                     count = 0;
+        };
+
         explicit LidarScanner(VulkanContext& ctx);
         ~LidarScanner();
 
@@ -108,6 +116,7 @@ namespace threepp::vulkan {
                   VkBuffer matDescsBuffer, VkDeviceSize matDescsSize,
                   VkBuffer fogUbo, VkDeviceSize fogUboSize,
                   const DensityBinding& density,
+                  const TextureBinding& textures,
                   const vulkan_lidar::LidarPushConstants& pc,
                   const vulkan_lidar::LidarBeam* beams, uint32_t numBeams,
                   vulkan_lidar::LidarResult* outResults);
@@ -143,6 +152,7 @@ namespace threepp::vulkan {
                      VkBuffer matDescsBuffer, VkDeviceSize matDescsSize,
                      VkBuffer fogUbo, VkDeviceSize fogUboSize,
                      const DensityBinding& density,
+                     const TextureBinding& textures,
                      const vulkan_lidar::LidarPushConstants& pc,
                      const vulkan_lidar::LidarBeam* beams, uint32_t numBeams);
 
@@ -266,7 +276,8 @@ namespace threepp::vulkan {
                                  VkBuffer geomDescsBuffer, VkDeviceSize geomDescsSize,
                                  VkBuffer matDescsBuffer, VkDeviceSize matDescsSize,
                                  VkBuffer fogUbo, VkDeviceSize fogUboSize,
-                                 const DensityBinding& density);
+                                 const DensityBinding& density,
+                                 const TextureBinding& textures);
     };
 
 }// namespace threepp::vulkan

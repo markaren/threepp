@@ -7,6 +7,8 @@
 //     what the pane lets through. The second return took its 1/r^2 and its
 //     atmospheric loss from the glass on, not from the sensor, and a wall 2 m
 //     behind a pane 10 m away read 36 times too bright;
+//   * a beam goes through the holes of an alpha-tested or blended texture (leaf
+//     cards, a wire fence from afar), where each such sheet was a solid board;
 //   * all eight density volumes a frame can hold are in the beam's way, where
 //     the fifth and later ones were not;
 //   * the height fog (setHeightFog) takes a beam as Beer-Lambert says for its
@@ -30,6 +32,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "threepp/cameras/PerspectiveCamera.hpp"
+#include "threepp/extras/industrial/SafetyFence.hpp"
 #include "threepp/geometries/BoxGeometry.hpp"
 #include "threepp/geometries/PlaneGeometry.hpp"
 #include "threepp/helpers/LidarTypes.hpp"
@@ -41,6 +44,7 @@
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/ParticleField.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/textures/DataTexture.hpp"
 #include "vulkan_test_util.hpp"
 
 #include <algorithm>
@@ -126,6 +130,40 @@ namespace {
         return {share, share > 0 ? mean / share : 0};
     }
 
+    // White, with an alpha that goes by the column.
+    template<class Alpha>
+    std::shared_ptr<Texture> alphaTexture(Alpha alpha) {
+        constexpr unsigned int n = 64;
+        std::vector<unsigned char> pixels(n * n * 4, 255);
+        for (unsigned int y = 0; y < n; ++y) {
+            for (unsigned int x = 0; x < n; ++x) {
+                pixels[(y * n + x) * 4 + 3] = static_cast<unsigned char>(alpha(x));
+            }
+        }
+        auto texture = DataTexture::create(pixels, n, n);
+        texture->needsUpdate();
+        return texture;
+    }
+
+    // Parallel beams towards -z from all over a rectangle at z.
+    std::vector<LidarBeam> beamsThrough(float x0, float x1, float y0, float y1, float z) {
+        std::mt19937 rng(11);
+        std::uniform_real_distribution<float> u(0.f, 1.f);
+        std::vector<LidarBeam> beams;
+        for (int i = 0; i < 8192; ++i) {
+            const float x = x0 + (x1 - x0) * u(rng), y = y0 + (y1 - y0) * u(rng);
+            beams.push_back({Vector3(x, y, z), Vector3(0, 0, -1)});
+        }
+        return beams;
+    }
+
+    // The share of beams that came back from this far, to 5 cm.
+    double shareAt(const std::vector<LidarReturn>& returns, float distance) {
+        size_t n = 0;
+        for (const auto& r : returns) n += r.returnNo == 1 && std::abs(r.distance - distance) < 0.05f;
+        return static_cast<double>(n) / static_cast<double>(returns.size());
+    }
+
 }// namespace
 
 TEST_CASE("Lidar: a surface behind glass returns by its distance from the sensor") {
@@ -170,6 +208,103 @@ TEST_CASE("Lidar: a surface behind glass returns by its distance from the sensor
         // 4 % goes back at the pane
         CHECK(behind.intensity / alone.intensity == Catch::Approx(0.96).margin(0.01));
     }
+}
+
+TEST_CASE("Lidar: a cut-out's holes let the beam through") {
+
+    Rig rig;
+    if (!rig.traces()) SKIP("no Vulkan ray tracing device");
+
+    rig.wall(-12.f);
+    rig.scene.add(AmbientLight::create());
+
+    // Clear on the left, solid on the right.
+    auto material = MeshStandardMaterial::create();
+    material->map = alphaTexture([](unsigned int x) { return x < 32 ? 0 : 255; });
+    material->alphaTest = 0.5f;
+    auto card = Mesh::create(PlaneGeometry::create(4, 4), material);
+    card->position.z = -5.f;
+    rig.scene.add(card);
+
+    const std::vector<LidarBeam> beams{{Vector3(-1, 0.3f, 0), Vector3(0, 0, -1)},
+                                       {Vector3(1, 0.3f, 0), Vector3(0, 0, -1)}};
+    LidarParams params;
+    params.detectorThreshold = 1e-6f;
+
+    card->visible = false;
+    rig.frames(3);
+    const auto alone = rig.scan(beams, params);
+    card->visible = true;
+
+    // The second: the picture's own rays take a card farther away than this
+    // for solid. The sensor does not.
+    for (const float solidBeyond : {0.f, 0.5f}) {
+        INFO("cutout ray distance " << solidBeyond);
+        rig.gpu.renderer->setCutoutRayDistance(solidBeyond);
+        rig.frames(3);
+        const auto r = rig.scan(beams, params);
+        REQUIRE(r[0].returnNo == 1);
+        CHECK(r[0].distance == Catch::Approx(12.f).margin(0.01));
+        CHECK(r[0].intensity == Catch::Approx(alone[0].intensity).epsilon(1e-4));
+        REQUIRE(r[1].returnNo == 1);
+        CHECK(r[1].distance == Catch::Approx(5.f).margin(0.01));
+    }
+}
+
+TEST_CASE("Lidar: a blended texture stops the share of beams it covers") {
+
+    Rig rig;
+    if (!rig.traces()) SKIP("no Vulkan ray tracing device");
+
+    rig.wall(-12.f);
+    rig.scene.add(AmbientLight::create());
+
+    auto material = MeshStandardMaterial::create();
+    material->map = alphaTexture([](unsigned int) { return 64; });
+    material->transparent = true;
+    auto card = Mesh::create(PlaneGeometry::create(4, 4), material);
+    card->position.z = -5.f;
+    rig.scene.add(card);
+    rig.frames(3);
+
+    const auto beams = beamsThrough(-1.5f, 1.5f, -1.5f, 1.5f, 0.f);
+    LidarParams params;
+    params.detectorThreshold = 1e-6f;
+    params.pairedCleanTrace = true;
+    std::vector<LidarReturn> out, clean;
+    rig.gpu.renderer->scanLidar(beams, out, params, &clean);
+    REQUIRE(out.size() == beams.size());
+    REQUIRE(clean.size() == beams.size());
+    CHECK(shareAt(out, 5.f) == Catch::Approx(64.0 / 255.0).margin(0.03));
+    CHECK(shareAt(out, 5.f) + shareAt(out, 12.f) == Catch::Approx(1.0));
+    // The two legs of a paired scan differ by the dust between, of which there
+    // is none.
+    size_t differ = 0;
+    for (size_t i = 0; i < out.size(); ++i) differ += out[i].distance != clean[i].distance;
+    CHECK(differ == 0);
+}
+
+TEST_CASE("Lidar: a wire fence seen from afar is not a wall") {
+
+    Rig rig;
+    if (!rig.traces()) SKIP("no Vulkan ray tracing device");
+
+    rig.wall(-5.f);
+    rig.scene.add(AmbientLight::create());
+    rig.scene.add(industrial::SafetyFence::create());
+    // Beyond 6.5 m its wires are one textured sheet.
+    rig.camera.position.set(0.f, 1.1f, 10.f);
+    rig.frames(4);
+
+    // Within one panel, clear of its frame and of the posts.
+    const auto beams = beamsThrough(0.45f, 1.05f, 0.7f, 1.0f, 10.f);
+    LidarParams params;
+    params.detectorThreshold = 1e-6f;
+    const auto r = rig.scan(beams, params);
+    // Wires 3.2 mm thick, 30 mm apart one way and 50 mm the other.
+    const double wires = 1.0 - (1.0 - 3.2 / 30.0) * (1.0 - 3.2 / 50.0);
+    CHECK(shareAt(r, 10.f) == Catch::Approx(wires).margin(0.03));
+    CHECK(shareAt(r, 15.f) == Catch::Approx(1.0 - wires).margin(0.03));
 }
 
 TEST_CASE("Lidar: every density volume is in the beam's way") {

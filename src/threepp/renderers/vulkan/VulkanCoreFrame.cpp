@@ -521,7 +521,8 @@ int VulkanRenderer::Impl::scanLidarBegin(const std::vector<LidarBeam>& beams,
             pc.mediumAnisotropy = std::clamp(params.mediumAnisotropy, -0.95f, 0.95f);
             pc.minRange         = std::max(0.f, params.minRange);
             pc.flags            = (params.pairedCleanTrace ? vulkan_lidar::kLidarFlagPairedClean : 0u) |
-                                  (params.opticalMedia ? 0u : vulkan_lidar::kLidarFlagNoOpticalMedia);
+                                  (params.opticalMedia ? 0u : vulkan_lidar::kLidarFlagNoOpticalMedia) |
+                                  (cutoutRayDistance_ > 0.f ? vulkan_lidar::kLidarFlagEveryTriangle : 0u);
 
             // ── The ParticleField density medium (parent plan phase 3) ──────
             // Bound from exactly the source the deferred descriptor sets use,
@@ -554,6 +555,15 @@ int VulkanRenderer::Impl::scanLidarBegin(const std::vector<LidarBeam>& beams,
                 density.majorantsSize = particleFieldPass_->densityMajorantsSize();
             }
 
+            // The textures whose alpha says where a cut-out has holes. There are
+            // none before the first frame.
+            std::array<VkDescriptorImageInfo, kMaxMaterialTextures> texInfos{};
+            vulkan::LidarScanner::TextureBinding textures{};
+            if (!materialTextures.empty()) {
+                fillMaterialTextureInfos(texInfos);
+                textures = {texInfos.data(), static_cast<uint32_t>(texInfos.size())};
+            }
+
             // Pack beams into the shader-side struct (vec3 + pad).
             std::vector<vulkan_lidar::LidarBeam> packed(beams.size());
             for (size_t i = 0; i < beams.size(); ++i) {
@@ -574,6 +584,7 @@ int VulkanRenderer::Impl::scanLidarBegin(const std::vector<LidarBeam>& beams,
                     materialDescsBuffers[lastSlot].handle, materialDescsBuffers[lastSlot].size,
                     fogUbos[lastSlot].handle, fogUbos[lastSlot].size,
                     density,
+                    textures,
                     pc,
                     packed.data(), static_cast<uint32_t>(packed.size()));
             if (handle == vulkan::LidarScanner::kNoSlot) return handle;

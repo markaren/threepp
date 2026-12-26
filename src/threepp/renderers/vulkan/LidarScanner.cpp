@@ -4,8 +4,10 @@
 #include "threepp/renderers/vulkan/VulkanContext.hpp"
 
 #include "threepp/renderers/vulkan/shaders/lidar.rgen.spv.h"
+#include "threepp/renderers/vulkan/shaders/lidar.rahit.spv.h"
 #include "threepp/renderers/vulkan/shaders/lidar.rchit.spv.h"
 #include "threepp/renderers/vulkan/shaders/lidar.rmiss.spv.h"
+#include "threepp/renderers/vulkan/shaders/vulkan_shared.h"// kMaxMaterialTextures
 
 #include <algorithm>
 #include <array>
@@ -82,7 +84,7 @@ namespace threepp::vulkan {
     }
 
     void LidarScanner::createDescriptorLayout() {
-        // Six bindings:
+        // The bindings:
         //   0 = TLAS (acceleration structure)
         //   1 = GeomDescBuf  (SSBO, read)
         //   2 = MatDescBuf   (SSBO, read)
@@ -90,11 +92,12 @@ namespace threepp::vulkan {
         //   4 = ResultBuf    (SSBO, write)
         //   5 = FogUbo       (uniform, read — shared with main RT's GpuFogUbo)
         //   6 = PdMajorantBuf (SSBO, read — per-volume delta-tracking bounds)
+        //   7 = the material textures (any-hit, for the alpha of cut-outs)
         //  67 = particle density volumes (r32ui, sampled)   ┐ the deferred
         //  68 = ParticleDensityUbo (boxes + medium params)  ┘ set's numbers,
         // reused verbatim so shaders/particle_density.glsl is included here
         // UNMODIFIED — one medium model, one header, two consumers.
-        std::array<VkDescriptorSetLayoutBinding, 9> b{};
+        std::array<VkDescriptorSetLayoutBinding, 10> b{};
         b[0].binding = 0;
         b[0].descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
         b[0].descriptorCount = 1;
@@ -103,11 +106,13 @@ namespace threepp::vulkan {
         b[1].binding = 1;
         b[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         b[1].descriptorCount = 1;
-        b[1].stageFlags = VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR;
+        b[1].stageFlags = VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR |
+                          VK_SHADER_STAGE_ANY_HIT_BIT_KHR;
         b[2].binding = 2;
         b[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         b[2].descriptorCount = 1;
-        b[2].stageFlags = VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR;
+        b[2].stageFlags = VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR |
+                          VK_SHADER_STAGE_ANY_HIT_BIT_KHR;
         b[3].binding = 3;
         b[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         b[3].descriptorCount = 1;
@@ -132,6 +137,10 @@ namespace threepp::vulkan {
         b[8].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         b[8].descriptorCount = 1;
         b[8].stageFlags = VK_SHADER_STAGE_RAYGEN_BIT_KHR;
+        b[9].binding = 7;
+        b[9].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        b[9].descriptorCount = kMaxMaterialTextures;
+        b[9].stageFlags = VK_SHADER_STAGE_ANY_HIT_BIT_KHR;
 
         VkDescriptorSetLayoutCreateInfo dlci{};
         dlci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -141,10 +150,11 @@ namespace threepp::vulkan {
               "vkCreateDescriptorSetLayout(lidar)");
 
         // Pipeline layout: 1 descriptor set, 1 push constant range covering
-        // both raygen and closest-hit.
+        // every stage.
         VkPushConstantRange pcr{};
         pcr.stageFlags = VK_SHADER_STAGE_RAYGEN_BIT_KHR |
                          VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR |
+                         VK_SHADER_STAGE_ANY_HIT_BIT_KHR |
                          VK_SHADER_STAGE_MISS_BIT_KHR;
         pcr.offset = 0;
         pcr.size = sizeof(vulkan_lidar::LidarPushConstants);
@@ -169,7 +179,7 @@ namespace threepp::vulkan {
         ps[2].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         ps[2].descriptorCount = 2 * kScanSlots;
         ps[3].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        ps[3].descriptorCount = kDensityVolumes * kScanSlots;
+        ps[3].descriptorCount = (kDensityVolumes + kMaxMaterialTextures) * kScanSlots;
 
         VkDescriptorPoolCreateInfo dpci{};
         dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -200,8 +210,9 @@ namespace threepp::vulkan {
         VkShaderModule rgenMod = loadModule(kLidarRgenSpv,  sizeof(kLidarRgenSpv));
         VkShaderModule missMod = loadModule(kLidarRmissSpv, sizeof(kLidarRmissSpv));
         VkShaderModule chitMod = loadModule(kLidarRchitSpv, sizeof(kLidarRchitSpv));
+        VkShaderModule ahitMod = loadModule(kLidarRahitSpv, sizeof(kLidarRahitSpv));
 
-        std::array<VkPipelineShaderStageCreateInfo, 3> stg{};
+        std::array<VkPipelineShaderStageCreateInfo, 4> stg{};
         for (auto& s : stg) {
             s.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
             s.pName = "main";
@@ -209,6 +220,7 @@ namespace threepp::vulkan {
         stg[0].stage = VK_SHADER_STAGE_RAYGEN_BIT_KHR;      stg[0].module = rgenMod;
         stg[1].stage = VK_SHADER_STAGE_MISS_BIT_KHR;        stg[1].module = missMod;
         stg[2].stage = VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR; stg[2].module = chitMod;
+        stg[3].stage = VK_SHADER_STAGE_ANY_HIT_BIT_KHR;     stg[3].module = ahitMod;
 
         std::array<VkRayTracingShaderGroupCreateInfoKHR, 3> grp{};
         for (auto& g : grp) {
@@ -218,6 +230,7 @@ namespace threepp::vulkan {
         grp[0].type = VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR;             grp[0].generalShader    = 0;
         grp[1].type = VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR;             grp[1].generalShader    = 1;
         grp[2].type = VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR; grp[2].closestHitShader = 2;
+        grp[2].anyHitShader = 3;
 
         VkRayTracingPipelineCreateInfoKHR rci{};
         rci.sType = VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR;
@@ -236,6 +249,7 @@ namespace threepp::vulkan {
         vkDestroyShaderModule(ctx_.device(), rgenMod, nullptr);
         vkDestroyShaderModule(ctx_.device(), missMod, nullptr);
         vkDestroyShaderModule(ctx_.device(), chitMod, nullptr);
+        vkDestroyShaderModule(ctx_.device(), ahitMod, nullptr);
     }
 
     void LidarScanner::createSbt() {
@@ -400,7 +414,8 @@ namespace threepp::vulkan {
                                            VkBuffer geomDescsBuffer, VkDeviceSize geomDescsSize,
                                            VkBuffer matDescsBuffer, VkDeviceSize matDescsSize,
                                            VkBuffer fogUbo, VkDeviceSize fogUboSize,
-                                           const DensityBinding& density) {
+                                           const DensityBinding& density,
+                                           const TextureBinding& textures) {
         VkWriteDescriptorSetAccelerationStructureKHR asi{};
         asi.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
         asi.accelerationStructureCount = 1;
@@ -446,7 +461,7 @@ namespace threepp::vulkan {
                                  ? density.majorantsSize
                                  : VK_WHOLE_SIZE;
 
-        std::array<VkWriteDescriptorSet, 7> w{};
+        std::array<VkWriteDescriptorSet, 8> w{};
         w[0].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w[0].pNext           = &asi;
         w[0].dstSet          = slot.descSet;
@@ -496,6 +511,13 @@ namespace threepp::vulkan {
         w[6].descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         w[6].pBufferInfo     = &pdUboInfo;
 
+        w[7].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[7].dstSet          = slot.descSet;
+        w[7].dstBinding      = 7;
+        w[7].descriptorCount = kMaxMaterialTextures;
+        w[7].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w[7].pImageInfo      = textures.infos;
+
         vulkan::updateDescriptorSets(ctx_.device(),
                                static_cast<uint32_t>(w.size()), w.data(),
                                0, nullptr);
@@ -507,6 +529,7 @@ namespace threepp::vulkan {
                             VkBuffer matDescsBuffer, VkDeviceSize matDescsSize,
                             VkBuffer fogUbo, VkDeviceSize fogUboSize,
                             const DensityBinding& density,
+                            const TextureBinding& textures,
                             const vulkan_lidar::LidarPushConstants& pc,
                             const vulkan_lidar::LidarBeam* beams, uint32_t numBeams,
                             vulkan_lidar::LidarResult* outResults) {
@@ -518,7 +541,7 @@ namespace threepp::vulkan {
         // the same here as it always did.
         const int slot = dispatch(queue, tlas, geomDescsBuffer, geomDescsSize,
                                   matDescsBuffer, matDescsSize,
-                                  fogUbo, fogUboSize, density, pc, beams, numBeams);
+                                  fogUbo, fogUboSize, density, textures, pc, beams, numBeams);
         collect(slot, outResults);
     }
 
@@ -528,6 +551,7 @@ namespace threepp::vulkan {
                                VkBuffer matDescsBuffer, VkDeviceSize matDescsSize,
                                VkBuffer fogUbo, VkDeviceSize fogUboSize,
                                const DensityBinding& density,
+                               const TextureBinding& textures,
                                const vulkan_lidar::LidarPushConstants& pc,
                                const vulkan_lidar::LidarBeam* beams, uint32_t numBeams) {
 
@@ -586,7 +610,9 @@ namespace threepp::vulkan {
                                 (fogUbo != VK_NULL_HANDLE) &&
                                 (density.ubo != VK_NULL_HANDLE) &&
                                 (density.views != nullptr) &&
-                                (density.viewCount >= kDensityVolumes);
+                                (density.viewCount >= kDensityVolumes) &&
+                                (textures.infos != nullptr) &&
+                                (textures.count >= kMaxMaterialTextures);
         if (!sceneReady) return handle;
 
         // Sized by the result count, which is what the leg factor multiplies.
@@ -601,7 +627,7 @@ namespace threepp::vulkan {
 
         updateSceneBindings(s, tlas, geomDescsBuffer, geomDescsSize,
                             matDescsBuffer, matDescsSize,
-                            fogUbo, fogUboSize, density);
+                            fogUbo, fogUboSize, density, textures);
 
         VkCommandBuffer cmd = s.cmdBuf;
 
@@ -643,6 +669,7 @@ namespace threepp::vulkan {
         vkCmdPushConstants(cmd, pipelineLayout_,
                            VK_SHADER_STAGE_RAYGEN_BIT_KHR |
                                    VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR |
+                                   VK_SHADER_STAGE_ANY_HIT_BIT_KHR |
                                    VK_SHADER_STAGE_MISS_BIT_KHR,
                            0, sizeof(pc), &pc);
         ctx_.rt().cmdTraceRays(cmd, &rgenRgn_, &missRgn_, &hitRgn_, &callRgn_,
