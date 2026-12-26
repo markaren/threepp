@@ -20,12 +20,21 @@
 // weighted mean is taken of 1/depth: the CoC is linear in it
 // (cocScale * (1 - S/d)), so the result's CoC is the weighted mean of the
 // samples' CoC, and the sky (1/d = 0) needs no special case.
+//
+// Along the outline of a thing in front of the focus plane that mean is taken
+// over two surfaces and is the CoC of neither. Before a background 14 px out of
+// focus, it puts a thing 2.5 px out of focus behind the focus plane from 15 %
+// of background on, and the near field misses a strip along the outline. So
+// where at least half of the weight is in front of the plane, nearCoc is that
+// part's share of the mean; elsewhere, and at equal extents, it is 1e30. Before
+// a background in focus, whose CoC is 0, it equals the mean.
 // Needs depthTex, camera_ubo.glsl's viewDepth() and the push constants fullW,
-// fullH, depthW, depthH, depthShiftX, depthShiftY.
+// fullH, depthW, depthH, depthShiftX, depthShiftY, cocScale, focusDist, maxCoc.
 #ifndef DOF_DEPTH_GLSL
 #define DOF_DEPTH_GLSL
 
-float dofViewDepthAt(ivec2 px) {
+float dofViewDepthAt(ivec2 px, out float nearCoc) {
+    nearCoc = 1e30;
     if (pc.depthW == pc.fullW && pc.depthH == pc.fullH && pc.depthShiftX == 0.0 && pc.depthShiftY == 0.0) {
         return viewDepth(texelFetch(depthTex, px, 0).x);
     }
@@ -34,16 +43,22 @@ float dofViewDepthAt(ivec2 px) {
     const ivec2 b  = ivec2(floor(p - 0.5)) - 1;// the 4x4 texels whose centres surround p
     const ivec2 mx = ivec2(int(pc.depthW) - 1, int(pc.depthH) - 1);
     const float kInv2Sigma2 = 1.0 / (2.0 * 0.55 * 0.55);
-    float wSum = 0.0, invSum = 0.0;
+    float wSum = 0.0, invSum = 0.0, wNear = 0.0, invNear = 0.0;
     for (int j = 0; j < 4; ++j) {
         for (int i = 0; i < 4; ++i) {
             const ivec2 q = b + ivec2(i, j);
             const vec2  d = vec2(q) + 0.5 - p;
             const float w = exp(-dot(d, d) * kInv2Sigma2);
-            invSum += w / viewDepth(texelFetch(depthTex, clamp(q, ivec2(0), mx), 0).x);
+            const float z = viewDepth(texelFetch(depthTex, clamp(q, ivec2(0), mx), 0).x);
+            invSum += w / z;
             wSum += w;
+            if (z < pc.focusDist) {
+                invNear += w / z;
+                wNear += w;
+            }
         }
     }
+    if (wNear >= 0.5 * wSum) nearCoc = max(pc.cocScale * (wNear - pc.focusDist * invNear) / wSum, -pc.maxCoc);
     return wSum / invSum;
 }
 
