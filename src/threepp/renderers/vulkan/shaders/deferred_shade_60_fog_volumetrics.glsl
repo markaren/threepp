@@ -841,6 +841,12 @@ vec3 applyMeniscus(vec3 col, float tintScale) {
 //
 // Exact no-op with no murk, no clip plane, or no sun, so this costs a submerged
 // scene only and nothing else.
+//
+// RUNNING WATER has a map of where the sun reaches its surface (river_net.comp), so a
+// step's ray only looks for what stands in the water, up to the surface: under a wood
+// each of them went through every crown on the sun's side. The map also has the light's
+// way in the air as it is, steeper only from the surface down.
+float riverSunIn(vec3 onWater, vec3 L);
 vec3 murkSunScatter(vec3 ro, vec3 rd, float tMax, ivec2 px) {
     if (!murkLive() || lights.dirCount == 0u) return vec3(0.0);
     // Below-water portion of the leg. rd.y ≈ 0 is the degenerate horizontal ray:
@@ -859,7 +865,9 @@ vec3 murkSunScatter(vec3 ro, vec3 rd, float tMax, ivec2 px) {
 
     const vec3  up  = (dot(fog.worldUp, fog.worldUp) > 1e-6) ? normalize(fog.worldUp) : vec3(0.0, 1.0, 0.0);
     const float hgG = (fog.enabled > 0.5) ? fog.anisotropy : kMurkShaftG;
-    const int   STEPS  = 20;
+    const bool  river  = pc.riverNetAddr != uvec2(0u) && pc.oceanFineTileSize <= 0.0;
+    // A brook is short to look through: as many steps as the light it can scatter asks for.
+    const int   STEPS  = river ? clamp(int(ceil(20.0 * (1.0 - exp(-fog.murkDensity * (t1 - t0))))), 2, 20) : 20;
     uint        seed   = pcgHash(uint(px.x) * 7919u + pcgHash(uint(px.y) * 104729u + pc.frame * 6271u));
     const float jitter = rnd(seed);
     const float dt     = (t1 - t0) / float(STEPS);
@@ -887,7 +895,9 @@ vec3 murkSunScatter(vec3 ro, vec3 rd, float tMax, ivec2 px) {
             if (max(max(trSun.r, trSun.g), trSun.b) < 0.002) continue;// too deep for this sun to reach
             // Hull/keel carve the real shafts. A shadow map holds the sun's straight
             // line, not this refracted leg: near the surface the two agree.
-            const float vis = primarySunVis(0u, x, vec3(0.0), x, -sd, false);
+            const float in01 = river ? riverSunIn(x - sd * (depth / sy), L) : -1.0;// under 0: not on the map
+            if (in01 == 0.0) continue;
+            const float vis = in01 > 0.0 ? in01 * shadowVis(x, -sd, depth / sy) : primarySunVis(0u, x, vec3(0.0), x, -sd, false);
             if (vis <= 0.0) continue;
             float caus = 1.0;
             if (caustic) {
@@ -965,6 +975,15 @@ float riverNetAt(RiverNetBuf net, ivec2 a, vec2 f, int k) {
     return mix(mix(float(net.light[o]), float(net.light[o + 1]), f.x),
                mix(float(net.light[o + kRiverNetSide]), float(net.light[o + kRiverNetSide + 1]), f.x), f.y) /
            (kRiverNetOne * float(kRiverNetRays * kRiverNetRays));
+}
+// How much of the sun reaches the water at a place on it, 0 to 1; -1 off the map.
+float riverSunIn(vec3 onWater, vec3 L) {
+    RiverNetBuf net = RiverNetBuf(packUint2x32(pc.riverNetAddr));
+    if (dot(net.toSun, L) < 0.9999) return -1.0;
+    const vec2  u = (onWater.xz - net.from) / net.cell - 0.5;
+    const ivec2 a = ivec2(floor(u));
+    if (any(lessThan(a, ivec2(0))) || any(greaterThanEqual(a, ivec2(kRiverNetSide - 1)))) return -1.0;
+    return riverNetAt(net, a, u - vec2(a), kRiverNetSunIn) * float(kRiverNetRays * kRiverNetRays);
 }
 float riverSunCaustic(vec3 P, vec3 L) {
     const float depth = fog.waterSurfaceY - P.y;

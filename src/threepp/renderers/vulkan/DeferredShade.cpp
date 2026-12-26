@@ -2053,7 +2053,7 @@ namespace threepp::vulkan {
     void DeferredShade::recordRiverNet(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p) {
         if (!riverNetPipe_) return;
         constexpr uint32_t     kRiverNetSide = 512u, kRiverNetDepths = 6u;// river_net.glsl's
-        constexpr VkDeviceSize kHead = 24u, kBytes = kHead + VkDeviceSize{kRiverNetSide} * kRiverNetSide * kRiverNetDepths * sizeof(uint32_t);
+        constexpr VkDeviceSize kHead = 24u, kBytes = kHead + VkDeviceSize{kRiverNetSide} * kRiverNetSide * (kRiverNetDepths + 1u) * sizeof(uint32_t);// and what of the sun comes in
         if (riverNet_.handle == VK_NULL_HANDLE) {
             riverNet_ = createBuffer(ctx_.allocator(), ctx_.device(), kBytes,
                                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
