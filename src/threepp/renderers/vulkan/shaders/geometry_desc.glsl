@@ -17,7 +17,7 @@ struct GeometryDesc {
                            // material's albedo (entryMat), which the table record leaves bare
     uint     flags;// the kGeomFlag* bits of vulkan_shared.h, which the shaders that read this word include;
                    // bits 9..31 the entry's material record, flags >> kGeomFlagMaterialShift
-    uint64_t colorAddress;// per-vertex colours when kGeomFlagVertexColor, else 0 (packed: unorm8x4, else float xyz)
+    uint64_t colorAddress;// per-vertex colours when kGeomFlagVertexColor (packed: unorm8x4, else float xyz), else uv2 (float xy) or 0
 };
 
 #endif// GEOMETRY_DESC_GLSL

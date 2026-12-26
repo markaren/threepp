@@ -2389,6 +2389,9 @@ namespace threepp {
             // the SVGF denoiser runs. 0 under DLSS Ray Reconstruction, where the
             // shade gathers at every pixel.
             float giGatherMs      = 0.f;
+            // The net of light the sun throws through a River on what lies in it,
+            // in a scene with setUnderwaterMurk; 0 without either.
+            float riverNetMs      = 0.f;
             // The primary's ParticleField billboards drawn into the billboard
             // HDR layer: the sprites' fill (plus the layer's depth copy and
             // splat stamp when they run). 0 without field billboards. Their

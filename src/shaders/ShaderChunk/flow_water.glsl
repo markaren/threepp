@@ -46,6 +46,41 @@ float flowLost( vec2 dx, vec2 dy ) {
 
 }
 
+// How rough the water is, in patches, as eddies come up from below and pass on
+float flowPatchy( vec3 p, vec2 v, float tile, float period, float time, vec3 px, vec3 py ) {
+
+	vec2 wide = p.xz / ( 5.3 * tile );
+	vec2 widex = px.xz / ( 5.3 * tile ), widey = py.xz / ( 5.3 * tile );
+	return clamp( flowPattern( wide, v / ( 5.3 * tile ), time / ( 2.6 * period ), 2.6 * period, widex, widey ).b, 0.0, 1.0 );
+
+}
+
+// Rough where it is fast, and more so where it is shallow for its speed; nearly a mirror where it stands
+float flowRough( float speed, float depth, float strength, float patchy ) {
+
+	float rough = 0.07 + 0.93 * smoothstep( 0.05, 1.2, speed );
+	if ( depth > 0.0 ) rough *= mix( 0.75, 1.15, smoothstep( 0.2, 1.0, speed / sqrt( 9.81 * max( depth, 0.02 ) ) ) );
+	return rough * strength * mix( 0.45, 1.35, smoothstep( 0.25, 0.75, patchy ) );
+
+}
+
+// The tilt of level water's ripples along x and z, before the roughness scales it. Two sizes of them, of which the longer
+// runs the faster against the stream; fine is the smaller one's pattern.
+vec2 flowRipples( vec3 p, vec2 v, float shift, float tile, float period, float time, vec3 px, vec3 py, out vec4 fine ) {
+
+	float speed = length( v );
+	vec2 way = v / max( speed, 1e-3 );
+	vec2 slow = way * max( 0.0, speed - 0.6 ), quick = way * max( 0.0, speed - 0.3 );
+	float small = 0.31 * tile;
+	vec2 turned = vec2( 0.8 * p.x - 0.6 * p.z, 0.6 * p.x + 0.8 * p.z );// the small ones lie askew
+	vec2 tx = vec2( 0.8 * px.x - 0.6 * px.z, 0.6 * px.x + 0.8 * px.z ), ty = vec2( 0.8 * py.x - 0.6 * py.z, 0.6 * py.x + 0.8 * py.z );
+	vec2 a = flowPattern( p.xz / tile, slow / tile, time / period + shift, period, px.xz / tile, py.xz / tile ).xy * 2.0 - 1.0;
+	fine = flowPattern( turned / small, vec2( 0.8 * quick.x - 0.6 * quick.y, 0.6 * quick.x + 0.8 * quick.y ) / small, 1.7 * time / period + shift, period / 1.7, tx / small, ty / small );
+	vec2 b = fine.xy * 2.0 - 1.0;
+	return 0.75 * a + 0.55 * vec2( 0.8 * b.x + 0.6 * b.y, - 0.6 * b.x + 0.8 * b.y );
+
+}
+
 // p a point of the surface and N its normal, in the world; v the water's velocity along x and z in m/s; foam 0..1;
 // depth in metres, 0 unknown; px and py the derivatives of p over a pixel.
 FlowWater flowWater( vec3 p, vec3 N, vec2 v, float foam, float depth, float strength, float tile, float period, float time, float roughness, vec3 px, vec3 py ) {
@@ -57,16 +92,8 @@ FlowWater flowWater( vec3 p, vec3 N, vec2 v, float foam, float depth, float stre
 	const float drawn = 0.3;
 
 	float speed = length( v );
-	vec2 way = v / max( speed, 1e-3 );
-
-	// Rough where it is fast, and more so where it is shallow for its speed; nearly a mirror where it stands. The rest
-	// comes in patches, as eddies come up from below and pass on.
-	vec2 wide = p.xz / ( 5.3 * tile );
-	vec2 widex = px.xz / ( 5.3 * tile ), widey = py.xz / ( 5.3 * tile );
-	float patchy = clamp( flowPattern( wide, v / ( 5.3 * tile ), time / ( 2.6 * period ), 2.6 * period, widex, widey ).b, 0.0, 1.0 );
-	float rough = 0.07 + 0.93 * smoothstep( 0.05, 1.2, speed );
-	if ( depth > 0.0 ) rough *= mix( 0.75, 1.15, smoothstep( 0.2, 1.0, speed / sqrt( 9.81 * max( depth, 0.02 ) ) ) );
-	rough *= strength * mix( 0.45, 1.35, smoothstep( 0.25, 0.75, patchy ) );
+	float patchy = flowPatchy( p, v, tile, period, time, px, py );
+	float rough = flowRough( speed, depth, strength, patchy );
 
 	float fast = smoothstep( 0.5, 1.1, speed );
 
@@ -79,20 +106,12 @@ FlowWater flowWater( vec3 p, vec3 N, vec2 v, float foam, float depth, float stre
 
 	if ( level > 0.0 ) {
 
-		// Two sizes of ripples, of which the longer runs the faster against the stream
-		vec2 slow = way * max( 0.0, speed - 0.6 ), quick = way * max( 0.0, speed - 0.3 );
-		float small = 0.31 * tile;
-		vec2 dx = px.xz / tile, dy = py.xz / tile;
-		vec2 turned = vec2( 0.8 * p.x - 0.6 * p.z, 0.6 * p.x + 0.8 * p.z );// the small ones lie askew
-		vec2 tx = vec2( 0.8 * px.x - 0.6 * px.z, 0.6 * px.x + 0.8 * px.z ), ty = vec2( 0.8 * py.x - 0.6 * py.z, 0.6 * py.x + 0.8 * py.z );
-		vec2 a = flowPattern( p.xz / tile, slow / tile, time / period + shift, period, dx, dy ).xy * 2.0 - 1.0;
-		vec4 fine = flowPattern( turned / small, vec2( 0.8 * quick.x - 0.6 * quick.y, 0.6 * quick.x + 0.8 * quick.y ) / small, 1.7 * time / period + shift, period / 1.7, tx / small, ty / small );
-		vec2 b = fine.xy * 2.0 - 1.0;
-		vec2 s = 0.75 * a + 0.55 * vec2( 0.8 * b.x + 0.6 * b.y, - 0.6 * b.x + 0.8 * b.y );
+		vec4 fine;
+		vec2 s = flowRipples( p, v, shift, tile, period, time, px, py, fine );
 		tilt += level * vec3( s.x, 0.0, s.y );
-		lost += level * ( 0.65 * flowLost( dx, dy ) + 0.35 * flowLost( tx / small, ty / small ) );
+		lost += level * ( 0.65 * flowLost( px.xz / tile, py.xz / tile ) + 0.35 * flowLost( px.xz / ( 0.31 * tile ), py.xz / ( 0.31 * tile ) ) );// (a turn leaves the lengths)
 		vec4 f = flowTorn( p.zx / tile, v.yx / tile, time, shift + 0.25, period, fast, px.zx / tile, py.zx / tile );
-		foamy += level * vec2( 0.5 + 0.88 * ( f.a - 0.5 ) + 0.47 * ( fine.a - 0.5 ), b.x );
+		foamy += level * vec2( 0.5 + 0.88 * ( f.a - 0.5 ) + 0.47 * ( fine.a - 0.5 ), fine.x * 2.0 - 1.0 );
 
 	}
 

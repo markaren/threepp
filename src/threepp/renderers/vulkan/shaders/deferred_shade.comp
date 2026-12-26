@@ -936,7 +936,8 @@ void shadeMain() {
                         : 1.0;
         // murkAmbient: a submerged rough surface's sky lobe, through the water over it.
         const vec3 envW = envSpecularWeight(F0, ab) * (envSpecW * envSpecBaseShare * ccBase);
-        lit += murkAmbient(sampleEnvLod(R, roughness * maxLod), worldPos, R) * envW * envSpecVis
+        const vec3 skyLobe = underRiver(worldPos) ? riverSkyLobe(R, roughness * maxLod, worldPos) : sampleEnvLod(R, roughness * maxLod);
+        lit += murkAmbient(skyLobe, worldPos, R) * envW * envSpecVis
              * pm.envMapIntensity;
         // What this lobe reflects of the lamps and the lit surfaces round it: the light
         // gathered for the diffuse less the sky's part, by the lobe's albedo. No ray and
@@ -1160,6 +1161,12 @@ void shadeMain() {
         else seed = s;
     }
     if (glassReflWanted) {
+        // Running water mirrors what stands over it through the air between, as the sea and a still pond do (THE AIR ON THE
+        // REFLECTED LEG, below): without it a stream in a hazy wood mirrored a clear, cold sky.
+        if (pm.flow > 0.0 && clouds.heteroActive > 0.5 && !runningWaterFromBelow(pm, N)) {
+            r = airLegFog(r, glassReflReq.orig, glassReflReq.dir, gTraceHitT, gPrimaryOrigin.y)
+              + volumetricDirScatter(glassReflReq.orig, glassReflReq.dir, gTraceHitT > 0.0 ? gTraceHitT : 1e30, px);
+        }
         // Real glass, the rest of its first part: the splats in its mirror, its
         // way through (the interior walk draws from the seed here, after the
         // reflection, as it always did) and the behind trace it asks for.
@@ -1222,6 +1229,25 @@ void shadeMain() {
             // off, so a march that spends its steps above the air comes back dark.
             r = applyParticleFog(legCol, reflOrig, Rd, legT)
               + volumetricDirScatter(reflOrig, Rd, legT, px);
+        }
+        // THE WATER ON THE REFLECTED LEG, where the surface lies in a river's: what it mirrors came to it through the murk,
+        // as what the eye sees does, or a wet stone or a bird in a brown pool mirrors a clear blue sky. The trace has bent
+        // the ray at the water's surface, or turned it back down where that is a mirror (a sine under about 0.66).
+        if (underRiver(reflOrig)) {
+            const bool  legHit = gTraceHitT > 0.0;
+            const float rise   = (fog.waterSurfaceY - reflOrig.y) / max(Rd.y, 1e-3);// to the surface, along it
+            const float legT   = legHit && (Rd.y < 0.66 || gTraceHitT < rise) ? gTraceHitT : min(rise, 50.0);
+            if (clouds.heteroActive > 0.5 && (!legHit || gTraceHitT > legT)) {
+                // The sky, or a tree, came through the air over the water first, less steep there than in it.
+                r = airLegFog(r + rEnv, reflOrig + Rd * legT, outOfWater(Rd), legHit ? gTraceHitT - legT : -1.0, fog.waterSurfaceY);
+                rEnv = vec3(0.0);
+            }
+            // Level: a folded way is as long as it is, and all of it in the water.
+            const vec3 legEnd  = reflOrig + vec3(1.0, 0.0, 0.0) * legT;
+            const vec3 legGlow = applyMurk(vec3(0.0), reflOrig, legEnd);
+            const vec3 legTr   = applyMurk(vec3(1.0), reflOrig, legEnd) - legGlow;
+            r     = r * legTr + legGlow;
+            rEnv *= legTr;
         }
         // Reflected-content distance for the denoiser's gloss-blur footprint:
         // env miss → 0 (already lobe-filtered via missLod — no extra blur),
@@ -1387,6 +1413,9 @@ void shadeMain() {
                                                              behindReq.dir, pastRough);
                 }
             }
+            // A river seen from below: the light through it came through the air over it first.
+            if (realGlass && clouds.heteroActive > 0.5 && runningWaterFromBelow(pm, N))
+                behind = airLegFog(behind, behindReq.orig, behindReq.dir, gTraceHitT, behindReq.orig.y);
             gTraceDeferMiss  = false;
             gSeenThroughHits = false;
             gTraceMediaSeeded = false;
