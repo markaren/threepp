@@ -187,6 +187,15 @@ def test_rendered_boxes_match_projection(renderer):
         assert np.abs(err).max() <= 1.0, (iid, err)
 
 
+def test_an_automatic_id_is_none_that_was_pinned(renderer):
+    scene, cam, objs = labelled_scene()
+    renderer.set_instance_id(objs[0][0], 1)
+    renderer.set_instance_id(objs[1][0], 2)
+    ids = np.unique(renderer.read_instance_ids(scene, cam))
+    assert len(ids) == 4, ids                 # the background and three objects
+    assert {0, 1, 2} < set(ids.tolist())
+
+
 def test_gl_labels_at_a_size_of_their_own():
     canvas = tp.Canvas("vision-labels-size", width=64, height=48, headless=True, vsync=False)
     gl = tp.GLRenderer(canvas)

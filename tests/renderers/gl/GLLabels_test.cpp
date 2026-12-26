@@ -125,6 +125,32 @@ TEST_CASE("labels say which object a pixel shows, and of what class") {
     CHECK_FALSE(renderer.readLabels(scene, camera, 0, 20, labels));
 }
 
+TEST_CASE("an id of an object's own is none that was given to another") {
+
+    GLRenderer renderer(labelCanvas());
+    auto camera = frontCamera();
+
+    Scene scene;
+    scene.background = Color(0, 0, 0);
+    auto floor = card(paint(), 0, 0, 0, 3.f);
+    auto parts = {card(paint(), -1, 0, 1, 0.5f), card(paint(), 0, 0, 1, 0.5f), card(paint(), 1, 0, 1, 0.5f)};
+    scene.add(floor);
+    std::uint32_t next = 1;
+    for (const auto& part : parts) {
+        scene.add(part);
+        renderer.setObjectInstanceId(*part, next++);
+    }
+
+    Renderer::LabelImage labels;
+    REQUIRE(renderer.readLabels(scene, camera, labels));
+    CHECK(at(labels, -1, 0).instance == 1);
+    CHECK(at(labels, 0, 0).instance == 2);
+    CHECK(at(labels, 1, 0).instance == 3);
+    CHECK(at(labels, 0, 1).instance > 3);
+    // The four and the background.
+    CHECK(std::set<std::uint32_t>(labels.instanceIds.begin(), labels.instanceIds.end()).size() == 5);
+}
+
 TEST_CASE("labels follow the materials' own shaders") {
 
     GLRenderer renderer(labelCanvas());

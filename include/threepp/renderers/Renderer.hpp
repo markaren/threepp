@@ -165,8 +165,13 @@ namespace threepp {
         };
 
         // An object gets an id of its own when it is first drawn and keeps it.
-        // This gives it one of your choosing, up to 2^31 - 1; objects given the
-        // same one are one instance.
+        // Those ids count up from here, so an id below this is no other object's
+        // unless it was given to that one, too.
+        static constexpr std::uint32_t kFirstOwnInstanceId = 1u << 20;
+
+        // This gives an object an id of your choosing, up to 2^31 - 1: best one
+        // from 1 to kFirstOwnInstanceId - 1. Objects given the same one are one
+        // instance.
         virtual void setObjectInstanceId(const Object3D& /*object*/, std::uint32_t /*instanceId*/) {}
         // The object's semantic class, up to 255.
         virtual void setObjectClassId(const Object3D& /*object*/, std::uint32_t /*classId*/) {}

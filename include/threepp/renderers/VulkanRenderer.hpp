@@ -557,8 +557,9 @@ namespace threepp {
         // semantic class written to .z bits 8..15 — so a single readback yields
         // both instance- and semantic-segmentation ground truth. Both take
         // effect on the next render. instanceId is clamped to [0, 2^31-1] (the
-        // lidar reports the same id as int32), classId clamped to [0, 255]. Keyed by Object3D::id, so calling before the
-        // object is added to the scene is fine.
+        // lidar reports the same id as int32); the auto-assigned ones start at
+        // kFirstOwnInstanceId. classId is clamped to [0, 255]. Keyed by
+        // Object3D::id, so calling before the object is added to the scene is fine.
         void setObjectInstanceId(const Object3D& obj, uint32_t instanceId) override;
         void setObjectClassId(const Object3D& obj, uint32_t classId) override;
         // Both, decoded from the Ids AOV of the last frame (the primary view's,

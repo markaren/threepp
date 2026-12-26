@@ -14,16 +14,17 @@ namespace threepp::vulkan::impl {
     struct IndirectDrawState {
         // ── Stable / semantic object IDs for the segmentation AOVs ───────
         // outIds.x is the per-frame visible-set index; outIds.y must be STABLE
-        // across frames. We assign a dense 31-bit id per Object3D (keyed by the
-        // process-stable Object3D::id) the first time it is drawn, so the label
-        // survives add/remove/hide/LOD. Callers may override the instance id and
+        // across frames. We assign the next id from Renderer::kFirstOwnInstanceId
+        // per Object3D (keyed by the process-stable Object3D::id) the first time
+        // it is drawn, so the label survives add/remove/hide/LOD. Callers may
+        // override the instance id and
         // set an 8-bit semantic class (folded into outIds.z bits 8..15 by
         // buildIndirectDrawData). Maps are keyed by Object3D::id (never a raw
         // pointer) so a deleted object leaves an inert entry, never a dangling read.
         std::unordered_map<unsigned int, uint32_t> autoStableIds_;      // Object3D::id -> dense id
         std::unordered_map<unsigned int, uint32_t> instanceIdOverride_; // user-set instance id
         std::unordered_map<unsigned int, uint16_t> classIds_;           // user-set semantic class
-        uint32_t nextAutoStableId_ = 1;// 0 reserved for sky / unassigned
+        uint32_t nextAutoStableId_ = Renderer::kFirstOwnInstanceId;// 0 reserved for sky / unassigned
         // Stable ids stop at INT32_MAX: LidarReturn::hitInstanceId reports the
         // same id as int32 with negative sentinels (-1 miss, -2 volume).
         static constexpr uint32_t kMaxStableId = 0x7FFFFFFFu;

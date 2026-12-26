@@ -1082,8 +1082,10 @@ namespace threepp_py {
                      "set_class_id() to get semantic segmentation alongside the instance ids.")
                 .def("set_instance_id", &PyVulkanRenderer::set_instance_id,
                      py::arg("object"), py::arg("instance_id"),
-                     "Assign a specific stable instance id (0..65535) to an object for the ids "
-                     "AOV. Overrides the auto-assigned id. Takes effect on the next render.")
+                     "Assign a specific stable instance id to an object for the ids AOV, up to "
+                     "2**31 - 1. Overrides the auto-assigned id. Ids from 1 to 2**20 - 1 are "
+                     "never auto-assigned, so they are free to choose from. Takes effect on the "
+                     "next render.")
                 .def("set_class_id", &PyVulkanRenderer::set_class_id,
                      py::arg("object"), py::arg("class_id"),
                      "Tag an object with a semantic class id (0..255) for read_class_ids(). "

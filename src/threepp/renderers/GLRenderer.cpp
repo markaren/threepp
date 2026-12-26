@@ -187,7 +187,7 @@ struct GLRenderer::Impl {
     std::unordered_map<unsigned int, std::uint32_t> instanceIds_;
     std::unordered_map<unsigned int, std::uint32_t> classIds_;
     std::unordered_map<unsigned int, std::uint32_t> ownInstanceIds_;
-    std::uint32_t nextInstanceId_ = 1;
+    std::uint32_t nextInstanceId_ = Renderer::kFirstOwnInstanceId;
 
     // A render that draws labels: every object in its own number, from 1.
     struct LabelPass {

@@ -5814,7 +5814,7 @@ class GLRenderer:
         ...
     def set_instance_id(self, object: Object3D, instance_id: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
-        Give an object an instance id of your choosing, up to 2**31 - 1, in place of the one it gets by itself. Objects given the same id are one instance.
+        Give an object an instance id of your choosing, up to 2**31 - 1, in place of the one it gets by itself. Those start at 2**20, so ids from 1 to 2**20 - 1 are free to choose from. Objects given the same id are one instance.
         """
     def set_lens_distortion(self, model: str = 'none', k1: typing.SupportsFloat | typing.SupportsIndex = 0.0, k2: typing.SupportsFloat | typing.SupportsIndex = 0.0, k3: typing.SupportsFloat | typing.SupportsIndex = 0.0, k4: typing.SupportsFloat | typing.SupportsIndex = 0.0, p1: typing.SupportsFloat | typing.SupportsIndex = 0.0, p2: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         """
@@ -20363,7 +20363,7 @@ class VulkanRenderer:
         """
     def set_instance_id(self, object: Object3D, instance_id: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
-        Assign a specific stable instance id (0..65535) to an object for the ids AOV. Overrides the auto-assigned id. Takes effect on the next render.
+        Assign a specific stable instance id to an object for the ids AOV, up to 2**31 - 1. Overrides the auto-assigned id. Ids from 1 to 2**20 - 1 are never auto-assigned, so they are free to choose from. Takes effect on the next render.
         """
     def set_lens_distortion(self, model: str = 'none', k1: typing.SupportsFloat | typing.SupportsIndex = 0.0, k2: typing.SupportsFloat | typing.SupportsIndex = 0.0, k3: typing.SupportsFloat | typing.SupportsIndex = 0.0, k4: typing.SupportsFloat | typing.SupportsIndex = 0.0, p1: typing.SupportsFloat | typing.SupportsIndex = 0.0, p2: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         """
