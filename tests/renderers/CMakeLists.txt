@@ -491,6 +491,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # for byte as it is, and stays out of secondary views.
     add_vulkan_test(VulkanMotionBlur_test)
 
+    # In the depth of field, a card slightly nearer than the focus plane has as
+    # soft an edge before a wall far out of focus as before one in focus, and the
+    # far wall's blur is even right up to it.
+    add_vulkan_test(VulkanDofNearEdge_test)
+
     # DLSS at every render scale while the scale changes, and what a frame shows
     # when NGX refuses it. That last part drives the upscaler on a context of its
     # own, so it sees the library's private include paths, as OceanFftShared_test.

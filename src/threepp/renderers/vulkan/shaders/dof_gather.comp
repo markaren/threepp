@@ -19,9 +19,10 @@
 //        in-focus background behind it, which is what real defocused
 //        foregrounds do (and hard cuts don't).
 //
-// The near gather's radius comes from the DILATED tile max, so a big bokeh a
-// tile away is still found; tiles with no CoC early-out to a passthrough, and
-// the near field fades in from there (kNearFrom).
+// The near gather's radius comes from the DILATED tile max of the near CoC, so
+// a big bokeh a tile away is still found, whatever the background's CoC is
+// (nearRadius); tiles with no CoC early-out to a passthrough, and the near
+// field fades in from there (kNearFrom).
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -38,7 +39,7 @@ const int kRingTaps[3]  = int[3](8, 16, 24);
 const float kRingR[3]   = float[3](1.0 / 3.0, 2.0 / 3.0, 1.0);
 const float kTapCount   = 49.0;
 
-// Where the near field starts and where it is all there, in the gather radius
+// Where the near field starts and where it is all there, in the larger radius
 // (half-res px). A tap in focus counts too (its weight is 1 at the center), so
 // just past the passthrough the coverage is 1 whatever is in front: the field
 // is then the half-res picture, which is the first softness on either side of
@@ -48,6 +49,21 @@ const float kTapCount   = 49.0;
 // ray reconstruction nothing averages it any more.
 const float kNearFrom = 0.3;
 const float kNearFull = 0.6;
+
+// How far (half-res px) the near field's rings reach for a thing whose near CoC
+// is n; tm holds the tiles' (near, far) maxima. A thing in front, by a pixel of
+// CoC or more, is searched for within the near maximum alone: on rings spread
+// over the CoC of a background blurred several times as far, no tap but the
+// center's reaches it, and its outline stays sharp. A tap in focus or behind
+// (n = 0) is weighed by the larger maximum, up to the 3 px at which the first
+// ring gives it no weight any more: that is the first softness on either side of
+// the focus band (kNearFrom). Weighed by the near maximum, which falls to 0 a
+// tile or two away from a foreground, it would lay the half-res picture over the
+// blurred background there, as a ring round the foreground. From n = 0 to a
+// pixel the one radius goes over into the other.
+float nearRadius(vec2 tm, float n) {
+    return max(tm.r, min(tm.g, 3.0 - 2.0 * n));
+}
 
 void main() {
     const ivec2 hp = ivec2(gl_GlobalInvocationID.xy);
@@ -101,11 +117,15 @@ void main() {
     // outer ring at the center's CoC itself: a pixel further, a tap there
     // weighs nothing (min(tap, center) - dist + 1 <= 0).
     const float Rf = min(R, cFar);
+    // With nothing near in the tiles and a background 3 px or more out of focus
+    // no near tap counts (nearRadius), and that disc is not fetched.
+    const float Rn      = nearRadius(tm, tm.r);
+    const bool nearDisc = tm.r > 0.0 || tm.g < 3.0;
     // The far disc's own taps are fetched only where they can differ. Where the
-    // center blurs as far as the tiles' radius they are the near disc's, below.
+    // center blurs as far as the near disc reaches they are that disc's, below.
     // Under half a pixel every one lands on the center itself at weight 1, so
     // the average is the center's colour, which farAcc already holds.
-    const bool oneDisc = Rf == R;
+    const bool oneDisc = nearDisc && Rf == Rn;
     if (!oneDisc && Rf >= 0.5) {
         for (int ring = 0; ring < 3; ++ring) {
             const int   n  = kRingTaps[ring];
@@ -124,23 +144,26 @@ void main() {
     }
 
     // NEAR: a foreground's blur spills over whatever is behind it, so its taps
-    // search the tiles' radius (a big bokeh a tile away).
-    for (int ring = 0; ring < 3; ++ring) {
-        const int   n  = kRingTaps[ring];
-        const float rr = kRingR[ring] * R;
-        for (int i = 0; i < n; ++i) {
-            const float a = 6.2831853 * (float(i) + 0.5) / float(n);
-            vec2 o = vec2(cos(a), sin(a));
-            o = vec2(o.x * cr - o.y * sr, o.x * sr + o.y * cr) * rr;
-            const ivec2 q   = clamp(hp + ivec2(round(o)), ivec2(0), mx);
-            const vec4  tap = texelFetch(halfTex, q, 0);
-            const float tN  = clamp(max(-tap.a, 0.0) - rr + 1.0, 0.0, 1.0);
-            nearAcc += tap.rgb * tN;
-            nearW   += tN;
-            if (oneDisc) {
-                const float tF = clamp(min(max(tap.a, 0.0), cFar) - rr + 1.0, 0.0, 1.0);
-                farAcc += tap.rgb * tF;
-                farW   += tF;
+    // search the tiles' near radius (a big bokeh a tile away).
+    if (nearDisc) {
+        for (int ring = 0; ring < 3; ++ring) {
+            const int   n  = kRingTaps[ring];
+            const float rr = kRingR[ring] * Rn;
+            for (int i = 0; i < n; ++i) {
+                const float a = 6.2831853 * (float(i) + 0.5) / float(n);
+                vec2 o = vec2(cos(a), sin(a));
+                o = vec2(o.x * cr - o.y * sr, o.x * sr + o.y * cr) * rr;
+                const ivec2 q   = clamp(hp + ivec2(round(o)), ivec2(0), mx);
+                const vec4  tap = texelFetch(halfTex, q, 0);
+                const float cN  = max(-tap.a, 0.0);
+                const float tN  = clamp(cN - kRingR[ring] * nearRadius(tm, cN) + 1.0, 0.0, 1.0);
+                nearAcc += tap.rgb * tN;
+                nearW   += tN;
+                if (oneDisc) {
+                    const float tF = clamp(min(max(tap.a, 0.0), cFar) - rr + 1.0, 0.0, 1.0);
+                    farAcc += tap.rgb * tF;
+                    farW   += tF;
+                }
             }
         }
     }
