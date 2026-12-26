@@ -188,6 +188,35 @@ TEST_CASE("ImagingSonar: a point target lands at its bearing and range, labelled
     CHECK(off < f.levelDb[peak] - 20.f);
 }
 
+TEST_CASE("ImagingSonar: every cell an echo fills carries its label") {
+    const auto model = quietSonar();
+    const ImagingSonarSynthesizer syn(model);
+    const Vector3 origin(0, 0, 0);
+    // A strong target, and 40 dB weaker one bin out, inside its response, another.
+    auto returns = targetColumn(syn, origin, 15.f, 0.3f, 10.f, 5);
+    AcousticMaterials mats;
+    mats.set(5, AcousticMaterial{-10.f, 0.f, 0.f});
+    mats.set(6, AcousticMaterial{-50.f, 0.f, 0.f});
+    bool second = false;
+    for (std::size_t i = 0; i < returns.size(); ++i) {
+        if (returns[i].returnNo == 0) continue;
+        if (second) returns[i] = hitAt(origin, syn.rayDirections()[i], 10.f + model.binWidth(), 6);
+        second = !second;
+    }
+    SonarFrame f;
+    syn.synthesize(model, mats, returns, origin, Matrix3{}, 1, f, 1);
+    const std::size_t peak = argmax(f.levelDb);
+    const unsigned beam = static_cast<unsigned>(peak / f.bins);
+    unsigned filled = 0, labelled = 0;
+    for (unsigned j = 0; j < f.bins; ++j) {
+        if (f.levelDb[f.index(beam, j)] < f.levelDb[peak] - 25.f) continue;
+        ++filled;
+        labelled += f.label[f.index(beam, j)] == 5;
+    }
+    CHECK(filled >= 2u);
+    CHECK(labelled == filled);
+}
+
 TEST_CASE("ImagingSonar: the frame is a pure function of its inputs") {
     auto model = quietSonar();
     model.noiseSpectrumLevelDb = 45.f;

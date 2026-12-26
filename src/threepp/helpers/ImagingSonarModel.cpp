@@ -121,12 +121,10 @@ namespace {
 
     struct Contribution {
         double u;
-        std::complex<float> amp;// peak amplitude (for labels)
         std::int32_t id;
         std::uint32_t firstBin;
         std::uint32_t weightsOffset;
         std::uint16_t nbins;
-        std::uint16_t centreBin;// offset of the bin holding the range, within [0, nbins)
         std::uint8_t kind;
     };
 
@@ -224,12 +222,10 @@ void ImagingSonarSynthesizer::synthesize(const ImagingSonarModel& model, const A
         }
         Contribution ct{};
         ct.u = u;
-        ct.amp = std::complex<float>(a);
         ct.id = id;
         ct.kind = static_cast<std::uint8_t>(kind);
         ct.firstBin = static_cast<std::uint32_t>(jlo);
         ct.nbins = static_cast<std::uint16_t>(jhi - jlo + 1);
-        ct.centreBin = static_cast<std::uint16_t>(std::clamp(static_cast<int>(std::floor(x)), jlo, jhi) - jlo);
         ct.weightsOffset = static_cast<std::uint32_t>(weighted.size());
         // The matched filter's output averaged over each bin (4 taps), so a
         // pulse shorter than a bin still lands its energy, wherever in the
@@ -367,7 +363,9 @@ void ImagingSonarSynthesizer::synthesize(const ImagingSonarModel& model, const A
     const double span = hPattern_.span();
 
     std::vector<std::complex<float>> acc(cells);
-    std::vector<float> labelAmp(cells, 0.f);
+    // Per cell the strongest echo's power, which its label goes by, and the
+    // mean power of all echoes, which says whether the cell holds one at all.
+    std::vector<float> labelP(cells, 0.f), echoP(cells, 0.f);
     // Per range bin: the reverberation level without the beam's solid angle, and the TVG.
     std::vector<double> pvBase(bins), tvgBin(bins);
     for (unsigned j = 0; j < bins; ++j) {
@@ -389,13 +387,16 @@ void ImagingSonarSynthesizer::synthesize(const ImagingSonarModel& model, const A
                 if (w == 0.f) continue;
                 std::complex<float>* cell = &acc[base + ct.firstBin];
                 const std::complex<float>* wt = &weighted[ct.weightsOffset];
-                for (unsigned j = 0; j < ct.nbins; ++j) cell[j] += w * wt[j];
-                const float a = std::abs(w) * std::abs(ct.amp);
-                const std::size_t lc = base + ct.firstBin + ct.centreBin;
-                if (a > labelAmp[lc]) {
-                    labelAmp[lc] = a;
-                    out.label[lc] = ct.id;
-                    out.labelKind[lc] = ct.kind;
+                for (unsigned j = 0; j < ct.nbins; ++j) {
+                    cell[j] += w * wt[j];
+                    const std::size_t lc = base + ct.firstBin + j;
+                    const float p = w * w * std::norm(wt[j]);
+                    echoP[lc] += p;
+                    if (p > labelP[lc]) {
+                        labelP[lc] = p;
+                        out.label[lc] = ct.id;
+                        out.labelKind[lc] = ct.kind;
+                    }
                 }
             }
 
@@ -414,8 +415,7 @@ void ImagingSonarSynthesizer::synthesize(const ImagingSonarModel& model, const A
                 const double level = powerToDb(p, -100.0);
                 out.levelDb[ci] = static_cast<float>(level);
                 out.display[ci] = static_cast<float>(std::clamp((level + tvgBin[j] - black) * invDyn, 0.0, 1.0));
-                const double echoP = static_cast<double>(labelAmp[ci]) * labelAmp[ci];
-                if (echoP < 0.5 * pv) {
+                if (echoP[ci] < 0.5 * pv) {
                     out.label[ci] = pv > noiseP ? -2 : -1;
                     out.labelKind[ci] = static_cast<std::uint8_t>(pv > noiseP ? SonarEchoKind::Volume
                                                                                : SonarEchoKind::None);
