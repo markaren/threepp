@@ -133,13 +133,16 @@ bool CameraSensor::capture(Renderer& renderer, Scene& scene) {
 
     // Text on the window is not in front of the camera.
     const bool overlay = renderer.screenSpaceOverlay;
+    const bool autoClear = renderer.autoClear;
     std::vector<unsigned char> pixels;
     {
         utils::ScopeExit restoreAll([&] {
             renderer.screenSpaceOverlay = overlay;
+            renderer.autoClear = autoClear;
             renderer.setRenderTarget(restore);
         });
         renderer.screenSpaceOverlay = false;
+        renderer.autoClear = true;
         renderer.render(scene, camera_);
         pixels = renderer.readRGBPixels();
     }

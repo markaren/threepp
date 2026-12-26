@@ -249,3 +249,30 @@ TEST_CASE("text on the screen is in no sensor's data", "[sensors]") {
     CHECK(bright(renderer.readRGBPixels()) > 0);
 }
 
+TEST_CASE("a camera sensor's picture holds nothing of the one before, whatever autoClear is", "[sensors]") {
+
+    GLRenderer renderer(glCanvas());
+
+    // No background: only the clear removes what was there.
+    auto scene = Scene::create();
+    auto material = MeshBasicMaterial::create();
+    material->color = Color(1, 0, 0);
+    auto box = Mesh::create(BoxGeometry::create(1, 1, 1), material);
+    scene->add(box);
+
+    const auto secondPicture = [&](bool autoClear) {
+        CameraSensor sensor(60.f, 80, 60, 0.1f, 20.f);
+        renderer.autoClear = autoClear;
+        box->position.set(-1, 0, -4);// near, then farther away and to the side
+        REQUIRE(sensor.capture(renderer, *scene));
+        box->position.set(1, 0, -6);
+        REQUIRE(sensor.capture(renderer, *scene));
+        CHECK(renderer.autoClear == autoClear);
+        renderer.autoClear = true;
+        return sensor.image();
+    };
+    const auto cleared = secondPicture(true);
+    CHECK(bright(cleared) > 20);
+    CHECK(secondPicture(false) == cleared);
+}
+
