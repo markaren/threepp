@@ -2130,6 +2130,12 @@ struct TraceReq {
     float missLod;
     bool  along;
 };
+// Running water (MeshStandardMaterial::flow) seen from under it: a river is a sheet on top of its water, so its level
+// parts, seen from below, have the water on the eye's side and the air beyond. N faces the eye. The back of a fall, which
+// is steep, has the air on both sides and stays glass.
+bool runningWaterFromBelow(MaterialDesc pm, vec3 N) {
+    return pm.flow > 0.0 && pm.thinWalled == 0 && dot(N, fog.waterUp) < -0.35;
+}
 void shadeGlassReflect(vec3 P, vec3 N, vec3 V, MaterialDesc pm, float matRough, float maxLod,
                        inout uint seed, out GlassCtx gc, out TraceReq reflReq) {
     const float ior     = max(pm.ior, 1.0);
@@ -2169,10 +2175,23 @@ void shadeGlassReflect(vec3 P, vec3 N, vec3 V, MaterialDesc pm, float matRough, 
                                         : ggxHalfVectorFib(N, gr, s, kGlassSamples);
     if (dot(Ns, V) <= 0.0) Ns = N;// reject back-facing microfacets
     const float NdotV = max(dot(Ns, V), 1e-4);
-    const vec3  F     = glassFresnel(r0, NdotV, pm.iridescence, pm.iridescenceIOR, pm.iridescenceThicknessNm);
+    vec3        F     = glassFresnel(r0, NdotV, pm.iridescence, pm.iridescenceIOR, pm.iridescenceThicknessNm);
 
     // Reflection (sky + scene) — multi-bounce / recursive.
-    const vec3 R = reflect(-V, Ns);
+    vec3 R = reflect(-V, Ns);
+    if (runningWaterFromBelow(pm, N)) {
+        // Out of the water, as shadeWater's from-below branch: Schlick's cosine is the air's, and past the critical
+        // angle all of it is reflected (Snell's window is what is left). What is reflected stays in the water.
+        const float sinAir2 = ior * ior * (1.0 - NdotV * NdotV);
+        F = vec3(sinAir2 < 1.0 ? r0 + (1.0 - r0) * pow(1.0 - sqrt(1.0 - sinAir2), 5.0) : 1.0);
+        const float rUp = dot(R, fog.waterUp);
+        if (rUp > -0.02) R = normalize(R - (rUp + 0.02) * fog.waterUp);
+    } else if (pm.flow > 0.0 && pm.thinWalled == 0 && dot(N, fog.waterUp) > 0.35) {
+        // Level water mirrors nothing from under itself (shadeWater's horizon clamp): the far side of a ripple seen low
+        // sent its ray down through the stream, and what it met there lay on the crests as pale bands.
+        const float rUp = dot(R, fog.waterUp);
+        if (rUp < 0.02) R = normalize(R + (0.02 - rUp) * fog.waterUp);
+    }
     const vec3 reflOrig = P + N * SHADOW_EPS;
     gc.Ns       = Ns;
     gc.R        = R;
@@ -2219,6 +2238,11 @@ void shadeGlassBegin(vec3 P, vec3 N, vec3 V, MaterialDesc pm, vec3 albedo, bool 
         reflectColor = reflectColor * svT + svEmis;
     }
 
+    const bool below = runningWaterFromBelow(pm, N);
+    // The mirror of a river seen from below is under water: its leg takes the murk the camera's takes, and one that meets
+    // nothing runs on through the water.
+    if (below) reflectColor = applyMurk(reflectColor, reflOrig, reflOrig + R * (gTraceHitT > 0.0 ? min(gTraceHitT, 1.0e4) : 1.0e4));
+
     vec3 transmitColor = vec3(0.0);
     // The ray to what is behind the glass, set by whichever of the two
     // branches below wants one (a thin sheet always; solid glass unless it
@@ -2250,6 +2274,16 @@ void shadeGlassBegin(vec3 P, vec3 N, vec3 V, MaterialDesc pm, vec3 albedo, bool 
         behindOrig   = P - N * SHADOW_EPS;
         behindDir    = thinSheetTransmit(V, N, Ns);
         behindAlong  = true;
+    } else if (below) {
+        // Out of the water into the air, bent once. Outside Snell's window nothing gets out (F is 1).
+        const vec3 dOut = refract(-V, Ns, ior);
+        if (F.r < 1.0 && dot(dOut, dOut) > 1e-6) {
+            behindWanted = true;
+            behindOrig   = P - N * SHADOW_EPS;
+            behindDir    = normalize(dOut);
+        } else {
+            transmitColor = reflectColor;
+        }
     } else {
         // SOLID glass (closed mesh): full 2-interface refraction → the
         // inverted, magnified background a real glass ball shows. Beer-Lambert

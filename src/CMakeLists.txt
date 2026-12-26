@@ -91,6 +91,7 @@ set(publicHeaders
         "threepp/extras/character/HumanoidRig.hpp"
         "threepp/extras/conveyor/ConveyorGeometry.hpp"
         "threepp/extras/effects/FireEffect.hpp"
+        "threepp/extras/fauna/Dipper.hpp"
         "threepp/extras/fauna/Fish.hpp"
         "threepp/extras/fauna/Gull.hpp"
         "threepp/extras/fauna/School.hpp"
@@ -623,6 +624,8 @@ set(sources
         "threepp/extras/terrain/TerrainErosion.cpp"
         "threepp/extras/terrain/TerrainSurface.cpp"
         "threepp/extras/terrain/MountainBackdrop.cpp"
+        "threepp/extras/fauna/Dipper.cpp"
+        "threepp/extras/fauna/DipperBody.cpp"
         "threepp/extras/fauna/Fish.cpp"
         "threepp/extras/fauna/Gull.cpp"
         "threepp/extras/fauna/GullBody.cpp"
@@ -1647,6 +1650,9 @@ if (THREEPP_WITH_VULKAN)
     # The diffuse GI gather at half resolution (deferred): the shade's own ray over
     # the shade's set, one thread per 2x2 block. See DeferredShade::recordGiGather.
     compile_vulkan_shader(threepp "${_vk_shaders}/gi_gather.comp" kGiGatherCompSpv)
+    # The net of light under running water (deferred): the sun's rays through a River's
+    # ripples, counted where they arrive. See DeferredShade::recordRiverNet.
+    compile_vulkan_shader(threepp "${_vk_shaders}/river_net.comp" kRiverNetCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/probe_update.comp" kProbeUpdateCompSpv)
     # Progressive path trace of the current view (VulkanRenderer::pathTraceBegin) —
     # see PathTracer.{hpp,cpp}.

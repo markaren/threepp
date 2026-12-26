@@ -883,8 +883,10 @@ namespace threepp::vulkan::impl {
         uint32_t flags;
         // The per-vertex colour buffer when kGeomFlagVertexColor is set (the
         // material asked for vertexColors and the geometry has a "color"
-        // attribute), else 0: unorm8x4 per vertex under kGeomFlagPackedColor,
-        // tight float xyz otherwise. Read at a ray hit by the path tracer
+        // attribute): unorm8x4 per vertex under kGeomFlagPackedColor, tight
+        // float xyz otherwise. Without the flag the "uv2" buffer (float xy),
+        // 0 without one: running water's velocity, for the path tracer
+        // (ptRunningWater). Read at a ray hit by the path tracer
         // (path_trace_surface.glsl) and the deferred shade and probes
         // (hit_fetch.glsl), which multiply the hit's albedo by it the way
         // gbuffer.frag does the raster's. Last, after `flags`, so the word offsets the

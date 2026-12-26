@@ -1731,6 +1731,8 @@ namespace threepp_py {
                                            d["fog_march_ms"] = t.fogMarchMs;
                                            // The half-res GI gather; 0 under Ray Reconstruction.
                                            d["gi_gather_ms"] = t.giGatherMs;
+                                           // The net of light under a River; 0 without one, or without murk.
+                                           d["river_net_ms"] = t.riverNetMs;
                                            // The primary's field billboards into the HDR sprite
                                            // layer (their fill); 0 without field billboards.
                                            d["billboard_layer_ms"] = t.billboardLayerMs;

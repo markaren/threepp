@@ -5418,7 +5418,7 @@ VulkanRenderer::Impl::GeometryDesc VulkanRenderer::Impl::buildGeometryDesc(const
                                  "it is not run here, so a hooked material renders without its GLSL" << std::endl;
                 }
             }
-            gdesc.colorAddress = useVtxColor ? rec.color.address : 0ull;
+            gdesc.colorAddress = useVtxColor ? rec.color.address : rec.uv2.address;
             setGeomInstanceColor(gdesc, en);
             // kGeomFlagMoved is stamped per frame in VulkanCoreFrame; it is
             // seeded 0 here, with the packed bits above it.

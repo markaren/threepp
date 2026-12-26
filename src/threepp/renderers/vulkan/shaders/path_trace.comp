@@ -669,18 +669,25 @@ bool inSunDisc(vec3 P) {
     const float rc = 0.9 * pgRegion.w;
     return dot(qp, qp) < rc * rc;
 }
-// Whether the sun reaches P through the ocean's surface: the straight ray
-// toward it meets the water (any ocean candidate; a point a hull shades has no
-// sun either way). Points well above the sea skip the ray.
-bool oceanAbove(vec3 P) {
+// Open water: an ocean's surface, or a river's (MeshStandardMaterial::flow), a
+// sheet with water under it and not the skin of a solid.
+bool openWater(int entry) {
+    if (geoms[entry].foamAddress != 0ul) return true;
+    const MaterialDesc m = mats[geoms[entry].flags >> kGeomFlagMaterialShift];
+    return m.flow > 0.0 && m.transmission > 0.0;
+}
+// Whether the sun reaches P through open water: the straight ray toward it
+// meets the surface (any candidate; a point a hull shades has no sun either
+// way). Points well above the water skip the ray.
+bool waterAbove(vec3 P) {
     if (P.y > pgRegion.y + 6.0) return false;
     const vec3 Ls = normalize(lights.dirLights[pgSunLight].direction);
     rayQueryEXT rq;
-    rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoOpaqueEXT, kRayMaskOpaque, P + Ls * SHADOW_EPS, 0.0, Ls, 1e4);
+    rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoOpaqueEXT, kRayMaskOpaque | kRayMaskAlpha, P + Ls * SHADOW_EPS, 0.0, Ls, 1e4);
     bool found = false;
     while (rayQueryProceedEXT(rq)) {
         if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
-            geoms[rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false)].foamAddress != 0ul) {
+            openWater(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false))) {
             found = true;
             rayQueryTerminateEXT(rq);
         }
@@ -2279,6 +2286,8 @@ vec3 tracePaths(uvec2 px, uint idx, uint s, uint end) {
         // place of the water's interface).
         const bool isOcean = geoms[hitId].foamAddress != 0ul;
         const bool hasWake = geoms[hitId].foamAddress > 1ul;
+        const bool isRiver = !isOcean && hm.flow > 0.0;
+        const bool isWater = isOcean || (isRiver && hm.transmission > 0.0);// openWater()
         float rough = sf.roughness;
         float metal = sf.metalness;
         bool  wakeLayer = false;
@@ -2306,8 +2315,15 @@ vec3 tracePaths(uvec2 px, uint idx, uint s, uint end) {
                 if (wakeLayer) metal = 0.0;
             }
         }
-        // Running water's foam (MeshStandardMaterial::flow, the uv's .x), such a film too
-        if (hm.flow > 0.0 && rnd(seed) < clamp(hm.flowFoam * hh.uv.x, 0.0, 1.0)) {
+        // Running water: its ripples, and its foam, such a film too
+        if (isRiver) {
+            const FlowWater fw = ptRunningWater(hitId, primId, bary, hm, hh, P, N);
+            N = fw.normal;
+            const float nv = dot(N, V);
+            if (nv < 1e-3) N = normalize(N + V * (1e-3 - nv));
+            if (rnd(seed) < clamp(hm.flowFoam * fw.foam, 0.0, 1.0)) wakeLayer = true;
+        }
+        if (isRiver && wakeLayer) {
             albedo    = vec3(hm.flowFoamAlbedo);
             rough     = 0.6;
             metal     = 0.0;
@@ -2346,9 +2362,9 @@ vec3 tracePaths(uvec2 px, uint idx, uint s, uint end) {
             // the surface (a camera at the waterline) meets a steep face from
             // below while still heading down, and leaves the water there.
             const float ior = isOcean ? 1.333 : max(hm.ior, 1.0001);
-            const bool  thin = hm.thinWalled != 0 && !isOcean;
+            const bool  thin = hm.thinWalled != 0 && !isWater;
             const vec3  NgUp = dot(hh.Ng, airUp()) >= 0.0 ? hh.Ng : -hh.Ng;
-            const bool  entering = isOcean ? dot(d, NgUp) < 0.0 : front;
+            const bool  entering = isWater ? dot(d, NgUp) < 0.0 : front;
             // The media on its two sides (Media). A surface inside a medium entered after its own is passed straight
             // through, the medium forgotten.
             const MediaCross cr   = mediaCross(media, hitId, ior, entering);
@@ -2393,8 +2409,8 @@ vec3 tracePaths(uvec2 px, uint idx, uint s, uint end) {
             delta   = true;
             camRay  = false;
             lastPdf = 0.0;
-            if (!isOcean && (reflected || !thin)) causticPath = true;// see causticPath
-            if (isOcean || reflected || !thin) neeChain = false;
+            if (!isWater && (reflected || !thin)) causticPath = true;// see causticPath
+            if (isWater || reflected || !thin) neeChain = false;
             if (isOcean) pmOcean = true;
             else if (reflected || !thin) pmGlass = true;
             alive = true;
@@ -2440,7 +2456,7 @@ vec3 tracePaths(uvec2 px, uint idx, uint s, uint end) {
         bool sunGather    = true;
         if (pmHere && sunPhotonsOn()) {
             const bool disc  = inSunDisc(P);
-            const bool under = oceanAbove(P);
+            const bool under = waterAbove(P);
             sunByPhotons = disc && under;
             sunGather    = disc || !under;
         }
@@ -2601,7 +2617,9 @@ void tracePhotonPath(vec3 o, vec3 d, vec3 beta, bool sun, inout uint seed) {
         if (sf.roughness < 0.0) return;// unlit
         SHADOW_EPS = max(1e-3, max(max(abs(P.x), abs(P.y)), abs(P.z)) * 1e-5);
 
-        if (glass && !isOcean && hm.transmission < 1.0) depositPhoton(P, V, Ng, beta, sun ? 1u : 0u);
+        const bool isRiver = !isOcean && hm.flow > 0.0;
+        const bool isWater = isOcean || (isRiver && hm.transmission > 0.0);
+        if (glass && !isWater && hm.transmission < 1.0) depositPhoton(P, V, Ng, beta, sun ? 1u : 0u);
         if (blendPass() && !isOcean && hm.transmission > 0.0 && hm.ior < 0.5) return;// its opaque share
 
         vec3 N = sf.N;
@@ -2621,6 +2639,14 @@ void tracePhotonPath(vec3 o, vec3 d, vec3 beta, bool sun, inout uint seed) {
                 if (rnd(seed) < cover + (1.0 - cover) * aer) return;
             }
         }
+        if (isRiver) {
+            const FlowWater fw = ptRunningWater(hitId, rayQueryGetIntersectionPrimitiveIndexEXT(rq, true),
+                                                rayQueryGetIntersectionBarycentricsEXT(rq, true), hm, hh, sunLeg ? hh.P : P, N);
+            if (rnd(seed) < clamp(hm.flowFoam * fw.foam, 0.0, 1.0)) return;
+            N = fw.normal;
+            const float nv = dot(N, V);
+            if (nv < 1e-3) N = normalize(N + V * (1e-3 - nv));
+        }
         if (!(hm.transmission > 0.0 && rnd(seed) < hm.transmission)) return;
         // Where the next leg starts from. The sun's photons come from kilometres
         // up: o + d * tHit is off by a fraction of a millimetre there, and a step
@@ -2631,9 +2657,9 @@ void tracePhotonPath(vec3 o, vec3 d, vec3 beta, bool sun, inout uint seed) {
         // As the camera path's interface: the ocean is water whatever its
         // material says, entered through its wave face's upper side.
         const float ior      = isOcean ? 1.333 : max(hm.ior, 1.0001);
-        const bool  thin     = hm.thinWalled != 0 && !isOcean;
+        const bool  thin     = hm.thinWalled != 0 && !isWater;
         const vec3  NgUp     = dot(hh.Ng, airUp()) >= 0.0 ? hh.Ng : -hh.Ng;
-        const bool  entering = isOcean ? dot(d, NgUp) < 0.0 : front;
+        const bool  entering = isWater ? dot(d, NgUp) < 0.0 : front;
         const MediaCross cr   = mediaCross(media, hitId, ior, entering);
         const vec3       mAtt = clamp(hm.attenuationColor, vec3(0.0), vec3(1.0));
         if (!thin && cr.falseFace) {
@@ -2751,9 +2777,11 @@ void traceSunPhoton(uint pid) {
 // meets the water. The gather radius grows to hold some four of the sun's
 // photons on average, shrunk as the pass's: a centimetre or two over a 4K
 // still's passes, about the kelp's own shadows.
+bool seaLevelAt(vec3 X, out float level);
 void photonSetup() {
     pgRegion = vec4(0.0);
-    if ((pc.flags & 512u) == 0u || lights.dirCount == 0u || fog.waterSurfaceY >= 1e29) return;
+    if ((pc.flags & 512u) == 0u || lights.dirCount == 0u) return;
+    if (fog.waterSurfaceY >= 1e29 && pc.oceanFineTileSize > 0.0) return;// a sea has to be given its level
     uint  best = 0u;
     float bl   = -1.0;
     for (uint i = 0u; i < lights.dirCount; ++i) {
@@ -2765,11 +2793,14 @@ void photonSetup() {
     }
     if (bl <= 0.0 || normalize(lights.dirLights[best].direction).y <= 0.0) return;// a sun under the horizon
     pgSunLight = best;
-    const float w  = fog.waterSurfaceY;
     const vec3  E  = cam.viewInverse[3].xyz;
+    float       w  = fog.waterSurfaceY;
+    // A river may run at any height: without a level given, the water's under
+    // (or over) the eye, or the eye's own.
+    if (w >= 1e29 && !seaLevelAt(E, w)) w = E.y;
     const vec3  F  = normalize(-cam.viewInverse[2].xyz);
     const float D  = murkOn() ? clamp(3.0 / fog.murkDensity, 6.0, 30.0) : 20.0;
-    const float Rv = 0.75 * D;
+    float       Rv = 0.75 * D;
     vec3 C = vec3(E.x, w, E.z);
     if (E.y - w > D && F.y < -0.02) {
         const float t = (E.y - w) / -F.y;
@@ -2777,6 +2808,26 @@ void photonSetup() {
     } else {
         const float lh = length(F.xz);
         if (lh > 1e-3) C.xz += F.xz / lh * (0.5 * D);
+    }
+    // A pool or a brook fills little of that disc: with no sea in the scene it
+    // is drawn in about the water there is, found on a grid across it, and the
+    // photons fall that much closer.
+    if (pc.oceanFineTileSize <= 0.0) {
+        const int   kSide = 32;
+        const float cell  = 2.0 * Rv / float(kSide);
+        vec2 lo = vec2(1e30), hi = vec2(-1e30);
+        for (int i = 0; i < kSide * kSide; ++i) {
+            const vec2 g = C.xz - Rv + cell * (vec2(i % kSide, i / kSide) + 0.5);
+            float level;
+            if (!seaLevelAt(vec3(g.x, w, g.y), level)) continue;
+            lo = min(lo, g);
+            hi = max(hi, g);
+        }
+        const float reach = (0.5 * length(hi - lo) + cell) / 0.9;// inSunDisc's inner nine tenths hold it
+        if (hi.x >= lo.x && reach < Rv) {
+            C.xz = 0.5 * (lo + hi);
+            Rv   = reach;
+        }
     }
     const float n = float(max(pgSunCount, 1u));
     pgRegion   = vec4(C, Rv);
@@ -2822,15 +2873,15 @@ const float kPtMeniscusRun  = 0.006;// m
 
 float meniscusHeight(float u) { return kPtMeniscusRise * exp(-u / kPtMeniscusRun); }
 
-// The ocean's surface height under (or over) X, false where there is none.
+// The open water's surface height under (or over) X, false where there is none.
 bool seaLevelAt(vec3 X, out float level) {
     rayQueryEXT rq;
-    rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoOpaqueEXT, kRayMaskOpaque, X + vec3(0.0, 2.0, 0.0), 0.0,
+    rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoOpaqueEXT, kRayMaskOpaque | kRayMaskAlpha, X + vec3(0.0, 2.0, 0.0), 0.0,
                           vec3(0.0, -1.0, 0.0), 4.0);
     float tBest = 1e30;
     while (rayQueryProceedEXT(rq)) {
         if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT &&
-            geoms[rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false)].foamAddress != 0ul)
+            openWater(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false)))
             tBest = min(tBest, rayQueryGetIntersectionTEXT(rq, false));
     }
     level = X.y + 2.0 - tBest;

@@ -84,6 +84,7 @@ namespace threepp {
     using vulkan::TP_ClusterCull;
     using vulkan::TP_Rtao;
     using vulkan::TP_FogMarch;
+    using vulkan::TP_RiverNet;
     using vulkan::TP_GiGather;
     using vulkan::TP_BillboardLayer;
 

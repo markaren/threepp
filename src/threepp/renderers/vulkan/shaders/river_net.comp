@@ -1,0 +1,165 @@
+#version 460
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : enable
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_KHR_shader_subgroup_vote : require
+
+// The net of light that running water (River) throws on what lies in it: the sun's
+// rays, sent down through the surface and counted where they arrive.
+//
+// Each thread stands for a cell of the water about the camera. It finds the river's
+// sheet there, bends four rays through it by the sheet's own normal and the ripples it
+// is drawn with (flow_water.glsl), and adds each to the cells it lands in at every one
+// of the map's depths. The shade's reader, riverSunCaustic, is a look into that map.
+//
+// Why not work it out at the point that is lit, as murkSunCaustic does for the sea? A
+// river's ripples are short and steep for the depth under them, so past the first few
+// decimetres a point is lit through several places of the surface at once. The light of
+// one of them is no measure of the whole: against rays counted one by one, over depths
+// of 0.3 to 0.8 m, that came out as a scribble (correlation 0.05 to 0.3 where the rays
+// cross), and this map as the net it should be (0.92 to 0.99).
+//
+// Shares the DeferredShade descriptor set and push block.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "deferred_shade_00_common.glsl"
+
+int gRiverMap = 0;
+#define FLOW_TAP(uv, dx, dy) textureGrad(albedoMaps[nonuniformEXT(gRiverMap)], uv, dx, dy)
+#include "../../../../shaders/ShaderChunk/flow_water.glsl"
+
+vec2 vertexXz(PosBuf b, uint i, mat4x3 m) { return (m * vec4(b.p[i * 3u], b.p[i * 3u + 1u], b.p[i * 3u + 2u], 1.0)).xz; }
+
+void main() {
+    RiverNetBuf net = RiverNetBuf(packUint2x32(pc.riverNetAddr));
+    // The brightest sun over the horizon.
+    int   sun  = -1;
+    float best = 0.0;
+    for (uint i = 0u; i < lights.dirCount; ++i) {
+        const float l = dot(lights.dirLights[i].color, vec3(0.2126, 0.7152, 0.0722));
+        if (l > best && normalize(lights.dirLights[i].direction).y > 0.02) {
+            best = l;
+            sun  = int(i);
+        }
+    }
+    const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+    // The square: ahead of the camera, its cells a centimetre from close by and twice
+    // that for each doubling of the camera's height, on whole cells of the world.
+    const vec3  eye  = cam.viewInverse[3].xyz;
+    const vec3  to   = -cam.viewInverse[2].xyz;
+    const float cell = 0.01 * exp2(ceil(log2(max((eye.y - fog.waterSurfaceY) / 1.5, 1.0))));
+    const float side = cell * float(kRiverNetSide);
+    const float lh   = length(to.xz);
+    const vec2  mid  = eye.xz + (lh > 1e-3 ? to.xz / lh * (0.35 * side * min(1.0, 2.0 * lh)) : vec2(0.0));
+    const vec2  from = floor((mid - 0.5 * side) / cell) * cell;
+    if (at == ivec2(0)) {
+        net.toSun = sun < 0 ? vec3(0.0) : normalize(lights.dirLights[sun].direction);
+        net.cell  = cell;
+        net.from  = from;
+    }
+    if (sun < 0) return;
+    const vec3 L     = normalize(lights.dirLights[sun].direction);
+    const vec3 still = refract(-L, vec3(0.0, 1.0, 0.0), kMurkEtaAirWater);
+    const vec2 way   = still.xz / -still.y;
+
+    // The sheet over this cell; none (a bank, a stone): the light goes straight on.
+    const vec2  c = from + (vec2(at) + 0.5) * cell;
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(rq, topAS, gl_RayFlagsNoOpaqueEXT, kRayMaskAlpha, vec3(c.x, fog.waterSurfaceY + 0.5, c.y), 0.0,
+                          vec3(0.0, -1.0, 0.0), 1.0);
+    while (rayQueryProceedEXT(rq)) {
+        if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+        const MaterialDesc w = entryMat(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false));
+        if (w.flow > 0.0 && w.transmission > 0.0 && w.thinWalled == 0 && w.normalTexIndex >= 0) rayQueryConfirmIntersectionEXT(rq);
+    }
+    const bool wet = rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
+
+    // What stands in the sun's way to the water here: one ray, to a place on the sun that is the cell's own, so that the map
+    // stands still and what reads it, over many cells, sees a soft edge.
+    {
+        const uvec2 own = uvec2(ivec2(round(from / cell)) + at);
+        uint        dice = pcgHash(own.x * 7919u + pcgHash(own.y * 104729u));
+        const float r = sqrt(rnd(dice)) * pc.sunTanHalfAngle, a = 6.2831853 * rnd(dice);
+        const vec3  s = normalize(cross(L, abs(L.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+        const float open = shadowVis(vec3(c.x, fog.waterSurfaceY, c.y), normalize(L + r * (cos(a) * s + sin(a) * cross(L, s))), 1e30);
+        net.light[(kRiverNetSunIn * kRiverNetSide + at.y) * kRiverNetSide + at.x] = uint(open * kRiverNetOne + 0.5);
+    }
+
+    vec2  v0 = vec2(0.0), v1 = vec2(0.0), v2 = vec2(0.0);// the triangle's velocities
+    vec3  n0 = vec3(0.0, 1.0, 0.0), n1 = n0, n2 = n0;
+    vec2  p0 = vec2(0.0), e1 = vec2(1.0, 0.0), e2 = vec2(0.0, 1.0);
+    float strength = 0.0, tile = 1.0, period = 1.0, time = 0.0, patchy = 0.0, depth = 0.0;
+    vec2  v = vec2(0.0);
+    const float step = cell / float(kRiverNetRays);
+    const vec3  px = vec3(step, 0.0, 0.0), pz = vec3(0.0, 0.0, step);
+    if (wet) {
+        const int          id  = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
+        const vec2         b   = rayQueryGetIntersectionBarycentricsEXT(rq, true);
+        const mat4x3       o2w = rayQueryGetIntersectionObjectToWorldEXT(rq, true);
+        const mat4x3       w2o = rayQueryGetIntersectionWorldToObjectEXT(rq, true);
+        const GeometryDesc g   = geoms[id];
+        const MaterialDesc m   = entryMat(id);
+        const uvec3        i   = gfetchTri(g, rayQueryGetIntersectionPrimitiveIndexEXT(rq, true));
+        PosBuf             pb  = PosBuf(g.vertexAddress);
+        p0 = vertexXz(pb, i.x, o2w);
+        e1 = vertexXz(pb, i.y, o2w) - p0;
+        e2 = vertexXz(pb, i.z, o2w) - p0;
+        n0 = normalize(gfetchNormal(g, i.x) * mat3(w2o));
+        n1 = normalize(gfetchNormal(g, i.y) * mat3(w2o));
+        n2 = normalize(gfetchNormal(g, i.z) * mat3(w2o));
+        if ((g.flags & kGeomFlagVertexColor) == 0u && g.colorAddress != 0ul) {// uv2: the water's velocity
+            UvBuf vb = UvBuf(g.colorAddress);
+            v0 = vec2(vb.u[i.x * 2u], vb.u[i.x * 2u + 1u]);
+            v1 = vec2(vb.u[i.y * 2u], vb.u[i.y * 2u + 1u]);
+            v2 = vec2(vb.u[i.z * 2u], vb.u[i.z * 2u + 1u]);
+        }
+        const vec3 w = vec3(1.0 - b.x - b.y, b);
+        v         = w.x * v0 + w.y * v1 + w.z * v2;
+        depth     = w.x * gfetchUv(g, i.x).y + w.y * gfetchUv(g, i.y).y + w.z * gfetchUv(g, i.z).y;
+        strength  = m.flow;
+        tile      = max(m.flowTile, 1e-3);
+        period    = max(m.flowPeriod, 0.05);
+        time      = m.flowTime;
+        gRiverMap = clamp(m.normalTexIndex, 0, int(kMaxMaterialTextures) - 1);
+        patchy    = flowPatchy(vec3(c.x, 0.0, c.y), v, tile, period, time, px, pz);
+    }
+    const float turn  = e1.x * e2.y - e1.y * e2.x;
+    const float rough = wet ? flowRough(length(v), depth, strength, patchy) : 0.0;
+
+    for (int r = 0; r < kRiverNetRays * kRiverNetRays; ++r) {
+        const vec2 q  = from + (vec2(at) + (vec2(r % kRiverNetRays, r / kRiverNetRays) + 0.5) / float(kRiverNetRays)) * cell;
+        vec2       go = way;
+        if (wet) {
+            const vec2 d = q - p0;
+            const vec2 b = abs(turn) > 1e-12 ? vec2(d.x * e2.y - d.y * e2.x, e1.x * d.y - e1.y * d.x) / turn : vec2(1.0 / 3.0);
+            vec3       N = (1.0 - b.x - b.y) * n0 + b.x * n1 + b.y * n2;
+            if (N.y < 0.0) N = -N;
+            N = normalize(N);
+            if (N.y > 0.55) {// a fall throws no net
+                vec4       fine;
+                const vec2 s    = flowRipples(vec3(q.x, 0.0, q.y), v, 0.6 * patchy, tile, period, time, px, pz, fine);
+                const vec3 tilt = rough * vec3(s.x, 0.0, s.y);
+                N = normalize(N + tilt - dot(tilt, N) * N);
+                const vec3 t = refract(-L, N, kMurkEtaAirWater);
+                if (t.y < -0.1) go = t.xz / -t.y;
+            }
+        }
+        for (int k = 0; k < kRiverNetDepths; ++k) {
+            const vec2  u = (q + (go - way) * kRiverNetDepth[k] - from) / cell - 0.5;
+            const ivec2 a = ivec2(floor(u));
+            if (any(lessThan(a, ivec2(0))) || any(greaterThanEqual(a, ivec2(kRiverNetSide - 1)))) continue;
+            const vec2 f  = u - vec2(a);
+            const int  o  = (k * kRiverNetSide + a.y) * kRiverNetSide + a.x;
+            const uint w1 = uint(kRiverNetOne * f.x * (1.0 - f.y) + 0.5), w2 = uint(kRiverNetOne * (1.0 - f.x) * f.y + 0.5);
+            const uint w3 = uint(kRiverNetOne * f.x * f.y + 0.5);
+            atomicAdd(net.light[o], uint(max(int(kRiverNetOne) - int(w1 + w2 + w3), 0)));
+            atomicAdd(net.light[o + 1], w1);
+            atomicAdd(net.light[o + kRiverNetSide], w2);
+            atomicAdd(net.light[o + kRiverNetSide + 1], w3);
+        }
+    }
+}

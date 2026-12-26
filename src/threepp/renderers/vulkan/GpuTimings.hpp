@@ -159,7 +159,9 @@ namespace threepp::vulkan {
         TP_GiGather       = 35,
         // The water along the shores near the camera (WakeFieldPipeline::recordWash), ahead of the mesh's displacement.
         TP_OceanWash      = 36,
-        TP_COUNT          = 37,
+        // The net of light under running water (river_net.comp).
+        TP_RiverNet       = 37,
+        TP_COUNT          = 38,
     };
     inline constexpr uint32_t kTimingSlots = TP_COUNT * 2u;
     static_assert(TP_COUNT <= 64, "GpuTimings::maskRecorded_ holds a bit per TimingPass");
