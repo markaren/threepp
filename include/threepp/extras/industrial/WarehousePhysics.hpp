@@ -34,6 +34,21 @@ namespace threepp::industrial {
         return out;
     }
 
+    // The goods at some of the places() of the racks, and at some of staged(), piece by piece: see PalletRackPhysics.hpp.
+    // For what addWarehouse() returned.
+    inline std::vector<LooseGoods> unpack(PhysxWorld& world, Warehouse& warehouse, const WarehouseBodies& bodies, const std::vector<std::size_t>& which,
+                                          ::physx::PxMaterial* material = nullptr) {
+
+        auto& racks = warehouse.racks();
+        return unpack(world, racks.places(), racks.stock(), racks, bodies.pallets, which, material);
+    }
+
+    inline std::vector<LooseGoods> unpackStaged(PhysxWorld& world, Warehouse& warehouse, const WarehouseBodies& bodies, const std::vector<std::size_t>& which,
+                                                ::physx::PxMaterial* material = nullptr) {
+
+        return unpack(world, warehouse.staged(), warehouse.stagedStock(), warehouse.stagedGoods(), bodies.staged, which, material);
+    }
+
 }// namespace threepp::industrial
 
 #endif//THREEPP_WAREHOUSEPHYSICS_HPP

@@ -140,6 +140,8 @@ namespace threepp::industrial {
             LoadKind load = LoadKind::None;
             Vector3 position;// under the middle of the pallet
             float yaw = 0.f;
+            float loadRoom = 0.f;// as PalletRack::Place's
+            std::uint64_t loadSeed = 0;
             std::vector<ColliderBox> colliders;// in the frame of position and yaw
         };
 

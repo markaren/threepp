@@ -188,6 +188,83 @@ TEST_CASE("The same seed gives the same goods, another seed others") {
     CHECK(positions(3) != positions(4));
 }
 
+TEST_CASE("A load in pieces looks the same as in one, and each piece has all of its sides") {
+
+    int strapped = 0, stacks = 0;
+    for (const auto kind : {LoadKind::Cartons, LoadKind::Crates, LoadKind::Sacks, LoadKind::EmptyPallets}) {
+        for (std::uint64_t seed = 0; seed < 12; ++seed) {
+            INFO("kind " << static_cast<int>(kind) << ", seed " << seed);
+            std::vector<ColliderBox> boxes;
+            const auto load = makeLoadGeometry(kind, 1.2f, seed, &boxes);
+            const auto pieces = makeLoadPieces(kind, 1.2f, seed);
+            if (pieces.empty()) {
+                CHECK(kind == LoadKind::Cartons);
+                ++strapped;
+                continue;
+            }
+            ++stacks;
+            BufferGeometry all;
+            std::vector<float> positions;
+            std::vector<unsigned int> index;
+            float weight = 0.f, whole = 0.f, below = 0.f;
+            std::set<const BufferGeometry*> own;
+            for (const auto& box : boxes) whole += box.density * box.size.x * box.size.y * box.size.z;
+            for (const auto& piece : pieces) {
+                own.insert(piece.geometry.get());
+                CHECK(badTriangles(*piece.geometry) == 0);
+                // From below, so that each finds what it stands on.
+                CHECK(piece.position.y >= below);
+                below = std::max(below, piece.position.y);
+                const auto& drawn = *piece.geometry->boundingBox;
+                Box3 solid;
+                for (const auto& box : piece.colliders) {
+                    weight += box.density * box.size.x * box.size.y * box.size.z;
+                    solid.expandByPoint(box.center - box.size * 0.5f);
+                    solid.expandByPoint(box.center + box.size * 0.5f);
+                }
+                // A sack gives way at its rims.
+                CHECK(solid.min().distanceTo(drawn.min()) < (kind == LoadKind::Sacks ? 0.075f : 0.03f));
+                CHECK(solid.max().distanceTo(drawn.max()) < (kind == LoadKind::Sacks ? 0.075f : 0.03f));
+                // Closed: a ray at its middle from any side ends on the piece, before its far side.
+                BVH bvh;
+                bvh.build(*piece.geometry);
+                const auto middle = drawn.getCenter();
+                for (const Vector3& way : {Vector3(1, 0, 0), Vector3(-1, 0, 0), Vector3(0, 0, 1), Vector3(0, 0, -1), Vector3(0, 1, 0), Vector3(0, -1, 0)}) {
+                    // Between a pallet's boards, and into an open crate, it goes on.
+                    if (kind == LoadKind::EmptyPallets || (kind == LoadKind::Crates && way.y < 0)) continue;
+                    const auto hit = bvh.raycast(Ray(middle - way * 2.f + Vector3(0.01f, 0.f, 0.013f), way), 4.f);
+                    REQUIRE(hit);
+                    CHECK(hit->distance < 2.f);
+                }
+
+                Matrix4 at;
+                at.makeRotationY(piece.yaw).setPosition(piece.position);
+                const auto first = static_cast<unsigned int>(positions.size() / 3);
+                const auto& p = piece.geometry->getAttribute<float>("position")->array();
+                for (unsigned int i = 0; i < p.size() / 3; ++i) {
+                    const auto v = row(p, i).applyMatrix4(at);
+                    positions.insert(positions.end(), {v.x, v.y, v.z});
+                }
+                for (const auto i : piece.geometry->getIndex()->array()) index.push_back(first + i);
+            }
+            CHECK(own.size() == pieces.size());
+            CHECK_THAT(weight / whole, WithinAbs(1., 0.06));
+            all.setAttribute("position", FloatBufferAttribute::create(positions, 3));
+            all.setIndex(index);
+            all.computeBoundingBox();
+            if (seed < 4) {
+                // Of 57600 rays, some go between the stacks and the sacks, where the load in one is filled with dark.
+                CHECK(holes(*load, all) <= (kind == LoadKind::Sacks ? 300 : kind == LoadKind::Crates ? 10 : 0));
+                CHECK_THAT(all.boundingBox->max().y, WithinAbs(load->boundingBox->max().y, 0.005));
+            }
+        }
+    }
+    CHECK(strapped > 0);
+    CHECK(stacks > 40);
+    CHECK(makeLoadPieces(LoadKind::None, 1.2f).empty());
+    CHECK(makeLoadPieces(LoadKind::Cartons, 0.05f).empty());
+}
+
 TEST_CASE("A rack has a frame more than bays and a pair of beams per level") {
 
     PalletRack::Params p;

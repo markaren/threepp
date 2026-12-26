@@ -117,6 +117,8 @@ Warehouse::Warehouse(const Params& params) {
             auto laid = stock.lay(rng, where, i);
             s.occupied = true;
             s.load = laid.load;
+            s.loadRoom = laid.room;
+            s.loadSeed = laid.seed;
             s.colliders = std::move(laid.colliders);
         }
         first = last;

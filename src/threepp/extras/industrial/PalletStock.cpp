@@ -151,10 +151,10 @@ PalletStock::Laid PalletStock::lay(math::Rng& rng, const Matrix4& where, std::si
     before_ = pick;
 
     auto& goods = goods_[pick];
+    const auto seed = seed_ * 64 + static_cast<std::uint64_t>(pick.second);
     if (!goods.made) {
         goods.made = true;
         const auto load = kinds[pick.first].load;
-        const auto seed = seed_ * 64 + static_cast<std::uint64_t>(pick.second);
         goods.form = {makeLoadGeometry(load, room_, seed, &goods.colliders), makeLoadGeometry(load, room_, seed, nullptr, true)};
         if (goods.form.near) {
             goods.form.near->translate(0, kPalletHeight, 0);
@@ -169,26 +169,28 @@ PalletStock::Laid PalletStock::lay(math::Rng& rng, const Matrix4& where, std::si
     goods.batch.places.push_back(place);
     out.load = kinds[pick.first].load;
     out.height = goods.height;
+    out.room = room_;
+    out.seed = seed;
     out.colliders.insert(out.colliders.end(), goods.colliders.begin(), goods.colliders.end());
     return out;
 }
 
 void PalletStock::addTo(Object3D& to, std::vector<PalletRack::Stock>* stock) {
 
-    const auto put = [&](const char* what, const Form& form, const std::shared_ptr<Material>& material, Batch& batch) {
+    const auto put = [&](bool isGoods, const Form& form, const std::shared_ptr<Material>& material, Batch& batch) {
         if (batch.where.empty()) return;
-        if (stock) stock->push_back({to.children.size(), std::move(batch.places)});
-        addInstances(to, what, form, material, batch.where, batch.tones);
+        if (stock) stock->push_back({to.children.size(), std::move(batch.places), isGoods});
+        addInstances(to, isGoods ? "loads" : "pallets", form, material, batch.where, batch.tones);
         batch = {};
     };
     for (std::size_t i = 0; i < laid_.size(); ++i) {
         if (!pallets_[i].near && !laid_[i].where.empty()) pallets_[i] = {makePalletGeometry(seed_ * 64 + i), makePalletGeometry(seed_ * 64 + i, true)};
-        put("pallets", pallets_[i], materials_[kWooden], laid_[i]);
+        put(false, pallets_[i], materials_[kWooden], laid_[i]);
     }
     for (auto& [what, goods] : goods_) {
         if (goods.batch.where.empty()) continue;
         auto& material = materials_[what.first];
         if (!material) material = makeLoadMaterial(kinds[what.first].load);
-        put("loads", goods.form, material, goods.batch);
+        put(true, goods.form, material, goods.batch);
     }
 }

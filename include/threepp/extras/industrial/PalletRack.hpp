@@ -75,6 +75,9 @@ namespace threepp::industrial {
             Vector3 position;        // under the middle of the pallet
             float yaw = 0.f;         // about y, of a pallet with its length along x
             float loadHeight = 0.f;  // of the goods, without the pallet
+            // makeLoadGeometry() and makeLoadPieces() of (load, loadRoom, loadSeed) are the goods that stand here.
+            float loadRoom = 0.f;
+            std::uint64_t loadSeed = 0;
 
             // The pallet and its goods in the frame of position and yaw. Empty without a pallet.
             std::vector<ColliderBox> colliders;
@@ -86,6 +89,7 @@ namespace threepp::industrial {
         struct Stock {
             std::size_t child = 0;// index into the rack's children
             std::vector<std::size_t> places;
+            bool goods = false;// or the pallets under them
         };
 
         static std::shared_ptr<PalletRack> create();

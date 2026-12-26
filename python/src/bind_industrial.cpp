@@ -19,6 +19,7 @@
 //   place = warehouse.find("03-12-2-1")                       # aisle, bay, level and place, as on its label
 //   way = warehouse.route(warehouse.docks[0].stand, place.stand)
 //   building, pallets, staged = world.add_warehouse(warehouse, loose=True)   # with PhysX
+//   goods = world.unpack(warehouse.racks, pallets, [place.place])            # its cartons, one by one
 //
 //   cell = tp.SafetyFenceParams.cell(5, 4)
 //   cell.openings = [tp.SafetyFenceOpening(tp.SafetyFenceOpeningKind.Door, side=0, at=2.5)]
@@ -88,6 +89,14 @@ namespace threepp_py {
               py::arg("kind"), py::arg("max_height") = 1.2f, py::arg("seed") = 0, py::arg("afar") = false,
               "The goods alone, standing on y = 0. None for LoadKind.Empty, and when nothing of the kind is low enough. afar is as for "
               "a pallet: the same goods.");
+        py::class_<LoadPiece>(m, "LoadPiece", "One carton, crate, sack or pallet of a load, with all of its sides. Its origin is in the middle of its underside.")
+                .def_readonly("geometry", &LoadPiece::geometry)
+                .def_readonly("position", &LoadPiece::position, "Where it stands in the load, in the frame of make_load_geometry().")
+                .def_readonly("yaw", &LoadPiece::yaw, "About y.")
+                .def_readonly("colliders", &LoadPiece::colliders, "In the piece's own frame.");
+        m.def("make_load_pieces", &makeLoadPieces, py::arg("kind"), py::arg("max_height") = 1.2f, py::arg("seed") = 0,
+              "The goods of make_load_geometry() with the same arguments as LoadPieces, from below, also those that others hide. Empty for "
+              "a load that is strapped together. PhysxWorld.unpack makes bodies of a rack's.");
         m.def("make_pallet_material", [] { return material_to_py(makePalletMaterial()); });
         m.def("make_load_material", [](LoadKind kind) { return material_to_py(makeLoadMaterial(kind)); }, py::arg("kind"));
         m.def("create_pallet", &createPallet, py::arg("kind") = LoadKind::Cartons, py::arg("max_height") = 1.2f, py::arg("seed") = 0,
@@ -138,6 +147,8 @@ namespace threepp_py {
                 .def_readonly("position", &PalletRack::Place::position, "Under the middle of the pallet.")
                 .def_readonly("yaw", &PalletRack::Place::yaw, "About y, of a pallet with its length along x.")
                 .def_readonly("load_height", &PalletRack::Place::loadHeight, "Of the goods, without the pallet.")
+                .def_readonly("load_room", &PalletRack::Place::loadRoom, "make_load_geometry(load, load_room, load_seed) and make_load_pieces are the goods here.")
+                .def_readonly("load_seed", &PalletRack::Place::loadSeed)
                 .def_readonly("colliders", &PalletRack::Place::colliders, "The pallet and its goods, in the frame of position and yaw.");
 
         py::class_<PalletRack, Group, std::shared_ptr<PalletRack>>(
@@ -355,6 +366,8 @@ namespace threepp_py {
                 .def_readonly("dock", &Warehouse::Staged::dock, "The number of the one it is beside.")
                 .def_readonly("occupied", &Warehouse::Staged::occupied)
                 .def_readonly("load", &Warehouse::Staged::load)
+                .def_readonly("load_room", &Warehouse::Staged::loadRoom, "As PalletRackPlace's.")
+                .def_readonly("load_seed", &Warehouse::Staged::loadSeed)
                 .def_readonly("position", &Warehouse::Staged::position, "Under the middle of the pallet.")
                 .def_readonly("yaw", &Warehouse::Staged::yaw)
                 .def_readonly("colliders", &Warehouse::Staged::colliders, "In the frame of position and yaw.");
