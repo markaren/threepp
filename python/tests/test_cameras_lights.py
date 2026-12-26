@@ -37,6 +37,19 @@ def test_camera_matrices_shapes_and_inverse():
     assert P[0, 0] == pytest.approx(fy / (16 / 9), abs=1e-3)
 
 
+def test_view_matrix_follows_what_the_camera_is_mounted_on():
+    body, mast = tp.Group(), tp.Group()
+    cam = tp.PerspectiveCamera(60, 1, 0.1, 100)
+    body.add(mast)
+    mast.add(cam)
+    mast.position.set(0, 2, 0)
+    for x in (5, 6, 7):
+        body.position.set(x, 0, 0)
+        V = cam.matrix_world_inverse.to_numpy()  # read first: nothing else has updated the scene
+        assert np.allclose(np.linalg.inv(V)[:3, 3], [x, 2, 0], atol=1e-4)
+        assert np.allclose(V @ cam.matrix_world.to_numpy(), np.eye(4), atol=1e-4)
+
+
 def test_project_unproject_roundtrip():
     cam = tp.PerspectiveCamera(60, 1.0, 0.1, 100)
     cam.position.set(0, 0, 5)
