@@ -303,8 +303,9 @@ unsigned MarineRadarSynthesizer::foldSlot(const MarineRadarModel& model, const R
     const auto sIdx = static_cast<std::uint64_t>(floorMod(slot, spokes_));
 
     unsigned extent = 0;
-    // `labelBy` is the amplitude the bin's label is weighed by: a surface
-    // ray's own, or for the rain the share of one ray in the cell's sum.
+    // `labelBy` is the amplitude the labels are weighed by, in every bin by the
+    // pulse's response there: a surface ray's own, or for the rain the share of
+    // one ray in the cell's sum.
     auto deposit = [&](double range, std::complex<double> a, std::int32_t id, double labelBy) {
         if (range + hs < r0 || range - hs > r1) return;
         const double x = (range - r0) / binW;
@@ -315,12 +316,11 @@ unsigned MarineRadarSynthesizer::foldSlot(const MarineRadarModel& model, const R
             double w = 0.0;
             for (int t = 0; t < 4; ++t) w += resp(r0 + (j + (t + 0.5) * 0.25) * binW - range);
             column[j] += std::complex<float>(a * (0.25 * w));
-        }
-        const int jc = std::clamp(static_cast<int>(std::floor(x)), 0, static_cast<int>(bins) - 1);
-        const float amp = static_cast<float>(labelBy);
-        if (amp > labelAmp[jc]) {
-            labelAmp[jc] = amp;
-            label[jc] = id;
+            const float amp = static_cast<float>(labelBy * std::abs(0.25 * w));
+            if (amp > labelAmp[j]) {
+                labelAmp[j] = amp;
+                label[j] = id;
+            }
         }
     };
 

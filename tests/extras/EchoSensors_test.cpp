@@ -814,6 +814,41 @@ TEST_CASE("MarineRadar: a calibration sphere returns the radar equation's SNR") 
     CHECK(labelled == seeds);
 }
 
+TEST_CASE("MarineRadar: every bin an echo fills carries the label of the strongest echo in it") {
+    MarineRadarModel m;
+    m.multipath = false;
+    m.rangeBins = 1000;
+    m.minRange = 20.f;
+    m.maxRange = 1020.f;// 1 m bins; the 80 ns pulse spreads an echo over about 24
+    MarineRadarSynthesizer syn(m);
+    RadarMaterials mats;
+    mats.set(9, RadarMaterial::Metal());
+    mats.set(4, RadarMaterial::Metal());
+    const Vector3 origin(0, 5, 0);
+    auto o = oneRayAt(syn, origin, Vector3(0, 5, -300.5f));
+    // A second echo, 60 dB weaker, centred in a bin the first one fills.
+    o.dirs[1] = o.dirs[0];
+    o.solid[1] = 1e-12f;
+    o.returns[1] = hitAt(origin, o.dirs[1], 304.5f, 4);
+
+    std::vector<std::complex<float>> col(m.rangeBins);
+    std::vector<std::int32_t> lab(m.rangeBins);
+    std::vector<float> amp(m.rangeBins);
+    syn.foldSlot(m, mats, Weather{}, 0.0, 0, o.returns.data(), o.dirs.data(), o.solid.data(), origin, Matrix3{}, 1,
+                 col.data(), lab.data(), amp.data(), m.rangeBins);
+    double peak = 0.0;
+    for (const auto& c : col) peak = std::max(peak, std::norm(std::complex<double>(c)));
+    unsigned filled = 0, labelled = 0;
+    for (unsigned j = 0; j < m.rangeBins; ++j) {
+        // Down to 40 dB under the peak the strong echo is the bin's strongest.
+        if (std::norm(std::complex<double>(col[j])) < 1e-4 * peak) continue;
+        ++filled;
+        labelled += lab[j] == 9;
+    }
+    CHECK(filled > 15u);
+    CHECK(labelled == filled);
+}
+
 TEST_CASE("MarineRadar: the ray table reaches a boat whose top is near the antenna's height, at any range") {
     // The default model, 4 m above the sea. What is compared is the solid angle
     // the rays catch on an upright plate against the plate's own.
