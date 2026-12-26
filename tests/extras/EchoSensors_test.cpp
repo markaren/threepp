@@ -268,6 +268,70 @@ TEST_CASE("ImagingSonar: the sea surface puts a ghost at the image path's range"
     CHECK(on.second == static_cast<std::uint8_t>(SonarEchoKind::Multipath));
 }
 
+TEST_CASE("ImagingSonar: a flat seabed at a grazing angle is speckle, not single bright cells") {
+    // The default model 3 m over flat sand, tilted 10 deg down, without noise.
+    // The rows of its ray table land metres apart on the seabed at 20 m, a cell
+    // is 4 cm deep. A cell's power over a rough surface is exponential:
+    // <I^2> / <I>^2 = 2, and 0.1 % of the cells lie 30 dB or more under the mean.
+    ImagingSonarModel m;
+    m.noiseSpectrumLevelDb = -300.f;
+    m.volumeBackscatterDb = -300.f;
+    m.surfaceMultipath = false;
+    const ImagingSonarSynthesizer syn(m);
+    const double t = -10.0 * kDeg;
+    Matrix3 rot;
+    rot.set(1.f, 0.f, 0.f, 0.f, static_cast<float>(std::cos(t)), static_cast<float>(-std::sin(t)), 0.f,
+            static_cast<float>(std::sin(t)), static_cast<float>(std::cos(t)));
+    const Vector3 origin(0, 3, 0);
+    std::vector<LidarReturn> returns(syn.rayCount());
+    for (std::size_t i = 0; i < returns.size(); ++i) {
+        Vector3 d = syn.rayDirections()[i];
+        d.applyMatrix3(rot).normalize();
+        if (d.y > -1e-4f) continue;
+        const float range = -origin.y / d.y;
+        if (range > m.maxRange + 0.1f) continue;
+        returns[i] = hitAt(origin, d, range, 1);
+        returns[i].normal.set(0.f, 1.f, 0.f);
+    }
+    SonarFrame f;
+    syn.synthesize(m, AcousticMaterials{}, returns, origin, rot, 1, f, 1);
+    SonarFrame many;
+    syn.synthesize(m, AcousticMaterials{}, returns, origin, rot, 1, many, 7);
+    CHECK((many.levelDb == f.levelDb && many.label == f.label && many.labelKind == f.labelKind));
+
+    for (const auto& [from, to] : {std::pair{12.f, 20.f}, std::pair{20.f, 30.f}, std::pair{30.f, 39.f}}) {
+        // Each cell against the mean of its surroundings: 24 bins by the 96
+        // beams either side of the middle, where the level hardly varies.
+        double contrast = 0.0;
+        unsigned blocks = 0, cells = 0, empty = 0, bed = 0;
+        for (unsigned j0 = 0; j0 + 24 <= f.bins; j0 += 24) {
+            if (f.rangeOfBin(j0) < from || f.rangeOfBin(j0 + 23) > to) continue;
+            double p1 = 0.0, p2 = 0.0;
+            std::vector<double> power;
+            for (unsigned b = f.beams / 2 - 96; b < f.beams / 2 + 96; ++b) {
+                for (unsigned j = j0; j < j0 + 24; ++j) {
+                    const double p = std::pow(10.0, 0.1 * f.levelDb[f.index(b, j)]);
+                    power.push_back(p);
+                    p1 += p;
+                    p2 += p * p;
+                    bed += f.label[f.index(b, j)] == 1;
+                }
+            }
+            const double n = static_cast<double>(power.size());
+            contrast += p2 / n / ((p1 / n) * (p1 / n));
+            for (const double p : power) empty += p < 1e-3 * p1 / n;
+            cells += static_cast<unsigned>(power.size());
+            ++blocks;
+        }
+        REQUIRE(blocks > 0u);
+        INFO(from << " to " << to << " m: <I^2>/<I>^2 " << contrast / blocks << ", empty " << 100.0 * empty / cells
+                  << " %, labelled seabed " << 100.0 * bed / cells << " %");
+        CHECK_THAT(contrast / blocks, WithinAbs(2.0, 0.35));
+        CHECK(empty < 0.005 * cells);
+        CHECK(bed > 0.99 * cells);
+    }
+}
+
 TEST_CASE("ImagingSonar: a surface just past max range stays in the last bins of its beams") {
     // The default model with only the range cut to 1 m: the chirp's response
     // (~0.1 m each side) is far wider than a bin (0.7 mm), so a surface 1.04 m
