@@ -126,7 +126,8 @@ TEST_CASE("A sensor whose scan was replaced goes on scanning") {
         rig.render();
         for (auto& o : others) o.sensor->scanBegin(*rig.gpu.renderer, rig.scene, o.cloud);
     }
-    for (int i = 0; i < 10; ++i) step(rig, sensors, i * kFrame);
+    // A scan is ready when the GPU is done with it, some frames later.
+    for (int i = 0; i < 60; ++i) step(rig, sensors, i * kFrame);
     CHECK(lone.delivered >= 5);
 
     // The scan with colours between a scanBegin() and its scanCollect().
@@ -137,7 +138,7 @@ TEST_CASE("A sensor whose scan was replaced goes on scanning") {
     std::vector<Color> colors;
     one.sensor->scan(*rig.gpu.renderer, rig.scene, one.cloud, colors);
     CHECK(one.cloud.size() == 32 * 24);
-    for (int i = 0; i < 10; ++i) step(rig, rgbd, i * kFrame);
+    for (int i = 0; i < 60; ++i) step(rig, rgbd, i * kFrame);
     CHECK(one.delivered >= 5);
 }
 
