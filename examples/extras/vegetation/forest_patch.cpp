@@ -861,6 +861,8 @@ int main(int argc, char** argv) {
             }
 #endif
         }
+        // The last frame has to be back before the program ends: a driver that is still drawing for it has to be reset.
+        (void) renderer->readRGBPixels();
         std::exit(0);
     });
 }
