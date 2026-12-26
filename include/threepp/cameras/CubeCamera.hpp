@@ -66,6 +66,14 @@ namespace threepp {
 
             if (!this->parent) this->updateMatrixWorld();
 
+            // What surrounds this point holds no text that lies on the window.
+            struct WithoutOverlay {
+                Renderer& renderer;
+                const bool was = renderer.screenSpaceOverlay;
+                explicit WithoutOverlay(Renderer& r): renderer(r) { renderer.screenSpaceOverlay = false; }
+                ~WithoutOverlay() { renderer.screenSpaceOverlay = was; }
+            } withoutOverlay(renderer);
+
             auto cameraPX = this->children[0]->as<PerspectiveCamera>();
             auto cameraNX = this->children[1]->as<PerspectiveCamera>();
             auto cameraPY = this->children[2]->as<PerspectiveCamera>();

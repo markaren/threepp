@@ -43,6 +43,12 @@ namespace threepp {
         bool autoClearDepth = true;
         bool autoClearStencil = true;
 
+        // Does render() draw the scene's screen-space sprites (TextOverlay, a
+        // HUD) on top? The sensors and the environment captures turn it off
+        // for their own renders: the text is on the window, not in the scene.
+        // OpenGL only; Vulkan draws them into nothing but the window.
+        bool screenSpaceOverlay = true;
+
         bool sortObjects = true;
 
         std::vector<Plane> clippingPlanes;

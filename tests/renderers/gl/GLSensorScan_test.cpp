@@ -17,8 +17,11 @@
 
 #include "gl_test_helpers.hpp"
 
+#include "threepp/helpers/CameraSensor.hpp"
 #include "threepp/helpers/DepthSensor.hpp"
+#include "threepp/helpers/EventCameraSensor.hpp"
 #include "threepp/helpers/LidarSensor.hpp"
+#include "threepp/objects/TextOverlay.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -179,3 +182,70 @@ TEST_CASE("a seed reset replays the identical model-based cloud", "[sensors]") {
     lidar.scan(renderer, *scene, replayed);
     REQUIRE(sameCloud(first, replayed));
 }
+
+namespace {
+
+    // Text over the middle of the window, and in its corner: there it lies
+    // beyond a sensor's nearest range, straight ahead just within.
+    std::shared_ptr<TextOverlay> windowText() {
+
+        auto text = TextOverlay::create({}, 1.f);
+        text->addText("WW", TextOverlay::Place::Center, 24);
+        text->addText("WW", TextOverlay::Place::TopLeft, 24);
+        return text;
+    }
+
+    size_t bright(const std::vector<unsigned char>& image) {
+
+        size_t n = 0;
+        for (size_t i = 0; i + 2 < image.size(); i += 3) n += image[i] > 60 || image[i + 1] > 60 || image[i + 2] > 60;
+        return n;
+    }
+
+}// namespace
+
+TEST_CASE("text on the screen is in no sensor's data", "[sensors]") {
+
+    GLRenderer renderer(glCanvas());
+    auto camera = PerspectiveCamera::create(60, 1, 0.1f, 100.f);
+
+    auto scene = Scene::create();
+    scene->background = Color(0, 0, 0);
+    scene->add(windowText());
+
+    // The control: the window shows it.
+    renderer.render(*scene, *camera);
+    CHECK(bright(renderer.readRGBPixels()) > 0);
+
+    DepthSensor depth(60.f, 160, 120, 0.1f, 20.f);
+    depth.updateMatrixWorld();
+    std::vector<Vector3> cloud;
+    depth.scan(renderer, *scene, cloud);
+    CHECK(cloud.empty());
+    std::vector<Color> colors;
+    depth.scan(renderer, *scene, cloud, colors);
+    CHECK(cloud.empty());
+
+    LidarSensor lidar(LidarModel::VLP16(), 128, 0.1f, 20.f);
+    lidar.updateMatrixWorld();
+    std::vector<LidarReturn> returns;
+    lidar.scan(renderer, *scene, returns);
+    CHECK(returns.empty());
+
+    // Nor does it hide what is behind.
+    auto wall = Mesh::create(PlaneGeometry::create(40, 40), MeshBasicMaterial::create());
+    wall->position.z = -5;
+    scene->add(wall);
+    depth.scan(renderer, *scene, cloud);
+    CHECK(cloud.size() == 160u * 120u);
+    scene->remove(*wall);
+
+    CameraSensor picture(60.f, 160, 120, 0.1f, 20.f);
+    REQUIRE(picture.capture(renderer, *scene));
+    CHECK(bright(picture.image()) == 0);
+
+    // And the window still shows it afterwards.
+    renderer.render(*scene, *camera);
+    CHECK(bright(renderer.readRGBPixels()) > 0);
+}
+

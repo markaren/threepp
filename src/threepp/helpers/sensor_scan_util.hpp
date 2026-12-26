@@ -28,8 +28,10 @@ namespace threepp::sensorscan {
         ColorSpace cs;
         ToneMapping tm;
         bool ac;
+        bool overlay;
         explicit DataPassGuard(Renderer& renderer)
-            : r(renderer), cs(renderer.outputColorSpace), tm(renderer.toneMapping), ac(renderer.autoClear) {
+            : r(renderer), cs(renderer.outputColorSpace), tm(renderer.toneMapping), ac(renderer.autoClear),
+              overlay(renderer.screenSpaceOverlay) {
             r.outputColorSpace = LinearSRGBColorSpace;
             r.toneMapping = ToneMapping::None;
             // The scan re-renders its targets from scratch every call, so the
@@ -39,11 +41,14 @@ namespace threepp::sensorscan {
             // depth it wrote last scan) and the readback target silently
             // freezes at the previous image.
             r.autoClear = true;
+            // Text on the window is not in front of the sensor.
+            r.screenSpaceOverlay = false;
         }
         ~DataPassGuard() {
             r.outputColorSpace = cs;
             r.toneMapping = tm;
             r.autoClear = ac;
+            r.screenSpaceOverlay = overlay;
         }
     };
 

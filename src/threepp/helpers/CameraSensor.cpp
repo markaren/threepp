@@ -5,6 +5,7 @@
 #include "threepp/renderers/Renderer.hpp"
 #include "threepp/scenes/Scene.hpp"
 #include "threepp/utils/ImageUtils.hpp"
+#include "threepp/utils/ScopeExit.hpp"
 #include "threepp/utils/StringUtils.hpp"
 
 #ifdef THREEPP_WITH_VULKAN
@@ -130,10 +131,18 @@ bool CameraSensor::capture(Renderer& renderer, Scene& scene) {
         return false;
     }
 
-    renderer.render(scene, camera_);
-
-    auto pixels = renderer.readRGBPixels();
-    renderer.setRenderTarget(restore);
+    // Text on the window is not in front of the camera.
+    const bool overlay = renderer.screenSpaceOverlay;
+    std::vector<unsigned char> pixels;
+    {
+        utils::ScopeExit restoreAll([&] {
+            renderer.screenSpaceOverlay = overlay;
+            renderer.setRenderTarget(restore);
+        });
+        renderer.screenSpaceOverlay = false;
+        renderer.render(scene, camera_);
+        pixels = renderer.readRGBPixels();
+    }
 
     const auto expected = static_cast<std::size_t>(width_) * height_ * 3;
     if (pixels.size() != expected) return false;
