@@ -141,6 +141,59 @@ TEST_CASE("A sensor whose scan was replaced goes on scanning") {
     CHECK(one.delivered >= 5);
 }
 
+TEST_CASE("A camera sensor sees the parts of a scan the main view left out") {
+
+    Rig rig;
+    if (!rig.gpu) SKIP("no Vulkan device");
+
+    // Two clumps of splats, 40 m apart, and a table with one level that has
+    // both. The main view asks for the first clump only, as splats::selectLod
+    // does for a camera that has the second one outside its picture.
+    constexpr size_t kHalf = 4000;
+    SplatData data;
+    for (size_t i = 0; i < 2 * kHalf; ++i) {
+        const auto n = static_cast<float>(i % kHalf);
+        data.means.emplace_back((i < kHalf ? -20.f : 20.f) + std::sin(n * 12.9f), std::sin(n * 78.2f), std::sin(n * 37.7f));
+        data.scales.emplace_back(0.08f, 0.08f, 0.08f);
+        data.rotations.emplace_back();
+        data.opacities.push_back(0.9f);
+        data.sh.insert(data.sh.end(), {1.5f, 1.5f, 1.5f});
+    }
+    auto cloud = SplatCloud::create(data);
+    splats::LodTable table;
+    splats::LodLevel level;
+    level.count = 2 * kHalf;
+    table.levels.push_back(level);
+    cloud->setLodTable(std::move(table));
+    rig.scene.add(cloud);
+
+    CameraSensor sensor(60.f, 64u, 48u, 0.1f, 100.f);
+    sensor.position.set(20.f, 0.f, 6.f);
+    rig.scene.addRef(sensor);
+    const auto lit = [&] {
+        for (int i = 0; i < 10; ++i) {
+            rig.render();
+            sensor.capture(*rig.gpu.renderer, rig.scene);
+        }
+        const auto& rgb = sensor.image();
+        REQUIRE(rgb.size() == 64 * 48 * 3);
+        size_t n = 0;
+        for (size_t i = 0; i < rgb.size(); i += 3) n += rgb[i] > 60;
+        return n;
+    };
+
+    const size_t whole = lit();
+    REQUIRE(whole > 200);
+    cloud->setSubmitRanges({{0u, static_cast<uint32_t>(kHalf)}});
+    const size_t other = lit();
+    cloud->setSubmitRanges({{0u, 0u}});// all of it outside the main view
+    const size_t none = lit();
+    std::printf("the second clump in the sensor's picture: %zu pixels, %zu with the main view on the first, "
+                "%zu with the main view on neither\n", whole, other, none);
+    CHECK(other == whole);
+    CHECK(none == whole);
+}
+
 TEST_CASE("A colour camera's picture is of the pose at its time stamp") {
 
     Rig rig;

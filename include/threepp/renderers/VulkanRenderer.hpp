@@ -2062,10 +2062,11 @@ namespace threepp {
         // On, the view composites the clouds with the SAME deterministic
         // compute rasterizer the primary uses, at the same point in its frame
         // (linear HDR, before its bloom/tonemap/TAA tail) — an RGB CameraSensor
-        // pointed at a scan sees the scan. It draws what the app selected this
-        // frame: SplatCloud::setSubmitRanges is per-cloud state, so a
-        // dynamic-LOD app's secondary views inherit the PRIMARY's level
-        // selection rather than choosing their own.
+        // pointed at a scan sees the scan. It draws the ranges the app set
+        // (SplatCloud::setSubmitRanges), and the finest level, whole, of a
+        // cloud that has a table of levels: there the ranges are what
+        // splats::selectLod chose for the primary camera, and the chunks
+        // outside that camera's picture are not among them.
         //
         // The splat depth AOV stays primary-only (a secondary view's AOV image
         // is 1x1), and so does the debug checksum. False for an unknown handle,

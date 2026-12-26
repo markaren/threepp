@@ -1633,15 +1633,17 @@ void VulkanRenderer::Impl::addSecondaryViewSplatPasses(rg::RenderGraph& g) {
             // buffer per frame slot, which a second writer would overwrite).
             ViewContext& v = view();
             if (!v.splats || v.splatTarget == vulkan::SplatPass::kNoTarget) return;
-            if (!v.camera || !splat_->hasClouds()) return;
+            if (!v.camera || !splat_->hasClouds(v.splatTarget)) return;
 
             // The cloud list, the model matrices and the per-cloud percentile
             // interval were all built by collectSplatClouds for the PRIMARY
-            // camera and are reused verbatim. Only the percentiles are camera-
+            // camera and are reused verbatim. The percentiles are camera-
             // dependent, and they are a sort-key content interval rather than a
             // clamp — the exact min/max still come from this view's own
             // projection pass, so a splat outside the interval lands in a
-            // monotone tail bucket instead of collapsing onto the end.
+            // monotone tail bucket instead of collapsing onto the end. So are
+            // the chunks of a cloud with detail levels: record() takes
+            // CloudEntry::viewRanges for this target.
             Camera& cam = *v.camera;
             auto p = splatParams_;
             p.target      = v.splatTarget;
