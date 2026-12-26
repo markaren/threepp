@@ -52,9 +52,12 @@ namespace threepp {
      * In practice the editor's furniture stays out anyway: secondary views
      * skip the overlay pass, which is where the grid, gizmos and cloud
      * overlays live. A MESH visible at render time is in the picture, exactly
-     * as it is in the ranging sensors' TLAS. Called after render() inside
-     * canvas.animate(), the Vulkan capture ends that frame (see
-     * VulkanRenderer::readViewRGBPixels): render a HUD before it.
+     * as it is in the ranging sensors' TLAS, except one that VulkanRenderer
+     * draws over the finished picture: a wireframe, and a MeshBasicMaterial
+     * with `transparent` set and no map. No sensor there sees those.
+     *
+     * Called after render() inside canvas.animate(), the Vulkan capture ends
+     * that frame (see VulkanRenderer::readViewRGBPixels): render a HUD before it.
      *
      * The camera looks down its node's local -Z, the same convention as every
      * threepp camera and as DepthSensor, so a sensor parented to a tool flange

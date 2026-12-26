@@ -182,8 +182,9 @@ namespace threepp {
         // and splats have none: a pixel of theirs has the label of what is
         // behind. A decal leaves its surface's. False when there is no frame.
         //
-        // VulkanRenderer reads them from its G-buffer. GLRenderer draws the
-        // scene once more for them (GLRenderer::readLabels).
+        // VulkanRenderer reads them from its G-buffer, where wireframes and a
+        // MeshBasicMaterial with `transparent` set and no map are missing, too.
+        // GLRenderer draws the scene once more for them (GLRenderer::readLabels).
         virtual bool readLabels(Object3D& /*scene*/, Camera& /*camera*/, LabelImage& /*out*/) { return false; }
 
         // --- HDRI sun (the one-sun policy) ---
