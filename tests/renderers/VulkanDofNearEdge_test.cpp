@@ -13,6 +13,9 @@
 //   * A striped far wall is as even next to the card as away from it. A tile or
 //     two from the card the near radius falls to nothing, and there the near
 //     field must not lay the half-res picture of the stripes over their blur.
+// The edges are measured again under DLSS ray reconstruction, where it is there:
+// the pass then runs on the upscaled picture and takes its depth from several
+// samples round a pixel, on both sides of an outline (dof_depth.glsl, nearCoc).
 // The clock is pinned and each picture restarts the temporal histories.
 //
 //   VulkanDofNearEdge_test [--shot <dir>]     writes the pictures too, as PPMs
@@ -179,6 +182,16 @@ int main(int argc, char** argv) {
     for (int x = static_cast<int>(kEdge) + 10; x < kEdge + 50; x += 2) beside = std::max(beside, stripes(wall, x, x + 2 * kStripe));
     std::printf("[stripes] of a striped far wall's contrast %.3f remains beside the card, %.3f away from it\n", beside, away);
     check(beside < away + 0.05, "the far wall is blurred as evenly beside the card");
+
+    if (r.dlssAvailable() && r.dlssRayReconstructionAvailable()) {
+        r.setRenderScale(0.67f);
+        r.setDlss(true);
+        r.setDlssRayReconstruction(true);
+        gateEdge("dlss-rr");
+        check(r.dlss() && r.dlssRayReconstruction(), "ray reconstruction resolved those frames");
+    } else {
+        std::printf("[dlss-rr] not available here\n");
+    }
 
     std::printf(vktest::failures == 0 ? "\nOK\n" : "\n%d CHECK(S) FAILED\n", vktest::failures);
     return vktest::failures == 0 ? 0 : 1;

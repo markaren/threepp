@@ -49,11 +49,14 @@ void main() {
 
     vec3  colorSum = vec3(0.0);
     float dMin     = 1e30;
+    float cNear    = 1e30;
     for (int i = 0; i < 4; ++i) {
         const ivec2 q = min(fp + ivec2(i & 1, i >> 1), mx);
         colorSum += texelFetch(sceneTex, q, 0).rgb;
-        dMin = min(dMin, dofViewDepthAt(q));
+        float n;
+        dMin  = min(dMin, dofViewDepthAt(q, n));
+        cNear = min(cNear, n);
     }
-    const float coc = cocFullPx(dMin) * 0.5;// half-res pixel units
+    const float coc = min(cocFullPx(dMin), cNear) * 0.5;// half-res pixel units
     imageStore(halfImg, hp, vec4(colorSum * 0.25, coc));
 }
