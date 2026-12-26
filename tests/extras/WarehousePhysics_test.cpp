@@ -74,6 +74,39 @@ TEST_CASE("A warehouse's lanes, levellers and yard are floor to stand on, and it
     }
 }
 
+TEST_CASE("A warehouse's goods can be unpacked, in the racks and by the docks") {
+
+    const auto warehouse = Warehouse::create(few());
+    warehouse->position.set(3.f, 0.f, -2.f);
+    Scene scene;
+    scene.add(warehouse);
+    PhysxWorld world;
+    const auto bodies = addWarehouse(world, *warehouse, true);
+    const auto first = [](const auto& places) {
+        std::vector<std::size_t> out;
+        for (std::size_t i = 0; i < places.size() && out.size() < 4; ++i) {
+            if (places[i].occupied && !makeLoadPieces(places[i].load, places[i].loadRoom, places[i].loadSeed).empty()) out.push_back(i);
+        }
+        return out;
+    };
+    const auto near = [&](const std::vector<LooseGoods>& goods, const std::vector<std::size_t>& which, const auto& places) {
+        REQUIRE(goods.size() == which.size());
+        for (std::size_t i = 0; i < which.size(); ++i) {
+            CHECK_FALSE(goods[i].empty());
+            for (auto* body : goods[i]) {
+                const auto p = body->getGlobalPose().p;
+                const auto& at = places[which[i]].position;
+                CHECK(std::hypot(p.x - 3.f - at.x, p.z + 2.f - at.z) < 0.72f);
+                CHECK(p.y > at.y + kPalletHeight - 1e-3f);
+            }
+        }
+    };
+    const auto& places = warehouse->racks().places();
+    const auto racked = first(places), staged = first(warehouse->staged());
+    near(unpack(world, *warehouse, bodies, racked), racked, places);
+    near(unpackStaged(world, *warehouse, bodies, staged), staged, warehouse->staged());
+}
+
 TEST_CASE("A pallet by the docks that is pushed moves what is drawn of it, and the others stay") {
 
     const auto warehouse = Warehouse::create(few());

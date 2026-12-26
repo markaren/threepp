@@ -171,7 +171,9 @@ namespace threepp::vehicle {
                 const PxRigidActor* nearest = nullptr;
                 float best = 0.35f;
                 for (const auto* a : touched({0.3f, 0.12f, 0.3f}, PxTransform(p + PxVec3(0.f, 0.10f, 0.f)))) {
-                    if (const float d = (a->getGlobalPose().p - p).magnitude(); d < best) {
+                    const PxVec3 off = a->getGlobalPose().p - p;
+                    if (off.y > 0.12f) continue;// loose goods on it
+                    if (const float d = off.magnitude(); d < best) {
                         best = d;
                         nearest = a;
                     }
@@ -190,7 +192,10 @@ namespace threepp::vehicle {
                 const PxVec3 carried(later_.shift, later_.lift + T::forkLow - 0.10f, T::forkFace + later_.reach + 0.62f);
                 for (const auto* a : touched(toPxVec3(size) * 0.5f, toPxTransform(position, rotation))) {
                     const PxVec3 off = here.transformInv(a->getGlobalPose().p) - carried;
-                    if (std::abs(off.y) > 0.12f || std::hypot(off.x, off.z) > 0.35f) return false;
+                    const bool pallet = std::abs(off.y) <= 0.12f && std::hypot(off.x, off.z) <= 0.35f;
+                    // Or loose goods on it, which it holds with its shorter side across.
+                    const bool goods = off.y > 0.12f && off.y < 2.f && std::abs(off.x) < 0.45f && std::abs(off.z) < 0.65f;
+                    if (!pallet && !goods) return false;
                 }
                 return true;
             };

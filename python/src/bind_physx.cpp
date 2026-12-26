@@ -204,6 +204,22 @@ inline py::object rigidBodyOf(::physx::PxRigidActor* actor, PhysxWorld& world) {
     return body;
 }
 
+inline std::vector<::physx::PxRigidActor*> actorsOf(const std::vector<std::optional<RigidBody>>& bodies) {
+    std::vector<::physx::PxRigidActor*> out;
+    for (const auto& body : bodies) out.push_back(body ? body->raw() : nullptr);
+    return out;
+}
+
+inline py::typing::List<py::typing::List<RigidBody>> looseGoods(const std::vector<industrial::LooseGoods>& goods, PhysxWorld& world) {
+    py::typing::List<py::typing::List<RigidBody>> out;
+    for (const auto& load : goods) {
+        py::typing::List<RigidBody> bodies;
+        for (auto* actor : load) bodies.append(rigidBodyOf(actor, world));
+        out.append(bodies);
+    }
+    return out;
+}
+
 // The batched joint setters take one value per DOF. The C++ side took as many as it had room
 // for and dropped the rest, so a short array left the last joints where they were.
 inline void requireDofCount(const char* what, py::ssize_t given, const Articulation& art) {
@@ -1378,6 +1394,27 @@ namespace threepp_py {
                      "Add a Warehouse where it stands. Returns (building, pallets, staged): one static body for all that is fixed, and a "
                      "body or None for each of warehouse.racks.places and of warehouse.staged. With loose, a pallet and its goods are one "
                      "dynamic body, as in add_pallet_rack. Do not move the warehouse afterwards.")
+                .def("unpack",
+                     [](PhysxWorld& w, industrial::PalletRack& rack, const std::vector<std::optional<RigidBody>>& pallets,
+                        const std::vector<std::size_t>& places, const py::object& material) {
+                         ::physx::PxMaterial* mat = material.is_none() ? nullptr : material.cast<PhysxMaterial*>()->raw();
+                         return looseGoods(industrial::unpack(w, rack, {nullptr, actorsOf(pallets)}, places, mat), w);
+                     },
+                     py::arg("rack"), py::arg("pallets"), py::arg("places"), py::arg("material") = py::none(), py::keep_alive<1, 2>(),
+                     "Make a body of every carton, crate and sack at some of rack.places, given by their indices. `pallets` is the list "
+                     "that add_pallet_rack returned, or add_warehouse for warehouse.racks: these bodies go on as the bare pallets. Returns "
+                     "a list of bodies for each of `places`, asleep if the pallet is. It is empty where there are no goods, where they are strapped "
+                     "together, and where they were unpacked before. A full pallet is up to about 150 bodies, so unpack those that something will "
+                     "happen to.")
+                .def("unpack_staged",
+                     [](PhysxWorld& w, industrial::Warehouse& warehouse, const std::vector<std::optional<RigidBody>>& staged,
+                        const std::vector<std::size_t>& places, const py::object& material) {
+                         ::physx::PxMaterial* mat = material.is_none() ? nullptr : material.cast<PhysxMaterial*>()->raw();
+                         return looseGoods(industrial::unpackStaged(w, warehouse, {nullptr, {}, actorsOf(staged)}, places, mat), w);
+                     },
+                     py::arg("warehouse"), py::arg("staged"), py::arg("places"), py::arg("material") = py::none(), py::keep_alive<1, 2>(),
+                     "As unpack, for the goods by the docks: places are indices into warehouse.staged, and `staged` is the list of bodies that "
+                     "add_warehouse returned.")
                 .def("add_rock",
                      [](PhysxWorld& w, const terrain::Rock& rock, const py::handle& object, bool dynamic, const py::object& material) {
                          ::physx::PxMaterial* mat = material.is_none() ? nullptr : material.cast<PhysxMaterial*>()->raw();

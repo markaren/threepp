@@ -61,17 +61,36 @@ namespace {
     // 25 kg over a pallet's outline.
     constexpr float kStackedPallets = 25.f / (kPalletLength * kPalletWidth * kPalletHeight);
 
-    void addEmptyPallets(SolidBuilder& b, math::Rng& rng, float maxHeight, Colliders& solids) {
+    void addEmptyPallets(SolidBuilder& b, math::Rng& rng, float maxHeight, Colliders& solids, std::vector<LoadPiece>* pieces) {
 
         const int count = std::min(layersFor(rng, maxHeight, kPalletHeight, 0.5f), 10);
         if (count > 0) stand(solids, 0, 0, 0, {kPalletLength, kPalletHeight * static_cast<float>(count), kPalletWidth}, kStackedPallets);
         const Matrix4 base = b.frame;
         for (int i = 0; i < count; ++i) {
             const float askew = rng.nextFloatSpread(0.03f), offZ = rng.nextFloatSpread(0.03f), offX = rng.nextFloatSpread(0.03f);
-            b.frame = placed(base, offX, static_cast<float>(i) * kPalletHeight, offZ, askew);
+            const float y = static_cast<float>(i) * kPalletHeight;
+            if (pieces) {
+                SolidBuilder alone;
+                auto own = rng;
+                addPallet(alone, own);
+                pieces->push_back({alone.build(), {offX, y, offZ}, askew, palletColliders()});
+            }
+            b.frame = placed(base, offX, y, offZ, askew);
             addPallet(b, rng);
         }
         b.frame = base;
+    }
+
+    void addLoad(SolidBuilder& b, LoadKind kind, float maxHeight, std::uint64_t seed, Colliders& solids, std::vector<LoadPiece>* pieces = nullptr) {
+
+        math::Rng rng = math::Rng(seed).fork(static_cast<std::uint64_t>(kind));
+        switch (kind) {
+            case LoadKind::None: break;
+            case LoadKind::Cartons: addCartons(b, rng, maxHeight, seed, solids, pieces); break;
+            case LoadKind::Crates: addCrates(b, rng, maxHeight, solids, pieces); break;
+            case LoadKind::Sacks: addSacks(b, rng, maxHeight, solids, pieces); break;
+            case LoadKind::EmptyPallets: addEmptyPallets(b, rng, maxHeight, solids, pieces); break;
+        }
     }
 
 }// namespace
@@ -91,16 +110,18 @@ std::shared_ptr<BufferGeometry> threepp::industrial::makeLoadGeometry(LoadKind k
     SolidBuilder b;
     b.afar = afar;
     Colliders solids;
-    math::Rng rng = math::Rng(seed).fork(static_cast<std::uint64_t>(kind));
-    switch (kind) {
-        case LoadKind::None: break;
-        case LoadKind::Cartons: addCartons(b, rng, maxHeight, seed, solids); break;
-        case LoadKind::Crates: addCrates(b, rng, maxHeight, solids); break;
-        case LoadKind::Sacks: addSacks(b, rng, maxHeight, solids); break;
-        case LoadKind::EmptyPallets: addEmptyPallets(b, rng, maxHeight, solids); break;
-    }
+    addLoad(b, kind, maxHeight, seed, solids);
     if (colliders) *colliders = std::move(solids);
     return b.empty() ? nullptr : b.build();
+}
+
+std::vector<LoadPiece> threepp::industrial::makeLoadPieces(LoadKind kind, float maxHeight, std::uint64_t seed) {
+
+    SolidBuilder whole;
+    Colliders solids;
+    std::vector<LoadPiece> pieces;
+    addLoad(whole, kind, maxHeight, seed, solids, &pieces);
+    return pieces;
 }
 
 std::shared_ptr<Material> threepp::industrial::makePalletMaterial() {

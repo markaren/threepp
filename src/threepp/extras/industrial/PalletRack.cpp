@@ -440,6 +440,8 @@ void PalletRack::buildPallets() {
                         auto laid = stock.lay(rng, at(place.position.x, place.position.y, place.position.z, place.yaw), places_.size());
                         place.load = laid.load;
                         place.loadHeight = laid.height;
+                        place.loadRoom = laid.room;
+                        place.loadSeed = laid.seed;
                         place.colliders = std::move(laid.colliders);
                     }
                     places_.push_back(std::move(place));
