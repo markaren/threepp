@@ -196,6 +196,7 @@ void DepthSensor::scan(Renderer& renderer, Scene& scene, std::vector<Vector3>& c
         auto& lidar = aimedTracedBackend();
         std::vector<LidarReturn> returns;
         lidar.scan(*vk, returns);// range noise applied by the back-end
+        dropPendingScan();
         gatherPoints(returns, cloud, &colors);
         return;
     }

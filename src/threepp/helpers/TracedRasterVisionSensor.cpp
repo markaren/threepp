@@ -61,6 +61,7 @@ bool TracedRasterVisionSensor<PointT>::scanBegin(Renderer& renderer, Scene& scen
         // caller keeps whatever cloud it had rather than being handed an empty
         // one, and tries again next frame.
         scanPending_ = lidar.scanFired();
+        if (!scanPending_) scanRefused();
         // `cloud` is deliberately NOT cleared. It still holds the last
         // delivered scan, and a viewer reading it between fire and delivery
         // must see that rather than an empty one — clearing here made the
@@ -98,7 +99,9 @@ bool TracedRasterVisionSensor<PointT>::scanCollect(Renderer& renderer, Cloud& cl
     if (auto* vk = dynamic_cast<VulkanRenderer*>(&renderer)) {
         scanPending_ = false;
         if (!tracedBackend_) return false;
-        return collectTraced(*tracedBackend_, *vk, cloud);
+        if (collectTraced(*tracedBackend_, *vk, cloud)) return true;
+        scanRefused();
+        return false;
     }
 #else
     (void) renderer;

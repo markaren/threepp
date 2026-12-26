@@ -179,6 +179,10 @@ namespace threepp {
             return true;
         }
 
+        // For a scan that takes the place of a fired one: the back-end holds one
+        // dispatch at a time, and nothing is left to collect for the earlier.
+        void dropPendingScan() { scanPending_ = false; }
+
     private:
         // Path-traced back-end for Vulkan scans, built on first use and kept.
         std::unique_ptr<PathTracedLidarSensor> tracedBackend_;

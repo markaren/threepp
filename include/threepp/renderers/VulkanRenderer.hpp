@@ -2149,7 +2149,7 @@ namespace threepp {
         // The handle keeps several sensors independent: a rig with a LIDAR and
         // a depth camera both due on the same frame each get their own slot, so
         // which frame a sensor scans on never depends on what else is in the
-        // scene. A few scans may be outstanding at once; beyond that Begin
+        // scene. 16 scans may be outstanding at once; beyond that Begin
         // returns kNoLidarScan and the caller retries next frame. On a
         // non-Vulkan renderer there is no equivalent, which is why LidarSensor
         // keeps the synchronous path for raster backends.
@@ -2159,6 +2159,10 @@ namespace threepp {
         // Whether that dispatch has finished. A fence poll, never a wait;
         // false for a handle that is not outstanding.
         [[nodiscard]] bool scanLidarReady(int handle) const;
+        // Whether there is still a scan to collect for the handle, ready or
+        // not. A finished scan nobody collected gives its place to a new one
+        // when all are taken; whoever still waits for it learns that here.
+        [[nodiscard]] bool scanLidarOutstanding(int handle) const;
         // Take delivery, waiting if it somehow has not finished. False when the
         // handle is not outstanding, in which case `results` is left empty.
         // `cleanResults` takes the paired clean leg, as in scanLidar above.

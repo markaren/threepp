@@ -1,0 +1,142 @@
+// Sensors in a frame loop on the Vulkan renderer: many ranging sensors that
+// share the scanner, and the time and pose of a colour camera's pictures.
+
+#include <catch2/catch_test_macros.hpp>
+
+#include "threepp/cameras/PerspectiveCamera.hpp"
+#include "threepp/extras/editor/SensorConfig.hpp"
+#include "threepp/extras/editor/SensorPlaySession.hpp"
+#include "threepp/geometries/BoxGeometry.hpp"
+#include "threepp/geometries/PlaneGeometry.hpp"
+#include "threepp/helpers/CameraSensor.hpp"
+#include "threepp/helpers/DepthSensor.hpp"
+#include "threepp/materials/MeshBasicMaterial.hpp"
+#include "threepp/objects/Group.hpp"
+#include "threepp/objects/Mesh.hpp"
+#include "threepp/objects/SplatCloud.hpp"
+#include "threepp/scenes/Scene.hpp"
+#include "threepp/splats/SplatData.hpp"
+#include "threepp/splats/SplatLod.hpp"
+
+#include "vulkan_test_util.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <vector>
+
+using namespace threepp;
+
+namespace {
+
+    constexpr double kFrame = 1.0 / 60.0;
+
+    struct Rig {
+
+        vktest::HeadlessVulkan gpu = vktest::openHeadlessVulkan("VulkanSensorLoop_test", 160, 120);
+        Scene scene;
+        PerspectiveCamera camera{60.f, 160.f / 120.f, 0.1f, 100.f};
+
+        [[nodiscard]] bool traces() const { return gpu && gpu.renderer->rayTracingSupported(); }
+
+        void render() {
+            gpu.canvas->animateOnce([&] { gpu.renderer->render(scene, camera); });
+        }
+
+        std::shared_ptr<Mesh> wall(float z) {
+            auto mesh = Mesh::create(PlaneGeometry::create(50, 50), MeshBasicMaterial::create());
+            mesh->position.z = z;
+            scene.add(mesh);
+            return mesh;
+        }
+    };
+
+    struct Driven {
+        std::unique_ptr<DepthSensor> sensor;
+        std::vector<Vector3> cloud;
+        int delivered = 0;
+    };
+
+    std::vector<Driven> depthSensors(int count, double rateHz) {
+        std::vector<Driven> out(static_cast<size_t>(count));
+        for (auto& d : out) {
+            d.sensor = std::make_unique<DepthSensor>(60.f, 32u, 24u, 0.1f, 50.f);
+            d.sensor->setRateHz(rateHz);
+        }
+        return out;
+    }
+
+    // The loop of TracedRasterVisionSensor.hpp: collect what is ready, tick,
+    // fire what is due.
+    void step(Rig& rig, std::vector<Driven>& sensors, double time) {
+        for (auto& d : sensors) {
+            if (d.sensor->scanReady(*rig.gpu.renderer) && d.sensor->scanCollect(*rig.gpu.renderer, d.cloud) &&
+                !d.cloud.empty()) ++d.delivered;
+        }
+        for (auto& d : sensors) {
+            d.sensor->tick(kFrame, time);
+            if (d.sensor->scanDue() && !d.sensor->scanPending())
+                d.sensor->scanBegin(*rig.gpu.renderer, rig.scene, d.cloud);
+        }
+        rig.render();
+    }
+
+}// namespace
+
+TEST_CASE("Every ranging sensor of a large rig delivers its scans") {
+
+    Rig rig;
+    if (!rig.traces()) SKIP("no Vulkan ray tracing device");
+    rig.wall(-5);
+    for (int i = 0; i < 3; ++i) rig.render();
+
+    // 20 at once is more than the scanner runs at a time: the last ones are
+    // refused in the frame they are due and have to fire in a later one.
+    for (const int count : {5, 20}) {
+        auto sensors = depthSensors(count, 10.0);
+        constexpr int kFrames = 120;
+        for (int i = 1; i <= kFrames; ++i) step(rig, sensors, i * kFrame);
+        int least = kFrames, most = 0;
+        for (const auto& d : sensors) {
+            least = std::min(least, d.delivered);
+            most = std::max(most, d.delivered);
+        }
+        std::printf("%d depth sensors at 10 Hz for 2 s: %d to %d scans each\n", count, least, most);
+        // 20 are due in 2 s; the last can still be on its way.
+        CHECK(least >= 18);
+        CHECK(most <= 20);
+    }
+}
+
+TEST_CASE("A sensor whose scan was replaced goes on scanning") {
+
+    Rig rig;
+    if (!rig.traces()) SKIP("no Vulkan ray tracing device");
+    rig.wall(-5);
+    for (int i = 0; i < 3; ++i) rig.render();
+
+    // A scan nobody collects gives its place to later ones.
+    auto sensors = depthSensors(1, 0.0);
+    auto& lone = sensors.front();
+    lone.sensor->scanBegin(*rig.gpu.renderer, rig.scene, lone.cloud);
+    REQUIRE(lone.sensor->scanPending());
+    auto others = depthSensors(20, 0.0);
+    for (int i = 0; i < 4; ++i) {
+        rig.render();
+        for (auto& o : others) o.sensor->scanBegin(*rig.gpu.renderer, rig.scene, o.cloud);
+    }
+    for (int i = 0; i < 10; ++i) step(rig, sensors, i * kFrame);
+    CHECK(lone.delivered >= 5);
+
+    // The scan with colours between a scanBegin() and its scanCollect().
+    auto rgbd = depthSensors(1, 0.0);
+    auto& one = rgbd.front();
+    one.sensor->scanBegin(*rig.gpu.renderer, rig.scene, one.cloud);
+    rig.render();
+    std::vector<Color> colors;
+    one.sensor->scan(*rig.gpu.renderer, rig.scene, one.cloud, colors);
+    CHECK(one.cloud.size() == 32 * 24);
+    for (int i = 0; i < 10; ++i) step(rig, rgbd, i * kFrame);
+    CHECK(one.delivered >= 5);
+}

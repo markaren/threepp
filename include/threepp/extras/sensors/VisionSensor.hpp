@@ -94,6 +94,11 @@ namespace threepp {
             scanDue_ = false;
         }
 
+        // The scan that beginScan() stamped did not start (too many are running),
+        // or its place went to another before it was collected: it is still due,
+        // so the caller fires it again at once and not a whole period later.
+        void scanRefused() { scanDue_ = true; }
+
         // Corrupt one clean range [m]. A zero model returns `range` untouched
         // and draws no random numbers, so a ground-truth capture is bit-exact
         // and costs nothing. Returns of exactly this call order are what the

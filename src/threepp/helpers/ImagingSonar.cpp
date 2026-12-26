@@ -85,10 +85,13 @@ void ImagingSonar::pingBegin(VulkanRenderer& renderer) {
     }
     pingKey_ = echo::combineKeys(model.seed ^ 0x9A11ULL, pings_++);
     handle_ = renderer.scanLidarBegin(beams_, params);
+    if (handle_ == VulkanRenderer::kNoLidarScan) scanRefused();
 }
 
 bool ImagingSonar::pingReady(const VulkanRenderer& renderer) const {
-    return handle_ != VulkanRenderer::kNoLidarScan && renderer.scanLidarReady(handle_);
+    // A scan that is gone is ready, too: collecting it says so and ends the wait.
+    return handle_ != VulkanRenderer::kNoLidarScan &&
+           (renderer.scanLidarReady(handle_) || !renderer.scanLidarOutstanding(handle_));
 }
 
 bool ImagingSonar::pingCollectAsync(VulkanRenderer& renderer) {
@@ -96,7 +99,10 @@ bool ImagingSonar::pingCollectAsync(VulkanRenderer& renderer) {
     const int h = handle_;
     handle_ = VulkanRenderer::kNoLidarScan;
     returns_.clear();
-    if (!renderer.scanLidarCollect(h, returns_)) return false;
+    if (!renderer.scanLidarCollect(h, returns_)) {
+        scanRefused();
+        return false;
+    }
     asyncReturns_ = returns_;
     asyncPending_ = true;
     fold_ = std::async(std::launch::async, [this, m = model, mats = materials, o = origin_, rot = rotation_,
@@ -126,7 +132,10 @@ bool ImagingSonar::pingCollect(VulkanRenderer& renderer, SonarFrame& out) {
     if (handle_ == VulkanRenderer::kNoLidarScan) return false;
     const int h = handle_;
     handle_ = VulkanRenderer::kNoLidarScan;
-    if (!renderer.scanLidarCollect(h, returns_)) return false;
+    if (!renderer.scanLidarCollect(h, returns_)) {
+        scanRefused();
+        return false;
+    }
     synth_->synthesize(model, materials, returns_, origin_, rotation_, pingKey_, out, threads);
     out.time = lastScanTime();
     return true;
