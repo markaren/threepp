@@ -163,7 +163,8 @@ namespace threepp {
         // Per-AOV element layout (bytesPerPixel):
         //   Depth  (4)  1x float32 : reversed-Z NDC depth in [0,1] (1=near, 0=far)
         //   Normal (8)  4x float16 : world normal encoded n*0.5+0.5 in xyz, roughness in w
-        //   Motion (8)  4x float16 : screen-space motion (prevNDC - currNDC) in xy, prevDepth in z
+        //   Motion (8)  4x float16 : screen-space motion (prevNDC - currNDC) in xy, y UP (in rows
+        //                  counted downwards it is -0.5 * height * y), prevDepth in z + w
         //   Ids    (16) 4x uint32  : x = instanceCustomIndex+1 (0 = sky/no-hit), y = meshId, z = flag bits
         //   Albedo (4)  4x unorm8  : linear base colour in rgb, metalness in a
         //   SplatDepth (4) 1x float32 : Gaussian-splat VIEW DISTANCE in world

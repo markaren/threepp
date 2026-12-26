@@ -262,6 +262,35 @@ def test_readback_inside_the_frame_returns_that_frame(vk_canvas, vk_renderer):
     assert _dominant(got["hud"][5, 5]) == "g", f"scene beside the HUD: {got['hud'][5, 5]}"
 
 
+def test_motion_points_from_a_pixel_to_where_its_surface_was(vk_renderer):
+    """Rows count downwards, and so does the motion's y: a box that went right
+    and up came from the left and below."""
+    scene, cam = make_scene()
+    box = scene.children[0]
+    cam.position.set(0, 0, 4)
+    cam.look_at(0, 0, 0)
+    r = vk_renderer
+
+    def centre():
+        rows, cols = np.nonzero(r.read_instance_ids(scene, cam))
+        return np.array([cols.mean(), rows.mean()])
+
+    before = centre()
+    box.position.set(0.1, 0.2, 0)
+    after = centre()
+    box.position.set(0, 0, 0)
+    r.render(scene, cam)
+    r.render(scene, cam)
+    box.position.set(0.1, 0.2, 0)
+    flow = r.read_motion(scene, cam)
+    x, y = after.round().astype(int)
+    assert (after - before)[0] > 3 and (after - before)[1] < -6, (before, after)
+    # The box's front is nearer than its middle, so it moves a little further.
+    assert np.allclose(flow[y, x], before - after, rtol=0.25), (flow[y, x], before - after)
+    typed = r.read_aovs_typed(scene, cam, ["motion"])["motion"]
+    assert typed.shape == flow.shape
+
+
 def test_one_call_draws_one_frame(vk_renderer):
     """render() and the reads that render draw one frame each, outside the canvas
     loop too: the box's step between two calls is the motion of the second, and a

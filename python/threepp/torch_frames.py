@@ -86,7 +86,10 @@ class FrameTensors:
         ``VulkanRenderer::enableFrameInterop``: depth is REVERSED-Z NDC in
         [0, 1] (1 = near), normals are encoded n*0.5+0.5 in xyz, ids carries
         the visible index in x, the stable instance id in y and flags|class in
-        z. Nothing is decoded here; a decode would be a copy.
+        z, motion the change of NDC position (previous - current) in xy with y
+        UP: in rows counted downwards it is ``-0.5 * H * y``, as
+        ``VulkanRenderer.read_motion`` gives it. Nothing is decoded here; a
+        decode would be a copy.
     bgra : bool
         True when ``color`` is B,G,R,A rather than R,G,B,A (the swapchain
         format; B8G8R8A8 is what threepp asks for and normally gets).

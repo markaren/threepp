@@ -435,7 +435,8 @@ namespace {
 
         // Screen-space motion vectors (H, W, 2) float32, in PIXELS: where each
         // surface was last frame minus where it is now (prev - curr). +x is
-        // rightward; the y sign follows the Vulkan NDC (down-positive) convention.
+        // rightward, +y down the rows. The attachment holds an NDC delta from
+        // before the raster's y flip, whose y is up.
         static py::array_t<float> decode_motion(const std::vector<uint8_t>& raw, int w, int h) {
             if (raw.empty() || w <= 0 || h <= 0) {
                 return py::array_t<float>({py::ssize_t(0), py::ssize_t(0), py::ssize_t(2)});
@@ -444,7 +445,7 @@ namespace {
             auto* dst     = arr.mutable_data();
             const auto* s = reinterpret_cast<const uint16_t*>(raw.data());// RGBA16F, .xy = NDC delta
             const float sx = 0.5f * static_cast<float>(w);
-            const float sy = 0.5f * static_cast<float>(h);
+            const float sy = -0.5f * static_cast<float>(h);
             const size_t px = static_cast<size_t>(w) * h;
             for (size_t i = 0; i < px; ++i) {
                 dst[i * 2 + 0] = half_to_float(s[i * 4 + 0]) * sx;// NDC delta → pixels
