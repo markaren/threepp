@@ -140,7 +140,8 @@ namespace threepp::vulkan {
         b[9].binding = 7;
         b[9].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         b[9].descriptorCount = kMaxMaterialTextures;
-        b[9].stageFlags = VK_SHADER_STAGE_ANY_HIT_BIT_KHR;
+        b[9].stageFlags = VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR |
+                          VK_SHADER_STAGE_ANY_HIT_BIT_KHR;
 
         VkDescriptorSetLayoutCreateInfo dlci{};
         dlci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;

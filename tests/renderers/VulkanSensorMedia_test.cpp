@@ -499,6 +499,70 @@ TEST_CASE("Lidar: a stretched mesh has the normal of the surface it shows") {
     CHECK(r.normal.z == Catch::Approx(std::sqrt(0.5)).margin(0.002));
 }
 
+TEST_CASE("Lidar: maps and vertex colours count as the constants do") {
+
+    Rig rig;
+    if (!rig.traces()) SKIP("no Vulkan ray tracing device");
+
+    // glTF has a metalness of 1 beside a map that says "not metal": a wall like
+    // that is the wall with the numbers written out.
+    const auto plain = [](unsigned char r, unsigned char g, unsigned char b) {
+        std::vector<unsigned char> pixels;
+        for (int i = 0; i < 16; ++i) pixels.insert(pixels.end(), {r, g, b, 255});
+        auto map = DataTexture::create(pixels, 4, 4);
+        map->needsUpdate();
+        return map;
+    };
+    const auto wall = rig.wall(-5);
+    const auto intensity = [&](const std::shared_ptr<MeshPhysicalMaterial>& material, float degrees) {
+        wall->setMaterial(material);
+        rig.frames(3);
+        const float a = degrees * 3.14159265f / 180.f;
+        LidarParams params;
+        params.detectorThreshold = 0.f;
+        const auto out = rig.scan({{Vector3(0, 0, 0), Vector3(std::sin(a), 0, -std::cos(a))}}, params);
+        REQUIRE(out.front().returnNo == 1);
+        return static_cast<double>(out.front().intensity);
+    };
+    const auto physical = [](float albedo, float metalness, float roughness, float transmission) {
+        auto m = MeshPhysicalMaterial::create();
+        m->color = Color(albedo, albedo, albedo);
+        m->metalness = metalness;
+        m->roughness = roughness;
+        m->transmission = transmission;
+        return m;
+    };
+
+    for (const float degrees : {0.f, 60.f}) {
+        INFO(degrees << " degrees");
+
+        const double numbers = intensity(physical(0.5f, 0.f, 0.6f, 0.f), degrees);
+        auto mapped = physical(0.5f, 1.f, 1.f, 0.f);
+        mapped->metalnessMap = mapped->roughnessMap = plain(0, 153, 0);
+        const double maps = intensity(mapped, degrees);
+        std::printf("wall at %.0f degrees: %.4f by numbers, %.4f by maps\n", degrees, numbers, maps);
+        CHECK(maps == Catch::Approx(numbers).epsilon(0.01));
+
+        auto painted = physical(1.f, 0.f, 0.6f, 0.f);
+        painted->map = plain(51, 51, 51);
+        painted->map->colorSpace = ColorSpace::Linear;
+        CHECK(intensity(painted, degrees) ==
+              Catch::Approx(intensity(physical(0.2f, 0.f, 0.6f, 0.f), degrees)).epsilon(0.01));
+
+        auto glazed = physical(0.5f, 0.f, 0.6f, 1.f);
+        glazed->transmissionMap = plain(128, 0, 0);
+        CHECK(intensity(glazed, degrees) ==
+              Catch::Approx(intensity(physical(0.5f, 0.f, 0.6f, 128.f / 255.f), degrees)).epsilon(0.01));
+    }
+
+    const double grey = intensity(physical(0.2f, 0.f, 0.6f, 0.f), 0);
+    auto tinted = physical(1.f, 0.f, 0.6f, 0.f);
+    tinted->vertexColors = true;
+    const auto count = static_cast<size_t>(wall->geometry()->getAttribute<float>("position")->count());
+    wall->geometry()->setAttribute("color", FloatBufferAttribute::create(std::vector<float>(count * 3, 0.2f), 3));
+    CHECK(intensity(tinted, 0) == Catch::Approx(grey).epsilon(0.02));
+}
+
 TEST_CASE("Lidar: asking for more returns lets no more of the beam through a medium") {
 
     Rig rig;
