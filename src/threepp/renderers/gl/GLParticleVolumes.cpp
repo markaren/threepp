@@ -468,11 +468,12 @@ namespace {
             vec3 haze = vec3(0.0);
             float clear = 1.0;
             #ifdef USE_FOG
-                float away = - (from.z + dir.z * 0.5 * (start + end));
+                // fogClear() of fog_pars_fragment
+                float way = length(dir) * 0.5 * (start + end);
                 #ifdef FOG_EXP2
-                    clear = exp(- fogDensity * fogDensity * away * away);
+                    clear = exp(- min(fogDensity * way, 80.0));
                 #else
-                    clear = 1.0 - smoothstep(fogNear, fogFar, away);
+                    clear = exp(- min(way / max(fogFar - fogNear, 1e-4), 80.0));
                 #endif
                 haze = fogColor * (1.0 - clear);
             #endif

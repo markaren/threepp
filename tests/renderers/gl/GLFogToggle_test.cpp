@@ -105,14 +105,14 @@ TEST_CASE("a fog whose range changes after the first render is drawn with the ne
     renderer.render(*f.scene, *f.camera);
     const double fogged = avgBrightness(renderer.readRGBPixels());
 
-    // The same kind of fog, starting well behind the plane.
-    f.scene->fog = Fog(Color(0xffffff), 500.f, 1000.f);
+    // The same kind of fog, so thin that the plane's 60 units hold next to none.
+    f.scene->fog = Fog(Color(0xffffff), 1.f, 100000.f);
     renderer.render(*f.scene, *f.camera);
-    const double pushedBack = avgBrightness(renderer.readRGBPixels());
+    const double thinned = avgBrightness(renderer.readRGBPixels());
 
-    INFO("fog over the plane " << fogged << " -> fog behind it " << pushedBack);
+    INFO("fog over the plane " << fogged << " -> thin fog " << thinned);
     REQUIRE(fogged > 150.0);
-    CHECK(pushedBack < 20.0);
+    CHECK(thinned < 20.0);
 }
 
 // FOG_EXP2 is a compile-time define as USE_FOG is, so one kind of fog swapped
@@ -121,7 +121,7 @@ TEST_CASE("a fog whose range changes after the first render is drawn with the ne
 TEST_CASE("a fog swapped for the other kind is drawn as that kind") {
 
     auto f = makeFixture();
-    f.scene->fog = Fog(Color(0xffffff), 500.f, 1000.f);// linear, behind the plane
+    f.scene->fog = Fog(Color(0xffffff), 1.f, 100000.f);// linear, next to none
 
     GLRenderer renderer(glCanvas());
     renderer.setClearColor(Color(0x000000));
@@ -133,7 +133,7 @@ TEST_CASE("a fog swapped for the other kind is drawn as that kind") {
     renderer.render(*f.scene, *f.camera);
     const double expFogged = avgBrightness(renderer.readRGBPixels());
 
-    f.scene->fog = Fog(Color(0xffffff), 500.f, 1000.f);
+    f.scene->fog = Fog(Color(0xffffff), 1.f, 100000.f);
     renderer.render(*f.scene, *f.camera);
     const double linearAgain = avgBrightness(renderer.readRGBPixels());
 
