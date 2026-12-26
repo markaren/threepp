@@ -30,6 +30,8 @@ Invalidation: a resize, ``set_render_scale``, a G-buffer MSAA or splat-depth-AOV
 toggle, or removing the view reallocates the source images, and the renderer
 DISABLES interop for that view rather than freeing memory CUDA has imported (one
 warning on stderr). Rebuild the FrameTensors afterwards — ``stale`` reports it.
+``frames = FrameTensors(renderer, ...)`` over the old ones is enough: a view has one
+FrameTensors at a time, and making another closes the one before it.
 
 NVIDIA only, by construction. Without a CUDA torch, or on a device with no
 Vulkan external-memory extension, ``FrameTensors`` raises
@@ -39,6 +41,8 @@ Vulkan external-memory extension, ``FrameTensors`` raises
 
 from __future__ import annotations
 
+import weakref
+
 from .cuda_interop import FRAME_CHANNEL_DTYPES, VkInteropTensor
 
 __all__ = ["FrameTensors", "FrameInteropUnavailable"]
@@ -46,6 +50,13 @@ __all__ = ["FrameTensors", "FrameInteropUnavailable"]
 # The channels FrameTensors knows how to shape, in the order the attribute
 # properties are declared below.
 CHANNELS = ("color", "depth", "normal", "motion", "ids", "albedo", "splat_depth")
+
+
+# The FrameTensors of each (renderer, view). The renderer has one set of exports a
+# view: arming it again frees the ones before, which must not happen under a CUDA
+# import, and a disarm by an older object would take the newer one's exports. The id
+# stays the renderer's for as long as an entry lives, because the entry holds it.
+_owners = weakref.WeakValueDictionary()
 
 
 class FrameInteropUnavailable(RuntimeError):
@@ -110,6 +121,11 @@ class FrameTensors:
         torch.cuda.init()
         torch.empty(0, device="cuda")
 
+        key = (id(renderer), self._view)
+        before = _owners.get(key)
+        if before is not None:
+            before.close()
+
         exports = renderer.enable_frame_interop(self._view, wanted)
         if not exports:
             raise FrameInteropUnavailable(
@@ -118,6 +134,7 @@ class FrameTensors:
                 "check the view handle is live, and note that a device without "
                 "the Vulkan external-memory extension cannot do this at all.")
         self._armed = True
+        _owners[key] = self
 
         try:
             for e in exports:
