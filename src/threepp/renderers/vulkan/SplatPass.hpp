@@ -222,6 +222,10 @@ namespace threepp::vulkan {
             // handful of integers. A chunk that fails a frustum test is simply
             // not in the list, so chunk culling is this and nothing more.
             std::vector<std::pair<uint32_t, uint32_t>> ranges;
+            // The same for the secondary views (targets above 0). The list
+            // above was chosen for the primary camera and has none of the
+            // chunks outside its picture.
+            std::vector<std::pair<uint32_t, uint32_t>> viewRanges;
         };
 
         // The CURRENT prefiltered environment, pushed every frame before
@@ -259,7 +263,13 @@ namespace threepp::vulkan {
         void syncClouds(const std::vector<CloudEntry>& clouds,
                         const std::vector<const SplatCloud*>& parked = {});
 
-        [[nodiscard]] bool hasClouds() const { return !frameClouds_.empty(); }
+        // Does this frame draw any splats in the primary view (target 0), or in
+        // a secondary one?
+        [[nodiscard]] bool hasClouds(uint32_t target = 0) const {
+            for (const auto& fc : frameClouds_)
+                if (fc.submitTo(target).count > 0) return true;
+            return false;
+        }
 
         // Per-frame-in-flight images the pass reads/writes. Rewrites every
         // descriptor set; call from the same place DofPass::resize is called.
@@ -581,10 +591,15 @@ namespace threepp::vulkan {
             float  pointMix = 0.f;
             float  pointSigma = 0.f;
             // Validated copy of CloudEntry::ranges, clamped to the cloud and to
-            // kMaxRanges, plus the total they submit. submitCount == cloud->count
-            // and an empty list is the whole-cloud path.
-            std::vector<std::pair<uint32_t, uint32_t>> ranges;
-            uint32_t submitCount = 0;
+            // kMaxRanges, plus the total they submit. count == cloud->count
+            // and an empty list is the whole-cloud path. The second one is
+            // CloudEntry::viewRanges, for every target but the primary's.
+            struct Submit {
+                std::vector<std::pair<uint32_t, uint32_t>> ranges;
+                uint32_t count = 0;
+            };
+            Submit submit[2];
+            [[nodiscard]] const Submit& submitTo(uint32_t target) const { return submit[target == 0 ? 0 : 1]; }
         };
         std::vector<FrameCloud> frameClouds_;
         uint32_t slotsUsed_ = 0;

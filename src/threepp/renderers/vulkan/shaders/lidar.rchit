@@ -3,6 +3,7 @@
 #extension GL_EXT_scalar_block_layout : require
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_nonuniform_qualifier : require
 #extension GL_GOOGLE_include_directive : enable
 
 // Path-traced LIDAR — closest-hit shader.
@@ -48,10 +49,7 @@
 #include "vulkan_shared.h"
 #include "lidar_shared.h"
 
-#include "geometry_desc.glsl"// the host record, VulkanGeometryState.hpp
-
-layout(buffer_reference, scalar) readonly buffer VertexBuf { float p[]; };
-layout(buffer_reference, scalar) readonly buffer IndexBuf  { uint  i[]; };
+#include "geometry_fetch.glsl"// GeometryDesc, gfetch*, the buffer references
 
 layout(set = 0, binding = 1, scalar) readonly buffer GeomDescBuf {
     GeometryDesc geoms[];
@@ -59,6 +57,8 @@ layout(set = 0, binding = 1, scalar) readonly buffer GeomDescBuf {
 layout(set = 0, binding = 2, scalar) readonly buffer MatDescBuf {
     MaterialDesc mats[];
 };
+layout(set = 0, binding = 7) uniform sampler2D albedoMaps[kMaxMaterialTextures];
+#include "hit_fetch.glsl"// fetchUvAt, fetchVertexColor, hitTex
 
 layout(push_constant) uniform Pc {
     uint  numBeams;
@@ -86,9 +86,6 @@ struct Payload {
 };
 layout(location = 0) rayPayloadInEXT Payload pl;
 
-// Required by spec for any rchit invoked from a triangle hit group, even
-// when we derive the normal from face geometry and never read the
-// barycentrics directly.
 hitAttributeEXT vec2 bary;
 
 void main() {
@@ -99,7 +96,16 @@ void main() {
     // albedo (deferred_shade_00_common's entryMat).
     MaterialDesc mat = mats[geom.flags >> kGeomFlagMaterialShift];
     precise vec3 tinted = mat.albedo * geom.instanceColor;
-    mat.albedo = tinted;
+
+    // The maps and the vertex colours, at the finest mip: roughness in green,
+    // metalness in blue, transmission in red. glTF sets the metalness factor
+    // to 1 and says in the map what is not metal.
+    const vec2 uv = fetchUvAt(int(instId), gl_PrimitiveID, bary);
+    mat.albedo       = hitTex(mat.albedoTexIndex, mat.uvTransform, uv, tinted) *
+                       fetchVertexColor(int(instId), gl_PrimitiveID, bary);
+    mat.roughness    = hitTex(mat.roughnessTexIndex, mat.uvTransformRoughMetal, uv, vec3(mat.roughness)).g;
+    mat.metalness    = hitTex(mat.metalnessTexIndex, mat.uvTransformRoughMetal, uv, vec3(mat.metalness)).b;
+    mat.transmission = hitTex(mat.transmissionTexIndex, mat.uvTransformTransmission, uv, vec3(mat.transmission)).r;
 
     const uint primId = uint(gl_PrimitiveID);
 
@@ -128,7 +134,7 @@ void main() {
     // smooth-shading per-vertex normals here; using face normals matches
     // real-sensor behaviour and avoids the "fake interpolated detail"
     // that smooth normals would inject into the intensity term.
-    VertexBuf vb = VertexBuf(geom.vertexAddress);
+    PosBuf vb = PosBuf(geom.vertexAddress);
     const vec3 p0 = vec3(vb.p[i0 * 3 + 0], vb.p[i0 * 3 + 1], vb.p[i0 * 3 + 2]);
     const vec3 p1 = vec3(vb.p[i1 * 3 + 0], vb.p[i1 * 3 + 1], vb.p[i1 * 3 + 2]);
     const vec3 p2 = vec3(vb.p[i2 * 3 + 0], vb.p[i2 * 3 + 1], vb.p[i2 * 3 + 2]);

@@ -163,7 +163,8 @@ namespace threepp {
         // Per-AOV element layout (bytesPerPixel):
         //   Depth  (4)  1x float32 : reversed-Z NDC depth in [0,1] (1=near, 0=far)
         //   Normal (8)  4x float16 : world normal encoded n*0.5+0.5 in xyz, roughness in w
-        //   Motion (8)  4x float16 : screen-space motion (prevNDC - currNDC) in xy, prevDepth in z
+        //   Motion (8)  4x float16 : screen-space motion (prevNDC - currNDC) in xy, y UP (in rows
+        //                  counted downwards it is -0.5 * height * y), prevDepth in z + w
         //   Ids    (16) 4x uint32  : x = instanceCustomIndex+1 (0 = sky/no-hit), y = meshId, z = flag bits
         //   Albedo (4)  4x unorm8  : linear base colour in rgb, metalness in a
         //   SplatDepth (4) 1x float32 : Gaussian-splat VIEW DISTANCE in world
@@ -556,8 +557,9 @@ namespace threepp {
         // semantic class written to .z bits 8..15 — so a single readback yields
         // both instance- and semantic-segmentation ground truth. Both take
         // effect on the next render. instanceId is clamped to [0, 2^31-1] (the
-        // lidar reports the same id as int32), classId clamped to [0, 255]. Keyed by Object3D::id, so calling before the
-        // object is added to the scene is fine.
+        // lidar reports the same id as int32); the auto-assigned ones start at
+        // kFirstOwnInstanceId. classId is clamped to [0, 255]. Keyed by
+        // Object3D::id, so calling before the object is added to the scene is fine.
         void setObjectInstanceId(const Object3D& obj, uint32_t instanceId) override;
         void setObjectClassId(const Object3D& obj, uint32_t classId) override;
         // Both, decoded from the Ids AOV of the last frame (the primary view's,
@@ -2060,10 +2062,11 @@ namespace threepp {
         // On, the view composites the clouds with the SAME deterministic
         // compute rasterizer the primary uses, at the same point in its frame
         // (linear HDR, before its bloom/tonemap/TAA tail) — an RGB CameraSensor
-        // pointed at a scan sees the scan. It draws what the app selected this
-        // frame: SplatCloud::setSubmitRanges is per-cloud state, so a
-        // dynamic-LOD app's secondary views inherit the PRIMARY's level
-        // selection rather than choosing their own.
+        // pointed at a scan sees the scan. It draws the ranges the app set
+        // (SplatCloud::setSubmitRanges), and the finest level, whole, of a
+        // cloud that has a table of levels: there the ranges are what
+        // splats::selectLod chose for the primary camera, and the chunks
+        // outside that camera's picture are not among them.
         //
         // The splat depth AOV stays primary-only (a secondary view's AOV image
         // is 1x1), and so does the debug checksum. False for an unknown handle,
@@ -2147,7 +2150,7 @@ namespace threepp {
         // The handle keeps several sensors independent: a rig with a LIDAR and
         // a depth camera both due on the same frame each get their own slot, so
         // which frame a sensor scans on never depends on what else is in the
-        // scene. A few scans may be outstanding at once; beyond that Begin
+        // scene. 16 scans may be outstanding at once; beyond that Begin
         // returns kNoLidarScan and the caller retries next frame. On a
         // non-Vulkan renderer there is no equivalent, which is why LidarSensor
         // keeps the synchronous path for raster backends.
@@ -2157,6 +2160,10 @@ namespace threepp {
         // Whether that dispatch has finished. A fence poll, never a wait;
         // false for a handle that is not outstanding.
         [[nodiscard]] bool scanLidarReady(int handle) const;
+        // Whether there is still a scan to collect for the handle, ready or
+        // not. A finished scan nobody collected gives its place to a new one
+        // when all are taken; whoever still waits for it learns that here.
+        [[nodiscard]] bool scanLidarOutstanding(int handle) const;
         // Take delivery, waiting if it somehow has not finished. False when the
         // handle is not outstanding, in which case `results` is left empty.
         // `cleanResults` takes the paired clean leg, as in scanLidar above.

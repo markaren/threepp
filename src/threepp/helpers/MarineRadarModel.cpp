@@ -210,8 +210,11 @@ void MarineRadarSynthesizer::slotRays(std::int64_t slot, double antennaHeight, s
     const auto s = static_cast<std::uint64_t>(floorMod(slot, spokes_));
     const double theta0 = static_cast<double>(s) * slotAngle;
     const double h = std::max(0.2, antennaHeight);
-    const unsigned nA = aboveSamples_;
-    const unsigned nU = elevationSamples_ - horizonSamples_ - nA;
+    // The last samples of the band above the horizon close the gap between the
+    // two bands, which holds whatever stands about as high as the antenna.
+    const unsigned nG = aboveSamples_ / 2;
+    const unsigned nA = aboveSamples_ - nG;
+    const unsigned nU = elevationSamples_ - horizonSamples_ - aboveSamples_;
     const unsigned nH = horizonSamples_;
     const double N = static_cast<double>(elevationSamples_);
     const double span = elevationSpan_;
@@ -234,6 +237,7 @@ void MarineRadarSynthesizer::slotRays(std::int64_t slot, double antennaHeight, s
             const double se = std::sin(el);
             p += (nA / N) * h / ((aHi - rLo) * se * se);
         }
+        if (nG && el > eHi && el < uLo) p += (nG / N) / (uLo - eHi);
         return p;
     };
 
@@ -247,9 +251,11 @@ void MarineRadarSynthesizer::slotRays(std::int64_t slot, double antennaHeight, s
             } else if (e < nU + nH) {
                 const double R = rLo + (rHi - rLo) * stratum(e - nU, nH, key ^ 0x52ULL, true);
                 el = -std::atan(h / R);
-            } else {
+            } else if (e < nU + nH + nA) {
                 const double R = rLo + (aHi - rLo) * stratum(e - nU - nH, nA, key ^ 0x53ULL, true);
                 el = std::atan(h / R);
+            } else {
+                el = eHi + (uLo - eHi) * stratum(e - nU - nH - nA, nG, key ^ 0x54ULL, true);
             }
             const double ce = std::cos(el);
             dirs.emplace_back(static_cast<float>(ce * std::sin(theta)), static_cast<float>(std::sin(el)),
@@ -297,8 +303,9 @@ unsigned MarineRadarSynthesizer::foldSlot(const MarineRadarModel& model, const R
     const auto sIdx = static_cast<std::uint64_t>(floorMod(slot, spokes_));
 
     unsigned extent = 0;
-    // `labelBy` is the amplitude the bin's label is weighed by: a surface
-    // ray's own, or for the rain the share of one ray in the cell's sum.
+    // `labelBy` is the amplitude the labels are weighed by, in every bin by the
+    // pulse's response there: a surface ray's own, or for the rain the share of
+    // one ray in the cell's sum.
     auto deposit = [&](double range, std::complex<double> a, std::int32_t id, double labelBy) {
         if (range + hs < r0 || range - hs > r1) return;
         const double x = (range - r0) / binW;
@@ -309,12 +316,11 @@ unsigned MarineRadarSynthesizer::foldSlot(const MarineRadarModel& model, const R
             double w = 0.0;
             for (int t = 0; t < 4; ++t) w += resp(r0 + (j + (t + 0.5) * 0.25) * binW - range);
             column[j] += std::complex<float>(a * (0.25 * w));
-        }
-        const int jc = std::clamp(static_cast<int>(std::floor(x)), 0, static_cast<int>(bins) - 1);
-        const float amp = static_cast<float>(labelBy);
-        if (amp > labelAmp[jc]) {
-            labelAmp[jc] = amp;
-            label[jc] = id;
+            const float amp = static_cast<float>(labelBy * std::abs(0.25 * w));
+            if (amp > labelAmp[j]) {
+                labelAmp[j] = amp;
+                label[j] = id;
+            }
         }
     };
 

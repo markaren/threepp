@@ -4138,6 +4138,10 @@ namespace threepp {
         return core()->scanLidarReady(handle);
     }
 
+    bool VulkanRenderer::scanLidarOutstanding(int handle) const {
+        return core()->scanLidarOutstanding(handle);
+    }
+
     bool VulkanRenderer::scanLidarCollect(int handle, std::vector<LidarReturn>& results,
                                           std::vector<LidarReturn>* cleanResults) {
         return core()->scanLidarCollect(handle, results, cleanResults);

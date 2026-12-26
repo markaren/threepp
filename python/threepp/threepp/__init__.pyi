@@ -5814,7 +5814,7 @@ class GLRenderer:
         ...
     def set_instance_id(self, object: Object3D, instance_id: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
-        Give an object an instance id of your choosing, up to 2**31 - 1, in place of the one it gets by itself. Objects given the same id are one instance.
+        Give an object an instance id of your choosing, up to 2**31 - 1, in place of the one it gets by itself. Those start at 2**20, so ids from 1 to 2**20 - 1 are free to choose from. Objects given the same id are one instance.
         """
     def set_lens_distortion(self, model: str = 'none', k1: typing.SupportsFloat | typing.SupportsIndex = 0.0, k2: typing.SupportsFloat | typing.SupportsIndex = 0.0, k3: typing.SupportsFloat | typing.SupportsIndex = 0.0, k4: typing.SupportsFloat | typing.SupportsIndex = 0.0, p1: typing.SupportsFloat | typing.SupportsIndex = 0.0, p2: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         """
@@ -20184,11 +20184,11 @@ class VulkanRenderer:
         """
     def read_class_ids(self, scene: Object3D, camera: Camera) -> numpy.typing.NDArray[numpy.uint32]:
         """
-        Semantic class ids as (H, W) uint32 (0..255; 0 = unset). Tag objects with set_class_id() to get semantic segmentation alongside the instance ids.
+        Semantic class ids as (H, W) uint32 (0..255; 0 = unset). Tag objects with set_class_id() to get semantic segmentation alongside the instance ids. The array has the render size: render_scale times the canvas each way, 0.67 by default. Set render_scale = 1.0 to pair it with the picture pixel for pixel.
         """
     def read_depth(self, scene: Object3D, camera: Camera) -> numpy.typing.NDArray[numpy.float32]:
         """
-        Depth as (H, W) float32: each pixel's PLANAR view-space depth, its distance along the camera's viewing axis in scene units, as a depth map has it (the convention OpenCV, posed-splat and world-model inputs expect), not the length of the pixel's ray: a wall facing the camera reads one value edge to edge. An orthographic camera's depth is decoded as such (linear in the depth buffer). For a perspective camera a point cloud follows from camera_intrinsics: X = (u - cx) * Z / fx, Y = (v - cy) * Z / fy, Z = depth (u, v = the pixel's column and row); that pinhole recipe does not apply to an orthographic camera. Background reads as the camera far plane. Full 32-bit precision (native D32 read).
+        Depth as (H, W) float32: each pixel's PLANAR view-space depth, its distance along the camera's viewing axis in scene units, as a depth map has it (the convention OpenCV, posed-splat and world-model inputs expect), not the length of the pixel's ray: a wall facing the camera reads one value edge to edge. An orthographic camera's depth is decoded as such (linear in the depth buffer). For a perspective camera a point cloud follows from camera_intrinsics: X = (u - cx) * Z / fx, Y = (v - cy) * Z / fy, Z = depth (u, v = the pixel's column and row); that pinhole recipe does not apply to an orthographic camera. Background reads as the camera far plane. Full 32-bit precision (native D32 read). The array has the render size: render_scale times the canvas each way, 0.67 by default. Set render_scale = 1.0 to pair it with the picture pixel for pixel.
         """
     def read_event_camera_visualisation(self) -> numpy.typing.NDArray[numpy.uint8]:
         """
@@ -20221,17 +20221,17 @@ class VulkanRenderer:
         """
     def read_instance_ids(self, scene: Object3D, camera: Camera) -> numpy.typing.NDArray[numpy.uint32]:
         """
-        Stable per-pixel instance ids as (H, W) uint32. 0 = sky / no hit; otherwise a per-object id that persists across frames and visible-set changes (no hashing, no collisions). Auto-assigned; override with set_instance_id().
+        Stable per-pixel instance ids as (H, W) uint32. 0 = sky / no hit; otherwise a per-object id that persists across frames and visible-set changes. Auto-assigned from 2**20 up; override with set_instance_id(). The array has the render size: render_scale times the canvas each way, 0.67 by default. Set render_scale = 1.0 to pair it with the picture pixel for pixel.
         """
     def read_motion(self, scene: Object3D, camera: Camera) -> numpy.typing.NDArray[numpy.float32]:
         """
-        Screen-space motion vectors as (H, W, 2) float32, in pixels (previous - current surface position; +x rightward, y down-positive). RENDERS the scene first, one frame, and returns the motion of that frame: what moved since the frame before it. To measure the frame a step loop just rendered, call last_motion() after its render(); a read_motion() there draws the unmoved scene again and reads 0.
+        Screen-space motion vectors as (H, W, 2) float32, in pixels (previous - current surface position; +x rightward, y down-positive). RENDERS the scene first, one frame, and returns the motion of that frame: what moved since the frame before it. To measure the frame a step loop just rendered, call last_motion() after its render(); a read_motion() there draws the unmoved scene again and reads 0. The pixels are the array's own. The array has the render size: render_scale times the canvas each way, 0.67 by default. Set render_scale = 1.0 to pair it with the picture pixel for pixel.
         """
     def read_normals(self, scene: Object3D, camera: Camera) -> numpy.typing.NDArray[numpy.uint8]:
         ...
     def read_normals_float(self, scene: Object3D, camera: Camera) -> numpy.typing.NDArray[numpy.float32]:
         """
-        World-space unit normals as (H, W, 3) float32, components in [-1, 1] (full precision; read_normals() stays the 8-bit visualisation).
+        World-space unit normals as (H, W, 3) float32, components in [-1, 1] (full precision; read_normals() stays the 8-bit visualisation). The array has the render size: render_scale times the canvas each way, 0.67 by default. Set render_scale = 1.0 to pair it with the picture pixel for pixel.
         """
     def read_pixels(self, deferred: bool = False) -> numpy.typing.NDArray[numpy.uint8] | None:
         """
@@ -20363,7 +20363,7 @@ class VulkanRenderer:
         """
     def set_instance_id(self, object: Object3D, instance_id: typing.SupportsInt | typing.SupportsIndex) -> None:
         """
-        Assign a specific stable instance id (0..65535) to an object for the ids AOV. Overrides the auto-assigned id. Takes effect on the next render.
+        Assign a specific stable instance id to an object for the ids AOV, up to 2**31 - 1. Overrides the auto-assigned id. Ids from 1 to 2**20 - 1 are never auto-assigned, so they are free to choose from. Takes effect on the next render.
         """
     def set_lens_distortion(self, model: str = 'none', k1: typing.SupportsFloat | typing.SupportsIndex = 0.0, k2: typing.SupportsFloat | typing.SupportsIndex = 0.0, k3: typing.SupportsFloat | typing.SupportsIndex = 0.0, k4: typing.SupportsFloat | typing.SupportsIndex = 0.0, p1: typing.SupportsFloat | typing.SupportsIndex = 0.0, p2: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
         """

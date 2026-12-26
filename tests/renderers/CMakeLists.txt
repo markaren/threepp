@@ -117,6 +117,13 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     set_tests_properties(VulkanSensorMedia_test PROPERTIES
             SKIP_REGULAR_EXPRESSION "no Vulkan (ray tracing )?device")
 
+    # More ranging sensors than the scanner runs at a time, and the time and
+    # pose of a colour camera's pictures in the editor's sensor session.
+    add_test_executable(VulkanSensorLoop_test)
+    target_link_libraries(VulkanSensorLoop_test PRIVATE threepp_editor_core)
+    set_tests_properties(VulkanSensorLoop_test PROPERTIES
+            SKIP_REGULAR_EXPRESSION "no Vulkan (ray tracing )?device")
+
     # Attributes replaced by new ones rather than edited (setFromPoints,
     # setAttribute, setIndex), on meshes, lines and points.
     add_test_executable(VulkanReplacedAttribute_test)

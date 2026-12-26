@@ -187,7 +187,7 @@ struct GLRenderer::Impl {
     std::unordered_map<unsigned int, std::uint32_t> instanceIds_;
     std::unordered_map<unsigned int, std::uint32_t> classIds_;
     std::unordered_map<unsigned int, std::uint32_t> ownInstanceIds_;
-    std::uint32_t nextInstanceId_ = 1;
+    std::uint32_t nextInstanceId_ = Renderer::kFirstOwnInstanceId;
 
     // A render that draws labels: every object in its own number, from 1.
     struct LabelPass {
@@ -894,7 +894,7 @@ struct GLRenderer::Impl {
                 // nested in it (a mirror's, started from an onBeforeRender)
                 // must neither draw them into its target nor drain them.
                 if (sprite->screenSpace) {
-                    if (renderListStack.size() == 1 && sprite->material() && sprite->material()->visible) {
+                    if (renderListStack.size() == 1 && scope.screenSpaceOverlay && sprite->material() && sprite->material()->visible) {
                         screenSpaceSprites_.push_back(sprite);
                     }
                 } else if (!object->frustumCulled || _frustum.intersectsSprite(*sprite)) {
@@ -2893,11 +2893,14 @@ struct GLRenderer::Impl {
         }
 
         const bool autoClearWas = scope.autoClear;
+        const bool overlayWas = scope.screenSpaceOverlay;
         utils::ScopeExit restore([&] {
             setRenderTarget(nullptr, 0, 0);
             scope.autoClear = autoClearWas;
+            scope.screenSpaceOverlay = overlayWas;
         });
         scope.autoClear = true;// a face target is always cleared
+        scope.screenSpaceOverlay = false;// it lies on the picture, not beside it
         for (const auto& face : faces) {
             try {
                 setRenderTarget(face.target, 0, 0);

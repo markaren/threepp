@@ -6141,6 +6141,14 @@ void VulkanRenderer::Impl::collectSplatClouds(Object3D& scene, Camera& camera) {
                 // What the app asked to draw this frame (SplatCloud::
                 // setSubmitRanges); empty is the whole cloud.
                 e.ranges = sc->submitRanges();
+                // With a table of levels the ranges are a choice for the
+                // primary camera, and the other views draw the finest level.
+                if (const auto& table = sc->lodTable(); table.empty()) {
+                    e.viewRanges = e.ranges;
+                } else {
+                    const auto& finest = table.levels.front();
+                    e.viewRanges = {{static_cast<uint32_t>(finest.base), static_cast<uint32_t>(finest.count)}};
+                }
 
                 // p1 / p99 of the view distances, from a fixed-stride sample —
                 // the same estimator, the same sample size and the same

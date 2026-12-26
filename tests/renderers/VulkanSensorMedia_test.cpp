@@ -23,6 +23,11 @@
 //   * the event camera's own shading goes by the surface's normal; it took the
 //     stored one, which is packed into [0, 1], and so never faces away from a
 //     light on the positive side of an axis;
+//   * and it sees the surface's texture, where a pattern sliding past gave no
+//     event at all;
+//   * and in strong sunlight a light card over a grey floor still fires;
+//   * a beam that a medium stopped does not go on to the wall behind, however
+//     many returns are asked for;
 //   * a still picture under the event camera stands still. The camera turns
 //     the raster's sub-pixel jitter off, and DLSS and FSR were told of one all
 //     the same, so every edge moved with it;
@@ -494,6 +499,108 @@ TEST_CASE("Lidar: a stretched mesh has the normal of the surface it shows") {
     CHECK(r.normal.z == Catch::Approx(std::sqrt(0.5)).margin(0.002));
 }
 
+TEST_CASE("Lidar: maps and vertex colours count as the constants do") {
+
+    Rig rig;
+    if (!rig.traces()) SKIP("no Vulkan ray tracing device");
+
+    // glTF has a metalness of 1 beside a map that says "not metal": a wall like
+    // that is the wall with the numbers written out.
+    const auto plain = [](unsigned char r, unsigned char g, unsigned char b) {
+        std::vector<unsigned char> pixels;
+        for (int i = 0; i < 16; ++i) pixels.insert(pixels.end(), {r, g, b, 255});
+        auto map = DataTexture::create(pixels, 4, 4);
+        map->needsUpdate();
+        return map;
+    };
+    const auto wall = rig.wall(-5);
+    const auto intensity = [&](const std::shared_ptr<MeshPhysicalMaterial>& material, float degrees) {
+        wall->setMaterial(material);
+        rig.frames(3);
+        const float a = degrees * 3.14159265f / 180.f;
+        LidarParams params;
+        params.detectorThreshold = 0.f;
+        const auto out = rig.scan({{Vector3(0, 0, 0), Vector3(std::sin(a), 0, -std::cos(a))}}, params);
+        REQUIRE(out.front().returnNo == 1);
+        return static_cast<double>(out.front().intensity);
+    };
+    const auto physical = [](float albedo, float metalness, float roughness, float transmission) {
+        auto m = MeshPhysicalMaterial::create();
+        m->color = Color(albedo, albedo, albedo);
+        m->metalness = metalness;
+        m->roughness = roughness;
+        m->transmission = transmission;
+        return m;
+    };
+
+    for (const float degrees : {0.f, 60.f}) {
+        INFO(degrees << " degrees");
+
+        const double numbers = intensity(physical(0.5f, 0.f, 0.6f, 0.f), degrees);
+        auto mapped = physical(0.5f, 1.f, 1.f, 0.f);
+        mapped->metalnessMap = mapped->roughnessMap = plain(0, 153, 0);
+        const double maps = intensity(mapped, degrees);
+        std::printf("wall at %.0f degrees: %.4f by numbers, %.4f by maps\n", degrees, numbers, maps);
+        CHECK(maps == Catch::Approx(numbers).epsilon(0.01));
+
+        auto painted = physical(1.f, 0.f, 0.6f, 0.f);
+        painted->map = plain(51, 51, 51);
+        painted->map->colorSpace = ColorSpace::Linear;
+        CHECK(intensity(painted, degrees) ==
+              Catch::Approx(intensity(physical(0.2f, 0.f, 0.6f, 0.f), degrees)).epsilon(0.01));
+
+        auto glazed = physical(0.5f, 0.f, 0.6f, 1.f);
+        glazed->transmissionMap = plain(128, 0, 0);
+        CHECK(intensity(glazed, degrees) ==
+              Catch::Approx(intensity(physical(0.5f, 0.f, 0.6f, 128.f / 255.f), degrees)).epsilon(0.01));
+    }
+
+    const double grey = intensity(physical(0.2f, 0.f, 0.6f, 0.f), 0);
+    auto tinted = physical(1.f, 0.f, 0.6f, 0.f);
+    tinted->vertexColors = true;
+    const auto count = static_cast<size_t>(wall->geometry()->getAttribute<float>("position")->count());
+    wall->geometry()->setAttribute("color", FloatBufferAttribute::create(std::vector<float>(count * 3, 0.2f), 3));
+    CHECK(intensity(tinted, 0) == Catch::Approx(grey).epsilon(0.02));
+}
+
+TEST_CASE("Lidar: asking for more returns lets no more of the beam through a medium") {
+
+    Rig rig;
+    if (!rig.traces()) SKIP("no Vulkan ray tracing device");
+
+    rig.wall(-20.f);
+    rig.scene.add(AmbientLight::create());
+    rig.frames(3);
+
+    const std::vector<LidarBeam> beams(8000, LidarBeam{Vector3(0, 0, 0), Vector3(0, 0, -1)});
+    LidarParams params;
+    params.detectorThreshold = 0.f;
+    params.maxRange = 100.f;
+    params.opticalMedia = false;
+    params.maxReturns = 1;
+    const auto bare = rig.scan(beams, params);
+    REQUIRE(bare[0].returnNo == 1);
+
+    // Dark water: it takes the light and sends none back. 2 optical depths to
+    // the wall, so e^-2 of the beams get there and the echo's mean is e^-4.
+    params.opticalMedia = true;
+    params.mediumExtinction = 0.1f;
+    params.mediumAlbedo = 0.f;
+    for (const unsigned int most : {1u, 2u, 4u}) {
+        params.maxReturns = most;
+        size_t onWall = 0;
+        double echo = 0;
+        for (const auto& r : rig.scan(beams, params)) {
+            if (r.returnNo == 0 || r.returnKind != 0) continue;
+            ++onWall;
+            echo += r.intensity;
+        }
+        INFO("up to " << most << " returns");
+        CHECK(static_cast<double>(onWall) / 8000.0 == Catch::Approx(std::exp(-2.0)).margin(0.02));
+        CHECK(echo / 8000.0 / bare[0].intensity == Catch::Approx(std::exp(-4.0)).margin(0.004));
+    }
+}
+
 TEST_CASE("Lidar: each scan of a fog draws its own noise") {
 
     Rig rig;
@@ -561,6 +668,97 @@ TEST_CASE("Event camera: a light from behind a surface does not light it") {
     CHECK(eventsFrom({5, 0, -0.5f}) == 0);
     CHECK(eventsFrom({0, 5, -0.5f}) == 0);
     CHECK(eventsFrom({-5, 0, -0.5f}) == 0);
+}
+
+TEST_CASE("Event camera: a pattern on a surface gives events when it slides past") {
+
+    Rig rig;
+    if (!rig.gpu) SKIP("no Vulkan device");
+    auto& renderer = *rig.gpu.renderer;
+    vktest::pinNativeOutput(renderer);
+
+    // A checkerboard larger than the view: no outline can fire, only the pattern.
+    std::vector<unsigned char> texels;
+    for (int y = 0; y < 64; ++y) {
+        for (int x = 0; x < 64; ++x) {
+            const unsigned char v = ((x / 4 + y / 4) & 1) ? 230 : 25;
+            texels.insert(texels.end(), {v, v, v, 255});
+        }
+    }
+    auto map = DataTexture::create(texels, 64, 64);
+    map->format = Format::RGBA;
+    map->needsUpdate();
+    auto material = MeshStandardMaterial::create();
+    material->map = map;
+    auto wall = Mesh::create(PlaneGeometry::create(20, 20), material);
+    rig.scene.add(wall);
+    rig.scene.add(AmbientLight::create(Color(1.f, 1.f, 1.f), 0.8f));
+    rig.camera.position.z = 4.f;
+    renderer.setEventCameraEnabled(true);
+
+    const auto eventsOver = [&](int frames, float step) {
+        const auto [w, h] = renderer.eventCameraResolution();
+        std::vector<VulkanRenderer::Event> events(size_t(w) * h * 24u);
+        size_t n = 0;
+        for (int i = 0; i < frames; ++i) {
+            wall->position.x += step;
+            rig.frames(1);
+            n += renderer.readEventStreamInto(events.data(), events.size(), nullptr);
+        }
+        return n;
+    };
+    (void) eventsOver(10, 0.f);
+    CHECK(eventsOver(6, 0.f) == 0);
+    // Half a square a frame.
+    CHECK(eventsOver(8, 0.6f) > 3000);
+}
+
+TEST_CASE("Event camera: light surfaces keep their contrast in sunlight") {
+
+    Rig rig;
+    if (!rig.gpu) SKIP("no Vulkan device");
+    auto& renderer = *rig.gpu.renderer;
+    vktest::pinNativeOutput(renderer);
+
+    const auto grey = [](float albedo) {
+        auto m = MeshStandardMaterial::create();
+        m->color = Color(albedo, albedo, albedo);
+        return m;
+    };
+    rig.scene.add(Mesh::create(PlaneGeometry::create(20, 20), grey(0.45f)));
+    auto card = Mesh::create(PlaneGeometry::create(1, 1), grey(0.8f));
+    card->position.z = 0.01f;
+    rig.scene.add(card);
+    auto sun = DirectionalLight::create(Color(1.f, 1.f, 1.f), 1.f);
+    sun->position.set(0, 0, 5);
+    rig.scene.add(sun);
+    rig.camera.position.z = 4.f;
+    renderer.setEventCameraEnabled(true);
+
+    const auto eventsAt = [&](float intensity) {
+        sun->intensity = intensity;
+        size_t n = 0;
+        for (int i = 0; i < 16; ++i) {
+            card->position.x = i < 10 ? 0.f : 0.1f * static_cast<float>(i - 9);
+            rig.frames(1);
+            const auto [w, h] = renderer.eventCameraResolution();
+            std::vector<VulkanRenderer::Event> events(size_t(w) * h * 24u);
+            const auto got = renderer.readEventStreamInto(events.data(), events.size(), nullptr);
+            if (i >= 10) n += got;
+        }
+        return n;
+    };
+    // The pixels the card's two upright edges run over in the six frames. The
+    // step from wall to card is more than one threshold at both.
+    const auto [w, h] = renderer.eventCameraResolution();
+    const float pixel = 2.f * 4.f * std::tan(30.f * 3.14159265f / 180.f) / static_cast<float>(h);
+    const double swept = 2 * (1.f / pixel) * (0.6f / pixel);
+    for (const float intensity : {1.f, 3.f}) {
+        INFO("sun " << intensity);
+        const auto n = static_cast<double>(eventsAt(intensity));
+        std::printf("sun %.0f: %.0f events on %ux%u, %.0f pixels swept\n", intensity, n, w, h, swept);
+        CHECK(n > 0.6 * swept);
+    }
 }
 
 TEST_CASE("Event camera: a still picture stands still under an upscaler") {

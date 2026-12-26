@@ -2,6 +2,11 @@
 #include "threepp/helpers/EventCameraSensor.hpp"
 
 #include "threepp/renderers/Renderer.hpp"
+#include "threepp/utils/ImageUtils.hpp"
+
+#ifdef THREEPP_WITH_VULKAN
+#include "threepp/renderers/VulkanRenderer.hpp"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -46,6 +51,14 @@ void EventCameraSensor::setSize(unsigned int width, unsigned int height) {
 void EventCameraSensor::captureEvents(Renderer& renderer,
                                        std::vector<EventCameraEvent>& events) {
     auto pixels = renderer.readRGBPixels();
+    // OpenGL hands its rows out from the bottom; an event's y counts from the top.
+#ifdef THREEPP_WITH_VULKAN
+    const bool topDown = dynamic_cast<VulkanRenderer*>(&renderer) != nullptr;
+#else
+    constexpr bool topDown = false;
+#endif
+    if (!topDown && pixels.size() == static_cast<size_t>(width_) * height_ * 3)
+        flipImage(pixels, 3, static_cast<int>(width_), static_cast<int>(height_));
     ingestPixels(pixels.data(), pixels.size(), events);
 }
 

@@ -71,10 +71,13 @@ void SonarSensor::scanBegin(VulkanRenderer& renderer) {
     }
 
     scanHandle_ = renderer.scanLidarBegin(beamScratch_, params);
+    if (scanHandle_ == VulkanRenderer::kNoLidarScan) scanRefused();
 }
 
 bool SonarSensor::scanReady(const VulkanRenderer& renderer) const {
-    return scanHandle_ != VulkanRenderer::kNoLidarScan && renderer.scanLidarReady(scanHandle_);
+    // A scan that is gone is ready, too: collecting it says so and ends the wait.
+    return scanHandle_ != VulkanRenderer::kNoLidarScan &&
+           (renderer.scanLidarReady(scanHandle_) || !renderer.scanLidarOutstanding(scanHandle_));
 }
 
 bool SonarSensor::scanCollect(VulkanRenderer& renderer, SonarImage& out) {
@@ -87,6 +90,7 @@ bool SonarSensor::scanCollect(VulkanRenderer& renderer, SonarImage& out) {
     scanHandle_ = VulkanRenderer::kNoLidarScan;
 
     if (!renderer.scanLidarCollect(handle, returns_)) {
+        scanRefused();
         out.reset(model_);
         return false;
     }

@@ -30,6 +30,8 @@ Invalidation: a resize, ``set_render_scale``, a G-buffer MSAA or splat-depth-AOV
 toggle, or removing the view reallocates the source images, and the renderer
 DISABLES interop for that view rather than freeing memory CUDA has imported (one
 warning on stderr). Rebuild the FrameTensors afterwards — ``stale`` reports it.
+``frames = FrameTensors(renderer, ...)`` over the old ones is enough: a view has one
+FrameTensors at a time, and making another closes the one before it.
 
 NVIDIA only, by construction. Without a CUDA torch, or on a device with no
 Vulkan external-memory extension, ``FrameTensors`` raises
@@ -39,6 +41,8 @@ Vulkan external-memory extension, ``FrameTensors`` raises
 
 from __future__ import annotations
 
+import weakref
+
 from .cuda_interop import FRAME_CHANNEL_DTYPES, VkInteropTensor
 
 __all__ = ["FrameTensors", "FrameInteropUnavailable"]
@@ -46,6 +50,13 @@ __all__ = ["FrameTensors", "FrameInteropUnavailable"]
 # The channels FrameTensors knows how to shape, in the order the attribute
 # properties are declared below.
 CHANNELS = ("color", "depth", "normal", "motion", "ids", "albedo", "splat_depth")
+
+
+# The FrameTensors of each (renderer, view). The renderer has one set of exports a
+# view: arming it again frees the ones before, which must not happen under a CUDA
+# import, and a disarm by an older object would take the newer one's exports. The id
+# stays the renderer's for as long as an entry lives, because the entry holds it.
+_owners = weakref.WeakValueDictionary()
 
 
 class FrameInteropUnavailable(RuntimeError):
@@ -75,7 +86,10 @@ class FrameTensors:
         ``VulkanRenderer::enableFrameInterop``: depth is REVERSED-Z NDC in
         [0, 1] (1 = near), normals are encoded n*0.5+0.5 in xyz, ids carries
         the visible index in x, the stable instance id in y and flags|class in
-        z. Nothing is decoded here; a decode would be a copy.
+        z, motion the change of NDC position (previous - current) in xy with y
+        UP: in rows counted downwards it is ``-0.5 * H * y``, as
+        ``VulkanRenderer.read_motion`` gives it. Nothing is decoded here; a
+        decode would be a copy.
     bgra : bool
         True when ``color`` is B,G,R,A rather than R,G,B,A (the swapchain
         format; B8G8R8A8 is what threepp asks for and normally gets).
@@ -110,6 +124,11 @@ class FrameTensors:
         torch.cuda.init()
         torch.empty(0, device="cuda")
 
+        key = (id(renderer), self._view)
+        before = _owners.get(key)
+        if before is not None:
+            before.close()
+
         exports = renderer.enable_frame_interop(self._view, wanted)
         if not exports:
             raise FrameInteropUnavailable(
@@ -118,6 +137,7 @@ class FrameTensors:
                 "check the view handle is live, and note that a device without "
                 "the Vulkan external-memory extension cannot do this at all.")
         self._armed = True
+        _owners[key] = self
 
         try:
             for e in exports:

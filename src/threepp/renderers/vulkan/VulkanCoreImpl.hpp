@@ -3344,6 +3344,7 @@ namespace threepp {
         // sensor would inflict ten times a second — see LidarScanner.
         int scanLidarBegin(const std::vector<LidarBeam>& beams, const LidarParams& params);
         [[nodiscard]] bool scanLidarReady(int handle) const;
+        [[nodiscard]] bool scanLidarOutstanding(int handle) const;
         bool scanLidarCollect(int handle, std::vector<LidarReturn>& outResults,
                               std::vector<LidarReturn>* cleanResults = nullptr);
 

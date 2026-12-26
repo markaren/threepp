@@ -163,7 +163,9 @@ namespace threepp {
         // lives, and just above it (the same band mirrored: up to twice the
         // antenna's height at each range, out to twice the maximum range),
         // where a mast, a reflector or a wheelhouse taller than a low antenna
-        // stands at range. The rest is uniform over the vertical fan.
+        // stands at range. Half of the share above the horizon goes to the
+        // elevations between the two bands, where a target about as high as
+        // the antenna is. The rest is uniform over the vertical fan.
         float horizonShare = 0.55f;
         float aboveHorizonShare = 0.25f;
         float patternSpanBeamwidths = 4.f;// azimuth kernel half-width

@@ -29,6 +29,13 @@ Units: metres for geometry, pixels for images.
 
 ### Ground-truth images (Vulkan renderer)
 
+`renderer.render_scale` is 0.67 by default: the picture has the canvas's size and every other
+image below is 0.67 of it each way, and so is `camera_intrinsics`. For labels in the picture's pixels:
+
+```python
+renderer.render_scale = 1.0        # before the first render
+```
+
 | call | array | meaning |
 |---|---|---|
 | `read_pixels()` | (H, W, 3) uint8 | final frame, DISPLAY-referred (tone mapped, sRGB) |
@@ -87,7 +94,8 @@ of full scale (`tests/test_vision_targets.py`).
    intrinsics, distortion and poses (threepp), calibrate it with plain OpenCV, compare.
 2. **Pose estimation**: place a board with `place_object(board.mesh, cam, rvec, tvec,
    object_to_local=board.object_to_mesh)`, render, `cv2.solvePnP`, compare with `rvec, tvec`.
-3. **Detection datasets**: tag meshes with `set_class_id`, render many randomised frames,
+3. **Detection datasets**: set `renderer.render_scale = 1.0` (Vulkan), tag meshes with
+   `set_class_id`, render many randomised frames,
    feed `rgb, instance_ids, class_ids` to `labels.DatasetWriter`, train YOLO on it.
 4. **Image formation**: `raw.bayer_mosaic` -> `raw.demosaic_bilinear` -> `raw.psnr` on a
    render and on `raw.zone_plate()`; see why fine detail turns into false colour.

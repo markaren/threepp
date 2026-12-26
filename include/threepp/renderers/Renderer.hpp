@@ -43,6 +43,12 @@ namespace threepp {
         bool autoClearDepth = true;
         bool autoClearStencil = true;
 
+        // Does render() draw the scene's screen-space sprites (TextOverlay, a
+        // HUD) on top? The sensors and the environment captures turn it off
+        // for their own renders: the text is on the window, not in the scene.
+        // OpenGL only; Vulkan draws them into nothing but the window.
+        bool screenSpaceOverlay = true;
+
         bool sortObjects = true;
 
         std::vector<Plane> clippingPlanes;
@@ -131,6 +137,8 @@ namespace threepp {
 
         // --- Readback ---
 
+        // The current framebuffer as tightly packed RGB. OpenGL starts with the
+        // picture's bottom row, Vulkan with its top one.
         [[nodiscard]] virtual std::vector<unsigned char> readRGBPixels() = 0;
 
         // Save the current framebuffer — the default framebuffer / swapchain,
@@ -157,8 +165,13 @@ namespace threepp {
         };
 
         // An object gets an id of its own when it is first drawn and keeps it.
-        // This gives it one of your choosing, up to 2^31 - 1; objects given the
-        // same one are one instance.
+        // Those ids count up from here, so an id below this is no other object's
+        // unless it was given to that one, too.
+        static constexpr std::uint32_t kFirstOwnInstanceId = 1u << 20;
+
+        // This gives an object an id of your choosing, up to 2^31 - 1: best one
+        // from 1 to kFirstOwnInstanceId - 1. Objects given the same one are one
+        // instance.
         virtual void setObjectInstanceId(const Object3D& /*object*/, std::uint32_t /*instanceId*/) {}
         // The object's semantic class, up to 255.
         virtual void setObjectClassId(const Object3D& /*object*/, std::uint32_t /*classId*/) {}
@@ -169,8 +182,9 @@ namespace threepp {
         // and splats have none: a pixel of theirs has the label of what is
         // behind. A decal leaves its surface's. False when there is no frame.
         //
-        // VulkanRenderer reads them from its G-buffer. GLRenderer draws the
-        // scene once more for them (GLRenderer::readLabels).
+        // VulkanRenderer reads them from its G-buffer, where wireframes and a
+        // MeshBasicMaterial with `transparent` set and no map are missing, too.
+        // GLRenderer draws the scene once more for them (GLRenderer::readLabels).
         virtual bool readLabels(Object3D& /*scene*/, Camera& /*camera*/, LabelImage& /*out*/) { return false; }
 
         // --- HDRI sun (the one-sun policy) ---

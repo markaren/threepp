@@ -124,8 +124,9 @@ namespace threepp::vulkan {
         // How many scans may be outstanding at once. A rig with a LIDAR and a
         // depth camera both due on the same frame must not have to take turns —
         // that would make "which frame did this sensor scan on" depend on how
-        // many other sensors are in the scene. Four covers a sensor suite.
-        static constexpr uint32_t kScanSlots = 4;
+        // many other sensors are in the scene. As many as a handle has room for;
+        // a slot makes its buffers when it is first used.
+        static constexpr uint32_t kScanSlots = 16;
         static constexpr int      kNoSlot    = -1;
 
         // handle = slot index in the low kHandleShift bits, generation above.
@@ -159,6 +160,9 @@ namespace threepp::vulkan {
         // Whether that dispatch has finished. A vkGetFenceStatus poll, never a
         // wait; false for a handle that is not outstanding.
         [[nodiscard]] bool ready(int handle) const;
+        // Is there a scan to collect for it, ready or not? False once it was
+        // collected, or its slot went to a later scan (dispatch() above).
+        [[nodiscard]] bool outstanding(int handle) const { return slotFor(handle) != nullptr; }
 
         // Take delivery, waiting if it has not finished. `outResults` must hold
         // resultSlots(handle) entries. False when the handle is not outstanding.

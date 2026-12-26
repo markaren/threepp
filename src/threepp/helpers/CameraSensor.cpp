@@ -5,6 +5,7 @@
 #include "threepp/renderers/Renderer.hpp"
 #include "threepp/scenes/Scene.hpp"
 #include "threepp/utils/ImageUtils.hpp"
+#include "threepp/utils/ScopeExit.hpp"
 #include "threepp/utils/StringUtils.hpp"
 
 #ifdef THREEPP_WITH_VULKAN
@@ -113,7 +114,7 @@ bool CameraSensor::capture(Renderer& renderer, Scene& scene) {
         // Already top-down (see readViewRGBPixels) — no flip.
         image_ = std::move(pixels);
         ++frames_;
-        lastCaptureTime_ = simTime();
+        lastCaptureTime_ = nextRenderTime_.value_or(simTime());
         due_ = false;
         return true;
     }
@@ -130,10 +131,22 @@ bool CameraSensor::capture(Renderer& renderer, Scene& scene) {
         return false;
     }
 
-    renderer.render(scene, camera_);
-
-    auto pixels = renderer.readRGBPixels();
-    renderer.setRenderTarget(restore);
+    // Text on the window is not in front of the camera, and the last picture
+    // is no part of this one, whatever the program does with its own frames.
+    const bool overlay = renderer.screenSpaceOverlay;
+    const bool autoClear = renderer.autoClear;
+    std::vector<unsigned char> pixels;
+    {
+        utils::ScopeExit restoreAll([&] {
+            renderer.screenSpaceOverlay = overlay;
+            renderer.autoClear = autoClear;
+            renderer.setRenderTarget(restore);
+        });
+        renderer.screenSpaceOverlay = false;
+        renderer.autoClear = true;
+        renderer.render(scene, camera_);
+        pixels = renderer.readRGBPixels();
+    }
 
     const auto expected = static_cast<std::size_t>(width_) * height_ * 3;
     if (pixels.size() != expected) return false;
@@ -185,6 +198,7 @@ void CameraSensor::reset() {
     image_.clear();
     frames_ = 0;
     lastCaptureTime_ = 0.0;
+    nextRenderTime_.reset();
     due_ = false;
     resetTiming();
 }

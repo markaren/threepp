@@ -604,6 +604,10 @@ bool VulkanRenderer::Impl::scanLidarReady(int handle) const {
             return lidar_ && lidar_->ready(handle);
         }
 
+bool VulkanRenderer::Impl::scanLidarOutstanding(int handle) const {
+            return lidar_ && handle != vulkan::LidarScanner::kNoSlot && lidar_->outstanding(handle);
+        }
+
 bool VulkanRenderer::Impl::scanLidarCollect(int handle, std::vector<LidarReturn>& outResults,
                                             std::vector<LidarReturn>* cleanResults) {
             outResults.clear();

@@ -996,7 +996,8 @@ namespace threepp_py {
                 .def("set_instance_id", [](GLRenderer& r, const Object3D& o, uint32_t id) { r.setObjectInstanceId(o, id); },
                      py::arg("object"), py::arg("instance_id"),
                      "Give an object an instance id of your choosing, up to 2**31 - 1, in place of "
-                     "the one it gets by itself. Objects given the same id are one instance.")
+                     "the one it gets by itself. Those start at 2**20, so ids from 1 to 2**20 - 1 "
+                     "are free to choose from. Objects given the same id are one instance.")
                 .def("set_class_id", [](GLRenderer& r, const Object3D& o, uint32_t id) { r.setObjectClassId(o, id); },
                      py::arg("object"), py::arg("class_id"),
                      "Tag an object with a semantic class id (0..255) for read_class_ids(). "

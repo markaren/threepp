@@ -58,7 +58,8 @@ namespace threepp_py {
                     return c.projectionMatrixInverse;
                 })
                 .def_property_readonly("matrix_world_inverse", [](Camera& c) {
-                    c.updateMatrixWorld(true);
+                    // The ancestors too: a camera on a moving object.
+                    c.updateWorldMatrix(true, false);
                     return c.matrixWorldInverse;
                 })
                 .def("update_projection_matrix", &Camera::updateProjectionMatrix);

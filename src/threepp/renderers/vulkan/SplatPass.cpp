@@ -1188,20 +1188,22 @@ namespace threepp::vulkan {
             // shader: a range past the end of the cloud would read another
             // cloud's memory through the same descriptor, and a caller that
             // hands over more than kMaxRanges would silently overflow the UBO.
-            fc.submitCount = it->second->count;
-            if (!e.ranges.empty()) {
-
-                uint32_t total = 0;
-                for (const auto& [off, n] : e.ranges) {
-                    if (fc.ranges.size() >= kMaxRanges) break;
+            for (int k = 0; k < 2; ++k) {
+                const auto& wanted = k == 0 ? e.ranges : e.viewRanges;
+                auto&       submit = fc.submit[k];
+                if (wanted.empty()) {
+                    submit.count = it->second->count;
+                    continue;
+                }
+                for (const auto& [off, n] : wanted) {
+                    if (submit.ranges.size() >= kMaxRanges) break;
                     if (n == 0 || off >= it->second->count) continue;
                     const uint32_t clamped = std::min(n, it->second->count - off);
-                    fc.ranges.emplace_back(off, clamped);
-                    total += clamped;
+                    submit.ranges.emplace_back(off, clamped);
+                    submit.count += clamped;
                 }
-                fc.submitCount = total;
-                if (fc.ranges.empty() || total == 0) continue;// nothing submitted
             }
+            if (fc.submit[0].count == 0 && fc.submit[1].count == 0) continue;// nothing submitted
             frameClouds_.push_back(std::move(fc));
         }
     }
@@ -1436,7 +1438,7 @@ namespace threepp::vulkan {
         }
         for (const auto& fc : frameClouds_) {
             const Cloud& c = *fc.cloud;
-            if (c.count == 0 || fc.submitCount == 0) continue;
+            if (c.count == 0 || fc.submitTo(p.target).count == 0) continue;
             const size_t idx = static_cast<size_t>(p.target) * framesInFlight_ + frame;
             if (idx >= c.sets.size()) continue;
             declareDescriptorSet(graph, pass, c.sets[idx], 0, refl_, rg::kCompute, 16, {motion});
@@ -1469,7 +1471,8 @@ namespace threepp::vulkan {
             // Everything per-splat runs over what this frame SUBMITS; the
             // resident count only sizes the buffers. Equal unless the frame
             // handed over a range list.
-            const uint32_t nSubmit = fc.submitCount;
+            const auto&    submit  = fc.submitTo(p.target);
+            const uint32_t nSubmit = submit.count;
             if (nSubmit == 0) continue;
             timing = p.timings && !stagesWritten;
 
@@ -1508,11 +1511,11 @@ namespace threepp::vulkan {
             u.pointSigma  = fc.pointSigma;
             // The SUBMITTED total, not the resident total: every stage after
             // project indexes compactly, so this is the only count they need.
-            u.splatCount  = fc.submitCount;
-            u.rangeCount  = static_cast<uint32_t>(fc.ranges.size());
+            u.splatCount  = nSubmit;
+            u.rangeCount  = static_cast<uint32_t>(submit.ranges.size());
             {
                 uint32_t first = 0, k = 0;
-                for (const auto& [off, n] : fc.ranges) {
+                for (const auto& [off, n] : submit.ranges) {
                     u.ranges[k * 2 + 0] = first;// compact start, ascending
                     u.ranges[k * 2 + 1] = off;  // source base
                     first += n;

@@ -188,6 +188,35 @@ TEST_CASE("ImagingSonar: a point target lands at its bearing and range, labelled
     CHECK(off < f.levelDb[peak] - 20.f);
 }
 
+TEST_CASE("ImagingSonar: every cell an echo fills carries its label") {
+    const auto model = quietSonar();
+    const ImagingSonarSynthesizer syn(model);
+    const Vector3 origin(0, 0, 0);
+    // A strong target, and 40 dB weaker one bin out, inside its response, another.
+    auto returns = targetColumn(syn, origin, 15.f, 0.3f, 10.f, 5);
+    AcousticMaterials mats;
+    mats.set(5, AcousticMaterial{-10.f, 0.f, 0.f});
+    mats.set(6, AcousticMaterial{-50.f, 0.f, 0.f});
+    bool second = false;
+    for (std::size_t i = 0; i < returns.size(); ++i) {
+        if (returns[i].returnNo == 0) continue;
+        if (second) returns[i] = hitAt(origin, syn.rayDirections()[i], 10.f + model.binWidth(), 6);
+        second = !second;
+    }
+    SonarFrame f;
+    syn.synthesize(model, mats, returns, origin, Matrix3{}, 1, f, 1);
+    const std::size_t peak = argmax(f.levelDb);
+    const unsigned beam = static_cast<unsigned>(peak / f.bins);
+    unsigned filled = 0, labelled = 0;
+    for (unsigned j = 0; j < f.bins; ++j) {
+        if (f.levelDb[f.index(beam, j)] < f.levelDb[peak] - 25.f) continue;
+        ++filled;
+        labelled += f.label[f.index(beam, j)] == 5;
+    }
+    CHECK(filled >= 2u);
+    CHECK(labelled == filled);
+}
+
 TEST_CASE("ImagingSonar: the frame is a pure function of its inputs") {
     auto model = quietSonar();
     model.noiseSpectrumLevelDb = 45.f;
@@ -237,6 +266,70 @@ TEST_CASE("ImagingSonar: the sea surface puts a ghost at the image path's range"
     const auto off = ghostPeak(false);
     CHECK(on.first > off.first + 30.f);
     CHECK(on.second == static_cast<std::uint8_t>(SonarEchoKind::Multipath));
+}
+
+TEST_CASE("ImagingSonar: a flat seabed at a grazing angle is speckle, not single bright cells") {
+    // The default model 3 m over flat sand, tilted 10 deg down, without noise.
+    // The rows of its ray table land metres apart on the seabed at 20 m, a cell
+    // is 4 cm deep. A cell's power over a rough surface is exponential:
+    // <I^2> / <I>^2 = 2, and 0.1 % of the cells lie 30 dB or more under the mean.
+    ImagingSonarModel m;
+    m.noiseSpectrumLevelDb = -300.f;
+    m.volumeBackscatterDb = -300.f;
+    m.surfaceMultipath = false;
+    const ImagingSonarSynthesizer syn(m);
+    const double t = -10.0 * kDeg;
+    Matrix3 rot;
+    rot.set(1.f, 0.f, 0.f, 0.f, static_cast<float>(std::cos(t)), static_cast<float>(-std::sin(t)), 0.f,
+            static_cast<float>(std::sin(t)), static_cast<float>(std::cos(t)));
+    const Vector3 origin(0, 3, 0);
+    std::vector<LidarReturn> returns(syn.rayCount());
+    for (std::size_t i = 0; i < returns.size(); ++i) {
+        Vector3 d = syn.rayDirections()[i];
+        d.applyMatrix3(rot).normalize();
+        if (d.y > -1e-4f) continue;
+        const float range = -origin.y / d.y;
+        if (range > m.maxRange + 0.1f) continue;
+        returns[i] = hitAt(origin, d, range, 1);
+        returns[i].normal.set(0.f, 1.f, 0.f);
+    }
+    SonarFrame f;
+    syn.synthesize(m, AcousticMaterials{}, returns, origin, rot, 1, f, 1);
+    SonarFrame many;
+    syn.synthesize(m, AcousticMaterials{}, returns, origin, rot, 1, many, 7);
+    CHECK((many.levelDb == f.levelDb && many.label == f.label && many.labelKind == f.labelKind));
+
+    for (const auto& [from, to] : {std::pair{12.f, 20.f}, std::pair{20.f, 30.f}, std::pair{30.f, 39.f}}) {
+        // Each cell against the mean of its surroundings: 24 bins by the 96
+        // beams either side of the middle, where the level hardly varies.
+        double contrast = 0.0;
+        unsigned blocks = 0, cells = 0, empty = 0, bed = 0;
+        for (unsigned j0 = 0; j0 + 24 <= f.bins; j0 += 24) {
+            if (f.rangeOfBin(j0) < from || f.rangeOfBin(j0 + 23) > to) continue;
+            double p1 = 0.0, p2 = 0.0;
+            std::vector<double> power;
+            for (unsigned b = f.beams / 2 - 96; b < f.beams / 2 + 96; ++b) {
+                for (unsigned j = j0; j < j0 + 24; ++j) {
+                    const double p = std::pow(10.0, 0.1 * f.levelDb[f.index(b, j)]);
+                    power.push_back(p);
+                    p1 += p;
+                    p2 += p * p;
+                    bed += f.label[f.index(b, j)] == 1;
+                }
+            }
+            const double n = static_cast<double>(power.size());
+            contrast += p2 / n / ((p1 / n) * (p1 / n));
+            for (const double p : power) empty += p < 1e-3 * p1 / n;
+            cells += static_cast<unsigned>(power.size());
+            ++blocks;
+        }
+        REQUIRE(blocks > 0u);
+        INFO(from << " to " << to << " m: <I^2>/<I>^2 " << contrast / blocks << ", empty " << 100.0 * empty / cells
+                  << " %, labelled seabed " << 100.0 * bed / cells << " %");
+        CHECK_THAT(contrast / blocks, WithinAbs(2.0, 0.35));
+        CHECK(empty < 0.005 * cells);
+        CHECK(bed > 0.99 * cells);
+    }
 }
 
 TEST_CASE("ImagingSonar: a surface just past max range stays in the last bins of its beams") {
@@ -814,6 +907,85 @@ TEST_CASE("MarineRadar: a calibration sphere returns the radar equation's SNR") 
     CHECK(labelled == seeds);
 }
 
+TEST_CASE("MarineRadar: every bin an echo fills carries the label of the strongest echo in it") {
+    MarineRadarModel m;
+    m.multipath = false;
+    m.rangeBins = 1000;
+    m.minRange = 20.f;
+    m.maxRange = 1020.f;// 1 m bins; the 80 ns pulse spreads an echo over about 24
+    MarineRadarSynthesizer syn(m);
+    RadarMaterials mats;
+    mats.set(9, RadarMaterial::Metal());
+    mats.set(4, RadarMaterial::Metal());
+    const Vector3 origin(0, 5, 0);
+    auto o = oneRayAt(syn, origin, Vector3(0, 5, -300.5f));
+    // A second echo, 60 dB weaker, centred in a bin the first one fills.
+    o.dirs[1] = o.dirs[0];
+    o.solid[1] = 1e-12f;
+    o.returns[1] = hitAt(origin, o.dirs[1], 304.5f, 4);
+
+    std::vector<std::complex<float>> col(m.rangeBins);
+    std::vector<std::int32_t> lab(m.rangeBins);
+    std::vector<float> amp(m.rangeBins);
+    syn.foldSlot(m, mats, Weather{}, 0.0, 0, o.returns.data(), o.dirs.data(), o.solid.data(), origin, Matrix3{}, 1,
+                 col.data(), lab.data(), amp.data(), m.rangeBins);
+    double peak = 0.0;
+    for (const auto& c : col) peak = std::max(peak, std::norm(std::complex<double>(c)));
+    unsigned filled = 0, labelled = 0;
+    for (unsigned j = 0; j < m.rangeBins; ++j) {
+        // Down to 40 dB under the peak the strong echo is the bin's strongest.
+        if (std::norm(std::complex<double>(col[j])) < 1e-4 * peak) continue;
+        ++filled;
+        labelled += lab[j] == 9;
+    }
+    CHECK(filled > 15u);
+    CHECK(labelled == filled);
+}
+
+TEST_CASE("MarineRadar: the ray table reaches a boat whose top is near the antenna's height, at any range") {
+    // The default model, 4 m above the sea. What is compared is the solid angle
+    // the rays catch on an upright plate against the plate's own.
+    MarineRadarModel m;
+    const MarineRadarSynthesizer syn(m);
+    const double h = 4.0, slotAngle = 2.0 * kPiD / m.spokes;
+    const double width = 8.0, top = 3.0;
+    for (const double share : {0.5, 0.7, 0.9}) {
+        const double R = share * m.maxRange;
+        const double half = std::atan(0.5 * width / R);
+        const int reach = static_cast<int>(std::ceil(half / slotAngle)) + 1;
+        const double truth = width * top * R / std::pow(R * R + std::pow(0.5 * top - h, 2), 1.5);
+        std::vector<double> caught;
+        std::vector<Vector3> dirs;
+        std::vector<float> solid;
+        // Each bearing has rays of its own: 128 bearings are 128 draws.
+        for (int k = 0; k < 128; ++k) {
+            const int centre = k * 16;
+            double sum = 0.0;
+            for (int i = -reach; i <= reach; ++i) {
+                dirs.clear();
+                solid.clear();
+                syn.slotRays(centre + i, h, dirs, solid);
+                for (std::size_t r = 0; r < dirs.size(); ++r) {
+                    double az = std::atan2(static_cast<double>(dirs[r].x), -static_cast<double>(dirs[r].z)) -
+                                centre * slotAngle;
+                    az = std::remainder(az, 2.0 * kPiD);
+                    if (std::abs(az) > half) continue;
+                    const double ground = std::hypot(static_cast<double>(dirs[r].x), static_cast<double>(dirs[r].z));
+                    const double y = h + R * dirs[r].y / ground;
+                    if (y >= 0.0 && y <= top) sum += solid[r];
+                }
+            }
+            caught.push_back(sum / truth);
+        }
+        std::sort(caught.begin(), caught.end());
+        const double median = 10.0 * std::log10(std::max(1e-9, caught[caught.size() / 2]));
+        const double most = 10.0 * std::log10(caught.back());
+        INFO("at " << R << " m: median " << median << " dB, most " << most << " dB");
+        CHECK_THAT(median, WithinAbs(0.0, 0.7));
+        CHECK(most < 3.0);
+    }
+}
+
 // Not a test of a result: what one slot costs to fold, with and without a
 // shower on its bearing. Hidden; run with "[.bench]".
 TEST_CASE("MarineRadar: the cost of folding one slot, dry and through a shower", "[.bench]") {
@@ -996,6 +1168,10 @@ TEST_CASE("MarineRadar: reference energies of the rain fold", "[.rainref]") {
 // range cell draws other noise, so the energies are compared as means (the
 // two sets of 800 draws differ by about 2% from sampling alone) and the single
 // bin's amplitudes as a Rayleigh distribution, (mean |x|)^2 / mean |x|^2 = pi / 4.
+// They are what one slot's rays gather, so they go with the ray table: with half
+// of the rays above the horizon moved to the gap at it (2026-12-26) the last two
+// cases and the low top's loss below were pinned again, up to 21 % and 0.05 dB
+// off, while the means over 1000 slots stayed within 1 %.
 TEST_CASE("MarineRadar: a shower's mean echo, range window by range window") {
     const std::vector<std::pair<double, double>> thirds = {{450, 750}, {750, 1050}, {1050, 1350}};
     const std::vector<std::pair<double, double>> wide = {{200, 733}, {733, 1266}, {1266, 1800}};
@@ -1013,9 +1189,9 @@ TEST_CASE("MarineRadar: a shower's mean echo, range window by range window") {
             // Heavy: the far flank is also dimmed by the rain before it.
             {"100 mm/h", low, showerAhead(150.f, 1400.f, 100.f), thirds, {3.1867e-10, 1.3174e-09, 1.0426e-10}},
             // A wide shower with its top at 60 m: the rays that climb leave it.
-            {"top at 60 m", low, showerAhead(600.f, 60.f, 16.f), wide, {3.8560e-10, 4.3033e-11, 5.8193e-12}},
+            {"top at 60 m", low, showerAhead(600.f, 60.f, 16.f), wide, {3.5997e-10, 3.3924e-11, 5.9935e-12}},
             // An antenna 200 m up over rain that tops out at 100 m: the rays enter it from above.
-            {"from above", high, showerAhead(600.f, 100.f, 100.f), wide, {8.5335e-10, 7.8497e-10, 1.6656e-10}},
+            {"from above", high, showerAhead(600.f, 100.f, 100.f), wide, {8.4986e-10, 8.1865e-10, 1.3704e-10}},
     };
     for (const Case& c : cases) {
         const auto got = foldRainWindows(c.origin, c.weather, RainHits::None, c.windows, 1, 800);
@@ -1052,5 +1228,5 @@ TEST_CASE("MarineRadar: what a shower takes from the echoes behind it") {
     // the rain at the sea before the shower and lose nothing.
     CHECK_THAT(behindDb(showerAhead(150.f, 1400.f, 100.f), RainHits::Wall, behind), WithinAbs(-1.5999, 0.05));
     // The same with the shower's top at 60 m: the rays that climb leave it too.
-    CHECK_THAT(behindDb(showerAhead(150.f, 60.f, 100.f), RainHits::Wall, behind), WithinAbs(-0.0261, 0.01));
+    CHECK_THAT(behindDb(showerAhead(150.f, 60.f, 100.f), RainHits::Wall, behind), WithinAbs(0.0265, 0.01));
 }

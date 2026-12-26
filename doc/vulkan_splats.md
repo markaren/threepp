@@ -268,10 +268,12 @@ a secondary opted in). The DEPTH AOV stays primary-only — a secondary view's A
 image is 1x1 by construction — and so does the debug checksum, which has one
 readback buffer per frame slot. At most three views may hold the flag at once; a
 fourth is refused on stderr. And the town-scale cost above is the CALLER's
-choice, which is why this is a per-view switch and not a renderer mode: a
-dynamic-LOD app can quarter it by submitting coarser chunks, but the submission
-ranges are per-CLOUD state (`SplatCloud::setSubmitRanges`), so today a secondary
-view draws whatever the app selected for the PRIMARY this frame.
+choice, which is why this is a per-view switch and not a renderer mode. The
+submission ranges are per-CLOUD state (`SplatCloud::setSubmitRanges`), and
+`splats::selectLod` chooses them for the PRIMARY camera, without the chunks
+outside its picture. A secondary view therefore draws the finest level, whole,
+of a cloud that has a table of levels, and the ranges as they stand of a cloud
+that has none.
 
 ## The depth AOV: expected and median
 

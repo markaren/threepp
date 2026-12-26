@@ -132,10 +132,13 @@ void PathTracedLidarSensor::scanBegin(VulkanRenderer& renderer) {
     }
 
     scanHandle_ = renderer.scanLidarBegin(beamScratch_, params);
+    if (scanHandle_ == VulkanRenderer::kNoLidarScan) scanRefused();
 }
 
 bool PathTracedLidarSensor::scanReady(const VulkanRenderer& renderer) const {
-    return scanHandle_ != VulkanRenderer::kNoLidarScan && renderer.scanLidarReady(scanHandle_);
+    // A scan that is gone is ready, too: collecting it says so and ends the wait.
+    return scanHandle_ != VulkanRenderer::kNoLidarScan &&
+           (renderer.scanLidarReady(scanHandle_) || !renderer.scanLidarOutstanding(scanHandle_));
 }
 
 bool PathTracedLidarSensor::scanCollect(VulkanRenderer& renderer, std::vector<LidarReturn>& out) {
@@ -146,7 +149,10 @@ bool PathTracedLidarSensor::scanCollect(VulkanRenderer& renderer, std::vector<Li
     scanHandle_ = VulkanRenderer::kNoLidarScan;
 
     // The clean leg comes back un-noised on purpose — see cleanReturns().
-    if (!renderer.scanLidarCollect(handle, out, &clean_)) return false;
+    if (!renderer.scanLidarCollect(handle, out, &clean_)) {
+        scanRefused();
+        return false;
+    }
 
     // Along the beam from where it was FIRED, not from where the sensor is now.
     applyNoise(out, scanOrigin_);
