@@ -814,6 +814,50 @@ TEST_CASE("MarineRadar: a calibration sphere returns the radar equation's SNR") 
     CHECK(labelled == seeds);
 }
 
+TEST_CASE("MarineRadar: the ray table reaches a boat whose top is near the antenna's height, at any range") {
+    // The default model, 4 m above the sea. What is compared is the solid angle
+    // the rays catch on an upright plate against the plate's own.
+    MarineRadarModel m;
+    const MarineRadarSynthesizer syn(m);
+    const double h = 4.0, slotAngle = 2.0 * kPiD / m.spokes;
+    const double width = 8.0, top = 3.0;
+    for (const double share : {0.5, 0.7, 0.9}) {
+        const double R = share * m.maxRange;
+        const double half = std::atan(0.5 * width / R);
+        const int reach = static_cast<int>(std::ceil(half / slotAngle)) + 1;
+        const double truth = width * top * R / std::pow(R * R + std::pow(0.5 * top - h, 2), 1.5);
+        std::vector<double> caught;
+        std::vector<Vector3> dirs;
+        std::vector<float> solid;
+        // Each bearing has rays of its own: 128 bearings are 128 draws.
+        for (int k = 0; k < 128; ++k) {
+            const int centre = k * 16;
+            double sum = 0.0;
+            for (int i = -reach; i <= reach; ++i) {
+                dirs.clear();
+                solid.clear();
+                syn.slotRays(centre + i, h, dirs, solid);
+                for (std::size_t r = 0; r < dirs.size(); ++r) {
+                    double az = std::atan2(static_cast<double>(dirs[r].x), -static_cast<double>(dirs[r].z)) -
+                                centre * slotAngle;
+                    az = std::remainder(az, 2.0 * kPiD);
+                    if (std::abs(az) > half) continue;
+                    const double ground = std::hypot(static_cast<double>(dirs[r].x), static_cast<double>(dirs[r].z));
+                    const double y = h + R * dirs[r].y / ground;
+                    if (y >= 0.0 && y <= top) sum += solid[r];
+                }
+            }
+            caught.push_back(sum / truth);
+        }
+        std::sort(caught.begin(), caught.end());
+        const double median = 10.0 * std::log10(std::max(1e-9, caught[caught.size() / 2]));
+        const double most = 10.0 * std::log10(caught.back());
+        INFO("at " << R << " m: median " << median << " dB, most " << most << " dB");
+        CHECK_THAT(median, WithinAbs(0.0, 0.7));
+        CHECK(most < 3.0);
+    }
+}
+
 // Not a test of a result: what one slot costs to fold, with and without a
 // shower on its bearing. Hidden; run with "[.bench]".
 TEST_CASE("MarineRadar: the cost of folding one slot, dry and through a shower", "[.bench]") {
@@ -996,6 +1040,10 @@ TEST_CASE("MarineRadar: reference energies of the rain fold", "[.rainref]") {
 // range cell draws other noise, so the energies are compared as means (the
 // two sets of 800 draws differ by about 2% from sampling alone) and the single
 // bin's amplitudes as a Rayleigh distribution, (mean |x|)^2 / mean |x|^2 = pi / 4.
+// They are what one slot's rays gather, so they go with the ray table: with half
+// of the rays above the horizon moved to the gap at it (2026-12-26) the last two
+// cases and the low top's loss below were pinned again, up to 21 % and 0.05 dB
+// off, while the means over 1000 slots stayed within 1 %.
 TEST_CASE("MarineRadar: a shower's mean echo, range window by range window") {
     const std::vector<std::pair<double, double>> thirds = {{450, 750}, {750, 1050}, {1050, 1350}};
     const std::vector<std::pair<double, double>> wide = {{200, 733}, {733, 1266}, {1266, 1800}};
@@ -1013,9 +1061,9 @@ TEST_CASE("MarineRadar: a shower's mean echo, range window by range window") {
             // Heavy: the far flank is also dimmed by the rain before it.
             {"100 mm/h", low, showerAhead(150.f, 1400.f, 100.f), thirds, {3.1867e-10, 1.3174e-09, 1.0426e-10}},
             // A wide shower with its top at 60 m: the rays that climb leave it.
-            {"top at 60 m", low, showerAhead(600.f, 60.f, 16.f), wide, {3.8560e-10, 4.3033e-11, 5.8193e-12}},
+            {"top at 60 m", low, showerAhead(600.f, 60.f, 16.f), wide, {3.5997e-10, 3.3924e-11, 5.9935e-12}},
             // An antenna 200 m up over rain that tops out at 100 m: the rays enter it from above.
-            {"from above", high, showerAhead(600.f, 100.f, 100.f), wide, {8.5335e-10, 7.8497e-10, 1.6656e-10}},
+            {"from above", high, showerAhead(600.f, 100.f, 100.f), wide, {8.4986e-10, 8.1865e-10, 1.3704e-10}},
     };
     for (const Case& c : cases) {
         const auto got = foldRainWindows(c.origin, c.weather, RainHits::None, c.windows, 1, 800);
@@ -1052,5 +1100,5 @@ TEST_CASE("MarineRadar: what a shower takes from the echoes behind it") {
     // the rain at the sea before the shower and lose nothing.
     CHECK_THAT(behindDb(showerAhead(150.f, 1400.f, 100.f), RainHits::Wall, behind), WithinAbs(-1.5999, 0.05));
     // The same with the shower's top at 60 m: the rays that climb leave it too.
-    CHECK_THAT(behindDb(showerAhead(150.f, 60.f, 100.f), RainHits::Wall, behind), WithinAbs(-0.0261, 0.01));
+    CHECK_THAT(behindDb(showerAhead(150.f, 60.f, 100.f), RainHits::Wall, behind), WithinAbs(0.0265, 0.01));
 }
