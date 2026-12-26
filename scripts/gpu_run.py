@@ -22,15 +22,21 @@ From a sibling repository, call it as ../threepp/scripts/gpu_run.py.
   holds it (a game, a render that does not go through this script) the job is NOT started and
   the wrapper exits with code 75; with our own jobs running, a second or third starts only when
   the GPU has GPU_RUN_MIN_FREE_VRAM_MIB free and the newest job has run GPU_RUN_STAGGER_S seconds,
+* a graphics driver that does not answer stops everything: no job is started (code 75) as long as
+  the nvidia-smi that found out is still waiting for it, and the driver is not asked again,
 * the child runs inside a Windows job object, so it dies with the wrapper (no orphaned
   python/blender processes holding video memory),
-* a hard timeout kills a hung job (exit code 124).
+* a hard timeout kills a hung job (exit code 124),
+* after a job the System log is read: one that crashed the graphics driver ends with code 77,
+  whatever its own code was. Nearly always it quit while the GPU was still drawing. The last GPU
+  call of a program has to be a read-back (readRGBPixels(), read_pixels()).
 
 --status lists the jobs running and waiting (pid, label, age, command). A job that is not yours
 is never killed: look at --status and wait, or report it.
 
-Exit codes: the child's own code, or 75 = machine busy (do not retry in a loop, report it),
-124 = timeout, 76 = could not get the lock within --wait seconds.
+Exit codes: the child's own code, or 75 = not started, the machine is busy or the driver does not
+answer (do not retry in a loop, report it), 76 = could not get the lock within --wait seconds,
+77 = the job crashed the graphics driver (fix it before it runs again), 124 = timeout.
 """
 from __future__ import annotations
 
@@ -41,6 +47,7 @@ import re
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 LOCK_DIR = Path(os.environ["GPU_RUN_LOCK_DIR"]) if os.environ.get("GPU_RUN_LOCK_DIR") \
@@ -55,6 +62,9 @@ MIN_FREE_VRAM_MIB = int(os.environ.get("GPU_RUN_MIN_FREE_VRAM_MIB", "3000"))
 FAKE_GPU = os.environ.get("GPU_RUN_FAKE_GPU", "")  # tests: "used,util,total", "@file" holding that, or "none"
 EXCLUSIVE_RE = re.compile(r"gate|bench|perf|fps|timing", re.IGNORECASE)
 POLL_S = 0.5
+SMI = ["nvidia-smi", "--query-gpu=memory.used,utilization.gpu,memory.total", "--format=csv,noheader,nounits"]
+SMI_ANSWER_S = 20.0  # a healthy driver answers in well under a second
+FAULT_TAIL_S = 3.0  # driver errors this close to a job's end are that job's, also when others ran beside it
 _INFO = ""  # what this job is (label, then the command), written into its ticket and marker for --status
 
 if os.name == "nt":
@@ -324,8 +334,35 @@ def _resolve_exe(cmd: list[str]) -> list[str]:
     return cmd
 
 
+class DriverStuck(Exception):
+    """The graphics driver does not answer: nothing that renders may start."""
+
+    def __init__(self, since: float):
+        super().__init__(
+            f"the graphics driver does not answer, nvidia-smi has waited for it since "
+            f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(since))}. Do NOT retry, and do NOT call nvidia-smi: every "
+            "call gets stuck as well and cannot be killed. A driver that stays like this needs a restart of the PC. "
+            "Report it and leave the restart to the user, who may be working remotely and would be cut off.")
+
+
+def _stuck_since() -> float | None:
+    """Since when (unix seconds) an earlier nvidia-smi has been waiting for the driver, None when none is.
+
+    A hung driver does not let go of a process that asked it something: it cannot even be killed. The
+    wrapper that met this left its nvidia-smi waiting and noted it here. As long as that process is
+    there the driver is stuck, and asking again would only leave one more behind. It ends by itself
+    when the driver does answer, and a restart of the PC takes it away."""
+    try:
+        pid, started = (LOCK_DIR / "driver_stuck.txt").read_text(encoding="utf-8").split()
+        now = _proc_started(int(pid))
+        return float(started) if now is not None and abs(now - float(started)) < 1.0 else None
+    except (OSError, ValueError):
+        return None  # nobody has met a hung driver yet
+
+
 def _gpu_sample() -> tuple[int, int, int] | None:
-    """(video memory used MiB, load %, video memory total MiB), None without nvidia-smi."""
+    """(video memory used MiB, load %, video memory total MiB), None without nvidia-smi.
+    Raises DriverStuck when the driver does not answer."""
     if FAKE_GPU:
         try:
             text = Path(FAKE_GPU[1:]).read_text() if FAKE_GPU.startswith("@") else FAKE_GPU
@@ -333,15 +370,73 @@ def _gpu_sample() -> tuple[int, int, int] | None:
             return used, util, total
         except Exception:
             return None
+    since = _stuck_since()
+    if since is not None:
+        raise DriverStuck(since)
     try:
-        out = subprocess.run(
-            ["nvidia-smi", "--query-gpu=memory.used,utilization.gpu,memory.total", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=20,
-        ).stdout.strip().splitlines()[0]
-        used, util, total = (int(x.strip()) for x in out.split(","))
-        return used, util, total
-    except Exception:
+        # It shares no console and no output with us: if it gets stuck, our caller must not wait for it.
+        smi = subprocess.Popen(SMI, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               text=True, creationflags=subprocess.DETACHED_PROCESS if os.name == "nt" else 0)
+    except OSError:
         return None  # no nvidia-smi: nothing to check against
+    try:
+        smi.wait(timeout=SMI_ANSWER_S)
+    except subprocess.TimeoutExpired:
+        # Not subprocess.run(timeout=...): it kills the process and then waits for its end, which never comes.
+        started = _proc_started(smi.pid)
+        if started:
+            (LOCK_DIR / "driver_stuck.txt").write_text(f"{smi.pid} {started}", encoding="utf-8")
+        raise DriverStuck(started or time.time()) from None
+    try:
+        used, util, total = (int(x.strip()) for x in smi.stdout.read().strip().splitlines()[0].split(","))
+        return used, util, total
+    except (IndexError, ValueError):
+        return None
+
+
+def _driver_errors(since: float) -> list[tuple[float, str]] | None:
+    """The errors the NVIDIA driver has written into the System log since then (unix seconds), oldest
+    first: (when, what). None when the log cannot be read."""
+    if os.name != "nt":
+        return []
+    stamp = datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    query = f"*[System[Provider[@Name='nvlddmkm'] and (Level=1 or Level=2) and TimeCreated[@SystemTime>='{stamp}']]]"
+    try:
+        got = subprocess.run(["wevtutil", "qe", "System", f"/q:{query}", "/f:xml"], stdin=subprocess.DEVNULL,
+                             capture_output=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if got.returncode != 0:
+        return None
+    errors = []
+    for event in re.findall(r"<Event .*?</Event>", got.stdout.decode("utf-8", "replace"), re.S):
+        when = re.search(r"SystemTime=['\"]([^'\"]+)", event).group(1)
+        data = re.findall(r"<Data>(.*?)</Data>", event)  # the device, then the message
+        errors.append((datetime.fromisoformat(when[:26] + "+00:00").timestamp(), data[1] if len(data) > 1 else "?"))
+    return sorted(errors, key=lambda e: e[0])  # those of one moment stay in the log's order
+
+
+def _final_code(code: int, began: float, ended: float, shared: bool, label: str, log: Path) -> int:
+    """The exit code of a job that has ended: its own, or 77 when it crashed the graphics driver."""
+    errors = _driver_errors(began)
+    if errors is None:
+        print("[gpu_run] the System log cannot be read: a driver fault of this job would go unnoticed", file=sys.stderr)
+    if not errors:
+        return code
+    # the first one is often a bare "Error occurred on GPUID": show one that says what happened
+    what = next((text for _, text in errors if not text.startswith("Error occurred")), errors[0][1])
+    seen = f"{len(errors)} errors from {time.strftime('%H:%M:%S', time.localtime(errors[0][0]))} on: {what}"
+    if shared and errors[-1][0] < ended - FAULT_TAIL_S:
+        print(f"[gpu_run] the graphics driver had a fault while this job and another one ran ({seen}). It came well "
+              "before this job's end, so the other one is the likely cause: check that this one's output is complete",
+              file=sys.stderr)
+        return code
+    print(f"[gpu_run] DRIVER FAULT: this job crashed the graphics driver ({seen}). Its own exit code was {code}. "
+          "The usual cause is a program that quits while the GPU is still drawing: make a read-back its last GPU call "
+          "(readRGBPixels(), read_pixels()), then let it end. Do NOT run it again before that is fixed: the driver can "
+          "hang for good, and then only a restart of the PC helps.", file=sys.stderr)
+    _log_line(log, f"{time.strftime('%Y-%m-%d %H:%M:%S')} {label} DRIVER-FAULT {seen}\n")
+    return 77
 
 
 def _free_ram_mb() -> int | None:
@@ -456,6 +551,9 @@ def _kill_tree(proc: subprocess.Popen) -> None:
 def _status() -> int:
     """Print the jobs running and waiting in every queue; dead entries are skipped."""
     print(f"lock folder: {LOCK_DIR}   (log: {LOCK_DIR / 'gpu.log'})")
+    since = _stuck_since()
+    if since is not None:
+        print(f"NOTHING THAT RENDERS WILL START: {DriverStuck(since)}")
     now = time.time()
     for queue in sorted(LOCK_DIR.glob("queue*")) if LOCK_DIR.exists() else []:
         lock = "gpu" if queue.name == "queue" else queue.name[len("queue_"):]
@@ -515,6 +613,19 @@ def main() -> int:
 
     LOCK_DIR.mkdir(parents=True, exist_ok=True)
     log = LOCK_DIR / "gpu.log"
+    try:
+        return _queue_and_run(args, cmd, exclusive, log)
+    except DriverStuck as e:
+        print(f"[gpu_run] NOT started: {e}", file=sys.stderr)
+        _log_line(log, f"{time.strftime('%Y-%m-%d %H:%M:%S')} {args.label} DRIVER-STUCK-REFUSED\n")
+        return 75
+
+
+def _queue_and_run(args: argparse.Namespace, cmd: list[str], exclusive: bool, log: Path) -> int:
+    """Wait for the job's turn, run it, and return the wrapper's exit code."""
+    since = _stuck_since() if args.lock == "gpu" else None
+    if since is not None:
+        raise DriverStuck(since)  # before queueing: a job stuck in the driver can hold the queue for a long time
     with open(LOCK_DIR / f"{args.lock}.lock", "a+b") as fh:
         t_wait = time.monotonic()
         run = _acquire(fh, args.wait, args.lock, args.quick, exclusive)
@@ -534,7 +645,10 @@ def main() -> int:
                     print(f"[gpu_run] NOT started: {reason}", file=sys.stderr)
                     _log_line(log, f"{time.strftime('%Y-%m-%d %H:%M:%S')} {args.label} BUSY-REFUSED\n")
                     return 75
-            t0 = time.monotonic()
+            elif args.lock == "gpu":
+                _gpu_sample()  # whatever the load, nothing may start on a driver that does not answer
+            logged = log.stat().st_size if log.exists() else 0
+            t0, began = time.monotonic(), time.time()
             proc = subprocess.Popen(cmd)
             job = _job_object()
             if job is not None:
@@ -553,12 +667,17 @@ def main() -> int:
                 _kill_tree(proc)
                 if job is not None:
                     k32.CloseHandle(handle)  # kills whatever the job left behind, before the slot frees
+                ended = time.time()
+                # did another job run beside this one: at its start, at its end, or in between (then it logged its end)?
+                shared = not run.alone or bool(_running_markers(LOCK_DIR / "queue")) or (
+                    log.exists() and b" ran=" in log.read_bytes()[logged:])
                 _log_line(log, f"{time.strftime('%Y-%m-%d %H:%M:%S')} {args.label}{' quick' if args.quick else ''}"
                                f"{'' if args.lock == 'gpu' else ' [' + args.lock + ']'}{tag} waited={waited:.0f}s "
                                f"ran={time.monotonic() - t0:.0f}s exit={code}\n")
-            return code
         finally:
             _release(fh, run)
+    # with the slot free again: the next job need not wait for this
+    return _final_code(code, began, ended, shared, args.label, log) if args.lock == "gpu" else code
 
 
 if __name__ == "__main__":
