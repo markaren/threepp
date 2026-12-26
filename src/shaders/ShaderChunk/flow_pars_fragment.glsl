@@ -29,7 +29,7 @@
 			vec3 c = texture2D( flowScene, uv ).rgb;
 			#ifdef USE_FOG
 
-				c = max( c - flowHaze * fogColor, vec3( 0.0 ) ) / max( 1.0 - flowHaze, 0.01 );
+				c = max( c - flowHaze * fogHaze( fogLeg ), vec3( 0.0 ) ) / max( 1.0 - flowHaze, 0.01 );
 
 			#endif
 			vec3 linear = mix( pow( c * 0.9478672986 + vec3( 0.0521327014 ), vec3( 2.4 ) ), c * 0.0773993808, vec3( lessThanEqual( c, vec3( 0.04045 ) ) ) );

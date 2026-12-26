@@ -461,6 +461,9 @@ std::string ProgramParameters::hash() const {
 
     s << std::to_string(as_integer(toneMapping)) << '\n';
     s << std::to_string(useLegacyLights) << '\n';
+    s << std::to_string(shown) << '\n';
+    s << std::to_string(as_integer(shownThrough)) << '\n';
+    s << std::to_string(as_integer(shownEncoding)) << '\n';
 
     s << std::to_string(premultipliedAlpha) << '\n';
 

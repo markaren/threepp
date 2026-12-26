@@ -1,14 +1,14 @@
-// Which colour space the fog uniform is encoded into.
+// Which colour space the fog is encoded into.
 //
-// <fog_fragment> mixes fogColor in AFTER <encodings_fragment>, i.e. in output
-// space, so the uniform has to be pre-encoded — that is what makes a fully fogged
+// <fog_fragment> mixes the fog in AFTER <encodings_fragment>, i.e. in output
+// space, so its colour has to be encoded too — that is what makes a fully fogged
 // surface land on the authored value and meet a Color background with no horizon
 // line. But WHICH encode depends on where the pass is drawing: the shader's
 // linearToOutputTexel is compiled from the bound target's colour space, and a
 // RenderTarget defaults to NoColorSpace, for which that transform is the
 // identity.
 //
-// refreshFogUniforms encoded to sRGB unconditionally, so every offscreen pass —
+// The fog was once encoded to sRGB unconditionally, so every offscreen pass —
 // an EffectComposer's ping-pong targets, the transmission backdrop, a mirror —
 // got an sRGB value written into a linear buffer: roughly three times too bright,
 // and out of step with the background clear, which GLBackground already chooses
@@ -19,6 +19,7 @@
 
 #include "gl_test_helpers.hpp"
 
+#include "threepp/lights/AmbientLight.hpp"
 #include "threepp/renderers/RenderTarget.hpp"
 #include "threepp/scenes/Fog.hpp"
 
@@ -34,7 +35,10 @@ namespace {
     Fixture makeFixture() {
         Fixture f;
         f.scene = Scene::create();
-        f.scene->fog = Fog(Color(kFogHex), 1.f, 20.f);
+        f.scene->fog = Fog(Color(kFogHex), 1.f, 11.f);
+        // light in which the fog has its own colour
+        f.scene->environmentIntensity = 0.f;
+        f.scene->add(AmbientLight::create(0xffffff, math::PI));
 
         auto mat = MeshBasicMaterial::create();
         mat->color = Color(0x000000);
