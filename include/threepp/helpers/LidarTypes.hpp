@@ -112,6 +112,8 @@ namespace threepp {
         // output. The raster cube-face LidarSensor always reports 1.
         // The result vector can be up to numBeams * maxReturns long;
         // callers filter entries with hitInstanceId < 0.
+        // Where a medium (fog, water, smoke) takes the beam, it ends: an echo
+        // from the medium and one from a wall behind it need samplesPerBeam > 1.
         uint32_t maxReturns = 1;
 
         // Stochastic samples fired per logical beam. Each sample jitters

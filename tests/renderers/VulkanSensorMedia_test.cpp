@@ -499,6 +499,44 @@ TEST_CASE("Lidar: a stretched mesh has the normal of the surface it shows") {
     CHECK(r.normal.z == Catch::Approx(std::sqrt(0.5)).margin(0.002));
 }
 
+TEST_CASE("Lidar: asking for more returns lets no more of the beam through a medium") {
+
+    Rig rig;
+    if (!rig.traces()) SKIP("no Vulkan ray tracing device");
+
+    rig.wall(-20.f);
+    rig.scene.add(AmbientLight::create());
+    rig.frames(3);
+
+    const std::vector<LidarBeam> beams(8000, LidarBeam{Vector3(0, 0, 0), Vector3(0, 0, -1)});
+    LidarParams params;
+    params.detectorThreshold = 0.f;
+    params.maxRange = 100.f;
+    params.opticalMedia = false;
+    params.maxReturns = 1;
+    const auto bare = rig.scan(beams, params);
+    REQUIRE(bare[0].returnNo == 1);
+
+    // Dark water: it takes the light and sends none back. 2 optical depths to
+    // the wall, so e^-2 of the beams get there and the echo's mean is e^-4.
+    params.opticalMedia = true;
+    params.mediumExtinction = 0.1f;
+    params.mediumAlbedo = 0.f;
+    for (const unsigned int most : {1u, 2u, 4u}) {
+        params.maxReturns = most;
+        size_t onWall = 0;
+        double echo = 0;
+        for (const auto& r : rig.scan(beams, params)) {
+            if (r.returnNo == 0 || r.returnKind != 0) continue;
+            ++onWall;
+            echo += r.intensity;
+        }
+        INFO("up to " << most << " returns");
+        CHECK(static_cast<double>(onWall) / 8000.0 == Catch::Approx(std::exp(-2.0)).margin(0.02));
+        CHECK(echo / 8000.0 / bare[0].intensity == Catch::Approx(std::exp(-4.0)).margin(0.004));
+    }
+}
+
 TEST_CASE("Lidar: each scan of a fog draws its own noise") {
 
     Rig rig;

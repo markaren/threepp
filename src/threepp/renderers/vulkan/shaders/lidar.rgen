@@ -538,17 +538,13 @@ void main() {
                 r.returnKind = 1;             // volume scatter
                 results[sampleBase + slot] = r;
                 ++slot;
-                if (slot >= maxRet) break;
             }
 
-            // Continue past the scatter point. Only the in-medium portion
-            // attenuates the throughput; air outside the medium doesn't.
-            throughput *= max(0.0, 1.0 - volAlbedo) * homAtten * pdAtten;
-            if (throughput < pc.detectorThreshold) break;
-
-            rayOrigin   = rayOrigin + rayDir * (volS + 0.001);
-            totalRange += volS + 0.001;
-            continue;
+            // The medium took this sample out of the beam, whether it scatters
+            // or absorbs: the share that reaches a depth is the share of the
+            // samples that got there. Going on from here would undo the loss on
+            // the way out.
+            break;
         }
 
         if (!surfaceHit) break;// miss — no further returns possible
