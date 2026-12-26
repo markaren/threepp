@@ -641,8 +641,13 @@ struct GLMaterials::Impl {
         }
     }
 
-    void refreshFogUniforms(UniformMap& uniforms, FogVariant& fog, ColorSpace outputColorSpace) {
+    void refreshFogUniforms(UniformMap& uniforms, FogVariant& fog, const std::vector<Vector3>& air, ColorSpace outputColorSpace) {
 
+        // the fog's colour in the scene's light (GLFogLight), which the shader shows as it shows its own
+        uniforms["fogAir"].setValue(air);
+
+        // fogColor is for shaders with a fog of their own, as three.js has it.
+        //
         // The fog mix runs LAST in the fragment shader, after tonemapping and
         // encodings (the r129 chunk order) -- i.e. in OUTPUT space -- while
         // Color has authored hex/CSS values as LINEAR since the colour
@@ -788,9 +793,9 @@ struct GLMaterials::Impl {
     }
 };
 
-void GLMaterials::refreshFogUniforms(UniformMap& uniforms, FogVariant& fog, ColorSpace outputColorSpace) {
+void GLMaterials::refreshFogUniforms(UniformMap& uniforms, FogVariant& fog, const std::vector<Vector3>& air, ColorSpace outputColorSpace) {
 
-    return pimpl_->refreshFogUniforms(uniforms, fog, outputColorSpace);
+    return pimpl_->refreshFogUniforms(uniforms, fog, air, outputColorSpace);
 }
 
 void GLMaterials::refreshMaterialUniforms(UniformMap& uniforms, Material* material, float pixelRatio, int height, RenderTarget* transmissionRenderTarget) {

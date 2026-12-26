@@ -18,6 +18,7 @@
 
 #include "gl_test_helpers.hpp"
 
+#include "threepp/lights/AmbientLight.hpp"
 #include "threepp/scenes/Fog.hpp"
 #include "threepp/scenes/FogExp2.hpp"
 
@@ -38,6 +39,7 @@ namespace {
         f.material = MeshBasicMaterial::create();
         f.material->color = Color(0x000000);// black, so fog can only brighten
         f.scene->add(Mesh::create(PlaneGeometry::create(400.f, 400.f), f.material));
+        f.scene->add(AmbientLight::create(0xffffff, math::PI));// fog is as bright as the light in it
 
         f.camera = PerspectiveCamera::create(50, 1.f, 0.1f, 1000.f);
         f.camera->position.set(0, 0, 60.f);

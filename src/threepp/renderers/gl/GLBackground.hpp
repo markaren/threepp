@@ -30,7 +30,10 @@ namespace threepp {
 
             [[nodiscard]] const Color& getClearColor() const;
 
-            void setClearColor(const Color& color, float alpha = 1);
+            // Whether this is the mesh a background texture is drawn with.
+        [[nodiscard]] bool draws(const Object3D* object) const;
+
+        void setClearColor(const Color& color, float alpha = 1);
 
             [[nodiscard]] float getClearAlpha() const;
 

@@ -717,15 +717,22 @@ GLProgram::GLProgram(const GLRenderer* renderer, std::string cacheKey, const Pro
     // in lightShownAs().
     if (parameters->shown != 0 && !parameters->isRawShaderMaterial) {
 
+        // 3: straight to the screen, and only the fog's light needs the curve.
+        const bool walked = parameters->shown != 3;
         const bool curve = parameters->shownThrough != ToneMapping::None && parameters->shownThrough != ToneMapping::Custom;
         std::string back;
         if (curve) {
             back = shaders::ShaderChunk::instance().tonemapping_pars_fragment() + "\n" +
                    getToneMappingFunction("shownCurve", parameters->shownThrough) + "\n";
         }
-        back += "#define main shadeSurface\n";
-        fragmentShader = back + fragmentShader +
-                         "\n#undef main\n"
+        const std::string fog = curve ? "shownCurve( light )" : "( light )";
+        back += parameters->shown == 2 && parameters->shownEncoding == ColorSpace::sRGB
+                        ? "#define FOG_SHOWN( light ) LinearTosRGB( vec4( " + fog + ", 1.0 ) ).rgb\n"
+                        : "#define FOG_SHOWN( light ) " + fog + "\n";
+        if (walked) back += "#define main shadeSurface\n";
+        fragmentShader = back + fragmentShader;
+        if (walked) fragmentShader +=
+                         std::string("\n#undef main\n") +
                          "void main() {\n"
                          "	shadeSurface();\n"
                          "	vec3 wanted = max( gl_FragColor.rgb, vec3( 0.0 ) );\n" +

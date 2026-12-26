@@ -24,6 +24,7 @@
 #include "threepp/renderers/gl/GLParticleVolumes.hpp"
 #include "threepp/renderers/gl/GLPrograms.hpp"
 #include "threepp/renderers/gl/GLRenderLists.hpp"
+#include "threepp/renderers/gl/GLFogLight.hpp"
 #include "threepp/renderers/gl/GLHdrFrame.hpp"
 #include "threepp/renderers/gl/GLSensorStage.hpp"
 #include "threepp/renderers/gl/GLTextures.hpp"
@@ -305,6 +306,8 @@ struct GLRenderer::Impl {
 
     // ── The frame of linear light (gl/GLHdrFrame.hpp) ──────────────────────
     gl::GLHdrFrame hdrFrame_;
+    gl::GLFogLight fogLight_;
+    gl::GLFogLight::Terms fogAir_ = gl::GLFogLight::even(Color(1, 1, 1));// the fog of the scene being drawn, lit
     RenderTarget* hdrTarget_ = nullptr;// while a scene for the screen is drawn into it
     bool premultipliedAlpha_ = false;
     bool hdrClears_ = false;           // that render clears the window, too
@@ -536,9 +539,11 @@ struct GLRenderer::Impl {
         const auto firstLitParticles = litParticles_.size();
         // A render nested in this one (a pass of its own scene) leaves this wind as it was.
         const Wind outerWind = wind_;
+        const auto outerFogAir = fogAir_;
         if (const auto* asScene = scene->as<Scene>()) wind_.set(asScene->wind);
-        utils::ScopeExit finish([this, stateDepth, listDepth, firstOcean, firstLitParticles, outerWind] {
+        utils::ScopeExit finish([this, stateDepth, listDepth, firstOcean, firstLitParticles, outerWind, outerFogAir] {
             wind_ = outerWind;
+            fogAir_ = outerFogAir;
             oceans_.resize(firstOcean);
             litParticles_.resize(firstLitParticles);
 
@@ -618,6 +623,10 @@ struct GLRenderer::Impl {
         // stays untouched.
         injectEnvSunLight();
 
+        // Before the shadows, too: prefiltering a background is a render of its own.
+        std::optional<gl::GLParticleVolumes::Air> fogSky;
+        if (const auto* asScene = scene->as<Scene>(); asScene && asScene->fog && !labels) fogSky = airOf(scene);
+
         if (firstOcean < oceans_.size()) {
             const auto air = airOf(scene);
             for (auto i = firstOcean; i < oceans_.size(); ++i) {
@@ -641,6 +650,7 @@ struct GLRenderer::Impl {
 
         currentRenderState->setupLights();
         currentRenderState->setupLightsView(camera);
+        if (fogSky) lightFog(*scene->as<Scene>(), *fogSky);
 
         if (_clippingEnabled) clipping.endShadows();
 
@@ -671,7 +681,7 @@ struct GLRenderer::Impl {
         auto& transmissiveObjects = currentRenderList->transmissive;
         auto& transparentObjects = currentRenderList->transparent;
         //
-        if (!opaqueObjects.empty()) renderObjects(opaqueObjects, scene, camera);
+        renderSolid(opaqueObjects, scene, camera);
         if (!transmissiveObjects.empty()) {
             const auto glass = std::stable_partition(transmissiveObjects.begin(), transmissiveObjects.end(), [](const RenderItem* item) {
                 const auto* standard = dynamic_cast<const MeshStandardMaterial*>(item->material);
@@ -1100,6 +1110,64 @@ struct GLRenderer::Impl {
         return air;
     }
 
+    // The fog's colour in the light of the lights and of the sky, `sky`.
+    void lightFog(Scene& scene, const gl::GLParticleVolumes::Air& sky) {
+
+        const auto& lights = currentRenderState->getLights().state;
+        // an ambient light's colour is irradiance, as the materials take it
+        const float share = scope.useLegacyLights ? 1.f : 1.f / math::PI;
+        Color ambient = lights.ambient;
+        for (const auto* hemisphere : lights.hemi) {
+            Color both = std::get<Color>(hemisphere->at("skyColor"));
+            ambient.add(both.add(std::get<Color>(hemisphere->at("groundColor"))).multiplyScalar(0.5f));
+        }
+        // A sun's as well, but in the open: haze scatters it evenly, a 4 pi-th each way.
+        for (const auto* sun : lights.directional) {
+            Color light = std::get<Color>(sun->at("color"));
+            ambient.add(light.multiplyScalar(0.25f));
+        }
+        ambient.multiplyScalar(share);
+
+        const auto texture = sky.map ? properties.textureProperties.get(sky.map)->glTexture : std::nullopt;
+        fogAir_ = texture ? fogLight_.sky(*texture, sky.map->id, sky.toMap, sky.intensity) : gl::GLFogLight::even(sky.light);
+        const Color colour = std::visit([](const auto& fog) { return fog.color; }, *scene.fog);
+        for (size_t i = 0; i < fogAir_.size(); ++i) {
+            auto& term = fogAir_[i];
+            if (i < 2) term.add({ambient.r, ambient.g, ambient.b});
+            term.multiply({colour.r, colour.g, colour.b});
+        }
+    }
+
+    // The solid objects, and first what the scene has behind everything, with its
+    // fog before it: a floor that writes no depth would pass for background later.
+    void renderSolid(const std::vector<RenderItem*>& items, Object3D* scene, Camera* camera) {
+
+        const auto* asScene = scene->as<Scene>();
+        if (!asScene || !asScene->fog || asScene->overrideMaterial || labelPass_) {
+            if (!items.empty()) renderObjects(items, scene, camera);
+            return;
+        }
+        std::vector<RenderItem*> behind, solid;
+        for (auto* item : items) (background.draws(item->object) || item->object->is<Sky>() ? behind : solid).emplace_back(item);
+        if (!behind.empty()) renderObjects(behind, scene, camera);
+        hazeBackground(*asScene, camera);
+        if (!solid.empty()) renderObjects(solid, scene, camera);
+    }
+
+    void hazeBackground(const Scene& scene, Camera* camera) {
+
+        // Nothing behind it: a page or a picture shows through.
+        const bool own = !scene.background.empty() || scope.autoClear || (hdrTarget_ && _currentRenderTarget == hdrTarget_);
+        if (!own || (scene.background.empty() && background.getClearAlpha() < 1.f)) return;
+
+        const bool toScreen = !_currentRenderTarget || _currentRenderTarget->displayTarget;
+        fogLight_.hazeBackground(fogAir_, gl::fogDensityOf(*scene.fog), *camera,
+                                 toScreen ? scope.toneMapping : ToneMapping::None, scope.toneMappingExposure,
+                                 currentOutputColorSpace(), state);
+        bindingStates.reset();
+        _currentMaterialId = std::nullopt;
+    }
+
     // The light `color` is shown as at the end of the frame.
     Color lightOf(const Color& color) {
 
@@ -1124,7 +1192,11 @@ struct GLRenderer::Impl {
     // ProgramParameters::shown for a material now.
     int shownBy(Material* material) {
 
-        if (!drawsShownLight() || labelPass_ || material->is<RawShaderMaterial>()) return 0;
+        if (labelPass_ || material->is<RawShaderMaterial>()) return 0;
+        if (!drawsShownLight()) {
+            const bool toScreen = !_currentRenderTarget || _currentRenderTarget->displayTarget;
+            return toScreen && !material->toneMapped && material->fog && !drawingScreenSpace_ && scope.toneMapping != ToneMapping::None ? 3 : 0;
+        }
 
         // their shaders write the screen's colours, as three.js's do
         if (material->is<MeshNormalMaterial>() || material->is<MeshDepthMaterial>()) return 2;
@@ -1430,7 +1502,7 @@ struct GLRenderer::Impl {
         state.colorBuffer.setMask(true);
         scope.clear(true, true, true);
 
-        renderObjects(opaqueObjects, scene, camera);
+        renderSolid(opaqueObjects, scene, camera);
 
         textures.updateRenderTargetMipmap(_transmissionRenderTarget.get());
 
@@ -1905,6 +1977,9 @@ struct GLRenderer::Impl {
 
             wireLights(uniforms, lights.state, material->is<ShaderMaterial>());
         }
+
+        // a shader material that includes the fog has its uniforms, but not this one
+        if (scene->fog && material->fog && !uniforms.contains("fogAir")) uniforms["fogAir"].setValue(std::vector<Vector3>(6));
 
         auto progUniforms = program->getUniforms();
         auto uniformsList = gl::GLUniforms::seqWithValue(progUniforms->seq, *materialProperties->uniforms);
@@ -2416,12 +2491,12 @@ struct GLRenderer::Impl {
             if (fog && material->fog) {
 
                 if (drawsShownLight()) {
-                    // full fog has to come out as the colour the scene gave it
+                    // a shader's own fog has to come out as the colour the scene gave it
                     FogVariant lit = *fog;
                     std::visit([this](auto& f) { f.color = lightOf(f.color); }, lit);
-                    materials.refreshFogUniforms(m_uniforms, lit, currentOutputColorSpace());
+                    materials.refreshFogUniforms(m_uniforms, lit, fogAir_, currentOutputColorSpace());
                 } else {
-                    materials.refreshFogUniforms(m_uniforms, *fog, currentOutputColorSpace());
+                    materials.refreshFogUniforms(m_uniforms, *fog, fogAir_, currentOutputColorSpace());
                 }
             }
 
@@ -2930,6 +3005,7 @@ struct GLRenderer::Impl {
         volumes_.clear();
         labelTarget_.reset();
         hdrFrame_.dispose(state, properties);
+        fogLight_.dispose(state);
         bareMaterial_.reset();
         depthCopy_.reset();
         colorCopy_.reset();

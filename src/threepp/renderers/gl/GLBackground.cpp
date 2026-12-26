@@ -237,6 +237,11 @@ void GLBackground::render(GLRenderList& renderList, Object3D* scene) {
     }
 }
 
+bool GLBackground::draws(const Object3D* object) const {
+
+    return object && (object == boxMesh.get() || object == planeMesh.get());
+}
+
 void GLBackground::setClearColor(const Color& color, float alpha) {
 
     clearColor.copy(color);

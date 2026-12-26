@@ -399,15 +399,7 @@ namespace {
         uniform bool picture;
         uniform sampler2D behind;
 
-        #ifdef USE_FOG
-            uniform vec3 fogColor;
-            #ifdef FOG_EXP2
-                uniform float fogDensity;
-            #else
-                uniform float fogNear;
-                uniform float fogFar;
-            #endif
-        #endif
+        #include <fog_pars_fragment>
 
         vec3 shown(vec3 light) {
             vec4 c = vec4(light, 1.0);
@@ -468,14 +460,8 @@ namespace {
             vec3 haze = vec3(0.0);
             float clear = 1.0;
             #ifdef USE_FOG
-                // fogClear() of fog_pars_fragment
-                float way = length(dir) * 0.5 * (start + end);
-                #ifdef FOG_EXP2
-                    clear = exp(- min(fogDensity * way, 80.0));
-                #else
-                    clear = exp(- min(way / max(fogFar - fogNear, 1e-4), 80.0));
-                #endif
-                haze = fogColor * (1.0 - clear);
+                clear = fogClear(length(dir) * 0.5 * (start + end));
+                haze = fogHaze(dir) * (1.0 - clear);
             #endif
 
             vec3 light = air.rgb * clear;
@@ -711,6 +697,7 @@ GLParticleVolumes::GLParticleVolumes() {
         material->blending = Blending::Custom;
         for (const auto uniform : {"fogNear", "fogFar", "fogDensity"}) material->uniforms[uniform].setValue(0.f);
         material->uniforms["fogColor"].setValue(Color());
+        material->uniforms["fogAir"].setValue(std::vector<Vector3>(6));
         return material;
     };
 

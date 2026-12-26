@@ -1,7 +1,7 @@
 
 #ifdef USE_FOG
 
-	gl_FragColor.rgb = mix( fogColor, gl_FragColor.rgb, fogClear( length( fogLeg ) ) );
+	gl_FragColor.rgb = mix( fogHaze( fogLeg ), gl_FragColor.rgb, fogClear( length( fogLeg ) ) );
 
 #endif
 
