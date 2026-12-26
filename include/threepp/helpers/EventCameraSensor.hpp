@@ -132,7 +132,8 @@ namespace threepp {
 
         /**
          * Run event detection against externally-supplied RGB byte data.
-         * Length must be at least `width * height * 3`. Useful when the
+         * Length must be at least `width * height * 3`, the picture's top row
+         * first: an event's y is the row its pixel is in. Useful when the
          * caller has its own readback path (e.g. VulkanRenderer's
          * `readSceneRGBPixels` for pre-overlay sampling) or wants to
          * inject synthetic frames.

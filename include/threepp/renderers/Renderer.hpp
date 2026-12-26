@@ -137,6 +137,8 @@ namespace threepp {
 
         // --- Readback ---
 
+        // The current framebuffer as tightly packed RGB. OpenGL starts with the
+        // picture's bottom row, Vulkan with its top one.
         [[nodiscard]] virtual std::vector<unsigned char> readRGBPixels() = 0;
 
         // Save the current framebuffer — the default framebuffer / swapchain,

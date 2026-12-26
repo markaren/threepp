@@ -276,3 +276,30 @@ TEST_CASE("a camera sensor's picture holds nothing of the one before, whatever a
     CHECK(secondPicture(false) == cleared);
 }
 
+TEST_CASE("an event's row counts from the top of the picture", "[sensors]") {
+
+    GLRenderer renderer(glCanvas());
+    const auto size = renderer.size();
+    const auto width = static_cast<unsigned int>(size.width()), height = static_cast<unsigned int>(size.height());
+
+    auto camera = PerspectiveCamera::create(60, static_cast<float>(width) / static_cast<float>(height), 0.1f, 100.f);
+    auto scene = Scene::create();
+    scene->background = Color(0, 0, 0);
+    auto lamp = Mesh::create(BoxGeometry::create(1, 1, 1), MeshBasicMaterial::create());
+    lamp->position.set(0, 1.5f, -5);// in the upper half
+    lamp->visible = false;
+    scene->add(lamp);
+
+    EventCameraSensor sensor(width, height);
+    std::vector<EventCameraEvent> events;
+    for (int i = 0; i < 3; ++i) {
+        renderer.render(*scene, *camera);
+        sensor.captureEvents(renderer, events);
+    }
+    lamp->visible = true;
+    renderer.render(*scene, *camera);
+    events.clear();
+    sensor.captureEvents(renderer, events);
+    REQUIRE_FALSE(events.empty());
+    CHECK(std::all_of(events.begin(), events.end(), [&](const EventCameraEvent& e) { return e.y < height / 2; }));
+}
