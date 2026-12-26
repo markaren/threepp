@@ -14,11 +14,16 @@
 #include "threepp/extras/physx/PhysxWorld.hpp"
 #include "threepp/extras/sensors/ContactSensor.hpp"
 #include "threepp/geometries/BoxGeometry.hpp"
+#include "threepp/geometries/PlaneGeometry.hpp"
 #include "threepp/materials/MeshBasicMaterial.hpp"
+#include "threepp/math/MathUtils.hpp"
 #include "threepp/objects/Mesh.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <memory>
+#include <random>
 #include <vector>
 
 using namespace threepp;
@@ -158,6 +163,56 @@ TEST_CASE("Contact force balances the weight it holds up") {
     INFO("mean Fy = " << meanFy << " N, weight = " << weight << " N");
     CHECK(meanFy > 0.0);// pushing up, not down
     CHECK_THAT(meanFy, WithinRel(weight, 0.15));
+
+    world.unregisterSensor(&sensor);
+}
+
+TEST_CASE("Contact force holds up the weight on more points than a flat face has") {
+
+    PhysxWorld world(fixedStep());
+    auto* ice = world.physics().createMaterial(0.f, 0.f, 0.f);
+
+    // Bumpy ground: the box lies on dozens of points of one shape pair. No
+    // friction, so the normal forces alone carry it.
+    auto geometry = PlaneGeometry::create(2.f, 2.f, 40, 40);
+    std::mt19937 rng(1);
+    std::uniform_real_distribution<float> height(0.f, 0.01f);
+    auto* position = geometry->getAttribute<float>("position");
+    for (int i = 0; i < static_cast<int>(position->count()); ++i) position->setZ(i, height(rng));
+    auto ground = Mesh::create(geometry, MeshBasicMaterial::create());
+    ground->rotation.x = -math::PI / 2.f;
+    ground->updateMatrixWorld(true);
+    world.addStaticTrimesh(*ground, ice);
+
+    auto mesh = Mesh::create(BoxGeometry::create(0.5f, 0.2f, 0.5f), MeshBasicMaterial::create());
+    mesh->position.set(0.01f, 0.113f, 0.013f);
+    auto* body = world.add(*mesh, 1000.f);
+    ::physx::PxShape* shape = nullptr;
+    REQUIRE(body->getShapes(&shape, 1) == 1);
+    shape->setMaterials(&ice, 1);
+    body->setSleepThreshold(0.f);
+
+    ContactSensor sensor(*mesh);
+    world.registerSensor(&sensor);
+    stepFor(world, 480);// settle
+
+    std::vector<ContactSample> samples;
+    sensor.drain(samples);
+    samples.clear();
+    stepFor(world, 240);
+    sensor.drain(samples);
+    REQUIRE(samples.size() == 240);
+
+    double force = 0;
+    std::uint32_t most = 0;
+    for (const auto& s : samples) {
+        force += s.force.y / static_cast<double>(samples.size());
+        most = std::max(most, s.observedPoints);
+        CHECK(s.pointCount == std::min<std::uint32_t>(s.observedPoints, ContactSample::maxPoints));
+    }
+    INFO(most << " points at most");
+    CHECK(most > 16);
+    CHECK_THAT(force, WithinRel(static_cast<double>(body->getMass() * kG), 0.03));
 
     world.unregisterSensor(&sensor);
 }

@@ -220,11 +220,6 @@ namespace threepp {
     public:
         using Handle = std::size_t;
 
-        // Largest manifold PhysX will be asked to unpack per pair. A box on a
-        // plane produces 4; 16 covers convex-on-mesh comfortably. Extra points
-        // beyond this are counted but not individually reported.
-        static constexpr ::physx::PxU32 maxPointsPerPair = 16;
-
         // Every watch list below may be added to and removed from by the
         // callbacks it is delivering to, their own watch included (see
         // physx_detail::CallbackList): a removed watch hears nothing more, not
@@ -303,7 +298,10 @@ namespace threepp {
                 if (!found && !lost && !persists) continue;
 
                 // A lost touch has no manifold left to extract.
-                const PxU32 n = lost ? 0u : cp.extractContacts(pointBuf_, maxPointsPerPair);
+                // Every point is unpacked: a box on a triangle mesh can lie on
+                // dozens, and the force is the sum over all of them.
+                if (pointBuf_.size() < cp.contactCount) pointBuf_.resize(cp.contactCount);
+                const PxU32 n = lost ? 0u : cp.extractContacts(pointBuf_.data(), cp.contactCount);
 
                 entries_.forEach([&](Entry& e) {
                     const bool isFirst = (e.watch == a0);
@@ -313,7 +311,7 @@ namespace threepp {
                     ev.other = isFirst ? a1 : a0;
                     ev.selfShape = cp.shapes[isFirst ? 0 : 1];
                     ev.otherShape = cp.shapes[isFirst ? 1 : 0];
-                    ev.points = pointBuf_;
+                    ev.points = pointBuf_.data();
                     ev.pointCount = n;
                     ev.selfIsFirst = isFirst;
                     ev.touchFound = found;
@@ -423,7 +421,7 @@ namespace threepp {
         // Shared by both lists, so a handle names exactly one entry whichever
         // kind it is and unwatch cannot cross the streams.
         Handle next_ = 1;// 0 reserved as "no handle"
-        ::physx::PxContactPairPoint pointBuf_[maxPointsPerPair]{};
+        std::vector<::physx::PxContactPairPoint> pointBuf_;// grows to the largest manifold seen
     };
 
     // Bit set in a shape's SIMULATION filter data (word3) to request contact
