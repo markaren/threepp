@@ -114,7 +114,7 @@ bool CameraSensor::capture(Renderer& renderer, Scene& scene) {
         // Already top-down (see readViewRGBPixels) — no flip.
         image_ = std::move(pixels);
         ++frames_;
-        lastCaptureTime_ = simTime();
+        lastCaptureTime_ = nextRenderTime_.value_or(simTime());
         due_ = false;
         return true;
     }
@@ -131,7 +131,8 @@ bool CameraSensor::capture(Renderer& renderer, Scene& scene) {
         return false;
     }
 
-    // Text on the window is not in front of the camera.
+    // Text on the window is not in front of the camera, and the last picture
+    // is no part of this one, whatever the program does with its own frames.
     const bool overlay = renderer.screenSpaceOverlay;
     const bool autoClear = renderer.autoClear;
     std::vector<unsigned char> pixels;
@@ -197,6 +198,7 @@ void CameraSensor::reset() {
     image_.clear();
     frames_ = 0;
     lastCaptureTime_ = 0.0;
+    nextRenderTime_.reset();
     due_ = false;
     resetTiming();
 }

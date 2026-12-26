@@ -453,6 +453,7 @@ namespace threepp::editor {
 
             scanAll(dt);
             captureCameras(dt);
+            aimCameras();
             drainBodies();
         }
 
@@ -954,6 +955,19 @@ namespace threepp::editor {
             }
 
             if (hidden_) hidden_->visible = wasVisible;
+        }
+
+        // On Vulkan the render after this update draws the cameras' pictures, so
+        // every camera stands where its node is now, due or not: a picture is
+        // then of its node's pose at the time it is stamped with.
+        void aimCameras() {
+
+            if (!renderer_) return;
+            for (const auto& entry : entries_) {
+                if (!entry->camera) continue;
+                placeVision(*entry);
+                entry->camera->stampNextRender(simTime_);
+            }
         }
 
         // Rec. 601 luma over the whole frame, 0-255. Cheap enough at every

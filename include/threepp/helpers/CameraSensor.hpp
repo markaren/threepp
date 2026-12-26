@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <vector>
 
 namespace threepp {
@@ -107,6 +108,14 @@ namespace threepp {
         // VisionSensor::scanDue, and consumed by capture().
         [[nodiscard]] bool captureDue() const { return rateHz() <= 0.0 || due_; }
 
+        // The sim time and pose of the picture that the next render() draws. On
+        // Vulkan capture() hands over what the last render() drew, so a loop
+        // that captures BEFORE it renders places the sensor for every render
+        // and says so here; the picture then carries this time. A loop that
+        // captures after its render needs neither. No effect on a raster
+        // backend, whose capture() draws the picture itself.
+        void stampNextRender(double simTime) { nextRenderTime_ = simTime; }
+
         // The camera the frame is rendered from. Its aspect follows
         // width/height; writing to it is how a caller overrides the projection
         // (an intrinsics-matched frustum, say).
@@ -158,6 +167,7 @@ namespace threepp {
         std::vector<unsigned char> image_;
         std::size_t frames_ = 0;
         double lastCaptureTime_ = 0.0;
+        std::optional<double> nextRenderTime_;
         bool due_ = false;
 
         // Hand the view back to its renderer. The view's target still holds

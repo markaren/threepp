@@ -140,3 +140,78 @@ TEST_CASE("A sensor whose scan was replaced goes on scanning") {
     for (int i = 0; i < 10; ++i) step(rig, rgbd, i * kFrame);
     CHECK(one.delivered >= 5);
 }
+
+TEST_CASE("A colour camera's picture is of the pose at its time stamp") {
+
+    Rig rig;
+    if (!rig.gpu) SKIP("no Vulkan device");
+
+    // A white post at x = 0. Where it is in the picture says where the camera
+    // stood, which moves sideways at 1 m/s.
+    rig.gpu.renderer->setRenderScale(1.f);
+    constexpr float kDistance = 3.f;
+    auto post = Mesh::create(BoxGeometry::create(0.1f, 6.f, 0.02f), MeshBasicMaterial::create());
+    post->position.z = -kDistance;
+    rig.scene.add(post);
+
+    editor::SensorConfig config;
+    config.enabled = true;
+    config.type = editor::SensorConfig::Type::Camera;
+    config.fovY = 60.f;
+    config.width = 640;
+    config.height = 480;
+
+    const float half = std::tan(30.f * 3.14159265f / 180.f) * 640.f / 480.f;
+    const auto postX = [&](const std::vector<unsigned char>& rgb) {
+        double sum = 0, weight = 0;
+        for (int x = 0; x < 640; ++x) {
+            const double v = rgb[(240 * 640 + x) * 3];
+            sum += v * x;
+            weight += v;
+        }
+        REQUIRE(weight > 0);
+        const double ndc = (sum / weight + 0.5) / 640.0 * 2.0 - 1.0;
+        return ndc * half * kDistance;
+    };
+
+    for (const float rate : {0.f, 10.f, 2.f}) {
+
+        auto mount = Object3D::create();
+        config.rateHz = rate;
+        config.write(*mount);
+        rig.scene.add(mount);
+        auto group = Group::create();
+        rig.scene.add(group);
+        const auto cameraX = [](double t) { return t - 1.5; };
+        mount->position.x = static_cast<float>(cameraX(0));
+
+        editor::SensorPlaySession session;
+        session.setRig(group.get());
+        session.setRenderer(rig.gpu.renderer.get());
+        session.start(rig.scene);
+        REQUIRE(session.liveCount() == 1);
+        const auto& entry = *session.entries().front();
+        REQUIRE(entry.camera != nullptr);
+
+        std::size_t seen = 0;
+        double worst = 0;
+        for (int i = 1; i <= 170; ++i) {
+            mount->position.x = static_cast<float>(cameraX(i * kFrame));
+            session.update(static_cast<float>(kFrame));
+            if (entry.camera->frames() != seen) {
+                seen = entry.camera->frames();
+                const double at = -postX(entry.camera->image());
+                worst = std::max(worst, std::abs(at - cameraX(entry.camera->lastCaptureTime())));
+            }
+            rig.render();
+        }
+        std::printf("camera at 1 m/s, %.0f Hz: %zu pictures, at most %.4f m from the pose at their time\n",
+                    rate, seen, worst);
+        CHECK(seen >= 4);
+        CHECK(worst < 0.008);// a pixel is 0.007 m, a frame 0.017 m
+
+        session.stop();
+        rig.scene.remove(*mount);
+        rig.scene.remove(*group);
+    }
+}
