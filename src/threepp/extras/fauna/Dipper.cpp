@@ -628,6 +628,7 @@ struct Dipper::Impl {
         MeshPhysicalMaterial& m = *body.feather;
         m.roughness = mix(DipperBody::dry, 0.42f, silver);
         m.specularIntensity = mix(0.999f, 4.5f, silver);// never just 1, for which OpenGL would leave it out of the program
+        m.envMapIntensity = mix(1.f, 0.20f, silver);// a mirror of the wood and the bed, not of an open sky
         m.color.setScalar(mix(1.f, 0.82f, silver));// what the mirror sends back never gets to the feathers
     }
 

@@ -36,6 +36,7 @@
 #include "threepp/objects/River.hpp"
 #include "threepp/objects/Sky.hpp"
 #include "threepp/threepp.hpp"
+#include "threepp/utils/BufferGeometryUtils.hpp"
 
 #ifdef THREEPP_WITH_VULKAN
 #include "threepp/renderers/VulkanRenderer.hpp"
@@ -281,7 +282,7 @@ namespace {
             float t;
             Vector3 at;
         };
-        static inline const std::vector<Key> way{{0.f, {0.f, 0.012f, 0.f}}, {2.3f, {0.f, 0.012f, -0.05f}}, {3.4f, {-0.01f, 0.012f, -0.17f}}, {4.35f, {0.f, 0.006f, -0.27f}}, {5.1f, {0.02f, -0.095f, -0.25f}}, {5.8f, {0.035f, -0.155f, -0.16f}}, {6.6f, {0.04f, -0.170f, -0.07f}}, {7.8f, {0.04f, -0.225f, -0.13f}}, {9.0f, {0.045f, -0.330f, -0.29f}}, {10.5f, {0.040f, -0.365f, -0.36f}}, {12.5f, {0.030f, -0.372f, -0.375f}}, {16.f, {-0.010f, -0.376f, -0.400f}}};
+        static inline const std::vector<Key> way{{0.f, {0.f, 0.005f, 0.f}}, {2.3f, {0.f, 0.005f, -0.05f}}, {3.4f, {-0.01f, 0.005f, -0.17f}}, {4.35f, {0.f, 0.001f, -0.27f}}, {5.1f, {0.02f, -0.095f, -0.25f}}, {5.8f, {0.035f, -0.155f, -0.16f}}, {6.6f, {0.04f, -0.170f, -0.07f}}, {7.8f, {0.04f, -0.225f, -0.13f}}, {9.0f, {0.045f, -0.330f, -0.29f}}, {10.5f, {0.040f, -0.365f, -0.36f}}, {12.5f, {0.030f, -0.372f, -0.375f}}, {16.f, {-0.010f, -0.376f, -0.400f}}};
         float t = 0.f, lens = 64.f;
         Vector3 looks, speed, bird;
         bool known = false;
@@ -470,7 +471,7 @@ int main(int argc, char** argv) {
     bool bare = false, withBird = true;
     [[maybe_unused]] float focus = 1.25f;
     float fov = 64.f, sunElevation = 34.f, sunAzimuth = 34.f, exposure = 1.15f, ripples = 3.f, inflow = 0.05f;
-    Vector3 cam{0.f, 0.012f, 0.f}, target{-0.06f, -0.03f, -1.5f};
+    Vector3 cam{0.f, 0.005f, 0.f}, target{-0.06f, -0.03f, -1.5f};
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const auto next = [&] { return i + 1 < argc ? std::string(argv[++i]) : std::string("0"); };
@@ -562,22 +563,34 @@ int main(int argc, char** argv) {
     using Look = terrain::RockLook;
     std::vector<Object3D*> inWater;      // those the stream runs round
     std::vector<std::function<void()>> pool;// those of the pool, which stand among its pebbles: they come into the bed after them
+    std::vector<std::pair<std::shared_ptr<BufferGeometry>, Matrix4>> drowned;// the mossy ones of the pool
     std::vector<Vector3> keep;           // x, z and how much room those keep from the cobbles
-    for (const Stone& s : {
+    const std::vector<Stone> stones{
                  Stone{-0.60f, -1.50f, 1.22f, 0.6f, 0.25f, 9, Look::Mossy},// where the bird lands
                  Stone{0.62f, -2.35f, 0.66f, 2.2f, -0.05f, 14, Look::Weathered}, Stone{-1.75f, -2.85f, 0.95f, 1.1f, 0.34f, 4, Look::Mossy},
                  Stone{1.72f, -1.65f, 0.85f, 3.9f, 0.20f, 12, Look::Mossy}, Stone{-2.05f, -0.95f, 0.70f, 0.2f, 0.26f, 31, Look::Weathered},
                  Stone{0.25f, -3.80f, 0.55f, 2.9f, 0.09f, 22, Look::Mossy}, Stone{2.05f, -3.70f, 0.85f, 5.1f, 0.44f, 17, Look::Mossy},
                  Stone{-0.75f, -4.20f, 0.75f, 0.9f, 0.36f, 27, Look::Mossy}, Stone{1.42f, -4.20f, 0.30f, 0.9f, 0.17f, 41, Look::Weathered, terrain::RockShape::Cobble},
-                 Stone{0.92f, -4.35f, 0.34f, 4.0f, 0.20f, 43, Look::Weathered, terrain::RockShape::Cobble}, Stone{0.66f, -0.72f, 0.26f, 1.7f, -0.30f, 45, Look::Weathered, terrain::RockShape::Cobble}}) {
+                 Stone{0.92f, -4.35f, 0.34f, 4.0f, 0.20f, 43, Look::Weathered, terrain::RockShape::Cobble}, Stone{0.66f, -0.72f, 0.26f, 1.7f, -0.30f, 45, Look::Weathered}};
+    std::vector<std::future<terrain::Rock>> hewn;
+    for (const Stone& s : stones) {
         terrain::RockParams p;
         p.seed = s.seed;
         p.size = s.size;
         p.shape = s.shape;
         p.dress(s.look);
         p.wear = 0.85f;
-        if (s.seed == 9) p.textureSize = 4096;// the bird's is seen from close by
-        const auto rock = terrain::makeRock(p);
+        p.textureSize = s.seed == 9 ? 4096 : 2048;// the bird's is seen from close by
+        if (s.seed == 45) p.wear = 0.75f, p.coarseness = 0.55f, p.lichen = 0.f;
+        hewn.push_back(std::async(std::launch::async, [p] {
+            auto rock = terrain::makeRock(p);
+            if (p.seed == 45) overgrow(*rock.material->map, 390);
+            return rock;
+        }));
+    }
+    for (size_t i = 0; i < stones.size(); ++i) {
+        const Stone& s = stones[i];
+        const auto rock = hewn[i].get();
         auto mesh = Mesh::create(rock.levels[0], rock.material);
         mesh->castShadow = mesh->receiveShadow = true;
         mesh->position.set(s.x, 0.f, s.z);
@@ -595,6 +608,7 @@ int main(int argc, char** argv) {
         if (s.z > -3.4f) {
             pool.emplace_back([&bed, shape, mesh] { bed.settle(*shape, *mesh->matrixWorld); });
             keep.emplace_back(s.x, s.z, 0.45f * s.size);
+            if (s.look == Look::Mossy) drowned.emplace_back(rock.levels[std::min<size_t>(1, rock.levels.size() - 1)], *mesh->matrixWorld);
         } else {
             bed.settle(*shape, *mesh->matrixWorld);
             inWater.push_back(mesh.get());
@@ -626,64 +640,98 @@ int main(int argc, char** argv) {
 
     std::vector<std::shared_ptr<Kinds>> kinds;
 
-    // ---- the bed: cobbles, then pebbles between them ----
+    // ---- the bed: stones of every size, packed against each other and sunk in between ----
     {
-        constexpr int kStones = 10;
-        const std::array<terrain::Stone, 4> of{terrain::Stone::Gneiss, terrain::Stone::Granite, terrain::Stone::Basalt, terrain::Stone::Sandstone};
+        // Broken and worn, not all round: what a small stream moves has not been rolled far.
+        struct Cut {
+            terrain::RockShape shape;
+            terrain::Stone stone;
+            float wear;
+        };
+        using Shape = terrain::RockShape;
+        using Of = terrain::Stone;
+        const std::vector<Cut> cuts{{Shape::Boulder, Of::Gneiss, 0.75f}, {Shape::Boulder, Of::Basalt, 0.80f}, {Shape::Boulder, Of::Basalt, 0.85f}, {Shape::Boulder, Of::Gneiss, 0.65f},
+                                    {Shape::Cobble, Of::Sandstone, 0.70f}, {Shape::Cobble, Of::Gneiss, 0.80f}, {Shape::Boulder, Of::Sandstone, 0.90f}, {Shape::Cobble, Of::Basalt, 0.85f},
+                                    {Shape::Cobble, Of::Gneiss, 0.55f}, {Shape::Boulder, Of::Basalt, 0.70f}, {Shape::Boulder, Of::Sandstone, 0.75f}, {Shape::Boulder, Of::Gneiss, 0.90f}};
+        constexpr float kSize = 0.16f;
         std::vector<std::future<terrain::Rock>> cut;
-        for (int k = 0; k < kStones; ++k) {
-            cut.push_back(std::async(std::launch::async, [k, of] {
+        for (size_t k = 0; k < cuts.size(); ++k) {
+            cut.push_back(std::async(std::launch::async, [k, c = cuts[k]] {
                 terrain::RockParams p;
-                p.shape = terrain::RockShape::Cobble;
-                p.stone = of[static_cast<size_t>(k) % of.size()];
-                p.seed = 70u + static_cast<unsigned>(k);
-                p.size = 0.10f;
-                p.wear = 1.f, p.moss = 0.f, p.lichen = 0.f, p.weathering = 0.f, p.coarseness = 0.12f;
-                p.textureSize = 512;
-                return terrain::makeRock(p);
+                p.shape = c.shape, p.stone = c.stone, p.wear = c.wear;
+                p.seed = 170u + static_cast<unsigned>(k);
+                p.size = kSize;
+                p.moss = 0.f, p.lichen = 0.f, p.weathering = 0.35f, p.coarseness = 0.35f;
+                p.textureSize = 1024;
+                auto rock = terrain::makeRock(p);
+                if (rock.material->map) overgrow(*rock.material->map, 300 + 10 * static_cast<int>(k));
+                // Down between the others it is black with silt.
+                for (const auto& level : rock.levels) {
+                    const auto& at = level->getAttribute<float>("position")->array();
+                    std::vector<float> shade;
+                    shade.reserve(at.size());
+                    for (size_t i = 0; i + 2 < at.size(); i += 3) {
+                        const float v = std::lerp(0.22f, 1.f, ramp(-0.10f, 0.55f, at[i + 1] / rock.max.y));
+                        shade.insert(shade.end(), {v, v, 0.96f * v});
+                    }
+                    level->setAttribute("color", FloatBufferAttribute::create(shade, 3));
+                }
+                rock.material->vertexColors = true;
+                return rock;
             }));
         }
         std::vector<terrain::Rock> rocks;
         for (auto& c : cut) rocks.push_back(c.get());
-        for (size_t k = 0; k < rocks.size(); ++k) {
-            if (rocks[k].material->map) overgrow(*rocks[k].material->map, 300 + 10 * static_cast<int>(k));
-        }
-        std::vector<std::vector<ScatterField::Place>> places(rocks.size());
-        const auto lay = [&](int count, float least, float most, float share, bool settles) {
+        std::vector<std::array<std::vector<ScatterField::Place>, 3>> places(rocks.size());// by size: a pebble needs no fine mesh
+        math::Rng own(4711u);// its own dice, so that the wood round it stays as it is
+        const std::array<Vector3, 7> hues{Vector3{0.92f, 0.95f, 1.00f}, {0.50f, 0.52f, 0.56f}, {0.96f, 0.68f, 0.54f}, {0.74f, 0.82f, 0.62f}, {1.15f, 0.94f, 0.62f}, {1.75f, 1.70f, 1.60f}, {0.72f, 0.56f, 0.50f}};
+        const auto lay = [&](int count, float least, float most, float share, float sunk, float over) {
             for (int i = 0; i < count; ++i) {
-                const float x = dice.nextFloat(-2.8f, 2.8f), z = dice.nextFloat(-5.6f, 1.6f);
-                const float chance = dice.nextFloat(), t = dice.nextFloat(), yaw = dice.nextFloat(0.f, 6.28f), tone = dice.nextFloat(0.85f, 1.6f), warm = dice.nextFloat(-0.07f, 0.12f);
-                auto k = static_cast<size_t>(dice.nextInt(0, kStones - 1));
-                if (settles && of[k % of.size()] == terrain::Stone::Granite) --k;// its crystals are those of a pebble
-                if (chance > share * wetAt(x, z) * (settles ? 1.f : 0.12f + 0.88f * ramp(0.42f, 0.60f, noiseAt(1.3f * x, 1.3f * z, 91, 2)))) continue;
-                if (std::hypot(x - cam.x, z - cam.z) < 0.10f || bed.height(x, z) - bed.depth(x, z) - groundAt(x, z) > 0.015f) continue;
-                if (settles && std::any_of(keep.begin(), keep.end(), [&](const Vector3& k) { return std::hypot(k.x - x, k.y - z) < k.z + 0.08f; })) continue;
+                const float x = own.nextFloat(-2.8f, 2.8f), z = own.nextFloat(-5.6f, 1.6f);
+                const float chance = own.nextFloat(), t = own.nextFloat(), yaw = own.nextFloat(0.f, 6.28f), tone = own.nextFloat(0.55f, 1.25f), deep = own.nextFloat(0.6f, 1.4f), pick = own.nextFloat(), wide = own.nextFloat(0.80f, 1.25f), tall = own.nextFloat(0.75f, 1.2f);
+                const auto k = static_cast<size_t>(own.nextInt(0, static_cast<int>(rocks.size()) - 1));
+                const float size = std::lerp(least, most, t * t);
+                // Sand only shows where the water is slack, and where the dipper feeds.
+                const float slack = std::max(ramp(0.60f, 0.70f, noiseAt(1.1f * x, 1.1f * z, 91, 2)), ramp(0.20f, 0.13f, std::hypot(x + 0.21f, z + 0.68f)));
+                if (chance > share * wetAt(x, z) * (1.f - (size > 0.03f ? 0.97f : 0.55f) * slack)) continue;
+                if (std::hypot(x - cam.x, z - cam.z) < 0.10f + 0.4f * size || bed.height(x, z) - bed.depth(x, z) - groundAt(x, z) > over * size) continue;
+                if (size > 0.05f && std::any_of(keep.begin(), keep.end(), [&](const Vector3& k) { return std::hypot(k.x - x, k.y - z) < k.z + 0.3f * size; })) continue;
                 LitterBed::Piece p;
                 p.x = x, p.z = z, p.yaw = yaw;
-                p.scale = std::lerp(least, most, t * t) / 0.10f;
-                p.size = {0.085f, 0.07f};
-                p.loft = settles ? 0.f : 0.036f;
-                p.steepest = 0.9f;
-                const auto at = bed.drop(p);
+                p.scale = size / kSize;
+                p.size = {0.8f * kSize, 0.7f * kSize};
+                p.loft = 0.f;
+                p.steepest = 1.2f;
+                auto at = bed.drop(p);
                 if (!at) continue;
-                if (settles) bed.settle(*rocks[k].levels.back(), *at);
-                // Most wear a dull film of silt and algae; a few have been turned over lately and are clean.
-                const float film = 0.85f * ramp(0.25f, 0.60f, noiseAt(2.3f * x + 17.f, 2.3f * z, 92, 2));
-                places[k].push_back({*at, Color(tone * (1.f + warm) * std::lerp(1.f, 0.74f, film), tone * std::lerp(1.f, 0.68f, film), tone * (1.f - warm) * std::lerp(1.f, 0.46f, film))});
+                at->scale({wide, tall, 1.f / wide});
+                at->elements[13] -= sunk * deep * size;
+                if (size > 0.022f) bed.settle(*rocks[k].levels.back(), *at);
+                const Vector3& hue = hues[pick < 0.30f ? 0 : pick < 0.50f ? 1 : pick < 0.63f ? 2 : pick < 0.77f ? 3 : pick < 0.90f ? 4 : pick < 0.93f ? 5 : 6];
+                places[k][size > 0.075f ? 0 : size > 0.028f ? 1 : 2].push_back({*at, Color(tone * hue.x, tone * hue.y, tone * hue.z)});
             }
         };
-        lay(900, 0.06f, 0.20f, 0.45f, true);
-        lay(14000, 0.025f, 0.065f, 0.70f, false);
-        lay(90000, 0.009f, 0.028f, 1.f, false);
+        lay(700, 0.14f, 0.30f, 0.60f, 0.10f, 0.10f);
+        lay(5000, 0.07f, 0.16f, 0.85f, 0.08f, 0.16f);
+        lay(30000, 0.032f, 0.08f, 0.95f, 0.05f, 0.35f);
+        lay(110000, 0.012f, 0.036f, 1.f, 0.03f, 1.2f);
+        lay(110000, 0.006f, 0.016f, 1.f, 0.f, 2.0f);
         for (const auto& settle : pool) settle();
+        for (int i = 0; i < 104900; ++i) {// what this once took from the common dice
+            for (int k = 0; k < 7; ++k) (void) dice.nextFloat();
+            (void) dice.nextInt(0, 9);
+        }
         size_t all = 0;
         for (size_t k = 0; k < rocks.size(); ++k) {
-            all += places[k].size();
             const auto& levels = rocks[k].levels;
-            const auto last = levels.size() - 1;
-            auto field = std::make_shared<Kinds>(1, [&](int, int l) { return levels[std::min(static_cast<size_t>(l), last)]; }, std::array<float, 3>{0.9f, 2.2f, 4.f}, rocks[k].material, places[k]);
-            scene.add(field);
-            kinds.push_back(field);
+            const auto plain = thinGeometry(*levels.back(), 0.03f * kSize);// drawn where that is half a pixel
+            for (size_t coarse = 0; coarse < places[k].size(); ++coarse) {
+                if (places[k][coarse].empty()) continue;
+                all += places[k][coarse].size();
+                auto field = std::make_shared<Kinds>(1, [&](int, int l) { return static_cast<size_t>(l) + coarse > 2 ? plain : levels[std::min(static_cast<size_t>(l) + coarse, levels.size() - 1)]; }, std::array<float, 3>{0.9f, 2.2f, 4.f}, rocks[k].material, places[k][coarse]);
+                scene.add(field);
+                kinds.push_back(field);
+            }
         }
         said("bed, " + std::to_string(all) + " stones");
     }
@@ -764,9 +812,29 @@ int main(int argc, char** argv) {
         at[kind].push_back(m);
         return true;
     };
+    // An old oak's bark is no one brown: crusts of grey lichen, more to one side, and green algae low down and in its lee.
+    const auto age = [](BufferGeometry& trunk) {
+        auto* color = trunk.getAttribute<float>("color");
+        if (!color) return;
+        const auto& at = trunk.getAttribute<float>("position")->array();
+        auto& c = color->array();
+        const auto step = static_cast<size_t>(color->itemSize());
+        for (size_t i = 0; 3 * i + 2 < at.size(); ++i) {
+            const float x = at[3 * i], y = at[3 * i + 1], z = at[3 * i + 2], u = x + 0.6f * z, v = 0.55f * y + 0.4f * x - 0.5f * z;
+            const float broad = noiseAt(2.6f * u, 2.6f * v, 111), fine = noiseAt(17.f * u, 17.f * v, 112);
+            const float crust = 0.85f * ramp(0.50f, 0.62f, 0.60f * broad + 0.40f * fine + 0.05f * std::clamp(2.f * x, -1.f, 1.f));
+            const float algae = 0.80f * ramp(0.46f, 0.64f, 0.65f * noiseAt(1.9f * u + 31.f, 1.4f * v, 113) + 0.35f * noiseAt(11.f * u, 11.f * v, 114, 2) + 0.16f * ramp(1.6f, 0.f, y));
+            const float tone = 0.82f + 0.36f * noiseAt(5.f * u + 9.f, 2.f * v, 115);
+            const Vector3 t = Vector3{1.f, 1.f, 1.f}.lerp(Vector3{0.74f, 0.98f, 0.52f}, algae).lerp(Vector3{1.55f, 1.68f, 1.72f}, crust) * tone;
+            c[step * i] *= t.x, c[step * i + 1] *= t.y, c[step * i + 2] *= t.z;
+        }
+    };
     std::vector<std::vector<TreeLevel>> levelsOf(species.size());
     const auto levels = [&](size_t kind) -> const std::vector<TreeLevel>& {
-        if (levelsOf[kind].empty()) levelsOf[kind] = grown[kind].get();
+        if (levelsOf[kind].empty()) {
+            levelsOf[kind] = grown[kind].get();
+            if (kind == 4) for (auto& l : levelsOf[kind]) age(*l.trunk);
+        }
         return levelsOf[kind];
     };
     if (!bare) {
@@ -784,16 +852,31 @@ int main(int argc, char** argv) {
 
     const auto raised = [&](float x, float z) { return bed.height(x, z) - bed.depth(x, z) - groundAt(x, z); };
     const auto mossy = [&](float x, float z) { return ramp(0.46f, 0.58f, noiseAt(0.75f * x, 0.75f * z, 31) + 0.05f * noiseAt(4.f * x, 4.f * z, 32) + 0.16f * ramp(1.7f, 1.05f, outOf(x, z))); };
-    const auto grow = [&](WildPlant plant, int seeds, const std::vector<ScatterField::Place>& places) {
+    // What stands farther than `far` from where the lens goes never has the finest level: nothing changes as it passes.
+    const auto grow = [&](WildPlant plant, int seeds, const std::vector<ScatterField::Place>& places, float far = 1e9f) {
         const auto material = makeWildPlantMaterial(plant);
-        auto from = wildPlantDistances(plant);
-        from[0] = std::max(from[0], 4.f);
-        auto k = std::make_shared<Kinds>(seeds, [plant](int s, int l) { return makeWildPlant(plant, s, l); }, from, material, places);
-        scene.add(k);
-        kinds.push_back(k);
+        std::array<std::vector<ScatterField::Place>, 2> lots;
+        for (const auto& p : places) lots[std::hypot(p.at.elements[12] - cam.x, p.at.elements[14] - cam.z + 0.2f) > far].push_back(p);
+        for (int less = 0; less < 2; ++less) {
+            const auto& lot = lots[static_cast<size_t>(less)];
+            if (lot.empty()) continue;
+            auto from = wildPlantDistances(plant);
+            from[0] = std::max(from[0], 4.f);
+            if (less) from = {from[1], from[2], 1e9f};
+            auto k = std::make_shared<Kinds>(seeds, [plant, less](int s, int l) { return makeWildPlant(plant, s, std::min(l + less, 3)); }, from, material, lot);
+            scene.add(k);
+            kinds.push_back(k);
+        }
     };
 
-    // Moss: over the stones down to a finger above the water, and in cushions on the bank.
+    // Moss: over the stones down to a finger above the water, and in cushions on the bank. It is never one green: yellow where
+    // it gets light, dark in the damp, rusty where it dried out last summer.
+    const auto mossColor = [](float x, float z, float tone, float own) {
+        const float dry = ramp(0.50f, 0.66f, 0.65f * noiseAt(2.6f * x + 3.f, 2.6f * z, 101) + 0.35f * noiseAt(13.f * x, 13.f * z, 102, 2) + 0.16f * (own - 0.5f));
+        const float gold = ramp(0.42f, 0.62f, 0.7f * noiseAt(1.6f * x + 21.f, 1.6f * z, 103) + 0.3f * noiseAt(9.f * x, 9.f * z, 104, 2) + 0.12f * (0.5f - own));
+        const Vector3 green = Vector3{0.52f, 0.66f, 0.62f}.lerp(Vector3{1.18f, 1.02f, 0.70f}, gold), c = Vector3(green).lerp(Vector3{1.15f, 0.62f, 0.46f}, 0.85f * dry) * tone;
+        return Color(c.x, c.y, c.z);
+    };
     if (!bare) {
         std::vector<ScatterField::Place> places;
         for (int i = 0; i < 46000; ++i) {
@@ -816,11 +899,81 @@ int main(int argc, char** argv) {
             const float s = (on ? 0.70f : 1.20f) * scale, tall = on ? 0.80f : 1.15f;
             auto& p = places.emplace_back();
             p.at.compose({x, y - 0.006f, z}, tilt.multiply(turn), {s, tall * s, s});
-            p.color = Color(tone, tone, tone);
+            p.color = mossColor(x, z, tone, chance / share);
             if (underfoot(x, z, 0.036f)) p.at.elements[13] -= 3.f;
         }
         std::cout << "moss " << places.size() << std::endl;
-        grow(WildPlant::FeatherMoss, 8, places);
+        grow(WildPlant::FeatherMoss, 8, places, 1.6f);
+    }
+
+    // Under water it is another moss, dark and long, combed by the current: on the stones' sides, thinning out downward.
+    if (!bare) {
+        math::Rng own(77u);
+        std::vector<ScatterField::Place> places;
+        for (const auto& [shape, at] : drowned) {
+            const auto& p = shape->getAttribute<float>("position")->array();
+            const auto& index = shape->getIndex()->array();
+            const auto corner = [&](size_t i) { return Vector3(p[3 * index[i]], p[3 * index[i] + 1], p[3 * index[i] + 2]).applyMatrix4(at); };
+            for (size_t i = 0; i + 2 < index.size(); i += 3) {
+                const Vector3 a = corner(i), b = corner(i + 1), c = corner(i + 2);
+                if (std::min({a.y, b.y, c.y}) > 0.f || b.y < -0.42f) continue;
+                Vector3 n = Vector3().crossVectors(b - a, c - a);
+                const float area = 0.5f * n.length(), much = 5200.f * area;
+                if (area <= 0.f) continue;
+                n.normalize();
+                for (int k = 0, m = static_cast<int>(much) + (own.nextFloat() < much - std::floor(much) ? 1 : 0); k < m; ++k) {
+                    float u = own.nextFloat(), v = own.nextFloat();
+                    if (u + v > 1.f) u = 1.f - u, v = 1.f - v;
+                    const Vector3 q = a + (b - a) * u + (c - a) * v;
+                    const float chance = own.nextFloat(), yaw = own.nextFloat(0.f, 6.28f), scale = own.nextFloat(0.55f, 1.05f), tone = own.nextFloat(0.6f, 1.25f), long_ = own.nextFloat(0.8f, 1.6f), brown = own.nextFloat();
+                    const float patch = noiseAt(3.1f * (q.x + 0.7f * q.y), 3.1f * (q.z - 0.7f * q.y), 37) + 0.10f * (noiseAt(19.f * (q.x + q.y), 19.f * q.z, 38, 2) - 0.5f);
+                    if (q.y > -0.03f || n.y < -0.25f || chance > ramp(-0.40f, -0.10f, q.y) * ramp(0.50f, 0.60f, patch)) continue;
+                    Quaternion tilt, turn;
+                    tilt.setFromUnitVectors({0.f, 1.f, 0.f}, Vector3(n.x + 0.10f, n.y - 0.15f, n.z + 0.55f).normalize());
+                    turn.setFromAxisAngle({0.f, 1.f, 0.f}, yaw);
+                    auto& place = places.emplace_back();
+                    place.at.compose(q - n * 0.004f, tilt.multiply(turn), {scale, long_ * scale, scale});
+                    place.color = Color(tone * std::lerp(0.42f, 0.70f, brown), tone * std::lerp(0.46f, 0.44f, brown), tone * std::lerp(0.38f, 0.40f, brown));
+                }
+            }
+        }
+        std::cout << "moss under water " << places.size() << std::endl;
+        grow(WildPlant::FeatherMoss, 8, places, 1.1f);
+
+        // And up the foot of the old oak, higher between its roots, in tongues.
+        places.clear();
+        const auto& wood = *levels(4)[1].trunk;
+        const auto& p = wood.getAttribute<float>("position")->array();
+        const auto& index = wood.getIndex()->array();
+        for (const Matrix4& at_ : at[4]) {
+            if (!inPatch(at_.elements[12], at_.elements[14], 1.f)) continue;
+            const auto corner = [&](size_t i) { return Vector3(p[3 * index[i]], p[3 * index[i] + 1], p[3 * index[i] + 2]).applyMatrix4(at_); };
+            for (size_t i = 0; i + 2 < index.size(); i += 3) {
+                const Vector3 a = corner(i);
+                if (a.y > at_.elements[13] + 1.3f || std::hypot(a.x - at_.elements[12], a.z - at_.elements[14]) > 1.6f) continue;
+                const Vector3 b = corner(i + 1), c = corner(i + 2);
+                Vector3 n = Vector3().crossVectors(b - a, c - a);
+                const float area = 0.5f * n.length(), much = 1500.f * area;
+                if (area <= 0.f) continue;
+                n.normalize();
+                for (int k = 0, m = static_cast<int>(much) + (own.nextFloat() < much - std::floor(much) ? 1 : 0); k < m; ++k) {
+                    float u = own.nextFloat(), v = own.nextFloat();
+                    if (u + v > 1.f) u = 1.f - u, v = 1.f - v;
+                    const Vector3 q = a + (b - a) * u + (c - a) * v;
+                    const float chance = own.nextFloat(), yaw = own.nextFloat(0.f, 6.28f), scale = own.nextFloat(0.50f, 0.90f), tone = own.nextFloat(0.70f, 1.15f);
+                    const float high = q.y - groundAt(q.x, q.z), tongue = noiseAt(4.f * (q.x + 0.6f * q.z), 1.6f * q.y + 2.f * q.x, 116);
+                    if (high < -0.02f || chance > ramp(0.10f + 1.5f * (tongue - 0.30f), -0.05f + 0.9f * (tongue - 0.30f), high)) continue;
+                    Quaternion tilt, turn;
+                    tilt.setFromUnitVectors({0.f, 1.f, 0.f}, Vector3(n.x, n.y + 0.35f, n.z).normalize());
+                    turn.setFromAxisAngle({0.f, 1.f, 0.f}, yaw);
+                    auto& place = places.emplace_back();
+                    place.at.compose(q - n * 0.004f, tilt.multiply(turn), {scale, 0.7f * scale, scale});
+                    place.color = mossColor(q.x + q.y, q.z, tone, chance);
+                }
+            }
+        }
+        std::cout << "moss up the oak " << places.size() << std::endl;
+        grow(WildPlant::FeatherMoss, 6, places, 0.f);
     }
 
     // ---- the litter: on the ground the oldest first, sunken in the pool, and afloat on it ----
@@ -901,12 +1054,14 @@ int main(int argc, char** argv) {
                 p.at.compose({x, y - 0.0015f, z}, tilt.multiply(turn), {small, std::lerp(0.06f, 0.24f, ramp(0.02f, 0.09f, foot)), small});
                 p.color = Color(tone, tone, tone);
             }
-            grow(WildPlant::FeatherMoss, 6, nap);
+            grow(WildPlant::FeatherMoss, 6, nap, 0.f);// tiny as it is
         }
         size_t pieces = 0;
+        math::Rng deal(5u);
+        for (int i = 0; i < 41012; ++i) (void) dice.nextFloat();// what this once took from the common dice
         for (auto& [kind, all] : lying) {
             pieces += all.size();
-            dice.shuffle(all.begin(), all.end());
+            deal.shuffle(all.begin(), all.end());
             auto k = std::make_shared<Kinds>(isLeaf(kind) ? 16 : 6, [kind = kind](int s, int l) { return makeLitter(kind, s, l); }, litterDistances(kind), makeLitterMaterial(kind), all);
             scene.add(k);
             kinds.push_back(k);
@@ -1060,7 +1215,7 @@ int main(int argc, char** argv) {
         // Water off a peaty wood: the colour of tea, which takes the blue first, and never quite clear. The sky's light goes
         // through it as the sun's does.
         vk->setFogWaterSurfaceY(0.f);
-        vk->setUnderwaterMurk(Vector3{0.30f, 0.41f, 0.86f}, Color(0.118f, 0.078f, 0.026f));
+        vk->setUnderwaterMurk(Vector3{0.30f, 0.41f, 0.86f}, Color(0.070f, 0.049f, 0.018f));
         vk->setUnderwaterAmbientFalloff(1.f);
     }
 #endif
@@ -1089,6 +1244,19 @@ int main(int argc, char** argv) {
         (void) renderer->readRGBPixels();
         std::exit(0);
     };
+    // The pool is not quite level, and its waves pass the lens: the picture is split, and the glass is wet, where the water stands
+    // against the port just then.
+    const auto split = [&] {
+#ifdef THREEPP_WITH_VULKAN
+        if (!vk) return;
+        Vector3 ahead;
+        camera.getWorldDirection(ahead);
+        ahead.setY(0.f).normalize();
+        const float x = camera.position.x + camera.nearPlane * ahead.x, z = camera.position.z + camera.nearPlane * ahead.z;
+        const float near_ = ramp(0.20f, 0.08f, std::abs(camera.position.y));// well under it, or over it, the mean will do
+        vk->setFogWaterSurfaceY(near_ > 0.f ? near_ * river->at(x, z).level : 0.f);
+#endif
+    };
     Clock clock;
     int frame = 0;
     canvas.animate([&] {
@@ -1103,6 +1271,7 @@ int main(int argc, char** argv) {
             }
         }
         for (const auto& k : kinds) k->update(camera.position, !vk);
+        split();
         renderer->render(scene, camera);
         if (++frame == 1) said("first frame");
         if (shot.empty() || frame < frames) return;
@@ -1139,8 +1308,7 @@ int main(int argc, char** argv) {
                 if (samples <= 0) {
                     // As it runs live: sixty pictures a second, each second one kept.
                     std::filesystem::create_directories(film);
-                    float spent = 0.f;
-                    int drawn = 0;
+                    std::vector<float> spent;
                     for (int f = 0; f < static_cast<int>(seconds / period); ++f) {
                         for (int half = 0; half < 2; ++half) {
                             on(0.25f * period), on(0.25f * period);
@@ -1154,16 +1322,20 @@ int main(int argc, char** argv) {
                             }
                             const auto began = std::chrono::steady_clock::now();
                             for (const auto& k : kinds) k->update(camera.position, false);
+                            split();
                             renderer->render(scene, camera);
                             if (half == 1 && f >= from && (f - from) % every == 0) {
                                 const std::string n = std::to_string(f);
                                 vk->writeFramebuffer(std::filesystem::path(film) / (std::string(4 - std::min<size_t>(4, n.size()), '0') + n + ".png"));
                             } else if (every > 1 && f > 0) {// with few kept, what a picture costs, the wait for the last one in it
-                                spent += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - began).count(), ++drawn;
+                                spent.push_back(std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - began).count());
                             }
                         }
                     }
-                    if (drawn > 0) said("film, " + std::to_string(spent / static_cast<float>(drawn)) + " ms a picture");
+                    if (!spent.empty()) {
+                        std::nth_element(spent.begin(), spent.begin() + static_cast<long>(spent.size() / 2), spent.end());
+                        said("film, " + std::to_string(spent[spent.size() / 2]) + " ms a picture");
+                    }
                     leave();
                 }
                 // One set of levels for all of it, the finest where the camera goes.
