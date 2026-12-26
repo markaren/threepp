@@ -7,6 +7,9 @@
 #include "threepp/math/Color.hpp"
 #include "threepp/scenes/Scene.hpp"
 
+#include <functional>
+#include <optional>
+
 namespace threepp {
 
     class Mesh;
@@ -38,6 +41,10 @@ namespace threepp {
             // depends on the target's colour space, so the value glClearColor
             // holds goes stale on every bind.
             void refreshClear();
+
+            // The colour to clear to where the bound target holds light that is
+            // still to be shown (GLHdrFrame); null where a clear is encoded for it.
+            std::function<std::optional<Color>(const Color&)> lightOf;
 
 
         private:

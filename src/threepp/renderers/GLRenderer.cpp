@@ -24,6 +24,7 @@
 #include "threepp/renderers/gl/GLParticleVolumes.hpp"
 #include "threepp/renderers/gl/GLPrograms.hpp"
 #include "threepp/renderers/gl/GLRenderLists.hpp"
+#include "threepp/renderers/gl/GLHdrFrame.hpp"
 #include "threepp/renderers/gl/GLSensorStage.hpp"
 #include "threepp/renderers/gl/GLTextures.hpp"
 #include "threepp/renderers/gl/GLLog.hpp"
@@ -302,6 +303,25 @@ struct GLRenderer::Impl {
 
     gl::GLShadowMap shadowMap;
 
+    // ── The frame of linear light (gl/GLHdrFrame.hpp) ──────────────────────
+    gl::GLHdrFrame hdrFrame_;
+    RenderTarget* hdrTarget_ = nullptr;// while a scene for the screen is drawn into it
+    bool premultipliedAlpha_ = false;
+    bool hdrClears_ = false;           // that render clears the window, too
+    std::vector<RenderItem*> shownItems_;// solid, but drawn over the picture once it is shown
+    std::vector<RenderItem*> mediaItems_;// smoke, which is part of the light
+    // The window since it was last cleared: a scene drawn where nothing is yet
+    // is a picture of its own, one drawn over another is laid on it as it is.
+    bool windowCleared_ = false;
+    std::vector<Vector4> windowDrawn_;
+    // lightShownAs() of the few colours a frame asks for again and again.
+    struct Shown {
+        Color shown, light;
+        ToneMapping toneMapping{ToneMapping::None};
+        float exposure = 0.f;
+    };
+    std::vector<Shown> shownLights_;
+
     // ── The image-space camera model (gl/GLSensorStage.hpp) ─────────────────
     // Declared last so it goes first: its material and snapshot texture are
     // released while the managers above can still hear about it.
@@ -343,7 +363,12 @@ struct GLRenderer::Impl {
           background(scope, cubemaps, state, objects, parameters.premultipliedAlpha),
           bufferRenderer(std::make_unique<gl::GLBufferRenderer>(_info)),
           indexedBufferRenderer(std::make_unique<gl::GLIndexedBufferRenderer>(_info)),
-          shadowMap(objects, textures) {
+          shadowMap(objects, textures),
+          premultipliedAlpha_(parameters.premultipliedAlpha) {
+
+        background.lightOf = [this](const Color& color) {
+            return drawsShownLight() ? std::optional<Color>(lightOf(color)) : std::nullopt;
+        };
 
         this->setViewport(0, 0, _size.width(), _size.height());
         this->setScissor(0, 0, _size.width(), _size.height());
@@ -583,6 +608,10 @@ struct GLRenderer::Impl {
             currentRenderList->sort();
         }
 
+        // not a render inside the frame, for a mirror or an environment
+        const bool hdr = hdrTarget_ && _currentRenderTarget == hdrTarget_ && renderListStack.size() == 1;
+        if (hdr) takeShownItems(scene);
+
         // The scene's own lights are all in the render state now, so the Auto
         // policy can tell whether the scene already has a sun. Pushed before
         // setupLights and never into shadowsArray, so the shadow pass below
@@ -629,6 +658,11 @@ struct GLRenderer::Impl {
             return;
         }
 
+        if (hdr && !hdrClears_) {
+            // cleared by the program itself, which cannot know of this frame
+            background.refreshClear();
+            scope.clear(true, true, true);
+        }
         background.render(*currentRenderList, scene);
 
         // render scene
@@ -647,6 +681,12 @@ struct GLRenderer::Impl {
             if (glass != transmissiveObjects.end()) renderTransmissiveObjects(opaqueObjects, {glass, transmissiveObjects.end()}, scene, camera);
         }
         if (volumes) marchVolumes(*volumes, scene, camera);
+
+        if (hdr) {
+            if (!mediaItems_.empty()) renderObjects(mediaItems_, scene, camera);
+            showHdrFrame(scene);
+            if (!shownItems_.empty()) renderObjects(shownItems_, scene, camera);
+        }
         if (!transparentObjects.empty()) renderObjects(transparentObjects, scene, camera);
 
         // Screen-space sprite overlay. Drained after the main passes so
@@ -1058,6 +1098,161 @@ struct GLRenderer::Impl {
         air.light.copy(asScene->background.isColor() ? asScene->background.color() : background.getClearColor());
         air.light.multiplyScalar(air.intensity);
         return air;
+    }
+
+    // The light `color` is shown as at the end of the frame.
+    Color lightOf(const Color& color) {
+
+        if (scope.toneMapping == ToneMapping::None) return color;
+        const float exposure = scope.toneMappingExposure;
+        for (const auto& known : shownLights_) {
+            if (known.shown.equals(color) && known.toneMapping == scope.toneMapping && known.exposure == exposure) return known.light;
+        }
+        if (shownLights_.size() >= 8) shownLights_.clear();
+        shownLights_.push_back({color, gl::lightShownAs(color, scope.toneMapping, exposure), scope.toneMapping, exposure});
+        return shownLights_.back().light;
+    }
+
+    // Whether what is drawn now is light the frame will show: the frame itself,
+    // and what its glass refracts. Not a mirror's or an environment's own render.
+    [[nodiscard]] bool drawsShownLight() const {
+
+        return hdrTarget_ && renderListStack.size() <= 1 && _currentRenderTarget &&
+               (_currentRenderTarget == hdrTarget_ || _currentRenderTarget == _transmissionRenderTarget.get());
+    }
+
+    // ProgramParameters::shown for a material now.
+    int shownBy(Material* material) {
+
+        if (!drawsShownLight() || labelPass_ || material->is<RawShaderMaterial>()) return 0;
+
+        // their shaders write the screen's colours, as three.js's do
+        if (material->is<MeshNormalMaterial>() || material->is<MeshDepthMaterial>()) return 2;
+
+        if (const auto* shader = material->as<ShaderMaterial>()) {
+            auto* known = properties.materialProperties.get(material);
+            if (!known->encodes || known->encodesVersion != material->version()) {
+                // the marched media blend what the frame already holds
+                known->encodes = shader->fragmentShader.find("encodings_fragment") != std::string::npos ||
+                                 shader->fragmentShader.find("linearToOutputTexel") != std::string::npos ||
+                                 material->name.rfind("ParticleVolume", 0) == 0;
+                known->encodesVersion = material->version();
+            }
+            if (!*known->encodes) return 2;
+        }
+        return !material->toneMapped && scope.toneMapping != ToneMapping::None ? 1 : 0;
+    }
+
+    // What does not go the way of its list: a shader nothing can be added to
+    // writes the screen's colours, and smoke is lit like what is solid. The rest
+    // of what is transparent is laid over the picture, as in the Vulkan renderer.
+    void takeShownItems(Object3D* scene) {
+
+        shownItems_.clear();
+        mediaItems_.clear();
+        const auto* asScene = scene->as<Scene>();
+        if (asScene && asScene->overrideMaterial) return;
+
+        const auto take = [](std::vector<RenderItem*>& list, std::vector<RenderItem*>& into, auto&& taken) {
+            const auto from = std::stable_partition(list.begin(), list.end(), [&](const RenderItem* item) { return !taken(*item->material); });
+            into.assign(from, list.end());
+            list.erase(from, list.end());
+        };
+        take(currentRenderList->opaque, shownItems_, [](const Material& m) { return m.is<RawShaderMaterial>(); });
+        take(currentRenderList->transparent, mediaItems_, [](const Material& m) { return m.name.rfind("ParticleVolume", 0) == 0; });
+    }
+
+    // The end of the frame's light: through the curve and onto the window, which
+    // is bound afterwards.
+    void showHdrFrame(Object3D* scene) {
+
+        auto* asScene = scene->as<Scene>();
+        const bool plain = asScene && !asScene->background.empty() && asScene->background.isColor();
+        const Color& color = plain ? asScene->background.color() : background.getClearColor();
+        const float alpha = plain ? 1.f : background.getClearAlpha();
+
+        gl::GLHdrFrame::Backdrop backdrop;
+        backdrop.light = lightOf(color);
+        backdrop.shown.copy(color);
+        if (premultipliedAlpha_) {
+            backdrop.light.multiplyScalar(alpha);
+            backdrop.shown.multiplyScalar(alpha);
+        }
+
+        hdrTarget_ = nullptr;
+        setRenderTarget(nullptr, 0, 0);
+
+        const int x = static_cast<int>(_currentViewport.x), y = static_cast<int>(_currentViewport.y);
+        const int width = static_cast<int>(_currentViewport.z), height = static_cast<int>(_currentViewport.w);
+        state.depthBuffer.setMask(true);
+        state.colorBuffer.setMask(true);
+        const auto [fullWidth, fullHeight] = windowPixels();
+        if (hdrClears_ && (x > 0 || y > 0 || x + width < fullWidth || y + height < fullHeight)) {
+            // what the clear reaches beside the picture
+            Color beside = backdrop.shown;
+            ColorManagement::workingToColorSpace(beside, scope.outputColorSpace);
+            state.colorBuffer.setClear(beside.r, beside.g, beside.b, alpha);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+        }
+
+        hdrFrame_.present(x, y, width, height, backdrop, scope.toneMapping, scope.toneMappingExposure, scope.outputColorSpace, state);
+
+        bindingStates.reset();
+        state.depthBuffer.setTest(true);
+        state.depthBuffer.setMask(true);
+        _currentMaterialId = std::nullopt;
+        background.refreshClear();
+    }
+
+    [[nodiscard]] std::pair<int, int> windowPixels() const {
+
+        return {static_cast<int>(std::floor(static_cast<float>(_size.width()) * _pixelRatio)),
+                static_cast<int>(std::floor(static_cast<float>(_size.height()) * _pixelRatio))};
+    }
+
+    // A render that puts a picture on the window.
+    void renderToWindow(Object3D* scene, Camera* camera) {
+
+        const auto* asScene = scene->as<Scene>();
+        const bool plain = asScene && !asScene->background.empty() && asScene->background.isColor();
+        const bool clears = (scope.autoClear || plain) && scope.autoClearColor && scope.autoClearDepth;
+        if (clears && !scissorTestNow()) {
+            windowCleared_ = true;
+            windowDrawn_.clear();
+        }
+
+        const Vector4 view = _currentViewport;
+        const auto meets = [&](const Vector4& other) {
+            return view.x < other.x + other.z && other.x < view.x + view.z && view.y < other.y + other.w && other.y < view.y + view.w;
+        };
+        const bool first = clears || (windowCleared_ && std::none_of(windowDrawn_.begin(), windowDrawn_.end(), meets));
+        if (std::none_of(windowDrawn_.begin(), windowDrawn_.end(), [&](const Vector4& other) { return view.equals(other); })) {
+            windowDrawn_.emplace_back(view);
+        }
+
+        RenderTarget* target = nullptr;
+        if (asScene && first && !labelPass_ && view.z > 0 && view.w > 0) {
+            const auto [width, height] = windowPixels();
+            target = hdrFrame_.prepare(width, height, state, properties);
+        }
+        if (!target) {
+            render(scene, camera);
+            return;
+        }
+
+        target->viewport.copy(_currentViewport);
+        target->scissor.copy(_currentScissor);
+        target->scissorTest = scissorTestNow();
+        hdrTarget_ = target;
+        hdrClears_ = clears;
+        utils::ScopeExit window([this] {
+            shownItems_.clear();
+            mediaItems_.clear();
+            hdrTarget_ = nullptr;
+            if (_currentRenderTarget) setRenderTarget(nullptr, 0, 0);
+        });
+        setRenderTarget(target, 0, 0);
+        render(scene, camera);
     }
 
     // The march, between the opaque objects it ends at and the transparent
@@ -1628,6 +1823,11 @@ struct GLRenderer::Impl {
 
         auto parameters = gl::GLPrograms::getParameters(scope, shadowCfg, caps, clipping, material, lights.state, shadowsArray.size(), scene, object, materialProperties->envMap, currentOutputColorSpace(), currentToneMapping(material), morph);
         parameters.labels = labelPass_ != nullptr;
+        parameters.shown = shownBy(material);
+        if (parameters.shown != 0) {
+            parameters.shownThrough = scope.toneMapping;
+            parameters.shownEncoding = scope.outputColorSpace;
+        }
         auto programCacheKey = gl::GLPrograms::getProgramCacheKey(scope, parameters);
 
         auto& programs = materialProperties->programs;
@@ -1781,6 +1981,13 @@ struct GLRenderer::Impl {
         materialProperties->toneMapping = parameters.toneMapping;
         materialProperties->useLegacyLights = parameters.useLegacyLights;
         materialProperties->labels = parameters.labels;
+        materialProperties->shown = shownKey(parameters.shown);
+    }
+
+    // A variant for each way back into light, and for each curve it goes through.
+    [[nodiscard]] int shownKey(int shown) const {
+
+        return shown == 0 ? 0 : (scope.outputColorSpace == ColorSpace::sRGB ? 64 : 0) + shown * 16 + as_integer(scope.toneMapping);
     }
 
     gl::GLProgram* setProgram(Camera* camera, Object3D* _scene, BufferGeometry* geometry, Material* material, Object3D* object) {
@@ -1855,6 +2062,7 @@ struct GLRenderer::Impl {
         const auto toneMapping = currentToneMapping(material);
         const auto morph = gl::MorphLayout::of(*material, *geometry);
         const bool labels = labelPass_ != nullptr;
+        const int shown = shownKey(shownBy(material));
 
         if (material->version() == materialProperties->version) {
 
@@ -1944,7 +2152,8 @@ struct GLRenderer::Impl {
                 needsProgramChange = true;
 
             } else if (materialProperties->outputEncoding != encoding || materialProperties->toneMapping != toneMapping ||
-                       materialProperties->morph != morph || materialProperties->labels != labels) {
+                       materialProperties->morph != morph || materialProperties->labels != labels ||
+                       materialProperties->shown != shown) {
 
                 // The output colour space, TONE_MAPPING and the operator are
                 // compiled into the program, and they depend on what is bound
@@ -1967,7 +2176,7 @@ struct GLRenderer::Impl {
 
         gl::GLProgram* program = materialProperties->currentProgram;
         const bool sideChanged = materialProperties->currentSide != material->side;
-        const auto variantKey = gl::MaterialProperties::variantKey(material->side, encoding, toneMapping, morph, labels);
+        const auto variantKey = gl::MaterialProperties::variantKey(material->side, encoding, toneMapping, morph, labels, shown);
 
         if (needsProgramChange) {
 
@@ -1994,6 +2203,7 @@ struct GLRenderer::Impl {
                 materialProperties->toneMapping = toneMapping;
                 materialProperties->morph = morph;
                 materialProperties->labels = labels;
+                materialProperties->shown = shown;
 
             } else {
 
@@ -2205,7 +2415,14 @@ struct GLRenderer::Impl {
 
             if (fog && material->fog) {
 
-                materials.refreshFogUniforms(m_uniforms, *fog, currentOutputColorSpace());
+                if (drawsShownLight()) {
+                    // full fog has to come out as the colour the scene gave it
+                    FogVariant lit = *fog;
+                    std::visit([this](auto& f) { f.color = lightOf(f.color); }, lit);
+                    materials.refreshFogUniforms(m_uniforms, lit, currentOutputColorSpace());
+                } else {
+                    materials.refreshFogUniforms(m_uniforms, *fog, currentOutputColorSpace());
+                }
             }
 
             materials.refreshMaterialUniforms(m_uniforms, material, _pixelRatio, _size.height(), _transmissionRenderTarget.get());
@@ -2342,6 +2559,9 @@ struct GLRenderer::Impl {
     }
 
     void setRenderTarget(RenderTarget* renderTarget, int activeCubeFace, int activeMipmapLevel) {
+
+        // The screen, to a callback inside the frame, is the frame.
+        if (!renderTarget && hdrTarget_) renderTarget = hdrTarget_;
 
         _currentRenderTarget = renderTarget;
         _currentActiveCubeFace = activeCubeFace;
@@ -2709,6 +2929,7 @@ struct GLRenderer::Impl {
 #endif
         volumes_.clear();
         labelTarget_.reset();
+        hdrFrame_.dispose(state, properties);
         bareMaterial_.reset();
         depthCopy_.reset();
         colorCopy_.reset();
@@ -2761,7 +2982,7 @@ struct GLRenderer::Impl {
         if (!rig) sensor_.disposeRig();
 
         if (!sensor_.active(perspective) || vpW <= 0 || vpH <= 0) {
-            render(scene, camera);
+            renderToWindow(scene, camera);
             return;
         }
 
@@ -2802,9 +3023,9 @@ struct GLRenderer::Impl {
             camera->projectionMatrix.elements[0] /= osc;
             camera->projectionMatrix.elements[5] /= osc;
             camera->projectionMatrixInverse.copy(camera->projectionMatrix).invert();
-            render(scene, camera);
+            renderToWindow(scene, camera);
         } else {
-            render(scene, camera);
+            renderToWindow(scene, camera);
         }
 
         // 2. Snapshot the sensor rect. A blit rather than glCopyTexSubImage2D:
@@ -2918,6 +3139,13 @@ struct GLRenderer::Impl {
     [[nodiscard]] CameraIntrinsics cameraIntrinsics() const {
 
         return intrinsicsFromProjection(intrP_[0], intrP_[1], intrP_[2], intrP_[3], intrW_, intrH_);
+    }
+
+    void windowClearedBy(bool color, bool depth) {
+
+        if (_currentRenderTarget || !renderListStack.empty() || !color || !depth || scissorTestNow()) return;
+        windowCleared_ = true;
+        windowDrawn_.clear();
     }
 
     void disposeSensorStage() {
@@ -3141,6 +3369,7 @@ void GLRenderer::clear(bool color, bool depth, bool stencil) {
     if (stencil) bits |= GL_STENCIL_BUFFER_BIT;
 
     glClear(bits);
+    pimpl_->windowClearedBy(color, depth);
 }
 
 void GLRenderer::clearColor() { clear(true, false, false); }

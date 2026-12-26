@@ -159,6 +159,13 @@ namespace threepp {
             ToneMapping toneMapping{};
             bool useLegacyLights{};
 
+            // A shader that leaves what the screen shows, drawn into the frame of
+            // linear light: 1 linear, 2 encoded into shownEncoding; and the curve
+            // its light will be shown through. 0 everywhere else.
+            int shown{};
+            ToneMapping shownThrough{};
+            ColorSpace shownEncoding{};
+
             bool premultipliedAlpha{};
 
             float alphaTest{};

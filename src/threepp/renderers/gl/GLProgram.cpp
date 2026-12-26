@@ -348,6 +348,16 @@ namespace {
 }// namespace
 
 
+std::string gl::toneMappingFunction(const std::string& name, ToneMapping toneMapping) {
+
+    return getToneMappingFunction(name, toneMapping);
+}
+
+std::string gl::texelEncodingFunction(const std::string& name, ColorSpace colorSpace) {
+
+    return getTexelEncodingFunction(name, colorSpace);
+}
+
 GLProgram::GLProgram(const GLRenderer* renderer, std::string cacheKey, const ProgramParameters* parameters, GLBindingStates* bindingStates)
     : cacheKey(std::move(cacheKey)), bindingStates(bindingStates) {
 
@@ -699,6 +709,34 @@ GLProgram::GLProgram(const GLRenderer* renderer, std::string cacheKey, const Pro
                          "	shadeSurface();\n"
                          "	if ( pc_fragColor.a < labelCutoff ) discard;\n"
                          "	label = labelColor;\n"
+                         "}\n";
+    }
+
+    // What the shader leaves is what the screen is to show. The frame holds light
+    // (GLHdrFrame), so the light that is shown as it takes its place, walked to as
+    // in lightShownAs().
+    if (parameters->shown != 0 && !parameters->isRawShaderMaterial) {
+
+        const bool curve = parameters->shownThrough != ToneMapping::None && parameters->shownThrough != ToneMapping::Custom;
+        std::string back;
+        if (curve) {
+            back = shaders::ShaderChunk::instance().tonemapping_pars_fragment() + "\n" +
+                   getToneMappingFunction("shownCurve", parameters->shownThrough) + "\n";
+        }
+        back += "#define main shadeSurface\n";
+        fragmentShader = back + fragmentShader +
+                         "\n#undef main\n"
+                         "void main() {\n"
+                         "	shadeSurface();\n"
+                         "	vec3 wanted = max( gl_FragColor.rgb, vec3( 0.0 ) );\n" +
+                         (parameters->shown == 2 && parameters->shownEncoding == ColorSpace::sRGB
+                                  ? "	wanted = sRGBToLinear( vec4( wanted, 1.0 ) ).rgb;\n"
+                                  : "") +
+                         (curve ? "	vec3 light = max( wanted, vec3( 1e-4 ) ) / max( toneMappingExposure, 1e-6 );\n"
+                                  "	for ( int i = 0; i < 12; i ++ ) light = clamp( light * max( wanted, vec3( 1e-5 ) ) / max( shownCurve( light ), vec3( 1e-5 ) ), 0.0, 64.0 );\n"
+                                  "	wanted = light;\n"
+                                : "") +
+                         "	gl_FragColor.rgb = wanted;\n"
                          "}\n";
     }
 

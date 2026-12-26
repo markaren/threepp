@@ -93,6 +93,12 @@ namespace threepp::gl {
         // Whether the current program writes labels (GLRenderer::readLabels).
         bool labels{};
 
+        // How the current program turns what it shows back into light, and
+        // whether the material's own shader encodes (looked up once a version).
+        int shown{};
+        std::optional<bool> encodes;
+        unsigned int encodesVersion{};
+
         unsigned int lightsStateVersion{};
 
         std::vector<UniformObject*> uniformsList;
@@ -122,12 +128,12 @@ namespace threepp::gl {
         std::unordered_map<std::uint64_t, Variant> variants;
         std::optional<Side> currentSide;
 
-        static std::uint64_t variantKey(Side side, ColorSpace encoding, ToneMapping toneMapping, const MorphLayout& morph, bool labels) {
+        static std::uint64_t variantKey(Side side, ColorSpace encoding, ToneMapping toneMapping, const MorphLayout& morph, bool labels, int shown) {
             // stride is 0, 1 or 2, so it and the flag fit three bits
             const std::uint64_t morphKey = static_cast<std::uint64_t>(morph.count) * 8u +
                                            static_cast<std::uint64_t>(morph.stride) * 2u + (morph.normals ? 1u : 0u);
-            return (((morphKey * 64u + static_cast<std::uint64_t>(side)) * 64u + static_cast<std::uint64_t>(encoding)) * 64u +
-                    static_cast<std::uint64_t>(toneMapping)) * 2u + (labels ? 1u : 0u);
+            return ((((morphKey * 64u + static_cast<std::uint64_t>(side)) * 64u + static_cast<std::uint64_t>(encoding)) * 64u +
+                    static_cast<std::uint64_t>(toneMapping)) * 2u + (labels ? 1u : 0u)) * 128u + static_cast<std::uint64_t>(shown);
         }
 
         unsigned int version{};

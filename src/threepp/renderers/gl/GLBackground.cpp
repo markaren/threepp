@@ -281,6 +281,13 @@ void GLBackground::setClear(const Color& color, float alpha) {
     // encode into the clear of every offscreen pass — so an EffectComposer,
     // whose final draw encodes again, showed its background twice-encoded and
     // washed out while the geometry around it was right.
+    if (lightOf) {
+        if (const auto light = lightOf(color)) {
+            state.colorBuffer.setClear(light->r, light->g, light->b, alpha, premultipliedAlpha);
+            return;
+        }
+    }
+
     const auto* target = renderer.getRenderTarget();
     const ColorSpace space = target ? target->texture->colorSpace : renderer.outputColorSpace;
 
