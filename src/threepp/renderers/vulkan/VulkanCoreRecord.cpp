@@ -4497,13 +4497,13 @@ void VulkanRenderer::Impl::addSceneCapturePass(rg::RenderGraph& g, uint32_t imag
 void VulkanRenderer::Impl::createEventShadePipeline() {
             if (eventShadePipeline_ != VK_NULL_HANDLE) return;
 
-            // 7 bindings: gbufNormal, gbufIds (combined image samplers),
+            // 8 bindings: gbufNormal, gbufIds, gbufAlbedo (combined image samplers),
             // matDesc (storage buffer: the material table), lightsUbo
             // (uniform), lumaBuf (storage), finalImg (storage image — the
             // acquired swapchain image, read by the Final source; bound every
             // frame, unused under Shaded), geomDescs (storage buffer: an
             // entry's material index).
-            std::array<VkDescriptorSetLayoutBinding, 7> b{};
+            std::array<VkDescriptorSetLayoutBinding, 8> b{};
             b[0].binding         = 0;
             b[0].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             b[0].descriptorCount = 1;
@@ -4512,6 +4512,8 @@ void VulkanRenderer::Impl::createEventShadePipeline() {
             b[1].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             b[1].descriptorCount = 1;
             b[1].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+            b[7]                 = b[0];
+            b[7].binding         = 7;
             b[2].binding         = 2;
             b[2].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             b[2].descriptorCount = 1;
@@ -4546,6 +4548,7 @@ void VulkanRenderer::Impl::createEventShadePipeline() {
                 uint32_t srcWidth;
                 uint32_t srcHeight;
                 uint32_t source;
+                float    exposure;
             };
             VkPushConstantRange pcr{};
             pcr.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -4574,7 +4577,7 @@ void VulkanRenderer::Impl::createEventShadePipeline() {
             // "binary flicker". Pool sizes scale with the set count.
             std::array<VkDescriptorPoolSize, 4> ps{};
             ps[0].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            ps[0].descriptorCount = 2 * kFramesInFlight;
+            ps[0].descriptorCount = 3 * kFramesInFlight;
             ps[1].type            = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             ps[1].descriptorCount = 3 * kFramesInFlight;
             ps[2].type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -4632,6 +4635,9 @@ void VulkanRenderer::Impl::addEventCameraPasses(rg::RenderGraph& g, uint32_t fra
             idsInfo.imageView   = view().rasterGbufs[frame].ids.view;
             idsInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
+            VkDescriptorImageInfo albedoInfo = normalInfo;
+            albedoInfo.imageView = view().rasterGbufs[frame].albedo.view;
+
             VkDescriptorBufferInfo matInfo{};
             matInfo.buffer = materialDescsBuffers[frame].handle;
             matInfo.offset = 0;
@@ -4670,7 +4676,7 @@ void VulkanRenderer::Impl::addEventCameraPasses(rg::RenderGraph& g, uint32_t fra
             // descriptor set has retired — updating it here can't race the
             // other in-flight frame's set.
             VkDescriptorSet ds = eventShadeDescSets_[frame];
-            std::array<VkWriteDescriptorSet, 7> w{};
+            std::array<VkWriteDescriptorSet, 8> w{};
             for (auto& it : w) it.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w[0].dstSet = ds;
             w[0].dstBinding = 0;
@@ -4682,6 +4688,9 @@ void VulkanRenderer::Impl::addEventCameraPasses(rg::RenderGraph& g, uint32_t fra
             w[1].descriptorCount = 1;
             w[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             w[1].pImageInfo = &idsInfo;
+            w[7] = w[0];
+            w[7].dstBinding = 7;
+            w[7].pImageInfo = &albedoInfo;
             w[2].dstSet = ds;
             w[2].dstBinding = 2;
             w[2].descriptorCount = 1;
@@ -4727,7 +4736,11 @@ void VulkanRenderer::Impl::addEventCameraPasses(rg::RenderGraph& g, uint32_t fra
                     uint32_t srcHeight;   // ≤ swapchain) for Shaded, the swapchain
                                           // (display extent) for Final
                     uint32_t source;      // 0 = Shaded proxy, 1 = Final frame
+                    float    exposure;    // as set, without auto exposure
                 } pc{};
+                pc.exposure = physicalCamera_                      ? physicalExposure()
+                              : toneMapping_ == ToneMapping::None ? 1.f
+                                                                  : toneMappingExposure_;
                 pc.width  = eventLumaW_;
                 pc.height = eventLumaH_;
                 if (source == EventCameraSource::Final) {

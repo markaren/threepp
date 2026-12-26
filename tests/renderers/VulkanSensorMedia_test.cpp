@@ -23,6 +23,11 @@
 //   * the event camera's own shading goes by the surface's normal; it took the
 //     stored one, which is packed into [0, 1], and so never faces away from a
 //     light on the positive side of an axis;
+//   * and it sees the surface's texture, where a pattern sliding past gave no
+//     event at all;
+//   * and in strong sunlight a light card over a grey floor still fires;
+//   * a beam that a medium stopped does not go on to the wall behind, however
+//     many returns are asked for;
 //   * a still picture under the event camera stands still. The camera turns
 //     the raster's sub-pixel jitter off, and DLSS and FSR were told of one all
 //     the same, so every edge moved with it;
@@ -561,6 +566,97 @@ TEST_CASE("Event camera: a light from behind a surface does not light it") {
     CHECK(eventsFrom({5, 0, -0.5f}) == 0);
     CHECK(eventsFrom({0, 5, -0.5f}) == 0);
     CHECK(eventsFrom({-5, 0, -0.5f}) == 0);
+}
+
+TEST_CASE("Event camera: a pattern on a surface gives events when it slides past") {
+
+    Rig rig;
+    if (!rig.gpu) SKIP("no Vulkan device");
+    auto& renderer = *rig.gpu.renderer;
+    vktest::pinNativeOutput(renderer);
+
+    // A checkerboard larger than the view: no outline can fire, only the pattern.
+    std::vector<unsigned char> texels;
+    for (int y = 0; y < 64; ++y) {
+        for (int x = 0; x < 64; ++x) {
+            const unsigned char v = ((x / 4 + y / 4) & 1) ? 230 : 25;
+            texels.insert(texels.end(), {v, v, v, 255});
+        }
+    }
+    auto map = DataTexture::create(texels, 64, 64);
+    map->format = Format::RGBA;
+    map->needsUpdate();
+    auto material = MeshStandardMaterial::create();
+    material->map = map;
+    auto wall = Mesh::create(PlaneGeometry::create(20, 20), material);
+    rig.scene.add(wall);
+    rig.scene.add(AmbientLight::create(Color(1.f, 1.f, 1.f), 0.8f));
+    rig.camera.position.z = 4.f;
+    renderer.setEventCameraEnabled(true);
+
+    const auto eventsOver = [&](int frames, float step) {
+        const auto [w, h] = renderer.eventCameraResolution();
+        std::vector<VulkanRenderer::Event> events(size_t(w) * h * 24u);
+        size_t n = 0;
+        for (int i = 0; i < frames; ++i) {
+            wall->position.x += step;
+            rig.frames(1);
+            n += renderer.readEventStreamInto(events.data(), events.size(), nullptr);
+        }
+        return n;
+    };
+    (void) eventsOver(10, 0.f);
+    CHECK(eventsOver(6, 0.f) == 0);
+    // Half a square a frame.
+    CHECK(eventsOver(8, 0.6f) > 3000);
+}
+
+TEST_CASE("Event camera: light surfaces keep their contrast in sunlight") {
+
+    Rig rig;
+    if (!rig.gpu) SKIP("no Vulkan device");
+    auto& renderer = *rig.gpu.renderer;
+    vktest::pinNativeOutput(renderer);
+
+    const auto grey = [](float albedo) {
+        auto m = MeshStandardMaterial::create();
+        m->color = Color(albedo, albedo, albedo);
+        return m;
+    };
+    rig.scene.add(Mesh::create(PlaneGeometry::create(20, 20), grey(0.45f)));
+    auto card = Mesh::create(PlaneGeometry::create(1, 1), grey(0.8f));
+    card->position.z = 0.01f;
+    rig.scene.add(card);
+    auto sun = DirectionalLight::create(Color(1.f, 1.f, 1.f), 1.f);
+    sun->position.set(0, 0, 5);
+    rig.scene.add(sun);
+    rig.camera.position.z = 4.f;
+    renderer.setEventCameraEnabled(true);
+
+    const auto eventsAt = [&](float intensity) {
+        sun->intensity = intensity;
+        size_t n = 0;
+        for (int i = 0; i < 16; ++i) {
+            card->position.x = i < 10 ? 0.f : 0.1f * static_cast<float>(i - 9);
+            rig.frames(1);
+            const auto [w, h] = renderer.eventCameraResolution();
+            std::vector<VulkanRenderer::Event> events(size_t(w) * h * 24u);
+            const auto got = renderer.readEventStreamInto(events.data(), events.size(), nullptr);
+            if (i >= 10) n += got;
+        }
+        return n;
+    };
+    // The pixels the card's two upright edges run over in the six frames. The
+    // step from wall to card is more than one threshold at both.
+    const auto [w, h] = renderer.eventCameraResolution();
+    const float pixel = 2.f * 4.f * std::tan(30.f * 3.14159265f / 180.f) / static_cast<float>(h);
+    const double swept = 2 * (1.f / pixel) * (0.6f / pixel);
+    for (const float intensity : {1.f, 3.f}) {
+        INFO("sun " << intensity);
+        const auto n = static_cast<double>(eventsAt(intensity));
+        std::printf("sun %.0f: %.0f events on %ux%u, %.0f pixels swept\n", intensity, n, w, h, swept);
+        CHECK(n > 0.6 * swept);
+    }
 }
 
 TEST_CASE("Event camera: a still picture stands still under an upscaler") {

@@ -9,18 +9,22 @@
 // Two sources, selected per dispatch by pc.source:
 //
 //   SOURCE_SHADED (0) — a fast deterministic proxy. Reads the hybrid raster
-//   G-buffer (normal + instanceCustomIndex), looks up the hit's MaterialDesc,
-//   and shades it with the scene's directional lights only — no shadows, no
+//   G-buffer (normal, textured albedo and instanceCustomIndex) and shades it
+//   with the scene's directional lights only — no shadows, no
 //   bounces, no path tracing. Nothing stochastic reaches the detector, so
 //   the 1-2 spp reflections/GI of deferred_shade.comp can never read as
 //   events; the cost is that only silhouettes, diffuse texture and emissive
 //   surfaces fire.
 //     What's modelled:
-//       • Lambertian diffuse:  albedo · max(0, N·L) · lightColor, summed
-//         over up to 8 directional lights.
+//       • Lambertian diffuse:  albedo / π · max(0, N·L) · lightColor, summed
+//         over up to 8 directional lights: the picture's units.
 //       • Ambient: lights.ambient · albedo.
 //       • Emissive: mat.emissive · mat.emissiveIntensity (so glowing
 //         surfaces light up the event accumulator when they appear / move).
+//         The material's factor only: an emissive map is not read.
+//       • The exposure that is set (not what auto exposure makes of it, which
+//         would let a still scene fire) and the sRGB encode, so a threshold
+//         means the same contrast as for the Final source. No tone curve.
 //       • Metalness damping on the diffuse: metals lose most of their light
 //         to the specular lobe we deliberately don't compute here. Better
 //         to under-shade chrome than to fake a noisy specular term.
@@ -39,10 +43,13 @@
 //   picture's temporal residue (denoiser, auto-exposure drift); TAA has
 //   already resolved the raster jitter, so that gate stays open.
 //
+// Both sources average the sensor pixel's footprint, see boxFootprint.
+//
 // The output deliberately matches the swapchain BGRA8 layout so
 // event_detect.comp consumes either source without modification.
 
 #include "vulkan_shared.h"
+#include "tonemap.glsl"
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -55,9 +62,8 @@ layout(set = 0, binding = 1) uniform usampler2D gbufIds;
 layout(set = 0, binding = 2, scalar) readonly buffer MatBuf {
     MaterialDesc mats[];
 };
-// The per-entry GeometryDesc array as words: only an entry's material index and
-// instance colour are read from it (mats[] is the material table, one record
-// per material).
+// The per-entry GeometryDesc array as words: only an entry's material index is
+// read from it (mats[] is the material table, one record per material).
 layout(set = 0, binding = 6, scalar) readonly buffer GeomWordBuf {
     uint geomWords[];
 };
@@ -85,6 +91,10 @@ layout(set = 0, binding = 4, scalar) writeonly buffer LumaBuf {
 // Always bound — harmlessly unused under SOURCE_SHADED.
 layout(set = 0, binding = 5) uniform readonly image2D finalImg;
 
+// gbuffer.frag's attachment 4: linear base colour with its map, the instance's
+// and the vertices' colour in rgb, metalness with its map in a.
+layout(set = 0, binding = 7) uniform sampler2D gbufAlbedo;
+
 layout(push_constant) uniform Pc {
     uint width;       // sensor (output) extent — drives the dispatch
     uint height;
@@ -92,25 +102,17 @@ layout(push_constant) uniform Pc {
     uint srcHeight;   // the swapchain for FINAL; may exceed the sensor when
                       // the user has set a sub-swapchain sensor resolution
     uint source;      // SOURCE_SHADED / SOURCE_FINAL
+    float exposure;   // SOURCE_SHADED only; the final image has it already
 } pc;
 
-// Upper bound on the Final source's box-filter taps per axis. 1080p →
+// Upper bound on the box filter's taps per axis. 1080p →
 // 640×360 is a 3×3 box; a 16×16 sensor on a 4K frame would be 240×135
 // taps per pixel, so past 8 per axis the footprint is strided instead of
 // walked — still an area sample, just a sparser one.
 const uint kMaxBoxTaps = 8u;
 
-vec3 shadeProxy(ivec2 pix) {
-    // Map sensor-space pixel → gbuf-space texel (nearest-centre). When
-    // srcW/H == sensorW/H this collapses to identity. Nearest sampling
-    // for both attachments: ids MUST be NN (usampler can't do LINEAR);
-    // normal at < 2× downsample is visually indistinguishable from a
-    // bilinear filter for the events output (the detector cares about
-    // silhouette stability, not surface gradient).
-    const ivec2 srcPix = ivec2(
-        int((float(pix.x) + 0.5) * float(pc.srcWidth)  / float(pc.width)),
-        int((float(pix.y) + 0.5) * float(pc.srcHeight) / float(pc.height))
-    );
+// One texel of the G-buffer, shaded: linear, before the exposure.
+vec3 shadeProxy(ivec2 srcPix) {
     const uvec4 ids = texelFetch(gbufIds, srcPix, 0);
     const uint  instCustomIdx = ids.r;
 
@@ -121,25 +123,19 @@ vec3 shadeProxy(ivec2 pix) {
     if (instCustomIdx > 0u) {
         const uint instId = instCustomIdx - 1u;
         const vec3 normal = normalize(texelFetch(gbufNormal, srcPix, 0).xyz * 2.0 - 1.0);// gbuffer.frag's packing
-        // The material's table record with the entry's instance colour on
-        // the albedo (deferred_shade_00_common's entryMat).
-        const uint g0 = instId * kGeomDescWords;
-        MaterialDesc mat = mats[geomWords[g0 + kGeomDescFlagsWord] >> kGeomFlagMaterialShift];
-        const vec3 instColor = uintBitsToFloat(uvec3(geomWords[g0 + kGeomDescColorWord],
-                                                     geomWords[g0 + kGeomDescColorWord + 1u],
-                                                     geomWords[g0 + kGeomDescColorWord + 2u]));
-        precise vec3 tinted = mat.albedo * instColor;
-        mat.albedo = tinted;
+        const MaterialDesc mat =
+                mats[geomWords[instId * kGeomDescWords + kGeomDescFlagsWord] >> kGeomFlagMaterialShift];
+        const vec4 base = texelFetch(gbufAlbedo, srcPix, 0);
 
         // Metals route most of their incoming light into the specular
         // lobe; the diffuse contribution is small. Reduces brightness
         // for shiny surfaces while keeping the geometry visible.
-        const vec3 albedo = mat.albedo * (1.0 - 0.7 * mat.metalness);
+        const vec3 albedo = base.rgb * (1.0 - 0.7 * base.a);
 
-        color = lights.ambient * albedo;
+        color = lights.ambient * albedo;// uploaded as E / pi
         for (uint i = 0u; i < lights.dirCount; ++i) {
             const float NdotL = max(0.0, dot(normal, lights.dirLights[i].direction));
-            color += NdotL * lights.dirLights[i].color * albedo;
+            color += NdotL * lights.dirLights[i].color * albedo * (1.0 / 3.14159265358979);
         }
 
         // Emissive surfaces stay bright regardless of light direction —
@@ -150,7 +146,7 @@ vec3 shadeProxy(ivec2 pix) {
     return color;
 }
 
-vec3 sampleFinal(ivec2 pix) {
+vec3 boxFootprint(ivec2 pix) {
     // The sensor pixel's footprint on the source image, [x0, x1) × [y0, y1).
     // Integer bounds from the exact ratio, so the footprints of adjacent
     // sensor pixels tile the source with no gap and no overlap; at least one
@@ -168,7 +164,8 @@ vec3 sampleFinal(ivec2 pix) {
     float n   = 0.0;
     for (uint y = y0; y < y1; y += sy) {
         for (uint x = x0; x < x1; x += sx) {
-            sum += imageLoad(finalImg, ivec2(int(x), int(y))).rgb;
+            sum += pc.source == SOURCE_FINAL ? imageLoad(finalImg, ivec2(int(x), int(y))).rgb
+                                             : shadeProxy(ivec2(int(x), int(y)));
             n   += 1.0;
         }
     }
@@ -179,9 +176,9 @@ void main() {
     const ivec2 pix = ivec2(gl_GlobalInvocationID.xy);
     if (pix.x >= int(pc.width) || pix.y >= int(pc.height)) return;
 
-    const vec3 color = clamp(
-            (pc.source == SOURCE_FINAL) ? sampleFinal(pix) : shadeProxy(pix),
-            vec3(0.0), vec3(1.0));
+    vec3 color = boxFootprint(pix);
+    if (pc.source != SOURCE_FINAL) color = linearToSRGB(color * pc.exposure);
+    color = clamp(color, vec3(0.0), vec3(1.0));
     // Round, don't truncate: a 1:1 Final sample is an exact 8-bit value
     // coming back as v/255, and v/255*255 can land one ulp under v.
     const uint r = uint(color.r * 255.0 + 0.5);
