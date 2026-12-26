@@ -38,6 +38,36 @@ def test_instance_boxes_exact():
     assert L.instance_boxes(np.zeros((4, 4), np.uint32)) == []
 
 
+def test_boxes_know_the_size_of_their_id_image(tmp_path):
+    # Ids at the Vulkan renderer's default scale of 0.67 beside a full-size picture:
+    # an object over columns 600..799 and rows 300..449 of 960 x 540.
+    W, H = 960, 540
+    w, h = int(W * 0.67), int(H * 0.67)
+    xs, ys = (np.arange(w) + 0.5) / w * W, (np.arange(h) + 0.5) / h * H
+    ids = np.zeros((h, w), np.uint32)
+    ids[((ys >= 300) & (ys < 450))[:, None] & ((xs >= 600) & (xs < 800))[None, :]] = 7
+    cls = (ids > 0).astype(np.uint32)
+    b, = L.instance_boxes(ids, cls)
+    assert b.image_size == (w, h)
+
+    rows, cols = np.nonzero(L.draw_boxes(np.zeros((H, W, 3), np.uint8), [b]).any(axis=2))
+    drawn = np.array([cols.min(), rows.min(), cols.max() + 1, rows.max() + 1])
+    assert np.abs(drawn - (600, 300, 800, 450)).max() <= 1
+
+    with pytest.raises(ValueError, match="render_scale = 1.0"):
+        L.write_coco(tmp_path / "c.json", [{"file_name": "a.png", "width": W, "height": H, "boxes": [b]}], {1: "x"})
+    with pytest.raises(ValueError, match="render_scale = 1.0"):
+        L.write_yolo(tmp_path / "a.txt", [b], W, H)
+
+    # The writer divides by the ids' own size, which is right at any scale.
+    L.DatasetWriter(tmp_path / "ds", {1: "x"}).add(np.zeros((H, W, 3), np.uint8), ids, cls)
+    line = (tmp_path / "ds/labels/train/000000.txt").read_text().split()
+    assert np.allclose([float(v) for v in line[1:]], [700 / W, 375 / H, 200 / W, 150 / H], atol=1.0 / h)
+
+    by_hand = L.Box(1, 1, 0, 0, 10, 10, 100)
+    assert by_hand.yolo(100, 100) == (0.05, 0.05, 0.1, 0.1)
+
+
 def test_masks():
     ids, _ = _ids()
     m = L.masks(ids)

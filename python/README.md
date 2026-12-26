@@ -686,6 +686,7 @@ assert tp.HAS_VULKAN
 
 canvas = tp.Canvas("aov", width=512, height=384, headless=True, vsync=False)
 renderer = tp.VulkanRenderer(canvas)            # deferred / RasterFirst
+renderer.render_scale = 1.0                     # labels the size of the picture; the default is 0.67
 
 # ... build scene + camera ...
 out = renderer.render_aovs(scene, camera, ["rgb", "normals", "segmentation"])
@@ -712,7 +713,8 @@ attachments straight to host memory: `read_depth` → **metric** `(H, W)` float3
 (full-precision native D32 read, verified accurate against known distances),
 `read_instance_ids` → **raw** `(H, W)` uint32 per-instance ids,
 `read_normals_float`, `read_motion`, and `read_aovs_typed([...])` for several in
-one render.
+one render. These have the render size, `render_scale` times the canvas each way;
+with 1.0 they pair with `rgb` pixel for pixel.
 
 **One call, one frame.** `render(scene, camera)` and each `read_*` / `render_aov`
 call that takes a scene draw exactly one frame, so a loop that steps a simulation

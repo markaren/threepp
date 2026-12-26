@@ -1069,17 +1069,23 @@ namespace threepp_py {
                      "camera_intrinsics: X = (u - cx) * Z / fx, Y = (v - cy) * Z / fy, Z = depth "
                      "(u, v = the pixel's column and row); "
                      "that pinhole recipe does not apply to an orthographic camera. Background "
-                     "reads as the camera far plane. Full 32-bit precision (native D32 read).")
+                     "reads as the camera far plane. Full 32-bit precision (native D32 read). "
+                     "The array has the render size: render_scale times the canvas each way, 0.67 by "
+                     "default. Set render_scale = 1.0 to pair it with the picture pixel for pixel.")
                 // ── Lossless float / int AOV readback (native G-buffer copy) ──
                 .def("read_instance_ids", &PyVulkanRenderer::read_instance_ids,
                      py::arg("scene"), py::arg("camera"),
                      "Stable per-pixel instance ids as (H, W) uint32. 0 = sky / no hit; otherwise "
-                     "a per-object id that persists across frames and visible-set changes (no "
-                     "hashing, no collisions). Auto-assigned; override with set_instance_id().")
+                     "a per-object id that persists across frames and visible-set changes. "
+                     "Auto-assigned from 2**20 up; override with set_instance_id(). "
+                     "The array has the render size: render_scale times the canvas each way, 0.67 by "
+                     "default. Set render_scale = 1.0 to pair it with the picture pixel for pixel.")
                 .def("read_class_ids", &PyVulkanRenderer::read_class_ids,
                      py::arg("scene"), py::arg("camera"),
                      "Semantic class ids as (H, W) uint32 (0..255; 0 = unset). Tag objects with "
-                     "set_class_id() to get semantic segmentation alongside the instance ids.")
+                     "set_class_id() to get semantic segmentation alongside the instance ids. "
+                     "The array has the render size: render_scale times the canvas each way, 0.67 by "
+                     "default. Set render_scale = 1.0 to pair it with the picture pixel for pixel.")
                 .def("set_instance_id", &PyVulkanRenderer::set_instance_id,
                      py::arg("object"), py::arg("instance_id"),
                      "Assign a specific stable instance id to an object for the ids AOV, up to "
@@ -1105,7 +1111,9 @@ namespace threepp_py {
                 .def("read_normals_float", &PyVulkanRenderer::read_normals_float,
                      py::arg("scene"), py::arg("camera"),
                      "World-space unit normals as (H, W, 3) float32, components in [-1, 1] "
-                     "(full precision; read_normals() stays the 8-bit visualisation).")
+                     "(full precision; read_normals() stays the 8-bit visualisation). "
+                     "The array has the render size: render_scale times the canvas each way, 0.67 by "
+                     "default. Set render_scale = 1.0 to pair it with the picture pixel for pixel.")
                 .def("read_motion", &PyVulkanRenderer::read_motion,
                      py::arg("scene"), py::arg("camera"),
                      "Screen-space motion vectors as (H, W, 2) float32, in pixels "
@@ -1113,7 +1121,10 @@ namespace threepp_py {
                      "RENDERS the scene first, one frame, and returns the motion of that frame: "
                      "what moved since the frame before it. To measure the frame a step loop "
                      "just rendered, call last_motion() after its render(); a read_motion() "
-                     "there draws the unmoved scene again and reads 0.")
+                     "there draws the unmoved scene again and reads 0. The pixels are the "
+                     "array's own. "
+                     "The array has the render size: render_scale times the canvas each way, 0.67 by "
+                     "default. Set render_scale = 1.0 to pair it with the picture pixel for pixel.")
                 .def("last_motion", &PyVulkanRenderer::motion_last,
                      "The motion vectors of the last rendered frame, as read_motion returns "
                      "them, without rendering again: (H, W, 2) float32 in pixels.")

@@ -14,6 +14,12 @@ mean by a box). Both images come from the same frame as the colour image when yo
 them with ``renderer.read_aovs_typed(scene, camera, ["rgb", "instance_ids", ...])``, or
 right after the same ``render()``.
 
+The Vulkan renderer draws the id images at ``render_scale`` (0.67 by default) of the picture's
+size: set ``renderer.render_scale = 1.0`` first and the boxes are in the picture's pixels. A
+``Box`` knows the size of the image it was read from. YOLO labels are fractions of it and right
+at any scale; ``draw_boxes`` scales the boxes to the picture; ``write_coco`` refuses boxes of
+another size than the image it is given.
+
 Box convention (one convention, everywhere in this module)
     ``x0, y0`` = column / row of the left-most / top-most pixel that belongs to the object,
     ``x1, y1`` = one PAST the right-most / bottom-most pixel (exclusive), in PIXEL-EDGE
@@ -29,9 +35,9 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Union
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
@@ -49,6 +55,15 @@ class Box:
     x1: int
     y1: int
     pixels: int
+    #: (width, height) of the id image the box was read from; None for a box made by hand.
+    image_size: Optional[Tuple[int, int]] = field(default=None, compare=False, repr=False)
+
+    def _check_size(self, width: int, height: int, what: str) -> None:
+        if self.image_size is not None and tuple(self.image_size) != (int(width), int(height)):
+            raise ValueError(
+                f"{what}: box {self.id} was read from a {self.image_size[0]} x {self.image_size[1]} id image, "
+                f"not from one of {int(width)} x {int(height)}. Set renderer.render_scale = 1.0 before "
+                "rendering to get id images the size of the picture")
 
     @property
     def w(self) -> int:
@@ -63,7 +78,8 @@ class Box:
         return [self.x0, self.y0, self.w, self.h]
 
     def yolo(self, width: int, height: int):
-        """YOLO's normalised (cx, cy, w, h) in [0, 1]."""
+        """YOLO's normalised (cx, cy, w, h) in [0, 1]. ``width`` and ``height`` are the id image's."""
+        self._check_size(width, height, "Box.yolo")
         return ((self.x0 + self.x1) / 2.0 / width, (self.y0 + self.y1) / 2.0 / height,
                 self.w / width, self.h / height)
 
@@ -112,7 +128,7 @@ def instance_boxes(instance_ids: np.ndarray, class_ids: Optional[np.ndarray] = N
         if counts[k] < min_pixels:
             continue
         out.append(Box(int(uniq[k]), int(cls[k]), int(x0[k]), int(y0[k]),
-                       int(x1[k]) + 1, int(y1[k]) + 1, int(counts[k])))
+                       int(x1[k]) + 1, int(y1[k]) + 1, int(counts[k]), (W, H)))
     return out
 
 
@@ -127,7 +143,8 @@ def masks(instance_ids: np.ndarray, ids: Optional[Iterable[int]] = None) -> Dict
 def draw_boxes(rgb: np.ndarray, boxes: Sequence[Box], *, thickness: int = 1,
                palette: Optional[Sequence] = None) -> np.ndarray:
     """A copy of ``rgb`` with each box's outline drawn ON its edge pixels (the outline's
-    outer edge is the box's edge), colour by class. For looking, not for measuring."""
+    outer edge is the box's edge), colour by class. Boxes from an id image of another size
+    are scaled to the picture. For looking, not for measuring."""
     img = np.array(rgb, np.uint8, copy=True)
     if img.ndim == 2:
         img = np.repeat(img[:, :, None], 3, 2)
@@ -137,7 +154,9 @@ def draw_boxes(rgb: np.ndarray, boxes: Sequence[Box], *, thickness: int = 1,
     t = int(thickness)
     for b in boxes:
         c = np.array(pal[b.cls % len(pal)], np.uint8)
-        x0, y0, x1, y1 = max(b.x0, 0), max(b.y0, 0), min(b.x1, W), min(b.y1, H)
+        sx, sy = (W / b.image_size[0], H / b.image_size[1]) if b.image_size else (1.0, 1.0)
+        x0, y0 = max(round(b.x0 * sx), 0), max(round(b.y0 * sy), 0)
+        x1, y1 = min(round(b.x1 * sx), W), min(round(b.y1 * sy), H)
         img[y0:min(y0 + t, y1), x0:x1] = c
         img[max(y1 - t, y0):y1, x0:x1] = c
         img[y0:y1, x0:min(x0 + t, x1)] = c
@@ -181,7 +200,8 @@ def write_coco(path: Union[str, os.PathLike], images: Sequence[dict],
     "boxes": [Box, ...]}``; ``categories`` maps class id -> name. Each box becomes an
     annotation with ``bbox = [x0, y0, w, h]`` (pixel edges, top-left origin), ``area`` =
     the object's VISIBLE PIXEL COUNT (the segmentation area, as COCO defines it, not
-    w * h), ``iscrowd = 0``. Image ids and annotation ids start at 1.
+    w * h), ``iscrowd = 0``. Image ids and annotation ids start at 1. Raises ValueError for
+    boxes read from an id image of another size than ``width`` x ``height``.
     """
     imgs, anns = [], []
     aid = 1
@@ -191,6 +211,7 @@ def write_coco(path: Union[str, os.PathLike], images: Sequence[dict],
         for b in im["boxes"]:
             if b.cls not in categories:
                 continue
+            b._check_size(im["width"], im["height"], f"write_coco: {im['file_name']}")
             anns.append({"id": aid, "image_id": k, "category_id": int(b.cls),
                          "bbox": [int(v) for v in b.xywh()], "area": int(b.pixels),
                          "iscrowd": 0, "instance_id": int(b.id)})
