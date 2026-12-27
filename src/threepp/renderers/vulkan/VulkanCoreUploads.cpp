@@ -1694,9 +1694,10 @@ namespace threepp {
         // Uncapped point/spot collection for the clustered path. The cull
         // radius bounds each light's influence for the cluster test: the
         // authored range when set, else the distance where the 1/d^decay
-        // falloff drops below ~0.5% of the peak (range 0 = infinite in
-        // three.js — a literal infinity would put every light in every
-        // cell). Zero-power lights get cullRadius 0 → in no cell.
+        // falloff drops below 0.005 (range 0 = infinite in three.js). With
+        // decay 0 it never does, and such a lamp is in every cell; the cap
+        // only keeps the square finite. Zero-power lights get cullRadius 0
+        // → in no cell.
         auto& clusterCollect = clusterCollect_;
         clusterCollect.clear();
         auto& clusterSrc = clusterSrc_;// each record's light (the shadow-map lamp slots)
@@ -1705,8 +1706,9 @@ namespace threepp {
             if (r.range > 0.f) return r.range;
             const float L = std::max({r.color[0], r.color[1], r.color[2]});
             if (L <= 0.f) return 0.f;
-            const float d = std::max(r.decay, 0.25f);
-            return std::min(std::pow(L / 0.005f, 1.f / d), 500.f);
+            constexpr float kEndless = 1e18f;
+            if (r.decay <= 0.f) return kEndless;
+            return std::min(std::pow(L / 0.005f, 1.f / r.decay), kEndless);
         };
 
         // Physical light units (setPhysicalLightUnits): point/spot

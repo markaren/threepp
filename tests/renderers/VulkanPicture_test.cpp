@@ -213,3 +213,40 @@ TEST_CASE("An instanced mesh draws as many instances as it counts, none at 0") {
         CHECK_PIXEL(shot, right, 0.5, {0, 0, 255});
     }
 }
+
+TEST_CASE("A lamp without a range reaches a surface at any distance") {
+
+    const bool dlss = GENERATE(true, false);
+    INFO("DLSS " << (dlss ? "on" : "off"));
+    Rig rig(dlss);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    auto white = MeshStandardMaterial::create({{"color", Color(0xffffff)}, {"roughness", 1.f}, {"metalness", 0.f}});
+    rig.scene.add(Mesh::create(PlaneGeometry::create(400, 400), white));
+
+    // Decay 0: the same light at every distance. It casts shadows, so a shadow
+    // map that ends short of the surface shows too.
+    for (const bool spot : {false, true}) {
+
+        std::shared_ptr<Light> lamp;
+        if (spot) {
+            auto s = SpotLight::create(0xffffff, 0.8f, 0.f, math::degToRad(20.f), 0.f, 0.f);
+            lamp = s;
+        } else {
+            lamp = PointLight::create(0xffffff, 0.8f, 0.f, 0.f);
+        }
+        lamp->castShadow = true;
+        rig.scene.add(lamp);
+
+        double near = 0;
+        for (const float distance : {100.f, 490.f, 510.f, 1500.f}) {
+            lamp->position.set(0, 0, distance);
+            const double lit = rig.shoot(30).linear(0.3, 0.5);
+            std::printf("%s lamp at %g: %.3f\n", spot ? "spot" : "point", distance, lit);
+            if (distance == 100.f) near = lit;
+            INFO((spot ? "spot" : "point") << " lamp at " << distance << ": " << lit << ", at 100: " << near);
+            CHECK(near > 0.1);
+            CHECK(std::abs(lit - near) < 0.05 * near);
+        }
+        lamp->removeFromParent();
+    }
+}

@@ -422,8 +422,12 @@ namespace threepp {
                     const float focus = ss ? ss->focus : 1.f;
                     L.fov             = std::clamp(2.f * sl->angle * focus, 0.02f, 3.1f);
                 }
-                L.far = range > 0.f ? range : g.cullRadius;
+                // Without a range the map ends where the lamp's light does or at
+                // the shadow camera's far plane, whichever is nearer. What
+                // stands past it casts no shadow, as on GL.
+                L.far = range > 0.f ? range : std::min(g.cullRadius, 500.f);
                 if (auto* ws = dynamic_cast<LightWithShadow*>(light); ws && ws->shadow) {
+                    if (range <= 0.f && ws->shadow->camera) L.far = std::min(g.cullRadius, ws->shadow->camera->farPlane);
                     L.bias       = ws->shadow->bias;
                     L.normalBias = ws->shadow->normalBias;
                     L.radius     = ws->shadow->radius;

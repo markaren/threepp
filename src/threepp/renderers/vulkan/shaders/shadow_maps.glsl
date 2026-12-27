@@ -148,7 +148,9 @@ float smSunVis(vec3 P, vec3 N, vec2 pixel) {
 
 // A point or spot light through its slot (GpuPointLight / GpuSpotLight /
 // GpuClusterLight::shadowSlot, by the light's type). The cone and the range
-// stay the caller's.
+// stay the caller's. A point past the map's far plane (a light without a range
+// reaches it) is held against the far plane: what the map holds in front of it
+// shadows it, an empty texel does not.
 float smLampVis(float slot, bool spot, vec3 P, vec3 N, vec3 lightPos, vec2 pixel) {
     if (slot < 0.0) return -1.0;
     const int k = int(slot + 0.5);
@@ -166,7 +168,7 @@ float smLampVis(float slot, bool spot, vec3 P, vec3 N, vec3 lightPos, vec2 pixel
         // The constant bias: the receiver's depth taken one texel nearer the light.
         const vec3  toL = lightPos - Pb;
         const vec4  cb  = smU.spotVP[k] * vec4(Pb + toL * (texel / max(length(toL), 1e-4)), 1.0);
-        const float ref = cb.z / cb.w - prm.x;
+        const float ref = max(cb.z / cb.w - prm.x, 0.0);
         const vec2  uv  = vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
         return mix(1.0, smPcf2D(smSpotTex, float(k), uv, ref, vec2(0.0), prm.z / max(tx.w, 1.0), phi), prm.w);
     }
@@ -178,9 +180,9 @@ float smLampVis(float slot, bool spot, vec3 P, vec3 N, vec3 lightPos, vec2 pixel
     const vec3  av   = abs(v);
     const float vz   = max(max(av.x, av.y), av.z) - texel;
     const float near = tx.y, far = tx.z;
-    if (vz > far || vz < near) return 1.0;
+    if (vz < near) return 1.0;
     const float dp   = (far * (vz - near)) / (vz * (far - near));
-    const float ref  = (1.0 - dp) - prm.x;
+    const float ref  = max((1.0 - dp) - prm.x, 0.0);
     const vec3  bd   = normalize(v);
     const vec3  ad   = abs(bd);
     const vec3  t    = normalize(cross(bd, ad.x > ad.z ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
