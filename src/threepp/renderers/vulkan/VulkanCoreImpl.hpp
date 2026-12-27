@@ -537,13 +537,36 @@ namespace threepp {
         // `kinds`: flags holding what kind of mesh o is (kSnapSkinned,
         // kSnapWindscreen), as snapMeshFlags recorded them.
         uint32_t nodeStateBits(const Object3D& o, const Mesh* mesh, uint32_t kinds) const;
+
+        // ── Object3D::layers ─────────────────────────────────────────────
+        // The masks of this frame's cameras (takeCameraLayers): the primary's,
+        // and that of every view that renders together. What the scene is built
+        // of (entries, the TLAS, the lights) is shared by the views, so it holds
+        // what any of them sees, and each view's cull leaves out what its own
+        // camera does not. Lines, points and sprites are the primary's alone.
+        uint32_t primaryLayers_ = 1u;
+        uint32_t cameraLayers_  = 1u;
+        void takeCameraLayers(const Camera& camera);
+        // A channel that means something to the renderer (kSensorOnlyLayer,
+        // kSplatUnoccludedOverlayLayer, the overlay layer) is asked for by
+        // enabling it. Layers::enableAll() asks for every camera, not for these.
+        [[nodiscard]] static bool layerOptIn(const Object3D& o, unsigned channel) {
+            const uint32_t mask = o.layers.mask();
+            return mask != 0xffffffffu && ((mask >> channel) & 1u) != 0u;
+        }
+        // Whether cameras of these layers see the object. Sensor-only surfaces
+        // and overlay-layer objects have rules of their own and pass.
+        [[nodiscard]] bool layersShown(const Object3D& o, uint32_t cameras) const {
+            return (o.layers.mask() & cameras) != 0u || layerOptIn(o, VulkanRenderer::kSensorOnlyLayer) ||
+                   (overlayLayer_ >= 0 && layerOptIn(o, static_cast<unsigned>(overlayLayer_)));
+        }
         // The replay's test of one node against its record: false = the node
         // changed. A mesh with entries hidden or shown is no change: `flip`
         // says so, applied once the walk is accepted.
         struct SnapFlip {
             size_t snIdx = 0;
             bool hidden = false;   // Object3D-hidden (own flag or an ancestor's)
-            bool matHidden = false;// material()->visible == false
+            bool matHidden = false;// material()->visible == false, or its layers (kSnapMatHidden)
         };
         bool snapNodeUnchanged(const SnapNode& sn, Object3D& o, bool vis, bool underLod, Camera& camera,
                                bool& flip, SnapFlip& f);
@@ -2362,7 +2385,8 @@ namespace threepp {
         // out poses that bulge past the bind silhouette. Re-fitting a
         // tight bound every frame on the CPU isn't worth the cost; the
         // GPU pays a small constant for these. Overlay entries also stay
-        // on (debug viz should always render).
+        // on (debug viz should always render). A mesh whose layers this
+        // camera shares none of is out, whatever its kind.
         void cullEntriesAgainstFrustum(Camera& camera);
         // A span's world bounds for the cull, derived when cleared; false when
         // it has none (VulkanCoreScene.cpp).
@@ -2374,7 +2398,7 @@ namespace threepp {
         // shadow fits that run at once.
         void boxSpansForCull();
         // Whether the current view's cull would walk the spans this frame.
-        [[nodiscard]] bool cullWouldWalk(const Matrix4& vp, bool gpuCull) const;
+        [[nodiscard]] bool cullWouldWalk(const Matrix4& vp, bool gpuCull, uint32_t cameraLayers) const;
         [[nodiscard]] bool cullWouldWalk(Camera& camera) const;
 
         // Pull per-mesh PBR material params off the threepp Material chain.

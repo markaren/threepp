@@ -1536,6 +1536,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                 screenSpaceCam_->bottom = 0.f;
                 screenSpaceCam_->updateProjectionMatrix();
             }
+            screenSpaceCam_->layers = camera.layers;// sees what the camera sees
             overlayPass_->record(frameCb(), currentFrame, frameImageIndex_,
                                  scene, sceneCensus(scene).sprites, *screenSpaceCam_, /*screenSpaceOnly=*/true);
             return true;

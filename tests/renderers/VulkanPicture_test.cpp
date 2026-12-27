@@ -306,3 +306,122 @@ TEST_CASE("Geometry without normals is drawn, lit by the normals of its triangle
         CHECK(std::abs(shots[0].linear(0.38, 0.5) - shots[0].linear(0.62, 0.5)) > 0.05);
     }
 }
+
+TEST_CASE("A camera draws the objects it shares a layer with") {
+
+    const bool dlss = GENERATE(true, false);
+    INFO("DLSS " << (dlss ? "on" : "off"));
+    Rig rig(dlss);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    rig.wall(0x0000ff);
+    auto quad = unlitQuad(2, 0xff0000);
+    rig.scene.add(quad);
+
+    const Rgb red{255, 0, 0}, blue{0, 0, 255};
+    // Ray Reconstruction shows a trail of what left the pixel for some frames.
+    const auto centre = [&] { return rig.shoot(24).at(0.5, 0.5); };
+#define CHECK_CENTRE(want)                                                          \
+    do {                                                                            \
+        const Rgb got_ = centre();                                                  \
+        INFO("centre " << text(got_) << ", expected " << text(want));               \
+        CHECK(near(got_, want));                                                    \
+    } while (false)
+
+    CHECK_CENTRE(red);
+    quad->layers.set(1);// not the camera's
+    CHECK_CENTRE(blue);
+    rig.camera.layers.enable(1);
+    CHECK_CENTRE(red);
+    rig.camera.layers.set(0);
+    CHECK_CENTRE(blue);
+    quad->layers.enable(0);
+    CHECK_CENTRE(red);
+    // Every layer: the camera's among them.
+    quad->layers.enableAll();
+    CHECK_CENTRE(red);
+
+    // A second view with another mask: each view draws its own.
+    quad->layers.set(1);
+    PerspectiveCamera other{60.f, float(W) / float(H), 0.1f, 2000.f};
+    other.position.z = 5;
+    other.layers.enable(1);
+    const uint32_t view = rig.gpu.renderer->addView(other, W, H);
+    REQUIRE(view != 0u);
+    const auto primary = rig.shoot(24).at(0.5, 0.5);
+    const auto second = Shot{rig.gpu.renderer->readViewRGBPixels(view)}.at(0.5, 0.5);
+    INFO("primary " << text(primary) << ", view " << text(second));
+    CHECK(near(primary, blue));
+    CHECK(near(second, red));
+    rig.gpu.renderer->removeView(view);
+
+    // And two halves of a split screen, one frame.
+    auto& renderer = *rig.gpu.renderer;
+    for (int i = 0; i < 48; ++i) {
+        rig.gpu.canvas->animateOnce([&] {
+            renderer.setScissorTest(true);
+            for (const bool right : {false, true}) {
+                renderer.setViewport(right ? W / 2 : 0, 0, W / 2, H);
+                renderer.setScissor(right ? W / 2 : 0, 0, W / 2, H);
+                renderer.render(rig.scene, right ? other : rig.camera);
+            }
+            renderer.setScissorTest(false);
+            renderer.setViewport(0, 0, W, H);
+        });
+    }
+    const Shot split{renderer.readRGBPixels()};
+    INFO("halves " << text(split.at(0.25, 0.5)) << " and " << text(split.at(0.75, 0.5)));
+    CHECK(near(split.at(0.25, 0.5), blue));
+    CHECK(near(split.at(0.75, 0.5), red));
+}
+
+TEST_CASE("Lines and lights are seen through the camera's layers too") {
+
+    const bool dlss = GENERATE(true, false);
+    INFO("DLSS " << (dlss ? "on" : "off"));
+    Rig rig(dlss);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    // A lit wall, red lines across it.
+    auto wall = Mesh::create(PlaneGeometry::create(60, 60),
+                             MeshStandardMaterial::create({{"color", Color(0xffffff)}, {"roughness", 1.f}}));
+    wall->position.z = -1;
+    rig.scene.add(wall);
+    auto lamp = AmbientLight::create(Color(0xffffff), 1.f);
+    rig.scene.add(lamp);
+    std::vector<float> points;
+    for (int i = -40; i <= 40; ++i) {
+        const float y = 0.005f * static_cast<float>(i);
+        points.insert(points.end(), {-1.f, y, 0.f, 1.f, y, 0.f});
+    }
+    auto geometry = BufferGeometry::create();
+    geometry->setAttribute("position", FloatBufferAttribute::create(points, 3));
+    auto lines = LineSegments::create(geometry, LineBasicMaterial::create({{"color", Color(0xff0000)}}));
+    rig.scene.add(lines);
+
+    const auto shot = [&] { return rig.shoot(24); };
+    const auto reddish = [](const Rgb& c) { return c[0] > 100 && c[1] < 0.6 * c[0]; };
+    {
+        const auto s = shot();
+        INFO("centre " << text(s.at(0.5, 0.5)) << ", wall " << text(s.at(0.1, 0.1)));
+        CHECK(reddish(s.at(0.5, 0.5)));
+        CHECK(s.linear(0.1, 0.1) > 0.1);
+    }
+    lines->layers.set(3);
+    {
+        const auto s = shot();
+        INFO("lines on layer 3: centre " << text(s.at(0.5, 0.5)));
+        CHECK_FALSE(reddish(s.at(0.5, 0.5)));
+    }
+    rig.camera.layers.enable(3);
+    {
+        const auto s = shot();
+        INFO("camera on layer 3 too: centre " << text(s.at(0.5, 0.5)));
+        CHECK(reddish(s.at(0.5, 0.5)));
+    }
+    lamp->layers.set(4);
+    {
+        // As slow to go dark as after the lamp is hidden or removed.
+        const auto s = rig.shoot(400 / rig.patience);
+        INFO("lamp on layer 4: wall " << text(s.at(0.1, 0.1)));
+        CHECK(s.linear(0.1, 0.1) < 0.01);
+    }
+}

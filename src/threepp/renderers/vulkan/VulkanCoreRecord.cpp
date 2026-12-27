@@ -1127,7 +1127,8 @@ void VulkanRenderer::Impl::overlaySpanEntries(bool particle) {
                 const auto& sp = entrySpans_[s];
                 if (sp.first >= lastVisibleEntries_.size()) continue;
                 const auto& head = lastVisibleEntries_[sp.first];
-                if (!head.mesh) continue;
+                // Overlays are the primary's: not one that only another view's camera sees.
+                if (!head.mesh || !layersShown(*head.mesh, primaryLayers_)) continue;
                 const uint32_t end = std::min<uint32_t>(sp.first + sp.count,
                                                         static_cast<uint32_t>(lastVisibleEntries_.size()));
                 for (uint32_t i = sp.first; i < end; ++i) overlayEntryScratch_.push_back(i);
@@ -2294,6 +2295,7 @@ void VulkanRenderer::Impl::recordFieldBillboards(VkCommandBuffer cb, VkPipeline 
 
             for (const auto& st : states) {
                 if (!st.billboard || st.bbIndirect == VK_NULL_HANDLE || !st.field) continue;
+                if (!layersShown(*st.field, view().cameraLayers)) continue;
                 // The glow leg draws ONLY the fields that asked for one. That is
                 // the per-field gate F4 item 1 requires: a 300k rain field never
                 // enters this pass, so weather pays nothing at all for a feature
@@ -2978,7 +2980,7 @@ bool VulkanRenderer::Impl::prepareWindscreens() {
             for (const auto& sp : entrySpans_) {
                 if (sp.count == 0u || sp.first >= lastVisibleEntries_.size()) continue;
                 const MeshEntry& en = lastVisibleEntries_[sp.first];
-                if (!en.isWindscreen || en.hidden) continue;
+                if (!en.isWindscreen || en.hidden || !layersShown(*en.mesh, primaryLayers_)) continue;
                 const auto* ws = dynamic_cast<const Windscreen*>(en.mesh);
                 if (!ws) continue;
                 if (windscreenPanes_.size() >= vulkan::WindscreenPass::kMaxPanes) break;
@@ -3606,7 +3608,7 @@ void VulkanRenderer::Impl::recordHybridOverlay(VkCommandBuffer cb, uint32_t imag
                         if (en.isWindscreen) continue;
                         const Material* m = en.mesh->material().get();
                         overlayItems.push_back({false, i, m && m->transparent,
-                                                en.mesh->layers.isEnabled(kSplatUnoccludedOverlayLayer),
+                                                layerOptIn(*en.mesh, kSplatUnoccludedOverlayLayer),
                                                 en.mesh->renderOrder,
                                                 viewZOf(en.worldMatrix)});
                     }
@@ -3618,7 +3620,7 @@ void VulkanRenderer::Impl::recordHybridOverlay(VkCommandBuffer cb, uint32_t imag
                                                     ? (le.points ? le.points->material().get() : nullptr)
                                                     : (le.line ? le.line->material().get() : nullptr);
                         overlayItems.push_back({true, i, m && m->transparent,
-                                                obj && obj->layers.isEnabled(kSplatUnoccludedOverlayLayer),
+                                                obj && layerOptIn(*obj, kSplatUnoccludedOverlayLayer),
                                                 obj ? obj->renderOrder : 0,
                                                 viewZOf(le.worldMatrix)});
                     }

@@ -495,6 +495,7 @@ namespace threepp::vulkan::impl {
         uint32_t cullValidVersion = 0;// drawInputsVersion_ at last cull; 0 = never
         bool cullGpuSpans = false;     // whether that cull left draw_gen's spans to the GPU
         float prevCullVp[16] = {};
+        uint32_t cameraLayers = 1u;// its camera's layer mask at last cull
 
         // buildIndirectDrawData skip cache: the input signature each FIF slot's
         // DrawInfo/cmd buffers were last built from ({0,0} = never), plus the

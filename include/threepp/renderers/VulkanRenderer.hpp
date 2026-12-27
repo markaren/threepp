@@ -443,6 +443,13 @@ namespace threepp {
         // World-space work — acceleration structures, lights, materials,
         // textures, probe GI — is built once and shared.
         //
+        // Object3D::layers: a view draws the objects that share a layer with
+        // its own camera. The shared work takes in what ANY camera of the
+        // frame sees: an object one view alone shows is in every view's
+        // reflections, shadows and GI, and a lamp one of them has lights them
+        // all. A SplatCloud and a ParticleField's volume are drawn on the same
+        // rule.
+        //
         // Views are PERSISTENT. addView is expensive (it drains the device and
         // allocates a full deferred chain, reporting the cost); rendering an
         // existing view every frame is not. Do not add and remove per frame.
@@ -1982,7 +1989,8 @@ namespace threepp {
         // WITHOUT appearing next to the cloud it approximates.
         //
         // A mesh opts in by enabling kSensorOnlyLayer (splats::makeSensorMesh
-        // does it for a baked surface). From then on, unconditionally: the
+        // does it for a baked surface); Layers::enableAll() asks for every
+        // camera and not for this. From then on, unconditionally: the
         // primary view never rasterizes it, no radiance trace — reflection,
         // refraction, shadow, GI, emissive NEE — has it in its cull mask, and
         // it does not move the GI probe grid. What setSensorOnlySurfaces(true)

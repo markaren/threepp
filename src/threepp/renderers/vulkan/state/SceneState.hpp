@@ -60,6 +60,8 @@ namespace threepp::vulkan::impl {
         // replay walk can detect a re-show) but contributes no MeshEntry /
         // LineEntry — matches three.js / GLRenderer, which drops a
         // material-hidden object from the render list. [[#mat-visible]]
+        // Also set for an object that no camera of the frame shares a layer
+        // with (Impl::layersShown): the same in-place flip.
         static constexpr uint32_t kSnapMatHidden  = 256u;
         // threepp::LOD node (kind Other + typed sn.lod view). Both walks run
         // the camera-driven level selection on it — three.js/GLRenderer

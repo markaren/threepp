@@ -419,12 +419,12 @@ uint32_t VulkanRenderer::Impl::materialStateBits(const Material* mat, const Mate
         }
 
 uint32_t VulkanRenderer::Impl::nodeStateBits(const Object3D& o, const Mesh* mesh, uint32_t kinds) const {
-            uint32_t bits = 0u;
-            if (overlayLayer_ >= 0 && o.layers.isEnabled(static_cast<unsigned>(overlayLayer_))) bits |= kSnapOverlay;
+            uint32_t bits = layersShown(o, cameraLayers_) ? 0u : kSnapMatHidden;
+            if (overlayLayer_ >= 0 && layerOptIn(o, static_cast<unsigned>(overlayLayer_))) bits |= kSnapOverlay;
             // A windscreen is never traced or rasterized into the G-buffer: the
             // overlay pass draws it over the finished picture (WindscreenPass).
             if ((kinds & kSnapWindscreen) != 0u) bits |= kSnapOverlay;
-            if (o.layers.isEnabled(VulkanRenderer::kSensorOnlyLayer)) bits |= kSnapSensorOnly;
+            if (layerOptIn(o, VulkanRenderer::kSensorOnlyLayer)) bits |= kSnapSensorOnly;
             if ((kinds & kSnapSkinned) != 0u && hasSkeletonBones(static_cast<const SkinnedMesh&>(*mesh))) bits |= kSnapPosed;
             return bits;
         }
@@ -506,7 +506,7 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                 sn.geomB = geom.get();
                 if (geom) sn.geomId = geom->id;
                 if (geom) sn.attrVer = geom->attributesVersion();
-                const bool matHidden = line->material() && !line->material()->visible;
+                const bool matHidden = (line->material() && !line->material()->visible) || !layersShown(*line, primaryLayers_);
                 if (matHidden) sn.flags |= kSnapMatHidden;
                 if (!matHidden && geom && geom->hasAttribute("position")) {
                     sn.flags |= kSnapHasPos;
@@ -528,7 +528,7 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                 sn.geomB = geom.get();
                 if (geom) sn.geomId = geom->id;
                 if (geom) sn.attrVer = geom->attributesVersion();
-                const bool matHidden = pts->material() && !pts->material()->visible;
+                const bool matHidden = (pts->material() && !pts->material()->visible) || !layersShown(*pts, primaryLayers_);
                 if (matHidden) sn.flags |= kSnapMatHidden;
                 if (!matHidden && geom && geom->hasAttribute("position")) {
                     sn.flags |= kSnapHasPos;
@@ -810,7 +810,7 @@ bool VulkanRenderer::Impl::snapNodeUnchanged(const SnapNode& sn, Object3D& o, bo
             if (kind == kSnapKindLine || kind == kSnapKindPoints) {
                 auto geom = sn.line ? sn.line->geometry() : sn.pts->geometry();
                 auto matL = sn.line ? sn.line->material() : sn.pts->material();
-                const bool matHidden = matL && !matL->visible;
+                const bool matHidden = (matL && !matL->visible) || !layersShown(o, primaryLayers_);
                 return !(visFlip || geom.get() != sn.geom || (geom && geom->id != sn.geomId) ||
                          (sn.geomB && sn.geomB->attributesVersion() != sn.attrVer) ||
                          matHidden != ((sn.flags & kSnapMatHidden) != 0u));
@@ -1295,9 +1295,10 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                         return false;
                     continue;
                 }
-                if (((nodeStateBits(o, sn.mesh, sn.flags) ^ sn.flags) & kSnapNodeState) != 0u) return false;
+                const uint32_t nodeState = nodeStateBits(o, sn.mesh, sn.flags);
+                if (((nodeState ^ sn.flags) & kSnapNodeState) != 0u) return false;
                 if (sn.instCount >= 0 && sn.inst->count() != static_cast<size_t>(sn.instCount)) return false;
-                const bool matHidden = sn.mat && !sn.mat->visible;
+                const bool matHidden = (sn.mat && !sn.mat->visible) || (nodeState & kSnapMatHidden) != 0u;
                 if (!visFlip && matHidden == ((sn.flags & kSnapMatHidden) != 0u)) continue;
                 // Hidden or shown: a flip of its span, as the replay's (a LOD's
                 // level switch too); a span whose admission has not landed is
@@ -1612,11 +1613,24 @@ void VulkanRenderer::Impl::boxSpansForCull() {
             }
         }
 
+void VulkanRenderer::Impl::takeCameraLayers(const Camera& camera) {
+            primaryLayers_ = camera.layers.mask();
+            cameraLayers_  = primaryLayers_;
+            // The lens rig's faces and the water mirror look with the primary's.
+            for (const auto& v : views_) {
+                if (!v->secondary || !v->camera || v->pendingDestroy || v->paused || v->lensRigFace || v->waterMirror) continue;
+                cameraLayers_ |= v->camera->layers.mask();
+            }
+        }
+
 // Whether the view's cull would walk the spans this frame: false when its
 // results still hold (same frustum, same draw inputs, same GPU-cull split).
-bool VulkanRenderer::Impl::cullWouldWalk(const Matrix4& vp, bool gpuCull) const {
+// A camera that sees less than the scene holds asks each mesh for its layers,
+// which no version covers: it walks every frame.
+bool VulkanRenderer::Impl::cullWouldWalk(const Matrix4& vp, bool gpuCull, uint32_t cameraLayers) const {
             const ViewContext& v = view();
             return !(v.cullValidVersion == drawInputsVersion_ && v.cullGpuSpans == gpuCull &&
+                     v.cameraLayers == cameraLayers && (cameraLayers_ & ~cameraLayers) == 0u &&
                      v.inFrustum.size() == lastVisibleEntries_.size() &&
                      std::memcmp(v.prevCullVp, vp.elements.data(), 64) == 0);
         }
@@ -1624,7 +1638,7 @@ bool VulkanRenderer::Impl::cullWouldWalk(Camera& camera) const {
             if (lastVisibleEntries_.empty()) return false;
             Matrix4 vp;
             vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-            return cullWouldWalk(vp, drawGenCullsOnGpu());
+            return cullWouldWalk(vp, drawGenCullsOnGpu(), camera.layers.mask());
         }
 
 void VulkanRenderer::Impl::cullEntriesAgainstFrustum(Camera& camera) {
@@ -1647,7 +1661,10 @@ void VulkanRenderer::Impl::cullEntriesAgainstFrustum(Camera& camera) {
             // Stage 4: a span draw_gen.comp writes is culled per instance there,
             // from this frame's planes; here it keeps its span-level answer.
             const bool gpuCull = drawGenCullsOnGpu();
-            if (!cullWouldWalk(vp, gpuCull)) return;
+            const uint32_t layers = camera.layers.mask();
+            if (!cullWouldWalk(vp, gpuCull, layers)) return;
+            // Entries only another view's camera sees are among the scene's.
+            const bool layered = (cameraLayers_ & ~layers) != 0u;
             DrawStats& stats = drawStatsOut();
             ++stats.cullWalks;
             cull.assign(lastVisibleEntries_.size(), uint8_t{1});
@@ -1703,8 +1720,9 @@ void VulkanRenderer::Impl::cullEntriesAgainstFrustum(Camera& camera) {
                 }
                 EntrySpan& sp = entrySpans_[s];
                 MeshEntry& e0 = entries[sp.first];
-                // Hidden at run time (MeshEntry::hidden): drawn in no view.
-                if (sp.hidden) {
+                // Hidden at run time (MeshEntry::hidden): drawn in no view. On
+                // layers this camera has none of: not in this one.
+                if (sp.hidden || (layered && !sp.isFree && sp.mesh && !layersShown(*sp.mesh, layers))) {
                     std::fill_n(cull.begin() + sp.first, sp.count, uint8_t{0});
                     continue;
                 }
@@ -1860,6 +1878,7 @@ void VulkanRenderer::Impl::cullEntriesAgainstFrustum(Camera& camera) {
             // frustum or the scene draw inputs change.
             view().cullValidVersion = drawInputsVersion_;
             view().cullGpuSpans = gpuCull;
+            view().cameraLayers = layers;
             std::memcpy(view().prevCullVp, vp.elements.data(), 64);
         }
 
@@ -1868,6 +1887,7 @@ void VulkanRenderer::Impl::ensureSceneBuilt(Object3D& scene, Camera& camera) {
             // The whole scene build, every phase below included (the profiler
             // is flat: a nested phase adds to this key too).
             THREEPP_CPUPROF("scene.0_total");
+            takeCameraLayers(camera);
             // The locals the phases share (SceneBuildFrame.hpp).
             SceneBuildFrame sb;
             prepareSceneBuild(sb, scene, camera);
@@ -6047,7 +6067,7 @@ const VulkanRenderer::Impl::SceneCensus& VulkanRenderer::Impl::sceneCensus(Objec
                 const CensusNodes::Node& n = list->nodes[k];
                 const bool vis = (n.parent < 0 || list->shown[static_cast<size_t>(n.parent)] != 0u) && n.obj->visible;
                 list->shown[k] = vis ? 1u : 0u;
-                if (vis && n.light) c.lights.push_back({n.light, n.lightKind});
+                if (vis && n.light && (n.light->layers.mask() & cameraLayers_) != 0u) c.lights.push_back({n.light, n.lightKind});
                 if (vis && n.sprite) c.sprites.push_back(n.sprite);
                 if (n.splat) c.splats.push_back(n.splat);
             }
@@ -6057,7 +6077,7 @@ const VulkanRenderer::Impl::SceneCensus& VulkanRenderer::Impl::sceneCensus(Objec
 void VulkanRenderer::Impl::collectWorldSprites(Object3D& scene) {
             lastVisibleSprites_.clear();
             for (Sprite* sp : sceneCensus(scene).sprites) {
-                if (sp->screenSpace) continue;
+                if (sp->screenSpace || !layersShown(*sp, primaryLayers_)) continue;
                 auto mat = sp->material();
                 if (!mat || !mat->visible) continue;
                 auto* mm = dynamic_cast<MaterialWithMap*>(mat.get());
@@ -6124,7 +6144,7 @@ void VulkanRenderer::Impl::collectSplatClouds(Object3D& scene, Camera& camera) {
             for (SplatCloud* sc : sceneCensus(scene).splats) {
                 if (sc->splatCount() == 0) continue;
                 auto mat = sc->material();
-                bool effectiveVisible = !(mat && !mat->visible);
+                bool effectiveVisible = !(mat && !mat->visible) && layersShown(*sc, cameraLayers_);
                 for (Object3D* n = sc; effectiveVisible && n; n = n->parent)
                     if (!n->visible) effectiveVisible = false;
                 if (!effectiveVisible) {
