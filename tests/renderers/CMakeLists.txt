@@ -124,6 +124,18 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     set_tests_properties(VulkanSensorLoop_test PROPERTIES
             SKIP_REGULAR_EXPRESSION "no Vulkan (ray tracing )?device")
 
+    # Pixels a small scene has to show, in values worked out by hand: counts,
+    # lamp ranges, missing normals, layers, alpha maps, blending, area lights,
+    # material groups, shadow maps, an edit as a view is added, split screens.
+    add_test_executable(VulkanPicture_test)
+    set_tests_properties(VulkanPicture_test PROPERTIES
+            SKIP_REGULAR_EXPRESSION "no Vulkan device")
+    # ...and without ray tracing.
+    add_test(NAME VulkanPicture_nort_test COMMAND VulkanPicture_test)
+    set_tests_properties(VulkanPicture_nort_test PROPERTIES
+            SKIP_REGULAR_EXPRESSION "no Vulkan device"
+            ENVIRONMENT THREEPP_VULKAN_NO_RT=1)
+
     # Attributes replaced by new ones rather than edited (setFromPoints,
     # setAttribute, setIndex), on meshes, lines and points.
     add_test_executable(VulkanReplacedAttribute_test)

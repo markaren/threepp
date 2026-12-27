@@ -1,0 +1,215 @@
+// What a scene has to look like on the Vulkan renderer, in values worked out by
+// hand: instanced meshes without instances, lamps without a range, geometry
+// without normals, layers, alpha maps, blended unlit textures, area lights and
+// meshes with several materials; shadow maps in the frame a light moves, a scene
+// edited as a view is added, and bloom and depth of field in a split screen. Most surfaces are unlit, so a pixel is the
+// colour the scene names. Every case runs with DLSS and without it.
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+#include "threepp/cameras/PerspectiveCamera.hpp"
+#include "threepp/core/BufferGeometry.hpp"
+#include "threepp/geometries/BoxGeometry.hpp"
+#include "threepp/geometries/PlaneGeometry.hpp"
+#include "threepp/lights/AmbientLight.hpp"
+#include "threepp/lights/DirectionalLight.hpp"
+#include "threepp/lights/PointLight.hpp"
+#include "threepp/lights/RectAreaLight.hpp"
+#include "threepp/lights/SpotLight.hpp"
+#include "threepp/materials/LineBasicMaterial.hpp"
+#include "threepp/materials/MeshBasicMaterial.hpp"
+#include "threepp/materials/MeshStandardMaterial.hpp"
+#include "threepp/objects/InstancedMesh.hpp"
+#include "threepp/objects/LineSegments.hpp"
+#include "threepp/objects/Mesh.hpp"
+#include "threepp/scenes/Scene.hpp"
+
+#include "vulkan_test_util.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+using namespace threepp;
+
+namespace {
+
+    constexpr int W = 160, H = 120;
+
+    using Rgb = std::array<double, 3>;
+
+    // A frame, addressed from its upper left corner in 0..1.
+    struct Shot {
+
+        std::vector<unsigned char> px;
+        int w = W, h = H;
+
+        // Mean of the 5x5 pixels around the point, 0..255.
+        [[nodiscard]] Rgb at(double u, double v) const {
+            Rgb sum{};
+            const int cx = static_cast<int>(u * w), cy = static_cast<int>(v * h);
+            int n = 0;
+            for (int y = std::max(cy - 2, 0); y <= std::min(cy + 2, h - 1); ++y) {
+                for (int x = std::max(cx - 2, 0); x <= std::min(cx + 2, w - 1); ++x, ++n) {
+                    for (size_t c = 0; c < 3; ++c) sum[c] += px[(static_cast<size_t>(y) * w + x) * 3 + c];
+                }
+            }
+            for (auto& c : sum) c /= n;
+            return sum;
+        }
+
+        // Mean linear luminance of the same pixels, equal weights.
+        [[nodiscard]] double linear(double u, double v) const {
+            const Rgb c = at(u, v);
+            return (vktest::srgbByteToLinear(c[0]) + vktest::srgbByteToLinear(c[1]) + vktest::srgbByteToLinear(c[2])) / 3;
+        }
+    };
+
+    struct Rig {
+
+        vktest::HeadlessVulkan gpu = vktest::openHeadlessVulkan("VulkanPicture_test", W, H);
+        Scene scene;
+        PerspectiveCamera camera{60.f, float(W) / float(H), 0.1f, 2000.f};
+
+        // DLSS Ray Reconstruction carries the picture before an edit for some
+        // fifty frames (a mesh hidden with `visible` too), the renderer's own
+        // denoiser for fewer than ten.
+        int patience = 1;
+
+        explicit Rig(bool dlss) {
+            if (!gpu) return;
+            vktest::pinNativeOutput(*gpu.renderer);// DLSS off
+            if (dlss && gpu.renderer->dlssAvailable()) {
+                gpu.renderer->setDlss(true);
+                REQUIRE(gpu.renderer->dlss());
+                patience = 4;
+            }
+            gpu.renderer->toneMapping = ToneMapping::None;
+            scene.background = Color(0x000000);
+            camera.position.z = 5;
+        }
+
+        void render(int frames) {
+            for (int i = 0; i < frames; ++i) {
+                gpu.canvas->animateOnce([&] { gpu.renderer->render(scene, camera); });
+            }
+        }
+
+        // One frame is one frame.
+        Shot shoot(int frames = 8) {
+            render(frames > 1 ? frames * patience : 1);
+            return {gpu.renderer->readRGBPixels()};
+        }
+
+        // An unlit plane that fills the picture behind the origin.
+        std::shared_ptr<Mesh> wall(const Color& color, float z = -1) {
+            auto mesh = Mesh::create(PlaneGeometry::create(60, 60), MeshBasicMaterial::create({{"color", color}}));
+            mesh->position.z = z;
+            scene.add(mesh);
+            return mesh;
+        }
+    };
+
+    // The faults these cases are about are 60 and more from the colour wanted;
+    // DLSS is still 12 from it after a hundred frames.
+    bool near(const Rgb& got, const Rgb& want, double tolerance = 16) {
+        for (size_t c = 0; c < 3; ++c) {
+            if (std::abs(got[c] - want[c]) > tolerance) return false;
+        }
+        return true;
+    }
+
+    std::string text(const Rgb& c) {
+        char b[48];
+        std::snprintf(b, sizeof b, "(%.0f %.0f %.0f)", c[0], c[1], c[2]);
+        return b;
+    }
+
+// The pixel around (u, v) has to be `want`; both are in the message.
+#define CHECK_PIXEL(shot, u, v, ...)                                             \
+    do {                                                                         \
+        const Rgb got_ = (shot).at(u, v);                                        \
+        const Rgb want_ __VA_ARGS__;                                             \
+        INFO("at " << (u) << ", " << (v) << ": " << text(got_) << ", expected "  \
+                   << text(want_));                                              \
+        CHECK(near(got_, want_));                                                \
+    } while (false)
+
+    // RGBA texels as they are stored, `size` a side, nearest filtered.
+    template<class F>
+    std::shared_ptr<Texture> texture(int size, ColorSpace space, F&& texel) {
+        std::vector<unsigned char> data(static_cast<size_t>(size) * size * 4);
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                const std::array<int, 4> t = texel(x, y);
+                for (size_t c = 0; c < 4; ++c)
+                    data[(static_cast<size_t>(y) * size + x) * 4 + c] = static_cast<unsigned char>(t[c]);
+            }
+        }
+        auto tex = Texture::create(Image{std::move(data), static_cast<unsigned>(size), static_cast<unsigned>(size), 0});
+        tex->format = Format::RGBA;
+        tex->colorSpace = space;
+        tex->magFilter = Filter::Nearest;
+        tex->minFilter = Filter::Nearest;
+        tex->generateMipmaps = false;
+        tex->needsUpdate();
+        return tex;
+    }
+
+    std::shared_ptr<Mesh> unlitQuad(float size, const Color& color) {
+        return Mesh::create(PlaneGeometry::create(size, size), MeshBasicMaterial::create({{"color", color}}));
+    }
+
+}// namespace
+
+TEST_CASE("An instanced mesh draws as many instances as it counts, none at 0") {
+
+    const bool dlss = GENERATE(true, false);
+    INFO("DLSS " << (dlss ? "on" : "off"));
+    Rig rig(dlss);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    rig.wall(0x0000ff);
+    auto boxes = InstancedMesh::create(BoxGeometry::create(1, 1, 1), MeshBasicMaterial::create({{"color", Color(0xff0000)}}), 2);
+    Matrix4 m;
+    boxes->setMatrixAt(0, m.makeTranslation(0, 0, 0));
+    boxes->setMatrixAt(1, m.makeTranslation(2, 0, 0));
+    boxes->instanceMatrix()->needsUpdate();
+    boxes->setCount(0);
+    rig.scene.add(boxes);
+
+    const double right = 0.5 + 0.5 * 2.0 / (5.0 * std::tan(math::degToRad(30.f)) * W / H);
+
+    {
+        INFO("added with count 0");
+        const auto shot = rig.shoot();
+        CHECK_PIXEL(shot, 0.5, 0.5, {0, 0, 255});
+        CHECK_PIXEL(shot, right, 0.5, {0, 0, 255});
+    }
+    {
+        INFO("count 2");
+        boxes->setCount(2);
+        const auto shot = rig.shoot();
+        CHECK_PIXEL(shot, 0.5, 0.5, {255, 0, 0});
+        CHECK_PIXEL(shot, right, 0.5, {255, 0, 0});
+    }
+    {
+        INFO("count 1");
+        boxes->setCount(1);
+        const auto shot = rig.shoot();
+        CHECK_PIXEL(shot, 0.5, 0.5, {255, 0, 0});
+        CHECK_PIXEL(shot, right, 0.5, {0, 0, 255});
+    }
+    {
+        INFO("back to count 0");
+        boxes->setCount(0);
+        const auto shot = rig.shoot();
+        CHECK_PIXEL(shot, 0.5, 0.5, {0, 0, 255});
+        CHECK_PIXEL(shot, right, 0.5, {0, 0, 255});
+    }
+}

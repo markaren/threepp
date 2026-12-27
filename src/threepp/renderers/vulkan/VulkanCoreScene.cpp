@@ -580,6 +580,9 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
             const size_t snIdx = w.snap.size() - 1;
             const bool hidden = !vis || matHidden;
             if (hidden && !entriesWhileHidden(*m, underLod)) return;
+            // No instances: nothing to draw, as on GL. The node keeps the count
+            // it was recorded with, so a setCount records it anew.
+            if (inst && inst->count() == 0) return;
             // SplatClouds are composited by the compute tile rasterizer
             // (SplatPass), not by the G-buffer. The unit quad they carry is
             // a GL-backend implementation detail — it has no normals and
