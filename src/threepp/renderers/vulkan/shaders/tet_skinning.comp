@@ -71,7 +71,8 @@ void main() {
         nrm = sign(detF) * (cofF * nrm);
     }
     const float nl = length(nrm);
-    nrm = nl > 0.0 ? nrm / nl : vec3(0.0, 1.0, 0.0);
+    // No length (geometry without normals): what is drawn takes the triangle's own.
+    nrm = nl > 0.0 ? nrm / nl : vec3(0.0);
 
     outPos[i * 3 + 0] = p.x;
     outPos[i * 3 + 1] = p.y;

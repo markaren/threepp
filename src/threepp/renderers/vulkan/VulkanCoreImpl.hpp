@@ -2086,7 +2086,7 @@ namespace threepp {
         // copies in `up`, in the record's formats; consumes both ranges.
         void stageEditedVertexRange(StagedUploads& up, const BlasRecord& rec,
                                     const FloatBufferAttribute& posAttr,
-                                    const FloatBufferAttribute& nrmAttr);
+                                    const FloatBufferAttribute* nrmAttr);
         VkDeviceSize updatableBlasSize(const BlasRecord& rec, const BufferGeometry& geom) const;
         // A static record turning dynamic lives in storage sized for its static
         // build or its compacted copy: too small for the updatable lineage.

@@ -250,3 +250,59 @@ TEST_CASE("A lamp without a range reaches a surface at any distance") {
         lamp->removeFromParent();
     }
 }
+
+TEST_CASE("Geometry without normals is drawn, lit by the normals of its triangles") {
+
+    const bool dlss = GENERATE(true, false);
+    INFO("DLSS " << (dlss ? "on" : "off"));
+    Rig rig(dlss);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    rig.wall(0x0000ff);
+
+    const auto bare = [](std::shared_ptr<BufferGeometry> g, bool indexed) {
+        if (!indexed) g = g->toNonIndexed();
+        g->deleteAttribute("normal");
+        return g;
+    };
+
+    SECTION("unlit") {
+        for (const bool indexed : {true, false}) {
+            auto mesh = Mesh::create(bare(BoxGeometry::create(2, 2, 2), indexed), MeshBasicMaterial::create({{"color", Color(0xff0000)}}));
+            rig.scene.add(mesh);
+            const auto shot = rig.shoot();
+            CHECK_PIXEL(shot, 0.5, 0.5, {255, 0, 0});
+            CHECK_PIXEL(shot, 0.05, 0.5, {0, 0, 255});
+            mesh->removeFromParent();
+        }
+    }
+    SECTION("lit") {
+        // A box turned to show two faces, by a lamp off the camera's axis: the
+        // box with its own (flat) normals is the reference.
+        auto lamp = PointLight::create(0xffffff, 1.f, 0.f, 0.f);
+        lamp->position.set(1, 2, 6);
+        rig.scene.add(lamp);
+        auto material = MeshStandardMaterial::create({{"color", Color(0xffffff)}, {"roughness", 1.f}, {"metalness", 0.f}});
+        std::vector<Shot> shots;
+        for (const int kind : {0, 1, 2}) {
+            std::shared_ptr<BufferGeometry> g = BoxGeometry::create(2, 2, 2);
+            if (kind > 0) g = bare(g, kind == 1);
+            auto mesh = Mesh::create(g, material);
+            mesh->rotation.y = math::degToRad(35.f);
+            rig.scene.add(mesh);
+            shots.push_back(rig.shoot(60));
+            mesh->removeFromParent();
+        }
+        for (const double u : {0.38, 0.62}) {
+            const double want = shots[0].linear(u, 0.5);
+            for (size_t k = 1; k < shots.size(); ++k) {
+                const double got = shots[k].linear(u, 0.5);
+                std::printf("without normals, u %.2f: %.3f, with them %.3f\n", u, got, want);
+                INFO("u " << u << ", " << (k == 1 ? "indexed" : "not indexed") << ": " << got << ", with normals " << want);
+                CHECK(want > 0.05);
+                CHECK(std::abs(got - want) < 0.05 * want);
+            }
+        }
+        // The two faces differ, so the comparison sees a wrong normal.
+        CHECK(std::abs(shots[0].linear(0.38, 0.5) - shots[0].linear(0.62, 0.5)) > 0.05);
+    }
+}

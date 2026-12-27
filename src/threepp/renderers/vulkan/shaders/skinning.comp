@@ -106,7 +106,8 @@ void main() {
     const vec3 outPosLocal = (bindMatInv * vec4(accPos, 1.0)).xyz;
     const vec3 outNrmLocal = (bindMatInv * vec4(accNrm, 0.0)).xyz;
     const float nrmLen     = length(outNrmLocal);
-    const vec3  outNrmNorm = nrmLen > 0.0 ? outNrmLocal / nrmLen : vec3(0.0, 1.0, 0.0);
+    // No length (geometry without normals): what is drawn takes the triangle's own.
+    const vec3  outNrmNorm = nrmLen > 0.0 ? outNrmLocal / nrmLen : vec3(0.0);
 
     outPos[i * 3 + 0] = outPosLocal.x;
     outPos[i * 3 + 1] = outPosLocal.y;

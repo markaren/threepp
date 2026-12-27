@@ -32,7 +32,10 @@ vec3 gfetchOctDecode(vec2 e) {
 }
 
 // Per-vertex fetches that honour the packed bits of GeometryDesc.flags.
+// A geometry without normals (address 0) has zeros: the callers take the
+// triangle's own normal where the interpolated one has no length.
 vec3 gfetchNormal(in GeometryDesc g, uint vid) {
+    if (g.normalAddress == 0ul) return vec3(0.0);
     if ((g.flags & kGeomFlagPackedNormal) != 0u) {
         return gfetchOctDecode(unpackSnorm2x16(PackedAttrBuf(g.normalAddress).w[vid]));
     }

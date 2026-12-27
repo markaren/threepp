@@ -161,7 +161,12 @@ namespace threepp::vulkan::impl {
         uint32_t rtIndexCount = 0;
         uint32_t vertexCount = 0;
         uint32_t indexCount  = 0;
+        // .handle == VK_NULL_HANDLE for a static geometry without usable normals.
         Buffer normal;
+        // Built without normals (none, or not one a vertex): the mesh is shaded
+        // by the normals of its triangles. A record whose normals the device
+        // writes has the buffer all the same, zeros where the geometry gave none.
+        bool flatNormals = false;
         Buffer uv;   // .handle == VK_NULL_HANDLE if geometry has no "uv"
         // Second UV set ("uv2", glTF TEXCOORD_1), tightly-packed float, read
         // by the G-buffer's aoMap lookup only (DrawInfo::uv2Addr). .handle ==

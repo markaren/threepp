@@ -589,9 +589,6 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
             // describes no surface — so it is recorded in the snapshot (an
             // add/remove still invalidates the scene) and then dropped
             // before any entry, BLAS or TLAS instance is built from it.
-            // The missing "normal" attribute would exclude it two lines
-            // below anyway; saying so out loud is the difference between an
-            // invariant and a coincidence.
             if (kind & kNodeSplat) return;
             // A threepp::Sky is the environment, not a mesh. Its dome is a
             // 1000 m box carrying a ShaderMaterial no deferred path shades;
@@ -606,7 +603,6 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
             }
             auto geom = m->geometry();
             if (!geom || !geom->hasAttribute("position")) return;
-            if (!geom->hasAttribute("normal")) return;
             // Particle billboard meshes are excluded from the traced/
             // rasterized scene exactly like overlays (kSnapParticle folds
             // into isOverlay so every
@@ -3600,21 +3596,22 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                             : 1u;
                     rec.lastDirtyFrame = frameSerial_;
 
-                    auto* nrmAttr = entries[i].mesh->geometry()->getAttribute<float>("normal");
+                    // None for a record without normals (flatNormals).
+                    auto* nrmAttr = rec.flatNormals ? nullptr : entries[i].mesh->geometry()->getAttribute<float>("normal");
                     // An attribute put in another's place: its updateRange
                     // says what was written in it, not what differs from the
                     // one these buffers hold.
                     if (posAttr->id != rec.attrVersions.positionId) posAttr->updateRange.count = -1;
                     if (nrmAttr && nrmAttr->id != rec.attrVersions.normalId) nrmAttr->updateRange.count = -1;
-                    // The frame-cb route needs normals (the same
-                    // requirement refreshGeomBlasBatch enforces).
-                    const bool frameRoute = nrmAttr != nullptr;
+                    // The frame-cb route uploads float normals: a narrowed
+                    // one, unchanged, stays as it is on the other route.
+                    const bool frameRoute = nrmAttr != nullptr || rec.flatNormals;
                     if (!frameRoute) {
                         // Diagnostics (THREEPP_VK_DRAW_STATS): which edits drain the device.
                         static const bool logDrains = vulkan::env::integer("THREEPP_VK_DRAW_STATS").value_or(0) > 0;
                         static std::unordered_set<const void*> logged;
                         if (logDrains && logged.insert(geomKey).second)
-                            THREEPP_LOGF(vulkan::kLogDrawStats, Info, "drained edit: mesh '%s', %u verts, no normals",
+                            THREEPP_LOGF(vulkan::kLogDrawStats, Info, "drained edit: mesh '%s', %u verts, narrowed normals",
                                          entries[i].mesh->name.c_str(), rec.vertexCount);
                     }
                     if (frameRoute) {
@@ -3624,7 +3621,8 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                             // slot per frame in flight, each holding
                             // positions then normals in the buffers'
                             // own (possibly packed) formats.
-                            const VkDeviceSize nrmBytes = (rec.packedMask & kPackedNormal)
+                            const VkDeviceSize nrmBytes = !nrmAttr ? 0u
+                                    : (rec.packedMask & kPackedNormal)
                                     ? VkDeviceSize(rec.vertexCount) * sizeof(uint32_t)
                                     : VkDeviceSize(nrmAttr->array().size()) * sizeof(float);
                             rec.dynStagingSlotBytes = rec.vbBytes + nrmBytes;
