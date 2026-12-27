@@ -130,6 +130,7 @@ namespace threepp::vulkan::impl {
         std::shared_ptr<Texture> clearcoatRoughness;
         std::shared_ptr<Texture> emissive;
         std::shared_ptr<Texture> occlusion;
+        std::shared_ptr<Texture> alpha;
 
         bool operator==(const MaterialTexSet&) const = default;
     };

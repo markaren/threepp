@@ -55,16 +55,6 @@ void hitUvFootprint(int instIdx, int primId, mat4x3 objToWorld, vec3 dir, float 
 }
 
 
-// Albedo-texture ALPHA at a hit — for alpha-testing cutouts and weighting
-// blend surfaces along secondary rays (the queries run force-opaque, so no
-// any-hit ever evaluates alpha for us). 1.0 when untextured, matching the
-// gbuffer screen-door (factor-only opacity routes through transmission).
-float hitTexAlpha(int texIndex, mat3 uvXform, vec2 uv) {
-    if (texIndex < 0) return 1.0;
-    const int i = clamp(texIndex, 0, int(kMaxMaterialTextures) - 1);
-    return textureLod(albedoMaps[nonuniformEXT(i)], (uvXform * vec3(uv, 1.0)).xy, 0.0).a;
-}
-
 // GGX NDF importance-sampled microfacet half-vector around N (alpha=roughness²).
 // Tight cone at r→0, wide at high r. Plain NDF (not VNDF) sampling — cheap and
 // fine across the moderate roughness range we use. The caller frame-jitters the
@@ -484,10 +474,10 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
             if (rayQueryGetIntersectionTypeEXT(rq, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
             const int ci = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
             const MaterialDesc cm = entryMat(ci);
-            if (cm.alphaCutoff > 0.0 && cm.albedoTexIndex >= 0) {
+            if (cm.alphaCutoff > 0.0 && MATERIAL_HAS_ALPHA(cm)) {
                 const vec2 cuv = fetchUvAt(ci, rayQueryGetIntersectionPrimitiveIndexEXT(rq, false),
                                            rayQueryGetIntersectionBarycentricsEXT(rq, false));
-                if (hitTexAlpha(cm.albedoTexIndex, cm.uvTransform, cuv) < cm.alphaCutoff) {
+                if (materialAlphaAt(cm, cuv) < cm.alphaCutoff) {
                     if (++cutoutPassed < cutoutCapN) continue;
                     cutoutCapped = true;
                 }
@@ -681,7 +671,7 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
         // glass shaded fully opaque, painting its transparent regions as a
         // solid wall.
         if (hm.alphaCutoff > 0.0 &&
-            hitTexAlpha(hm.albedoTexIndex, hm.uvTransform, hitUv) < hm.alphaCutoff) {
+            materialAlphaAt(hm, hitUv) < hm.alphaCutoff) {
             // Remember what this cutout is made of (its RGB is dilated across
             // the transparent region, so a sub-cutoff texel still carries the
             // leaf colour): if the ray never escapes the canopy, THIS is what
@@ -725,7 +715,7 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
         vec3  passFrom = vec3(0.0);
         if (passThrough) {
             if ((geoms[hitId].flags & kGeomFlagMoved) != 0u) throughMoved = true;
-            const float cov = (hm.alphaCutoff < 0.0) ? hitTexAlpha(hm.albedoTexIndex, hm.uvTransform, hitUv) : 1.0;
+            const float cov = (hm.alphaCutoff < 0.0) ? materialAlphaAt(hm, hitUv) : 1.0;
             if (hm.transmission > 1.0) {
                 hitAlpha = cov * clamp(hm.transmission - 1.0, 0.0, 1.0);
                 hitPass  = vec3(1.0);

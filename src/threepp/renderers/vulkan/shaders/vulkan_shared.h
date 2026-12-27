@@ -207,6 +207,9 @@
 #define kShadeListPacked   0x80000000u// on a list's entry: 64 pixels packed together, not a tile
 #define kShadePackBlock    64u// a side of the blocks of the view, in pixels, that the pixels packed together come from
 #define kShadePackGroups   69u// a block's room, in packs of 64: all its pixels, and a part-filled pack for each class
+// A material with a map that says how much of the surface is there: its map (the alpha) or its alphaMap (the green).
+// What alphaCutoff tests or blends by; without one the surface is whole.
+#define MATERIAL_HAS_ALPHA(m) (m.albedoTexIndex >= 0 || m.alphaTexIndex >= 0)
 // A material with something only the special class's kernel has. `m`: a MaterialDesc, here or on the host.
 #define SHADE_SPECIAL_MATERIAL(m) (m.transmission > 0.0 || m.clearcoat > 0.0 || m.skin > 0.0 || m.hair > 0.0 || m.iridescence > 0.0 || m.sheenColor[0] != 0.0 || m.sheenColor[1] != 0.0 || m.sheenColor[2] != 0.0)
 
@@ -483,12 +486,17 @@ namespace threepp::vulkan_pt {
         // cannot tell its own light from what it transmits (deferred_shade.comp,
         // the surface fog).
         float unfogged;
+        // MaterialWithAlphaMap: its green (the channel three.js reads) times
+        // the map's alpha is the coverage the alpha tests and the blends go by
+        // (MATERIAL_HAS_ALPHA, hit_fetch.glsl materialAlphaAt). -1 = none.
+        int32_t alphaTexIndex;
+        float uvTransformAlpha[9];
     };
 
     // Catches silent layout drift: if any field is added/removed/reordered
     // above, the size changes and this fires. Update the GLSL `MaterialDesc`
     // mirror below to match before bumping the expected size.
-    static_assert(sizeof(MaterialDesc) == 712,
+    static_assert(sizeof(MaterialDesc) == 752,
                   "MaterialDesc size changed - update the GLSL mirror in this file too.");
 }
 
@@ -572,6 +580,8 @@ struct MaterialDesc {
     float skin;                 // skin: 0 = not skin, 0..1 the skin shading's share
     float skinScatter;          // skin: the profile's distances x this (1 = human skin)
     float unfogged;             // Material::fog false: 1 = the air and murk leave its own light alone, 0 = fogged
+    int   alphaTexIndex;        // alphaMap: its green is coverage; -1 = none
+    mat3  uvTransformAlpha;
 };
 
 // The ground's far tint: the multiply on a terrain material's albedo `dist`

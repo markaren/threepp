@@ -63,16 +63,14 @@ layout(set = 0, binding = 9, scalar) readonly buffer MatBuf  { MaterialDesc mats
 #include "geometry_fetch.glsl"// GeometryDesc, the vertex/index buffer references, gfetch*
 layout(set = 0, binding = 10, scalar) readonly buffer GeomDescBuf { GeometryDesc geoms[]; };
 layout(set = 0, binding = 11) uniform sampler2D albedoMaps[kMaxMaterialTextures];
-#include "hit_fetch.glsl"// fetchUvAt
+#include "hit_fetch.glsl"// fetchUvAt, materialAlphaAt
 // A candidate that is a pure cutout's transparent texel (the indirect rays'
 // cutout test, deferred_shade_10_lighting_utils' cutoutTexelMiss; the entry's
 // instance colour plays no part in the alpha, so the table record serves).
 bool cutoutTexelMiss(int instIdx, int primId, vec2 bary) {
     const MaterialDesc m = mats[geoms[instIdx].flags >> kGeomFlagMaterialShift];
-    if (m.alphaCutoff <= 0.0 || m.albedoTexIndex < 0) return false;
-    const vec2 uv = fetchUvAt(instIdx, primId, bary);
-    const int  ti = clamp(m.albedoTexIndex, 0, int(kMaxMaterialTextures) - 1);
-    return textureLod(albedoMaps[nonuniformEXT(ti)], (m.uvTransform * vec3(uv, 1.0)).xy, 0.0).a < m.alphaCutoff;
+    if (m.alphaCutoff <= 0.0 || !MATERIAL_HAS_ALPHA(m)) return false;
+    return materialAlphaAt(m, fetchUvAt(instIdx, primId, bary)) < m.alphaCutoff;
 }
 
 layout(push_constant) uniform Pc { ShadePush pc; };

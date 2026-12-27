@@ -425,3 +425,47 @@ TEST_CASE("Lines and lights are seen through the camera's layers too") {
         CHECK(s.linear(0.1, 0.1) < 0.01);
     }
 }
+
+TEST_CASE("An alpha map cuts and blends a surface") {
+
+    const bool dlss = GENERATE(true, false);
+    INFO("DLSS " << (dlss ? "on" : "off"));
+    Rig rig(dlss);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    rig.wall(0x0000ff);
+    // Left half 0, right half 1, in green alone: the channel three.js reads.
+    auto halves = texture(4, ColorSpace::Linear, [](int x, int) { return std::array<int, 4>{255, x < 2 ? 0 : 255, 255, 255}; });
+
+    SECTION("alpha test") {
+        for (const bool lit : {false, true}) {
+            std::shared_ptr<Material> material;
+            if (lit) {
+                auto m = MeshStandardMaterial::create({{"color", Color(0x000000)}, {"roughness", 1.f}});
+                m->emissive = Color(0xff0000);
+                m->alphaMap = halves;
+                material = m;
+            } else {
+                auto m = MeshBasicMaterial::create({{"color", Color(0xff0000)}});
+                m->alphaMap = halves;
+                material = m;
+            }
+            material->alphaTest = 0.5f;
+            auto quad = Mesh::create(PlaneGeometry::create(3, 3), material);
+            rig.scene.add(quad);
+            const auto shot = rig.shoot(30);
+            INFO((lit ? "standard" : "basic"));
+            CHECK_PIXEL(shot, 0.4, 0.5, {0, 0, 255});
+            CHECK_PIXEL(shot, 0.6, 0.5, {255, 0, 0});
+            quad->removeFromParent();
+        }
+    }
+    SECTION("blending") {
+        auto m = MeshBasicMaterial::create({{"color", Color(0xff0000)}});
+        m->alphaMap = halves;
+        m->transparent = true;
+        rig.scene.add(Mesh::create(PlaneGeometry::create(3, 3), m));
+        const auto shot = rig.shoot(30);
+        CHECK_PIXEL(shot, 0.4, 0.5, {0, 0, 255});
+        CHECK_PIXEL(shot, 0.6, 0.5, {255, 0, 0});
+    }
+}

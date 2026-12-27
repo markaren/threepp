@@ -313,7 +313,7 @@ namespace threepp {
         // without the round trip. "None can reject" is exactly: not an
         // emitter (the emitter loops skip emissive >= 0.05), not
         // transmissive, not a blend (alphaCutoff < 0), and no
-        // live cutout (alphaCutoff > 0 with an albedo texture). KEEP IN SYNC
+        // live cutout (alphaCutoff > 0 with a map or an alphaMap). KEEP IN SYNC
         // with shadowOccludes (deferred_shade_10_lighting_utils.glsl,
         // probe_update.comp) and the emitter-skip tests. Rays that already
         // pass gl_RayFlagsOpaqueEXT are unaffected. A ray that asks something
@@ -330,19 +330,19 @@ namespace threepp {
                                           m.emissive[2] * m.emissiveIntensity});
             const bool alwaysOccludes = emMax < 0.05f && !(m.transmission > 0.0f) &&
                                         !(m.alphaCutoff < 0.0f) &&
-                                        (m.albedoTexIndex < 0 || m.alphaCutoff == 0.0f);
+                                        (!MATERIAL_HAS_ALPHA(m) || m.alphaCutoff == 0.0f);
             if (alwaysOccludes) f |= VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
             return f;
         }
         // A material whose ONLY reason not to be force-opaque is a live cutout
-        // (alphaCutoff > 0 with an albedo texture): foliage cards, grids. The
+        // (alphaCutoff > 0 with a map or an alphaMap): foliage cards, grids. The
         // class setCutoutRayDistance may force opaque beyond its distance.
         [[nodiscard]] static bool cutoutCaster(const MaterialDesc& m) {
             const float emMax = std::max({m.emissive[0] * m.emissiveIntensity,
                                           m.emissive[1] * m.emissiveIntensity,
                                           m.emissive[2] * m.emissiveIntensity});
             return emMax < 0.05f && !(m.transmission > 0.0f) &&
-                   m.alphaCutoff > 0.0f && m.albedoTexIndex >= 0;
+                   m.alphaCutoff > 0.0f && MATERIAL_HAS_ALPHA(m);
         }
         // Is the whole of an entry's bounding sphere farther from `cam` than
         // `dist`? Unknown bounds (boundsRadius 0) are never far.
@@ -2473,6 +2473,15 @@ namespace threepp {
             return nullptr;
         }
 
+        static std::shared_ptr<Texture> alphaTexOf(const Mesh& m) {
+            auto mat = m.material();
+            if (!mat) return nullptr;
+            if (auto* am = dynamic_cast<MaterialWithAlphaMap*>(mat.get())) {
+                return am->alphaMap;
+            }
+            return nullptr;
+        }
+
         static std::shared_ptr<Texture> occlusionTexOf(const Mesh& m) {
             auto mat = m.material();
             if (!mat) return nullptr;
@@ -2619,7 +2628,7 @@ namespace threepp {
         static MaterialTexSet texSetOf(const Mesh& m) {
             return {albedoTexOf(m), roughnessTexOf(m), metalnessTexOf(m),
                     normalTexOf(m), transmissionTexOf(m), clearcoatTexOf(m),
-                    clearcoatRoughnessTexOf(m), emissiveTexOf(m), occlusionTexOf(m)};
+                    clearcoatRoughnessTexOf(m), emissiveTexOf(m), occlusionTexOf(m), alphaTexOf(m)};
         }
 
         // The material values a mesh fingerprint compares (MeshFingerprint::pbr):

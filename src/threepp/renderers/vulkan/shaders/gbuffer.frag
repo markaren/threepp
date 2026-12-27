@@ -501,6 +501,11 @@ void main() {
         albedoSample = texel.rgb;
         albedoAlpha  = texel.a;// linear (alpha is never sRGB-decoded)
     }
+    // The alphaMap's green is coverage, on top of the map's alpha.
+    if (m.alphaTexIndex >= 0) {
+        const int ti = clamp(m.alphaTexIndex, 0, int(kMaxMaterialTextures) - 1);
+        albedoAlpha *= texture(gbufAlbedoMaps[nonuniformEXT(ti)], (m.uvTransformAlpha * vec3(vUv, 1.0)).xy).g;
+    }
     // Tiled world-anchored detail albedo (MaterialWithDetailMap): breaks up
     // the coarse per-meter macro texel density of large surfaces (terrain
     // splats) with a cm-scale repeating layer. LINEAR-space texture,
@@ -880,7 +885,7 @@ void main() {
     // transparent texels. Deterministic: no screen-door, no temporal flicker,
     // the splat lerps over the receiver exactly like GL.
     const bool isDecal = (DECAL_PASS != 0u);
-    if (m.albedoTexIndex >= 0 && m.alphaCutoff != 0.0) {
+    if (MATERIAL_HAS_ALPHA(m) && m.alphaCutoff != 0.0) {
         if (m.alphaCutoff > 0.0) {
             if (albedoAlpha < m.alphaCutoff) discard;
         } else if (isDecal) {

@@ -105,4 +105,21 @@ vec3 hitTex(int texIndex, mat3 uvXform, vec2 uv, vec3 fallback) {
     return fallback * textureLod(albedoMaps[nonuniformEXT(i)], (uvXform * vec3(uv, 1.0)).xy, 0.0).rgb;
 }
 
+// How much of a material's surface is there at a hit, 0..1: the alpha of its map times the green of its alphaMap, 1
+// for one it does not have. What an alpha test holds against alphaCutoff and a blend weighs the texel by. At the
+// finest mip: the queries run force-opaque or ask here, no any-hit has derivatives.
+float alphaAt(int mapIndex, mat3 mapXform, int alphaIndex, mat3 alphaXform, vec2 uv) {
+    float a = 1.0;
+    if (mapIndex >= 0) {
+        const int i = clamp(mapIndex, 0, int(kMaxMaterialTextures) - 1);
+        a = textureLod(albedoMaps[nonuniformEXT(i)], (mapXform * vec3(uv, 1.0)).xy, 0.0).a;
+    }
+    if (alphaIndex >= 0) {
+        const int i = clamp(alphaIndex, 0, int(kMaxMaterialTextures) - 1);
+        a *= textureLod(albedoMaps[nonuniformEXT(i)], (alphaXform * vec3(uv, 1.0)).xy, 0.0).g;
+    }
+    return a;
+}
+#define materialAlphaAt(m, uv) alphaAt((m).albedoTexIndex, (m).uvTransform, (m).alphaTexIndex, (m).uvTransformAlpha, uv)
+
 #endif// HIT_FETCH_GLSL

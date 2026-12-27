@@ -2021,7 +2021,7 @@ void traceGlassInterior(vec3 origin, vec3 dir, float maxLod, bool doShadows, ino
         }
 
         if (hm.alphaCutoff > 0.0) {// cutout: holes pass, solid texels block
-            if (hitTexAlpha(hm.albedoTexIndex, hm.uvTransform, uv) < hm.alphaCutoff) {
+            if (materialAlphaAt(hm, uv) < hm.alphaCutoff) {
                 o = o + dir * (tHit + 1e-3);
                 travelled += tHit + 1e-3;
                 continue;
@@ -2030,7 +2030,7 @@ void traceGlassInterior(vec3 origin, vec3 dir, float maxLod, bool doShadows, ino
             return;
         }
         if (hm.alphaCutoff < 0.0) {// blend content inside the glass: composite
-            const float a = hitTexAlpha(hm.albedoTexIndex, hm.uvTransform, uv);
+            const float a = materialAlphaAt(hm, uv);
             if (a > 0.01) {
                 vec3 n = hitN;
                 if (dot(n, -dir) < 0.0) n = -n;

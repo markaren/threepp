@@ -402,12 +402,12 @@ uint32_t VulkanRenderer::Impl::materialStateBits(const Material* mat, const Mate
             if (!mat) return bits;
             if (mat->tetSkinning && mat->tetTexture != nullptr) bits |= kSnapTet;
             // Unlit transparent untextured mesh → raster overlay routing (see
-            // kSnapUiBlend). Textured basics stay traced — the overlay fill
-            // pipelines have no sampler. Vertex-colored ones route too, via
+            // kSnapUiBlend). Textured basics (a map or an alphaMap) stay
+            // traced — the overlay fill pipelines have no sampler. Vertex-colored ones route too, via
             // the overlayMeshColoredPipelines / line-geometry-cache path
             // (drawOverlayMesh); before that path existed they stayed in the
             // G-buffer and rendered opaque, ignoring transparent/opacity.
-            if (!wire && basic && basic->transparent && !basic->map) bits |= kSnapUiBlend;
+            if (!wire && basic && basic->transparent && !basic->map && !basic->alphaMap) bits |= kSnapUiBlend;
             // ParticleSprites billboard mesh — detected by the unique material-name
             // marker (cheap: a length-mismatch reject for the empty-named common
             // case). Routed to the dedicated billboard pass and excluded from the
@@ -5500,6 +5500,10 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::buildMaterialDesc(Mesh&
                 md.occlusionTexIndex = ensureMaterialTexture(tex, true);
                 copyTexUvTransform(md.uvTransformOcclusion, tex);
             }
+            if (auto tex = alphaTexOf(m)) {
+                md.alphaTexIndex = ensureMaterialTexture(tex);
+                copyTexUvTransform(md.uvTransformAlpha, tex);
+            }
             if (auto tex = detailTexOf(m)) {
                 md.detailTexIndex = ensureMaterialTexture(tex);
             }
@@ -6510,6 +6514,7 @@ VulkanRenderer::Impl::MaterialViews VulkanRenderer::Impl::materialViewsOf(const 
             v.sheen = dynamic_cast<const MaterialWithSheen*>(&mat);
             v.irid = dynamic_cast<const MaterialWithIridescence*>(&mat);
             v.disp = dynamic_cast<const MaterialWithDisplacementMap*>(&mat);
+            v.alpha = dynamic_cast<const MaterialWithAlphaMap*>(&mat);
             v.basic = dynamic_cast<const MeshBasicMaterial*>(&mat) != nullptr;
             v.taken = true;
             return v;
@@ -6595,6 +6600,7 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
                 d.skin = 0.f;                     // not skin: every skin branch in the shaders is skipped
                 d.skinScatter = 1.f;
                 d.unfogged = 0.f;                 // fogged, as Material::fog defaults to
+                d.alphaTexIndex = -1;
                 static constexpr float kIdent[9] = {1,0,0, 0,1,0, 0,0,1};
                 std::copy(kIdent, kIdent+9, d.uvTransform);
                 std::copy(kIdent, kIdent+9, d.uvTransformNormal);
@@ -6604,6 +6610,7 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
                 std::copy(kIdent, kIdent+9, d.uvTransformClearcoat);
                 std::copy(kIdent, kIdent+9, d.uvTransformClearcoatRough);
                 std::copy(kIdent, kIdent+9, d.uvTransformTransmission);
+                std::copy(kIdent, kIdent+9, d.uvTransformAlpha);
                 return d;
             }();
             // ior of a surface that is NOT refractive at all (flat alpha blend,
@@ -6690,8 +6697,8 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
             }
             // BLEND mode with texture alpha (alphaMode=BLEND, opacity=1.0):
             // alphaCutoff=-1.0 sentinel triggers per-texel stochastic blend in
-            // the deferred shade's ray-query hit handling using the albedo
-            // texture's alpha channel.
+            // the deferred shade's ray-query hit handling using the map's
+            // alpha channel and the alphaMap's green.
             //
             // DECAL refinement (-2.0): transparent + depthWrite=false +
             // polygonOffset is the decal authoring signature (DecalGeometry
@@ -6707,7 +6714,7 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
             if (mat->transparent && d.alphaCutoff == 0.0f) {
                 if (d.transmission == 0.0f) {
                     d.alphaCutoff = (!mat->depthWrite && mat->polygonOffset) ? -2.0f : -1.0f;
-                } else if (auto* mm = v.map; mm && mm->map) {
+                } else if ((v.map && v.map->map) || (v.alpha && v.alpha->alphaMap)) {
                     // BLEND with BOTH a flat opacity/transmission (handled above)
                     // AND a texture: the texel alpha is still the surface's
                     // coverage (a ground-fog card = opacity 0.87 over a soft
@@ -6901,6 +6908,7 @@ void VulkanRenderer::Impl::readMaterialWatch(MaterialWatch& w, const Material& m
                     v.coat ? &v.coat->clearcoatRoughnessMap : &kNone,
                     v.emis ? &v.emis->emissiveMap : &kNone,
                     v.ao ? &v.ao->aoMap : &kNone,
+                    v.alpha ? &v.alpha->alphaMap : &kNone,
                     v.disp ? &v.disp->displacementMap : &kNone,// the last transformed one
                     v.detail ? &v.detail->detailMap : &kNone,
                     v.detail ? &v.detail->detailNormalMap : &kNone,

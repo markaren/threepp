@@ -172,10 +172,8 @@ bool shadowOccludes(int instIdx, int primId, vec2 bary) {
     const MaterialDesc m = entryMat(instIdx);
     if (m.transmission > 0.0) return false;
     if (m.alphaCutoff < 0.0) return false;
-    if (m.albedoTexIndex < 0 || m.alphaCutoff == 0.0) return true;// opaque
-    const vec2  uv = fetchUvAt(instIdx, primId, bary);
-    const int   ti = clamp(m.albedoTexIndex, 0, int(kMaxMaterialTextures) - 1);
-    const float a  = textureLod(albedoMaps[nonuniformEXT(ti)], (m.uvTransform * vec3(uv, 1.0)).xy, 0.0).a;
+    if (!MATERIAL_HAS_ALPHA(m) || m.alphaCutoff == 0.0) return true;// opaque
+    const float a = materialAlphaAt(m, fetchUvAt(instIdx, primId, bary));
     return a >= m.alphaCutoff;
 }
 
@@ -183,10 +181,8 @@ bool shadowOccludes(int instIdx, int primId, vec2 bary) {
 // cutout test, deferred_shade_10_lighting_utils' cutoutTexelMiss verbatim).
 bool cutoutTexelMiss(int instIdx, int primId, vec2 bary) {
     const MaterialDesc m = entryMat(instIdx);
-    if (m.alphaCutoff <= 0.0 || m.albedoTexIndex < 0) return false;
-    const vec2 uv = fetchUvAt(instIdx, primId, bary);
-    const int  ti = clamp(m.albedoTexIndex, 0, int(kMaxMaterialTextures) - 1);
-    return textureLod(albedoMaps[nonuniformEXT(ti)], (m.uvTransform * vec3(uv, 1.0)).xy, 0.0).a < m.alphaCutoff;
+    if (m.alphaCutoff <= 0.0 || !MATERIAL_HAS_ALPHA(m)) return false;
+    return materialAlphaAt(m, fetchUvAt(instIdx, primId, bary)) < m.alphaCutoff;
 }
 
 float shadowVis(vec3 origin, vec3 dir, float tMax) {

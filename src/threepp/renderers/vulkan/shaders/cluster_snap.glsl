@@ -31,7 +31,7 @@ MaterialDesc clusterSnapMaterial(int entry) {
 // A surface no ray lets through: not glass or a blend, not a cutout (a card's hole is no surface).
 bool clusterSnapOpaque(int entry) {
     const MaterialDesc m = clusterSnapMaterial(entry);
-    return m.transmission <= 0.0 && m.alphaCutoff >= 0.0 && (m.albedoTexIndex < 0 || m.alphaCutoff == 0.0);
+    return m.transmission <= 0.0 && m.alphaCutoff >= 0.0 && (!MATERIAL_HAS_ALPHA(m) || m.alphaCutoff == 0.0);
 }
 // ...met on the side its material draws (sideMode 0 front, 1 back, 2 double, as threepp::Side): a surface the pixel
 // could have shown.

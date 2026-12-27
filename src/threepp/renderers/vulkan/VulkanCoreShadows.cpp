@@ -1147,7 +1147,7 @@ namespace threepp {
             // it the caster is drawn solid, as the rays then take it
             // (FORCE_OPAQUE): its shadow is the cards' outline. The rest are
             // depth only, with no fragment stage.
-            const bool tested = md.alphaCutoff > 0.f && md.albedoTexIndex >= 0 &&
+            const bool tested = md.alphaCutoff > 0.f && MATERIAL_HAS_ALPHA(md) &&
                                 !(cutoutRayDistance_ > 0.f && cutoutCaster(md) && entryBeyond(en, cam, cutoutRayDistance_));
             const uint32_t group = (tested ? 3u : 0u) + static_cast<uint32_t>(si.bucket);
             DrawInfoGpu    di{};
