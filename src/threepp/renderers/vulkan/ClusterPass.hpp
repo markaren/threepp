@@ -54,6 +54,7 @@ namespace threepp::vulkan {
             uint32_t workBase;
             uint32_t bucket;
             float bounds[4];// the mesh's bounding sphere in object space: centre xyz, radius (0 = unknown)
+            float swayPad;  // how far, in object units, a swaying mesh leans past its rest pose (EntrySpan::swayPad)
         };
         static_assert(sizeof(Run) == 56, "cluster pass Run drift");
 

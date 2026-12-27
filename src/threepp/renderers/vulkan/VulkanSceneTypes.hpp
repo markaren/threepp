@@ -602,6 +602,7 @@ namespace threepp::vulkan::impl {
         uint32_t lod0Triangles = 0;// the hierarchy's level-0 triangles: what one instance keeps at most (tau 0)
         uint32_t lod0Clusters = 0;
         float bounds[4] = {0.f, 0.f, 0.f, 0.f};// the mesh's bounding sphere in object space: centre xyz, radius
+        float swayPad = 0.f;// EntrySpan::swayPad: the cluster culls widen their spheres by it
     };
 
     // Per-cull-mode dispatch span into indirectCmdBuffers[frame].

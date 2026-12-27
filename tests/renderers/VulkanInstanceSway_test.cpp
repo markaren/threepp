@@ -26,7 +26,12 @@
 //      thread but the one that renders. (The two chains of a view's prep both
 //      updated it, so 3 of 15 runs of this test without ray tracing had one
 //      frame drawn or reprojected with a half-inverted view matrix.)
-//   8. No validation errors.
+//   8. Virtualized plants are not cut off where they lean: posts dense enough
+//      to be drawn from clusters stand outside the frame, and behind a wall, at
+//      rest and lean into the picture. Every pixel shows the same instance as
+//      with virtualized geometry off. (The cluster culls tested the spheres
+//      where the posts stand at rest.)
+//   9. No validation errors.
 //
 // With THREEPP_VULKAN_NO_RT=1 the shadows are shadow maps and there is no TLAS.
 //
@@ -48,6 +53,7 @@
 #include "vulkan_test_util.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -426,7 +432,101 @@ int main() {
         check(camera.elsewhere == 0, "the primary's camera is updated on the render thread only");
     }
 
-    // ── 8. Validation ───────────────────────────────────────────────────────
+    // ── 8. Virtualized plants ───────────────────────────────────────────────
+    std::printf("\n8. virtualized plants\n");
+    {
+        // Rows of posts along the view, each 2.5 m tall: the rows left and right stand outside the frame, the ones
+        // in the middle behind a wall. The wind is along x. Two meshes, since the draw build hands the clusters of
+        // one with 64 instances or more over on a path of its own.
+        auto tall = Scene::create();
+        tall->background = Color(0.35f, 0.45f, 0.6f);
+        tall->add(AmbientLight::create(Color(0xffffff), 1.f));
+        auto post = BoxGeometry::create(0.06f, 2.5f, 0.06f, 2, 60, 2);// 976 triangles
+        post->translate(0.f, 1.25f, 0.f);
+        InstanceSway bend;
+        bend.lean = 0.6f;
+        std::vector<std::shared_ptr<InstancedMesh>> rows;
+        for (const int deep : {6, 11}) {
+            std::vector<Matrix4> feet;
+            for (const float x : {-3.f, -2.7f, -0.2f, 0.1f, 2.7f, 3.f}) {
+                for (int k = 0; k < deep; ++k)
+                    feet.push_back(Matrix4().makeTranslation(deep == 6 ? x : x + 0.1f, 0.f, -0.6f * float(k) / float(deep)));
+            }
+            auto posts = InstancedMesh::create(post, MeshStandardMaterial::create(), feet.size());
+            for (std::size_t k = 0; k < feet.size(); ++k) posts->setMatrixAt(k, feet[k]);
+            posts->instanceMatrix()->needsUpdate();
+            tall->add(posts);
+            rows.push_back(posts);
+        }
+        auto wall = Mesh::create(BoxGeometry::create(0.8f, 3.f, 0.05f), MeshStandardMaterial::create());
+        wall->position.set(0.f, 1.5f, 0.6f);
+        tall->add(wall);
+        PerspectiveCamera front(40.f, float(kW) / float(kH), 0.1f, 100.f);
+        front.position.set(0.f, 1.3f, 3.6f);
+
+        renderer.setVirtualizedCacheDir("");
+        const float px = renderer.virtualizedErrorPx();
+        renderer.setVirtualizedErrorPx(0.f);// the mesh's own triangles, so that a pixel can only differ by the cull
+        // Which instance each pixel shows, 40 frames into the same wind, or with posts that stand (strength 0).
+        renderer.setOcclusionCulling(false);
+        const auto shown = [&](bool virtualized, float strength) {
+            renderer.setVirtualizedGeometry(virtualized);
+            for (auto& posts : rows) {
+                posts->sway.reset();
+                if (strength > 0.f) posts->sway = bend;
+            }
+            for (int k = 0; k < 40; ++k) {
+                tall->wind = windAt(kT0 + float(k) / 60.f, strength);
+                renderer.setSimTime(1.0 + double(k) / 60.0);
+                vk.canvas->animateOnce([&] { renderer.render(*tall, front); });
+                if (virtualized && k == 0) renderer.waitForVirtualization();
+            }
+            std::vector<std::uint8_t> raw;
+            int w = 0, h = 0, bpp = 0;
+            std::vector<std::uint32_t> out;
+            if (!renderer.readGBufferAOV(VulkanRenderer::GBufferAOV::Ids, raw, w, h, bpp) || bpp != 16) return out;
+            const auto* id = reinterpret_cast<const std::uint32_t*>(raw.data());
+            for (std::size_t i = 0; i < std::size_t(w) * std::size_t(h); ++i) out.push_back(id[i * 4]);
+            return out;
+        };
+        // In the picture's left half (the posts that lean in from outside) and its right half (those from behind
+        // the wall).
+        const auto apart = [](const std::vector<std::uint32_t>& a, const std::vector<std::uint32_t>& b) {
+            std::array<std::size_t, 2> n{};
+            for (std::size_t i = 0; i < std::min(a.size(), b.size()); ++i)
+                n[i % std::size_t(kW) < std::size_t(kW / 2) ? 0 : 1] += a[i] != b[i];
+            return n;
+        };
+        const auto rest = shown(false, 0.f);
+        const auto want = shown(false, 1.f);
+        const auto moved = apart(want, rest);
+        std::printf("  pixels moved by the wind, left and right: %zu and %zu\n", moved[0], moved[1]);
+        check(want.size() == std::size_t(kW * kH) && rest.size() == want.size(), "the ids were read");
+        check(moved[0] > 2000 && moved[1] > 2000, "the posts lean into the picture");
+        // With occlusion culling the frame has two phases, and clusters are tested against what stands before them
+        // (they are without it too, where thousands are in view).
+        for (const bool occlusion : {false, true}) {
+            std::printf("  occlusion culling %s\n", occlusion ? "on" : "off");
+            renderer.setOcclusionCulling(occlusion);
+            const auto still = apart(shown(true, 0.f), rest);
+            const auto hidden = renderer.virtualizedStats().clustersHidden;
+            const auto got = shown(true, 1.f);
+            const auto stats = renderer.virtualizedStats();
+            const auto wrong = apart(got, want);
+            std::printf("  %u meshes from clusters, %llu clusters drawn (%llu hidden while they stand), pixels wrong: %zu and %zu\n",
+                        stats.meshesDrawn, static_cast<unsigned long long>(stats.clustersVisible),
+                        static_cast<unsigned long long>(hidden), wrong[0], wrong[1]);
+            check(stats.meshesDrawn == 2 && got.size() == want.size(), "both meshes of posts are drawn from clusters");
+            check((hidden > 0) == occlusion, occlusion ? "the wall hides clusters" : "no cluster is tested against the wall");
+            check(still[0] + still[1] == 0, "standing posts: the same picture");
+            check(wrong[0] == 0, "none is cut off where it leans in from outside the frame");
+            check(wrong[1] == 0, "none is cut off where it leans out from behind the wall");
+        }
+        renderer.setOcclusionCulling(false);
+        renderer.setVirtualizedErrorPx(px);
+    }
+
+    // ── 9. Validation ───────────────────────────────────────────────────────
     if (!vulkan::validationActive()) {
         std::printf("\n[note] no validation layer (THREEPP_VULKAN_VALIDATION=1 asks for it): the zero-error\n"
                     "       check is skipped.\n");

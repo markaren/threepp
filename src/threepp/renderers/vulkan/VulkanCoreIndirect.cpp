@@ -440,7 +440,8 @@ namespace threepp {
         const Object3D*   memoMesh     = nullptr;
         const BlasRecord* memoRec      = nullptr;
         const BlasRecord* memoCluster  = nullptr;// the mesh's record when it draws from clusters this frame
-        struct ClusterSlot { const BlasRecord* rec; int bucket; uint32_t cpuIdx; };
+        float             memoSwayPad  = 0.f;    // swayPadOf the mesh
+        struct ClusterSlot { const BlasRecord* rec; int bucket; uint32_t cpuIdx; float swayPad; };
         std::vector<ClusterSlot> clusterSlots;
         bool              memoIdsValid = false;
         uint16_t          memoClassId  = 0;
@@ -810,6 +811,7 @@ namespace threepp {
                     e.cluster.lod0Triangles = vrec->clusterInputTriangles;
                     e.cluster.lod0Clusters = vrec->clusterLod0;
                     std::memcpy(e.cluster.bounds, vrec->clusterBounds, sizeof(e.cluster.bounds));
+                    e.cluster.swayPad = sp.swayPad;
                     e.cluster.bucket = static_cast<uint32_t>(b);
                 }
                 // A view that never culled draws everything, as inView() says.
@@ -989,9 +991,10 @@ namespace threepp {
                 std::copy(f.center, f.center + 3, memoCenter);
                 std::copy(f.half, f.half + 3, memoHalf);
                 // A swaying mesh, always an instanced one, leans past its box
-                // (the occlusion cull's boxes).
-                if (const float pad = en.isInstanced ? swayPadOf(*en.mesh) : 0.f; pad > 0.f)
-                    for (float& h : memoHalf) h += pad;
+                // (the occlusion cull's boxes) and past its clusters' spheres.
+                memoSwayPad = en.isInstanced ? swayPadOf(*en.mesh) : 0.f;
+                if (memoSwayPad > 0.f)
+                    for (float& h : memoHalf) h += memoSwayPad;
                 memoDrawStart   = f.drawStart;
                 memoDrawCount   = f.drawCount;
                 if (memoCluster && !drawsWholeRange(*memoCluster, memoDrawStart, memoDrawCount)) memoCluster = nullptr;
@@ -1124,7 +1127,7 @@ namespace threepp {
             cmd.firstVertex   = vfirst;
             cmd.firstInstance = 0u;// patched below to the final-position index
             cmds[b].push_back(cmd);
-            if (memoCluster) clusterSlots.push_back({memoCluster, b, static_cast<uint32_t>(draws[b].size() - 1u)});
+            if (memoCluster) clusterSlots.push_back({memoCluster, b, static_cast<uint32_t>(draws[b].size() - 1u), memoSwayPad});
             if (en.isParticleField) {
                 pfSlots.push_back({static_cast<const ParticleField*>(en.mesh), b, cpuPos[b].back(),
                                    static_cast<uint32_t>(draws[b].size() - 1u), wantCull});
@@ -1511,7 +1514,7 @@ namespace threepp {
             if (!out.clusterRuns.empty()) {
                 vulkan::impl::ClusterRunSpec& last = out.clusterRuns.back();// one run of consecutive records of one hierarchy
                 if (last.clusterAddr == headers && last.bucket == static_cast<uint32_t>(s.bucket) &&
-                    last.recordFirst + last.count == rec) {
+                    last.swayPad == s.swayPad && last.recordFirst + last.count == rec) {
                     ++last.count;
                     continue;
                 }
@@ -1525,6 +1528,7 @@ namespace threepp {
             spec.lod0Triangles = s.rec->clusterInputTriangles;
             spec.lod0Clusters = s.rec->clusterLod0;
             std::memcpy(spec.bounds, s.rec->clusterBounds, sizeof(spec.bounds));
+            spec.swayPad = s.swayPad;
             spec.bucket = static_cast<uint32_t>(s.bucket);
             out.clusterRuns.push_back(spec);
         }

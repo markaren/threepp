@@ -396,6 +396,7 @@ namespace threepp {
         for (const auto& s : specs) {
             vulkan::ClusterPass::Run r{s.clusterAddr, s.indexAddr, s.recordFirst, s.count, s.clusterCount, 0u, s.bucket, {}};
             std::memcpy(r.bounds, s.bounds, sizeof(r.bounds));
+            r.swayPad = s.swayPad;
             runs.push_back(r);
             needTris[s.bucket] += uint64_t(s.count) * (uint64_t(s.lod0Triangles) + s.lod0Clusters);// a cluster may take one over
             needClusters += uint64_t(s.count) * s.lod0Clusters;

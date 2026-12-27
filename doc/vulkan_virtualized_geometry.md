@@ -42,8 +42,9 @@ that settles gets its hierarchy then.
 
 1. The CPU draw build writes a `DrawInfo` record per visible mesh or instance as always, but a virtualized
    mesh gets no draw command.
-2. `cluster_cull.comp`: one thread per (instance, cluster) keeps the clusters that meet the frustum and are
-   the ones of their group the view wants: the group's error, projected into pixels through its bounding
+2. `cluster_cull.comp`: one thread per (instance, cluster) keeps the clusters that meet the frustum (the
+   spheres of a swaying `InstancedMesh`, here and in the test for hidden clusters, are wider by as far as it can
+   lean) and are the ones of their group the view wants: the group's error, projected into pixels through its bounding
    sphere, is above the instance's tolerance (`virtualized_error_px`, less for a small object: see below), and
    the error of the group that made the cluster is at or below it. Kept clusters form one cut of the hierarchy
    (no cracks, since groups share locked borders and a group's sphere encloses its members', and every
