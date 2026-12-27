@@ -644,7 +644,8 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                * color * atten * vis;
     }
 
-    // Rect area lights (analytic, representative-point — Karis 2013). RectAreaLights are
+    // Rect area lights (analytic, representative-point — Karis 2013): the ones whose quad is
+    // hidden (updateLightsUbo; a quad that is drawn is an emitter, and lights as one). These are
     // NOT geometry in the BVH, so reflection rays can't hit them: BOTH the diffuse fill
     // AND the specular highlight must be computed HERE (in shadeDiffuseDirect, so PRIMARY
     // and REFLECTED hits get them — a metal reflecting a rect-lit wall stays correct, and

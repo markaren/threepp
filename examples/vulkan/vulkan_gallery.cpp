@@ -2,10 +2,9 @@
 // Mix of geometries, multiple light sources, and varied materials.
 //
 // Note: the window's emissive plane has been
-// replaced with a RectAreaLight. The RectAreaLight is sampled analytically
-// (one shadow ray per primary hit) rather than via emissive-triangle NEE,
-// which gives crisper soft shadows in this scene and is one of the
-// renderer's ReSTIR DI candidate types.
+// replaced with a RectAreaLight. Its quad is visible here, so the room is lit
+// by the quad's emissive triangles, sampled like any other glowing surface;
+// with the quad hidden the renderer samples the light analytically instead.
 
 #include "threepp/geometries/TorusKnotGeometry.hpp"
 #include "threepp/lights/RectAreaLight.hpp"
@@ -139,7 +138,7 @@ namespace {
 
         // Window cross frames. The bright emissive
         // panel that used to fill the window opening is gone; main() adds a
-        // RectAreaLight (analytically sampled, no emissive triangles to NEE).
+        // RectAreaLight, whose own quad glows in its place.
         constexpr float frameT = 0.08f;
         auto frameMat = matRoughDiffuse(Color(0.15f, 0.12f, 0.1f), 0.8f);
 

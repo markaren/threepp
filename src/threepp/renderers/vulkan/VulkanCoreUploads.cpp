@@ -11,7 +11,9 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace threepp {
 
@@ -1755,6 +1757,7 @@ namespace threepp {
             clusterCollect.push_back(rec);
             clusterSrc.push_back(&pl);
         };
+        std::optional<std::unordered_set<const Mesh*>> emitterMeshes;// filled for the first rect light
         const auto gatherLight = [&](Light& o, CensusLightKind kind) {
             switch (kind) {
             case CensusLightKind::Ambient: {
@@ -1846,6 +1849,15 @@ namespace threepp {
             }
             case CensusLightKind::RectArea: {
                 auto* rl = static_cast<RectAreaLight*>(&o);
+                // Its quad is an emitter this frame: the emitters light with it, at
+                // the surfaces seen and where the rays land. The analytic light is for
+                // a quad that is hidden, or whose material no longer glows.
+                if (!emitterMeshes) {
+                    emitterMeshes.emplace();
+                    for (const uint32_t s : cachedEmissiveSpans_)
+                        if (s < entrySpans_.size()) emitterMeshes->insert(entrySpans_[s].mesh);
+                }
+                if (emitterMeshes->contains(rl->mesh().get())) return;
                 if (ubo.rectCount >= kMaxRectLights) return;
                 Vector3 wp; rl->getWorldPosition(wp);
                 const auto& el = rl->matrixWorld->elements;

@@ -512,3 +512,44 @@ TEST_CASE("An unlit textured surface blends by its opacity and adds when it is a
         CHECK_PIXEL(shot, 0.05, 0.5, {0, 0, 255});
     }
 }
+
+TEST_CASE("An area light lights a surface once") {
+
+    const bool dlss = GENERATE(true, false);
+    INFO("DLSS " << (dlss ? "on" : "off"));
+    Rig rig(dlss);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    // 1 m x 1 m of radiance 1, 1 m over a floor of albedo 0.8 and seen from the
+    // side. The form factor from the point under its centre is 0.2395, so the
+    // floor there reads 0.8 x 0.2395 = 0.1916.
+    const Color albedo(0.8f, 0.8f, 0.8f);
+    auto floor = Mesh::create(PlaneGeometry::create(20, 20),
+                              MeshStandardMaterial::create({{"color", albedo}, {"roughness", 1.f}, {"metalness", 0.f}}));
+    floor->rotation.x = -math::PI / 2;
+    rig.scene.add(floor);
+    auto light = RectAreaLight::create(0xffffff, 1.f, 1.f, 1.f);
+    light->position.set(0, 1, 0);
+    light->rotation.x = -math::PI / 2;// its -Z face down
+    rig.scene.add(light);
+    rig.camera.position.set(0, 0.8f, 3);
+    rig.camera.lookAt(0, 0, 0);
+
+    // What the path trace makes of it, 0.193 at the picture's middle.
+    double traced = 0.193;
+    if (rig.gpu.renderer->rayTracingSupported()) {
+        std::vector<float> rgb;
+        int w = 0, h = 0;
+        REQUIRE(rig.gpu.renderer->pathTrace(rig.scene, rig.camera, 1024, rgb, w, h));
+        traced = rgb[(static_cast<size_t>(h / 2) * w + w / 2) * 3];
+        CHECK(std::abs(traced - 0.193) < 0.01);
+    }
+    // The frame reads 0.83 of it lit by the panel's glow and 1.13 by the light
+    // without its panel. Lit by both it read 1.8.
+    for (const bool shown : {true, false}) {
+        light->mesh()->visible = shown;
+        const double got = rig.shoot(120).linear(0.5, 0.5);
+        INFO("panel " << (shown ? "shown" : "hidden") << ": " << got << ", path traced " << traced);
+        CHECK(got > 0.75 * traced);
+        CHECK(got < 1.25 * traced);
+    }
+}
