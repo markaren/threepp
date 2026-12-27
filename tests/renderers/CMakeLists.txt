@@ -127,14 +127,25 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # Pixels a small scene has to show, in values worked out by hand: counts,
     # lamp ranges, missing normals, layers, alpha maps, blending, area lights,
     # material groups, shadow maps, an edit as a view is added, split screens.
-    add_test_executable(VulkanPicture_test)
-    set_tests_properties(VulkanPicture_test PROPERTIES
-            SKIP_REGULAR_EXPRESSION "no Vulkan device")
-    # ...and without ray tracing.
-    add_test(NAME VulkanPicture_nort_test COMMAND VulkanPicture_test)
-    set_tests_properties(VulkanPicture_nort_test PROPERTIES
-            SKIP_REGULAR_EXPRESSION "no Vulkan device"
-            ENVIRONMENT THREEPP_VULKAN_NO_RT=1)
+    # In three processes, each with and without ray tracing: a case makes a
+    # renderer or two for DLSS and as many without it, and each leaves its
+    # device to the OS (ExitPolicy.hpp), 117 MB of video memory. With some 27 of
+    # them in one process the device was lost on an RTX 4060 laptop that ran at
+    # reduced power.
+    add_executable(VulkanPicture_test VulkanPicture_test.cpp)
+    target_link_libraries(VulkanPicture_test PRIVATE threepp Catch2::Catch2WithMain)
+    target_include_directories(VulkanPicture_test PRIVATE "${PROJECT_SOURCE_DIR}/src")
+    foreach (_part RANGE 0 2)
+        add_test(NAME VulkanPicture_test_${_part}
+                COMMAND VulkanPicture_test --shard-count 3 --shard-index ${_part})
+        set_tests_properties(VulkanPicture_test_${_part} PROPERTIES
+                SKIP_REGULAR_EXPRESSION "no Vulkan device")
+        add_test(NAME VulkanPicture_nort_test_${_part}
+                COMMAND VulkanPicture_test --shard-count 3 --shard-index ${_part})
+        set_tests_properties(VulkanPicture_nort_test_${_part} PROPERTIES
+                SKIP_REGULAR_EXPRESSION "no Vulkan device"
+                ENVIRONMENT THREEPP_VULKAN_NO_RT=1)
+    endforeach ()
 
     # Attributes replaced by new ones rather than edited (setFromPoints,
     # setAttribute, setIndex), on meshes, lines and points.
