@@ -737,3 +737,55 @@ TEST_CASE("Instances and labels of a mesh with several materials") {
         CHECK(labels.classIds[at] == 5);
     }
 }
+
+TEST_CASE("Shadow maps are drawn for the lights of their own frame") {
+
+    const bool dlss = GENERATE(true, false);
+    INFO("DLSS " << (dlss ? "on" : "off"));
+    Rig rig(dlss);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    rig.gpu.renderer->setShadowMode(VulkanRenderer::ShadowMode::ShadowMaps);
+
+    // A floor seen from straight above, a slab over it. The sun leans to one
+    // side: the slab's shadow falls to the other.
+    auto white = MeshStandardMaterial::create({{"color", Color(0xffffff)}, {"roughness", 1.f}});
+    auto floor = Mesh::create(PlaneGeometry::create(40, 40), white);
+    floor->rotation.x = -math::PI / 2;
+    floor->receiveShadow = true;
+    rig.scene.add(floor);
+    auto slab = Mesh::create(BoxGeometry::create(1, 0.1f, 1), white);
+    slab->position.y = 2;
+    slab->castShadow = true;
+    rig.scene.add(slab);
+    auto sun = DirectionalLight::create(0xffffff, 1.f);
+    sun->castShadow = true;
+    sun->position.set(-2, 2, 0);
+    rig.scene.add(sun);
+    rig.camera.position.set(0, 9, 0);
+    rig.camera.up.set(0, 0, -1);
+    rig.camera.lookAt(0, 0, 0);
+
+    // The shadow's middle, 2 m to the side of the slab's own.
+    const double off = 0.5 * 2.0 / (9.0 * std::tan(math::degToRad(30.f)) * W / H);
+    const double right = 0.5 + off, left = 0.5 - off;
+    {
+        // The first frame there is.
+        const auto shot = rig.shoot(1);
+        INFO("frame 1: right " << shot.linear(right, 0.5) << ", left " << shot.linear(left, 0.5));
+        CHECK(shot.linear(right, 0.5) < 0.35 * shot.linear(left, 0.5));
+    }
+    const double lit = rig.shoot(40).linear(left, 0.5);
+    REQUIRE(lit > 0.1);
+    sun->position.set(2, 2, 0);
+    {
+        // The accumulators hold what was there before, but not all of it.
+        const auto shot = rig.shoot(1);
+        INFO("the sun moved: right " << shot.linear(right, 0.5) << ", left " << shot.linear(left, 0.5) << " of " << lit);
+        CHECK(shot.linear(right, 0.5) > 0.15 * lit);
+        CHECK(shot.linear(left, 0.5) < 0.85 * lit);
+    }
+    const auto settled = rig.shoot(40);
+    INFO("settled: right " << settled.linear(right, 0.5) << ", left " << settled.linear(left, 0.5));
+    CHECK(settled.linear(right, 0.5) > 0.9 * lit);
+    CHECK(settled.linear(left, 0.5) < 0.1 * lit);
+}
