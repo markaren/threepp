@@ -789,3 +789,47 @@ TEST_CASE("Shadow maps are drawn for the lights of their own frame") {
     CHECK(settled.linear(right, 0.5) > 0.9 * lit);
     CHECK(settled.linear(left, 0.5) < 0.1 * lit);
 }
+
+TEST_CASE("A view added with an edit of the scene leaves the first view its own") {
+
+    const bool dlss = GENERATE(true, false);
+    INFO("DLSS " << (dlss ? "on" : "off"));
+    Rig rig(dlss);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    if (!rig.gpu.renderer->rayTracingSupported()) SKIP("no reflections without ray tracing");
+
+    // A quad over the camera's head, seen in a mirror only.
+    const auto solid = [](int r, int g, int b) {
+        return Image{std::vector<unsigned char>{static_cast<unsigned char>(r), static_cast<unsigned char>(g),
+                                                static_cast<unsigned char>(b), 255},
+                     1u, 1u, 0};
+    };
+    auto map = Texture::create(solid(255, 0, 0));
+    map->format = Format::RGBA;
+    map->colorSpace = ColorSpace::sRGB;
+    map->generateMipmaps = false;
+    map->minFilter = Filter::Nearest;
+    map->needsUpdate();
+    auto material = MeshBasicMaterial::create();
+    material->map = map;
+    material->side = Side::Double;
+    auto quad = Mesh::create(PlaneGeometry::create(30, 30), material);
+    quad->position.z = 9;
+    rig.scene.add(quad);
+    rig.scene.add(Mesh::create(PlaneGeometry::create(20, 20),
+                               MeshStandardMaterial::create({{"color", Color(0xffffff)}, {"roughness", 0.f}, {"metalness", 1.f}})));
+    const auto before = rig.shoot(24).at(0.5, 0.5);
+    INFO("before: " << text(before));
+    REQUIRE((before[0] > 150 && before[1] < 60));
+
+    map->image() = solid(0, 255, 0);
+    map->needsUpdate();
+    PerspectiveCamera other{60.f, float(W) / float(H), 0.1f, 2000.f};
+    other.position.z = 5;
+    const uint32_t view = rig.gpu.renderer->addView(other, W, H);
+    REQUIRE(view != 0u);
+    const auto after = rig.shoot(40).at(0.5, 0.5);
+    INFO("the map painted green as a view was added: " << text(after));
+    CHECK(after[1] > 150);
+    CHECK(after[0] < 60);
+}

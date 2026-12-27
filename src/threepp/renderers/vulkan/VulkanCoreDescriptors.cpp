@@ -220,9 +220,13 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
                     ? tlas != VK_NULL_HANDLE
                     : materialDescsBuffers[0].handle != VK_NULL_HANDLE;
             if (!view().deferredShade_ || !sceneBound) return;
-            // Satisfied slots are no longer dirty.
-            if (onlyFrame < 0) deferredDescDirty_.fill(false);
-            else               deferredDescDirty_[onlyFrame] = false;
+            // The slot's refresh is done: its callers take every live view. The
+            // all-slots form is for one view (created, resized), and what an
+            // edit of the scene owes the other views stands: cleared here, their
+            // sets went on naming the image, the buffer or the TLAS the edit
+            // retired. Where it was called for every view it costs a refresh
+            // more.
+            if (onlyFrame >= 0) deferredDescDirty_[onlyFrame] = false;
             std::array<VkBuffer, kFramesInFlight>    camBufs{};
             std::array<VkBuffer, kFramesInFlight>    lightBufs{};
             std::array<VkBuffer, kFramesInFlight>    matBufs{};
@@ -540,21 +544,15 @@ void VulkanRenderer::Impl::rewriteDeferredDescriptors(int onlyFrame) {
             }
             // The set now names the pass's CURRENT volume list; record that so
             // the per-frame check in updateParticleDensityUbo can tell an
-            // already-correct set from a stale one.
-            {
-                const uint64_t gen = particleFieldPass_ ? particleFieldPass_->densityGeneration() : 0u;
-                if (onlyFrame >= 0) particleDensityDescGen_[onlyFrame] = gen;
-                else for (auto& g : particleDensityDescGen_) g = gen;
-            }
+            // already-correct set from a stale one. Only in the per-slot form,
+            // as with deferredDescDirty_ above.
+            if (onlyFrame >= 0)
+                particleDensityDescGen_[onlyFrame] = particleFieldPass_ ? particleFieldPass_->densityGeneration() : 0u;
             // Same bookkeeping for the splat volume table — but keyed on the
             // BOUND VIEW LIST, not on the generation alone. See
             // splatVolumeBindKey for why the difference is load-bearing rather
             // than cosmetic.
-            {
-                const uint64_t key = splatVolumeBindKey();
-                if (onlyFrame >= 0) splatVolumeDescKey_[onlyFrame] = key;
-                else for (auto& k : splatVolumeDescKey_) k = key;
-            }
+            if (onlyFrame >= 0) splatVolumeDescKey_[onlyFrame] = splatVolumeBindKey();
             // The probe UPDATE pass consumes the same scene inputs (TLAS,
             // lights, env, material/geometry/emissive buffers) — keep its set
             // in lockstep with the deferred one.
