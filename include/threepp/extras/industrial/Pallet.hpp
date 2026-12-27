@@ -55,6 +55,19 @@ namespace threepp::industrial {
     std::shared_ptr<BufferGeometry> makeLoadGeometry(LoadKind kind, float maxHeight, std::uint64_t seed = 0,
                                                      std::vector<ColliderBox>* colliders = nullptr, bool afar = false);
 
+    // One carton, crate, sack or pallet of a load as a thing of its own, with all of its sides. Its origin is in the middle
+    // of its underside.
+    struct LoadPiece {
+        std::shared_ptr<BufferGeometry> geometry;
+        Vector3 position;// where it stands in the load, in the frame of makeLoadGeometry()
+        float yaw = 0.f; // about y
+        std::vector<ColliderBox> colliders;// in the piece's own frame
+    };
+
+    // The goods of makeLoadGeometry() with the same arguments, piece by piece from below, also those that others hide.
+    // Empty for a load that is strapped together. PalletRackPhysics.hpp's unpack() makes bodies of them.
+    std::vector<LoadPiece> makeLoadPieces(LoadKind kind, float maxHeight, std::uint64_t seed = 0);
+
     // Materials for the two; both read the colour from the geometry's vertices.
     std::shared_ptr<Material> makePalletMaterial();
     std::shared_ptr<Material> makeLoadMaterial(LoadKind kind);

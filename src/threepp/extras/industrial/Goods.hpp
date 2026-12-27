@@ -30,9 +30,10 @@ namespace threepp::industrial::build {
 
     // Goods on y = 0 in the builder's frame, over a pallet's outline and no taller than maxHeight; nothing when that is too
     // low for them. `seed` deals out the cartons' formats and prints in turn, so seeds that follow each other look different.
-    void addCartons(SolidBuilder& b, math::Rng& rng, float maxHeight, std::uint64_t seed, Colliders& solids);
-    void addCrates(SolidBuilder& b, math::Rng& rng, float maxHeight, Colliders& solids);
-    void addSacks(SolidBuilder& b, math::Rng& rng, float maxHeight, Colliders& solids);
+    // `pieces`, when given, gets what makeLoadPieces() returns.
+    void addCartons(SolidBuilder& b, math::Rng& rng, float maxHeight, std::uint64_t seed, Colliders& solids, std::vector<LoadPiece>* pieces = nullptr);
+    void addCrates(SolidBuilder& b, math::Rng& rng, float maxHeight, Colliders& solids, std::vector<LoadPiece>* pieces = nullptr);
+    void addSacks(SolidBuilder& b, math::Rng& rng, float maxHeight, Colliders& solids, std::vector<LoadPiece>* pieces = nullptr);
 
 }// namespace threepp::industrial::build
 

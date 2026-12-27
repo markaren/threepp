@@ -7,6 +7,9 @@
 #include "threepp/math/Color.hpp"
 #include "threepp/scenes/Scene.hpp"
 
+#include <functional>
+#include <optional>
+
 namespace threepp {
 
     class Mesh;
@@ -27,7 +30,10 @@ namespace threepp {
 
             [[nodiscard]] const Color& getClearColor() const;
 
-            void setClearColor(const Color& color, float alpha = 1);
+            // Whether this is the mesh a background texture is drawn with.
+        [[nodiscard]] bool draws(const Object3D* object) const;
+
+        void setClearColor(const Color& color, float alpha = 1);
 
             [[nodiscard]] float getClearAlpha() const;
 
@@ -38,6 +44,10 @@ namespace threepp {
             // depends on the target's colour space, so the value glClearColor
             // holds goes stale on every bind.
             void refreshClear();
+
+            // The colour to clear to where the bound target holds light that is
+            // still to be shown (GLHdrFrame); null where a clear is encoded for it.
+            std::function<std::optional<Color>(const Color&)> lightOf;
 
 
         private:

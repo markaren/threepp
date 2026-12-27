@@ -203,6 +203,54 @@ TEST_CASE("The truck is out of the world again when it is gone, and may outlive 
     world.reset();
 }
 
+TEST_CASE("The pilot moves a pallet of loose goods, and they stay on it") {
+
+    Warehouse::Params params;
+    params.length = 18.f;
+    params.width = 30.f;
+    params.docks = 2;
+    params.stagingFill = 0.f;
+    const auto scene = Scene::create();
+    const auto warehouse = Warehouse::create(params);
+    scene->add(warehouse);
+    scene->updateMatrixWorld(true);
+    PhysxWorld world;
+    const auto bodies = industrial::addWarehouse(world, *warehouse, true);
+    const auto truck = ReachTruck::create();
+    scene->add(truck);
+    ReachTruckPhysics drive(world, *truck);
+    const auto& node = warehouse->nodes()[static_cast<std::size_t>(warehouse->lanes().front().to)];
+    drive.place({node.x, 0.f, node.y}, 0.5f * math::PI);
+    ReachTruckPilot pilot(*warehouse);
+    pilot.eyes = drive.eyes();
+
+    const auto& places = warehouse->racks().places();
+    const Warehouse::Location* from = nullptr;
+    for (const auto& l : warehouse->locations()) {
+        const auto& p = places[l.place];
+        if (l.level == 1 && p.load == industrial::LoadKind::Cartons && !industrial::makeLoadPieces(p.load, p.loadRoom, p.loadSeed).empty()) from = &l;
+    }
+    REQUIRE(from);
+    auto* pallet = bodies.pallets[from->place];
+    const auto goods = industrial::unpack(world, *warehouse, bodies, {from->place}).at(0);
+    REQUIRE(goods.size() > 3);
+    std::vector<PxVec3> before;
+    for (auto* b : goods) before.push_back(pallet->getGlobalPose().transformInv(b->getGlobalPose().p));
+
+    pilot.fetch(from->code);
+    pilot.storeStaged(0);
+    for (float t = 0.f; pilot.busy() && t < 200.f; t += kFrame) {
+        drive.input = pilot.step(drive.state(), kFrame);
+        world.step(kFrame);
+        drive.update();
+    }
+    CHECK(pilot.problem() == "");
+    CHECK((pallet->getGlobalPose().p - toPxVec3(warehouse->staged()[0].position)).magnitude() < 0.03f);
+    for (std::size_t i = 0; i < goods.size(); ++i) {
+        CHECK((pallet->getGlobalPose().transformInv(goods[i]->getGlobalPose().p) - before[i]).magnitude() < 0.05f);
+    }
+}
+
 TEST_CASE("The pilot moves the pallets of a warehouse, and touches no other") {
 
     Warehouse::Params params;

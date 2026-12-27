@@ -3,13 +3,9 @@
 	// The picture is as it goes to the screen, so what comes from it is added past the tone mapping
 	vec3 flowThrough = vec3( 0.0 );
 	if ( flowWhite < 0.5 ) {
-		#if defined( USE_FOG ) && defined( FOG_EXP2 )
+		#ifdef USE_FOG
 
-			flowHaze = 1.0 - exp( - fogDensity * fogDensity * fogDepth * fogDepth );
-
-		#elif defined( USE_FOG )
-
-			flowHaze = smoothstep( fogNear, fogFar, fogDepth );
+			flowHaze = 1.0 - fogClear( length( fogLeg ) );
 
 		#endif
 

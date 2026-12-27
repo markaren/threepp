@@ -17,6 +17,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <utility>
 #include <vector>
 
 using namespace threepp;
@@ -145,6 +147,186 @@ TEST_CASE("Loose pallets rest on the beams, and take their meshes along when pus
     CHECK(pallets[top]->getGlobalPose().p.x > start[top].x + 1.f);
     CHECK(pallets[top]->getGlobalPose().p.y < 1.5f);
     CHECK(farthest(*rack, *rack, bodies) < 1e-3f);
+}
+
+TEST_CASE("Unpacked goods are bodies of their own, which stay on their pallet until something moves it") {
+
+    const bool loose = GENERATE(true, false);
+    const float size = GENERATE(1.f, 1.5f);
+    INFO("loose " << loose << ", size " << size);
+    const auto rack = PalletRack::create(full());
+    rack->position.set(-3.f, 0.f, 2.f);
+    rack->rotation.y = math::PI / 2;
+    rack->scale.set(size, size, size);
+    Scene scene;
+    scene.add(rack);
+    auto floor = Mesh::create(BoxGeometry::create(60, 1, 60), MeshBasicMaterial::create());
+    floor->position.y = -0.5f;
+    scene.add(floor);
+
+    PhysxWorld world;
+    world.addStatic(*floor);
+    const auto bodies = addPalletRack(world, *rack, loose);
+    std::vector<std::size_t> all;
+    std::vector<float> before;
+    for (std::size_t i = 0; i < bodies.pallets.size(); ++i) {
+        all.push_back(i);
+        before.push_back(loose ? bodies.pallets[i]->is<::physx::PxRigidDynamic>()->getMass() : 0.f);
+    }
+    const auto count = rack->children.size();
+    const auto goods = unpack(world, *rack, bodies, all);
+    REQUIRE(goods.size() == all.size());
+    CHECK(rack->children.size() == count + 1);
+
+    std::size_t pieces = 0, whole = 0;
+    std::vector<std::pair<::physx::PxRigidDynamic*, ::physx::PxVec3>> start;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const auto& place = rack->places()[i];
+        INFO("place " << i << ", load " << static_cast<int>(place.load));
+        CHECK(goods[i].size() == makeLoadPieces(place.load, place.loadRoom, place.loadSeed).size());
+        if (goods[i].empty()) {
+            ++whole;
+            continue;
+        }
+        pieces += goods[i].size();
+        float weight = 0.f;
+        for (auto* body : goods[i]) {
+            CHECK(body->isSleeping());
+            weight += body->getMass();
+            start.emplace_back(body, body->getGlobalPose().p);
+        }
+        CHECK(bodies.pallets[i]->getNbShapes() == palletColliders().size());
+        if (!loose) continue;
+        const auto bare = bodies.pallets[i]->is<::physx::PxRigidDynamic>()->getMass();
+        CHECK_THAT(bare / (25.f * size * size * size), WithinAbs(1., 0.01));
+        CHECK_THAT((bare + weight) / before[i], WithinAbs(1., 0.06));
+    }
+    CHECK(pieces > 200);
+    CHECK(whole < all.size() / 2);
+
+    // Each is drawn where its body is, and the load it was part of is not drawn.
+    const auto check = [&] {
+        rack->updateMatrixWorld(true);
+        std::map<const ::physx::PxRigidActor*, int> seen;
+        std::size_t drawn = 0;
+        for (auto* child : rack->children.back()->children) {
+            auto& mesh = *child->as<InstancedMesh>();
+            CHECK(mesh.castShadow);
+            for (std::size_t i = 0; i < mesh.count(); ++i, ++drawn) {
+                Matrix4 m;
+                mesh.getMatrixAt(i, m);
+                Vector3 at, scale;
+                Quaternion turn;
+                m.premultiply(*mesh.matrixWorld).decompose(at, turn, scale);
+                CHECK(std::abs(scale.x - size) < 1e-3f);
+                bool found = false;
+                for (const auto& [body, was] : start) found = found || fromPxVec3(body->getGlobalPose().p).distanceTo(at) < 2e-3f;
+                CHECK(found);
+            }
+        }
+        CHECK(drawn == pieces);
+        for (const auto& stock : rack->stock()) {
+            // Of its two forms, both.
+            for (auto* form : rack->children[stock.child]->children) {
+                auto* mesh = form->as<InstancedMesh>();
+                REQUIRE(mesh);
+                for (std::size_t i = 0; i < stock.places.size(); ++i) {
+                    Matrix4 m;
+                    mesh->getMatrixAt(i, m);
+                    const bool gone = stock.goods && !goods[stock.places[i]].empty();
+                    CHECK(std::isfinite(m.elements[12]));
+                    CHECK_THAT(m.getMaxScaleOnAxis(), WithinAbs(gone ? 0. : 1., gone ? 0. : 1e-3));
+                }
+            }
+        }
+    };
+    check();
+
+    // Awake, they stay where they are.
+    for (const auto& [body, was] : start) body->wakeUp();
+    for (int i = 0; i < 180; ++i) world.step(kFrame);
+    float most = 0.f;
+    for (const auto& [body, was] : start) most = std::max(most, (body->getGlobalPose().p - was).magnitude());
+    CHECK(most < 0.03f * size);
+    check();
+
+    // Once more there is nothing left to unpack.
+    for (const auto& none : unpack(world, *rack, bodies, all)) CHECK(none.empty());
+    CHECK(rack->children.size() == count + 1);
+    CHECK(unpack(world, *rack, bodies, {}).empty());
+    CHECK_THROWS(unpack(world, *rack, bodies, {all.size()}));
+
+    // A pallet that is thrown off its beams spills its goods, and those of the others stay.
+    if (!loose) return;
+    const auto top = static_cast<std::size_t>(std::find_if(all.begin(), all.end(), [&](std::size_t i) { return rack->places()[i].level == 3 && goods[i].size() > 10; }) - all.begin());
+    REQUIRE(top < all.size());
+    bodies.pallets[top]->is<::physx::PxRigidDynamic>()->setLinearVelocity({5.f, 1.5f, 0.f});
+    for (auto* body : goods[top]) body->setLinearVelocity({4.f, 1.f, 0.f});
+    for (int i = 0; i < 300; ++i) world.step(kFrame);
+    Box3 spread;
+    for (auto* body : goods[top]) {
+        const auto p = fromPxVec3(body->getGlobalPose().p);
+        spread.expandByPoint(p);
+        CHECK(p.y > -0.05f);
+    }
+    CHECK(spread.getSize().x > 1.5f * kPalletLength);
+}
+
+TEST_CASE("Unpacked goods stand on their pallet in a rack that is stretched") {
+
+    const auto rack = PalletRack::create(full());
+    rack->scale.set(1.f, 1.f, 2.f);
+    Scene scene;
+    scene.add(rack);
+    PhysxWorld world;
+    const auto bodies = addPalletRack(world, *rack, true);
+    std::vector<std::size_t> all;
+    std::vector<::physx::PxBounds3> before;
+    for (std::size_t i = 0; i < bodies.pallets.size(); ++i) {
+        all.push_back(i);
+        before.push_back(bodies.pallets[i]->getWorldBounds(1.f));
+    }
+    const auto goods = unpack(world, *rack, bodies, all);
+    std::size_t pieces = 0;
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        for (auto* body : goods[i]) {
+            const auto is = body->getWorldBounds(1.f);
+            CHECK(is.minimum.x > before[i].minimum.x - 0.03f);
+            CHECK(is.maximum.x < before[i].maximum.x + 0.03f);
+            CHECK(is.minimum.z > before[i].minimum.z - 0.03f);
+            CHECK(is.maximum.z < before[i].maximum.z + 0.03f);
+            ++pieces;
+        }
+    }
+    CHECK(pieces > 200);
+}
+
+TEST_CASE("Goods that are unpacked while their pallet moves go on with it") {
+
+    const auto rack = PalletRack::create(full());
+    Scene scene;
+    scene.add(rack);
+    PhysxWorld world;
+    const auto bodies = addPalletRack(world, *rack, true);
+    std::size_t place = 0;
+    const auto& places = rack->places();
+    while (makeLoadPieces(places[place].load, places[place].loadRoom, places[place].loadSeed).empty()) ++place;
+    auto* pallet = bodies.pallets[place]->is<::physx::PxRigidDynamic>();
+    pallet->setLinearVelocity({0.f, 3.f, 2.f});
+    pallet->setAngularVelocity({0.f, 1.f, 0.f});
+    const auto goods = unpack(world, *rack, bodies, {place, place});
+    REQUIRE(goods.size() == 2);
+    REQUIRE_FALSE(goods[0].empty());
+    CHECK(goods[1].empty());
+    for (auto* body : goods[0]) {
+        CHECK_FALSE(body->isSleeping());
+        const auto from = body->getGlobalPose().p - pallet->getGlobalPose().p;
+        const auto v = body->getLinearVelocity();
+        CHECK_THAT(v.y, WithinAbs(3., 1e-3));
+        CHECK_THAT(v.x, WithinAbs(from.z, 0.01));
+        CHECK_THAT(v.z, WithinAbs(2.f - from.x, 0.01));
+        CHECK_THAT(body->getAngularVelocity().y, WithinAbs(1., 1e-3));
+    }
 }
 
 TEST_CASE("A single pallet with its goods falls onto its feet") {

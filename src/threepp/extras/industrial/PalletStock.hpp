@@ -35,6 +35,8 @@ namespace threepp::industrial::build {
         struct Laid {
             LoadKind load = LoadKind::None;
             float height = 0.f;// of the goods
+            float room = 0.f;  // what makeLoadGeometry() made them of
+            std::uint64_t seed = 0;
             std::vector<ColliderBox> colliders;
         };
         // A pallet with something on it, often the same as on the last. `place` is its number for whoever asks.

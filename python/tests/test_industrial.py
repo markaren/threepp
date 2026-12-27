@@ -151,6 +151,44 @@ def test_a_pushed_pallet_moves_its_meshes():
         assert np.linalg.norm(where - at, axis=1).min() < 1e-3
 
 
+def test_a_load_in_pieces():
+    pieces = tp.make_load_pieces(tp.LoadKind.Crates, 1.2, 5)
+    assert len(pieces) >= 4
+    assert all(p.geometry is not None and len(p.colliders) == 1 for p in pieces)
+    assert {round(p.position.x, 1) for p in pieces} == {-0.3, 0.3}
+    assert tp.make_load_pieces(tp.LoadKind.Empty) == []
+    place = next(p for p in _rack(seed=2).places if p.load == tp.LoadKind.Sacks)
+    top = max(p.position.y + p.colliders[0].size.y for p in tp.make_load_pieces(place.load, place.load_room, place.load_seed))
+    assert top == pytest.approx(place.load_height, abs=0.03)
+
+
+@needs_physx
+def test_unpacked_goods_are_bodies():
+    rack = _rack(bays=2, fill=1.0)
+    world = tp.PhysxWorld()
+    _, pallets = world.add_pallet_rack(rack, loose=True)
+    pieces = [len(tp.make_load_pieces(p.load, p.load_room, p.load_seed)) for p in rack.places]
+    first = next(i for i, n in enumerate(pieces) if n)
+    goods = world.unpack(rack, pallets, [first])
+    assert [len(g) for g in goods] == [pieces[first]]
+    assert pallets[first].mass == pytest.approx(25, rel=0.01)
+    before = [b.position.y for b in goods[0]]
+    for _ in range(30):
+        world.step(1 / 60)
+    assert [b.position.y for b in goods[0]] == pytest.approx(before, abs=0.01)
+    assert world.unpack(rack, pallets, [first]) == [[]]
+    with pytest.raises(IndexError):
+        world.unpack(rack, pallets, [len(pallets)])
+    with pytest.raises(ValueError):
+        world.unpack(rack, pallets[1:], [0])
+
+    house = _warehouse(staging_fill=1.0)
+    building, racked, staged = world.add_warehouse(house, loose=True)
+    assert any(world.unpack(house.racks, racked, range(6)))
+    goods = world.unpack_staged(house, staged, range(len(staged)))
+    assert len(goods) == len(staged) and any(goods)
+
+
 @needs_physx
 def test_empty_places_have_no_body_and_fixed_pallets_do_not_move():
     rack = _rack(fill=0.5, seed=4)

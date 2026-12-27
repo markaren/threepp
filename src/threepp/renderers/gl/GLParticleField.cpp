@@ -188,10 +188,12 @@ namespace {
             float seen = 1.0;
             if (nearFade > 0.0) seen *= clamp(camDist / nearFade, 0.0, 1.0);
             #ifdef USE_FOG
+                // fogClear() of fog_pars_fragment
+                float way = projectionMatrix[2][3] != 0.0 ? length(centre.xyz) : - centre.z;
                 #ifdef FOG_EXP2
-                    float clear = exp(- fogDensity * fogDensity * centre.z * centre.z);
+                    float clear = exp(- min(fogDensity * way, 80.0));
                 #else
-                    float clear = 1.0 - smoothstep(fogNear, fogFar, - centre.z);
+                    float clear = exp(- min(way / max(fogFar - fogNear, 1e-4), 80.0));
                 #endif
                 // pow(0, 0) is undefined
                 if (fogShare > 0.0) seen *= pow(max(clear, 1e-30), fogShare);

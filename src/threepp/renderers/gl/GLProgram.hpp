@@ -17,6 +17,11 @@ namespace threepp {
 
         class GLBindingStates;
 
+        // The GLSL of a function that applies the curve, and of one that encodes
+        // into a colour space (tonemapping_pars_fragment, encodings_pars_fragment).
+        std::string toneMappingFunction(const std::string& name, ToneMapping toneMapping);
+        std::string texelEncodingFunction(const std::string& name, ColorSpace colorSpace);
+
         struct GLProgram {
 
             std::string name;

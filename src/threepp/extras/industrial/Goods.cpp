@@ -133,13 +133,73 @@ namespace {
         }
     }
 
-    // A label stuck to a side, a little askew.
-    void addSticker(SolidBuilder& b, math::Rng& rng, const Vector3& middle, const Vector3& right, float wide, float high, const Piece& piece) {
+    struct Sticker {
+        Vector3 corner, right, up;// as face() has them
+        Color colour;
+        Piece piece;
+    };
+
+    // A label on a side, a little askew.
+    Sticker sticker(math::Rng& rng, const Vector3& middle, const Vector3& right, float wide, float high, const Piece& piece) {
 
         const float turn = rng.nextFloatSpread(0.03f), c = std::cos(turn), s = std::sin(turn);
         const Vector3 x(right.x * c * wide, s * wide, right.z * c * wide), y(-right.x * s * high, c * high, -right.z * s * high);
-        b.colour = shade(Color(1.f, 1.f, 1.f), rng.nextFloat(0.9f, 1.f));
-        face(b, {middle.x - 0.5f * (x.x + y.x), middle.y - 0.5f * (x.y + y.y), middle.z - 0.5f * (x.z + y.z)}, x, y, piece);
+        return {{middle.x - 0.5f * (x.x + y.x), middle.y - 0.5f * (x.y + y.y), middle.z - 0.5f * (x.z + y.z)}, x, y, shade(Color(1.f, 1.f, 1.f), rng.nextFloat(0.9f, 1.f)), piece};
+    }
+
+    void addSticker(SolidBuilder& b, const Sticker& s) {
+
+        b.colour = s.colour;
+        face(b, s.corner, s.right, s.up, s.piece);
+    }
+
+    // The part of a label on the load that is stuck to this carton, if any. It tears where the cartons part.
+    bool addTorn(SolidBuilder& b, const LoadPiece& carton, const Vector3& size, float gap, const Sticker& s) {
+
+        const Vector3 axis(0.f, 1.f, 0.f);
+        const auto inside = [&](Vector3 v) { return v.applyAxisAngle(axis, -carton.yaw); };
+        const Vector3 corner = inside(s.corner - carton.position), right = inside(s.right), up = inside(s.up);
+        // Its side that the label looks away from: an end, or a long one.
+        const bool end = std::abs(right.z) > std::abs(right.x);
+        const int along = end ? 2 : 0, out = end ? 0 : 2;
+        const float half = 0.5f * size[out], away = corner[out] + 0.5f * (right[out] + up[out]);
+        const float looks = (end ? -right.z : right.x) > 0.f ? 1.f : -1.f;
+        if (std::abs(away * looks - half) > 0.03f) return false;
+        const auto between = [](float from, float by, float least, float most) {
+            const float p = (least - from) / by, q = (most - from) / by;
+            return std::pair(std::clamp(std::min(p, q), 0.f, 1.f), std::clamp(std::max(p, q), 0.f, 1.f));
+        };
+        const float wide = 0.5f * (size[along] + gap);
+        const auto [s0, s1] = between(corner[along] + 0.5f * up[along], right[along], -wide, wide);
+        const auto [t0, t1] = between(corner.y + 0.5f * right.y, up.y, 0.f, size.y + 0.001f);
+        if (s1 - s0 < 0.01f || t1 - t0 < 0.01f) return false;
+        Vector3 at = corner + right * s0 + up * t0, r = right * (s1 - s0), u = up * (t1 - t0);
+        at[out] = looks * (half + 0.0016f);
+        r[out] = u[out] = 0.f;
+        addSticker(b, {at, r, u, s.colour, s.piece.part(s0, s1, t0, t1)});
+        return true;
+    }
+
+    // What `draw` draws on y = 0 of a builder of its own, as a piece with one box. It is drawn a little askew of its place at
+    // (x, z), into its neighbours. The box is not, as bodies that overlap push each other away.
+    template<class F>
+    SolidBuilder addPiece(std::vector<LoadPiece>& to, const Vector3& position, float yaw, float x, float z, float square, const Vector3& size, float density, F&& draw) {
+
+        SolidBuilder b;
+        draw(b);
+        const Vector3 up(0.f, 1.f, 0.f);
+        Vector3 off(x - position.x, 0.5f * size.y, z - position.z);
+        off.applyAxisAngle(up, -yaw);
+        to.push_back({b.build(), position, yaw, {{off, size, Quaternion().setFromAxisAngle(up, square - yaw), density}}});
+        return b;
+    }
+
+    // Of a piece that stands on its own.
+    void addUnderside(SolidBuilder& b, const Vector3& size, const Color& colour, const Piece& piece) {
+
+        const float x = 0.5f * size.x - 0.004f, z = 0.5f * size.z - 0.004f;
+        b.colour = shade(colour, 0.9f);
+        face(b, {-x, 0.0005f, -z}, {2 * x, 0, 0}, {0, 0, 2 * z}, piece);
     }
 
     // The middle of what is printed on the long sides and on the ends, up their pictures.
@@ -184,10 +244,10 @@ namespace {
         const float wide = 0.148f * scale, high = 0.111f * scale, y = std::max(0.02f + 0.5f * high, 0.4f * size.y);
         const float askew = rng.nextFloatSpread(0.012f);
         if (shown & SolidBuilder::Right) {
-            addSticker(b, rng, {0.5f * size.x + lift, y, -std::max(0.f, 0.5f * size.z - 0.5f * wide - 0.025f) + askew}, {0, 0, -1}, wide, high, Packaging::label(look.label));
+            addSticker(b, sticker(rng, {0.5f * size.x + lift, y, -std::max(0.f, 0.5f * size.z - 0.5f * wide - 0.025f) + askew}, {0, 0, -1}, wide, high, Packaging::label(look.label)));
         }
         if (shown & SolidBuilder::Front) {
-            addSticker(b, rng, {0.5f * size.x - 0.5f * wide - 0.03f + askew, 0.02f + 0.5f * high, 0.5f * size.z + lift}, {1, 0, 0}, wide, high, Packaging::label(look.label));
+            addSticker(b, sticker(rng, {0.5f * size.x - 0.5f * wide - 0.03f + askew, 0.02f + 0.5f * high, 0.5f * size.z + lift}, {1, 0, 0}, wide, high, Packaging::label(look.label)));
         }
     }
 
@@ -492,7 +552,7 @@ int build::layersFor(math::Rng& rng, float maxHeight, float step, float least) {
     return std::clamp(static_cast<int>(std::lround(static_cast<float>(fit) * rng.nextFloat(least, 1.f))), 1, fit);
 }
 
-void build::addCartons(SolidBuilder& b, math::Rng& rng, float maxHeight, std::uint64_t seed, Colliders& solids) {
+void build::addCartons(SolidBuilder& b, math::Rng& rng, float maxHeight, std::uint64_t seed, Colliders& solids, std::vector<LoadPiece>* pieces) {
 
     if (maxHeight < kLowest) return;
 
@@ -533,6 +593,7 @@ void build::addCartons(SolidBuilder& b, math::Rng& rng, float maxHeight, std::ui
 
     constexpr float gap = 0.004f;
     const Matrix4 base = b.frame;
+    std::vector<std::pair<SolidBuilder, Vector3>> loose;// what draws each piece, and its size
     float y = 0.f;
     for (std::size_t k = 0; k < stacks.size(); ++k) {
         const auto& s = stacks[k];
@@ -559,9 +620,21 @@ void build::addCartons(SolidBuilder& b, math::Rng& rng, float maxHeight, std::ui
                     if (outer || partly) shown |= static_cast<unsigned>(side);
                 }
                 if (partly) stand(solids, c.x, y, c.z, {2 * ex - gap, size.y, 2 * ez - gap}, kCartons);
-                if (!shown) continue;
+                // By a copy of rng: the load is the same with and without its pieces.
+                const auto addTo = [&](std::vector<LoadPiece>& to, float px, float pz, float yaw) {
+                    loose.emplace_back(addPiece(to, {px, y, pz}, yaw, c.x, c.z, quarter * math::PI * 0.5f, size, kCartons, [&, own = rng](SolidBuilder& o) mutable {
+                        addCarton(o, own, size, ~0u, s.look);
+                        addUnderside(o, size, s.look.board, Packaging::top(1));
+                    }), size);
+                };
+                if (!shown) {
+                    if (pieces) addTo(*pieces, c.x, c.z, quarter * math::PI * 0.5f);
+                    continue;
+                }
                 const float askew = rng.nextFloatSpread(0.014f), offZ = rng.nextFloatSpread(0.005f), offX = rng.nextFloatSpread(0.005f);
-                b.frame = placed(base, c.x + offX, y, c.z + offZ, quarter * math::PI * 0.5f + askew);
+                const float yaw = quarter * math::PI * 0.5f + askew;
+                if (pieces) addTo(*pieces, c.x + offX, c.z + offZ, yaw);
+                b.frame = placed(base, c.x + offX, y, c.z + offZ, yaw);
                 addCarton(b, rng, size, shown, s.look);
             }
         }
@@ -571,6 +644,7 @@ void build::addCartons(SolidBuilder& b, math::Rng& rng, float maxHeight, std::ui
     if (closed > 0.03f) addCore(b, 0.025f, closed - 0.02f, Color(0x46331f), Color(0x8a6a48));
 
     if (!gone && rng.nextFloat() < 0.4f) {
+        if (pieces) pieces->clear();
         const Color bands[] = {Color(0x2c2e30), Color(0xd9d7cf), Color(0x2f7a4c), Color(0xd9b32c)};
         const auto colour = bands[rng.nextInt(0, 3)];
         const float shift = rng.nextFloatSpread(0.05f);
@@ -581,12 +655,19 @@ void build::addCartons(SolidBuilder& b, math::Rng& rng, float maxHeight, std::ui
         const auto piece = Packaging::palletLabel(rng.nextInt(0, Packaging::kPalletLabels - 1));
         const float at = std::min(tall - 0.12f, rng.nextFloat(0.4f, 0.75f));
         const float s = rng.nextFloat() < 0.5f ? 1.f : -1.f;
-        addSticker(b, rng, {s * (kHalfX + 0.006f), at, -s * 0.24f}, {0, 0, -s}, 0.21f, 0.15f, piece);
-        addSticker(b, rng, {s * 0.42f, at + 0.02f, s * (kHalfZ + 0.006f)}, {s, 0, 0}, 0.21f, 0.15f, piece);
+        const auto one = sticker(rng, {s * (kHalfX + 0.006f), at, -s * 0.24f}, {0, 0, -s}, 0.21f, 0.15f, piece);
+        const auto other = sticker(rng, {s * 0.42f, at + 0.02f, s * (kHalfZ + 0.006f)}, {s, 0, 0}, 0.21f, 0.15f, piece);
+        for (const auto& label : {one, other}) {
+            addSticker(b, label);
+            for (std::size_t i = 0; pieces && i < pieces->size(); ++i) {
+                auto& [carton, size] = loose[i];
+                if (addTorn(carton, (*pieces)[i], size, gap, label)) (*pieces)[i].geometry = carton.build();
+            }
+        }
     }
 }
 
-void build::addCrates(SolidBuilder& b, math::Rng& rng, float maxHeight, Colliders& solids) {
+void build::addCrates(SolidBuilder& b, math::Rng& rng, float maxHeight, Colliders& solids, std::vector<LoadPiece>* pieces) {
 
     const Color colours[] = {Color(0x2158a6), Color(0x858d93), Color(0x2f7d4e), Color(0xb23a31)};
     const float tall = maxHeight >= 0.32f && rng.nextFloat() < 0.5f ? 0.32f : 0.22f;
@@ -618,18 +699,29 @@ void build::addCrates(SolidBuilder& b, math::Rng& rng, float maxHeight, Collider
                 }
                 if (cards && rng.nextFloat() < 0.8f) crate.card = rng.nextInt(0, 1);
                 const float askew = rng.nextFloatSpread(0.004f), offZ = rng.nextFloatSpread(0.003f), offX = rng.nextFloatSpread(0.003f);
+                if (pieces) {
+                    const Vector3 size(0.596f, tall, 0.396f);
+                    addPiece(*pieces, {x + offX, static_cast<float>(layer) * tall, z + offZ}, askew, x, z, 0.f, size, kCrates, [&, own = rng](SolidBuilder& o) mutable {
+                        auto alone = crate;
+                        alone.shown = ~0u;
+                        if (alone.top == Crate::Covered) alone.top = Crate::Filled;
+                        addCrate(o, own, alone);
+                        addUnderside(o, size, crate.colour, Packaging::plain());
+                    });
+                }
                 b.frame = placed(base, x + offX, static_cast<float>(layer) * tall, z + offZ, askew);
                 addCrate(b, rng, crate);
             }
         }
     }
     b.frame = base;
+    if (pieces) std::stable_sort(pieces->begin(), pieces->end(), [](const auto& p, const auto& q) { return p.position.y < q.position.y; });
     // Nothing shows through where four stacks meet, or from below.
     const float shut = static_cast<float>(*std::min_element(counts.begin(), counts.end())) * tall;
     addCore(b, 0.03f, shut - 0.35f * tall > 0.05f ? shut - tall + 0.02f : 0.01f, Color(0x141618), shade(colours[main], 0.7f));
 }
 
-void build::addSacks(SolidBuilder& b, math::Rng& rng, float maxHeight, Colliders& solids) {
+void build::addSacks(SolidBuilder& b, math::Rng& rng, float maxHeight, Colliders& solids, std::vector<LoadPiece>* pieces) {
 
     constexpr float step = 0.112f;
     const int layers = std::min(layersFor(rng, maxHeight - 0.02f, step, 0.6f), 9);
@@ -655,6 +747,16 @@ void build::addSacks(SolidBuilder& b, math::Rng& rng, float maxHeight, Colliders
             sack.width = across ? 0.395f : 0.355f;
             sack.square = kind == 0 ? 7.f : 5.f;
             sack.colour = shade(body, rng.nextFloat(0.9f, 1.03f));
+            const float under = 0.062f - 0.5f * step + static_cast<float>(layer) * step;
+            if (pieces) {
+                // Its rims lie on those beside it. The five weigh as much as their layer.
+                const Vector3 size(sack.length - 0.06f, step, sack.width - 0.055f);
+                const float density = kSacks * kPalletLength * kPalletWidth / (5.f * size.x * size.z);
+                addPiece(*pieces, {cx, under, cz}, yaw, way * x, way * z, turned, size, density, [&, own = rng](SolidBuilder& o) mutable {
+                    o.frame.makeTranslation(0.f, 0.5f * step, 0.f);
+                    addSack(o, own, sack, [](float, float, bool) { return true; });
+                });
+            }
             b.frame = placed(base, cx, 0.062f + static_cast<float>(layer) * step, cz, yaw);
             const float co = std::cos(yaw), si = std::sin(yaw);
             addSack(b, rng, sack, [&](float px, float pz, bool up) {

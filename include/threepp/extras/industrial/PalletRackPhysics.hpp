@@ -7,6 +7,11 @@
 // The steel is one static actor. Each pallet is an actor with its goods on it, as if wrapped together:
 // static, or with `loose` a body that forks can lift and a collision can push off. The world owns the
 // actors, like those of its own add functions.
+//
+//   industrial::unpack(world, *rack, bodies, {4, 5});
+//
+// makes a body of every carton, crate and sack on the pallets at places()[4] and [5]. A full pallet is up to
+// about 150 of them, so unpack those that something will happen to.
 
 #ifndef THREEPP_PALLETRACKPHYSICS_HPP
 #define THREEPP_PALLETRACKPHYSICS_HPP
@@ -19,7 +24,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <tuple>
 #include <typeinfo>
+#include <utility>
 #include <vector>
 
 namespace threepp::industrial {
@@ -137,6 +148,131 @@ namespace threepp::industrial {
         return out;
     }
 
+    // The pieces of one load.
+    using LooseGoods = std::vector<::physx::PxRigidDynamic*>;
+
+    // Takes the goods off the pallets at the places `which` and puts the same ones there piece by piece, each a body of
+    // its own, asleep if the pallet is. For what addPallets() made of the same arguments, in `pallets`: these actors go
+    // on as the bare pallets. The pieces are drawn by a new child of `drawn`. Returns those of each of `which`: none where
+    // there are no goods, where they are strapped together, and where they were unpacked before.
+    template<class Places>
+    std::vector<LooseGoods> unpack(PhysxWorld& world, const Places& places, const std::vector<PalletRack::Stock>& stock, Object3D& drawn,
+                                   const std::vector<::physx::PxRigidActor*>& pallets, const std::vector<std::size_t>& which,
+                                   ::physx::PxMaterial* material = nullptr) {
+
+        using namespace ::physx;
+        if (pallets.size() != places.size()) throw std::invalid_argument("unpack: the bodies are not those of these places");
+        for (const auto place : which) {
+            if (place >= places.size()) throw std::out_of_range("unpack: there is no place " + std::to_string(place));
+        }
+        std::vector<LooseGoods> out(which.size());
+        if (!drawsStock(stock, drawn)) return out;
+        drawn.updateWorldMatrix(true, false);
+        const auto toDrawn = Matrix4(*drawn.matrixWorld).invert();
+        const auto wood = palletColliders();
+
+        // What draws the goods of a place, and as which instance. A simpler version follows only once it is drawn, and a ray
+        // finds it before that.
+        std::map<std::size_t, std::pair<std::vector<InstancedMesh*>, std::size_t>> goods;
+        for (const auto& each : stock) {
+            if (!each.goods) continue;
+            auto meshes = meshesOf(each, drawn);
+            for (auto* level : drawn.children[each.child]->children) {
+                auto* mesh = level->as<InstancedMesh>();
+                if (mesh && mesh->count() == each.places.size() && std::find(meshes.begin(), meshes.end(), mesh) == meshes.end()) meshes.push_back(mesh);
+            }
+            for (std::size_t i = 0; i < each.places.size(); ++i) goods[each.places[i]] = {meshes, i};
+        }
+
+        // Loads that are the same share their pieces' geometries.
+        struct Kind {
+            std::vector<LoadPiece> pieces;
+            std::vector<std::size_t> of;// indices into `which`
+        };
+        std::map<std::tuple<LoadKind, float, std::uint64_t>, Kind> kinds;
+        for (std::size_t w = 0; w < which.size(); ++w) {
+            const auto& place = places[which[w]];
+            auto* pallet = pallets[which[w]];
+            // Its boxes are the pallet's own and then the goods'.
+            if (!pallet || !goods.contains(which[w]) || pallet->getNbShapes() < place.colliders.size()) continue;
+            const auto [at, isNew] = kinds.try_emplace({place.load, place.loadRoom, place.loadSeed});
+            auto& kind = at->second;
+            if (isNew) kind.pieces = makeLoadPieces(place.load, place.loadRoom, place.loadSeed);
+            if (kind.pieces.empty()) continue;
+            kind.of.push_back(w);
+
+            std::vector<PxShape*> shapes(place.colliders.size());
+            pallet->getShapes(shapes.data(), static_cast<PxU32>(shapes.size()));
+            for (std::size_t i = wood.size(); i < shapes.size(); ++i) pallet->detachShape(*shapes[i], false);
+            if (auto* body = pallet->is<PxRigidDynamic>()) {
+                std::vector<PxReal> densities(body->getNbShapes(), 1.f);
+                for (std::size_t i = 0; i < wood.size(); ++i) densities[i] = wood[i].density;
+                PxRigidBodyExt::updateMassAndInertia(*body, densities.data(), static_cast<PxU32>(densities.size()));
+            }
+        }
+
+        auto group = Group::create();
+        group->name = "loose goods";
+        for (const auto& [what, kind] : kinds) {
+            if (kind.of.empty()) continue;
+            const auto& shown = *goods[which[kind.of.front()]].first.front();
+            for (const auto& piece : kind.pieces) {
+                auto mesh = InstancedMesh::create(piece.geometry, shown.material(), kind.of.size());
+                mesh->name = "loose goods";
+                mesh->castShadow = shown.castShadow;
+                mesh->receiveShadow = shown.receiveShadow;
+                Matrix4 in, turn;
+                in.makeTranslation(piece.position.x, kPalletHeight + piece.position.y, piece.position.z);
+                in.multiply(turn.makeRotationY(piece.yaw));
+                std::vector<PxRigidActor*> actors;
+                for (std::size_t i = 0; i < kind.of.size(); ++i) {
+                    const auto w = kind.of[i];
+                    PxRigidActor* pallet = pallets[which[w]];
+                    const auto stands = pallet->getGlobalPose();
+                    // The scale along the pallet's own axes, as addPallets() has it.
+                    Vector3 position, scale;
+                    Quaternion rotation;
+                    Matrix4(*drawn.matrixWorld).multiply(turn.makeRotationY(places[which[w]].yaw)).decompose(position, rotation, scale);
+                    Matrix4 frame;
+                    frame.compose(fromPxVec3(stands.p), fromPxQuat(stands.q), scale).multiply(in);
+                    auto* body = static_cast<PxRigidDynamic*>(addColliderBoxes(world, piece.colliders, frame, true, material));
+                    // With PhysX's 4 and 1 a stack of them creeps apart and falls by itself.
+                    body->setSolverIterationCounts(16, 2);
+                    if (const auto* moving = pallet->is<PxRigidDynamic>(); moving && !moving->isSleeping()) {
+                        body->setLinearVelocity(PxRigidBodyExt::getVelocityAtPos(*moving, body->getGlobalPose().transform(body->getCMassLocalPose().p)));
+                        body->setAngularVelocity(moving->getAngularVelocity());
+                    } else {
+                        body->putToSleep();
+                    }
+                    mesh->setMatrixAt(i, frame.premultiply(toDrawn));
+                    const auto& [meshes, instance] = goods[which[w]];
+                    if (meshes.front()->instanceColor()) {
+                        Color tone;
+                        meshes.front()->getColorAt(instance, tone);
+                        mesh->setColorAt(i, tone);
+                    }
+                    actors.push_back(body);
+                    out[w].push_back(body);
+                }
+                mesh->computeBoundingSphere();
+                world.bind(*mesh, std::move(actors));
+                group->add(mesh);
+            }
+            // The load itself is drawn no more. A body keeps its instance's scale.
+            for (const auto w : kind.of) {
+                const auto& [meshes, instance] = goods[which[w]];
+                for (auto* mesh : meshes) {
+                    Matrix4 m;
+                    mesh->getMatrixAt(instance, m);
+                    mesh->setMatrixAt(instance, m.scale({0.f, 0.f, 0.f}));
+                    mesh->instanceMatrix()->needsUpdate();
+                }
+            }
+        }
+        if (!group->children.empty()) drawn.add(group);
+        return out;
+    }
+
     // Bodies for `rack` where `drawn` stands. `drawn` is the rack, or an object with copies of its
     // children in the same order, as a scene that was saved and loaded has.
     inline PalletRackBodies addPalletRack(PhysxWorld& world, const PalletRack& rack, Object3D& drawn, bool loose,
@@ -151,6 +287,13 @@ namespace threepp::industrial {
     inline PalletRackBodies addPalletRack(PhysxWorld& world, PalletRack& rack, bool loose = false, ::physx::PxMaterial* material = nullptr) {
 
         return addPalletRack(world, rack, rack, loose, material);
+    }
+
+    // The goods at some of the rack's places(), for what addPalletRack() returned.
+    inline std::vector<LooseGoods> unpack(PhysxWorld& world, PalletRack& rack, const PalletRackBodies& bodies, const std::vector<std::size_t>& which,
+                                          ::physx::PxMaterial* material = nullptr) {
+
+        return unpack(world, rack.places(), rack.stock(), rack, bodies.pallets, which, material);
     }
 
 }// namespace threepp::industrial
