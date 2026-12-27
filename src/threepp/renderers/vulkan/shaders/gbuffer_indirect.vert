@@ -108,7 +108,8 @@ void main() {
 #endif
 
     const vec3 inPos    = fetchVec3(d.posAddr, vid);// positions are always float
-    const vec3 inNormal = (d.nrmAddr != 0ul) ? fetchNormal(d.nrmAddr, d.packedAttrs, vid) : vec3(0.0, 1.0, 0.0);
+    // Without normals: zeros, for which gbuffer.frag takes the triangle's own.
+    const vec3 inNormal = (d.nrmAddr != 0ul) ? fetchNormal(d.nrmAddr, d.packedAttrs, vid) : vec3(0.0);
     const vec2 inUv     = (d.uvAddr  != 0ul) ? fetchUv(d.uvAddr, d.packedAttrs, vid) : vec2(0.0);
     // prevPos: for static meshes the host sets prevPosAddr == posAddr so this
     // collapses to motionMat-only motion; skinned / displaced meshes have

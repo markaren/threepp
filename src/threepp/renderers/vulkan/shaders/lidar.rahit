@@ -21,7 +21,7 @@
 layout(set = 0, binding = 1, scalar) readonly buffer GeomDescBuf { GeometryDesc geoms[]; };
 layout(set = 0, binding = 2, scalar) readonly buffer MatDescBuf { MaterialDesc mats[]; };
 layout(set = 0, binding = 7) uniform sampler2D albedoMaps[kMaxMaterialTextures];
-#include "hit_fetch.glsl"// fetchUvAt
+#include "hit_fetch.glsl"// fetchUvAt, materialAlphaAt
 
 // The head of LidarPushConstants (lidar_shared.h).
 layout(push_constant) uniform Pc {
@@ -59,10 +59,8 @@ float beamRandom() {
 void main() {
     const int inst = gl_InstanceCustomIndexEXT;
     const MaterialDesc m = mats[geoms[inst].flags >> kGeomFlagMaterialShift];
-    if (m.albedoTexIndex < 0 || m.alphaCutoff == 0.0) return;
+    if (!MATERIAL_HAS_ALPHA(m) || m.alphaCutoff == 0.0) return;
 
-    const vec2  uv = fetchUvAt(inst, gl_PrimitiveID, bary);
-    const int   ti = clamp(m.albedoTexIndex, 0, int(kMaxMaterialTextures) - 1);
-    const float a  = textureLod(albedoMaps[nonuniformEXT(ti)], (m.uvTransform * vec3(uv, 1.0)).xy, 0.0).a;
+    const float a = materialAlphaAt(m, fetchUvAt(inst, gl_PrimitiveID, bary));
     if (m.alphaCutoff > 0.0 ? a < m.alphaCutoff : a <= beamRandom()) ignoreIntersectionEXT;
 }

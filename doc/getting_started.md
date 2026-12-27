@@ -185,7 +185,7 @@ Useful members you will reach for constantly:
 | `castShadow` / `receiveShadow` | Shadow map participation (off by default). |
 | `frustumCulled` | Per-frame frustum test. On by default; turn off for objects whose bounds lie about their real extent. |
 | `renderOrder` | Manual sort key; negative pushes behind everything (skyboxes, backdrops). |
-| `layers` | Bitmask. An object renders only if it shares a layer with the camera; `Raycaster` honours it too. |
+| `layers` | Bitmask. An object renders only if it shares a layer with the camera; `Raycaster` honours it too. `VulkanRenderer` has one set of rays, lights and shadows for all its views: they take in what any of the frame's cameras shows. |
 | `userData` | `unordered_map<string, std::any>` for your own per-node data. |
 | `name` | Free-form label; the key for `getObjectByName`. |
 

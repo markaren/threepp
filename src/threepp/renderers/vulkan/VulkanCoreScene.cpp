@@ -62,21 +62,26 @@ namespace {
     // mesh hidden at run time keeps its entries (MeshEntry::hidden), and the
     // walk must reach it, under a hidden group or level too (a LOD's level
     // switch is then a flip). f(node, effectivelyVisible, underLod) returns
-    // whether the node is a LOD.
+    // whether the node is a LOD. A mesh with several materials is followed by
+    // the parts f made for it (vulkan::MaterialParts), then by its children.
     template<class F>
-    void walkSceneGraph(Object3D& o, bool parentVisible, bool underLod, F& f) {
+    void walkSceneGraph(Object3D& o, bool parentVisible, bool underLod, const vulkan::MaterialParts& parts, F& f) {
         const bool vis = parentVisible && o.visible;
         const bool isLod = f(o, vis, underLod);
-        for (Object3D* c : o.children) walkSceneGraph(*c, vis, underLod || isLod, f);
+        if (const auto* list = parts.find(o))
+            for (Object3D* p : *list) walkSceneGraph(*p, vis, underLod, parts, f);
+        for (Object3D* c : o.children) walkSceneGraph(*c, vis, underLod || isLod, parts, f);
     }
 
     // The same walk, calling post(node) once its subtree is done (the
     // expansion stamps SnapNode::subtreeEnd with it).
     template<class F, class P>
-    void walkSceneGraph(Object3D& o, bool parentVisible, bool underLod, F& f, P& post) {
+    void walkSceneGraph(Object3D& o, bool parentVisible, bool underLod, const vulkan::MaterialParts& parts, F& f, P& post) {
         const bool vis = parentVisible && o.visible;
         const bool isLod = f(o, vis, underLod);
-        for (Object3D* c : o.children) walkSceneGraph(*c, vis, underLod || isLod, f, post);
+        if (const auto* list = parts.find(o))
+            for (Object3D* p : *list) walkSceneGraph(*p, vis, underLod, parts, f, post);
+        for (Object3D* c : o.children) walkSceneGraph(*c, vis, underLod || isLod, parts, f, post);
         post(o);
     }
 
@@ -136,6 +141,17 @@ namespace {
         if (dynamic_cast<Sprite*>(&o)) k |= kNodeSprite;
         kinds.emplace(t, k);
         return k;
+    }
+
+    // Whether a mesh (of that nodeKind) is drawn by its parts, one per material.
+    // Not a mesh whose vertices come from somewhere else than its attributes,
+    // or one another pass draws: those keep their first material.
+    bool drawnByParts(uint32_t kind, const Mesh& m) {
+        if (m.numMaterials() < 2u) return false;
+        constexpr uint32_t whole = kNodeSplat | kNodeSky | kNodeDisplaced | kNodeGrass | kNodeField | kNodeWindscreen | kNodeSoft;
+        if ((kind & whole) != 0u) return false;
+        const auto first = m.material();
+        return !(first && first->tetSkinning) && m.userData.count("threepp.gpuSurface") == 0;
     }
 
     enum MaterialKind : uint32_t {
@@ -402,12 +418,12 @@ uint32_t VulkanRenderer::Impl::materialStateBits(const Material* mat, const Mate
             if (!mat) return bits;
             if (mat->tetSkinning && mat->tetTexture != nullptr) bits |= kSnapTet;
             // Unlit transparent untextured mesh → raster overlay routing (see
-            // kSnapUiBlend). Textured basics stay traced — the overlay fill
-            // pipelines have no sampler. Vertex-colored ones route too, via
+            // kSnapUiBlend). Textured basics (a map or an alphaMap) stay
+            // traced — the overlay fill pipelines have no sampler. Vertex-colored ones route too, via
             // the overlayMeshColoredPipelines / line-geometry-cache path
             // (drawOverlayMesh); before that path existed they stayed in the
             // G-buffer and rendered opaque, ignoring transparent/opacity.
-            if (!wire && basic && basic->transparent && !basic->map) bits |= kSnapUiBlend;
+            if (!wire && basic && basic->transparent && !basic->map && !basic->alphaMap) bits |= kSnapUiBlend;
             // ParticleSprites billboard mesh — detected by the unique material-name
             // marker (cheap: a length-mismatch reject for the empty-named common
             // case). Routed to the dedicated billboard pass and excluded from the
@@ -419,12 +435,12 @@ uint32_t VulkanRenderer::Impl::materialStateBits(const Material* mat, const Mate
         }
 
 uint32_t VulkanRenderer::Impl::nodeStateBits(const Object3D& o, const Mesh* mesh, uint32_t kinds) const {
-            uint32_t bits = 0u;
-            if (overlayLayer_ >= 0 && o.layers.isEnabled(static_cast<unsigned>(overlayLayer_))) bits |= kSnapOverlay;
+            uint32_t bits = layersShown(o, cameraLayers_) ? 0u : kSnapMatHidden;
+            if (overlayLayer_ >= 0 && layerOptIn(o, static_cast<unsigned>(overlayLayer_))) bits |= kSnapOverlay;
             // A windscreen is never traced or rasterized into the G-buffer: the
             // overlay pass draws it over the finished picture (WindscreenPass).
             if ((kinds & kSnapWindscreen) != 0u) bits |= kSnapOverlay;
-            if (o.layers.isEnabled(VulkanRenderer::kSensorOnlyLayer)) bits |= kSnapSensorOnly;
+            if (layerOptIn(o, VulkanRenderer::kSensorOnlyLayer)) bits |= kSnapSensorOnly;
             if ((kinds & kSnapSkinned) != 0u && hasSkeletonBones(static_cast<const SkinnedMesh&>(*mesh))) bits |= kSnapPosed;
             return bits;
         }
@@ -506,7 +522,7 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                 sn.geomB = geom.get();
                 if (geom) sn.geomId = geom->id;
                 if (geom) sn.attrVer = geom->attributesVersion();
-                const bool matHidden = line->material() && !line->material()->visible;
+                const bool matHidden = (line->material() && !line->material()->visible) || !layersShown(*line, primaryLayers_);
                 if (matHidden) sn.flags |= kSnapMatHidden;
                 if (!matHidden && geom && geom->hasAttribute("position")) {
                     sn.flags |= kSnapHasPos;
@@ -528,7 +544,7 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                 sn.geomB = geom.get();
                 if (geom) sn.geomId = geom->id;
                 if (geom) sn.attrVer = geom->attributesVersion();
-                const bool matHidden = pts->material() && !pts->material()->visible;
+                const bool matHidden = (pts->material() && !pts->material()->visible) || !layersShown(*pts, primaryLayers_);
                 if (matHidden) sn.flags |= kSnapMatHidden;
                 if (!matHidden && geom && geom->hasAttribute("position")) {
                     sn.flags |= kSnapHasPos;
@@ -538,6 +554,17 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
                 return;
             }
             auto* m = (kind & kNodeMesh) ? dynamic_cast<Mesh*>(&o) : nullptr;
+            // Several materials: its parts are met next (walkSceneGraph), and
+            // hold the entries. Hidden and not made yet, they wait.
+            const bool byParts = m && drawnByParts(kind, *m);
+            if (byParts && (vis || entriesWhileHidden(*m, underLod) || materialParts_.find(*m))) {
+                materialParts_.sync(*m);
+                sn.mesh  = m;
+                sn.flags = kSnapKindOther | kSnapParts;
+                w.snap.push_back(sn);
+                return;
+            }
+            if (m && !byParts) materialParts_.forget(*m);// it has one material again
             // Hidden: kind Other, pointer identity only, unless it has
             // entries while hidden (see entriesWhileHidden above).
             if (!m || (!vis && !entriesWhileHidden(*m, underLod))) {
@@ -580,15 +607,15 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
             const size_t snIdx = w.snap.size() - 1;
             const bool hidden = !vis || matHidden;
             if (hidden && !entriesWhileHidden(*m, underLod)) return;
+            // No instances: nothing to draw, as on GL. The node keeps the count
+            // it was recorded with, so a setCount records it anew.
+            if (inst && inst->count() == 0) return;
             // SplatClouds are composited by the compute tile rasterizer
             // (SplatPass), not by the G-buffer. The unit quad they carry is
             // a GL-backend implementation detail — it has no normals and
             // describes no surface — so it is recorded in the snapshot (an
             // add/remove still invalidates the scene) and then dropped
             // before any entry, BLAS or TLAS instance is built from it.
-            // The missing "normal" attribute would exclude it two lines
-            // below anyway; saying so out loud is the difference between an
-            // invariant and a coincidence.
             if (kind & kNodeSplat) return;
             // A threepp::Sky is the environment, not a mesh. Its dome is a
             // 1000 m box carrying a ShaderMaterial no deferred path shades;
@@ -603,7 +630,6 @@ void VulkanRenderer::Impl::recordSceneNode(SceneWalkOut& w, Object3D& o, bool vi
             }
             auto geom = m->geometry();
             if (!geom || !geom->hasAttribute("position")) return;
-            if (!geom->hasAttribute("normal")) return;
             // Particle billboard meshes are excluded from the traced/
             // rasterized scene exactly like overlays (kSnapParticle folds
             // into isOverlay so every
@@ -795,6 +821,10 @@ bool VulkanRenderer::Impl::snapNodeUnchanged(const SnapNode& sn, Object3D& o, bo
             const bool visFlip = ((sn.flags & kSnapHidden) != 0u) == vis;
             if (kind == kSnapKindOther) {
                 if (visFlip) return false;
+                // Several materials still, and the parts as they were: a new
+                // list or another geometry in one is a change.
+                if ((sn.flags & kSnapParts) != 0u)
+                    return drawnByParts(nodeKind(o), *sn.mesh) && !materialParts_.sync(*sn.mesh);
                 // LOD parity (see the full pass): re-run level selection
                 // every frame. Pre-order walk ⇒ the mutation lands before
                 // this LOD's children are visited, so a level switch flips
@@ -811,12 +841,13 @@ bool VulkanRenderer::Impl::snapNodeUnchanged(const SnapNode& sn, Object3D& o, bo
             if (kind == kSnapKindLine || kind == kSnapKindPoints) {
                 auto geom = sn.line ? sn.line->geometry() : sn.pts->geometry();
                 auto matL = sn.line ? sn.line->material() : sn.pts->material();
-                const bool matHidden = matL && !matL->visible;
+                const bool matHidden = (matL && !matL->visible) || !layersShown(o, primaryLayers_);
                 return !(visFlip || geom.get() != sn.geom || (geom && geom->id != sn.geomId) ||
                          (sn.geomB && sn.geomB->attributesVersion() != sn.attrVer) ||
                          matHidden != ((sn.flags & kSnapMatHidden) != 0u));
             }
             Mesh* m = sn.mesh;
+            if (m->numMaterials() > 1u && drawnByParts(nodeKind(o), *m)) return false;// it had one
             {
                 const auto geomNow = m->geometry();
                 const auto matNow = m->material();
@@ -898,7 +929,7 @@ bool VulkanRenderer::Impl::sceneSnapshotMatches(Object3D& scene, Camera& camera)
                 }
                 return (sn.flags & kSnapKindMask) == kSnapKindOther && (sn.flags & kSnapLod) != 0u;
             };
-            walkSceneGraph(scene, true, false, visit);
+            walkSceneGraph(scene, true, false, materialParts_, visit);
             ok = ok && cur == sceneSnapshot_.size();
             if (ok) {
                 for (const SnapFlip& f : flips) {
@@ -1027,7 +1058,11 @@ void VulkanRenderer::Impl::diffSceneNode(SceneDelta& d, SceneWalkOut& w, Object3
             }
             if (entered) {
                 const bool childUnderLod = underLod || isLod;
-                for (Object3D* c : o.children) {
+                // A mesh's parts first, as walkSceneGraph has them.
+                const auto* parts = materialParts_.find(o);
+                const size_t partCount = parts ? parts->size() : 0u;
+                for (size_t ci = 0; ci < partCount + o.children.size(); ++ci) {
+                    Object3D* c = ci < partCount ? (*parts)[ci] : o.children[ci - partCount];
                     int64_t m = -1;
                     if (oc < oend) {
                         if (old[oc].obj == c && old[oc].objId == c->id) {
@@ -1103,7 +1138,7 @@ void VulkanRenderer::Impl::deltaWalkCheck(Object3D& scene, Camera& camera) {
                 snap[open.back()].subtreeEnd = static_cast<uint32_t>(snap.size());
                 open.pop_back();
             };
-            walkSceneGraph(scene, true, false, visit, post);
+            walkSceneGraph(scene, true, false, materialParts_, visit, post);
             uint64_t bad = 0;
             const auto mismatch = [&](const char* what, size_t k) {
                 if (bad++ < 8) THREEPP_LOGF(vulkan::kLogScene, Warn, "slot delta differs from a full walk: %s %zu", what, k);
@@ -1175,6 +1210,8 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                 std::unordered_map<const Material*, unsigned int> compared;
                 for (const FlatMaterial& fm : flatMats_) compared.emplace(fm.mat, fm.version);
                 flatWatch_.clear();
+                flatParts_.clear();
+                std::unordered_set<const Object3D*> withParts;
                 flatMats_.clear();
                 flatGeoms_.clear();
                 std::unordered_map<const Material*, size_t> matAt;
@@ -1182,6 +1219,10 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                 for (uint32_t k = 0; k < snap.size(); ++k) {
                     const SnapNode& sn = snap[k];
                     const uint32_t kind = sn.flags & kSnapKindMask;
+                    if (sn.flags & kSnapParts) {
+                        flatParts_.push_back(k);
+                        withParts.insert(sn.obj);
+                    }
                     if (kind == kSnapKindOther && (sn.flags & (kSnapLod | kSnapHidden)) == 0u) continue;
                     flatWatch_.push_back(k);
                     if (sn.geomB && geomSeen.insert(sn.geomB).second) flatGeoms_.emplace_back(sn.geomB, sn.attrVer);
@@ -1201,7 +1242,19 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                     if (sn.spanIndex >= 0) fm.nodes.push_back(k);
                 }
                 flatWatchGen_ = snapshotGen_;
+                if (!materialParts_.empty()) materialParts_.retain(withParts, frameSerial_);
             }
+            // The parts of the meshes with several materials, before their
+            // nodes are tested. A new list or geometry is a change of
+            // structure below the mesh, for the walk that follows to enter.
+            bool partsRemade = false;
+            for (const uint32_t k : flatParts_) {
+                if (!materialParts_.sync(*snap[k].mesh)) continue;
+                snap[k].mesh->structureChanged();
+                partsRemade = true;
+            }
+            if (partsRemade) return false;
+            if (!materialParts_.empty()) materialParts_.sweep(frameSerial_);
             // Per geometry: an attribute added, replaced or removed. (The version
             // lies beside the draw range.) Here and below the objects to come
             // are asked for ahead: a scene of some thousands of them is more
@@ -1282,7 +1335,9 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                     // A mesh recorded with no entries, or a LOD, takes the
                     // replay.
                     if (visFlip) {
-                        if ((sn.flags & kSnapLod) != 0u || (nodeKind(o) & ~kNodeNoEntries) != 0u) return false;
+                        if ((sn.flags & kSnapLod) != 0u ||
+                            ((nodeKind(o) & ~kNodeNoEntries) != 0u && (sn.flags & kSnapParts) == 0u))
+                            return false;
                         groupFlips.emplace_back(k, !vis);
                     }
                     if ((sn.flags & kSnapLod) != 0u && vis && sn.lod->autoUpdate) sn.lod->update(camera);
@@ -1296,9 +1351,10 @@ bool VulkanRenderer::Impl::flatSnapshotCheck(Object3D& scene, Camera& camera) {
                         return false;
                     continue;
                 }
-                if (((nodeStateBits(o, sn.mesh, sn.flags) ^ sn.flags) & kSnapNodeState) != 0u) return false;
+                const uint32_t nodeState = nodeStateBits(o, sn.mesh, sn.flags);
+                if (((nodeState ^ sn.flags) & kSnapNodeState) != 0u) return false;
                 if (sn.instCount >= 0 && sn.inst->count() != static_cast<size_t>(sn.instCount)) return false;
-                const bool matHidden = sn.mat && !sn.mat->visible;
+                const bool matHidden = (sn.mat && !sn.mat->visible) || (nodeState & kSnapMatHidden) != 0u;
                 if (!visFlip && matHidden == ((sn.flags & kSnapMatHidden) != 0u)) continue;
                 // Hidden or shown: a flip of its span, as the replay's (a LOD's
                 // level switch too); a span whose admission has not landed is
@@ -1613,11 +1669,24 @@ void VulkanRenderer::Impl::boxSpansForCull() {
             }
         }
 
+void VulkanRenderer::Impl::takeCameraLayers(const Camera& camera) {
+            primaryLayers_ = camera.layers.mask();
+            cameraLayers_  = primaryLayers_;
+            // The lens rig's faces and the water mirror look with the primary's.
+            for (const auto& v : views_) {
+                if (!v->secondary || !v->camera || v->pendingDestroy || v->paused || v->lensRigFace || v->waterMirror) continue;
+                cameraLayers_ |= v->camera->layers.mask();
+            }
+        }
+
 // Whether the view's cull would walk the spans this frame: false when its
 // results still hold (same frustum, same draw inputs, same GPU-cull split).
-bool VulkanRenderer::Impl::cullWouldWalk(const Matrix4& vp, bool gpuCull) const {
+// A camera that sees less than the scene holds asks each mesh for its layers,
+// which no version covers: it walks every frame.
+bool VulkanRenderer::Impl::cullWouldWalk(const Matrix4& vp, bool gpuCull, uint32_t cameraLayers) const {
             const ViewContext& v = view();
             return !(v.cullValidVersion == drawInputsVersion_ && v.cullGpuSpans == gpuCull &&
+                     v.cameraLayers == cameraLayers && (cameraLayers_ & ~cameraLayers) == 0u &&
                      v.inFrustum.size() == lastVisibleEntries_.size() &&
                      std::memcmp(v.prevCullVp, vp.elements.data(), 64) == 0);
         }
@@ -1625,7 +1694,7 @@ bool VulkanRenderer::Impl::cullWouldWalk(Camera& camera) const {
             if (lastVisibleEntries_.empty()) return false;
             Matrix4 vp;
             vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-            return cullWouldWalk(vp, drawGenCullsOnGpu());
+            return cullWouldWalk(vp, drawGenCullsOnGpu(), camera.layers.mask());
         }
 
 void VulkanRenderer::Impl::cullEntriesAgainstFrustum(Camera& camera) {
@@ -1648,7 +1717,10 @@ void VulkanRenderer::Impl::cullEntriesAgainstFrustum(Camera& camera) {
             // Stage 4: a span draw_gen.comp writes is culled per instance there,
             // from this frame's planes; here it keeps its span-level answer.
             const bool gpuCull = drawGenCullsOnGpu();
-            if (!cullWouldWalk(vp, gpuCull)) return;
+            const uint32_t layers = camera.layers.mask();
+            if (!cullWouldWalk(vp, gpuCull, layers)) return;
+            // Entries only another view's camera sees are among the scene's.
+            const bool layered = (cameraLayers_ & ~layers) != 0u;
             DrawStats& stats = drawStatsOut();
             ++stats.cullWalks;
             cull.assign(lastVisibleEntries_.size(), uint8_t{1});
@@ -1704,8 +1776,9 @@ void VulkanRenderer::Impl::cullEntriesAgainstFrustum(Camera& camera) {
                 }
                 EntrySpan& sp = entrySpans_[s];
                 MeshEntry& e0 = entries[sp.first];
-                // Hidden at run time (MeshEntry::hidden): drawn in no view.
-                if (sp.hidden) {
+                // Hidden at run time (MeshEntry::hidden): drawn in no view. On
+                // layers this camera has none of: not in this one.
+                if (sp.hidden || (layered && !sp.isFree && sp.mesh && !layersShown(*sp.mesh, layers))) {
                     std::fill_n(cull.begin() + sp.first, sp.count, uint8_t{0});
                     continue;
                 }
@@ -1861,6 +1934,7 @@ void VulkanRenderer::Impl::cullEntriesAgainstFrustum(Camera& camera) {
             // frustum or the scene draw inputs change.
             view().cullValidVersion = drawInputsVersion_;
             view().cullGpuSpans = gpuCull;
+            view().cameraLayers = layers;
             std::memcpy(view().prevCullVp, vp.elements.data(), 64);
         }
 
@@ -1869,6 +1943,7 @@ void VulkanRenderer::Impl::ensureSceneBuilt(Object3D& scene, Camera& camera) {
             // The whole scene build, every phase below included (the profiler
             // is flat: a nested phase adds to this key too).
             THREEPP_CPUPROF("scene.0_total");
+            takeCameraLayers(camera);
             // The locals the phases share (SceneBuildFrame.hpp).
             SceneBuildFrame sb;
             prepareSceneBuild(sb, scene, camera);
@@ -2214,6 +2289,7 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                     ((sn.flags & kSnapHidden) != 0u) == vis)
                     return false;
                 Mesh* m = sn.mesh;
+                if (m->numMaterials() > 1u && drawnByParts(nodeKind(o), *m)) return false;
                 const auto geom = m->geometry();
                 const auto mat = m->material();
                 if (geom.get() != sn.geom || mat.get() != sn.mat || (geom && geom->id != sn.geomId) ||
@@ -2300,7 +2376,7 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                 if (o.resident) rec.flags |= kSnapResident;
                 return (rec.flags & kSnapLod) != 0u;
             };
-            walkSceneGraph(scene, true, false, visitRecord, postRecord);
+            walkSceneGraph(scene, true, false, materialParts_, visitRecord, postRecord);
             profExpand.stop();
             if (reuseNodes && walkCheck) {
                 // The same walk without reuse, compared node for node.
@@ -2319,7 +2395,7 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                 skySeen_ = nullptr;
                 anyRowsDeferred = false;
                 reuseNodes = false;
-                walkSceneGraph(scene, true, false, visitRecord, postRecord);
+                walkSceneGraph(scene, true, false, materialParts_, visitRecord, postRecord);
                 uint64_t bad = 0;
                 const auto mismatch = [&](const char* what, size_t k) {
                     if (bad++ < 8) THREEPP_LOGF(vulkan::kLogScene, Warn, "walk reuse differs: %s %zu", what, k);
@@ -2400,7 +2476,7 @@ void VulkanRenderer::Impl::expandSceneEntries(Object3D& scene, Camera& camera) {
                 builtFields.clear();
                 sceneSnapshot_.clear();
                 skySeen_ = nullptr;
-                walkSceneGraph(scene, true, false, visitRecord, postRecord);
+                walkSceneGraph(scene, true, false, materialParts_, visitRecord, postRecord);
             }
             // The same entries as before with some hidden or shown is no
             // structural change (the fingerprints match), but the TLAS masks,
@@ -3597,21 +3673,22 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                             : 1u;
                     rec.lastDirtyFrame = frameSerial_;
 
-                    auto* nrmAttr = entries[i].mesh->geometry()->getAttribute<float>("normal");
+                    // None for a record without normals (flatNormals).
+                    auto* nrmAttr = rec.flatNormals ? nullptr : entries[i].mesh->geometry()->getAttribute<float>("normal");
                     // An attribute put in another's place: its updateRange
                     // says what was written in it, not what differs from the
                     // one these buffers hold.
                     if (posAttr->id != rec.attrVersions.positionId) posAttr->updateRange.count = -1;
                     if (nrmAttr && nrmAttr->id != rec.attrVersions.normalId) nrmAttr->updateRange.count = -1;
-                    // The frame-cb route needs normals (the same
-                    // requirement refreshGeomBlasBatch enforces).
-                    const bool frameRoute = nrmAttr != nullptr;
+                    // The frame-cb route uploads float normals: a narrowed
+                    // one, unchanged, stays as it is on the other route.
+                    const bool frameRoute = nrmAttr != nullptr || rec.flatNormals;
                     if (!frameRoute) {
                         // Diagnostics (THREEPP_VK_DRAW_STATS): which edits drain the device.
                         static const bool logDrains = vulkan::env::integer("THREEPP_VK_DRAW_STATS").value_or(0) > 0;
                         static std::unordered_set<const void*> logged;
                         if (logDrains && logged.insert(geomKey).second)
-                            THREEPP_LOGF(vulkan::kLogDrawStats, Info, "drained edit: mesh '%s', %u verts, no normals",
+                            THREEPP_LOGF(vulkan::kLogDrawStats, Info, "drained edit: mesh '%s', %u verts, narrowed normals",
                                          entries[i].mesh->name.c_str(), rec.vertexCount);
                     }
                     if (frameRoute) {
@@ -3621,7 +3698,8 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                             // slot per frame in flight, each holding
                             // positions then normals in the buffers'
                             // own (possibly packed) formats.
-                            const VkDeviceSize nrmBytes = (rec.packedMask & kPackedNormal)
+                            const VkDeviceSize nrmBytes = !nrmAttr ? 0u
+                                    : (rec.packedMask & kPackedNormal)
                                     ? VkDeviceSize(rec.vertexCount) * sizeof(uint32_t)
                                     : VkDeviceSize(nrmAttr->array().size()) * sizeof(float);
                             rec.dynStagingSlotBytes = rec.vbBytes + nrmBytes;
@@ -5479,6 +5557,10 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::buildMaterialDesc(Mesh&
                 md.occlusionTexIndex = ensureMaterialTexture(tex, true);
                 copyTexUvTransform(md.uvTransformOcclusion, tex);
             }
+            if (auto tex = alphaTexOf(m)) {
+                md.alphaTexIndex = ensureMaterialTexture(tex);
+                copyTexUvTransform(md.uvTransformAlpha, tex);
+            }
             if (auto tex = detailTexOf(m)) {
                 md.detailTexIndex = ensureMaterialTexture(tex);
             }
@@ -6018,7 +6100,8 @@ void VulkanRenderer::Impl::listCensusNodes(Object3D& scene, CensusNodes& list) {
                 return false;
             };
             auto leave = [&](Object3D&) { path.pop_back(); };
-            walkSceneGraph(scene, true, false, visit, leave);
+            static const vulkan::MaterialParts none;// no light, sprite or splat among them
+            walkSceneGraph(scene, true, false, none, visit, leave);
         }
 
 const VulkanRenderer::Impl::SceneCensus& VulkanRenderer::Impl::sceneCensus(Object3D& scene) {
@@ -6046,7 +6129,7 @@ const VulkanRenderer::Impl::SceneCensus& VulkanRenderer::Impl::sceneCensus(Objec
                 const CensusNodes::Node& n = list->nodes[k];
                 const bool vis = (n.parent < 0 || list->shown[static_cast<size_t>(n.parent)] != 0u) && n.obj->visible;
                 list->shown[k] = vis ? 1u : 0u;
-                if (vis && n.light) c.lights.push_back({n.light, n.lightKind});
+                if (vis && n.light && (n.light->layers.mask() & cameraLayers_) != 0u) c.lights.push_back({n.light, n.lightKind});
                 if (vis && n.sprite) c.sprites.push_back(n.sprite);
                 if (n.splat) c.splats.push_back(n.splat);
             }
@@ -6056,7 +6139,7 @@ const VulkanRenderer::Impl::SceneCensus& VulkanRenderer::Impl::sceneCensus(Objec
 void VulkanRenderer::Impl::collectWorldSprites(Object3D& scene) {
             lastVisibleSprites_.clear();
             for (Sprite* sp : sceneCensus(scene).sprites) {
-                if (sp->screenSpace) continue;
+                if (sp->screenSpace || !layersShown(*sp, primaryLayers_)) continue;
                 auto mat = sp->material();
                 if (!mat || !mat->visible) continue;
                 auto* mm = dynamic_cast<MaterialWithMap*>(mat.get());
@@ -6123,7 +6206,7 @@ void VulkanRenderer::Impl::collectSplatClouds(Object3D& scene, Camera& camera) {
             for (SplatCloud* sc : sceneCensus(scene).splats) {
                 if (sc->splatCount() == 0) continue;
                 auto mat = sc->material();
-                bool effectiveVisible = !(mat && !mat->visible);
+                bool effectiveVisible = !(mat && !mat->visible) && layersShown(*sc, cameraLayers_);
                 for (Object3D* n = sc; effectiveVisible && n; n = n->parent)
                     if (!n->visible) effectiveVisible = false;
                 if (!effectiveVisible) {
@@ -6489,6 +6572,7 @@ VulkanRenderer::Impl::MaterialViews VulkanRenderer::Impl::materialViewsOf(const 
             v.sheen = dynamic_cast<const MaterialWithSheen*>(&mat);
             v.irid = dynamic_cast<const MaterialWithIridescence*>(&mat);
             v.disp = dynamic_cast<const MaterialWithDisplacementMap*>(&mat);
+            v.alpha = dynamic_cast<const MaterialWithAlphaMap*>(&mat);
             v.basic = dynamic_cast<const MeshBasicMaterial*>(&mat) != nullptr;
             v.taken = true;
             return v;
@@ -6574,6 +6658,7 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
                 d.skin = 0.f;                     // not skin: every skin branch in the shaders is skipped
                 d.skinScatter = 1.f;
                 d.unfogged = 0.f;                 // fogged, as Material::fog defaults to
+                d.alphaTexIndex = -1;
                 static constexpr float kIdent[9] = {1,0,0, 0,1,0, 0,0,1};
                 std::copy(kIdent, kIdent+9, d.uvTransform);
                 std::copy(kIdent, kIdent+9, d.uvTransformNormal);
@@ -6583,6 +6668,7 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
                 std::copy(kIdent, kIdent+9, d.uvTransformClearcoat);
                 std::copy(kIdent, kIdent+9, d.uvTransformClearcoatRough);
                 std::copy(kIdent, kIdent+9, d.uvTransformTransmission);
+                std::copy(kIdent, kIdent+9, d.uvTransformAlpha);
                 return d;
             }();
             // ior of a surface that is NOT refractive at all (flat alpha blend,
@@ -6669,8 +6755,8 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
             }
             // BLEND mode with texture alpha (alphaMode=BLEND, opacity=1.0):
             // alphaCutoff=-1.0 sentinel triggers per-texel stochastic blend in
-            // the deferred shade's ray-query hit handling using the albedo
-            // texture's alpha channel.
+            // the deferred shade's ray-query hit handling using the map's
+            // alpha channel and the alphaMap's green.
             //
             // DECAL refinement (-2.0): transparent + depthWrite=false +
             // polygonOffset is the decal authoring signature (DecalGeometry
@@ -6686,7 +6772,7 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
             if (mat->transparent && d.alphaCutoff == 0.0f) {
                 if (d.transmission == 0.0f) {
                     d.alphaCutoff = (!mat->depthWrite && mat->polygonOffset) ? -2.0f : -1.0f;
-                } else if (auto* mm = v.map; mm && mm->map) {
+                } else if ((v.map && v.map->map) || (v.alpha && v.alpha->alphaMap)) {
                     // BLEND with BOTH a flat opacity/transmission (handled above)
                     // AND a texture: the texel alpha is still the surface's
                     // coverage (a ground-fog card = opacity 0.87 over a soft
@@ -6880,6 +6966,7 @@ void VulkanRenderer::Impl::readMaterialWatch(MaterialWatch& w, const Material& m
                     v.coat ? &v.coat->clearcoatRoughnessMap : &kNone,
                     v.emis ? &v.emis->emissiveMap : &kNone,
                     v.ao ? &v.ao->aoMap : &kNone,
+                    v.alpha ? &v.alpha->alphaMap : &kNone,
                     v.disp ? &v.disp->displacementMap : &kNone,// the last transformed one
                     v.detail ? &v.detail->detailMap : &kNone,
                     v.detail ? &v.detail->detailNormalMap : &kNone,

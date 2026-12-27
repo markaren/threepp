@@ -1205,20 +1205,11 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
             // the frustum cull (tags every entry with `inFrustum`), the
             // per-frame camera VPs (curr jittered, curr unjittered, prev
             // unjittered) and the DrawInfo + indirect-cmd build the gbuf
-            // pass consumes, in that order; the view's shadow maps
-            // (ShadowMode::ShadowMaps): the fit, the caster list and the UBO,
-            // or the dummies back in its deferred set; and the seas' height
-            // mirrors (mirrorSeas, above). They run at once
-            // (THREEPP_VK_CPU_TASKS=0: one after the other), the shadow maps'
-            // once the view's shadow pass exists: its creation allocates
-            // descriptor sets, which is the frame thread's to do. The cull
-            // derives the span bounds the shadow fit reads too, so a cull that
-            // will walk has them derived first, here (boxSpansForCull): the fit
-            // then reads what the cull-then-fit order gives it, not a span half
-            // written.
-            const bool forkShadows = vulkan::par::tasksOn() && view().shadowMaps_ != nullptr;
+            // pass consumes, in that order; and the seas' height mirrors
+            // (mirrorSeas, above). They run at once (THREEPP_VK_CPU_TASKS=0:
+            // one after the other). The view's shadow maps are fitted further
+            // down, after this frame's lights are packed.
             const bool forkMirrors = vulkan::par::tasksOn() && !pendingDisplacedDeforms_.empty();
-            if (forkShadows && cullWouldWalk(camera)) boxSpansForCull();
             const auto drawChain = [&] {
                 cullEntriesAgainstFrustum(camera);
                 {
@@ -1227,16 +1218,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                 }
                 buildIndirectDrawData(currentFrame);
             };
-            const auto shadowChain = [&] { prepareShadowMaps(camera); };
-            if (forkShadows && forkMirrors) {
-                vulkan::par::tasks(true, drawChain, shadowChain, mirrorSeas);
-            } else if (forkMirrors) {
-                vulkan::par::tasks(true, drawChain, mirrorSeas);
-                shadowChain();
-            } else {
-                vulkan::par::tasks(forkShadows, drawChain, shadowChain);
-                mirrorSeas();
-            }
+            vulkan::par::tasks(forkMirrors, drawChain, mirrorSeas);
             // GPU per-instance world matrices — the producer half only; nothing
             // above or below reads its output yet (stage 1 of
             // plans/gpu-driven-instances.md). Placed after ensureHybridResources
@@ -1379,6 +1361,12 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                 THREEPP_CPUPROF("frame.1_uboUpdates");
                 updateLightsUbo(currentFrame, scene, camera);
             }
+            // The view's shadow maps (ShadowMode::ShadowMaps): the fit, the
+            // caster list and the UBO, or the dummies back in its deferred set.
+            // Here, and no earlier: they are fitted to the sun and the lamp
+            // slots just packed. Fitted to the frame before's, a light that
+            // moved had its shadow a frame behind it, and the first frame none.
+            prepareShadowMaps(camera);
 
             // Per-FIF deferred-descriptor refresh: a material texture swapped in
             // place (refreshDirtyMaterialTextures) marked all FIF sets dirty.
@@ -1536,6 +1524,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                 screenSpaceCam_->bottom = 0.f;
                 screenSpaceCam_->updateProjectionMatrix();
             }
+            screenSpaceCam_->layers = camera.layers;// sees what the camera sees
             overlayPass_->record(frameCb(), currentFrame, frameImageIndex_,
                                  scene, sceneCensus(scene).sprites, *screenSpaceCam_, /*screenSpaceOnly=*/true);
             return true;

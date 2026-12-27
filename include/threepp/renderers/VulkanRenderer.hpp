@@ -443,6 +443,13 @@ namespace threepp {
         // World-space work — acceleration structures, lights, materials,
         // textures, probe GI — is built once and shared.
         //
+        // Object3D::layers: a view draws the objects that share a layer with
+        // its own camera. The shared work takes in what ANY camera of the
+        // frame sees: an object one view alone shows is in every view's
+        // reflections, shadows and GI, and a lamp one of them has lights them
+        // all. A SplatCloud and a ParticleField's volume are drawn on the same
+        // rule.
+        //
         // Views are PERSISTENT. addView is expensive (it drains the device and
         // allocates a full deferred chain, reporting the cost); rendering an
         // existing view every frame is not. Do not add and remove per frame.
@@ -893,8 +900,8 @@ namespace threepp {
         // the shadowed lamps cast shadows from shadow maps (setShadowMode), GI
         // is sky and environment light only (no traced bounce, no probe grid),
         // reflections and refraction show the environment only (a reflected
-        // surface is lit without shadows), RTAO is off, and the lidar sensor
-        // throws.
+        // surface is lit without shadows), as does what is seen through a
+        // blended surface, RTAO is off, and the lidar sensor throws.
         [[nodiscard]] bool rayTracingSupported() const;
 
         // Builds, on worker threads, every deferred-shade permutation this
@@ -1982,7 +1989,8 @@ namespace threepp {
         // WITHOUT appearing next to the cloud it approximates.
         //
         // A mesh opts in by enabling kSensorOnlyLayer (splats::makeSensorMesh
-        // does it for a baked surface). From then on, unconditionally: the
+        // does it for a baked surface); Layers::enableAll() asks for every
+        // camera and not for this. From then on, unconditionally: the
         // primary view never rasterizes it, no radiance trace — reflection,
         // refraction, shadow, GI, emissive NEE — has it in its cull mask, and
         // it does not move the GI probe grid. What setSensorOnlySurfaces(true)

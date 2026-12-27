@@ -162,6 +162,10 @@ layout(set = 0, binding = 10, scalar) readonly buffer GeomDescBuf { GeometryDesc
 // when the colour lived in a per-entry desc, never fused into what follows.
 uint matIdxOf(uint entry) { return geoms[entry].flags >> kGeomFlagMaterialShift; }
 uint matIdxOf(int entry) { return geoms[entry].flags >> kGeomFlagMaterialShift; }
+// An unlit surface that shows what is behind it: below opacity 1, or additive. It takes the blends' ray for that with
+// the lit ones (deferred_shade.comp); every other unlit pixel is done with its own colour. Not a displaced mesh, whose
+// transmission is water's.
+bool unlitBlend(uint entry) { return mats[matIdxOf(entry)].transmission > 0.0 && geoms[entry].foamAddress == 0ul; }
 MaterialDesc entryMat(uint entry) {
     MaterialDesc m = mats[matIdxOf(entry)];
     precise vec3 tinted = m.albedo * geoms[entry].instanceColor;

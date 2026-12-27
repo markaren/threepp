@@ -81,8 +81,11 @@ void main() {
     // within one tile, so interpolating between them can only smooth the
     // radius, never under-search a bokeh a tile away. Tile texels are 8
     // half-res px wide, centred at 8·t+3.5, so a half-res pixel hp samples at
-    // texel coordinate (hp−3.5)/8 → uv = (hp+0.5)/(8·tiles).
-    const vec2  tileUV = (vec2(hp) + 0.5) / (8.0 * vec2(float(pc.tilesW), float(pc.tilesH)));
+    // texel coordinate (hp−3.5)/8 → uv = (hp+0.5)/(8·texels), the texels of the
+    // image: a split-screen pane's tiles are a part of them, and the lookup is
+    // kept inside it.
+    const vec2  tiles  = vec2(textureSize(tileTex, 0));
+    const vec2  tileUV = min((vec2(hp) + 0.5) / (8.0 * tiles), (vec2(float(pc.tilesW), float(pc.tilesH)) - 0.5) / tiles);
     const vec2  tm     = texture(tileTex, tileUV).rg;// bilinear (maxNear, maxFar)
     const float R      = max(tm.r, tm.g);
 

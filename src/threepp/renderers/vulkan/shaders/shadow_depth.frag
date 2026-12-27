@@ -8,7 +8,7 @@
 #include "vulkan_shared.h"
 
 // Shadow-map caster: depth only. An alpha-cutout material (alphaCutoff > 0)
-// casts where its albedo alpha reaches the cutoff and nowhere else, the
+// casts where its alpha (the map's times the alphaMap's green) reaches the cutoff and nowhere else, the
 // rule shadowOccludes applies to a shadow ray (deferred_shade_10). Blend,
 // transmissive and strongly emissive materials never reach this pass
 // (buildShadowDrawData leaves them out, as the rays pass them by).
@@ -29,9 +29,16 @@ layout(location = 1) flat in uint vInstanceIdx;
 
 void main() {
     const MaterialDesc m = gbufMats[gbufGeomWords[vInstanceIdx * kGeomDescWords + kGeomDescFlagsWord] >> kGeomFlagMaterialShift];
-    if (m.alphaCutoff > 0.0 && m.albedoTexIndex >= 0) {
-        const int   ai = clamp(m.albedoTexIndex, 0, int(kMaxMaterialTextures) - 1);
-        const float a  = texture(gbufAlbedoMaps[nonuniformEXT(ai)], (m.uvTransform * vec3(vUv, 1.0)).xy).a;
+    if (m.alphaCutoff > 0.0 && MATERIAL_HAS_ALPHA(m)) {
+        float a = 1.0;
+        if (m.albedoTexIndex >= 0) {
+            const int ai = clamp(m.albedoTexIndex, 0, int(kMaxMaterialTextures) - 1);
+            a = texture(gbufAlbedoMaps[nonuniformEXT(ai)], (m.uvTransform * vec3(vUv, 1.0)).xy).a;
+        }
+        if (m.alphaTexIndex >= 0) {
+            const int ti = clamp(m.alphaTexIndex, 0, int(kMaxMaterialTextures) - 1);
+            a *= texture(gbufAlbedoMaps[nonuniformEXT(ti)], (m.uvTransformAlpha * vec3(vUv, 1.0)).xy).g;
+        }
         if (a < m.alphaCutoff) discard;
     }
 }

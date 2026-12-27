@@ -15,9 +15,10 @@ namespace threepp {
     /// Local axes: the rectangle lies in the XY plane; emissive face faces -Z.
     /// Integration model: auto-creates a child Mesh (PlaneGeometry +
     /// MeshStandardMaterial with emissive=color, emissiveIntensity=intensity).
-    /// The path tracer picks it up through the regular emissive-triangle path
-    /// (emissive-tri CDF + NEE). Mutating color/intensity after construction
-    /// requires the path tracer to rebuild the emissive CDF.
+    /// VulkanRenderer lights with that quad as with any other emissive mesh,
+    /// path traced or not. With the quad hidden (mesh()->visible = false) it
+    /// computes the light analytically instead, for the first four such lights,
+    /// and the path trace has none of it. GLRenderer always computes it.
     class RectAreaLight: public Light {
 
     public:
@@ -34,8 +35,7 @@ namespace threepp {
         void setPower(float power);
 
         /// Child mesh representing the emissive quad. Exposed so users can
-        /// configure visibility, layers, or material overrides. Material
-        /// mutations require the path tracer to rebuild its emissive CDF.
+        /// configure visibility, layers, or material overrides.
         [[nodiscard]] const std::shared_ptr<Mesh>& mesh() const;
 
         void updateMatrixWorld(bool force = false) override;

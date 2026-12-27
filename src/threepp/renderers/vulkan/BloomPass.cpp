@@ -152,7 +152,9 @@ namespace threepp::vulkan {
         // single-level bloom.
         BloomPyramid::Chain chain;
         chain.input      = {width, height};
-        chain.base       = {width_, height_};
+        // The levels cover what was rendered: a split-screen pane is smaller
+        // than the images, and lies at their origin.
+        chain.base       = {width, height};
         chain.levels     = levels_;
         chain.threshold  = bloomThreshold;
         chain.clampMax   = bloomClamp;

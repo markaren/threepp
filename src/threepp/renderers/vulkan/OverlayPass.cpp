@@ -1584,6 +1584,7 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
     draws.clear();
     for (Sprite* sp : sprites) {
         if (screenSpaceOnly && !sp->screenSpace) continue;
+        if (!sp->layers.test(camera.layers)) continue;
         auto mat = sp->material();
         if (!mat || !mat->visible) continue;
         auto* mm = dynamic_cast<MaterialWithMap*>(mat.get());
@@ -1638,7 +1639,7 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
     lineDraws.clear();
     if (!screenSpaceOnly) {
         scene.traverseVisible([&](Object3D& o) {
-            auto* ln = dynamic_cast<Line*>(&o);
+            auto* ln = o.layers.test(camera.layers) ? dynamic_cast<Line*>(&o) : nullptr;
             if (!ln) return;
             if (auto mat = ln->material(); mat && !mat->visible) return;
             auto g = ln->geometry();
@@ -1659,7 +1660,7 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
     meshDraws.clear();
     if (!screenSpaceOnly) {
         scene.traverseVisible([&](Object3D& o) {
-            auto* m = dynamic_cast<Mesh*>(&o);
+            auto* m = o.layers.test(camera.layers) ? dynamic_cast<Mesh*>(&o) : nullptr;
             if (!m) return;// Sprites/Lines aren't Meshes — handled above
             auto g = m->geometry();
             if (!g || !g->hasAttribute("position")) return;
@@ -1689,7 +1690,7 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
     pointDraws.clear();
     if (!screenSpaceOnly) {
         scene.traverseVisible([&](Object3D& o) {
-            auto* p = dynamic_cast<Points*>(&o);
+            auto* p = o.layers.test(camera.layers) ? dynamic_cast<Points*>(&o) : nullptr;
             if (!p) return;
             if (auto mat = p->material(); mat && !mat->visible) return;
             auto g = p->geometry();
@@ -1863,6 +1864,7 @@ void OverlayPass::record(VkCommandBuffer cb, uint32_t frame, uint32_t imageIndex
             Color   hemiGround(0x000000);
             bool    haveHemi = false;
             scene.traverseVisible([&](Object3D& o) {
+                if (!o.layers.test(camera.layers)) return;
                 if (auto* hl = o.as<HemisphereLight>()) {
                     if (!haveHemi) {
                         // Toward the sky: the light's world position from the

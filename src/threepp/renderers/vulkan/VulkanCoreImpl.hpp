@@ -313,7 +313,7 @@ namespace threepp {
         // without the round trip. "None can reject" is exactly: not an
         // emitter (the emitter loops skip emissive >= 0.05), not
         // transmissive, not a blend (alphaCutoff < 0), and no
-        // live cutout (alphaCutoff > 0 with an albedo texture). KEEP IN SYNC
+        // live cutout (alphaCutoff > 0 with a map or an alphaMap). KEEP IN SYNC
         // with shadowOccludes (deferred_shade_10_lighting_utils.glsl,
         // probe_update.comp) and the emitter-skip tests. Rays that already
         // pass gl_RayFlagsOpaqueEXT are unaffected. A ray that asks something
@@ -330,19 +330,19 @@ namespace threepp {
                                           m.emissive[2] * m.emissiveIntensity});
             const bool alwaysOccludes = emMax < 0.05f && !(m.transmission > 0.0f) &&
                                         !(m.alphaCutoff < 0.0f) &&
-                                        (m.albedoTexIndex < 0 || m.alphaCutoff == 0.0f);
+                                        (!MATERIAL_HAS_ALPHA(m) || m.alphaCutoff == 0.0f);
             if (alwaysOccludes) f |= VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR;
             return f;
         }
         // A material whose ONLY reason not to be force-opaque is a live cutout
-        // (alphaCutoff > 0 with an albedo texture): foliage cards, grids. The
+        // (alphaCutoff > 0 with a map or an alphaMap): foliage cards, grids. The
         // class setCutoutRayDistance may force opaque beyond its distance.
         [[nodiscard]] static bool cutoutCaster(const MaterialDesc& m) {
             const float emMax = std::max({m.emissive[0] * m.emissiveIntensity,
                                           m.emissive[1] * m.emissiveIntensity,
                                           m.emissive[2] * m.emissiveIntensity});
             return emMax < 0.05f && !(m.transmission > 0.0f) &&
-                   m.alphaCutoff > 0.0f && m.albedoTexIndex >= 0;
+                   m.alphaCutoff > 0.0f && MATERIAL_HAS_ALPHA(m);
         }
         // Is the whole of an entry's bounding sphere farther from `cam` than
         // `dist`? Unknown bounds (boundsRadius 0) are never far.
@@ -537,13 +537,36 @@ namespace threepp {
         // `kinds`: flags holding what kind of mesh o is (kSnapSkinned,
         // kSnapWindscreen), as snapMeshFlags recorded them.
         uint32_t nodeStateBits(const Object3D& o, const Mesh* mesh, uint32_t kinds) const;
+
+        // ── Object3D::layers ─────────────────────────────────────────────
+        // The masks of this frame's cameras (takeCameraLayers): the primary's,
+        // and that of every view that renders together. What the scene is built
+        // of (entries, the TLAS, the lights) is shared by the views, so it holds
+        // what any of them sees, and each view's cull leaves out what its own
+        // camera does not. Lines, points and sprites are the primary's alone.
+        uint32_t primaryLayers_ = 1u;
+        uint32_t cameraLayers_  = 1u;
+        void takeCameraLayers(const Camera& camera);
+        // A channel that means something to the renderer (kSensorOnlyLayer,
+        // kSplatUnoccludedOverlayLayer, the overlay layer) is asked for by
+        // enabling it. Layers::enableAll() asks for every camera, not for these.
+        [[nodiscard]] static bool layerOptIn(const Object3D& o, unsigned channel) {
+            const uint32_t mask = o.layers.mask();
+            return mask != 0xffffffffu && ((mask >> channel) & 1u) != 0u;
+        }
+        // Whether cameras of these layers see the object. Sensor-only surfaces
+        // and overlay-layer objects have rules of their own and pass.
+        [[nodiscard]] bool layersShown(const Object3D& o, uint32_t cameras) const {
+            return (o.layers.mask() & cameras) != 0u || layerOptIn(o, VulkanRenderer::kSensorOnlyLayer) ||
+                   (overlayLayer_ >= 0 && layerOptIn(o, static_cast<unsigned>(overlayLayer_)));
+        }
         // The replay's test of one node against its record: false = the node
         // changed. A mesh with entries hidden or shown is no change: `flip`
         // says so, applied once the walk is accepted.
         struct SnapFlip {
             size_t snIdx = 0;
             bool hidden = false;   // Object3D-hidden (own flag or an ancestor's)
-            bool matHidden = false;// material()->visible == false
+            bool matHidden = false;// material()->visible == false, or its layers (kSnapMatHidden)
         };
         bool snapNodeUnchanged(const SnapNode& sn, Object3D& o, bool vis, bool underLod, Camera& camera,
                                bool& flip, SnapFlip& f);
@@ -737,7 +760,7 @@ namespace threepp {
 
         [[nodiscard]] float emissiveGateK() const;
         [[nodiscard]] bool isGlowOnly(const Object3D& o) const {
-            return !glowOnlyObjects_.empty() && glowOnlyObjects_.count(o.id) != 0;
+            return !glowOnlyObjects_.empty() && glowOnlyObjects_.count(materialParts_.ownerId(o.id)) != 0;
         }
         // (prevWorldMats hash map replaced by the entry-aligned
         //  prevWorldByEntry_ / prevWorldValidByEntry_ vectors — identity-
@@ -2086,7 +2109,7 @@ namespace threepp {
         // copies in `up`, in the record's formats; consumes both ranges.
         void stageEditedVertexRange(StagedUploads& up, const BlasRecord& rec,
                                     const FloatBufferAttribute& posAttr,
-                                    const FloatBufferAttribute& nrmAttr);
+                                    const FloatBufferAttribute* nrmAttr);
         VkDeviceSize updatableBlasSize(const BlasRecord& rec, const BufferGeometry& geom) const;
         // A static record turning dynamic lives in storage sized for its static
         // build or its compacted copy: too small for the updatable lineage.
@@ -2362,7 +2385,8 @@ namespace threepp {
         // out poses that bulge past the bind silhouette. Re-fitting a
         // tight bound every frame on the CPU isn't worth the cost; the
         // GPU pays a small constant for these. Overlay entries also stay
-        // on (debug viz should always render).
+        // on (debug viz should always render). A mesh whose layers this
+        // camera shares none of is out, whatever its kind.
         void cullEntriesAgainstFrustum(Camera& camera);
         // A span's world bounds for the cull, derived when cleared; false when
         // it has none (VulkanCoreScene.cpp).
@@ -2374,7 +2398,7 @@ namespace threepp {
         // shadow fits that run at once.
         void boxSpansForCull();
         // Whether the current view's cull would walk the spans this frame.
-        [[nodiscard]] bool cullWouldWalk(const Matrix4& vp, bool gpuCull) const;
+        [[nodiscard]] bool cullWouldWalk(const Matrix4& vp, bool gpuCull, uint32_t cameraLayers) const;
         [[nodiscard]] bool cullWouldWalk(Camera& camera) const;
 
         // Pull per-mesh PBR material params off the threepp Material chain.
@@ -2445,6 +2469,15 @@ namespace threepp {
             if (!mat) return nullptr;
             if (auto* em = dynamic_cast<MaterialWithEmissive*>(mat.get())) {
                 return em->emissiveMap;
+            }
+            return nullptr;
+        }
+
+        static std::shared_ptr<Texture> alphaTexOf(const Mesh& m) {
+            auto mat = m.material();
+            if (!mat) return nullptr;
+            if (auto* am = dynamic_cast<MaterialWithAlphaMap*>(mat.get())) {
+                return am->alphaMap;
             }
             return nullptr;
         }
@@ -2595,7 +2628,7 @@ namespace threepp {
         static MaterialTexSet texSetOf(const Mesh& m) {
             return {albedoTexOf(m), roughnessTexOf(m), metalnessTexOf(m),
                     normalTexOf(m), transmissionTexOf(m), clearcoatTexOf(m),
-                    clearcoatRoughnessTexOf(m), emissiveTexOf(m), occlusionTexOf(m)};
+                    clearcoatRoughnessTexOf(m), emissiveTexOf(m), occlusionTexOf(m), alphaTexOf(m)};
         }
 
         // The material values a mesh fingerprint compares (MeshFingerprint::pbr):
@@ -2981,11 +3014,14 @@ namespace threepp {
         // Layout (and its doc comment) moved to VulkanGpuLayouts.hpp.
         using DrawInfoGpu = vulkan::impl::DrawInfoGpu;
 
+        // The parts of a mesh with several materials carry its ids
+        // (MaterialParts::ownerId), here and in the two below.
         uint32_t stableIdForObject(const Object3D& o) {
+            const unsigned int key = materialParts_.ownerId(o.id);
             // Both id maps are empty unless the app opts in (setInstanceId /
             // setClassId), which is the common case — skip the probe entirely.
             if (!instanceIdOverride_.empty()) {
-                if (const auto it = instanceIdOverride_.find(o.id); it != instanceIdOverride_.end()) {
+                if (const auto it = instanceIdOverride_.find(key); it != instanceIdOverride_.end()) {
                     return it->second;
                 }
             }
@@ -2993,12 +3029,12 @@ namespace threepp {
                 // A view preparing beside the others: numbering an object here
                 // would hand out the next id in whichever order the views got
                 // here. Its build is redone on the frame thread instead.
-                const auto it = autoStableIds_.find(o.id);
+                const auto it = autoStableIds_.find(key);
                 if (it != autoStableIds_.end()) return it->second;
                 view().prepIdMiss = true;
                 return 0u;
             }
-            const auto [it, inserted] = autoStableIds_.try_emplace(o.id, 0u);
+            const auto [it, inserted] = autoStableIds_.try_emplace(key, 0u);
             if (inserted) {
                 it->second = nextAutoStableId_;
                 if (nextAutoStableId_ < kMaxStableId) ++nextAutoStableId_;// saturate
@@ -3018,17 +3054,18 @@ namespace threepp {
         // unassigned), not a new sentinel. It self-heals after one frame for
         // anything the draw builder visits.
         [[nodiscard]] uint32_t stableIdIfAssigned(const Object3D& o) const {
+            const unsigned int key = materialParts_.ownerId(o.id);
             if (!instanceIdOverride_.empty()) {
-                if (const auto it = instanceIdOverride_.find(o.id); it != instanceIdOverride_.end()) {
+                if (const auto it = instanceIdOverride_.find(key); it != instanceIdOverride_.end()) {
                     return it->second;
                 }
             }
-            const auto it = autoStableIds_.find(o.id);
+            const auto it = autoStableIds_.find(key);
             return it == autoStableIds_.end() ? 0u : it->second;
         }
         uint16_t classIdForObject(const Object3D& o) const {
             if (classIds_.empty()) return 0;
-            const auto it = classIds_.find(o.id);
+            const auto it = classIds_.find(materialParts_.ownerId(o.id));
             return it == classIds_.end() ? uint16_t(0) : it->second;
         }
 

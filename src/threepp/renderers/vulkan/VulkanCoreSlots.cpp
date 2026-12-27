@@ -1297,7 +1297,7 @@ std::vector<std::shared_ptr<Texture>> VulkanRenderer::Impl::texturesOf(const Mes
             std::vector<std::shared_ptr<Texture>> out = {
                     albedoTexOf(m),     roughnessTexOf(m),   metalnessTexOf(m),     normalTexOf(m),
                     transmissionTexOf(m), clearcoatTexOf(m), clearcoatRoughnessTexOf(m), emissiveTexOf(m),
-                    occlusionTexOf(m),  detailTexOf(m),      detailNormalTexOf(m),  terrainWeightTexOf(m),
+                    occlusionTexOf(m),  alphaTexOf(m),       detailTexOf(m),      detailNormalTexOf(m),  terrainWeightTexOf(m),
                     terrainNormalTexOf(m)};
             if (terrainWeightTexOf(m)) {
                 for (int bi = 0; bi < 4; ++bi) {

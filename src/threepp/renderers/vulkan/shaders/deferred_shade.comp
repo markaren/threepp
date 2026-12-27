@@ -200,7 +200,8 @@ void shadeMain() {
 
     // Unlit (MeshBasicMaterial, roughness sentinel < 0): emit base colour
     // (fogged by primary distance — three.js fogs basic materials too).
-    if (kShadesSky && nTap.w < 0.0) {
+    // One that blends goes on to the behind ray with the lit blends (unlit, below).
+    if (kShadesSky && nTap.w < 0.0 && !unlitBlend(id - 1u)) {
         if (edgePass()) return;// dispatch B: skip (rare — unlit minority sample at an edge)
         const float depthU = texelFetch(gbufDepthTex, px, 0).x;
         const vec4  vhU    = cam.projInverse * vec4(ndc, depthU, 1.0);
@@ -1340,6 +1341,8 @@ void shadeMain() {
     // of what a blend lets through that is the sky (its behind ray's escape): that share is fogged as the sky
     // is (behindSky), so the camera leg's haze goes only on the rest. Unset (every material that keeps its
     // fog), ownClear and fogSkyShare stay 0 and fogKeep 1 and nothing below reads them.
+    // An unlit surface got here to blend: its own light is its colour, not the shade above.
+    if (!kShadesPlain && nTap.w < 0.0) lit = albedo;
     vec3  ownClear    = vec3(0.0);
     float fogKeep     = 1.0;
     vec3  fogSkyShare = vec3(0.0);

@@ -8,6 +8,7 @@
 #define THREEPP_VULKAN_STATE_SCENESTATE_HPP
 
 #include "StateCommon.hpp"
+#include "../MaterialParts.hpp"
 
 namespace threepp::vulkan::impl {
 
@@ -60,6 +61,8 @@ namespace threepp::vulkan::impl {
         // replay walk can detect a re-show) but contributes no MeshEntry /
         // LineEntry — matches three.js / GLRenderer, which drops a
         // material-hidden object from the render list. [[#mat-visible]]
+        // Also set for an object that no camera of the frame shares a layer
+        // with (Impl::layersShown): the same in-place flip.
         static constexpr uint32_t kSnapMatHidden  = 256u;
         // threepp::LOD node (kind Other + typed sn.lod view). Both walks run
         // the camera-driven level selection on it — three.js/GLRenderer
@@ -101,6 +104,10 @@ namespace threepp::vulkan::impl {
         // SnapNode::flags bit: the mesh is a Windscreen, which the overlay pass
         // draws whatever its layers say.
         static constexpr uint32_t kSnapWindscreen = 262144u;
+        // SnapNode::flags bit: a mesh with several materials (kind Other, no
+        // entry of its own): it is drawn by its parts (vulkan::MaterialParts),
+        // which the walks meet as its first children.
+        static constexpr uint32_t kSnapParts      = 524288u;
         // The bits of a mesh node that a plain field write can change with no
         // version moving, by where they are read from (Impl::materialStateBits,
         // Impl::nodeStateBits). Every path that asks whether a recorded mesh
@@ -109,6 +116,7 @@ namespace threepp::vulkan::impl {
                 kSnapWire | kSnapTet | kSnapParticle | kSnapUiBlend | kSnapMatHidden;
         static constexpr uint32_t kSnapNodeState = kSnapOverlay | kSnapSensorOnly | kSnapPosed;
         std::vector<SnapNode> sceneSnapshot_;
+        vulkan::MaterialParts materialParts_;
         MatrixWorldWalk matrixWalk_;// scene.updateMatrixWorld(), from a list of its nodes
         // The full expansion's reuse of the last one (VulkanCoreScene.cpp,
         // reuseNode): the last walk's nodes, and their index by object (built
@@ -125,6 +133,7 @@ namespace threepp::vulkan::impl {
         uint64_t snapshotGen_ = 1;           // bumped whenever sceneSnapshot_ is rebuilt or replaced
         uint64_t flatWatchGen_ = 0;
         std::vector<uint32_t> flatWatch_;
+        std::vector<uint32_t> flatParts_;// the kSnapParts nodes
         // Per distinct material of the watched meshes: its routing bits and
         // version as recorded, and its meshes with spans (a version that moved
         // has their maps compared, as the replay does); per distinct geometry,

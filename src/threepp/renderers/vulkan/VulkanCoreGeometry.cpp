@@ -290,6 +290,10 @@ bool VulkanRenderer::Impl::refreshFitsPacking(const BlasRecord& rec, const Buffe
                 (now.uv2 == 0u) != (then.uv2 == 0u) || (now.color == 0u) != (then.color == 0u)) {
                 return false;// given or taken away: the record has no buffer for it, or one too many
             }
+            if (now.normal != then.normal || now.normalId != then.normalId) {
+                const auto* nrm = g.getAttribute("normal");
+                if (nrm && (nrm->count() == static_cast<int>(rec.vertexCount)) == rec.flatNormals) return false;
+            }
             if ((rec.packedMask & kPackedUv) && now.uv != rec.attrVersions.uv) {
                 FloatAttributeView uvs{g.getAttribute("uv")};
                 if (uvs && !allWithin(uvs.data(), uvs.size(), 0.f, 1.f)) return false;
@@ -668,7 +672,6 @@ bool VulkanRenderer::Impl::prepareBlas(const BufferGeometry& geom, bool allowPac
             // binds as float vertex input — keep their layout. Positions are
             // never narrowed and stay a direct typed read.
             FloatAttributeView normals(geom.getAttribute("normal"));
-            if (!normals) return false;// the RT path requires per-vertex normals
             // A material displacementMap moves the positions here, once, and
             // only here: the buffer below feeds the raster and the BLAS alike.
             std::vector<float> displaced;
@@ -676,7 +679,15 @@ bool VulkanRenderer::Impl::prepareBlas(const BufferGeometry& geom, bool allowPac
             const auto& positions = disp ? displaced : posAttr->array();
             const uint32_t vertexCount = static_cast<uint32_t>(posAttr->count());
             if (vertexCount < 3) return false;
-            if (normals.count() != static_cast<int>(vertexCount)) return false;
+            // Without usable normals the mesh is drawn flat, as on GL. A static
+            // record then has no normal buffer (address 0) and the G-buffer pass
+            // and the ray hits take the triangle's own normal; a buffer a compute
+            // pass writes to or from holds zeros, which they read the same way.
+            const bool hasNormals = normals && normals.count() == static_cast<int>(vertexCount);
+            if (normals && !hasNormals) {
+                THREEPP_LOG(vulkan::kLogGeometry, Warn) << "a geometry is drawn without its normals: it has "
+                          << normals.count() << " for " << vertexCount << " vertices";
+            }
 
             const auto* idxAttr = geom.getIndex();
             const bool indexed = idxAttr != nullptr;
@@ -723,7 +734,7 @@ bool VulkanRenderer::Impl::prepareBlas(const BufferGeometry& geom, bool allowPac
                                          indexed ? idxAttr->array().data() : nullptr, indexed ? idxAttr->array().size() : 0,
                                          displacedNrm);
             }
-            const float* nrmData = disp ? displacedNrm.data() : normals.data();
+            const float* nrmData = disp ? displacedNrm.data() : hasNormals ? normals.data() : nullptr;
 
             // Hybrid: raster G-buffer pre-pass binds these same allocations
             // directly as vertex / index buffers — no duplication, no extra
@@ -772,10 +783,16 @@ bool VulkanRenderer::Impl::prepareBlas(const BufferGeometry& geom, bool allowPac
             // software fetch (gbuffer_indirect.vert vertex-pull, deferred_shade
             // ray-query hits, probe_update) — the fixed-input gbuffer pipeline
             // exists but is never bound — so no fixed-function format concerns.
-            const bool packNrm = allowPacked;
+            const bool packNrm = allowPacked && hasNormals;
             std::vector<uint32_t> packedNrm;
+            std::vector<float> noNrm;
+            rec->flatNormals = !hasNormals;
+            if (!hasNormals && updatable) {
+                noNrm.assign(static_cast<size_t>(vertexCount) * 3u, 0.f);
+                nrmData = noNrm.data();
+            }
             const void* nrmSrc = nrmData;
-            VkDeviceSize nbBytes = normals.size() * sizeof(float);
+            VkDeviceSize nbBytes = static_cast<VkDeviceSize>(vertexCount) * 3u * sizeof(float);
             if (packNrm) {
                 packedNrm.resize(vertexCount);
                 for (uint32_t v = 0; v < vertexCount; ++v) {
@@ -788,14 +805,16 @@ bool VulkanRenderer::Impl::prepareBlas(const BufferGeometry& geom, bool allowPac
                 nbBytes = packedNrm.size() * sizeof(uint32_t);
                 rec->packedMask |= kPackedNormal;
             }
-            rec->normal = createGeomBuffer(
-                    nbBytes,
-                    VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-                            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
-                            VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                    deviceLocal);
-            stageUpload(up, rec->normal, nrmSrc, nbBytes);
+            if (nrmData) {
+                rec->normal = createGeomBuffer(
+                        nbBytes,
+                        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                                VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                        deviceLocal);
+                stageUpload(up, rec->normal, nrmSrc, nbBytes);
+            }
 
             // Optional UV attribute (TEXCOORD_0). closest_hit interpolates and
             // samples albedo with these; absent → bindless texture is ignored.
@@ -1940,7 +1959,7 @@ void VulkanRenderer::Impl::disableVertexInterop(const Mesh& mesh) {
             // interop route skips the host pack), so allocate it now or the next
             // host-driven refit copies from a null buffer.
             if (rec.dynStaging.handle == VK_NULL_HANDLE && rec.vbBytes > 0) {
-                rec.dynStagingSlotBytes = rec.vbBytes + rec.normal.size;
+                rec.dynStagingSlotBytes = rec.vbBytes + (rec.flatNormals ? 0u : rec.normal.size);
                 rec.dynStaging = createBuffer(
                         ctx->allocator(), ctx->device(),
                         rec.dynStagingSlotBytes * kFramesInFlight,
@@ -2140,7 +2159,7 @@ void VulkanRenderer::Impl::refreshGeomBlasBatch(const std::vector<VulkanRenderer
                 // re-upload must match the buffer's format or it overflows the
                 // smaller packed allocation. A normal that is not float stays
                 // as it is (see Phase A).
-                if (nrmAttr) {
+                if (nrmAttr && !rec.flatNormals) {
                 const auto [nFirst, nCount] = vertexRangeOf(*nrmAttr, 3u);
                 if (rec.packedMask & kPackedNormal) {
                     if (nCount > 0) {
@@ -2311,17 +2330,20 @@ void VulkanRenderer::Impl::refreshGeomBlasBatch(const std::vector<VulkanRenderer
 
 void VulkanRenderer::Impl::stageEditedVertexRange(StagedUploads& up, const BlasRecord& rec,
                                                   const FloatBufferAttribute& posAttr,
-                                                  const FloatBufferAttribute& nrmAttr) {
+                                                  const FloatBufferAttribute* nrmAttr) {
             const auto [pFirst, pCount] = vertexRangeOf(posAttr, 3u);
             if (pCount > 0) {
                 stageCopy(up, rec.vertex, posAttr.array().data() + static_cast<size_t>(pFirst) * 3u,
                           static_cast<VkDeviceSize>(pCount) * 3u * sizeof(float),
                           static_cast<VkDeviceSize>(pFirst) * 3u * sizeof(float));
             }
-            const auto [nFirst, nCount] = vertexRangeOf(nrmAttr, 3u);
+            // Consumed, as on every other upload path.
+            const_cast<FloatBufferAttribute&>(posAttr).updateRange.count = -1;
+            if (!nrmAttr) return;
+            const auto [nFirst, nCount] = vertexRangeOf(*nrmAttr, 3u);
             if (nCount > 0) {
                 if (rec.packedMask & kPackedNormal) {
-                    const auto& nrm = nrmAttr.array();
+                    const auto& nrm = nrmAttr->array();
                     std::vector<uint32_t> packed(nCount);
                     for (uint32_t v = 0; v < nCount; ++v) {
                         const size_t i = (static_cast<size_t>(nFirst) + v) * 3u;
@@ -2331,14 +2353,12 @@ void VulkanRenderer::Impl::stageEditedVertexRange(StagedUploads& up, const BlasR
                     stageCopy(up, rec.normal, packed.data(), packed.size() * sizeof(uint32_t),
                               static_cast<VkDeviceSize>(nFirst) * sizeof(uint32_t));
                 } else {
-                    stageCopy(up, rec.normal, nrmAttr.array().data() + static_cast<size_t>(nFirst) * 3u,
+                    stageCopy(up, rec.normal, nrmAttr->array().data() + static_cast<size_t>(nFirst) * 3u,
                               static_cast<VkDeviceSize>(nCount) * 3u * sizeof(float),
                               static_cast<VkDeviceSize>(nFirst) * 3u * sizeof(float));
                 }
             }
-            // Consumed, as on every other upload path.
-            const_cast<FloatBufferAttribute&>(posAttr).updateRange.count = -1;
-            const_cast<FloatBufferAttribute&>(nrmAttr).updateRange.count = -1;
+            const_cast<FloatBufferAttribute*>(nrmAttr)->updateRange.count = -1;
         }
 
 void VulkanRenderer::Impl::recordDynamicGeomRefits(VkCommandBuffer cb) {
@@ -2400,7 +2420,7 @@ void VulkanRenderer::Impl::recordDynamicGeomRefits(VkCommandBuffer cb) {
                     continue;
                 }
                 auto* posAttr = geom.getAttribute<float>("position");
-                if (!posAttr || !geom.getAttribute<float>("normal")) continue;
+                if (!posAttr || (!pendingDynamicGeomRefits_[k].rec->flatNormals && !geom.getAttribute<float>("normal"))) continue;
                 bool ok = true;
                 const auto& p = posAttr->array();
                 for (size_t i = 0; i < p.size(); ++i) {
@@ -2464,11 +2484,11 @@ void VulkanRenderer::Impl::recordDynamicGeomRefits(VkCommandBuffer cb) {
                     continue;
                 }
                 auto* posAttr = geom.getAttribute<float>("position");
-                auto* nrmAttr = geom.getAttribute<float>("normal");
+                auto* nrmAttr = rec.flatNormals ? nullptr : geom.getAttribute<float>("normal");
                 if (!rec.perFrameDynamic) {
                     // An occasional edit: no ring, so the written range only,
                     // queued as copies from this frame's staging buffer.
-                    stageEditedVertexRange(copyUp, rec, *posAttr, *nrmAttr);
+                    stageEditedVertexRange(copyUp, rec, *posAttr, nrmAttr);
                     indexChanged[k] = stageChangedSideAttributes(copyUp, rec, geom, /*viaCopy=*/true);
                     stampVersions(rec, geom);
                     continue;
@@ -2477,7 +2497,9 @@ void VulkanRenderer::Impl::recordDynamicGeomRefits(VkCommandBuffer cb) {
                 const VkDeviceSize posBytes = rec.vbBytes;
                 uploadHostVisible(ctx->allocator(), rec.dynStaging,
                                   posAttr->array().data(), posBytes, slotOff);
-                if (rec.packedMask & kPackedNormal) {
+                if (!nrmAttr) {
+                    // none in the record either
+                } else if (rec.packedMask & kPackedNormal) {
                     const auto& nrm = nrmAttr->array();
                     // Bare resize, not clear() + resize(): the loop assigns
                     // every element of [0, vertexCount), so the zero-fill a
@@ -2498,7 +2520,7 @@ void VulkanRenderer::Impl::recordDynamicGeomRefits(VkCommandBuffer cb) {
                 // updateRange exactly like the host-write path does, so "no
                 // range set later" keeps meaning "all of it" on both routes.
                 const_cast<FloatBufferAttribute*>(posAttr)->updateRange.count = -1;
-                const_cast<FloatBufferAttribute*>(nrmAttr)->updateRange.count = -1;
+                if (nrmAttr) const_cast<FloatBufferAttribute*>(nrmAttr)->updateRange.count = -1;
                 // Version bookkeeping here, not at enqueue: if a topology
                 // change elsewhere aborts to the structural rebuild after the
                 // enqueue, the stale version makes that rebuild re-admit this
@@ -2650,7 +2672,7 @@ void VulkanRenderer::Impl::recordDynamicGeomRefits(VkCommandBuffer cb) {
                     VkBufferCopy nr{};
                     nr.srcOffset = slotOff + rec.vbBytes;
                     nr.size      = rec.dynStagingSlotBytes - rec.vbBytes;
-                    vkCmdCopyBuffer(cb, rec.dynStaging.handle, rec.normal.handle, 1, &nr);
+                    if (nr.size > 0u) vkCmdCopyBuffer(cb, rec.dynStaging.handle, rec.normal.handle, 1, &nr);
                 }
                 // The rest from one staging buffer, retired with this frame.
                 // Past the Phase 4 fence and the graph's entry barrier like the
@@ -4920,7 +4942,7 @@ VulkanRenderer::Impl::SkinnedMeshState* VulkanRenderer::Impl::ensureSkinnedBlas(
                         << "a skinned mesh has a non-float 'normal' attribute, so its normals are not skinned; "
                            "deforming geometry must keep float attributes (do not compressAttributes() a skinned mesh)";
             }
-            if (!posAttr || !nrmAttr || !skinIdxAttr || !skinWAttr) return nullptr;
+            if (!posAttr || !skinIdxAttr || !skinWAttr) return nullptr;
             if (!sm.skeleton || sm.skeleton->bones.empty()) return nullptr;
 
             // Build BLAS with the bind-pose positions/normals first. The
@@ -4969,7 +4991,11 @@ VulkanRenderer::Impl::SkinnedMeshState* VulkanRenderer::Impl::ensureSkinnedBlas(
             };
             allocAndUpload(state->baseVertex, posAttr->array().data(),
                            vertexCount * 3 * sizeof(float));
-            allocAndUpload(state->baseNormal, nrmAttr->array().data(),
+            // Zeros without normals: a normal with no length stays one, and
+            // the triangle's own stands in for it (BlasRecord::flatNormals).
+            std::vector<float> noNormals;
+            if (!nrmAttr || state->blas->flatNormals) noNormals.assign(static_cast<size_t>(vertexCount) * 3u, 0.f);
+            allocAndUpload(state->baseNormal, noNormals.empty() ? nrmAttr->array().data() : noNormals.data(),
                            vertexCount * 3 * sizeof(float));
             allocAndUpload(state->skinIndex, skinIdxAttr->array().data(),
                            vertexCount * 4 * sizeof(float));
@@ -5137,7 +5163,7 @@ VulkanRenderer::Impl::TetMeshState* VulkanRenderer::Impl::ensureTetBlas(Mesh& m)
             auto* soft = dynamic_cast<SoftMesh*>(&m);// solved here, not embedded in somebody else's tetrahedra
             auto* river = dynamic_cast<River*>(&m);
             const bool solved = soft || river;
-            if (!posAttr || !nrmAttr) return nullptr;
+            if (!posAttr || (solved && !nrmAttr)) return nullptr;
             if (!solved && (!tiAttr || !twAttr || !r0Attr || !r1Attr || !r2Attr)) return nullptr;
             if (!solved && (!mat || !mat->tetTexture)) return nullptr;
 
@@ -5197,7 +5223,10 @@ VulkanRenderer::Impl::TetMeshState* VulkanRenderer::Impl::ensureTetBlas(Mesh& m)
             if (!solved) {
             allocAndUpload(state->tetIndex,   tiAttr->array().data(),  vertexCount * 4 * sizeof(float));
             allocAndUpload(state->tetWeight,  twAttr->array().data(),  vertexCount * 4 * sizeof(float));
-            allocAndUpload(state->baseNormal, nrmAttr->array().data(), vertexCount * 3 * sizeof(float));
+            std::vector<float> noNormals;// zeros without them, as for a skinned mesh
+            if (!nrmAttr || state->blas->flatNormals) noNormals.assign(static_cast<size_t>(vertexCount) * 3u, 0.f);
+            allocAndUpload(state->baseNormal, noNormals.empty() ? nrmAttr->array().data() : noNormals.data(),
+                           vertexCount * 3 * sizeof(float));
             allocAndUpload(state->restInv0,   r0Attr->array().data(),  vertexCount * 3 * sizeof(float));
             allocAndUpload(state->restInv1,   r1Attr->array().data(),  vertexCount * 3 * sizeof(float));
             allocAndUpload(state->restInv2,   r2Attr->array().data(),  vertexCount * 3 * sizeof(float));

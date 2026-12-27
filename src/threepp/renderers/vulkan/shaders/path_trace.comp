@@ -515,10 +515,8 @@ bool shadowOccludes(int instIdx, int primId, vec2 bary) {
     const MaterialDesc m = entryMat(instIdx);
     if (m.transmission > 0.0) return false;
     if (m.alphaCutoff < 0.0) return false;// blend
-    if (m.albedoTexIndex < 0 || m.alphaCutoff == 0.0) return true;// opaque
-    const vec2  uv = fetchUvAt(instIdx, primId, bary);
-    const int   ti = clamp(m.albedoTexIndex, 0, int(kMaxMaterialTextures) - 1);
-    const float a  = textureLod(albedoMaps[nonuniformEXT(ti)], (m.uvTransform * vec3(uv, 1.0)).xy, 0.0).a;
+    if (!MATERIAL_HAS_ALPHA(m) || m.alphaCutoff == 0.0) return true;// opaque
+    const float a = materialAlphaAt(m, fetchUvAt(instIdx, primId, bary));
     return a >= m.alphaCutoff;
 }
 
@@ -568,12 +566,11 @@ vec3 glassTransmittanceImpl(vec3 origin, vec3 dir, float tMax, bool solidsBlock,
         if (dup) continue;
         if (nSeen < 8u) seen[nSeen++] = key;
         float a = 1.0;// the texel's coverage
-        if (m.albedoTexIndex >= 0 && m.alphaCutoff != 0.0) {
+        if (MATERIAL_HAS_ALPHA(m) && m.alphaCutoff != 0.0) {
             const int  ii = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false);
             const vec2 uv = fetchUvAt(ii, rayQueryGetIntersectionPrimitiveIndexEXT(rq, false),
                                       rayQueryGetIntersectionBarycentricsEXT(rq, false));
-            const int  ti = clamp(m.albedoTexIndex, 0, int(kMaxMaterialTextures) - 1);
-            a = clamp(textureLod(albedoMaps[nonuniformEXT(ti)], (m.uvTransform * vec3(uv, 1.0)).xy, 0.0).a, 0.0, 1.0);
+            a = clamp(materialAlphaAt(m, uv), 0.0, 1.0);
             if (m.alphaCutoff > 0.0) a = a >= m.alphaCutoff ? 1.0 : 0.0;
             if (a <= 0.0) continue;
         }
@@ -1784,10 +1781,8 @@ bool sidePassed(int instIdx, bool front, bool camRay) {
 bool cameraCandidateHits(int instIdx, int primId, vec2 bary, bool front, bool camRay, uint rayKey) {
     const MaterialDesc m = entryMat(instIdx);
     if (sidePassed(instIdx, front, camRay)) return false;
-    if (m.albedoTexIndex < 0 || m.alphaCutoff == 0.0) return true;// opaque
-    const vec2  uv = fetchUvAt(instIdx, primId, bary);
-    const int   ti = clamp(m.albedoTexIndex, 0, int(kMaxMaterialTextures) - 1);
-    const float a  = textureLod(albedoMaps[nonuniformEXT(ti)], (m.uvTransform * vec3(uv, 1.0)).xy, 0.0).a;
+    if (!MATERIAL_HAS_ALPHA(m) || m.alphaCutoff == 0.0) return true;// opaque
+    const float a = materialAlphaAt(m, fetchUvAt(instIdx, primId, bary));
     if (m.alphaCutoff > 0.0) return a >= m.alphaCutoff;
     const uint h = pcgHash(rayKey ^ pcgHash(uint(primId) * 0x9e3779b9u + uint(instIdx) * 0x85ebca6bu));
     return float(h) * (1.0 / 4294967296.0) < a;

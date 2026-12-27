@@ -238,6 +238,7 @@ namespace threepp::vulkan::impl {
             const MaterialWithSheen* sheen = nullptr;
             const MaterialWithIridescence* irid = nullptr;
             const MaterialWithDisplacementMap* disp = nullptr;
+            const MaterialWithAlphaMap* alpha = nullptr;
             bool basic = false;// MeshBasicMaterial: unlit
             bool taken = false;// materialViewsOf filled these
         };
@@ -248,13 +249,13 @@ namespace threepp::vulkan::impl {
         // the build takes no casts of its own.
         std::vector<MaterialViews> matTableViews_;
         std::unordered_map<MatTableKey, MaterialViews, MatTableKeyHash> builtViews_;
-        // The maps a watch compares by address: the nine of MaterialTexSet,
+        // The maps a watch compares by address: the ten of MaterialTexSet,
         // the displacement map, the detail pair and the terrain set. The
         // first kWatchedXformMaps of them also have their uv transform
         // compared (the maps whose transform buildMaterialDesc or the
         // displacement copies).
-        static constexpr size_t kWatchedMaps = 22;
-        static constexpr size_t kWatchedXformMaps = 10;
+        static constexpr size_t kWatchedMaps = 23;
+        static constexpr size_t kWatchedXformMaps = 11;
         struct MaterialWatch {
             // Not held: a material the scene drops goes, its maps with it, and
             // the build's texture prune reclaims their slots as it did. While
