@@ -4088,10 +4088,16 @@ namespace threepp {
             }
             c->admitIndexVersion_ = c->spansVersion_;
         }
-        const auto it = c->admitIndex_.find(mesh.id);
-        if (it == c->admitIndex_.end() || it->second >= c->entrySpans_.size()) return false;
-        const auto& sp = c->entrySpans_[it->second];
-        return !sp.isFree && sp.meshId == mesh.id && !sp.admitPending;
+        const auto landed = [c](const Object3D& m) {
+            const auto it = c->admitIndex_.find(m.id);
+            if (it == c->admitIndex_.end() || it->second >= c->entrySpans_.size()) return false;
+            const auto& sp = c->entrySpans_[it->second];
+            return !sp.isFree && sp.meshId == m.id && !sp.admitPending;
+        };
+        // A mesh with several materials: every part it is drawn by.
+        if (const auto* parts = c->materialParts_.find(mesh))
+            return !parts->empty() && std::all_of(parts->begin(), parts->end(), [&](const Object3D* p) { return landed(*p); });
+        return landed(mesh);
     }
 
     void VulkanRenderer::reserveEntrySlots(uint32_t entries) {

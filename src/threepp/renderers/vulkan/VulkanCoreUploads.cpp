@@ -1069,7 +1069,7 @@ namespace threepp {
         // freed since (see lastVisibleEntries_).
         const size_t n = std::min(lastVisibleEntries_.size(), geomDescsCached_.size());
         for (const EntrySpan& sp : entrySpans_) {
-            if (sp.meshId != obj.id) continue;
+            if (materialParts_.ownerId(sp.meshId) != obj.id) continue;
             for (size_t i = sp.first; i < size_t(sp.first) + sp.count && i < n; ++i) {
                 if (lastVisibleEntries_[i].isOverlay) continue;
                 const uint32_t f  = geomDescsCached_[i].flags;

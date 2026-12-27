@@ -553,3 +553,187 @@ TEST_CASE("An area light lights a surface once") {
         CHECK(got < 1.25 * traced);
     }
 }
+
+namespace {
+
+    const std::array<int, 6> kFaceColours{0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0x00ffff, 0xff00ff};// +x -x +y -y +z -z
+
+    std::vector<std::shared_ptr<Material>> faceMaterials() {
+        std::vector<std::shared_ptr<Material>> out;
+        for (const int c : kFaceColours) out.push_back(MeshBasicMaterial::create({{"color", Color(c)}}));
+        return out;
+    }
+
+    // A cube of side 2 at the origin seen from (4, 4, 4): where its +x, +y and
+    // +z faces are.
+    constexpr double kX[2]{0.572, 0.556}, kY[2]{0.5, 0.389}, kZ[2]{0.428, 0.556};
+
+#define CHECK_FACES(shot, x, y, z)                       \
+    do {                                                 \
+        const auto shot_ = (shot);                       \
+        CHECK_PIXEL(shot_, kX[0], kX[1], = (x));       \
+        CHECK_PIXEL(shot_, kY[0], kY[1], = (y));       \
+        CHECK_PIXEL(shot_, kZ[0], kZ[1], = (z));       \
+    } while (false)
+
+}// namespace
+
+TEST_CASE("Each group of a geometry is drawn in its own material") {
+
+    const bool dlss = GENERATE(true, false);
+    INFO("DLSS " << (dlss ? "on" : "off"));
+    Rig rig(dlss);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    const bool indexed = GENERATE(true, false);
+    INFO((indexed ? "indexed" : "not indexed"));
+    auto materials = faceMaterials();
+    std::shared_ptr<BufferGeometry> geometry = BoxGeometry::create(2, 2, 2);
+    if (!indexed) {
+        const auto groups = geometry->groups;
+        geometry = geometry->toNonIndexed();
+        geometry->groups = groups;
+    }
+    auto box = Mesh::create(geometry, materials);
+    rig.scene.add(box);
+    rig.camera.position.set(4, 4, 4);
+    rig.camera.lookAt(0, 0, 0);
+
+    const Rgb red{255, 0, 0}, blue{0, 0, 255}, cyan{0, 255, 255}, white{255, 255, 255}, black{0, 0, 0};
+    CHECK_FACES(rig.shoot(), red, blue, cyan);
+    {
+        INFO("a colour edited, another material hidden");
+        materials[0]->as<MeshBasicMaterial>()->color = Color(0xffffff);
+        materials[4]->visible = false;
+        CHECK_FACES(rig.shoot(24), white, blue, black);// the back faces are culled
+        materials[0]->as<MeshBasicMaterial>()->color = Color(0xff0000);
+        materials[4]->visible = true;
+        CHECK_FACES(rig.shoot(24), red, blue, cyan);
+    }
+    {
+        INFO("the mesh hidden, then shown");
+        box->visible = false;
+        CHECK_FACES(rig.shoot(24), black, black, black);
+        box->visible = true;
+        CHECK_FACES(rig.shoot(24), red, blue, cyan);
+    }
+    {
+        INFO("the materials in another order");
+        auto turned = materials;
+        std::swap(turned[0], turned[2]);
+        box->setMaterials(turned);
+        CHECK_FACES(rig.shoot(24), blue, red, cyan);
+        box->setMaterials(materials);
+    }
+    {
+        INFO("a material fewer: its group is not drawn");
+        box->setMaterials({materials[0], materials[1], materials[2], materials[3]});
+        CHECK_FACES(rig.shoot(24), red, blue, black);
+        box->setMaterials(materials);
+    }
+    {
+        INFO("the groups replaced: +x and +y in the third material, +z in none");
+        const auto groups = geometry->groups;
+        geometry->clearGroups();
+        geometry->addGroup(0, 24, 2);
+        CHECK_FACES(rig.shoot(24), blue, blue, black);
+        geometry->groups = groups;
+        CHECK_FACES(rig.shoot(24), red, blue, cyan);
+    }
+    {
+        INFO("a draw range over the first face alone");
+        geometry->setDrawRange(0, 6);
+        CHECK_FACES(rig.shoot(24), red, black, black);
+        geometry->setDrawRange(0, 36);
+        CHECK_FACES(rig.shoot(24), red, blue, cyan);
+    }
+    {
+        INFO("the vertices moved: the +y face down to the bottom");
+        auto* position = geometry->getAttribute<float>("position");
+        const auto before = position->array();
+        for (int i = 0; i < position->count(); ++i) position->setY(i, -1.f + 0.1f * (position->getY(i) + 1.f));
+        position->needsUpdate();
+        // The point the +y face had in the picture looks past the slab.
+        const auto shot = rig.shoot(24);
+        CHECK_PIXEL(shot, kY[0], 0.33, {0, 0, 0});
+        CHECK_PIXEL(shot, 0.5, 0.58, {0, 0, 255});
+        position->array() = before;
+        position->needsUpdate();
+        CHECK_FACES(rig.shoot(24), red, blue, cyan);
+    }
+    {
+        INFO("the mesh moved out of the picture and back");
+        box->position.x = 100;
+        CHECK_FACES(rig.shoot(24), black, black, black);
+        box->position.x = 0;
+        CHECK_FACES(rig.shoot(24), red, blue, cyan);
+    }
+    {
+        INFO("one material for the whole, then six again");
+        box->setMaterial(materials[1]);
+        const Rgb green{0, 255, 0};
+        CHECK_FACES(rig.shoot(24), green, green, green);
+        box->setMaterials(materials);
+        CHECK_FACES(rig.shoot(24), red, blue, cyan);
+    }
+    {
+        INFO("the mesh removed, and another in its place");
+        box->removeFromParent();
+        box.reset();
+        CHECK_FACES(rig.shoot(24), black, black, black);
+        auto turned = materials;
+        std::swap(turned[2], turned[4]);
+        box = Mesh::create(geometry, turned);
+        rig.scene.add(box);
+        CHECK_FACES(rig.shoot(24), red, cyan, blue);
+    }
+}
+
+TEST_CASE("Instances and labels of a mesh with several materials") {
+
+    const bool dlss = GENERATE(true, false);
+    INFO("DLSS " << (dlss ? "on" : "off"));
+    Rig rig(dlss);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    rig.camera.position.set(4, 4, 4);
+    rig.camera.lookAt(0, 0, 0);
+    const Rgb red{255, 0, 0}, blue{0, 0, 255}, cyan{0, 255, 255}, black{0, 0, 0};
+
+    auto boxes = InstancedMesh::create(BoxGeometry::create(2, 2, 2), nullptr, 3);
+    boxes->setMaterials(faceMaterials());
+    Matrix4 m;
+    boxes->setMatrixAt(0, m.makeTranslation(100, 0, 0));
+    boxes->setMatrixAt(1, m.makeTranslation(0, 0, 0));
+    boxes->setMatrixAt(2, m.makeTranslation(0, 100, 0));
+    boxes->instanceMatrix()->needsUpdate();
+    rig.scene.add(boxes);
+    CHECK_FACES(rig.shoot(24), red, blue, cyan);
+    {
+        INFO("the instance moved away, another in its place");
+        boxes->setMatrixAt(1, m.makeTranslation(0, 0, 100));
+        boxes->instanceMatrix()->needsUpdate();
+        CHECK_FACES(rig.shoot(24), black, black, black);
+        const Matrix4 origin;
+        boxes->setMatrices(2, 1, origin.elements.data());
+        CHECK_FACES(rig.shoot(24), red, blue, cyan);
+    }
+    {
+        INFO("count 2, without the one in the picture");
+        boxes->setCount(2);
+        CHECK_FACES(rig.shoot(24), black, black, black);
+        boxes->setCount(3);
+        CHECK_FACES(rig.shoot(24), red, blue, cyan);
+    }
+
+    // The labels name the mesh, whichever of its materials a pixel shows.
+    rig.gpu.renderer->setObjectInstanceId(*boxes, 77);
+    rig.gpu.renderer->setObjectClassId(*boxes, 5);
+    rig.render(2);
+    Renderer::LabelImage labels;
+    REQUIRE(rig.gpu.renderer->readLabels(rig.scene, rig.camera, labels));
+    for (const auto* face : {kX, kY, kZ}) {
+        const auto at = static_cast<size_t>(face[1] * labels.height) * labels.width + static_cast<size_t>(face[0] * labels.width);
+        INFO("label at " << face[0] << ", " << face[1]);
+        CHECK(labels.instanceIds[at] == 77);
+        CHECK(labels.classIds[at] == 5);
+    }
+}

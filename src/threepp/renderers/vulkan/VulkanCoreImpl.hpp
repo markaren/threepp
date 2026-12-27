@@ -760,7 +760,7 @@ namespace threepp {
 
         [[nodiscard]] float emissiveGateK() const;
         [[nodiscard]] bool isGlowOnly(const Object3D& o) const {
-            return !glowOnlyObjects_.empty() && glowOnlyObjects_.count(o.id) != 0;
+            return !glowOnlyObjects_.empty() && glowOnlyObjects_.count(materialParts_.ownerId(o.id)) != 0;
         }
         // (prevWorldMats hash map replaced by the entry-aligned
         //  prevWorldByEntry_ / prevWorldValidByEntry_ vectors — identity-
@@ -3014,11 +3014,14 @@ namespace threepp {
         // Layout (and its doc comment) moved to VulkanGpuLayouts.hpp.
         using DrawInfoGpu = vulkan::impl::DrawInfoGpu;
 
+        // The parts of a mesh with several materials carry its ids
+        // (MaterialParts::ownerId), here and in the two below.
         uint32_t stableIdForObject(const Object3D& o) {
+            const unsigned int key = materialParts_.ownerId(o.id);
             // Both id maps are empty unless the app opts in (setInstanceId /
             // setClassId), which is the common case — skip the probe entirely.
             if (!instanceIdOverride_.empty()) {
-                if (const auto it = instanceIdOverride_.find(o.id); it != instanceIdOverride_.end()) {
+                if (const auto it = instanceIdOverride_.find(key); it != instanceIdOverride_.end()) {
                     return it->second;
                 }
             }
@@ -3026,12 +3029,12 @@ namespace threepp {
                 // A view preparing beside the others: numbering an object here
                 // would hand out the next id in whichever order the views got
                 // here. Its build is redone on the frame thread instead.
-                const auto it = autoStableIds_.find(o.id);
+                const auto it = autoStableIds_.find(key);
                 if (it != autoStableIds_.end()) return it->second;
                 view().prepIdMiss = true;
                 return 0u;
             }
-            const auto [it, inserted] = autoStableIds_.try_emplace(o.id, 0u);
+            const auto [it, inserted] = autoStableIds_.try_emplace(key, 0u);
             if (inserted) {
                 it->second = nextAutoStableId_;
                 if (nextAutoStableId_ < kMaxStableId) ++nextAutoStableId_;// saturate
@@ -3051,17 +3054,18 @@ namespace threepp {
         // unassigned), not a new sentinel. It self-heals after one frame for
         // anything the draw builder visits.
         [[nodiscard]] uint32_t stableIdIfAssigned(const Object3D& o) const {
+            const unsigned int key = materialParts_.ownerId(o.id);
             if (!instanceIdOverride_.empty()) {
-                if (const auto it = instanceIdOverride_.find(o.id); it != instanceIdOverride_.end()) {
+                if (const auto it = instanceIdOverride_.find(key); it != instanceIdOverride_.end()) {
                     return it->second;
                 }
             }
-            const auto it = autoStableIds_.find(o.id);
+            const auto it = autoStableIds_.find(key);
             return it == autoStableIds_.end() ? 0u : it->second;
         }
         uint16_t classIdForObject(const Object3D& o) const {
             if (classIds_.empty()) return 0;
-            const auto it = classIds_.find(o.id);
+            const auto it = classIds_.find(materialParts_.ownerId(o.id));
             return it == classIds_.end() ? uint16_t(0) : it->second;
         }
 
