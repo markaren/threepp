@@ -33,7 +33,7 @@ uint classOf(ivec2 px, out float met) {
     const uvec4 ids = texelFetch(gbufIdsTex, px, 0);
     if (ids.x == 0u) return kShadeClassSky;
     const vec4 nTap = texelFetch(gbufNormalTex, px, 0);
-    if (nTap.w < 0.0) return kShadeClassSky;
+    if (nTap.w < 0.0) return unlitBlend(ids.x - 1u) ? kShadeClassSpecial : kShadeClassSky;
     const int  own = int(ids.x - 1u);
     const uint mi  = matIdxOf(own);
     if (mats[mi].transmission > 0.0 && geoms[own].foamAddress != 0ul) return kShadeClassWater;

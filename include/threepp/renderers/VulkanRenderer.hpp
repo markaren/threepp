@@ -900,8 +900,8 @@ namespace threepp {
         // the shadowed lamps cast shadows from shadow maps (setShadowMode), GI
         // is sky and environment light only (no traced bounce, no probe grid),
         // reflections and refraction show the environment only (a reflected
-        // surface is lit without shadows), RTAO is off, and the lidar sensor
-        // throws.
+        // surface is lit without shadows), as does what is seen through a
+        // blended surface, RTAO is off, and the lidar sensor throws.
         [[nodiscard]] bool rayTracingSupported() const;
 
         // Builds, on worker threads, every deferred-shade permutation this

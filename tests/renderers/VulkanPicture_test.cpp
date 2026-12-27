@@ -469,3 +469,46 @@ TEST_CASE("An alpha map cuts and blends a surface") {
         CHECK_PIXEL(shot, 0.6, 0.5, {255, 0, 0});
     }
 }
+
+TEST_CASE("An unlit textured surface blends by its opacity and adds when it is additive") {
+
+    const bool dlss = GENERATE(true, false);
+    INFO("DLSS " << (dlss ? "on" : "off"));
+    Rig rig(dlss);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    auto solid = [](int r, int g, int b) {
+        return texture(2, ColorSpace::sRGB, [=](int, int) { return std::array<int, 4>{r, g, b, 255}; });
+    };
+
+    // Without ray tracing nothing but the environment is seen through a
+    // surface, blended or refracting (VulkanRenderer::rayTracingSupported).
+    const double blue = rig.gpu.renderer->rayTracingSupported() ? 255 : 0;
+
+    // The blend is in linear light here, on every blended surface.
+    const auto encode = [](double linear) {
+        return 255 * (linear <= 0.0031308 ? linear * 12.92 : 1.055 * std::pow(linear, 1 / 2.4) - 0.055);
+    };
+
+    SECTION("opacity 0.5 over blue") {
+        rig.wall(0x0000ff);
+        auto m = MeshBasicMaterial::create();
+        m->map = solid(255, 0, 0);
+        m->transparent = true;
+        m->opacity = 0.5f;
+        rig.scene.add(Mesh::create(PlaneGeometry::create(3, 3), m));
+        const auto shot = rig.shoot(30);
+        CHECK_PIXEL(shot, 0.5, 0.5, {encode(0.5), 0, blue > 0 ? encode(0.5) : 0});
+        CHECK_PIXEL(shot, 0.05, 0.5, {0, 0, 255});
+    }
+    SECTION("additive over blue") {
+        rig.wall(0x0000ff);
+        auto m = MeshBasicMaterial::create();
+        m->map = solid(255, 0, 0);
+        m->transparent = true;
+        m->blending = Blending::Additive;
+        rig.scene.add(Mesh::create(PlaneGeometry::create(3, 3), m));
+        const auto shot = rig.shoot(30);
+        CHECK_PIXEL(shot, 0.5, 0.5, {255, 0, blue});
+        CHECK_PIXEL(shot, 0.05, 0.5, {0, 0, 255});
+    }
+}
