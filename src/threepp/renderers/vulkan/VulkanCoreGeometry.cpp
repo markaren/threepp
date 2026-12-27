@@ -971,14 +971,12 @@ bool VulkanRenderer::Impl::prepareBlas(const BufferGeometry& geom, bool allowPac
             // The structure's sizes, storage, scratch and the prevVertex buffer:
             // allocations, made here too (any thread; the AS registry locks).
             const bool rt0 = rt;
-            if (!rt0) {
-                rec->prevVertex = createBuffer(
-                        ctx->allocator(), ctx->device(), vbBytes,
-                        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
-                                VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                                VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                        VMA_MEMORY_USAGE_AUTO);
-            } else {
+            // The per-vertex previous pose, the raster motion vectors' source
+            // (DrawInfo::prevPosAddr), of a record that is rewritten every
+            // frame. A static record has none until its first edit
+            // (ensurePrevVertex): the draw reads its current positions twice.
+            if (updatable) rec->prevVertex = createPrevVertexBuffer(vbBytes);
+            if (rt0) {
                 // What the AS is built over: the proxy's triangles, else the
                 // geometry's (the draw-range span below only applies to the latter).
                 const uint32_t buildPrims = rec->rtIndexCount ? rec->rtIndexCount / 3u : primitiveCount;
@@ -1085,22 +1083,6 @@ bool VulkanRenderer::Impl::prepareBlas(const BufferGeometry& geom, bool allowPac
                 blasBuild.dstAccelerationStructure = rec->as;
                 blasBuild.scratchData.deviceAddress = scratch.address;
 
-                // Per-vertex previous-pose buffer, the raster motion vectors'
-                // source (DrawInfo::prevPosAddr). Skinned / displaced / morphed
-                // meshes own their own prev buffer in their state struct; plain
-                // meshes that go through refreshGeomBlasBatch (PhysX soft bodies,
-                // meshes updating vertices in place) need one here too —
-                // without it the draw reads the current positions twice, motion
-                // is zero, and freshly-spawned dynamic bodies look noisy because
-                // the temporal accumulator blends mismatched history. Static
-                // meshes get a free copy (prev == current forever), so their
-                // motion resolves to zero.
-                rec->prevVertex = createBuffer(
-                        ctx->allocator(), ctx->device(), vbBytes,
-                        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
-                                VK_BUFFER_USAGE_TRANSFER_DST_BIT |
-                                VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                        VMA_MEMORY_USAGE_AUTO);
                 p.blasGeom    = blasGeom;
                 p.blasBuild   = blasBuild;
                 p.blasBuild.pGeometries = nullptr;// finishBlas points it at p.blasGeom
@@ -1153,9 +1135,11 @@ std::unique_ptr<VulkanRenderer::Impl::BlasRecord> VulkanRenderer::Impl::finishBl
             if (!rt) {
                 VkCommandBuffer cb = beginOneShot();
                 Buffer staging = takeStaging(cb);
-                VkBufferCopy seedCopy{};
-                seedCopy.size = vbBytes;
-                vkCmdCopyBuffer(cb, rec->vertex.handle, rec->prevVertex.handle, 1, &seedCopy);
+                if (rec->prevVertex.handle != VK_NULL_HANDLE) {
+                    VkBufferCopy seedCopy{};
+                    seedCopy.size = vbBytes;
+                    vkCmdCopyBuffer(cb, rec->vertex.handle, rec->prevVertex.handle, 1, &seedCopy);
+                }
                 endAndSubmitOneShot(cb, "buildBlasFor");
                 if (staging.handle != VK_NULL_HANDLE) destroyBufferMaybeBatched(staging);
                 const DrawSpan span = drawSpanOf(
@@ -1207,9 +1191,11 @@ std::unique_ptr<VulkanRenderer::Impl::BlasRecord> VulkanRenderer::Impl::finishBl
             // Seed prevVertex with the initial (current) vertex data — first
             // refresh would otherwise copy garbage into prev. Fold into the
             // same one-shot as the BLAS build to avoid an extra submit.
-            VkBufferCopy seedCopy{};
-            seedCopy.size = vbBytes;
-            vkCmdCopyBuffer(cb, rec->vertex.handle, rec->prevVertex.handle, 1, &seedCopy);
+            if (rec->prevVertex.handle != VK_NULL_HANDLE) {
+                VkBufferCopy seedCopy{};
+                seedCopy.size = vbBytes;
+                vkCmdCopyBuffer(cb, rec->vertex.handle, rec->prevVertex.handle, 1, &seedCopy);
+            }
             ctx->rt().cmdBuildAccelerationStructures(cb, 1, &blasBuild, &pRange);
             // Batch mode: the compacted-size queries of every static record in
             // the batch are recorded once, at the flush (one barrier for all).
@@ -2065,6 +2051,22 @@ bool VulkanRenderer::Impl::moveToUpdatableBlasStorage(BlasRecord& rec, VkDeviceS
             return true;
         }
 
+vulkan::Buffer VulkanRenderer::Impl::createPrevVertexBuffer(VkDeviceSize bytes) const {
+            return createBuffer(
+                    ctx->allocator(), ctx->device(), bytes,
+                    VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                            VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                            VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                    VMA_MEMORY_USAGE_AUTO);
+        }
+
+void VulkanRenderer::Impl::ensurePrevVertex(BlasRecord& rec) {
+            if (rec.prevVertex.handle != VK_NULL_HANDLE || rec.interopWorldStatic || rec.vbBytes == 0) return;
+            rec.prevVertex = createPrevVertexBuffer(rec.vbBytes);
+            // DrawInfo::prevPosAddr names it from this frame's draw build on.
+            ++drawInputsVersion_;
+        }
+
 void VulkanRenderer::Impl::refreshGeomBlasBatch(const std::vector<VulkanRenderer::Impl::GeomRefreshOp>& ops) {
             if (ops.empty()) return;
 
@@ -2103,6 +2105,7 @@ void VulkanRenderer::Impl::refreshGeomBlasBatch(const std::vector<VulkanRenderer
                 VkCommandBuffer cb = beginOneShot();
                 for (size_t k : liveOps) {
                     auto& rec = *ops[k].rec;
+                    ensurePrevVertex(rec);
                     if (rec.prevVertex.handle == VK_NULL_HANDLE) continue;
                     auto* posAttr = ops[k].geom->getAttribute<float>("position");
                     VkBufferCopy region{};
@@ -2394,12 +2397,17 @@ void VulkanRenderer::Impl::recordDynamicGeomRefits(VkCommandBuffer cb) {
             // refit from a different index).
             static thread_local StagedUploads copyUp;
             static thread_local std::vector<uint8_t> indexChanged;
+            static thread_local std::vector<uint8_t> held;// Phase 0 refused the edit
 
             // Phase 0 — same finite-position contract as refreshGeomBlasBatch's
             // Phase A: a NaN reaching the BLAS build is VK_ERROR_DEVICE_LOST on
-            // NVIDIA. A bad op is dropped (its geomVersion stays stale, so a
-            // later structural rebuild picks it up) and last frame's geometry
-            // stays on screen.
+            // NVIDIA. A bad op is held: nothing of it is uploaded (its geomVersion
+            // stays stale, so a later structural rebuild picks it up) and last
+            // frame's geometry stays on screen. The rest of the pass runs for it
+            // on the positions the record has, because the enqueue may have given
+            // it a new structure and a new prevVertex, which this frame's TLAS and
+            // draws name: left unwritten, the first is VK_ERROR_DEVICE_LOST at the
+            // next trace and the second a motion out of nowhere.
             //
             // INTEROP RECORDS SKIP THIS SCAN. The array it walks is the host
             // `position` attribute, and under interop a foreign device producer
@@ -2413,6 +2421,7 @@ void VulkanRenderer::Impl::recordDynamicGeomRefits(VkCommandBuffer cb) {
             liveOps.clear();
             liveOps.reserve(pendingDynamicGeomRefits_.size());
             indexChanged.assign(pendingDynamicGeomRefits_.size(), 0u);
+            held.assign(pendingDynamicGeomRefits_.size(), 0u);
             for (size_t k = 0; k < pendingDynamicGeomRefits_.size(); ++k) {
                 const auto& geom = *pendingDynamicGeomRefits_[k].geom;
                 if (pendingDynamicGeomRefits_[k].rec->interop) {
@@ -2420,18 +2429,20 @@ void VulkanRenderer::Impl::recordDynamicGeomRefits(VkCommandBuffer cb) {
                     continue;
                 }
                 auto* posAttr = geom.getAttribute<float>("position");
-                if (!posAttr || (!pendingDynamicGeomRefits_[k].rec->flatNormals && !geom.getAttribute<float>("normal"))) continue;
-                bool ok = true;
+                liveOps.push_back(k);
+                if (!posAttr || (!pendingDynamicGeomRefits_[k].rec->flatNormals && !geom.getAttribute<float>("normal"))) {
+                    held[k] = 1u;
+                    continue;
+                }
                 const auto& p = posAttr->array();
                 for (size_t i = 0; i < p.size(); ++i) {
                     if (!std::isfinite(p[i])) {
                         THREEPP_LOG_ONCE(vulkan::kLogGeometry, Warn) << "a deforming geometry keeps its old acceleration structure: "
                                                                      << "position[" << i << "] is non-finite (" << p[i] << ")";
-                        ok = false;
+                        held[k] = 1u;
                         break;
                     }
                 }
-                if (ok) liveOps.push_back(k);
             }
 
             // Phase 1 — host: pack this frame's positions/normals into slot
@@ -2483,6 +2494,7 @@ void VulkanRenderer::Impl::recordDynamicGeomRefits(VkCommandBuffer cb) {
                     stampVersions(rec, geom);
                     continue;
                 }
+                if (held[k]) continue;
                 auto* posAttr = geom.getAttribute<float>("position");
                 auto* nrmAttr = rec.flatNormals ? nullptr : geom.getAttribute<float>("normal");
                 if (!rec.perFrameDynamic) {
@@ -2663,7 +2675,7 @@ void VulkanRenderer::Impl::recordDynamicGeomRefits(VkCommandBuffer cb) {
                         vkCmdCopyBuffer(cb, rec.nrmExt.handle, rec.normal.handle, 1, &nr);
                         continue;
                     }
-                    if (!rec.perFrameDynamic) continue;// its copies are in copyUp
+                    if (!rec.perFrameDynamic || held[k]) continue;// its copies are in copyUp, or it has none
                     const VkDeviceSize slotOff = rec.dynStagingSlotBytes * currentFrame;
                     VkBufferCopy pr{};
                     pr.srcOffset = slotOff;

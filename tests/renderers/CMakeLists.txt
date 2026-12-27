@@ -270,6 +270,11 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # packed attribute edited out of its packed range is rebuilt, not clamped.
     add_vulkan_test(VulkanGeometryRefresh_test)
 
+    # A static mesh keeps no copy of its positions, and gets one with its first
+    # edit: the motion vectors on the frame of the edit and after it, on every
+    # route an edit takes.
+    add_vulkan_test(VulkanPreviousPositions_test SRC NORT)
+
     # Object3D::visible / material visible toggles at run time: no structural
     # rebuild, and the hidden mesh is gone from the raster and the ray hits.
     add_vulkan_test(VulkanVisibilityToggle_test)

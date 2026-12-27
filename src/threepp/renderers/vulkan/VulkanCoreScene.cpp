@@ -3748,6 +3748,7 @@ bool VulkanRenderer::Impl::refreshDirtyGeometry(SceneBuildFrame& sb) {
                         // the draining host-side resync pass stays out.
                         rec.prevVertexResyncPending = false;
                         noteResync(geomKey, rec.dynPrevResyncPending);
+                        ensurePrevVertex(rec);
                         pendingDynamicGeomRefits_.push_back({geomKey, &rec});
                     } else {
                         refreshOps.push_back({geomKey, &rec});

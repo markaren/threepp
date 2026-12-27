@@ -201,14 +201,15 @@ namespace threepp::vulkan::impl {
         // (WakeFieldPipeline::State::tableAddress), which is what
         // GeometryDesc::foamAddress then carries in place of the bare 1.
         VkDeviceAddress oceanWakeTable = 0;
-        // Previous-frame vertex positions, allocated for skinned + displaced
-        // meshes only. Used by the hybrid raster prepass to compute
+        // Previous-frame vertex positions, allocated for the records that are
+        // rewritten every frame (skinned, displaced, tet, grass, morphed,
+        // interop) and for a static one from its first in-place edit on
+        // (ensurePrevVertex). Used by the hybrid raster prepass to compute
         // per-vertex motion vectors (skinned/displaced surfaces deform
         // each frame; the rigid-body motionMat alone produces zero motion
         // and ghosts under TAA + the deferred shade's temporal
-        // accumulation). Static meshes
-        // bind .vertex at the prev-pos attribute slot — inPrevPos == inPos
-        // so the motion is identity-rigid as before.
+        // accumulation). A record without one is drawn with .vertex as its
+        // previous positions too, so its motion is its transform's alone.
         Buffer prevVertex;
         VkDeviceAddress address = 0;
         // Liveness tag: detects dangling-pointer reuse when a BufferGeometry

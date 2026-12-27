@@ -2091,6 +2091,13 @@ namespace threepp {
         // closest_hit reads of rec.vertex otherwise.
         void refreshGeomBlasBatch(const std::vector<GeomRefreshOp>& ops);
 
+        // BlasRecord::prevVertex. A static record is built without one, since
+        // its previous positions are its positions, and gets it with its first
+        // edit: ensurePrevVertex, before the frame's draw build. The edit's own
+        // vertex -> prevVertex snapshot fills it.
+        [[nodiscard]] vulkan::Buffer createPrevVertexBuffer(VkDeviceSize bytes) const;
+        void ensurePrevVertex(BlasRecord& rec);
+
         // Frame-cb twin of refreshGeomBlasBatch, for every in-place edit of a
         // record with normals: graduated records
         // (BlasRecord::perFrameDynamic) CPU-pack new positions/normals into
