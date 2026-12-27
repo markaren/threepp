@@ -23,6 +23,16 @@ layout(push_constant) uniform Pc {
     uint  firstLevel;       // 1 = scene → level 0 (Karis + bright pass); 0 = deeper levels
 } pc;
 
+// Coordinates over the source's written part as the texture's own: a
+// split-screen pane is rendered at the origin of images the size of the whole
+// (pane_uv.glsl). Kept half a texel inside the part, as the sampler's edge
+// clamp does where the part is the texture.
+vec2 srcUv(vec2 uv) {
+    const vec2 size = vec2(textureSize(srcTex, 0));
+    const vec2 part = vec2(float(pc.srcW), float(pc.srcH));
+    return clamp(uv * (part / size), 0.5 / size, (part - 0.5) / size);
+}
+
 float luma(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 // Karis weight on the first level only — deeper levels are already averaged,
 // and re-weighting them toward darker groups just leaks energy per level.
@@ -38,7 +48,7 @@ float karis(vec3 c) { return pc.firstLevel != 0u ? 1.0 / (1.0 + luma(c)) : 1.0; 
 // texels the weighted average itself flips between ~0 (suppressed) and the
 // full HDR value as the footprint shifts. <= 0 disables (legacy behaviour).
 vec3 tap(vec2 uv) {
-    vec3 c = texture(srcTex, uv).rgb;
+    vec3 c = texture(srcTex, srcUv(uv)).rgb;
     // A non-finite sample is dropped before the clamp: the clamp scales an infinite one by 0 into NaN, and a NaN
     // would spread through the taps of this level and of every level after it.
     if (any(isnan(c)) || any(isinf(c))) return vec3(0.0);

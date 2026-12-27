@@ -39,7 +39,12 @@ void main() {
     const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (px.x >= int(pc.fullW) || px.y >= int(pc.fullH)) return;
 
-    const vec2 uv    = (vec2(px) + 0.5) / vec2(float(pc.fullW), float(pc.fullH));
+    // Over the half-res images' written part, a split-screen pane's half at
+    // their origin (pane_uv.glsl), kept half a texel inside it.
+    const vec2 size  = vec2(textureSize(nearTex, 0));
+    const vec2 part  = vec2(float(pc.halfW), float(pc.halfH));
+    const vec2 uv    = clamp((vec2(px) + 0.5) / vec2(float(pc.fullW), float(pc.fullH)) * (part / size),
+                             0.5 / size, (part - 0.5) / size);
     const vec4 nearC = texture(nearTex, uv);
 
     vec3 outC = imageLoad(sceneImg, px).rgb;

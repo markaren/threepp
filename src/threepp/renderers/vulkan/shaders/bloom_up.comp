@@ -21,6 +21,16 @@ layout(push_constant) uniform Pc {
     uint dstW; uint dstH;// this level's extent (dispatch bounds)
 } pc;
 
+// Coordinates over the source's written part as the texture's own: a
+// split-screen pane is rendered at the origin of images the size of the whole
+// (pane_uv.glsl). Kept half a texel inside the part, as the sampler's edge
+// clamp does where the part is the texture.
+vec2 srcUv(vec2 uv) {
+    const vec2 size = vec2(textureSize(srcTex, 0));
+    const vec2 part = vec2(float(pc.srcW), float(pc.srcH));
+    return clamp(uv * (part / size), 0.5 / size, (part - 0.5) / size);
+}
+
 void main() {
     const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
     if (p.x >= int(pc.dstW) || p.y >= int(pc.dstH)) return;
@@ -29,15 +39,15 @@ void main() {
     const vec2 t  = 1.0 / vec2(float(pc.srcW), float(pc.srcH));
 
     // 3×3 tent, weights 1-2-1 / 2-4-2 / 1-2-1 (sum 16).
-    vec3 acc  = texture(srcTex, uv + t * vec2(-1, -1)).rgb;
-    acc += 2.0 * texture(srcTex, uv + t * vec2( 0, -1)).rgb;
-    acc +=       texture(srcTex, uv + t * vec2( 1, -1)).rgb;
-    acc += 2.0 * texture(srcTex, uv + t * vec2(-1,  0)).rgb;
-    acc += 4.0 * texture(srcTex, uv                   ).rgb;
-    acc += 2.0 * texture(srcTex, uv + t * vec2( 1,  0)).rgb;
-    acc +=       texture(srcTex, uv + t * vec2(-1,  1)).rgb;
-    acc += 2.0 * texture(srcTex, uv + t * vec2( 0,  1)).rgb;
-    acc +=       texture(srcTex, uv + t * vec2( 1,  1)).rgb;
+    vec3 acc  = texture(srcTex, srcUv(uv + t * vec2(-1, -1))).rgb;
+    acc += 2.0 * texture(srcTex, srcUv(uv + t * vec2( 0, -1))).rgb;
+    acc +=       texture(srcTex, srcUv(uv + t * vec2( 1, -1))).rgb;
+    acc += 2.0 * texture(srcTex, srcUv(uv + t * vec2(-1,  0))).rgb;
+    acc += 4.0 * texture(srcTex, srcUv(uv)                   ).rgb;
+    acc += 2.0 * texture(srcTex, srcUv(uv + t * vec2( 1,  0))).rgb;
+    acc +=       texture(srcTex, srcUv(uv + t * vec2(-1,  1))).rgb;
+    acc += 2.0 * texture(srcTex, srcUv(uv + t * vec2( 0,  1))).rgb;
+    acc +=       texture(srcTex, srcUv(uv + t * vec2( 1,  1))).rgb;
     acc *= (1.0 / 16.0);
 
     const vec3 cur = imageLoad(dstImg, p).rgb;

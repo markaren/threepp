@@ -833,3 +833,62 @@ TEST_CASE("A view added with an edit of the scene leaves the first view its own"
     CHECK(after[1] > 150);
     CHECK(after[0] < 60);
 }
+
+TEST_CASE("Bloom and depth of field stay in their half of a split screen") {
+
+    const bool dlss = GENERATE(true, false);
+    INFO("DLSS " << (dlss ? "on" : "off"));
+    Rig rig(dlss);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    auto& renderer = *rig.gpu.renderer;
+    rig.scene.add(unlitQuad(1, 0xffffff));
+    rig.camera.aspect = 0.5f * W / H;
+    rig.camera.updateProjectionMatrix();
+
+    const auto half = [&](bool right) {
+        for (int i = 0; i < 24; ++i) {
+            rig.gpu.canvas->animateOnce([&] {
+                renderer.setScissorTest(true);
+                renderer.setViewport(right ? W / 2 : 0, 0, W / 2, H);
+                renderer.setScissor(right ? W / 2 : 0, 0, W / 2, H);
+                renderer.render(rig.scene, rig.camera);
+                renderer.setScissorTest(false);
+                renderer.setViewport(0, 0, W, H);
+            });
+        }
+        return Shot{renderer.readRGBPixels()};
+    };
+    // The quad is in the middle of the pane, 21 pixels a side; the samples to
+    // its left and right are the same way from it, mirrored.
+    for (const bool right : {false, true}) {
+        INFO((right ? "right half" : "left half"));
+        const double middle = right ? 0.75 : 0.25;
+        const auto beside = [&](const Shot& shot, int pixels) {
+            return std::pair{shot.linear(middle - double(pixels) / W, 0.5), shot.linear(middle + double(pixels - 1) / W, 0.5)};
+        };
+        {
+            renderer.setBloomIntensity(1.f);
+            renderer.setBloomThreshold(0.5f);
+            const auto shot = half(right);
+            renderer.setBloomIntensity(0.f);
+            const auto [a, b] = beside(shot, 18);
+            const double up = shot.linear(middle, 0.5 - 18.0 / H);
+            INFO("glow left of it " << a << ", right of it " << b << ", over it " << up);
+            CHECK(a > 0.004);
+            CHECK(std::abs(a - b) < 0.1 * std::max(a, b));
+            CHECK(std::abs(up - a) < 0.15 * up);
+        }
+        {
+            renderer.setDepthOfField(true);
+            renderer.setFocusDistance(0.3f);
+            const auto shot = half(right);
+            renderer.setDepthOfField(false);
+            const double in = shot.linear(middle, 0.5);
+            const auto [a, b] = beside(shot, 11);
+            INFO("out of focus: middle " << in << ", its left edge " << a << ", its right edge " << b);
+            CHECK(in > 0.8);
+            CHECK(a > 0.02);
+            CHECK(std::abs(a - b) < 0.1 * std::max(a, b));
+        }
+    }
+}
