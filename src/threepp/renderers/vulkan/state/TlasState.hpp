@@ -34,6 +34,9 @@ namespace threepp::vulkan::impl {
         // when the existing storage can't hold the build). The structural
         // fingerprint now catches membership flips too — this is the backstop.
         uint32_t tlasBuiltInstanceCount_ = 0;
+        // Whether that build was a quick one (TlasDrift::quick): an update has
+        // to name the flags of the build it updates.
+        bool tlasQuick_ = false;
         // Per-frame TLAS refit, staged by ensureSceneBuilt and recorded into the
         // frame command buffer by the frame graph's "tlas" pass (after the
         // deformable BLAS rebuilds). Replaces the old mid-frame refitTlas

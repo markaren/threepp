@@ -4721,8 +4721,7 @@ void VulkanRenderer::Impl::buildTlas(const std::vector<VkAccelerationStructureIn
             VkAccelerationStructureBuildGeometryInfoKHR tlasBuild{};
             tlasBuild.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
             tlasBuild.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-            tlasBuild.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
-                              VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+            tlasBuild.flags = tlasBuildFlags(true);
             tlasBuild.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
             tlasBuild.geometryCount = 1;
             tlasBuild.pGeometries = &tlasGeom;
@@ -4733,6 +4732,15 @@ void VulkanRenderer::Impl::buildTlas(const std::vector<VkAccelerationStructureIn
                     ctx->device(),
                     VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
                     &tlasBuild, &maxInstances, &tlasSizes);
+            // Room for the tree whichever way it is built from here on; this one
+            // is built to last.
+            const VkDeviceSize quickSize = tlasSizes.accelerationStructureSize;
+            tlasBuild.flags = tlasBuildFlags(false);
+            ctx->rt().getAccelerationStructureBuildSizes(
+                    ctx->device(),
+                    VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+                    &tlasBuild, &maxInstances, &tlasSizes);
+            tlasSizes.accelerationStructureSize = std::max(tlasSizes.accelerationStructureSize, quickSize);
 
             tlasBuffer = createBuffer(
                     ctx->allocator(), ctx->device(), tlasSizes.accelerationStructureSize,
@@ -4776,17 +4784,20 @@ void VulkanRenderer::Impl::buildTlas(const std::vector<VkAccelerationStructureIn
             endAndSubmitOneShot(cb, "buildTlas");
             destroyBuffer(ctx->allocator(), scratch);
             tlasBuiltInstanceCount_ = instanceCount;
-            settleTlasDrift(instances);
+            tlasQuick_ = false;
+            settleTlasDrift(instances, false);
             tlasGenPartition_ = 0;// every instance the CPU's
             pendingTlasGpuInstances_ = 0;
             tlasGenActive_ = false;
         }
 
-void VulkanRenderer::Impl::settleTlasDrift(const std::vector<VkAccelerationStructureInstanceKHR>& instances) {
-            tlasDrift_.built(instances.size(), [&](size_t i) {
-                const auto& m = instances[i].transform.matrix;
-                return std::array<float, 3>{m[0][3], m[1][3], m[2][3]};
-            });
+void VulkanRenderer::Impl::settleTlasDrift(const std::vector<VkAccelerationStructureInstanceKHR>& instances, bool quick) {
+            tlasDrift_.built(
+                    instances.size(), [&](size_t i) {
+                        const auto& m = instances[i].transform.matrix;
+                        return std::array<float, 3>{m[0][3], m[1][3], m[2][3]};
+                    },
+                    quick);
         }
 
 void VulkanRenderer::Impl::recordTlasRefit(VkCommandBuffer cb,
@@ -4877,8 +4888,8 @@ void VulkanRenderer::Impl::recordTlasRefit(VkCommandBuffer cb,
             VkAccelerationStructureBuildGeometryInfoKHR tlasBuild{};
             tlasBuild.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR;
             tlasBuild.type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
-            tlasBuild.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR |
-                              VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+            const bool quick = fullBuild ? tlasDrift_.quick() : tlasQuick_;
+            tlasBuild.flags = tlasBuildFlags(quick);
             tlasBuild.mode = mode;
             tlasBuild.srcAccelerationStructure = fullBuild ? VK_NULL_HANDLE : tlas;
             tlasBuild.dstAccelerationStructure = tlas;
@@ -4935,7 +4946,8 @@ void VulkanRenderer::Impl::recordTlasRefit(VkCommandBuffer cb,
             tlasStats_.instances = instanceCount;
             if (fullBuild) {
                 tlasBuiltInstanceCount_ = instanceCount;
-                settleTlasDrift(instances);
+                tlasQuick_ = quick;
+                settleTlasDrift(instances, quick);
             }
         }
 

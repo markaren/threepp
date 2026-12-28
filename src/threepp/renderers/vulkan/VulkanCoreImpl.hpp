@@ -2348,8 +2348,16 @@ namespace threepp {
         void recordTlasRefit(VkCommandBuffer cb,
                              const std::vector<VkAccelerationStructureInstanceKHR>& instances,
                              bool fullBuild);
-        // The TLAS was just built of these: tlasDrift_ starts over from here.
-        void settleTlasDrift(const std::vector<VkAccelerationStructureInstanceKHR>& instances);
+        // The TLAS was just built of these, the quick way or the slow one:
+        // tlasDrift_ starts over from here.
+        void settleTlasDrift(const std::vector<VkAccelerationStructureInstanceKHR>& instances, bool quick);
+        // The TLAS's build flags. An update has to name those of the build it
+        // updates (tlasQuick_).
+        static VkBuildAccelerationStructureFlagsKHR tlasBuildFlags(bool quick) {
+            return (quick ? VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR
+                          : VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR) |
+                   VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+        }
 
         // Sized for `capacity` descs (at least descs.size()): the slot path
         // writes rows past the structural build's count into the same buffer.
