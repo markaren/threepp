@@ -333,6 +333,29 @@ TEST_CASE("a positional one-shot stays where it was started") {
     }
 }
 
+TEST_CASE("a sound without a distance model has its volume all the same") {
+
+    AudioListener listener;
+    PositionalAudio sound(listener, AudioBuffer::create(constant(30000, 0.5f)));
+    sound.setDistanceModel(PositionalAudio::DistanceModel::None);
+    sound.position.set(3, 0, -40);// far off, which is not to matter
+    sound.updateMatrixWorld(true);
+
+    SECTION("played") {
+        sound.play();
+        CHECK(listen(settle).back() == Approx(0.5f).margin(1e-3));
+        sound.setVolume(0.2f);
+        CHECK(listen(settle).back() == Approx(0.1f).margin(1e-3));
+        sound.setVolume(0.f);
+        CHECK(listen(settle).back() == Approx(0.f).margin(1e-6));
+    }
+    SECTION("as a one-shot") {
+        sound.setVolume(0.5f);
+        sound.playOneShot(0.4f);
+        CHECK(listen(settle).back() == Approx(0.1f).margin(1e-3));
+    }
+}
+
 TEST_CASE("one-shots go through the occlusion filter and the reverb send") {
 
     AudioListener listener;

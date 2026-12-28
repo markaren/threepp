@@ -50329,6 +50329,16 @@ MA_API ma_result ma_spatializer_process_pcm_frames(ma_spatializer* pSpatializer,
             } else {
                 ma_channel_map_apply_f32((float*)pFramesOut, pChannelMapOut, pSpatializer->channelsOut, (const float*)pFramesIn, pChannelMapIn, pSpatializer->channelsIn, frameCount, ma_channel_mix_mode_rectangular, ma_mono_expansion_mode_default);   /* Safe casts to float* because f32 is the only supported format. */
             }
+
+            /*
+            threepp: the volume of a sound is held by its spatializer, and is otherwise applied along with
+            the attenuation. Without this a sound that has none was played at full volume, also at volume 0.
+            */
+            {
+                float volume = 1;
+                ma_spatializer_get_master_volume(pSpatializer, &volume);
+                ma_apply_volume_factor_pcm_frames_f32((float*)pFramesOut, frameCount, pSpatializer->channelsOut, volume);
+            }
         } else {
             /* The listener is disabled. Output silence. */
             ma_silence_pcm_frames(pFramesOut, frameCount, ma_format_f32, pSpatializer->channelsOut);
