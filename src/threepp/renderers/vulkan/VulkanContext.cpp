@@ -1800,6 +1800,10 @@ namespace threepp::vulkan {
         // modes (geometry buffer references), and bufferDeviceAddress is core
         // in Vulkan 1.3.
         ci.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+        // The step by which memory is taken from the driver; VMA's default of
+        // 256 MB left most of the last block unused. An allocation over half a
+        // block gets memory of its own.
+        ci.preferredLargeHeapBlockSize = 64ull << 20;
         check(vmaCreateAllocator(&ci, &allocator_), "vmaCreateAllocator");
     }
 

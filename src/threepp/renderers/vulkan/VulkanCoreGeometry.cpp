@@ -1063,11 +1063,15 @@ bool VulkanRenderer::Impl::prepareBlas(const BufferGeometry& geom, bool allowPac
                     rec->storageFitsFastBuild = true;
                 }
 
-                rec->storage = createBuffer(
-                        ctx->allocator(), ctx->device(), asBytes,
-                        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
-                                VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-                        VMA_MEMORY_USAGE_AUTO);
+                if (compactThis) {
+                    rec->storage = blasBuildPool_.create(ctx->allocator(), ctx->device(), asBytes);
+                } else {
+                    rec->storage = createBuffer(
+                            ctx->allocator(), ctx->device(), asBytes,
+                            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
+                                    VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                            VMA_MEMORY_USAGE_AUTO);
+                }
 
                 VkAccelerationStructureCreateInfoKHR blasCreate{};
                 blasCreate.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR;
@@ -1407,6 +1411,7 @@ void VulkanRenderer::Impl::applyBlasCompactionRemap(std::vector<VkAccelerationSt
                 destroyBuffer(ctx->allocator(), r.storage);
             }
             blasCompactRetired_.clear();
+            blasBuildPool_.releaseIfEmpty(ctx->allocator());
         }
 
 void VulkanRenderer::Impl::destroyBlasCompactionResources() {

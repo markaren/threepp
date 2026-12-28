@@ -8,6 +8,7 @@
 #define THREEPP_VULKAN_STATE_UPLOADSTATE_HPP
 
 #include "StateCommon.hpp"
+#include "../BlasBuildPool.hpp"
 
 namespace threepp::vulkan::impl {
 
@@ -62,6 +63,8 @@ namespace threepp::vulkan::impl {
         // blasCompact_ is also false when the device does not resolve the two
         // compaction entry points.
         bool blasCompact_ = false;
+        // Where the build-size storage of those records comes from.
+        BlasBuildPool blasBuildPool_;
         // Compacted-size queries, kBlasCompactPoolQueries per pool; pools are
         // appended as a larger batch needs them and live until teardown.
         // Slot k of one compaction round is query k % N of pool k / N.

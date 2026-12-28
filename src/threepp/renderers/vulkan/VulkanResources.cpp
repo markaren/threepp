@@ -196,6 +196,7 @@ namespace threepp::vulkan {
                         VkDeviceSize size, VkBufferUsageFlags usage,
                         VmaMemoryUsage memoryUsage,
                         VmaAllocationCreateFlags flags,
+                        VmaPool pool,
                         std::source_location where) {
         Buffer b{};
         b.size = size;
@@ -209,9 +210,14 @@ namespace threepp::vulkan {
         VmaAllocationCreateInfo aci{};
         aci.usage = memoryUsage;
         aci.flags = flags;
+        aci.pool  = pool;
 
-        check(vmaCreateBuffer(alloc, &bci, &aci, &b.handle, &b.alloc, nullptr),
-              "vmaCreateBuffer");
+        VkResult r = vmaCreateBuffer(alloc, &bci, &aci, &b.handle, &b.alloc, nullptr);
+        if (r != VK_SUCCESS && pool != VK_NULL_HANDLE) {
+            aci.pool = VK_NULL_HANDLE;
+            r = vmaCreateBuffer(alloc, &bci, &aci, &b.handle, &b.alloc, nullptr);
+        }
+        check(r, "vmaCreateBuffer");
         registerBuffer(b.alloc, where, usage, size);
 
         if (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) {

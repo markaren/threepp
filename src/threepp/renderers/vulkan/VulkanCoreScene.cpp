@@ -2000,6 +2000,7 @@ void VulkanRenderer::Impl::prepareSceneBuild(SceneBuildFrame& sb, Object3D& scen
             pendingTetRebuilds_.clear();// re-queued every frame
             // The slot path's async batches that have finished.
             if (!asyncOneShots_.empty()) reapAsyncOneShots(/*deviceIdle=*/false);
+            blasBuildPool_.frame(ctx->allocator());
             pendingDisplacedDeforms_.clear();// dirty every frame
             pendingGrassDeforms_.clear();
             grassPlacedThisFrame_.clear();

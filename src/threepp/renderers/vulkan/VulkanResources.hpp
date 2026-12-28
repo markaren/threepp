@@ -90,11 +90,13 @@ namespace threepp::vulkan {
     // Allocate a buffer. If usage includes SHADER_DEVICE_ADDRESS_BIT,
     // populates the .address field via vkGetBufferDeviceAddress. `where` is
     // the caller's source line, kept for the memory dump (see
-    // forEachLiveBuffer); callers never pass it.
+    // forEachLiveBuffer); callers never pass it. With a `pool` the memory comes
+    // from it, or from the allocator's own blocks when the pool has none left.
     Buffer createBuffer(VmaAllocator alloc, VkDevice device,
                         VkDeviceSize size, VkBufferUsageFlags usage,
                         VmaMemoryUsage memoryUsage,
                         VmaAllocationCreateFlags flags = 0,
+                        VmaPool pool = VK_NULL_HANDLE,
                         std::source_location where = std::source_location::current());
 
     // Free a buffer (idempotent — safe to call on a zero-initialized Buffer).

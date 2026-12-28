@@ -275,6 +275,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # route an edit takes.
     add_vulkan_test(VulkanPreviousPositions_test SRC NORT)
 
+    # Little device memory is reserved and unused after loading meshes at once, one
+    # by one while running, and after removing them.
+    add_vulkan_test(VulkanReservedMemory_test SRC NORT)
+
     # Object3D::visible / material visible toggles at run time: no structural
     # rebuild, and the hidden mesh is gone from the raster and the ray hits.
     add_vulkan_test(VulkanVisibilityToggle_test)

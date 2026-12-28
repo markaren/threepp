@@ -3718,6 +3718,8 @@ void VulkanRenderer::Impl::dumpMemoryStats(const char* tag) const {
                          stats.total.statistics.blockCount,
                          stats.total.statistics.allocationBytes / MB,
                          stats.total.statistics.allocationCount);
+            if (const VkDeviceSize building = blasBuildPool_.reservedBytes(ctx->allocator()))
+                THREEPP_LOGF(vulkan::kLogMemory, Info, "  BLAS build pool: %.1f MB reserved", building / MB);
             const uint32_t heaps = mp ? mp->memoryHeapCount : 0u;
             for (uint32_t i = 0; i < heaps; ++i) {
                 const bool devLocal =

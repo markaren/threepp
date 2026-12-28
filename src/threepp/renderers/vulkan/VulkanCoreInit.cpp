@@ -715,6 +715,7 @@ void VulkanRenderer::Impl::releaseDeviceObjects() {
                 vp->shadowMaps_.reset();
                 vp->bbLayer_.reset();// already released with the layer pipelines; kept explicit
             }
+            blasBuildPool_.destroy(ctx->allocator());// every record is gone
             et.mark("upscalers, taa, post, bloom, shade");
         }
 }// namespace threepp
