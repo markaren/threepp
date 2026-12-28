@@ -920,6 +920,38 @@ namespace threepp {
         // to 5 GB each, without 2 GB). Returns the number built.
         std::size_t prewarmShadePermutations(unsigned maxThreads = 0);
 
+        // ── Fast mode ────────────────────────────────────────────────────
+        // For high frame rates (a screen of 240 Hz): a ray or two a pixel, and no
+        // denoiser. Off by default; switched at any time, and the frames go on as
+        // they are until the kernels of the other mode are compiled (up to a
+        // minute the first time, cached afterwards). While it is on:
+        //   * the sun's shadows are found by one ray a pixel, and those of the
+        //     lamps with castShadow come from shadow maps. With
+        //     setShadowMode(ShadowMaps) the sun has its maps too, cheaper in a
+        //     scene of few triangles; with Off there are no shadows;
+        //   * the shadows of every other light (lamps without a map, rect
+        //     lights, glowing surfaces, a second sun, the first past its maps)
+        //     come from a few rays at half resolution, averaged over up to 24
+        //     frames; in fog the lamps have the maps' shadows alone;
+        //   * the light that surfaces send each other comes from the probe grid
+        //     (setProbeGI) and the half-resolution AO (setDeferredAO), without a
+        //     ray of the pixel's own. Where the probes stand too far apart to tell
+        //     one surface from the next, as they do in a wood, one ray to every
+        //     four pixels finds both;
+        //   * what mirrors (metal up to a roughness of 0.4, anything else that
+        //     smooth where it is seen at a low angle) traces one ray, glass and
+        //     water their own; every other surface reflects the sky and the
+        //     probes' light;
+        //   * the denoiser, ReSTIR DI and DLSS Ray Reconstruction, which clean the
+        //     traced light's noise, do not run: DLSS Super Resolution takes the
+        //     frame, or with setDlss(false) FSR or the built-in TAA, the cheapest.
+        // The other settings keep what they were set to and hold again once it is
+        // off. Without ray tracing (rayTracingSupported()) it changes nothing:
+        // such a device's frames have no rays to save.
+        void setFastMode(bool enabled);
+        [[nodiscard]] bool fastMode() const;      // as set
+        [[nodiscard]] bool fastModeActive() const;// what the last frame was drawn with
+
         // ── Shadows ──────────────────────────────────────────────────────
         // How the sun (directional light 0) and the point and spot lamps
         // shadow the surfaces the camera sees, the water, the fog and the lit
@@ -2404,6 +2436,9 @@ namespace threepp {
             // the SVGF denoiser runs. 0 under DLSS Ray Reconstruction, where the
             // shade gathers at every pixel.
             float giGatherMs      = 0.f;
+            // The fast mode's rays at half resolution, for the lights no shadow map
+            // answers and the bounce light (setFastMode); 0 out of it.
+            float fastLightMs     = 0.f;
             // The net of light the sun throws through a River on what lies in it,
             // in a scene with setUnderwaterMurk; 0 without either.
             float riverNetMs      = 0.f;

@@ -146,6 +146,16 @@ float smSunVis(vec3 P, vec3 N, vec2 pixel) {
     return mix(1.0, s, smU.sunIntensity);
 }
 
+// Whether the maps leave the sun at P to a ray: P is past the last cascade, or so near its rim that a pixel beside it may
+// be. True without maps.
+bool smSunPast(vec3 P) {
+    const uint n = min(smU.cascadeCount, uint(kMaxShadowCascades));
+    if ((smU.flags & 1u) == 0u || n == 0u) return true;
+    const vec4 s = smU.cascadeSphere[n - 1u];
+    const vec3 d = P - s.xyz;
+    return dot(d, d) > 0.94 * 0.94 * s.w * s.w;
+}
+
 // A point or spot light through its slot (GpuPointLight / GpuSpotLight /
 // GpuClusterLight::shadowSlot, by the light's type). The cone and the range
 // stay the caller's. A point past the map's far plane (a light without a range

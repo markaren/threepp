@@ -1613,6 +1613,19 @@ if (THREEPP_WITH_VULKAN)
         string(TOLOWER ${_name} _suffix)
         compile_vulkan_shader(threepp "${_vk_shaders}/deferred_shade.comp" kDeferredShade${_name}CompSpv
             VARIANT_SUFFIX ${_suffix} DEFINES SHADE_CLASS=${_shade_class}u FOLD_FIRST)
+        # And without the rays for the fast mode (VulkanRenderer::setFastMode). Its
+        # mirrors (the glossy class there), its special surfaces and the water whose
+        # rays meet something (WATER_FEELERS, deferred_shade_00_common.glsl) keep the
+        # ones above.
+        if (_name MATCHES "^(Sky|Matte|Water)$")
+            set(_no_rays THREEPP_NO_RAY_QUERY)
+            if (_name STREQUAL "Water")
+                list(APPEND _no_rays WATER_FEELERS)
+            endif ()
+            compile_vulkan_shader(threepp "${_vk_shaders}/deferred_shade.comp" kDeferredShadeFast${_name}CompSpv
+                VARIANT_SUFFIX fast_${_suffix}
+                DEFINES SHADE_CLASS=${_shade_class}u SHADE_FAST ${_no_rays} FOLD_FIRST)
+        endif ()
     endforeach ()
     # The matte and glossy pixels' bounce ray under Ray Reconstruction, traced
     # ahead of their kernels by one that does nothing else.
@@ -1657,6 +1670,11 @@ if (THREEPP_WITH_VULKAN)
     # The diffuse GI gather at half resolution (deferred): the shade's own ray over
     # the shade's set, one thread per 2x2 block. See DeferredShade::recordGiGather.
     compile_vulkan_shader(threepp "${_vk_shaders}/gi_gather.comp" kGiGatherCompSpv)
+    # The fast mode's light that no shadow map answers, at half resolution: the shade's
+    # own lights over the shade's set. See DeferredShade::recordFastLight.
+    compile_vulkan_shader(threepp "${_vk_shaders}/fast_light.comp" kFastLightCompSpv)
+    # And its sun, a ray at every pixel (DeferredShade::recordFastSun).
+    compile_vulkan_shader(threepp "${_vk_shaders}/fast_sun.comp" kFastSunCompSpv)
     # The net of light under running water (deferred): the sun's rays through a River's
     # ripples, counted where they arrive. See DeferredShade::recordRiverNet.
     compile_vulkan_shader(threepp "${_vk_shaders}/river_net.comp" kRiverNetCompSpv)

@@ -850,7 +850,7 @@ void VulkanRenderer::Impl::applyGbufferMsaa() {
             if (gbufMsaaRequested_ == gbufMsaaSamples_) return;
             // The primary's shade: only it draws a multisampled G-buffer.
             const auto& shade = primaryView().deferredShade_;
-            if (shade && !shade->switchReady(gbufMsaaRequested_, std::nullopt)) return;
+            if (shade && !shade->switchReady({.msaaSamples = gbufMsaaRequested_})) return;
             gbufMsaaSamples_ = gbufMsaaRequested_;
             // The material sampler is 16x aniso regardless of jitter now, so
             // this mark only matters when a setTextureAnisotropy override is
@@ -1896,16 +1896,16 @@ void VulkanRenderer::Impl::applyDlssRayReconstruction() {
 #if defined(THREEPP_WITH_DLSS)
             const auto& shade = primaryView().deferredShade_;
             // Whether RR would run if the knob said so.
-            const bool canRun = denoiseEnabled_ && useDlss() && dlss_ && dlss_->rayReconstructionAvailable();
+            const bool canRun = denoiseActive() && useDlss() && dlss_ && dlss_->rayReconstructionAvailable();
             if (dlssRrRequested_ && canRun && !dlss_->rayReconstructionValid()) {
                 // About to start: DLSS SR draws until the RR shade is compiled.
-                if (shade && !shade->switchReady(std::nullopt, true, false)) {
+                if (shade && !shade->switchReady({.rayRecon = true, .giHalf = false})) {
                     dlssRrEnabled_ = false;
                     return;
                 }
             } else if (!dlssRrRequested_ && useDlssRayReconstruction()) {
                 // Turned off: RR runs on until the plain shade is compiled.
-                if (shade && !shade->switchReady(std::nullopt, false, giHalfWanted())) return;
+                if (shade && !shade->switchReady({.rayRecon = false, .giHalf = giHalfWanted()})) return;
             }
             if (dlssRrEnabled_ == dlssRrRequested_) return;
             dlssRrEnabled_ = dlssRrRequested_;
@@ -1915,10 +1915,10 @@ void VulkanRenderer::Impl::applyDlssRayReconstruction() {
         }
 
 bool VulkanRenderer::Impl::giHalfWanted() const {
-            // Not with the denoiser off (its deterministic gather), nor where the probe
+            // Not with the denoiser off (its deterministic gather; the fast mode), nor where the probe
             // tap is the visible surface's indirect light
             // (THREEPP_VK_PROBE_FINAL_GATHER=0).
-            return giHalfAllowed_ && denoiseEnabled_ && ctx->rayQuerySupported() &&
+            return giHalfAllowed_ && denoiseActive() && ctx->rayQuerySupported() &&
                    (!probeGI_ || !probeGIEnabled_ || probeGI_->finalGather());
         }
 
@@ -1927,8 +1927,33 @@ void VulkanRenderer::Impl::applyGiHalfRes() {
             if (want == giHalfRes_) return;
             // Under Ray Reconstruction the primary's kernel is the same either way.
             const auto& shade = primaryView().deferredShade_;
-            if (shade && !useDlssRayReconstruction() && !shade->switchReady(std::nullopt, std::nullopt, want)) return;
+            if (shade && !useDlssRayReconstruction() && !shade->switchReady({.giHalf = want})) return;
             giHalfRes_ = want;
+        }
+
+void VulkanRenderer::Impl::applyFastMode() {
+            // A device without ray query draws without the rays as it is.
+            const bool want = fastModeRequested_ && ctx->rayQuerySupported();
+            if (want == fastMode_) return;
+            fastMode_ = want;// what the other settings come to with it
+            const auto& shade = primaryView().deferredShade_;
+            if (shade && !shade->switchReady({.rayRecon = dlssRrWanted(), .giHalf = giHalfWanted(),
+                                              .shadowMaps = shadowMapsActive(), .fast = want})) {
+                fastMode_ = !want;
+                return;
+            }
+#if defined(THREEPP_WITH_DLSS)
+            dlssResetNext_ = true;
+#endif
+#if defined(THREEPP_WITH_FSR)
+            fsrResetNext_ = true;
+#endif
+            for (auto& v : views_) {
+                cutViewHistory(*v);
+#if defined(THREEPP_WITH_DLSS)
+                v->dlss.resetNext = true;
+#endif
+            }
         }
 
 void VulkanRenderer::Impl::syncDlssRayReconstruction() {
@@ -2000,6 +2025,7 @@ void VulkanRenderer::Impl::renderFrame(Object3D& scene, Camera& camera) {
                 resolveUpscalers();
                 // Switches held back while their shade compiles.
                 applyGbufferMsaa();
+                applyFastMode();
                 applyDlssRayReconstruction();
                 applyGiHalfRes();
                 if (isOrtho) {

@@ -43,6 +43,22 @@ uint shadeListTake(ShadeSortBuf buf, uint list, uint n) {
     return first;
 }
 
+// THE FAST MODE's water in two steps: what its first kernel leaves (gWaterLeft), for the second (kShadeKernelWaterHits).
+// It is on the list no class has, in the tiles' words the sort is done with: a tile's first two are the pixels left of it,
+// a bit each, its third how many, and the last word of the i-th tile is the list's i-th entry.
+uint shadeLeftSlot(uvec2 view, uint i) { return shadeTileSlot(view, uvec2(0u)) + 6u * i + 5u; }
+void shadeLeave(ivec2 px) {
+    ShadeSortBuf dst  = ShadeSortBuf(packUint2x32(pc.sortAddr));
+    const uvec2  view = uvec2(pc.width, pc.height);
+    const uvec2  tile = uvec2(px) / 8u;
+    const uint   at   = shadeTileSlot(view, tile);
+    const uint   bit  = (uint(px.y) & 7u) * 8u + (uint(px.x) & 7u);
+    atomicOr(dst.entries[at + (bit >> 5u)], 1u << (bit & 31u));
+    if (atomicAdd(dst.entries[at + 2u], 1u) == 0u) {
+        dst.entries[shadeLeftSlot(view, shadeListTake(dst, kShadeClassAll, 1u))] = tile.x | (tile.y << 16u);
+    }
+}
+
 // The pixel this thread stands for: its own place over the view or in the tile drawn, or its pixel of the pack. Where there
 // is none, past the list's end or the pack's: outside the view, where the prologue returns.
 ivec2 shadeThreadPixel() {
@@ -51,6 +67,12 @@ ivec2 shadeThreadPixel() {
     const uvec2 view = uvec2(pc.width, pc.height);
     const uint  at   = gl_WorkGroupID.y * kShadeListColumns + gl_WorkGroupID.x;
     if (at >= src.args[pc.sortClass].w) return ivec2(view);
+    if (kFast && kShadeClass == kShadeClassWater && pc.sortClass == kShadeClassAll) {
+        const uint  t    = src.entries[shadeLeftSlot(view, at)];
+        const uvec2 tile = uvec2(t & 0xFFFFu, t >> 16u);
+        const uint  left = src.entries[shadeTileSlot(view, tile) + (gl_LocalInvocationIndex >> 5u)];
+        return (left >> (gl_LocalInvocationIndex & 31u) & 1u) != 0u ? ivec2(tile * 8u + gl_LocalInvocationID.xy) : ivec2(view);
+    }
     const uint e = src.entries[shadeListSlot(pc.sortClass, view, at)];
     if ((e & kShadeListPacked) == 0u) return ivec2(uvec2(e & 0xFFFFu, e >> 16u) * 8u + gl_LocalInvocationID.xy);
     const uint p = src.entries[shadePackSlot(view, e & ~kShadeListPacked) + gl_LocalInvocationIndex];
@@ -71,6 +93,16 @@ bool shadeMatte(float roughness, float metalness) { return roughness >= 0.701 &&
 
 uint shadePlainClass(float roughness, float metalness) {
     return shadeMatte(roughness, metalness) ? kShadeClassMatte : kShadeClassGlossy;
+}
+
+// THE FAST MODE's mirrors: the share of a surface's reflection that its own ray brings there, the one mirror ray at every
+// roughness. None from roughness 0.4 on, where that ray no longer looks like the lobe, nor of a dielectric that reflects
+// less than a twelfth of the light: a floor seen from above. What has any is of the glossy class, whose kernel traces;
+// every other plain surface is of the matte one.
+float mirrorSharp(float roughness) { return 1.0 - smoothstep(0.15, 0.4, roughness); }
+float mirrorShare(float roughness, float metalness, float NdotV) {
+    const float fresnel = 0.04 + 0.96 * pow(1.0 - clamp(NdotV, 0.0, 1.0), 5.0);
+    return mirrorSharp(roughness) * mix(smoothstep(0.08, 0.2, fresnel), 1.0, clamp(metalness, 0.0, 1.0));
 }
 
 #endif

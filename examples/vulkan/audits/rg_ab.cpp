@@ -120,6 +120,9 @@
 //                    room_fx, room_dlss, or any scene with --dlss 1); never a
 //                    baseline, its output moves with every NGX DLL.
 //                    Off by default here, though the renderer's own default is on
+//   --fast 1         the fast mode (setFastMode): a ray a pixel for the sun, maps for
+//                    the lamps, probe light; rays for mirrors, glass, water and, at
+//                    half resolution, the lights without a map
 //   --gihalf 0       the diffuse GI gather at every pixel without Ray Reconstruction
 //                    too (THREEPP_VK_GI_HALF_RES=0)
 //   --dlss 0|1       DLSS off or on whatever the scene sets (render scale as
@@ -716,7 +719,7 @@ int main(int argc, char** argv) {
     bool noViews = false;// --noviews 1: skip addView (the primary alone)
     bool selfCheck = false;
     int probe = -1, restir = -1, ao = -1, denoise = -1;// -1 = renderer default
-    int occl = 0, msaa = 0, rayRecon = 0, dlss = -1;
+    int occl = 0, msaa = 0, rayRecon = 0, dlss = -1, fast = 0;
     std::string auditPath;
     int staticScene = 0;
     float pan = 0.f, shift = 0.f, slide = 0.f;// --pan (m/s), --shift (m), --slide (m/s)
@@ -746,6 +749,7 @@ int main(int argc, char** argv) {
         else if (const char* s = val("--tail")) tail = std::atoi(s);
         else if (const char* s = val("--msaa")) msaa = std::atoi(s);
         else if (const char* s = val("--rr")) rayRecon = std::atoi(s);
+        else if (const char* s = val("--fast")) fast = std::atoi(s);
         else if (const char* s = val("--gihalf")) {
 #ifdef _WIN32
             _putenv_s("THREEPP_VK_GI_HALF_RES", s);
@@ -915,6 +919,7 @@ int main(int argc, char** argv) {
     if (denoise >= 0) renderer.setDenoise(denoise != 0);
     if (dlss >= 0) renderer.setDlss(dlss != 0);
     renderer.setDlssRayReconstruction(rayRecon != 0);// off unless --rr 1; the renderer's default is on
+    if (fast) renderer.setFastMode(true);
     if (occl) renderer.setOcclusionCulling(true);
     if (msaa > 1) renderer.setGbufferMsaa(static_cast<uint32_t>(msaa));
     if (ao >= 0) renderer.setDeferredAO(ao != 0);

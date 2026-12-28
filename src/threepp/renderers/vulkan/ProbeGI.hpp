@@ -199,6 +199,12 @@ namespace threepp::vulkan {
         void setGridBounds(const float aabbMin[3], const float aabbMax[3]);
         [[nodiscard]] Layout   layout() const { return layout_; }
         [[nodiscard]] uint32_t cascadeCount() const { return cascadeCount_; }
+        // The probes of this frame's grid (updateGridUbo) stand further apart than the things between them: as they do in
+        // one grid over a wood, and in every camera-centred window. They have the light of the open air round a stone or a
+        // log, not its shaded side's, so the fast mode does not put it on the surfaces themselves (probeCoarse in
+        // deferred_shade_00_common.glsl).
+        static constexpr float kCoarseSpacing = 0.75f;
+        [[nodiscard]] bool coarse() const { return coarse_; }
         // How many cascades a scene too large for one grid gets: 0 keeps the
         // scene fit for every scene, 1..kCascadesMax asks for that many
         // windows. The grid goes back to unfitted, so the caller re-fits
@@ -273,10 +279,12 @@ namespace threepp::vulkan {
         // cutoutTest: the probe rays alpha-test cutouts (flags bit 3), the
         // renderer's !indirectOpaqueCutouts; no default here, the renderer's
         // knob is the one place that decides it.
+        // shown: the shade takes the probes' light as it is (the fast mode, which
+        // has no final gather): the update keeps lone bright samples out (bit 5).
         void recordDispatch(VkCommandBuffer cb, uint32_t frame,
                             uint32_t emissiveCount, float emissiveTotalPower,
                             bool shadows, uint32_t envMipCount, bool fastBlend,
-                            bool cutoutTest);
+                            bool cutoutTest, bool shown);
 
         // For DeferredShade's descriptor write (bindings 36/37/54).
         // Render-graph declaration of recordDispatch: its descriptor set as
@@ -346,6 +354,7 @@ namespace threepp::vulkan {
         bool     cascadesPinned_ = false;// the env var set the count: setCascades is a no-op
         uint32_t storeCascades_  = 0;    // windows the SH and depth stores hold
         float    cascadeBase_    = kCascadeBaseSpacing;// finest cascade spacing, metres
+        bool     coarse_         = false;
         float    sceneFitMax_    = kSceneFitMaxSpacing;// the scene fit's largest spacing, metres
         bool     needsClear_     = true;// zero the SH store on first dispatch
         uint32_t probeOffset_    = 0;   // round-robin cursor

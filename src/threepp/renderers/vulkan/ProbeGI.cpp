@@ -26,7 +26,7 @@ namespace threepp::vulkan {
             int32_t dims[3];
             int32_t cascadeCount;
             float   cOrigin[ProbeGI::kCascadesMax][4];  // xyz; w unused
-            float   cSpacing[ProbeGI::kCascadesMax][4]; // xyz; w unused
+            float   cSpacing[ProbeGI::kCascadesMax][4]; // xyz; w of the first: ProbeGI::coarse, of the others unused
             int32_t cBase[ProbeGI::kCascadesMax][4];    // xyz world cell of (0,0,0); w first probe index
             int32_t cPrevBase[ProbeGI::kCascadesMax][4];// xyz world cell before this frame's scroll
             float    biasScale;     // lookup offset off the surface, in cells
@@ -524,6 +524,8 @@ namespace threepp::vulkan {
             d.cBase[c][3]     = static_cast<int32_t>(c * kProbeCount);
             d.cPrevBase[c][3] = 0;
         }
+        coarse_ = d.enabled > 0.f && std::max({d.cSpacing[0][0], d.cSpacing[0][1], d.cSpacing[0][2]}) > kCoarseSpacing;
+        d.cSpacing[0][3] = coarse_ ? 1.f : 0.f;
         void* mapped = nullptr;
         if (vmaMapMemory(ctx_.allocator(), gridUbos_[frame].alloc, &mapped) == VK_SUCCESS) {
             std::memcpy(mapped, &d, sizeof(d));
@@ -553,7 +555,7 @@ namespace threepp::vulkan {
     void ProbeGI::recordDispatch(VkCommandBuffer cb, uint32_t frame,
                                  uint32_t emissiveCount, float emissiveTotalPower,
                                  bool shadows, uint32_t envMipCount, bool fastBlend,
-                                 bool cutoutTest) {
+                                 bool cutoutTest, bool shown) {
         // A full prev-store refresh is needed whenever the canonical stores
         // could differ from prev OUTSIDE the last dispatch's window: the first
         // dispatch of all (prev is uninitialised), and any frame the clear
@@ -709,7 +711,8 @@ namespace threepp::vulkan {
             std::memcpy(&emPowerBits, &emissiveTotalPower, sizeof(emPowerBits));
             const uint32_t pc[8] = {probeOffset_, count, updateCounter_,
                                     (shadows ? 1u : 0u) | (fastBlend ? 2u : 0u) | (cutoutTest ? 8u : 0u) |
-                                        (replace ? 16u : 0u),// bit 4: the update replaces the radiance
+                                        (replace ? 16u : 0u) |// bit 4: the update replaces the radiance
+                                        (shown ? 32u : 0u),   // bit 5: the picture shows the probes' light as it is
                                     emissiveCount, emPowerBits, envMipCount, 0u};
             vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
             // One window of `count` probes per cascade, a row per cascade (the

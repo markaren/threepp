@@ -86,6 +86,7 @@ namespace threepp {
     using vulkan::TP_FogMarch;
     using vulkan::TP_RiverNet;
     using vulkan::TP_GiGather;
+    using vulkan::TP_FastLight;
     using vulkan::TP_BillboardLayer;
 
     namespace {
@@ -1222,6 +1223,10 @@ namespace threepp {
         // giHalfRes_ moves to that once the kernels are compiled (as above); called
         // by every frame.
         void applyGiHalfRes();
+        // fastMode_ moves to the request once the kernels of the other mode are
+        // compiled (as above), and the pictures so far are no history of the ones
+        // after it; called by every frame.
+        void applyFastMode();
         // This view denoises with Ray Reconstruction, its guide images aside.
         [[nodiscard]] bool viewRunsRayReconstruction();
         // This view's frame takes the half-res GI gather (its shade's kGiHalf).
@@ -1230,7 +1235,7 @@ namespace threepp {
         // denoiser on, the DLSSD feature live and not in a failure streak.
         [[nodiscard]] bool useDlssRayReconstruction() const {
 #if defined(THREEPP_WITH_DLSS)
-            return dlssRrEnabled_ && denoiseEnabled_ && useDlss() && dlss_ && dlss_->rayReconstructionValid() &&
+            return dlssRrEnabled_ && denoiseActive() && useDlss() && dlss_ && dlss_->rayReconstructionValid() &&
                    !dlss_->rayReconstructionFailing();
 #else
             return false;
@@ -1246,7 +1251,7 @@ namespace threepp {
         // reports RR): what the DLSSD feature and the shade's guide images follow.
         [[nodiscard]] bool dlssRrWanted() const {
 #if defined(THREEPP_WITH_DLSS)
-            return dlssRrEnabled_ && denoiseEnabled_ && useDlss() && dlss_ && dlss_->rayReconstructionAvailable();
+            return dlssRrEnabled_ && denoiseActive() && useDlss() && dlss_ && dlss_->rayReconstructionAvailable();
 #else
             return false;
 #endif
@@ -4124,6 +4129,11 @@ namespace threepp {
         bool shadowModeFromApi_  = false;// setShadowMode was called: it, not the env var, set the request
         [[nodiscard]] bool shadowMapsActive() const {
             return activeShadowMode() == VulkanRenderer::ShadowMode::ShadowMaps;
+        }
+        // The fast mode finds the sun's shadows with a ray at every pixel (fast_sun.comp), unless setShadowMode asked for
+        // maps: no cascades are drawn then.
+        [[nodiscard]] bool sunByRays() const {
+            return fastMode_ && shadowModeReq_ != VulkanRenderer::ShadowMode::ShadowMaps;
         }
         void ensureShadowDummies();
         void destroyShadowResources();

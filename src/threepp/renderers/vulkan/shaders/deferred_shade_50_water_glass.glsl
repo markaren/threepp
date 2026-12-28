@@ -264,7 +264,7 @@ vec2 waterSunDim(uint i, vec3 P, vec3 L) {
 }
 
 
-#ifdef THREEPP_NO_RAY_QUERY
+#if defined(THREEPP_NO_RAY_QUERY) && !defined(WATER_FEELERS)
 // ── The water's mirror on a device without ray query ────────────────────────
 // traceRadiance has no scene to hit there (every ray misses, ray_query_stub),
 // so the water mirrored the environment alone: no hull, no quay, no shore
@@ -587,6 +587,10 @@ float foamPhotoKept(float tile, float pixWorld, float pixAlong) {
 vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
                 bool doShadows, float maxLod, uint frame, inout uint seed,
                 float slopeVarSq, vec3 Nmacro, ivec2 px, float clusterDist) {
+    if (kFeelers && camUnderwater()) {// from below it shows the water's own depths, or the world above
+        gWaterLeft = true;
+        return vec3(0.0);
+    }
     gWaterSunVis0 = -1.0;// per surface point: a second call must not reuse the first's ray
     gWaterSunDim0Set = false;
     // The surface the rays see may be the mesh's ray-tracing proxy
@@ -603,13 +607,9 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     // stays where the raster put it.
     if ((geoms[instIdx].flags & kGeomFlagRtProxy) != 0u) {
         const float h = 0.5;
-        rayQueryEXT pq;
-        rayQueryInitializeEXT(pq, topAS, gl_RayFlagsOpaqueEXT, kRayMaskOpaque,
-                              P + fog.waterUp * h, 0.0, -fog.waterUp, 2.0 * h);
-        while (rayQueryProceedEXT(pq)) {}
-        if (rayQueryGetIntersectionTypeEXT(pq, true) != gl_RayQueryCommittedIntersectionNoneEXT &&
-            rayQueryGetIntersectionInstanceCustomIndexEXT(pq, true) == instIdx) {
-            P += fog.waterUp * (h - rayQueryGetIntersectionTEXT(pq, true));
+        float t;
+        if (rayMeets(gl_RayFlagsNoneEXT, kRayMaskOpaque, P + fog.waterUp * h, 0.0, -fog.waterUp, 2.0 * h, t) == instIdx) {
+            P += fog.waterUp * (h - t);
         }
     }
     // The water's own plane (fog.waterX, fog.waterUp: world x and z for a
@@ -899,7 +899,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     // entered: see traceRadiance's skip.)
     gTraceSkipWater = true;
     const vec3 reflOrig = P + Nmacro * SHADOW_EPS;// this water's own reflection: pass through crests
-#ifdef THREEPP_NO_RAY_QUERY
+#if defined(THREEPP_NO_RAY_QUERY) && !defined(WATER_FEELERS)
     // No scene to trace here: the screen-space march (ssrWaterReflect above),
     // and where it misses the environment, exactly as traceRadiance leaves it.
     vec3  reflectColor;
@@ -921,6 +921,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
                                       /*envInt=*/pm.envMapIntensity);
 #endif
     gTraceSkipWater = false;
+    if (gWaterLeft) return vec3(0.0);
     if (kRR) {
         gRRSpecF     = vec3(F);
         // RR takes one roughness, a round lobe's: the one of the same solid
@@ -1135,16 +1136,11 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
             // budget the material path uses, on the medium that is actually there.
             maxVis   = min(6.0 / fog.murkDensity, 1.0e4);
             uwOrigin = P - N * SHADOW_EPS;
-            rayQueryEXT rq;
-            rayQueryInitializeEXT(rq, topAS, gl_RayFlagsOpaqueEXT, kRayMaskAll,
-                                  uwOrigin, 1e-3, dRef, maxVis);
-            while (rayQueryProceedEXT(rq)) {}
-            if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
-                const int   hitId = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
-                if (geoms[hitId].foamAddress == 0ul) {// not a wave-crest self-hit
-                    bottomHit = true;
-                    dBot      = rayQueryGetIntersectionTEXT(rq, true);
-                }
+            float t;
+            const int hitId = rayMeets(gl_RayFlagsNoneEXT, kRayMaskAll, uwOrigin, 1e-3, dRef, maxVis, t);
+            if (hitId >= 0 && geoms[hitId].foamAddress == 0ul) {// not a wave-crest self-hit
+                bottomHit = true;
+                dBot      = t;
             }
         } else {
         // Two terms:
@@ -1228,16 +1224,11 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
             if (dot(dRefRaw, dRefRaw) > 1e-6) {
                 dRef     = normalize(dRefRaw);
                 uwOrigin = P - N * SHADOW_EPS;
-                rayQueryEXT rq;
-                rayQueryInitializeEXT(rq, topAS, gl_RayFlagsOpaqueEXT, kRayMaskAll,
-                                      uwOrigin, 1e-3, dRef, maxVis);
-                while (rayQueryProceedEXT(rq)) {}
-                if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
-                    const int   hitId = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
-                    if (geoms[hitId].foamAddress == 0ul) {// not a wave-crest self-hit
-                        bottomHit = true;
-                        dBot      = rayQueryGetIntersectionTEXT(rq, true);
-                    }
+                float t;
+                const int hitId = rayMeets(gl_RayFlagsNoneEXT, kRayMaskAll, uwOrigin, 1e-3, dRef, maxVis, t);
+                if (hitId >= 0 && geoms[hitId].foamAddress == 0ul) {// not a wave-crest self-hit
+                    bottomHit = true;
+                    dBot      = t;
                 }
             }
         }
@@ -1262,6 +1253,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
             float at;// (a face is as deep as the water before it: there the ground is told by what it keeps wet)
             const bool ground = oceanShoreWetTops(packUint2x32(fog.shoreAddr), 0u, P.xz, at).x > 0.2 * kNoGround && at > 0.0;
             if ((wgt > 0.0 && d < 0.4) || ground) {
+                if (kFeelers) gWaterLeft = true;
                 const float back = 0.2;
                 rayQueryEXT rq;
                 // (past the water itself: the surface the rays see is coarser than the
@@ -1284,6 +1276,10 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
                     bottomHit = true;
                 }
             }
+        }
+        if (kFeelers && (gWaterLeft || bottomHit)) {
+            gWaterLeft = true;
+            return vec3(0.0);
         }
         gShoreThick = min(gShoreThick, washDeep);
         vec3 bottom = vec3(0.0);// what the refracted ray shows under the surface

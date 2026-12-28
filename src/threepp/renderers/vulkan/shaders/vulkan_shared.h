@@ -192,16 +192,17 @@
 // (src/CMakeLists.txt), so that it holds only what its class needs. A smaller kernel compiles in a fraction of the time
 // and takes fewer registers from the rays in flight. The rules are in shade_sort.comp (classOf), and the host's, for
 // which kernels a scene needs, in VulkanCoreImpl.hpp (noteShadeClass).
-#define kShadeClassAll     0u// no class: the kernel that shades any pixel
+#define kShadeClassAll     0u// no class: the kernel that shades any pixel. Its list is kShadeKernelWaterHits'
 #define kShadeClassSky     1u// the sky and unlit surfaces
 #define kShadeClassMatte   2u// opaque and plain, too rough for a traced reflection
-#define kShadeClassGlossy  3u// opaque and plain, with one
+#define kShadeClassGlossy  3u// opaque and plain, with one. In the fast mode only what mirrors; the rest is matte there
 #define kShadeClassWater   4u// a DisplacedMesh that transmits
 #define kShadeClassSpecial 5u// the rest: glass, blends, coats, sheen, thin films, skin, hair. Its kernel shades matte
                              // and glossy pixels as well
 #define kShadeClassCount   6u
 #define kShadeKernelTrace  6u// not a class: the kernel that traces the plain pixels' bounce ray ahead of theirs (gi_trace.comp)
-#define kShadeKernelCount  7u
+#define kShadeKernelWaterHits 7u// nor this: the fast mode's second water kernel, for the pixels the first leaves (WATER_FEELERS)
+#define kShadeKernelCount  8u
 #define kShadeListColumns  64u// workgroups side by side in the dispatch that draws a list, which is as deep as the list is
                               // long: a side has at most 65535 of them, and a 4K view twice as many tiles
 #define kShadeListPacked   0x80000000u// on a list's entry: 64 pixels packed together, not a tile
@@ -618,7 +619,7 @@ vec3 terrainFarTint(vec3 tint[4], float start, float invRange, vec4 w4, float di
 //   5-6  G-buffer MSAA code (0 = 1x, 1 = 2x, 2 = 4x)
 //     7  dispatch B runs this frame
 //     8  froxel LUT valid this frame
-//     9  free
+//     9  the fast mode (setFastMode), for shade_sort.comp; the kernels have kFastMode
 //    10  solid display-referred background (sky store skips the pre-exposure)
 //    11  a ParticleField density volume is live
 //    12  a baked splat reflection volume is live (PRIMARY view only, see

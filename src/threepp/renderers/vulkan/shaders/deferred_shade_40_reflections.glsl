@@ -422,6 +422,17 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
     gTraceHitT = -1.0;
     gTraceHitMoved = false;
     gTraceMissTput = vec3(0.0);
+    if (kFeelers) {
+        // On through its own water's crests, as below; the wave reflections shade them.
+        vec3 at = origin;
+        for (int s = 0; !gWaterLeft; ++s) {
+            float     t;
+            const int met = rayMeets(gl_RayFlagsNoneEXT, kRayMaskAll, at, 1e-3, dir, 1e30, t);
+            if (met < 0) break;
+            gWaterLeft = s == 3 || !gTraceSkipWater || kOceanWaveReflect != 0u || geoms[met].foamAddress == 0ul;
+            at += dir * (t + max(1e-3, t * 1e-4));
+        }
+    }
     // Reset the moving-occluder shadow flag so it observes ONLY this trace's
     // shadow rays (safe: the shadow channel captured its value right after
     // analyticDirectSplit, before any reflection/glass tracing).
@@ -1401,6 +1412,9 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
         const int   id    = hit ? rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true) : 0;
         const bool  water = hit && seaSheet(id);
         const float t     = hit ? rayQueryGetIntersectionTEXT(rq, true) : tMax;
+#ifdef SHADE_FAST
+        if (leg == 0) gGiRayT = t;
+#endif
         if (sea == kSeaDown) {
             // Under the sheet: the bed, or none in reach (a crest the ray comes out of is none).
             const bool  bed   = hit && !water;
@@ -1435,6 +1449,9 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
             }
             o += dir * (t + seaStep(t));
             first = false;
+#ifdef SHADE_FAST
+            if (sea == kSeaNone) gGiRayT = 1e30;// it is no lid (rtao.comp), and the rest of the way is not looked at
+#endif
             continue;
         }
         const MaterialDesc wm = entryMat(id);

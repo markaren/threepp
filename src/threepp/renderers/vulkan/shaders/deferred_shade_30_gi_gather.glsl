@@ -371,6 +371,7 @@ vec3 leafGlow(vec3 P, vec3 N, vec3 V, vec3 albedo, float translucency, vec3 tint
         const float smV = (kSM && doShadows && primary && i == 0u)
                 ? smSunVis(P, (ndl < 0.0) ? -N : N, vec2(SHADE_THREAD)) : -1.0;
         const float vis = smV >= 0.0 ? smV
+                : fastLit() ? fastSunSeen(i)
                 : doShadows ? sunShadowVis(tOrig, L, pc.sunTanHalfAngle, /*cheapHit=*/true)
                 : 1.0;
         tSum += lights.dirLights[i].color * (w * vis * leg);
@@ -513,9 +514,11 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         // kSM: the shadow map answers the sun at a primary point it covers.
         const float smV = (kSM && doShadows && !cheapHit && i == 0u)
                 ? smSunVis(P, N, vec2(SHADE_THREAD)) : -1.0;
-        const float vis = (smV >= 0.0 ? smV
+        float vis = (smV >= 0.0 ? smV
+                : fastLit() ? fastSunSeen(i)
                 : doShadows ? sunShadowVis(shadowRayOrigin(P, shadowOrig, L), L, pc.sunTanHalfAngle, cheapHit)
                 : i == 0u ? gSunThrough : 1.0) * wDir;
+        if (fastLit()) vis *= cloudShadowSample(P) * pdSurfaceLightTransmittance(P, L);// (as analyticDirectSplit has them)
         if (vis <= 0.0) continue;
         // The dapple, on the INLINE path (denoise off, dispatch B, glass/sheen)
         // and at every reflection/GI hit — the same multiplier analyticDirectSplit
@@ -538,7 +541,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
     const uint lampCell  = gridLamps ? lampGridCell(P) : kNoLampCell;
     const uint cellCount = selLamps ? 4u
                          : pc.clusterLightCount == 0u ? 0u
-                         : cellLights ? min(clusterGrid[gHitClusterCell], kClusterMaxPerCell)
+                         : cellLights ? lampRecordCount(gHitClusterCell)
                          : gridLamps ? lampListCount(lampCell) : 0u;
     const bool uboLamps = !gSkipAnalyticDirect && !cellLights && !allLamps;
     const uint nPoint   = uboLamps ? lights.pointCount : 0u;
@@ -638,7 +641,9 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         }
         const float smV = (kSM && doShadows && !cheapHit)
                 ? smLampVis(slot, isSpot, P, N, lampPos, vec2(SHADE_THREAD)) : -1.0;
-        const float vis = (smV >= 0.0 ? smV : doShadows ? lampShadowVis(shadowRayOrigin(P, shadowOrig, toL), toL, dist - 1e-2, cheapHit) : 1.0) * w;
+        const float vis = (smV >= 0.0 ? smV
+                : fastLit() ? (slot >= 0.0 ? 1.0 : gFastLight.restSeen)
+                : doShadows ? lampShadowVis(shadowRayOrigin(P, shadowOrig, toL), toL, dist - 1e-2, cheapHit) : 1.0) * w;
         if (vis <= 0.0) continue;
         lit += evalLight(N, V, toL, NdotV, F0, albedo, roughness, metalness, sheenColor, sheenRoughness)
                * color * atten * vis;
@@ -683,8 +688,8 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                 const vec3  c3 = rl.position - rl.halfU + rl.halfV;
                 const float ff = rectFormFactor(N, P, c0, c1, c2, c3);
                 if (ff > 0.0) {
-                    float vis = 1.0;
-                    if (doShadows) {
+                    float vis = fastLit() ? gFastLight.restSeen : 1.0;
+                    if (doShadows && !fastLit()) {
                         // Blue-noise-like jitter via Interleaved Gradient Noise (Jiménez
                         // 2014), replacing the old white-noise PCG hash so the per-pixel
                         // penumbra error is spectrally blue (reads smooth, not clumpy).
@@ -743,7 +748,8 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                 const float ndl  = dot(N, L);
                 const float cosE = dot(-L, rl.normal);
                 if (ndl > 0.0 && cosE > 0.0) {
-                    const float vis = doShadows ? shadowVis(shadowOrig, L, dist - 1e-2) : 1.0;
+                    const float vis = fastLit() ? gFastLight.restSeen
+                                    : doShadows ? shadowVis(shadowOrig, L, dist - 1e-2) : 1.0;
                     if (vis > 0.0) {
                         const vec3  H     = normalize(V + L);
                         const float NdotH = max(dot(N, H), 0.0);
@@ -778,7 +784,8 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
     // emissive-lit room lose their reflected lighting (= "metals lost their color").
     // RR (kRR): the reflection hits' small plan at every hit.
     if (addEmissive)
-        lit += emissiveNEE((cheapHit || kRR) ? 4 : 16, P, N, V, NdotV, F0, albedo, roughness, metalness, seed, doShadows);
+        lit += fastLit() ? fastGlow(N) * diffuseColor
+                         : emissiveNEE((cheapHit || kRR) ? 4 : 16, P, N, V, NdotV, F0, albedo, roughness, metalness, seed, doShadows);
 
     // Diffuse indirect (caller-supplied): visibility-gated env irradiance for
     // the primary surface, crude env IBL for reflected hits. Only modulates the

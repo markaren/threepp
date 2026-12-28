@@ -57,7 +57,14 @@ uint classOf(ivec2 px, out float met) {
         if (clusters) met = snap.t;
     }
     if (special) return kShadeClassSpecial;
-    return shadePlainClass(nTap.w, texelFetch(gbufAlbedoTex, px, 0).a);
+    const float metalness = texelFetch(gbufAlbedoTex, px, 0).a;
+    if (flagOn(512u)) {// the fast mode
+        const vec2  uv    = (vec2(px) + 0.5) / vec2(float(pc.width), float(pc.height));
+        const vec3  eyed  = camRayDir(vec2(uv.x * 2.0 - 1.0, -(uv.y * 2.0 - 1.0)) + cam.jitter.xy);
+        const float NdotV = abs(dot(normalize(nTap.xyz * 2.0 - 1.0), eyed));
+        return mirrorShare(nTap.w, metalness, NdotV) > 0.0 ? kShadeClassGlossy : kShadeClassMatte;
+    }
+    return shadePlainClass(nTap.w, metalness);
 }
 
 shared uint sMaskLo[kShadeClassCount];  // the tile's pixels of each class, a bit a thread
@@ -111,6 +118,9 @@ void packBlock() {
         for (uint b = 0u; b < 3u; ++b) {
             const uint at = shadeTileSlot(view, tile) + 2u * b;
             bits[b] = uvec2(dst.entries[at], dst.entries[at + 1u]);
+        }
+        if (flagOn(512u)) {// the fast mode: its water's kernels count here next (shadeLeave)
+            for (uint b = 0u; b < 3u; ++b) dst.entries[shadeTileSlot(view, tile) + b] = 0u;
         }
         for (uint c = 1u; c < kShadeClassCount; ++c) {
             of[c] = ((c & 1u) != 0u ? bits[0] : ~bits[0]) & ((c & 2u) != 0u ? bits[1] : ~bits[1]) &

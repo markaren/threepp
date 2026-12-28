@@ -1,0 +1,87 @@
+#version 460
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : enable
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_KHR_shader_subgroup_vote : require
+
+// THE FAST MODE's sun: how much of it the surface in each pixel sees (VulkanRenderer::setFastMode).
+//
+// One ray a pixel, to a point of the sun's disc that is another one each frame, and the mean over the frames before. A
+// shadow map would have every plant and every wall drawn again for each of its cascades, whenever one of them moves: among
+// trees in the wind that is several times the rest of the frame, and the rays cost the same in a forest and in a room.
+//
+// A thread stands for its own pixel. It writes momentsImage, which holds the denoiser's variance in the other modes:
+//   x   the share of the sun that is seen, with what the glass on the way lets through
+//   y   how many frames it is the mean of, 0 where there is nothing to know: no surface, or one that faces away
+// The shade multiplies its light with it (fastSunSeen).
+//
+// Drawn between the two steps of the sort (DeferredShade::recordSorted), whose first finds where a pixel's own ray meets the
+// surfaces the rays trace. Shares the DeferredShade descriptor set and push block.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#define SHADE_FAST
+#include "deferred_shade_00_common.glsl"
+#include "shade_class.glsl" // shadeMet
+#include "cluster_snap.glsl"// where there is no sort, the pixel's own ray is cast here
+
+const float kSunFrames   = 12.0;
+const float kMovedFrames = 4.0;// where something that moves is in the way
+
+bool halfFetch(ivec2 tp, out vec4 R, out vec4 A) {
+    const vec2 was = texelFetch(momentsPrevTex, tp, 0).xy;
+    R = vec4(was.x, 0.0, 0.0, 0.0);
+    A = vec4(was.y, 0.0, 0.0, 0.0);
+    return was.y > 0.5;
+}
+#define HALF_STEP 1
+#define HALF_EVENS
+#include "half_history.glsl"
+void halfEven(inout vec4 R, inout vec4 A, vec4 nR, vec4 nA, float n) {
+    const float even = kHalfEven * shareEven(R.x, A.x);
+    R.x = R.x * (1.0 - even * n) + nR.x * even;
+}
+
+void fastSun() {
+#define SHADE_MET shadeMet(px)
+#include "deferred_shade_05_prologue_pixel.glsl"
+
+    // The sky, an unlit surface; and water, which looks for the sun itself (shadeWater).
+    if (id == 0u || nTap.w < 0.0 || geoms[id - 1u].foamAddress != 0ul && mats[matIdxOf(id - 1u)].transmission > 0.0) {
+        imageStore(momentsImage, px, vec4(1.0, 0.0, 0.0, 0.0));
+        return;
+    }
+#define SHADE_PROLOGUE_NO_OCEAN
+#include "deferred_shade_06_prologue_surface.glsl"
+
+    gLeaf       = pm.translucency > 0.0 && pm.hair <= 0.0 && pm.skin <= 0.0;// (as the shade has them)
+    gLitPicture = pm.alphaCutoff < 0.0;
+    vec3 L = normalize(lights.dirLights[0].direction);
+    murkSunLeg(worldPos, L);
+    // A leaf, skin and hair take light from behind them too.
+    if (dot(N, L) <= 0.0 && pm.translucency <= 0.0 && pm.skin <= 0.0 && pm.hair <= 0.0) {
+        imageStore(momentsImage, px, vec4(1.0, 0.0, 0.0, 0.0));
+        return;
+    }
+
+    gShadowMovingOccluder = false;
+    rayCatSet(kRayCatSun);
+    const vec2 xi   = vec2(blueNoiseAnim(uvec2(px), pc.frame, 0u), blueNoiseAnim(uvec2(px), pc.frame, 1u));
+    float      seen = shadowRayVisTo(worldPos + N * SHADOW_EPS, worldPos, 0u, xi, 0u);
+    float      n    = 1.0;
+    // A sun that is a point has no noise, and the frames before would only soften its shadows' edges.
+    vec4 wasR, wasA;
+    if (pc.sunTanHalfAngle > 0.0 && halfHistory(px, ndc - cam.jitter.xy, N, idsTap, wasR, wasA)) {
+        n    = min(wasA.x + 1.0, gShadowMovingOccluder ? kMovedFrames : kSunFrames);
+        seen = mix(wasR.x, seen, 1.0 / n);
+    }
+    imageStore(momentsImage, px, vec4(seen, n, 0.0, 0.0));
+}
+
+void main() {
+    fastSun();
+    rayCountFlush();
+}

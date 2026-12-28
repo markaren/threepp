@@ -28,7 +28,7 @@ layout(set = 0, binding = PROBE_GRID_UBO_BINDING, scalar) uniform ProbeGridUbo {
     vec3  spacing; float atlasInvH;    // 1 / height of the probe depth atlas (probe_common.glsl)
     ivec3 dims;    int   cascadeCount; // probes per axis, same for every cascade
     vec4  cOrigin[kProbeCascadesMax];  // xyz = world position of window coordinate (0,0,0)
-    vec4  cSpacing[kProbeCascadesMax]; // xyz = probe spacing, w = probeMaxDist (1.5 * |spacing|)
+    vec4  cSpacing[kProbeCascadesMax]; // xyz = probe spacing, w of the first = 1: ProbeGI::coarse
     ivec4 cBase[kProbeCascadesMax];    // xyz = world cell of window coordinate (0,0,0), w = first probe index
     ivec4 cPrevBase[kProbeCascadesMax];// xyz = cBase before this frame's scroll (== cBase when none)
     float biasScale;     // lookup point's offset off the surface, in cells (0.25 by default)

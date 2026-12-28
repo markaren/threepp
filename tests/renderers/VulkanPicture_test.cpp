@@ -1,9 +1,10 @@
 // What a scene has to look like on the Vulkan renderer, in values worked out by
 // hand: instanced meshes without instances, lamps without a range, geometry
 // without normals, layers, alpha maps, blended unlit textures, area lights and
-// meshes with several materials; shadow maps in the frame a light moves, a scene
-// edited as a view is added, and bloom and depth of field in a split screen. Most surfaces are unlit, so a pixel is the
-// colour the scene names. Every case runs with DLSS and without it.
+// meshes with several materials; shadow maps in the frame a light moves, the fast
+// mode's light against the default's, a scene edited as a view is added, and bloom
+// and depth of field in a split screen. Most surfaces are unlit, so a pixel is the
+// colour the scene names. Every case but the fast mode's runs with DLSS and without it.
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -12,6 +13,7 @@
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/geometries/BoxGeometry.hpp"
 #include "threepp/geometries/PlaneGeometry.hpp"
+#include "threepp/geometries/SphereGeometry.hpp"
 #include "threepp/lights/AmbientLight.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/lights/PointLight.hpp"
@@ -29,6 +31,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -834,6 +837,108 @@ TEST_CASE("Shadow maps are drawn for the lights of their own frame") {
     INFO("settled: right " << settled.linear(right, 0.5) << ", left " << settled.linear(left, 0.5));
     CHECK(settled.linear(right, 0.5) > 0.9 * lit);
     CHECK(settled.linear(left, 0.5) < 0.1 * lit);
+}
+
+TEST_CASE("The fast mode lights and shadows a scene as the default does") {
+
+    Rig rig(false);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    auto& renderer = *rig.gpu.renderer;
+    if (!renderer.rayTracingSupported()) {
+        renderer.setFastMode(true);
+        rig.render(2);
+        CHECK(renderer.fastMode());
+        CHECK_FALSE(renderer.fastModeActive());// such a device has no rays to save
+        return;
+    }
+
+    // A floor, a slab over it, and one light at a time up to the left. The picture shows a few
+    // metres of the floor right of the slab from straight above: its shadow in the lower half,
+    // and clear floor in the upper.
+    auto white = MeshStandardMaterial::create({{"color", Color(0xffffff)}, {"roughness", 1.f}});
+    auto floor = Mesh::create(PlaneGeometry::create(40, 40), white);
+    floor->rotation.x = -math::PI / 2;
+    floor->receiveShadow = true;
+    rig.scene.add(floor);
+    auto slab = Mesh::create(BoxGeometry::create(1.5f, 0.1f, 1.5f), white);
+    slab->position.y = 1;
+    slab->castShadow = true;
+    rig.scene.add(slab);
+    rig.camera.fov = 21.4f;// 3.4 m from top to bottom
+    rig.camera.updateProjectionMatrix();
+    rig.camera.position.set(1.15f, 9, -1.25f);
+    rig.camera.up.set(0, 0, -1);
+    rig.camera.lookAt(1.15f, 0, -1.25f);
+
+    const Vector3 at(-1.5f, 4, 0);
+    const auto glow = [](float intensity) {
+        return MeshStandardMaterial::create({{"color", Color(0x000000)}, {"emissive", Color(0xffffff)}, {"emissiveIntensity", intensity}});
+    };
+    const auto lamp = [&](bool castShadow) {
+        auto light = PointLight::create(0xffffff, 8.f);
+        light->castShadow = castShadow;
+        light->position.copy(at);
+        return light;
+    };
+    // The first directional light has the maps, a second one has none.
+    const auto sun = [&](float intensity, float x) {
+        auto light = DirectionalLight::create(0xffffff, intensity);
+        light->castShadow = true;
+        light->position.set(x, 4, 0);
+        return light;
+    };
+    auto rect = RectAreaLight::create(0xffffff, 164.f, 0.5f, 0.5f);
+    rect->position.copy(at);
+    rect->lookAt(at.x, 0, 0);
+    auto panel = Mesh::create(PlaneGeometry::create(0.5f, 0.5f), glow(164.f));
+    panel->rotation.x = math::PI / 2;
+    panel->position.copy(at);
+    auto ball = Mesh::create(SphereGeometry::create(0.2f, 32, 16), glow(270.f));
+    ball->position.copy(at);
+    const std::vector<std::pair<std::string, std::vector<std::shared_ptr<Object3D>>>> kinds{
+            {"the sun", {sun(1.3f, -3.f)}},
+            {"a second sun", {sun(1e-4f, 3.f), sun(1.3f, -3.f)}},
+            {"a lamp with a map", {lamp(true)}},
+            {"a lamp without one", {lamp(false)}},
+            {"an area light", {rect}},
+            {"a glowing panel", {panel}},
+            {"a glowing ball", {ball}},
+    };
+
+    // Two points of the floor, 2.5 m apart.
+    const double clear = 0.5 - 1.25 / 3.4, shaded = 0.5 + 1.25 / 3.4;
+    const auto shoot = [&](std::size_t kind) {
+        for (auto& o : kinds[kind].second) rig.scene.add(o);
+        renderer.resetTemporalHistory();// the light before this one is out of it at once, the probes' too
+        const auto shot = rig.shoot(200);
+        for (auto& o : kinds[kind].second) rig.scene.remove(*o);
+        return std::pair{shot.linear(0.5, clear), shot.linear(0.5, shaded)};
+    };
+    // Each mode draws on until the other's shaders are compiled.
+    const auto switchTo = [&](bool fast) {
+        renderer.setFastMode(fast);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+        do rig.render(1);
+        while (renderer.fastModeActive() != fast && std::chrono::steady_clock::now() < until);
+        REQUIRE(renderer.fastModeActive() == fast);
+    };
+
+    std::vector<std::pair<double, double>> wanted;
+    for (std::size_t k = 0; k < kinds.size(); ++k) wanted.push_back(shoot(k));
+    switchTo(true);
+    for (std::size_t k = 0; k < kinds.size(); ++k) {
+        const auto [lit, dark] = shoot(k);
+        INFO(kinds[k].first << ": lit " << lit << " and shadowed " << dark << ", by default " << wanted[k].first << " and " << wanted[k].second);
+        REQUIRE(wanted[k].first > 0.1);
+        CHECK(std::abs(lit / wanted[k].first - 1) < 0.1);
+        CHECK(std::abs(dark - wanted[k].second) < 0.1 * lit);
+        CHECK(dark < 0.3 * lit);
+    }
+    switchTo(false);
+    const auto [lit, dark] = shoot(3);
+    INFO("back again: lit " << lit << " and shadowed " << dark << ", before " << wanted[3].first << " and " << wanted[3].second);
+    CHECK(std::abs(lit / wanted[3].first - 1) < 0.05);
+    CHECK(std::abs(dark - wanted[3].second) < 0.05 * lit);
 }
 
 TEST_CASE("A view added with an edit of the scene leaves the first view its own") {

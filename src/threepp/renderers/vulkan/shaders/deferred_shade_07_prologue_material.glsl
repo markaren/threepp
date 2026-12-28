@@ -97,7 +97,7 @@
     // the gather picks the right path: stochastic real GI ONLY for the demod path
     // (it gets accumulated/denoised); the INLINE path uses the DETERMINISTIC GI
     // (1-spp would just be noisy there — that was the transparent-quad wobble).
-    const bool denoiseOn = kRR || flagOn(4u);// Ray Reconstruction runs with the denoiser on only
+    const bool denoiseOn = !kFast && (kRR || flagOn(4u));// Ray Reconstruction runs with the denoiser on only
     // Dispatch B forces the INLINE path (demodIndirect=false) — same
     // precedent as glass: a self-contained pixel color with no
     // dependency on the demod GI accumulator's cross-frame state, which

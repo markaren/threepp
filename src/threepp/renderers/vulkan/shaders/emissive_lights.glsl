@@ -475,6 +475,36 @@ bool emPlanSample(in EmPlan pl, int s, vec3 P, bool far, vec3 shift, out EmSampl
     return true;
 }
 
+// Sample s of a coverage plan whose light is a ball (emIsBall) that is not taken as one
+// point: a direction even over the disc it is seen as, turned by `shift`. False of any other
+// light, whose samples are emPlanSample's. Of a ball's area samples half lie on its far side
+// and the others crowd toward its rim, and close to one of many faces a sample stands for
+// hundreds of times what the ball gives.
+bool emBallSample(in EmPlan pl, int s, vec3 P, vec3 shift, out EmSample es) {
+    if (!pl.cover) return false;
+    uint l = 0u; int base = 0;
+    for (; l + 1u < pl.L && s >= base + int(pl.n[l]); ++l) base += int(pl.n[l]);
+    const EmTri lamp = emissiveTris[pc.emissiveCount + 1u + l];
+    const vec3  toC  = lamp.v0.xyz - P;
+    const float d2   = dot(toC, toC);
+    const float s2   = lamp.v2.z / (12.5663706 * max(d2, 1e-20));// the sine of the half angle it is seen under, squared
+    if (!emIsBall(lamp) || (pl.proxyBits & (1u << l)) != 0u || s2 > 0.999) return false;
+    const float n    = float(pl.n[l]), k = float(s - base);
+    const float cap  = s2 / (1.0 + sqrt(1.0 - s2));// 1 - the half angle's cosine
+    const vec3  axis = toC * inversesqrt(d2);
+    const vec3  t    = normalize(abs(axis.y) < 0.9 ? vec3(-axis.z, 0.0, axis.x) : vec3(0.0, axis.z, -axis.y));
+    const float x    = cap * (k + fract(shift.x)) / n;
+    const float a    = 6.2831853 * fract(shift.y + k * 0.6180339887);
+    es.L  = (1.0 - x) * axis + sqrt(x * (2.0 - x)) * (cos(a) * t + sin(a) * cross(axis, t));
+    // The shadow ray ends where it enters a ball just around the lamp's corners, and at once from inside that.
+    const float along = dot(toC, es.L);
+    es.dist = max(along - sqrt(max(along * along - d2 + kEmBallRim * lamp.v0.w * lamp.v0.w, 0.0)), 1e-3);
+    es.lp = P + es.dist * es.L;
+    es.backoff = 0.0;
+    es.Le = lamp.emission.rgb; es.gw = 6.2831853 * cap; es.w = 1.0 / n; es.light = l;
+    return true;
+}
+
 // THE PICK FOR A POINT THAT IS SHADED AS IT IS SEEN (emissiveNEE, emissiveSpecNEE: a
 // hit in a mirror or behind glass, a rough highlight), whose pattern is the same for
 // every pixel. The plan above alone has two faults there; callers that draw a fresh
@@ -770,7 +800,11 @@ vec3 emPickBall(in EmPick pk, vec3 P, in EmTri lamp, vec3 toC, float d2, int k, 
 // toward es.L has to be multiplied by for all the light the sample stands for. `shift`
 // turns the pattern: y and z the points the light is taken at, x the one of them the shadow
 // ray goes to. One number for a point and for the ray would shade a lamp's penumbra wrong.
-// The plan's own strata keep kEmCoherent.
+// The plan's own strata keep kEmCoherent, unless the includer names another (EM_STRATA_SHIFT: fast_light.comp, whose
+// frames are averaged).
+#ifndef EM_STRATA_SHIFT
+#define EM_STRATA_SHIFT kEmCoherent
+#endif
 bool emPickSample(inout EmPick pk, int s, vec3 P, vec3 shift, out EmSample es) {
     vec3 E = vec3(0.0);
     es.light = kEmNoLight;
@@ -847,7 +881,7 @@ bool emPickSample(inout EmPick pk, int s, vec3 P, vec3 shift, out EmSample es) {
             pk.upTo += gEmPickW[++pk.at];
         }
     } else if (cover && (n >= 4 || proxy)) {
-        return emPlanSample(gEmPickPlan, s, P, /*far=*/false, kEmCoherent, es);
+        return emPlanSample(gEmPickPlan, s, P, /*far=*/false, EM_STRATA_SHIFT, es);
     } else {
         uint first = 0u, last = pc.emissiveCount - 1u;
         points = kEmPickPoints;

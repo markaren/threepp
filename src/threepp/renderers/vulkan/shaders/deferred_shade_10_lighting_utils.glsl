@@ -831,6 +831,11 @@ void traceIndirect(rayQueryEXT rq, uint extraFlags, uint mask, vec3 origin, floa
 const float kHairShadowT     = 0.5; // what one hair card lets through
 const float kHairShadowFloor = 0.03;// under this a ray through hair is blocked
 float shadowVis(vec3 origin, vec3 dir, float tMax) {
+    if (kFeelers) {// (what it meets may let light through: the second kernel tells)
+        float t;
+        gWaterLeft = gWaterLeft || rayMeets(gl_RayFlagsTerminateOnFirstHitEXT, litShadowMask(), origin, 0.0, dir, tMax, t) >= 0;
+        return 1.0;
+    }
     rayQueryEXT rq;
     rayQueryInitializeEXT(rq, topAS, gl_RayFlagsTerminateOnFirstHitEXT,
                           litShadowMask(), origin, 0.0, dir, tMax);
@@ -966,12 +971,14 @@ float shadowVisOpaque(vec3 origin, vec3 dir, float tMax) {
 // fog march), the one place the shadow maps answer it (kSM, dir light 0
 // only): the map where one covers P, else the ray (a miss without ray
 // query). N: the surface normal for the map's receiver offset, vec3(0) in a
-// medium. `opaque` takes the fog's opaque-cutout ray for the fallback.
+// medium. `opaque` takes the fog's opaque-cutout ray for the fallback. A
+// medium in the fast mode has the map alone, in every kernel: most trace nothing.
 float primarySunVis(uint i, vec3 P, vec3 N, vec3 orig, vec3 L, bool opaque) {
     if (kSM && i == 0u) {
         const float v = smSunVis(P, N, vec2(SHADE_THREAD));
         if (v >= 0.0) return v;
     }
+    if (kFast && dot(N, N) == 0.0) return 1.0;
     return opaque ? shadowVisOpaque(orig, L, 1e30) : shadowVis(orig, L, 1e30);
 }
 

@@ -165,7 +165,7 @@ Reconstruction, shadow maps, ocean features, ray-budget knobs, and on a headless
 canvas, no rect light or emitter). On a canvas that shows its frames a variant
 first needed mid-run compiles on a worker thread, and frames draw with a built
 one that can until it is ready: an ocean or a shadow mode appears then, and
-`setGbufferMsaa` and `setDlssRayReconstruction` take effect then. There the
+`setGbufferMsaa`, `setDlssRayReconstruction` and `setFastMode` take effect then. There the
 special class's and the water's kernels are built behind the first frames too,
 memory allowing, so that the first glass or ocean stops nothing. One that comes
 before its kernel is ready waits for the rest of the compile. Lamps never wait: there every
