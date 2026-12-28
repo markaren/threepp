@@ -214,6 +214,52 @@ TEST_CASE("An instanced mesh draws as many instances as it counts, none at 0") {
     }
 }
 
+TEST_CASE("Instances scaled to nothing are left out, the others keep their places and colours") {
+
+    // Enough of them for the draws and records a large mesh keeps from frame to frame, each of its own, and of clusters.
+    const bool clusters = GENERATE(false, true);
+    INFO((clusters ? "a box of 320 triangles" : "a box of 12 triangles"));
+    Rig rig(false);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    rig.wall(0x0000ff);
+    constexpr int across = 12, down = 8, rows = across * down;
+    const unsigned int cells = clusters ? 8 : 1;
+    auto boxes = InstancedMesh::create(BoxGeometry::create(0.5f, 0.5f, 0.1f, cells, cells), MeshBasicMaterial::create(), rows);
+    const std::array<Color, 4> colours{Color(1.f, 0.f, 0.f), Color(0.f, 1.f, 0.f), Color(1.f, 1.f, 0.f), Color(1.f, 0.f, 1.f)};
+    const auto place = [](int k) { return Vector3(0.6f * (k % across - 0.5f * (across - 1)), 0.6f * (k / across - 0.5f * (down - 1)), 0.f); };
+    for (int k = 0; k < rows; ++k) boxes->setColorAt(k, colours[k % 4]);
+    rig.scene.add(boxes);
+
+    const float high = 5.f * std::tan(math::degToRad(30.f));
+    const auto check = [&](const std::string& what, auto&& there) {
+        INFO(what);
+        Matrix4 m;
+        for (int k = 0; k < rows; ++k) {
+            const float s = there(k) ? 1.f : 1e-9f;
+            boxes->setMatrixAt(k, m.makeScale(s, s, s).setPosition(place(k)));
+        }
+        boxes->instanceMatrix()->needsUpdate();
+        rig.gpu.renderer->resetTemporalHistory();// which would show the frames before, too
+        const auto shot = rig.shoot(1);
+        int wrong = 0;
+        for (int k = 0; k < rows; ++k) {
+            const Vector3 p = place(k);
+            const Color c = there(k) ? colours[k % 4] : Color(0.f, 0.f, 1.f);
+            const Rgb got = shot.at(0.5 + 0.5 * p.x / (high * W / H), 0.5 - 0.5 * p.y / high);
+            if (near(got, {255. * c.r, 255. * c.g, 255. * c.b})) continue;
+            ++wrong;
+            UNSCOPED_INFO("instance " << k << (there(k) ? "" : ", scaled to nothing") << ": " << text(got));
+        }
+        CHECK(wrong == 0);
+    };
+    rig.render(1);
+    rig.gpu.renderer->waitForVirtualization();
+    check("some away", [](int k) { return k % 5 != 2 && (k < 30 || k > 44); });
+    check("the others", [](int k) { return k % 5 == 2 || (k >= 30 && k <= 44); });
+    check("none away", [](int) { return true; });
+    check("all but one away", [](int k) { return k == 50; });
+}
+
 TEST_CASE("A lamp without a range reaches a surface at any distance") {
 
     const bool dlss = GENERATE(true, false);

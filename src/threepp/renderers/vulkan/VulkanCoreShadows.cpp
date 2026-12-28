@@ -1136,6 +1136,7 @@ namespace threepp {
                         ch.staleMask |= static_cast<uint8_t>(1u << c);
             }
             if ((mask[0] | mask[1]) == 0u) return;
+            if (en.isInstanced && rowPutAway(en.worldMatrix.data())) return;
             const BlasRecord* rec     = si.rec;
             const bool        indexed = rec->index.handle != VK_NULL_HANDLE;
             uint32_t          vcount  = indexed ? rec->indexCount : rec->vertexCount;

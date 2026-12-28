@@ -614,7 +614,7 @@ namespace threepp {
                 const uint32_t fade = i < entryLodFade_.size() ? entryLodFade_[i] : 0u;
                 const bool moving = i < meshMovedSticky_.size() && meshMovedSticky_[i] > 0u;
                 c.rowWords[j] = fade | (moving ? uint32_t(kInstFlagMoving) : 0u);
-                c.drawn[j] = lodFadeDrawsNone(fade) ? uint8_t{0} : uint8_t{1};
+                c.drawn[j] = lodFadeDrawsNone(fade) || rowPutAway(c.models[j].data()) ? uint8_t{0} : uint8_t{1};
             };
             const auto stampRow = [&](uint32_t j) {
                 c.rowStamp[j] = stamp;
@@ -656,12 +656,13 @@ namespace threepp {
                         const size_t j = i - first;
                         const uint32_t fade = i < nFades ? fades[i] : 0u;
                         words[j] = fade | (i < nSticky && sticky[i] > 0u ? uint32_t(kInstFlagMoving) : 0u);
-                        drawn[j] = lodFadeDrawsNone(fade) ? uint8_t{0} : uint8_t{1};
+                        const bool rowMoved = (moved & (1u << (i & 31u))) != 0u;
+                        if (rowMoved) std::memcpy(models[j].data(), from[i].worldMatrix.data(), 64);
+                        drawn[j] = lodFadeDrawsNone(fade) || rowPutAway(models[j].data()) ? uint8_t{0} : uint8_t{1};
                         rowStamp[j] = stamp;
                         blkStamp[j >> kSpanStampBlockShift] = stamp;
                         ++n.stamped;
-                        if (!(moved & (1u << (i & 31u)))) continue;
-                        std::memcpy(models[j].data(), from[i].worldMatrix.data(), 64);
+                        if (!rowMoved) continue;
                         ++n.moved;
                         if (boxes) {
                             const float* M = models[j].data();
@@ -821,9 +822,11 @@ namespace threepp {
                 uint32_t runStart = ~0u;
                 const auto endRun = [&](uint32_t j) {
                     if (runStart == ~0u) return;
-                    // a virtualized span's rows take no command, so they take no place among the commands either
+                    // A virtualized span's rows take no command, so they take no place among the commands either. The
+                    // rest take one for the run, their records being next to each other. Under occlusion culling every
+                    // row has its own, to be left out by itself.
                     spanRuns.push_back({runStart, j - runStart, virt ? 0u : bucketTotal[b]});
-                    if (!virt) bucketTotal[b] += j - runStart;
+                    if (!virt) bucketTotal[b] += wantOcclMeta ? j - runStart : 1u;
                     runStart = ~0u;
                 };
                 for (uint32_t j = 0; j < cp.count;) {
@@ -868,7 +871,7 @@ namespace threepp {
                 const size_t i = size_t(cp.first) + j;
                 if (!inView(i)) continue;
                 const uint32_t fade = i < entryLodFade_.size() ? entryLodFade_[i] : 0u;
-                if (lodFadeDrawsNone(fade)) continue;
+                if (lodFadeDrawsNone(fade) || rowPutAway(c.models[j].data())) continue;
                 if (!idsValid) {
                     // Lazily, at the first drawn row, as the loop assigns them.
                     const auto [classId, stableId] = idsOf(*e0.mesh, kept);
@@ -937,7 +940,7 @@ namespace threepp {
                     for (uint32_t j = 0; j < gp.count; ++j) {
                         DrawGenExpected x;
                         x.entry  = gp.first + j;
-                        x.culled = !inView(size_t(gp.first) + j);
+                        x.culled = !inView(size_t(gp.first) + j) || rowPutAway(lastVisibleEntries_[size_t(gp.first) + j].worldMatrix.data());
                         drawGenExpected_.push_back(x);
                     }
                     gpuSinkEnd  = gp.first + gp.count;
@@ -967,6 +970,7 @@ namespace threepp {
             if (!sinkExpected && i < entryLodFade_.size() && lodFadeDrawsNone(entryLodFade_[i])) continue;
             const auto& en = lastVisibleEntries_[i];
             if (en.isOverlay)  continue;
+            if (!sinkExpected && en.isInstanced && rowPutAway(en.worldMatrix.data())) continue;
             // Sensor-only surfaces rasterize into the secondary views that ASK
             // (setViewSensorSurfaces — a depth sensor's G-buffer) and never
             // into the primary, whose picture of the same scan is the splat
@@ -1466,6 +1470,10 @@ namespace threepp {
                     continue;
                 }
                 auto* cmd = reinterpret_cast<VkDrawIndirectCommand*>(cDst) + groupBase + run.bucketPos;
+                if (!wantOcclMeta) {
+                    *cmd = VkDrawIndirectCommand{e.vertexCount, run.count, e.firstVertex, s.base + run.row};
+                    continue;
+                }
                 for (uint32_t q = 0; q < run.count; ++q)
                     cmd[q] = VkDrawIndirectCommand{e.vertexCount, 1u, e.firstVertex, s.base + run.row + q};
             }

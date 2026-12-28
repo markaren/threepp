@@ -2463,6 +2463,16 @@ namespace threepp {
         static bool lodFadeGoesOut(uint32_t word) {
             return (word & (kLodFadeActive | kLodFadeComplement)) == kLodFadeActive;
         }
+        // Whether a row of an instanced mesh is put away: scaled to nothing, as
+        // a pool does with the rows it has no use for. All its vertices come out
+        // at one point, so it has no pixel to draw, and no draw is made for it:
+        // a forest floor's spare rows are most of its rows, and lie in one spot.
+        static bool rowPutAway(const float* M) {
+            constexpr float kNothing = 1e-16f;// a scale of 1e-8, squared
+            return M[0] * M[0] + M[1] * M[1] + M[2] * M[2] < kNothing &&
+                   M[4] * M[4] + M[5] * M[5] + M[6] * M[6] < kNothing &&
+                   M[8] * M[8] + M[9] * M[9] + M[10] * M[10] < kNothing;
+        }
         // Whether the dither draws none of the entry's pixels: a plain fade
         // of 0, or a complement whose share is 0 (packLodFade's cut ends).
         static bool lodFadeDrawsNone(uint32_t word) {
