@@ -59,6 +59,7 @@ namespace {
         std::vector<Band> bands{};
         std::vector<Opening> openings{};
         Vector3 lip{};// from its last row on
+        Vector3 (*at)(float, float) = nullptr;// where it is, if not on the skin itself
 
         [[nodiscard]] float wide(float row) const {
 
@@ -74,7 +75,7 @@ namespace {
             const int m = static_cast<int>(v.size()), n = static_cast<int>(u.size());
             for (int i = 0; i < m; ++i) {
                 Path row;
-                for (const float c : u) row.push_back(c <= wide(v[i]) ? skin.at(c, v[i]) : Vector3());
+                for (const float c : u) row.push_back(c > wide(v[i]) ? Vector3() : at ? at(c, v[i]) : skin.at(c, v[i]));
                 rows.push_back(std::move(row));
                 const bool last = i + 1 == m;
                 const float q = last ? v[i] : 0.5f * (v[i] + v[i + 1]);
@@ -130,6 +131,17 @@ namespace {
                                }),
                                {1, 2, 5, 7, 10, 11});
         return skin;
+    }
+
+    // It, with its folds faded out towards the edge before the seats, so that this is one smooth line.
+    Vector3 bonnetAt(float column, float row) {
+
+        const Vector3 p = bonnet().at(column, row);
+        const float near = 1.f - row / 0.75f, half = std::min(0.36f, 4.66f - std::abs(column - 6.f));// as far as the cowl
+        if (near <= 0.f || half <= 0.f) return p;
+        Vector3 mean;
+        for (int i = -4; i <= 4; ++i) mean = mean + bonnet().at(column + half * static_cast<float>(i) / 4.f, row) * (static_cast<float>(5 - std::abs(i)) / 25.f);
+        return between(p, mean, near * near * (3.f - 2.f * near));
     }
 
     // --- the flares, black rubber over the wheels
@@ -260,6 +272,16 @@ namespace {
         const Panel front{cowl(), lines(0.f, {{1.f, 4}, {1.10f, 1}, {1.92f, 4}, {2.f, 1}, {3.f, 4}, {4.f, 4}, {5.f, 4}, {6.f, 2}}), lines(0.f, {{0.55f, 3}, {1.f, 3}, {1.55f, 3}, {2.f, 3}}), {1.f, 1.f, 0.f}, Slot::Paint, {}, {before}};
         out.both(front.solid(), front.choice(), kRound, kCrease);
         vent(out, cowl(), before, 4);
+        // rubber between it and the dash, along its inner edge and the one to the rear
+        const auto seal = [](float u, float v) { return cowl().at(u, v) - cowl().normal(u, v, kY) * (kThick + 0.0025f); };
+        Path inner, rearward;
+        for (int i = 0; i <= 12; ++i) {
+            const float f = static_cast<float>(i) / 12.f;
+            inner.push_back(seal(6.f, 1.6f * f) + kX * 0.006f);// into the rubber round the post
+            rearward.push_back(seal(5.8f - 1.8f * f, 2.f) + kZ * 0.007f);
+        }
+        out.both(tube(inner, 0.0045f, 8), Slot::Rubber);
+        out.both(tube(rearward, 0.0045f, 8), Slot::Rubber);
 
         std::vector<std::pair<float, int>> columns{{1.f, 4}};
         for (const auto& c : stripedCrest(1.f)) columns.push_back(c);
@@ -308,7 +330,7 @@ namespace {
 
     void nose(Part& out) {
 
-        std::vector<std::pair<float, int>> columns{{1.f, 4}, {2.f, 5}, {3.f, 5}, {4.f, 5}};
+        std::vector<std::pair<float, int>> columns{{1.f, 6}, {2.f, 8}, {3.f, 6}, {4.f, 6}};
         for (const auto& c : stripedCrest(4.f)) columns.push_back(c);
         columns.emplace_back(6.f, 4);
         std::vector<Panel::Band> bands;
@@ -316,8 +338,12 @@ namespace {
             bands.push_back({6.f + 4.f + s[0], 6.f + 4.f + s[1], Slot::Trim});
             bands.push_back({6.f - 4.f - s[1], 6.f - 4.f - s[0], Slot::Trim});
         }
-        const Panel lid{bonnet(), bothWays(6.f, lines(0.f, columns)), lines(0.f, {{6.f, 24}}), {0.f, 1.f, 0.35f}, Slot::Paint, bands, {}, {0.f, -0.0235f, 0.011f}};
+        const Panel lid{bonnet(), bothWays(6.f, lines(0.f, columns)), lines(0.f, {{6.f, 24}}), {0.f, 1.f, 0.35f}, Slot::Paint, bands, {}, {0.f, -0.0235f, 0.011f}, bonnetAt};
         out.add(lid.solid(), lid.choice(), kRound, kCrease);
+        // it lies on rubber where the dash goes in under it
+        Path seal;
+        for (int i = -24; i <= 24; ++i) seal.push_back(parts::bonnetEdge(0.665f * static_cast<float>(i) / 24.f) + Vector3(0.f, -kThick - 0.0015f, 0.011f));
+        out.add(tube(seal, 0.0048f, 8), Slot::Rubber);
 
         // --- louvres over the radiator, open to the rear
         for (int i = 0; i < 4; ++i) {
@@ -523,9 +549,9 @@ Vector3 parts::bonnetEdge(float x) {
     float a = 0.f, b = 6.f;
     for (int i = 0; i < 16; ++i) {
         const float m = 0.5f * (a + b);
-        (bonnet().at(6.f + m, 0.f).x < std::abs(x) ? a : b) = m;
+        (bonnetAt(6.f + m, 0.f).x < std::abs(x) ? a : b) = m;
     }
-    const Vector3 p = bonnet().at(6.f + a, 0.f);
+    const Vector3 p = bonnetAt(6.f + a, 0.f);
     return {x, p.y, p.z};
 }
 

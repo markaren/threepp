@@ -14,6 +14,7 @@
 #include "threepp/materials/MeshBasicMaterial.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/math/MathUtils.hpp"
+#include "threepp/math/Ray.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/scenes/Scene.hpp"
 
@@ -22,6 +23,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <tuple>
 #include <vector>
 
@@ -104,6 +106,23 @@ namespace {
         });
     }
 
+    // Where a ray first meets one of the triangles, if it does.
+    std::optional<Vector3> firstHit(const std::vector<std::array<Vector3, 3>>& triangles, const Vector3& from, const Vector3& way) {
+
+        const Ray ray(from, way);
+        std::optional<Vector3> out;
+        float nearest = 1e9f;
+        for (const auto& t : triangles) {
+            Vector3 p;
+            if (!ray.intersectTriangle(t[0], t[1], t[2], false, p)) continue;
+            if (const float d = p.distanceTo(from); d < nearest) {
+                nearest = d;
+                out = p;
+            }
+        }
+        return out;
+    }
+
 }// namespace
 
 TEST_CASE("The buggy's parts are closed: no holes at their seams") {
@@ -131,6 +150,54 @@ TEST_CASE("The buggy's parts are closed: no holes at their seams") {
     CAPTURE(all, open);
     CHECK(all > 1000.f);
     CHECK(open < 0.01f);
+}
+
+TEST_CASE("No light comes in between the buggy's bonnet and its dash") {
+
+    const auto car = Buggy::create();
+    std::vector<std::array<Vector3, 3>> front;
+    eachTriangle(*car->getObjectByName("body"), [&](const auto& t) {
+        if (std::max({t[0].z, t[1].z, t[2].z}) > 0.45f && std::max({t[0].y, t[1].y, t[2].y}) > 0.9f && std::min({t[0].y, t[1].y, t[2].y}) < 1.25f) front.push_back(t);
+    });
+    int through = 0;
+    for (const auto& eye : {Vector3(0.36f, 1.5f, -0.17f), Vector3(0.26f, 1.4f, -0.17f), Vector3(0.46f, 1.6f, -0.10f), Vector3(-0.36f, 1.5f, -0.17f), Vector3(0.f, 1.45f, 0.f)}) {
+        for (float x = -0.65f; x < 0.651f; x += 0.01f) {
+            // over the seam, from the dash up onto the bonnet, among what lies in that direction
+            const Vector3 seam(x, 0.f, 0.80f);
+            std::vector<std::array<Vector3, 3>> ahead;
+            for (const auto& t : front) {
+                const auto side = [&](const Vector3& p) { return (p.x - eye.x) * (seam.z - eye.z) > (p.z - eye.z) * (seam.x - eye.x); };
+                if (side(t[0]) != side(t[1]) || side(t[0]) != side(t[2])) ahead.push_back(t);
+            }
+            for (float y = 1.05f; y < 1.135f; y += 0.0015f) {
+                const auto hit = firstHit(ahead, eye, (Vector3(x, y, seam.z) - eye).normalize());
+                if (!hit || hit->y < 0.86f) ++through;
+            }
+        }
+    }
+    CHECK(through == 0);
+}
+
+TEST_CASE("The rings of the buggy's vents stand on its dash all the way round") {
+
+    const auto car = Buggy::create();
+    std::vector<std::array<Vector3, 3>> dash, rings;
+    const auto near = [](const Vector3& p) { return p.y > 0.90f && p.y < 1.08f && p.z > 0.44f && p.z < 0.64f; };
+    eachTriangle(*car->getObjectByName("body"), [&](const auto& t) {
+        if (near(t[0])) dash.push_back(t);
+    });
+    eachTriangle(*car->getObjectByName("body_ring"), [&](const auto& t) {
+        if (!near(t[0]) || std::abs(t[0].x - Buggy::cockpit().steeringWheel.x) < 0.13f) return;// the dials
+        if (Vector3(t[1] - t[0]).cross(t[2] - t[0]).normalize().z < -0.8f) rings.push_back(t);
+    });
+    REQUIRE(rings.size() > 4 * 20);
+    int hidden = 0;
+    for (const auto& t : rings) {
+        const Vector3 p = (t[0] + t[1] + t[2]) / 3.f;
+        const auto hit = firstHit(dash, p - Vector3(0.f, 0.f, 0.05f), {0.f, 0.f, 1.f});
+        if (!hit || hit->distanceTo(p) > 1e-3f) ++hidden;
+    }
+    CHECK(hidden == 0);
 }
 
 TEST_CASE("The buggy stands on the ground, and its wheels go where its pose says") {

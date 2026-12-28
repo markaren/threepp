@@ -192,26 +192,52 @@ namespace {
     }
 
     // The dash with the scuttle before it, which goes on under the bonnet: sections across the car, each from
-    // under the bonnet's edge back over the top, down the face to its lip, and forwards again.
+    // under the bonnet's edge back over the pad and round its edge to a groove, down the face, round its foot and
+    // forwards to the bulkhead.
+    constexpr int kFace = 16;// the point of a section where the face begins
+
     const std::vector<Path>& dash() {
 
         static const std::vector<Path> sections = [] {
             struct Cut {
                 float x, top, back, lip;
             };
-            // a deep one, higher before the driver
-            const Cut cuts[] = {{0.672f, 1.0765f, 0.560f, 0.900f}, {0.575f, 1.080f, 0.520f, 0.888f}, {0.500f, 1.087f, 0.500f, 0.884f}, {0.360f, 1.092f, 0.485f, 0.884f}, {0.220f, 1.084f, 0.500f, 0.884f}, {0.150f, 1.068f, 0.505f, 0.840f},
-                                {0.f, 1.062f, 0.500f, 0.800f}, {-0.150f, 1.066f, 0.505f, 0.840f}, {-0.220f, 1.062f, 0.530f, 0.884f}, {-0.420f, 1.062f, 0.545f, 0.888f}, {-0.575f, 1.066f, 0.555f, 0.895f}, {-0.672f, 1.0765f, 0.575f, 0.905f}};
-            std::vector<Path> out;
-            for (const auto& s : cuts) {
-                const Vector3 lid = parts::bonnetEdge(s.x);
-                const float edge = lid.y - 0.008f, outside = std::clamp((std::abs(s.x) - 0.54f) / 0.10f, 0.f, 1.f);
-                const auto down = [&](float share, float drop) { return (edge + (s.top - edge) * share) * (1.f - outside) + (edge - drop) * outside; };
-                out.push_back({{s.x, edge - 0.028f, lid.z + 0.045f}, {s.x, edge, lid.z + 0.006f}, {s.x, down(0.30f, 0.017f), 0.745f}, {s.x, down(0.65f, 0.031f), 0.690f}, {s.x, s.top, s.back + 0.10f},
-                               {s.x, s.top - 0.004f, s.back + 0.012f}, {s.x, s.top - 0.022f, s.back - 0.012f}, {s.x, s.top - 0.040f, s.back - 0.006f}, {s.x, s.lip + 0.016f, s.back + 0.030f}, {s.x, s.lip, s.back + 0.045f},
-                               {s.x, s.lip + 0.012f, 0.740f}});
-            }
-            return eased(out, 3);
+            // a deep one, higher before the driver, and drawn back round the screen
+            const Cut cuts[] = {{0.672f, 1.0765f, 0.560f, 0.900f}, {0.575f, 1.080f, 0.520f, 0.888f}, {0.500f, 1.087f, 0.500f, 0.884f}, {0.360f, 1.092f, 0.485f, 0.884f}, {0.220f, 1.084f, 0.507f, 0.884f}, {0.150f, 1.068f, 0.520f, 0.840f},
+                                {0.f, 1.062f, 0.530f, 0.800f}, {-0.150f, 1.066f, 0.532f, 0.840f}, {-0.220f, 1.062f, 0.535f, 0.884f}, {-0.420f, 1.062f, 0.545f, 0.888f}, {-0.575f, 1.066f, 0.555f, 0.895f}, {-0.672f, 1.0765f, 0.575f, 0.905f}};
+            const auto section = [](float x, float top, float back, float lip) {
+                const Vector3 lid = parts::bonnetEdge(x);
+                const float edge = lid.y - 0.008f, outside = std::clamp((std::abs(x) - 0.54f) / 0.10f, 0.f, 1.f);
+                const auto down = [&](float share, float drop) { return (edge + (top - edge) * share) * (1.f - outside) + (edge - drop) * outside; };
+                Path s{{x, edge - 0.012f, lid.z + 0.065f}, {x, edge, lid.z + 0.006f}, {x, down(0.30f, 0.017f), 0.745f}, {x, down(0.65f, 0.031f), 0.690f}, {x, top, back + 0.10f}};
+                const auto round = [&](float y, float z, float r, float from, int steps) {
+                    for (int i = 0; i <= steps; ++i) {
+                        const float a = math::PI * (from + (1.5f - from) * static_cast<float>(i) / static_cast<float>(steps));
+                        s.emplace_back(x, y + r * std::sin(a), z + r * std::cos(a));
+                    }
+                };
+                round(top - 0.0185f, back + 0.008f, 0.0175f, 0.5f, 8);
+                s.insert(s.end(), {{x, top - 0.036f, back + 0.016f}, {x, top - 0.040f, back + 0.016f}, {x, top - 0.040f, back + 0.005f}});
+                round(lip + 0.012f, back + 0.040f, 0.012f, 1.04f, 3);
+                s.emplace_back(x, lip - 0.020f, 0.750f);
+                return s;
+            };
+            // rounded off at the ends, and forwards to where the car's side comes in to the post
+            const auto end = [&](const Cut& c, float share) {
+                const float a = 0.41f * math::PI * share, in = 1.f - std::cos(a);
+                const Vector3 middle(0.f, 0.5f * (c.top + c.lip), 0.660f);
+                Path out = section(c.x, c.top, c.back, c.lip);
+                for (auto& p : out) {
+                    p = middle + Vector3(c.x + std::copysign(0.050f * std::sin(a), c.x), (p.y - middle.y) * (1.f - 0.57f * in), (p.z - middle.z) * (1.f - in));
+                }
+                return out;
+            };
+            std::vector<Path> lines, out;
+            for (const auto& c : cuts) lines.push_back({{c.x, c.top, c.back}, {c.x, c.lip, 0.f}});
+            for (int i = 5; i > 0; --i) out.push_back(end(cuts[0], static_cast<float>(i) / 5.f));
+            for (const auto& l : eased(lines, 4)) out.push_back(section(l[0].x, l[0].y, l[0].z, l[1].y));
+            for (int i = 1; i <= 5; ++i) out.push_back(end(cuts[11], static_cast<float>(i) / 5.f));
+            return out;
         }();
         return sections;
     }
@@ -219,12 +245,19 @@ namespace {
     // On its face to the seats, at a height: y away from it, z up along it.
     Matrix4 onDash(float x, float y) {
 
-        const auto& s = dash();
-        std::size_t i = 1;
-        while (i + 1 < s.size() && s[i][0].x > x) ++i;
-        const float t = (x - s[i - 1][0].x) / (s[i][0].x - s[i - 1][0].x);
-        const Vector3 a = between(s[i - 1][7], s[i][7], t), b = between(s[i - 1][8], s[i][8], t);
-        return along(between(a, b, (y - a.y) / (b.y - a.y)), crossed(b - a, kX * -1.f), kY);
+        const auto line = [&](float x_) {
+            const auto& s = dash();
+            std::size_t i = 1;
+            while (i + 1 < s.size() && s[i][0].x > x_) ++i;
+            const float t = (x_ - s[i - 1][0].x) / (s[i][0].x - s[i - 1][0].x);
+            return std::pair{between(s[i - 1][kFace], s[i][kFace], t), between(s[i - 1][kFace + 1], s[i][kFace + 1], t)};
+        };
+        const auto on = [&](float x_) {
+            const auto [a, b] = line(x_);
+            return between(a, b, (y - a.y) / (b.y - a.y));
+        };
+        const auto [a, b] = line(x);
+        return along(on(x), crossed(on(x + 0.03f) - on(x - 0.03f), b - a), kY);
     }
 
     void cabin(Part& out) {
@@ -238,21 +271,36 @@ namespace {
         }
         out.add(plate({{-0.650f, 0.415f, 0.755f}, {0.650f, 0.415f, 0.755f}, {0.650f, 1.060f, 0.750f}, {-0.650f, 1.060f, 0.750f}}, 0.008f), Slot::Plastic);
         // the toe board, sloped behind the pedals
-        out.add(sheet({{{-0.640f, 0.418f, 0.640f}, {0.640f, 0.418f, 0.640f}}, {{-0.640f, 0.600f, 0.735f}, {0.640f, 0.600f, 0.735f}}}, 0.006f, [](const Vector3&) { return Vector3(0.f, 1.f, -1.f); }), Slot::Plastic);
+        out.add(sheet({{{-0.648f, 0.418f, 0.640f}, {0.648f, 0.418f, 0.640f}}, {{-0.660f, 0.630f, 0.7505f}, {0.660f, 0.630f, 0.7505f}}}, 0.006f, [](const Vector3&) { return Vector3(0.f, 1.f, -1.f); }), Slot::Plastic);
         // the wall behind the seats
         out.add(plate({{-0.640f, 0.415f, -0.512f}, {0.640f, 0.415f, -0.512f}, {0.650f, 1.040f, -0.548f}, {-0.650f, 1.040f, -0.548f}}, 0.008f), Slot::Plastic);
         for (int i = 0; i < 5; ++i) out.add(tube({-0.560f, 0.560f + 0.09f * static_cast<float>(i), -0.5125f - 0.0052f * static_cast<float>(i)}, {0.560f, 0.560f + 0.09f * static_cast<float>(i), -0.5125f - 0.0052f * static_cast<float>(i)}, 0.007f, 8), Slot::Plastic);
         out.both(plate({{0.648f, 0.420f, 0.750f}, {0.648f, 0.420f, 0.520f}, {0.664f, 0.700f, 0.545f}, {0.690f, 1.030f, 0.640f}, {0.690f, 1.030f, 0.750f}}, 0.006f), Slot::Plastic);
         out.both(plate({{0.648f, 0.420f, -0.300f}, {0.648f, 0.420f, -0.510f}, {0.676f, 1.050f, -0.545f}, {0.676f, 0.920f, -0.440f}, {0.662f, 0.700f, -0.340f}}, 0.006f), Slot::Plastic);
 
-        out.add(loft(dash()), Slot::Plastic, 0.005f, 24.f);
-        // two dials before the driver under a hood, and a screen in the middle
+        out.add(loft(dash()), Slot::Plastic, 0.0012f, 30.f);
+        // a flat outline, `deep` before the plane that m stands in and drawn in by `less`
+        const auto loop = [](const Outline& shape, const std::function<float(float)>& deep, float less) {
+            float w = 0.f, h = 0.f;
+            for (const auto& p : shape) {
+                w = std::max(w, p.x);
+                h = std::max(h, p.y);
+            }
+            Path out;
+            for (const auto& p : shape) out.emplace_back(p.x * (1.f - less / w), deep(p.y), p.y * (1.f - less / h));
+            return out;
+        };
+        // two dials before the driver, in a housing that comes out over them as a hood
         const Matrix4 dials = layout::instruments(), map = layout::mapScreen();
-        out.add(box({0.f, -0.026f, -0.002f}, {0.236f, 0.056f, 0.116f}), Slot::Plastic, dials, 0.010f);
-        out.add(sheet({{{-0.122f, 0.036f, 0.040f}, {-0.122f, -0.030f, 0.046f}}, {{-0.108f, 0.040f, 0.066f}, {-0.108f, -0.030f, 0.066f}}, {{0.f, 0.046f, 0.074f}, {0.f, -0.030f, 0.072f}},
-                       {{0.108f, 0.040f, 0.066f}, {0.108f, -0.030f, 0.066f}}, {{0.122f, 0.036f, 0.040f}, {0.122f, -0.030f, 0.046f}}},
-                      0.004f, [](const Vector3&) { return kZ; }),
-                Slot::Plastic, dials, 0.0015f, 30.f);
+        {
+            Outline shape = roundedRect(0.236f, 0.130f, 0.024f, 6);
+            for (auto& p : shape) p.y += p.y > 0.f ? 0.006f * (1.f - p.x * p.x / (0.118f * 0.118f)) : 0.f;
+            const auto front = [](float in) { return [in](float z) { const float t = std::clamp(0.5f + z / 0.130f, 0.f, 1.f); return 0.009f + 0.037f * t * t - in; }; };
+            const auto flat = [](float y) { return [y](float) { return y; }; };
+            out.add(loft({loop(shape, flat(-0.100f), 0.012f), loop(shape, front(0.004f), 0.f), loop(shape, front(0.001f), 0.0012f), loop(shape, front(0.f), 0.0040f), loop(shape, front(0.001f), 0.0068f), loop(shape, front(0.004f), 0.0080f), loop(shape, flat(0.0005f), 0.0088f)})
+                            .moved(Vector3(0.f, 0.f, 0.002f)),
+                    Slot::Plastic, dials, 0.f, 40.f);
+        }
         for (const float x : {-layout::dialApart, layout::dialApart}) {
             const Vector3 c0(x, 0.f, 0.f);
             const float r = layout::dialRadius;
@@ -268,8 +316,13 @@ namespace {
             }
             out.add(cylinder(0.0055f, 0.002f, 0.0085f, 18).moved(c0), Slot::Plastic, dials, 0.001f);
         }
-        out.add(box({0.f, -0.014f, 0.f}, {0.212f, 0.030f, 0.140f}), Slot::Plastic, map, 0.006f);
-        out.add(box({0.f, 0.0012f, 0.f}, {0.186f, 0.001f, 0.114f}), Slot::Grille, map);
+        // a screen in the middle, behind a frame
+        {
+            const Outline shape = roundedRect(0.210f, 0.140f, 0.013f, 4);
+            const auto at_ = [&](float y, float less) { return loop(shape, [y](float) { return y; }, less); };
+            out.add(loft({at_(-0.100f, 0.006f), at_(0.0065f, 0.f), at_(0.0095f, 0.0014f), at_(0.0105f, 0.0040f), at_(0.0100f, 0.0068f), at_(0.0012f, 0.0100f)}), Slot::Plastic, map, 0.f, 40.f);
+            out.add(box({0.f, 0.0012f, 0.f}, {0.188f, 0.0012f, 0.118f}), Slot::Grille, map);
+        }
         // switches under covers, and knobs
         for (int i = 0; i < 6; ++i) {
             const Matrix4 m = onDash(-0.075f + 0.030f * static_cast<float>(i), 0.894f);
@@ -277,13 +330,14 @@ namespace {
             out.add(box({0.f, 0.005f, 0.004f}, {0.013f, 0.008f, 0.017f}).moved(turned(kX, -0.35f)), i == 0 ? Slot::Hook : Slot::Steel, m, 0.002f);
         }
         for (const float x : {0.592f, 0.170f, -0.205f, -0.592f}) {// round vents
-            const Matrix4 m = onDash(x, 0.994f);
-            out.add(revolved({{0.026f, -0.004f}, {0.036f, -0.004f}, {0.036f, 0.004f}, {0.030f, 0.007f}, {0.026f, 0.006f}}, 28, true), Slot::Ring, m, 0.001f, 25.f);
-            out.add(cylinder(0.0272f, -0.002f, 0.0010f, 24), Slot::Grille, m);
-            for (const float y : {-0.012f, 0.f, 0.012f}) out.add(box({0.f, 0.0030f, y}, {0.052f - 0.4f * std::abs(y), 0.005f, 0.0022f}), Slot::Plastic, m);
+            const Matrix4 m = onDash(x, 0.978f);
+            out.add(revolved({{0.026f, -0.008f}, {0.037f, -0.008f}, {0.037f, 0.006f}, {0.034f, 0.0105f}, {0.030f, 0.0115f}, {0.027f, 0.0095f}, {0.026f, 0.006f}}, 32, true), Slot::Ring, m, 0.f, 40.f);
+            out.add(cylinder(0.0268f, -0.008f, 0.0025f, 24), Slot::Grille, m);
+            for (const float y : {-0.012f, 0.f, 0.012f}) out.add(box({0.f, 0.f, 0.f}, {0.052f - 0.4f * std::abs(y), 0.0075f, 0.0018f}).moved(turned(kX, 0.45f)).moved(Vector3(0.f, 0.0055f, y)), Slot::Plastic, m);
         }
         // a bar to hold on to, for the other seat
-        out.add(tube(bent({{-0.285f, 0.972f, 0.570f}, {-0.285f, 0.985f, 0.465f}, {-0.505f, 0.985f, 0.465f}, {-0.505f, 0.972f, 0.585f}}, 0.035f, 5), 0.0125f, 14), Slot::Frame);
+        out.add(tube(bent({{-0.285f, 0.972f, 0.600f}, {-0.285f, 0.985f, 0.465f}, {-0.505f, 0.985f, 0.465f}, {-0.505f, 0.972f, 0.600f}}, 0.035f, 5), 0.0125f, 14), Slot::Frame);
+        for (const float x : {-0.285f, -0.505f}) out.add(revolved({{0.0115f, -0.006f}, {0.0240f, -0.006f}, {0.0240f, 0.004f}, {0.0215f, 0.0065f}, {0.0115f, 0.0065f}}, 24, true), Slot::Frame, onDash(x, 0.9775f), 0.001f, 25.f);
         out.add(tube({-0.325f, 0.985f, 0.465f}, {-0.465f, 0.985f, 0.465f}, 0.0165f, 16), Slot::Rubber, 0.003f);
 
         // --- the column, from the wheel's boss into the dash
