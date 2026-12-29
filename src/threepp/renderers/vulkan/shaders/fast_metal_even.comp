@@ -1,0 +1,250 @@
+#version 460
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : enable
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_KHR_shader_subgroup_vote : require
+
+// THE FAST MODE's metals, what their rays come to (fast_metal.glsl): how much light a metal reflects, and how much is seen of the
+// sky it reflects.
+//
+// A PIXEL TAKES ITS NEIGHBOURS' RAYS AS ITS OWN. Where one of them went, this pixel may have sent it too, more or less likely: by its
+// own normal, and to the very place where it landed (Stachowiak 2015). So the rays are shared as far as two pixels' reflections have
+// ways in common and no farther: along a barrel and not across it, and not at all over an edge. Nothing of the picture is blurred.
+//
+// AND THE FRAMES BEFORE, found where the surface was then, for as long as it reflects much the same: a barrel turned in the hand
+// looks elsewhere with every frame (wayThen). What they say has to be something that this frame's rays leave possible.
+//
+// AND ONCE MORE, WHERE THOSE ARE FEW (shadeMode 1, shown()). Each pixel draws by lot which of its neighbours' rays it takes, and what
+// they come to differs from pixel to pixel by that, which the frames average out unless the thing moves fast across the view. There
+// the mean over some of the pixels round about is shown. It goes to the shade alone and not into the history, which would run.
+//
+// Drawn over the sort's lists of metals, right after the rays. Shares the DeferredShade descriptor set and push block.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#define SHADE_FAST
+#define DEMOD_COLOR_ACCESS
+#include "deferred_shade_00_common.glsl"
+#include "shade_class.glsl"
+#include "surface_plane.glsl"
+#include "fast_metal.glsl"
+#include "fast_lobe.glsl"
+#define RASTER_CAM_BINDING 57
+#define RASTER_CAM_NAME rcam
+#include "raster_camera_ubo.glsl"// last frame's camera
+
+const int   kTaken   = 16;   // so many neighbours' rays,
+const int   kTakenAt = 28;   // or so many where there are few frames
+const vec2  kWithin  = vec2(4.0, 11.0);// from so many pixels round, of the smoothest metal and of the roughest
+const float kCounts  = 6.0;  // what one of them counts at the most (its own, about 1)
+const float kBrighter = 4.0; // and how much brighter it may be than the others are together. One that finds a lamp's bright spot on
+                             // the floor is a white dot otherwise.
+const float kTurn    = 1.0;  // The frames are kept until what is reflected has moved by so much of the lobe's width (GGX's alpha),
+const float kTurning = 4.0;  // but so many at the least,
+const float kSure    = 3.0;  // and what they say is held within so many times what this frame's rays may be wrong by.
+const int   kShown   = 8;    // the pixels round about that the picture is the mean with,
+const vec2  kFew     = vec2(4.0, 12.0);// all of them at so few frames and none at so many.
+
+vec2 ndcOf(ivec2 q) {
+    return (vec2(q) + 0.5) / vec2(float(pc.width), float(pc.height)) * vec2(2.0, -2.0) + vec2(-1.0, 1.0) + cam.jitter.xy;
+}
+vec3 pointAt(ivec2 q) { return viewPointAt(ndcOf(q), texelFetch(gbufDepthTex, q, 0).x); }
+
+// How the surface at px lay last frame, and from where the eye saw it: its normal and the way to the eye, told by three points of the
+// thing, where they are and where they were. (Last frame's normal there does not tell: with every jitter of the picture it is another
+// bump's.) False where there are no three. loose: how far the reflection may seem to have turned because the depths they had are
+// rounded (motion_prev_depth.glsl), which far away is more than a metal at rest may turn.
+mat3 frameOf(vec3 p[3]) {
+    const vec3 e = normalize(p[1] - p[0]), g = normalize(cross(e, p[2] - p[0]));
+    return mat3(e, g, cross(e, g));
+}
+bool wayThen(ivec2 px, uint id, vec3 N, vec3 V, inout vec3 Nwas, inout vec3 Vwas, out float loose) {
+    const ivec2 size = ivec2(int(pc.width), int(pc.height));
+    vec3 now[3], was[3];
+    loose = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        ivec2 q = px;
+        if (i > 0) {
+            const ivec2 o = i == 1 ? ivec2(2, 0) : ivec2(0, 2);
+            q = px + o;
+            if (any(greaterThanEqual(q, size)) || texelFetch(gbufIdsTex, q, 0).x != id) q = px - o;
+            if (any(lessThan(q, ivec2(0))) || texelFetch(gbufIdsTex, q, 0).x != id) return false;
+        }
+        const vec4 mot = texelFetch(gbufMotionTex, q, 0);
+        now[i] = pointAt(q);
+        const float d = motionPrevDepth(mot);
+        was[i] = viewPointAt(ndcOf(q) + mot.rg, d);
+        if (i == 0) loose = 5.0 * length(viewPointAt(ndcOf(q) + mot.rg, d + min(d / 2048.0, 1.2e-7)) - was[0]);
+    }
+    loose /= max(min(length(now[1] - now[0]), length(now[2] - now[0])), 1e-9);
+    // Last frame's camera, its axes in the world: the rows of what it projected with. (A parallel one is taken to look as it did.)
+    const mat3 eye  = mat3(cam.viewInverse);
+    const vec3 back = -vec3(rcam.prevVP[0][3], rcam.prevVP[1][3], rcam.prevVP[2][3]), side = vec3(rcam.prevVP[0][0], rcam.prevVP[1][0], rcam.prevVP[2][0]);
+    const vec3 right = normalize(side - dot(side, back) * back);
+    const bool level = cam.camAux.x > 0.5;
+    const mat3 eyeWas = level ? eye : mat3(right, cross(back, right), back);
+    const vec3 n = (eyeWas * frameOf(was)) * (transpose(eye * frameOf(now)) * N);
+    if (!(dot(n, n) > 0.5 && dot(n, n) < 2.0)) return false;// (nor for a NaN)
+    Nwas = n;
+    Vwas = level ? V : eyeWas * normalize(-was[0]);
+    return true;
+}
+
+// From so many pixels round a metal takes what the others found.
+float reachOf(float roughness) { return mix(kWithin.x, kWithin.y, smoothstep(0.1, 0.65, roughness)); }
+// How far off the surface at P, whose normal is Nv, a point at d from it lies: 1 on it.
+float onSurface(vec3 d, vec3 Nv, float off) {
+    const float beside = dot(d, Nv) / (0.004 * off);
+    return exp(-beside * beside);
+}
+
+void shown(ivec2 px, ivec2 size, vec4 nTap) {
+    const vec4  own = imageLoad(reflAuxImage, px);
+    vec4        sum = abs(own);
+    float       few = own.w != 0.0 ? 1.0 - smoothstep(kFew.x, kFew.y, metalFrames(own)) : 0.0;
+    if (few > 0.0) {
+        const vec3  P = pointAt(px), N = normalize(nTap.xyz * 2.0 - 1.0), Nv = N * mat3(cam.viewInverse);
+        const float reach = reachOf(nTap.w), turn = TWO_PI * fastNoise(uvec2(px), pc.frame, 7u), off = max(abs(P.z), 1e-3);
+        float all = 1.0;
+        for (int i = 0; i < kShown; ++i) {
+            const float a = turn + 2.39996323 * float(i);
+            const ivec2 q = px + ivec2(round(reach * sqrt((float(i) + 0.5) / float(kShown)) * vec2(cos(a), sin(a))));
+            if (q == px || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
+            const vec4 n = texelFetch(gbufNormalTex, q, 0), it = abs(imageLoad(reflAuxImage, q));
+            if (!(it.w > 0.0) || !fastMetal(texelFetch(gbufAlbedoTex, q, 0).a, n.w)) continue;
+            const float w = few * onSurface(pointAt(q) - P, Nv, off) * lobeLike(dot(N, normalize(n.xyz * 2.0 - 1.0)), nTap.w * nTap.w);
+            sum += w * it;
+            all += w;
+        }
+        sum /= all;
+    }
+    imageStore(demodColorImage, px, sum);
+}
+
+void main() {
+    const ivec2 px = shadeThreadPixel(), size = ivec2(int(pc.width), int(pc.height));
+    if (any(greaterThanEqual(px, size))) return;
+    const uvec4 ids  = texelFetch(gbufIdsTex, px, 0);
+    const vec4  nTap = texelFetch(gbufNormalTex, px, 0);
+    if (ids.x == 0u || !fastMetal(texelFetch(gbufAlbedoTex, px, 0).a, nTap.w)) return;
+    if (pc.shadeMode == 1u) {
+        shown(px, size, nTap);
+        return;
+    }
+    const vec4 ownA = imageLoad(outImage, px), ownB = imageLoad(demodColorImage, px);
+    if (!(ownA.w > 0.0)) {
+        imageStore(reflAuxImage, px, vec4(0.0));
+        return;
+    }
+    const mat3  eye   = mat3(cam.viewInverse);
+    const vec2  ndc   = ndcOf(px);
+    const vec3  P     = pointAt(px), N = normalize(nTap.xyz * 2.0 - 1.0), Nv = N * eye;
+    const vec3  V     = eye * (cam.camAux.x > 0.5 ? vec3(0.0, 0.0, 1.0) : normalize(-P));
+    const float alpha = nTap.w * nTap.w, off = max(abs(P.z), 1e-3);
+
+    // ── The frames before ───────────────────────────────────────────────────
+    vec4  was    = vec4(0.0);
+    float frames = 0.0, most = kMetalFrames;
+    if (!flagOn(8192u)) {// (a cut: last frame's is of another moment)
+        vec3 Nwas = N, Vwas = V;
+        float loose;
+        if (wayThen(px, ids.x, N, V, Nwas, Vwas, loose))
+            most = clamp(kTurn * alpha / max(length(reflect(-Vwas, Nwas) - reflect(-V, N)) - loose, 1e-4), kTurning, kMetalFrames);
+        const vec4  mot  = texelFetch(gbufMotionTex, px, 0);
+        const vec2  then = ndc - cam.jitter.xy + mot.rg;
+        const vec3  Pt   = viewPointAt(then, motionPrevDepth(mot));
+        const vec2  pos  = (vec2(then.x, -then.y) * 0.5 + 0.5) * vec2(size) - 0.5;
+        const ivec2 base = ivec2(floor(pos)), mid = ivec2(round(pos));
+        const vec2  f    = pos - vec2(base);
+        float all = 0.0;
+        // Of the four texels round the place, or else of the nine.
+        for (int i = 0; i < 13; ++i) {
+            if (i == 4 && all > 0.02) break;
+            const ivec2 q = i < 4 ? base + ivec2(i & 1, i >> 1) : mid + ivec2((i - 4) % 3, (i - 4) / 3) - 1;
+            const float near = i < 4 ? ((i & 1) == 1 ? f.x : 1.0 - f.x) * ((i >> 1) == 1 ? f.y : 1.0 - f.y) : 0.1;
+            if (near <= 0.0 || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
+            if (texelFetch(gbufIdsPrevTex, q, 0).y != ids.y) continue;
+            const vec4 h = texelFetch(reflAuxPrevTex, q, 0), n = texelFetch(gbufNormalPrevTex, q, 0);
+            if (!(abs(h.w) > 0.0) || n.w <= 0.08) continue;
+            const vec2 at = (vec2(q) + 0.5) / vec2(size);
+            const vec3 T  = viewPointAt(vec2(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0), texelFetch(gbufDepthPrevTex, q, 0).x);
+            if (abs(dot(T - Pt, Nv)) > 0.01 * off) continue;
+            const float w = near * (lobeLike(dot(Nwas, n.xyz * 2.0 - 1.0), alpha) + 0.02);
+            was    += w * abs(h);
+            frames += w * metalFrames(h);
+            all    += w;
+        }
+        if (all > 0.0) {
+            was    /= all;
+            frames /= all;
+        }
+    }
+
+    // ── This frame's rays ───────────────────────────────────────────────────
+    const int   n     = frames < 4.0 ? kTakenAt : kTaken;
+    const float reach = reachOf(nTap.w);
+    const float turn  = TWO_PI * fastNoise(uvec2(px), pc.frame, 3u);
+    vec4  light = vec4(0.0);// the light, times what it counts, and the sum of that
+    vec2  sky   = vec2(0.0);// the sky seen, and all of it
+    vec3  spread = vec3(0.0);// the sums of the counts' squares, of the light's brightness and of its square
+    vec4  top   = vec4(0.0);// the one ray that brings most: its light and what it counts
+    for (int i = -1; i < n; ++i) {
+        ivec2 q = px;
+        vec4  A = ownA, B = ownB;
+        vec3  d = vec3(0.0);
+        float w = 1.0;
+        if (i >= 0) {
+            const float a = turn + 2.39996323 * float(i);
+            q = px + ivec2(round(reach * sqrt((float(i) + 0.5) / float(n)) * vec2(cos(a), sin(a))));
+            if (q == px || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
+            if (!fastMetal(texelFetch(gbufAlbedoTex, q, 0).a, texelFetch(gbufNormalTex, q, 0).w)) continue;
+            A = imageLoad(outImage, q);
+            if (!(A.w > 0.0)) continue;
+            // On the same thing, by where it lies: the rays from the wall behind a barrel are no help to the barrel.
+            d = pointAt(q) - P;
+            w = onSurface(d, Nv, off);
+            if (w < 0.02) continue;
+            B = imageLoad(demodColorImage, q);
+        }
+        vec3 way = octDecode(B.xy);
+        const bool out_ = B.z >= kMetalSky;
+        if (i >= 0 && !out_) way = normalize(way * B.z + eye * d);
+        if (dot(way, N) <= 0.0) continue;
+        w *= min(lobeChance(V, N, alpha, way) / A.w, kCounts);
+        const float y = lum3(A.xyz);
+        light  += w * vec4(A.xyz, 1.0);
+        sky    += w * B.w * vec2(out_ ? 1.0 : 0.0, 1.0);
+        spread += w * vec3(w, y, y * y);
+        if (w * y > top.w * lum3(top.xyz)) top = vec4(A.xyz, w);
+    }
+    vec3  now  = vec3(0.0);
+    float seen = was.w;
+    float n1   = frames;
+    if (light.w > 0.0) {
+        now = light.xyz / light.w;
+        // The one that is brighter than all the others together may be, by more than the frames before know of, is held.
+        const float rest = light.w - top.w, y = lum3(top.xyz);
+        const float may  = kBrighter * max(rest > 0.0 ? lum3(max(light.xyz - top.w * top.xyz, vec3(0.0))) / rest : 0.0, lum3(was.xyz));
+        if (y > may && (rest > 0.0 || frames > 0.0)) now -= top.xyz * (1.0 - may / y) * (top.w / light.w);
+        now  = max(now, vec3(0.0));
+        seen = sky.y > 0.0 ? sky.x / sky.y : 1.0;
+        if (frames > 0.0) {
+            // What the frames before say, as far as this one's rays leave it possible.
+            const float many = light.w * light.w / spread.x, m = spread.y / light.w, ny = lum3(now), wy = lum3(was.xyz);
+            const float by   = kSure * sqrt((max(spread.z / light.w - m * m, 0.0) + 0.1 * max(ny, wy) * max(ny, wy)) / many);
+            const float byS  = kSure * sqrt((seen * (1.0 - seen) + 0.1) / many);
+            was.xyz *= clamp(wy, ny - by, ny + by) / max(wy, 1e-6);
+            was.w    = clamp(was.w, seen - byS, seen + byS);
+        }
+        n1 = min(frames + 1.0, most);
+        const float a = 1.0 / max(n1, 1.0);
+        now  = mix(was.xyz, now, a);
+        seen = mix(was.w, seen, a);
+    } else {
+        now = was.xyz;
+    }
+    imageStore(reflAuxImage, px, n1 > 0.0 ? metalPack(now, seen, n1) : vec4(0.0));
+}

@@ -32,9 +32,11 @@
     const float glossW    = kShadeClass == kShadeClassMatte && !kFast// by the class's rule (shadeMatte)
                           ? 0.0 : mix(1.0 - smoothstep(0.55, 0.70, roughness), 1.0, metalTraced);
     // The fast mode traces the mirrors' share of that alone (mirrorShare). The rest takes the light round the surface as
-    // the rough remainder does, and its lamps from the emitter NEE.
+    // the rough remainder does, and its lamps from the emitter NEE. A mirror is one by its own roughness, not by what the
+    // specular antialiasing makes of it where it bends fast: a chrome ball had a dark line round it. (A metal with rays of its own
+    // has them for that, and is the calmer for it.)
     const float reflBlend = !kFast ? glossW
-                          : kShadeClass == kShadeClassMatte ? 0.0 : glossW * mirrorShare(roughness, metalness, NdotV);
+                          : kShadeClass == kShadeClassMatte ? 0.0 : glossW * mirrorShare(fastMetal(am.a, nTap.w) ? roughness : roughMat, metalness, NdotV);
     // ONE SHARP MIRROR RAY → the reflection buffer (binding 25). A single ray has
     // NO discrete-GGX ghost copies (the doubled/tripled-object artifact the
     // 8-sample spiral produced) and no per-sample noise. The reflection filter

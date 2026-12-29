@@ -429,7 +429,7 @@ namespace threepp::vulkan {
             bool fast = false;
             // In the fast mode, where no shadow map holds the sun's shadows: a ray
             // at every pixel finds them, ahead of the shade's kernels
-            // (fast_sun.comp, recorded by recordDispatch).
+            // (fast_sun.comp, fast_sun_even.comp, recorded by recordDispatch).
             bool sunRays = false;
         };
         // Dispatch the deferred shade over the render extent.
@@ -468,9 +468,9 @@ namespace threepp::vulkan {
         void recordGiGather(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p) { recordHalfRes(cb, frame, giGather_, p); }
         [[nodiscard]] bool giGatherAvailable() const { return giGather_.mod != VK_NULL_HANDLE; }
         // The fast mode's light that no shadow map answers, at half resolution
-        // (fast_light.comp), for the shade dispatch `p` describes (p.fast set). As
-        // recordGiGather, with Stage::FastLight.
-        void recordFastLight(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p) { recordHalfRes(cb, frame, fastLight_, p); }
+        // (fast_light.comp, then fast_light_even.comp), for the shade dispatch `p`
+        // describes (p.fast set). As recordGiGather, with Stage::FastLight.
+        void recordFastLight(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p);
 
         // Clustered light culling: one thread per cluster cell tests every
         // light's cull sphere against the cell's view-space AABB and writes
@@ -744,8 +744,10 @@ namespace threepp::vulkan {
         VkPipeline            riverNetPipe_        = VK_NULL_HANDLE;// river_net.comp
         Buffer                riverNet_{};                          // its map (river_net.glsl's RiverNetBuf)
         // A kernel that traces rays ahead of the shade's (gi_gather.comp and
-        // fast_light.comp at half resolution, fast_sun.comp at every pixel): its
-        // module, kept for the pipeline, which is built on first use.
+        // fast_light.comp at half resolution, fast_sun.comp at every pixel and
+        // fast_metal.comp at every pixel of a metal), or takes such rays together
+        // (the fast_*_even.comp): its module, kept for the pipeline, which is
+        // built on first use.
         struct RayKernel {
             const char*    name;
             uint64_t       job;// the worker's key for it
@@ -756,12 +758,25 @@ namespace threepp::vulkan {
         RayKernel giGather_{"gi_gather", 1ull << 63u};
         RayKernel fastLight_{"fast_light", 1ull << 62u};
         RayKernel fastSun_{"fast_sun", 1ull << 61u};
+        RayKernel fastLightEven_{"fast_light_even", 1ull << 58u};
+        RayKernel fastSunEven_{"fast_sun_even", 1ull << 55u};
+        RayKernel fastMetal_{"fast_metal", 1ull << 63u | 1u};
+        RayKernel fastMetalEven_{"fast_metal_even", 1ull << 63u | 2u};
+        std::array<RayKernel*, 6> fastKernels() {
+            return {&fastLight_, &fastSun_, &fastLightEven_, &fastSunEven_, &fastMetal_, &fastMetalEven_};
+        }
         // The pipeline is built, or takes a compile on this thread after all.
         // False while it compiles on a worker thread, which the first call starts.
         bool rayKernelReady(RayKernel& k);
         VkPipeline rayKernelPipeline(RayKernel& k);
         void recordHalfRes(VkCommandBuffer cb, uint32_t frame, RayKernel& k, const DispatchParams& p);
-        void recordFastSun(VkCommandBuffer cb, const DispatchParams& p, const ShadePush& push);
+        // The fast mode's sun, its rays or what they come to (`k`): every pixel. The set is bound.
+        void recordFastSun(VkCommandBuffer cb, RayKernel& k, const DispatchParams& p, ShadePush push);
+        bool sunRaysBefore_ = false;// the last frame's dispatch A had sunRays: there is a history of them
+        // What the fast mode's metals reflect, its rays or what they come to (`k`): the metals' lists where the pixels are
+        // sorted, else the whole view. The set is bound.
+        void recordMetal(VkCommandBuffer cb, RayKernel& k, const DispatchParams& p, ShadePush push);
+        bool metalRaysBefore_ = false;// as sunRaysBefore_
         // The ShadePush the shade, the fog march and the half-res kernels push for dispatch `p`.
         [[nodiscard]] ShadePush shadePush(const DispatchParams& p) const;
         // Particle billboard lighting (particle_light.comp) — set 0 is the

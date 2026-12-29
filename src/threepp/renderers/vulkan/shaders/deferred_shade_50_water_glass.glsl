@@ -584,6 +584,37 @@ float foamPhotoKept(float tile, float pixWorld, float pixAlong) {
     return dot(vec3(0.4, 0.35, 0.25), kx * ka);
 }
 
+// The fast mode's mean of what the drawn facets mirror (THE REFLECTION LOBE below): over the frames before, at the place where
+// this water was then. What such a lobe shows spans many pixels, so it may be read between them. most: how many frames.
+// reflAux holds it, which is the reflection denoiser's in the other modes: rgb the light, w how many frames it is the mean of.
+// Every pixel of water writes it, a plain mirror too, so that none finds there what was left by an older frame.
+const float kMirrorFrames = 24.0;
+vec3 waterMirrorMean(vec3 now, ivec2 px, float most) {
+    vec4 was = vec4(0.0);
+    if (most > 1.0 && !flagOn(8192u)) {// (a cut: last frame's is of another moment)
+        const ivec2 size = ivec2(int(pc.width), int(pc.height));
+        const vec2  pos  = vec2(px) + vec2(0.5, -0.5) * texelFetch(gbufMotionTex, px, 0).rg * vec2(size);
+        const ivec2 base = ivec2(floor(pos));
+        const vec2  f    = pos - vec2(base);
+        const uint  id   = texelFetch(gbufIdsTex, px, 0).y;
+        float all = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            const ivec2 o = ivec2(i & 1, i >> 1), q = base + o;
+            const float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+            if (w <= 0.0 || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size)) || texelFetch(gbufIdsPrevTex, q, 0).y != id) continue;
+            const vec4 h = texelFetch(reflAuxPrevTex, q, 0);
+            if (!(h.w >= 1.0)) continue;
+            was += w * h;
+            all += w;
+        }
+        if (all > 0.0) was /= all;
+    }
+    const float n = min(floor(was.w + 0.5) + 1.0, max(most, 1.0));
+    now = mix(was.rgb, clamp(now, vec3(0.0), vec3(6.4e4)), 1.0 / n);
+    imageStore(reflAuxImage, px, vec4(now, n));
+    return now;
+}
+
 vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
                 bool doShadows, float maxLod, uint frame, inout uint seed,
                 float slopeVarSq, vec3 Nmacro, ivec2 px, float clusterDist) {
@@ -777,7 +808,10 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     // TAA alone is all that averages the draws, and it leaves them on screen
     // as grain (a far sea at 10 m/s from the drone: a dither field over the
     // water ten frames after a cut, where RR settles it to a smooth sheen).
-    // There the water keeps its one mirror ray.
+    // There the water keeps its one mirror ray. The fast mode averages the
+    // draws itself (waterMirrorMean). A mean lags behind waves that the pixels
+    // show, so near water, whose lobe is narrow, keeps the one ray there too,
+    // and the sky's mip takes the spread that is not drawn.
     // The draw is a turn off the mirror, and the same turn is put on the
     // mirror the lifts above left (the rotation that takes the one to the
     // other), so a lobe of zero width is that ray exactly, lifts and all.
@@ -817,11 +851,19 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     const float aB  = effRough * effRough;
     const float r4L = pm.roughness * pm.roughness * pm.roughness * pm.roughness;
     const float vBL = max(aB * aB - r4L, 0.0) * gWaterLobeShare;
-    const float aT  = sqrt(r4L + 2.0 * gWaterLobeAlong * vBL);
-    const float aX  = sqrt(r4L + 2.0 * (1.0 - gWaterLobeAlong) * vBL);
+    float aT  = sqrt(r4L + 2.0 * gWaterLobeAlong * vBL);
+    float aX  = sqrt(r4L + 2.0 * (1.0 - gWaterLobeAlong) * vBL);
     // The spread the lobe leaves to the sky's mip (below), alpha^2 both axes.
-    const float vRest = max(aB * aB - r4L, 0.0) * (1.0 - gWaterLobeShare);
-    if (kRR) {
+    float vRest = max(aB * aB - r4L, 0.0) * (1.0 - gWaterLobeShare);
+    float mirrorFrames = 1.0;// what the fast mode averages the draws over
+    if (kFast) {
+        const float drawn = below ? 0.0 : smoothstep(0.02, 0.06, sqrt(r4L + vBL));
+        aT    *= sqrt(drawn);
+        aX    *= sqrt(drawn);
+        vRest += (1.0 - drawn) * vBL;
+        mirrorFrames = mix(1.0, kMirrorFrames, drawn);
+    }
+    if (kRR || mirrorFrames > 1.0) {
         const float vN = dot(V, N);
         if (vN > 1e-4) {
             // The tile is 8-bit, 0..1 with both ends, and the slope's radius
@@ -1062,6 +1104,12 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     // brought back: the surface or sky it met and the air, fire and splats on
     // its leg alike.
     reflectColor *= lobeW;
+    // Where the eye moves sideways, what is mirrored slides along the water that shows it: the fast mode's mean (below) goes back
+    // as far as that stays inside the lobe.
+    if (mirrorFrames > 1.0) {
+        mirrorFrames = min(mirrorFrames, sqrt(aT * aX) * length(P - gPrimaryOrigin) / max(pc.camDelta, 1e-6));
+        if (gTraceHitT > 0.0 && gTraceHitMoved) mirrorFrames = min(mirrorFrames, 8.0);
+    }
 
     // Transmission. From BELOW it is Snell's window; from above, the analytic
     // deep-water body (+ an optional shallow bottom).
@@ -1490,6 +1538,7 @@ vec3 shadeWater(vec3 P, vec3 N, vec3 V, MaterialDesc pm, int instIdx,
     }
 
     if (!below) reflectColor += max(lobeAll - lobeW, 0.0) * mix(transmitColor, reflectOpen, F);// THE NEXT WAVE
+    if (kFast) reflectColor = waterMirrorMean(reflectColor, px, mirrorFrames);// (all that the draw decided)
     // (the last of a sheet has no surface of its own left to shine: the wet ground under it goes on from there)
     vec3 col = mix(transmitColor, reflectColor, F * smoothstep(0.0, 0.06, gShoreThick));
 

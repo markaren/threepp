@@ -6,15 +6,16 @@
 #ifndef THREEPP_SHADE_CLASS_GLSL
 #define THREEPP_SHADE_CLASS_GLSL
 
-// The sort's buffer. Each class has a list with an entry for each workgroup that draws it: x | y << 16 of an 8x8 tile that
-// is all the class's own, drawn in place as a dispatch over the view would draw it, so that what neighbours read and write
-// stays together; or, with kShadeListPacked, which 64 of the packed pixels, for its pixels in the other tiles.
+// The sort's buffer. Each class has a list (and the fast mode's metals have two, kShadeListMetal) with an entry for each
+// workgroup that draws it: x | y << 16 of an 8x8 tile that is all the class's own, drawn in place as a dispatch over the view
+// would draw it, so that what neighbours read and write stays together; or, with kShadeListPacked, which 64 of the packed
+// pixels, for its pixels in the other tiles.
 // First the indirect dispatch that draws each list, and the frame's light points, which are drawn beside the sort
 // (emitter_points.comp). Then the lists; the packed pixels, x | y << 16, every block of the view with a room of its own; each
 // tile's classes, for the sort itself; and a float for each pixel of the view, where its own ray meets the traced surfaces
 // (shadeMet).
 layout(buffer_reference, scalar) buffer ShadeSortBuf {
-    uvec4 args[kShadeClassCount];// xyz: the dispatch, w: the entries
+    uvec4 args[kShadeListCount];// xyz: the dispatch, w: the entries
     uvec4 points[kEmPointSets * kEmSetPoints];
     uint  entries[];
 };
@@ -28,7 +29,7 @@ uint shadeListSlot(uint list, uvec2 view, uint i) {
     return (list - 1u) * (t.x * t.y + b.x * b.y) + i;
 }
 // The first pixel of a pack.
-uint shadePackSlot(uvec2 view, uint pack) { return shadeListSlot(kShadeClassCount, view, pack * 64u); }
+uint shadePackSlot(uvec2 view, uint pack) { return shadeListSlot(kShadeListCount, view, pack * 64u); }
 // A tile's six words: its pixels' classes a bit at a time, the lowest first, each of the three over two words.
 uint shadeTileSlot(uvec2 view, uvec2 tile) {
     const uvec2 b = shadeBlocks(view);
@@ -96,10 +97,10 @@ uint shadePlainClass(float roughness, float metalness) {
 }
 
 // THE FAST MODE's mirrors: the share of a surface's reflection that its own ray brings there, the one mirror ray at every
-// roughness. None from roughness 0.4 on, where that ray no longer looks like the lobe, nor of a dielectric that reflects
+// roughness. None from roughness 0.25 on: steel of 0.3 had the hard lines of chrome. Nor of a dielectric that reflects
 // less than a twelfth of the light: a floor seen from above. What has any is of the glossy class, whose kernel traces;
 // every other plain surface is of the matte one.
-float mirrorSharp(float roughness) { return 1.0 - smoothstep(0.15, 0.4, roughness); }
+float mirrorSharp(float roughness) { return 1.0 - smoothstep(0.08, 0.25, roughness); }
 float mirrorShare(float roughness, float metalness, float NdotV) {
     const float fresnel = 0.04 + 0.96 * pow(1.0 - clamp(NdotV, 0.0, 1.0), 5.0);
     return mirrorSharp(roughness) * mix(smoothstep(0.08, 0.2, fresnel), 1.0, clamp(metalness, 0.0, 1.0));

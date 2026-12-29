@@ -42,8 +42,10 @@ layout(local_size_x = 8, local_size_y = 8) in;
 
 // A thread's pixel comes from a list when the frame is sorted by class (shade_sort.comp).
 #define SHADE_THREAD uvec2(gPixelCoord)
+#define DEMOD_COLOR_ACCESS// (the fast mode's metals find their light in it: fast_metal.glsl)
 #include "deferred_shade_00_common.glsl"
 #include "shade_class.glsl"
+#include "fast_metal.glsl"
 #define SHADE_PIXEL shadeThreadPixel()
 #define SHADE_MET shadeMet(px)
 
@@ -73,7 +75,7 @@ void storeRRGuides(ivec2 px, vec3 diffuseAlbedo, vec3 specularAlbedo, vec3 n, fl
 void storeRawReflection(ivec2 px, vec4 cur, float hitT) {
     const float curLum = dot(cur.rgb, vec3(0.2126, 0.7152, 0.0722));
     imageStore(reflectImage, px, cur);
-    imageStore(reflAuxWrite, px, vec4(1.0, curLum * curLum, 0.0, hitT < 0.0 ? -1.0 : min(hitT, 1e4)));
+    imageStore(reflAuxImage, px, vec4(1.0, curLum * curLum, 0.0, hitT < 0.0 ? -1.0 : min(hitT, 1e4)));
 }
 
 // ── SKIN (MaterialDesc.skin > 0) ──────────────────────────────────────────
@@ -451,6 +453,21 @@ void shadeMain() {
     float rtSkyVis = 1.0;// far-field sky visibility (enclosure): env/ambient gate
     vec3  bentN = N;
     if ((aoOn || kFast) && !edgePass() && !glassSkip) rtaoGather(px, viewH.z / viewH.w, N, rtAo, rtAoNear, rtSkyVis, bentN);
+    if (kFast) {
+        if (!probesOn) rtSkyVis = 1.0;// (rtAo says how open the surface is)
+        const vec3 fine = gtaoMultiBounce(gFastLight.fine, albedo);// with the light that near walls send on
+        gFastLight.bounce   *= fine;
+        gFastLight.lobe.xyz *= fine;
+    }
+    // A metal whose reflection has rays of its own: what they come to stands for all of it (fast_metal.glsl).
+    const bool metalRays = kFast && !edgePass() && !glassSkip && !swapSurface && fastMetal(am.a, nTap.w);
+    if (metalRays) {
+        const vec4 it = imageLoad(demodColorImage, px);
+        gFastLight.lobe    = vec4(it.xyz, 1.0);
+        gFastLight.lobeSky = it.w;
+    } else if (kFast && !edgePass()) {
+        imageStore(reflAuxImage, px, vec4(0.0));// so that no metal of the same thing takes what an older frame left here for its own
+    }
     // Phase B's probe tap, taken here so the checkerboard below knows whether
     // this pixel runs the gather; the Phase B branch reuses it (one tap).
     float probeConf = 0.0;
@@ -893,12 +910,13 @@ void shadeMain() {
     const vec3  lobeF0       = coatTraced ? vec3(0.04) : F0;
     const vec2  lobeAb       = coatTraced ? envBRDFApprox(NdotV, ccRough) : ab;
     const float lobeGlossW   = coatTraced ? 1.0 - smoothstep(0.55, 0.70, ccRough) : glossW;
-    const float lobeBlend    = !coatTraced ? reflBlend : kFast ? lobeGlossW * mirrorSharp(ccRough) : lobeGlossW;
+    const float lobeBlend    = !coatTraced ? reflBlend : kFast ? lobeGlossW * mirrorSharp(ccMat) : lobeGlossW;
     const float lobeSpecNEET = coatTraced ? smoothstep(0.10, 0.25, ccRough) : specNEET;
     const float lobeScale    = coatTraced ? ccW : ccBase;// the coat's weight, or the base under it
     // The base's env share: its rough remainder, or all of it when the coat took the ray.
     const float envSpecW = opaqueRefl ? (coatTraced ? 1.0 : 1.0 - reflBlend) : 1.0;
     vec3 roughSpecW = vec3(0.0);
+    vec3 roundLobe  = vec3(0.0);// the fast mode's: the light of what stands round the surface, as a lobe without a ray shows it
     if (pmTransmission <= 0.0 && envSpecW > 0.0) {
         // SPECULAR OCCLUSION, split by whether RT AO is available.
         //
@@ -967,22 +985,21 @@ void shadeMain() {
                         : 1.0;
         // murkAmbient: a submerged rough surface's sky lobe, through the water over it.
         const vec3 envW = envSpecularWeight(F0, ab) * (envSpecW * envSpecBaseShare * ccBase);
-        // The fast mode's rays into the lobe have brought so much of it, the sky's part with it: a metal's, which all go
-        // there, the whole of it, as diffInd. A pixel without them (an edge sample, no AO) has the sky's light by lookup.
-        const bool  allLobe = kFast && gatherPath && fastLobe(metalness);
-        const float lobeLit = allLobe ? 1.0 : kFast && gatherPath ? fastGloss(roughness) * gFastLight.lobe.w : 0.0;
-        if (lobeLit < 1.0) {
-            const vec3 skyLobe = underRiver(worldPos) ? riverSkyLobe(R, roughness * maxLod, worldPos) : sampleEnvLod(R, roughness * maxLod);
-            const vec3 skyLit  = murkAmbient(skyLobe, worldPos, R) * envW * envSpecVis
-                               * pm.envMapIntensity;
-            lit += kFast ? skyLit * (1.0 - lobeLit) : skyLit;
-        }
+        // The fast mode's rays into the lobe have brought so much of what stands there, a metal's own all of it, and tell how much is
+        // seen of the sky behind it (fastGloss). A pixel without them, an edge sample or one without AO, goes by the occlusion alone.
+        const float lobeLit = metalRays ? 1.0 : kFast && gatherPath ? fastGloss(roughness) * gFastLight.lobe.w : 0.0;
+        if (lobeLit > 0.0) envSpecVis = mix(envSpecVis, gFastLight.lobeSky * specularOcclusion(NdotV, matAo, roughness), lobeLit);
+        vec3 skyLobe = underRiver(worldPos) ? riverSkyLobe(R, roughness * maxLod, worldPos)
+                     : lobeLit > 0.0 ? fastSkyLobe(V, N, roughness, maxLod) : sampleEnvLod(R, roughness * maxLod);
+        lit += murkAmbient(skyLobe, worldPos, R) * envW * envSpecVis
+             * pm.envMapIntensity;
+        if (metalRays) lit += (lights.ambient + hemiAmbient(R)) * envW * envSpecVis;
         // What this lobe reflects of the lamps and the lit surfaces round it: the light
         // gathered for the diffuse less the sky's part, by the lobe's albedo. No ray and
         // no noise of its own.
         roughSpecW = envW * matAo;
         if (kFast) {
-            vec3 roundLight = allLobe ? diffInd : diffInd * (1.0 - skyPart);
+            vec3 roundLight = diffInd * (1.0 - skyPart);
             if (lobeLit < 1.0 && aoOn && probesOn && roughness < 0.7 && !probeCoarse()) {
                 // The lobe looks one way and the diffuse all round: the probes' light on a surface that faces where the
                 // lobe does, less their sky, which the lobe has above and sharper.
@@ -991,7 +1008,8 @@ void shadeMain() {
                 roundLight = mix(roundLight, max(lobeE - sampleEnvDiffuse(R) * rtSkyVis, vec3(0.0)),
                                  lobeConf * (1.0 - smoothstep(0.5, 0.7, roughness)));
             }
-            if (!allLobe) roundLight = mix(roundLight, gFastLight.lobe.xyz, lobeLit);
+            roundLight = mix(roundLight, gFastLight.lobe.xyz, lobeLit);
+            roundLobe  = roundLight;
             // The glowing surfaces are not in diffInd here: what their own highlights leave of them (glossW, below).
             roundLight += fastGlow(N) * (opaqueRefl ? (1.0 - glossW) / envSpecW : 1.0);
             lit += roundLight * roughSpecW;
@@ -1010,6 +1028,8 @@ void shadeMain() {
             lit += murkAmbient(sampleEnvLod(R, ccRough * maxLod), worldPos, R)
                  * envSpecularWeight(vec3(0.04), envBRDFApprox(NdotV, ccRough))
                  * (ccW * coatEnvW * ccVis * pm.envMapIntensity);
+            // (The fast mode's mirror ray leaves more of a rough coat than the other modes' does.)
+            if (kFast && coatTraced) lit += roundLobe * envSpecularWeight(vec3(0.04), envBRDFApprox(NdotV, ccRough)) * (ccW * coatEnvW * matAo);
         }
         // The untraced lobe's emitter highlights, all through the NEE (no ray share).
         if (pc.emissiveCount > 0u) {
@@ -1637,7 +1657,7 @@ void shadeMain() {
     // bias at edges, not fixed in this pass.
     if (edgePass()) return;
     // The rest is for the passes after this one that clean the light and put it together. In the fast mode there are none,
-    // and two of their images hold what fast_light.comp left there for the next frame.
+    // and its own passes keep what they need of this frame for the next in the images of those (fast_light.comp, fast_sun.glsl).
     if (kFast) return;
 
     // SVGF TEMPORAL stage for the demod GI: last frame's accumulated GI of this

@@ -1,13 +1,15 @@
 // Last frame's result of a pass that runs at HALF resolution, one thread for the top-left pixel of each 2x2 (its
 // anchor), found again for the surface that pixel shows now: the ambient occlusion (rtao.comp) and the fast mode's
 // lights without a shadow map (fast_light.comp). With HALF_STEP 1 of one that runs at every pixel: the fast mode's sun
-// (fast_sun.comp).
+// (fast_sun_even.comp).
 //
 // The includer defines, ahead of this:
 //   bool halfFetch(ivec2 tp, out HALF_R R, out vec4 A)
 // last frame's two values at a half-res texel, A.x the length of its history; false where it holds none. It has the
 // G-buffer of both frames bound under rtao.comp's names, surface_plane.glsl, pane_uv.glsl and the push block.
-// HALF_R is a vec4 unless it says otherwise. With HALF_EVENS it has a halfEven of its own (below).
+// HALF_R is a vec4 unless it says otherwise. With HALF_EVENS it has a halfEven of its own (below), with HALF_NO_EVEN there is none. With HALF_ALSO a texel has
+// one vec4 more, which halfFetch leaves in gHalfAlso, and halfHistory the surface's there in the end. HALF_LIKE(tp), 0 to 1, is how
+// much a texel on this surface says of this pixel besides, and where the four say less than HALF_LEAST the best of the 3x3 does.
 
 #ifndef THREEPP_HALF_HISTORY_GLSL
 #define THREEPP_HALF_HISTORY_GLSL
@@ -17,6 +19,11 @@
 #endif
 #ifndef HALF_STEP
 #define HALF_STEP 2
+#endif
+#ifdef HALF_ALSO
+#define HALF_ALSO_DO(x) x
+#else
+#define HALF_ALSO_DO(x)
 #endif
 
 // A few rays a frame, averaged over the history, still leave grain at the half-res spacing. Under a moving camera the reads
@@ -83,6 +90,15 @@ bool halfStandsIn(ivec2 tp, vec3 N, vec3 P, uvec4 ids) {
 // point alternates between the crevice (ao ~ 0) and the cushion beside it
 // (ao ~ 1), and the seam turns into a row of dark beads that flicker at the
 // half-res spacing. With the history kept, the running mean averages the two.
+// (HALF_FACING: a gate all the same, for the fast mode's light, which does alternate and has others to even it out: the front of
+// a log and its side in the dark of the stack, a little less than a right angle apart, were one history.)
+#ifndef HALF_FACING
+#define HALF_FACING 0.0
+#endif
+#ifndef HALF_LIKE
+#define HALF_LIKE(tp) 1.0
+#define HALF_LEAST 0.0
+#endif
 bool halfHistory(ivec2 pf, vec2 ndc, vec3 N, uvec4 ids, out HALF_R R, out vec4 A) {
     R = HALF_R(0.0);
     A = vec4(0.0);
@@ -103,24 +119,29 @@ bool halfHistory(ivec2 pf, vec2 ndc, vec3 N, uvec4 ids, out HALF_R R, out vec4 A
     const vec2  f    = pos - vec2(base);
     HALF_R r;
     vec4   a;
+    HALF_ALSO_DO(vec4 also = vec4(0.0);)
 
     float wSum = 0.0;
     for (int i = 0; i < 4; ++i) {
         const ivec2 o  = ivec2(i & 1, i >> 1);
-        const float w  = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
         const ivec2 tp = clamp(base + o, ivec2(0), hm);
-        if (w <= 0.0 || !halfFetch(tp, r, a) || !halfOnSurface(tp, N, Nv, P, ids, 0.0)) continue;
+        const float w  = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y) * HALF_LIKE(tp);
+        if (w <= 0.0 || !halfFetch(tp, r, a) || !halfOnSurface(tp, N, Nv, P, ids, HALF_FACING)) continue;
         R += w * r;
         A += w * a;
+        HALF_ALSO_DO(also += w * gHalfAlso;)
         wSum += w;
     }
-    if (wSum > 0.0) {
+    if (wSum > HALF_LEAST) {
         R /= wSum;
         A /= wSum;
+        HALF_ALSO_DO(also /= wSum;)
+#ifndef HALF_NO_EVEN
         if (max(f.x * (1.0 - f.x), f.y * (1.0 - f.y)) < kHalfEven) {
             HALF_R nR = HALF_R(0.0);
             vec4   nA = vec4(0.0);
             float  n  = 0.0;
+            HALF_ALSO_DO(vec4 nAlso = vec4(0.0);)
             for (int i = 0; i < 4; ++i) {
                 const ivec2 tp = mid + ivec2(i == 0 ? -1 : int(i == 1), i == 2 ? -1 : int(i == 3));
                 if (any(lessThan(tp, ivec2(0))) || any(greaterThan(tp, hm))) continue;
@@ -128,9 +149,13 @@ bool halfHistory(ivec2 pf, vec2 ndc, vec3 N, uvec4 ids, out HALF_R R, out vec4 A
                 nR += r;
                 nA += a;
                 n  += 1.0;
+                HALF_ALSO_DO(nAlso += gHalfAlso;)
             }
             halfEven(R, A, nR, nA, n);
+            HALF_ALSO_DO(also = also * (1.0 - kHalfEven * n) + nAlso * kHalfEven;)
         }
+#endif
+        HALF_ALSO_DO(gHalfAlso = also;)
         return true;
     }
     // None of them: the nearest of the 3x3 that does. The jitter puts an edge
@@ -140,12 +165,17 @@ bool halfHistory(ivec2 pf, vec2 ndc, vec3 N, uvec4 ids, out HALF_R R, out vec4 A
     for (int i = 0; i < 9; ++i) {
         const ivec2 tp = clamp(mid + ivec2(i % 3, i / 3) - 1, ivec2(0), hm);
         const vec2  d  = vec2(tp) - pos;
-        if (dot(d, d) >= best || !halfFetch(tp, r, a) || !halfOnSurface(tp, N, Nv, P, ids, 0.0)) continue;
-        best = dot(d, d);
+        const float far = dot(d, d) + (1.0 / max(HALF_LIKE(tp), 1e-3) - 1.0);
+        if (far >= best || !halfFetch(tp, r, a) || !halfOnSurface(tp, N, Nv, P, ids, HALF_FACING)) continue;
+        best = far;
         R    = r;
         A    = a;
+        HALF_ALSO_DO(also = gHalfAlso;)
     }
-    if (best < 1e9) return true;
+    if (best < 1e9) {
+        HALF_ALSO_DO(gHalfAlso = also;)
+        return true;
+    }
     const ivec2 own = clamp(mid, ivec2(0), hm);
     return halfFetch(own, R, A) && halfStandsIn(own, N, P, ids);
 }

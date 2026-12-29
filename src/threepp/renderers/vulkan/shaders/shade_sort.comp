@@ -26,8 +26,9 @@ layout(local_size_x = 8, local_size_y = 8) in;
 #include "deferred_shade_00_common.glsl"
 #include "shade_class.glsl"
 #include "cluster_snap.glsl"
+#include "fast_metal.glsl"
 
-// The pixel's class, and what shadeMet is to say of it.
+// The pixel's class, or its list where that is another (kShadeListMetal), and what shadeMet is to say of it.
 uint classOf(ivec2 px, out float met) {
     met = kShadeMetNone;
     const uvec4 ids = texelFetch(gbufIdsTex, px, 0);
@@ -51,8 +52,10 @@ uint classOf(ivec2 px, out float met) {
                              lodTolWorld(eyeDist), own, clusters, snap)) {
             met = kShadeMetOther;
             // By either surface, for the kernel casts the ray anew; and the glossy one's shades a matte surface as well
-            // (whether it is one can be up to its maps).
-            return special || SHADE_SPECIAL_MATERIAL(mats[matIdxOf(snap.entry)]) ? kShadeClassSpecial : kShadeClassGlossy;
+            // (whether it is one can be up to its maps). Of the fast mode's metals it is on a list, for fast_metal.comp to say
+            // that it has no ray.
+            if (special || SHADE_SPECIAL_MATERIAL(mats[matIdxOf(snap.entry)])) return kShadeClassSpecial;
+            return flagOn(512u) && fastMetal(texelFetch(gbufAlbedoTex, px, 0).a, nTap.w) ? kShadeListMetalMirror : kShadeClassGlossy;
         }
         if (clusters) met = snap.t;
     }
@@ -62,20 +65,22 @@ uint classOf(ivec2 px, out float met) {
         const vec2  uv    = (vec2(px) + 0.5) / vec2(float(pc.width), float(pc.height));
         const vec3  eyed  = camRayDir(vec2(uv.x * 2.0 - 1.0, -(uv.y * 2.0 - 1.0)) + cam.jitter.xy);
         const float NdotV = abs(dot(normalize(nTap.xyz * 2.0 - 1.0), eyed));
-        return mirrorShare(nTap.w, metalness, NdotV) > 0.0 ? kShadeClassGlossy : kShadeClassMatte;
+        const bool  mirrors = mirrorShare(nTap.w, metalness, NdotV) > 0.0;
+        if (fastMetal(metalness, nTap.w)) return mirrors ? kShadeListMetalMirror : kShadeListMetal;
+        return mirrors ? kShadeClassGlossy : kShadeClassMatte;
     }
     return shadePlainClass(nTap.w, metalness);
 }
 
-shared uint sMaskLo[kShadeClassCount];  // the tile's pixels of each class, a bit a thread
-shared uint sMaskHi[kShadeClassCount];
-shared uint sCount[kShadeClassCount][64];// the packed pixels of each class in each of the block's tiles
-shared uint sFirst[kShadeClassCount];    // where the class's begin in the block's room
+shared uint sMaskLo[kShadeListCount];  // the tile's pixels of each class, a bit a thread
+shared uint sMaskHi[kShadeListCount];
+shared uint sCount[kShadeListCount][64];// the packed pixels of each class in each of the block's tiles
+shared uint sFirst[kShadeListCount];    // where the class's begin in the block's room
 
 void sortTile() {
     const uint  me = gl_LocalInvocationIndex;
     const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
-    if (me < kShadeClassCount) {
+    if (me < kShadeListCount) {
         sMaskLo[me] = 0u;
         sMaskHi[me] = 0u;
     }
@@ -91,7 +96,7 @@ void sortTile() {
     if (inside && pc.lodTolPx > 0.0) dst.entries[shadeMetSlot(view, uvec2(px))] = floatBitsToUint(met);
     if (me < 6u) {
         uint only = 0u, classes = 0u, word = 0u;
-        for (uint c = 1u; c < kShadeClassCount; ++c) {
+        for (uint c = 1u; c < kShadeListCount; ++c) {
             if ((sMaskLo[c] | sMaskHi[c]) == 0u) continue;
             only = c;
             ++classes;
@@ -111,8 +116,8 @@ void packBlock() {
     const uvec2  view  = uvec2(pc.width, pc.height);
     const uvec2  tile  = gl_GlobalInvocationID.xy;
     const uint   me    = gl_LocalInvocationIndex;
-    uvec2        of[kShadeClassCount];// the tile's pixels of each class, a bit each
-    for (uint c = 0u; c < kShadeClassCount; ++c) of[c] = uvec2(0u);
+    uvec2        of[kShadeListCount];// the tile's pixels of each class, a bit each
+    for (uint c = 0u; c < kShadeListCount; ++c) of[c] = uvec2(0u);
     if (all(lessThan(tile, shadeTiles(view)))) {
         uvec2 bits[3];
         for (uint b = 0u; b < 3u; ++b) {
@@ -122,15 +127,15 @@ void packBlock() {
         if (flagOn(512u)) {// the fast mode: its water's kernels count here next (shadeLeave)
             for (uint b = 0u; b < 3u; ++b) dst.entries[shadeTileSlot(view, tile) + b] = 0u;
         }
-        for (uint c = 1u; c < kShadeClassCount; ++c) {
+        for (uint c = 1u; c < kShadeListCount; ++c) {
             of[c] = ((c & 1u) != 0u ? bits[0] : ~bits[0]) & ((c & 2u) != 0u ? bits[1] : ~bits[1]) &
                     ((c & 4u) != 0u ? bits[2] : ~bits[2]);
         }
     }
-    for (uint c = 1u; c < kShadeClassCount; ++c) sCount[c][me] = uint(bitCount(of[c].x) + bitCount(of[c].y));
+    for (uint c = 1u; c < kShadeListCount; ++c) sCount[c][me] = uint(bitCount(of[c].x) + bitCount(of[c].y));
     barrier();
     const uint room = (gl_WorkGroupID.y * shadeBlocks(view).x + gl_WorkGroupID.x) * kShadePackGroups;
-    if (me > 0u && me < kShadeClassCount) {
+    if (me > 0u && me < kShadeListCount) {
         // The packs of the classes before this one, and this one's.
         uint before = 0u, n = 0u;
         for (uint c = 1u; c <= me; ++c) {
@@ -148,7 +153,7 @@ void packBlock() {
         }
     }
     barrier();
-    for (uint c = 1u; c < kShadeClassCount; ++c) {
+    for (uint c = 1u; c < kShadeListCount; ++c) {
         if (of[c] == uvec2(0u)) continue;
         uint at = sFirst[c];
         for (uint t = 0u; t < me; ++t) at += sCount[c][t];

@@ -263,6 +263,23 @@ float blueNoiseAnim(uvec2 px, uint frame, uint salt) {
     const vec2  uv  = (vec2((q + off) & 63) + 0.5) / 64.0;
     return texture(blueNoiseTex, uv).r;
 }
+#ifdef SHADE_FAST
+// And the fast mode's, whose passes take the mean of the frames themselves: along the frames a pixel's numbers fill what the
+// earlier ones left open (an additive recurrence, from where the tile has the pixel start). The mean of 32 rays that found
+// their ways so is half as far off as that of 32 that were drawn each for itself, and on open ground a third. Salts 0 and 1
+// go together best (Roberts' R2), and so does every later pair; 2 to 6 fit in with them.
+float fastNoise(uvec2 px, uint frame, uint salt) {
+    const uint kStep[7] = uint[7](3242174889u, 2447445414u,                            // the plastic number's powers,
+                                  2654435769u, 1779033704u, 3144134277u, 2773480762u, 2600822924u);// the golden ratio, the roots of 2, 3, 7, 13
+    const uint  k   = salt & 63u;
+    const uint  h   = pcgHash(salt * 0x9E3779B9u + 0x7F4A7C15u);
+    const ivec2 off = ivec2(int(h & 63u), int((h >> 8u) & 63u));
+    const uint  o   = salt % 3u;
+    const ivec2 q   = o == 1u ? ivec2(px.yx) : o == 2u ? ivec2(int(px.y), -int(px.x)) : ivec2(px);
+    const float at  = texture(blueNoiseTex, (vec2((q + off) & 63) + 0.5) / 64.0).r;
+    return fract(at + float((frame * kStep[k < 7u ? k : (k + 1u) & 1u]) >> 8u) * exp2(-24.0));
+}
+#endif
 // radicalInverse2, the Hammersley second dimension, shared with rtao.comp.
 #include "radical_inverse.glsl"
 

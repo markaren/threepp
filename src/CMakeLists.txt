@@ -1674,8 +1674,13 @@ if (THREEPP_WITH_VULKAN)
     # The fast mode's light that no shadow map answers, at half resolution: the shade's
     # own lights over the shade's set. See DeferredShade::recordFastLight.
     compile_vulkan_shader(threepp "${_vk_shaders}/fast_light.comp" kFastLightCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/fast_light_even.comp" kFastLightEvenCompSpv)
     # And its sun, a ray at every pixel (DeferredShade::recordFastSun).
     compile_vulkan_shader(threepp "${_vk_shaders}/fast_sun.comp" kFastSunCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/fast_sun_even.comp" kFastSunEvenCompSpv)
+    # And what its metals reflect, a ray at every pixel of theirs (DeferredShade::recordMetal).
+    compile_vulkan_shader(threepp "${_vk_shaders}/fast_metal.comp" kFastMetalCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/fast_metal_even.comp" kFastMetalEvenCompSpv)
     # The net of light under running water (deferred): the sun's rays through a River's
     # ripples, counted where they arrive. See DeferredShade::recordRiverNet.
     compile_vulkan_shader(threepp "${_vk_shaders}/river_net.comp" kRiverNetCompSpv)

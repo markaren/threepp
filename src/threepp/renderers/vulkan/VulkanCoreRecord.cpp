@@ -21,7 +21,8 @@ void VulkanRenderer::Impl::updatePaneRegion() {
             {
                 const VkExtent2D fullSwap   = ctx->swapchainExtent();
                 const VkExtent2D fullRender = renderExtent();
-                PaneRegion& pane = primaryView().region;
+                PaneRegion&      pane = primaryView().region;
+                const VkExtent2D was  = pane.renderExt;
                 pane = {fullRender, fullSwap, 0, 0};
                 if (PaneRect sp; paneRect(fullSwap.width, fullSwap.height, sp) == Pane::Rect) {
                     const int sw = sp.w;
@@ -36,6 +37,12 @@ void VulkanRenderer::Impl::updatePaneRegion() {
                                                  static_cast<double>(sw) * fullRender.width / fullSwap.width))),
                             std::max(1u, static_cast<uint32_t>(std::lround(
                                                  static_cast<double>(sh) * fullRender.height / fullSwap.height)))};
+                }
+                // The fast mode keeps four pictures in the quarters of one image, and
+                // where a quarter begins goes by the pane's size: last frame's are
+                // not to be found from a pane of another.
+                if (fastMode_ && (pane.renderExt.width != was.width || pane.renderExt.height != was.height)) {
+                    primaryView().shadeHistoryStale = true;
                 }
             }
 }

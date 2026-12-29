@@ -203,15 +203,20 @@
 #define kShadeClassWater   4u// a DisplacedMesh that transmits
 #define kShadeClassSpecial 5u// the rest: glass, blends, coats, sheen, thin films, skin, hair. Its kernel shades matte
                              // and glossy pixels as well
-#define kShadeClassCount   6u
 #define kShadeKernelTrace  6u// not a class: the kernel that traces the plain pixels' bounce ray ahead of theirs (gi_trace.comp)
 #define kShadeKernelWaterHits 7u// nor this: the fast mode's second water kernel, for the pixels the first leaves (WATER_FEELERS)
 #define kShadeKernelCount  8u
+// The lists the sort writes: one for each class, by its number, and in the fast mode two more for its metals, whose reflection has a
+// ray of its own at every pixel (fast_metal.comp). The matte kernel draws the first, and the glossy one the second: the metals that
+// are smooth enough to mirror.
+#define kShadeListMetal       6u
+#define kShadeListMetalMirror 7u
+#define kShadeListCount       8u
 #define kShadeListColumns  64u// workgroups side by side in the dispatch that draws a list, which is as deep as the list is
                               // long: a side has at most 65535 of them, and a 4K view twice as many tiles
 #define kShadeListPacked   0x80000000u// on a list's entry: 64 pixels packed together, not a tile
 #define kShadePackBlock    64u// a side of the blocks of the view, in pixels, that the pixels packed together come from
-#define kShadePackGroups   69u// a block's room, in packs of 64: all its pixels, and a part-filled pack for each class
+#define kShadePackGroups   71u// a block's room, in packs of 64: all its pixels, and a part-filled pack for each list
 // A material with a map that says how much of the surface is there: its map (the alpha) or its alphaMap (the green).
 // What alphaCutoff tests or blends by; without one the surface is whole.
 #define MATERIAL_HAS_ALPHA(m) (m.albedoTexIndex >= 0 || m.alphaTexIndex >= 0)

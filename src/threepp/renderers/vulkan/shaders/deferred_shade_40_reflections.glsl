@@ -157,6 +157,25 @@ vec3 envLobeGGX(vec3 V, vec3 N, float roughness, float lod, vec2 rot) {
     return sum * (1.0 / float(K));
 }
 
+// THE FAST MODE's sky in a lobe, were nothing in its way: the environment in eight directions that never change, so without any
+// grain, and each read so wide that a bright window passes from one to the next. The lobe's spread is half the directions' and
+// half the reads' (its alpha squared is the sum of theirs), so together they are as wide as it is, and drawn out as it is where
+// the surface is seen edge on. The directions are drawn as fast_light.comp's rays are (lobeWay), in two rings, alike on either
+// side of the plane in which the surface mirrors the eye.
+vec3 fastSkyLobe(vec3 V, vec3 N, float roughness, float maxLod) {
+    const float a = max(roughness * roughness * 0.7071, 1e-4), nv = clamp(dot(N, V), 1e-3, 1.0), tv = sqrt(max(1.0 - nv * nv, 0.0));
+    const vec3  T = tv > 1e-3 ? (V - nv * N) / tv : normalize(abs(N.y) < 0.9 ? vec3(N.z, 0.0, -N.x) : vec3(0.0, -N.z, N.y));
+    const vec3  B = cross(N, T), R = reflect(-V, N), v = normalize(vec3(a * tv, 0.0, nv));
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < 8; ++i) {
+        const float phi = 0.25 * PI * float(i), z = ((i & 1) == 0 ? 0.75 : 0.25) * (1.0 + v.z) - v.z, r = sqrt(max(1.0 - z * z, 0.0));
+        const vec3  h = vec3(r * cos(phi), r * sin(phi), z) + v;
+        const vec3  L = reflect(-V, normalize(T * (a * h.x) + B * (a * h.y) + N * max(h.z, 1e-4)));
+        sum += sampleEnvLod(dot(L, N) > 0.0 ? L : R, 0.84 * roughness * maxLod);
+    }
+    return sum * 0.125;
+}
+
 // MULTI-BOUNCE specular reflection (or refraction-continuation). Follows the ray
 // through up to REFL_MAX_BOUNCES reflective hits: at each hit it adds the
 // surface's diffuse + direct (shadowed) shading weighted by the running specular
@@ -1384,8 +1403,21 @@ vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, vec3 thru, vec3 
 // orgN: the geometric normal of the surface the ray leaves, on the side it
 // leaves from (the probe term of a short hit is looked up there). orgClear: the
 // vector from that surface to where it is seen from, which nothing crosses.
+#ifdef GI_RAY_GOES_ON
+// For a caller that sends the ray on from a metal it has met (fast_metal.comp): asked for with `ask`, and then told of here. What
+// giRadiance brings lacks the light round the metal, which the next ray is to find: it counts by `weight`.
+struct GiOn {
+    bool  ask, met;
+    vec3  P, N, weight;
+    float rough;
+};
+GiOn gGiOn = GiOn(false, false, vec3(0.0), vec3(0.0), vec3(0.0), 1.0);
+#endif
 vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows, float maxLod, inout uint seed, out bool missed, float envInt) {
     missed = false;
+#ifdef SHADE_FAST
+    gGiSky = vec4(0.0);
+#endif
     gGiRayHitMoved = false;// set below on a 1-bounce hit on a MOVING mesh (GI dwell cut)
     rayQueryEXT rq;
     // The sea sends the ray on (sea_bounce.glsl): o and dir are the leg in hand,
@@ -1412,9 +1444,12 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
         if (!hit && sea != kSeaDown) {
             missed = sea == kSeaNone;// sky visible along this ray — feeds the openness estimate
 #ifdef SHADE_FAST
-            if (gGiLobe.w >= 0.0) return tput * sampleEnvLod(dir, gGiLobe.w) * (missed ? envInt : 1.0);
-#endif
+            const vec3 there = gGiLobe.w >= 0.0 ? sampleEnvLod(dir, gGiLobe.w) : sampleEnvDiffuse(dir);
+            if (missed) gGiSky = vec4(there * envInt, 1.0);
+            return tput * there * (missed ? envInt : 1.0);
+#else
             return tput * sampleEnvDiffuse(dir) * (missed ? envInt : 1.0);// escaped → sky (the env 1st-bounce term)
+#endif
         }
         const int   id    = hit ? rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true) : 0;
         const bool  water = hit && seaSheet(id);
@@ -1452,7 +1487,11 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
         if (!seaFromAir(id, seaPrim, seaW2o, dir, seaN)) {// from under it: on into the air
             if (leg >= kSeaLegs) {// wave after wave: the sky past them
                 missed = sea == kSeaNone;
-                return tput * sampleEnvDiffuse(dir) * (missed ? envInt : 1.0);
+                const vec3 past = tput * sampleEnvDiffuse(dir) * (missed ? envInt : 1.0);
+#ifdef SHADE_FAST
+                if (missed) gGiSky = vec4(past, 1.0);
+#endif
+                return past;
             }
             o += dir * (t + seaStep(t));
             first = false;
@@ -1553,6 +1592,9 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
                                      (hm.uvTransformRoughMetal * vec3(hitUv, 1.0)).xy, 0.0).g;
         }
         hF0 = mix(vec3(0.04), hAlbedo, hMetal);
+#ifdef GI_RAY_GOES_ON
+        gGiOn.met = gGiOn.ask && first && glossy && hMetal > 0.5;
+#endif
         // A glow-only emissive (setEmissiveCastsLight, kGeomFlagGlowOnly) is in no
         // emitter list, so neither ReSTIR DI nor any NEE above carries its light:
         // a GI ray that lands on it is the one path its glow has to what is near
@@ -1567,6 +1609,12 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
     vec3 lit = giHitLit(hitP, hitN, hitP + hitN * SHADOW_EPS, diff, thru, allN, soft, glossy, -dir, hF0,
                         max(hRough, kGiSpecRoughFloor), doShadows, seed, open);
     if (milk) return tput * (lit + diff * col.light * cover);
+#ifdef GI_RAY_GOES_ON
+    if (gGiOn.met) {
+        gGiOn = GiOn(true, true, hitP, hitN, PI * (soft - diff), hRough);
+        soft  = diff;
+    }
+#endif
     // PROBE GRID (multi-bounce, on by default): the hit's INDIRECT irradiance from
     // the world-space SH-L1 cache — the bounce 2..∞ light plus the sky the
     // hit actually sees (probe rays that escape through real openings). The
@@ -1575,6 +1623,17 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
     // counts (see probe_common.glsl). vec3(0) when probeGrid.enabled == 0.
     // A hit facing the origin across a gap the grid cannot resolve takes the
     // lower of its own lookup and the origin's (probeIrradianceAtHit).
+#ifdef SHADE_FAST
+    // Nor does the grid know how little of its light gets in where blade stands by blade and log lies on log. A hit nearer than its
+    // cells is in the same gap as where the ray left, and the share of the rays from there that get out says how much of that
+    // light gets in: the root of it, for what a ray lands on is nearer to the gap's mouth than where it left, and then what the
+    // gap's walls send to and fro. (In a slot half as deep as wide to four times as deep, whatever its colour, the grid's light
+    // makes what arrives 42 % wrong, and this 10 %.)
+    if (first) {
+        const float v = mix(1.0, sqrt(gGiRoom), probeNearHit(hitP, tHit));
+        soft *= v / (1.0 - min(PI * soft, 0.9) * (1.0 - v));
+    }
+#endif
     if (open) lit += soft * probeIrradianceAtHit(hitP, allN, origin, orgN, orgClear, first ? tHit : 1e30);
     return rad + tput * (lit + glow);
 }

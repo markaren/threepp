@@ -32,7 +32,11 @@
 #include "threepp/renderers/vulkan/shaders/rtao.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/fog_march.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/fast_light.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/fast_light_even.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/fast_metal.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/fast_metal_even.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/fast_sun.comp.spv.h"
+#include "threepp/renderers/vulkan/shaders/fast_sun_even.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/gi_gather.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/river_net.comp.spv.h"
 #include "threepp/renderers/vulkan/shaders/gi_trace.comp.spv.h"
@@ -161,8 +165,8 @@ namespace threepp::vulkan {
             // The compile-time pc.flags (the MSAA sample count, diagnostics), the
             // probe gate, Ray Reconstruction, the half-res GI gather and the fast
             // mode change what the pipeline reads and writes: only the same will do.
-            // (The fast mode keeps its half-resolution light in the images the
-            // others' denoiser is fed by.) The ocean's
+            // (The fast mode keeps its own light in the images the others' denoiser
+            // is fed by.) The ocean's
             // chop normals, crest foam and wave climate change what bindings 13, 91
             // and 93 and the ocean's UVs hold, so with water in the frame a kernel
             // must not read one the frame has not got (without, no pixel reaches
@@ -258,7 +262,7 @@ namespace threepp::vulkan {
         struct ShadeHandles {
             VkDevice device              = VK_NULL_HANDLE;
             std::array<std::array<VkShaderModule, kShadeKernelCount>, 2> shade{};
-            std::array<VkShaderModule, 3> rays{};
+            std::array<VkShaderModule, 7> rays{};
             VkPipelineLayout layout      = VK_NULL_HANDLE;
             VkDescriptorSetLayout set    = VK_NULL_HANDLE;
 
@@ -287,7 +291,8 @@ namespace threepp::vulkan {
         auto handles      = std::make_shared<ShadeHandles>();
         handles->device   = ctx_.device();
         handles->shade    = shadeMods_;
-        handles->rays     = {giGather_.mod, fastLight_.mod, fastSun_.mod};
+        handles->rays     = {giGather_.mod, fastLight_.mod, fastSun_.mod, fastLightEven_.mod, fastSunEven_.mod, fastMetal_.mod,
+                             fastMetalEven_.mod};
         handles->layout   = pipeLayout_;
         handles->set      = dsLayout_;
         shadeHandles_     = std::move(handles);
@@ -312,7 +317,7 @@ namespace threepp::vulkan {
         if (rtaoPipe_)            vkDestroyPipeline(d, rtaoPipe_, nullptr);
         if (fogMarchPipe_)        vkDestroyPipeline(d, fogMarchPipe_, nullptr);
         if (riverNetPipe_)        vkDestroyPipeline(d, riverNetPipe_, nullptr);
-        for (const RayKernel* k : {&giGather_, &fastLight_, &fastSun_}) {
+        for (const RayKernel* k : {&giGather_, &fastLight_, &fastSun_, &fastLightEven_, &fastSunEven_, &fastMetal_, &fastMetalEven_}) {
             if (k->pipe) vkDestroyPipeline(d, k->pipe, nullptr);
         }
         if (particleLightPipe_)   vkDestroyPipeline(d, particleLightPipe_, nullptr);
@@ -635,8 +640,11 @@ namespace threepp::vulkan {
                 return a;
             };
             refl_[static_cast<int>(Stage::Shade)]           = reflectSpirvBindings(shadeSpv.words, shadeSpv.count);
-            if (rt) refl_[static_cast<int>(Stage::Shade)]   = merge(std::move(refl_[static_cast<int>(Stage::Shade)]),
-                                                                    reflectSpirvBindings(kFastSunCompSpv));
+            if (rt) {
+                auto& shade = refl_[static_cast<int>(Stage::Shade)];
+                shade       = merge(merge(std::move(shade), reflectSpirvBindings(kFastSunCompSpv)), reflectSpirvBindings(kFastSunEvenCompSpv));
+                shade       = merge(merge(std::move(shade), reflectSpirvBindings(kFastMetalCompSpv)), reflectSpirvBindings(kFastMetalEvenCompSpv));
+            }
             refl_[static_cast<int>(Stage::FilterComposite)] = merge(reflectSpirvBindings(kDeferredGiFilterCompSpv),
                                                                     reflectSpirvBindings(kDeferredReflFilterCompSpv));
             refl_[static_cast<int>(Stage::ClusterBuild)]    = reflectSpirvBindings(kClusterBuildCompSpv);
@@ -648,7 +656,7 @@ namespace threepp::vulkan {
             if (rt) refl_[static_cast<int>(Stage::Rtao)] = reflectSpirvBindings(kRtaoCompSpv);
             if (rt) refl_[static_cast<int>(Stage::FogMarch)] = reflectSpirvBindings(kFogMarchCompSpv);
             if (rt) refl_[static_cast<int>(Stage::GiGather)] = reflectSpirvBindings(kGiGatherCompSpv);
-            if (rt) refl_[static_cast<int>(Stage::FastLight)] = reflectSpirvBindings(kFastLightCompSpv);
+            if (rt) refl_[static_cast<int>(Stage::FastLight)] = merge(reflectSpirvBindings(kFastLightCompSpv), reflectSpirvBindings(kFastLightEvenCompSpv));
             if (rt) refl_[static_cast<int>(Stage::RiverNet)] = reflectSpirvBindings(kRiverNetCompSpv);
             refl_[static_cast<int>(Stage::ParticleLight)]   = reflectSpirvBindings(particleSpv.words, particleSpv.count);
         }
@@ -732,7 +740,7 @@ namespace threepp::vulkan {
                                  sizeof(kFogMarchCompSpv), "fog_march");
             queueComputePipeline(ctx_, riverNetPipe_, pipeLayout_, kRiverNetCompSpv,
                                  sizeof(kRiverNetCompSpv), "river_net");
-            // The half-res GI gather and the fast mode's two are compiled when
+            // The half-res GI gather and the fast mode's six are compiled when
             // they are first asked for (rayKernelReady, rayKernelPipeline).
             const auto rayModule = [d](RayKernel& k, const uint32_t* code, std::size_t bytes) {
                 VkShaderModuleCreateInfo ci{};
@@ -743,7 +751,11 @@ namespace threepp::vulkan {
             };
             rayModule(giGather_, kGiGatherCompSpv, sizeof(kGiGatherCompSpv));
             rayModule(fastLight_, kFastLightCompSpv, sizeof(kFastLightCompSpv));
+            rayModule(fastLightEven_, kFastLightEvenCompSpv, sizeof(kFastLightEvenCompSpv));
             rayModule(fastSun_, kFastSunCompSpv, sizeof(kFastSunCompSpv));
+            rayModule(fastSunEven_, kFastSunEvenCompSpv, sizeof(kFastSunEvenCompSpv));
+            rayModule(fastMetal_, kFastMetalCompSpv, sizeof(kFastMetalCompSpv));
+            rayModule(fastMetalEven_, kFastMetalEvenCompSpv, sizeof(kFastMetalEvenCompSpv));
         }
 
         // Particle billboard lighting — set 0 is the shared deferred set; set 1
@@ -1451,7 +1463,7 @@ namespace threepp::vulkan {
     // the pixel class << 50 (three bits, 0 for the kernel that shades any
     // pixel, see classKey); a list of emitters with light points << 53 (two bits,
     // 14); the fast mode << 57 (15, or a module of its own, see shadeRow); bits
-    // 55 and 58 are free, and 61 to 63 are the other kernels' (RayKernel::job).
+    // 55, 58 and 61 to 63 are the other kernels' (RayKernel::job).
     // Built on first use (see createPipeline). With no knob set the key is the
     // MSAA code and the shadow mode alone, so an app holds one set of kernels per
     // G-buffer sample count and shadow mode its views use, and one more for each
@@ -1592,7 +1604,7 @@ namespace threepp::vulkan {
         set(to.fast, kShadeKeyFast);
         // The passes ahead of it have kernels of their own, asked for at once with the shade's.
         bool ready = (key & kShadeKeyGiHalf) == 0u || rayKernelReady(giGather_);
-        for (RayKernel* k : {&fastLight_, &fastSun_}) ready = ((key & kShadeKeyFast) == 0u || rayKernelReady(*k)) && ready;
+        for (RayKernel* k : fastKernels()) ready = ((key & kShadeKeyFast) == 0u || rayKernelReady(*k)) && ready;
         takeFinished();
         // The kernels those frames draw with, each asked for at once too.
         const bool     sorted  = wantedClasses_ != 0u && (key & kShadeSpecMsaa) == 0u;
@@ -1980,18 +1992,42 @@ namespace threepp::vulkan {
 
     }// namespace
 
+    namespace {
+        // An evening pass's second round (fast_light_even.comp, fast_metal_even.comp).
+        ShadePush again(ShadePush push) {
+            push.shadeMode = 1u;
+            return push;
+        }
+    }// namespace
+
     void DeferredShade::recordDispatch(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p) {
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE,
                                 pipeLayout_, 0, 1, &sets_[frame], 0, nullptr);
         const ShadePush push = shadePush(p);
         if (sortsPixels(p)) {
             recordSorted(cb, frame, p, push);
+            sunRaysBefore_   = p.sunRays;
+            metalRaysBefore_ = p.fast;
             return;
         }
         // (Dispatch B, an edge's second surface, casts its own.)
         if (p.sunRays && p.shadeMode == 0u) {
-            recordFastSun(cb, p, push);
+            for (RayKernel* k : {&fastSun_, &fastSunEven_}) {
+                recordFastSun(cb, *k, p, push);
+                fullBarrier(cb);
+            }
+        }
+        if (p.fast && p.shadeMode == 0u) {
+            for (RayKernel* k : {&fastMetal_, &fastMetalEven_}) {
+                recordMetal(cb, *k, p, push);
+                fullBarrier(cb);
+            }
+            recordMetal(cb, fastMetalEven_, p, again(push));
             fullBarrier(cb);
+        }
+        if (p.shadeMode == 0u) {
+            sunRaysBefore_   = p.sunRays;
+            metalRaysBefore_ = p.fast;
         }
         // Dispatch B draws with A's kernel: a compile that finishes between the
         // two must not split the frame.
@@ -2014,12 +2050,16 @@ namespace threepp::vulkan {
         return shadeModuleRt_ && p.gbufMsaaSamples <= 1u;
     }
 
-    void DeferredShade::recordSorted(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p, ShadePush push) {
+    namespace {
+        // How a list of the sort's is drawn (shade_class.glsl's args), and how long it is.
         struct Args {
             uint32_t x, y, z, count;
         };
         static_assert(sizeof(Args) == 16);
-        constexpr VkDeviceSize kHead = sizeof(Args) * kShadeClassCount;
+    }// namespace
+
+    void DeferredShade::recordSorted(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p, ShadePush push) {
+        constexpr VkDeviceSize kHead = sizeof(Args) * kShadeListCount;
         constexpr VkDeviceSize kLightPointBytes = VkDeviceSize{kEmPointSets} * kEmSetPoints * 16u;
         // shade_class.glsl's order: the light points, the lists, the packed pixels, the tiles'
         // classes, and with virtualized geometry what each pixel's own ray met.
@@ -2029,7 +2069,7 @@ namespace threepp::vulkan {
         const VkDeviceSize tiles = VkDeviceSize(tilesX) * tilesY, blocks = VkDeviceSize(blocksX) * blocksY;
         const VkDeviceSize met  = p.lodTolerancePx > 0.f ? VkDeviceSize(p.width) * p.height : 0u;
         const VkDeviceSize need = kHead + kLightPointBytes +
-                                  ((kShadeClassCount - 1u) * (tiles + blocks) + blocks * kShadePackGroups * 64u +
+                                  ((kShadeListCount - 1u) * (tiles + blocks) + blocks * kShadePackGroups * 64u +
                                            tiles * 6u + met) * sizeof(uint32_t);
         if (sort_.size < need) {
             if (sort_.handle != VK_NULL_HANDLE) retire_(std::move(sort_));
@@ -2049,7 +2089,7 @@ namespace threepp::vulkan {
         buildAhead(key, classes);
 
         // The lists.
-        std::array<Args, kShadeClassCount> none{};
+        std::array<Args, kShadeListCount> none{};
         none.fill({kShadeListColumns, 0u, 1u, 0u});
         fullBarrier(cb);// the frame before may still draw from them
         vkCmdUpdateBuffer(cb, sort_.handle, 0, kHead, none.data());
@@ -2071,8 +2111,13 @@ namespace threepp::vulkan {
         };
         sort(0u, tilesX, tilesY);
         // The first step found where each pixel's rays start; the second goes beside them.
-        if (p.sunRays) recordFastSun(cb, p, push);
+        if (p.sunRays) recordFastSun(cb, fastSun_, p, push);
         sort(1u, blocksX, blocksY);
+        // What the metals reflect, a ray at each of their pixels.
+        const bool metals = p.fast;
+        if (metals) recordMetal(cb, fastMetal_, p, push);
+        if (p.sunRays) recordFastSun(cb, fastSunEven_, p, push);
+        if (metals || p.sunRays) fullBarrier(cb);
 
         // Draws classes with a kernel, each by its list.
         const auto draw = [&](uint32_t kernel, std::initializer_list<uint32_t> classesDrawn) {
@@ -2090,10 +2135,14 @@ namespace threepp::vulkan {
             draw(kShadeKernelTrace, {kShadeClassGlossy, kShadeClassMatte});
             fullBarrier(cb);
         }
-        // The fast mode's water goes ahead of them, and then what it leaves beside them.
+        // The fast mode's water goes ahead of them, and then what it leaves beside them. What the metals' rays come to is worked
+        // out beside it.
         const bool twoWaters = pipes[kShadeKernelWaterHits] != VK_NULL_HANDLE;
-        if (twoWaters) {
-            draw(kShadeClassWater, {kShadeClassWater});
+        if (metals) recordMetal(cb, fastMetalEven_, p, push);
+        if (twoWaters) draw(kShadeClassWater, {kShadeClassWater});
+        if (metals || twoWaters) fullBarrier(cb);
+        if (metals) {
+            recordMetal(cb, fastMetalEven_, p, again(push));
             fullBarrier(cb);
         }
         // The classes write different pixels and need no order among themselves. The
@@ -2102,7 +2151,12 @@ namespace threepp::vulkan {
         draw(kShadeClassSpecial, {kShadeClassSpecial});
         if (twoWaters) draw(kShadeKernelWaterHits, {kShadeClassAll});
         else draw(kShadeClassWater, {kShadeClassWater});
-        for (const uint32_t cls : {kShadeClassGlossy, kShadeClassMatte, kShadeClassSky}) draw(cls, {cls});
+        // The fast mode's metals are on lists of their own.
+        draw(kShadeClassGlossy, {kShadeClassGlossy});
+        if (p.fast) draw(kShadeClassGlossy, {kShadeListMetalMirror});
+        draw(kShadeClassMatte, {kShadeClassMatte});
+        if (p.fast) draw(kShadeClassMatte, {kShadeListMetal});
+        draw(kShadeClassSky, {kShadeClassSky});
     }
 
     void DeferredShade::recordFogMarch(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p) {
@@ -2223,10 +2277,37 @@ namespace threepp::vulkan {
         vkCmdDispatch(cb, (hw + 7u) / 8u, (hh + 7u) / 8u, 1);
     }
 
-    void DeferredShade::recordFastSun(VkCommandBuffer cb, const DispatchParams& p, const ShadePush& push) {
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rayKernelPipeline(fastSun_));
+    void DeferredShade::recordFastLight(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p) {
+        recordHalfRes(cb, frame, fastLight_, p);
+        fullBarrier(cb);
+        recordHalfRes(cb, frame, fastLightEven_, p);
+        fullBarrier(cb);
+        DispatchParams again = p;
+        again.shadeMode      = 1u;
+        recordHalfRes(cb, frame, fastLightEven_, again);
+    }
+
+    void DeferredShade::recordFastSun(VkCommandBuffer cb, RayKernel& k, const DispatchParams& p, ShadePush push) {
+        if (!sunRaysBefore_) push.flags |= 8192u;// (what its history image holds is older than a frame)
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rayKernelPipeline(k));
         vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
         vkCmdDispatch(cb, (p.width + 7u) / 8u, (p.height + 7u) / 8u, 1);
+    }
+
+    void DeferredShade::recordMetal(VkCommandBuffer cb, RayKernel& k, const DispatchParams& p, ShadePush push) {
+        if (!metalRaysBefore_) push.flags |= 8192u;// (as in recordFastSun)
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, rayKernelPipeline(k));
+        if (push.sortAddr[0] == 0u && push.sortAddr[1] == 0u) {
+            vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+            vkCmdDispatch(cb, (p.width + 7u) / 8u, (p.height + 7u) / 8u, 1);
+            return;
+        }
+        // The two lists of metals, and those among the special ones: the other pixels of these leave at once.
+        for (const uint32_t list : {kShadeListMetal, kShadeListMetalMirror, kShadeClassSpecial}) {
+            push.sortClass = list;
+            vkCmdPushConstants(cb, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+            vkCmdDispatchIndirect(cb, sort_.handle, VkDeviceSize(list) * sizeof(Args));
+        }
     }
 
     ShadePush DeferredShade::shadePush(const DispatchParams& p) const {

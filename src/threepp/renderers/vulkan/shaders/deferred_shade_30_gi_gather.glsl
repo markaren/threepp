@@ -175,6 +175,13 @@ void leafSidesSet(MaterialDesc m, vec3 albedo, float metalness) {
     const float back = dot(kt, LUM);
     if (back > 0.0) gLeafSides = vec4(kt / max(kd, vec3(1e-3)), clamp(back / (back + dot(kd, LUM)), 0.1, 0.9));
 }
+// How much more than its front's light a leaf passes on, as gatherEnv counts it: the light from behind it over that from ahead,
+// were the two alike (0: no leaf).
+vec3 leafPasses(MaterialDesc m, vec3 albedo, float metalness) {
+    if (m.translucency <= 0.0 || m.hair > 0.0 || m.skin > 0.0) return vec3(0.0);
+    const vec3 kd = albedo * (1.0 - metalness);
+    return leafThrough(m.translucency, m.translucencyColor, albedo, kd) / max(kd, vec3(1e-3));
+}
 vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, vec3 toEye, ivec2 px, uint frame, bool doShadows, bool stochastic, int nGI, float envInt, out float openness) {
     const float maxLod  = float(max(pc.envMipCount, 1u) - 1u);
     const vec3 up = abs(N.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
@@ -200,10 +207,14 @@ vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, vec3 toEye, ivec2 px, uint frame, bool d
         // the AO "speckle". The offset animates with `frame`, so the temporal
         // accumulator still integrates fresh directions every frame.
         // Under RR: the hashed, non-repeating offsets (giBlueNoiseRR above).
+#ifdef SHADE_FAST
+        const vec2 bnOff = vec2(fastNoise(uvec2(px), frame, 64u), fastNoise(uvec2(px), frame, 65u));
+#else
         const vec2 bnOff = kRR ? vec2(giBlueNoiseRR(uvec2(px), frame, 0u),
                                       giBlueNoiseRR(uvec2(px), frame, 1u))
                                : vec2(blueNoiseDef(uvec2(px), frame, 0u),
                                       blueNoiseDef(uvec2(px), frame, 1u));
+#endif
         vec3  acc   = vec3(0.0);
         float missN = 0.0;
         float movN  = 0.0;// rays whose 1-bounce hit a MOVING mesh (→ gGiMovFrac dwell cut)
@@ -222,8 +233,12 @@ vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, vec3 toEye, ivec2 px, uint frame, bool d
             bool missed;
             vec3 from = orig, side = Ng, clear = toEye, share = vec3(1.0);
             if (sides.a > 0.0) {
+#ifdef SHADE_FAST
+                const bool far = fastNoise(uvec2(px), frame, 66u) < sides.a;
+#else
                 const bool far = fract((float(s) + 0.5) / float(N_GI) + (kRR ? giBlueNoiseRR(uvec2(px), frame, 2u)
                                                                             : blueNoiseDef(uvec2(px), frame, 2u))) < sides.a;
+#endif
                 share = far ? sides.rgb / sides.a : vec3(1.0 / (1.0 - sides.a));
 #ifdef SHADE_FAST
                 gGiRayFar = far;
