@@ -66,6 +66,9 @@ namespace threepp {
                 std::vector<std::uint32_t> holder;// of each page: the tile it was last given to
                 std::vector<std::uint32_t> busy;  // its rows in use
                 std::vector<std::uint32_t> since; // when the last of them went
+                // A copy that has gone far from its tile would take a page for itself, wherever it lies now. Such ones share
+                // pages, held by no tile. Those pages' free rows:
+                std::vector<std::uint32_t> loose;
                 // `compact`: which place each row in use holds, the rows in use being the first.
                 std::vector<std::uint32_t> of;
             };
@@ -75,6 +78,8 @@ namespace threepp {
             std::vector<std::uint32_t> row_;
             std::vector<std::uint32_t> order_;// the places, those that lie together next to each other: 64 in a row are a tile
             std::vector<std::uint32_t> rank_; // where in it each is
+            std::vector<Vector3> middle_;     // of each tile as it was laid out,
+            float reach_ = 0.f;               // and how far from it the farthest place of any of them was
             std::vector<std::uint32_t> moved_;// since the last update
             std::vector<std::uint8_t> how_;   // of each place: 0 not moved, 1 moved, 2 placed anew
             std::vector<Held> held_;
@@ -89,6 +94,7 @@ namespace threepp {
             void lay(bool compact);
             void give(size_t level, std::uint32_t page, std::uint32_t tile);
             [[nodiscard]] static std::uint32_t idlePage(const Held& h);
+            [[nodiscard]] bool astray(const Held& h, size_t place) const;
             [[nodiscard]] bool room(int level, size_t place) const;
             void write(size_t level, size_t row, const Matrix4& at);
             void color(size_t level, size_t row, const Color& color);

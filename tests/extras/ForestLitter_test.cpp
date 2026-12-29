@@ -382,6 +382,102 @@ TEST_CASE("copies of a field that move are still drawn once each, where they are
     CHECK(green == 1);
 }
 
+TEST_CASE("copies blown together from all over a wide field are drawn at the level their distance calls for") {
+
+    math::Rng r(9u);
+    std::vector<ScatterField::Place> places(20000);
+    for (size_t i = 0; i < places.size(); ++i) {
+        places[i].at.setPosition(Vector3{r.nextFloat(-60.f, 60.f), 0.f, r.nextFloat(-60.f, 60.f)});
+        places[i].color.setRGB(static_cast<float>(i) / 20000.f, 0.f, 0.f);
+    }
+    ScatterField field({{makeLitter(Litter::Cone, 1, 1), 0.f}, {makeLitter(Litter::Cone, 1, 2), 3.f}, {makeLitter(Litter::Cone, 1, 3), 6.f}}, makeLitterMaterial(Litter::Cone), places);
+    REQUIRE(field.meshes()[0]->count() < places.size() / 10);
+    Vector3 camera{0.f, 0.4f, 0.f};
+    for (int step = 0; step < 60; ++step) {
+        // Six a step, from anywhere, to within a metre or so of where the camera is on its way.
+        for (int k = 0; k < 6; ++k) {
+            Matrix4 at;
+            at.setPosition(camera + Vector3{r.nextFloat(-1.2f, 1.2f), -0.4f, r.nextFloat(-1.2f, 1.2f)});
+            field.move(static_cast<size_t>(r.nextInt(0, 19999)), at, true);
+        }
+        camera.x += 0.02f;
+        field.update(camera);
+        std::vector<int> times(places.size(), 0), level(places.size(), -1);
+        for (size_t l = 0; l < 3; ++l) {
+            const auto& mesh = *field.meshes()[l];
+            const auto& m = field.meshes()[l]->instanceMatrix()->array();
+            for (size_t k = 0; k < mesh.count(); ++k) {
+                if (m[16 * k] < 1e-3f) continue;// waiting for its copy
+                Color c;
+                mesh.getColorAt(k, c);
+                const auto i = static_cast<size_t>(std::lround(c.r * 20000.f));
+                ++times[i];
+                level[i] = static_cast<int>(l);
+            }
+        }
+        bool once = true, right = true;
+        for (size_t i = 0; i < places.size(); ++i) {
+            const auto& e = field.places()[i].at.elements;
+            once = once && times[i] == 1;
+            right = right && (camera.distanceTo({e[12], e[13], e[14]}) > 2.5f || level[i] == 0);
+        }
+        INFO("step " << step);
+        REQUIRE(once);
+        REQUIRE(right);
+    }
+}
+
+TEST_CASE("a copy that comes back to a full level has its row there while its tile is in use") {
+
+    math::Rng r(9u);
+    std::vector<ScatterField::Place> places(20000);
+    for (size_t i = 0; i < places.size(); ++i) {
+        places[i].at.setPosition(Vector3{r.nextFloat(-60.f, 60.f), 0.f, r.nextFloat(-60.f, 60.f)});
+        places[i].color.setRGB(static_cast<float>(i) / 20000.f, 0.f, 0.f);
+    }
+    ScatterField field({{makeLitter(Litter::Cone, 1, 1), 0.f}, {makeLitter(Litter::Cone, 1, 2), 3.f}, {makeLitter(Litter::Cone, 1, 3), 6.f}}, makeLitterMaterial(Litter::Cone), places);
+    const Vector3 camera{0.f, 0.4f, 0.f};
+    field.update(camera);
+    const auto isAt = [&](size_t i) {
+        const auto& e = field.places()[i].at.elements;
+        return Vector3{e[12], e[13], e[14]};
+    };
+    const auto put = [&](size_t i, const Vector3& to) {
+        Matrix4 at;
+        at.setPosition(to);
+        field.move(i, at, true);
+        field.update(camera);
+    };
+    const auto nearest = [&](size_t i) {
+        const auto& mesh = *field.meshes()[0];
+        const auto& m = field.meshes()[0]->instanceMatrix()->array();
+        for (size_t k = 0; k < mesh.count(); ++k) {
+            Color c;
+            mesh.getColorAt(k, c);
+            if (m[16 * k] > 1e-3f && static_cast<size_t>(std::lround(c.r * 20000.f)) == i) return true;
+        }
+        return false;
+    };
+    std::vector<size_t> close, distant;
+    for (size_t i = 0; i < places.size(); ++i) {
+        if (camera.distanceTo(isAt(i)) < 2.5f) close.push_back(i);
+        else if (camera.distanceTo(isAt(i)) > 30.f) distant.push_back(i);
+    }
+    REQUIRE(close.size() > 10);
+    // Copies from far off fill the nearest level, until one finds no room there.
+    size_t filled = 0;
+    do put(distant[filled], {r.nextFloat(-1.f, 1.f), 0.f, r.nextFloat(-1.f, 1.f)});
+    while (nearest(distant[filled]) && ++filled < distant.size());
+    REQUIRE(filled < distant.size());
+    for (const size_t i : close) {
+        const Vector3 was = isAt(i);
+        put(i, {was.x, was.y, was.z + 40.f});
+        put(i, {-was.x, was.y, -was.z});// on the camera's other side, as near to it
+        INFO("copy " << i << ", with " << filled << " others from far off");
+        CHECK(nearest(i));
+    }
+}
+
 TEST_CASE("a copy that changes level leaves the rows where they are") {
 
     // A field small enough for every level to have a row for each copy, and one far wider than its near levels reach.

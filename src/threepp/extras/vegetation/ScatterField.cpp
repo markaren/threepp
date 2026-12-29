@@ -19,6 +19,7 @@ namespace {
     // Places in a tile, rows in a page: what the Vulkan renderer culls at a time.
     constexpr std::uint32_t kTile = 64u;
     constexpr std::uint32_t kNone = ~0u;
+    constexpr std::uint32_t kStrays = kNone - 1u;// a page's holder: the copies that have gone far from their tiles
 
     // Puts places that lie together next to each other: what there is is parted across its longer side, at a whole tile, and
     // each part likewise, down to the single place.
@@ -94,9 +95,6 @@ ScatterField::ScatterField(const std::vector<Level>& levels, const std::shared_p
     sortTogether(foot_, order_.data(), order_.size());
     rank_.resize(places_.size());
     for (size_t i = 0; i < order_.size(); ++i) rank_[order_[i]] = static_cast<std::uint32_t>(i);
-    // The middle of each tile, and how far from it the farthest place of any of them is.
-    std::vector<Vector3> middle;
-    float reach = 0.f;
     for (size_t first = 0; first < order_.size(); first += kTile) {
         const size_t last = std::min<size_t>(first + kTile, order_.size());
         Vector3 low = foot_[order_[first]], high = low;
@@ -104,13 +102,13 @@ ScatterField::ScatterField(const std::vector<Level>& levels, const std::shared_p
             low.min(foot_[order_[i]]);
             high.max(foot_[order_[i]]);
         }
-        middle.push_back((low + high) * 0.5f);
-        reach = std::max(reach, 0.5f * low.distanceTo(high));
+        middle_.push_back((low + high) * 0.5f);
+        reach_ = std::max(reach_, 0.5f * low.distanceTo(high));
     }
     for (size_t l = 0; l < levels.size(); ++l) {
         // A page for every tile the level can reach into from anywhere.
         const float to = std::min(l + 1 < levels.size() ? levels[l + 1].from : farthest, farthest) * (1.f + kHysteresis);
-        const size_t pages = std::max<size_t>(mostWithin(middle, to + reach), 1);
+        const size_t pages = std::max<size_t>(mostWithin(middle_, to + reach_), 1);
         auto mesh = InstancedMesh::create(levels[l].geometry, material, std::min(pages * kTile, places_.size()));
         mesh->castShadow = true;
         mesh->receiveShadow = true;
@@ -142,6 +140,7 @@ void ScatterField::lay(bool compact) {
         h.holder.assign(pages, kNone);
         h.busy.assign(pages, 0u);
         h.since.assign(pages, 0u);
+        h.loose.clear();
         for (std::uint32_t p = 0; p < pages; ++p) give(l, p, p);
     }
 }
@@ -172,12 +171,20 @@ std::uint32_t ScatterField::idlePage(const Held& h) {
     return best;
 }
 
+// Whether a copy lies too far from its tile to have a page of the level's by it. Where there is one for every tile it has a row
+// of its own, wherever it lies; and where its tile has one that is in use, a row there that nothing else can take.
+bool ScatterField::astray(const Held& h, size_t place) const {
+
+    const std::uint32_t tile = rank_[place] / kTile, page = h.page[tile];
+    return h.holder.size() < h.page.size() && (page == kNone || h.busy[page] == 0u) && foot_[place].distanceTo(middle_[tile]) > reach_ + 1e-3f;
+}
+
 bool ScatterField::room(int level, size_t place) const {
 
     const auto l = static_cast<size_t>(level);
     const Held& h = held_[l];
     if (compact_) return h.of.size() < static_cast<size_t>(meshes_[l]->instanceMatrix()->count());
-    return h.page[rank_[place] / kTile] != kNone || idlePage(h) != kNone;
+    return (astray(h, place) ? !h.loose.empty() : h.page[rank_[place] / kTile] != kNone) || idlePage(h) != kNone;
 }
 
 const std::vector<ScatterField::Place>& ScatterField::places() const { return places_; }
@@ -215,6 +222,7 @@ void ScatterField::paint(size_t place, const Color& color) {
         if (level_[place] >= 0) this->color(static_cast<size_t>(level_[place]), row_[place], color);
         return;
     }
+    if (level_[place] >= 0) this->color(static_cast<size_t>(level_[place]), row_[place], color);
     // On the rows that wait for it at the other levels too.
     for (size_t l = 0; l < held_.size(); ++l) {
         const std::uint32_t page = held_[l].page[rank_[place] / kTile];
@@ -241,7 +249,16 @@ void ScatterField::leave(size_t place) {
     --h.drawn;
     if (!compact_) {
         write(was, row, away(places_[place].at));
-        if (--h.busy[row / kTile] == 0u) h.since[row / kTile] = ++clock_;
+        const std::uint32_t page = row / kTile;
+        const bool strays = h.holder[page] == kStrays;
+        if (strays) h.loose.push_back(row);
+        if (--h.busy[page] == 0u) {
+            h.since[page] = ++clock_;
+            if (strays) {// for any tile again
+                std::erase_if(h.loose, [&](std::uint32_t r) { return r / kTile == page; });
+                h.holder[page] = kNone;
+            }
+        }
         return;
     }
     // The last row in use moves into the one it leaves.
@@ -268,6 +285,17 @@ void ScatterField::enter(size_t place, int level) {
     if (compact_) {
         row_[place] = static_cast<std::uint32_t>(h.of.size());
         h.of.push_back(static_cast<std::uint32_t>(place));
+        color(l, row_[place], places_[place].color);
+    } else if (astray(h, place)) {
+        if (h.loose.empty()) {
+            const std::uint32_t page = idlePage(h);
+            if (h.holder[page] != kNone) h.page[h.holder[page]] = kNone;
+            h.holder[page] = kStrays;
+            for (std::uint32_t row = std::min<std::uint32_t>((page + 1) * kTile, static_cast<std::uint32_t>(meshes_[l]->instanceMatrix()->count())); row > page * kTile;) h.loose.push_back(--row);
+        }
+        row_[place] = h.loose.back();
+        h.loose.pop_back();
+        ++h.busy[row_[place] / kTile];
         color(l, row_[place], places_[place].color);
     } else {
         const std::uint32_t tile = rank_[place] / kTile;
