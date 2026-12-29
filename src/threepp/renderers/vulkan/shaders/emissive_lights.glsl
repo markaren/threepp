@@ -616,6 +616,7 @@ bool emNearLobe(in EmPick pk, vec3 P, uint L) {
     return false;
 }
 #ifdef SHADE_FAST
+#include "lobe_bend.glsl"
 // THE FAST MODE HAS A LIST LONGER THAN THE TABLE IN GROUPS of groups (EmitterGroups.hpp), with records like a lamp's: a group far off
 // is one lamp. It is looked into where it is seen wide, or gives so much that what it is off by would show. In a hall of 66 lamps a
 // point looks at 55 of them and their groups, in a town of 900 at 146, and what it gets is a percent off.
@@ -814,6 +815,126 @@ vec3 emPickAim(int points, float xi) {
 }
 
 #ifdef SHADE_FAST
+// The integral of the directions along the edge of a polygon from a to b, unit vectors: half their angle times the normal of
+// their plane (angle over sine by Hill and Heitz 2016).
+vec3 emEdge(vec3 a, vec3 b) {
+    const float x = dot(a, b), y = abs(x);
+    const float v = (0.8543985 + (0.4965155 + 0.0145206 * y) * y) / (3.4175940 + (4.1616724 + y) * y);
+    return cross(a, b) * (3.14159265 * (x > 0.0 ? v : 0.5 * inversesqrt(max(1.0 - x * x, 1e-7)) - v));
+}
+// The same of the part of an edge that is over the horizon (ha, hb: its ends' heights). `into`, `out_`: where it crosses it.
+vec3 emCut(vec3 a, vec3 b, float ha, float hb, inout vec3 into, inout vec3 out_) {
+    if (ha <= 0.0 && hb <= 0.0) return vec3(0.0);
+    if (ha <= 0.0) into = a = mix(a, b, ha / (ha - hb));
+    else if (hb <= 0.0) out_ = b = mix(a, b, ha / (ha - hb));
+    return emEdge(normalize(a), normalize(b));
+}
+
+// The few parts of lamp l (buildAndUploadEmissiveTris): the first record and how many. `at`: where their list starts.
+uvec2 emParts(uint at, uint l) {
+    const EmTri r = emissiveTris[at + (l >> 3u)];
+    const vec4  p = (l & 4u) == 0u ? ((l & 2u) == 0u ? r.v0 : r.v1) : ((l & 2u) == 0u ? r.v2 : r.emission);
+    return uvec2(((l & 1u) == 0u ? p.xy : p.zw) + 0.5);
+}
+
+// The triangles that a lamp is summed over as a whole where it is not one point: its own, or the few large parts of one under a picture.
+// None (.y 0) if there are too many. Record i, whose second one lies `other` behind it, of lamp l, or in a group.
+const uint kEmWhole = 32u;
+uvec2 emWhole(in EmTri r, uint i, uint l, uint other, bool grouped) {
+    uvec2 whole = uvec2(vec2(r.v2.x, max(abs(r.v2.y), 1.0)) + 0.5);
+    if (whole.y > kEmWhole) {
+        const uint pictures = uint(emissiveTris[pc.emissiveCount].v0.w + 0.5);// 0: no lamp is under one
+        whole = grouped ? uvec2(vec2(emissiveTris[i + other].v1.w, emissiveTris[i + other].emission.w) + 0.5)
+              : pictures != 0u ? emParts((pictures >> 4u) + ((pc.emissiveCount + 1u) >> 1u), l) : uvec2(0u);
+    }
+    return whole.y <= kEmWhole ? whole : uvec2(0u);
+}
+
+// WHAT A LAMP GIVES FOR THE PICK'S LOBE, ALL OF IT. At a few points of a strip lamp its highlight was a row of dots, or a line on every
+// fold of the roof over it. The lobe is a cosine's, bent (lobe_bend.glsl): bent back, the lamp's triangles add up along their edges.
+vec2 envBRDFApprox(float NdotV, float r);
+mat3  gEmBend;// from the world to the cosine's frame,
+float gEmBendAll;// and what all of the lobe gives, as emPickLobe counts
+void emPickBend(in EmPick pk) {
+    const float cosV = dot(pk.N, pk.V), c = clamp(cosV, 0.02, 1.0);
+    const vec3  side = pk.V - cosV * pk.N;
+    const vec3  x    = dot(side, side) > 1e-8 ? normalize(side) : normalize(abs(pk.N.y) < 0.9 ? vec3(-pk.N.z, 0.0, pk.N.x) : vec3(0.0, pk.N.z, -pk.N.y));
+    gEmBend    = transpose(mat3(x, cross(pk.N, x), pk.N));
+    gEmBendAll = 3.14159265;
+    if (pk.a2 <= 0.0) return;
+    const float rough = sqrt(sqrt(pk.a2));
+    const vec2  at = clamp(vec2(rough, sqrt(1.0 - c)), 0.0, 1.0) * float(kLobeBends - 1);
+    const ivec2 i  = min(ivec2(at), ivec2(kLobeBends - 2));
+    const vec2  f  = at - vec2(i);
+    const int   k  = i.y * kLobeBends + i.x;
+    const vec4  t  = mix(mix(kLobeBend[k], kLobeBend[k + 1], f.x), mix(kLobeBend[k + kLobeBends], kLobeBend[k + kLobeBends + 1], f.x), f.y);
+    gEmBend = mat3(t.x, 0.0, t.y, 0.0, 1.0, 0.0, t.z, 0.0, t.w) * gEmBend;
+    const vec2 ab = envBRDFApprox(c, rough);
+    gEmBendAll *= (pk.f0 * ab.x + ab.y) * (c + sqrt(pk.a2 + (1.0 - pk.a2) * c * c));
+}
+// The triangles [first, first + count), and the place that the middle of what one of them gives comes from (`aim`): of the one drawn by
+// that, `turn` of [0, 1) says which.
+vec3 emPickWhole(vec3 P, uint first, uint count, float turn, out vec3 aim) {
+    vec3  E   = vec3(0.0);
+    float sum = 0.0;
+    aim = P;
+    for (uint i = first; i < first + count; ++i) {
+        const EmTri t = emissiveTris[i];
+        const vec3  A = t.v0.xyz - P, B = t.v1.xyz - P, C = t.v2.xyz - P;
+        if (emShownCos(t, -dot(cross(B - A, C - A), A), false) <= 0.0) continue;
+        const vec3  a = gEmBend * A, b = gEmBend * B, c = gEmBend * C;
+        if (max(a.z, max(b.z, c.z)) <= 0.0) continue;
+        vec3 way;
+        if (min(a.z, min(b.z, c.z)) >= 0.0) {
+            const vec3 u = normalize(a), v = normalize(b), w = normalize(c);
+            way = emEdge(u, v) + emEdge(v, w) + emEdge(w, u);
+        } else {
+            vec3 into = a, out_ = a;
+            way  = emCut(a, b, a.z, b.z, into, out_) + emCut(b, c, b.z, c.z, into, out_) + emCut(c, a, c.z, a.z, into, out_);
+            way += emEdge(normalize(out_), normalize(into));
+        }
+        if (dot(way, a + b + c) < 0.0) way = -way;
+        if (!(way.z > 0.0)) continue;
+        const vec3  e = t.emission.rgb * (way.z * gEmBendAll / 3.14159265);
+        const float y = dot(e, vec3(0.2126, 0.7152, 0.0722));
+        E   += e;
+        sum += y;
+        const float chance = y / max(sum, 1e-30);
+        if (turn < chance) {
+            turn /= chance;
+            // Bent or not, a place of the triangle is the same share of its corners.
+            vec3 share = max(vec3(dot(way, cross(b, c)), dot(way, cross(c, a)), dot(way, cross(a, b))) * sign(dot(a, cross(b, c))), vec3(0.0));
+            share /= max(share.x + share.y + share.z, 1e-30);
+            aim = P + share.x * A + share.y * B + share.z * C;
+        } else {
+            turn = (turn - chance) / max(1.0 - chance, 1e-6);
+        }
+    }
+    return E;
+}
+// Lamp r, whose record is i, its second one `other` behind (emWhole), and a point of it to send a shadow ray to: `at`, drawn by what they
+// give (`turn`), left as it is if none of it is seen.
+vec3 emPickLamp(in EmPick pk, vec3 P, in EmTri r, uint i, uint l, uint other, bool grouped, vec3 shift, float turn, inout vec4 at) {
+    const uvec2 whole = emWhole(r, i, l, other, grouped);
+    if (whole.y > 0u) {
+        vec3 aim;
+        const vec3 e = emPickWhole(P, whole.x, whole.y, turn, aim);
+        if (aim != P) at = vec4(aim, 0.0);
+        return e;
+    }
+    const uint first = uint(r.v2.x + 0.5), tris = max(uint(abs(r.v2.y) + 0.5), 1u);
+    const vec3 e = emPickEval(pk, P, first, first + tris - 1u, r.v1.w, r.v2.w, 0.0, 1.0, kEmPickPoints, 0.0, shift);
+    if (gEmPickAt[kEmPickPoints - 1].w > 0.0) at = vec4(emPickAim(kEmPickPoints, turn), 0.0);
+    return e;
+}
+// How far a lamp in `ball` is from being one point, `ratio` its radius by how far off it is. In a highlight its shape is told by less, a
+// part of the lobe's width (kEmPointLobe), where it lies in the lobe.
+float emPickNear(in EmPick pk, vec3 P, vec4 ball, float ratio) {
+    float from = kEmProxyMaxRatio;
+    if (pk.a2 > 0.0 && ratio > kEmPointLobe * sqrt(pk.a2) && ratio < 1.5 * from && emNearLobeOf(pk, P, ball)) from = min(from, kEmPointLobe * sqrt(pk.a2));
+    return smoothstep(from, 1.5 * from, ratio);
+}
+
 // What all the lamps of the groups give for the pick's lobe, and where the shadow ray goes: to one of them drawn by that (`turn`), and
 // ends `back` before it.
 vec3 emPickGroups(in EmPick pk, vec3 P, float turn, vec3 shift, out vec3 aim, out float back) {
@@ -841,12 +962,10 @@ vec3 emPickGroups(in EmPick pk, vec3 P, float turn, vec3 shift, out vec3 aim, ou
         }
         vec3  way  = r.emission.rgb * (e / max(dot(r.emission.rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-20));
         vec4  at   = r.v0;
-        const float near = group ? 0.0 : smoothstep(kEmProxyMaxRatio, 1.5 * kEmProxyMaxRatio, ratio);
+        const float near = group ? 0.0 : emPickNear(pk, P, r.v0, ratio);
         if (near > 0.0) {
-            const uint first = uint(r.v2.x + 0.5), tris = max(uint(abs(r.v2.y) + 0.5), 1u);
-            way = mix(way, emPickEval(pk, P, first, first + tris - 1u, r.v1.w, r.v2.w, 0.0, 1.0, kEmPickPoints, 0.0, shift), near);
+            way = mix(way, emPickLamp(pk, P, r, groups.x + i, 0u, groups.y, true, shift, shift.x, at), near);
             e   = dot(way, vec3(0.2126, 0.7152, 0.0722));
-            if (gEmPickAt[kEmPickPoints - 1].w > 0.0) at = vec4(emPickAim(kEmPickPoints, shift.x), 0.0);
         }
         E += way;
         if (dot(pk.N, at.xyz - P) <= 0.0 && !group) continue;
@@ -943,6 +1062,7 @@ bool emPickSample(inout EmPick pk, int s, vec3 P, vec3 shift, out EmSample es) {
     es.w = 1.0; es.gw = 1.0; es.backoff = 0.0; es.lp = P;
     const float turn = fract(shift.x + float(s) * 0.7548776662);
 #ifdef SHADE_FAST
+    if (s == 0 && (pk.L > 0u || pk.points == kEmInGroups)) emPickBend(pk);
     if (pk.points == kEmInGroups) {
         E = emPickGroups(pk, P, turn, shift, es.lp, es.backoff);
         const vec3 toL = es.lp - P;
@@ -998,9 +1118,30 @@ bool emPickSample(inout EmPick pk, int s, vec3 P, vec3 shift, out EmSample es) {
                 const float ratio = r.v0.w * inversesqrt(max(dot(toC, toC), 1e-12));
                 // From its centre the weight is the light it gives; near, and where it
                 // counts, it is evaluated, once for all the strata it is in.
+#ifdef SHADE_FAST
+                const float near  = emPickNear(pk, P, r.v0, ratio) * smoothstep(0.015625, 0.03125, w / pk.sum);
+#else
                 const float near  = smoothstep(kEmProxyMaxRatio, 1.5 * kEmProxyMaxRatio, ratio)
                                   * smoothstep(0.015625, 0.03125, w / pk.sum);
+#endif
                 vec3 e = r.emission.rgb * (w / max(dot(r.emission.rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-20));
+#ifdef SHADE_FAST
+                // Its light once for all the strata it is in, and a point of its own for the ray of each.
+                const bool here = t >= from && t < pk.upTo;
+                vec4 seen = r.v0;
+                if (near > 0.0 && (here || !aimed || gEmPickAtLight != pk.at)) {
+                    gEmPickAtE     = emPickLamp(pk, P, r, pc.emissiveCount + 1u + pk.at, pk.at, pk.L, false, shift, clamp((t - from) / w, 0.0, 0.999), seen);
+                    gEmPickAtLight = pk.at;
+                }
+                if (near > 0.0) e = mix(e, gEmPickAtE, near);
+                E += e * (part / w);
+                if (here || !aimed) {
+                    if (dot(pk.N, seen.xyz - P) > 0.0) {
+                        es.lp = seen.xyz; es.backoff = seen.w;
+                        aimed = true;
+                    }
+                }
+#else
                 if (near > 0.0) {
                     if (gEmPickAtLight != pk.at) {
                         const uint first = uint(r.v2.x + 0.5), tris = max(uint(abs(r.v2.y) + 0.5), 1u);
@@ -1020,6 +1161,7 @@ bool emPickSample(inout EmPick pk, int s, vec3 P, vec3 shift, out EmSample es) {
                         aimed = true;
                     }
                 }
+#endif
             }
             if (pk.upTo >= hi || pk.at + 1u >= pk.L) break;
             pk.upTo += gEmPickW[++pk.at];

@@ -9,7 +9,7 @@
 //   beside it     each of its triangles as a whole (Lambert's formula for a polygon). A few points of a strip lamp find the part
 //                 of it that is right above a wall now and then only, and the rock around it was covered in bright specks.
 //                 Under a picture that is in many pieces the same of its few large parts, which have a list of their own.
-//   of many       (more than kGlowWhole triangles) points even by their power, each of which stands for the patch round it.
+//   of many       (more than kEmWhole triangles) points even by their power, each of which stands for the patch round it.
 //
 // A list too long for a table of its lamps comes in groups (emIsGroup), and those far off are one lamp each.
 //
@@ -20,8 +20,7 @@
 #define FAST_GLOW_GLSL
 
 const vec3  kGlowBright = vec3(0.25, 0.5, 0.25);// YCoCg's Y
-const uint  kGlowWhole  = 32u; // a lamp of so many triangles at the most is summed over them where it is not one point,
-const int   kGlowPoints = 32;  // one of more is taken at so many points, and at a quarter of them where it is nearly one,
+const int   kGlowPoints = 32;  // a lamp of more than kEmWhole triangles is taken at so many points, and at a quarter of them where it is nearly one,
 const int   kGlowEdge   = 4;   // and the ray to one that is one point goes to one of so many of it.
 
 vec3  gGlowE;    // what the surface gets, by colour (irradiance)
@@ -50,21 +49,6 @@ float glowOver(float cosN, float spread) {
     return cosN >= spread ? cosN : cosN <= -spread ? 0.0 : (cosN + spread) * (cosN + spread) / (4.0 * spread);
 }
 
-// The integral of the directions along the edge of a polygon from a to b, unit vectors: half their angle times the normal of
-// their plane (angle over sine by Hill and Heitz 2016).
-vec3 glowEdge(vec3 a, vec3 b) {
-    const float x = dot(a, b), y = abs(x);
-    const float v = (0.8543985 + (0.4965155 + 0.0145206 * y) * y) / (3.4175940 + (4.1616724 + y) * y);
-    return cross(a, b) * (PI * (x > 0.0 ? v : 0.5 * inversesqrt(max(1.0 - x * x, 1e-7)) - v));
-}
-// The same of the part of an edge that is over the horizon (ha, hb: its ends' heights). `into`, `out_`: where it crosses it.
-vec3 glowCut(vec3 a, vec3 b, float ha, float hb, inout vec3 into, inout vec3 out_) {
-    if (ha <= 0.0 && hb <= 0.0) return vec3(0.0);
-    if (ha <= 0.0) into = a = mix(a, b, ha / (ha - hb));
-    else if (hb <= 0.0) out_ = b = mix(a, b, ha / (ha - hb));
-    return glowEdge(normalize(a), normalize(b));
-}
-
 // All of the triangles [first, first + count) as they are seen from P by a surface facing N.
 void glowTriangles(vec3 P, vec3 N, uint first, uint count, float share) {
     for (uint i = first; i < first + count; ++i) {
@@ -76,11 +60,11 @@ void glowTriangles(vec3 P, vec3 N, uint first, uint count, float share) {
         vec3 way;
         if (min(h.x, min(h.y, h.z)) >= 0.0) {
             const vec3 u = normalize(a), v = normalize(b), w = normalize(c);
-            way = glowEdge(u, v) + glowEdge(v, w) + glowEdge(w, u);
+            way = emEdge(u, v) + emEdge(v, w) + emEdge(w, u);
         } else {
             vec3 into = a, out_ = a;
-            way  = glowCut(a, b, h.x, h.y, into, out_) + glowCut(b, c, h.y, h.z, into, out_) + glowCut(c, a, h.z, h.x, into, out_);
-            way += glowEdge(normalize(out_), normalize(into));
+            way  = emCut(a, b, h.x, h.y, into, out_) + emCut(b, c, h.y, h.z, into, out_) + emCut(c, a, h.z, h.x, into, out_);
+            way += emEdge(normalize(out_), normalize(into));
         }
         if (front > 0.0) way = -way;
         const float cosine = dot(N, way);
@@ -167,13 +151,6 @@ vec3 glowPoint(uint i, vec3 P, vec3 N, vec2 xi) {
     return P + to;
 }
 
-// The few parts of lamp l (buildAndUploadEmissiveTris): the first record and how many. `at`: where their list starts.
-uvec2 glowParts(uint at, uint l) {
-    const EmTri r = emissiveTris[at + (l >> 3u)];
-    const vec4  p = (l & 4u) == 0u ? ((l & 2u) == 0u ? r.v0 : r.v1) : ((l & 2u) == 0u ? r.v2 : r.emission);
-    return uvec2(((l & 1u) == 0u ? p.xy : p.zw) + 0.5);
-}
-
 // Record i, whose second one lies `other` behind it, as one lamp: its light at P, and what a surface there facing N takes of it.
 vec3 glowAsOne(EmTri r, uint i, uint other, vec3 P, vec3 N, out float takes) {
     const vec3  toC = r.v0.xyz - P;
@@ -203,7 +180,6 @@ bool glowGather(vec3 P, vec3 N, vec3 V, vec2 xi, vec3 ray, out vec3 aim, out flo
         glowPoints(P, N, 0u, count - 1u, 0.0, pc.emissiveTotalPower, kGlowPoints, xi, 1.0);
     } else {
         const bool few = L <= uint(kEmissiveCoverMaxLights);// (one record a lamp)
-        const uint pictures = uint(head.v0.w + 0.5);// 0: no lamp is under a picture
         // (Less than the first is not seen: the range gate's exposure term.)
         const float least = head.v0.y > 0.0 ? 1.0 / head.v0.y : 0.0;
         float known = least;
@@ -249,8 +225,7 @@ bool glowGather(vec3 P, vec3 N, vec3 V, vec2 xi, vec3 ray, out vec3 aim, out flo
                 continue;
             }
             // A lamp of few triangles among few lamps is no point even far off: its shape may be a sheet's.
-            const float near = few ? (tris <= kGlowWhole ? 1.0 : step(kEmProxyMaxRatio, ratio)) : smoothstep(kEmProxyMaxRatio, 1.5 * kEmProxyMaxRatio, ratio);
-            uvec2 whole = uvec2(first, tris);
+            const float near = few ? (tris <= kEmWhole ? 1.0 : step(kEmProxyMaxRatio, ratio)) : smoothstep(kEmProxyMaxRatio, 1.5 * kEmProxyMaxRatio, ratio);
             if (near < 1.0) {
                 float shows;
                 if (few) {
@@ -266,9 +241,8 @@ bool glowGather(vec3 P, vec3 N, vec3 V, vec2 xi, vec3 ray, out vec3 aim, out flo
                 }
             }
             if (near > 0.0) {
-                if (tris > kGlowWhole && grouped) whole = uvec2(vec2(emissiveTris[l + n].v1.w, emissiveTris[l + n].emission.w) + 0.5);
-                else if (tris > kGlowWhole && pictures != 0u) whole = glowParts((pictures >> 4u) + ((count + 1u) >> 1u), i);
-                if (whole.y > 0u && whole.y <= kGlowWhole) glowTriangles(P, N, whole.x, whole.y, near);
+                const uvec2 whole = emWhole(r, l, i, n, grouped);
+                if (whole.y > 0u) glowTriangles(P, N, whole.x, whole.y, near);
                 else glowPoints(P, N, first, first + tris - 1u, r.v1.w, r.v2.w, clamp(int(float(kGlowPoints) * ratio), kGlowPoints / 4, kGlowPoints), xi, near);
             }
         }
