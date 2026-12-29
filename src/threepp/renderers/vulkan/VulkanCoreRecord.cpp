@@ -1767,7 +1767,10 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             // the evaluate instead (dofUpscaled_, below): ray reconstruction
             // denoises the raw shade against sharp guides, and a picture
             // defocused before it kept the defocused noise as specks and
-            // crawling grain. The other upscalers and the TAA get a denoised
+            // crawling grain. So does one of the fast mode that DLSS resolves:
+            // nothing denoises it either, and the defocus works at half the
+            // extent it is given, which in front of the upscaler is a third of
+            // the picture's. The other upscalers and the TAA get a denoised
             // picture, which defocuses cleanly here.
             const bool dofOn = !secondary && dofEnabled_ && !view().orthoFrame_;
             // The defocus of `colour` (colourExt) from the render-extent depth:
@@ -1810,11 +1813,11 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     region().swapExt.width == ext.width &&
                     region().swapExt.height == ext.height;
 #endif
-            // The primary's DLSS resolves this frame with ray reconstruction
-            // (the same verdict as the DLSS path below).
+            // The primary's DLSS resolves this frame (the same verdict as the
+            // DLSS path below), with ray reconstruction or in the fast mode.
             bool dofAfterUpscale = false;
 #if defined(THREEPP_WITH_DLSS)
-            dofAfterUpscale = dofOn && rrShadeActive() && useDlss() && dlss_ && dlss_->valid() &&
+            dofAfterUpscale = dofOn && (rrShadeActive() || fastMode_) && useDlss() && dlss_ && dlss_->valid() &&
                               !dlss_->failing() && upscalerFullFrame && dofUpscaled_ && dofUpscaled_->valid();
 #endif
             if (dofOn && !dofAfterUpscale && dof_ && dof_->valid()) {
@@ -2083,7 +2086,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 // The lens on the resolved picture (see dofOn above), before
                 // the bloom is built from it. The upscaler hands the depth back
                 // intact (DlssUpscaler::restoreInputs).
-                if (dofAfterUpscale && dlssRr && !secondary) {
+                if (dofAfterUpscale) {
                     addDof(*dofUpscaled_, history, region().swapExt, /*unjittered=*/true, "dof.upscaled");
                 }
                 addUpscaledBloom(history);

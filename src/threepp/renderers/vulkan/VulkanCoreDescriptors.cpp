@@ -119,9 +119,9 @@ void VulkanRenderer::Impl::rewriteBloomDescriptors() {
                 din.depthPerFrame    = depthViews.data();
                 din.sceneHdrPerFrame = sceneViews.data();
                 dof_->resize(renderExtent().width, renderExtent().height, din);
-                // The ray-reconstruction lens defocuses what the upscaler
-                // wrote: the history slot this frame-in-flight writes, at its
-                // own (display) extent.
+                // The lens after the upscaler (Ray Reconstruction, or DLSS in
+                // the fast mode) defocuses the resolved picture: the history
+                // slot this frame-in-flight writes, at its own (display) extent.
                 if (dofUpscaled_) {
                     const auto& hist = view().taa_->historyImage2D(vulkan::TaaResolve::writeSlotFor(0));
                     din.sceneHdrPerFrame = hdrSceneViews.data();

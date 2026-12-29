@@ -536,7 +536,7 @@ namespace threepp::vulkan {
         // Restore the borrowed inputs to their steady-state layouts. UNDEFINED
         // old layout for the colour and motion: their contents aren't needed
         // after the upscale. The depth keeps its contents: the depth of field
-        // after ray reconstruction reads it (VulkanCoreRecord.cpp, dofUpscaled_).
+        // after the upscale reads it (VulkanCoreRecord.cpp, dofUpscaled_).
         broadTransition(in.cmd, in.colorImage, VK_IMAGE_LAYOUT_UNDEFINED,
                         in.colorLayout, VK_IMAGE_ASPECT_COLOR_BIT);
         broadTransition(in.cmd, in.depthImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
