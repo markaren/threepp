@@ -58,6 +58,11 @@
 //                 and its entry (-1: no map), read by the path tracer's NEE. Under
 //                 a map a record is a triangle or a piece of one, and its emission
 //                 the mean of the texels there (host: EmitterTexture.hpp).
+//   then          under such a map, and L ≤ kEmissiveGateMaxLights: two floats a light,
+//                 the record at which its few large parts begin and how many it has (0:
+//                 none, its triangles are few themselves), padded to a whole record
+//   then          those parts, as EmTri triangles (host: EmitterPieces::few), which the
+//                 fast mode sums whole (fast_glow.glsl)
 // Needs, from the including shader: EmTri emissiveTris[], pc.emissiveCount,
 // pc.emissiveTotalPower. EM_CDF_FIRST and EM_CDF are optional (below), and so is
 // EM_POINT, for a shader that reads the light points. Callers check

@@ -506,7 +506,10 @@ namespace threepp {
     // map lights, with the mean of its texels as emission (EmitterTexture.hpp);
     // the header's v0.w is then where eight floats a triangle start behind the
     // CDF: its corners' uv and its entry (-1 for a record no map lights), from
-    // which the path tracer's NEE reads the texel under its point.
+    // which the path tracer's NEE reads the texel under its point. Behind those,
+    // in a list with a table: each light's few large parts (EmitterPieces::few;
+    // fast_glow.glsl), two floats a light, the first record and how many, eight
+    // lights to a record, and then the parts, records as the triangles'.
     //
     // Over a list of up to kEmissiveCoverMaxLights lights, and one of more than
     // kEmissiveGateMaxLights, light points are drawn (emitter_points.comp): the
@@ -595,6 +598,8 @@ namespace threepp {
         // The triangles a map lights: which record each is, its corners' uv and
         // its entry, for the path tracer's emitter NEE.
         std::vector<vulkan::EmitterMappedTri> mapped;
+        std::vector<float>    parts;  // 16 floats each: the few parts of the lights in the table,
+        std::vector<uint32_t> partsOf;// and how many each light has
         // What each instance's records are made from (EmitterKey). One whose
         // inputs are as the last walk met them takes its records over.
         std::vector<vulkan::EmitterBlock> blocks;
@@ -607,6 +612,8 @@ namespace threepp {
         cumPower = 0.0f;
         lights.clear();
         facing.clear();
+        parts.clear();
+        partsOf.clear();
         lightCount = 0;
         std::fill(lightEntry, lightEntry + 8, -1.f);
         std::fill(emitterBits.begin(), emitterBits.end(), 0u);
@@ -676,7 +683,7 @@ namespace threepp {
             // it, each with the mean of its texels (EmitterTexture.hpp). Null:
             // no map, or one whose pixels are not readable here; every triangle
             // then emits the constant.
-            const std::vector<vulkan::EmitterPiece>* pieces = nullptr;
+            const vulkan::EmitterPieces* pieces = nullptr;
             if (em->emissiveMap && sp.first < geomDescsCached_.size() && entryMat(sp.first).emissiveTexIndex >= 0) {
                 pieces = emitterPieces_.pieces(em->emissiveMap, *geomPtr, entryMat(sp.first).uvTransformEmissive);
             }
@@ -711,6 +718,36 @@ namespace threepp {
                 wx = M[0] * x + M[4] * y + M[8]  * z + M[12];
                 wy = M[1] * x + M[5] * y + M[9]  * z + M[13];
                 wz = M[2] * x + M[6] * y + M[10] * z + M[14];
+            };
+            const auto* indices = indexed ? idxAttr->array().data() : nullptr;
+            // The world corners of the geometry's triangle t.
+            const auto corners = [&](uint32_t t, float (&w)[3][3]) {
+                uint32_t i0, i1, i2;
+                if (indexed) {
+                    i0 = indices[t * 3 + 0];
+                    i1 = indices[t * 3 + 1];
+                    i2 = indices[t * 3 + 2];
+                } else {
+                    i0 = t * 3 + 0;
+                    i1 = t * 3 + 1;
+                    i2 = t * 3 + 2;
+                }
+                if (i0 >= vcount || i1 >= vcount || i2 >= vcount) return false;
+                xform(positions[i0 * 3], positions[i0 * 3 + 1], positions[i0 * 3 + 2],
+                      w[0][0], w[0][1], w[0][2]);
+                xform(positions[i1 * 3], positions[i1 * 3 + 1], positions[i1 * 3 + 2],
+                      w[1][0], w[1][1], w[1][2]);
+                xform(positions[i2 * 3], positions[i2 * 3 + 1], positions[i2 * 3 + 2],
+                      w[2][0], w[2][1], w[2][2]);
+                return true;
+            };
+            // The corners of a piece of the triangle whose own are w.
+            const auto cornersOf = [](const vulkan::EmitterPiece& p, const float (&w)[3][3], float (&c)[3][3]) {
+                for (int k = 0; k < 3; ++k) {
+                    for (int a = 0; a < 3; ++a) {
+                        c[k][a] = w[0][a] + (w[1][a] - w[0][a]) * p.bary[k][0] + (w[2][a] - w[0][a]) * p.bary[k][1];
+                    }
+                }
             };
             // A mirrored instance (det < 0) turns the world-space cross product
             // the photons take their front from (path_trace.comp tracePhoton)
@@ -776,28 +813,6 @@ namespace threepp {
                     }
                 };
 
-                const auto* indices = indexed ? idxAttr->array().data() : nullptr;
-                // The world corners of the geometry's triangle t.
-                const auto corners = [&](uint32_t t, float (&w)[3][3]) {
-                    uint32_t i0, i1, i2;
-                    if (indexed) {
-                        i0 = indices[t * 3 + 0];
-                        i1 = indices[t * 3 + 1];
-                        i2 = indices[t * 3 + 2];
-                    } else {
-                        i0 = t * 3 + 0;
-                        i1 = t * 3 + 1;
-                        i2 = t * 3 + 2;
-                    }
-                    if (i0 >= vcount || i1 >= vcount || i2 >= vcount) return false;
-                    xform(positions[i0 * 3], positions[i0 * 3 + 1], positions[i0 * 3 + 2],
-                          w[0][0], w[0][1], w[0][2]);
-                    xform(positions[i1 * 3], positions[i1 * 3 + 1], positions[i1 * 3 + 2],
-                          w[1][0], w[1][1], w[1][2]);
-                    xform(positions[i2 * 3], positions[i2 * 3 + 1], positions[i2 * 3 + 2],
-                          w[2][0], w[2][1], w[2][2]);
-                    return true;
-                };
                 // One emitter record of radiance r, g, b. False: no area.
                 const auto add = [&](const float (&w)[3][3], float r, float g, float b, float lum, float minArea) {
                     const float ex = w[1][0] - w[0][0], ey = w[1][1] - w[0][1], ez = w[1][2] - w[0][2];
@@ -840,7 +855,7 @@ namespace threepp {
                 } else {
                     uint32_t at = ~0u;
                     bool     ok = false;
-                    for (const vulkan::EmitterPiece& p : *pieces) {
+                    for (const vulkan::EmitterPiece& p : pieces->all) {
                         if (p.tri != at) {
                             at = p.tri;
                             ok = corners(at, w);
@@ -850,12 +865,7 @@ namespace threepp {
                         const float lum = 0.2126f * r + 0.7152f * g + 0.0722f * b;
                         if (!(lum > 0.0f)) continue;// the factor has none of the map's colour
                         float piece[3][3];
-                        for (int k = 0; k < 3; ++k) {
-                            for (int c = 0; c < 3; ++c) {
-                                piece[k][c] = w[0][c] + (w[1][c] - w[0][c]) * p.bary[k][0] +
-                                              (w[2][c] - w[0][c]) * p.bary[k][1];
-                            }
-                        }
+                        cornersOf(p, w, piece);
                         const auto record = static_cast<uint32_t>(data.size() / 16);
                         // A piece is down to 1/256 of its triangle.
                         if (!add(piece, r, g, b, lum, 1e-11f)) continue;
@@ -901,6 +911,19 @@ namespace threepp {
                                       pieces ? block.gateArea : std::max({emR, emG, emB}) * block.area};
                 if (++lightCount <= kEmissiveGateMaxLights) {
                     lights.insert(lights.end(), lf, lf + 16);
+                    const size_t before = parts.size();
+                    for (size_t i = 0; pieces && i < pieces->few.size(); ++i) {
+                        const vulkan::EmitterPiece& p = pieces->few[i];
+                        float w[3][3], c[3][3];
+                        if (!corners(p.tri, w)) continue;
+                        cornersOf(p, w, c);
+                        const float le[3] = {emR * p.mean[0], emG * p.mean[1], emB * p.mean[2]};
+                        // Its sides are its light's.
+                        parts.insert(parts.end(), {c[0][0], c[0][1], c[0][2], 0.f, c[1][0], c[1][1], c[1][2], 0.f,
+                                                   c[2][0], c[2][1], c[2][2], 0.f, le[0], le[1], le[2],
+                                                   data[size_t(triBegin) * 16u + 15u]});
+                    }
+                    partsOf.push_back(static_cast<uint32_t>((parts.size() - before) / 16u));
                     float faces[6], m[6];
                     for (int i = 0; i < 6; ++i) faces[i] = even * block.faces[i];
                     vulkan::emitterFacing(faces, block.area, m);
@@ -982,6 +1005,17 @@ namespace threepp {
                     float* d = &data[uvFirst + size_t(m.tri) * 8u];
                     std::copy(m.uv, m.uv + 6, d);
                     d[6] = m.entry;
+                }
+                if (table) {
+                    const size_t index = data.size();
+                    size_t       at    = index / 16u + (partsOf.size() + 7u) / 8u;
+                    data.resize(at * 16u, 0.0f);
+                    for (size_t l = 0; l < partsOf.size(); ++l) {
+                        data[index + l * 2u]      = static_cast<float>(at);
+                        data[index + l * 2u + 1u] = static_cast<float>(partsOf[l]);
+                        at += partsOf[l];
+                    }
+                    data.insert(data.end(), parts.begin(), parts.end());
                 }
             }
             if (!table || lightCount <= kEmissiveCoverMaxLights) {

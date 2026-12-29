@@ -31,6 +31,15 @@ namespace threepp::vulkan {
         float         mean[3];   // mean linear texel of the map over the piece
     };
 
+    // What a map lights of a mesh.
+    struct EmitterPieces {
+        std::vector<EmitterPiece> all;
+        // The same light as at most kEmitterParts larger triangles, for who takes the lamp as a whole from close by
+        // (fast_glow.glsl). Empty where `all` are no more than that, or the mesh's own lit triangles are more.
+        std::vector<EmitterPiece> few;
+    };
+    constexpr std::size_t kEmitterParts = 32;// fast_glow.glsl's kGlowWhole
+
     // The emitter list's memory of one walk (buildAndUploadEmissiveTris): what
     // each emissive instance's records were made from, so that the next walk
     // copies the records of an instance whose inputs are all the same instead of
@@ -90,8 +99,8 @@ namespace threepp::vulkan {
         // mat3, as the material record holds it) is `uvTransform`. nullptr when
         // the map's pixels cannot be read here (a render target, half floats): the
         // mesh then emits its constant over every triangle. Valid until endWalk.
-        const std::vector<EmitterPiece>* pieces(const std::shared_ptr<Texture>& map, BufferGeometry& geometry,
-                                                const float (&uvTransform)[9]);
+        const EmitterPieces* pieces(const std::shared_ptr<Texture>& map, BufferGeometry& geometry,
+                                    const float (&uvTransform)[9]);
 
         // Ends one walk of the emitters. What no recent walk asked for is dropped.
         void endWalk();
@@ -116,7 +125,7 @@ namespace threepp::vulkan {
             unsigned int              uvRevision    = 0;
             unsigned int              indexRevision = 0;
             std::array<float, 9>      uvTransform{};
-            std::vector<EmitterPiece> pieces;
+            EmitterPieces             pieces;
             bool                      readable = false;
             std::uint32_t             walk     = 0;// the last walk that asked for it
         };
