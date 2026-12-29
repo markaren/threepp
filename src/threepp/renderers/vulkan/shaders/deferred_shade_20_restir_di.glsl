@@ -176,8 +176,14 @@ vec3 restirEmissiveDI(vec3 P, vec3 N, float NdotV, vec3 F0, bool doShadows) {
 // caller-chosen sample count. Used by the 1-bounce GI gather, which tolerates the
 // extra noise (it's temporally accumulated + à-trous denoised). Shares the
 // emitter sample plan of emissiveNEE (emissive_lights.glsl).
+#ifdef GLOW_AT_HITS
+vec3 glowAtHit(vec3 P, vec3 N, bool doShadows, inout uint seed);// (fast_glow.glsl)
+#endif
 vec3 emissiveIrradiance(vec3 P, vec3 N, int EM_SAMPLES, bool doShadows, inout uint seed) {
     if (kSceneBare != 0u || pc.emissiveCount == 0u || pc.emissiveTotalPower <= 0.0) return vec3(0.0);
+#ifdef GLOW_AT_HITS
+    if (emLightCount() > uint(kEmissiveGateMaxLights)) return glowAtHit(P, N, doShadows, seed);
+#endif
     // The pick (lights by what they give here, or per-light COVERAGE with point
     // proxies for small lights) is emissive_lights.glsl's; this loop owns the cosine
     // term and the plain opaque shadow ray. That ray stops at a lamp's near side, so

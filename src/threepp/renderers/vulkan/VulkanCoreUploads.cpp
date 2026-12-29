@@ -1,5 +1,6 @@
 #include "VulkanCoreImpl.hpp"
 
+#include "EmitterGroups.hpp"
 #include "VulkanCpuPhaseProf.hpp"
 
 #include "threepp/lights/HemisphereLight.hpp"
@@ -552,7 +553,9 @@ namespace threepp {
         const bool entriesUnchanged = (cachedEmissiveEntryCount_ == entries.size());
         // The emitters are the ones the last walk met, wherever they are now.
         const bool sameEmitters = entriesUnchanged && cachedGlowOnlyVersion_ == glowOnlyVersion_ && !emitterPieces_.stale();
-        if (!emitterMoved && sameEmitters) {
+        // The fast mode has a list too long for the table in groups (EmitterGroups.hpp).
+        const bool sameList = sameEmitters && (!cachedEmissiveLong_ || cachedEmissiveGrouped_ == fastMode_);
+        if (!emitterMoved && sameList) {
             emissiveTriCountThisFrame_   = cachedEmissiveTriCount_;
             emissiveTotalPowerThisFrame_ = cachedEmissiveTotalPower_;
             if (cachedEmissiveTriCount_ == 0) {
@@ -909,7 +912,7 @@ namespace threepp {
                                       pieces ? block.leArea[0] * inv : emR, pieces ? block.leArea[1] * inv : emG,
                                       pieces ? block.leArea[2] * inv : emB,
                                       pieces ? block.gateArea : std::max({emR, emG, emB}) * block.area};
-                if (++lightCount <= kEmissiveGateMaxLights) {
+                if (++lightCount <= (fastMode_ ? vulkan::kEmitterGroupsMost : kEmissiveGateMaxLights)) {
                     lights.insert(lights.end(), lf, lf + 16);
                     const size_t before = parts.size();
                     for (size_t i = 0; pieces && i < pieces->few.size(); ++i) {
@@ -1039,6 +1042,27 @@ namespace threepp {
                     header[7] = reach / static_cast<float>(kEmPointSteps);
                 }
             }
+            if (!table && fastMode_) {
+                // The lights' few parts and the groups, behind all the rest; the header's v2 says where and how many.
+                std::vector<vulkan::EmitterLamp> lamps(lights.size() / 16u);
+                size_t part = data.size() / 16u;
+                data.insert(data.end(), parts.begin(), parts.end());
+                for (size_t l = 0; l < lamps.size(); ++l) {
+                    auto& [record, second, shown] = lamps[l];
+                    std::copy_n(&lights[l * 16u], 16, record.begin());
+                    std::copy_n(&facing[l * 16u], 16, second.begin());
+                    second[7]  = static_cast<float>(part);
+                    second[15] = static_cast<float>(partsOf[l]);
+                    part += partsOf[l];
+                    // A quarter of the area, and more of a sheet that shines from both sides (the matrix has that in it).
+                    const float net  = std::sqrt(record[4] * record[4] + record[5] * record[5] + record[6] * record[6]);
+                    const bool  both = second[4] == 0.f && second[5] == 0.f && second[6] == 0.f;
+                    shown = 0.25f * (record[10] + (both ? net : 0.f));
+                }
+                const size_t first = data.size() / 16u, nodes = lightCount == lamps.size() ? vulkan::emitterGroups(lamps, data) : 0u;
+                data[size_t(triCount) * 16u + 8u] = static_cast<float>(first);
+                data[size_t(triCount) * 16u + 9u] = static_cast<float>(nodes);
+            }
         }
         cachedEmissiveGateK_ = gateK;
 
@@ -1055,6 +1079,8 @@ namespace threepp {
         cachedEmissiveEntryBits_      = std::move(emitterBits);
         cachedEmissiveSpans_          = std::move(emitterSpans);
         cachedGlowOnlyVersion_        = glowOnlyVersion_;
+        cachedEmissiveLong_           = lightCount > kEmissiveGateMaxLights;
+        cachedEmissiveGrouped_        = fastMode_;
         cachedEmissiveVersion_++;
         // Force per-frame upload below; mark this slot as up-to-date
         // after the memcpy, leaving the other slot stale until its turn.

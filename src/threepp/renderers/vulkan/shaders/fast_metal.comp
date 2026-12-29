@@ -23,6 +23,7 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 
 #define SHADE_FAST
+#define GLOW_AT_HITS
 #define SHADE_THREAD uvec2(gPixelCoord)
 #define GI_RAY_GOES_ON// giRadiance leaves what a metal reflects to its caller (gGiOn)
 #include "deferred_shade_00_common.glsl"
@@ -30,6 +31,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 #include "cluster_snap.glsl"
 #include "fast_metal.glsl"
 #include "fast_lobe.glsl"
+#include "fast_glow.glsl"
 
 const int kWays = 8;
 

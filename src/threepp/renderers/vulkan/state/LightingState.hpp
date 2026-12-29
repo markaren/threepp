@@ -142,6 +142,8 @@ namespace threepp::vulkan::impl {
         std::vector<uint32_t> cachedEmissiveSpans_;
         uint32_t cachedEmissiveVersion_ = 0;
         uint32_t emissiveListPoints_ = 0;// light points can be drawn over it (its header's v1): DispatchParams::lightPoints
+        // It has more lights than its table, and was made for the fast mode, which then has them in groups (EmitterGroups.hpp).
+        bool cachedEmissiveLong_ = false, cachedEmissiveGrouped_ = false;
         // What each emissive map leaves of its meshes (the walk's pieces). A map
         // edited since the walk invalidates the cache.
         vulkan::EmitterPieceCache emitterPieces_;

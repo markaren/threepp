@@ -325,6 +325,9 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # sum over all rows: the same strain whatever the order, zero after a build;
     # CPU only.
     add_test_executable(TlasDrift_test)
+    # Many glowing surfaces in groups of groups (EmitterGroups): the fast mode's
+    # walk over them against the plain sum over all of them; CPU only.
+    add_test_executable(EmitterGroups_test)
     # The renderer's chunked parallel loop (vulkan::par::runIf): an exception
     # from a chunk reaches the caller once the chunks have let go, where on a
     # pool worker it ended the process; CPU only.

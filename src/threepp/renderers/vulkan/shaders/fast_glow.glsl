@@ -9,8 +9,9 @@
 //   beside it     each of its triangles as a whole (Lambert's formula for a polygon). A few points of a strip lamp find the part
 //                 of it that is right above a wall now and then only, and the rock around it was covered in bright specks.
 //                 Under a picture that is in many pieces the same of its few large parts, which have a list of their own.
-//   of many       (more than kGlowWhole triangles) points even by their power, each of which stands for the patch round it;
-//                 and so with a list too long for a table of its lamps.
+//   of many       (more than kGlowWhole triangles) points even by their power, each of which stands for the patch round it.
+//
+// A list too long for a table of its lamps comes in groups (emIsGroup), and those far off are one lamp each.
 //
 // Beside what the surface gets of it the light is kept as a vector, each part the way it comes from: what a pixel beside this one
 // gets, whose normal is another, is its product with that.
@@ -173,6 +174,14 @@ uvec2 glowParts(uint at, uint l) {
     return uvec2(((l & 1u) == 0u ? p.xy : p.zw) + 0.5);
 }
 
+// Record i, whose second one lies `other` behind it, as one lamp: its light at P, and what a surface there facing N takes of it.
+vec3 glowAsOne(EmTri r, uint i, uint other, vec3 P, vec3 N, out float takes) {
+    const vec3  toC = r.v0.xyz - P;
+    const float d2  = max(dot(toC, toC), 1e-12), inv = inversesqrt(d2);
+    takes = glowOver(dot(N, toC) * inv, clamp(emReach(r, N) * inv, 1e-4, 1.0));
+    return r.emission.rgb * (emShownArea(emissiveTris[i + other], toC * inv) / max(d2, r.v0.w * r.v0.w));
+}
+
 // What a surface at P facing N gets of all the glowing surfaces (gGlowE, gGlowWay), and where to ask whether it is seen (`aim`; the
 // ray may end `back` before it). xi: two numbers of [0, 1) for the points of the light, `ray`: three for the ray. False: no light.
 bool glowGather(vec3 P, vec3 N, vec3 V, vec2 xi, vec3 ray, out vec3 aim, out float back) {
@@ -185,17 +194,49 @@ bool glowGather(vec3 P, vec3 N, vec3 V, vec2 xi, vec3 ray, out vec3 aim, out flo
     back = 0.0;
     if (emGateBound(P) < 1.0) return false;
     const uint count = pc.emissiveCount, L = emLightCount();
-    if (L == 0u || L > uint(kEmissiveGateMaxLights)) {
+    const EmTri head = emissiveTris[count];
+    // The lamps' records, or theirs and their groups', and the second ones so far behind.
+    const bool  grouped = L > uint(kEmissiveGateMaxLights);
+    const uvec2 groups  = grouped ? emGroups() : uvec2(count + 1u, L);
+    const uint  at = groups.x, n = groups.y;
+    if (n == 0u) {
         glowPoints(P, N, 0u, count - 1u, 0.0, pc.emissiveTotalPower, kGlowPoints, xi, 1.0);
     } else {
         const bool few = L <= uint(kEmissiveCoverMaxLights);// (one record a lamp)
-        const uint pictures = uint(emissiveTris[count].v0.w + 0.5);// 0: no lamp is under a picture
-        for (uint l = 0u; l < L; ++l) {
-            const EmTri r     = emissiveTris[count + 1u + l];
+        const uint pictures = uint(head.v0.w + 0.5);// 0: no lamp is under a picture
+        // (Less than the first is not seen: the range gate's exposure term.)
+        const float least = head.v0.y > 0.0 ? 1.0 / head.v0.y : 0.0;
+        float known = least;
+        for (uint i = 0u, next; i < n; i = next) {
+            const uint  l     = at + i;
+            const EmTri r     = emissiveTris[l];
             const vec3  toC   = r.v0.xyz - P;
             const float d2    = max(dot(toC, toC), 1e-12);
             const vec3  dir   = toC * inversesqrt(d2);
             const float ratio = r.v0.w * inversesqrt(d2), cosN = dot(N, dir);
+            next = i + 1u;
+            if (grouped) {
+                const bool  group = emIsGroup(r);
+                const float off   = max(sqrt(d2) - r.v0.w, 0.0);
+                if (group) next = uint(r.v2.x + 0.5);
+                if (dot(N, toC) <= -emReach(r, N) || (group && r.emission.w < least * off * off)) continue;// all of it is under the horizon, or too weak
+                if (group) {
+                    float y = 0.0, takes;
+                    vec3  e;
+                    if (i == 0u || ratio <= kEmGroupWide) {
+                        e = glowAsOne(r, l, n, P, N, takes);
+                        y = dot(e, kGlowBright);
+                    }
+                    if (i == 0u) known = max(known, y * takes);
+                    if (ratio > kEmGroupWide || ratio * ratio * y * takes > kEmGroupFine * max(known, gGlowSum)) {
+                        next = i + 1u;// into it
+                    } else if (glowAdd(e * takes, dir * y)) {
+                        gGlowTri  = -1;
+                        gGlowLamp = l;
+                    }
+                    continue;
+                }
+            }
             if (cosN <= -min(ratio, 1.0) || r.v2.w <= 0.0) continue;// all of it is under the horizon
             const uint first = uint(r.v2.x + 0.5), tris = max(uint(abs(r.v2.y) + 0.5), 1u);
             if (emIsBall(r)) {
@@ -209,15 +250,14 @@ bool glowGather(vec3 P, vec3 N, vec3 V, vec2 xi, vec3 ray, out vec3 aim, out flo
             }
             // A lamp of few triangles among few lamps is no point even far off: its shape may be a sheet's.
             const float near = few ? (tris <= kGlowWhole ? 1.0 : step(kEmProxyMaxRatio, ratio)) : smoothstep(kEmProxyMaxRatio, 1.5 * kEmProxyMaxRatio, ratio);
+            uvec2 whole = uvec2(first, tris);
             if (near < 1.0) {
                 float shows;
                 if (few) {
                     const float flat_ = length(r.v1.xyz);
                     shows = flat_ * emShownFlat(r, flat_ > 1e-12 ? dot(r.v1.xyz / flat_, -dir) : 0.0) + 0.25 * max(r.v2.z - flat_, 0.0);
                 } else {
-                    const EmTri q = emissiveTris[count + 1u + L + l];// (emPickWeight's)
-                    const vec3  m = q.v2.xyz, o = q.emission.xyz;
-                    shows = max(length(vec3(dot(vec3(m.x, o.x, o.y), dir), dot(vec3(o.x, m.y, o.z), dir), dot(vec3(o.y, o.z, m.z), dir))) - dot(q.v1.xyz, dir), 0.0);
+                    shows = emShownArea(emissiveTris[l + n], dir);
                 }
                 const vec3 e = r.emission.rgb * ((1.0 - near) * shows / max(d2, r.v0.w * r.v0.w));
                 if (glowAdd(e * glowOver(cosN, clamp(ratio, 1e-4, 1.0)), dir * dot(e, kGlowBright))) {
@@ -226,8 +266,8 @@ bool glowGather(vec3 P, vec3 N, vec3 V, vec2 xi, vec3 ray, out vec3 aim, out flo
                 }
             }
             if (near > 0.0) {
-                uvec2 whole = uvec2(first, tris);
-                if (tris > kGlowWhole && pictures != 0u) whole = glowParts((pictures >> 4u) + ((count + 1u) >> 1u), l);
+                if (tris > kGlowWhole && grouped) whole = uvec2(vec2(emissiveTris[l + n].v1.w, emissiveTris[l + n].emission.w) + 0.5);
+                else if (tris > kGlowWhole && pictures != 0u) whole = glowParts((pictures >> 4u) + ((count + 1u) >> 1u), i);
                 if (whole.y > 0u && whole.y <= kGlowWhole) glowTriangles(P, N, whole.x, whole.y, near);
                 else glowPoints(P, N, first, first + tris - 1u, r.v1.w, r.v2.w, clamp(int(float(kGlowPoints) * ratio), kGlowPoints / 4, kGlowPoints), xi, near);
             }
@@ -239,9 +279,12 @@ bool glowGather(vec3 P, vec3 N, vec3 V, vec2 xi, vec3 ray, out vec3 aim, out flo
     } else if (gGlowLamp == kEmNoLight) {
         aim = gGlowAt;
     } else {
+        EmPick pk;
+        pk.N = N; pk.V = V; pk.a2 = 0.0; pk.f0 = 0.0;
+        if (grouped) gGlowLamp = at + emLampOfGroup(pk, P, groups, gGlowLamp - at, gGlowTurn);// (of a group the ray goes to one lamp)
         // A lamp that is one point has its size and its shape in its shadows all the same. The shadow of a pipe under a strip light
         // is sharp one way and soft the other.
-        const EmTri r = emissiveTris[count + 1u + gGlowLamp];
+        const EmTri r = emissiveTris[gGlowLamp];
         aim  = r.v0.xyz;
         back = r.v0.w;
         if (emIsBall(r)) {
@@ -250,8 +293,6 @@ bool glowGather(vec3 P, vec3 N, vec3 V, vec2 xi, vec3 ray, out vec3 aim, out flo
             const float w   = sqrt(gGlowTurn * r.v2.z / 12.5663706), a = 6.2831853 * ray.y;
             aim += w * (cos(a) * t + sin(a) * cross(axis, t));
         } else {
-            EmPick pk;
-            pk.N = N; pk.V = V; pk.a2 = 0.0; pk.f0 = 0.0;
             const uint first = uint(r.v2.x + 0.5), tris = max(uint(abs(r.v2.y) + 0.5), 1u);
             emPickEval(pk, P, first, first + tris - 1u, r.v1.w, r.v2.w, 0.0, 1.0, kGlowEdge, 0.0, vec3(0.0, ray.yz));
             if (gEmPickAt[kGlowEdge - 1].w > 0.0) {
@@ -262,5 +303,18 @@ bool glowGather(vec3 P, vec3 N, vec3 V, vec2 xi, vec3 ray, out vec3 aim, out flo
     }
     return true;
 }
+
+#ifdef GLOW_AT_HITS
+// The same where a bounce ray lands (emissiveIrradiance), for a list too long for a table, of which a few samples by power find the
+// lamp above them now and then.
+vec3 glowAtHit(vec3 P, vec3 N, bool doShadows, inout uint seed) {
+    vec3  aim;
+    float back;
+    if (!glowGather(P, N, N, vec2(rnd(seed), rnd(seed)), vec3(rnd(seed), rnd(seed), rnd(seed)), aim, back)) return vec3(0.0);
+    const vec3  e = gGlowE * min(1.0, pc.fireflyClamp / max(max(gGlowE.r, max(gGlowE.g, gGlowE.b)), 1e-20)), from = P + N * SHADOW_EPS, to = aim - from;
+    const float d = max(length(to), 1e-4), tMax = d - max(back, min(SHADOW_EPS + 1e-3 * d, 1e-2));
+    return doShadows && tMax > 1e-3 && restirOccluded(from, to / d, tMax) ? vec3(0.0) : e;
+}
+#endif
 
 #endif// FAST_GLOW_GLSL

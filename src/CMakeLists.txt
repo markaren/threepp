@@ -1194,6 +1194,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/VulkanCoreSway.cpp"
             "threepp/renderers/vulkan/MaterialParts.cpp"
             "threepp/renderers/vulkan/EmitterTexture.cpp"
+            "threepp/renderers/vulkan/EmitterGroups.cpp"
             "threepp/renderers/vulkan/VulkanCoreUploads.cpp"
             "threepp/renderers/vulkan/VulkanCoreClusters.cpp"
             "threepp/renderers/vulkan/VulkanCoreIndirect.cpp"

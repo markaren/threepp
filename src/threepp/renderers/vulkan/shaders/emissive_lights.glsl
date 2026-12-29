@@ -63,6 +63,10 @@
 //                 none, its triangles are few themselves), padded to a whole record
 //   then          those parts, as EmTri triangles (host: EmitterPieces::few), which the
 //                 fast mode sums whole (fast_glow.glsl)
+//   then          in the fast mode, when L > kEmissiveGateMaxLights: the lights' parts as
+//                 above, and the lights in groups of groups (host: EmitterGroups.hpp),
+//                 a first record of every group and light, then a second one of each. The
+//                 header's v2.x is the record they begin at, v2.y how many there are
 // Needs, from the including shader: EmTri emissiveTris[], pc.emissiveCount,
 // pc.emissiveTotalPower. EM_CDF_FIRST and EM_CDF are optional (below), and so is
 // EM_POINT, for a shader that reads the light points. Callers check
@@ -567,6 +571,13 @@ float emPickLobe(in EmPick pk, vec3 L, float cosN, float a2) {
     return a2 / max(d * d, 1e-12) * cosN / (cosN + sqrt(pk.a2 + (1.0 - pk.a2) * cosN * cosN)) * (pk.f0 + (1.0 - pk.f0) * f * f * f * f * f);
 }
 
+// The area that a light shows toward a point, from its second record; `dir` the way from the point to it.
+float emShownArea(in EmTri r, vec3 dir) {
+    const vec3 m = r.v2.xyz, o = r.emission.xyz;
+    const vec3 shown = vec3(dot(vec3(m.x, o.x, o.y), dir), dot(vec3(o.x, m.y, o.z), dir), dot(vec3(o.y, o.z, m.z), dir));
+    return max(length(shown) - dot(r.v1.xyz, dir), 0.0);
+}
+
 // The luminance light l gives, from its second record. Its size (spread, the sine of
 // the half angle it is seen under) rounds off the horizon and widens the lobe.
 float emPickWeight(in EmPick pk, vec3 P, uint l) {
@@ -579,30 +590,76 @@ float emPickWeight(in EmPick pk, vec3 P, uint l) {
     float cosN = dot(pk.N, dir);
     if (cosN <= -spread) return 0.0;
     if (cosN < spread) cosN = (cosN + spread) * (cosN + spread) / (4.0 * spread);
-    const vec3  m     = r.v2.xyz, o = r.emission.xyz;
-    const vec3  shown = vec3(dot(vec3(m.x, o.x, o.y), dir), dot(vec3(o.x, m.y, o.z), dir), dot(vec3(o.y, o.z, m.z), dir));
-    const float aProj = max(length(shown) - dot(r.v1.xyz, dir), 0.0);
+    const float aProj = emShownArea(r, dir);
     const float a     = min(sqrt(pk.a2) + 0.5 * spread, 1.0);
     return r.v2.w * min(aProj / max(d2, r.v0.w * r.v0.w), kEmMaxSampleSolidAngle)
          * emPickLobe(pk, dir, cosN, pk.a2 > 0.0 ? a * a : 0.0);
 }
 
-// Whether P is in the highlight of one of the first L lights or near it: some of the light
+// Whether P is in the highlight of a light in the ball c or near it: some of the light
 // lies within kEmNearLobe times the lobe's width, where the lobe still has a hundredth of its
 // peak.
 #define kEmNearLobe 3.0
+bool emNearLobeOf(in EmPick pk, vec3 P, vec4 c) {
+    const vec3  toC = c.xyz - P;
+    const float d   = max(length(toC), 1e-6);
+    const vec3  h   = pk.V + toC / d;// twice the half angle's cosine long
+    const float len = max(length(h), 1e-3), cosH = max(dot(pk.N, h) / len, 1e-3);
+    const float w   = kEmNearLobe * sqrt(pk.a2) + min(c.w / d, 1.0) / len;
+    return 1.0 - cosH * cosH <= w * w * cosH * cosH;
+}
+// The same of one of the first L lights.
 bool emNearLobe(in EmPick pk, vec3 P, uint L) {
     for (uint l = 0u; l < L; ++l) {
-        const vec4  c   = emissiveTris[pc.emissiveCount + 1u + l].v0;
-        const vec3  toC = c.xyz - P;
-        const float d   = max(length(toC), 1e-6);
-        const vec3  h   = pk.V + toC / d;// twice the half angle's cosine long
-        const float len = max(length(h), 1e-3), cosH = max(dot(pk.N, h) / len, 1e-3);
-        const float w   = kEmNearLobe * sqrt(pk.a2) + min(c.w / d, 1.0) / len;
-        if (1.0 - cosH * cosH <= w * w * cosH * cosH) return true;
+        if (emNearLobeOf(pk, P, emissiveTris[pc.emissiveCount + 1u + l].v0)) return true;
     }
     return false;
 }
+#ifdef SHADE_FAST
+// THE FAST MODE HAS A LIST LONGER THAN THE TABLE IN GROUPS of groups (EmitterGroups.hpp), with records like a lamp's: a group far off
+// is one lamp. It is looked into where it is seen wide, or gives so much that what it is off by would show. In a hall of 66 lamps a
+// point looks at 55 of them and their groups, in a town of 900 at 146, and what it gets is a percent off.
+#define kEmGroupWide 0.35 // its radius by how far off it is; and
+#define kEmGroupFine 0.005// this part of all the light, divided by the square of that
+#define kEmInGroups (-1)  // EmPick::points: the pick goes over them
+// Where their first records start, and how many there are (0: none). The second ones lie so many behind.
+uvec2 emGroups() { return uvec2(emissiveTris[pc.emissiveCount].v2.xy + 0.5); }
+bool  emIsGroup(in EmTri r) { return r.v2.y == 0.0; }// (a lamp has a triangle)
+// How far a group or a lamp reaches the way n. (A group has a box: a street of lamps is flat.)
+float emReach(in EmTri r, vec3 n) { return emIsGroup(r) ? min(dot(abs(n), r.v1.xyz), r.v0.w) : r.v0.w; }
+// What record `at` as one lamp gives for the pick's lobe (emPickWeight), and its radius by how far off it is.
+float emGroupWeight(in EmPick pk, vec3 P, in EmTri r, uint at, uint count, out float ratio) {
+    const vec3  toC  = r.v0.xyz - P;
+    const float d2   = max(dot(toC, toC), 1e-12), invD = inversesqrt(d2);
+    const vec3  dir  = toC * invD;
+    const float over = clamp(emReach(r, pk.N) * invD, 1e-4, 1.0);
+    ratio = r.v0.w * invD;
+    float cosN = dot(pk.N, dir);
+    if (cosN <= -over) return 0.0;
+    if (cosN < over) cosN = (cosN + over) * (cosN + over) / (4.0 * over);
+    const EmTri q = emissiveTris[at + count];
+    const float a = min(sqrt(pk.a2) + 0.5 * min(ratio, 1.0), 1.0);
+    return q.v2.w * min(emShownArea(q, dir) / max(d2, r.v0.w * r.v0.w), kEmMaxSampleSolidAngle)
+         * emPickLobe(pk, dir, cosN, pk.a2 > 0.0 ? a * a : 0.0);
+}
+// A lamp of group `one`, drawn by what they give; `turn` of [0, 1) says which.
+uint emLampOfGroup(in EmPick pk, vec3 P, uvec2 groups, uint one, inout float turn) {
+    for (;;) {
+        const EmTri r = emissiveTris[groups.x + one];
+        if (!emIsGroup(r)) return one;
+        const EmTri a = emissiveTris[groups.x + one + 1u];
+        const uint  other = emIsGroup(a) ? uint(a.v2.x + 0.5) : one + 2u;// its second half, behind all of the first
+        float ratio;
+        const float x = emGroupWeight(pk, P, a, groups.x + one + 1u, groups.y, ratio);
+        const float y = emGroupWeight(pk, P, emissiveTris[groups.x + other], groups.x + other, groups.y, ratio);
+        const float part  = x + y > 0.0 ? x / (x + y) : 0.5;
+        const bool  first = turn < part;
+        turn = first ? turn / part : (turn - part) / max(1.0 - part, 1e-6);
+        one  = first ? one + 1u : other;
+    }
+}
+#endif
+
 // Set while what is lit was found along a ray drawn at random under Ray Reconstruction: a
 // rough surface's reflection. The next pixel's ray lands elsewhere and draws again.
 bool gEmDrawnHit = false;
@@ -623,6 +680,14 @@ EmPick emPickBuild(vec3 P, vec3 N, vec3 V, float a2, float f0, int EM, float rea
     gEmPickPlan.weighed = 0.0;
     if (emGateBound(P) * reach < 1.0) return pk;
     const uint L = emLightCount();
+#ifdef SHADE_FAST
+    if (L > uint(kEmissiveGateMaxLights) && emGroups().y > 0u) {
+        pk.points = kEmInGroups;
+        pk.count  = 1;
+        pk.sum    = reach;
+        return pk;
+    }
+#endif
 #ifdef EM_POINT
     if (emPointsOpen()) {
         pk.points = EM * kEmPickPoints;
@@ -720,7 +785,17 @@ vec3 emPickEval(in EmPick pk, vec3 P, uint lo0, uint hi0, float cdf0, float powe
         const float cosN  = dot(pk.N, L);
         const float cosLight = emShownCos(t, dot(-L, lnRaw) / max(length(lnRaw), 1e-20), false);
         if (cosN > 0.01 && cosLight > 0.0 && t.v2.w > 0.0) {
-            const vec3 e = t.emission.rgb * (emPickLobe(pk, L, cosN, pk.a2)
+            float a2 = pk.a2;
+#ifdef SHADE_FAST
+            // In a highlight a point is the piece of the lamp it stands for, and widens the lobe by its size (emPickWeight): beside a
+            // large lamp each point drew a line of its own.
+            if (a2 > 0.0) {
+                const float piece = t.v0.w * cosLight / dist2 * power / t.v2.w * share / float(points);
+                a2  = min(sqrt(a2) + 0.5 * min(sqrt(piece / 3.14159265), 1.0), 1.0);
+                a2 *= a2;
+            }
+#endif
+            const vec3 e = t.emission.rgb * (emPickLobe(pk, L, cosN, a2)
                          * min(t.v0.w * cosLight / dist2, kEmMaxSampleSolidAngle) * power / t.v2.w);
             E     += e / float(points);
             total += dot(e, vec3(0.2126, 0.7152, 0.0722));
@@ -737,6 +812,57 @@ vec3 emPickAim(int points, float xi) {
     while (i < points - 1 && gEmPickAt[i].w <= at) ++i;
     return gEmPickAt[i].xyz;
 }
+
+#ifdef SHADE_FAST
+// What all the lamps of the groups give for the pick's lobe, and where the shadow ray goes: to one of them drawn by that (`turn`), and
+// ends `back` before it.
+vec3 emPickGroups(in EmPick pk, vec3 P, float turn, vec3 shift, out vec3 aim, out float back) {
+    const uvec2 groups = emGroups();
+    // Less than this is not seen: the range gate's exposure term, and what the lobe is multiplied by for a highlight.
+    const float gate  = emissiveTris[pc.emissiveCount].v0.y;
+    const float least = gate > 0.0 ? 1.0 / gate : 0.0, leastOf = pk.a2 > 0.0 ? 2.0 * max(dot(pk.N, pk.V), 0.05) * least : least;
+    vec3  E   = vec3(0.0);
+    float sum = 0.0;
+    uint  one = kEmNoLight;
+    aim = P; back = 0.0;
+    for (uint i = 0u, next; i < groups.y; i = next) {
+        const EmTri r     = emissiveTris[groups.x + i];
+        const bool  group = emIsGroup(r);
+        const vec3  toC   = r.v0.xyz - P;
+        const float off   = max(length(toC) - r.v0.w, 0.0);
+        next = group ? uint(r.v2.x + 0.5) : i + 1u;
+        if (dot(pk.N, toC) <= -emReach(r, pk.N) || (group && r.emission.w * pk.sum < least * off * off)) continue;
+        float ratio;
+        float e = emGroupWeight(pk, P, r, groups.x + i, groups.y, ratio);
+        if (group && (ratio > kEmGroupWide || ratio * ratio * e > kEmGroupFine * max(sum, leastOf) ||
+                      (pk.a2 > 0.0 && ratio * ratio > pk.a2 && emNearLobeOf(pk, P, r.v0)))) {
+            next = i + 1u;
+            continue;
+        }
+        vec3  way  = r.emission.rgb * (e / max(dot(r.emission.rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-20));
+        vec4  at   = r.v0;
+        const float near = group ? 0.0 : smoothstep(kEmProxyMaxRatio, 1.5 * kEmProxyMaxRatio, ratio);
+        if (near > 0.0) {
+            const uint first = uint(r.v2.x + 0.5), tris = max(uint(abs(r.v2.y) + 0.5), 1u);
+            way = mix(way, emPickEval(pk, P, first, first + tris - 1u, r.v1.w, r.v2.w, 0.0, 1.0, kEmPickPoints, 0.0, shift), near);
+            e   = dot(way, vec3(0.2126, 0.7152, 0.0722));
+            if (gEmPickAt[kEmPickPoints - 1].w > 0.0) at = vec4(emPickAim(kEmPickPoints, shift.x), 0.0);
+        }
+        E += way;
+        if (dot(pk.N, at.xyz - P) <= 0.0 && !group) continue;
+        sum += e;
+        // The draw goes on inside the part `turn` fell in, stretched to [0, 1) again.
+        const float chance = e / max(sum, 1e-30);
+        if (turn < chance) { one = group ? i : kEmNoLight; aim = at.xyz; back = at.w; turn /= chance; }
+        else turn = (turn - chance) / max(1.0 - chance, 1e-6);
+    }
+    if (one != kEmNoLight) {
+        const vec4 at = emissiveTris[groups.x + emLampOfGroup(pk, P, groups, one, turn)].v0;
+        aim = at.xyz; back = at.w;
+    }
+    return E;
+}
+#endif
 
 #ifdef EM_POINT
 // `points` of sample s's light points, stratum k of `strata` on a stretch of the list's power
@@ -816,6 +942,18 @@ bool emPickSample(inout EmPick pk, int s, vec3 P, vec3 shift, out EmSample es) {
     es.light = kEmNoLight;
     es.w = 1.0; es.gw = 1.0; es.backoff = 0.0; es.lp = P;
     const float turn = fract(shift.x + float(s) * 0.7548776662);
+#ifdef SHADE_FAST
+    if (pk.points == kEmInGroups) {
+        E = emPickGroups(pk, P, turn, shift, es.lp, es.backoff);
+        const vec3 toL = es.lp - P;
+        es.dist = length(toL);
+        es.L    = toL / max(es.dist, 1e-10);
+        const float cosN = dot(pk.N, es.L);
+        if (es.dist <= 1e-4 || cosN <= 0.01) return false;
+        es.Le = E / max(emPickLobe(pk, es.L, cosN, pk.a2), 1e-20);
+        return true;
+    }
+#endif
     // The sample stands for stratum k of n on a stretch of the list's power: all of the list,
     // or in the coverage mode the light the plan gives the sample to.
     const bool cover = gEmPickPlan.cover;

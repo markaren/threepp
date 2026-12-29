@@ -65,6 +65,7 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 
 #define SHADE_FAST
+#define GLOW_AT_HITS
 #include "deferred_shade_00_common.glsl"
 #include "cluster_snap.glsl"// the prologue's: a pixel's own ray against the surfaces the rays trace
 #include "fast_open.glsl"
