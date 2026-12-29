@@ -339,7 +339,7 @@ vec3 glowAtHit(vec3 P, vec3 N, bool doShadows, inout uint seed) {
         gGlowSum  = 0.0;
         gGlowTurn = rnd(seed);
         glowTriangles(P, N);
-        e *= one > 0.0 ? mix(1.0, gGlowSum / one, near) : 0.0;
+        if (one > 0.0) e *= mix(1.0, gGlowSum / one, near);
     }
     float back;
     const vec3 aim = glowAim(P, N, N, vec2(rnd(seed), rnd(seed)), false, back);

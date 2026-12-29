@@ -113,7 +113,7 @@ namespace {
         const std::size_t at = nodes.size();
         nodes.push_back(sumOf(lamps, first, last));
         const std::size_t middle = halve(lamps, first, last);
-        for (const auto [from, to] : {std::pair{first, middle}, std::pair{middle, last}}) {
+        for (const auto& [from, to] : {std::pair{first, middle}, std::pair{middle, last}}) {
             if (to - from == 1) {
                 nodes.push_back(lamps[from]);
             } else {
@@ -203,8 +203,9 @@ EmitterLamp threepp::vulkan::emitterLamp(std::span<const float> list, std::size_
     }
     emitterFacing(faces, area, m);
     // As buildAndUploadEmissiveTris has it: from the back its normals the other way, from both sides twice |M w| and no term by them.
+    // (3: of a mesh that is no sheet, whose triangles are seen from their front alone.)
     const auto  sides = static_cast<std::uint32_t>(list[15]) & 3u;
-    const bool  both  = sides == 0u || sides == 3u;
+    const bool  both  = sides == 0u;
     const float net   = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
     const float half  = both ? 0.f : 0.5f, r = list[12], g = list[13], b = list[14], radius = 0.5f * std::sqrt(box.across());
     for (float& n : normal) n = sides == 2u ? -n : n;

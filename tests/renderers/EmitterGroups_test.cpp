@@ -296,12 +296,17 @@ TEST_CASE("lamps that lie apart in one mesh are lamps of their own") {
     }
     CHECK(from == 40);
 
-    // A sheet that shines from both sides shows its area to both.
+    // A sheet that shines from both sides shows its area to both. One of a box or a tube, whose far sides are behind its near ones, does not.
     List sheet;
     sheet.panel({0, 0, 0}, 2.f, 0.f);
     const auto both = emitterLamp(sheet.data, 0, 0.f);
     for (int k = 4; k < 7; ++k) CHECK(both.facing[k] == 0.f);
     CHECK(both.facing[9] == Catch::Approx(2.f).margin(0.03));
+    List side;
+    side.panel({0, 0, 0}, 2.f, 3.f);
+    const auto front = emitterLamp(side.data, 0, 0.f);
+    CHECK(front.facing[9] - front.facing[5] == Catch::Approx(2.f).margin(0.03));// to a point under it (emShownArea, the way there is up)
+    CHECK(front.facing[9] + front.facing[5] == Catch::Approx(0.f).margin(0.03));// and to one over it
 
     List many;
     for (int i = 0; i < 600; ++i) many.panel({3.f * float(i), 0, 0}, 1.f);

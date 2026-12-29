@@ -889,7 +889,7 @@ namespace threepp {
             block.record = triBegin;
             block.records = static_cast<uint32_t>(data.size() / 16) - triBegin;
             block.mappedCount = static_cast<uint32_t>(mapped.size()) - block.mapped;
-            blocks.push_back(block);
+            blocks.push_back(std::move(block));// (what is read of it from here on are numbers, and stays)
             const uint32_t triCnt = block.records;
             if (triCnt > 0) {
                 const float ex = block.boxMax[0] - block.boxMin[0], ey = block.boxMax[1] - block.boxMin[1],
