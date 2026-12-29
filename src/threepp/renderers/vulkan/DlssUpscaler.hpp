@@ -159,8 +159,8 @@ namespace threepp::vulkan {
             // wind-swept surfaces (grass!) whose motion vectors can't describe
             // the shader displacement, so accumulated history GHOSTS at their
             // edges. When `reactive` is true, recordDispatch generates an R8
-            // mask from the G-buffer IDs flags (fsr_reactive.comp — shared
-            // shader) and feeds it as pInBiasCurrentColorMask so those pixels
+            // mask from the G-buffer IDs flags (dlss_bias.comp) and feeds it
+            // as pInBiasCurrentColorMask so those pixels
             // favor the current frame. Same inputs as the FSR path: `frame`
             // picks the per-fif mask image + set, `idsView` is this frame's
             // raster G-buffer IDs view (SHADER_READ_ONLY, usampler2D).
@@ -168,6 +168,12 @@ namespace threepp::vulkan {
             VkImageView   idsView       = VK_NULL_HANDLE;
             bool          reactive      = false;
             float         reactiveValue = 0.6f;
+            // Last frame's G-buffer depth and motion, in depthLayout and
+            // motionLayout. With them the mask has the pixels that have just
+            // come into view as well (null, both: not). recordDispatch leaves
+            // the mask in SHADER_READ_ONLY (biasMaskView).
+            VkImageView   prevDepthView  = VK_NULL_HANDLE;
+            VkImageView   prevMotionView = VK_NULL_HANDLE;
 
             // Ray Reconstruction. When set and rayReconstructionValid(), the
             // DLSSD evaluate runs instead of SR's, with the shade's four guide
@@ -196,6 +202,12 @@ namespace threepp::vulkan {
         // leaves this frame in the output: the colour, stretched
         // (recordPlainUpscale).
         void recordDispatch(const DispatchInputs& in);
+
+        // The mask of `reactive` that recordDispatch makes for this frame (null:
+        // it makes none).
+        [[nodiscard]] VkImageView biasMaskView(uint32_t frame) const {
+            return reactivePipe_ && frame < reactive_.size() ? reactive_[frame].view : VK_NULL_HANDLE;
+        }
 
         // ── Ray Reconstruction (DLSS-D) ───────────────────────────────────
         // The DLSSD feature lives beside SR's and is created and released by
@@ -288,7 +300,7 @@ namespace threepp::vulkan {
         void shutdownNgx();
         void releaseNgx();// drop this instance's NGX reference; the last one shuts NGX down
 
-        // ── Bias-mask generator (fsr_reactive.comp, shared with FSR) ─────────
+        // ── Bias-mask generator (dlss_bias.comp) ─────────────────────────────
         // R8 mask per frame-in-flight at DISPLAY extent, which no render extent
         // exceeds; the compute writes only the render-extent sub-region each
         // frame. Pipeline built once in the ctor; images (re)allocated in

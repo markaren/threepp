@@ -225,6 +225,11 @@ namespace threepp::vulkan {
             std::array<float, 16> skyReproj{};// prevVP * inverse(currVP), unjittered
             bool        restart = false;
             float       historyCap = 0.f;// ShadePush::historyCap: set while the environment moves
+            // What has just come into view (DlssUpscaler::biasMaskView, in
+            // SHADER_READ_ONLY) and the picture the upscaler was given (in
+            // GENERAL). Both, or neither.
+            VkImageView newInView = VK_NULL_HANDLE;
+            VkImageView given     = VK_NULL_HANDLE;
         };
         void recordSettle(VkCommandBuffer cb, uint32_t frame, const SettleInputs& in);
 
@@ -352,7 +357,7 @@ namespace threepp::vulkan {
         uint32_t settledIndex_ = 0;       // the one written this frame
         uint64_t settledSerial_ = 0;
         bool settledValid_ = false;
-        VkDescriptorSetLayout settleDsLayout_   = VK_NULL_HANDLE;// storage@0,1,4 + samplers@2,3,5
+        VkDescriptorSetLayout settleDsLayout_   = VK_NULL_HANDLE;// storage@0,1,4 + samplers@2,3,5,6,7
         VkPipelineLayout      settlePipeLayout_ = VK_NULL_HANDLE;
         VkPipeline            settlePipe_       = VK_NULL_HANDLE;
         std::vector<VkDescriptorSet> settleSets_;// [frame], written at each record

@@ -1994,6 +1994,7 @@ if (THREEPP_WITH_VULKAN)
     # compile it when either upscaler is enabled.
     if (THREEPP_WITH_FSR OR THREEPP_WITH_DLSS)
         compile_vulkan_shader(threepp "${_vk_shaders}/fsr_reactive.comp" kFsrReactiveCompSpv)
+        compile_vulkan_shader(threepp "${_vk_shaders}/dlss_bias.comp" kDlssBiasCompSpv)
     endif ()
     # Hybrid raster overlay: wireframe + Line/LineSegments draw on top of
     # the post-TAA swapchain image. Depth-tested against the G-buffer's

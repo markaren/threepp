@@ -1926,17 +1926,16 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             };
 
             // An external upscaler borrows its inputs into its own layouts and
-            // hands them back: the colour with UNDEFINED as the old layout (its
-            // contents are not needed afterwards), the depth with its contents
-            // kept. A layout transition is a write, so to the graph it WRITES
-            // the colour and depth it reads. Its own barriers are full
-            // ALL_COMMANDS ones.
+            // hands them back: the depth with its contents, the colour with them
+            // from DLSS and without from FSR. A layout transition is a write, so
+            // to the graph it WRITES the colour and depth it reads. Its own
+            // barriers are full ALL_COMMANDS ones.
             const auto declareUpscaler = [&](rg::PassBuilder& pass, rg::ImageHandle history) {
-                const rg::Access discard{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                                         VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, kGeneral, true};
+                const rg::Access colourBorrow{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, kGeneral, true};
                 const rg::Access depthBorrow{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, kDepthRO, true};
-                pass.use(sceneHdr, discard)
+                pass.use(sceneHdr, colourBorrow)
                         .use(depth, depthBorrow)
                         .use(motion, rg::sampled(kShaderRO))
                         .use(ids, rg::sampled(kShaderRO))
@@ -2014,6 +2013,13 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 din.idsView       = gb[f].ids.view;
                 din.reactive      = true;
                 din.reactiveValue = 0.6f;
+                // In the fast mode it has what has just come into view as well:
+                // Super Resolution leaves dots there of what stood before it.
+                const bool uncovered = fastMode_;
+                if (uncovered) {
+                    din.prevDepthView  = gbPrev.depth.view;
+                    din.prevMotionView = gbPrev.motion.view;
+                }
                 // Ray Reconstruction (setDlssRayReconstruction): the DLSSD
                 // evaluate replaces SR's, with the four guides this frame's
                 // shade wrote (its kRayRecon permutation, the same
@@ -2051,10 +2057,10 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     gpuTimings_->end(c, TP_TAA, f);
                 });
                 declareUpscaler(pass, upscaled);
+                if (uncovered) pass.use(depthPrev, rg::sampled(kDepthRO)).use(motionPrev, rg::sampled(kShaderRO));
                 if (dlssRr) {
                     // Borrowed from GENERAL and handed back with UNDEFINED as the
-                    // old layout, like the colour (declareUpscaler): to the
-                    // graph a discarding read.
+                    // old layout: to the graph a discarding read.
                     const rg::Access discard{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, kGeneral, true};
                     pass.use(g.importImage("rr.diffuseAlbedo", gb[f].rrDiffuseAlbedo.image, kColor, 1, kGeneral), discard)
@@ -2081,6 +2087,12 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     settle.skyReproj    = view().taaSkyReproj_;
                     settle.restart      = din.reset || settleHistory.restart;
                     settle.historyCap   = envHistoryCap_;
+                    // What the mask says has just come into view starts anew.
+                    const VkImageView newInView = uncovered && !din.reset ? viewDlss->biasMaskView(f) : VK_NULL_HANDLE;
+                    if (newInView != VK_NULL_HANDLE) {
+                        settle.newInView = newInView;
+                        settle.given     = din.colorView;
+                    }
                     vulkan::TaaResolve* taa = view().taa_.get();
                     auto average = g.addPass(dlssRr ? "rr.settle" : "dlss.settle", [taa, settle, f](VkCommandBuffer c) {
                         taa->recordSettle(c, f, settle);
@@ -2093,6 +2105,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                                  rg::storageWrite())
                             .use(motion, rg::sampled(kShaderRO))
                             .use(ids, rg::sampled(kShaderRO));
+                    if (newInView != VK_NULL_HANDLE) average.use(sceneHdr, rg::sampled(kGeneral));
                 }
                 // The lens on the resolved picture (see dofOn above), before
                 // the bloom is built from it. The upscaler hands the depth back
