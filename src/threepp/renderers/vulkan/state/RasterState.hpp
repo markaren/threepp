@@ -48,8 +48,8 @@ namespace threepp::vulkan::impl {
         VkPipelineLayout      rasterPipelineLayout = VK_NULL_HANDLE;
         // The G-buffer pipeline: gbuffer_indirect.vert with bindless vertex
         // pulling, zero vertex input bindings, the per-frame DrawInfo SSBO at
-        // binding 4; the opaque buckets draw through it in 1-4
-        // vkCmdDrawIndirect calls (recordRasterGbufPass), decals and
+        // binding 4; the opaque buckets draw through it, a
+        // vkCmdDrawIndirect each (recordRasterGbufPass), decals and
         // particle fields through the variants below. Non-null also means
         // the raster G-buffer path is ready.
         VkPipeline            rasterGbufIndirectPipeline = VK_NULL_HANDLE;
@@ -71,6 +71,16 @@ namespace threepp::vulkan::impl {
         // layout, fragment stage and state as the indirect pipeline: the vertex stage pulls from the triangle list
         // the cluster passes wrote, whose address arrives by push constant.
         VkPipeline            rasterGbufClusterPipeline = VK_NULL_HANDLE;
+
+        // The primary view's G-buffer by way of the triangle each pixel shows (VisibilityPass, recordGbufferByTriangle).
+        // Made when a frame is first to be drawn so. rasterGbufOnDepthPass: rasterGbufRenderPass with the depth it finds.
+        std::unique_ptr<vulkan::VisibilityPass> visibility_;
+        VkRenderPass rasterGbufOnDepthPass = VK_NULL_HANDLE;
+        bool         byTriangleThisFrame_  = false;// as the primary's draw build sorted its groups (kDrawGroups)
+        // The last frame had so many triangles to a pixel that it pays (countTriangles), and THREEPP_VK_VISIBILITY_BUFFER,
+        // which decides in its stead.
+        bool                           denseTriangles_ = false;
+        const std::optional<long long> byTriangleEnv_  = env::integer("THREEPP_VK_VISIBILITY_BUFFER");
 
         // Nearest-filter sampler used by the deferred shade to read gbuffer
         // attachments. Nearest avoids bilinear smearing of normal/motion/ids

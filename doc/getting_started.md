@@ -812,6 +812,7 @@ renderer.setRestirDIEnabled(true);
 renderer.setRenderScale(1.f);    // trace at native res (default 0.67, upsampled by DLSS, FSR or TAA)
 renderer.setFireflyClamp(6.0f);
 renderer.setShadowMode(VulkanRenderer::ShadowMode::ShadowMaps);  // cascaded maps instead of shadow rays
+renderer.setFastMode(true);      // for high frame rates (a 240 Hz screen): a ray or two a pixel, no denoiser (default off)
 if (!renderer.rayTracingSupported()) { /* raster fallback: shadow maps, no traced GI, no lidar */ }
 ```
 

@@ -1372,6 +1372,20 @@ namespace threepp_py {
                      "Blocking form: begin a session, render() until `samples` per pixel are in, read "
                      "and stop. Returns (H, W, 3) float32 linear RGB, top row first; (0, 0, 3) when no "
                      "frame added samples. See path_trace_begin for what the trace models.")
+                // For high frame rates: a ray or two a pixel, and no denoiser.
+                .def_property("fast_mode",
+                              [](PyVulkanRenderer& r) { return r.native().fastMode(); },
+                              [](PyVulkanRenderer& r, bool v) { r.native().setFastMode(v); },
+                              "For high frame rates (a 240 Hz screen): a ray or two a pixel, and no denoiser. Default off. "
+                              "One ray a pixel for the sun's shadows, shadow maps for the lamps with cast_shadow, a few "
+                              "half-resolution rays for the other lights' shadows and one for the bounce light, rays of "
+                              "its own only for what mirrors, glass and water, and DLSS Super Resolution (or, with dlss "
+                              "off, FSR or TAA) without Ray Reconstruction. Switch it at any time: the frames stay as they "
+                              "are until the other mode's shaders are compiled (fast_mode_active), up to a minute the first "
+                              "time.")
+                .def_property_readonly("fast_mode_active",
+                                       [](PyVulkanRenderer& r) { return r.native().fastModeActive(); },
+                                       "The last frame was drawn in the fast mode. Never without ray_tracing.")
                 // Shadows: 'auto' (ray traced where ray_tracing, else shadow
                 // maps), 'rt', 'sm' (shadow maps), 'off'.
                 .def_property("shadow_mode",
@@ -1745,6 +1759,8 @@ namespace threepp_py {
                                            d["fog_march_ms"] = t.fogMarchMs;
                                            // The half-res GI gather; 0 under Ray Reconstruction.
                                            d["gi_gather_ms"] = t.giGatherMs;
+                                           // The fast mode's half-resolution rays (shadows, bounce light); 0 out of it.
+                                           d["fast_light_ms"] = t.fastLightMs;
                                            // The net of light under a River; 0 without one, or without murk.
                                            d["river_net_ms"] = t.riverNetMs;
                                            // The primary's field billboards into the HDR sprite
@@ -2332,11 +2348,12 @@ namespace threepp_py {
                                            d["list_overflows"] = s.listOverflows;
                                            d["ceiling_fallbacks"] = s.ceilingFallbacks;
                                            d["standard_frames"] = s.standardFrames;
+                                           d["visibility_buffer"] = s.visibilityBuffer;
                                            d["build_seconds"] = s.buildSeconds;
                                            d["upload_seconds"] = s.uploadSeconds;
                                            return d;
                                        },
-                                       "What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory the landed hierarchies hold now (hierarchy_bytes: one that was dropped or freed is not counted) and that of the pass's lists, and last frame's measurement (clusters kept, clusters left out because other things hide them, triangles drawn, (instance, cluster) pairs tested; one frame behind), list_overflows (frames the lists ran out), ceiling_fallbacks (frames whose cluster work passed what the cull addresses, 2^32 pairs or 2^22 runs, and were drawn the ordinary way) and standard_frames (frames with hierarchies ready that drew the ordinary way all the same: gpu_instances, the frames after a ceiling fallback).")
+                                       "What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory the landed hierarchies hold now (hierarchy_bytes: one that was dropped or freed is not counted) and that of the pass's lists, and last frame's measurement (clusters kept, clusters left out because other things hide them, triangles drawn, (instance, cluster) pairs tested; one frame behind), list_overflows (frames the lists ran out), ceiling_fallbacks (frames whose cluster work passed what the cull addresses, 2^32 pairs or 2^22 runs, and were drawn the ordinary way), standard_frames (frames with hierarchies ready that drew the ordinary way all the same: gpu_instances, the frames after a ceiling fallback) and visibility_buffer (the last frame was drawn as one: first which triangle each pixel shows, then each pixel's surface once; it is where the view holds a triangle for every four pixels or more).")
                 .def_property("cutout_ray_distance",
                               [](PyVulkanRenderer& r) { return r.native().cutoutRayDistance(); },
                               [](PyVulkanRenderer& r, float v) { r.native().setCutoutRayDistance(v); },

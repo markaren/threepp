@@ -163,6 +163,12 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
             SKIP_REGULAR_EXPRESSION "no Vulkan device"
             ENVIRONMENT THREEPP_VULKAN_NO_RT=1)
 
+    # The G-buffer drawn as a visibility buffer against the one drawn straight,
+    # over a scene with a mesh of every kind, and the rule that picks it.
+    add_test_executable(VulkanVisibilityBuffer_test)
+    set_tests_properties(VulkanVisibilityBuffer_test PROPERTIES
+            SKIP_REGULAR_EXPRESSION "no Vulkan device|cannot draw one")
+
     add_vulkan_test(VulkanGolden_test CAPTURE DATA PROJECT)
 
     # The cloud layer beyond its own pixels: its shadows on the ground, the
@@ -319,6 +325,9 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # sum over all rows: the same strain whatever the order, zero after a build;
     # CPU only.
     add_test_executable(TlasDrift_test)
+    # Many glowing surfaces in groups of groups (EmitterGroups): the fast mode's
+    # walk over them against the plain sum over all of them; CPU only.
+    add_test_executable(EmitterGroups_test)
     # The renderer's chunked parallel loop (vulkan::par::runIf): an exception
     # from a chunk reaches the caller once the chunks have let go, where on a
     # pool worker it ended the process; CPU only.

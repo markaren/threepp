@@ -25,6 +25,12 @@
 //           105,000, 0.69 at 405,000.
 // A slower GPU pays more for both. Nothing is read back or timed, so a run
 // repeats. Rows tlas_gen.comp writes (setGpuTlasInstances) are not seen here.
+//
+// A tree that did not last long is followed by one built the quick way
+// (PREFER_FAST_BUILD): in a wood where plants change their level of detail on
+// every frame of a walk, 226,000 instances, such a build cost 0.65 ms over a
+// refit and the slow one 1.30, and what the rays lost was too little to measure.
+// Once things have come to rest the tree is built the slow way, to stay.
 #ifndef THREEPP_VULKAN_TLASDRIFT_HPP
 #define THREEPP_VULKAN_TLASDRIFT_HPP
 
@@ -81,15 +87,23 @@ namespace threepp::vulkan {
 
         // Whether a build of these instances pays by now, this frame counted.
         [[nodiscard]] bool due(size_t instances) const {
+            if (quick_ && age_ >= kRest) return true;
             return strain_ > 0u && waste_ + strain_ >= (kBuild + instances * kBuildPer100 / 100u) * kUnit;
         }
         // A frame's rays have been traced through the tree as it is.
-        void frame() { waste_ += strain_; }
+        void frame() {
+            waste_ += strain_;
+            if (age_ < kRest) ++age_;
+        }
+        // Whether the tree built now had better be a quick one.
+        [[nodiscard]] bool quick() const { return age_ < kOften; }
 
         // The tree was built of `count` instances, at(row) where each one's origin
-        // is now: that is its place from here on.
+        // is now: that is its place from here on. `quick`: the quick way.
         template<class At>
-        void built(size_t count, At&& at) {
+        void built(size_t count, At&& at, bool quick = false) {
+            quick_ = quick;
+            age_   = 0u;
             const size_t before = std::min(rows_.size(), count);
             rows_.resize(count);
             touched_.resize((count + kBlock - 1u) / kBlock, 0u);
@@ -111,6 +125,8 @@ namespace threepp::vulkan {
         static constexpr uint64_t kBuild       = 15000u;
         static constexpr uint64_t kBuildPer100 = 14u;// and 0.14 an instance
         static constexpr size_t   kBlock       = 256u;
+        static constexpr uint32_t kOften       = 8u; // frames: a tree that lasted no longer is followed by a quick one,
+        static constexpr uint32_t kRest        = 32u;// and one that has lasted this long is to last
 
         struct Row {
             float    at[3] = {0.f, 0.f, 0.f};// its origin at the last build
@@ -125,6 +141,8 @@ namespace threepp::vulkan {
         std::vector<uint8_t> touched_;// blocks of rows placed since the last build
         uint64_t strain_ = 0u;        // the rows' now, in all
         uint64_t waste_  = 0u;        // ...and summed over the frames since the build
+        uint32_t age_    = kRest;     // frames since the build, up to kRest
+        bool     quick_  = false;     // how it was built
     };
 
 }// namespace threepp::vulkan

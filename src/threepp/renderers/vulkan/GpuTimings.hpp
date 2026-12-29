@@ -161,7 +161,9 @@ namespace threepp::vulkan {
         TP_OceanWash      = 36,
         // The net of light under running water (river_net.comp).
         TP_RiverNet       = 37,
-        TP_COUNT          = 38,
+        // The fast mode's light that no shadow map answers (fast_light.comp).
+        TP_FastLight      = 38,
+        TP_COUNT          = 39,
     };
     inline constexpr uint32_t kTimingSlots = TP_COUNT * 2u;
     static_assert(TP_COUNT <= 64, "GpuTimings::maskRecorded_ holds a bit per TimingPass");

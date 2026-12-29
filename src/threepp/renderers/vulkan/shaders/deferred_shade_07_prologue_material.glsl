@@ -78,12 +78,12 @@
     // the denoised indirect and RR's diffuse guide all take it; its SPECULAR at
     // each specular term (evalLight's gCoatBase, the env and the traced lobe).
     // Glass keeps its own path. ccW == 0 leaves every value bit-for-bit as it was.
-    float ccW = 0.0, ccRough = 0.03, ccBase = 1.0;
+    float ccW = 0.0, ccMat = 0.03, ccRough = 0.03, ccBase = 1.0;// (ccMat: ccRough before the widening)
     if (pmClearcoat > 0.0 && pmTransmission <= 0.0) {
         ccW = clamp(hitTex(pm.clearcoatTexIndex, pm.uvTransformClearcoat, primUv, vec3(pmClearcoat)).r, 0.0, 1.0);
-        const float crMat = clamp(hitTex(pm.clearcoatRoughnessTexIndex, pm.uvTransformClearcoatRough, primUv,
-                                         vec3(pm.clearcoatRoughness)).g, 0.03, 1.0);
-        ccRough = min(sqrt(crMat * crMat + specAaKernelSq), 1.0);
+        ccMat = clamp(hitTex(pm.clearcoatRoughnessTexIndex, pm.uvTransformClearcoatRough, primUv,
+                             vec3(pm.clearcoatRoughness)).g, 0.03, 1.0);
+        ccRough = min(sqrt(ccMat * ccMat + specAaKernelSq), 1.0);
         ccBase  = 1.0 - ccW * (0.04 + 0.96 * pow(1.0 - NdotV, 5.0));
         albedo *= ccBase;
     }
@@ -97,7 +97,7 @@
     // the gather picks the right path: stochastic real GI ONLY for the demod path
     // (it gets accumulated/denoised); the INLINE path uses the DETERMINISTIC GI
     // (1-spp would just be noisy there — that was the transparent-quad wobble).
-    const bool denoiseOn = kRR || flagOn(4u);// Ray Reconstruction runs with the denoiser on only
+    const bool denoiseOn = !kFast && (kRR || flagOn(4u));// Ray Reconstruction runs with the denoiser on only
     // Dispatch B forces the INLINE path (demodIndirect=false) — same
     // precedent as glass: a self-contained pixel color with no
     // dependency on the demod GI accumulator's cross-frame state, which

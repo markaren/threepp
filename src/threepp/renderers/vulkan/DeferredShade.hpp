@@ -420,17 +420,35 @@ namespace threepp::vulkan {
             // pixel. It reads them only with `ao` and the denoiser on. Never with
             // rayRecon.
             bool giHalf = false;
+            // The fast mode's frame (setFastMode): the sky and the plain surfaces
+            // are drawn by kernels that trace no ray, water whose rays meet
+            // nothing by one that only casts them, and the rest (mirrors, special
+            // surfaces, the other water) by the others' kFastMode permutation
+            // (constant_id 15; flags bit 9 for the sort). Without the denoiser and
+            // ReSTIR DI.
+            bool fast = false;
+            // In the fast mode, where no shadow map holds the sun's shadows: a ray
+            // at every pixel finds them, ahead of the shade's kernels
+            // (fast_sun.comp, fast_sun_even.comp, recorded by recordDispatch).
+            bool sunRays = false;
         };
         // Dispatch the deferred shade over the render extent.
         void recordDispatch(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p);
-        // Whether the next frames could be drawn with this G-buffer sample count,
-        // Ray Reconstruction state or half-res GI gather (those not given: as the
-        // last frame had them) without waiting for a compile. False: the kernels
-        // they need are compiling on worker threads, and the caller keeps drawing
-        // as before. Always true where nothing compiles in the background, and
-        // before the first frame, which compiles what it needs on its own.
-        [[nodiscard]] bool switchReady(std::optional<uint32_t> msaaSamples, std::optional<bool> rayRecon,
-                                       std::optional<bool> giHalf = std::nullopt);
+        // What a switch changes in the frames after it. Those not given stay as the
+        // last frame had them.
+        struct Switch {
+            std::optional<uint32_t> msaaSamples{};
+            std::optional<bool>     rayRecon{};
+            std::optional<bool>     giHalf{};
+            std::optional<bool>     shadowMaps{};
+            std::optional<bool>     fast{};
+        };
+        // Whether the frames after it could be drawn without waiting for a compile.
+        // False: the kernels they need are compiling on worker threads, and the
+        // caller keeps drawing as before. Always true where nothing compiles in the
+        // background, and before the first frame, which compiles what it needs on
+        // its own.
+        [[nodiscard]] bool switchReady(const Switch& to);
         // The sun's fog march at half resolution with temporal accumulation
         // (fog_march.comp), for the shade dispatch `p` describes (its flags,
         // extent and frame; p.fogHalf set). Record before that dispatch, as its
@@ -447,8 +465,12 @@ namespace threepp::vulkan {
         // dispatch `p` describes (its flags, extent and frame; p.giHalf set). Record before that dispatch, as its own graph pass
         // (Stage::GiGather). Its pipeline comes from switchReady or is built at the
         // first call. Not without ray query.
-        void recordGiGather(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p);
-        [[nodiscard]] bool giGatherAvailable() const { return giGatherMod_ != VK_NULL_HANDLE; }
+        void recordGiGather(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p) { recordHalfRes(cb, frame, giGather_, p); }
+        [[nodiscard]] bool giGatherAvailable() const { return giGather_.mod != VK_NULL_HANDLE; }
+        // The fast mode's light that no shadow map answers, at half resolution
+        // (fast_light.comp, then fast_light_even.comp), for the shade dispatch `p`
+        // describes (p.fast set). As recordGiGather, with Stage::FastLight.
+        void recordFastLight(VkCommandBuffer cb, uint32_t frame, const DispatchParams& p);
 
         // Clustered light culling: one thread per cluster cell tests every
         // light's cull sphere against the cell's view-space AABB and writes
@@ -514,7 +536,7 @@ namespace threepp::vulkan {
         void recordRtao(VkCommandBuffer cb, uint32_t frame,
                         uint32_t width, uint32_t height,
                         uint32_t frameCounter, bool cutoutTest, bool historyStale,
-                        float camDeltaLen, float lodTolPx = 0.f);
+                        float camDeltaLen, float lodTolPx);
 
         // Particle billboard lighting (particle_light.comp): one thread per
         // live overlay particle evaluates the deferred light field at the
@@ -570,7 +592,7 @@ namespace threepp::vulkan {
         // SPIR-V, so each stage declares exactly that — no hand-written list.
         // The barriers BETWEEN a stage's own dispatches (froxel inject →
         // integrate, the à-trous chain) stay inside the record* functions.
-        enum class Stage { Shade, FilterComposite, ClusterBuild, Froxels, CloudMarch, CloudShadow, CloudSky, Rtao, ParticleLight, FogMarch, GiGather, RiverNet, Count };
+        enum class Stage { Shade, FilterComposite, ClusterBuild, Froxels, CloudMarch, CloudShadow, CloudSky, Rtao, ParticleLight, FogMarch, GiGather, FastLight, RiverNet, Count };
         void declare(rg::RenderGraph& graph, rg::PassBuilder& pass, Stage stage, uint32_t frame,
                      VkDescriptorSet particleIoSet = VK_NULL_HANDLE) const;
 
@@ -603,10 +625,13 @@ namespace threepp::vulkan {
         bool                  specProbe_    = false;// THREEPP_VK_SHADE_SPEC_PROBE
         // Kept for the lazy creates: one a pixel class (kShadeClass*), the first for
         // any pixel, and the plain pixels' bounce ray (kShadeKernelTrace). Only the
-        // first without ray query.
-        std::array<VkShaderModule, kShadeKernelCount> shadeMods_{};
+        // first without ray query. The second row: the fast mode's own, for the
+        // classes that have one there.
+        std::array<std::array<VkShaderModule, kShadeKernelCount>, 2> shadeMods_{};
         // The key bits each module has a use for (see classKey).
-        std::array<uint64_t, kShadeKernelCount> shadeKeyBits_{};
+        std::array<std::array<uint64_t, kShadeKernelCount>, 2> shadeKeyBits_{};
+        // The row that class `cls` of a frame of `key` is drawn from.
+        [[nodiscard]] uint32_t shadeRow(uint64_t key, uint32_t cls) const;
         [[nodiscard]] VkShaderModule shadeModule(uint64_t key) const;
         std::vector<std::pair<uint64_t, VkPipeline>> shadePerms_;// key -> permutation
         // The frame's key, as the kernel that shades any pixel has it.
@@ -676,7 +701,7 @@ namespace threepp::vulkan {
         void addShadePipeline(uint64_t key, VkPipeline perm);
         void reportFailed(uint64_t key, const std::exception_ptr& error);
         [[nodiscard]] bool hasFailed(uint64_t key) const;
-        // shadeMods_, giGatherMod_, pipeLayout_ and dsLayout_, which a background
+        // shadeMods_, the half-res kernels' modules, pipeLayout_ and dsLayout_, which a background
         // compile holds too: destroyed with the last holder.
         std::shared_ptr<const void> shadeHandles_;
         std::optional<uint64_t> wantedKey_;// the last frame's
@@ -718,15 +743,41 @@ namespace threepp::vulkan {
         VkPipeline            fogMarchPipe_        = VK_NULL_HANDLE;// half-res sun fog march (fog_march.comp)
         VkPipeline            riverNetPipe_        = VK_NULL_HANDLE;// river_net.comp
         Buffer                riverNet_{};                          // its map (river_net.glsl's RiverNetBuf)
-        // The half-res GI gather (gi_gather.comp): its module, kept for the
-        // pipeline, which is built on first use.
-        VkShaderModule        giGatherMod_         = VK_NULL_HANDLE;
-        VkPipeline            giGatherPipe_        = VK_NULL_HANDLE;
-        VkPipeline giGatherPipeline();
-        // That pipeline is built, or takes a compile on this thread after all.
+        // A kernel that traces rays ahead of the shade's (gi_gather.comp and
+        // fast_light.comp at half resolution, fast_sun.comp at every pixel and
+        // fast_metal.comp at every pixel of a metal), or takes such rays together
+        // (the fast_*_even.comp): its module, kept for the pipeline, which is
+        // built on first use.
+        struct RayKernel {
+            const char*    name;
+            uint64_t       job;// the worker's key for it
+            VkShaderModule mod  = VK_NULL_HANDLE;
+            VkPipeline     pipe = VK_NULL_HANDLE;
+        };
+        // No shade variant's key has these bits.
+        RayKernel giGather_{"gi_gather", 1ull << 63u};
+        RayKernel fastLight_{"fast_light", 1ull << 62u};
+        RayKernel fastSun_{"fast_sun", 1ull << 61u};
+        RayKernel fastLightEven_{"fast_light_even", 1ull << 58u};
+        RayKernel fastSunEven_{"fast_sun_even", 1ull << 55u};
+        RayKernel fastMetal_{"fast_metal", 1ull << 63u | 1u};
+        RayKernel fastMetalEven_{"fast_metal_even", 1ull << 63u | 2u};
+        std::array<RayKernel*, 6> fastKernels() {
+            return {&fastLight_, &fastSun_, &fastLightEven_, &fastSunEven_, &fastMetal_, &fastMetalEven_};
+        }
+        // The pipeline is built, or takes a compile on this thread after all.
         // False while it compiles on a worker thread, which the first call starts.
-        bool giGatherReady();
-        // The ShadePush the shade, the fog march and the GI gather push for dispatch `p`.
+        bool rayKernelReady(RayKernel& k);
+        VkPipeline rayKernelPipeline(RayKernel& k);
+        void recordHalfRes(VkCommandBuffer cb, uint32_t frame, RayKernel& k, const DispatchParams& p);
+        // The fast mode's sun, its rays or what they come to (`k`): every pixel. The set is bound.
+        void recordFastSun(VkCommandBuffer cb, RayKernel& k, const DispatchParams& p, ShadePush push);
+        bool sunRaysBefore_ = false;// the last frame's dispatch A had sunRays: there is a history of them
+        // What the fast mode's metals reflect, its rays or what they come to (`k`): the metals' lists where the pixels are
+        // sorted, else the whole view. The set is bound.
+        void recordMetal(VkCommandBuffer cb, RayKernel& k, const DispatchParams& p, ShadePush push);
+        bool metalRaysBefore_ = false;// as sunRaysBefore_
+        // The ShadePush the shade, the fog march and the half-res kernels push for dispatch `p`.
         [[nodiscard]] ShadePush shadePush(const DispatchParams& p) const;
         // Particle billboard lighting (particle_light.comp) — set 0 is the
         // shared deferred set, set 1 the caller's particle IO buffers.

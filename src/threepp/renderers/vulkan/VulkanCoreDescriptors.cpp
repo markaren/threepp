@@ -119,9 +119,9 @@ void VulkanRenderer::Impl::rewriteBloomDescriptors() {
                 din.depthPerFrame    = depthViews.data();
                 din.sceneHdrPerFrame = sceneViews.data();
                 dof_->resize(renderExtent().width, renderExtent().height, din);
-                // The ray-reconstruction lens defocuses what the upscaler
-                // wrote: the history slot this frame-in-flight writes, at its
-                // own (display) extent.
+                // The lens after the upscaler (Ray Reconstruction, or DLSS in
+                // the fast mode) defocuses the resolved picture: the history
+                // slot this frame-in-flight writes, at its own (display) extent.
                 if (dofUpscaled_) {
                     const auto& hist = view().taa_->historyImage2D(vulkan::TaaResolve::writeSlotFor(0));
                     din.sceneHdrPerFrame = hdrSceneViews.data();
@@ -833,7 +833,7 @@ void VulkanRenderer::Impl::ensureHybridResources() {
             if (rasterGbufRenderPass == VK_NULL_HANDLE) {
                 createRasterGbufRenderPass();
                 // Two-phase occlusion load/store variants (compatible).
-                createOcclRenderPasses(VK_SAMPLE_COUNT_1_BIT, occlRenderPassA_, occlRenderPassB_);
+                createOcclRenderPasses(VK_SAMPLE_COUNT_1_BIT, occlRenderPassA_, occlRenderPassB_, &rasterGbufOnDepthPass);
                 createRasterGbufPipeline();
             }
             // Occlusion-cull compute (pipeline + visBits + phase buffers are
@@ -888,7 +888,7 @@ void VulkanRenderer::Impl::ensureHybridResources() {
                         vkDestroyRenderPass(ctx->device(), occlRenderPassAMS_, nullptr);
                     if (occlRenderPassBMS_ != VK_NULL_HANDLE)
                         vkDestroyRenderPass(ctx->device(), occlRenderPassBMS_, nullptr);
-                    createOcclRenderPasses(wantSamples, occlRenderPassAMS_, occlRenderPassBMS_);
+                    createOcclRenderPasses(wantSamples, occlRenderPassAMS_, occlRenderPassBMS_, nullptr);
                 }
                 gbufMsaaBuiltSamples_ = wantSamples;
                 // Force the image block below to re-run even if the extent
@@ -977,6 +977,17 @@ void VulkanRenderer::Impl::ensureHybridResources() {
                 }
                 occlHiz_->resize(renderExtent(), dv.data(), dvMS.data(),
                                  haveMS ? gbufMsaaSamples_ : 1u);
+            }
+            // The visibility pass, from the first frame that is to be drawn by
+            // triangle: its image and framebuffers, in step with the G-buffer
+            // as the pyramid.
+            if (!view().secondary && wantsTriangles() && view().rasterGbufs[0].depth.view != VK_NULL_HANDLE) {
+                if (!visibility_)
+                    visibility_ = std::make_unique<vulkan::VisibilityPass>(
+                            *ctx, kFramesInFlight, rasterDsLayout, rasterPipelineLayout, rasterGbufOnDepthPass);
+                std::array<VkImageView, kFramesInFlight> dv{};
+                for (uint32_t f = 0; f < kFramesInFlight; ++f) dv[f] = view().rasterGbufs[f].depth.view;
+                visibility_->resize({view().rasterGbufs[0].width, view().rasterGbufs[0].height}, dv.data());
             }
         }
 

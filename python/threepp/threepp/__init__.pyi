@@ -20752,6 +20752,19 @@ class VulkanRenderer:
     def exposure_compensation(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
+    def fast_mode(self) -> bool:
+        """
+        For high frame rates (a 240 Hz screen): a ray or two a pixel, and no denoiser. Default off. One ray a pixel for the sun's shadows, shadow maps for the lamps with cast_shadow, a few half-resolution rays for the other lights' shadows and one for the bounce light, rays of its own only for what mirrors, glass and water, and DLSS Super Resolution (or, with dlss off, FSR or TAA) without Ray Reconstruction. Switch it at any time: the frames stay as they are until the other mode's shaders are compiled (fast_mode_active), up to a minute the first time.
+        """
+    @fast_mode.setter
+    def fast_mode(self, arg1: bool) -> None:
+        ...
+    @property
+    def fast_mode_active(self) -> bool:
+        """
+        The last frame was drawn in the fast mode. Never without ray_tracing.
+        """
+    @property
     def focus_distance(self) -> float:
         """
         Focus plane distance in scene units/meters (default 10).
@@ -21219,7 +21232,7 @@ class VulkanRenderer:
     @property
     def virtualized_stats(self) -> dict:
         """
-        What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory the landed hierarchies hold now (hierarchy_bytes: one that was dropped or freed is not counted) and that of the pass's lists, and last frame's measurement (clusters kept, clusters left out because other things hide them, triangles drawn, (instance, cluster) pairs tested; one frame behind), list_overflows (frames the lists ran out), ceiling_fallbacks (frames whose cluster work passed what the cull addresses, 2^32 pairs or 2^22 runs, and were drawn the ordinary way) and standard_frames (frames with hierarchies ready that drew the ordinary way all the same: gpu_instances, the frames after a ceiling fallback).
+        What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory the landed hierarchies hold now (hierarchy_bytes: one that was dropped or freed is not counted) and that of the pass's lists, and last frame's measurement (clusters kept, clusters left out because other things hide them, triangles drawn, (instance, cluster) pairs tested; one frame behind), list_overflows (frames the lists ran out), ceiling_fallbacks (frames whose cluster work passed what the cull addresses, 2^32 pairs or 2^22 runs, and were drawn the ordinary way), standard_frames (frames with hierarchies ready that drew the ordinary way all the same: gpu_instances, the frames after a ceiling fallback) and visibility_buffer (the last frame was drawn as one: first which triangle each pixel shows, then each pixel's surface once; it is where the view holds a triangle for every four pixels or more).
         """
 class Warehouse(Group):
     """

@@ -559,6 +559,7 @@ void VulkanRenderer::Impl::releaseDeviceObjects() {
             et.mark("raster gbuf images");
             // (rasterCameraUbos / drawInfoBuffers / indirectCmdBuffers are
             //  freed in the per-view loop above, alongside the camera UBOs.)
+            visibility_.reset();// first: its pipelines may still be compiling against the raster layout and pass
             if (rasterGbufIndirectPipeline) vkDestroyPipeline(d, rasterGbufIndirectPipeline, nullptr);
             if (rasterGbufParticlePipeline) vkDestroyPipeline(d, rasterGbufParticlePipeline, nullptr);
             if (rasterGbufClusterPipeline)  vkDestroyPipeline(d, rasterGbufClusterPipeline, nullptr);
@@ -570,6 +571,7 @@ void VulkanRenderer::Impl::releaseDeviceObjects() {
             if (rasterGbufRenderPass)   vkDestroyRenderPass(d, rasterGbufRenderPass, nullptr);
             if (occlRenderPassA_)       vkDestroyRenderPass(d, occlRenderPassA_, nullptr);
             if (occlRenderPassB_)       vkDestroyRenderPass(d, occlRenderPassB_, nullptr);
+            if (rasterGbufOnDepthPass)  vkDestroyRenderPass(d, rasterGbufOnDepthPass, nullptr);
             // MSAA render passes + pipelines: the four rasterGbuf*MS handles used
             // to be leaked here (only the occl MS passes were destroyed). Same
             // owner as the runtime MSAA-off path now. Device is idle at this point.

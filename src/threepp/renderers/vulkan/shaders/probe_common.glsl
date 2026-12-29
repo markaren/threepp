@@ -461,6 +461,13 @@ vec3 probeIrradiance(vec3 P, vec3 N) {
     return probeIrradianceConf(P, N, conf);
 }
 
+// Whether a hit is so near to where the ray left that the grid does not tell the two apart, 0 to 1.
+float probeNearHit(vec3 hitP, float tHit) {
+    const vec3  sp   = probeGrid.cSpacing[probeWindowAt(hitP)].xyz;
+    const float cell = min(sp.x, min(sp.y, sp.z));
+    return 1.0 - smoothstep(0.25 * cell, cell, tHit);
+}
+
 // The probe light at the hit of a ray traced from a surface: hitN faces the
 // ray, orgP / orgN are where the ray left and that surface's geometric normal
 // on the side it left from.
@@ -508,9 +515,7 @@ vec3 probeIrradiance(vec3 P, vec3 N) {
 // resolve the distance (the classroom's cells are 0.4 m).
 vec3 probeIrradianceAtHit(vec3 hitP, vec3 hitN, vec3 orgP, vec3 orgN, vec3 orgClear, float tHit) {
     if (PROBE_GRID_OFF) return vec3(0.0);
-    const vec3  sp     = probeGrid.cSpacing[probeWindowAt(hitP)].xyz;
-    const float cell   = min(sp.x, min(sp.y, sp.z));
-    const float near   = 1.0 - smoothstep(0.25 * cell, cell, tHit);
+    const float near   = probeNearHit(hitP, tHit);
     const float facing = smoothstep(0.5, 0.85, -dot(hitN, orgN));
     float conf;
     const vec3  eHit = probeIrradianceSideConf(hitP, hitN, hitN, ProbeSide(orgP, orgN, orgClear, near * (1.0 - facing)), conf);

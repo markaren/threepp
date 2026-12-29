@@ -199,6 +199,10 @@ namespace threepp::vulkan {
         void setGridBounds(const float aabbMin[3], const float aabbMax[3]);
         [[nodiscard]] Layout   layout() const { return layout_; }
         [[nodiscard]] uint32_t cascadeCount() const { return cascadeCount_; }
+        // Probes further apart than this stand further apart than the things between them: in one grid over a wood, in every
+        // camera-centred window. What they know of a direction is the open air's, and the fast mode does not ask them what a
+        // glossy surface mirrors there (probeCoarse in deferred_shade_00_common.glsl).
+        static constexpr float kCoarseSpacing = 0.75f;
         // How many cascades a scene too large for one grid gets: 0 keeps the
         // scene fit for every scene, 1..kCascadesMax asks for that many
         // windows. The grid goes back to unfitted, so the caller re-fits

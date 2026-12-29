@@ -25,7 +25,8 @@
 // whole 3x3 spans under kQuiet display levels the lobe is off and the pixel
 // stays as RR made it; from kLoud up it is as before. Edges, lines, text and
 // glints carry many times that; a texture of 4 to 8 levels keeps part of its
-// lift. SVGF's and the TAA's pictures are not RR's and take the pass as it was.
+// lift. The fast mode's picture by DLSS, of light from few rays that nothing
+// denoises, is treated alike. SVGF's and the TAA's take the pass as it was.
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
@@ -37,7 +38,7 @@ layout(push_constant) uniform Pc {
     uint  height;
     float amount;// sharpness 0..1 (slider); 0 should not dispatch this pass
     uint  dstOffset;// split-screen: packed swapchain write offset (dstX | dstY<<16)
-    uint  denoised;// 1: the picture is DLSS Ray Reconstruction's (see above)
+    uint  denoised;// 1: the picture is DLSS Ray Reconstruction's or the fast mode's (see above)
 } pc;
 
 // The 3x3's range (widest channel), in display levels of the 8-bit picture:

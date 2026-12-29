@@ -1,0 +1,61 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+
+// What DLSS is to take from this frame rather than from those before (its bias-current-colour mask), an R8 mask at render
+// resolution (DlssUpscaler.cpp).
+//   * Whose shaded appearance changes in ways the motion vectors do not tell, by the G-buffer's flags: deformers and animated
+//     textures (as fsr_reactive.comp has it for FSR).
+//   * With `uncovered`, what has just come into view. Behind a thing that has moved on the frames before show that thing, and DLSS
+//     Super Resolution leaves dots of it along its edge.
+
+#include "instance_flags.glsl"    // ifShadingReactivity + the flag bits (vulkan_shared.h)
+#include "motion_prev_depth.glsl"// motionPrevDepth
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform usampler2D gbufIds;// rgba32ui, .z = flags
+// No format qualifier (shaderStorageImageWriteWithoutFormat is enabled at device creation) so the store matches the bound view's.
+layout(set = 0, binding = 1) uniform writeonly image2D outBias;
+layout(set = 0, binding = 2) uniform sampler2D gbufMotion;   // NDC delta, and last frame's depth (motion_prev_depth.glsl)
+layout(set = 0, binding = 3) uniform sampler2D gbufDepthPrev;// last frame's, reversed Z
+layout(set = 0, binding = 4) uniform sampler2D gbufMotionPrev;// and last frame's gbufMotion
+
+layout(push_constant) uniform Pc {
+    uint  width;
+    uint  height;
+    float value;// for flagged pixels (0..1)
+    uint  uncovered;
+    vec4  depthLin;// view distance = (x d + y) / (z d + w)
+} pc;
+
+const float kNearer = 1.005;// (view distances)
+const float kMoved  = 1.0;  // (render pixels)
+
+float viewDistance(float d) {
+    return abs((pc.depthLin.x * d + pc.depthLin.y) / (pc.depthLin.z * d + pc.depthLin.w));
+}
+
+void main() {
+    const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= int(pc.width) || px.y >= int(pc.height)) return;
+    const uvec4 id = texelFetch(gbufIds, px, 0);
+    float bias = ifShadingReactivity(id.z) * pc.value;
+    if (pc.uncovered != 0u) {
+        const vec4  m    = texelFetch(gbufMotion, px, 0);
+        const vec2  size = vec2(float(pc.width), float(pc.height));
+        const vec2  was  = vec2(px) + 0.5 + vec2(m.x, -m.y) * 0.5 * size;// (NDC's y is up)
+        if (all(greaterThanEqual(was, vec2(0.0))) && all(lessThan(was, size))) {
+            // Everything round that place was nearer to the eye, for as far as two frames' jitter can lie apart, so that no edge at
+            // rest is taken for one that moves: four texels by four. (The sky has no motion vector, and DLSS looks for it where
+            // the pixel is: so does this.)
+            const vec2 at = floor(was - 0.5) / vec2(textureSize(gbufDepthPrev, 0));
+            const vec4 d = min(min(textureGather(gbufDepthPrev, at), textureGatherOffset(gbufDepthPrev, at, ivec2(2, 0))),
+                               min(textureGatherOffset(gbufDepthPrev, at, ivec2(0, 2)), textureGatherOffset(gbufDepthPrev, at, ivec2(2, 2))));
+            // And what was there moves otherwise than this. A groove between two boards, a gap in the leaves: narrower than a pixel,
+            // one frame's jitter finds it and the next one's does not, and it has been in view all the time.
+            const vec2 by = (texelFetch(gbufMotionPrev, ivec2(was), 0).xy - m.xy) * 0.5 * size;
+            if (kNearer * viewDistance(min(min(d.x, d.y), min(d.z, d.w))) < viewDistance(motionPrevDepth(m)) && dot(by, by) >= kMoved * kMoved) bias = 1.0;
+        }
+    }
+    imageStore(outBias, px, vec4(bias, 0.0, 0.0, 0.0));
+}

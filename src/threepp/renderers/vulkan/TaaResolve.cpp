@@ -69,14 +69,13 @@ namespace threepp::vulkan {
             float                 floorLum;
             uint32_t              restart;
             float                 historyCap;
+            uint32_t              uncovered;
         };
-        static_assert(sizeof(SettlePush) == 92);
+        static_assert(sizeof(SettlePush) == 96);
 
         // rr_settle.comp's bindings, in order.
-        constexpr VkDescriptorType kSettleTypes[6] = {
-                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
+        constexpr VkDescriptorType kSettleTypes[8] = {kStorage, kStorage, kSampled, kSampled,
+                                                      kStorage, kSampled, kSampled, kSampled};
 
         // Between two of this pass's own dispatches, on GENERAL-layout images:
         // the producers write storage images; the consumers read them as storage
@@ -429,11 +428,12 @@ namespace threepp::vulkan {
 
         // ── Temporal average after Ray Reconstruction: storage @0 (RR's
         //    output), @1 (the average) and @4 (the history slot), samplers @2
-        //    (motion), @3 (ids) and @5 (last frame's average); push constants
+        //    (motion), @3 (ids), @5 (last frame's average), @6 (what has just
+        //    come into view) and @7 (the upscaler's input); push constants
         //    SettlePush. ────────────────────────────────────────────────────
         {
-            VkDescriptorSetLayoutBinding sb[6]{};
-            for (int i = 0; i < 6; ++i) {
+            VkDescriptorSetLayoutBinding sb[8]{};
+            for (int i = 0; i < 8; ++i) {
                 sb[i].binding         = static_cast<uint32_t>(i);
                 sb[i].descriptorType  = kSettleTypes[i];
                 sb[i].descriptorCount = 1;
@@ -441,7 +441,7 @@ namespace threepp::vulkan {
             }
             VkDescriptorSetLayoutCreateInfo sdlci{};
             sdlci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-            sdlci.bindingCount = 6;
+            sdlci.bindingCount = 8;
             sdlci.pBindings    = sb;
             check(vkCreateDescriptorSetLayout(ctx_.device(), &sdlci, nullptr, &settleDsLayout_),
                   "vkCreateDescriptorSetLayout(rr.settle)");
@@ -472,9 +472,9 @@ namespace threepp::vulkan {
         // history-slot RCAS + FSR/DLSS postFinalize RCAS). Motion blur: tilemax (1+1) + mblur→out (3+1) per frame,
         // mblur→swap (3+1) + rcas-from-mblur (1+1) per frame×image; the two
         // mblur families twice, for the upscaler path's picture. The RR
-        // temporal average: (3+3) per frame. All families share this pool.
+        // temporal average: (5+3) per frame. All families share this pool.
         sizes[0].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        sizes[0].descriptorCount = totalSets * (7 + 1 + 3 + 3 + 1 + 1) + framesInFlight_ * (7 + 1 + 3 + 3 + 3);
+        sizes[0].descriptorCount = totalSets * (7 + 1 + 3 + 3 + 1 + 1) + framesInFlight_ * (7 + 1 + 3 + 3 + 5);
         sizes[1].type            = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         sizes[1].descriptorCount = totalSets * (2 + 1 + 1 + 1 + 1 + 1) + framesInFlight_ * (3 + 1 + 1 + 1 + 3);
 
@@ -531,16 +531,20 @@ namespace threepp::vulkan {
     }
 
     void TaaResolve::recordSettle(VkCommandBuffer cb, uint32_t frame, const SettleInputs& in) {
+        // Without the last two, images that are there stand in, unread.
+        const bool uncovered = in.newInView != VK_NULL_HANDLE && in.given != VK_NULL_HANDLE;
         // This frame's set only: its last use has completed.
-        const VkDescriptorImageInfo info[6] = {
+        const VkDescriptorImageInfo info[8] = {
                 {VK_NULL_HANDLE, in.raw, VK_IMAGE_LAYOUT_GENERAL},
                 {VK_NULL_HANDLE, in.historyOut, VK_IMAGE_LAYOUT_GENERAL},
                 {gbufSampler_, in.motion, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                 {gbufSampler_, in.ids, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
                 {VK_NULL_HANDLE, in.resolved, VK_IMAGE_LAYOUT_GENERAL},
-                {sampler_, in.history, VK_IMAGE_LAYOUT_GENERAL}};// linear: read between texels
-        VkWriteDescriptorSet writes[6]{};
-        for (uint32_t i = 0; i < 6; ++i) {
+                {sampler_, in.history, VK_IMAGE_LAYOUT_GENERAL},// linear: read between texels
+                {gbufSampler_, uncovered ? in.newInView : in.motion, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+                {sampler_, uncovered ? in.given : in.history, VK_IMAGE_LAYOUT_GENERAL}};
+        VkWriteDescriptorSet writes[8]{};
+        for (uint32_t i = 0; i < 8; ++i) {
             writes[i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[i].dstSet          = settleSets_[frame];
             writes[i].dstBinding      = i;
@@ -548,14 +552,15 @@ namespace threepp::vulkan {
             writes[i].descriptorType  = kSettleTypes[i];
             writes[i].pImageInfo      = &info[i];
         }
-        vkUpdateDescriptorSets(ctx_.device(), 6, writes, 0, nullptr);
+        vkUpdateDescriptorSets(ctx_.device(), 8, writes, 0, nullptr);
 
         const SettlePush pc{in.skyReproj,
                             {in.outWidth, in.outHeight},
                             {in.renderWidth, in.renderHeight},
                             in.floorLum,
                             in.restart ? 1u : 0u,
-                            in.historyCap};
+                            in.historyCap,
+                            uncovered ? 1u : 0u};
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, settlePipe_);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, settlePipeLayout_, 0, 1,
                                 &settleSets_[frame], 0, nullptr);

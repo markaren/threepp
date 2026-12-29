@@ -50,7 +50,8 @@ void main() {
     vec3 outC = imageLoad(sceneImg, px).rgb;
     // Far field: only where this pixel itself is behind the focus plane
     // (dof_depth.glsl: on the upscaled picture, the mean over its depth samples).
-    const float fb = dofFarBlendAt(px, pc.cocScale, pc.focusDist, pc.maxCoc);
+    // None where not even the horizon is out of focus enough: its CoC is cocScale.
+    const float fb = pc.cocScale > 0.5 ? dofFarBlendAt(px, pc.cocScale, pc.focusDist, pc.maxCoc) : 0.0;
     if (fb > 0.0) outC = mix(outC, texture(farTex, uv).rgb, fb);
     // Near field on top — coverage is nonzero wherever a defocused
     // foreground's skirt reaches, including over in-focus background. The

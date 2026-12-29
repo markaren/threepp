@@ -86,6 +86,7 @@ namespace threepp {
     using vulkan::TP_FogMarch;
     using vulkan::TP_RiverNet;
     using vulkan::TP_GiGather;
+    using vulkan::TP_FastLight;
     using vulkan::TP_BillboardLayer;
 
     namespace {
@@ -504,10 +505,8 @@ namespace threepp {
             }
         }
 
-        [[nodiscard]] bool entryPlaced(size_t i) const {
-            const size_t w = i >> 5;
-            return w < entryPlacedBits_.size() && (entryPlacedBits_[w] & (1u << (i & 31u))) != 0u;
-        }
+        [[nodiscard]] uint32_t placedWord(size_t w) const { return w < entryPlacedBits_.size() ? entryPlacedBits_[w] : 0u; }
+        [[nodiscard]] bool entryPlaced(size_t i) const { return (placedWord(i >> 5) & (1u << (i & 31u))) != 0u; }
         void markDrawRowFlags(size_t i) {
             if ((i >> 5) >= drawRowFlagBits_.size()) drawRowFlagBits_.resize((i >> 5) + 1u, 0u);
             drawRowFlagBits_[i >> 5] |= 1u << (i & 31u);
@@ -1222,6 +1221,10 @@ namespace threepp {
         // giHalfRes_ moves to that once the kernels are compiled (as above); called
         // by every frame.
         void applyGiHalfRes();
+        // fastMode_ moves to the request once the kernels of the other mode are
+        // compiled (as above), and the pictures so far are no history of the ones
+        // after it; called by every frame.
+        void applyFastMode();
         // This view denoises with Ray Reconstruction, its guide images aside.
         [[nodiscard]] bool viewRunsRayReconstruction();
         // This view's frame takes the half-res GI gather (its shade's kGiHalf).
@@ -1230,7 +1233,7 @@ namespace threepp {
         // denoiser on, the DLSSD feature live and not in a failure streak.
         [[nodiscard]] bool useDlssRayReconstruction() const {
 #if defined(THREEPP_WITH_DLSS)
-            return dlssRrEnabled_ && denoiseEnabled_ && useDlss() && dlss_ && dlss_->rayReconstructionValid() &&
+            return dlssRrEnabled_ && denoiseActive() && useDlss() && dlss_ && dlss_->rayReconstructionValid() &&
                    !dlss_->rayReconstructionFailing();
 #else
             return false;
@@ -1246,7 +1249,7 @@ namespace threepp {
         // reports RR): what the DLSSD feature and the shade's guide images follow.
         [[nodiscard]] bool dlssRrWanted() const {
 #if defined(THREEPP_WITH_DLSS)
-            return dlssRrEnabled_ && denoiseEnabled_ && useDlss() && dlss_ && dlss_->rayReconstructionAvailable();
+            return dlssRrEnabled_ && denoiseActive() && useDlss() && dlss_ && dlss_->rayReconstructionAvailable();
 #else
             return false;
 #endif
@@ -1424,8 +1427,10 @@ namespace threepp {
         void landHierarchy(VgeoJob& job, cluster::Hierarchy&& h, uint64_t cacheKey);
         // Post-fence, after the draw build: the pass's runs, the view's numbers, this slot's descriptors.
         void prepareClusterPass(uint32_t frame, Camera& camera);
+        // After it: whether the next frame's G-buffer goes by way of the triangle each pixel shows.
+        void countTriangles();
         // Inside the G-buffer render pass: the cluster draws (bucket by bucket).
-        void recordClusterDraws(VkCommandBuffer cb, bool useMsaa, bool second);
+        void recordClusterDraws(VkCommandBuffer cb, VkPipeline pipe, bool second);
         // The primary's G-buffer can be drawn in two passes with the depth pyramid built between them: the pyramid and the
         // render passes are there, and the frame is no split-screen pane.
         [[nodiscard]] bool twoPhaseRasterReady() const;
@@ -2348,8 +2353,16 @@ namespace threepp {
         void recordTlasRefit(VkCommandBuffer cb,
                              const std::vector<VkAccelerationStructureInstanceKHR>& instances,
                              bool fullBuild);
-        // The TLAS was just built of these: tlasDrift_ starts over from here.
-        void settleTlasDrift(const std::vector<VkAccelerationStructureInstanceKHR>& instances);
+        // The TLAS was just built of these, the quick way or the slow one:
+        // tlasDrift_ starts over from here.
+        void settleTlasDrift(const std::vector<VkAccelerationStructureInstanceKHR>& instances, bool quick);
+        // The TLAS's build flags. An update has to name those of the build it
+        // updates (tlasQuick_).
+        static VkBuildAccelerationStructureFlagsKHR tlasBuildFlags(bool quick) {
+            return (quick ? VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR
+                          : VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR) |
+                   VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+        }
 
         // Sized for `capacity` descs (at least descs.size()): the slot path
         // writes rows past the structural build's count into the same buffer.
@@ -2462,6 +2475,16 @@ namespace threepp {
         // full. (A complement not drawn has not come in yet.)
         static bool lodFadeGoesOut(uint32_t word) {
             return (word & (kLodFadeActive | kLodFadeComplement)) == kLodFadeActive;
+        }
+        // Whether a row of an instanced mesh is put away: scaled to nothing, as
+        // a pool does with the rows it has no use for. All its vertices come out
+        // at one point, so it has no pixel to draw, and no draw is made for it:
+        // a forest floor's spare rows are most of its rows, and lie in one spot.
+        static bool rowPutAway(const float* M) {
+            constexpr float kNothing = 1e-16f;// a scale of 1e-8, squared
+            return M[0] * M[0] + M[1] * M[1] + M[2] * M[2] < kNothing &&
+                   M[4] * M[4] + M[5] * M[5] + M[6] * M[6] < kNothing &&
+                   M[8] * M[8] + M[9] * M[9] + M[10] * M[10] < kNothing;
         }
         // Whether the dither draws none of the entry's pixels: a plain fade
         // of 0, or a complement whose share is 0 (packLodFade's cut ends).
@@ -3098,9 +3121,10 @@ namespace threepp {
         using DrawGroup = vulkan::impl::DrawGroup;
         // [0] Front (BACK cull), [1] Back (FRONT cull), [2] Double (NONE cull),
         // [3] blend decals (NONE cull, drawn LAST with rasterGbufDecalPipeline
-        // so their albedo lerps over the already-rasterized receivers).
-        // The static order means recordRasterGbufPass can issue at most 4
-        // vkCmdDrawIndirect calls and skip the empty ones. The groups and the
+        // so their albedo lerps over the already-rasterized receivers), [4]-[6]
+        // the materials with holes of a frame drawn by triangle (kDrawGroups).
+        // The static order means recordRasterGbufPass issues one
+        // vkCmdDrawIndirect for each and skips the empty ones. The groups and the
         // total of a view: ViewPrepOut::indirectGroups and ::indirectTotalDraws.
 
         // Definition moved to VulkanViewContext.hpp.
@@ -3122,12 +3146,12 @@ namespace threepp {
         // hybrid raster G-buffer pass. Called from renderFrame right after
         // cullEntriesAgainstFrustum (which sets MeshEntry::inFrustum) so we
         // can skip culled draws here. The actual GPU dispatch happens in
-        // recordRasterGbufPass via 1-4 vkCmdDrawIndirect calls partitioned
-        // by cull mode (+ a trailing blend-decal bucket).
+        // recordRasterGbufPass via one vkCmdDrawIndirect for each group that
+        // has draws (kDrawGroups).
         //
         // Draw partitioning: walk entries once, sort each visible draw
-        // into one of four buckets (Side::Front/Back/Double, then blend
-        // decals). Buckets are concatenated [Front | Back | Double | Decal]
+        // into its group (Side::Front/Back/Double, blend decals, and what a
+        // frame drawn by triangle keeps apart). Groups are concatenated
         // in the device buffers, and each VkDrawIndirectCommand's firstInstance carries the
         // global DrawInfo index — surfaced to the VS as gl_InstanceIndex
         // so the shader fetches `draws[gl_InstanceIndex]`. This trick
@@ -3142,9 +3166,8 @@ namespace threepp {
         void checkDrawFacts(const vulkan::impl::DrawFacts& kept, const MeshEntry& en, size_t i);
 
         // Begin the raster G-buffer render pass and ship the prebuilt
-        // indirect-draw groups via 1-4 vkCmdDrawIndirect calls (one per
-        // active cull mode, plus a trailing blend-decal group on the
-        // albedo-blend pipeline). Replaces the prior per-mesh draw loop —
+        // indirect-draw groups, one vkCmdDrawIndirect each (kDrawGroups; the
+        // blend decals on the albedo-blend pipeline). Replaces the prior per-mesh draw loop —
         // see buildIndirectDrawData above for how the GPU buffers are
         // populated.
         void recordRasterGbufPass(VkCommandBuffer cb, uint32_t frame);
@@ -3167,14 +3190,24 @@ namespace threepp {
         // that either of the two may have drawn.
         struct RasterPart {
             bool     clear     = true;
+            bool     surfaces  = false;         // first the surfaces of the triangles VisibilityPass was left with
             VkBuffer commands  = VK_NULL_HANDLE;// the meshes' commands (null: none)
-            VkBuffer decals[2] = {};            // where the blend decals' commands are (null: none)
+            VkBuffer last[2]   = {};            // the commands of what comes after them (null: none): the materials with
+                                                // holes where they are apart (kHolesGroup), and the blend decals
             bool     particles = true;
             enum Clusters { None, First, Second } clusters = First;
         };
         void recordRasterGbufPassInternal(VkCommandBuffer cb, uint32_t frame,
                                           VkRenderPass renderPass, VkFramebuffer fb,
                                           bool useMsaa, const RasterPart& part);
+        // One vkCmdDrawIndirect for each group of [first, end) that has draws, on the pipeline that is bound.
+        void recordDrawGroups(VkCommandBuffer cb, VkBuffer commands, int first, int end);
+        // The primary view's G-buffer by way of the triangle each pixel shows (VisibilityPass).
+        void recordGbufferByTriangle(VkCommandBuffer cb);
+        // Whether this frame of the primary view is to be drawn that way; it is once the pass is ready.
+        [[nodiscard]] bool wantsTriangles() const;
+        // The viewport and scissor of the region this view draws (split-screen: a pane).
+        void setGbufferViewport(VkCommandBuffer cb);
 
         // Lazily create the debug_resolve compute pipeline + descriptor set.
         void createDebugResolvePipeline();
@@ -3436,8 +3469,11 @@ namespace threepp {
         //   B: LOAD everything; final layouts identical to the single pass,
         //      so every downstream consumer (incl. gbuf_resolve at MSAA) is
         //      untouched.
+        //   onDepth (null: not wanted): CLEAR the colors, LOAD the depth,
+        //      final layouts as B's: the surfaces of a frame drawn by
+        //      triangle (recordGbufferByTriangle).
         void createOcclRenderPasses(VkSampleCountFlagBits samples,
-                                    VkRenderPass& outA, VkRenderPass& outB);
+                                    VkRenderPass& outA, VkRenderPass& outB, VkRenderPass* onDepth);
 
         // MSAA sibling of createRasterGbufRenderPass — mirrors the 1× pass
         // exactly except attachments[*].samples. Consumed only by
@@ -4106,6 +4142,11 @@ namespace threepp {
         bool shadowModeFromApi_  = false;// setShadowMode was called: it, not the env var, set the request
         [[nodiscard]] bool shadowMapsActive() const {
             return activeShadowMode() == VulkanRenderer::ShadowMode::ShadowMaps;
+        }
+        // The fast mode finds the sun's shadows with a ray at every pixel (fast_sun.comp), unless setShadowMode asked for
+        // maps: no cascades are drawn then.
+        [[nodiscard]] bool sunByRays() const {
+            return fastMode_ && shadowModeReq_ != VulkanRenderer::ShadowMode::ShadowMaps;
         }
         void ensureShadowDummies();
         void destroyShadowResources();

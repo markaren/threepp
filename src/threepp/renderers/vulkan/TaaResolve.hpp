@@ -190,7 +190,8 @@ namespace threepp::vulkan {
             settledValid_ = false;
         }
 
-        // ── Temporal average after DLSS Ray Reconstruction (rr_settle.comp).
+        // ── Temporal average after DLSS Ray Reconstruction (rr_settle.comp),
+        // and after Super Resolution in the fast mode.
         // RR writes into a pair of images of its own, slot for slot with the
         // history: it reads its output again on a later frame, so nothing else
         // may write it. recordSettle() makes the history slot the rest of the
@@ -224,6 +225,11 @@ namespace threepp::vulkan {
             std::array<float, 16> skyReproj{};// prevVP * inverse(currVP), unjittered
             bool        restart = false;
             float       historyCap = 0.f;// ShadePush::historyCap: set while the environment moves
+            // What has just come into view (DlssUpscaler::biasMaskView, in
+            // SHADER_READ_ONLY) and the picture the upscaler was given (in
+            // GENERAL). Both, or neither.
+            VkImageView newInView = VK_NULL_HANDLE;
+            VkImageView given     = VK_NULL_HANDLE;
         };
         void recordSettle(VkCommandBuffer cb, uint32_t frame, const SettleInputs& in);
 
@@ -238,8 +244,8 @@ namespace threepp::vulkan {
         // descriptor infrastructure — the same shape a downstream RCAS
         // already reads the (LDR-mode) history slot through. Call must be
         // preceded by rewritePostFinalizeDescriptors (after PostComposite's
-        // resizeHdrOutput) so hdrOutView is valid. `denoised`: the picture is
-        // DLSS Ray Reconstruction's; the sharpen leaves its flat, faint pixel-scale
+        // resizeHdrOutput) so hdrOutView is valid. `denoised`: the picture is DLSS
+        // Ray Reconstruction's or the fast mode's; the sharpen leaves its flat, faint pixel-scale
         // contrast as it is (rcas.comp).
         struct MotionBlur {
             float        shutter   = 0.f;    // recordResolve's mblurShutter; 0 = no blur
@@ -344,14 +350,14 @@ namespace threepp::vulkan {
         std::vector<VkImage> postFinalizeSrcImage_;// [framesInFlight]
         std::vector<VkImage> postFinalizeDstImage_;// [imageCount]
 
-        // Temporal average after Ray Reconstruction (recordSettle), made on
-        // first use, all rgba16f at the output extent.
-        std::array<Image2D, 2> rrOut_{};  // RR's output, slot for slot with the history
+        // Temporal average after DLSS (recordSettle), made on first use, all
+        // rgba16f at the output extent.
+        std::array<Image2D, 2> rrOut_{};  // DLSS's output, slot for slot with the history
         std::array<Image2D, 2> settled_{};// rgb: the average, a: frames in it; read one, write the other
         uint32_t settledIndex_ = 0;       // the one written this frame
         uint64_t settledSerial_ = 0;
         bool settledValid_ = false;
-        VkDescriptorSetLayout settleDsLayout_   = VK_NULL_HANDLE;// storage@0,1,4 + samplers@2,3,5
+        VkDescriptorSetLayout settleDsLayout_   = VK_NULL_HANDLE;// storage@0,1,4 + samplers@2,3,5,6,7
         VkPipelineLayout      settlePipeLayout_ = VK_NULL_HANDLE;
         VkPipeline            settlePipe_       = VK_NULL_HANDLE;
         std::vector<VkDescriptorSet> settleSets_;// [frame], written at each record

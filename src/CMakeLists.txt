@@ -1194,6 +1194,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/VulkanCoreSway.cpp"
             "threepp/renderers/vulkan/MaterialParts.cpp"
             "threepp/renderers/vulkan/EmitterTexture.cpp"
+            "threepp/renderers/vulkan/EmitterGroups.cpp"
             "threepp/renderers/vulkan/VulkanCoreUploads.cpp"
             "threepp/renderers/vulkan/VulkanCoreClusters.cpp"
             "threepp/renderers/vulkan/VulkanCoreIndirect.cpp"
@@ -1233,6 +1234,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/ProbeGI.cpp"
             "threepp/renderers/vulkan/PathTracer.cpp"
             "threepp/renderers/vulkan/HiZPyramid.cpp"
+            "threepp/renderers/vulkan/VisibilityPass.cpp"
             "threepp/renderers/vulkan/OcclusionCull.cpp"
             "threepp/renderers/vulkan/InstanceExpand.cpp"
             "threepp/renderers/vulkan/DrawGen.cpp"
@@ -1613,6 +1615,19 @@ if (THREEPP_WITH_VULKAN)
         string(TOLOWER ${_name} _suffix)
         compile_vulkan_shader(threepp "${_vk_shaders}/deferred_shade.comp" kDeferredShade${_name}CompSpv
             VARIANT_SUFFIX ${_suffix} DEFINES SHADE_CLASS=${_shade_class}u FOLD_FIRST)
+        # And without the rays for the fast mode (VulkanRenderer::setFastMode). Its
+        # mirrors (the glossy class there), its special surfaces and the water whose
+        # rays meet something (WATER_FEELERS, deferred_shade_00_common.glsl) keep the
+        # ones above.
+        if (_name MATCHES "^(Sky|Matte|Water)$")
+            set(_no_rays THREEPP_NO_RAY_QUERY)
+            if (_name STREQUAL "Water")
+                list(APPEND _no_rays WATER_FEELERS)
+            endif ()
+            compile_vulkan_shader(threepp "${_vk_shaders}/deferred_shade.comp" kDeferredShadeFast${_name}CompSpv
+                VARIANT_SUFFIX fast_${_suffix}
+                DEFINES SHADE_CLASS=${_shade_class}u SHADE_FAST ${_no_rays} FOLD_FIRST)
+        endif ()
     endforeach ()
     # The matte and glossy pixels' bounce ray under Ray Reconstruction, traced
     # ahead of their kernels by one that does nothing else.
@@ -1657,6 +1672,16 @@ if (THREEPP_WITH_VULKAN)
     # The diffuse GI gather at half resolution (deferred): the shade's own ray over
     # the shade's set, one thread per 2x2 block. See DeferredShade::recordGiGather.
     compile_vulkan_shader(threepp "${_vk_shaders}/gi_gather.comp" kGiGatherCompSpv)
+    # The fast mode's light that no shadow map answers, at half resolution: the shade's
+    # own lights over the shade's set. See DeferredShade::recordFastLight.
+    compile_vulkan_shader(threepp "${_vk_shaders}/fast_light.comp" kFastLightCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/fast_light_even.comp" kFastLightEvenCompSpv)
+    # And its sun, a ray at every pixel (DeferredShade::recordFastSun).
+    compile_vulkan_shader(threepp "${_vk_shaders}/fast_sun.comp" kFastSunCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/fast_sun_even.comp" kFastSunEvenCompSpv)
+    # And what its metals reflect, a ray at every pixel of theirs (DeferredShade::recordMetal).
+    compile_vulkan_shader(threepp "${_vk_shaders}/fast_metal.comp" kFastMetalCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/fast_metal_even.comp" kFastMetalEvenCompSpv)
     # The net of light under running water (deferred): the sun's rays through a River's
     # ripples, counted where they arrive. See DeferredShade::recordRiverNet.
     compile_vulkan_shader(threepp "${_vk_shaders}/river_net.comp" kRiverNetCompSpv)
@@ -1864,6 +1889,18 @@ if (THREEPP_WITH_VULKAN)
     # the module every other pipeline uses has no push constant in it at all.
     compile_vulkan_shader(threepp "${_vk_shaders}/gbuffer_indirect.vert" kGbufferIndirectClusterVertSpv
         VARIANT_SUFFIX cluster DEFINES CLUSTER_MODE)
+    # The visibility pass (VisibilityPass): the same two vertex stages with the triangle's number as their one output,
+    # the fragment stage that writes it, and the G-buffer's own fragment stage run once a pixel over the picture, its
+    # inputs worked out from the triangle's corners.
+    compile_vulkan_shader(threepp "${_vk_shaders}/gbuffer_indirect.vert" kGbufferVisVertSpv
+        VARIANT_SUFFIX vis DEFINES VIS_MODE)
+    compile_vulkan_shader(threepp "${_vk_shaders}/gbuffer_indirect.vert" kGbufferVisClusterVertSpv
+        VARIANT_SUFFIX vis_cluster DEFINES VIS_MODE CLUSTER_MODE)
+    compile_vulkan_shader(threepp "${_vk_shaders}/gbuffer_vis.frag" kGbufferVisFragSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/gbuffer_vis.frag" kGbufferVisClusterFragSpv
+        VARIANT_SUFFIX cluster DEFINES CLUSTER_MODE)
+    compile_vulkan_shader(threepp "${_vk_shaders}/gbuffer.frag" kGbufferResolveFragSpv
+        VARIANT_SUFFIX resolve DEFINES VIS_RESOLVE)
     # ParticleField mesh representation: a SIBLING of gbuffer_indirect.vert
     # over the same render pass and the same fragment stage. It is separate
     # precisely because it breaks that file's one-instance-per-draw contract —
@@ -1958,6 +1995,7 @@ if (THREEPP_WITH_VULKAN)
     # compile it when either upscaler is enabled.
     if (THREEPP_WITH_FSR OR THREEPP_WITH_DLSS)
         compile_vulkan_shader(threepp "${_vk_shaders}/fsr_reactive.comp" kFsrReactiveCompSpv)
+        compile_vulkan_shader(threepp "${_vk_shaders}/dlss_bias.comp" kDlssBiasCompSpv)
     endif ()
     # Hybrid raster overlay: wireframe + Line/LineSegments draw on top of
     # the post-TAA swapchain image. Depth-tested against the G-buffer's

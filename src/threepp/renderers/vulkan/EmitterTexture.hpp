@@ -31,6 +31,15 @@ namespace threepp::vulkan {
         float         mean[3];   // mean linear texel of the map over the piece
     };
 
+    // What a map lights of a mesh.
+    struct EmitterPieces {
+        std::vector<EmitterPiece> all;
+        // The same light as at most kEmitterParts larger triangles, for who takes the lamp as a whole from close by
+        // (fast_glow.glsl). Empty where `all` are no more than that, or the mesh's own lit triangles are more.
+        std::vector<EmitterPiece> few;
+    };
+    constexpr std::size_t kEmitterParts = 32;// emissive_lights.glsl's kEmWhole
+
     // The emitter list's memory of one walk (buildAndUploadEmissiveTris): what
     // each emissive instance's records were made from, so that the next walk
     // copies the records of an instance whose inputs are all the same instead of
@@ -65,8 +74,13 @@ namespace threepp::vulkan {
         std::uint32_t mapped = 0, mappedCount = 0;// its EmitterMappedTri rows
         float         area = 0.f, normal[3]{}, boxMin[3]{}, boxMax[3]{};
         float         leArea[3]{}, gateArea = 0.f;// radiance by area, under a map
-        float         faces[6]{};// sum of area * n n^T over its triangles: xx yy zz xy xz yz
+        // Which way it shines: sums over its triangles of A n and of A n n^T (xx yy zz xy xz yz), A the
+        // triangle's area or, under a map, its power. A lamp bright along the strip that looks at the
+        // floor lights the floor, not the wall beside it.
+        float         shines[3]{}, faces[6]{};
         bool          ball = false;// emitterBall
+        // Its runs of records that lie apart (emitterRuns), once a long list has asked for them.
+        std::vector<std::uint32_t> runs;
     };
 
     // The area a mesh shows toward the unit direction w is
@@ -87,8 +101,8 @@ namespace threepp::vulkan {
         // mat3, as the material record holds it) is `uvTransform`. nullptr when
         // the map's pixels cannot be read here (a render target, half floats): the
         // mesh then emits its constant over every triangle. Valid until endWalk.
-        const std::vector<EmitterPiece>* pieces(const std::shared_ptr<Texture>& map, BufferGeometry& geometry,
-                                                const float (&uvTransform)[9]);
+        const EmitterPieces* pieces(const std::shared_ptr<Texture>& map, BufferGeometry& geometry,
+                                    const float (&uvTransform)[9]);
 
         // Ends one walk of the emitters. What no recent walk asked for is dropped.
         void endWalk();
@@ -113,7 +127,7 @@ namespace threepp::vulkan {
             unsigned int              uvRevision    = 0;
             unsigned int              indexRevision = 0;
             std::array<float, 9>      uvTransform{};
-            std::vector<EmitterPiece> pieces;
+            EmitterPieces             pieces;
             bool                      readable = false;
             std::uint32_t             walk     = 0;// the last walk that asked for it
         };

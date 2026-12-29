@@ -2,12 +2,11 @@
 
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/materials/Material.hpp"
-#include "threepp/math/Quaternion.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
+#include <numeric>
 
 using namespace threepp;
 using namespace threepp::vegetation;
@@ -16,6 +15,38 @@ namespace {
 
     // A copy goes back to the finer level this much nearer than it left it.
     constexpr float kHysteresis = 0.06f;
+
+    // Places in a tile, rows in a page: what the Vulkan renderer culls at a time.
+    constexpr std::uint32_t kTile = 64u;
+    constexpr std::uint32_t kNone = ~0u;
+    constexpr std::uint32_t kStrays = kNone - 1u;// a page's holder: the copies that have gone far from their tiles
+
+    // Puts places that lie together next to each other: what there is is parted across its longer side, at a whole tile, and
+    // each part likewise, down to the single place.
+    void sortTogether(const std::vector<Vector3>& foot, std::uint32_t* first, size_t n) {
+        if (n < 2) return;
+        Vector3 low = foot[first[0]], high = low;
+        for (size_t i = 1; i < n; ++i) {
+            low.min(foot[first[i]]);
+            high.max(foot[first[i]]);
+        }
+        const bool alongX = high.x - low.x > high.z - low.z;
+        const size_t half = n > kTile ? (n / kTile + 1) / 2 * kTile : n / 2;
+        std::nth_element(first, first + half, first + n, [&](std::uint32_t a, std::uint32_t b) {
+            const float p = alongX ? foot[a].x : foot[a].z, q = alongX ? foot[b].x : foot[b].z;
+            return p != q ? p < q : a < b;
+        });
+        sortTogether(foot, first, half);
+        sortTogether(foot, first + half, n - half);
+    }
+
+    // A copy that is not drawn: where it stands, and nothing of it. The Vulkan renderer makes no draw for such a row, and as it
+    // has not moved, the tree the rays go through is as good as before.
+    Matrix4 away(const Matrix4& at) {
+        Matrix4 m = at;
+        for (const int k : {0, 1, 2, 4, 5, 6, 8, 9, 10}) m.elements[static_cast<size_t>(k)] *= 1e-9f;
+        return m;
+    }
 
     // The most of the places any circle of this radius holds, or a few more: over a grid of cells, those the circle can reach
     // from the cell its middle is in.
@@ -59,39 +90,121 @@ ScatterField::ScatterField(const std::vector<Level>& levels, const std::shared_p
     if (places_.empty() || levels.empty()) return;
     turn_ = static_cast<std::uint32_t>(std::abs(places_.front().at.elements[12]) * 1e5f) ^ static_cast<std::uint32_t>(std::abs(places_.front().at.elements[14]) * 1e6f);
     for (const Place& p : places_) foot_.emplace_back(p.at.elements[12], p.at.elements[13], p.at.elements[14]);
-    // Out of sight: a speck in the ground, small enough to be no triangle at all.
-    parked_.compose(foot_.front(), Quaternion(), {1e-6f, 1e-6f, 1e-6f});
+    order_.resize(places_.size());
+    std::iota(order_.begin(), order_.end(), 0u);
+    sortTogether(foot_, order_.data(), order_.size());
+    rank_.resize(places_.size());
+    for (size_t i = 0; i < order_.size(); ++i) rank_[order_[i]] = static_cast<std::uint32_t>(i);
+    for (size_t first = 0; first < order_.size(); first += kTile) {
+        const size_t last = std::min<size_t>(first + kTile, order_.size());
+        Vector3 low = foot_[order_[first]], high = low;
+        for (size_t i = first; i < last; ++i) {
+            low.min(foot_[order_[i]]);
+            high.max(foot_[order_[i]]);
+        }
+        middle_.push_back((low + high) * 0.5f);
+        reach_ = std::max(reach_, 0.5f * low.distanceTo(high));
+    }
     for (size_t l = 0; l < levels.size(); ++l) {
+        // A page for every tile the level can reach into from anywhere.
         const float to = std::min(l + 1 < levels.size() ? levels[l + 1].from : farthest, farthest) * (1.f + kHysteresis);
-        const size_t most = std::max<size_t>(mostWithin(foot_, to), 1);
-        auto mesh = InstancedMesh::create(levels[l].geometry, material, most);
-        std::vector<float> white(3 * most, 1.f);
-        for (size_t r = 0; r < most; ++r) mesh->setMatrixAt(r, parked_);
-        mesh->setColors(0, most, white.data());
+        const size_t pages = std::max<size_t>(mostWithin(middle_, to + reach_), 1);
+        auto mesh = InstancedMesh::create(levels[l].geometry, material, std::min(pages * kTile, places_.size()));
         mesh->castShadow = true;
         mesh->receiveShadow = true;
         mesh->frustumCulled = false;// its rows change
         add(mesh);
         meshes_.push_back(mesh);
-        held_.push_back({l == 0 ? 0.f : levels[l].from, {}, most, 0, most, 0});
+        held_.emplace_back().from = l == 0 ? 0.f : levels[l].from;
     }
+    lay(false);
+}
+
+// Every row back to where it starts from, with no copy drawn.
+void ScatterField::lay(bool compact) {
+
+    compact_ = compact;
+    std::fill(level_.begin(), level_.end(), -1);
+    seen_.set(1e30f, 0.f, 0.f);
+    for (size_t l = 0; l < held_.size(); ++l) {
+        Held& h = held_[l];
+        const auto rows = static_cast<size_t>(meshes_[l]->instanceMatrix()->count());
+        const auto pages = static_cast<std::uint32_t>((rows + kTile - 1) / kTile);
+        meshes_[l]->setCount(rows);
+        meshes_[l]->visible = true;
+        h.drawn = 0;
+        h.lo = h.movedLo = rows;
+        h.hi = h.movedHi = 0;
+        h.of.clear();
+        h.page.assign((places_.size() + kTile - 1) / kTile, kNone);
+        h.holder.assign(pages, kNone);
+        h.busy.assign(pages, 0u);
+        h.since.assign(pages, 0u);
+        h.loose.clear();
+        for (std::uint32_t p = 0; p < pages; ++p) give(l, p, p);
+    }
+}
+
+// A page changes hands: its rows go to where the tile's places are.
+void ScatterField::give(size_t level, std::uint32_t page, std::uint32_t tile) {
+
+    Held& h = held_[level];
+    if (h.holder[page] != kNone) h.page[h.holder[page]] = kNone;
+    h.holder[page] = tile;
+    h.page[tile] = page;
+    const size_t first = static_cast<size_t>(page) * kTile, last = std::min<size_t>(first + kTile, meshes_[level]->instanceMatrix()->count());
+    for (size_t row = first; row < last; ++row) {
+        // The last tile may not be full: its last place stands for the ones it lacks.
+        const Place& p = places_[order_[std::min(static_cast<size_t>(tile) * kTile + row - first, order_.size() - 1)]];
+        write(level, row, away(p.at));
+        color(level, row, p.color);
+    }
+}
+
+// The page that has been out of use the longest.
+std::uint32_t ScatterField::idlePage(const Held& h) {
+
+    std::uint32_t best = kNone;
+    for (std::uint32_t p = 0; p < h.busy.size(); ++p) {
+        if (h.busy[p] == 0u && (best == kNone || h.since[p] < h.since[best])) best = p;
+    }
+    return best;
+}
+
+// Whether a copy lies too far from its tile to have a page of the level's by it. Where there is one for every tile it has a row
+// of its own, wherever it lies; and where its tile has one that is in use, a row there that nothing else can take.
+bool ScatterField::astray(const Held& h, size_t place) const {
+
+    const std::uint32_t tile = rank_[place] / kTile, page = h.page[tile];
+    return h.holder.size() < h.page.size() && (page == kNone || h.busy[page] == 0u) && foot_[place].distanceTo(middle_[tile]) > reach_ + 1e-3f;
+}
+
+bool ScatterField::room(int level, size_t place) const {
+
+    const auto l = static_cast<size_t>(level);
+    const Held& h = held_[l];
+    if (compact_) return h.of.size() < static_cast<size_t>(meshes_[l]->instanceMatrix()->count());
+    return (astray(h, place) ? !h.loose.empty() : h.page[rank_[place] / kTile] != kNone) || idlePage(h) != kNone;
 }
 
 const std::vector<ScatterField::Place>& ScatterField::places() const { return places_; }
 
 const std::vector<std::shared_ptr<InstancedMesh>>& ScatterField::meshes() const { return meshes_; }
 
-size_t ScatterField::drawn(size_t level) const { return level < held_.size() ? held_[level].of.size() : 0; }
+size_t ScatterField::drawn(size_t level) const { return level < held_.size() ? held_[level].drawn : 0; }
 
-void ScatterField::write(size_t level, size_t row, const Matrix4& at, const Color& color) {
+void ScatterField::write(size_t level, size_t row, const Matrix4& at) {
 
     Held& h = held_[level];
-    InstancedMesh& mesh = *meshes_[level];
-    mesh.setMatrixAt(row, at);
-    const float rgb[3]{color.r, color.g, color.b};
-    mesh.setColors(row, 1, rgb);
+    meshes_[level]->setMatrixAt(row, at);
     h.lo = std::min(h.lo, row);
     h.hi = std::max(h.hi, row + 1);
+}
+
+void ScatterField::color(size_t level, size_t row, const Color& color) {
+
+    const float rgb[3]{color.r, color.g, color.b};
+    meshes_[level]->setColors(row, 1, rgb);
 }
 
 void ScatterField::move(size_t place, const Matrix4& at, bool placed) {
@@ -105,9 +218,16 @@ void ScatterField::move(size_t place, const Matrix4& at, bool placed) {
 void ScatterField::paint(size_t place, const Color& color) {
 
     places_[place].color = color;
-    if (level_[place] < 0) return;
-    const float rgb[3]{color.r, color.g, color.b};
-    meshes_[static_cast<size_t>(level_[place])]->setColors(row_[place], 1, rgb);
+    if (compact_) {
+        if (level_[place] >= 0) this->color(static_cast<size_t>(level_[place]), row_[place], color);
+        return;
+    }
+    if (level_[place] >= 0) this->color(static_cast<size_t>(level_[place]), row_[place], color);
+    // On the rows that wait for it at the other levels too.
+    for (size_t l = 0; l < held_.size(); ++l) {
+        const std::uint32_t page = held_[l].page[rank_[place] / kTile];
+        if (page != kNone) this->color(l, static_cast<size_t>(page) * kTile + rank_[place] % kTile, color);
+    }
 }
 
 int ScatterField::levelAt(size_t place, const Vector3& camera) const {
@@ -119,45 +239,79 @@ int ScatterField::levelAt(size_t place, const Vector3& camera) const {
     return d > farthest_ * (was < 0 ? 1.f : 1.f + kHysteresis) ? -1 : now;
 }
 
-// The last row in use moves into the one it leaves.
 void ScatterField::leave(size_t place) {
 
-    const int was = level_[place];
-    if (was < 0) return;
-    Held& h = held_[static_cast<size_t>(was)];
-    const std::uint32_t row = row_[place], last = static_cast<std::uint32_t>(h.of.size() - 1), other = h.of[last];
-    if (row != last) {
-        h.of[row] = other;
-        row_[other] = row;
-        write(static_cast<size_t>(was), row, places_[other].at, places_[other].color);
-    }
-    h.of.pop_back();
-    write(static_cast<size_t>(was), last, parked_, places_[place].color);
+    if (level_[place] < 0) return;
+    const auto was = static_cast<size_t>(level_[place]);
+    const std::uint32_t row = row_[place];
+    Held& h = held_[was];
     level_[place] = -1;
+    --h.drawn;
+    if (!compact_) {
+        write(was, row, away(places_[place].at));
+        const std::uint32_t page = row / kTile;
+        const bool strays = h.holder[page] == kStrays;
+        if (strays) h.loose.push_back(row);
+        if (--h.busy[page] == 0u) {
+            h.since[page] = ++clock_;
+            if (strays) {// for any tile again
+                std::erase_if(h.loose, [&](std::uint32_t r) { return r / kTile == page; });
+                h.holder[page] = kNone;
+            }
+        }
+        return;
+    }
+    // The last row in use moves into the one it leaves.
+    const std::uint32_t other = h.of.back();
+    h.of.pop_back();
+    if (other == place) return;
+    h.of[row] = other;
+    row_[other] = row;
+    write(was, row, places_[other].at);
+    color(was, row, places_[other].color);
 }
 
 void ScatterField::enter(size_t place, int level) {
 
     // Copies that have gathered in one spot can be more than a level has room for: such a one is drawn at the next with room.
-    const auto full = [&](int l) { return held_[static_cast<size_t>(l)].of.size() >= static_cast<size_t>(meshes_[static_cast<size_t>(l)]->instanceMatrix()->count()); };
     const int levels = static_cast<int>(held_.size()), wanted = level;
-    for (int off = 1; full(level) && off < levels; ++off) {
+    for (int off = 1; !room(level, place) && off < levels; ++off) {
         if (wanted + off < levels) level = wanted + off;
-        if (full(level) && wanted - off >= 0) level = wanted - off;
+        if (!room(level, place) && wanted - off >= 0) level = wanted - off;
     }
-    if (full(level)) return;
+    if (!room(level, place)) return;
     const auto l = static_cast<size_t>(level);
     Held& h = held_[l];
-    const size_t row = h.of.size();
-    h.of.push_back(static_cast<std::uint32_t>(place));
-    row_[place] = static_cast<std::uint32_t>(row);
+    if (compact_) {
+        row_[place] = static_cast<std::uint32_t>(h.of.size());
+        h.of.push_back(static_cast<std::uint32_t>(place));
+        color(l, row_[place], places_[place].color);
+    } else if (astray(h, place)) {
+        if (h.loose.empty()) {
+            const std::uint32_t page = idlePage(h);
+            if (h.holder[page] != kNone) h.page[h.holder[page]] = kNone;
+            h.holder[page] = kStrays;
+            for (std::uint32_t row = std::min<std::uint32_t>((page + 1) * kTile, static_cast<std::uint32_t>(meshes_[l]->instanceMatrix()->count())); row > page * kTile;) h.loose.push_back(--row);
+        }
+        row_[place] = h.loose.back();
+        h.loose.pop_back();
+        ++h.busy[row_[place] / kTile];
+        color(l, row_[place], places_[place].color);
+    } else {
+        const std::uint32_t tile = rank_[place] / kTile;
+        if (h.page[tile] == kNone) give(l, idlePage(h), tile);
+        ++h.busy[h.page[tile]];
+        row_[place] = h.page[tile] * kTile + rank_[place] % kTile;
+    }
+    ++h.drawn;
     level_[place] = level;
-    write(l, row, places_[place].at, places_[place].color);
+    write(l, row_[place], places_[place].at);
 }
 
 void ScatterField::update(const Vector3& camera, bool compact) {
 
     if (meshes_.empty()) return;
+    if (compact != compact_) lay(compact);
     const bool looks = camera.distanceTo(seen_) >= step_;
     if (!looks && moved_.empty()) return;
     if (looks) {
@@ -203,8 +357,8 @@ void ScatterField::update(const Vector3& camera, bool compact) {
         h.lo = h.movedLo = meshes_[l]->instanceMatrix()->count();
         h.hi = h.movedHi = 0;
         if (compact) {
-            meshes_[l]->setCount(h.of.size());
-            meshes_[l]->visible = !h.of.empty();
+            meshes_[l]->setCount(h.drawn);
+            meshes_[l]->visible = h.drawn > 0;
         }
     }
 }

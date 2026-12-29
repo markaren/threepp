@@ -70,6 +70,20 @@ def test_rgb_render(vk_renderer):
     assert box[0] > background[0] + 60 and box[0] > box[2] + 40, "no shaded box in the frame"
 
 
+def test_fast_mode_is_asked_for_and_follows_with_a_frame(vk_renderer):
+    """fast_mode is the request, fast_mode_active what the last frame was drawn
+    with (its pictures: tests/renderers/VulkanPicture_test.cpp)."""
+    assert vk_renderer.fast_mode is False and vk_renderer.fast_mode_active is False
+    vk_renderer.fast_mode = True
+    try:
+        assert vk_renderer.fast_mode is True and vk_renderer.fast_mode_active is False
+        with pytest.raises(AttributeError):
+            vk_renderer.fast_mode_active = True
+    finally:
+        vk_renderer.fast_mode = False
+    assert vk_renderer.fast_mode is False
+
+
 def test_no_ray_tracing_fallback_renders():
     """THREEPP_VULKAN_NO_RT=1 runs the renderer as on a device without ray
     query: no acceleration structures, every ray misses. It still draws a lit

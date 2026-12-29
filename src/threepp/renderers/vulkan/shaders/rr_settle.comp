@@ -1,7 +1,9 @@
 #version 460
 #extension GL_GOOGLE_include_directive : enable
 
-// Temporal average after DLSS Ray Reconstruction.
+// Temporal average after DLSS Ray Reconstruction, and after DLSS Super
+// Resolution where nothing has denoised what it is given (the fast mode, whose
+// light has a little noise left and whose finest geometry flickers).
 //
 // RR's output keeps changing from frame to frame on flat, bounce-lit surfaces
 // even when nothing moves: about a display level a pixel on a wall lit by one
@@ -26,6 +28,11 @@
 //     That covers what the motion vectors cannot tell: an edge, a surface come
 //     into view, a light or a shadow that changes.
 //
+// With `uncovered`, what has just come into view is known (dlss_bias.comp) and
+// starts anew at once, within the range of what the upscaler was given there:
+// Super Resolution leaves dots of what stood before it along the edge of a
+// thing that moves fast.
+//
 // Where there is nothing but sky the noise is far smaller, and the average
 // follows from kSkyLo. It has to: after a new background RR ramps to it over
 // some 30 frames in steps under kLo, and averaged as noise that ramp ran on
@@ -46,6 +53,8 @@ layout(set = 0, binding = 2) uniform sampler2D  gbufMotion;                // ND
 layout(set = 0, binding = 3) uniform usampler2D gbufIds;                   // rgba32ui, .z = flags
 layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D resolved;  // what the rest of the frame reads
 layout(set = 0, binding = 5) uniform sampler2D  historyIn;                 // last frame's historyOut
+layout(set = 0, binding = 6) uniform sampler2D  newInView;                 // dlss_bias.comp's mask, render extent (with `uncovered`)
+layout(set = 0, binding = 7) uniform sampler2D  given;                     // the upscaler's input, render extent (with `uncovered`)
 
 layout(push_constant) uniform Pc {
     mat4  skyReproj; // this frame's clip to the last one's, at the far plane
@@ -54,6 +63,7 @@ layout(push_constant) uniform Pc {
     float floorLum;// added to the level a difference is measured against (scene units)
     uint  restart; // 1: there is no history to keep
     float historyCap;// > 0: no more frames than this (the environment is on the move)
+    uint  uncovered;// 1: newInView has what has just come into view
 } pc;
 
 const float kStillFrames = 64.0;
@@ -67,6 +77,7 @@ const float kSkyLo       = 0.01; // and where there is only sky, standing still
 const float kSkyHi       = 0.03;
 const float kFastFrames  = 4.0; // from 16 output pixels a frame up (2 and under: kMoveFrames)
 const float kEdge        = 0.15; // contrast from which a moving pixel is left alone
+const float kApart       = 4.0; // render pixels a frame: what moves so differently from a pixel new in view tells nothing about it
 
 bool usable(vec3 c) { return !any(isnan(c)) && !any(isinf(c)); }
 
@@ -130,6 +141,9 @@ void main() {
     bool        moving   = false;
     bool        animated = false;
     bool        skyOnly  = true;
+    const bool  newHere  = pc.uncovered != 0u && texelFetch(newInView, at, 0).r > 0.9;
+    const vec2  here     = newHere ? motionAt(at) * 0.5 * vec2(pc.renderSize) : vec2(0.0);
+    vec3        lowest   = vec3(1e30), highest = vec3(0.0);
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
             const ivec2 q    = clamp(at + ivec2(x, y), ivec2(0), size - 1);
@@ -138,12 +152,19 @@ void main() {
             moving   = moving || max(abs(step.x), abs(step.y)) >= kStillPx;
             animated = animated || ifShadingReactivity(id.z) != 0.0 || (id.z & kInstFlagWater) != 0u;
             skyOnly  = skyOnly && id.x == 0u;
+            if (newHere && dot(step - here, step - here) < kApart * kApart) {
+                const vec3 c = texelFetch(given, q, 0).rgb;
+                if (usable(c)) {
+                    lowest  = min(lowest, c);
+                    highest = max(highest, c);
+                }
+            }
         }
     }
 
     float n   = 1.0;
-    vec3  res = cur.rgb;
-    if (pc.restart == 0u && !animated) {
+    vec3  res = lowest.r <= highest.r ? clamp(cur.rgb, lowest, highest) : cur.rgb;
+    if (pc.restart == 0u && !animated && !newHere) {
         // Where this pixel's point was, in output pixels (NDC's y is up).
         const vec2 outSize = vec2(pc.outSize);
         const vec2 m       = motionAt(clamp(at, ivec2(0), size - 1));

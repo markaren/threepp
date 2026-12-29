@@ -3,10 +3,10 @@
 // Runs between the shade/denoise (sceneHdr final) and the bloom pyramid /
 // PostComposite, so defocused highlights still bloom and tone-map as HDR.
 // Consumes the raster G-buffer depth, which the hybrid prepass rasterizes
-// for TAA anyway. Under DLSS ray reconstruction a second instance runs on the
-// upscaled picture instead, after the evaluate (VulkanCoreRecord.cpp,
-// addUpscaleAndPostPasses): there the colour is at the display extent and the
-// depth at the render extent.
+// for TAA anyway. Under DLSS ray reconstruction, and with DLSS in the fast
+// mode, a second instance runs on the upscaled picture instead, after the
+// evaluate (VulkanCoreRecord.cpp, addUpscaleAndPostPasses): there the colour is
+// at the display extent and the depth at the render extent.
 //
 // Jimenez-style half-res scatter-as-gather (4 dispatches, ~fixed cost):
 //   1. dof_coc     — half-res prefilter + signed thin-lens CoC from depth

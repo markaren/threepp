@@ -353,8 +353,9 @@ namespace threepp {
         // (binding 74, sampler2D) and loads rtaoAux (binding 75, readonly
         // image2D) — both come out of the reflected bindings.
         // RTAO traces; without ray query it is off and the shade's AO is 1.
+        // The fast mode's bounce rays say as much, and write its images (fast_light_even.comp).
         const bool rtaoOn = deferredAO_ && ctx->rayQuerySupported();
-        if (rtaoOn) {
+        if (rtaoOn && !fastMode_) {
             const bool historyStale = view().shadeHistoryStale;// read now, as for the froxels
             auto pass = g.addPass("rtao", [this, f, historyStale](VkCommandBuffer c) {
                 gpuTimings_->begin(c, TP_Rtao, f);
@@ -372,7 +373,9 @@ namespace threepp {
         shadeParams.height             = region().renderExt.height;
         shadeParams.envMipCount        = envImage.mipLevels;
         shadeParams.shadows            = activeShadowMode() != VulkanRenderer::ShadowMode::Off;
-        shadeParams.shadowMaps         = view().shadowLive;
+        // The fast mode's kernels have the maps' code whether a lamp in view has a map or not: one that comes into view would
+        // bring another set of kernels with it.
+        shadeParams.shadowMaps         = view().shadowLive || (fastMode_ && shadowMapsActive());
         shadeParams.ao                 = rtaoOn;
         shadeParams.frameCounter       = sampleIndex;
         shadeParams.emissiveCount      = emissiveTriCountThisFrame_;
@@ -390,8 +393,10 @@ namespace threepp {
         shadeParams.sceneBare          = rectLightCountThisFrame_ == 0u && emissiveTriCountThisFrame_ == 0u;
         shadeParams.lightPoints        = emissiveTriCountThisFrame_ > 0u ? emissiveListPoints_ : 0u;
         shadeParams.classes            = shadeClasses_;
-        shadeParams.denoise            = denoiseEnabled_;
-        shadeParams.restirDI           = restirDIEnabled_;
+        shadeParams.denoise            = denoiseActive();
+        shadeParams.restirDI           = restirDIActive();
+        shadeParams.fast               = fastMode_;
+        shadeParams.sunRays            = shadeParams.shadows && sunByRays() && shadowSun_.valid;
         shadeParams.unlitScatter       = unlitFogScatter_;
         shadeParams.fogShadowOpaqueCutouts = fogShadowOpaqueCutouts_;
         shadeParams.indirectOpaqueCutouts  = indirectOpaqueCutouts_;
@@ -445,9 +450,10 @@ namespace threepp {
         // setFogMarchHalfRes: the sun's fog march at half res, its own pass and
         // timer, ahead of the shade that upsamples it. Ray traced views only
         // (the shadow-map permutation's march reads the maps), and only while
-        // the air medium the march integrates is present.
-        shadeParams.fogHalf = fogMarchHalfRes_ && mediumActiveThisFrame_ && !shadeParams.shadowMaps &&
-                              view().deferredShade_->fogMarchAvailable();
+        // the air medium the march integrates is present. Always in the fast mode,
+        // whose shade traces no ray of a march.
+        shadeParams.fogHalf = mediumActiveThisFrame_ && view().deferredShade_->fogMarchAvailable() &&
+                              (shadeParams.fast ? shadeParams.sunRays : fogMarchHalfRes_ && !shadeParams.shadowMaps);
         if (shadeParams.fogHalf) {
             auto pass = g.addPass("fogMarch", [this, f, shadeParams](VkCommandBuffer c) {
                 gpuTimings_->begin(c, TP_FogMarch, f);
@@ -472,7 +478,7 @@ namespace threepp {
         // ahead of the shade that shares its rays out. With AO off, or the denoiser
         // (until the shade's other kernel is there), the shade asks for none.
         shadeParams.giHalf = giHalfActive();
-        if (shadeParams.giHalf && rtaoOn && denoiseEnabled_) {
+        if (shadeParams.giHalf && rtaoOn && denoiseActive()) {
             auto pass = g.addPass("giGather", [this, f, shadeParams](VkCommandBuffer c) {
                 gpuTimings_->begin(c, TP_GiGather, f);
                 view().deferredShade_->recordGiGather(c, f, shadeParams);
@@ -480,6 +486,16 @@ namespace threepp {
             });
             shade.declare(g, pass, Stage::GiGather, f);
             pass.afterAll();// as the shade below: a ray dispatch not to start beside RTAO's
+        }
+        // The fast mode's light that no shadow map answers, for the shade that shares it out.
+        if (shadeParams.fast) {
+            auto pass = g.addPass("fastLight", [this, f, shadeParams](VkCommandBuffer c) {
+                gpuTimings_->begin(c, TP_FastLight, f);
+                view().deferredShade_->recordFastLight(c, f, shadeParams);
+                gpuTimings_->end(c, TP_FastLight, f);
+            });
+            shade.declare(g, pass, Stage::FastLight, f);
+            pass.afterAll();
         }
 
         {
@@ -527,7 +543,7 @@ namespace threepp {
         // reflection gloss reconstruction) and composite them into sceneHdr:
         // the filter reads the indirect 5×5 neighbourhood and read-modify-
         // writes sceneHdr.
-        if (denoiseEnabled_) {
+        if (denoiseActive()) {
             // Under Ray Reconstruction the lit frame (view 0) takes the chain's
             // unfiltered mode, lighting view 7: one recombine of the raw
             // channels, no a-trous and no history feedback in the GI filter,
@@ -3789,6 +3805,22 @@ namespace threepp {
 
     VulkanRenderer::ShadowMode VulkanRenderer::activeShadowMode() const {
         return pimpl_->activeShadowMode();
+    }
+
+    void VulkanRenderer::setFastMode(bool enabled) {
+        if (enabled && !rayTracingSupported()) {
+            THREEPP_LOG_ONCE(vulkan::kLogRenderer, Info)
+                    << "setFastMode(true) changes nothing: this device traces no rays, so its frames have none to save";
+        }
+        pimpl_->fastModeRequested_ = enabled;// taken up by the next frame (applyFastMode)
+    }
+
+    bool VulkanRenderer::fastMode() const {
+        return pimpl_->fastModeRequested_;
+    }
+
+    bool VulkanRenderer::fastModeActive() const {
+        return pimpl_->fastMode_;
     }
 
     void VulkanRenderer::setShadowDistance(float metres) {

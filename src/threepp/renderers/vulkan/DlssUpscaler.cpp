@@ -3,7 +3,7 @@
 #include "threepp/renderers/vulkan/VulkanLog.hpp"
 #include "threepp/renderers/vulkan/VulkanContext.hpp"
 #include "threepp/renderers/vulkan/StartupTiming.hpp"
-#include "threepp/renderers/vulkan/shaders/fsr_reactive.comp.spv.h"// shared bias-mask generator
+#include "threepp/renderers/vulkan/shaders/dlss_bias.comp.spv.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -374,9 +374,10 @@ namespace threepp::vulkan {
         // Generate an R8 mask from the G-buffer IDs flags and hand it to DLSS so
         // deformer/wind-animated surfaces (grass) favor the current frame —
         // their shader displacement isn't in the motion vectors, so history
-        // GHOSTS at their edges without this. Mirrors FsrUpscaler's reactive
-        // mask (same shader, same per-fif set update safety: this fif's fence
-        // was already waited this frame).
+        // GHOSTS at their edges without this. What has just come into view does
+        // so too under Super Resolution (in.prevDepthView). As FsrUpscaler's
+        // reactive mask for the first (and with the same per-fif set update
+        // safety: this fif's fence was already waited this frame).
         VkImage     maskImg  = VK_NULL_HANDLE;
         VkImageView maskView = VK_NULL_HANDLE;
         if (in.reactive && reactivePipe_ && in.idsView != VK_NULL_HANDLE &&
@@ -391,14 +392,25 @@ namespace threepp::vulkan {
             VkDescriptorImageInfo reI{};
             reI.imageView    = maskView;
             reI.imageLayout  = VK_IMAGE_LAYOUT_GENERAL;
-            VkWriteDescriptorSet w[2]{};
+            // Without last frame's depth and motion this frame's stand in, unread.
+            const bool uncovered = in.prevDepthView != VK_NULL_HANDLE && in.prevMotionView != VK_NULL_HANDLE && !in.reset;
+            VkDescriptorImageInfo moI{idsSampler_, in.motionView, in.motionLayout};
+            VkDescriptorImageInfo deI{idsSampler_, uncovered ? in.prevDepthView : in.depthView, in.depthLayout};
+            VkDescriptorImageInfo mpI{idsSampler_, uncovered ? in.prevMotionView : in.motionView, in.motionLayout};
+            VkWriteDescriptorSet w[5]{};
+            w[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[2].dstSet = reactiveSets_[in.frame]; w[2].dstBinding = 2; w[2].descriptorCount = 1;
+            w[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[2].pImageInfo = &moI;
+            w[3] = w[4] = w[2];
+            w[3].dstBinding = 3; w[3].pImageInfo = &deI;
+            w[4].dstBinding = 4; w[4].pImageInfo = &mpI;
             w[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w[0].dstSet = reactiveSets_[in.frame]; w[0].dstBinding = 0; w[0].descriptorCount = 1;
             w[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w[0].pImageInfo = &idsI;
             w[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w[1].dstSet = reactiveSets_[in.frame]; w[1].dstBinding = 1; w[1].descriptorCount = 1;
             w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; w[1].pImageInfo = &reI;
-            vulkan::updateDescriptorSets(ctx_.device(), 2, w, 0, nullptr);
+            vulkan::updateDescriptorSets(ctx_.device(), 5, w, 0, nullptr);
 
             // Regenerated in full every frame → UNDEFINED old layout (discard).
             broadTransition(in.cmd, maskImg, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -406,7 +418,9 @@ namespace threepp::vulkan {
             vkCmdBindPipeline(in.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, reactivePipe_);
             vkCmdBindDescriptorSets(in.cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                     reactivePipeLayout_, 0, 1, &reactiveSets_[in.frame], 0, nullptr);
-            struct { uint32_t w, h; float v; } pcm{in.renderWidth, in.renderHeight, in.reactiveValue};
+            struct { uint32_t w, h; float v; uint32_t uncovered; float depthLin[4]; } pcm{
+                    in.renderWidth, in.renderHeight, in.reactiveValue, uncovered ? 1u : 0u,
+                    {in.depthLin[0], in.depthLin[1], in.depthLin[2], in.depthLin[3]}};
             vkCmdPushConstants(in.cmd, reactivePipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
                                0, sizeof(pcm), &pcm);
             vkCmdDispatch(in.cmd, (in.renderWidth + 7u) / 8u, (in.renderHeight + 7u) / 8u, 1u);
@@ -529,15 +543,17 @@ namespace threepp::vulkan {
                        in.outputImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
         broadTransition(in.cmd, in.outputImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                         VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_ASPECT_COLOR_BIT);
-        // restoreInputs hands the colour back from any layout.
+        broadTransition(in.cmd, in.colorImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
     }
 
     void DlssUpscaler::restoreInputs(const DispatchInputs& in) {
         // Restore the borrowed inputs to their steady-state layouts. UNDEFINED
-        // old layout for the colour and motion: their contents aren't needed
-        // after the upscale. The depth keeps its contents: the depth of field
-        // after ray reconstruction reads it (VulkanCoreRecord.cpp, dofUpscaled_).
-        broadTransition(in.cmd, in.colorImage, VK_IMAGE_LAYOUT_UNDEFINED,
+        // old layout for the motion: its contents aren't needed after the
+        // upscale. The colour and the depth keep theirs: the average after the
+        // upscale may read the one (rr_settle.comp) and the depth of field the
+        // other (VulkanCoreRecord.cpp, dofUpscaled_).
+        broadTransition(in.cmd, in.colorImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                         in.colorLayout, VK_IMAGE_ASPECT_COLOR_BIT);
         broadTransition(in.cmd, in.depthImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                         in.depthLayout, VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -710,20 +726,22 @@ namespace threepp::vulkan {
         sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         check(vkCreateSampler(d, &sci, nullptr, &idsSampler_), "vkCreateSampler(dlss.mask.ids)");
 
-        // 0: gbuf IDs (usampler2D), 1: mask R8 (storage).
-        VkDescriptorSetLayoutBinding b[2]{};
+        // 0: gbuf IDs (usampler2D), 1: mask R8 (storage), 2: motion, 3, 4: last frame's depth and motion.
+        VkDescriptorSetLayoutBinding b[5]{};
         b[0].binding = 0; b[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         b[0].descriptorCount = 1; b[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         b[1].binding = 1; b[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         b[1].descriptorCount = 1; b[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        b[2] = b[3] = b[4] = b[0];
+        b[2].binding = 2; b[3].binding = 3; b[4].binding = 4;
         VkDescriptorSetLayoutCreateInfo dlci{};
         dlci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        dlci.bindingCount = 2; dlci.pBindings = b;
+        dlci.bindingCount = 5; dlci.pBindings = b;
         check(vkCreateDescriptorSetLayout(d, &dlci, nullptr, &reactiveDsLayout_),
               "vkCreateDescriptorSetLayout(dlss.mask)");
 
         VkPushConstantRange pcr{};
-        pcr.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT; pcr.offset = 0; pcr.size = 12;// w,h,value
+        pcr.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT; pcr.offset = 0; pcr.size = 32;// w,h,value,uncovered,depthLin
         VkPipelineLayoutCreateInfo plci{};
         plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         plci.setLayoutCount = 1; plci.pSetLayouts = &reactiveDsLayout_;
@@ -731,11 +749,11 @@ namespace threepp::vulkan {
         check(vkCreatePipelineLayout(d, &plci, nullptr, &reactivePipeLayout_),
               "vkCreatePipelineLayout(dlss.mask)");
 
-        reactivePipe_ = createComputePipeline(d, ctx_.pipelineCache(), reactivePipeLayout_, kFsrReactiveCompSpv,
-                                              sizeof(kFsrReactiveCompSpv), "dlss.mask");
+        reactivePipe_ = createComputePipeline(d, ctx_.pipelineCache(), reactivePipeLayout_, kDlssBiasCompSpv,
+                                              sizeof(kDlssBiasCompSpv), "dlss.mask");
 
         VkDescriptorPoolSize ps[2]{};
-        ps[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; ps[0].descriptorCount = framesInFlight_;
+        ps[0].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; ps[0].descriptorCount = framesInFlight_ * 4;
         ps[1].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;          ps[1].descriptorCount = framesInFlight_;
         VkDescriptorPoolCreateInfo dpci{};
         dpci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;

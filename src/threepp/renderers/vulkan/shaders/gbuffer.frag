@@ -58,6 +58,20 @@ layout(set = 0, binding = 5, scalar) readonly buffer GbufGeomWordBuf {
     uint gbufGeomWords[];
 };
 
+// VIS_RESOLVE (a second compile): the pass that runs once a pixel over what the visibility pass left. The inputs below are
+// then names findTriangle() fills, and what a quad's differences give the ordinary program is the triangle's own there:
+// DX and DY take both, MAP a texture's index, its coordinates and how those change.
+#ifdef VIS_RESOLVE
+#include "gbuffer_triangle.glsl"
+#define DX(quad, triangle) (triangle)
+#define DY(quad, triangle) (triangle)
+#define MAP(index, uv, uvX, uvY) textureGrad(gbufAlbedoMaps[nonuniformEXT(index)], uv, uvX, uvY)
+#define FRONT_FACING triangleFront
+#else
+#define DX(quad, triangle) dFdx(quad)
+#define DY(quad, triangle) dFdy(quad)
+#define MAP(index, uv, uvX, uvY) texture(gbufAlbedoMaps[nonuniformEXT(index)], uv)
+#define FRONT_FACING gl_FrontFacing
 layout(location = 0) in vec3 vWorldNormal;
 layout(location = 1) in vec4 vCurrClipUnjit;
 layout(location = 2) in vec4 vPrevClip;
@@ -75,6 +89,7 @@ layout(location = 9) flat in uint vParticleId;
 // Read by the aoMap only, as three.js does (an aoMap samples uv2 when it is
 // there): the Khronos chairs bake their occlusion into a TEXCOORD_1 atlas.
 layout(location = 10) in vec2 vUv2;
+#endif
 
 // Attachment 0: world-space normal (rgba16f). .xyz = n*0.5+0.5 encoded world
 // normal, .w = linear roughness (the deferred_shade.comp shading pass reads
@@ -131,44 +146,7 @@ layout(location = 4) out vec4 outAlbedoMetal;
 // screen-door (TAA converges it over multiple frames; a single frame can't).
 layout(constant_id = 0) const uint DECAL_PASS = 0u;
 
-// Per-pixel, per-frame hash in [0,1) for the stochastic alpha-blend screen-
-// door. Folds the Halton sub-pixel jitter AND a frame counter (prevJitter.w)
-// into the seed so the dither pattern decorrelates over time and the temporal
-// accumulator / TAA resolve it toward the true alpha-weighted blend instead of
-// a fixed grid. The counter is not redundant with the jitter: the raster
-// jitter is ZEROED under gbuf-MSAA without an upscaler (rasterJitterOn), and
-// jitter-only seeding froze the dither bit-identical every frame there — a
-// permanent static screen-door instead of a converging blend.
-// `seed` separates the screen-doors that share this hash: the LOD crossfade
-// below uses its own, so a fading BLEND surface keeps alpha x fade coverage
-// instead of the two thresholds cutting the same pixels.
-uint screenDoorHash(vec2 fragXY, vec2 jitter, float frameSalt, uint seed) {
-    uint h = uint(fragXY.x) * 1973u + uint(fragXY.y) * 9277u
-           + floatBitsToUint(jitter.x) * 26699u
-           + floatBitsToUint(jitter.y) * 53401u
-           + uint(frameSalt) * 15731u + seed;
-    h ^= h >> 16; h *= 0x7feb352du;
-    h ^= h >> 15; h *= 0x846ca68bu;
-    h ^= h >> 16;
-    return h;
-}
-
-float alphaHash(vec2 fragXY, vec2 jitter, float frameSalt) {
-    return float(screenDoorHash(fragXY, jitter, frameSalt, 0x9e3779b9u)) / 4294967296.0;
-}
-
-// Dithered LOD crossfade (vulkan_shared.h, kLodFade*): whether this pixel is
-// one of the share the entry draws this frame. Integer cut against the hash
-// scaled to [0, kLodFadeSteps): the two sides of a pair compare the SAME value
-// with the same cut, one keeping below it and one at or above it, so their
-// union is every pixel and their intersection none, whatever the fade.
-bool lodFadeKeeps(uint fadeBits) {
-    uint scaled, lowBits;
-    umulExtended(screenDoorHash(gl_FragCoord.xy, cam.jitter.xy, cam.prevJitter.w, 0x85ebca6bu),
-                 kLodFadeSteps, scaled, lowBits);
-    const uint cut = (fadeBits & kLodFadeCutMask) >> kLodFadeCutShift;
-    return (fadeBits & kLodFadeComplement) != 0u ? scaled >= cut : scaled < cut;
-}
+#include "screen_door.glsl"// alphaHash, lodFadeKeeps
 
 // ── Detail-layer stochastic tiling (Deliot & Heitz 2019) ─────────────────────
 // Triangle-lattice weights + per-lattice-point hash offsets, computed ONCE per
@@ -361,6 +339,9 @@ BandContrib terrainBandProject(vec2 duv, vec2 g1, vec2 g2, float fade,
 }
 
 void main() {
+#ifdef VIS_RESOLVE
+    if (!findTriangle()) discard;
+#endif
     vec3 N = normalize(vWorldNormal);
 
     // Two-sided / back-facing fragments: flip the geometric normal to face the
@@ -373,14 +354,14 @@ void main() {
     // sided (cull-back) meshes never produce back fragments, so this is a no-op
     // for them; done BEFORE the normal-map TBN so perturbation is relative to the
     // correctly-oriented surface.
-    if (!gl_FrontFacing) N = -N;
+    if (!FRONT_FACING) N = -N;
 
     // A vertex normal with no length, or a NaN in it (it reaches every triangle that shares the vertex), makes N
     // NaN, and the detail layers and the G-buffer go with it: the triangle's own normal stands in, from the
     // screen-space derivatives of the world position (taken here, in uniform control flow). The window's y runs
     // down, so this order of the cross product points at the viewer, where the flip above leaves a good normal.
     // An N that normalized properly is not touched.
-    const vec3 Nface = cross(dFdy(vWorldPos), dFdx(vWorldPos));
+    const vec3 Nface = cross(DY(vWorldPos, posDy), DX(vWorldPos, posDx));
     if (!(dot(N, N) > 0.5)) N = normalize(Nface);
 
     // Geometric (pre-normal-map) normal — drives the detail triplanar weights
@@ -391,16 +372,16 @@ void main() {
     // UV derivatives — used both for the LOD bias attachment and the normal-
     // map TBN construction below. Hoisted out of the normal-map branch
     // because dFdx/dFdy must be called from non-divergent control flow.
-    const vec2 duvx = dFdx(vUv);
-    const vec2 duvy = dFdy(vUv);
+    const vec2 duvx = DX(vUv, uvDx);
+    const vec2 duvy = DY(vUv, uvDy);
     // A hair card's strand (hair_strand.glsl) is dP/dv, from these and the
     // position's derivatives, taken here for the same reason.
-    const vec3 hairDpx = dFdx(vWorldPos);
-    const vec3 hairDpy = dFdy(vWorldPos);
+    const vec3 hairDpx = DX(vWorldPos, posDx);
+    const vec3 hairDpy = DY(vWorldPos, posDy);
     // A skin surface's curvature (skin_profile.glsl) is how fast the vertex
     // normal turns per unit of length: its derivatives over the position's.
-    const vec3 skinDnx = dFdx(vWorldNormal);
-    const vec3 skinDny = dFdy(vWorldNormal);
+    const vec3 skinDnx = DX(vWorldNormal, normalDx);
+    const vec3 skinDny = DY(vWorldNormal, normalDy);
 
     // Normal map perturbation. TBN derived from screen-space derivatives:
     // (dpx, dpy) = world-space partial derivatives of position
@@ -430,8 +411,8 @@ void main() {
 
     // Running water (m.flow > 0) lays its normal map over world XZ below instead.
     if (m.normalTexIndex >= 0 && !isWater && m.flow <= 0.0) {
-        const vec3 dpx = dFdx(vWorldPos);
-        const vec3 dpy = dFdy(vWorldPos);
+        const vec3 dpx = DX(vWorldPos, posDx);
+        const vec3 dpy = DY(vWorldPos, posDy);
         const float det = duvx.x * duvy.y - duvy.x * duvx.y;
         // Scale-free guard: the two derivative vectors must not run parallel, and must stand well
         // above the fp32 rounding of vUv itself. An absolute floor on det used to drop the normal map
@@ -448,7 +429,7 @@ void main() {
                 const vec3 B = cross(N, T);
                 const int nidx = clamp(m.normalTexIndex, 0, int(kMaxMaterialTextures) - 1);
                 const vec2 uvN = (m.uvTransformNormal * vec3(vUv, 1.0)).xy;
-                const vec3 nTap = texture(gbufAlbedoMaps[nonuniformEXT(nidx)], uvN).rgb * 2.0 - 1.0;
+                const vec3 nTap = MAP(nidx, uvN, mat2(m.uvTransformNormal) * duvx, mat2(m.uvTransformNormal) * duvy).rgb * 2.0 - 1.0;
                 vec3 ns = nTap;
                 ns.xy *= m.normalScale;
                 ns.z = sqrt(max(0.0, 1.0 - dot(ns.xy, ns.xy)));
@@ -466,7 +447,7 @@ void main() {
         // The ripples are the surface's own, whichever side of it is seen: from below they are the same, turned over.
         const float side = N.y >= 0.0 ? 1.0 : -1.0;
         flowing = flowWater(vWorldPos, side * N, vUv2, vUv.x, vUv.y, m.flow, max(m.flowTile, 1e-3), max(m.flowPeriod, 0.05),
-                            m.flowTime, m.roughness, dFdx(vWorldPos), dFdy(vWorldPos));
+                            m.flowTime, m.roughness, DX(vWorldPos, posDx), DY(vWorldPos, posDy));
         N = side * flowing.normal;
     }
     const float flowFoamVis = flowing.foam;
@@ -479,7 +460,7 @@ void main() {
     // normals (finite-difference epsilon tied to tile resolution) jump.
     if (m.terrainNormalTexIndex >= 0 && !isWater) {
         const int ti = clamp(m.terrainNormalTexIndex, 0, int(kMaxMaterialTextures) - 1);
-        const vec3 wTap = texture(gbufAlbedoMaps[nonuniformEXT(ti)], vUv).rgb * 2.0 - 1.0;
+        const vec3 wTap = MAP(ti, vUv, duvx, duvy).rgb * 2.0 - 1.0;
         const float wLen = length(wTap);
         if (wLen > 1e-3) {
             N = wTap / wLen;
@@ -497,14 +478,14 @@ void main() {
     float albedoAlpha  = 1.0;
     if (m.albedoTexIndex >= 0) {
         const int  ai    = clamp(m.albedoTexIndex, 0, int(kMaxMaterialTextures) - 1);
-        const vec4 texel = texture(gbufAlbedoMaps[nonuniformEXT(ai)], uvAlbedo);
+        const vec4 texel = MAP(ai, uvAlbedo, mat2(m.uvTransform) * duvx, mat2(m.uvTransform) * duvy);
         albedoSample = texel.rgb;
         albedoAlpha  = texel.a;// linear (alpha is never sRGB-decoded)
     }
     // The alphaMap's green is coverage, on top of the map's alpha.
     if (m.alphaTexIndex >= 0) {
         const int ti = clamp(m.alphaTexIndex, 0, int(kMaxMaterialTextures) - 1);
-        albedoAlpha *= texture(gbufAlbedoMaps[nonuniformEXT(ti)], (m.uvTransformAlpha * vec3(vUv, 1.0)).xy).g;
+        albedoAlpha *= MAP(ti, (m.uvTransformAlpha * vec3(vUv, 1.0)).xy, mat2(m.uvTransformAlpha) * duvx, mat2(m.uvTransformAlpha) * duvy).g;
     }
     // Tiled world-anchored detail albedo (MaterialWithDetailMap): breaks up
     // the coarse per-meter macro texel density of large surfaces (terrain
@@ -560,9 +541,9 @@ void main() {
         // (derivatives differ per plane, so a stretched projection retires on
         // its own).
         const float rep = m.detailRepeat;
-        const vec2 duvY = vWorldPos.xz * rep; const vec2 gY1 = dFdx(duvY); const vec2 gY2 = dFdy(duvY);
-        const vec2 duvZ = vWorldPos.xy * rep; const vec2 gZ1 = dFdx(duvZ); const vec2 gZ2 = dFdy(duvZ);
-        const vec2 duvX = vWorldPos.zy * rep; const vec2 gX1 = dFdx(duvX); const vec2 gX2 = dFdy(duvX);
+        const vec2 duvY = vWorldPos.xz * rep; const vec2 gY1 = DX(duvY, posDx.xz * rep); const vec2 gY2 = DY(duvY, posDy.xz * rep);
+        const vec2 duvZ = vWorldPos.xy * rep; const vec2 gZ1 = DX(duvZ, posDx.xy * rep); const vec2 gZ2 = DY(duvZ, posDy.xy * rep);
+        const vec2 duvX = vWorldPos.zy * rep; const vec2 gX1 = DX(duvX, posDx.zy * rep); const vec2 gX2 = DY(duvX, posDy.zy * rep);
         // Fade on the SHORT footprint axis, not fwidth: fwidth tracks the LONG
         // axis, which explodes at grazing incidence even a few metres out —
         // every slope angled away from the camera lost its layer and read as a
@@ -629,7 +610,7 @@ void main() {
     float terrainRoughReplace = -1.0;// >= 0 → replaces roughness below
     if (m.terrainWeightTexIndex >= 0) {
         const int wi = clamp(m.terrainWeightTexIndex, 0, int(kMaxMaterialTextures) - 1);
-        const vec4 w4 = texture(gbufAlbedoMaps[nonuniformEXT(wi)], vUv);
+        const vec4 w4 = MAP(wi, vUv, duvx, duvy);
         const float coverage = min(w4.x + w4.y + w4.z + w4.w, 1.0);
 
         // Projection weights from the GEOMETRIC normal (stable macro
@@ -648,9 +629,9 @@ void main() {
         // and footprints scale with them — no dFdx in divergent flow.
         // Short/long footprint axes feed the same two-sided fade as the detail
         // block (short axis = grazing correctness, long axis = cost ceiling).
-        const vec2 pY = vWorldPos.xz; const vec2 bgY1 = dFdx(pY); const vec2 bgY2 = dFdy(pY);
-        const vec2 pZ = vWorldPos.xy; const vec2 bgZ1 = dFdx(pZ); const vec2 bgZ2 = dFdy(pZ);
-        const vec2 pX = vWorldPos.zy; const vec2 bgX1 = dFdx(pX); const vec2 bgX2 = dFdy(pX);
+        const vec2 pY = vWorldPos.xz; const vec2 bgY1 = DX(pY, posDx.xz); const vec2 bgY2 = DY(pY, posDy.xz);
+        const vec2 pZ = vWorldPos.xy; const vec2 bgZ1 = DX(pZ, posDx.xy); const vec2 bgZ2 = DY(pZ, posDy.xy);
+        const vec2 pX = vWorldPos.zy; const vec2 bgX1 = DX(pX, posDx.zy); const vec2 bgX2 = DY(pX, posDy.zy);
         const float fwYs = min(length(bgY1), length(bgY2)); const float fwYl = max(length(bgY1), length(bgY2));
         const float fwZs = min(length(bgZ1), length(bgZ2)); const float fwZl = max(length(bgZ1), length(bgZ2));
         const float fwXs = min(length(bgX1), length(bgX2)); const float fwXl = max(length(bgX1), length(bgX2));
@@ -776,17 +757,17 @@ void main() {
         // three.js also allows: genuinely separate roughness/metalness images.
         if (m.roughnessTexIndex >= 0 && m.roughnessTexIndex == m.metalnessTexIndex) {
             const int i = clamp(m.roughnessTexIndex, 0, int(kMaxMaterialTextures) - 1);
-            const vec4 orm = texture(gbufAlbedoMaps[nonuniformEXT(i)], uvRoughMetal);
+            const vec4 orm = MAP(i, uvRoughMetal, mat2(m.uvTransformRoughMetal) * duvx, mat2(m.uvTransformRoughMetal) * duvy);
             roughness *= orm.g;
             metalness *= orm.b;
         } else {
             if (m.roughnessTexIndex >= 0) {
                 const int i = clamp(m.roughnessTexIndex, 0, int(kMaxMaterialTextures) - 1);
-                roughness *= texture(gbufAlbedoMaps[nonuniformEXT(i)], uvRoughMetal).g;
+                roughness *= MAP(i, uvRoughMetal, mat2(m.uvTransformRoughMetal) * duvx, mat2(m.uvTransformRoughMetal) * duvy).g;
             }
             if (m.metalnessTexIndex >= 0) {
                 const int i = clamp(m.metalnessTexIndex, 0, int(kMaxMaterialTextures) - 1);
-                metalness *= texture(gbufAlbedoMaps[nonuniformEXT(i)], uvRoughMetal).b;
+                metalness *= MAP(i, uvRoughMetal, mat2(m.uvTransformRoughMetal) * duvx, mat2(m.uvTransformRoughMetal) * duvy).b;
             }
         }
         // World-anchored detail roughness breakup (MaterialWithDetailMap detail
@@ -810,8 +791,8 @@ void main() {
     // Derivatives in here: the branch is per material, so it only diverges on
     // the quads where a rippled surface meets another one.
     if (m.ripples > 0.0 && cam.downwash.z != 0u && roughness >= 0.0) {
-        const vec3  dpx       = dFdx(vWorldPos);
-        const vec3  dpy       = dFdy(vWorldPos);
+        const vec3  dpx       = DX(vWorldPos, posDx);
+        const vec3  dpy       = DY(vWorldPos, posDy);
         // The SHORT footprint axis, as the detail layer's fade above: the long one explodes at grazing incidence,
         // and from a camera a metre over a pond it retired every ring past a few metres (the pine forest's tjern:
         // no rings under a drone 14 m out, where the eye sees them plainly in the mirror's streaks).
@@ -838,7 +819,7 @@ void main() {
     if (m.occlusionTexIndex >= 0) {
         const int  oi    = clamp(m.occlusionTexIndex, 0, int(kMaxMaterialTextures) - 1);
         const vec2 uvOcc = (m.uvTransformOcclusion * vec3(vUv2, 1.0)).xy;
-        const float aoR  = texture(gbufAlbedoMaps[nonuniformEXT(oi)], uvOcc).r;
+        const float aoR  = MAP(oi, uvOcc, mat2(m.uvTransformOcclusion) * uv2Dx, mat2(m.uvTransformOcclusion) * uv2Dy).r;
         occlusion = clamp((1.0 - aoR) * m.aoMapIntensity, 0.0, 1.0);
     }
     vec3 albedoOut = albedo;
@@ -885,6 +866,7 @@ void main() {
     // transparent texels. Deterministic: no screen-door, no temporal flicker,
     // the splat lerps over the receiver exactly like GL.
     const bool isDecal = (DECAL_PASS != 0u);
+#ifndef VIS_RESOLVE// (no material with holes is in the visibility pass, and it has kept to a fade's pixels itself)
     if (MATERIAL_HAS_ALPHA(m) && m.alphaCutoff != 0.0) {
         if (m.alphaCutoff > 0.0) {
             if (albedoAlpha < m.alphaCutoff) discard;
@@ -903,6 +885,7 @@ void main() {
     // LOD crossfade, after every derivative for the same reason as the alpha
     // test. A mesh without a fade has a zero high half: one test, no hash.
     if ((vFlags & kLodFadeActive) != 0u && !lodFadeKeeps(vFlags)) discard;
+#endif
 
     // Remap [-1, 1] → [0, 1] so negative components are visible in the
     // BGRA8_UNORM debug blit (which clamps negatives to 0). deferred_shade.comp

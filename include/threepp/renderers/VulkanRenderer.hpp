@@ -920,6 +920,50 @@ namespace threepp {
         // to 5 GB each, without 2 GB). Returns the number built.
         std::size_t prewarmShadePermutations(unsigned maxThreads = 0);
 
+        // ── Fast mode ────────────────────────────────────────────────────
+        // For high frame rates (a screen of 240 Hz): a ray or two a pixel, and no
+        // denoiser. Off by default; switched at any time, and the frames go on as
+        // they are until the kernels of the other mode are compiled (up to a
+        // minute the first time, cached afterwards). While it is on:
+        //   * the sun's shadows are found by one ray a pixel, averaged over the
+        //     frames before and, in a shadow's soft edge, over the pixels round
+        //     about that lie in it too. Those of the lamps with castShadow come
+        //     from shadow maps. With setShadowMode(ShadowMaps) the sun has its
+        //     maps too, cheaper in a scene of few triangles; with Off there are
+        //     no shadows;
+        //   * the shadows of every other light (lamps without a map, rect
+        //     lights, glowing surfaces, a second sun, the first past its maps)
+        //     come from a few rays at half resolution, averaged over up to 24
+        //     frames; in fog the lamps have the maps' shadows alone. What the
+        //     glowing surfaces give is summed over the whole of each (of more
+        //     than 64 of them, those far off in groups, and their highlights as
+        //     well), and the rays only tell how much of it is seen;
+        //   * the light that surfaces send each other, and the AO
+        //     (setDeferredAO), are found by one ray to every four pixels,
+        //     averaged over up to 32 frames and with those round about on the
+        //     same surface. What such a ray lands on has the probe grid's light
+        //     (setProbeGI). The shade of what is narrower than those four
+        //     pixels, a groove or the gap between two logs, is told from the
+        //     depth picture at every pixel;
+        //   * a metal, which shows nothing but what it reflects, traces one ray
+        //     from every pixel, averaged over up to 16 frames and with those of
+        //     the pixels round it as far as they reflect the same. What mirrors
+        //     (a metal up to a roughness of 0.25, anything else that smooth where
+        //     it is seen at a low angle) traces one as well, and glass and water
+        //     their own; what water too far off to show its waves mirrors is
+        //     averaged over up to 24 frames. Any other glossy surface (up to a
+        //     roughness of 0.7) has a part of the rays above for its reflection,
+        //     and the rest reflect the sky and the light round them;
+        //   * the denoiser, ReSTIR DI and DLSS Ray Reconstruction, which clean the
+        //     traced light's noise, do not run: DLSS Super Resolution takes the
+        //     frame, or with setDlss(false) FSR or the built-in TAA, the cheapest.
+        // The other settings keep what they were set to and hold again once it is
+        // off. Without ray tracing (rayTracingSupported()) it changes nothing:
+        // such a device's frames have no rays to save.
+        void setFastMode(bool enabled);
+        [[nodiscard]] bool fastMode() const;      // as set
+        [[nodiscard]] bool fastModeActive() const;// what the last frame was drawn with
+
         // ── Shadows ──────────────────────────────────────────────────────
         // How the sun (directional light 0) and the point and spot lamps
         // shadow the surfaces the camera sees, the water, the fog and the lit
@@ -2404,6 +2448,9 @@ namespace threepp {
             // the SVGF denoiser runs. 0 under DLSS Ray Reconstruction, where the
             // shade gathers at every pixel.
             float giGatherMs      = 0.f;
+            // The fast mode's rays at half resolution, for the lights no shadow map
+            // answers and the bounce light (setFastMode); 0 out of it.
+            float fastLightMs     = 0.f;
             // The net of light the sun throws through a River on what lies in it,
             // in a scene with setUnderwaterMurk; 0 without either.
             float riverNetMs      = 0.f;
@@ -2974,6 +3021,9 @@ namespace threepp {
             std::uint32_t ceilingFallbacks = 0;     // frames drawn the ordinary way because their cluster work passed what the cull addresses
             std::uint32_t standardFrames = 0;       // frames with hierarchies ready that drew the ordinary way all the same (the GPU
                                                     // draw generation, a ceiling fallback's standard frames), since the start
+            bool visibilityBuffer = false;          // the last frame was drawn as one: first which triangle each pixel shows, then
+                                                    // each pixel's surface once. It is where the view holds a triangle for every
+                                                    // four pixels or more, on a device with VK_KHR_fragment_shader_barycentric
             double buildSeconds = 0.0;              // summed builder time of the landed hierarchies
             double uploadSeconds = 0.0;
         };

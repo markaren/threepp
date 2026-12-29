@@ -148,6 +148,10 @@
 #define kLodFadeCutMask    0x3FFF0000u
 #define kLodFadeSteps      16383u// odd: a pair's cut is never exactly half, so one side casts
 
+// The visibility pass's picture of the triangles (gbuffer_vis.frag): the first number of a pixel is a draw record + 1, or
+// with this bit a place in the visible clusters' list + 1.
+#define kVisCluster        0x80000000u
+
 // The deferred shade's ray-query categories (setCountRays; frame_timings
 // rays_sun ... rays_other, in this order). Sun: the surface's direct light;
 // soft sun: sunShadowVis's penumbra probe and refinement; GI: the gather, its
@@ -192,21 +196,27 @@
 // (src/CMakeLists.txt), so that it holds only what its class needs. A smaller kernel compiles in a fraction of the time
 // and takes fewer registers from the rays in flight. The rules are in shade_sort.comp (classOf), and the host's, for
 // which kernels a scene needs, in VulkanCoreImpl.hpp (noteShadeClass).
-#define kShadeClassAll     0u// no class: the kernel that shades any pixel
+#define kShadeClassAll     0u// no class: the kernel that shades any pixel. Its list is kShadeKernelWaterHits'
 #define kShadeClassSky     1u// the sky and unlit surfaces
 #define kShadeClassMatte   2u// opaque and plain, too rough for a traced reflection
-#define kShadeClassGlossy  3u// opaque and plain, with one
+#define kShadeClassGlossy  3u// opaque and plain, with one. In the fast mode only what mirrors; the rest is matte there
 #define kShadeClassWater   4u// a DisplacedMesh that transmits
 #define kShadeClassSpecial 5u// the rest: glass, blends, coats, sheen, thin films, skin, hair. Its kernel shades matte
                              // and glossy pixels as well
-#define kShadeClassCount   6u
 #define kShadeKernelTrace  6u// not a class: the kernel that traces the plain pixels' bounce ray ahead of theirs (gi_trace.comp)
-#define kShadeKernelCount  7u
+#define kShadeKernelWaterHits 7u// nor this: the fast mode's second water kernel, for the pixels the first leaves (WATER_FEELERS)
+#define kShadeKernelCount  8u
+// The lists the sort writes: one for each class, by its number, and in the fast mode two more for its metals, whose reflection has a
+// ray of its own at every pixel (fast_metal.comp). The matte kernel draws the first, and the glossy one the second: the metals that
+// are smooth enough to mirror.
+#define kShadeListMetal       6u
+#define kShadeListMetalMirror 7u
+#define kShadeListCount       8u
 #define kShadeListColumns  64u// workgroups side by side in the dispatch that draws a list, which is as deep as the list is
                               // long: a side has at most 65535 of them, and a 4K view twice as many tiles
 #define kShadeListPacked   0x80000000u// on a list's entry: 64 pixels packed together, not a tile
 #define kShadePackBlock    64u// a side of the blocks of the view, in pixels, that the pixels packed together come from
-#define kShadePackGroups   69u// a block's room, in packs of 64: all its pixels, and a part-filled pack for each class
+#define kShadePackGroups   71u// a block's room, in packs of 64: all its pixels, and a part-filled pack for each list
 // A material with a map that says how much of the surface is there: its map (the alpha) or its alphaMap (the green).
 // What alphaCutoff tests or blends by; without one the surface is whole.
 #define MATERIAL_HAS_ALPHA(m) (m.albedoTexIndex >= 0 || m.alphaTexIndex >= 0)
@@ -618,7 +628,7 @@ vec3 terrainFarTint(vec3 tint[4], float start, float invRange, vec4 w4, float di
 //   5-6  G-buffer MSAA code (0 = 1x, 1 = 2x, 2 = 4x)
 //     7  dispatch B runs this frame
 //     8  froxel LUT valid this frame
-//     9  free
+//     9  the fast mode (setFastMode), for shade_sort.comp; the kernels have kFastMode
 //    10  solid display-referred background (sky store skips the pre-exposure)
 //    11  a ParticleField density volume is live
 //    12  a baked splat reflection volume is live (PRIMARY view only, see

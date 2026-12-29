@@ -179,8 +179,26 @@ namespace threepp::vulkan {
             int                        maxDepth;
             std::vector<EmitterPiece>& out;
 
-            void cut(const float (&bary)[3][2], int depth) {
-                EmitterPiece p{};
+            struct Measured {
+                EmitterPiece piece{};
+                float        area = 0.f, longest = 0.f;// in texels, and the edge from corner `edge` on
+                int          edge = 0;
+                float        peak = 0.f, spread = 0.f;// of its texels
+
+                // Worth cutting: not one lamp as it is.
+                [[nodiscard]] bool uneven() const {
+                    return longest > kMinEdgeTexels && peak >= kDark && spread > kEvenSpread * peak;
+                }
+                [[nodiscard]] bool lit() const {
+                    return std::max({piece.mean[0], piece.mean[1], piece.mean[2]}) >= kDark;
+                }
+            };
+
+            // `fine`: on the level that is right for the samples' share of the area even where they lie far apart along a long
+            // thin piece. The coarser one of their distance mixes a strip lamp's bright middle into its dim sides.
+            [[nodiscard]] Measured measure(const float (&bary)[3][2], bool fine = false) const {
+                Measured found;
+                EmitterPiece& p = found.piece;
                 p.tri = tri;
                 float t[3][2];// transformed uv
                 for (int k = 0; k < 3; ++k) {
@@ -208,7 +226,7 @@ namespace threepp::vulkan {
                                                           1, kMaxSamplesPerEdge)
                                              : 1;
                 const float side      = longest / static_cast<float>(2 * n);
-                const float footprint = std::max(area / static_cast<float>(n * n), side * side);
+                const float footprint = std::max(area / static_cast<float>(n * n), fine ? 0.f : side * side);
                 const int   level     = std::isfinite(footprint)
                                                 ? std::clamp(static_cast<int>(0.5f * std::log2(std::max(footprint, 1.f))),
                                                              0, static_cast<int>(levels.size()) - 1)
@@ -239,9 +257,17 @@ namespace threepp::vulkan {
                 }
                 for (int k = 0; k < 3; ++k) p.mean[k] = sum[k] / static_cast<float>(n * n);
 
-                const float peak   = std::max({hi[0], hi[1], hi[2]});
-                const float spread = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
-                if (depth < maxDepth && longest > kMinEdgeTexels && peak >= kDark && spread > kEvenSpread * peak) {
+                found.area    = area;
+                found.longest = longest;
+                found.edge    = longest == std::hypot(ax, ay) ? 0 : longest == std::hypot(bx, by) ? 2 : 1;
+                found.peak    = std::max({hi[0], hi[1], hi[2]});
+                found.spread  = std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
+                return found;
+            }
+
+            void cut(const float (&bary)[3][2], int depth) {
+                const Measured p = measure(bary);
+                if (depth < maxDepth && p.uneven()) {
                     float mid[3][2];// of the edges 01, 12, 20
                     for (int k = 0; k < 3; ++k) {
                         for (int a = 0; a < 2; ++a) mid[k][a] = 0.5f * (bary[k][a] + bary[(k + 1) % 3][a]);
@@ -255,15 +281,14 @@ namespace threepp::vulkan {
                     for (const auto& c : child) cut(c, depth + 1);
                     return;
                 }
-                if (std::max({p.mean[0], p.mean[1], p.mean[2]}) >= kDark) out.push_back(p);
+                if (p.lit()) out.push_back(p.piece);
             }
         };
 
     }// namespace
 
-    const std::vector<EmitterPiece>* EmitterPieceCache::pieces(const std::shared_ptr<Texture>& map,
-                                                              BufferGeometry& geometry,
-                                                              const float (&uvTransform)[9]) {
+    const EmitterPieces* EmitterPieceCache::pieces(const std::shared_ptr<Texture>& map, BufferGeometry& geometry,
+                                                   const float (&uvTransform)[9]) {
         if (!map) return nullptr;
         const auto* uvAttr  = geometry.getAttribute("uv");
         const auto* idxAttr = geometry.getIndex();
@@ -291,7 +316,8 @@ namespace threepp::vulkan {
         e.uvRevision    = uvRevision;
         e.indexRevision = indexRevision;
         e.uvTransform   = m;
-        e.pieces.clear();
+        e.pieces.all.clear();
+        e.pieces.few.clear();
 
         auto found = walkTexels_.find(map->id);
         if (found == walkTexels_.end()) {
@@ -318,29 +344,65 @@ namespace threepp::vulkan {
         const std::size_t uvStride = uvs && uvs.itemSize() >= 2 ? static_cast<std::size_t>(uvs.itemSize()) : 0u;
         const std::size_t uvCount  = uvStride != 0u ? uvs.size() / uvStride : 0u;
 
-        const std::size_t budget = std::max<std::size_t>(kMinPieceBudget, std::size_t(triCount) * 2);
-        for (int depth = live ? kLiveDepth : kMaxDepth;; --depth) {
-            e.pieces.clear();
-            Cutter cutter{texels.levels, texels.clamp, e.uvTransform, {}, 0u, depth, e.pieces};
-            std::uint32_t t = 0;
-            for (; t < triCount && (depth == 0 || e.pieces.size() <= budget); ++t) {
-                bool ok = true;
-                for (int k = 0; k < 3; ++k) {
-                    const auto i = indices ? static_cast<std::uint32_t>(indices[t * 3 + k]) : t * 3 + k;
-                    if (i >= vcount) {
-                        ok = false;
-                        break;
-                    }
-                    const bool has      = i < uvCount;
-                    cutter.corner[k][0] = has ? uvs.data()[i * uvStride + 0] : 0.f;
-                    cutter.corner[k][1] = has ? uvs.data()[i * uvStride + 1] : 0.f;
-                }
-                if (!ok) continue;
-                cutter.tri = t;
-                const float whole[3][2] = {{0.f, 0.f}, {1.f, 0.f}, {0.f, 1.f}};
-                cutter.cut(whole, 0);
+        const float whole[3][2] = {{0.f, 0.f}, {1.f, 0.f}, {0.f, 1.f}};
+        // The cutter on the geometry's triangle t. False: it has none.
+        const auto turnTo = [&](Cutter& cutter, std::uint32_t t) {
+            for (int k = 0; k < 3; ++k) {
+                const auto i = indices ? static_cast<std::uint32_t>(indices[t * 3 + k]) : t * 3 + k;
+                if (i >= vcount) return false;
+                const bool has      = i < uvCount;
+                cutter.corner[k][0] = has ? uvs.data()[i * uvStride + 0] : 0.f;
+                cutter.corner[k][1] = has ? uvs.data()[i * uvStride + 1] : 0.f;
             }
-            if (depth == 0 || (t == triCount && e.pieces.size() <= budget)) break;
+            cutter.tri = t;
+            return true;
+        };
+
+        std::vector<EmitterPiece>& all    = e.pieces.all;
+        const std::size_t          budget = std::max<std::size_t>(kMinPieceBudget, std::size_t(triCount) * 2);
+        for (int depth = live ? kLiveDepth : kMaxDepth;; --depth) {
+            all.clear();
+            Cutter cutter{texels.levels, texels.clamp, e.uvTransform, {}, 0u, depth, all};
+            std::uint32_t t = 0;
+            for (; t < triCount && (depth == 0 || all.size() <= budget); ++t) {
+                if (turnTo(cutter, t)) cutter.cut(whole, 0);
+            }
+            if (depth == 0 || (t == triCount && all.size() <= budget)) break;
+        }
+
+        // A few parts of it: the triangles it lights, and in turn the one of them that is the most uneven for its size cut in
+        // two across its longest edge.
+        std::vector<std::uint32_t> lit;
+        for (const EmitterPiece& p : all) {
+            if (lit.empty() || lit.back() != p.tri) lit.push_back(p.tri);
+            if (lit.size() > kEmitterParts) break;
+        }
+        if (all.size() > kEmitterParts && lit.size() <= kEmitterParts) {
+            Cutter cutter{texels.levels, texels.clamp, e.uvTransform, {}, 0u, 0, all};
+            std::vector<Cutter::Measured> parts;
+            for (const std::uint32_t t : lit) {
+                if (turnTo(cutter, t)) parts.push_back(cutter.measure(whole, true));
+            }
+            const auto worth = [](const Cutter::Measured& p) { return p.uneven() ? p.area * p.spread : 0.f; };
+            while (parts.size() < kEmitterParts) {
+                const auto most = std::max_element(parts.begin(), parts.end(),
+                                                   [&](const auto& a, const auto& b) { return worth(a) < worth(b); });
+                if (!(worth(*most) > 0.f)) break;
+                const Cutter::Measured old = *most;
+                parts.erase(most);
+                turnTo(cutter, old.piece.tri);
+                const auto& b = old.piece.bary;
+                const int   i = old.edge, j = (i + 1) % 3, k = (i + 2) % 3;
+                const float mid[2] = {0.5f * (b[i][0] + b[j][0]), 0.5f * (b[i][1] + b[j][1])};
+                const float half[2][3][2] = {{{b[i][0], b[i][1]}, {mid[0], mid[1]}, {b[k][0], b[k][1]}},
+                                             {{mid[0], mid[1]}, {b[j][0], b[j][1]}, {b[k][0], b[k][1]}}};
+                for (const auto& h : half) {
+                    const Cutter::Measured part = cutter.measure(h, true);
+                    if (part.lit()) parts.push_back(part);
+                }
+                if (parts.empty()) break;
+            }
+            for (const Cutter::Measured& p : parts) e.pieces.few.push_back(p.piece);
         }
         return &e.pieces;
     }

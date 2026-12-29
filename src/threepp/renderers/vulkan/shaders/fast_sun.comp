@@ -1,0 +1,82 @@
+#version 460
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : enable
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_KHR_shader_subgroup_vote : require
+
+// THE FAST MODE's sun, the rays: one from every pixel, to a point of the sun's disc that is another one each frame
+// (VulkanRenderer::setFastMode). fast_sun_even.comp makes of them how much of the sun a surface sees; fast_sun.glsl says what
+// it is given, and why the way there has two parts.
+//
+// A shadow map would have every plant and every wall drawn again for each of its cascades, whenever one of them moves: among
+// trees in the wind that is several times the rest of the frame, and the rays cost the same in a forest and in a room.
+//
+// The far part is asked first. Where it is shut the near one is not looked at, so a pixel in the shade of a tree has one short
+// ray, and one in the sun has the whole way, as if in one.
+//
+// Drawn between the two steps of the sort (DeferredShade::recordSorted), whose first finds where a pixel's own ray meets the
+// surfaces the rays trace. Shares the DeferredShade descriptor set and push block.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#define SHADE_FAST
+#include "deferred_shade_00_common.glsl"
+#include "shade_class.glsl" // shadeMet
+#include "cluster_snap.glsl"// where there is no sort, the pixel's own ray is cast here
+
+void fastSun() {
+#define SHADE_MET shadeMet(px)
+#include "deferred_shade_05_prologue_pixel.glsl"
+
+    // The sky, an unlit surface; and water, which looks for the sun itself (shadeWater).
+    if (id == 0u || nTap.w < 0.0 || geoms[id - 1u].foamAddress != 0ul && mats[matIdxOf(id - 1u)].transmission > 0.0) {
+        imageStore(directUImage, px, vec4(0.0));
+        return;
+    }
+#define SHADE_PROLOGUE_NO_OCEAN
+#include "deferred_shade_06_prologue_surface.glsl"
+
+    gLeaf       = pm.translucency > 0.0 && pm.hair <= 0.0 && pm.skin <= 0.0;// (as the shade has them)
+    gLitPicture = pm.alphaCutoff < 0.0;
+    vec3 L = normalize(lights.dirLights[0].direction);
+    murkSunLeg(worldPos, L);// (under water the ray follows the light's refracted way)
+    // A leaf, skin and hair take light from behind them too.
+    if (dot(N, L) <= 0.0 && pm.translucency <= 0.0 && pm.skin <= 0.0 && pm.hair <= 0.0) {
+        imageStore(directUImage, px, vec4(0.0));
+        return;
+    }
+
+    const float tanR = pc.sunTanHalfAngle;
+    if (tanR > 0.0) {
+        const vec3  t = normalize(abs(L.y) < 0.99 ? vec3(L.z, 0.0, -L.x) : vec3(0.0, -L.z, L.y));
+        const float a = TWO_PI * fastNoise(uvec2(px), pc.frame, 0u);
+        L = normalize(L + (t * cos(a) + cross(L, t) * sin(a)) * (sqrt(fastNoise(uvec2(px), pc.frame, 1u)) * tanR));
+    }
+    const vec3  from = shadowRayOrigin(worldPos, worldPos + N * SHADOW_EPS, L);
+    const float part = sunFarFrom(max(-(viewH.z / viewH.w), 0.0));
+    rayCatSet(kRayCatSun);
+    float near = -1.0, far = 1.0, met = 0.0;
+    for (int i = part < 1e29 ? 0 : 1; i < 2 && far > 0.0; ++i) {
+        gShadowFrom           = i == 0 ? part : 0.0;
+        gShadowMovingOccluder = false;
+        const float seen = shadowVis(from, L, i == 0 ? 1e30 : part);
+        if (i == 0) {
+            far = seen;
+            met = seen > 0.0 ? 0.0 : gShadowMet;
+        } else {
+            near = seen;
+        }
+    }
+    gShadowFrom = 0.0;
+    if (gLitPicture && near > 0.0) near *= standInVis(from, L, 1e30);
+    if (near > 0.0) near *= glassTransmittance(from, L, 1e30);// the glass the light comes through
+    imageStore(directUImage, px, vec4(near, far, met, gShadowMovingOccluder ? 2.0 : 1.0));
+}
+
+void main() {
+    fastSun();
+    rayCountFlush();
+}

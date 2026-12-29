@@ -159,7 +159,7 @@ namespace threepp::vulkan::impl {
     // leaves tanHalfFovY standing, a frame without FSR the FSR stash): they
     // keep what this view last had there.
     struct ViewPrepOut {
-        std::array<DrawGroup, 4>      indirectGroups{};
+        std::array<DrawGroup, kDrawGroups> indirectGroups{};
         uint32_t                      indirectTotalDraws = 0;
         std::vector<ParticleDrawSlot> particleDrawSlots;
         // The primary's records that draw cluster hierarchies (ClusterRunSpec); empty for every other view.
@@ -180,17 +180,17 @@ namespace threepp::vulkan::impl {
     // primary frames and printed (Impl::drawStatsTick). Diagnostics only.
     struct DrawStats {
         uint64_t frames = 0, entries = 0, spans = 0, cachedSpans = 0, cachedRows = 0, cachedDrawn = 0,
-                 otherDrawn = 0, cacheRebuildRows = 0, tlasRows = 0, tlasRewritten = 0, tlasFills = 0,
+                 drawCommands = 0, cacheRebuildRows = 0, tlasRows = 0, tlasRewritten = 0, tlasFills = 0,
                  tlasFullFills = 0, cullWalks = 0, cullChunks = 0, cullBlocks = 0, cullRowsTested = 0,
-                 cullBoxedRows = 0, spanRecordRows = 0, spanRecordWhole = 0;
+                 cullBoxedRows = 0, spanRecordRows = 0, spanRecordWhole = 0, triangles = 0;
         DrawStats& operator+=(const DrawStats& o) {
             frames += o.frames; entries += o.entries; spans += o.spans; cachedSpans += o.cachedSpans;
-            cachedRows += o.cachedRows; cachedDrawn += o.cachedDrawn; otherDrawn += o.otherDrawn;
+            cachedRows += o.cachedRows; cachedDrawn += o.cachedDrawn; drawCommands += o.drawCommands;
             cacheRebuildRows += o.cacheRebuildRows; tlasRows += o.tlasRows; tlasRewritten += o.tlasRewritten;
             tlasFills += o.tlasFills; tlasFullFills += o.tlasFullFills;
             cullWalks += o.cullWalks; cullChunks += o.cullChunks; cullBlocks += o.cullBlocks;
             cullRowsTested += o.cullRowsTested; cullBoxedRows += o.cullBoxedRows;
-            spanRecordRows += o.spanRecordRows; spanRecordWhole += o.spanRecordWhole;
+            spanRecordRows += o.spanRecordRows; spanRecordWhole += o.spanRecordWhole; triangles += o.triangles;
             return *this;
         }
     };
@@ -300,10 +300,10 @@ namespace threepp::vulkan::impl {
     struct ViewPrepScratch {
         // buildIndirectDrawData, per bucket: the records, their commands,
         // the occlusion-cull metadata and each CPU record's bucket position.
-        std::array<std::vector<DrawInfoGpu>, 4>                     draws;
-        std::array<std::vector<VkDrawIndirectCommand>, 4>           cmds;
-        std::array<std::vector<vulkan::OcclusionCull::CullMeta>, 4> occl;
-        std::array<std::vector<uint32_t>, 4>                        cpuPos;
+        std::array<std::vector<DrawInfoGpu>, kDrawGroups>                     draws;
+        std::array<std::vector<VkDrawIndirectCommand>, kDrawGroups>           cmds;
+        std::array<std::vector<vulkan::OcclusionCull::CullMeta>, kDrawGroups> occl;
+        std::array<std::vector<uint32_t>, kDrawGroups>                        cpuPos;
         std::vector<SpanDrawPlan>                                   spanDrawPlans;
         std::vector<uint32_t>                                       visibleSpans;
         std::vector<SpanEmit>                                       spanEmits;
@@ -502,10 +502,14 @@ namespace threepp::vulkan::impl {
         // CPU-side outputs (bucket groups / total / occl flag) the record path
         // reads — restored on a signature match instead of rebuilt.
         std::array<std::array<uint64_t, 2>, kFramesInFlight> indirectBuiltSig{};
-        std::array<vulkan::impl::DrawGroup, 4> cachedIndirectGroups{};
+        std::array<vulkan::impl::DrawGroup, vulkan::impl::kDrawGroups> cachedIndirectGroups{};
         uint32_t cachedIndirectTotal = 0;
         bool     cachedOcclActive = false;
         std::vector<vulkan::impl::ClusterRunSpec> cachedClusterRuns;
+        // The build those outputs are of: a slot whose records are of an earlier one finds a later one's here.
+        std::array<uint64_t, 2> cachedIndirectSig{};
+        // Triangles in the last build's commands. What is drawn from clusters is not among them (ClusterPass::lastUsage).
+        uint64_t commandTriangles = 0;
 
         // Per-view raster descriptor POOL. The layout is shared (one set
         // shape for every view); the pool is not, because it is sized for

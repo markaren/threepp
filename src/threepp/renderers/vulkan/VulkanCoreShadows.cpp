@@ -173,7 +173,7 @@ namespace threepp {
         switch (shadowModeReq_) {
             case M::Off: return M::Off;
             case M::ShadowMaps: return M::ShadowMaps;
-            default: return ctx->rayQuerySupported() ? M::RayTraced : M::ShadowMaps;
+            default: return ctx->rayQuerySupported() && !fastMode_ ? M::RayTraced : M::ShadowMaps;
         }
     }
 
@@ -182,6 +182,9 @@ namespace threepp {
     //   shadows: shadow maps for the sun (4 cascades) and up to 4 spot / 8 point
     //            lamps with castShadow; other lamps, and the sun past the last
     //            cascade, ray traced (requested: sm, THREEPP_VK_SHADOW_MODE=sm)
+    //   shadows: the sun ray traced, shadow maps for up to 4 spot / 8 point lamps
+    //            with castShadow; other lamps, ray traced at half resolution
+    //            (the fast mode)
     // In map mode a change of the cascade or lamp counts logs again too.
     void VulkanRenderer::Impl::logShadowModeIfChanged() {
         using M        = VulkanRenderer::ShadowMode;
@@ -190,7 +193,8 @@ namespace threepp {
         if (active == M::ShadowMaps) {
             key |= static_cast<int>(shadowCascades_) << 2   // 1..4
                  | static_cast<int>(shadowedSpots_) << 5    // 0..8
-                 | static_cast<int>(shadowedPoints_) << 9;  // 0..16
+                 | static_cast<int>(shadowedPoints_) << 9   // 0..16
+                 | (fastMode_ ? 1 << 14 : 0) | (sunByRays() ? 1 << 15 : 0);
         }
         if (key == shadowModeLogged_) return;
         shadowModeLogged_ = key;
@@ -203,18 +207,20 @@ namespace threepp {
             what = "ray traced";
         } else {
             // The maps, then what the maps leave out: traced on a device that
-            // traces rays (a lamp's slot -1, the sun past the cascades),
-            // unshadowed on one that does not.
-            what = "shadow maps for the sun (" + std::to_string(shadowCascades_) +
-                   (shadowCascades_ == 1u ? " cascade)" : " cascades)");
+            // traces rays (a lamp's slot -1, the sun past the cascades), in the
+            // fast mode by a few rays for all of it (fast_light.comp),
+            // unshadowed on a device that does not.
             const bool lamps = shadowedSpots_ > 0u || shadowedPoints_ > 0u;
+            what = sunByRays() ? "the sun ray traced"
+                               : "shadow maps for the sun (" + std::to_string(shadowCascades_) +
+                                         (shadowCascades_ == 1u ? " cascade)" : " cascades)");
             if (lamps) {
-                what += " and up to " + std::to_string(shadowedSpots_) + " spot / " +
+                what += (sunByRays() ? ", shadow maps for up to " : " and up to ") + std::to_string(shadowedSpots_) + " spot / " +
                         std::to_string(shadowedPoints_) + " point lamps with castShadow";
             }
-            what += lamps ? "; other lamps" : "; every lamp";
-            what += ", and the sun past the last cascade, ";
-            what += traces ? "ray traced" : "cast no shadow";
+            what += lamps ? "; other lamps, " : "; every lamp, ";
+            if (!sunByRays()) what += "and the sun past the last cascade, ";
+            what += !traces ? "cast no shadow" : fastMode_ ? "ray traced at half resolution" : "ray traced";
         }
         const char* req = shadowModeReq_ == M::RayTraced    ? "rt"
                           : shadowModeReq_ == M::ShadowMaps ? "sm"
@@ -230,7 +236,9 @@ namespace threepp {
         }
         // Why the request resolved as it did, where the device decided it.
         const char* device = "";
-        if (shadowModeReq_ == M::Auto) {
+        if (fastMode_ && shadowModeReq_ != M::ShadowMaps && shadowModeReq_ != M::Off) {
+            device = "; the fast mode is on";
+        } else if (shadowModeReq_ == M::Auto) {
             device = traces ? "; this device traces rays" : "; this device has no ray tracing";
         } else if (shadowModeReq_ == M::RayTraced && !traces) {
             device = "; this device has no ray tracing";
@@ -463,7 +471,7 @@ namespace threepp {
         const auto     clampSize = [cap](uint32_t s) { return std::clamp(s, 16u, cap); };
 
         vulkan::ShadowMapPass::Sizes sz{};
-        if (shadowSun_.valid) {
+        if (shadowSun_.valid && !sunByRays()) {
             sz.cascadeSize = clampSize(shadowSun_.mapSize);
             sz.cascades    = shadowCascades_;
         }
@@ -1136,6 +1144,7 @@ namespace threepp {
                         ch.staleMask |= static_cast<uint8_t>(1u << c);
             }
             if ((mask[0] | mask[1]) == 0u) return;
+            if (en.isInstanced && rowPutAway(en.worldMatrix.data())) return;
             const BlasRecord* rec     = si.rec;
             const bool        indexed = rec->index.handle != VK_NULL_HANDLE;
             uint32_t          vcount  = indexed ? rec->indexCount : rec->vertexCount;

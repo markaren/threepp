@@ -56,6 +56,7 @@
 #include "../DrawGen.hpp"
 #include "../TlasGen.hpp"
 #include "../OcclusionCull.hpp"
+#include "../VisibilityPass.hpp"
 #include "../ParticleFieldPass.hpp"
 #include "../PathTracer.hpp"
 #include "../ProbeGI.hpp"

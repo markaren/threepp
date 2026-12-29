@@ -1,0 +1,297 @@
+#version 460
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : enable
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_KHR_shader_subgroup_vote : require
+
+// THE FAST MODE's half-resolution light, evened out (VulkanRenderer::setFastMode): what fast_light.comp has found at a texel,
+// together with what it has found at those round about on the same surface.
+//
+// One ray a texel, averaged over the frames, is still grain, and as the frames before are read between texels where anything
+// moves, the grain runs together to blotches. The light itself changes slowly from place to place, except where something is
+// close by, and there the rays that end near tell of it (aoNear): texels that do not agree about that, by more than the few
+// rays leave open, do not mix.
+//
+// A texel takes of its neighbours' light what a surface facing its own way would (fastFacing), so the bumps of the ground stay.
+//
+// The next frame goes on from fast_light.comp's own means and not from these. A mean of means would run wider every frame.
+//
+// What two texels reflect mixes as far as they reflect the same (lobeLike), and as far as the surface spreads what it reflects
+// anyway (lobeReach): on a painted deck at one's feet that is many texels, far off or in a polish none. How much is seen of the sky in
+// it is a ray's word a frame, and mixes as far as chance may part it.
+//
+// So with the lamps no shadow map answers and the glowing surfaces: how much of them a texel sees is a few rays' word, and of
+// few frames where something moves in their way. Texels that differ by more than that leaves open lie on either side of a
+// shadow's edge, and do not mix.
+//
+// WHETHER THE LIGHT HAS CHANGED is told here too, for next frame's fast_light.comp (reflectImage's fourth picture, w: 1 as it
+// was, 0 another): the mean over the last few frames less the one over many, of the light's brightness and of aoNear. At one
+// texel that is all grain; where the texels round about agree on it, by more than they differ, it is not. So the many frames are
+// given up where a lamp is lit or something passes close by, and not wherever a ray has met something that moves: in a wood
+// every other one does.
+//
+// A RAY THAT FINDS SOMETHING SMALL AND BRIGHT, one in hundreds, makes a texel stand out from those round it for as long as its frames
+// last, and evened out it is a dozen dots: a street under lamps was strewn with them. What so few rays tell of such a thing is
+// not how much light it gives, only that it is there. So the two brightest of the texels taken together count by no more than the others
+// leave to chance (loneHeld). Where many rays find it, as the sun's spots on the floor of a wood, all of them are as bright.
+//
+// And once more (pc.shadeMode 1), the bounce light and the reflection alone and three times as far out: where the view turns, or grass moves in the
+// wind, a texel's frames are few, and they are read between texels every time, so what is left of the grain is patches wider than
+// the first round. There two texels mix as far as they differ by no more than so few rays do by chance, and what the light
+// does from place to place stays. How far one ray is from the next is seen in the mean of the last few frames, which lies as far from
+// that of the many as chance puts it (kWild): beside a lamp that lights its own post a ray in a hundred brings nearly all of the light.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#define SHADE_FAST
+#define RTAO_AUX_ACCESS// read (the common functions) and written
+#define DEMOD_COLOR_ACCESS
+#include "deferred_shade_00_common.glsl"
+#include "surface_plane.glsl"
+#include "fast_lobe.glsl"
+
+layout(set = 0, binding = 72, rgba16f) uniform writeonly image2D rtaoImage;
+
+const ivec2 kAround[12] = ivec2[](ivec2(2, 1), ivec2(-1, 2), ivec2(-2, -1), ivec2(1, -2),
+                                  ivec2(4, -1), ivec2(1, 4), ivec2(-4, 1), ivec2(-1, -4),
+                                  ivec2(5, 4), ivec2(-4, 5), ivec2(-5, -4), ivec2(4, -5));
+const float kEach[3]    = float[](0.86, 0.59, 0.28);// what each of a ring's four counts
+const float kFewFrames  = 8.0; // a mean of fewer looks twice as far
+const float kNearSpread = 0.7; // how far apart two texels' aoNear may lie by chance, of a mean of one frame,
+const float kSkySpread  = 0.7; // and the shares of the sky that they reflect
+const float kGlowSpread = 0.7; // how far apart, for their size, the light of the glowing surfaces is by chance at two texels, of one frame
+const vec2  kLampSpread = vec2(0.5, 0.35);// the same of the share of the glowing surfaces' light, a ray a frame, and of the others', of several
+const float kGrain      = 1.5; // The second round: so many times what one ray differs from the next by, over the root of their number.
+const int   kAgain      = 3;   // and so many times as far out
+const float kWild       = 8.0; // One ray may differ from the next by so many times that at the most.
+const float kLone       = 9.0; // The brightest of several means of rays may differ from the others by this over the root of their frames,
+const float kLoneOthers = 0.4; // where the others are so much of them.
+const float kLobeRays   = 0.25;// (of the rays so many are drawn from a glossy surface's reflection, or count for it as if they were)
+const float kHalfMost   = 6.5e4;// what the images hold
+const vec2  kSure       = vec2(3.0, 5.0);// so many times what chance explains is a change: some of it, all of it,
+const float kSureOf     = 6.0; // where so many texels tell of it. On a blade of grass it is one or two, and they agree for want of others.
+
+// The mean of several texels, and the two brightest of them.
+struct Lone {
+    vec4 sum;     // each times what it counts, w: that
+    vec3 one, two;// the brightest, times that
+    vec2 by;      // their brightness and 1, each times what it counts in telling what the others are,
+    vec2 by1, by2;// and of the brightest their brightness, not times that, and it
+};
+Lone lone() { return Lone(vec4(0.0), vec3(0.0), vec3(0.0), vec2(0.0), vec2(0.0), vec2(0.0)); }
+void loneAdd(inout Lone o, vec3 light, float w, float tells) {
+    const vec3 c = light * w;
+    const vec2 b = vec2(lum3(light), tells);
+    o.sum += vec4(c, w);
+    o.by  += vec2(b.x * tells, tells);
+    const bool first = b.x > o.by1.x, second = !first && b.x > o.by2.x;
+    o.two = mix(mix(o.two, c, bvec3(second)), o.one, bvec3(first));
+    o.by2 = mix(mix(o.by2, b, bvec2(second)), o.by1, bvec2(first));
+    o.one = mix(o.one, c, bvec3(first));
+    o.by1 = mix(o.by1, b, bvec2(first));
+}
+// frames: of how many a texel is the mean.
+vec3 loneHeld(Lone o, float frames) {
+    const vec2 rest = o.by - vec2(o.by1.x * o.by1.y + o.by2.x * o.by2.y, o.by1.y + o.by2.y);
+    if (!(rest.y > kLoneOthers * o.by.y)) return o.sum.xyz / o.sum.w;// (too few to tell)
+    const float most = (1.0 + kLone * inversesqrt(max(frames, 1.0))) * max(rest.x, 0.0) / rest.y;
+    const vec2  over = 1.0 - min(most / max(vec2(o.by1.x, o.by2.x), 1e-9), 1.0);
+    return (o.sum.xyz - over.x * o.one - over.y * o.two) / o.sum.w;
+}
+
+// Whether there is any light a ray was sent to.
+bool lampsAsked() { return pc.emissiveCount > 0u || lights.dirCount > (fastSunRays() ? 1u : 0u) || pc.clusterLightCount > 0u || lights.rectCount > 0u; }
+
+// The last few frames less the many.
+vec2 lately(vec4 light, vec4 about) { return vec2(abs(about.x) - lum3(light.xyz), about.y - about.z); }
+
+// Where the surface of a half-resolution texel lies, in view space, which way it faces, and its fine shade (fast_light.comp's note
+// of it). False where there is none.
+bool surfaceAt(ivec2 tp, out vec3 P, out vec3 N, out float open) {
+    const vec4 at   = imageLoad(demodColorImage, tp);
+    const vec2 size = vec2(float(pc.width), float(pc.height)), uv = (min(vec2(tp) * 2.0, size - 1.0) + 0.5) / size;
+    const mat4 m    = cam.projInverse;// (any projection's, a parallel one's too: these are all the numbers it has)
+    P    = vec3((vec2(m[0][0], m[1][1]) * vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) + m[3].xy) * (m[2][3] != 0.0 ? at.z : 1.0), -at.z);
+    N    = octDecode(at.xy);
+    open = at.w;
+    return at.z > 0.0;
+}
+
+// How far apart on a surface two points may lie that reflect nearly the same: its lobe is as wide, where it meets what is reflected
+// (alpha times how far off that is, twice that across). Of how far off it is, aoNear tells as much as there is to know: within the
+// kOpenNear metres of fast_light.comp by how much, else that it is beyond them.
+float lobeReach(float rough, float near) {
+    const float n = min(near, 1.0);
+    return rough * rough * 2.0 * n / (1.25 - n);
+}
+
+// What the first round tells the second beside the light: aoNear, and how many times kGrain one ray differs from the next by.
+float tellNear(float near, float wild) { return min(near, 3.9) + 4.0 * floor(2.0 * log2(clamp(wild, 1.0, kWild)) + 0.5); }
+vec2  toldNear(float told) {
+    const float steps = floor(told * 0.25);
+    return vec2(told - 4.0 * steps, exp2(0.5 * steps));
+}
+
+void evenAgain(ivec2 hp, ivec2 hs) {
+    const vec4  own   = imageLoad(demodColorImage, fastQuarter(hp, 1));// what the first round has come to, and aoNear
+    const vec3  light = own.xyz;
+    const float known = imageLoad(indirectImage, fastQuarter(hp, 2)).w;// of how many frames it is the mean
+    vec4 sum = vec4(light, 1.0);
+    if (known > 0.0) {
+        vec3  P, N, T, M;
+        float open, open2;
+        surfaceAt(hp, P, N, open);
+        const vec3  Nv = N * mat3(cam.viewInverse);
+        const vec2  mine = toldNear(own.w);
+        const float y = lum3(light), grain = inversesqrt(known);
+        sum *= known;
+        // The reflection's, w: one and the share of the sky in it, 0 where there is none.
+        const vec4  mirror = fastQuarterHas(hp, 2) ? imageLoad(demodColorImage, fastQuarter(hp, 2)) : vec4(0.0);
+        const float rough  = texelFetch(gbufNormalTex, min(hp * 2, ivec2(int(pc.width), int(pc.height)) - 1), 0).w, reach = lobeReach(rough, mine.x);
+        vec4  sumR = mirror * known;
+        float allR = known;
+        for (int i = 0; i < 12; ++i) {
+            const ivec2 tp = hp + kAround[i] * kAgain;
+            if (any(lessThan(tp, ivec2(0))) || any(greaterThanEqual(tp, hs))) continue;
+            if (!surfaceAt(tp, T, M, open2)) continue;
+            const float facing = dot(N, M);
+            if (facing < 0.5 || !onSurfacePlane(T, P, Nv)) continue;
+            const vec4 way = imageLoad(indirectImage, fastQuarter(tp, 2));
+            if (way.w <= 0.0) continue;
+            const vec4  l   = imageLoad(demodColorImage, fastQuarter(tp, 1));
+            const vec2  told = toldNear(l.w);
+            const float k = lum3(l.xyz), its = inversesqrt(way.w);
+            const vec2  off = vec2((k - y) / (kGrain * max(k, y) * (grain * mine.y + its * told.y) + 1e-6), (told.x - mine.x) / (kNearSpread * (grain + its)));
+            const float w   = way.w * kEach[i >> 2] * smoothstep(0.5, 0.9, facing) * exp(-dot(off, off)) * openLike(open2, open);
+            sum += w * vec4(l.xyz * fastFacing(l.xyz, way.xyz, N), 1.0);
+            const vec4 r = mirror.w >= 1.0 && fastQuarterHas(tp, 2) ? imageLoad(demodColorImage, fastQuarter(tp, 2)) : vec4(0.0);
+            if (r.w >= 1.0) {
+                const vec3  to = T - P;
+                const float wR = way.w * kEach[i >> 2] * exp(-off.y * off.y - dot(to, to) / (reach * reach + 1e-9)) * lobeLike(facing, rough * rough) * openLike(open2, open);
+                sumR += wR * r;
+                allR += wR;
+            }
+        }
+        if (mirror.w >= 1.0) imageStore(rtaoImage, hp, sumR / allR - vec4(0.0, 0.0, 0.0, 1.0));
+    }
+    if (fastQuarterHas(hp, 3)) imageStore(shadowVisImage, fastQuarter(hp, 3), vec4(min(sum.xyz / sum.w, vec3(kHalfMost)), 0.0));
+}
+
+void main() {
+    const ivec2 hp = ivec2(gl_GlobalInvocationID.xy), hs = paneHalfSize();
+    if (any(greaterThanEqual(hp, hs))) return;
+    if (pc.shadeMode == 1u) {
+        evenAgain(hp, hs);
+        return;
+    }
+    const vec4 light = imageLoad(reflectImage, hp);                  // the bounce light, of how many frames
+    const vec4 lobe  = imageLoad(reflectImage, fastQuarter(hp, 1));  // the reflection's, and how much is seen of the sky in it
+    const vec4 about = imageLoad(reflectImage, fastQuarter(hp, 2));  // the last frames' brightness (< 0: there is a reflection) and aoNear, aoNear, how open it is
+    const vec3 way   = imageLoad(indirectImage, fastQuarter(hp, 1)).xyz;
+    const float shiny = about.x < 0.0 ? 1.0 : 0.0;
+    vec4 outLight = vec4(light.xyz, 1.0), outLobe = lobe, outAbout = vec4(1.0, shiny, about.zw);
+    vec4 outWay = vec4(way, light.w);// w: how many frames all of it is the mean of
+    float wild = 1.0;
+    // The lamps' part: the glowing surfaces' light and the others' share, the frames, the glowing surfaces' share and colour.
+    vec4 lampR = imageLoad(indirectImage, hp), lampA = imageLoad(shadowVisImage, hp);
+    const vec4 ownR = lampR, ownA = lampA;
+    const bool lamps = lampsAsked() && ownA.x > 1.0;
+    if (ownA.x < 0.5) {
+        outAbout = vec4(0.0);// no surface: as rtao.comp has it
+    } else if (light.w > 0.0 || lamps) {
+        vec3  P, N, T, M;
+        float open, its;
+        surfaceAt(hp, P, N, open);
+        const vec3  Nv  = N * mat3(cam.viewInverse);
+        const ivec2 own = min(hp * 2, ivec2(int(pc.width), int(pc.height)) - 1);
+        const float rough = texelFetch(gbufNormalTex, own, 0).w;
+        const int   step_ = light.w < kFewFrames ? 2 : 1;
+        // A reflection shows more of what is there than light from all round does: the smoother the surface, the nearer to it
+        // the texels lie that see the same, by the picture's texels, or as far as lobeReach has it.
+        const float sharp = 1.0 - smoothstep(0.1, 0.6, rough), reach = lobeReach(rough, about.z);
+        float all  = light.w, sq = light.w * light.w;
+        Lone  sumL = lone(), sumR = lone();
+        loneAdd(sumL, light.xyz * fastFacing(light.xyz, way, N), light.w, light.w);
+        if (shiny > 0.5) loneAdd(sumR, lobe.xyz, light.w, light.w);
+        vec3  sumW = way * light.w;
+        vec2  sumA = about.zw * light.w, sumS = vec2(lobe.w, 1.0) * light.w;
+        const float ownF = max(ownA.x - 1.0, 1e-3);// its frames
+        vec4  sumG = vec4(ownR.xyz, 1.0) * ownF;
+        vec3  sumH = ownA.yzw * ownF;
+        vec2  sumO = vec2(ownR.w, 1.0) * ownF;
+        const vec2 mine = lately(light, about);
+        vec2  sumD = mine * light.w, sumDD = mine * mine * light.w;
+        for (int i = 0; i < 12; ++i) {
+            const ivec2 tp = hp + kAround[i] * step_;
+            if (any(lessThan(tp, ivec2(0))) || any(greaterThanEqual(tp, hs))) continue;
+            if (!surfaceAt(tp, T, M, its)) continue;
+            const float facing = dot(N, M);
+            if (facing <= 0.5 || !onSurfacePlane(T, P, Nv)) continue;
+            const vec4 l = imageLoad(reflectImage, tp);
+            // (Without AO nothing has sent a ray for the bounce light, and the lamps' share is all there is.)
+            if (light.w > 0.0 && l.w <= 0.0) continue;
+            const float like = openLike(its, open);
+            if (lamps) {
+                const vec4  R   = imageLoad(indirectImage, tp), A = imageLoad(shadowVisImage, tp);
+                const vec2  by  = vec2(A.y - ownA.y, R.w - ownR.w) / kLampSpread;
+                const vec3  dif = R.xyz - ownR.xyz;
+                const float gl  = dot(dif, dif) / (kGlowSpread * kGlowSpread * max(max(dot(R.xyz, R.xyz), dot(ownR.xyz, ownR.xyz)), 1e-12));
+                const vec2  is  = like * max(A.x - 1.0, 0.0) * kEach[i >> 2] * smoothstep(0.5, 0.9, facing) * exp(-by * by * min(A.x - 1.0, ownF) - vec2(gl * min(A.x - 1.0, min(ownF, 8.0)), 0.0));
+                sumG += is.x * vec4(R.xyz, 1.0);
+                sumH += is.x * A.yzw;
+                sumO += is.y * vec2(R.w, 1.0);
+            }
+            if (light.w <= 0.0) continue;
+            const vec4  a    = imageLoad(reflectImage, fastQuarter(tp, 2));
+            const float off  = (a.z - about.z) / kNearSpread;
+            const float w    = like * l.w * kEach[i >> 2] * smoothstep(0.5, 0.9, facing) * exp(-off * off * min(l.w, light.w));
+            if (shiny > 0.5 && a.x < 0.0) {
+                const vec4  r    = imageLoad(reflectImage, fastQuarter(tp, 1));
+                const float offS = (r.w - lobe.w) / kSkySpread;
+                const float wA   = w * lobeLike(facing, rough * rough) * exp(-offS * offS * min(l.w, light.w)), 
+                            wR = wA * max(exp2(-2.0 * sharp * float((i >> 2) + 1)), exp(-dot(T - P, T - P) / (reach * reach + 1e-9)));
+                loneAdd(sumR, r.xyz, wR, wA);// (a smooth surface takes little of them in, and they tell it all the same)
+                sumS += wR * vec2(r.w, 1.0);
+            }
+            all  += w;
+            sq   += w * w;
+            const vec3 from = imageLoad(indirectImage, fastQuarter(tp, 1)).xyz;
+            loneAdd(sumL, l.xyz * fastFacing(l.xyz, from, N), w, w);
+            sumW += w * from;
+            sumA += w * a.zw;
+            const vec2 d = lately(l, a);
+            sumD  += w * d;
+            sumDD += w * d * d;
+        }
+        lampR = vec4(sumG.xyz / sumG.w, sumO.x / sumO.y);
+        lampA = vec4(ownA.x, sumH / sumG.w);
+        if (light.w > 0.0) {
+            outLight.xyz = min(loneHeld(sumL, light.w), vec3(kHalfMost));// (a neighbour that faces the light passes on more than it has)
+            outWay.xyz   = sumW / all;
+            outAbout.zw  = sumA / all;
+            outWay       = vec4(outWay.xyz - dot(outWay.xyz, N) * N, all);
+            outLobe      = shiny > 0.5 ? vec4(loneHeld(sumR, kLobeRays * light.w), sumS.x / sumS.y) : vec4(lobe.xyz, outAbout.w);
+            // How far apart the texels are, and what one may be off by chance, as if one more had told of it.
+            const vec2 d = sumD / all, least = vec2(0.05 * lum3(outLight.xyz) + 1e-6, 0.02);
+            vec2 chance = vec2(kGrain * lum3(outLight.xyz), kNearSpread);
+            chance *= chance * (1.0 / 11.0 - 1.0 / max(light.w, 12.0));
+            const float several = all * all / sq;
+            const vec2 z = abs(d) * sqrt(several / (max(sumDD / all - d * d, vec2(0.0)) + chance / several + least * least)) * min(several / kSureOf, 1.0);
+            outLight.w = 1.0 - smoothstep(kSure.x, kSure.y, max(z.x, z.y));
+            // (Of the last frames' mean, whose variance is an eleventh of a ray's, over that of so many.)
+            if (light.w > 12.0) wild = sqrt(sumDD.x / (all * (1.0 / 11.0 - 1.0 / light.w))) / (kGrain * lum3(outLight.xyz) + 1e-6);
+        }
+    }
+    const ivec2 to = fastQuarter(hp, 3);
+    if (fastQuarterHas(hp, 3)) imageStore(reflectImage, to, outLight);
+    if (fastQuarterHas(hp, 1)) imageStore(demodColorImage, fastQuarter(hp, 1), vec4(outLight.xyz, tellNear(outAbout.z, wild)));
+    if (fastQuarterHas(hp, 2)) imageStore(demodColorImage, fastQuarter(hp, 2), outAbout.y > 0.5 ? vec4(outLobe.xyz, 1.0 + outLobe.w) : vec4(0.0));
+    if (fastQuarterHas(hp, 2)) imageStore(indirectImage, fastQuarter(hp, 2), outWay);
+    if (fastQuarterHas(hp, 3)) imageStore(indirectImage, fastQuarter(hp, 3), lampR);
+    if (fastQuarterHas(hp, 1)) imageStore(shadowVisImage, fastQuarter(hp, 1), lampA);
+    imageStore(rtaoImage, hp, outLobe);
+    imageStore(rtaoAuxImage, hp, outAbout);
+}

@@ -56,8 +56,11 @@ bool restirOccluded(vec3 shadowOrig, vec3 dir, float maxDist) {
                 rayQueryConfirmIntersectionEXT(rq);
         }
     }
-    return rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT ||
-           (gLitPicture && standInVis(shadowOrig, dir, maxDist) <= 0.0);
+    const bool hit = rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
+    // (as shadowVis says it: fast_light.comp keeps no long history of what moves)
+    if (kFast && hit && (geoms[rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true)].flags & kGeomFlagMoved) != 0u)
+        gShadowMovingOccluder = true;
+    return hit || (gLitPicture && standInVis(shadowOrig, dir, maxDist) <= 0.0);
 }
 
 // Returns DEMOD diffuse irradiance (NdotL·Le·W/π, no albedo/metalness — the
@@ -173,8 +176,14 @@ vec3 restirEmissiveDI(vec3 P, vec3 N, float NdotV, vec3 F0, bool doShadows) {
 // caller-chosen sample count. Used by the 1-bounce GI gather, which tolerates the
 // extra noise (it's temporally accumulated + à-trous denoised). Shares the
 // emitter sample plan of emissiveNEE (emissive_lights.glsl).
+#ifdef GLOW_AT_HITS
+vec3 glowAtHit(vec3 P, vec3 N, bool doShadows, inout uint seed);// (fast_glow.glsl)
+#endif
 vec3 emissiveIrradiance(vec3 P, vec3 N, int EM_SAMPLES, bool doShadows, inout uint seed) {
     if (kSceneBare != 0u || pc.emissiveCount == 0u || pc.emissiveTotalPower <= 0.0) return vec3(0.0);
+#ifdef GLOW_AT_HITS
+    if (emLightCount() > uint(kEmissiveGateMaxLights) && emGroups().y > 0u) return glowAtHit(P, N, doShadows, seed);
+#endif
     // The pick (lights by what they give here, or per-light COVERAGE with point
     // proxies for small lights) is emissive_lights.glsl's; this loop owns the cosine
     // term and the plain opaque shadow ray. That ray stops at a lamp's near side, so
@@ -260,6 +269,23 @@ float blueNoiseAnim(uvec2 px, uint frame, uint salt) {
     const vec2  uv  = (vec2((q + off) & 63) + 0.5) / 64.0;
     return texture(blueNoiseTex, uv).r;
 }
+#ifdef SHADE_FAST
+// And the fast mode's, whose passes take the mean of the frames themselves: along the frames a pixel's numbers fill what the
+// earlier ones left open (an additive recurrence, from where the tile has the pixel start). The mean of 32 rays that found
+// their ways so is half as far off as that of 32 that were drawn each for itself, and on open ground a third. Salts 0 and 1
+// go together best (Roberts' R2), and so does every later pair; 2 to 6 fit in with them.
+float fastNoise(uvec2 px, uint frame, uint salt) {
+    const uint kStep[7] = uint[7](3242174889u, 2447445414u,                            // the plastic number's powers,
+                                  2654435769u, 1779033704u, 3144134277u, 2773480762u, 2600822924u);// the golden ratio, the roots of 2, 3, 7, 13
+    const uint  k   = salt & 63u;
+    const uint  h   = pcgHash(salt * 0x9E3779B9u + 0x7F4A7C15u);
+    const ivec2 off = ivec2(int(h & 63u), int((h >> 8u) & 63u));
+    const uint  o   = salt % 3u;
+    const ivec2 q   = o == 1u ? ivec2(px.yx) : o == 2u ? ivec2(int(px.y), -int(px.x)) : ivec2(px);
+    const float at  = texture(blueNoiseTex, (vec2((q + off) & 63) + 0.5) / 64.0).r;
+    return fract(at + float((frame * kStep[k < 7u ? k : (k + 1u) & 1u]) >> 8u) * exp2(-24.0));
+}
+#endif
 // radicalInverse2, the Hammersley second dimension, shared with rtao.comp.
 #include "radical_inverse.glsl"
 
@@ -490,6 +516,25 @@ uint clusterCellBase(ivec2 px, float viewDist) {
     return (cx + cy * kClusterX + cz * kClusterX * kClusterY) * (kClusterMaxPerCell + 1u);
 }
 
+// The record of a pixel's lamps, its surface at P: its screen cell's, or, when
+// more lamps touch that cell than its record holds (a far cell is long, and a
+// lit street fills it), its world cell's in the lamp grid
+// (cluster_lights.glsl), which is built in the frames lampsPastUbo() says so.
+// The two records read alike.
+bool lampsPastUbo();                           // hit_lamps.glsl
+uint lampGridCellOf(vec3 P, uint walkLevels);  // hit_lamps.glsl
+uint primaryLampCell(ivec2 px, vec3 P, float viewDist) {
+    const uint cell = clusterCellBase(px, viewDist);
+    if (pc.clusterLightCount > 0u && (clusterGrid[cell] & kLampGridFull) != 0u && lampsPastUbo()) {
+        const uint lampCell = lampGridCellOf(P, 0u);
+        if (lampCell != kNoLampCell) return lampCell;
+    }
+    return cell;
+}
+uint lampRecordCount(uint cell) {
+    return pc.clusterLightCount == 0u ? 0u : min(clusterGrid[cell] & 0xFFu, kLampGridMaxPerCell);
+}
+
 // ── Denoised direct-shadow channel (primary surfaces, denoise ON) ───────────
 // One soft shadow ray toward the light picked by index `gi`: gi < dirCount →
 // UBO directional (jittered within the sun cone, pc.sunTanHalfAngle);
@@ -561,8 +606,6 @@ float shadowRayVisTo(vec3 orig, vec3 P, uint gi, vec2 xi, uint cellBase) {
 // TOTAL regardless of how many lights the cell holds.
 // (Known Heitz-2018 approximation: differently-colored lights with different
 // shadowing share one scalar ratio — a slight tint in mixed penumbras.)
-bool lampsPastUbo();                           // hit_lamps.glsl
-uint lampGridCellOf(vec3 P, uint walkLevels);  // hit_lamps.glsl
 vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                          float metalness, vec3 F0, vec3 sheenColor, float sheenRoughness,
                          ivec2 px, float clusterDist, int nRays, out float visEst) {
@@ -596,22 +639,8 @@ vec3 analyticDirectSplit(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
     }
     // Cluster lights: unified point/spot records — a point light carries the
     // -1.1/-1.05 cone sentinel, so its spotAtten evaluates to exactly 1.
-    // The pixel's lamps: its screen cell's, or, when more lamps touch that
-    // cell than its record holds (a far cell is long, and a lit street fills
-    // it), its world cell's in the lamp grid (cluster_lights.glsl), which is
-    // built in the frames lampsPastUbo() says so. The two records read alike.
-    uint cellBase = clusterCellBase(px, clusterDist);
-    uint cellCap  = kClusterMaxPerCell;
-    if (pc.clusterLightCount > 0u && (clusterGrid[cellBase] & kLampGridFull) != 0u && lampsPastUbo()) {
-        const uint lampCell = lampGridCellOf(P, 0u);
-        if (lampCell != kNoLampCell) {
-            cellBase = lampCell;
-            cellCap  = kLampGridMaxPerCell;
-        }
-    }
-    const uint cCnt = (pc.clusterLightCount == 0u)
-                          ? 0u
-                          : min(clusterGrid[cellBase] & 0xFFu, cellCap);
+    const uint cellBase = primaryLampCell(px, P, clusterDist);
+    const uint cCnt     = lampRecordCount(cellBase);
     for (uint ci = 0u; ci < cCnt; ++ci) {
         const uint li = min(clusterGrid[cellBase + 1u + ci], pc.clusterLightCount - 1u);
         vec3 c = vec3(0.0);

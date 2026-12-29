@@ -219,7 +219,7 @@ vec4 reflSVGFTemporal(vec4 cur, ivec2 px, SurfHistory hist, float viewDist, bool
         // channel's giSkip pattern. Freezing histLen keeps the blend alpha tied
         // to the number of REAL samples, so the running mean stays unbiased at
         // half rate.
-        imageStore(reflAuxWrite, px, vec4(clamp(pa.x, 1.0, capStore), pa.y, pa.z, pa.w));
+        imageStore(reflAuxImage, px, vec4(clamp(pa.x, 1.0, capStore), pa.y, pa.z, pa.w));
         return vec4(prevR.rgb, cur.a);
     }
     float histLen, moment, trend, hitW;
@@ -325,7 +325,7 @@ vec4 reflSVGFTemporal(vec4 cur, ivec2 px, SurfHistory hist, float viewDist, bool
         histLen = 1.0; accum = cur.rgb; moment = curLum * curLum; trend = 0.0;
         hitW    = hitEnc;
     }
-    imageStore(reflAuxWrite, px, vec4(min(histLen, capStore), moment, trend, hitW));
+    imageStore(reflAuxImage, px, vec4(min(histLen, capStore), moment, trend, hitW));
     return vec4(accum, cur.a);
 }
 
@@ -830,10 +830,22 @@ void traceIndirect(rayQueryEXT rq, uint extraFlags, uint mask, vec3 origin, floa
 // 1. That variant's shadows come from the shadow maps (shadow_maps.glsl).
 const float kHairShadowT     = 0.5; // what one hair card lets through
 const float kHairShadowFloor = 0.03;// under this a ray through hair is blocked
+#ifdef SHADE_FAST
+float gShadowFrom = 0.0;// how far along its way the ray begins (fast_sun.comp),
+float gShadowMet  = 0.0;// and how far it came, where it was stopped
+#define SHADOW_FROM gShadowFrom
+#else
+#define SHADOW_FROM 0.0
+#endif
 float shadowVis(vec3 origin, vec3 dir, float tMax) {
+    if (kFeelers) {// (what it meets may let light through: the second kernel tells)
+        float t;
+        gWaterLeft = gWaterLeft || rayMeets(gl_RayFlagsTerminateOnFirstHitEXT, litShadowMask(), origin, 0.0, dir, tMax, t) >= 0;
+        return 1.0;
+    }
     rayQueryEXT rq;
     rayQueryInitializeEXT(rq, topAS, gl_RayFlagsTerminateOnFirstHitEXT,
-                          litShadowMask(), origin, 0.0, dir, tMax);
+                          litShadowMask(), origin, SHADOW_FROM, dir, tMax);
     // Bits 20-27: the distance from the eye, in steps of 4 m, from which the cap
     // holds. Nearer than that a shadow is exact: it is at a few metres that a
     // capped shadow shows the cards' outlines.
@@ -876,6 +888,9 @@ float shadowVis(vec3 origin, vec3 dir, float tMax) {
     // over the swept band), while this is a direct, statistics-free signal.
     if ((geoms[rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true)].flags & kGeomFlagMoved) != 0u)
         gShadowMovingOccluder = true;
+#ifdef SHADE_FAST
+    gShadowMet = rayQueryGetIntersectionTEXT(rq, true);
+#endif
     return 0.0;
 }
 // What the GLASS on a shadow ray lets through, as one number: per glass surface
@@ -966,12 +981,14 @@ float shadowVisOpaque(vec3 origin, vec3 dir, float tMax) {
 // fog march), the one place the shadow maps answer it (kSM, dir light 0
 // only): the map where one covers P, else the ray (a miss without ray
 // query). N: the surface normal for the map's receiver offset, vec3(0) in a
-// medium. `opaque` takes the fog's opaque-cutout ray for the fallback.
+// medium. `opaque` takes the fog's opaque-cutout ray for the fallback. A
+// medium in the fast mode has the map alone, in every kernel: most trace nothing.
 float primarySunVis(uint i, vec3 P, vec3 N, vec3 orig, vec3 L, bool opaque) {
     if (kSM && i == 0u) {
         const float v = smSunVis(P, N, vec2(SHADE_THREAD));
         if (v >= 0.0) return v;
     }
+    if (kFast && dot(N, N) == 0.0) return 1.0;
     return opaque ? shadowVisOpaque(orig, L, 1e30) : shadowVis(orig, L, 1e30);
 }
 

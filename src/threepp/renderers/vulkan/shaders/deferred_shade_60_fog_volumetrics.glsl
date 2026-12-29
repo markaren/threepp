@@ -1598,6 +1598,12 @@ vec3 volumetricDirScatter(vec3 ro, vec3 rd, float tMax, ivec2 px) {
 // a trunk's in-scatter stays off the sky beside it. A pixel none of whose taps
 // marched its leg (the sky in a gap between leaves: a block's march is its
 // nearest surface's) marches here, as every pixel does with the half-res off.
+// The fast mode's marches here have no shadows. The sky's long leg is hardly in
+// any; a surface behind the leaves takes the light of the leg nearest to its
+// own, by how much of the layer the two have ahead of them.
+float fogLayerShare(vec3 ro, vec3 p) {
+    return 1.0 - exp(-heightFogLegOpticalDepth(ro, p, clouds.hfDensity, clouds.hfFalloff, heightFogBaseYAt(p), 0.0, fog.waterSurfaceY));
+}
 vec3 fogDirPrimary(vec3 ro, vec3 rd, float tMax, ivec2 px) {
     if ((kRayBudget & kRayBudgetFogHalf) != 0u && flagOn(1073741824u)) {
         const ivec2 hsize = paneHalfSize();// the pane's half extent, not textureSize
@@ -1605,14 +1611,21 @@ vec3 fogDirPrimary(vec3 ro, vec3 rd, float tMax, ivec2 px) {
         const ivec2 b     = ivec2(floor(hp));
         const vec2  f     = hp - vec2(b);
         const float leg   = fogHalfLeg(ro, rd, tMax);
-        vec4 sum = vec4(0.0);
+        vec4  sum = vec4(0.0), near = vec4(0.0);
+        float off = 1e30;
         for (int k = 0; k < 4; ++k) {
             const ivec2 o  = ivec2(k & 1, k >> 1);
             const vec4  t  = texelFetch(fogHalfTex, clamp(b + o, ivec2(0), hsize - 1), 0);
             const float wb = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
             sum += vec4(t.rgb, 1.0) * (wb * max(0.0, 1.0 - abs(t.a - leg) / (0.05 * leg + 0.5)));
+            if (kFast && abs(t.a - leg) < off) {
+                off  = abs(t.a - leg);
+                near = t;
+            }
         }
         if (sum.a > 1e-4) return sum.rgb / sum.a;
+        if (kFast && tMax < 1e29)
+            return near.rgb * min(fogLayerShare(ro, ro + rd * leg) / max(fogLayerShare(ro, ro + rd * near.a), 1e-5), 16.0);
     }
     return volumetricDirScatter(ro, rd, tMax, px, gPdLegAt, gPdLegT);
 }

@@ -26,10 +26,13 @@ namespace {
         TlasDrift drift;
         float reach2 = 1.f;
         int builds = 0;
+        bool mayBeQuick = false;// else every tree is built the slow way
+        bool quick = false;
 
-        explicit Tree(std::vector<Mat> r) : rows(std::move(r)) { build(); }
+        explicit Tree(std::vector<Mat> r, bool quickly = false) : rows(std::move(r)), mayBeQuick(quickly) { build(); }
         void build() {
-            drift.built(rows.size(), [&](size_t i) { return std::array<float, 3>{rows[i][12], rows[i][13], rows[i][14]}; });
+            quick = mayBeQuick && drift.quick();
+            drift.built(rows.size(), [&](size_t i) { return std::array<float, 3>{rows[i][12], rows[i][13], rows[i][14]}; }, quick);
         }
         void set(size_t i, const Mat& m) {
             rows[i] = m;
@@ -96,6 +99,36 @@ TEST_CASE("small motion is refitted, long walks are built for now and then") {
     REQUIRE(sway.builds <= 1);
     REQUIRE(walk.builds >= 600 / 60);
     REQUIRE(walk.builds <= 600 / 10);
+}
+
+TEST_CASE("a tree that does not last is followed by a quick one, and by a slow one once things rest") {
+    Tree t(grid(30000), true);
+    REQUIRE_FALSE(t.quick);// the first is to last
+    for (int f = 0; f < 100; ++f) REQUIRE_FALSE(t.frame());
+
+    // Rows handed to other places on every frame.
+    const auto handOn = [&](int f) {
+        for (size_t i = 0; i < 5000; ++i) t.set(i, at(float((f * 37) % 400), 0.f, 300.f + 0.01f * float(i)));
+    };
+    handOn(1);
+    REQUIRE(t.frame());
+    REQUIRE_FALSE(t.quick);// the one before it had stood a while
+    for (int f = 2; f < 60; ++f) {
+        handOn(f);
+        REQUIRE(t.frame());
+        REQUIRE(t.quick);
+    }
+
+    // They stay where they are: one more build, the slow way.
+    int f = 0;
+    while (f < 10000 && !t.frame()) ++f;
+    REQUIRE(f > 8);
+    REQUIRE(f < 100);
+    REQUIRE_FALSE(t.quick);
+    for (f = 0; f < 10000; ++f) REQUIRE_FALSE(t.frame());
+    handOn(3);
+    REQUIRE(t.frame());
+    REQUIRE_FALSE(t.quick);
 }
 
 TEST_CASE("the size of a thing is the measure of how far it went") {

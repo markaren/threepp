@@ -175,6 +175,13 @@ void leafSidesSet(MaterialDesc m, vec3 albedo, float metalness) {
     const float back = dot(kt, LUM);
     if (back > 0.0) gLeafSides = vec4(kt / max(kd, vec3(1e-3)), clamp(back / (back + dot(kd, LUM)), 0.1, 0.9));
 }
+// How much more than its front's light a leaf passes on, as gatherEnv counts it: the light from behind it over that from ahead,
+// were the two alike (0: no leaf).
+vec3 leafPasses(MaterialDesc m, vec3 albedo, float metalness) {
+    if (m.translucency <= 0.0 || m.hair > 0.0 || m.skin > 0.0) return vec3(0.0);
+    const vec3 kd = albedo * (1.0 - metalness);
+    return leafThrough(m.translucency, m.translucencyColor, albedo, kd) / max(kd, vec3(1e-3));
+}
 vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, vec3 toEye, ivec2 px, uint frame, bool doShadows, bool stochastic, int nGI, float envInt, out float openness) {
     const float maxLod  = float(max(pc.envMipCount, 1u) - 1u);
     const vec3 up = abs(N.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
@@ -200,10 +207,14 @@ vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, vec3 toEye, ivec2 px, uint frame, bool d
         // the AO "speckle". The offset animates with `frame`, so the temporal
         // accumulator still integrates fresh directions every frame.
         // Under RR: the hashed, non-repeating offsets (giBlueNoiseRR above).
+#ifdef SHADE_FAST
+        const vec2 bnOff = vec2(fastNoise(uvec2(px), frame, 64u), fastNoise(uvec2(px), frame, 65u));
+#else
         const vec2 bnOff = kRR ? vec2(giBlueNoiseRR(uvec2(px), frame, 0u),
                                       giBlueNoiseRR(uvec2(px), frame, 1u))
                                : vec2(blueNoiseDef(uvec2(px), frame, 0u),
                                       blueNoiseDef(uvec2(px), frame, 1u));
+#endif
         vec3  acc   = vec3(0.0);
         float missN = 0.0;
         float movN  = 0.0;// rays whose 1-bounce hit a MOVING mesh (→ gGiMovFrac dwell cut)
@@ -214,14 +225,24 @@ vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, vec3 toEye, ivec2 px, uint frame, bool d
             const float phi = TWO_PI * u2;
             const vec3  hemi = vec3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - u1)));
             vec3        dir  = normalize(T * hemi.x + B * hemi.y + N * hemi.z);
+#ifdef SHADE_FAST
+            if (gGiLobe.w >= 0.0) dir = gGiLobe.xyz;
+#endif
             const float dg   = dot(dir, Ng);
             if (dg < 0.0) dir -= (2.0 * dg) * Ng;// under the traced surface: mirror above it
             bool missed;
             vec3 from = orig, side = Ng, clear = toEye, share = vec3(1.0);
             if (sides.a > 0.0) {
+#ifdef SHADE_FAST
+                const bool far = fastNoise(uvec2(px), frame, 66u) < sides.a;
+#else
                 const bool far = fract((float(s) + 0.5) / float(N_GI) + (kRR ? giBlueNoiseRR(uvec2(px), frame, 2u)
                                                                             : blueNoiseDef(uvec2(px), frame, 2u))) < sides.a;
+#endif
                 share = far ? sides.rgb / sides.a : vec3(1.0 / (1.0 - sides.a));
+#ifdef SHADE_FAST
+                gGiRayFar = far;
+#endif
                 if (far) {// (the way to the eye is on the other side)
                     dir   = -dir;
                     side  = -Ng;
@@ -229,6 +250,9 @@ vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, vec3 toEye, ivec2 px, uint frame, bool d
                     clear = vec3(0.0);
                 }
             }
+#ifdef SHADE_FAST
+            gGiDir = dir;
+#endif
             vec3 gi = share * giRadiance(from, side, clear, dir, doShadows, maxLod, seed, missed, envInt);// cheap 1-bounce; cosine pdf cancels
             if (gHairGather) gi *= hairGatherScale(gHairCrossed);// a hair pixel's ray past the cards round it
             if (missed) missN += 1.0;
@@ -371,6 +395,7 @@ vec3 leafGlow(vec3 P, vec3 N, vec3 V, vec3 albedo, float translucency, vec3 tint
         const float smV = (kSM && doShadows && primary && i == 0u)
                 ? smSunVis(P, (ndl < 0.0) ? -N : N, vec2(SHADE_THREAD)) : -1.0;
         const float vis = smV >= 0.0 ? smV
+                : fastLit() ? fastSunSeen(i)
                 : doShadows ? sunShadowVis(tOrig, L, pc.sunTanHalfAngle, /*cheapHit=*/true)
                 : 1.0;
         tSum += lights.dirLights[i].color * (w * vis * leg);
@@ -513,9 +538,11 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         // kSM: the shadow map answers the sun at a primary point it covers.
         const float smV = (kSM && doShadows && !cheapHit && i == 0u)
                 ? smSunVis(P, N, vec2(SHADE_THREAD)) : -1.0;
-        const float vis = (smV >= 0.0 ? smV
+        float vis = (smV >= 0.0 ? smV
+                : fastLit() ? fastSunSeen(i)
                 : doShadows ? sunShadowVis(shadowRayOrigin(P, shadowOrig, L), L, pc.sunTanHalfAngle, cheapHit)
                 : i == 0u ? gSunThrough : 1.0) * wDir;
+        if (fastLit()) vis *= cloudShadowSample(P) * pdSurfaceLightTransmittance(P, L);// (as analyticDirectSplit has them)
         if (vis <= 0.0) continue;
         // The dapple, on the INLINE path (denoise off, dispatch B, glass/sheen)
         // and at every reflection/GI hit — the same multiplier analyticDirectSplit
@@ -538,7 +565,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
     const uint lampCell  = gridLamps ? lampGridCell(P) : kNoLampCell;
     const uint cellCount = selLamps ? 4u
                          : pc.clusterLightCount == 0u ? 0u
-                         : cellLights ? min(clusterGrid[gHitClusterCell], kClusterMaxPerCell)
+                         : cellLights ? lampRecordCount(gHitClusterCell)
                          : gridLamps ? lampListCount(lampCell) : 0u;
     const bool uboLamps = !gSkipAnalyticDirect && !cellLights && !allLamps;
     const uint nPoint   = uboLamps ? lights.pointCount : 0u;
@@ -638,7 +665,9 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         }
         const float smV = (kSM && doShadows && !cheapHit)
                 ? smLampVis(slot, isSpot, P, N, lampPos, vec2(SHADE_THREAD)) : -1.0;
-        const float vis = (smV >= 0.0 ? smV : doShadows ? lampShadowVis(shadowRayOrigin(P, shadowOrig, toL), toL, dist - 1e-2, cheapHit) : 1.0) * w;
+        const float vis = (smV >= 0.0 ? smV
+                : fastLit() ? (slot >= 0.0 ? 1.0 : gFastLight.restSeen)
+                : doShadows ? lampShadowVis(shadowRayOrigin(P, shadowOrig, toL), toL, dist - 1e-2, cheapHit) : 1.0) * w;
         if (vis <= 0.0) continue;
         lit += evalLight(N, V, toL, NdotV, F0, albedo, roughness, metalness, sheenColor, sheenRoughness)
                * color * atten * vis;
@@ -683,8 +712,8 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                 const vec3  c3 = rl.position - rl.halfU + rl.halfV;
                 const float ff = rectFormFactor(N, P, c0, c1, c2, c3);
                 if (ff > 0.0) {
-                    float vis = 1.0;
-                    if (doShadows) {
+                    float vis = fastLit() ? gFastLight.restSeen : 1.0;
+                    if (doShadows && !fastLit()) {
                         // Blue-noise-like jitter via Interleaved Gradient Noise (Jiménez
                         // 2014), replacing the old white-noise PCG hash so the per-pixel
                         // penumbra error is spectrally blue (reads smooth, not clumpy).
@@ -743,7 +772,8 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                 const float ndl  = dot(N, L);
                 const float cosE = dot(-L, rl.normal);
                 if (ndl > 0.0 && cosE > 0.0) {
-                    const float vis = doShadows ? shadowVis(shadowOrig, L, dist - 1e-2) : 1.0;
+                    const float vis = fastLit() ? gFastLight.restSeen
+                                    : doShadows ? shadowVis(shadowOrig, L, dist - 1e-2) : 1.0;
                     if (vis > 0.0) {
                         const vec3  H     = normalize(V + L);
                         const float NdotH = max(dot(N, H), 0.0);
@@ -778,7 +808,8 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
     // emissive-lit room lose their reflected lighting (= "metals lost their color").
     // RR (kRR): the reflection hits' small plan at every hit.
     if (addEmissive)
-        lit += emissiveNEE((cheapHit || kRR) ? 4 : 16, P, N, V, NdotV, F0, albedo, roughness, metalness, seed, doShadows);
+        lit += fastLit() ? fastGlow(N) * diffuseColor
+                         : emissiveNEE((cheapHit || kRR) ? 4 : 16, P, N, V, NdotV, F0, albedo, roughness, metalness, seed, doShadows);
 
     // Diffuse indirect (caller-supplied): visibility-gated env irradiance for
     // the primary surface, crude env IBL for reflected hits. Only modulates the

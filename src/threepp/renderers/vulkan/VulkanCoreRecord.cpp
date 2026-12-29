@@ -21,7 +21,8 @@ void VulkanRenderer::Impl::updatePaneRegion() {
             {
                 const VkExtent2D fullSwap   = ctx->swapchainExtent();
                 const VkExtent2D fullRender = renderExtent();
-                PaneRegion& pane = primaryView().region;
+                PaneRegion&      pane = primaryView().region;
+                const VkExtent2D was  = pane.renderExt;
                 pane = {fullRender, fullSwap, 0, 0};
                 if (PaneRect sp; paneRect(fullSwap.width, fullSwap.height, sp) == Pane::Rect) {
                     const int sw = sp.w;
@@ -36,6 +37,12 @@ void VulkanRenderer::Impl::updatePaneRegion() {
                                                  static_cast<double>(sw) * fullRender.width / fullSwap.width))),
                             std::max(1u, static_cast<uint32_t>(std::lround(
                                                  static_cast<double>(sh) * fullRender.height / fullSwap.height)))};
+                }
+                // The fast mode keeps four pictures in the quarters of one image, and
+                // where a quarter begins goes by the pane's size: last frame's are
+                // not to be found from a pane of another.
+                if (fastMode_ && (pane.renderExt.width != was.width || pane.renderExt.height != was.height)) {
+                    primaryView().shadeHistoryStale = true;
                 }
             }
 }
@@ -575,7 +582,9 @@ void VulkanRenderer::Impl::recordGbufferRaster(VkCommandBuffer cb) {
             // without occlusion culling (clusterPhases); without it the other
             // meshes all draw in pass A.
             const bool clusterPhases = clustersDrawThisFrame_ && clusterPass_ && clusterPass_->twoPhase();
-            if (!view().secondary && (occlActiveThisFrame_ || clusterPhases) && occlA != VK_NULL_HANDLE &&
+            if (!view().secondary && byTriangleThisFrame_) {
+                recordGbufferByTriangle(cb);
+            } else if (!view().secondary && (occlActiveThisFrame_ || clusterPhases) && occlA != VK_NULL_HANDLE &&
                 occlFb != VK_NULL_HANDLE) {
                 // ── Two-phase occlusion culling ────────────────────────
                 // Filter to last frame's visible set → pass A → farthest
@@ -626,8 +635,8 @@ void VulkanRenderer::Impl::recordGbufferRaster(VkCommandBuffer cb) {
                 RasterPart second;
                 second.clear     = false;
                 second.commands  = occlActiveThisFrame_ ? occl_->phase2Buffer() : VK_NULL_HANDLE;
-                second.decals[0] = first.commands;
-                second.decals[1] = second.commands;
+                second.last[0]   = first.commands;
+                second.last[1]   = second.commands;
                 second.particles = false;
                 second.clusters  = clusterPhases ? RasterPart::Second : RasterPart::None;
                 recordRasterGbufPassInternal(cb, currentFrame, occlB, occlFb, occlMsaa, second);
@@ -1190,8 +1199,13 @@ void VulkanRenderer::Impl::addGbufferPasses(rg::RenderGraph& g) {
                                       VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
                                               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
                                       VK_IMAGE_LAYOUT_UNDEFINED, true, kDepthRO};
-            // Mesh vertex/index data, read by the vertex stage (kSceneGeometry).
-            const rg::Access kVertexRead{VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+            // The stages that read a mesh's records and vertices: the vertex stage, and in a frame drawn by triangle the
+            // fragment stage that works a pixel's surface out from the corners (gbuffer_triangle.glsl).
+            const VkPipelineStageFlags2 kMeshReads =
+                    VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                    (!view().secondary && byTriangleThisFrame_ ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VkPipelineStageFlags2{0});
+            // Mesh vertex/index data (kSceneGeometry).
+            const rg::Access kVertexRead{VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | kMeshReads,
                                          VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT |
                                                  VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
                                          VK_IMAGE_LAYOUT_UNDEFINED, false};
@@ -1200,7 +1214,7 @@ void VulkanRenderer::Impl::addGbufferPasses(rg::RenderGraph& g) {
             const auto useSwayRows = [&](rg::PassBuilder& pass) {
                 if (swaySpans_.empty() || !swayPass_ || swayPass_->rows(f).handle == VK_NULL_HANDLE) return;
                 pass.use(g.importBuffer("sway.rows", swayPass_->rows(f).handle),
-                         rg::Access{VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+                         rg::Access{kMeshReads, VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
                                     VK_IMAGE_LAYOUT_UNDEFINED, false});
             };
             // ── Shadow maps (ShadowMode::ShadowMaps) ───────────────────────────
@@ -1269,7 +1283,7 @@ void VulkanRenderer::Impl::addGbufferPasses(rg::RenderGraph& g) {
                 // DrawInfo, when draw_gen.comp wrote part of it this frame.
                 if (drawGenActive_ && !view().secondary) {
                     pass.use(g.importBuffer("gbuf.drawInfo", view().drawInfoBuffers[f].handle),
-                             rg::Access{VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+                             rg::Access{kMeshReads, VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
                                         VK_IMAGE_LAYOUT_UNDEFINED, false});
                 }
                 // The ParticleField draws: device-written instance counts and
@@ -1760,7 +1774,10 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             // the evaluate instead (dofUpscaled_, below): ray reconstruction
             // denoises the raw shade against sharp guides, and a picture
             // defocused before it kept the defocused noise as specks and
-            // crawling grain. The other upscalers and the TAA get a denoised
+            // crawling grain. So does one of the fast mode that DLSS resolves:
+            // nothing denoises it either, and the defocus works at half the
+            // extent it is given, which in front of the upscaler is a third of
+            // the picture's. The other upscalers and the TAA get a denoised
             // picture, which defocuses cleanly here.
             const bool dofOn = !secondary && dofEnabled_ && !view().orthoFrame_;
             // The defocus of `colour` (colourExt) from the render-extent depth:
@@ -1803,11 +1820,11 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     region().swapExt.width == ext.width &&
                     region().swapExt.height == ext.height;
 #endif
-            // The primary's DLSS resolves this frame with ray reconstruction
-            // (the same verdict as the DLSS path below).
+            // The primary's DLSS resolves this frame (the same verdict as the
+            // DLSS path below), with ray reconstruction or in the fast mode.
             bool dofAfterUpscale = false;
 #if defined(THREEPP_WITH_DLSS)
-            dofAfterUpscale = dofOn && rrShadeActive() && useDlss() && dlss_ && dlss_->valid() &&
+            dofAfterUpscale = dofOn && (rrShadeActive() || fastMode_) && useDlss() && dlss_ && dlss_->valid() &&
                               !dlss_->failing() && upscalerFullFrame && dofUpscaled_ && dofUpscaled_->valid();
 #endif
             if (dofOn && !dofAfterUpscale && dof_ && dof_->valid()) {
@@ -1909,17 +1926,16 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             };
 
             // An external upscaler borrows its inputs into its own layouts and
-            // hands them back: the colour with UNDEFINED as the old layout (its
-            // contents are not needed afterwards), the depth with its contents
-            // kept. A layout transition is a write, so to the graph it WRITES
-            // the colour and depth it reads. Its own barriers are full
-            // ALL_COMMANDS ones.
+            // hands them back: the depth with its contents, the colour with them
+            // from DLSS and without from FSR. A layout transition is a write, so
+            // to the graph it WRITES the colour and depth it reads. Its own
+            // barriers are full ALL_COMMANDS ones.
             const auto declareUpscaler = [&](rg::PassBuilder& pass, rg::ImageHandle history) {
-                const rg::Access discard{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
-                                         VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, kGeneral, true};
+                const rg::Access colourBorrow{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, kGeneral, true};
                 const rg::Access depthBorrow{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, kDepthRO, true};
-                pass.use(sceneHdr, discard)
+                pass.use(sceneHdr, colourBorrow)
                         .use(depth, depthBorrow)
                         .use(motion, rg::sampled(kShaderRO))
                         .use(ids, rg::sampled(kShaderRO))
@@ -1997,12 +2013,19 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 din.idsView       = gb[f].ids.view;
                 din.reactive      = true;
                 din.reactiveValue = 0.6f;
+                // In the fast mode it has what has just come into view as well:
+                // Super Resolution leaves dots there of what stood before it.
+                const bool uncovered = fastMode_;
+                if (uncovered) {
+                    din.prevDepthView  = gbPrev.depth.view;
+                    din.prevMotionView = gbPrev.motion.view;
+                    std::copy(view().taaDepthLin_.begin(), view().taaDepthLin_.end(), din.depthLin);
+                }
                 // Ray Reconstruction (setDlssRayReconstruction): the DLSSD
                 // evaluate replaces SR's, with the four guides this frame's
                 // shade wrote (its kRayRecon permutation, the same
                 // rrShadeActive verdict) and the camera matrices.
                 const bool dlssRr = rrShadeActive();
-                vulkan::TaaResolve::SettleHistory settleHistory{};
                 if (dlssRr) {
                     din.rayReconstruction = true;
                     din.diffuseAlbedo  = {gb[f].rrDiffuseAlbedo.image, gb[f].rrDiffuseAlbedo.view, VK_FORMAT_R8G8B8A8_UNORM};
@@ -2011,16 +2034,22 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     din.hitDistance    = {gb[f].rrHitDist.image, gb[f].rrHitDist.view, VK_FORMAT_R16_SFLOAT};
                     std::copy(prepOut().dlssWorldToView.begin(), prepOut().dlssWorldToView.end(), din.worldToView);
                     std::copy(prepOut().dlssViewToClip.begin(), prepOut().dlssViewToClip.end(), din.viewToClip);
-                    // RR reads its output again on a later frame, so it gets a
-                    // pair of images nothing else writes, and rr.settle below
-                    // makes from them the picture the rest of the frame reads.
+                }
+                // RR keeps changing its result from frame to frame, and so does
+                // SR where nothing has denoised what it is given (the fast mode).
+                // Such a picture is averaged over frames below (rr_settle.comp).
+                // It goes to a pair of images nothing else writes, as RR reads
+                // its output again on a later frame.
+                const bool settles = dlssRr || fastMode_;
+                vulkan::TaaResolve::SettleHistory settleHistory{};
+                if (settles) {
                     settleHistory = view().taa_->advanceSettle(frameSerial_);
                     din.outputImage = view().taa_->rrOutputImage(writeSlot);
                     din.outputView  = view().taa_->rrOutputView(writeSlot);
                 }
                 viewDlssReset = false;
-                const auto upscaled = dlssRr ? g.importImage("taa.rrOutput", din.outputImage, kColor, 1, kGeneral)
-                                             : history;
+                const auto upscaled = settles ? g.importImage("taa.rrOutput", din.outputImage, kColor, 1, kGeneral)
+                                              : history;
 
                 auto pass = g.addPass("dlss", [this, din, f, viewDlss](VkCommandBuffer c) mutable {
                     din.cmd = c;
@@ -2029,21 +2058,20 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     gpuTimings_->end(c, TP_TAA, f);
                 });
                 declareUpscaler(pass, upscaled);
+                if (uncovered) pass.use(depthPrev, rg::sampled(kDepthRO)).use(motionPrev, rg::sampled(kShaderRO));
                 if (dlssRr) {
                     // Borrowed from GENERAL and handed back with UNDEFINED as the
-                    // old layout, like the colour (declareUpscaler): to the
-                    // graph a discarding read.
+                    // old layout: to the graph a discarding read.
                     const rg::Access discard{VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
                                              VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, kGeneral, true};
                     pass.use(g.importImage("rr.diffuseAlbedo", gb[f].rrDiffuseAlbedo.image, kColor, 1, kGeneral), discard)
                             .use(g.importImage("rr.specularAlbedo", gb[f].rrSpecularAlbedo.image, kColor, 1, kGeneral), discard)
                             .use(g.importImage("rr.normalRough", gb[f].rrNormalRough.image, kColor, 1, kGeneral), discard)
                             .use(g.importImage("rr.hitDist", gb[f].rrHitDist.image, kColor, 1, kGeneral), discard);
-
-                    // RR keeps changing its result from frame to frame, so it
-                    // is averaged over frames along the motion vectors here
-                    // (rr_settle.comp), ahead of the lens, the bloom and the
-                    // tone map.
+                }
+                if (settles) {
+                    // Along the motion vectors, ahead of the lens, the bloom
+                    // and the tone map.
                     vulkan::TaaResolve::SettleInputs settle{};
                     settle.raw          = din.outputView;
                     settle.resolved     = view().taa_->historyView(writeSlot);
@@ -2060,8 +2088,14 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     settle.skyReproj    = view().taaSkyReproj_;
                     settle.restart      = din.reset || settleHistory.restart;
                     settle.historyCap   = envHistoryCap_;
+                    // What the mask says has just come into view starts anew.
+                    const VkImageView newInView = uncovered && !din.reset ? viewDlss->biasMaskView(f) : VK_NULL_HANDLE;
+                    if (newInView != VK_NULL_HANDLE) {
+                        settle.newInView = newInView;
+                        settle.given     = din.colorView;
+                    }
                     vulkan::TaaResolve* taa = view().taa_.get();
-                    auto average = g.addPass("rr.settle", [taa, settle, f](VkCommandBuffer c) {
+                    auto average = g.addPass(dlssRr ? "rr.settle" : "dlss.settle", [taa, settle, f](VkCommandBuffer c) {
                         taa->recordSettle(c, f, settle);
                     });
                     average.use(upscaled, rg::storageRead())
@@ -2072,15 +2106,16 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                                  rg::storageWrite())
                             .use(motion, rg::sampled(kShaderRO))
                             .use(ids, rg::sampled(kShaderRO));
+                    if (newInView != VK_NULL_HANDLE) average.use(sceneHdr, rg::sampled(kGeneral));
                 }
                 // The lens on the resolved picture (see dofOn above), before
                 // the bloom is built from it. The upscaler hands the depth back
                 // intact (DlssUpscaler::restoreInputs).
-                if (dofAfterUpscale && dlssRr && !secondary) {
+                if (dofAfterUpscale) {
                     addDof(*dofUpscaled_, history, region().swapExt, /*unjittered=*/true, "dof.upscaled");
                 }
                 addUpscaledBloom(history);
-                addHdrPostAndFinalize(history, dlssRr);
+                addHdrPostAndFinalize(history, settles);
             }
 #endif
 #if defined(THREEPP_WITH_FSR)

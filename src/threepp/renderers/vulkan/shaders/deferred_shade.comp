@@ -1,6 +1,6 @@
 #version 460
 #extension GL_EXT_scalar_block_layout : require
-#ifndef THREEPP_NO_RAY_QUERY
+#if !defined(THREEPP_NO_RAY_QUERY) || defined(WATER_FEELERS)
 #extension GL_EXT_ray_query : require
 #endif
 #extension GL_EXT_buffer_reference : require
@@ -42,8 +42,10 @@ layout(local_size_x = 8, local_size_y = 8) in;
 
 // A thread's pixel comes from a list when the frame is sorted by class (shade_sort.comp).
 #define SHADE_THREAD uvec2(gPixelCoord)
+#define DEMOD_COLOR_ACCESS// (the fast mode's metals find their light in it: fast_metal.glsl)
 #include "deferred_shade_00_common.glsl"
 #include "shade_class.glsl"
+#include "fast_metal.glsl"
 #define SHADE_PIXEL shadeThreadPixel()
 #define SHADE_MET shadeMet(px)
 
@@ -73,7 +75,7 @@ void storeRRGuides(ivec2 px, vec3 diffuseAlbedo, vec3 specularAlbedo, vec3 n, fl
 void storeRawReflection(ivec2 px, vec4 cur, float hitT) {
     const float curLum = dot(cur.rgb, vec3(0.2126, 0.7152, 0.0722));
     imageStore(reflectImage, px, cur);
-    imageStore(reflAuxWrite, px, vec4(1.0, curLum * curLum, 0.0, hitT < 0.0 ? -1.0 : min(hitT, 1e4)));
+    imageStore(reflAuxImage, px, vec4(1.0, curLum * curLum, 0.0, hitT < 0.0 ? -1.0 : min(hitT, 1e4)));
 }
 
 // ── SKIN (MaterialDesc.skin > 0) ──────────────────────────────────────────
@@ -187,10 +189,12 @@ void shadeMain() {
         // the surface (no-op otherwise — see applyMeniscus). Last, so it grades
         // the finished pixel: it is water on the GLASS, in front of everything.
         imageStore(outImage, px, vec4(applyMeniscus(sky, uintBitsToFloat(pc.preExpBits)), 1.0));
-        imageStore(indirectImage, px, vec4(0.0));
-        imageStore(shadowVisImage, px, vec4(0.0));// cold-start marker for the ping-pong
-        imageStore(directUImage, px, vec4(0.0));
-        imageStore(demodColorImage, px, vec4(0.0));
+        if (!kFast) {
+            imageStore(indirectImage, px, vec4(0.0));
+            imageStore(shadowVisImage, px, vec4(0.0));// cold-start marker for the ping-pong
+            imageStore(directUImage, px, vec4(0.0));
+            imageStore(demodColorImage, px, vec4(0.0));
+        }
         // The RR guide's sky: albedo 0.5 ("a common integration error is to
         // leave sky pixels uncleared"), a normal facing the eye, fully rough,
         // at infinity.
@@ -244,10 +248,12 @@ void shadeMain() {
         if (!unfoggedU) outU += murkSunScatter(camPos, (wpU - camPos) / max(distU, 1e-6), distU, px);
         imageStore(outImage, px, vec4(applyMeniscus(outU * uintBitsToFloat(pc.preExpBits),
                                                     uintBitsToFloat(pc.preExpBits)), 1.0));
-        imageStore(indirectImage, px, vec4(0.0));
-        imageStore(shadowVisImage, px, vec4(0.0));
-        imageStore(directUImage, px, vec4(0.0));
-        imageStore(demodColorImage, px, vec4(0.0));
+        if (!kFast) {
+            imageStore(indirectImage, px, vec4(0.0));
+            imageStore(shadowVisImage, px, vec4(0.0));
+            imageStore(directUImage, px, vec4(0.0));
+            imageStore(demodColorImage, px, vec4(0.0));
+        }
         // Unlit: the colour is the material's own, so it is its diffuse
         // albedo (RR then sees a pixel lit by exactly 1); nothing specular.
         storeRRGuides(px, albedo, vec3(0.0), normalize(nTap.xyz * 2.0 - 1.0), 1.0, 0.0);
@@ -281,6 +287,10 @@ void shadeMain() {
         vec3 wcol = shadeWater(worldPos, N, V, pm, int(id - 1u),
                                shadowsOn, maxLod, pc.frame, seed, fineKernelSq, Nmacro,
                                px, max(-(viewH.z / viewH.w), 0.0));
+        if (gWaterLeft) {
+            shadeLeave(px);
+            return;
+        }
         // Coverage weighting as in the main path — water-dominant edge pixels
         // reserve geoMinW for dispatch B and blend their own sky minority;
         // the volumetric in-scatter is per-pixel and stays at full weight.
@@ -321,11 +331,13 @@ void shadeMain() {
         if (wetLeg) wcol += murkSunScatter(camPos, -V, length(worldPos - camPos), px);// shafts under the surface
         imageStore(outImage, px, vec4(applyMeniscus(wcol * uintBitsToFloat(pc.preExpBits),
                                                     uintBitsToFloat(pc.preExpBits)), 1.0));
-        imageStore(indirectImage, px, vec4(0.0));
-        imageStore(reflectImage, px, vec4(0.0));// water shades its own reflection inline
-        imageStore(shadowVisImage, px, vec4(0.0));// water shadows its own lighting inline
-        imageStore(directUImage, px, vec4(0.0));
-        imageStore(demodColorImage, px, vec4(0.0));
+        if (!kFast) {
+            imageStore(indirectImage, px, vec4(0.0));
+            imageStore(reflectImage, px, vec4(0.0));// water shades its own reflection inline
+            imageStore(shadowVisImage, px, vec4(0.0));// water shadows its own lighting inline
+            imageStore(directUImage, px, vec4(0.0));
+            imageStore(demodColorImage, px, vec4(0.0));
+        }
         // Water for RR: a pure specular surface (no diffuse albedo; the RR
         // guide names none for one), shadeWater's own Fresnel as the specular
         // albedo, the effective roughness its reflection lobe was traced with,
@@ -440,7 +452,23 @@ void shadeMain() {
     float rtAoNear = 1.0;
     float rtSkyVis = 1.0;// far-field sky visibility (enclosure): env/ambient gate
     vec3  bentN = N;
-    if (aoOn && !edgePass() && !glassSkip) rtaoGather(px, viewH.z / viewH.w, N, rtAo, rtAoNear, rtSkyVis, bentN);
+    if ((aoOn || kFast) && !edgePass() && !glassSkip) rtaoGather(px, viewH.z / viewH.w, N, rtAo, rtAoNear, rtSkyVis, bentN);
+    if (kFast) {
+        if (!probesOn) rtSkyVis = 1.0;// (rtAo says how open the surface is)
+        const vec3 fine = gtaoMultiBounce(gFastLight.fine, albedo);// with the light that near walls send on
+        gFastLight.bounce   *= fine;
+        gFastLight.lobe.xyz *= fine;
+    }
+    // A metal whose reflection has rays of its own: what they come to stands for all of it (fast_metal.glsl).
+    const bool metalRays = kFast && !edgePass() && !glassSkip && !swapSurface && fastMetal(am.a, nTap.w);
+    if (metalRays) {
+        const vec4 it = imageLoad(demodColorImage, px);
+        gFastLight.lobe    = vec4(abs(it.xyz), 1.0);
+        gFastLight.lobeSky = abs(it.w);
+        imageStore(reflAuxImage, px, it);// for the next frame's (fast_metal_even.comp)
+    } else if (kFast && !edgePass()) {
+        imageStore(reflAuxImage, px, vec4(0.0));// so that no metal of the same thing takes what an older frame left here for its own
+    }
     // Phase B's probe tap, taken here so the checkerboard below knows whether
     // this pixel runs the gather; the Phase B branch reuses it (one tap).
     float probeConf = 0.0;
@@ -472,7 +500,7 @@ void shadeMain() {
     bool  giMiss      = false;
     if (kGiHalf != 0u && aoOn && demodIndirect && !giSkip)
         giMiss = !giHalfGather(px, worldPos, N, Ng, length(worldPos - camPos), giHalfE, giHalfMoved);
-    if (aoOn && probesOn && !edgePass() && (!probeFinalGather || giMiss) && !glassSkip && !noDiffuse)
+    if (aoOn && probesOn && !kFast && !edgePass() && (!probeFinalGather || giMiss) && !glassSkip && !noDiffuse)
         probeE = probeIrradianceConf(worldPos + Ng * SHADOW_EPS, N, Ng, probeConf) * (1.0 / PI);
     // The share of the probe path's fill that its stochastic gather supplies
     // (see the UNMEASURED SHARE note in Phase B): all of it under the final
@@ -513,6 +541,11 @@ void shadeMain() {
         if (gatherProbeOn || (gatherPath && !probesOn)) {
             gathered = imageLoad(indirectImage, px).rgb;// traced ahead (gi_trace.comp)
             leafFill = probesOn ? 1.0 - probeGatherW * (1.0 - probeFarW) : 0.0;
+        }
+    } else if (kFast) {
+        if (gatherPath) {
+            gathered = gFastLight.bounce;// traced ahead, a ray for every four pixels (fast_light.comp)
+            leafFill = 0.0;
         }
     } else if (gatherProbeOn || (gatherPath && !probesOn)) {
         float openness;
@@ -564,6 +597,8 @@ void shadeMain() {
         diffInd = vec3(0.0);// unused — the glass covers the pixel (glassSkip)
     } else if (noDiffuse) {
         diffInd = vec3(0.0);
+    } else if (kFast && aoOn) {
+        diffInd = gathered + (lights.ambient + hemiAmbient(N)) * (probesOn ? rtSkyVis : rtAo);
     } else if (aoOn && probesOn) {
         // ── Phase B: probe + bent-normal env diffuse indirect ────────────────
         // (Under the FINAL GATHER, the default since 2026-11-08, a denoised
@@ -709,7 +744,8 @@ void shadeMain() {
     // the diffuse-indirect channel so it rides the denoiser with the rest (the
     // 1-sample radiance is integrated there). Added before the demod split so it
     // flows through BOTH the denoise accum path AND the inline (denoise-off) path.
-    if (!edgePass() && !giSkip && !glassSkip && !noDiffuse && flagOn(8u)) {
+    const bool restirOn = !kFast && flagOn(8u);
+    if (!edgePass() && !giSkip && !glassSkip && !noDiffuse && restirOn) {
         const float rNdotV = max(dot(N, V), 1e-4);
         diffInd += restirEmissiveDI(worldPos, N, rNdotV, F0, shadowsOn);// F0 already iridescence-modulated
     }
@@ -771,6 +807,12 @@ void shadeMain() {
         gSkipAnalyticDirect = true;// shadeDiffuseDirect: skip dir/point/spot loops
     }
 
+    if (kFast) {
+        // The pixel's own lamps, all that reach it, as analyticDirectSplit has them; and their shadows (fast_light.comp).
+        // The edges' second surface has none there and asks with rays of its own.
+        gHitClusterCell = primaryLampCell(px, worldPos, max(-(viewH.z / viewH.w), 0.0));
+        gFastLit        = !edgePass();
+    }
     // Diffuse + direct (shadowed) + emissive-NEE + diffuse indirect + emissive.
     // Nothing under glass that covers the pixel (glassSkip).
     vec3 lit = vec3(0.0);
@@ -780,9 +822,10 @@ void shadeMain() {
                                   pmSheen, pm.sheenRoughness,
                                   dielF0,
                                   pmIridescence, pm.iridescenceIOR, pm.iridescenceThicknessNm, seed,
-                                  /*addEmissive=*/(!flagOn(8u)),// ReSTIR on → emissive via main()/diffInd; off → coherent emissiveNEE here
+                                  /*addEmissive=*/(!restirOn),// ReSTIR on → emissive via main()/diffInd; off → coherent emissiveNEE here
                                   /*cheapHit=*/false);// primary: exhaustive lights + full NEE
     gSkipAnalyticDirect = false;// reflection/GI/glass hits below keep inline lights
+    if (kFast) gHitClusterCell = kNoClusterCell;
     gCoatW = 0.0; gCoatBase = 1.0;// hits below shade without this surface's coat
     gHair = 0.0;// ... and without the hair's lobes
     gSkin = 0.0;// ... or the skin's
@@ -797,6 +840,10 @@ void shadeMain() {
         lit += leafGlow(worldPos, N, V, albedo, pm.translucency, pm.translucencyColor, leaf, shadowsOn, true, leaf ? leafFill : 1.0);
     }
     gSmPlaneN = vec3(0.0);// the points below are other surfaces'
+    // The emitters' highlights: by rays of their own, or seen as far as the emitters' light is (gFastLight).
+    const bool  glowRays = shadowsOn && !fastLit();
+    const float glowSeen = fastLit() ? gFastLight.glowSeen : 1.0;
+    gFastLit = false;
 
     // ── Skin lit from behind (MaterialWithSkin) — RASTER PRIMARY ONLY ──────
     // A thin part (an ear, a nostril's wing) lets the light from behind it
@@ -863,12 +910,14 @@ void shadeMain() {
     const float lobeRough    = coatTraced ? ccRough : roughness;
     const vec3  lobeF0       = coatTraced ? vec3(0.04) : F0;
     const vec2  lobeAb       = coatTraced ? envBRDFApprox(NdotV, ccRough) : ab;
-    const float lobeBlend    = coatTraced ? 1.0 - smoothstep(0.55, 0.70, ccRough) : reflBlend;
+    const float lobeGlossW   = coatTraced ? 1.0 - smoothstep(0.55, 0.70, ccRough) : glossW;
+    const float lobeBlend    = !coatTraced ? reflBlend : kFast ? lobeGlossW * mirrorSharp(ccMat) : lobeGlossW;
     const float lobeSpecNEET = coatTraced ? smoothstep(0.10, 0.25, ccRough) : specNEET;
     const float lobeScale    = coatTraced ? ccW : ccBase;// the coat's weight, or the base under it
     // The base's env share: its rough remainder, or all of it when the coat took the ray.
     const float envSpecW = opaqueRefl ? (coatTraced ? 1.0 : 1.0 - reflBlend) : 1.0;
     vec3 roughSpecW = vec3(0.0);
+    vec3 roundLobe  = vec3(0.0);// the fast mode's: the light of what stands round the surface, as a lobe without a ray shows it
     if (pmTransmission <= 0.0 && envSpecW > 0.0) {
         // SPECULAR OCCLUSION, split by whether RT AO is available.
         //
@@ -937,14 +986,37 @@ void shadeMain() {
                         : 1.0;
         // murkAmbient: a submerged rough surface's sky lobe, through the water over it.
         const vec3 envW = envSpecularWeight(F0, ab) * (envSpecW * envSpecBaseShare * ccBase);
-        const vec3 skyLobe = underRiver(worldPos) ? riverSkyLobe(R, roughness * maxLod, worldPos) : sampleEnvLod(R, roughness * maxLod);
+        // The fast mode's rays into the lobe have brought so much of what stands there, a metal's own all of it, and tell how much is
+        // seen of the sky behind it (fastGloss). A pixel without them, an edge sample or one without AO, goes by the occlusion alone.
+        const float lobeLit = metalRays ? 1.0 : kFast && gatherPath ? fastGloss(roughness) * gFastLight.lobe.w : 0.0;
+        if (lobeLit > 0.0) envSpecVis = mix(envSpecVis, gFastLight.lobeSky * specularOcclusion(NdotV, matAo, roughness), lobeLit);
+        vec3 skyLobe = underRiver(worldPos) ? riverSkyLobe(R, roughness * maxLod, worldPos)
+                     : lobeLit > 0.0 ? fastSkyLobe(V, N, roughness, maxLod) : sampleEnvLod(R, roughness * maxLod);
         lit += murkAmbient(skyLobe, worldPos, R) * envW * envSpecVis
              * pm.envMapIntensity;
+        if (metalRays) lit += (lights.ambient + hemiAmbient(R)) * envW * envSpecVis;
         // What this lobe reflects of the lamps and the lit surfaces round it: the light
         // gathered for the diffuse less the sky's part, by the lobe's albedo. No ray and
         // no noise of its own.
         roughSpecW = envW * matAo;
-        if (!demodIndirect) lit += diffInd * roughSpecW * (1.0 - skyPart);
+        if (kFast) {
+            vec3 roundLight = diffInd * (1.0 - skyPart);
+            if (lobeLit < 1.0 && aoOn && probesOn && roughness < 0.7 && !probeCoarse()) {
+                // The lobe looks one way and the diffuse all round: the probes' light on a surface that faces where the
+                // lobe does, less their sky, which the lobe has above and sharper.
+                float      lobeConf;
+                const vec3 lobeE = probeIrradianceConf(worldPos + Ng * SHADOW_EPS, R, Ng, lobeConf) * (rtAoNear / PI);
+                roundLight = mix(roundLight, max(lobeE - sampleEnvDiffuse(R) * rtSkyVis, vec3(0.0)),
+                                 lobeConf * (1.0 - smoothstep(0.5, 0.7, roughness)));
+            }
+            roundLight = mix(roundLight, gFastLight.lobe.xyz, lobeLit);
+            roundLobe  = roundLight;
+            // The glowing surfaces are not in diffInd here: what their own highlights leave of them (glossW, below).
+            roundLight += fastGlow(N) * (opaqueRefl ? (1.0 - glossW) / envSpecW : 1.0);
+            lit += roundLight * roughSpecW;
+        } else if (!demodIndirect) {
+            lit += diffInd * roughSpecW * (1.0 - skyPart);
+        }
     }
     if (ccW > 0.0) {
         // The coat's environment where its lobe is not traced: all of it when the
@@ -957,18 +1029,23 @@ void shadeMain() {
             lit += murkAmbient(sampleEnvLod(R, ccRough * maxLod), worldPos, R)
                  * envSpecularWeight(vec3(0.04), envBRDFApprox(NdotV, ccRough))
                  * (ccW * coatEnvW * ccVis * pm.envMapIntensity);
+            // (The fast mode's mirror ray leaves more of a rough coat than the other modes' does.)
+            if (kFast && coatTraced) lit += roundLobe * envSpecularWeight(vec3(0.04), envBRDFApprox(NdotV, ccRough)) * (ccW * coatEnvW * matAo);
         }
         // The untraced lobe's emitter highlights, all through the NEE (no ray share).
         if (pc.emissiveCount > 0u) {
             uvec2 unusedShare;
-            if (coatTraced && reflBlend > 0.0) {
-                lit += (reflBlend * ccBase)
-                     * emissiveSpecNEE(worldPos, N, V, NdotV, F0, roughness, shadowsOn, 0.0, unusedShare);
+#ifdef SHADE_FAST
+            gEmLit = dot(lit, vec3(0.2126, 0.7152, 0.0722));
+#endif
+            if (coatTraced && glossW > 0.0) {
+                lit += (glossW * ccBase * glowSeen)
+                     * emissiveSpecNEE(worldPos, N, V, NdotV, F0, roughness, glowRays, 0.0, unusedShare);
             } else if (!coatTraced) {
                 const float cBlend = 1.0 - smoothstep(0.55, 0.70, ccRough);
                 if (cBlend > 0.0)
-                    lit += (cBlend * ccW)
-                         * emissiveSpecNEE(worldPos, N, V, NdotV, vec3(0.04), ccRough, shadowsOn, 0.0, unusedShare);
+                    lit += (cBlend * ccW * glowSeen)
+                         * emissiveSpecNEE(worldPos, N, V, NdotV, vec3(0.04), ccRough, glowRays, 0.0, unusedShare);
             }
         }
     }
@@ -993,13 +1070,21 @@ void shadeMain() {
     const vec2  ab        = lobeAb;
     const float reflBlend = lobeBlend;
     const float specNEET  = lobeSpecNEET;
-    if (opaqueRefl && reflBlend > 0.0 && specNEET > 0.0 && pc.emissiveCount > 0u) {
-        lit += (specNEET * reflBlend * lobeScale)
-             * emissiveSpecNEE(worldPos, N, V, NdotV, F0, roughness, shadowsOn,
+    // The NEE's part of the lobe: what the ray leaves it, and in the fast mode all that no ray is cast for.
+    const float neeW      = kFast ? lobeGlossW - reflBlend * (1.0 - specNEET) : specNEET * reflBlend;
+    if (opaqueRefl && neeW > 0.0 && pc.emissiveCount > 0u) {
+#ifdef SHADE_FAST
+        gEmLit = dot(lit, vec3(0.2126, 0.7152, 0.0722));
+#endif
+        lit += (neeW * lobeScale * glowSeen)
+             * emissiveSpecNEE(worldPos, N, V, NdotV, F0, roughness, glowRays,
                                emSpecRayShareScale(roughness, specAaKernelSq, kReflStochastic, msSampleIdx, px),
                                emRayShare);
     }
     gLitPicture = false;// what the rays from here on meet says for itself
+#ifdef SHADE_FAST
+    gEmLit = 0.0;
+#endif
     // CHECKERBOARD reflections (OPPOSITE parity to giSkip → an eligible pixel
     // traces exactly ONE indirect channel per frame): with ≥4 frames of usable
     // history, skip the whole traceRadiance chain and HOLD the accumulation.
@@ -1033,6 +1118,8 @@ void shadeMain() {
     // gTraceDeferMiss, gReflStarvedFill and the emitter share are set for the
     // opaque ray only and are at rest for glass, as they always were.
     const bool opaqueReflTraced = kShadeClass != kShadeClassMatte && reflBlend > 0.0 && opaqueRefl && !reflSkip;
+    // Its one ray is a sample of the lobe, not the mirror ray. (The fast mode has no filter behind it to clean a sample.)
+    const bool lobeSampled = roughness >= kReflStochastic && !kFast;
     uint  reflSeed   = 0u;
     bool  reflMoving = false;
     float missLod    = 0.0;
@@ -1111,8 +1198,7 @@ void shadeMain() {
         missLod = max(roughness * maxLod,
                       reflMoving ? min(2.0, maxLod) * smoothstep(0.02, 0.10, roughness) * curvT
                                  : 0.0);
-        Rd = (roughness < kReflStochastic)
-                      ? R : sampleGGXReflection(V, N, roughness, reflSeed);
+        Rd = !lobeSampled ? R : sampleGGXReflection(V, N, roughness, reflSeed);
         // BELOW-HORIZON guard: plain NDF sampling (no VNDF) reflects under the
         // surface for a good fraction of samples at grazing view / high roughness.
         // Those rays start at shadowOrig pointing INTO the surface → graze the
@@ -1138,7 +1224,7 @@ void shadeMain() {
         // stratified directions, not its own one (envLobeGGX): the reflection
         // filter leaves env misses unblurred, so the single read stayed on
         // screen as grain. The ray itself still decides hit or escape.
-        gTraceDeferMiss = roughness >= kReflStochastic;
+        gTraceDeferMiss = lobeSampled;
         gEmDrawnHit     = kRR && gTraceDeferMiss;
         // Traced fill for a starved probe neighbourhood at the first hit: full
         // weight up to roughness 0.25, none from 0.35 (gReflStarvedFill).
@@ -1219,7 +1305,7 @@ void shadeMain() {
         // mirror ray (the stochastic band takes its escapes from envLobeGGX
         // apart, and its blur hides the leg) and only with the air medium on
         // (heteroActive): a scene without height fog is unchanged.
-        if (clouds.heteroActive > 0.5 && roughness < kReflStochastic) {
+        if (clouds.heteroActive > 0.5 && !lobeSampled) {
             // One site for the two legs' march and scatter (each inline
             // ray-query site costs the driver's compile on its own).
             const bool  legHit = gTraceHitT > 0.0;
@@ -1309,7 +1395,7 @@ void shadeMain() {
     } else {
         // Denoise OFF (or glass, where reflOut==0): inline sharp reflection.
         lit += reflOut;
-        imageStore(reflectImage, px, vec4(0.0));
+        if (!kFast) imageStore(reflectImage, px, vec4(0.0));
     }
     }// the traced lobe's names end here
 
@@ -1580,6 +1666,9 @@ void shadeMain() {
     // pixels' indirect lighting is entirely the dominant sample's — a static
     // bias at edges, not fixed in this pass.
     if (edgePass()) return;
+    // The rest is for the passes after this one that clean the light and put it together. In the fast mode there are none,
+    // and its own passes keep what they need of this frame for the next in the images of those (fast_light.comp, fast_sun.glsl).
+    if (kFast) return;
 
     // SVGF TEMPORAL stage for the demod GI: last frame's accumulated GI of this
     // surface (hist) takes the current stochastic sample with a history-length α

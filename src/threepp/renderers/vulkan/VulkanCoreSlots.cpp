@@ -1531,8 +1531,10 @@ void VulkanRenderer::Impl::pumpHiddenAdmissions() {
             admitPendingSpans_ = pending;
             if (landed == 0u) return;
             // New BLASes and rows: a full TLAS build and fresh draw records, as
-            // a first show (the spans stay hidden).
+            // a first show (the spans stay hidden). The new rows say of none
+            // that it moves, so the moved stamp goes over them all.
             hiddenFlippedThisFrame_ = true;
+            stickyWalkSpansVersion_ = ~0ull;
             ++drawInputsVersion_;
             cachedEmissiveEntryCount_ = static_cast<size_t>(-1);
         }

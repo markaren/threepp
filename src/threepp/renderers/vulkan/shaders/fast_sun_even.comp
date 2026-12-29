@@ -1,0 +1,247 @@
+#version 460
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : enable
+#extension GL_EXT_nonuniform_qualifier : require
+#extension GL_KHR_shader_subgroup_vote : require
+
+// THE FAST MODE's sun, evened out: how much of it the surface in each pixel sees, from the yes and no of fast_sun.comp's rays
+// (VulkanRenderer::setFastMode; fast_sun.glsl has what comes in, what goes out, and the two parts of the sun's way).
+//
+// THE FAR PART is asked of kFarRays pixels round about as well. Two surfaces see as much of the sun if they lie closer
+// together, looked at from the sun, than the soft edge is wide where they are: that is how far off the thing is that throws the
+// shadow, times the sun's angle. So a wide edge is smooth in every frame by itself, and what is left the frames before take
+// out, in the wind and while the eye moves too. It asks nothing of the surfaces: a blade of grass and the ground behind it lie
+// in the same soft edge.
+//   Not with a surface that lies about as far along the sun's way as the thing that throws the shadow: that may be on its
+//   other side, or be the thing itself.
+//   A shadow that moves shows in the pixels round about at once. What the frames before say is held to what those can be the
+//   chance of, and so no history has to be thrown away because something moves: in a forest something always does.
+// THE NEAR PART is each surface's own, from the frames before alone, found again as every history is (half_history.glsl). One that
+// was not there starts from what those round about had: in far grass, where blades are narrower than pixels, that is most of them.
+//
+// Most pixels lie all in the sun or all in the shade, and their history says so too. They are done with that.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#define SHADE_FAST
+#define DIRECT_U_ACCESS readonly
+#include "deferred_shade_00_common.glsl"
+
+const float kNearFrames  = 12.0;
+const float kMovedFrames = 4.0;// where something that moves is in the way
+const float kSwiftFrames = 3.0;// Where the picture moves by a pixel a frame or more it is the mean of so few: its shadows have hard
+                               // edges, no grain to take out, and in grass each frame finds another blade, whose shade is its own.
+const float kNearStart   = 4.0;// what a new surface has from those round about counts as so many at the most
+const float kFarFrames   = 16.0;
+const int   kFarRays     = 12;
+const float kFarWithin   = 0.6; // of the soft edge's half-width: as far as this another's ray counts. The edge itself is a tenth wider then.
+const float kFarPixels   = 16.0;// and no further than this
+const int   kFarLook     = 6;   // How the ground lies is looked up this many pixels off.
+const float kFarSure     = 2.5; // the frames before may differ by so many standard errors from the pixels round about
+
+bool halfFetch(ivec2 tp, out vec4 R, out vec4 A) {
+    const SunSeen was = sunUnpack(texelFetch(momentsPrevTex, tp, 0).xy);
+    R = vec4(was.near, 0.0, 0.0, 0.0);
+    A = vec4(was.nearN, 0.0, 0.0, 0.0);
+    return was.nearN > 0.5;
+}
+#define HALF_STEP 1
+#define HALF_EVENS
+#include "half_history.glsl"
+void halfEven(inout vec4 R, inout vec4 A, vec4 nR, vec4 nA, float n) {
+    const float even = kHalfEven * shareEven(R.x, A.x);
+    R.x = R.x * (1.0 - even * n) + nR.x * even;
+}
+
+// Where the surface in a pixel lies, in view space.
+vec3 surfaceAt(ivec2 q, float depth) {
+    const vec2 uv = (vec2(q) + 0.5) / vec2(float(pc.width), float(pc.height));
+    return viewPointAt(vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0), depth);
+}
+
+// Last frame's four pixels round where this pixel's surface was.
+SunSeen gWas[4];
+vec4    gWasW = vec4(0.0);// their weights, 0 for one that knows nothing
+ivec2   gWasAt;
+vec3    gWasP;
+
+// What of the near part the surfaces round about saw last frame, about as far away, and of how many frames: for one that has
+// come into view.
+vec2 nearAround(ivec2 size) {
+    vec2 sum = vec2(0.0);
+    for (int i = 0; i < 8; ++i) {
+        const ivec2 o = i < 4 ? ivec2(i & 1, i >> 1) * 3 - 1 : ivec2(i < 6 ? 5 * i - 22 : 0, i < 6 ? 0 : 5 * i - 32);
+        const ivec2 q = gWasAt + o;
+        if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
+        const vec2 m = texelFetch(momentsPrevTex, q, 0).xy;
+        if (m.y < 0.5) continue;
+        const SunSeen was = sunUnpack(m);
+        if (was.nearN < 0.5 || abs(viewPointAt(vec2(0.0), texelFetch(gbufDepthPrevTex, q, 0).x).z - gWasP.z) > 0.02 * abs(gWasP.z)) continue;
+        sum += was.nearN * vec2(was.near, 1.0);
+    }
+    return sum.y > 0.0 ? vec2(sum.x / sum.y, min(floor(0.25 * sum.y), kNearStart)) : vec2(0.0);
+}
+
+// The far part, from the rays round about and the frames before.
+void evenFar(ivec2 px, ivec2 size, vec4 ray, inout SunSeen s) {
+    const vec3  P    = surfaceAt(px, texelFetch(gbufDepthTex, px, 0).x);
+    const vec3  L    = normalize(lights.dirLights[0].direction) * mat3(cam.viewInverse);
+    const float unit = sunPixel(abs(P.z));
+
+    // How far apart, seen from the sun, the surfaces of pixels side by side lie: across and down the picture. And how far off the
+    // thing is that throws the shadow here, as the harmonic mean, in which the nearest counts most: its shadow is the sharpest.
+    vec2  apart  = vec2(1e30);
+    float inv    = ray.z > 0.0 ? 1.0 / ray.z : 0.0, blocked = ray.z > 0.0 ? 1.0 : 0.0;
+    for (int i = 0; i < 4; ++i) {
+        const ivec2 q = px + ivec2(i < 2 ? kFarLook - 2 * kFarLook * i : 0, i < 2 ? 0 : 5 * kFarLook - 2 * kFarLook * i);
+        if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
+        const float depth = texelFetch(gbufDepthTex, q, 0).x;
+        if (depth <= 0.0) continue;// (the sky)
+        const vec4  r     = imageLoad(directUImage, q);
+        const vec3  d     = surfaceAt(q, depth) - P;
+        const float along = dot(d, L);
+        const float gap   = length(d - along * L);
+        if (i < 2) apart.x = min(apart.x, gap);
+        else apart.y = min(apart.y, gap);
+        if (r.w > 0.5 && r.z > 0.0 && abs(along) < 0.5 * r.z) {
+            inv     += 1.0 / r.z;
+            blocked += 1.0;
+        }
+    }
+    float wasMet = 0.0, wasMetW = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        if (gWasW[i] > 0.0 && gWas[i].met > 0.0) {
+            wasMet  += gWasW[i] / gWas[i].met;
+            wasMetW += gWasW[i];
+        }
+    }
+    if (wasMetW > 0.0) {
+        inv     += 2.0 * wasMet / wasMetW;
+        blocked += 2.0;
+    }
+    const float met  = blocked > 0.0 ? blocked / inv : 0.0;
+    const float wide = max(kFarWithin * pc.sunTanHalfAngle * met, 1.5 * unit);
+
+    // The rays round about.
+    float sum = ray.y, all = 1.0, sq = 1.0, most = 1.0;
+    if (met > 0.0) {
+        const vec2  reach = clamp(wide * float(kFarLook) / max(apart, vec2(1e-6)), vec2(1.0), vec2(kFarPixels));
+        const float turn  = TWO_PI * blueNoiseAnim(uvec2(px), pc.frame, 2u);
+        most += PI * reach.x * reach.y;// (no more pixels than there are)
+        for (int i = 0; i < kFarRays; ++i) {
+            const float a = turn + 2.39996 * float(i);// (the golden angle: a disc evenly filled)
+            const ivec2 q = px + ivec2(round(reach * sqrt((float(i) + 0.75) / float(kFarRays)) * vec2(cos(a), sin(a))));
+            if (q == px || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
+            const vec4 r = imageLoad(directUImage, q);
+            if (r.w < 0.5) continue;
+            const vec3  d     = surfaceAt(q, texelFetch(gbufDepthTex, q, 0).x) - P;
+            const float along = dot(d, L), own = r.z > 0.0 ? min(r.z, 2.0 * met) : met;
+            if (abs(along) > 0.5 * min(own, met)) continue;
+            const float in_ = max(kFarWithin * pc.sunTanHalfAngle * own, 1.5 * unit);
+            const float w   = max(1.0 - (dot(d, d) - along * along) / (in_ * in_), 0.0);
+            sum += w * r.y;
+            all += w;
+            sq  += w * w;
+        }
+    }
+    const float now = sum / all, rays = min(all * all / sq, most);
+
+    // The frames before: of any surface that lay in the same soft edge, or no further off than the next pixel. (On ground that
+    // is seen at a flat angle that is far, and the jitter moves the point by as much.)
+    float was = 0.0, wasN = 0.0, wasW = 0.0;
+    const float next = max(apart.x < 1e29 ? apart.x : 0.0, apart.y < 1e29 ? apart.y : 0.0) / float(kFarLook);
+    const float near = max(wide, clamp(1.5 * next, 2.0 * unit, 12.0 * unit));
+    for (int i = 0; i < 4; ++i) {
+        if (gWasW[i] <= 0.0 || gWas[i].farN < 0.5) continue;
+        const ivec2 q     = gWasAt + ivec2(i & 1, i >> 1);
+        const vec3  d     = surfaceAt(q, texelFetch(gbufDepthPrevTex, q, 0).x) - gWasP;
+        const float along = dot(d, L);
+        if (dot(d, d) - along * along > near * near || met > 0.0 && abs(along) > 0.5 * met) continue;
+        was  += gWasW[i] * gWas[i].far;
+        wasN += gWasW[i] * gWas[i].farN;
+        wasW += gWasW[i];
+    }
+    s.far = now;
+    if (wasW > 0.0) {
+        // How far from the truth the rays of this frame may lie.
+        const float p = (now * rays + 0.5) / (rays + 1.0), e = kFarSure * sqrt(p * (1.0 - p) / rays);
+        s.farN = min(floor(wasN / wasW + 0.5) + 1.0, kFarFrames);
+        s.far  = mix(clamp(was / wasW, now - e, now + e), now, 1.0 / s.farN);
+        // All in the sun or all in the shade: not nearly so.
+        if (abs(now - 0.5) > 0.499 && abs(s.far - now) < 0.01) s.far = round(now);
+    }
+    s.met = met;
+}
+
+void main() {
+    const ivec2 px = ivec2(gl_GlobalInvocationID.xy), size = ivec2(int(pc.width), int(pc.height));
+    if (any(greaterThanEqual(px, size))) return;
+    const vec4 ray = imageLoad(directUImage, px);
+    if (ray.w < 0.5) {
+        imageStore(momentsImage, px, vec4(kSunAll, 0.0, 0.0, 0.0));
+        return;
+    }
+    const bool looked = ray.x >= 0.0;
+    SunSeen s = SunSeen(looked ? ray.x : 1.0, looked ? 1.0 : 0.0, ray.y, 1.0, ray.z);
+    // A sun that is a point has no noise, and the frames before would only soften its shadows' edges.
+    if (pc.sunTanHalfAngle > 0.0) {
+        const vec2 ndc  = vec2((float(px.x) + 0.5) / float(size.x) * 2.0 - 1.0, 1.0 - (float(px.y) + 0.5) / float(size.y) * 2.0);
+        const vec4 mot  = texelFetch(gbufMotionTex, px, 0);
+        const vec2 then = ndc + mot.rg;
+        vec2       pos  = vec2(then.x * 0.5 + 0.5, 0.5 - then.y * 0.5) * vec2(size) - 0.5;
+        const vec2 onto = round(pos);
+        pos    = mix(pos, onto, lessThan(abs(pos - onto), vec2(1.0 / 256.0)));// (as halfHistory)
+        gWasAt = ivec2(floor(pos));
+        gWasP  = viewPointAt(then, motionPrevDepth(mot));
+        const vec2 f = pos - vec2(gWasAt);
+        // Whether all of them say of a part what this frame's ray says, or without one the same as each other.
+        bool  nearSame = true, farSame = true;
+        float near = looked ? ray.x : -1.0, nearN = 1e9, farN = 1e9;
+        if (!flagOn(8192u)) {// (a cut: last frame's is of another moment)
+            for (int i = 0; i < 4; ++i) {
+                const ivec2 o = ivec2(i & 1, i >> 1), q = gWasAt + o;
+                const float w = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+                if (w <= 0.0 || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
+                const vec2 m = texelFetch(momentsPrevTex, q, 0).xy;
+                if (m.y < 0.5) continue;
+                gWas[i]  = sunUnpack(m);
+                gWasW[i] = w;
+                if (gWas[i].nearN > 0.5) {
+                    if (near < 0.0) near = gWas[i].near;
+                    nearSame = nearSame && gWas[i].near == near;
+                    nearN    = min(nearN, gWas[i].nearN);
+                }
+                farSame = farSame && gWas[i].far == ray.y;
+                farN    = min(farN, gWas[i].farN);
+            }
+        }
+        if (farSame && farN < 1e9) s.farN = min(farN + 1.0, kFarFrames);
+        else evenFar(px, size, ray, s);
+
+        const float swift = clamp(2.0 * length(mot.rg * 0.5 * vec2(size)) - 1.0, 0.0, 1.0);
+        const float most  = min(ray.w > 1.5 ? kMovedFrames : kNearFrames, floor(mix(kNearFrames, kSwiftFrames, swift)));
+        if (nearSame && nearN < 1e9) {
+            // (Not asked for a while it is worth less: it may be another surface's, uncovered in the shade.)
+            s.near  = near;
+            s.nearN = looked ? min(nearN + 1.0, most) : max(nearN - 1.0, min(nearN, kMovedFrames));
+        } else {
+            vec4 wasR, wasA;
+            const vec3 N = normalize(texelFetch(gbufNormalTex, px, 0).xyz * 2.0 - 1.0);
+            if (halfHistory(px, ndc, N, texelFetch(gbufIdsTex, px, 0), wasR, wasA)) {
+                s.nearN = looked ? min(floor(wasA.x + 0.5) + 1.0, most) : floor(wasA.x + 0.5);
+                s.near  = looked ? mix(wasR.x, ray.x, 1.0 / s.nearN) : wasR.x;
+                if (looked && abs(s.near - ray.x) < 0.01) s.near = ray.x;// (nearly all of it, or none)
+            } else if (!flagOn(8192u)) {
+                const vec2 around = nearAround(size);
+                if (around.y > 0.0) {
+                    s.nearN = around.y + (looked ? 1.0 : 0.0);
+                    s.near  = looked ? mix(around.x, ray.x, 1.0 / s.nearN) : around.x;
+                }
+            }
+        }
+    }
+    imageStore(momentsImage, px, vec4(sunPack(s), 0.0, 0.0));
+}

@@ -141,14 +141,41 @@ layout(set = 0, binding = 6) uniform sampler2D  gbufAlbedoTex; // .rgb = albedo,
 // read-modify-write accumulate (imageLoad + imageStore) into pixels dispatch
 // A already wrote. Dispatch A's own stores are still plain writes.
 layout(set = 0, binding = 7, rgba16f) uniform image2D outImage;
-#ifndef THREEPP_NO_RAY_QUERY
+// WATER_FEELERS (src/CMakeLists.txt): the first of the fast mode's two water kernels. It casts the water's rays bare
+// (rayMeets) and has none of the code that shades what a ray meets, which is most of a kernel: an open sea draws in half
+// the time. A pixel whose rays all miss it has whole; every other one it leaves (gWaterLeft, shadeLeave) to the second
+// kernel, the water's own with its rays (kShadeKernelWaterHits).
+#ifdef WATER_FEELERS
+const bool kFeelers = true;
+#else
+const bool kFeelers = false;
+#endif
+bool gWaterLeft = false;
+#if !defined(THREEPP_NO_RAY_QUERY) || defined(WATER_FEELERS)
 layout(set = 0, binding = 8) uniform accelerationStructureEXT topAS;
 // Each query counts itself (rayCount; a no-op unless count_rays is on). The
 // name inside the expansion is not expanded again.
 #define rayQueryInitializeEXT(q, as, flags, mask, origin, tMin, dir, tMax) \
     rayCount();                                                            \
     rayQueryInitializeEXT(q, as, flags, mask, origin, tMin, dir, tMax)
+// What a ray meets, everything on it solid: the instance's custom index and how far, or -1 and tMax.
+int rayMeets(uint flags, uint mask, vec3 origin, float tMin, vec3 dir, float tMax, out float t) {
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(rq, topAS, flags | gl_RayFlagsOpaqueEXT, mask, origin, tMin, dir, tMax);
+    while (rayQueryProceedEXT(rq)) {}
+    t = tMax;
+    if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT) return -1;
+    t = rayQueryGetIntersectionTEXT(rq, true);
+    return rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
+}
 #else
+int rayMeets(uint flags, uint mask, vec3 origin, float tMin, vec3 dir, float tMax, out float t) {
+    t = tMax;
+    return -1;
+}
+#endif
+#ifdef THREEPP_NO_RAY_QUERY
+#undef rayQueryInitializeEXT
 #include "ray_query_stub.glsl"
 #endif
 layout(set = 0, binding = 9, scalar) readonly buffer MatBuf  { MaterialDesc mats[]; };
@@ -197,7 +224,7 @@ layout(set = 0, binding = 12, scalar) readonly buffer EmissiveCdfBuf { float emi
 #define EM_CDF(first, i) emissiveCdf[(first) + (i)]
 // The light points (emissive_lights.glsl), behind the dispatches in the pixel sort's
 // buffer (shade_class.glsl's ShadeSortBuf).
-layout(buffer_reference, scalar) readonly buffer LightPointBuf { uvec4 args[kShadeClassCount]; uvec4 points[]; };
+layout(buffer_reference, scalar) readonly buffer LightPointBuf { uvec4 args[kShadeListCount]; uvec4 points[]; };
 #define EM_POINT(i) LightPointBuf(packUint2x32(pc.sortAddr)).points[i]
 
 // Ocean FFT fine-cascade height (sub-mesh chop). Falls back to a 1×1 dummy
@@ -331,6 +358,9 @@ layout(set = 0, binding = 106, rgba16f) uniform readonly image2D giHalfImage;
 layout(set = 0, binding = 107, rgba8_snorm) uniform readonly image2D giHalfDirImage;
 #endif
 layout(set = 0, binding = 19) uniform sampler2D gbufNormalPrevTex;// prev world normals (geometric disocclusion)
+// (In the fast mode, which has no denoiser, the images below hold what its own passes keep: momentsImage the share of the
+// sun each pixel sees (fast_sun.glsl), directUImage this frame's rays to it, reflectImage the half-res light (fastQuarter),
+// reflAux the mean of what water mirrors (waterMirrorMean) and of what metals reflect (fast_metal.glsl), 0 anywhere else.)
 layout(set = 0, binding = 20, rg32f) uniform image2D momentsImage; // .r = SVGF E[L²] accumulator (r32 — the square overflows fp16 at lum≈256); .g = GI content-change trend (antilag)
 layout(set = 0, binding = 21) uniform sampler2D momentsPrevTex;   // PREV E[L²] (reprojected SVGF history)
 layout(set = 0, binding = 24) uniform sampler2D gbufDepthPrevTex; // PREV depth (depth-discontinuity disocclusion)
@@ -345,7 +375,7 @@ layout(set = 0, binding = 26) uniform sampler2D reflectPrevTex;   // PREV reflec
 // hit distance (→ distance-correct blur width). The reflection denoise (channel 1) reads
 // CUR to drive a variance/history/hit-distance blur: wide where noisy/unconverged/moving,
 // narrow where converged (preserves the lobe detail).
-layout(set = 0, binding = 31, rgba16f) uniform writeonly image2D reflAuxWrite;
+layout(set = 0, binding = 31, rgba16f) uniform image2D reflAuxImage;// (read by the fast mode's metals alone)
 layout(set = 0, binding = 32) uniform sampler2D reflAuxPrevTex;
 // Scene fog (homogeneous medium) — the SAME per-frame GpuFogUbo LidarScanner
 // binds, so scene.fog drives both consumers from one source of truth.
@@ -456,6 +486,17 @@ layout(constant_id = 13) const uint kGiHalf = 0u;
 // lamps without points paid 0.1 ms of 9 for it. 2 = and the list has more lamps than the
 // light table holds: the code for fewer is dropped (emLightCount).
 layout(constant_id = 14) const uint kLightPoints = 0u;
+// 1 = a frame of the fast mode (VulkanRenderer::setFastMode): with kShadowMaps, and without the denoiser and ReSTIR DI,
+// so that nothing here may be one random sample. A reflection is traced where the surface is a mirror (mirrorShare,
+// shade_class.glsl); the rest of it is the sky and the light round the surface. The modules built for the fast mode
+// (SHADE_FAST, with THREEPP_NO_RAY_QUERY: src/CMakeLists.txt) shade nothing a ray meets; the others draw its mirrors, its
+// special surfaces and what water shows of the scene (WATER_FEELERS).
+#ifdef SHADE_FAST
+const uint kFastMode = 1u;
+#else
+layout(constant_id = 15) const uint kFastMode = 0u;
+#endif
+const bool kFast = kFastMode != 0u;
 const bool kSM = kShadowMaps != 0u;
 // The pixel class this module is for (kShadeClass*, vulkan_shared.h), a define of its build (src/CMakeLists.txt): 0, the
 // default, shades any pixel. What the class has no use for is gone before the driver sees the module.
@@ -502,11 +543,17 @@ layout(set = 0, binding = 42) uniform sampler2DMS  gbufUvMS;
 // the receiver's motion vectors can't see the OCCLUDER moving).
 layout(set = 0, binding = 43, rgba16f) uniform image2D shadowVisImage;
 layout(set = 0, binding = 44) uniform sampler2D shadowVisPrevTex;// prev fif (reproject history)
-layout(set = 0, binding = 45, rgba16f) uniform writeonly image2D directUImage;
+#ifndef DIRECT_U_ACCESS
+#define DIRECT_U_ACCESS writeonly
+#endif
+layout(set = 0, binding = 45, rgba16f) DIRECT_U_ACCESS uniform image2D directUImage;
 // The GI recombine's per-pixel demodulation colour: what deferred_gi_filter
 // multiplies the filtered diffuse irradiance by (base diffuse under the sheen
 // share, plus the sheen lobe, all times diffBaseShare). vec3(0) off the demod path.
-layout(set = 0, binding = 77, rgba16f) uniform writeonly image2D demodColorImage;
+#ifndef DEMOD_COLOR_ACCESS
+#define DEMOD_COLOR_ACCESS writeonly
+#endif
+layout(set = 0, binding = 77, rgba16f) DEMOD_COLOR_ACCESS uniform image2D demodColorImage;
 
 // The view's shadow maps (bindings 80-83), read only where kSM is set.
 #include "shadow_maps.glsl"
@@ -564,7 +611,10 @@ layout(set = 0, binding = 74) uniform sampler2D rtaoTex;
 // darken fully, occluders near AO_RADIUS barely) — the AO applied to the probe
 // indirect, whose own Chebyshev depth already carries far-field visibility.
 // .a = far-field sky visibility (enclosure).
-layout(set = 0, binding = 75, rgba16f) readonly uniform image2D rtaoAuxImage;
+#ifndef RTAO_AUX_ACCESS
+#define RTAO_AUX_ACCESS readonly
+#endif
+layout(set = 0, binding = 75, rgba16f) RTAO_AUX_ACCESS uniform image2D rtaoAuxImage;
 // Cloud shadow map (cloud_shadow.comp, binding 65) — top-down cloud
 // transmittance over an 8 km camera-centred square. Sampled by cloudShadowSample()
 // (cloud_shadow_sample.glsl) to attenuate the sun on the ground.
@@ -585,6 +635,9 @@ layout(set = 0, binding = 105) uniform sampler2D cloudSkyTex;
 #include "splat_volume.glsl"
 
 #include "probe_common.glsl"// probeIrradiance()
+// Whether the probes stand further apart than the things between them (ProbeGI::kCoarseSpacing): what they know of a
+// direction is then the open air's, and the fast mode does not ask them what a glossy surface mirrors.
+bool probeCoarse() { return probeGrid.cSpacing[0].w > 0.5; }
 
 // Shared ShadePush block (vulkan_shared.h) — field docs + the flags bit
 // table live there. shadeMode == 1 is dispatch B (MSAA only): per-sample
@@ -755,17 +808,87 @@ bool gShadowMapOnly = false;
 // noise drowns the trend signal that works for the low-variance channels).
 bool  gGiRayHitMoved = false;
 float gGiMovFrac     = 0.0;
+#ifdef SHADE_FAST
+float gGiRayT        = 1e30;// how far giRadiance's ray went before it met anything
+bool  gGiRayFar      = false;// whether gatherEnv sent it from a leaf's far side
+vec4  gGiLobe        = vec4(0.0, 0.0, 0.0, -1.0);// w >= 0: the way gatherEnv sends it instead, and the level it reads the sky at
+vec3  gGiDir         = vec3(0.0);// the way it went
+float gGiRoom        = 1.0;// how many of the rays from here get out of what is near (probeNearHit)
+vec4  gGiSky         = vec4(0.0);// xyz the sky's light that giRadiance's ray has brought, among the rest, w 1 where it got out to it
+#endif
 
 #include "pane_uv.glsl"// paneToPhys / paneHalfSize: split-screen pane lookups
+#include "fast_sun.glsl"// the fast mode's sun: sunShare
 #include "surface_history.glsl"// SurfHistory: this pixel's surface in last frame's images
 
+// How much the light at a place of fine shade a says of that at one of b (fast_open.glsl): the front of a log and the gap beside it
+// are one texel apart, and one is in the dark.
+float openLike(float a, float b) { return exp(-16.0 * (a - b) * (a - b)); }
+
 #include "emissive_lights.glsl"// emitter light table + coverage sample plan (the NEE loops below)
+// THE FAST MODE's light that no shadow map answers, at this pixel: what rtaoGather (below) finds in the images of
+// fast_light.comp, which says what the numbers are.
+struct FastLight {
+    vec3  glow;
+    vec2  hue;
+    float glowSeen;
+    float restSeen;
+    float sunSeen;// (fast_sun_even.comp's)
+    vec3  bounce;
+    vec4  lobe;// w: how much of it there is
+    float lobeSky;// how much is seen of the sky that the surface reflects
+    float fine;// how much of bounce and lobe the pixel's very surroundings let by (fast_open.glsl), not yet in them
+};
+FastLight gFastLight = FastLight(vec3(0.0), vec2(0.0), 1.0, 1.0, 1.0, vec3(0.0), vec4(0.0), 1.0, 1.0);
+// Four pictures at half resolution lie in reflectImage in the fast mode, each in a quarter of it: where texel tp of the k-th is.
+// Of an odd size the quarters to the right, or below, are a texel narrower, and the last one is the one beside it.
+ivec2 fastQuarter(ivec2 tp, int k) {
+    const ivec2 of = ivec2(k & 1, k >> 1), full = ivec2(int(pc.width), int(pc.height)) / 2;
+    return of * paneHalfSize() + mix(tp, min(tp, max(full - 1, ivec2(0))), equal(of, ivec2(1)));
+}
+// Whether that is a place of its own, to be written.
+bool fastQuarterHas(ivec2 tp, int k) {
+    return !((k & 1) != 0 && tp.x >= int(pc.width) / 2 || k > 1 && tp.y >= int(pc.height) / 2);
+}
+// The bounce light is that of one pixel of four, and holds for a surface that faces as it does. The bumps of a surface, and a
+// blade of grass beside another, face every which way. So the light keeps where it comes from: `way`, the mean of its rays'
+// directions along the surface, each times the light it brought (the first order of the light round there; the rays are drawn
+// by the cosine, hence the 8/3). A normal n near by takes so many times as much of it.
+float fastFacing(vec3 light, vec3 way, vec3 n) {
+    return clamp(1.0 + (8.0 / 3.0) * dot(way, n) / max(dot(light, vec3(0.2126, 0.7152, 0.0722)), 1e-6), 0.25, 2.5);
+}
+// Whether the sun's shadows are a ray's at every pixel (fast_sun.comp): directional light 0 has no shadow map.
+bool fastSunRays() { return kFast && flagOn(16384u); }
+// How much is seen of directional light i.
+float fastSunSeen(uint i) { return i == 0u && fastSunRays() ? gFastLight.sunSeen : gFastLight.restSeen; }
+// Set while what is shaded is the pixel's own surface, whose shadows gFastLight holds; a ray's hit asks for its own.
+bool gFastLit = false;
+bool fastLit() { return kFast && gFastLit; }
+// How much of a surface's reflection FastLight.lobe is, the light of what stands where it reflects: of a rough one none, whose lobe
+// looks all round. THE SKY IN A REFLECTION is not in it. It is looked up at every pixel, where the pixel's own normal looks
+// (fastSkyLobe), and lobeSky says how much of it is seen: to a ray a sky of bright windows in dark walls is one or the other.
+// (A metal's reflection, which is all it shows, comes from passes of its own: fast_metal.glsl.)
+float fastGloss(float roughness) { return 1.0 - smoothstep(0.55, 0.7, roughness); }
+// What a surface of normal N takes of the glowing surfaces' light, over pi.
+vec3 fastGlow(vec3 N) {
+    const float y = max(dot(N, gFastLight.glow), 0.0) * gFastLight.glowSeen;
+    if (y <= 0.0) return vec3(0.0);
+    const vec2 h = gFastLight.hue / length(gFastLight.glow);
+    return max(y * vec3(1.0 + h.x - h.y, 1.0 + h.y, 1.0 - h.x - h.y), vec3(0.0));
+}
+
 // DEPTH-AWARE 2×2 bilateral upsample of the half-res RTAO at this full-res
 // pixel (mirrors cloudGather). A plain bilinear tap bleeds occlusion across
 // depth discontinuities — a dark halo hugging every silhouette. Each tap is
 // reconstructed to its OWN surface view-Z from the full-res depth and rejected
 // when it disagrees with this pixel's surface; all four rejected (thin
 // geometry between the half-res taps) → fully open (ao=1), the safe identity.
+// In the fast mode it brings fast_light.comp's light from the same four (gFastLight), the bounce light as
+// fast_light_even.comp has it, a surface that faces another way
+// counting little: the light on the floor is not the light on the box's side above it. There is no safe light to fall back
+// on, so of four rejected the nearest in depth is taken.
+const float kPlaneNear = 0.002;// of the distance: this far off a surface's plane light counts half
+const float kFewKnown  = 4.0;  // and what so many frames' rays have found counts half as well
 void rtaoGather(ivec2 px, float centerViewZ, vec3 N,
                 out float ao, out float aoNear, out float skyVis, out vec3 bentN) {
     // The pane's half extent, not textureSize (see paneHalfSize).
@@ -778,6 +901,16 @@ void rtaoGather(ivec2 px, float centerViewZ, vec3 N,
     const vec4  wb  = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y),
                            (1.0 - f.x) * f.y,         f.x * f.y);
     float aoAcc = 0.0, nearAcc = 0.0, skyAcc = 0.0; vec3 bnAcc = vec3(0.0); float wSum = 0.0;
+    vec4  litR = vec4(0.0), litA = vec4(0.0);
+    vec3  litB = vec3(0.0);
+    vec4  litL = vec4(0.0);
+    float litS = 0.0, litW = 0.0;
+    // The light round this pixel comes without the shade of its very surroundings, which is the pixel's own (fast_open.glsl).
+    const float fine = kFast ? imageLoad(shadowVisImage, fastQuarter(px >> 1, 2))[(px.x & 1) + 2 * (px.y & 1)] : 1.0;
+    // Where this pixel's surface lies, in view space, and which way it faces: the fast mode's light is that of the texels in its
+    // plane first of all. A blade of grass has other light than the ground a hand behind it.
+    const vec4 ownH  = kFast ? cam.projInverse * vec4(vec2(uv.x, -uv.y) * 2.0 + vec2(-1.0, 1.0) + cam.jitter.xy, texelFetch(gbufDepthTex, px, 0).x, 1.0) : vec4(1.0);
+    const vec3 ownP  = ownH.xyz / ownH.w, ownN = kFast ? N * mat3(cam.viewInverse) : N;
     for (int i = 0; i < 4; ++i) {
         const ivec2 tp   = clamp(b0 + ivec2(i & 1, i >> 1), ivec2(0), hsz - 1);
         // Each half-res tap is ANCHORED to full-res texel tp*2 (rtao.comp's
@@ -791,6 +924,30 @@ void rtaoGather(ivec2 px, float centerViewZ, vec3 N,
         const float td   = texelFetch(gbufDepthTex, tf, 0).x;
         const vec4  tvh  = cam.projInverse * vec4(tndc, td, 1.0);
         const float tvz  = tvh.z / tvh.w;
+        if (kFast) {
+            const float off    = abs(tvz - centerViewZ) / (0.1 * max(abs(centerViewZ), 1e-3));
+            const float facing = dot(N, texelFetch(gbufNormalTex, tf, 0).xyz * 2.0 - 1.0);
+            const float beside = dot(tvh.xyz / tvh.w - ownP, ownN) / (kPlaneNear * max(abs(centerViewZ), 1e-3));
+            const vec4 a = imageLoad(shadowVisImage, fastQuarter(tp, 1));
+            if (a.x > 0.5) {// (a surface)
+                const vec4  way = imageLoad(indirectImage, fastQuarter(tp, 2));
+                const float known = flagOn(2u) ? way.w / (way.w + kFewKnown) : 1.0;// (no AO, no rays that were counted)
+                const float w = (openLike(imageLoad(shadowVisImage, fastQuarter(tp, 2)).x, fine) + 1e-3) * known * (wb[i] + 1e-3) * (off <= 1.0 ? 1.0 : 1e-4 / (off * off)) * (facing > 0.5 ? 1.0 : 1e-2) / (1.0 + beside * beside);
+                litR += w * imageLoad(indirectImage, fastQuarter(tp, 3));
+                litA += w * a;
+                litW += w;
+                const vec3 lit = imageLoad(shadowVisImage, fastQuarter(tp, 3)).xyz;
+                const float turn = fastFacing(lit, way.xyz, N);// (which holds for one that faces much as it does)
+                litB += w * lit * (facing > 0.5 ? turn : min(turn, 1.0));
+                const vec4 r = texelFetch(rtaoTex, tp, 0), aux = imageLoad(rtaoAuxImage, tp);
+                litL += w * aux.g * vec4(r.xyz, 1.0);
+                litS += w * r.a;
+                aoAcc   += w * aux.a;
+                nearAcc += w * aux.b;
+                skyAcc  += w * aux.a;
+            }
+            continue;
+        }
         if (abs(tvz - centerViewZ) > 0.1 * max(abs(centerViewZ), 1e-3)) continue;
         const vec4 r   = texelFetch(rtaoTex, tp, 0);
         const vec4 aux = imageLoad(rtaoAuxImage, tp);// (histLen, E[ao^2], aoNear, skyVis)
@@ -800,10 +957,24 @@ void rtaoGather(ivec2 px, float centerViewZ, vec3 N,
         bnAcc   += wb[i] * (r.xyz * 2.0 - 1.0);
         wSum    += wb[i];
     }
-    if (wSum > 1e-4) {
+    if (kFast) {
+        wSum  = litW;
+        bnAcc = N;
+    }
+    if (kFast && litW > 0.0)
+        gFastLight = FastLight(litR.xyz / litW, litA.zw / litW, clamp(fine * litA.y / litW, 0.0, 1.0), clamp(litR.w / litW, 0.0, 1.0), 1.0,
+                               litB / litW, vec4(litL.xyz / max(litL.w, 1e-8), litL.w / litW), clamp(fine * litS / litW, 0.0, 1.0),
+                               fine);
+    if (fastSunRays()) gFastLight.sunSeen = sunShare(imageLoad(momentsImage, px).x);
+    if (wSum > (kFast ? 0.0 : 1e-4) && flagOn(2u)) {
         ao     = aoAcc / wSum;
         aoNear = nearAcc / wSum;
         skyVis = skyAcc / wSum;
+        if (kFast) {
+            ao     = min(fine * ao, 1.0);
+            aoNear = min(fine * aoNear, 1.0);
+            skyVis = min(fine * skyVis, 1.0);
+        }
         bentN  = (dot(bnAcc, bnAcc) > 1e-8) ? normalize(bnAcc) : N;
     } else {
         ao = 1.0; aoNear = 1.0; skyVis = 1.0; bentN = N;

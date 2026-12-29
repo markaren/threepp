@@ -26,7 +26,7 @@ namespace threepp::vulkan {
             int32_t dims[3];
             int32_t cascadeCount;
             float   cOrigin[ProbeGI::kCascadesMax][4];  // xyz; w unused
-            float   cSpacing[ProbeGI::kCascadesMax][4]; // xyz; w unused
+            float   cSpacing[ProbeGI::kCascadesMax][4]; // xyz; w of the first: ProbeGI::kCoarseSpacing, of the others unused
             int32_t cBase[ProbeGI::kCascadesMax][4];    // xyz world cell of (0,0,0); w first probe index
             int32_t cPrevBase[ProbeGI::kCascadesMax][4];// xyz world cell before this frame's scroll
             float    biasScale;     // lookup offset off the surface, in cells
@@ -524,6 +524,7 @@ namespace threepp::vulkan {
             d.cBase[c][3]     = static_cast<int32_t>(c * kProbeCount);
             d.cPrevBase[c][3] = 0;
         }
+        d.cSpacing[0][3] = std::max({d.cSpacing[0][0], d.cSpacing[0][1], d.cSpacing[0][2]}) > kCoarseSpacing ? 1.f : 0.f;
         void* mapped = nullptr;
         if (vmaMapMemory(ctx_.allocator(), gridUbos_[frame].alloc, &mapped) == VK_SUCCESS) {
             std::memcpy(mapped, &d, sizeof(d));
