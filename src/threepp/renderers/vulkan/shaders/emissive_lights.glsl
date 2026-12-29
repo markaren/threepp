@@ -39,7 +39,8 @@
 //                 coverage mode reads them only when L ≤ kEmissiveCoverMaxLights):
 //                   v0.xyz centre, v0.w bounding radius
 //                   v1.xyz Σ area·n̂ (world; ≈ 0 for a closed shell; n̂ the back's
-//                   for a light that shines from its back), v1.w CDF start
+//                   for a light that shines from its back; under an emissive map
+//                   each area by its part of the mean radiance), v1.w CDF start
 //                   v2.x triBegin, v2.y triCount (float-ints; negative: never a
 //                   point proxy, and a quarter more: a ball, emIsBall), v2.z area,
 //                   v2.w power

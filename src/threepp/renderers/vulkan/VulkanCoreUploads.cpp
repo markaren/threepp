@@ -812,7 +812,9 @@ namespace threepp {
                     block.area += area;
                     // area-weighted face normal
                     block.normal[0] += 0.5f * cx; block.normal[1] += 0.5f * cy; block.normal[2] += 0.5f * cz;
-                    const float q = 0.25f / area;// (cx, cy, cz) is 2 area n
+                    const float much = pieces ? lum : 1.f;
+                    block.shines[0] += much * 0.5f * cx; block.shines[1] += much * 0.5f * cy; block.shines[2] += much * 0.5f * cz;
+                    const float q = much * 0.25f / area;// (cx, cy, cz) is 2 area n
                     block.faces[0] += q * cx * cx; block.faces[1] += q * cy * cy; block.faces[2] += q * cz * cz;
                     block.faces[3] += q * cx * cy; block.faces[4] += q * cx * cz; block.faces[5] += q * cy * cz;
                     for (const auto& p : w) bbAdd(p[0], p[1], p[2]);
@@ -885,11 +887,13 @@ namespace threepp {
                 // quarter over a whole count marks a ball (emIsBall).
                 const bool  coarse = pieces && triCount < kEmProxyMinTris;
                 const float inv    = 1.0f / block.area;
+                // Power back to area: what a lamp of the mean radiance would have to turn there.
+                const float even   = pieces ? block.area / (0.2126f * block.leArea[0] + 0.7152f * block.leArea[1] + 0.0722f * block.leArea[2]) : 1.f;
                 // What shines from its back has its normals turned to it.
-                const float nSign  = sides == 2.f ? -1.f : 1.f;
+                const float nSign  = (sides == 2.f ? -1.f : 1.f) * even;
                 const float lf[16] = {0.5f * (block.boxMin[0] + block.boxMax[0]), 0.5f * (block.boxMin[1] + block.boxMax[1]),
                                       0.5f * (block.boxMin[2] + block.boxMax[2]), 0.5f * std::sqrt(ex * ex + ey * ey + ez * ez),
-                                      nSign * block.normal[0], nSign * block.normal[1], nSign * block.normal[2], cumStart,
+                                      nSign * block.shines[0], nSign * block.shines[1], nSign * block.shines[2], cumStart,
                                       static_cast<float>(triBegin), (coarse ? -1.f : 1.f) * static_cast<float>(triCnt) + (block.ball ? 0.25f : 0.f),
                                       block.area, cumPower - cumStart,
                                       pieces ? block.leArea[0] * inv : emR, pieces ? block.leArea[1] * inv : emG,
@@ -897,8 +901,9 @@ namespace threepp {
                                       pieces ? block.gateArea : std::max({emR, emG, emB}) * block.area};
                 if (++lightCount <= kEmissiveGateMaxLights) {
                     lights.insert(lights.end(), lf, lf + 16);
-                    float m[6];
-                    vulkan::emitterFacing(block.faces, block.area, m);
+                    float faces[6], m[6];
+                    for (int i = 0; i < 6; ++i) faces[i] = even * block.faces[i];
+                    vulkan::emitterFacing(faces, block.area, m);
                     // Both sides of a sheet show, sum A |n.w| of it: |M w| twice, and no
                     // term by its facing. The more its normals cancel, the more of its
                     // far sides are behind its near ones.

@@ -65,7 +65,10 @@ namespace threepp::vulkan {
         std::uint32_t mapped = 0, mappedCount = 0;// its EmitterMappedTri rows
         float         area = 0.f, normal[3]{}, boxMin[3]{}, boxMax[3]{};
         float         leArea[3]{}, gateArea = 0.f;// radiance by area, under a map
-        float         faces[6]{};// sum of area * n n^T over its triangles: xx yy zz xy xz yz
+        // Which way it shines: sums over its triangles of A n and of A n n^T (xx yy zz xy xz yz), A the
+        // triangle's area or, under a map, its power. A lamp bright along the strip that looks at the
+        // floor lights the floor, not the wall beside it.
+        float         shines[3]{}, faces[6]{};
         bool          ball = false;// emitterBall
     };
 

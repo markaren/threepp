@@ -17,7 +17,10 @@
 //   [6] the lamps' light a black surface mirrors is the path trace's;
 //   [7] a lamp that moves leaves the other lamps' records word for word those of
 //       a walk from nothing (THREEPP_VULKAN_EMITTER_CHECK);
-//   [8] 65 lamps under DLSS Ray Reconstruction, which takes its light from points
+//   [8] 40 tubes that glow along the strip facing the floor, by a map: through the
+//       pane and in the fast mode the floor is as bright as the trace has it. By
+//       their area alone the light table sent a third of its light elsewhere;
+//   [9] 65 lamps under DLSS Ray Reconstruction, which takes its light from points
 //       drawn for the whole frame (emitter_points.comp): the room, a mirror and a black
 //       floor against the path trace; and the highlights of windows on a road among
 //       lamps ten times the power of each. Then 6 large lamps, one alone, a globe and
@@ -32,6 +35,7 @@
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/renderers/vulkan/EmitterTexture.hpp"
+#include "threepp/textures/DataTexture.hpp"
 
 #include "vulkan_test_util.hpp"
 
@@ -66,14 +70,29 @@ namespace {
         return b;
     }
 
+    // A map for a tube lying along x: bright where it looks down, a twentieth of that elsewhere.
+    std::shared_ptr<Texture> strip() {
+        constexpr int kAround = 128;
+        std::vector<unsigned char> px;
+        for (int i = 0; i < kAround * 4; ++i) {
+            const float from = ((static_cast<float>(i % kAround) + 0.5f) / kAround - 0.75f) / 0.1f;
+            const auto  v    = static_cast<unsigned char>(std::lround(255.f * (0.05f + 0.95f * std::exp(-from * from))));
+            px.insert(px.end(), {v, v, v, 255});
+        }
+        auto map        = DataTexture::create(px, kAround, 4);
+        map->colorSpace = ColorSpace::Linear;
+        map->needsUpdate();
+        return map;
+    }
+
     struct Room {
         std::shared_ptr<Scene> scene = Scene::create();
         std::shared_ptr<Mesh> floor;
         std::vector<std::shared_ptr<Mesh>> lamps;
 
         // cols x rows lamps under the ceiling, of the same power in all for every count.
-        // With `black` > 0 every surface is black, of that roughness.
-        Room(int cols, int rows, float black = 0.f) {
+        // With `black` > 0 every surface is black, of that roughness. `tubes`: strip()'s for lamps.
+        Room(int cols, int rows, float black = 0.f, bool tubes = false) {
             scene->background = Color(0, 0, 0);
             const auto wall = matt(black > 0.f ? 0 : 0xa0a0a0), grey = matt(black > 0.f ? 0 : 0x909090);
             if (black > 0.f) wall->roughness = grey->roughness = black;
@@ -91,11 +110,20 @@ namespace {
             auto lit               = matt(0);
             lit->emissive          = Color(1.f, 1.f, 1.f);
             lit->emissiveIntensity = (black > 0.f ? 1920.f : 480.f) / static_cast<float>(cols * rows);
+            const auto tube        = CylinderGeometry::create(0.1f, 0.1f, 1.2f, 32, 1, true);
+            if (tubes) {
+                lit->emissiveMap = strip();
+                lit->emissiveIntensity *= 3.f;
+            }
             for (int i = 0; i < cols; ++i) {
                 for (int j = 0; j < rows; ++j) {
                     lamps.push_back(box(1.2f, 0.06f, 0.25f,
                                         (static_cast<float>(i) + 0.5f) / static_cast<float>(cols) * kLength - kLength / 2, kHeight - 0.4f,
                                         (static_cast<float>(j) + 0.5f) / static_cast<float>(rows) * kWidth - kWidth / 2, lit));
+                    if (tubes) {
+                        lamps.back()->setGeometry(tube);
+                        lamps.back()->rotation.z = math::PI / 2;
+                    }
                     scene->add(lamps.back());
                 }
             }
@@ -452,7 +480,25 @@ int main() {
         check(renderer.tlasStats().emitterCheckMismatches == before, "the other lamps' records are kept as they were");
     }
 
-    std::printf("\n[8] 65 lamps under Ray Reconstruction\n");
+    std::printf("\n[8] 40 tubes that glow along one side\n");
+    {
+        const Room tubes(10, 4, 0.f, true);
+        const auto trace = traced(renderer, *tubes.scene, *camera, "tubes");
+        for (const bool fast : {true, false}) {
+            renderer.setFastMode(fast);
+            if (!fast) tubes.scene->add(pane(*camera));
+            // The last case's light leaves the history first.
+            for (int i = 0; i < 160; ++i) renderer.render(*tubes.scene, *camera);
+            const auto   seen = framed(renderer, *tubes.scene, *camera, fast ? "tubes_fast" : "tubes");
+            const auto   q = ratios(seen, trace, true), all = ratios(seen, trace);
+            if (q.empty()) return 1;
+            const char* const how = fast ? "in the fast mode" : "through a pane";
+            check(at(q, 0.5) > 0.9 && at(q, 0.5) < 1.12, std::string("the floor ") + how + text(", median against the trace", at(q, 0.5)));
+            check(at(all, 0.05) > 0.6 && at(all, 0.95) < 1.4, text("  the room, 5th percentile", at(all, 0.05)) + text(", 95th", at(all, 0.95)));
+        }
+    }
+
+    std::printf("\n[9] 65 lamps under Ray Reconstruction\n");
     renderer.setRenderScale(1.f);
     renderer.setDlss(true);
     renderer.setDlssRayReconstruction(true);
