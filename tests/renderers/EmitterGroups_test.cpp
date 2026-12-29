@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <random>
+#include <span>
 #include <vector>
 
 using namespace threepp::vulkan;
@@ -137,6 +138,35 @@ namespace {
         return off;
     }
 
+    // Triangles as the light table's list has them, of radiance `le`, from both sides or (sides 1) their front.
+    struct List {
+        std::vector<float> data;
+
+        void add(const Vec& a, const Vec& b, const Vec& c, float le, float sides = 1.f) {
+            const Vec   e{b[0] - a[0], b[1] - a[1], b[2] - a[2]}, f{c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+            const Vec   n{e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0]};
+            const float area = 0.5f * std::sqrt(dot(n, n)), before = data.empty() ? 0.f : data[data.size() - 9];
+            data.insert(data.end(), {a[0], a[1], a[2], area, b[0], b[1], b[2], before + le * area, c[0], c[1], c[2], le * area, le, le, le, sides});
+        }
+        // A panel of 1 by w that looks down, its middle at `at`.
+        void panel(const Vec& at, float w, float sides = 1.f) {
+            const auto p = [&](float x, float z) { return Vec{at[0] + 0.5f * x, at[1], at[2] + 0.5f * w * z}; };
+            add(p(-1, -1), p(1, -1), p(1, 1), 3.f, sides);
+            add(p(-1, -1), p(1, 1), p(-1, 1), 3.f, sides);
+        }
+        // The side of a drum of so many faces.
+        void drum(const Vec& at, float r, float h, int faces) {
+            for (int i = 0; i < faces; ++i) {
+                const auto p = [&](int k, float y) {
+                    const float a = 6.2831853f * float(k) / float(faces);
+                    return Vec{at[0] + r * std::cos(a), at[1] + y, at[2] + r * std::sin(a)};
+                };
+                add(p(i, 0), p(i, h), p(i + 1, h), 5.f);
+                add(p(i, 0), p(i + 1, h), p(i + 1, 0), 5.f);
+            }
+        }
+    };
+
 }// namespace
 
 TEST_CASE("every lamp is in the groups once, and a group is the sum of its own") {
@@ -146,7 +176,7 @@ TEST_CASE("every lamp is in the groups once, and a group is the sum of its own")
     for (const auto& l : lamps) power += l.record[11];
 
     const Groups g(lamps);
-    REQUIRE(g.nodes == 2 * lamps.size() - 1);
+    REQUIRE(g.nodes < 2 * lamps.size());
     REQUIRE(g.data.size() == 32 * g.nodes);
     REQUIRE(g.past(0) == g.nodes);
     CHECK(g.first(0)[11] == Catch::Approx(power));
@@ -163,14 +193,19 @@ TEST_CASE("every lamp is in the groups once, and a group is the sum of its own")
             CHECK(std::equal(it->facing.begin(), it->facing.end(), g.second(i)));
             continue;
         }
-        // Its two halves follow it, one behind the other, and it reaches over every lamp in it.
-        const std::size_t one = i + 1, two = g.past(one);
-        REQUIRE(two < g.past(i));
-        REQUIRE(g.past(two) == g.past(i));
-        CHECK(r[11] == Catch::Approx(g.first(one)[11] + g.first(two)[11]));
-        CHECK(r[10] == Catch::Approx(g.first(one)[10] + g.first(two)[10]));
+        // Its two to four parts follow it, one behind the other, and it reaches over every lamp in it.
+        int   count = 0;
+        float powers = 0.f, areas = 0.f;
+        for (std::size_t part = i + 1; part != g.past(i); part = g.past(part), ++count) {
+            REQUIRE(part < g.past(i));
+            powers += g.first(part)[11];
+            areas += g.first(part)[10];
+        }
+        CHECK((count >= 2 && count <= 4));
+        CHECK(r[11] == Catch::Approx(powers));
+        CHECK(r[10] == Catch::Approx(areas));
         bool over = true;
-        for (std::size_t l = one; l < g.past(i); ++l) {
+        for (std::size_t l = i + 1; l < g.past(i); ++l) {
             if (g.isGroup(l)) continue;
             const float* h = g.first(l);
             const Vec    d{h[0] - r[0], h[1] - r[1], h[2] - r[2]};
@@ -214,15 +249,75 @@ TEST_CASE("the walk over the groups finds the light of all the lamps") {
     }
 }
 
+TEST_CASE("lamps that lie apart in one mesh are lamps of their own") {
+
+    List roof;
+    for (int x = 0; x < 6; ++x) {
+        for (const float z : {-6.f, 6.f}) roof.panel({-15.f + 6.f * float(x), 7.6f, z}, 3.f);
+    }
+    const auto runs = emitterRuns(roof.data);
+    REQUIRE(runs.size() == 12);
+    float power = 0.f;
+    for (std::size_t i = 0; i < runs.size(); ++i) {
+        REQUIRE(runs[i] == 2 * (i + 1));
+        const auto lamp = emitterLamp(std::span<const float>(roof.data).subspan(32 * i, 32), 2 * i, power);
+        CHECK(lamp.record[3] == Catch::Approx(0.5f * std::sqrt(10.f)));
+        CHECK(lamp.record[5] == Catch::Approx(-3.f));
+        CHECK(lamp.record[7] == Catch::Approx(power));
+        CHECK(lamp.record[8] == float(2 * i));
+        CHECK(lamp.record[9] == 2.f);
+        CHECK(lamp.record[15] == Catch::Approx(9.f));
+        // As it is for the card that it is: all of its area from below, nothing from above.
+        const auto& f = lamp.facing;
+        for (const float y : {-1.f, 1.f}) CHECK(std::abs(f[9] * y) - f[5] * y == Catch::Approx(y < 0.f ? 0.f : 3.f).margin(0.03));
+        power += lamp.record[11];
+    }
+    CHECK(power == Catch::Approx(12 * 9.f));
+
+    // One lamp in one place, however many its triangles, and two of them.
+    List drum;
+    drum.drum({1, 2, 3}, 0.1f, 0.15f, 36);
+    CHECK(emitterRuns(drum.data).size() == 1);
+    drum.drum({9, 2, 3}, 0.1f, 0.15f, 36);
+    const auto two = emitterRuns(drum.data);
+    REQUIRE(two.size() == 2);
+    CHECK(two[0] == 72);
+    CHECK(two[1] == 144);
+
+    // A card and the two halves of it, side by side, are one lamp; a strip of 20 m is no lamp of 10 m.
+    List strip;
+    for (int i = 0; i < 3; ++i) strip.panel({float(i), 0, 0}, 1.f);
+    CHECK(emitterRuns(strip.data).size() == 1);
+    for (int i = 3; i < 20; ++i) strip.panel({float(i), 0, 0}, 1.f);
+    std::uint32_t from = 0;
+    for (const auto to : emitterRuns(strip.data)) {
+        CHECK(emitterLamp(std::span<const float>(strip.data).subspan(16 * from, 16 * (to - from)), from, 0.f).record[3] < 3.f);
+        from = to;
+    }
+    CHECK(from == 40);
+
+    // A sheet that shines from both sides shows its area to both.
+    List sheet;
+    sheet.panel({0, 0, 0}, 2.f, 0.f);
+    const auto both = emitterLamp(sheet.data, 0, 0.f);
+    for (int k = 4; k < 7; ++k) CHECK(both.facing[k] == 0.f);
+    CHECK(both.facing[9] == Catch::Approx(2.f).margin(0.03));
+
+    List many;
+    for (int i = 0; i < 600; ++i) many.panel({3.f * float(i), 0, 0}, 1.f);
+    CHECK(emitterRuns(many.data).size() == 1);
+    CHECK(emitterRuns({}).empty());
+}
+
 TEST_CASE("one lamp is its own group, and too many are left ungrouped") {
 
     const Groups one({lampAt({1, 2, 3}, {0, 0, 1}, 1.f, 5.f, 0.6f, false)});
     REQUIRE(one.nodes == 1);
     CHECK_FALSE(one.isGroup(0));
 
-    // All in one place: halved all the same.
-    const Groups same(std::vector<EmitterLamp>(100, lampAt({1, 2, 3}, {0, 0, 1}, 1.f, 5.f, 0.6f, false)));
-    CHECK(same.nodes == 199);
+    // All in one place: divided all the same.
+    const Groups same(std::vector<EmitterLamp>(64, lampAt({1, 2, 3}, {0, 0, 1}, 1.f, 5.f, 0.6f, false)));
+    CHECK(same.nodes == 64 + 16 + 4 + 1);
 
     std::vector<float> out;
     std::vector<EmitterLamp> none, many(kEmitterGroupsMost + 1, lampAt({}, {0, 1, 0}, 1.f, 1.f, 0.6f, false));

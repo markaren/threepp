@@ -1044,22 +1044,42 @@ namespace threepp {
             }
             if (!table && fastMode_) {
                 // The lights' few parts and the groups, behind all the rest; the header's v2 says where and how many.
-                std::vector<vulkan::EmitterLamp> lamps(lights.size() / 16u);
                 size_t part = data.size() / 16u;
                 data.insert(data.end(), parts.begin(), parts.end());
-                for (size_t l = 0; l < lamps.size(); ++l) {
-                    auto& [record, second, shown] = lamps[l];
-                    std::copy_n(&lights[l * 16u], 16, record.begin());
-                    std::copy_n(&facing[l * 16u], 16, second.begin());
-                    second[7]  = static_cast<float>(part);
-                    second[15] = static_cast<float>(partsOf[l]);
-                    part += partsOf[l];
-                    // A quarter of the area, and more of a sheet that shines from both sides (the matrix has that in it).
-                    const float net  = std::sqrt(record[4] * record[4] + record[5] * record[5] + record[6] * record[6]);
-                    const bool  both = second[4] == 0.f && second[5] == 0.f && second[6] == 0.f;
-                    shown = 0.25f * (record[10] + (both ? net : 0.f));
+                const std::span<const float> list(data);
+                // How many lamps they are with those apart that are pieces of a mesh whose triangles lie apart.
+                size_t count = 0;
+                for (vulkan::EmitterBlock& b : blocks) {
+                    if (b.records == 0) continue;
+                    if (b.runs.empty() && !b.key.mapped && !b.ball) b.runs = vulkan::emitterRuns(list.subspan(size_t(b.record) * 16u, size_t(b.records) * 16u));
+                    count += std::max<size_t>(b.runs.size(), 1u);
                 }
-                const size_t first = data.size() / 16u, nodes = lightCount == lamps.size() ? vulkan::emitterGroups(lamps, data) : 0u;
+                std::vector<vulkan::EmitterLamp> lamps;
+                lamps.reserve(count);
+                size_t l = 0;
+                for (const vulkan::EmitterBlock& b : blocks) {
+                    if (b.records == 0 || l == partsOf.size()) continue;
+                    if (b.runs.size() > 1 && count <= vulkan::kEmitterGroupsMost) {
+                        uint32_t from = 0;
+                        for (const uint32_t to : b.runs) {
+                            const size_t at = size_t(b.record) + from;
+                            lamps.push_back(vulkan::emitterLamp(list.subspan(at * 16u, size_t(to - from) * 16u), at, at > 0 ? data[at * 16u - 9u] : 0.f));
+                            from = to;
+                        }
+                    } else {
+                        auto& [record, second, shown] = lamps.emplace_back();
+                        std::copy_n(&lights[l * 16u], 16, record.begin());
+                        std::copy_n(&facing[l * 16u], 16, second.begin());
+                        second[7]  = static_cast<float>(part);
+                        second[15] = static_cast<float>(partsOf[l]);
+                        // A quarter of the area, and more of a sheet that shines from both sides (the matrix has that in it).
+                        const float net  = std::sqrt(record[4] * record[4] + record[5] * record[5] + record[6] * record[6]);
+                        const bool  both = second[4] == 0.f && second[5] == 0.f && second[6] == 0.f;
+                        shown = 0.25f * (record[10] + (both ? net : 0.f));
+                    }
+                    part += partsOf[l++];
+                }
+                const size_t first = data.size() / 16u, nodes = lightCount == partsOf.size() ? vulkan::emitterGroups(lamps, data) : 0u;
                 data[size_t(triCount) * 16u + 8u] = static_cast<float>(first);
                 data[size_t(triCount) * 16u + 9u] = static_cast<float>(nodes);
             }

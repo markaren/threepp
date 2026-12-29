@@ -5,6 +5,8 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <span>
 #include <vector>
 
 namespace threepp::vulkan {
@@ -15,6 +17,14 @@ namespace threepp::vulkan {
         std::array<float, 16> record{}, facing{};
         float                 shown = 0.f;
     };
+
+    // The lamp of the triangles `list` (16 floats each, as the light table's list has them), all of one radiance and shining from the same
+    // sides: number `first` and on of the whole list, `before` its running power up to them.
+    EmitterLamp emitterLamp(std::span<const float> list, std::size_t first, float before);
+
+    // A mesh can be lamps that lie apart, like all the roof lights of a hall. As one lamp it is as large as the hall, and near every point
+    // in it. Its triangles, `list` again, in runs that are each in one place: where each run ends. One: it is one lamp.
+    std::vector<std::uint32_t> emitterRuns(std::span<const float> list);
 
     // More than so many are left as they are: a list without groups is sampled by power.
     constexpr std::size_t kEmitterGroupsMost = 4096;

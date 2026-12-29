@@ -1035,6 +1035,9 @@ void shadeMain() {
         // The untraced lobe's emitter highlights, all through the NEE (no ray share).
         if (pc.emissiveCount > 0u) {
             uvec2 unusedShare;
+#ifdef SHADE_FAST
+            gEmLit = dot(lit, vec3(0.2126, 0.7152, 0.0722));
+#endif
             if (coatTraced && glossW > 0.0) {
                 lit += (glossW * ccBase * glowSeen)
                      * emissiveSpecNEE(worldPos, N, V, NdotV, F0, roughness, glowRays, 0.0, unusedShare);
@@ -1070,12 +1073,18 @@ void shadeMain() {
     // The NEE's part of the lobe: what the ray leaves it, and in the fast mode all that no ray is cast for.
     const float neeW      = kFast ? lobeGlossW - reflBlend * (1.0 - specNEET) : specNEET * reflBlend;
     if (opaqueRefl && neeW > 0.0 && pc.emissiveCount > 0u) {
+#ifdef SHADE_FAST
+        gEmLit = dot(lit, vec3(0.2126, 0.7152, 0.0722));
+#endif
         lit += (neeW * lobeScale * glowSeen)
              * emissiveSpecNEE(worldPos, N, V, NdotV, F0, roughness, glowRays,
                                emSpecRayShareScale(roughness, specAaKernelSq, kReflStochastic, msSampleIdx, px),
                                emRayShare);
     }
     gLitPicture = false;// what the rays from here on meet says for itself
+#ifdef SHADE_FAST
+    gEmLit = 0.0;
+#endif
     // CHECKERBOARD reflections (OPPOSITE parity to giSkip → an eligible pixel
     // traces exactly ONE indirect channel per frame): with ≥4 frames of usable
     // history, skip the whole traceRadiance chain and HOLD the accumulation.

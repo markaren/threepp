@@ -38,7 +38,7 @@ namespace threepp::vulkan {
         // (fast_glow.glsl). Empty where `all` are no more than that, or the mesh's own lit triangles are more.
         std::vector<EmitterPiece> few;
     };
-    constexpr std::size_t kEmitterParts = 32;// fast_glow.glsl's kGlowWhole
+    constexpr std::size_t kEmitterParts = 32;// emissive_lights.glsl's kEmWhole
 
     // The emitter list's memory of one walk (buildAndUploadEmissiveTris): what
     // each emissive instance's records were made from, so that the next walk
@@ -79,6 +79,8 @@ namespace threepp::vulkan {
         // floor lights the floor, not the wall beside it.
         float         shines[3]{}, faces[6]{};
         bool          ball = false;// emitterBall
+        // Its runs of records that lie apart (emitterRuns), once a long list has asked for them.
+        std::vector<std::uint32_t> runs;
     };
 
     // The area a mesh shows toward the unit direction w is
