@@ -37,37 +37,16 @@ layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer Vi
 
 #include "raster_camera_ubo.glsl"
 
-layout(set = 0, binding = 1, scalar) readonly buffer MotionMatBuf {
-    mat4 motionMat[];
-};
+#include "gbuffer_draws.glsl"// DrawInfo and the vertices behind it
 
-// Bindless attribute buffers. `scalar` layout is required so vec3 reads
-// pack tightly (no GLSL std140/std430 padding-to-vec4 surprises).
-layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer FloatBuf { float v[]; };
-layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer UintBuf  { uint  v[]; };
-
-struct DrawInfo {
-    mat4     model;
-    uint64_t posAddr;
-    uint64_t nrmAddr;
-    uint64_t uvAddr;
-    uint64_t prevPosAddr;
-    uint64_t indexAddr;        // 0 → non-indexed (gl_VertexIndex IS the vertex ID)
-    uint64_t colorAddr;        // 0 → no per-vertex color (material.vertexColors off / geometry has no "color")
-    uint64_t uv2Addr;          // 0 → no "uv2" (TEXCOORD_1); always float. vUv2 then repeats vUv
-    uint     instanceCustomIndex;
-    uint     flags;            // bits 0..7 render flags | bits 8..15 semantic class id
-    uint     indexed;          // kDrawIndexed | the draw's phase (kDrawPhaseShift)
-    float    polygonOffset;    // clip-z depth bias (reverse-Z: + = toward near = on top of coplanar geom)
-    uint     stableId;         // stable per-object instance id (host-assigned; -> outIds.y)
-    uint     packedAttrs;      // BlasRecord::packedMask — bit 0: nrmAddr is oct-snorm16x2
-                               // (1 uint/vertex), bit 1: uvAddr is unorm16x2, bit 2:
-                               // colorAddr is unorm8x4. 0 → all tightly-packed float.
-};
-layout(set = 0, binding = 4, scalar) readonly buffer DrawInfoBuf {
-    DrawInfo draws[];
-};
-
+// VIS_MODE (a third and a fourth compile, each pipeline of the visibility pass its own): where the triangles are, and which
+// they are (gbuffer_vis.frag). The surface is worked out later, for the triangle a pixel is left with.
+#ifdef VIS_MODE
+layout(location = 0) flat out uvec3 vTriangle;
+#ifdef CLUSTER_MODE
+layout(location = 1) out uint vCorner;
+#endif
+#else
 layout(location = 0) out vec3 vWorldNormal;
 layout(location = 1) out vec4 vCurrClipUnjit;
 layout(location = 2) out vec4 vPrevClip;
@@ -83,9 +62,7 @@ layout(location = 9) flat out uint vParticleId;
 // Second UV set ("uv2", glTF TEXCOORD_1), for the aoMap as three.js samples
 // it: uv2 where the geometry has one, uv otherwise.
 layout(location = 10) out vec2 vUv2;
-
-#include "vertex_fetch.glsl"// fetchNormal / fetchUv / fetchColor by device address, kPacked*
-#include "sway_rows.glsl"   // the swaying instances' shear, by entry
+#endif
 
 void main() {
 #ifdef CLUSTER_MODE
@@ -108,6 +85,17 @@ void main() {
 #endif
 
     const vec3 inPos    = fetchVec3(d.posAddr, vid);// positions are always float
+#ifdef VIS_MODE
+    vec4    worldPos = d.model * vec4(inPos, 1.0);
+    SwayRow sway;
+    if (swayOf(d.instanceCustomIndex, sway)) worldPos.xyz = swayPoint(worldPos.xyz, sway.foot.y, sway.shear.xy);
+#ifdef CLUSTER_MODE
+    vTriangle = uvec3((indexPlace(uint(gl_VertexIndex), uint(gl_InstanceIndex)) + 1u) | kVisCluster, 0u, d.flags);
+    vCorner   = indexCorner(uint(gl_VertexIndex));
+#else
+    vTriangle = uvec3(uint(gl_InstanceIndex) + 1u, uint(gl_VertexIndex), d.flags);
+#endif
+#else
     // Without normals: zeros, for which gbuffer.frag takes the triangle's own.
     const vec3 inNormal = (d.nrmAddr != 0ul) ? fetchNormal(d.nrmAddr, d.packedAttrs, vid) : vec3(0.0);
     const vec2 inUv     = (d.uvAddr  != 0ul) ? fetchUv(d.uvAddr, d.packedAttrs, vid) : vec2(0.0);
@@ -174,10 +162,14 @@ void main() {
         vColor = mix(vec3(0.06), rgb * (0.5 + 0.3 * float((h >> 16) & 0xffu) / 255.0), 0.9);
     }
 
+#endif
+
     gl_Position    = cam.currVPjittered * worldPos;
     // The water's mirror view (no ray query) clips what lies under the
     // water plane; every other view's plane is zero and keeps all.
+#ifndef VIS_MODE
     gl_ClipDistance[0] = dot(cam.clipPlane, worldPos);
+#endif
     // Per-mesh polygon offset (decals): bias clip-z so the fragment's NDC depth
     // shifts toward NEAR (reverse-Z) → wins the depth test against coplanar
     // geometry and renders on top, no z-fighting. 0 for normal meshes.

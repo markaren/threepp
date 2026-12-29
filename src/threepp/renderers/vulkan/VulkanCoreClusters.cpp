@@ -30,6 +30,11 @@ namespace threepp {
         // second pass take 0.05 ms at 1080p, and 1 000 hidden clusters not drawn give back about 0.013 (RTX 5080): below this
         // the frame would have to hide half of them to come out even.
         constexpr uint64_t kTwoPhaseClusters = 8192;
+        // Triangles in view for every pixel of the picture from which the G-buffer is drawn by way of the triangle each pixel
+        // shows (VisibilityPass). Its second pass costs 0.09 ms at 1286x724 whatever there is to see (RTX 5080). Views of a
+        // range with 0.35 to 0.7 triangles a pixel gave back three times that and more, a wood with ten of them 1.6 ms; a sea,
+        // where little is drawn over and all of it is one plain surface, came out even at 0.9.
+        constexpr double kDenseTriangles = 0.25;
         // A build that went stale doubles the wait, up to 2^5 times.
         constexpr uint8_t kMaxStale = 5;
 
@@ -341,6 +346,15 @@ namespace threepp {
         }
     }
 
+    void VulkanRenderer::Impl::countTriangles() {
+        // The clusters' are counted on the device, and known some frames later. Until then it stays as it is.
+        if (clustersDrawThisFrame_ && !clusterPass_->lastUsage().valid) return;
+        const VkExtent2D ext       = renderExtent();
+        const double     pixels    = double(ext.width) * ext.height;
+        const double     triangles = double(view().commandTriangles) + (clusterPass_ ? double(clusterPass_->lastUsage().triangles) : 0.0);
+        denseTriangles_ = triangles >= (denseTriangles_ ? 0.75 : 1.0) * kDenseTriangles * pixels;
+    }
+
     void VulkanRenderer::Impl::prepareClusterPass(uint32_t frame, Camera& camera) {
         clustersDrawThisFrame_ = false;
         vgeoRayLiftPx_ = 0.f;
@@ -495,9 +509,8 @@ namespace threepp {
         return h;
     }
 
-    void VulkanRenderer::Impl::recordClusterDraws(VkCommandBuffer cb, bool useMsaa, bool second) {
+    void VulkanRenderer::Impl::recordClusterDraws(VkCommandBuffer cb, VkPipeline pipe, bool second) {
         if (!clusterPass_ || !clustersDrawThisFrame_ || !clusterPass_->active() || view().secondary) return;
-        const VkPipeline pipe = useMsaa ? rasterGbufClusterPipelineMS : rasterGbufClusterPipeline;
         if (pipe == VK_NULL_HANDLE) return;
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         const VkDeviceAddress visible = clusterPass_->visibleAddress();
@@ -567,6 +580,7 @@ namespace threepp {
         s.listOverflows = c->vgeoOverflowFrames_;
         s.ceilingFallbacks = c->vgeoCeilingFallbacks_;
         s.standardFrames = c->vgeoStandardFrames_;
+        s.visibilityBuffer = c->byTriangleThisFrame_;
         if (c->clusterPass_) {
             const auto& u = c->clusterPass_->lastUsage();
             s.scratchBytes = c->clusterPass_->scratchBytes();

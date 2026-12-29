@@ -86,6 +86,34 @@ left out.
 With fewer clusters in view the frame is drawn in one phase: the pyramid and the second pass take 0.05 ms at 1080p, and
 1 000 hidden clusters give back about 0.013 ms.
 
+## Dense views are drawn as a visibility buffer
+
+Where the view holds a triangle for every four pixels or more, those of the meshes that have no hierarchy counted in, the
+G-buffer pass draws triangles first and surfaces after (`VisibilityPass`): a pixel program that writes one number, which
+triangle this is (`gbuffer_vis.frag`), and then one pass over the picture that runs the G-buffer's own program once for each
+pixel, on the triangle that was left there (`gbuffer.frag`, with the corners from `gbuffer_triangle.glsl`). In dense plants a
+triangle is about as small as a pixel, and that program, which reads textures and writes five images, ran several times for
+each: for every leaf of a stack that was nearer than the ones before it, and for a whole block of 2x2 pixels where a triangle
+covers one of them. Materials with holes, blend decals and particles are drawn the ordinary way after it, over the depth that
+is there. The two phases above are the same in both ways.
+
+The G-buffer pass, in ms (RTX 5080):
+
+| view | render size | triangles | ordinary | visibility buffer |
+|---|---|---|---|---|
+| a wood | 1286 x 724 | 9 M | 2.86 | 1.24 |
+| a shooting range among grass and heather | 1715 x 965 | 7.3 M | 2.82 | 1.12 |
+| the same through a scope | 1715 x 965 | 1.3 M | 0.78 | 0.52 |
+| a room of plain boxes | 1286 x 724 | a few thousand | 0.06 | 0.15 |
+
+Ids, flags and depth are the ordinary way's to the bit. The normal, the motion and the texture coordinates are worked out
+from the triangle's corners instead of handed on by the hardware and differ by rounding; and at the edge of a triangle a
+pixel's textures are read by that triangle alone, where the hardware reads them by the plane its neighbours lie in.
+
+It needs `VK_KHR_fragment_shader_barycentric` and one sample a pixel (no `gbuffer_msaa`), and is for the primary view, not
+split into panes. `visibility_buffer` in `virtualized_stats` says whether the last frame was drawn so, and
+`THREEPP_VK_VISIBILITY_BUFFER` forces it on or off.
+
 ## Small objects
 
 A pixel of error is most of an object two pixels across. A hierarchy's coarsest levels (a sphere's last is a
@@ -359,3 +387,7 @@ pixels when the face met is lit but not drawn; occlusion culling on, with the cl
 without it; and a grid lying on a virtualized ground, with the clusters drawn and the grid shown). Not covered by a
 test: decals on a virtualized receiver and the ceilings of the cull (checked by looking and with lowered limits, in the
 commits that made them), MSAA.
+
+`VulkanVisibilityBuffer_test`: a visibility buffer's G-buffer against the ordinary one, for clusters, instances and single
+meshes: mapped, flat shaded, mirrored, skinned, moving, with holes and under a decal, with and without occlusion culling; and
+that a view full of small triangles is drawn as one without being asked.

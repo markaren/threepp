@@ -2348,11 +2348,12 @@ namespace threepp_py {
                                            d["list_overflows"] = s.listOverflows;
                                            d["ceiling_fallbacks"] = s.ceilingFallbacks;
                                            d["standard_frames"] = s.standardFrames;
+                                           d["visibility_buffer"] = s.visibilityBuffer;
                                            d["build_seconds"] = s.buildSeconds;
                                            d["upload_seconds"] = s.uploadSeconds;
                                            return d;
                                        },
-                                       "What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory the landed hierarchies hold now (hierarchy_bytes: one that was dropped or freed is not counted) and that of the pass's lists, and last frame's measurement (clusters kept, clusters left out because other things hide them, triangles drawn, (instance, cluster) pairs tested; one frame behind), list_overflows (frames the lists ran out), ceiling_fallbacks (frames whose cluster work passed what the cull addresses, 2^32 pairs or 2^22 runs, and were drawn the ordinary way) and standard_frames (frames with hierarchies ready that drew the ordinary way all the same: gpu_instances, the frames after a ceiling fallback).")
+                                       "What virtualized geometry did: hierarchies built (cache_hits of them from the disk cache) / in flight / failed, runs of instances drawn from clusters, the memory the landed hierarchies hold now (hierarchy_bytes: one that was dropped or freed is not counted) and that of the pass's lists, and last frame's measurement (clusters kept, clusters left out because other things hide them, triangles drawn, (instance, cluster) pairs tested; one frame behind), list_overflows (frames the lists ran out), ceiling_fallbacks (frames whose cluster work passed what the cull addresses, 2^32 pairs or 2^22 runs, and were drawn the ordinary way), standard_frames (frames with hierarchies ready that drew the ordinary way all the same: gpu_instances, the frames after a ceiling fallback) and visibility_buffer (the last frame was drawn as one: first which triangle each pixel shows, then each pixel's surface once; it is where the view holds a triangle for every four pixels or more).")
                 .def_property("cutout_ray_distance",
                               [](PyVulkanRenderer& r) { return r.native().cutoutRayDistance(); },
                               [](PyVulkanRenderer& r, float v) { r.native().setCutoutRayDistance(v); },

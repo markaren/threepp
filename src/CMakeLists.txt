@@ -1233,6 +1233,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/ProbeGI.cpp"
             "threepp/renderers/vulkan/PathTracer.cpp"
             "threepp/renderers/vulkan/HiZPyramid.cpp"
+            "threepp/renderers/vulkan/VisibilityPass.cpp"
             "threepp/renderers/vulkan/OcclusionCull.cpp"
             "threepp/renderers/vulkan/InstanceExpand.cpp"
             "threepp/renderers/vulkan/DrawGen.cpp"
@@ -1882,6 +1883,18 @@ if (THREEPP_WITH_VULKAN)
     # the module every other pipeline uses has no push constant in it at all.
     compile_vulkan_shader(threepp "${_vk_shaders}/gbuffer_indirect.vert" kGbufferIndirectClusterVertSpv
         VARIANT_SUFFIX cluster DEFINES CLUSTER_MODE)
+    # The visibility pass (VisibilityPass): the same two vertex stages with the triangle's number as their one output,
+    # the fragment stage that writes it, and the G-buffer's own fragment stage run once a pixel over the picture, its
+    # inputs worked out from the triangle's corners.
+    compile_vulkan_shader(threepp "${_vk_shaders}/gbuffer_indirect.vert" kGbufferVisVertSpv
+        VARIANT_SUFFIX vis DEFINES VIS_MODE)
+    compile_vulkan_shader(threepp "${_vk_shaders}/gbuffer_indirect.vert" kGbufferVisClusterVertSpv
+        VARIANT_SUFFIX vis_cluster DEFINES VIS_MODE CLUSTER_MODE)
+    compile_vulkan_shader(threepp "${_vk_shaders}/gbuffer_vis.frag" kGbufferVisFragSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/gbuffer_vis.frag" kGbufferVisClusterFragSpv
+        VARIANT_SUFFIX cluster DEFINES CLUSTER_MODE)
+    compile_vulkan_shader(threepp "${_vk_shaders}/gbuffer.frag" kGbufferResolveFragSpv
+        VARIANT_SUFFIX resolve DEFINES VIS_RESOLVE)
     # ParticleField mesh representation: a SIBLING of gbuffer_indirect.vert
     # over the same render pass and the same fragment stage. It is separate
     # precisely because it breaks that file's one-instance-per-draw contract —

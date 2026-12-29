@@ -353,9 +353,9 @@ namespace threepp {
         // (binding 74, sampler2D) and loads rtaoAux (binding 75, readonly
         // image2D) — both come out of the reflected bindings.
         // RTAO traces; without ray query it is off and the shade's AO is 1.
-        // Where the fast mode's own rays say as much they write its images (fast_light.comp).
+        // The fast mode's bounce rays say as much, and write its images (fast_light.comp).
         const bool rtaoOn = deferredAO_ && ctx->rayQuerySupported();
-        if (rtaoOn && !(fastMode_ && probeGI_ && probeGI_->coarse())) {
+        if (rtaoOn && !fastMode_) {
             const bool historyStale = view().shadeHistoryStale;// read now, as for the froxels
             auto pass = g.addPass("rtao", [this, f, historyStale](VkCommandBuffer c) {
                 gpuTimings_->begin(c, TP_Rtao, f);

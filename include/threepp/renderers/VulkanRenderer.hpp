@@ -3009,6 +3009,9 @@ namespace threepp {
             std::uint32_t ceilingFallbacks = 0;     // frames drawn the ordinary way because their cluster work passed what the cull addresses
             std::uint32_t standardFrames = 0;       // frames with hierarchies ready that drew the ordinary way all the same (the GPU
                                                     // draw generation, a ceiling fallback's standard frames), since the start
+            bool visibilityBuffer = false;          // the last frame was drawn as one: first which triangle each pixel shows, then
+                                                    // each pixel's surface once. It is where the view holds a triangle for every
+                                                    // four pixels or more, on a device with VK_KHR_fragment_shader_barycentric
             double buildSeconds = 0.0;              // summed builder time of the landed hierarchies
             double uploadSeconds = 0.0;
         };

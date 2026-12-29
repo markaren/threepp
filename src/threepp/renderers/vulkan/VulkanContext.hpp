@@ -161,6 +161,8 @@ namespace threepp::vulkan {
         bool depthClampSupported() const { return depthClamp_; }
         // vkCmdDrawIndexedIndirectCount may be used (virtualized geometry).
         bool drawIndirectCountSupported() const { return drawIndirectCount_; }
+        // A fragment shader may read what each of its triangle's vertices has (VK_KHR_fragment_shader_barycentric).
+        bool fragmentBarycentricSupported() const { return fragmentBarycentric_; }
 
         bool rayTracingEnabled() const { return rayTracingEnabled_; }
 
@@ -318,6 +320,7 @@ namespace threepp::vulkan {
         bool                     storageImageReadWithoutFormat_ = false;
         bool                     depthClamp_ = false;
         bool                     drawIndirectCount_ = false;
+        bool                     fragmentBarycentric_ = false;
 
         bool vsync_ = true;// FIFO when true, else MAILBOX/IMMEDIATE (see createSwapchain)
         bool headlessSurface_ = false;// VK_EXT_headless_surface instead of a window surface

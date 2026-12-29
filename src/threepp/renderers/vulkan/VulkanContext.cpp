@@ -1568,9 +1568,13 @@ namespace threepp::vulkan {
         const bool coopMatExt = hasExtension(deviceExtensions(physicalDevice_), VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
         VkPhysicalDeviceCooperativeMatrixFeaturesKHR supCM{};
         supCM.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+        const bool barycentricExt = hasExtension(deviceExtensions(physicalDevice_), VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
+        VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR supFSB{};
+        supFSB.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR;
+        supFSB.pNext = coopMatExt ? &supCM : nullptr;
         VkPhysicalDeviceVulkan13Features supF13{};
         supF13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
-        supF13.pNext = coopMatExt ? &supCM : nullptr;
+        supF13.pNext = barycentricExt ? static_cast<void*>(&supFSB) : supFSB.pNext;
         VkPhysicalDeviceVulkan12Features supF12{};
         supF12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
         supF12.pNext = &supF13;
@@ -1606,6 +1610,17 @@ namespace threepp::vulkan {
             f12.vulkanMemoryModelDeviceScope = supF12.vulkanMemoryModelDeviceScope;
             f12.shaderFloat16 = VK_TRUE;
             f11.storageBuffer16BitAccess = VK_TRUE;
+        }
+
+        // The three vertices of a pixel's triangle, as the vertex shader left them (VisibilityPass).
+        VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR fFSB{};
+        fFSB.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_BARYCENTRIC_FEATURES_KHR;
+        fragmentBarycentric_ = barycentricExt && supFSB.fragmentShaderBarycentric == VK_TRUE;
+        if (fragmentBarycentric_) {
+            extensions.push_back(VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
+            fFSB.fragmentShaderBarycentric = VK_TRUE;
+            fFSB.pNext = features2.pNext;
+            features2.pNext = &fFSB;
         }
 
         // Virtualized geometry's draws (ClusterPass::draw): the device writes how many there are. Every desktop GPU and

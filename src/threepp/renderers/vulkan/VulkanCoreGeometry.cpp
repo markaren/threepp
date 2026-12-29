@@ -4459,7 +4459,8 @@ namespace {
             before.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
             before.srcStageMask  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
                                    VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT |
-                                   VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | ctx.rtShaderStage2();
+                                   VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                   ctx.rtShaderStage2();
             before.srcAccessMask = VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
             before.dstStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT;
             before.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -4483,7 +4484,8 @@ namespace {
             after.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
             after.dstStageMask  = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
                                   VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT |
-                                  VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | ctx.rtShaderStage2();
+                                  VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
+                                  ctx.rtShaderStage2();
             after.dstAccessMask = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
                                   VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT;
             dep.pMemoryBarriers = &after;

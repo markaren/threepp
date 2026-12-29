@@ -575,7 +575,9 @@ void VulkanRenderer::Impl::recordGbufferRaster(VkCommandBuffer cb) {
             // without occlusion culling (clusterPhases); without it the other
             // meshes all draw in pass A.
             const bool clusterPhases = clustersDrawThisFrame_ && clusterPass_ && clusterPass_->twoPhase();
-            if (!view().secondary && (occlActiveThisFrame_ || clusterPhases) && occlA != VK_NULL_HANDLE &&
+            if (!view().secondary && byTriangleThisFrame_) {
+                recordGbufferByTriangle(cb);
+            } else if (!view().secondary && (occlActiveThisFrame_ || clusterPhases) && occlA != VK_NULL_HANDLE &&
                 occlFb != VK_NULL_HANDLE) {
                 // ── Two-phase occlusion culling ────────────────────────
                 // Filter to last frame's visible set → pass A → farthest
@@ -626,8 +628,8 @@ void VulkanRenderer::Impl::recordGbufferRaster(VkCommandBuffer cb) {
                 RasterPart second;
                 second.clear     = false;
                 second.commands  = occlActiveThisFrame_ ? occl_->phase2Buffer() : VK_NULL_HANDLE;
-                second.decals[0] = first.commands;
-                second.decals[1] = second.commands;
+                second.last[0]   = first.commands;
+                second.last[1]   = second.commands;
                 second.particles = false;
                 second.clusters  = clusterPhases ? RasterPart::Second : RasterPart::None;
                 recordRasterGbufPassInternal(cb, currentFrame, occlB, occlFb, occlMsaa, second);
@@ -1190,8 +1192,13 @@ void VulkanRenderer::Impl::addGbufferPasses(rg::RenderGraph& g) {
                                       VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
                                               VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
                                       VK_IMAGE_LAYOUT_UNDEFINED, true, kDepthRO};
-            // Mesh vertex/index data, read by the vertex stage (kSceneGeometry).
-            const rg::Access kVertexRead{VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT,
+            // The stages that read a mesh's records and vertices: the vertex stage, and in a frame drawn by triangle the
+            // fragment stage that works a pixel's surface out from the corners (gbuffer_triangle.glsl).
+            const VkPipelineStageFlags2 kMeshReads =
+                    VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                    (!view().secondary && byTriangleThisFrame_ ? VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT : VkPipelineStageFlags2{0});
+            // Mesh vertex/index data (kSceneGeometry).
+            const rg::Access kVertexRead{VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT | kMeshReads,
                                          VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT |
                                                  VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
                                          VK_IMAGE_LAYOUT_UNDEFINED, false};
@@ -1200,7 +1207,7 @@ void VulkanRenderer::Impl::addGbufferPasses(rg::RenderGraph& g) {
             const auto useSwayRows = [&](rg::PassBuilder& pass) {
                 if (swaySpans_.empty() || !swayPass_ || swayPass_->rows(f).handle == VK_NULL_HANDLE) return;
                 pass.use(g.importBuffer("sway.rows", swayPass_->rows(f).handle),
-                         rg::Access{VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+                         rg::Access{kMeshReads, VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
                                     VK_IMAGE_LAYOUT_UNDEFINED, false});
             };
             // ── Shadow maps (ShadowMode::ShadowMaps) ───────────────────────────
@@ -1269,7 +1276,7 @@ void VulkanRenderer::Impl::addGbufferPasses(rg::RenderGraph& g) {
                 // DrawInfo, when draw_gen.comp wrote part of it this frame.
                 if (drawGenActive_ && !view().secondary) {
                     pass.use(g.importBuffer("gbuf.drawInfo", view().drawInfoBuffers[f].handle),
-                             rg::Access{VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
+                             rg::Access{kMeshReads, VK_ACCESS_2_SHADER_STORAGE_READ_BIT,
                                         VK_IMAGE_LAYOUT_UNDEFINED, false});
                 }
                 // The ParticleField draws: device-written instance counts and

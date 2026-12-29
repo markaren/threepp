@@ -57,12 +57,12 @@ namespace threepp {
     // hybrid raster G-buffer pass. Called from renderFrame right after
     // cullEntriesAgainstFrustum (which sets MeshEntry::inFrustum) so we
     // can skip culled draws here. The actual GPU dispatch happens in
-    // recordRasterGbufPass via 1-4 vkCmdDrawIndirect calls partitioned
-    // by cull mode (+ a trailing blend-decal bucket).
+    // recordRasterGbufPass via one vkCmdDrawIndirect for each group that
+    // has draws (kDrawGroups).
     //
     // Draw partitioning: walk entries once, sort each visible draw
-    // into one of four buckets (Side::Front/Back/Double, then blend
-    // decals). Buckets are concatenated [Front | Back | Double | Decal]
+    // into its group (Side::Front/Back/Double, blend decals, and what a
+    // frame drawn by triangle keeps apart). Groups are concatenated
     // in the device buffers, and each VkDrawIndirectCommand's firstInstance carries the
     // global DrawInfo index — surfaced to the VS as gl_InstanceIndex
     // so the shader fetches `draws[gl_InstanceIndex]`. This trick
@@ -86,14 +86,14 @@ namespace threepp {
         if (++s.frames < static_cast<uint64_t>(every)) return;
         const double n = double(s.frames);
         THREEPP_LOGF(vulkan::kLogDrawStats, Info, "per frame over %llu: entries %.0f spans %.0f | cached spans %.0f rows %.0f drawn %.0f "
-                     "rebuilt %.0f | other drawn %.0f | tlas rows %.0f rewritten %.0f fills %.2f full %.2f | "
+                     "rebuilt %.0f | draw commands %.0f | tlas rows %.0f rewritten %.0f fills %.2f full %.2f | "
                      "cull walks %.2f chunks %.0f blocks %.0f rows tested %.0f boxed %.0f | "
-                     "span records written %.0f whole spans %.2f | geometry drains so far %llu",
+                     "span records written %.0f whole spans %.2f | triangles in commands %.0f | geometry drains so far %llu",
                      static_cast<unsigned long long>(s.frames), s.entries / n, s.spans / n, s.cachedSpans / n,
                      s.cachedRows / n, s.cachedDrawn / n, s.cacheRebuildRows / n,
-                     (double(s.otherDrawn) - double(s.cachedDrawn)) / n, s.tlasRows / n, s.tlasRewritten / n,
+                     s.drawCommands / n, s.tlasRows / n, s.tlasRewritten / n,
                      s.tlasFills / n, s.tlasFullFills / n, s.cullWalks / n, s.cullChunks / n, s.cullBlocks / n,
-                     s.cullRowsTested / n, s.cullBoxedRows / n, s.spanRecordRows / n, s.spanRecordWhole / n,
+                     s.cullRowsTested / n, s.cullBoxedRows / n, s.spanRecordRows / n, s.spanRecordWhole / n, s.triangles / n,
                      static_cast<unsigned long long>(dynGeomStats_.drains));
         s = {};
     }
@@ -143,6 +143,7 @@ namespace threepp {
         f.wantCull = (i < lastVisibleCullMode_.size()) ? lastVisibleCullMode_[i] : VK_CULL_MODE_BACK_BIT;
         if (i < geomDescsCached_.size()) {
             f.isDecal    = entryMat(i).alphaCutoff == -2.0f;
+            f.holes      = !f.isDecal && entryMat(i).alphaCutoff != 0.0f;
             f.clusterMat = clusterMaterial(entryMat(i));
         }
         if (geom) {
@@ -170,6 +171,7 @@ namespace threepp {
         else if (f.vtxColor != kept.vtxColor) field = "vertex colours";
         else if (f.wantCull != kept.wantCull) field = "cull mode";
         else if (f.isDecal != kept.isDecal) field = "decal";
+        else if (f.holes != kept.holes) field = "holes";
         else if (f.clusterMat != kept.clusterMat) field = "cluster material";
         else if (f.drawStart != kept.drawStart || f.drawCount != kept.drawCount) field = "draw range";
         else if (f.boundsValid != kept.boundsValid ||
@@ -209,15 +211,19 @@ namespace threepp {
             drawGenActive_ = false;
             drawGenSpans_.clear();
             drawGenWork_ = 0;
+            byTriangleThisFrame_ = false;// (nor of a frame that draws nothing: the pass is not resized for one)
         }
         for (auto& g : out.indirectGroups) { g.offset = 0; g.count = 0; }
         out.indirectTotalDraws = 0;
         out.particleDrawSlots.clear();
         out.clusterRuns.clear();
 
-        if (lastVisibleEntries_.empty()) return;
+        if (lastVisibleEntries_.empty()) {
+            vc.commandTriangles = 0;
+            return;
+        }
 
-        // Four buckets: [BACK_cull, FRONT_cull, NONE_cull, decal] order.
+        // A bucket for each of the kDrawGroups, in their order.
         // The view's own scratch (ViewPrepScratch): cleared, not reallocated,
         // so capacity survives across frames.
         auto& draws = vc.prep.draws;
@@ -270,6 +276,9 @@ namespace threepp {
             }
         }
         if (!vc.secondary) clustersDrawThisFrame_ = false;
+        // (Where no window shows the frames, a film and a test get the same ones on every run: this one waits for the compile.)
+        const bool byTriangle = !vc.secondary && wantsTriangles() && visibility_ && visibility_->ready(!ctx->backgroundShadeCompile());
+        if (!vc.secondary) byTriangleThisFrame_ = byTriangle;
 
         // Skip signature: the DrawInfo/cmd/occl-meta contents are a pure
         // function of (scene draw inputs, this view's cull bits, the occl
@@ -281,7 +290,11 @@ namespace threepp {
                 (uint64_t(drawInputsVersion_) << 32) | uint64_t(vc.cullVersion),
                 // The pyramid's generation, not its view handle: a recreated
                 // pyramid can hand back the view value the last one had.
-                (wantOcclMeta ? ((1ull << 63) | occlHiz_->generation()) : 0ull) | (clustersOn ? (1ull << 62) : 0ull)};
+                (wantOcclMeta ? ((1ull << 63) | occlHiz_->generation()) : 0ull) | (clustersOn ? (1ull << 62) : 0ull) |
+                        (byTriangle ? (1ull << 61) : 0ull)};
+        // The outputs kept beside the records are the last build's, whichever slot it was for: where an input that is no
+        // version (the way of drawing) went and came back, they are not this slot's.
+        const bool keptIsThis = vc.cachedIndirectSig == buildSig;
         // A scene with a ParticleField never takes the skip path. The DrawInfo
         // contents would restore correctly, but the particle slots (which hold
         // the push-constant index the particle pipeline needs) would not —
@@ -289,7 +302,7 @@ namespace threepp {
         // leave the view reading another build's index. Fields
         // only appear in scenes that are moving anyway, where the signature
         // never matches; this is here so it cannot be wrong in the case it does.
-        if (particleFields_.empty() && vc.indirectBuiltSig[frame] == buildSig) {
+        if (particleFields_.empty() && keptIsThis && vc.indirectBuiltSig[frame] == buildSig) {
             out.indirectGroups     = vc.cachedIndirectGroups;
             out.indirectTotalDraws = vc.cachedIndirectTotal;
             out.clusterRuns        = vc.cachedClusterRuns;
@@ -310,10 +323,13 @@ namespace threepp {
 
         auto& occlMeta = vc.prep.occl;
         for (auto& v : occlMeta) v.clear();
-        auto bucketOf = [](VkCullModeFlags cm) -> int {
-            if (cm == VK_CULL_MODE_BACK_BIT)  return 0;
-            if (cm == VK_CULL_MODE_FRONT_BIT) return 1;
-            return 2;
+        // (kDrawGroups)
+        const auto bucketOf = [byTriangle](VkCullModeFlags cm, bool isDecal, bool holes) -> int {
+            if (isDecal) return vulkan::impl::kDecalGroup;
+            const int first = holes && byTriangle ? vulkan::impl::kHolesGroup : 0;
+            if (cm == VK_CULL_MODE_BACK_BIT)  return first;
+            if (cm == VK_CULL_MODE_FRONT_BIT) return first + 1;
+            return first + 2;
         };
 
         // Where each visible ParticleField's DrawInfo landed, as (bucket,
@@ -324,7 +340,7 @@ namespace threepp {
 
         // Records per bucket so far (the CPU's and the reserved GPU ranges),
         // and each CPU record's position in its bucket.
-        std::array<uint32_t, 4> bucketTotal{};
+        std::array<uint32_t, vulkan::impl::kDrawGroups> bucketTotal{};
         auto& cpuPos = vc.prep.cpuPos;
         for (auto& v : cpuPos) v.clear();
 
@@ -380,12 +396,11 @@ namespace threepp {
                 if (vcount == 0u) continue;// the loop draws nothing of it either
                 const VkCullModeFlags wantCull =
                         sp.first < lastVisibleCullMode_.size() ? lastVisibleCullMode_[sp.first] : VK_CULL_MODE_BACK_BIT;
-                const bool isDecal = sp.first < geomDescsCached_.size() &&
-                                     entryMat(sp.first).alphaCutoff == -2.0f;
+                const float cutoff = sp.first < geomDescsCached_.size() ? entryMat(sp.first).alphaCutoff : 0.0f;
                 GpuSpanPlan gp;
                 gp.first  = sp.first;
                 gp.count  = sp.count;
-                gp.bucket = isDecal ? 3 : bucketOf(wantCull);
+                gp.bucket = bucketOf(wantCull, cutoff == -2.0f, cutoff != 0.0f);
                 auto& d = gp.desc;
                 for (uint32_t j = 0; j < sp.count; ++j)
                     if (inView(size_t(sp.first) + j)) ++gp.visible;
@@ -514,6 +529,7 @@ namespace threepp {
         uint32_t          memoDrawCount = 0xFFFFFFFFu;
         VkCullModeFlags   memoWantCull  = VK_CULL_MODE_BACK_BIT;
         bool              memoIsDecal   = false;
+        bool              memoHoles     = false;
 
         // ── Large plain instanced spans: the per-span draw cache ────────────
         // (SpanDrawCache). Their records are the per-entry loop's, byte for
@@ -588,7 +604,7 @@ namespace threepp {
             const uint32_t vfirst = std::min(facts.drawStart, vcount);
             vcount = vulkan::impl::wholeTriangles(std::min(vcount - vfirst, facts.drawCount));
             if (vcount == 0u) return true;// the loop draws none of its rows either
-            const int b = facts.isDecal ? 3 : bucketOf(facts.wantCull);
+            const int b = bucketOf(facts.wantCull, facts.isDecal, facts.holes);
 
             // The rows' matrices: the moved ones re-read, all of them on anything else.
             // Only rows moved THIS frame are in meshMovedBits_ (and rows whose
@@ -1016,6 +1032,7 @@ namespace threepp {
                 if (memoCluster && !drawsWholeRange(*memoCluster, memoDrawStart, memoDrawCount)) memoCluster = nullptr;
                 memoWantCull    = f.wantCull;
                 memoIsDecal     = f.isDecal;
+                memoHoles       = f.holes;
             }
             const BlasRecord* rec = memoRec;
             if (!rec || rec->vertex.handle == VK_NULL_HANDLE) continue;
@@ -1033,7 +1050,7 @@ namespace threepp {
             // Blend decals (alphaCutoff == -2 sentinel from materialFromMesh)
             // go to bucket [3]: drawn last, with the albedo-blend pipeline.
             // The deferred shade reads the blended albedo attachment.
-            const int b = memoIsDecal ? 3 : bucketOf(wantCull);
+            const int b = bucketOf(wantCull, memoIsDecal, memoHoles);
 
             DrawInfoGpu di{};
             std::memcpy(di.model, en.worldMatrix.data(), 64);
@@ -1227,9 +1244,17 @@ namespace threepp {
         // handed out.
         if (vc.prepIdMiss) return;
         // Every record, the reserved GPU ranges included.
-        globalIdx = bucketTotal[0] + bucketTotal[1] + bucketTotal[2] + bucketTotal[3];
+        globalIdx = 0;
+        for (const uint32_t n : bucketTotal) globalIdx += n;
 
         out.indirectTotalDraws = globalIdx;
+        uint64_t vertices = 0;
+        for (const auto& group : cmds)
+            for (const auto& cmd : group) vertices += cmd.vertexCount;
+        for (const SpanEmit& e : spanEmits)
+            for (uint32_t r = e.runBegin; !e.virt && r < e.runEnd; ++r) vertices += uint64_t(e.vertexCount) * spanRuns[r].count;
+        for (const auto& gp : gpuPlans) vertices += uint64_t(gp.desc.vertexCount) * gp.visible;
+        vc.commandTriangles = vertices / 3u;
         // Publish only from the primary's build: a secondary reruns this
         // function later in the same frame (wantOcclMeta forced false above)
         // and must not stomp the flag the primary's frame body branched on.
@@ -1240,7 +1265,8 @@ namespace threepp {
             drawStats_.spans += entrySpans_.size();
             drawStats_.cachedSpans += cachePlans.size();
             for (const auto& cp : cachePlans) drawStats_.cachedRows += cp.count;
-            drawStats_.otherDrawn += globalIdx;// minus the cached ones, below
+            drawStats_.drawCommands += globalIdx;
+            drawStats_.triangles += vc.commandTriangles;
             drawStatsTick();
         }
         // Records that draw cluster hierarchies exist, and must be written, with no command at all.
@@ -1258,6 +1284,7 @@ namespace threepp {
             vc.cachedOcclActive     = false;
             vc.cachedClusterRuns.clear();
             if (!vc.secondary) vgeoRunsLastFrame_ = 0;
+            vc.cachedIndirectSig       = buildSig;
             vc.indirectBuiltSig[frame] = buildSig;
             return;
         }
@@ -1343,12 +1370,13 @@ namespace threepp {
         uint8_t* cDst = static_cast<uint8_t*>(mappedCmds);
         uint32_t offset = 0;
         uint32_t cpuRecord = cpuBase;// the next of the other records, with spanRecords
-        std::array<uint32_t, 4> cpuRecordBase{};
-        const VkCullModeFlags cullForBucket[4] = {
+        std::array<uint32_t, vulkan::impl::kDrawGroups> cpuRecordBase{};
+        const VkCullModeFlags cullForBucket[vulkan::impl::kDrawGroups] = {
                 VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_FRONT_BIT, VK_CULL_MODE_NONE,
-                VK_CULL_MODE_NONE// decals: DecalGeometry wraps edges, don't cull
+                VK_CULL_MODE_NONE,// decals: DecalGeometry wraps edges, don't cull
+                VK_CULL_MODE_BACK_BIT, VK_CULL_MODE_FRONT_BIT, VK_CULL_MODE_NONE
         };
-        for (int b = 0; b < 4; ++b) {
+        for (int b = 0; b < vulkan::impl::kDrawGroups; ++b) {
             const uint32_t n = static_cast<uint32_t>(draws[b].size());// the CPU's records
             out.indirectGroups[b].cullMode = cullForBucket[b];
             out.indirectGroups[b].offset   = offset;
@@ -1626,13 +1654,13 @@ namespace threepp {
         vc.cachedOcclActive     = occlThisBuild;
         vc.cachedClusterRuns    = out.clusterRuns;
         if (!vc.secondary) vgeoRunsLastFrame_ = out.clusterRuns.size();
+        vc.cachedIndirectSig       = buildSig;
         vc.indirectBuiltSig[frame] = buildSig;
     }
 
     // Begin the raster G-buffer render pass and ship the prebuilt
-    // indirect-draw groups via 1-4 vkCmdDrawIndirect calls (one per
-    // active cull mode, plus a trailing blend-decal group on the
-    // albedo-blend pipeline). Replaces the prior per-mesh draw loop —
+    // indirect-draw groups, one vkCmdDrawIndirect each (kDrawGroups; the
+    // blend decals on the albedo-blend pipeline). Replaces the prior per-mesh draw loop —
     // see buildIndirectDrawData above for how the GPU buffers are
     // populated.
     void VulkanRenderer::Impl::recordRasterGbufPass(VkCommandBuffer cb, uint32_t frame) {
@@ -1645,7 +1673,7 @@ namespace threepp {
         // images every downstream consumer keeps reading unchanged.
         const bool useMsaa = gbufMsaaSamples_ > 1 && g.framebufferMS != VK_NULL_HANDLE;
         RasterPart all;
-        all.commands = all.decals[0] = view().indirectCmdBuffers[frame].handle;
+        all.commands = all.last[0] = view().indirectCmdBuffers[frame].handle;
         recordRasterGbufPassInternal(cb, frame,
                                      useMsaa ? rasterGbufRenderPassMS : rasterGbufRenderPass,
                                      useMsaa ? g.framebufferMS : g.framebuffer,
@@ -1686,26 +1714,11 @@ namespace threepp {
         rpbi.pClearValues    = part.clear ? clears : nullptr;
         vkCmdBeginRenderPass(cb, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
 
-        // Split-screen: draw the pane region-sized at the origin (the render
-        // pass still clears the whole gbuf, so outside the pane reads as sky).
-        // region().renderExt == full render extent when scissorTest is off.
-        const VkExtent2D gbufReg = region().renderExt;
-        VkViewport viewport{};
-        viewport.x = 0.f;
-        viewport.y = 0.f;
-        viewport.width  = float(gbufReg.width);
-        viewport.height = float(gbufReg.height);
-        viewport.minDepth = 0.f;
-        viewport.maxDepth = 1.f;
-        vkCmdSetViewport(cb, 0, 1, &viewport);
-        VkRect2D scissor{};
-        scissor.offset = {0, 0};
-        scissor.extent = gbufReg;
-        vkCmdSetScissor(cb, 0, 1, &scissor);
+        setGbufferViewport(cb);
 
         const bool drawClusters = part.clusters != RasterPart::None && clustersDrawThisFrame_ && clusterPass_ &&
                                   clusterPass_->active() && !view().secondary;
-        if (prepOut().indirectTotalDraws == 0u && !drawClusters) {
+        if (prepOut().indirectTotalDraws == 0u && !drawClusters && !part.surfaces) {
             vkCmdEndRenderPass(cb);
             return;
         }
@@ -1713,6 +1726,11 @@ namespace threepp {
 
         const VkPipeline indirectPipe = useMsaa ? rasterGbufIndirectPipelineMS : rasterGbufIndirectPipeline;
         const VkPipeline decalPipe    = useMsaa ? rasterGbufDecalPipelineMS : rasterGbufDecalPipeline;
+
+        if (part.surfaces)
+            visibility_->recordSurfaces(cb, view().rasterDescSets[frame],
+                                        clustersDrawThisFrame_ && clusterPass_ ? clusterPass_->visibleAddress() : 0u,
+                                        region().renderExt);
 
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, indirectPipe);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -1724,35 +1742,23 @@ namespace threepp {
         // sets can fire two or three. cullMode flips between calls
         // via the dynamic cullMode state — far cheaper than re-doing
         // it per draw.
-        constexpr VkDeviceSize cmdStride = sizeof(VkDrawIndirectCommand);
-        for (int b = 0; b < 3; ++b) {
-            const auto& g = prepOut().indirectGroups[b];
-            if (g.count == 0u || part.commands == VK_NULL_HANDLE) continue;
-            vkCmdSetCullMode(cb, g.cullMode);
-            vkCmdDrawIndirect(cb,
-                              part.commands,
-                              static_cast<VkDeviceSize>(g.offset) * cmdStride,
-                              g.count,
-                              static_cast<uint32_t>(cmdStride));
-        }
+        recordDrawGroups(cb, part.commands, 0, vulkan::impl::kDecalGroup);
         // Virtualized geometry: one indirect draw call per cull-mode bucket over the triangle list the cluster passes wrote,
         // on the sibling pipeline whose vertex stage reads their other lists (CLUSTER_MODE). Same render pass, layout, descriptor
         // set and fragment stage as above. Before the decals: they blend over a receiver that is already in the buffers
         // (drawn after them, a decal passed the depth test against an empty buffer and was then overwritten).
-        if (drawClusters) recordClusterDraws(cb, useMsaa, part.clusters == RasterPart::Second);
+        if (drawClusters)
+            recordClusterDraws(cb, useMsaa ? rasterGbufClusterPipelineMS : rasterGbufClusterPipeline,
+                               part.clusters == RasterPart::Second);
 
         // Blend decals last: albedo-blend pipeline lerps over the receivers
         // rasterized above (same layout/descriptors, no set rebind needed).
-        for (const VkBuffer decals : part.decals) {
-            const auto& g = prepOut().indirectGroups[3];
-            if (g.count == 0u || decals == VK_NULL_HANDLE) continue;
+        // Before them the materials with holes of a frame drawn by triangle, on
+        // the pipeline that is still bound: that frame drew nothing since.
+        for (const VkBuffer c : part.last) recordDrawGroups(cb, c, vulkan::impl::kHolesGroup, vulkan::impl::kDrawGroups);
+        if (prepOut().indirectGroups[vulkan::impl::kDecalGroup].count != 0u) {
             vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, decalPipe);
-            vkCmdSetCullMode(cb, g.cullMode);
-            vkCmdDrawIndirect(cb,
-                              decals,
-                              static_cast<VkDeviceSize>(g.offset) * cmdStride,
-                              g.count,
-                              static_cast<uint32_t>(cmdStride));
+            for (const VkBuffer c : part.last) recordDrawGroups(cb, c, vulkan::impl::kDecalGroup, vulkan::impl::kDecalGroup + 1);
         }
 
         // ParticleFields last, on the sibling pipeline. Same render pass, same
@@ -1761,6 +1767,78 @@ namespace threepp {
         if (drawParticleFields) recordParticleFieldDraws(cb, useMsaa);
 
         vkCmdEndRenderPass(cb);
+    }
+
+    void VulkanRenderer::Impl::setGbufferViewport(VkCommandBuffer cb) {
+        // Split-screen: draw the pane region-sized at the origin (the render
+        // pass still clears the whole gbuf, so outside the pane reads as sky).
+        // region().renderExt == full render extent when scissorTest is off.
+        const VkExtent2D gbufReg = region().renderExt;
+        VkViewport viewport{};
+        viewport.width    = float(gbufReg.width);
+        viewport.height   = float(gbufReg.height);
+        viewport.maxDepth = 1.f;
+        vkCmdSetViewport(cb, 0, 1, &viewport);
+        const VkRect2D scissor{{0, 0}, gbufReg};
+        vkCmdSetScissor(cb, 0, 1, &scissor);
+    }
+
+    void VulkanRenderer::Impl::recordDrawGroups(VkCommandBuffer cb, VkBuffer commands, int first, int end) {
+        if (commands == VK_NULL_HANDLE) return;
+        constexpr VkDeviceSize cmdStride = sizeof(VkDrawIndirectCommand);
+        for (int b = first; b < end; ++b) {
+            const auto& g = prepOut().indirectGroups[b];
+            if (g.count == 0u) continue;
+            vkCmdSetCullMode(cb, g.cullMode);
+            vkCmdDrawIndirect(cb, commands, static_cast<VkDeviceSize>(g.offset) * cmdStride, g.count,
+                              static_cast<uint32_t>(cmdStride));
+        }
+    }
+
+    bool VulkanRenderer::Impl::wantsTriangles() const {
+        return (byTriangleEnv_ ? *byTriangleEnv_ != 0 : denseTriangles_) && ctx->fragmentBarycentricSupported() &&
+               gbufMsaaSamples_ <= 1 && !triangleView_ && !paneActive();
+    }
+
+    // The triangles first, in one pass or, with the depth pyramid built in the middle, in two (recordGbufferRaster has the
+    // ordinary way through the same steps); then, over their depth, the surfaces of the ones that were left and what the
+    // visibility pass does not take. The pyramid is built without the materials with holes: they hide little.
+    void VulkanRenderer::Impl::recordGbufferByTriangle(VkCommandBuffer cb) {
+        const uint32_t frame         = currentFrame;
+        const bool     clusters      = clustersDrawThisFrame_ && clusterPass_ && clusterPass_->active();
+        const bool     clusterPhases = clusters && clusterPass_->twoPhase();
+        VkBuffer       commands[2]   = {view().indirectCmdBuffers[frame].handle, VK_NULL_HANDLE};
+        if (occlActiveThisFrame_) {
+            occl_->recordFilter(cb, frame, prepOut().indirectTotalDraws);
+            commands[0] = occl_->phase1Buffer();
+            commands[1] = occl_->phase2Buffer();
+        }
+        const auto drawTriangles = [&](bool second) {
+            visibility_->beginTriangles(cb, frame, !second);
+            setGbufferViewport(cb);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, rasterPipelineLayout, 0, 1,
+                                    &view().rasterDescSets[frame], 0, nullptr);
+            vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, visibility_->meshes());
+            recordDrawGroups(cb, commands[second ? 1 : 0], 0, vulkan::impl::kDecalGroup);
+            if (clusters && (!second || clusterPhases)) recordClusterDraws(cb, visibility_->clusters(), second);
+            vkCmdEndRenderPass(cb);
+        };
+        drawTriangles(false);
+        if (occlActiveThisFrame_ || clusterPhases) {
+            occlHiz_->record(cb, frame);
+            vgeoHizBuilt_           = pyramidCamera();
+            vgeoHizBuiltGeneration_ = occlHiz_->generation();
+            if (occlActiveThisFrame_)
+                occl_->recordCullTest(cb, frame, prepOut().indirectTotalDraws, occlHiz_->mips(), renderExtent());
+            if (clusterPhases) clusterPass_->recordSecond(cb, frame);
+            drawTriangles(true);
+        }
+        RasterPart rest;
+        rest.surfaces = true;
+        rest.last[0]  = commands[0];
+        rest.last[1]  = commands[1];
+        rest.clusters = RasterPart::None;
+        recordRasterGbufPassInternal(cb, frame, rasterGbufOnDepthPass, view().rasterGbufs[frame].framebuffer, false, rest);
     }
 
     // One vkCmdDrawIndirect per visible ParticleField. Each is a SINGLE record

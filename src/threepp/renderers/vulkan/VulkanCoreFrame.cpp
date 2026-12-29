@@ -1248,6 +1248,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
             // The cluster passes' runs, the view's numbers and this slot's descriptors: the records they read are
             // final now.
             prepareClusterPass(currentFrame, camera);
+            countTriangles();
             prepareTlasGen(currentFrame);
             // ParticleField position rings + FieldDesc SSBO. Same site for the
             // same reason (R6): this writes this slot's host-visible buffers,

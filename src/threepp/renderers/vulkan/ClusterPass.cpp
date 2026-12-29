@@ -62,6 +62,10 @@ namespace threepp::vulkan {
         }
 
         constexpr VkAccessFlags2 kShaderRW = VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
+        // What reads the visible clusters' list: the vertex stage, and the G-buffer's fragment stage in a frame drawn by
+        // triangle (VisibilityPass).
+        constexpr VkPipelineStageFlags2 kListReads =
+                VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
     }// namespace
 
     uint64_t ClusterPass::maxWork() { return 0xFFFFFFFEull; }
@@ -386,7 +390,7 @@ namespace threepp::vulkan {
         recordDraws(cb, frame, 1);
         recordReadback(cb, frame);
         memBarrier(cb, kCompute, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                   VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT | kIndirect,
+                   kListReads | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT | kIndirect,
                    VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
     }
 
@@ -461,7 +465,7 @@ namespace threepp::vulkan {
             pass.use(g.importBuffer(name, b.handle), rg::Access{stages, reads, VK_IMAGE_LAYOUT_UNDEFINED, writes});
         };
         use("cluster.tris", tris_, VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT, VK_ACCESS_2_INDEX_READ_BIT);
-        use("cluster.visible", visible_, VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
+        use("cluster.visible", visible_, kListReads, VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
         use("cluster.commands", commands_, kIndirect, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);
         use("cluster.counters", counters_, writes ? kIndirect | VK_PIPELINE_STAGE_2_TRANSFER_BIT : kIndirect,
             writes ? VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT : VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT);

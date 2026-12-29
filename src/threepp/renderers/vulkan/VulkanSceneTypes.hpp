@@ -299,6 +299,7 @@ namespace threepp::vulkan::impl {
         uint32_t stableId = 0u;
         uint16_t classId = 0u;
         bool vtxColor = false, isDecal = false, boundsValid = false;
+        bool holes = false;// a material with an alpha test
         bool clusterMat = false;// Impl::clusterMaterial of the entries' record
         bool idsKnown = false;// stableId and classId as the primary's build met them
         bool occlBitKnown = false;
@@ -604,6 +605,11 @@ namespace threepp::vulkan::impl {
         float bounds[4] = {0.f, 0.f, 0.f, 0.f};// the mesh's bounding sphere in object space: centre xyz, radius
         float swayPad = 0.f;// EntrySpan::swayPad: the cluster culls widen their spheres by it
     };
+
+    // The groups the G-buffer's draws are sorted into, each one indirect call: by cull mode (back, front, none), the blend
+    // decals, and by cull mode again the materials with holes, which are only apart from the first three in a frame drawn
+    // by triangle (VisibilityPass).
+    inline constexpr int kDrawGroups = 7, kDecalGroup = 3, kHolesGroup = 4;
 
     // Per-cull-mode dispatch span into indirectCmdBuffers[frame].
     struct DrawGroup {

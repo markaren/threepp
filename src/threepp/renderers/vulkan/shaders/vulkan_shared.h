@@ -148,6 +148,10 @@
 #define kLodFadeCutMask    0x3FFF0000u
 #define kLodFadeSteps      16383u// odd: a pair's cut is never exactly half, so one side casts
 
+// The visibility pass's picture of the triangles (gbuffer_vis.frag): the first number of a pixel is a draw record + 1, or
+// with this bit a place in the visible clusters' list + 1.
+#define kVisCluster        0x80000000u
+
 // The deferred shade's ray-query categories (setCountRays; frame_timings
 // rays_sun ... rays_other, in this order). Sun: the surface's direct light;
 // soft sun: sunShadowVis's penumbra probe and refinement; GI: the gather, its

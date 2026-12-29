@@ -378,20 +378,21 @@ void VulkanRenderer::Impl::createRasterGbufRenderPass() {
         }
 
 void VulkanRenderer::Impl::createOcclRenderPasses(VkSampleCountFlagBits samples,
-                            VkRenderPass& outA, VkRenderPass& outB) {
-            auto build = [&](bool phaseA, VkRenderPass& out) {
+                            VkRenderPass& outA, VkRenderPass& outB, VkRenderPass* onDepth) {
+            // last: the pass leaves the colours as the single pass does.
+            auto build = [&](bool clearColors, bool clearDepth, bool last, VkRenderPass& out) {
                 VkAttachmentDescription attachments[6]{};
                 attachments[0].format         = VK_FORMAT_R16G16B16A16_SFLOAT;
                 attachments[0].samples        = samples;
-                attachments[0].loadOp         = phaseA ? VK_ATTACHMENT_LOAD_OP_CLEAR
-                                                       : VK_ATTACHMENT_LOAD_OP_LOAD;
+                attachments[0].loadOp         = clearColors ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                                                            : VK_ATTACHMENT_LOAD_OP_LOAD;
                 attachments[0].storeOp        = VK_ATTACHMENT_STORE_OP_STORE;
                 attachments[0].stencilLoadOp  = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
                 attachments[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-                attachments[0].initialLayout  = phaseA ? VK_IMAGE_LAYOUT_UNDEFINED
-                                                       : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-                attachments[0].finalLayout    = phaseA ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
-                                                       : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                attachments[0].initialLayout  = clearColors ? VK_IMAGE_LAYOUT_UNDEFINED
+                                                            : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                attachments[0].finalLayout    = last ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+                                                     : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
                 attachments[1] = attachments[0];
                 attachments[2] = attachments[0];
                 attachments[2].format = VK_FORMAT_R32G32B32A32_UINT;
@@ -400,8 +401,9 @@ void VulkanRenderer::Impl::createOcclRenderPasses(VkSampleCountFlagBits samples,
                 attachments[4].format = VK_FORMAT_R8G8B8A8_UNORM;
                 attachments[5]        = attachments[0];
                 attachments[5].format = VK_FORMAT_D32_SFLOAT;
-                attachments[5].initialLayout = phaseA ? VK_IMAGE_LAYOUT_UNDEFINED
-                                                      : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+                attachments[5].loadOp = clearDepth ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
+                attachments[5].initialLayout = clearDepth ? VK_IMAGE_LAYOUT_UNDEFINED
+                                                          : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
                 attachments[5].finalLayout   = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 
                 VkAttachmentReference colorRefs[5]{};
@@ -468,8 +470,9 @@ void VulkanRenderer::Impl::createOcclRenderPasses(VkSampleCountFlagBits samples,
                 check(vkCreateRenderPass(ctx->device(), &rpci, nullptr, &out),
                       "vkCreateRenderPass(occl phase)");
             };
-            build(true, outA);
-            build(false, outB);
+            build(true, true, false, outA);
+            build(false, false, true, outB);
+            if (onDepth) build(true, false, true, *onDepth);
         }
 
 void VulkanRenderer::Impl::createRasterGbufRenderPassMS(VkSampleCountFlagBits samples) {
@@ -1240,8 +1243,10 @@ void VulkanRenderer::Impl::syncGiHalfImages() {
 void VulkanRenderer::Impl::createRasterDsLayoutAndPool() {
             // binding 0: per-frame CameraUbo (vertex + fragment — gbuffer.frag
             //            reads cam.jitter for the alpha-hash cutout discard)
-            // binding 1: motionMat[] storage (vertex; same VkBuffer as the
-            //            deferred shade's binding 10)
+            // binding 1: motionMat[] storage (vertex, and as bindings 4 and
+            //            6 the fragment stage that works a pixel's surface
+            //            out from its triangle, gbuffer_triangle.glsl; same
+            //            VkBuffer as the deferred shade's binding 10)
             // binding 2: mats[] storage (fragment; for normal-map index + uvTransformNormal)
             // binding 3: albedoMaps[] bindless sampler array (fragment;
             //            same VkImage handles as the deferred shade's binding 8)
@@ -1262,7 +1267,7 @@ void VulkanRenderer::Impl::createRasterDsLayoutAndPool() {
             bindings[1].binding         = 1;
             bindings[1].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             bindings[1].descriptorCount = 1;
-            bindings[1].stageFlags      = VK_SHADER_STAGE_VERTEX_BIT;
+            bindings[1].stageFlags      = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
             bindings[2].binding         = 2;
             bindings[2].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             bindings[2].descriptorCount = 1;
@@ -1274,7 +1279,7 @@ void VulkanRenderer::Impl::createRasterDsLayoutAndPool() {
             bindings[4].binding         = 4;
             bindings[4].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             bindings[4].descriptorCount = 1;
-            bindings[4].stageFlags      = VK_SHADER_STAGE_VERTEX_BIT;
+            bindings[4].stageFlags      = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
             bindings[5].binding         = 5;
             bindings[5].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             bindings[5].descriptorCount = 1;
@@ -1282,7 +1287,7 @@ void VulkanRenderer::Impl::createRasterDsLayoutAndPool() {
             bindings[6].binding         = 6;
             bindings[6].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             bindings[6].descriptorCount = 1;
-            bindings[6].stageFlags      = VK_SHADER_STAGE_VERTEX_BIT;
+            bindings[6].stageFlags      = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
             // The LAYOUT is shared by every view — one set shape, created once.
             // The POOL and SETS below are per-view (see ViewContext), so this
