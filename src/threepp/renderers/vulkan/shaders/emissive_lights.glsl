@@ -879,8 +879,10 @@ bool emNextTriangle(inout uint k, inout uint next, inout uint end, inout float p
     return true;
 }
 
-// WHAT A LAMP GIVES FOR THE PICK'S LOBE, ALL OF IT. At a few points of a strip lamp its highlight was a row of dots, or a line on every
-// fold of the roof over it. The lobe is a cosine's, bent (lobe_bend.glsl): bent back, the lamp's triangles add up along their edges.
+// WHAT A LAMP GIVES FOR THE PICK'S LOBE, ALL OF IT, of a list in groups. At a few points of a strip lamp its highlight was a line on
+// every fold of the roof over it. The lobe is a cosine's, bent (lobe_bend.glsl): bent back, the lamp's triangles add up along their edges.
+// (Not so of a table's lamps: these are drawn by what they give and have kEmPickPoints points each. All of each lamp drawn would take a
+// millisecond of a 1920 x 1200 frame in a hall with strip lights, for a highlight that is hardly another.)
 mat3  gEmBend;// from the world to the cosine's frame,
 float gEmBendAll;// and what all of the lobe gives without its Fresnel term, as emPickLobe counts, by that of the cosine
 void emPickBend(in EmPick pk) {
@@ -934,27 +936,6 @@ bvec4 emDraw(float y, inout float sum, inout vec4 turn) {
     turn = mix((turn - chance) / max(1.0 - chance, 1e-6), turn / max(chance, 1e-30), drawn);
     return drawn;
 }
-// Lamp r, whose record is i, its second one `other` behind (emWhole), and a point of it to send a shadow ray to: `at`, drawn by what they
-// give (`turn`), left as it is if none of it is seen.
-vec3 emPickLamp(in EmPick pk, vec3 P, in EmTri r, uint i, uint l, uint other, vec3 shift, float turn, inout vec4 at) {
-    const uvec2 whole = emWhole(r, i, l, other, false);
-    if (whole.y > 0u) {
-        vec3  E = vec3(0.0), place;
-        float sum = 0.0;
-        vec4  turns = vec4(turn);
-        for (uint k = whole.x; k < whole.x + whole.y; ++k) {
-            const vec3  e = emPickTriangle(pk, emissiveTris[k], P, place);
-            const float y = dot(e, vec3(0.2126, 0.7152, 0.0722));
-            E += e;
-            if (y > 0.0 && emDraw(y, sum, turns).x) at = vec4(place, 0.0);
-        }
-        return E;
-    }
-    const uint first = uint(r.v2.x + 0.5), tris = max(uint(abs(r.v2.y) + 0.5), 1u);
-    const vec3 e = emPickEval(pk, P, first, first + tris - 1u, r.v1.w, r.v2.w, 0.0, 1.0, kEmPickPoints, 0.0, shift);
-    if (gEmPickAt[kEmPickPoints - 1].w > 0.0) at = vec4(emPickAim(kEmPickPoints, turn), 0.0);
-    return e;
-}
 // How far a lamp in `ball` is from being one point, `ratio` its radius by how far off it is. In a highlight its shape is told by less, a
 // part of the lobe's width (kEmPointLobe), where it lies in the lobe.
 float emPickNear(in EmPick pk, vec3 P, vec4 ball, float ratio) {
@@ -966,7 +947,7 @@ float emPickNear(in EmPick pk, vec3 P, vec4 ball, float ratio) {
 // What all the lamps of the groups give for the pick's lobe (gEmPickAtE), and where the shadow rays go: each to one of them drawn by
 // that, and ends w before it.
 vec4  gEmGroupRay[kEmGroupRays];
-float gEmLit = 0.0;// (the brightness of that)
+float gEmLit = 0.0;// How bright the point is lit without its highlights (deferred_shade.comp): what is little beside it is not looked at closely.
 void emPickGroups(in EmPick pk, vec3 P, vec3 shift) {
     const uvec2 groups = emGroups();
     const vec3  bright = vec3(0.2126, 0.7152, 0.0722);
@@ -1113,9 +1094,11 @@ bool emPickSample(inout EmPick pk, int s, vec3 P, vec3 shift, out EmSample es) {
     es.w = 1.0; es.gw = 1.0; es.backoff = 0.0; es.lp = P;
     const float turn = fract(shift.x + float(s) * 0.7548776662);
 #ifdef SHADE_FAST
-    if (s == 0 && (pk.L > 0u || pk.points == kEmInGroups)) emPickBend(pk);
     if (pk.points == kEmInGroups) {
-        if (s == 0) emPickGroups(pk, P, shift);
+        if (s == 0) {
+            emPickBend(pk);
+            emPickGroups(pk, P, shift);
+        }
         es.lp = gEmGroupRay[s].xyz; es.backoff = gEmGroupRay[s].w;
         // The middle of a lamp that is partly under the horizon may be so itself: the ray goes just over it.
         const float up = dot(pk.N, es.lp - P), low = 0.02 * length(es.lp - P);
@@ -1172,30 +1155,9 @@ bool emPickSample(inout EmPick pk, int s, vec3 P, vec3 shift, out EmSample es) {
                 const float ratio = r.v0.w * inversesqrt(max(dot(toC, toC), 1e-12));
                 // From its centre the weight is the light it gives; near, and where it
                 // counts, it is evaluated, once for all the strata it is in.
-#ifdef SHADE_FAST
-                const float near  = emPickNear(pk, P, r.v0, ratio) * smoothstep(0.015625, 0.03125, w / pk.sum);
-#else
                 const float near  = smoothstep(kEmProxyMaxRatio, 1.5 * kEmProxyMaxRatio, ratio)
                                   * smoothstep(0.015625, 0.03125, w / pk.sum);
-#endif
                 vec3 e = r.emission.rgb * (w / max(dot(r.emission.rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-20));
-#ifdef SHADE_FAST
-                // Its light once for all the strata it is in, and a point of its own for the ray of each.
-                const bool here = t >= from && t < pk.upTo;
-                vec4 seen = r.v0;
-                if (near > 0.0 && (here || !aimed || gEmPickAtLight != pk.at)) {
-                    gEmPickAtE     = emPickLamp(pk, P, r, pc.emissiveCount + 1u + pk.at, pk.at, pk.L, shift, clamp((t - from) / w, 0.0, 0.999), seen);
-                    gEmPickAtLight = pk.at;
-                }
-                if (near > 0.0) e = mix(e, gEmPickAtE, near);
-                E += e * (part / w);
-                if (here || !aimed) {
-                    if (dot(pk.N, seen.xyz - P) > 0.0) {
-                        es.lp = seen.xyz; es.backoff = seen.w;
-                        aimed = true;
-                    }
-                }
-#else
                 if (near > 0.0) {
                     if (gEmPickAtLight != pk.at) {
                         const uint first = uint(r.v2.x + 0.5), tris = max(uint(abs(r.v2.y) + 0.5), 1u);
@@ -1215,7 +1177,6 @@ bool emPickSample(inout EmPick pk, int s, vec3 P, vec3 shift, out EmSample es) {
                         aimed = true;
                     }
                 }
-#endif
             }
             if (pk.upTo >= hi || pk.at + 1u >= pk.L) break;
             pk.upTo += gEmPickW[++pk.at];

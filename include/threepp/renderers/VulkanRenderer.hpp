@@ -935,9 +935,9 @@ namespace threepp {
         //     lights, glowing surfaces, a second sun, the first past its maps)
         //     come from a few rays at half resolution, averaged over up to 24
         //     frames; in fog the lamps have the maps' shadows alone. What the
-        //     glowing surfaces give, and their highlights, are summed over the
-        //     whole of each (of more than 64 of them, those far off in groups),
-        //     and the rays only tell how much of it is seen;
+        //     glowing surfaces give is summed over the whole of each (of more
+        //     than 64 of them, those far off in groups, and their highlights as
+        //     well), and the rays only tell how much of it is seen;
         //   * the light that surfaces send each other, and the AO
         //     (setDeferredAO), are found by one ray to every four pixels,
         //     averaged over up to 32 frames and with those round about on the
