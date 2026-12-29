@@ -1,7 +1,9 @@
 #version 460
 #extension GL_GOOGLE_include_directive : enable
 
-// Temporal average after DLSS Ray Reconstruction.
+// Temporal average after DLSS Ray Reconstruction, and after DLSS Super
+// Resolution where nothing has denoised what it is given (the fast mode, whose
+// light has a little noise left and whose finest geometry flickers).
 //
 // RR's output keeps changing from frame to frame on flat, bounce-lit surfaces
 // even when nothing moves: about a display level a pixel on a wall lit by one

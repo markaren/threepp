@@ -2012,7 +2012,6 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 // shade wrote (its kRayRecon permutation, the same
                 // rrShadeActive verdict) and the camera matrices.
                 const bool dlssRr = rrShadeActive();
-                vulkan::TaaResolve::SettleHistory settleHistory{};
                 if (dlssRr) {
                     din.rayReconstruction = true;
                     din.diffuseAlbedo  = {gb[f].rrDiffuseAlbedo.image, gb[f].rrDiffuseAlbedo.view, VK_FORMAT_R8G8B8A8_UNORM};
@@ -2021,16 +2020,22 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     din.hitDistance    = {gb[f].rrHitDist.image, gb[f].rrHitDist.view, VK_FORMAT_R16_SFLOAT};
                     std::copy(prepOut().dlssWorldToView.begin(), prepOut().dlssWorldToView.end(), din.worldToView);
                     std::copy(prepOut().dlssViewToClip.begin(), prepOut().dlssViewToClip.end(), din.viewToClip);
-                    // RR reads its output again on a later frame, so it gets a
-                    // pair of images nothing else writes, and rr.settle below
-                    // makes from them the picture the rest of the frame reads.
+                }
+                // RR keeps changing its result from frame to frame, and so does
+                // SR where nothing has denoised what it is given (the fast mode).
+                // Such a picture is averaged over frames below (rr_settle.comp).
+                // It goes to a pair of images nothing else writes, as RR reads
+                // its output again on a later frame.
+                const bool settles = dlssRr || fastMode_;
+                vulkan::TaaResolve::SettleHistory settleHistory{};
+                if (settles) {
                     settleHistory = view().taa_->advanceSettle(frameSerial_);
                     din.outputImage = view().taa_->rrOutputImage(writeSlot);
                     din.outputView  = view().taa_->rrOutputView(writeSlot);
                 }
                 viewDlssReset = false;
-                const auto upscaled = dlssRr ? g.importImage("taa.rrOutput", din.outputImage, kColor, 1, kGeneral)
-                                             : history;
+                const auto upscaled = settles ? g.importImage("taa.rrOutput", din.outputImage, kColor, 1, kGeneral)
+                                              : history;
 
                 auto pass = g.addPass("dlss", [this, din, f, viewDlss](VkCommandBuffer c) mutable {
                     din.cmd = c;
@@ -2049,11 +2054,10 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                             .use(g.importImage("rr.specularAlbedo", gb[f].rrSpecularAlbedo.image, kColor, 1, kGeneral), discard)
                             .use(g.importImage("rr.normalRough", gb[f].rrNormalRough.image, kColor, 1, kGeneral), discard)
                             .use(g.importImage("rr.hitDist", gb[f].rrHitDist.image, kColor, 1, kGeneral), discard);
-
-                    // RR keeps changing its result from frame to frame, so it
-                    // is averaged over frames along the motion vectors here
-                    // (rr_settle.comp), ahead of the lens, the bloom and the
-                    // tone map.
+                }
+                if (settles) {
+                    // Along the motion vectors, ahead of the lens, the bloom
+                    // and the tone map.
                     vulkan::TaaResolve::SettleInputs settle{};
                     settle.raw          = din.outputView;
                     settle.resolved     = view().taa_->historyView(writeSlot);
@@ -2071,7 +2075,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     settle.restart      = din.reset || settleHistory.restart;
                     settle.historyCap   = envHistoryCap_;
                     vulkan::TaaResolve* taa = view().taa_.get();
-                    auto average = g.addPass("rr.settle", [taa, settle, f](VkCommandBuffer c) {
+                    auto average = g.addPass(dlssRr ? "rr.settle" : "dlss.settle", [taa, settle, f](VkCommandBuffer c) {
                         taa->recordSettle(c, f, settle);
                     });
                     average.use(upscaled, rg::storageRead())
@@ -2090,7 +2094,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                     addDof(*dofUpscaled_, history, region().swapExt, /*unjittered=*/true, "dof.upscaled");
                 }
                 addUpscaledBloom(history);
-                addHdrPostAndFinalize(history, dlssRr);
+                addHdrPostAndFinalize(history, settles);
             }
 #endif
 #if defined(THREEPP_WITH_FSR)
