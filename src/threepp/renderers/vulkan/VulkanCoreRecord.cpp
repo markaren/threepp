@@ -2019,6 +2019,7 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 if (uncovered) {
                     din.prevDepthView  = gbPrev.depth.view;
                     din.prevMotionView = gbPrev.motion.view;
+                    std::copy(view().taaDepthLin_.begin(), view().taaDepthLin_.end(), din.depthLin);
                 }
                 // Ray Reconstruction (setDlssRayReconstruction): the DLSSD
                 // evaluate replaces SR's, with the four guides this frame's

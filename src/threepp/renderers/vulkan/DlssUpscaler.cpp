@@ -418,7 +418,9 @@ namespace threepp::vulkan {
             vkCmdBindPipeline(in.cmd, VK_PIPELINE_BIND_POINT_COMPUTE, reactivePipe_);
             vkCmdBindDescriptorSets(in.cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
                                     reactivePipeLayout_, 0, 1, &reactiveSets_[in.frame], 0, nullptr);
-            struct { uint32_t w, h; float v; uint32_t uncovered; } pcm{in.renderWidth, in.renderHeight, in.reactiveValue, uncovered ? 1u : 0u};
+            struct { uint32_t w, h; float v; uint32_t uncovered; float depthLin[4]; } pcm{
+                    in.renderWidth, in.renderHeight, in.reactiveValue, uncovered ? 1u : 0u,
+                    {in.depthLin[0], in.depthLin[1], in.depthLin[2], in.depthLin[3]}};
             vkCmdPushConstants(in.cmd, reactivePipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT,
                                0, sizeof(pcm), &pcm);
             vkCmdDispatch(in.cmd, (in.renderWidth + 7u) / 8u, (in.renderHeight + 7u) / 8u, 1u);
@@ -739,7 +741,7 @@ namespace threepp::vulkan {
               "vkCreateDescriptorSetLayout(dlss.mask)");
 
         VkPushConstantRange pcr{};
-        pcr.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT; pcr.offset = 0; pcr.size = 16;// w,h,value,uncovered
+        pcr.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT; pcr.offset = 0; pcr.size = 32;// w,h,value,uncovered,depthLin
         VkPipelineLayoutCreateInfo plci{};
         plci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         plci.setLayoutCount = 1; plci.pSetLayouts = &reactiveDsLayout_;

@@ -174,6 +174,7 @@ namespace threepp::vulkan {
             // the mask in SHADER_READ_ONLY (biasMaskView).
             VkImageView   prevDepthView  = VK_NULL_HANDLE;
             VkImageView   prevMotionView = VK_NULL_HANDLE;
+            float         depthLin[4]    = {};// view distance = ([0] d + [1]) / ([2] d + [3])
 
             // Ray Reconstruction. When set and rayReconstructionValid(), the
             // DLSSD evaluate runs instead of SR's, with the shade's four guide

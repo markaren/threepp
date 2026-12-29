@@ -440,7 +440,7 @@ void fastLight() {
                 vec4(clamp(way, fp16.x, fp16.y), room));
     imageStore(indirectImage, hp, vec4(clamp(R.xyz, fp16.x, fp16.y), R.w));
     imageStore(shadowVisImage, hp, vec4(A.xy, clamp(A.zw, fp16.x, fp16.y)));
-    imageStore(demodColorImage, hp, vec4(octEncode(normalize(nTap.xyz * 2.0 - 1.0)), max(-viewH.z / viewH.w, 1e-4), fine.x));
+    imageStore(demodColorImage, hp, vec4(octEncode(normalize(nTap.xyz * 2.0 - 1.0)), clamp(-viewH.z / viewH.w, 1e-4, 6.0e4), fine.x));// (what a half float holds)
 }
 
 void main() {

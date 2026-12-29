@@ -25,10 +25,15 @@ layout(push_constant) uniform Pc {
     uint  height;
     float value;// for flagged pixels (0..1)
     uint  uncovered;
+    vec4  depthLin;// view distance = (x d + y) / (z d + w)
 } pc;
 
-const float kNearer = 1.005;// (depths, reversed)
+const float kNearer = 1.005;// (view distances)
 const float kMoved  = 1.0;  // (render pixels)
+
+float viewDistance(float d) {
+    return abs((pc.depthLin.x * d + pc.depthLin.y) / (pc.depthLin.z * d + pc.depthLin.w));
+}
 
 void main() {
     const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
@@ -49,7 +54,7 @@ void main() {
             // And what was there moves otherwise than this. A groove between two boards, a gap in the leaves: narrower than a pixel,
             // one frame's jitter finds it and the next one's does not, and it has been in view all the time.
             const vec2 by = (texelFetch(gbufMotionPrev, ivec2(was), 0).xy - m.xy) * 0.5 * size;
-            if (min(min(d.x, d.y), min(d.z, d.w)) > kNearer * motionPrevDepth(m) && dot(by, by) >= kMoved * kMoved) bias = 1.0;
+            if (kNearer * viewDistance(min(min(d.x, d.y), min(d.z, d.w))) < viewDistance(motionPrevDepth(m)) && dot(by, by) >= kMoved * kMoved) bias = 1.0;
         }
     }
     imageStore(outBias, px, vec4(bias, 0.0, 0.0, 0.0));
