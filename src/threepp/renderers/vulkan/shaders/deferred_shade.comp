@@ -463,8 +463,9 @@ void shadeMain() {
     const bool metalRays = kFast && !edgePass() && !glassSkip && !swapSurface && fastMetal(am.a, nTap.w);
     if (metalRays) {
         const vec4 it = imageLoad(demodColorImage, px);
-        gFastLight.lobe    = vec4(it.xyz, 1.0);
-        gFastLight.lobeSky = it.w;
+        gFastLight.lobe    = vec4(abs(it.xyz), 1.0);
+        gFastLight.lobeSky = abs(it.w);
+        imageStore(reflAuxImage, px, it);// for the next frame's (fast_metal_even.comp)
     } else if (kFast && !edgePass()) {
         imageStore(reflAuxImage, px, vec4(0.0));// so that no metal of the same thing takes what an older frame left here for its own
     }

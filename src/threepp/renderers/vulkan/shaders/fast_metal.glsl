@@ -14,10 +14,11 @@
 //                    a pixel that had none
 //   demodColorImage  xy the way it went (octahedral), z how far it got, kMetalSky where it got out to the sky, w how bright the sky
 //                    is that way
-// The outcome, in reflAuxImage, and next frame its history:
+//   reflAuxImage     what this frame's rays come to for a pixel, its own and those round about: xyz the light, w how much is seen of the
+//                    sky that it reflects; 0 of a pixel that none told
+// And the outcome, in demodColorImage at last, over the ways, for the shade, which hands it on in reflAuxImage to the next frame:
 //   xyz what the surface reflects, but the sky, w how much is seen of the sky it reflects; and in their signs how many frames they
 //   are the mean of (metalPack)
-// And in demodColorImage at last, over the ways, what the shade takes: the same, evened once more where the frames are few.
 
 #ifndef THREEPP_FAST_METAL_GLSL
 #define THREEPP_FAST_METAL_GLSL

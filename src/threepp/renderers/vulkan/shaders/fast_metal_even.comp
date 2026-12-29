@@ -14,12 +14,13 @@
 // own normal, and to the very place where it landed (Stachowiak 2015). So the rays are shared as far as two pixels' reflections have
 // ways in common and no farther: along a barrel and not across it, and not at all over an edge. Nothing of the picture is blurred.
 //
-// AND THE FRAMES BEFORE, found where the surface was then, for as long as it reflects much the same: a barrel turned in the hand
-// looks elsewhere with every frame (wayThen). What they say has to be something that this frame's rays leave possible.
+// WHAT THEY FIND IS EVENED ONCE MORE, AS FAR AS IT IS CHANCE (shadeMode 1). Each pixel draws by lot which of its neighbours' rays it
+// takes. In a rough metal a small bright thing, a sunlit spot on the floor, is what one ray in fifty finds: some pixels have it and
+// some have not. Beside the others round about on the same surface it shows whether a pixel's light is luck, and there the mean of
+// them all counts. Where they agree each keeps its own, and with it the brushing of the steel.
 //
-// AND ONCE MORE, WHERE THOSE ARE FEW (shadeMode 1, shown()). Each pixel draws by lot which of its neighbours' rays it takes, and what
-// they come to differs from pixel to pixel by that, which the frames average out unless the thing moves fast across the view. There
-// the mean over some of the pixels round about is shown. It goes to the shade alone and not into the history, which would run.
+// THEN THE FRAMES BEFORE, found where the surface was then, for as long as it reflects much the same: a barrel turned in the hand
+// looks elsewhere with every frame (wayThen). What they say has to be something that this frame's rays leave possible.
 //
 // Drawn over the sort's lists of metals, right after the rays. Shares the DeferredShade descriptor set and push block.
 
@@ -37,16 +38,18 @@ layout(local_size_x = 8, local_size_y = 8) in;
 #include "raster_camera_ubo.glsl"// last frame's camera
 
 const int   kTaken   = 16;   // so many neighbours' rays,
-const int   kTakenAt = 28;   // or so many where there are few frames
 const vec2  kWithin  = vec2(4.0, 11.0);// from so many pixels round, of the smoothest metal and of the roughest
 const float kCounts  = 6.0;  // what one of them counts at the most (its own, about 1)
-const float kBrighter = 4.0; // and how much brighter it may be than the others are together. One that finds a lamp's bright spot on
-                             // the floor is a white dot otherwise.
+const int   kBeside  = 8;    // the pixels round about that one's light is held against and evened with:
+const vec2  kFew     = vec2(4.0, 12.0);// wholly at so few frames, and not for that at so many,
+const vec2  kLuck    = vec2(0.15, 0.5);// and from where they are this far apart, of their mean, until wholly here
+const vec2  kOne     = vec2(0.7, 2.0); // One of them may bring so many times what all the others and the frames before have, with the
+                             // fewest frames and with the most. A pixel that finds a lamp's bright spot on the floor is a white dot otherwise.
 const float kTurn    = 1.0;  // The frames are kept until what is reflected has moved by so much of the lobe's width (GGX's alpha),
 const float kTurning = 4.0;  // but so many at the least,
-const float kSure    = 3.0;  // and what they say is held within so many times what this frame's rays may be wrong by.
-const int   kShown   = 8;    // the pixels round about that the picture is the mean with,
-const vec2  kFew     = vec2(4.0, 12.0);// all of them at so few frames and none at so many.
+const float kSure    = 3.0;  // and what they say is held within so many times what this frame's rays may be wrong by:
+const vec2  kGives   = vec2(1.0, 0.15);// at once in the smoothest metal, and in a rough one by so much a frame. Its rays find a thing now
+                             // and then that is there all the time.
 
 vec2 ndcOf(ivec2 q) {
     return (vec2(q) + 0.5) / vec2(float(pc.width), float(pc.height)) * vec2(2.0, -2.0) + vec2(-1.0, 1.0) + cam.jitter.xy;
@@ -95,50 +98,61 @@ bool wayThen(ivec2 px, uint id, vec3 N, vec3 V, inout vec3 Nwas, inout vec3 Vwas
 
 // From so many pixels round a metal takes what the others found.
 float reachOf(float roughness) { return mix(kWithin.x, kWithin.y, smoothstep(0.1, 0.65, roughness)); }
+// The i-th of n pixels drawn round px, by the golden angle: as far out as reach, the first of them to the side that turn says.
+ivec2 around(ivec2 px, int i, int n, float reach, float turn) {
+    const float a = turn + 2.39996323 * float(i);
+    return px + ivec2(round(reach * sqrt((float(i) + 0.5) / float(n)) * vec2(cos(a), sin(a))));
+}
 // How far off the surface at P, whose normal is Nv, a point at d from it lies: 1 on it.
 float onSurface(vec3 d, vec3 Nv, float off) {
     const float beside = dot(d, Nv) / (0.004 * off);
     return exp(-beside * beside);
 }
 
-void shown(ivec2 px, ivec2 size, vec4 nTap) {
-    const vec4  own = imageLoad(reflAuxImage, px);
-    vec4        sum = abs(own);
-    float       few = own.w != 0.0 ? 1.0 - smoothstep(kFew.x, kFew.y, metalFrames(own)) : 0.0;
-    if (few > 0.0) {
-        const vec3  P = pointAt(px), N = normalize(nTap.xyz * 2.0 - 1.0), Nv = N * mat3(cam.viewInverse);
-        const float reach = reachOf(nTap.w), turn = TWO_PI * fastNoise(uvec2(px), pc.frame, 7u), off = max(abs(P.z), 1e-3);
-        float all = 1.0;
-        for (int i = 0; i < kShown; ++i) {
-            const float a = turn + 2.39996323 * float(i);
-            const ivec2 q = px + ivec2(round(reach * sqrt((float(i) + 0.5) / float(kShown)) * vec2(cos(a), sin(a))));
-            if (q == px || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
-            const vec4 n = texelFetch(gbufNormalTex, q, 0), it = abs(imageLoad(reflAuxImage, q));
-            if (!(it.w > 0.0) || !fastMetal(texelFetch(gbufAlbedoTex, q, 0).a, n.w)) continue;
-            const float w = few * onSurface(pointAt(q) - P, Nv, off) * lobeLike(dot(N, normalize(n.xyz * 2.0 - 1.0)), nTap.w * nTap.w);
-            sum += w * it;
-            all += w;
-        }
-        sum /= all;
-    }
-    imageStore(demodColorImage, px, sum);
-}
-
-void main() {
-    const ivec2 px = shadeThreadPixel(), size = ivec2(int(pc.width), int(pc.height));
-    if (any(greaterThanEqual(px, size))) return;
-    const uvec4 ids  = texelFetch(gbufIdsTex, px, 0);
-    const vec4  nTap = texelFetch(gbufNormalTex, px, 0);
-    if (ids.x == 0u || !fastMetal(texelFetch(gbufAlbedoTex, px, 0).a, nTap.w)) return;
-    if (pc.shadeMode == 1u) {
-        shown(px, size, nTap);
-        return;
-    }
+// The first round: what this frame's rays, this pixel's own and those round about, come to for this pixel.
+void raysTogether(ivec2 px, ivec2 size, vec4 nTap) {
     const vec4 ownA = imageLoad(outImage, px), ownB = imageLoad(demodColorImage, px);
     if (!(ownA.w > 0.0)) {
         imageStore(reflAuxImage, px, vec4(0.0));
         return;
     }
+    const mat3  eye   = mat3(cam.viewInverse);
+    const vec3  P     = pointAt(px), N = normalize(nTap.xyz * 2.0 - 1.0), Nv = N * eye;
+    const vec3  V     = eye * (cam.camAux.x > 0.5 ? vec3(0.0, 0.0, 1.0) : normalize(-P));
+    const float alpha = nTap.w * nTap.w, off = max(abs(P.z), 1e-3);
+    const float reach = reachOf(nTap.w), turn = TWO_PI * fastNoise(uvec2(px), pc.frame, 3u);
+    vec4  light = vec4(0.0);// the light, times what it counts, and the sum of that
+    vec2  sky   = vec2(0.0);// the sky seen, and all of it
+    for (int i = -1; i < kTaken; ++i) {
+        ivec2 q = px;
+        vec4  A = ownA, B = ownB;
+        vec3  d = vec3(0.0);
+        float w = 1.0;
+        if (i >= 0) {
+            q = around(px, i, kTaken, reach, turn);
+            if (q == px || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
+            if (!fastMetal(texelFetch(gbufAlbedoTex, q, 0).a, texelFetch(gbufNormalTex, q, 0).w)) continue;
+            A = imageLoad(outImage, q);
+            if (!(A.w > 0.0)) continue;
+            // On the same thing, by where it lies: the rays from the wall behind a barrel are no help to the barrel.
+            d = pointAt(q) - P;
+            w = onSurface(d, Nv, off);
+            if (w < 0.02) continue;
+            B = imageLoad(demodColorImage, q);
+        }
+        vec3 way = octDecode(B.xy);
+        const bool out_ = B.z >= kMetalSky;
+        if (i >= 0 && !out_) way = normalize(way * B.z + eye * d);
+        if (dot(way, N) <= 0.0) continue;
+        w *= min(lobeChance(V, N, alpha, way) / A.w, kCounts);
+        light += w * vec4(A.xyz, 1.0);
+        sky   += w * B.w * vec2(out_ ? 1.0 : 0.0, 1.0);
+    }
+    imageStore(reflAuxImage, px, light.w > 0.0 ? vec4(min(light.xyz / light.w, vec3(6.0e4)), sky.y > 0.0 ? clamp(sky.x / sky.y, 1e-4, 1.0) : 1.0) : vec4(0.0));
+}
+
+// The second: beside the pixels round about, and with the frames before.
+void overTime(ivec2 px, ivec2 size, vec4 nTap, uvec4 ids) {
     const mat3  eye   = mat3(cam.viewInverse);
     const vec2  ndc   = ndcOf(px);
     const vec3  P     = pointAt(px), N = normalize(nTap.xyz * 2.0 - 1.0), Nv = N * eye;
@@ -183,68 +197,69 @@ void main() {
         }
     }
 
-    // ── This frame's rays ───────────────────────────────────────────────────
-    const int   n     = frames < 4.0 ? kTakenAt : kTaken;
-    const float reach = reachOf(nTap.w);
-    const float turn  = TWO_PI * fastNoise(uvec2(px), pc.frame, 3u);
-    vec4  light = vec4(0.0);// the light, times what it counts, and the sum of that
-    vec2  sky   = vec2(0.0);// the sky seen, and all of it
-    vec3  spread = vec3(0.0);// the sums of the counts' squares, of the light's brightness and of its square
-    vec4  top   = vec4(0.0);// the one ray that brings most: its light and what it counts
-    for (int i = -1; i < n; ++i) {
-        ivec2 q = px;
-        vec4  A = ownA, B = ownB;
-        vec3  d = vec3(0.0);
-        float w = 1.0;
+    // ── This frame's, beside its neighbours ─────────────────────────────────
+    const vec4  own   = imageLoad(reflAuxImage, px);
+    const float reach = reachOf(nTap.w), turn = TWO_PI * fastNoise(uvec2(px), pc.frame, 7u);
+    vec4  sum = vec4(0.0), top = vec4(0.0);// what they bring, times what they count, and the one that brings most
+    float all = 0.0, topAll = 0.0;
+    vec2  mean = vec2(0.0), square = vec2(0.0);// of the light's brightness, and of the share of the sky
+    for (int i = -1; i < kBeside; ++i) {
+        ivec2 q  = px;
+        vec4  it = own;
+        float w  = 1.0;
         if (i >= 0) {
-            const float a = turn + 2.39996323 * float(i);
-            q = px + ivec2(round(reach * sqrt((float(i) + 0.5) / float(n)) * vec2(cos(a), sin(a))));
+            q = around(px, i, kBeside, reach, turn);
             if (q == px || any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, size))) continue;
-            if (!fastMetal(texelFetch(gbufAlbedoTex, q, 0).a, texelFetch(gbufNormalTex, q, 0).w)) continue;
-            A = imageLoad(outImage, q);
-            if (!(A.w > 0.0)) continue;
-            // On the same thing, by where it lies: the rays from the wall behind a barrel are no help to the barrel.
-            d = pointAt(q) - P;
-            w = onSurface(d, Nv, off);
-            if (w < 0.02) continue;
-            B = imageLoad(demodColorImage, q);
+            const vec4 n = texelFetch(gbufNormalTex, q, 0);
+            it = imageLoad(reflAuxImage, q);
+            if (!(it.w > 0.0) || !fastMetal(texelFetch(gbufAlbedoTex, q, 0).a, n.w)) continue;
+            w = onSurface(pointAt(q) - P, Nv, off) * lobeLike(dot(N, normalize(n.xyz * 2.0 - 1.0)), alpha);
         }
-        vec3 way = octDecode(B.xy);
-        const bool out_ = B.z >= kMetalSky;
-        if (i >= 0 && !out_) way = normalize(way * B.z + eye * d);
-        if (dot(way, N) <= 0.0) continue;
-        w *= min(lobeChance(V, N, alpha, way) / A.w, kCounts);
-        const float y = lum3(A.xyz);
-        light  += w * vec4(A.xyz, 1.0);
-        sky    += w * B.w * vec2(out_ ? 1.0 : 0.0, 1.0);
-        spread += w * vec3(w, y, y * y);
-        if (w * y > top.w * lum3(top.xyz)) top = vec4(A.xyz, w);
-    }
-    vec3  now  = vec3(0.0);
-    float seen = was.w;
-    float n1   = frames;
-    if (light.w > 0.0) {
-        now = light.xyz / light.w;
-        // The one that is brighter than all the others together may be, by more than the frames before know of, is held.
-        const float rest = light.w - top.w, y = lum3(top.xyz);
-        const float may  = kBrighter * max(rest > 0.0 ? lum3(max(light.xyz - top.w * top.xyz, vec3(0.0))) / rest : 0.0, lum3(was.xyz));
-        if (y > may && (rest > 0.0 || frames > 0.0)) now -= top.xyz * (1.0 - may / y) * (top.w / light.w);
-        now  = max(now, vec3(0.0));
-        seen = sky.y > 0.0 ? sky.x / sky.y : 1.0;
-        if (frames > 0.0) {
-            // What the frames before say, as far as this one's rays leave it possible.
-            const float many = light.w * light.w / spread.x, m = spread.y / light.w, ny = lum3(now), wy = lum3(was.xyz);
-            const float by   = kSure * sqrt((max(spread.z / light.w - m * m, 0.0) + 0.1 * max(ny, wy) * max(ny, wy)) / many);
-            const float byS  = kSure * sqrt((seen * (1.0 - seen) + 0.1) / many);
-            was.xyz *= clamp(wy, ny - by, ny + by) / max(wy, 1e-6);
-            was.w    = clamp(was.w, seen - byS, seen + byS);
+        if (!(it.w > 0.0)) continue;
+        const vec2 y = vec2(lum3(it.xyz), it.w);
+        sum    += w * it;
+        all    += w;
+        mean   += w * y;
+        square += w * y * y;
+        if (w * y.x > topAll * lum3(top.xyz)) {
+            top    = it;
+            topAll = w;
         }
-        n1 = min(frames + 1.0, most);
-        const float a = 1.0 / max(n1, 1.0);
-        now  = mix(was.xyz, now, a);
-        seen = mix(was.w, seen, a);
-    } else {
-        now = was.xyz;
     }
-    imageStore(reflAuxImage, px, n1 > 0.0 ? metalPack(now, seen, n1) : vec4(0.0));
+    if (!(all > 0.0)) {// no ray anywhere near
+        imageStore(demodColorImage, px, frames > 0.0 ? metalPack(was.xyz, was.w, frames) : vec4(0.0));
+        return;
+    }
+    const float n1 = min(frames + 1.0, most), wy = lum3(was.xyz), topY = lum3(top.xyz), rest = all - topAll;
+    if (rest > 0.01 || frames > 0.0) {
+        const float others = max(rest > 0.01 ? (mean.x - topAll * topY) / rest : 0.0, wy);
+        const float may    = mix(kOne.x, kOne.y, clamp((n1 - kTurning) / (kMetalFrames - kTurning), 0.0, 1.0)) * others * all / topAll;
+        if (topY > may) sum.xyz -= topAll * (1.0 - may / topY) * top.xyz;
+    }
+    sum    = max(sum / all, vec4(0.0));
+    mean   /= all;
+    square  = max(square / all - mean * mean, vec2(0.0));// how far one is from the next
+    // How far apart they are in all that they show, with the sky that is looked up for them.
+    const float sky  = skyBright(reflect(-V, N), 0.5 * nTap.w * float(max(pc.envMipCount, 1u) - 1u), 1.0);
+    const float luck = sqrt(square.x + sky * sky * square.y) / max(mean.x + sky * mean.y, 1e-6);
+    const float even = own.w > 0.0 ? max(1.0 - smoothstep(kFew.x, kFew.y, n1), smoothstep(kLuck.x, kLuck.y, luck)) : 1.0;
+    vec4 now = mix(own, sum, even);
+    if (frames > 0.0) {
+        // What the frames before say, as far as this one's rays leave it possible.
+        const float ny  = lum3(sum.xyz), much = max(ny, wy);
+        const vec2  by  = kSure * sqrt(0.5 * square + 0.01 * vec2(much * much, 1.0));
+        const vec4  may = vec4(was.xyz * (clamp(wy, ny - by.x, ny + by.x) / max(wy, 1e-6)), clamp(was.w, sum.w - by.y, sum.w + by.y));
+        now = mix(mix(was, may, mix(kGives.x, kGives.y, smoothstep(0.2, 0.45, nTap.w))), now, 1.0 / n1);
+    }
+    imageStore(demodColorImage, px, metalPack(now.xyz, now.w, max(n1, 1.0)));
+}
+
+void main() {
+    const ivec2 px = shadeThreadPixel(), size = ivec2(int(pc.width), int(pc.height));
+    if (any(greaterThanEqual(px, size))) return;
+    const uvec4 ids  = texelFetch(gbufIdsTex, px, 0);
+    const vec4  nTap = texelFetch(gbufNormalTex, px, 0);
+    if (ids.x == 0u || !fastMetal(texelFetch(gbufAlbedoTex, px, 0).a, nTap.w)) return;
+    if (pc.shadeMode == 1u) overTime(px, size, nTap, ids);
+    else raysTogether(px, size, nTap);
 }
