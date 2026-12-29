@@ -71,7 +71,8 @@ const float kLone       = 9.0; // The brightest of several means of rays may dif
 const float kLoneOthers = 0.4; // where the others are so much of them.
 const float kLobeRays   = 0.25;// (of the rays so many are drawn from a glossy surface's reflection, or count for it as if they were)
 const float kHalfMost   = 6.5e4;// what the images hold
-const vec2  kSure       = vec2(2.5, 4.5);// so many times what chance explains is a change: some of it, all of it
+const vec2  kSure       = vec2(3.0, 5.0);// so many times what chance explains is a change: some of it, all of it,
+const float kSureOf     = 6.0; // where so many texels tell of it. On a blade of grass it is one or two, and they agree for want of others.
 
 // The mean of several texels, and the two brightest of them.
 struct Lone {
@@ -273,8 +274,12 @@ void main() {
             outAbout.zw  = sumA / all;
             outWay       = vec4(outWay.xyz - dot(outWay.xyz, N) * N, all);
             outLobe      = shiny > 0.5 ? vec4(loneHeld(sumR, kLobeRays * light.w), sumS.x / sumS.y) : vec4(lobe.xyz, outAbout.w);
+            // How far apart the texels are, and what one may be off by chance, as if one more had told of it.
             const vec2 d = sumD / all, least = vec2(0.05 * lum3(outLight.xyz) + 1e-6, 0.02);
-            const vec2 z = abs(d) * all / sqrt((max(sumDD / all - d * d, vec2(0.0)) + least * least) * sq);
+            vec2 chance = vec2(kGrain * lum3(outLight.xyz), kNearSpread);
+            chance *= chance * (1.0 / 11.0 - 1.0 / max(light.w, 12.0));
+            const float several = all * all / sq;
+            const vec2 z = abs(d) * sqrt(several / (max(sumDD / all - d * d, vec2(0.0)) + chance / several + least * least)) * min(several / kSureOf, 1.0);
             outLight.w = 1.0 - smoothstep(kSure.x, kSure.y, max(z.x, z.y));
             // (Of the last frames' mean, whose variance is an eleventh of a ray's, over that of so many.)
             if (light.w > 12.0) wild = sqrt(sumDD.x / (all * (1.0 / 11.0 - 1.0 / light.w))) / (kGrain * lum3(outLight.xyz) + 1e-6);
