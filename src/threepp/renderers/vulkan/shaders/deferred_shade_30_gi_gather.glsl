@@ -235,6 +235,9 @@ vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, vec3 toEye, ivec2 px, uint frame, bool d
                     clear = vec3(0.0);
                 }
             }
+#ifdef SHADE_FAST
+            gGiDir = dir;
+#endif
             vec3 gi = share * giRadiance(from, side, clear, dir, doShadows, maxLod, seed, missed, envInt);// cheap 1-bounce; cosine pdf cancels
             if (gHairGather) gi *= hairGatherScale(gHairCrossed);// a hair pixel's ray past the cards round it
             if (missed) missN += 1.0;

@@ -23,7 +23,9 @@
 //     as many even steps along the running sum of what they give fall on.
 //
 // THE BOUNCE LIGHT is what one ray over the hemisphere finds, lit where it lands as the other modes' bounce is (gatherEnv).
-// A metal's ray goes where the surface reflects the eye, drawn from its lobe: a metal has no diffuse to light.
+// A metal's ray goes where the surface reflects the eye, drawn from its lobe: a metal has no diffuse to light. A glossy
+// surface has both, and its ray is drawn from the two by what each passes on, and counts for both by how likely each would
+// have drawn it (the balance heuristic, Veach 1995). So its reflection is of what stands there, at no ray more.
 // How far the ray gets says how open the surface is, so this pass writes rtao.comp's images in its stead. (The probes' own
 // light, looked up at the surface, would be cheaper in a room and is not enough: they know nothing of what a wall sends on by
 // its sheen, of the haze, or of a surface that glows without being a light.)
@@ -39,6 +41,7 @@
 //                   zw  their colour, Co and Cg, each times the vector's length
 //   reflectImage    xyz the bounce light, over pi
 //                   w   how many frames it is the mean of
+//   rtaoImage       xyz the light of a glossy surface's reflection, where rtaoAuxImage's y is 1
 //
 // Shares the DeferredShade descriptor set and push block.
 
@@ -65,17 +68,21 @@ bool gRestSoft = false;         // (not so here)
 const float kBounceFrames = 32.0;// The bounce light is one ray's, the noisiest of them,
 const float kBounceMoved  = 8.0; // of which something that moves is lit now and not then,
 const float kBounceStart  = 4.0; // and what a surface new to the picture starts from counts as so many.
+const float kLobeLeast    = 0.125;// A glossy surface's rays that are drawn from its reflection: so many at the least,
+const float kLobeMost     = 0.5;  // and at the most.
 const float kOpenNear     = 2.0; // (rtao.comp's AO_RADIUS)
 
-// The images' texels: R[0] indirectImage's; R[1] reflectImage's and R[2] what rtao.comp's hold (ao, aoNear, skyVis), both
-// times the frames the bounce light is the mean of, so that a texel without any takes no part in a mean of several.
-#define HALF_R mat3x4
-void bounceFetch(ivec2 tp, inout mat3x4 R) {
-    const vec4 b = texelFetch(reflectPrevTex, tp, 0);
+// The images' texels: R[0] indirectImage's; R[1] reflectImage's, R[2] what rtao.comp's hold (ao, aoNear, skyVis) and R[3]
+// the light of the reflection (w: 1 where there is any), all three times the frames the bounce light is the mean of, so that a
+// texel without any takes no part in a mean of several.
+#define HALF_R mat4
+void bounceFetch(ivec2 tp, inout mat4 R) {
+    const vec4 b = texelFetch(reflectPrevTex, tp, 0), o = texelFetch(rtaoPrevTex, tp, 0), x = texelFetch(rtaoAuxPrevTex, tp, 0);
     R[1] = vec4(b.xyz * b.w, b.w);
-    R[2] = vec4(texelFetch(rtaoPrevTex, tp, 0).a, texelFetch(rtaoAuxPrevTex, tp, 0).ba, 0.0) * b.w;
+    R[2] = vec4(o.a, x.ba, 0.0) * b.w;
+    R[3] = vec4(o.xyz, 1.0) * (x.g * b.w);
 }
-bool halfFetch(ivec2 tp, out mat3x4 R, out vec4 A) {
+bool halfFetch(ivec2 tp, out mat4 R, out vec4 A) {
     R[0] = texelFetch(giPrevTex, tp, 0);
     bounceFetch(tp, R);
     A = texelFetch(shadowVisPrevTex, tp, 0);
@@ -83,26 +90,27 @@ bool halfFetch(ivec2 tp, out mat3x4 R, out vec4 A) {
 }
 #define HALF_EVENS
 #include "half_history.glsl"// halfHistory
-void halfEven(inout mat3x4 R, inout vec4 A, mat3x4 nR, vec4 nA, float n) {
+void halfEven(inout mat4 R, inout vec4 A, mat4 nR, vec4 nA, float n) {
     const vec4 r = kHalfEven * vec4(1.0, 1.0, 1.0, gRestSoft ? shareEven(R[0].w, A.x) : 0.0);
     const vec3 a = kHalfEven * vec3(shareEven(A.y, A.x), 1.0, 1.0);
     R[0]  = R[0] * (1.0 - r * n) + nR[0] * r;
     R[1]  = R[1] * (1.0 - kHalfEven * n) + nR[1] * kHalfEven;
     R[2]  = R[2] * (1.0 - kHalfEven * n) + nR[2] * kHalfEven;
+    R[3]  = R[3] * (1.0 - kHalfEven * n) + nR[3] * kHalfEven;
     A.yzw = A.yzw * (1.0 - a * n) + nA.yzw * a;
 }
 
 // The bounce light of a surface that has come into view: what the surfaces round it had last frame, as near to it and facing
 // its way, as if it were kBounceStart frames of its own. One ray's is grain. (Four rays for every such pixel cost a walk among
 // leaves, which uncover new ones all the time, half as much again as the one ray of all the others.)
-void bounceAround(ivec2 px, vec2 ndc, vec3 N, inout mat3x4 was) {
+void bounceAround(ivec2 px, vec2 ndc, vec3 N, inout mat4 was) {
     if (flagOn(8192u)) return;// a cut: last frame's is of another moment
     const vec4  mot  = texelFetch(gbufMotionTex, px, 0);
     const vec2  then = ndc + mot.rg;
     const float z    = viewPointAt(vec2(0.0), motionPrevDepth(mot)).z;
     const ivec2 mid  = ivec2(round(((vec2(then.x, -then.y) * 0.5 + 0.5) * vec2(float(pc.width), float(pc.height)) - 0.5) * 0.5));
     const ivec2 hm   = paneHalfSize() - 1;
-    mat3x4 sum = mat3x4(0.0), r = mat3x4(0.0);
+    mat4 sum = mat4(0.0), r = mat4(0.0);
     for (int i = 0; i < 12; ++i) {
         // Four texels each at a distance of one, two (on the diagonals) and four.
         ivec2 o = ivec2((i & 2) == 0 ? 1 - 2 * (i & 1) : 0, (i & 2) != 0 ? 1 - 2 * (i & 1) : 0) * (1 << (i >> 2));
@@ -118,6 +126,7 @@ void bounceAround(ivec2 px, vec2 ndc, vec3 N, inout mat3x4 was) {
     if (sum[1].w > 0.0) {
         was[1] = sum[1] * (kBounceStart / sum[1].w);
         was[2] = sum[2] * (kBounceStart / sum[1].w);
+        was[3] = sum[3] * (kBounceStart / sum[1].w);
     }
 }
 
@@ -170,6 +179,12 @@ vec3 lobeWay(vec3 V, vec3 N, float a, vec2 xi) {
     const vec3  h = vec3(r * cos(phi), r * sin(phi), z) + v;
     const vec3  L = reflect(-V, normalize(T * (a * h.x) + B * (a * h.y) + N * max(h.z, 1e-4)));
     return dot(L, N) > 0.0 ? L : reflect(-V, N);
+}
+// How likely it is to be L, per solid angle.
+float lobeChance(vec3 V, vec3 N, float a, vec3 L) {
+    const float nv = max(dot(N, V), 1e-3), nh = clamp(dot(N, normalize(V + L)), 0.0, 1.0), a2 = a * a;
+    const float d  = nh * nh * (a2 - 1.0) + 1.0;
+    return a2 / (PI * d * d) * smithG1(nv, a2) / (4.0 * nv);
 }
 
 void fastLight() {
@@ -288,7 +303,7 @@ void fastLight() {
     const vec2  hue = y > 0.0 ? vec2(0.5 * (glowE.r - glowE.b), 0.5 * glowE.g - 0.25 * (glowE.r + glowE.b)) / y : vec2(0.0);
     vec4 R = vec4(glow, rest);
     vec4 A = vec4(1.0, glowSeen, hue * length(glow));
-    mat3x4 was;
+    mat4 was;
     vec4   wasA;
     if (halfHistory(px, ndc - cam.jitter.xy, N, idsTap, was, wasA)) {
         const vec4 wasR = was[0];
@@ -302,11 +317,12 @@ void fastLight() {
         R.w = sum > 0.0 ? mix(wasR.w, R.w, gRestSoft ? a : max(a, 1.0 / kHardFrames)) : wasR.w;
         A.y = y > 0.0 ? mix(wasA.y, A.y, a) : wasA.y;
     } else {
-        was = mat3x4(0.0);// (it may hold what another surface had)
+        was = mat4(0.0);// (it may hold what another surface had)
     }
 
     // ── The bounce light, and how open the surface is ───────────────────────
     vec4 bounce = vec4(0.0);
+    vec4 lobe   = vec4(N * 0.5 + 0.5, 0.0);// the reflection's light, w: whether there is any (without: the normal, as rtao.comp)
     vec3 open   = vec3(1.0);// ao, aoNear, skyVis
     if (flagOn(2u)) {
         const vec3 Ng = depthGeometricNormal(px, msSampleIdx, ndc, id, rasterPos, V, N);
@@ -314,22 +330,38 @@ void fastLight() {
         rayCatSet(kRayCatGi);
         gHairGather = pm.hair > 0.0;
         leafSidesSet(pm, albedo, am.a);
+        const bool  metal = fastLobe(am.a);
+        const bool  both  = !metal && !gLeaf && pm.hair <= 0.0 && fastGloss(nTap.w) > 0.0;
+        const float alpha = nTap.w * nTap.w;
+        float share = metal ? 1.0 : 0.0;// the chance that the ray is the reflection's
+        if (both && was[1].w >= 1.0) {
+            const float s = lum3(envSpecularWeight(vec3(0.04), envBRDFApprox(max(dot(N, V), 1e-4), nTap.w)));
+            share = clamp(s / (s + lum3(albedo)), kLobeLeast, kLobeMost);
+        }
         // (The sky at half the lobe's width: the frames' rays are many, and the picture in it has small bright things.)
-        if (fastLobe(am.a))
-            gGiLobe = vec4(lobeWay(V, N, nTap.w * nTap.w, vec2(blueNoiseDef(np, pc.frame, 0u), blueNoiseDef(np, pc.frame, 1u))),
+        if (metal || share > 0.0 && blueNoiseDef(np, pc.frame, 2u) < share)
+            gGiLobe = vec4(lobeWay(V, N, alpha, vec2(blueNoiseDef(np, pc.frame, 0u), blueNoiseDef(np, pc.frame, 1u))),
                            0.5 * nTap.w * maxLod);
         float sky;
         const vec3 now = gatherEnv(worldPos, N, Ng, camPos - worldPos, hp, pc.frame, shadowsOn, true, 1, pm.envMapIntensity, sky);
         gHairGather = false;
         const float n = min(was[1].w + 1.0, gGiMovFrac > 0.0 ? kBounceMoved : kBounceFrames);
         const float w = 1.0 / max(was[1].w, 1e-3);
-        bounce = vec4(mix(w * was[1].xyz, now, 1.0 / n), n);
+        float a = 1.0 / n;// what it counts among the frames before
+        if (both) {
+            const float cd = max(dot(N, gGiDir), 0.0) / PI, cl = lobeChance(V, N, alpha, gGiDir), c = max(mix(cd, cl, share), 1e-6);
+            // The reflection starts from the light all round.
+            const vec3 from = was[3].w > 0.5 * was[1].w ? was[3].xyz / was[3].w : n > 1.5 ? w * was[1].xyz : now;
+            lobe = vec4(min(mix(from, now, min(a * cl / c, 1.0)), 6.5e4), 1.0);
+            a    = min(a * cd / c, 1.0);
+        }
+        bounce = vec4(mix(w * was[1].xyz, now, a), n);
         // (What is behind a leaf says nothing of its front.)
         open   = mix(w * was[2].xyz, vec3(gGiRayT > kOpenNear ? 1.0 : 0.0, min(gGiRayT / kOpenNear, 1.0), sky),
-                     gGiRayFar && n > 1.5 ? 0.0 : 1.0 / n);
+                     gGiRayFar && n > 1.5 ? 0.0 : a);
     }
-    imageStore(rtaoImage, hp, vec4(N * 0.5 + 0.5, open.x));
-    imageStore(rtaoAuxImage, hp, vec4(max(bounce.w, 1.0), 0.0, open.yz));
+    imageStore(rtaoImage, hp, vec4(lobe.xyz, open.x));
+    imageStore(rtaoAuxImage, hp, vec4(max(bounce.w, 1.0), lobe.w, open.yz));
     const vec2 fp16 = vec2(-6.5e4, 6.5e4);
     imageStore(reflectImage, hp, vec4(min(bounce.xyz, fp16.y), bounce.w));
     imageStore(indirectImage, hp, vec4(clamp(R.xyz, fp16.x, fp16.y), R.w));

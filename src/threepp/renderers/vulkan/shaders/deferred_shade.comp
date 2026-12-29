@@ -967,19 +967,23 @@ void shadeMain() {
                         : 1.0;
         // murkAmbient: a submerged rough surface's sky lobe, through the water over it.
         const vec3 envW = envSpecularWeight(F0, ab) * (envSpecW * envSpecBaseShare * ccBase);
-        const bool lobeLit = kFast && gatherPath && fastLobe(metalness);// the lobe's own ray has brought all of it, the sky's too
-        if (!lobeLit) {
+        // The fast mode's rays into the lobe have brought so much of it, the sky's part with it: a metal's, which all go
+        // there, the whole of it, as diffInd. A pixel without them (an edge sample, no AO) has the sky's light by lookup.
+        const bool  allLobe = kFast && gatherPath && fastLobe(metalness);
+        const float lobeLit = allLobe ? 1.0 : kFast && gatherPath ? fastGloss(roughness) * gFastLight.lobe.w : 0.0;
+        if (lobeLit < 1.0) {
             const vec3 skyLobe = underRiver(worldPos) ? riverSkyLobe(R, roughness * maxLod, worldPos) : sampleEnvLod(R, roughness * maxLod);
-            lit += murkAmbient(skyLobe, worldPos, R) * envW * envSpecVis
-                 * pm.envMapIntensity;
+            const vec3 skyLit  = murkAmbient(skyLobe, worldPos, R) * envW * envSpecVis
+                               * pm.envMapIntensity;
+            lit += kFast ? skyLit * (1.0 - lobeLit) : skyLit;
         }
         // What this lobe reflects of the lamps and the lit surfaces round it: the light
         // gathered for the diffuse less the sky's part, by the lobe's albedo. No ray and
         // no noise of its own.
         roughSpecW = envW * matAo;
         if (kFast) {
-            vec3 roundLight = lobeLit ? diffInd : diffInd * (1.0 - skyPart);
-            if (!lobeLit && aoOn && probesOn && roughness < 0.7 && !probeCoarse()) {
+            vec3 roundLight = allLobe ? diffInd : diffInd * (1.0 - skyPart);
+            if (lobeLit < 1.0 && aoOn && probesOn && roughness < 0.7 && !probeCoarse()) {
                 // The lobe looks one way and the diffuse all round: the probes' light on a surface that faces where the
                 // lobe does, less their sky, which the lobe has above and sharper.
                 float      lobeConf;
@@ -987,6 +991,7 @@ void shadeMain() {
                 roundLight = mix(roundLight, max(lobeE - sampleEnvDiffuse(R) * rtSkyVis, vec3(0.0)),
                                  lobeConf * (1.0 - smoothstep(0.5, 0.7, roughness)));
             }
+            if (!allLobe) roundLight = mix(roundLight, gFastLight.lobe.xyz, lobeLit);
             // The glowing surfaces are not in diffInd here: what their own highlights leave of them (glossW, below).
             roundLight += fastGlow(N) * (opaqueRefl ? (1.0 - glossW) / envSpecW : 1.0);
             lit += roundLight * roughSpecW;

@@ -940,8 +940,9 @@ namespace threepp {
         //   * what mirrors (metal up to a roughness of 0.4, anything else that
         //     smooth where it is seen at a low angle) traces one ray, glass and
         //     water their own. A rougher metal's share of the rays above looks
-        //     where the metal reflects; every other surface reflects the sky and
-        //     the light round it;
+        //     where the metal reflects, and part of any other glossy surface's
+        //     (up to a roughness of 0.7) does; the rest reflect the sky and the
+        //     light round them;
         //   * the denoiser, ReSTIR DI and DLSS Ray Reconstruction, which clean the
         //     traced light's noise, do not run: DLSS Super Resolution takes the
         //     frame, or with setDlss(false) FSR or the built-in TAA, the cheapest.
