@@ -505,10 +505,8 @@ namespace threepp {
             }
         }
 
-        [[nodiscard]] bool entryPlaced(size_t i) const {
-            const size_t w = i >> 5;
-            return w < entryPlacedBits_.size() && (entryPlacedBits_[w] & (1u << (i & 31u))) != 0u;
-        }
+        [[nodiscard]] uint32_t placedWord(size_t w) const { return w < entryPlacedBits_.size() ? entryPlacedBits_[w] : 0u; }
+        [[nodiscard]] bool entryPlaced(size_t i) const { return (placedWord(i >> 5) & (1u << (i & 31u))) != 0u; }
         void markDrawRowFlags(size_t i) {
             if ((i >> 5) >= drawRowFlagBits_.size()) drawRowFlagBits_.resize((i >> 5) + 1u, 0u);
             drawRowFlagBits_[i >> 5] |= 1u << (i & 31u);

@@ -922,6 +922,7 @@ namespace threepp {
                 if (clustersOn) prefetch(&f.rec->clusterHeaders, &f.rec->clusterGeomVersion);
             }
         };
+        THREEPP_CPUPROF_NAMED(profEntries, "frame.D2_entryLoop");
         for (size_t i = 0; i < lastVisibleEntries_.size(); ++i) {
             if (gpuNext < gpuPlans.size() && i == gpuPlans[gpuNext].first) {
                 GpuSpanPlan& gp = gpuPlans[gpuNext];
@@ -962,8 +963,19 @@ namespace threepp {
             }
             const bool sinkExpected = i < gpuSinkEnd;
             // The cull bit first: in a forest most entries are culled, and the
-            // tests below read the entry, a cache line each.
-            if (!inView(i)) continue;
+            // tests below read the entry, a cache line each. Eight of them at
+            // once, up to where the next plan's span begins.
+            if (!inView(i)) {
+                size_t end = std::min(cullBits.size(), lastVisibleEntries_.size());
+                if (gpuNext < gpuPlans.size()) end = std::min<size_t>(end, gpuPlans[gpuNext].first);
+                if (cacheNext < cachePlans.size()) end = std::min<size_t>(end, cachePlans[cacheNext].first);
+                for (; i + 8u < end; i += 8u) {
+                    uint64_t eight;
+                    std::memcpy(&eight, cullBits.data() + i + 1u, 8);
+                    if (eight != 0u) break;
+                }
+                continue;
+            }
             // An instance its LOD fade draws with no pixel at all (a far
             // impostor's near side) gets no record; the GPU-written spans keep
             // theirs, so check mode's reference keeps it too.
@@ -1207,6 +1219,7 @@ namespace threepp {
             }
             ++globalIdx;
         }
+        profEntries.stop();
         // A view preparing beside the others met an object the stable-id
         // table has no number for yet (stableIdForObject): this slot's
         // buffers and the skip cache are left as they are, and the frame

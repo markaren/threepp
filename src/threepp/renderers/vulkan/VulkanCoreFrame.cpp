@@ -1118,12 +1118,14 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                 if (anyMoved || stickyActiveCount_ > 0u) {
                     bool changed = false;
                     uint32_t active = 0;
-                    // An entry neither moved now nor counting down has its flag
-                    // clear already (this walk cleared it when its count ran
-                    // out), so it is skipped without touching its GeometryDesc:
-                    // a forest of 300k entries with 20k movers paid ~1 ms for the
-                    // descs alone. After the entries were laid out anew the walk
-                    // visits them all once, as before.
+                    // An entry's flag is set while it counts down and clear
+                    // otherwise: this walk writes it as the count starts and as
+                    // it runs out, and whoever fills or copies a row leaves the
+                    // two in step. Only there is a GeometryDesc touched. For the
+                    // descs alone a forest of 300k entries with 20k movers paid
+                    // ~1 ms, and a range where the wind moves the grass, 199k
+                    // entries, 0.6 to 1.3 ms. After the entries were laid out
+                    // anew the walk visits them all once.
                     const bool all = stickyWalkSpansVersion_ != spansVersion_;
                     stickyWalkSpansVersion_ = spansVersion_;
                     const size_t n = geomDescsCached_.size();
@@ -1143,6 +1145,17 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                                     continue;
                                 }
                             }
+                            // Nor is there anything to do where all have moved and
+                            // did so the frame before: what sways in the wind.
+                            if (blockMoved == ~0u && !all && blockEnd == i + 32u && placedWord(i >> 5u) == 0u) {
+                                uint32_t less = 0u;
+                                for (size_t k = i; k < blockEnd; ++k) less |= meshMovedSticky_[k] ^ kMovedStickyFrames;
+                                if (less == 0u) {
+                                    active += 32u;
+                                    i = blockEnd - 1u;
+                                    continue;
+                                }
+                            }
                         }
                         bool movedNow = ((blockMoved >> (i & 31u)) & 1u) != 0u;
                         // A placed row (its slot handed to another object) is
@@ -1154,11 +1167,13 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                             placed = true;
                             meshMovedSticky_[i] = 0u;
                         }
-                        if (!movedNow && meshMovedSticky_[i] == 0u && !all && !placed) continue;
+                        const bool was = meshMovedSticky_[i] > 0u;
+                        if (!movedNow && !was && !all && !placed) continue;
                         if (movedNow) meshMovedSticky_[i] = kMovedStickyFrames;
-                        else if (meshMovedSticky_[i] > 0u) --meshMovedSticky_[i];
+                        else if (was) --meshMovedSticky_[i];
                         const uint32_t moved = meshMovedSticky_[i] > 0u ? kGeomFlagMoved : 0u;
                         if (moved) ++active;
+                        if ((moved != 0u) == was && !all && !placed) continue;
                         // kGeomFlagMoved only: the other bits of GeometryDesc::flags
                         // must survive the stamp.
                         const uint32_t nf = (geomDescsCached_[i].flags & ~kGeomFlagMoved) | moved;
