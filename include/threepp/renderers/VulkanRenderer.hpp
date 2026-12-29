@@ -925,24 +925,34 @@ namespace threepp {
         // denoiser. Off by default; switched at any time, and the frames go on as
         // they are until the kernels of the other mode are compiled (up to a
         // minute the first time, cached afterwards). While it is on:
-        //   * the sun's shadows are found by one ray a pixel, and those of the
-        //     lamps with castShadow come from shadow maps. With
-        //     setShadowMode(ShadowMaps) the sun has its maps too, cheaper in a
-        //     scene of few triangles; with Off there are no shadows;
+        //   * the sun's shadows are found by one ray a pixel, averaged over the
+        //     frames before and, in a shadow's soft edge, over the pixels round
+        //     about that lie in it too. Those of the lamps with castShadow come
+        //     from shadow maps. With setShadowMode(ShadowMaps) the sun has its
+        //     maps too, cheaper in a scene of few triangles; with Off there are
+        //     no shadows;
         //   * the shadows of every other light (lamps without a map, rect
         //     lights, glowing surfaces, a second sun, the first past its maps)
         //     come from a few rays at half resolution, averaged over up to 24
-        //     frames; in fog the lamps have the maps' shadows alone;
+        //     frames; in fog the lamps have the maps' shadows alone. What the
+        //     glowing surfaces give is summed over the whole of each, and the
+        //     rays only tell how much of it is seen;
         //   * the light that surfaces send each other, and the AO
         //     (setDeferredAO), are found by one ray to every four pixels,
-        //     averaged over up to 32 frames. What such a ray lands on has the
-        //     probe grid's light (setProbeGI);
-        //   * what mirrors (metal up to a roughness of 0.4, anything else that
-        //     smooth where it is seen at a low angle) traces one ray, glass and
-        //     water their own. A rougher metal's share of the rays above looks
-        //     where the metal reflects, and part of any other glossy surface's
-        //     (up to a roughness of 0.7) does; the rest reflect the sky and the
-        //     light round them;
+        //     averaged over up to 32 frames and with those round about on the
+        //     same surface. What such a ray lands on has the probe grid's light
+        //     (setProbeGI). The shade of what is narrower than those four
+        //     pixels, a groove or the gap between two logs, is told from the
+        //     depth picture at every pixel;
+        //   * a metal, which shows nothing but what it reflects, traces one ray
+        //     from every pixel, averaged over up to 16 frames and with those of
+        //     the pixels round it as far as they reflect the same. What mirrors
+        //     (a metal up to a roughness of 0.25, anything else that smooth where
+        //     it is seen at a low angle) traces one as well, and glass and water
+        //     their own; what water too far off to show its waves mirrors is
+        //     averaged over up to 24 frames. Any other glossy surface (up to a
+        //     roughness of 0.7) has a part of the rays above for its reflection,
+        //     and the rest reflect the sky and the light round them;
         //   * the denoiser, ReSTIR DI and DLSS Ray Reconstruction, which clean the
         //     traced light's noise, do not run: DLSS Super Resolution takes the
         //     frame, or with setDlss(false) FSR or the built-in TAA, the cheapest.
