@@ -214,6 +214,9 @@ vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, vec3 toEye, ivec2 px, uint frame, bool d
             const float phi = TWO_PI * u2;
             const vec3  hemi = vec3(r * cos(phi), r * sin(phi), sqrt(max(0.0, 1.0 - u1)));
             vec3        dir  = normalize(T * hemi.x + B * hemi.y + N * hemi.z);
+#ifdef SHADE_FAST
+            if (gGiLobe.w >= 0.0) dir = gGiLobe.xyz;
+#endif
             const float dg   = dot(dir, Ng);
             if (dg < 0.0) dir -= (2.0 * dg) * Ng;// under the traced surface: mirror above it
             bool missed;
@@ -222,6 +225,9 @@ vec3 gatherEnv(vec3 P, vec3 N, vec3 Ng, vec3 toEye, ivec2 px, uint frame, bool d
                 const bool far = fract((float(s) + 0.5) / float(N_GI) + (kRR ? giBlueNoiseRR(uvec2(px), frame, 2u)
                                                                             : blueNoiseDef(uvec2(px), frame, 2u))) < sides.a;
                 share = far ? sides.rgb / sides.a : vec3(1.0 / (1.0 - sides.a));
+#ifdef SHADE_FAST
+                gGiRayFar = far;
+#endif
                 if (far) {// (the way to the eye is on the other side)
                     dir   = -dir;
                     side  = -Ng;

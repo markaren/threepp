@@ -482,13 +482,12 @@ void shadeMain() {
     bool  giMiss      = false;
     if (kGiHalf != 0u && aoOn && demodIndirect && !giSkip)
         giMiss = !giHalfGather(px, worldPos, N, Ng, length(worldPos - camPos), giHalfE, giHalfMoved);
-    const bool probeRays = kFast && probesOn && probeCoarse();
-    if (aoOn && probesOn && !edgePass() && (!probeFinalGather || giMiss) && !glassSkip && !noDiffuse && !probeRays)
+    if (aoOn && probesOn && !kFast && !edgePass() && (!probeFinalGather || giMiss) && !glassSkip && !noDiffuse)
         probeE = probeIrradianceConf(worldPos + Ng * SHADOW_EPS, N, Ng, probeConf) * (1.0 / PI);
     // The share of the probe path's fill that its stochastic gather supplies
     // (see the UNMEASURED SHARE note in Phase B): all of it under the final
     // gather.
-    const float probeGatherW = probeFinalGather ? 1.0 : probeUnsure(probeConf);
+    const float probeGatherW = probeFinalGather ? 1.0 : 1.0 - smoothstep(0.25, 0.5, probeConf);
     // Flags bit 15 (THREEPP_VK_PROBE_FAR): 1 beyond the coarsest cascade window,
     // where the probe path's fill is the ray-free sky term instead of the gather.
     const float probeFarW = (flagOn(32768u) && aoOn && probesOn && !edgePass())
@@ -526,8 +525,10 @@ void shadeMain() {
             leafFill = probesOn ? 1.0 - probeGatherW * (1.0 - probeFarW) : 0.0;
         }
     } else if (kFast) {
-        // The fast mode gathers nothing: without probes a surface takes the sky it can see, as it does beside them (below).
-        if (gatherPath && !probesOn) gathered = sampleEnvDiffuse(bentN) * gtaoMultiBounce(rtSkyVis, albedo) * pm.envMapIntensity;
+        if (gatherPath) {
+            gathered = gFastLight.bounce;// traced ahead, a ray for every four pixels (fast_light.comp)
+            leafFill = 0.0;
+        }
     } else if (gatherProbeOn || (gatherPath && !probesOn)) {
         float openness;
         gGiMovFrac = 0.0;// set by gatherEnv: fraction of GI rays hitting moving geometry
@@ -578,6 +579,8 @@ void shadeMain() {
         diffInd = vec3(0.0);// unused — the glass covers the pixel (glassSkip)
     } else if (noDiffuse) {
         diffInd = vec3(0.0);
+    } else if (kFast && aoOn) {
+        diffInd = gathered + (lights.ambient + hemiAmbient(N)) * (probesOn ? rtSkyVis : rtAo);
     } else if (aoOn && probesOn) {
         // ── Phase B: probe + bent-normal env diffuse indirect ────────────────
         // (Under the FINAL GATHER, the default since 2026-11-08, a denoised
@@ -664,13 +667,11 @@ void shadeMain() {
             }
         } else {
             fillE = sampleEnvDiffuse(bentN) * gtaoMultiBounce(rtSkyVis, albedo);
-            // The fast mode has its gather from the rays round this pixel (fast_light.comp).
-            if (kFast) fillE = mix(probeT, gFastLight.bounce.w > 0.0 ? gFastLight.bounce.xyz : fillE, probeGatherW);
         }
         // Under the final gather the gather IS the indirect: its rays see the
         // near field themselves (no AO factor on it, as in Phase A), and the
         // probes reached it through its hits.
-        diffInd = (probeFinalGather || kFast ? fillE : mix(fillE, probeT, conf))
+        diffInd = (probeFinalGather ? fillE : mix(fillE, probeT, conf))
                 + (lights.ambient + hemiAmbient(N)) * rtSkyVis;
     } else if (aoOn) {
         // ── Phase A: no probe field — keep the stochastic 1-bounce GI gather
@@ -966,16 +967,19 @@ void shadeMain() {
                         : 1.0;
         // murkAmbient: a submerged rough surface's sky lobe, through the water over it.
         const vec3 envW = envSpecularWeight(F0, ab) * (envSpecW * envSpecBaseShare * ccBase);
-        const vec3 skyLobe = underRiver(worldPos) ? riverSkyLobe(R, roughness * maxLod, worldPos) : sampleEnvLod(R, roughness * maxLod);
-        lit += murkAmbient(skyLobe, worldPos, R) * envW * envSpecVis
-             * pm.envMapIntensity;
+        const bool lobeLit = kFast && gatherPath && fastLobe(metalness);// the lobe's own ray has brought all of it, the sky's too
+        if (!lobeLit) {
+            const vec3 skyLobe = underRiver(worldPos) ? riverSkyLobe(R, roughness * maxLod, worldPos) : sampleEnvLod(R, roughness * maxLod);
+            lit += murkAmbient(skyLobe, worldPos, R) * envW * envSpecVis
+                 * pm.envMapIntensity;
+        }
         // What this lobe reflects of the lamps and the lit surfaces round it: the light
         // gathered for the diffuse less the sky's part, by the lobe's albedo. No ray and
         // no noise of its own.
         roughSpecW = envW * matAo;
         if (kFast) {
-            vec3 roundLight = diffInd * (1.0 - skyPart);
-            if (aoOn && probesOn && roughness < 0.7 && !probeRays) {
+            vec3 roundLight = lobeLit ? diffInd : diffInd * (1.0 - skyPart);
+            if (!lobeLit && aoOn && probesOn && roughness < 0.7 && !probeCoarse()) {
                 // The lobe looks one way and the diffuse all round: the probes' light on a surface that faces where the
                 // lobe does, less their sky, which the lobe has above and sharper.
                 float      lobeConf;
@@ -983,6 +987,8 @@ void shadeMain() {
                 roundLight = mix(roundLight, max(lobeE - sampleEnvDiffuse(R) * rtSkyVis, vec3(0.0)),
                                  lobeConf * (1.0 - smoothstep(0.5, 0.7, roughness)));
             }
+            // The glowing surfaces are not in diffInd here: what their own highlights leave of them (glossW, below).
+            roundLight += fastGlow(N) * (opaqueRefl ? (1.0 - glossW) / envSpecW : 1.0);
             lit += roundLight * roughSpecW;
         } else if (!demodIndirect) {
             lit += diffInd * roughSpecW * (1.0 - skyPart);
@@ -1003,8 +1009,8 @@ void shadeMain() {
         // The untraced lobe's emitter highlights, all through the NEE (no ray share).
         if (pc.emissiveCount > 0u) {
             uvec2 unusedShare;
-            if (coatTraced && reflBlend > 0.0) {
-                lit += (reflBlend * ccBase * glowSeen)
+            if (coatTraced && glossW > 0.0) {
+                lit += (glossW * ccBase * glowSeen)
                      * emissiveSpecNEE(worldPos, N, V, NdotV, F0, roughness, glowRays, 0.0, unusedShare);
             } else if (!coatTraced) {
                 const float cBlend = 1.0 - smoothstep(0.55, 0.70, ccRough);

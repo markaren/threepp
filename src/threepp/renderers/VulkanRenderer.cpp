@@ -135,8 +135,7 @@ namespace threepp {
                     probeGI_->recordDispatch(c, f, emissiveTriCountThisFrame_,
                                              emissiveTotalPowerThisFrame_,
                                              /*shadows=*/true, envImage.mipLevels, fastBlend,
-                                             /*cutoutTest=*/!indirectOpaqueCutouts_,
-                                             /*shown=*/fastMode_);
+                                             /*cutoutTest=*/!indirectOpaqueCutouts_);
                     gpuTimings_->end(c, TP_ProbeGI, f);
                 });
                 probeGI_->declare(g, pass, f);
@@ -364,8 +363,7 @@ namespace threepp {
                                                   sampleIndex,
                                                   /*cutoutTest=*/!indirectOpaqueCutouts_,
                                                   historyStale, view().deferredCamDeltaLen_,
-                                                  view().secondary ? 0.f : vgeoRayLiftPx_,
-                                                  /*fast=*/fastMode_);
+                                                  view().secondary ? 0.f : vgeoRayLiftPx_);
                 gpuTimings_->end(c, TP_Rtao, f);
             });
             shade.declare(g, pass, Stage::Rtao, f);

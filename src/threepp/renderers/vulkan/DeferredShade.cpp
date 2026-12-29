@@ -2425,7 +2425,7 @@ namespace threepp::vulkan {
     void DeferredShade::recordRtao(VkCommandBuffer cb, uint32_t frame,
                                    uint32_t width, uint32_t height,
                                    uint32_t frameCounter, bool cutoutTest, bool historyStale,
-                                   float camDeltaLen, float lodTolPx, bool fast) {
+                                   float camDeltaLen, float lodTolPx) {
         // Shared ShadePush block — the RTAO pass consumes the FULL render
         // extent (it derives half res), frame (blue-noise jitter) and reads the
         // G-buffer + TLAS from the shared set. The rest ride as zeros. Same
@@ -2436,8 +2436,7 @@ namespace threepp::vulkan {
         push.height = height;
         push.frame  = frameCounter;
         push.flags  = (cutoutTest ? 2147483648u : 0u)// bit 31: the AO rays alpha-test cutouts (rtao.comp)
-                      | (historyStale ? 8192u : 0u)// bit 13, as the shade's
-                      | (fast ? 512u : 0u);        // bit 9, as the sort's
+                      | (historyStale ? 8192u : 0u);// bit 13, as the shade's
         push.camDelta = camDeltaLen;// which of last frame's texels hold a surface
         push.lodTolPx = lodTolPx;
 

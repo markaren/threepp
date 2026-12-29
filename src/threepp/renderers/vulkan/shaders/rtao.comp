@@ -130,10 +130,7 @@ void main() {
     const vec4 nTap = texelFetch(gbufNormalTex, pf, 0);
     // Sky (id 0) or unlit (roughness sentinel < 0): no surface — publish the
     // "fully open, no valid history" identity (the shade skips these pixels).
-    // Bit 9, the fast mode: nor water, whose shade (shadeWater) never asks for it.
-    if (id == 0u || nTap.w < 0.0 ||
-        ((pc.flags & 512u) != 0u && geoms[id - 1u].foamAddress != 0ul &&
-         mats[geoms[id - 1u].flags >> kGeomFlagMaterialShift].transmission > 0.0)) {
+    if (id == 0u || nTap.w < 0.0) {
         imageStore(rtaoImage,    hp, vec4(0.5, 0.5, 1.0, 1.0));// bentN=(0,0,1), ao=1
         imageStore(rtaoAuxImage, hp, vec4(0.0, 0.0, 0.0, 0.0));// histLen 0 = invalid
         return;

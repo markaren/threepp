@@ -20754,7 +20754,7 @@ class VulkanRenderer:
     @property
     def fast_mode(self) -> bool:
         """
-        For high frame rates (a 240 Hz screen): a ray or two a pixel, and no denoiser. Default off. One ray a pixel for the sun's shadows, shadow maps for the lamps with cast_shadow, a few half-resolution rays for the other lights' shadows, bounce light from the probe grid or, where its probes stand far apart, from one half-resolution ray, rays of its own only for what mirrors, glass and water, and DLSS Super Resolution (or, with dlss off, FSR or TAA) without Ray Reconstruction. Switch it at any time: the frames stay as they are until the other mode's shaders are compiled (fast_mode_active), up to a minute the first time.
+        For high frame rates (a 240 Hz screen): a ray or two a pixel, and no denoiser. Default off. One ray a pixel for the sun's shadows, shadow maps for the lamps with cast_shadow, a few half-resolution rays for the other lights' shadows and one for the bounce light, rays of its own only for what mirrors, glass and water, and DLSS Super Resolution (or, with dlss off, FSR or TAA) without Ray Reconstruction. Switch it at any time: the frames stay as they are until the other mode's shaders are compiled (fast_mode_active), up to a minute the first time.
         """
     @fast_mode.setter
     def fast_mode(self, arg1: bool) -> None:

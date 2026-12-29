@@ -1249,7 +1249,11 @@ vec3 traceRadiance(vec3 origin, vec3 dir, bool doShadows, float maxLod, float mi
 // stays as it is for the probe rays. A leaf's thru and allN: gi_bounce.glsl; open:
 // whether the probes may be asked on the side allN (leaf_side.glsl).
 #include "leaf_side.glsl"
+#ifdef SHADE_FAST
+const float kGiSpecRoughFloor = 0.5;// no denoiser behind it, the mean of some frames only: an eighth of the peak
+#else
 const float kGiSpecRoughFloor = 0.3;
+#endif
 vec3 giHitLit(vec3 hitP, vec3 hitN, vec3 shadowOrig, vec3 diff, vec3 thru, vec3 allN, vec3 soft, bool glossy, vec3 V, vec3 F0,
               float rough, bool doShadows, inout uint seed, out bool open) {
     vec3 lit = vec3(0.0);
@@ -1407,6 +1411,9 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
         const bool hit = rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT;
         if (!hit && sea != kSeaDown) {
             missed = sea == kSeaNone;// sky visible along this ray — feeds the openness estimate
+#ifdef SHADE_FAST
+            if (gGiLobe.w >= 0.0) return tput * sampleEnvLod(dir, gGiLobe.w) * (missed ? envInt : 1.0);
+#endif
             return tput * sampleEnvDiffuse(dir) * (missed ? envInt : 1.0);// escaped → sky (the env 1st-bounce term)
         }
         const int   id    = hit ? rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true) : 0;

@@ -131,8 +131,7 @@ layout(push_constant) uniform Pc {
     uint  frame;             // update counter — rotates the ray sphere
     uint  flags;             // bit 0 = shadows, bit 1 = lighting stepped (fast blend), bit 2 = scroll (see main),
                              // bit 3 = the rays alpha-test cutouts (setIndirectOpaqueCutouts off),
-                             // bit 4 = replace the radiance (ProbeGI::kReplaceUpdates),
-                             // bit 5 = the picture shows the probes' light as it is (the fast mode)
+                             // bit 4 = replace the radiance (ProbeGI::kReplaceUpdates)
     uint  emissiveCount;     // # emissive triangles (0 = none)
     float emissiveTotalPower;// power-CDF total (denominator)
     uint  envMipCount;       // PMREM mip levels (>=1)
@@ -212,16 +211,10 @@ vec3 emissiveIrradiance(vec3 P, vec3 N, int EM_SAMPLES, bool doShadows, inout ui
     const vec3   shadowOrig = P + N * SHADOW_EPS;
     const EmPlan plan = emPlanBuildHit(P, N, EM_SAMPLES);// no samples out of every emitter's range
     const vec3   shift = vec3(rnd(seed), rnd(seed), rnd(seed));// a random turn per call (emPlanSample)
-    // Bit 5: no gather averages the probes' light on its way to the screen, and a probe with
-    // one bright sample in it is a spot on the wall for a second. A ray that landed beside a
-    // glowing ball of a thousand faces brought back hundreds of times the ball's light. So a
-    // ball is drawn from its disc, and no sample stands for more than a hemisphere of its lamp.
-    const bool shown = (pc.flags & 32u) != 0u;
     vec3 sum = vec3(0.0);
     for (int s = 0; s < plan.count; ++s) {
         EmSample es;
-        if (!(shown && emBallSample(plan, s, P, shift, es)) && !emPlanSample(plan, s, P, /*far=*/true, shift, es)) continue;
-        if (shown && plan.cover) es.gw = min(es.gw, 2.0 * PI);
+        if (!emPlanSample(plan, s, P, /*far=*/true, shift, es)) continue;
         const float ndl = dot(N, es.L);
         if (ndl <= 0.01) continue;
         if (doShadows) {

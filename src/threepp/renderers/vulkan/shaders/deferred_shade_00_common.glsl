@@ -626,12 +626,8 @@ layout(set = 0, binding = 105) uniform sampler2D cloudSkyTex;
 #include "splat_volume.glsl"
 
 #include "probe_common.glsl"// probeIrradiance()
-// How much of a surface's indirect light the probes round it do not know (conf: probeIrradianceConf's) and rays of its own
-// are to find. None from half on: the probes that see it stand for the rest.
-float probeUnsure(float conf) { return 1.0 - smoothstep(0.25, 0.5, conf); }
-// The fast mode puts the probes' light on the surface itself, where the other modes' rays only meet it. Probes further apart
-// than the things that stand between them, as they are in a grid over a whole wood or a harbour (ProbeGI::coarse), have the
-// light of the open air round those: a stone's shaded side came out blue. Where this is so rays find the light everywhere.
+// Whether the probes stand further apart than the things between them (ProbeGI::kCoarseSpacing): what they know of a
+// direction is then the open air's, and the fast mode does not ask them what a glossy surface mirrors.
 bool probeCoarse() { return probeGrid.cSpacing[0].w > 0.5; }
 
 // Shared ShadePush block (vulkan_shared.h) — field docs + the flags bit
@@ -805,6 +801,8 @@ bool  gGiRayHitMoved = false;
 float gGiMovFrac     = 0.0;
 #ifdef SHADE_FAST
 float gGiRayT        = 1e30;// how far giRadiance's ray went before it met anything
+bool  gGiRayFar      = false;// whether gatherEnv sent it from a leaf's far side
+vec4  gGiLobe        = vec4(0.0, 0.0, 0.0, -1.0);// w >= 0: the way gatherEnv sends it instead, and the level it reads the sky at
 #endif
 
 #include "pane_uv.glsl"// paneToPhys / paneHalfSize: split-screen pane lookups
@@ -819,9 +817,9 @@ struct FastLight {
     float glowSeen;
     float restSeen;
     float sunSeen;// (fast_sun.comp's)
-    vec4  bounce; // the light, and 0 where the probes are to be asked
+    vec3  bounce;
 };
-FastLight gFastLight = FastLight(vec3(0.0), vec2(0.0), 1.0, 1.0, 1.0, vec4(0.0));
+FastLight gFastLight = FastLight(vec3(0.0), vec2(0.0), 1.0, 1.0, 1.0, vec3(0.0));
 // Whether the sun's shadows are a ray's at every pixel (fast_sun.comp): directional light 0 has no shadow map.
 bool fastSunRays() { return kFast && flagOn(16384u); }
 // How much is seen of directional light i.
@@ -829,6 +827,9 @@ float fastSunSeen(uint i) { return i == 0u && fastSunRays() ? gFastLight.sunSeen
 // Set while what is shaded is the pixel's own surface, whose shadows gFastLight holds; a ray's hit asks for its own.
 bool gFastLit = false;
 bool fastLit() { return kFast && gFastLit; }
+// Whether FastLight.bounce is the light of the surface's reflection, the sky's with it, and not of all that is round it: a
+// metal has no diffuse, and its ray looks where it reflects.
+bool fastLobe(float metalness) { return metalness > 0.5; }
 // What a surface of normal N takes of the glowing surfaces' light, over pi.
 vec3 fastGlow(vec3 N) {
     const float y = max(dot(N, gFastLight.glow), 0.0) * gFastLight.glowSeen;
@@ -858,7 +859,8 @@ void rtaoGather(ivec2 px, float centerViewZ, vec3 N,
     const vec4  wb  = vec4((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y),
                            (1.0 - f.x) * f.y,         f.x * f.y);
     float aoAcc = 0.0, nearAcc = 0.0, skyAcc = 0.0; vec3 bnAcc = vec3(0.0); float wSum = 0.0;
-    vec4  litR = vec4(0.0), litA = vec4(0.0), litB = vec4(0.0);
+    vec4  litR = vec4(0.0), litA = vec4(0.0);
+    vec3  litB = vec3(0.0);
     float litW = 0.0;
     for (int i = 0; i < 4; ++i) {
         const ivec2 tp   = clamp(b0 + ivec2(i & 1, i >> 1), ivec2(0), hsz - 1);
@@ -882,8 +884,7 @@ void rtaoGather(ivec2 px, float centerViewZ, vec3 N,
                 litR += w * imageLoad(indirectImage, tp);
                 litA += w * a;
                 litW += w;
-                const vec4 b = imageLoad(reflectImage, tp);
-                if (b.w > 0.0) litB += w * vec4(b.xyz, 1.0);
+                litB += w * imageLoad(reflectImage, tp).xyz;
             }
         }
         if (abs(tvz - centerViewZ) > 0.1 * max(abs(centerViewZ), 1e-3)) continue;
@@ -898,7 +899,7 @@ void rtaoGather(ivec2 px, float centerViewZ, vec3 N,
     }
     if (kFast && litW > 0.0)
         gFastLight = FastLight(litR.xyz / litW, litA.zw / litW, clamp(litA.y / litW, 0.0, 1.0), clamp(litR.w / litW, 0.0, 1.0), 1.0,
-                               litB.w > 0.0 ? litB / litB.w : vec4(0.0));
+                               litB / litW);
     if (fastSunRays()) gFastLight.sunSeen = imageLoad(momentsImage, px).x;
     if (wSum > 1e-4 && flagOn(2u)) {
         ao     = aoAcc / wSum;

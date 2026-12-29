@@ -533,11 +533,10 @@ namespace threepp::vulkan {
         // render extent (the shader derives half res).
         // lodTolPx: what the shade has (DispatchParams::lodTolerancePx): the AO rays of a pixel drawn from a cluster cut
         // start on the surface they are traced against, as the shade's do.
-        // fast: the fast mode (setFastMode), whose AO leaves the water out.
         void recordRtao(VkCommandBuffer cb, uint32_t frame,
                         uint32_t width, uint32_t height,
                         uint32_t frameCounter, bool cutoutTest, bool historyStale,
-                        float camDeltaLen, float lodTolPx, bool fast);
+                        float camDeltaLen, float lodTolPx);
 
         // Particle billboard lighting (particle_light.comp): one thread per
         // live overlay particle evaluates the deferred light field at the

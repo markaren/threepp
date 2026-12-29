@@ -933,15 +933,15 @@ namespace threepp {
         //     lights, glowing surfaces, a second sun, the first past its maps)
         //     come from a few rays at half resolution, averaged over up to 24
         //     frames; in fog the lamps have the maps' shadows alone;
-        //   * the light that surfaces send each other comes from the probe grid
-        //     (setProbeGI) and the half-resolution AO (setDeferredAO), without a
-        //     ray of the pixel's own. Where the probes stand too far apart to tell
-        //     one surface from the next, as they do in a wood, one ray to every
-        //     four pixels finds both;
+        //   * the light that surfaces send each other, and the AO
+        //     (setDeferredAO), are found by one ray to every four pixels,
+        //     averaged over up to 32 frames. What such a ray lands on has the
+        //     probe grid's light (setProbeGI);
         //   * what mirrors (metal up to a roughness of 0.4, anything else that
         //     smooth where it is seen at a low angle) traces one ray, glass and
-        //     water their own; every other surface reflects the sky and the
-        //     probes' light;
+        //     water their own. A rougher metal's share of the rays above looks
+        //     where the metal reflects; every other surface reflects the sky and
+        //     the light round it;
         //   * the denoiser, ReSTIR DI and DLSS Ray Reconstruction, which clean the
         //     traced light's noise, do not run: DLSS Super Resolution takes the
         //     frame, or with setDlss(false) FSR or the built-in TAA, the cheapest.
