@@ -33,7 +33,7 @@ TEST_CASE("every switch of the forest and its bushes has hysteresis", "[vegetati
     const auto box = BoxGeometry::create(1.f, 1.f, 1.f);
     const auto material = MeshStandardMaterial::create();
     const vegetation::TreeVariant plain{box, box, material, material, {}, {}, 10.f};
-    // A tree of needles also has close meshes, which adds the nested switches.
+    // A tree of needles also has close meshes, which adds a nested switch: from a stand to one pair of meshes.
     const vegetation::TreeVariant needles{box, box, material, material, box, box, 10.f};
     std::array<vegetation::SpeciesVariants, 3> species;
     for (auto& s : species) s = {{needles}, {plain}};

@@ -4,6 +4,7 @@
 #include "RiverModel.hpp"
 
 #include "threepp/extras/DataUtils.hpp"
+#include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/materials/MeshPhysicalMaterial.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
@@ -141,6 +142,14 @@ namespace {
                 }
             }
         };
+        if (const auto* planted = dynamic_cast<const vegetation::Stand*>(&object)) {// its meshes hold what a camera sees of it
+            if (planted->forms().empty()) return;
+            for (const auto& part : {planted->forms().front().trunk, planted->forms().front().foliage}) {
+                if (!part) continue;
+                for (const Matrix4& place : planted->places()) stand(*part, Matrix4().multiplyMatrices(*object.matrixWorld, place));
+            }
+            return;
+        }
         if (const auto* mesh = dynamic_cast<const Mesh*>(&object); mesh && mesh->geometry()) {
             if (const auto* many = dynamic_cast<const InstancedMesh*>(mesh)) {
                 for (std::size_t k = 0; k < many->count(); ++k) {

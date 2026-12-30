@@ -153,6 +153,7 @@ struct GLRenderer::Impl {
             }
         }
     } wind_;
+    std::vector<std::pair<unsigned int, unsigned int>> runs_;// findRuns()
     // Set while the shadow maps are drawn: a LOD fade is whole instances there.
     bool shadowPass_ = false;
 
@@ -732,6 +733,28 @@ struct GLRenderer::Impl {
         // finish: the state resets and stack pops are in `finish` above.
     }
 
+    // Of a mesh with groups of rows: the rows this camera, a shadow's too, is to draw, as runs (first, count). False: none.
+    bool findRuns(const InstancedMesh& mesh, const Camera& camera) {
+
+        runs_.clear();
+        const auto rows = static_cast<unsigned int>(mesh.count());
+        Matrix4 view;
+        view.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(*mesh.matrixWorld);
+        Frustum frustum;// in the mesh's own frame
+        frustum.setFromProjectionMatrix(view);
+        for (const auto& group : *mesh.rowGroups) {
+
+            if (group.first >= rows || group.count == 0 || !frustum.intersectsSphere(group.sphere)) continue;
+            const auto count = std::min(group.count, rows - group.first);
+            if (!runs_.empty() && runs_.back().first + runs_.back().second == group.first) {
+                runs_.back().second += count;
+            } else {
+                runs_.emplace_back(group.first, count);
+            }
+        }
+        return !runs_.empty();
+    }
+
     void renderBufferDirect(Camera* camera, Object3D* _scene, BufferGeometry* geometry, Material* material, Object3D* object, std::optional<GeometryGroup> group) {
 
         auto scene = _scene;
@@ -740,10 +763,17 @@ struct GLRenderer::Impl {
             scene = _emptyScene.get();
         }
 
+        const auto instanced = utils::typeCast<InstancedMesh>(object);
+        const bool grouped = instanced && instanced->rowGroups;
+        const bool seen = !grouped || findRuns(*instanced, *camera);
+        // With no row in view its shader is still made, once, so that the first one to come into view does not wait for it.
+        if (!seen && properties.materialProperties.get(material)->currentProgram) return;
+
         bool isMesh = utils::typeCast<Mesh>(object) != nullptr;
         const auto frontFaceCW = (isMesh && object->matrixWorld->determinant() < 0);
 
         auto program = setProgram(camera, scene, geometry, material, object);
+        if (!seen) return;
 
         state.setMaterial(material, frontFaceCW);
         if (labelPass_) state.setBlending(Blending::None);
@@ -852,9 +882,19 @@ struct GLRenderer::Impl {
             renderer->setMode(GL_TRIANGLES);
         }
 
-        if (auto im = utils::typeCast<InstancedMesh>(object)) {
+        if (grouped) {
 
-            renderer->renderInstances(drawStart, drawCount, im->count());
+            unsigned int at = 0;// where setup() left it
+            for (const auto& [first, count] : runs_) {
+
+                if (first != at) bindingStates.startAtRow(object, program, geometry, first);
+                at = first;
+                renderer->renderInstances(drawStart, drawCount, static_cast<int>(count));
+            }
+
+        } else if (instanced) {
+
+            renderer->renderInstances(drawStart, drawCount, instanced->count());
 
         } else if (auto ig = utils::typeCast<InstancedBufferGeometry>(geometry)) {
 

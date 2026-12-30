@@ -3,14 +3,18 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "threepp/extras/editor/TreeConfig.hpp"
+#include "threepp/extras/vegetation/ScatterField.hpp"
 #include "threepp/extras/vegetation/TreeGenerator.hpp"
 #include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/cameras/PerspectiveCamera.hpp"
 #include "threepp/geometries/BoxGeometry.hpp"
+#include "threepp/math/Rng.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -43,6 +47,28 @@ namespace {
         }
         const auto& index = g.getIndex()->array();
         REQUIRE(static_cast<int>(*std::max_element(index.begin(), index.end())) < position->count());
+    }
+
+    // The trees a stand draws, by where each stands, with the levels that draw it. Its wood and its foliage are on the same rows.
+    std::map<std::array<float, 3>, std::vector<size_t>> standing(const Stand& stand) {
+        std::map<std::array<float, 3>, std::vector<size_t>> out;
+        const auto& field = *stand.field();
+        size_t next = 0;
+        const InstancedMesh* wood = nullptr;
+        for (const auto* child : field.children) {
+            const auto* mesh = child->as<InstancedMesh>();
+            const auto& rows = mesh->instanceMatrix()->array();
+            if (next < field.meshes().size() && field.meshes()[next].get() == mesh) {
+                wood = mesh;
+                for (size_t k = 0; k < mesh->count(); ++k) {
+                    if (mesh->visible && rows[16 * k] > 1e-3f) out[{rows[16 * k + 12], rows[16 * k + 13], rows[16 * k + 14]}].push_back(next);
+                }
+                ++next;
+            } else {
+                REQUIRE(rows == wood->instanceMatrix()->array());
+            }
+        }
+        return out;
     }
 
 }// namespace
@@ -315,74 +341,141 @@ TEST_CASE("a stand can take its distances to the crown and not the foot", "[vege
     const std::vector<TreeLevel> levels{{box, box, material, material, 0.f}, {box, box, material, material, 15.f}};
     const Matrix4 place = Matrix4().makeScale(2.f, 2.f, 2.f).setPosition(Vector3(5.f, 3.f, 5.f));
     const auto stand = makeStand(levels, {place}, 10.f, Vector3(0.f, 9.f, 0.f));
-    auto* cell = stand->children.front()->as<LOD>();
-    REQUIRE(cell != nullptr);
-    CHECK(cell->position.distanceTo(Vector3(5.f, 21.f, 5.f)) < 1e-4f);
 
     // Beside the crown, eighteen metres over the foot: the near level.
     PerspectiveCamera camera;
     camera.position.set(9.f, 21.f, 5.f);
     camera.updateMatrixWorld();
     stand->updateMatrixWorld(true);
-    cell->update(camera);
-    CHECK(cell->getLevels()[0].object->visible);
-    CHECK_FALSE(cell->getLevels()[1].object->visible);
-
+    stand->update(camera);
+    const auto drawn = standing(*stand);
+    REQUIRE(drawn.size() == 1);
+    CHECK(drawn.begin()->second == std::vector<size_t>{0});
     // The tree itself stands where it was placed.
-    Matrix4 local;
-    cell->getLevels()[0].object->children.front()->as<InstancedMesh>()->getMatrixAt(0, local);
-    Vector3 foot;
-    foot.setFromMatrixPosition(local).add(cell->position);
-    CHECK(foot.distanceTo(Vector3(5.f, 3.f, 5.f)) < 1e-4f);
+    CHECK(drawn.begin()->first == std::array<float, 3>{5.f, 3.f, 5.f});
+
+    // As far from the crown as that is from the foot: the far one.
+    camera.position.set(5.f, 40.f, 5.f);
+    camera.updateMatrixWorld();
+    stand->update(camera);
+    CHECK(standing(*stand).begin()->second == std::vector<size_t>{1});
 }
 
-TEST_CASE("a stand draws every tree once, at the level its distance asks for", "[vegetation]") {
-    const auto close = MeshStandardMaterial::create(), far = MeshStandardMaterial::create();
+TEST_CASE("a stand draws every tree once, at the level its cell's distance asks for", "[vegetation]") {
     const auto box = BoxGeometry::create(1.f, 1.f, 1.f);
-    const std::vector<TreeLevel> levels{{box, box, close, close, 0.f}, {box, box, far, far, 50.f}};
+    const auto material = MeshStandardMaterial::create();
+    const std::vector<TreeLevel> levels{{box, box, material, material, 0.f}, {box, box, material, material, 30.f}, {box, box, material, material, 80.f}};
     std::vector<Matrix4> places;
-    for (int x = 0; x < 10; ++x) {
-        for (int z = 0; z < 10; ++z) places.push_back(Matrix4().makeTranslation(x * 23.f, 3.f, z * 17.f));
+    math::Rng rng(4u);
+    for (int i = 0; i < 900; ++i) places.push_back(Matrix4().makeTranslation(rng.nextFloat(-200.f, 200.f), rng.nextFloat(0.f, 9.f), rng.nextFloat(-200.f, 200.f)));
+    constexpr float cell = 20.f;
+    const auto stand = makeStand(levels, places, cell);
+
+    // The middle of the trees of each cell.
+    std::map<std::pair<int, int>, std::vector<Vector3>> cells;
+    const auto cellOf = [&](float x, float z) { return std::pair{static_cast<int>(std::floor(x / cell)), static_cast<int>(std::floor(z / cell))}; };
+    for (const auto& m : places) cells[cellOf(m.elements[12], m.elements[14])].emplace_back(m.elements[12], m.elements[13], m.elements[14]);
+    std::map<std::pair<int, int>, Vector3> middles;
+    for (const auto& [key, feet] : cells) {
+        Vector3 sum;
+        for (const auto& p : feet) sum.add(p);
+        middles[key] = sum / static_cast<float>(feet.size());
     }
-    const auto stand = makeStand(levels, places, 20.f);
 
     PerspectiveCamera camera;
-    camera.position.set(0.f, 3.f, 0.f);
-    camera.updateMatrixWorld();
     stand->updateMatrixWorld(true);
-
-    size_t trees = 0, near = 0;
-    for (const auto& child : stand->children) {
-        auto* cell = child->as<LOD>();
-        REQUIRE(cell != nullptr);
-        cell->update(camera);
-        REQUIRE(cell->getLevels().size() == 2);
-        const float distance = cell->position.distanceTo(camera.position);
-        for (size_t i = 0; i < 2; ++i) {
-            auto* group = cell->getLevels()[i].object;
-            // a node's first update already holds its far level, see LOD::update
-            REQUIRE(group->visible == (i == (distance >= 50.f * (1.f - kLodHysteresis) ? 1u : 0u)));
-            auto* trunk = group->children.front()->as<InstancedMesh>();
-            REQUIRE(trunk != nullptr);
-            if (i == 0) trees += trunk->count();
-            if (i == 0 && group->visible) near += trunk->count();
-            // every instance stands where its tree was placed
-            for (size_t k = 0; k < trunk->count(); ++k) {
-                Matrix4 local;
-                trunk->getMatrixAt(k, local);
-                Vector3 p;
-                p.setFromMatrixPosition(local).add(cell->position);
-                const bool placed = std::any_of(places.begin(), places.end(), [&](const Matrix4& m) {
-                    Vector3 q;
-                    return q.setFromMatrixPosition(m).distanceTo(p) < 1e-3f;
-                });
-                REQUIRE(placed);
+    for (int step = 0; step < 150; ++step) {
+        // A walk, then leaps.
+        if (step < 100) camera.position.set(-90.f + 1.7f * static_cast<float>(step), 3.f, 11.f);
+        else camera.position.set(rng.nextFloat(-200.f, 200.f), 3.f, rng.nextFloat(-200.f, 200.f));
+        camera.updateMatrixWorld();
+        stand->update(camera);
+        const auto drawn = standing(*stand);
+        REQUIRE(drawn.size() == places.size());
+        bool once = true, right = true;
+        for (const auto& [at, at_] : drawn) {
+            once = once && at_.size() == 1;
+            const float d = middles.at(cellOf(at[0], at[2])).distanceTo(camera.position);
+            // The nearest and the farthest level it may be at: between them it keeps the one it has.
+            size_t nearest = 0, farthest = 0;
+            for (size_t l = 1; l < levels.size(); ++l) {
+                if (d > 1.02f * levels[l].distance + 0.4f) nearest = l;
+                if (d > (1.f - kLodHysteresis) * levels[l].distance - 0.4f) farthest = l;
             }
+            right = right && at_.front() >= nearest && at_.front() <= farthest;
         }
+        INFO("step " << step);
+        REQUIRE(once);
+        REQUIRE(right);
     }
-    REQUIRE(trees == places.size());
-    REQUIRE(near > 0);
-    REQUIRE(near < places.size());
+}
+
+TEST_CASE("a stand is as few objects for a wood as for a few trees", "[vegetation]") {
+    const auto box = BoxGeometry::create(1.f, 1.f, 1.f);
+    const auto material = MeshStandardMaterial::create();
+    const std::vector<TreeLevel> levels{{box, box, material, material, 0.f}, {box, box, material, material, 30.f}, {box, box, material, material, 80.f}};
+    for (const int side : {2, 60}) {
+        std::vector<Matrix4> places;
+        for (int i = 0; i < side * side; ++i) places.push_back(Matrix4().makeTranslation(7.f * static_cast<float>(i % side), 0.f, 7.f * static_cast<float>(i / side)));
+        int objects = 0;
+        makeStand(levels, places, 20.f)->traverse([&](Object3D&) { ++objects; });
+        CHECK(objects == 8);// the stand, its field, and wood and foliage of three levels
+    }
+}
+
+TEST_CASE("a stand can be planted anew and cloned, and stands under what it is added to", "[vegetation]") {
+    const auto box = BoxGeometry::create(1.f, 1.f, 1.f);
+    const auto material = MeshStandardMaterial::create();
+    const std::vector<TreeLevel> levels{{box, box, material, material, 0.f}, {box, nullptr, material, nullptr, 30.f}};
+    const auto stand = makeStand(levels, {Matrix4(), Matrix4().makeTranslation(50.f, 0.f, 0.f), Matrix4().makeTranslation(0.f, 0.f, 90.f)});
+    // Before anybody has looked at it all of it is there, in the farthest form.
+    for (const auto& [at, at_] : standing(*stand)) CHECK(at_ == std::vector<size_t>{1});
+    CHECK(standing(*stand).size() == 3);
+    stand->traverseType<InstancedMesh>([](InstancedMesh& mesh) { mesh.castShadow = false; });
+
+    auto fewer = stand->places();
+    fewer.pop_back();
+    stand->plant(fewer);
+    CHECK(standing(*stand).size() == 2);
+    const auto twin = stand->clone();
+    REQUIRE(twin->as<Stand>() != nullptr);
+    CHECK(twin->children.size() == 1);
+    CHECK(standing(*twin->as<Stand>()).size() == 2);
+    twin->traverseType<InstancedMesh>([](InstancedMesh& mesh) { CHECK_FALSE(mesh.castShadow); });
+    stand->plant({});
+    CHECK(stand->field() == nullptr);
+
+    // At half the size and ten metres off: thirty metres are metres of the world.
+    const auto parent = Group::create();
+    parent->position.x = 10.f;
+    parent->scale.set(0.5f, 0.5f, 0.5f);
+    parent->add(twin);
+    parent->updateMatrixWorld(true);
+    PerspectiveCamera camera;
+    const auto levelsFrom = [&](float x) {
+        camera.position.set(x, 0.f, 0.f);
+        camera.updateMatrixWorld();
+        twin->as<Stand>()->update(camera);
+        // It is drawn in the same frame, so it is where it belongs, new meshes or not.
+        twin->traverseType<InstancedMesh>([&](InstancedMesh& mesh) { CHECK(mesh.matrixWorld->elements == twin->matrixWorld->elements); });
+        const auto drawn = standing(*twin->as<Stand>());
+        return std::pair{drawn.at({0.f, 0.f, 0.f}).front(), drawn.at({50.f, 0.f, 0.f}).front()};// at 10 and at 35 m
+    };
+    CHECK(levelsFrom(15.f) == std::pair<size_t, size_t>{0, 0});
+    CHECK(levelsFrom(-15.f) == std::pair<size_t, size_t>{0, 1});
+    CHECK(levelsFrom(60.f) == std::pair<size_t, size_t>{1, 0});
+    // Through a lens that brings it four times nearer.
+    camera.zoom = 4.f;
+    CHECK(levelsFrom(60.f) == std::pair<size_t, size_t>{0, 0});
+    // Zooming out and in again is no reason for new meshes.
+    const auto field = twin->as<Stand>()->field();
+    for (const float zoom : {3.f, 1.f, 0.2f, 1.f, 5.f}) {
+        camera.zoom = zoom;
+        levelsFrom(60.f);
+    }
+    CHECK(twin->as<Stand>()->field() == field);
+    camera.zoom = 1.f;
+    CHECK(levelsFrom(60.f) == std::pair<size_t, size_t>{1, 0});
 }
 
 TEST_CASE("a tree does not flip back and forth on a switching distance", "[vegetation]") {
@@ -689,7 +782,7 @@ TEST_CASE("the trees of a stand cast and receive shadows", "[vegetation]") {
         CHECK(mesh.castShadow);
         CHECK(mesh.receiveShadow);
     });
-    REQUIRE(meshes == 8);// trunk and foliage, two levels, two cells
+    REQUIRE(meshes == 4);// trunk and foliage at two levels
 }
 
 TEST_CASE("a tree without leaves changes level by the height of its wood", "[vegetation]") {

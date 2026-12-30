@@ -2,6 +2,8 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include "threepp/extras/vegetation/ScatterField.hpp"
+#include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/animation/AnimationClip.hpp"
 #include "threepp/animation/tracks/QuaternionKeyframeTrack.hpp"
 #include "threepp/animation/tracks/VectorKeyframeTrack.hpp"
@@ -2134,6 +2136,48 @@ TEST_CASE("A parsed skeleton keeps its bones alive") {
     CHECK_FALSE(firstBone.expired());
     CHECK_FALSE(secondBone.expired());
     if (const auto bone = firstBone.lock()) CHECK(bone->name == "boneA");
+}
+
+TEST_CASE("a stand of trees comes back planted as it was, and goes on changing level") {
+
+    using namespace threepp::vegetation;
+    const auto near = BoxGeometry::create(1.f, 4.f, 1.f), far = BoxGeometry::create(2.f, 4.f, 2.f);
+    const auto bark = MeshStandardMaterial::create(), leaves = MeshStandardMaterial::create();
+    const auto scene = Scene::create();
+    const auto stand = makeStand({{near, near, bark, leaves, 0.f}, {far, nullptr, bark, nullptr, 30.f}},
+                                 {Matrix4(), Matrix4().makeTranslation(70.f, 1.f, 3.f)}, 10.f, {0.f, 2.f, 0.f});
+    stand->traverseType<InstancedMesh>([](InstancedMesh& mesh) { mesh.receiveShadow = false; });
+    scene->add(stand);
+
+    ObjectLoader loader;
+    const auto parsed = loader.parse(ObjectExporter().toJson(*scene));
+    REQUIRE(parsed != nullptr);
+    Stand* back = nullptr;
+    parsed->traverseType<Stand>([&](Stand& s) { back = &s; });
+    REQUIRE(back != nullptr);
+    CHECK(back->children.size() == 1);
+    CHECK(back->cellSize() == 10.f);
+    CHECK(back->middle() == stand->middle());
+    REQUIRE(back->places().size() == 2);
+    CHECK(back->places()[1].elements == stand->places()[1].elements);
+    REQUIRE(back->forms().size() == 2);
+    CHECK(back->forms()[1].distance == 30.f);
+    CHECK(back->forms()[1].foliage == nullptr);
+    CHECK(back->forms()[0].trunkMaterial == back->forms()[1].trunkMaterial);
+    int meshes = 0;
+    back->traverseType<InstancedMesh>([&](InstancedMesh& mesh) {
+        ++meshes;
+        CHECK_FALSE(mesh.receiveShadow);
+    });
+    CHECK(meshes == 3);
+
+    PerspectiveCamera camera;
+    camera.position.z = 5.f;
+    parsed->updateMatrixWorld(true);
+    camera.updateMatrixWorld();
+    back->update(camera);
+    CHECK(back->field()->drawn(0) == 1);
+    CHECK(back->field()->drawn(1) == 1);
 }
 
 TEST_CASE("a LOD written by three.js keeps its hysteresis") {

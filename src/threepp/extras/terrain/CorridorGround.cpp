@@ -13,7 +13,7 @@ using namespace threepp::terrain;
 
 // ── the land as it was ──────────────────────────────────────────────────────
 
-Land::Land(const Mesh& terrain) {
+OldLand::OldLand(const Mesh& terrain) {
 
     const auto fail = [] {
         throw std::invalid_argument("Corridors: the terrain is not a grid of vertices along x and z. "
@@ -66,7 +66,7 @@ Land::Land(const Mesh& terrain) {
     }
 }
 
-float Land::lattice(float x, float z) const {
+float OldLand::lattice(float x, float z) const {
 
     if (!std::isfinite(x) || !std::isfinite(z)) return std::numeric_limits<float>::quiet_NaN();
     const float fa = std::clamp(((aIsX ? x : z) - a0) / da, 0.f, static_cast<float>(na - 1));
@@ -115,7 +115,7 @@ std::shared_ptr<FloatBufferAttribute> Corridors::Impl::detailOf(const std::vecto
     return FloatBufferAttribute::create(detail, 1);
 }
 
-std::shared_ptr<BufferGeometry> Corridors::Impl::refine(const BufferGeometry& from, const Land& grid, const Matrix4& world) const {
+std::shared_ptr<BufferGeometry> Corridors::Impl::refine(const BufferGeometry& from, const OldLand& grid, const Matrix4& world) const {
 
     const int na = grid.na, nb = grid.nb, cellsA = na - 1, cellsB = nb - 1;
     const int ka = partsOf(grid.da), kb = partsOf(grid.db);
@@ -556,13 +556,13 @@ void Corridors::shape(Mesh& terrain) const {
     const auto again = std::find_if(refined.begin(), refined.end(), [&](const Impl::Refined& r) { return r.made.lock() == geometry; });
     const auto from = again != refined.end() ? again->from : geometry;
     if (from->getIndex() && from->groups.empty()) {
-        const Land grid = [&] {
+        const OldLand grid = [&] {
             const auto asItWas = Mesh::create(from, terrain.material());
             asItWas->applyMatrix4(world);
             try {
-                return Land(*asItWas);
+                return OldLand(*asItWas);
             } catch (const std::invalid_argument&) {
-                return Land();// not a grid, so its vertices are all there is
+                return OldLand();// not a grid, so its vertices are all there is
             }
         }();
         if (grid.na > 0 && (grid.cell() > kFinest || laid().dug || !laid().trails.empty() || !laid().streams.empty())) {
