@@ -69,6 +69,14 @@ void storeRRGuides(ivec2 px, vec3 diffuseAlbedo, vec3 specularAlbedo, vec3 n, fl
     imageStore(rrNormalRoughImage, px, vec4(n, clamp(roughness, 0.0, 1.0)));
     imageStore(rrHitDistImage, px, vec4(min(hitT, kRRMissDist), 0.0, 0.0, 0.0));
 }
+// The sky in the diffuse albedo guide: by its own pre-exposed light. Under one
+// albedo for the whole sky RR takes a star for noise, and wipes it out until the
+// camera has turned. RR goes by the difference between two albedos, so a faint
+// star before a black sky needs the square root.
+vec3 rrSkyAlbedo(vec3 seen) {
+    const vec3 c = max(seen, vec3(0.0));
+    return sqrt(c / (1.0 + c));
+}
 // RR: the reflection channel takes this frame's sample as it is, and its aux
 // what reflSVGFTemporal stores for a history it rejects (a fresh history of
 // one frame), so a switch back to the temporal path starts from it cleanly.
@@ -195,10 +203,10 @@ void shadeMain() {
             imageStore(directUImage, px, vec4(0.0));
             imageStore(demodColorImage, px, vec4(0.0));
         }
-        // The RR guide's sky: albedo 0.5 ("a common integration error is to
-        // leave sky pixels uncleared"), a normal facing the eye, fully rough,
-        // at infinity.
-        storeRRGuides(px, vec3(0.5), vec3(0.5), -dirWS, 1.0, kRRMissDist);
+        // The RR guide's sky: a normal facing the eye, fully rough, at infinity.
+        // The light marched through the haze in front of it is left out of the
+        // albedo: its noise is none of the sky's detail.
+        storeRRGuides(px, rrSkyAlbedo(skyRad * skyPe), vec3(0.0), -dirWS, 1.0, kRRMissDist);
         return;
     }
 
@@ -1436,6 +1444,7 @@ void shadeMain() {
         ownClear = lit;
         fogKeep  = 0.0;
     }
+    vec3 skyPast = vec3(0.0);// the sky seen past a blend or through glass, for RR's albedo guide
     if (!edgePass()) {
         // ADDITIVE blend (muzzle flashes, sparks, energy glows; transmission > 1),
         // CLEAN ALPHA blend (transparent, opacity < 1; host sets ior = 0,
@@ -1495,11 +1504,13 @@ void shadeMain() {
                 if (pm.unfogged > 0.5) {
                     behindSky   = gTraceMissTput * cloudsOverSky(applySkyFog(past, behindReq.dir), behindReq.dir, pastRough);
                     fogSkyShare = gTraceMissTput;
+                    skyPast     = behindSky;
                 } else {
                     // The haze from the surface on: the haze in front of it is put on
                     // this pixel with the surface's own, below.
-                    behind += gTraceMissTput * cloudsOverSky(airLegFog(past, behindReq.orig, behindReq.dir, -1.0, behindReq.orig.y),
+                    skyPast = gTraceMissTput * cloudsOverSky(airLegFog(past, behindReq.orig, behindReq.dir, -1.0, behindReq.orig.y),
                                                              behindReq.dir, pastRough);
+                    behind += skyPast;
                 }
             }
             // A river seen from below: the light through it came through the air over it first.
@@ -1968,15 +1979,17 @@ void shadeMain() {
     imageStore(demodColorImage, px, vec4(demodColor, 1.0 - pdCamT * cloudCamT));
     // RR's guides for a lit surface. Diffuse albedo: the base colour the
     // diffuse light is reflected by (none for a metal, and only the opaque
-    // share of a transmissive surface). Specular albedo: the split-sum's
-    // single-scattering F0 * A + B, the RR guide's appendix estimator. The
-    // shading normal and the specular-AA-widened roughness the lobes were
-    // evaluated with. On refractive glass the glass share (rrGlassT) takes
-    // shadeGlass's Fresnel and its frost roughness instead.
+    // share of a transmissive surface), and the sky's where it is seen past the
+    // surface. Specular albedo: the split-sum's single-scattering F0 * A + B, the
+    // RR guide's appendix estimator. The shading normal and the
+    // specular-AA-widened roughness the lobes were evaluated with. On refractive
+    // glass the glass share (rrGlassT) takes shadeGlass's Fresnel and its frost
+    // roughness instead.
     if (kRR) {
         const float opaqueShare = 1.0 - clamp(pmTransmission, 0.0, 1.0);
         // The specular guide is the TRACED lobe's (the coat's under a traced coat).
-        storeRRGuides(px, albedo * (1.0 - metalness) * opaqueShare,
+        storeRRGuides(px, albedo * (1.0 - metalness) * opaqueShare
+                              + rrSkyAlbedo(skyPast * (uintBitsToFloat(pc.preExpBits) * (1.0 - opaqueShare))),
                       mix((lobeF0 * lobeAb.x + lobeAb.y) * lobeScale, gRRSpecF, rrGlassT),
                       N, rrGlassT > 0.5 ? gRRSpecRough : lobeRough, rrHitT);
     }

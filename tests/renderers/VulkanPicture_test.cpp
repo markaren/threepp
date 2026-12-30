@@ -2,9 +2,10 @@
 // hand: instanced meshes without instances, lamps without a range, geometry
 // without normals, layers, alpha maps, blended unlit textures, area lights and
 // meshes with several materials; shadow maps in the frame a light moves, the fast
-// mode's light against the default's, a scene edited as a view is added, and bloom
-// and depth of field in a split screen. Most surfaces are unlit, so a pixel is the
-// colour the scene names. Every case but the fast mode's runs with DLSS and without it.
+// mode's light against the default's, a scene edited as a view is added, bloom
+// and depth of field in a split screen, and the stars of a night sky. Most surfaces
+// are unlit, so a pixel is the colour the scene names. Every case but the fast mode's
+// and the stars' runs with DLSS and without it.
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -1042,4 +1043,97 @@ TEST_CASE("Bloom and depth of field stay in their half of a split screen") {
             CHECK(std::abs(a - b) < 0.1 * std::max(a, b));
         }
     }
+}
+
+TEST_CASE("Ray Reconstruction keeps the stars of a sky it sees for the first time") {
+
+    constexpr int w = 640, h = 400;
+    auto gpu = vktest::openHeadlessVulkan("VulkanPicture_test", w, h);
+    if (!gpu) SKIP("no Vulkan device");
+    auto& renderer = *gpu.renderer;
+    vktest::pinNativeOutput(renderer);
+    renderer.setDlss(true);
+    renderer.setRenderScale(0.67f);
+    renderer.toneMapping = ToneMapping::None;
+    renderer.setDeferredStarfield(0.3f);
+
+    // A dark night with nothing in view but its stars, each about a pixel wide.
+    Scene scene;
+    scene.background = vktest::constantEnv(0.004f, 0.006f, 0.011f);
+    PerspectiveCamera camera{19.f, float(w) / float(h), 0.1f, 2000.f};
+    const auto render = [&](int frames, float from, float to) {
+        for (int i = 1; i <= frames; ++i) {
+            const float a = math::degToRad(from + (to - from) * float(i) / float(frames));
+            camera.lookAt(10 * std::sin(a), 4, -10 * std::cos(a));
+            gpu.canvas->animateOnce([&] { renderer.render(scene, camera); });
+        }
+    };
+    // Draws until the denoiser is the one asked for, whose shaders may have to be compiled, and
+    // starts its history afresh. False where Ray Reconstruction cannot run.
+    const auto reconstruct = [&](bool on) {
+        renderer.setDlssRayReconstruction(on);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+        do {
+            render(1, 0, 0);
+            if (!renderer.dlss() || !renderer.dlssRayReconstructionAvailable()) return false;
+        } while (renderer.dlssRayReconstruction() != on && std::chrono::steady_clock::now() < until);
+        REQUIRE(renderer.dlssRayReconstruction() == on);
+        renderer.resetTemporalHistory();
+        return true;
+    };
+    // The squares of 8x8 pixels with a star in them: how sharp a star is drawn makes no difference.
+    const auto stars = [&] {
+        const auto px = renderer.readRGBPixels();
+        const auto green = [&](int x, int y) { return int(px[(size_t(y) * w + x) * 3 + 1]); };
+        std::vector<int> brightest;
+        for (int y = 0; y < h; y += 8) {
+            for (int x = 0; x < w; x += 8) {
+                int top = 0;
+                for (int k = 0; k < 64; ++k) top = std::max(top, green(x + k % 8, y + k / 8));
+                brightest.push_back(top);
+            }
+        }
+        auto sorted = brightest;
+        std::nth_element(sorted.begin(), sorted.begin() + sorted.size() / 4, sorted.end());
+        const int sky = sorted[sorted.size() / 4];// most squares have none
+        return std::count_if(brightest.begin(), brightest.end(), [&](int v) { return v > sky + 20; });
+    };
+
+    // A sheet over the whole picture that lets most of the light through.
+    auto sheet = unlitQuad(4, 0x000000);
+    sheet->material()->transparent = true;
+    sheet->material()->opacity = 0.3f;
+    sheet->position.set(0, 0.4f, -1);
+    sheet->visible = false;
+    scene.add(sheet);
+    const auto throughSheet = [&] {
+        sheet->visible = true;
+        renderer.resetTemporalHistory();
+        render(60, 0, 0);
+        sheet->visible = false;
+        return stars();
+    };
+
+    // At rest, then turning slowly: 2 degrees in a second; then past the sheet, at rest.
+    if (!reconstruct(false)) SKIP("no DLSS Ray Reconstruction");
+    render(60, 0, 0);
+    const auto wanted = stars();
+    render(60, 2, 2);
+    const auto wantedLater = stars();
+    const auto wantedPast = throughSheet();
+    REQUIRE(wanted > 50);
+    REQUIRE(wantedLater > 50);
+    REQUIRE(wantedPast > 50);
+
+    if (!reconstruct(true)) SKIP("no DLSS Ray Reconstruction");
+    render(60, 0, 0);
+    const auto still = stars();
+    render(60, 0, 2);
+    const auto turning = stars();
+    const auto past = throughSheet();
+    INFO("stars: " << still << " of " << wanted << " at rest, " << turning << " of " << wantedLater << " while turning, "
+                   << past << " of " << wantedPast << " past the sheet");
+    CHECK(still > 0.8 * double(wanted));
+    CHECK(turning > 0.8 * double(wantedLater));
+    CHECK(past > 0.8 * double(wantedPast));
 }

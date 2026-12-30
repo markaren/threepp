@@ -1228,8 +1228,9 @@ vec3 riverSkyLobe(vec3 dir, float lod, vec3 P) {
 // elevation) grid; ~2% of cells host a star at a hashed sub-cell position with
 // a power-law brightness; a tight gaussian gives ~1 px points that twinkle
 // subtly under the TAA jitter (which is what real stars do). Stable across
-// frames (no frame term). Applied to SKY pixels only — points this small are
-// invisible in rough reflections anyway.
+// frames (no frame term). Applied to the sky the eye sees, past a blend and
+// through glass too, not to reflections: points this small are invisible in
+// rough ones anyway.
 vec3 proceduralStars(vec3 dir) {
     if (pc.starIntensity <= 0.0 || dir.y <= 0.0) return vec3(0.0);
     const float SCALE = 220.0;

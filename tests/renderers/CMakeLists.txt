@@ -126,7 +126,8 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
 
     # Pixels a small scene has to show, in values worked out by hand: counts,
     # lamp ranges, missing normals, layers, alpha maps, blending, area lights,
-    # material groups, shadow maps, an edit as a view is added, split screens.
+    # material groups, shadow maps, an edit as a view is added, split screens,
+    # the stars of a night sky.
     # In three processes, each with and without ray tracing: a case makes a
     # renderer or two for DLSS and as many without it, and each leaves its
     # device to the OS (ExitPolicy.hpp), 117 MB of video memory. With some 27 of
