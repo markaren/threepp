@@ -1610,7 +1610,9 @@ vec3 airBounceLight(vec3 from, vec3 dir, float tEnd, float od, inout uint seed, 
     L   = dir;
     far = 1e30;
     if (fog.waterSurfaceY < 1e29 && x.y < fog.waterSurfaceY) return vec3(0.0);
-    const bool all  = lampsPastUbo();// hit_lamps.glsl
+    // Every lamp of the scene where the lamp grid has a cell for x. Past it (8 km and more) pickHitLights would weigh the whole
+    // buffer for each ray that leaves for the sky: there the lights block's lamps will do, the strongest.
+    const bool all  = lampsPastUbo() && lampGridCellOf(x, 0u) != kNoLampCell;// hit_lamps.glsl
     float      w    = 1.0;
     uint       pick = 0xFFFFFFFFu;
     if (all) {
