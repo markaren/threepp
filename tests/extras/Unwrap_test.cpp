@@ -1,0 +1,293 @@
+// Surfaces laid out flat: whatever the shape, the sheet has to hold every triangle once, the right way round, at about the
+// size it has, and with room about each piece.
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+
+#include "threepp/core/BufferGeometry.hpp"
+#include "threepp/extras/geometry/Sdf.hpp"
+#include "threepp/extras/geometry/Unwrap.hpp"
+#include "threepp/geometries/geometries.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <vector>
+
+using namespace threepp;
+using Catch::Matchers::WithinRel;
+
+namespace {
+
+    using Geometry = std::shared_ptr<BufferGeometry>;
+
+    struct Layout {
+        int turned = 0, outside = 0;
+        int shared = 0;     // texels that more than one triangle has the middle of
+        int crowded = 0;    // texels nearer to another piece than the margin
+        double strained = 0;// the share of the area with a length off by more than the limit
+        double worst = 1;
+    };
+
+    Layout study(const Unwrapped& u, const UnwrapOptions& o) {
+        Layout r;
+        const auto& p = u.geometry->getAttribute<float>("position")->array();
+        const auto& t = u.geometry->getAttribute<float>("uv")->array();
+        const auto& index = u.geometry->getIndex()->array();
+        for (const float v : t) r.outside += !(v >= 0.f && v <= 1.f);
+        const double scale = u.density / o.size;
+        const auto n = static_cast<std::size_t>(o.size);
+        std::vector<int> piece(n * n, -1);
+        double whole = 0;
+        for (std::size_t i = 0; i < index.size(); i += 3) {
+            double at[3][3], x[3], y[3];
+            for (std::size_t k = 0; k < 3; ++k) {
+                for (std::size_t c = 0; c < 3; ++c) at[k][c] = p[3 * index[i + k] + c];
+                x[k] = t[2 * index[i + k]], y[k] = t[2 * index[i + k] + 1];
+            }
+            double aa = 0, ab = 0, bb = 0;
+            for (std::size_t c = 0; c < 3; ++c) {
+                const double a = at[1][c] - at[0][c], b = at[2][c] - at[0][c];
+                aa += a * a, ab += a * b, bb += b * b;
+            }
+            const double twice = std::sqrt(std::max(aa * bb - ab * ab, 0.));
+            if (twice < 1e-5 * std::max(aa, bb)) continue;// a line
+            // Where two directions at right angles on the surface go, each of length 1.
+            const double l = std::sqrt(aa), bx = ab / l, by = twice / l;
+            const double px = (x[1] - x[0]) / l, py = (y[1] - y[0]) / l, qx = (x[2] - x[0] - bx * px) / by, qy = (y[2] - y[0] - bx * py) / by;
+            r.turned += (x[1] - x[0]) * (y[2] - y[0]) - (y[1] - y[0]) * (x[2] - x[0]) < -1e-9;// more than rounding
+            const double e = px * px + py * py, g = qx * qx + qy * qy, f = px * qx + py * qy, d = std::sqrt(0.25 * (e - g) * (e - g) + f * f);
+            const double most = std::sqrt(0.5 * (e + g) + d) / scale, least = std::sqrt(std::max(0.5 * (e + g) - d, 1e-30)) / scale;
+            whole += twice;
+            // The scale is that of all pieces together, so a hair more than the limit is still within it.
+            if (std::max(most, 1. / least) > 1.02 * o.stretch) r.strained += twice;
+            r.worst = std::max({r.worst, most, 1. / least});
+
+            for (auto& v : x) v *= o.size;
+            for (auto& v : y) v *= o.size;
+            for (int j = static_cast<int>(std::min({y[0], y[1], y[2]})); j <= static_cast<int>(std::max({y[0], y[1], y[2]})) && j < o.size; ++j)
+                for (int k = static_cast<int>(std::min({x[0], x[1], x[2]})); k <= static_cast<int>(std::max({x[0], x[1], x[2]})) && k < o.size; ++k) {
+                    bool in = true;
+                    for (int s = 0; s < 3; ++s) {
+                        const int m = (s + 1) % 3;
+                        in = in && (x[m] - x[s]) * (j + 0.5 - y[s]) - (y[m] - y[s]) * (k + 0.5 - x[s]) > 1e-3 * std::hypot(x[m] - x[s], y[m] - y[s]);
+                    }
+                    if (!in) continue;
+                    int& texel = piece[static_cast<std::size_t>(j) * n + static_cast<std::size_t>(k)];
+                    r.shared += texel >= 0;
+                    texel = u.pieces[i / 3];
+                }
+        }
+        r.strained /= std::max(whole, 1e-300);
+        const int far = static_cast<int>(o.margin);
+        for (int j = 0; j < o.size; ++j)
+            for (int k = 0; k < o.size; ++k) {
+                const int mine = piece[static_cast<std::size_t>(j) * n + static_cast<std::size_t>(k)];
+                if (mine < 0) continue;
+                for (const auto& [dx, dy] : {std::pair{far, 0}, {0, far}}) {
+                    for (int s = 1; s <= far; ++s) {
+                        const int a = k + (dx > 0 ? s : 0), b = j + (dy > 0 ? s : 0);
+                        if (a >= o.size || b >= o.size) break;
+                        const int other = piece[static_cast<std::size_t>(b) * n + static_cast<std::size_t>(a)];
+                        r.crowded += other >= 0 && other != mine;
+                    }
+                }
+            }
+        return r;
+    }
+
+    // Every corner of every triangle is the vertex it was.
+    bool sameTriangles(const BufferGeometry& before, const Unwrapped& u) {
+        const auto& index = u.geometry->getIndex()->array();
+        const auto count = before.hasIndex() ? before.getIndex()->array().size() : static_cast<std::size_t>(before.getAttribute<float>("position")->count());
+        if (index.size() != count || u.pieces.size() != count / 3) return false;
+        for (std::size_t i = 0; i < count; ++i)
+            if (u.vertices[index[i]] != (before.hasIndex() ? before.getIndex()->array()[i] : static_cast<unsigned int>(i))) return false;
+        return static_cast<std::size_t>(u.geometry->getAttribute<float>("position")->count()) == u.vertices.size();
+    }
+
+    Geometry made(std::vector<float> positions, std::vector<unsigned int> index = {}) {
+        auto g = BufferGeometry::create();
+        g->setAttribute("position", FloatBufferAttribute::create(std::move(positions), 3));
+        if (!index.empty()) g->setIndex(std::move(index));
+        return g;
+    }
+
+}// namespace
+
+TEST_CASE("unwrap: any shape lies flat in a few pieces") {
+
+    struct Case {
+        const char* name;
+        Geometry geometry;
+        int most;// pieces
+    };
+    const auto knob = [](const Vector3& p) {
+        const float body = sdf::sphere(p, {0.f, 0.f, 0.f}, 0.6f), arm = sdf::capsule(p, {0.f, 0.f, 0.f}, {0.9f, 0.5f, 0.f}, 0.2f);
+        return sdf::join(body, arm, 0.15f);
+    };
+    const std::vector<Case> cases{
+            {"triangle", made({0, 0, 0, 1, 0, 0, 0, 1, 0}), 1},
+            {"plane", PlaneGeometry::create(2, 1, 20, 20), 1},
+            {"ring", RingGeometry::create(0.5f, 1.f, 64, 4), 1},
+            {"box", BoxGeometry::create(1, 2, 3), 3},
+            {"open cylinder", CylinderGeometry::create(1, 1, 3, 48, 10, true), 1},
+            {"cylinder", CylinderGeometry::create(1, 1, 3, 48, 10), 4},
+            {"cone", ConeGeometry::create(1, 2, 48, 10), 3},
+            {"sphere", SphereGeometry::create(1, 48, 24), 3},// closed at its poles, though not in single precision
+            {"icosahedron", IcosahedronGeometry::create(1, 5), 3},// without an index
+            {"capsule", CapsuleGeometry::create(0.5f, 2, 12, 24), 4},
+            {"torus", TorusGeometry::create(1, 0.3f, 16, 40), 3},
+            {"knob", sdf::mesh(knob, Box3({-1.f, -1.f, -1.f}, {1.3f, 1.f, 1.f}), 0.04f).geometry(), 4}};
+    for (const auto& c : cases) {
+        INFO(c.name);
+        UnwrapOptions o;
+        o.size = 512;
+        const auto u = unwrap(*c.geometry, o);
+        CHECK(sameTriangles(*c.geometry, u));
+        CHECK(u.count >= 1);
+        CHECK(u.count <= c.most);
+        CHECK(*std::max_element(u.pieces.begin(), u.pieces.end()) == u.count - 1);
+        CHECK(*std::min_element(u.pieces.begin(), u.pieces.end()) == 0);
+        CHECK(u.used > 0.3f);
+        CHECK(u.used <= 1.f);
+        const Layout l = study(u, o);
+        CHECK(l.turned == 0);
+        CHECK(l.outside == 0);
+        CHECK(l.shared == 0);
+        CHECK(l.crowded == 0);
+        CHECK(l.strained < 0.08);
+    }
+}
+
+TEST_CASE("unwrap: less stretch is asked for, and more pieces come of it") {
+
+    const auto ball = SphereGeometry::create(1, 48, 24);
+    UnwrapOptions loose, tight;
+    loose.size = tight.size = 512;
+    loose.stretch = 1.4f, tight.stretch = 1.05f;
+    const auto a = unwrap(*ball, loose), b = unwrap(*ball, tight);
+    CHECK(b.count > a.count);
+    CHECK(study(b, tight).strained < 0.08);
+    CHECK(study(b, tight).worst < study(a, loose).worst);
+}
+
+TEST_CASE("unwrap: what is flat already isn't stretched, and the scale is what it says") {
+
+    UnwrapOptions o;
+    o.size = 1024, o.margin = 8.f;
+    const auto u = unwrap(*PlaneGeometry::create(4, 1, 7, 3), o);
+    REQUIRE(u.count == 1);
+    CHECK(study(u, o).worst < 1.001);
+    CHECK_THAT(u.used, WithinRel(4.f * u.density * u.density / (1024.f * 1024.f), 1e-3f));
+    CHECK(u.density > 240.f);// it is turned so as to fill the sheet from one side to the other, or better
+}
+
+TEST_CASE("unwrap: a seam runs between parts, and what isn't joined is never one piece") {
+
+    const auto plane = PlaneGeometry::create(1, 1, 8, 8);
+    UnwrapOptions o;
+    o.size = 512;
+    const std::size_t n = plane->getIndex()->array().size() / 3;
+    for (std::size_t i = 0; i < n; ++i) o.parts.push_back(i < n / 2 ? 7 : -3);
+    const auto u = unwrap(*plane, o);
+    CHECK(u.count == 2);
+    for (std::size_t i = 0; i < n; ++i) CHECK((u.pieces[i] == u.pieces[0]) == (i < n / 2));
+    CHECK(u.vertices.size() == 81 + 9);// the middle row is there twice
+    CHECK(study(u, o).crowded == 0);
+
+    std::vector<float> positions;
+    std::vector<unsigned int> index;
+    const auto& one = plane->getAttribute<float>("position")->array();
+    for (unsigned int k = 0; k < 40; ++k) {
+        for (std::size_t i = 0; i < one.size(); i += 3) positions.insert(positions.end(), {one[i] + 2.f * static_cast<float>(k), one[i + 1], 0.f});
+        for (const auto i : plane->getIndex()->array()) index.push_back(81 * k + i);
+    }
+    const auto many = unwrap(*made(positions, index), {1.3f, 512, 2.f, {}});
+    CHECK(many.count == 40);
+    CHECK(study(many, {1.3f, 512, 2.f, {}}).shared == 0);
+}
+
+TEST_CASE("unwrap: triangles that are only a line, sides with four triangles and turned neighbours don't stop it") {
+
+    // Two boxes that share an edge, a triangle with two corners in one place, and one whose corners are on a line.
+    std::vector<float> positions;
+    std::vector<unsigned int> index;
+    const auto box = BoxGeometry::create(1, 1, 1);
+    const auto& one = box->getAttribute<float>("position")->array();
+    for (unsigned int k = 0; k < 2; ++k) {
+        for (std::size_t i = 0; i < one.size(); i += 3) positions.insert(positions.end(), {one[i] + static_cast<float>(k), one[i + 1] + static_cast<float>(k), one[i + 2]});
+        for (const auto i : box->getIndex()->array()) index.push_back(24 * k + i);
+    }
+    index.insert(index.end(), {0, 0, 1, 2, 2, 2});
+    positions.insert(positions.end(), {5, 0, 0, 6, 0, 0, 7, 0, 0});
+    index.insert(index.end(), {48, 49, 50});
+    std::swap(index[4], index[5]);
+    const auto g = made(positions, index);
+    UnwrapOptions o;
+    o.size = 512;
+    const auto u = unwrap(*g, o);
+    CHECK(sameTriangles(*g, u));
+    const Layout l = study(u, o);
+    CHECK(l.turned == 0);
+    CHECK(l.outside == 0);
+    CHECK(l.shared == 0);
+    CHECK(l.strained < 0.08);
+}
+
+TEST_CASE("unwrap: everything else a geometry has goes along") {
+
+    const auto g = SphereGeometry::create(1, 24, 12);
+    const auto n = static_cast<std::size_t>(g->getAttribute<float>("position")->count());
+    std::vector<float> weight(4 * n), moved(3 * n);
+    for (std::size_t i = 0; i < weight.size(); ++i) weight[i] = static_cast<float>(i);
+    for (std::size_t i = 0; i < moved.size(); ++i) moved[i] = -static_cast<float>(i);
+    g->setAttribute("skinWeight", FloatBufferAttribute::create(weight, 4));
+    g->getOrCreateMorphAttribute("position")->push_back(FloatBufferAttribute::create(moved, 3));
+    g->addGroup(0, 300, 0), g->addGroup(300, 60, 1);
+    g->name = "ball";
+    const auto before = g->getAttribute<float>("uv")->array();
+
+    const auto u = unwrap(*g);
+    REQUIRE(u.vertices.size() > n);
+    const auto& w = u.geometry->getAttribute<float>("skinWeight")->array();
+    const auto& normal = u.geometry->getAttribute<float>("normal")->array();
+    const auto& was = g->getAttribute<float>("normal")->array();
+    const auto* morph = u.geometry->getMorphAttribute("position");
+    REQUIRE(w.size() == 4 * u.vertices.size());
+    REQUIRE(morph);
+    REQUIRE(morph->size() == 1);
+    for (std::size_t i = 0; i < u.vertices.size(); ++i) {
+        const std::size_t o = u.vertices[i];
+        CHECK((w[4 * i] == weight[4 * o] && w[4 * i + 3] == weight[4 * o + 3]));
+        CHECK((normal[3 * i] == was[3 * o] && normal[3 * i + 2] == was[3 * o + 2]));
+    }
+    CHECK(u.geometry->groups.size() == 2);
+    CHECK(u.geometry->name == "ball");
+    CHECK(g->getAttribute<float>("uv")->array() == before);// the old one is left alone
+}
+
+TEST_CASE("unwrap: the same mesh is always cut the same way") {
+
+    const auto g = TorusKnotGeometry::create(1, 0.3f, 120, 16);
+    const auto a = unwrap(*g), b = unwrap(*g);
+    CHECK(a.pieces == b.pieces);
+    CHECK(a.geometry->getAttribute<float>("uv")->array() == b.geometry->getAttribute<float>("uv")->array());
+}
+
+TEST_CASE("unwrap: says what is wrong with what it is given") {
+
+    const auto plane = PlaneGeometry::create(1, 1);
+    CHECK_THROWS_AS(unwrap(*BufferGeometry::create()), std::invalid_argument);
+    CHECK_THROWS_AS(unwrap(*made({0, 0, 0, 1, 0, 0})), std::invalid_argument);
+    CHECK_THROWS_AS(unwrap(*made({0, 0, 0, 1, 0, 0, 2, 0, 0})), std::invalid_argument);
+    CHECK_THROWS_AS(unwrap(*made({1, 1, 1, 1, 1, 1, 1, 1, 1})), std::invalid_argument);
+    CHECK_THROWS_AS(unwrap(*made({0, 0, 0, 1, 0, 0, 0, std::numeric_limits<float>::quiet_NaN(), 0})), std::invalid_argument);
+    CHECK_THROWS_AS(unwrap(*made({0, 0, 0, 1, 0, 0, 0, 1, 0}, {0, 1, 3})), std::invalid_argument);
+    CHECK_THROWS_AS(unwrap(*plane, {1.f}), std::invalid_argument);
+    CHECK_THROWS_AS(unwrap(*plane, {1.3f, 8}), std::invalid_argument);
+    CHECK_THROWS_AS(unwrap(*plane, {1.3f, 512, -1.f}), std::invalid_argument);
+    CHECK_THROWS_AS(unwrap(*plane, {1.3f, 512, 100.f}), std::invalid_argument);
+    CHECK_THROWS_AS(unwrap(*plane, {1.3f, 512, 4.f, {1, 2, 3}}), std::invalid_argument);
+}

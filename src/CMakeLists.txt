@@ -623,6 +623,7 @@ set(sources
         "threepp/extras/ShapeUtils.cpp"
         "threepp/extras/geometry/DistanceField.cpp"
         "threepp/extras/geometry/Sdf.cpp"
+        "threepp/extras/geometry/Unwrap.cpp"
         "threepp/extras/terrain/TerrainGenerator.cpp"
         "threepp/extras/terrain/TerrainErosion.cpp"
         "threepp/extras/terrain/TerrainSurface.cpp"

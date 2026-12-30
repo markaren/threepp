@@ -1,0 +1,46 @@
+// Lays the surface of any mesh out flat, so that a picture can be put on it.
+//
+//   const auto flat = unwrap(*geometry);
+//   Mesh::create(flat.geometry, material);  // has a uv now, and its vertices doubled along the seams
+//
+// The surface is cut into few pieces, each of which lies flat without being stretched more than asked for. Seams run
+// through folds rather than over ridges where there is a choice. No two places share a spot on the sheet, no piece is
+// mirrored, and all have the same number of texels to a unit of length.
+
+#ifndef THREEPP_UNWRAP_HPP
+#define THREEPP_UNWRAP_HPP
+
+#include <memory>
+#include <vector>
+
+namespace threepp {
+
+    class BufferGeometry;
+
+    struct UnwrapOptions {
+        // How much longer or shorter a length on the sheet may be than on the surface, for all but a twentieth of a piece.
+        // Less stretch is more pieces.
+        float stretch = 1.3f;
+        // Texels along the sheet, and how many of them stay free between two pieces.
+        int size = 2048;
+        float margin = 4.f;
+        // One number per triangle, if given: a seam runs wherever two that differ meet.
+        std::vector<int> parts;
+    };
+
+    struct Unwrapped {
+        // The same triangles in the same order, with an index and a uv. Every other attribute is as it was.
+        std::shared_ptr<BufferGeometry> geometry;
+        std::vector<int> pieces;           // of each triangle
+        std::vector<unsigned int> vertices;// which of the old ones each vertex was
+        int count = 0;                     // of pieces
+        float density = 0.f;               // texels to a unit of length
+        float used = 0.f;                  // the share of the sheet that is covered
+    };
+
+    // Throws std::invalid_argument if there is nothing to unwrap or the options make no sense.
+    [[nodiscard]] Unwrapped unwrap(const BufferGeometry& geometry, const UnwrapOptions& options = {});
+
+}// namespace threepp
+
+#endif//THREEPP_UNWRAP_HPP

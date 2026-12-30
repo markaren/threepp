@@ -868,7 +868,8 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
 - `extras/geometry/` — `DistanceField`: how far the nearest surface is from anywhere and which way,
   for meshes of any shape and for points. `SurfaceSet` gives the same answer exactly. `sdf::`
   goes the other way: shapes, blends and noise as distance functions, and `sdf::mesh` for the
-  closed surface of whatever is made of them (`threepp.sdf` in Python).
+  closed surface of whatever is made of them (`threepp.sdf` in Python). `unwrap` lays the surface
+  of any mesh out flat in a few pieces and gives it the uv a texture needs.
 - `helpers/` sensors — `LidarSensor`, `PathTracedLidarSensor`, `DepthSensor`, `CameraSensor`,
   `EventCameraSensor`, and on Vulkan `SonarSensor`, `ImagingSonar` and `MarineRadar`: ray-traced
   range, depth, image, event, sonar and radar data for perception work. `extras/sensors/` adds
