@@ -2116,6 +2116,7 @@ void VulkanRenderer::Impl::renderFrame(Object3D& scene, Camera& camera) {
             const bool isOrtho = camera.is<OrthographicCamera>() && !orthoSceneRender(camera);
 
             if (frameState_ == FrameState::Idle) {
+                if (!preparingTextures_.empty()) dropUnusedPrepared();
                 resolveUpscalers();
                 // Switches held back while their shade compiles.
                 applyGbufferMsaa();

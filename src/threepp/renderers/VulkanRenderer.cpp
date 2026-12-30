@@ -2755,6 +2755,7 @@ namespace threepp {
     }
 
     void VulkanRenderer::prepareTextures(Object3D& object) {
+        core()->dropUnusedPrepared();// what an earlier call was for may be gone, with nothing drawn since
         object.traverseType<Mesh>([&](Mesh& m) { core()->queueTextures(m); });
     }
 

@@ -1269,16 +1269,6 @@ void VulkanRenderer::Impl::pruneFreedAssets() {
             }
             for (const uint32_t slot : retiredTextureSlots_) freeSlot(slot);
             retiredTextureSlots_.clear();
-            // A texture prepared for a hidden admission whose mesh was dropped
-            // before it landed: only the job holds it now.
-            for (auto it = preparingTextures_.begin(); it != preparingTextures_.end();) {
-                if (it->second.tex.use_count() == 1 &&
-                    it->second.job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-                    it = preparingTextures_.erase(it);
-                } else {
-                    ++it;
-                }
-            }
             if (freed) {
                 // The descriptor sets name the retired views until the per-FIF
                 // rewrite (refreshDirtyMaterialTextures' path) gives the slot
@@ -1287,6 +1277,17 @@ void VulkanRenderer::Impl::pruneFreedAssets() {
                 for (auto& v : views_) {
                     v->rasterMatTexValid_.fill(0);
                     v->shadowMatTexValid_.fill(0);
+                }
+            }
+        }
+
+void VulkanRenderer::Impl::dropUnusedPrepared() {
+            for (auto it = preparingTextures_.begin(); it != preparingTextures_.end();) {
+                if (it->second.tex.use_count() == 1 &&
+                    it->second.job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                    it = preparingTextures_.erase(it);
+                } else {
+                    ++it;
                 }
             }
         }
@@ -1371,8 +1372,10 @@ uint32_t VulkanRenderer::Impl::prepareTexturesAsync(Mesh& m) {
             for (const auto& t : texturesOf(m)) {
                 if (!isNewTexture(t)) continue;
                 // The CPU half only: it reads the texture's image and nothing of
-                // the renderer's state.
-                auto job = std::async(std::launch::async, [this, t, bc7] { return prepareMaterialImage(t.get(), bc7); });
+                // the renderer's state. The entry holds the texture until the job
+                // is done; the job, which lives on in its future, must not, or
+                // dropUnusedPrepared never sees it as dropped.
+                auto job = std::async(std::launch::async, [this, tex = t.get(), bc7] { return prepareMaterialImage(tex, bc7); });
                 preparingTextures_.emplace(t.get(), PreparingTexture{t, TextureGiven::of(*t), std::move(job)});
                 ++started;
             }
@@ -1389,7 +1392,8 @@ void VulkanRenderer::Impl::queueTextures(const Mesh& m) {
             const bool bc7 = bc7SampledSupported();
             for (const auto& t : texturesOf(m)) {
                 if (!isNewTexture(t)) continue;
-                std::packaged_task<PreparedMaterialImage()> job([this, t, bc7] { return prepareMaterialImage(t.get(), bc7); });
+                // (The texture by address: as in prepareTexturesAsync.)
+                std::packaged_task<PreparedMaterialImage()> job([this, tex = t.get(), bc7] { return prepareMaterialImage(tex, bc7); });
                 preparingTextures_.emplace(t.get(), PreparingTexture{t, TextureGiven::of(*t), job.get_future()});
                 textureQueue_.add(std::move(job));
             }

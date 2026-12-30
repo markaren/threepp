@@ -1620,6 +1620,10 @@ namespace threepp {
         // set is rewritten before the retired image is destroyed, as
         // refreshDirtyMaterialTextures does). VulkanCoreSlots.cpp.
         void pruneFreedAssets();
+        // The textures prepared for meshes (hidden ones, or a whole scene's)
+        // that were dropped before a frame drew them: only their entry holds
+        // them now.
+        void dropUnusedPrepared();
         void reapRetiredRecords(bool all);
         // A GrassMesh on the slot path (VulkanCoreSlots.cpp). Its state is the
         // field's own record plus its rest pose and height fractions: a field
