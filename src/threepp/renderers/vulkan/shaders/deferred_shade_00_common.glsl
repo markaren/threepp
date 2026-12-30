@@ -353,8 +353,11 @@ layout(set = 0, binding = 18) uniform sampler2D gbufMotionTex;  // .rg = NDC mot
 layout(set = 0, binding = 86) uniform sampler2D fogHalfTex;
 // gi_gather.comp's rays for this frame, one 2x2 block a texel
 // (written there, giHalfGather reads them).
+#ifndef GI_HALF_ACCESS
+#define GI_HALF_ACCESS readonly
+#endif
 #ifndef GI_GATHER_PASS
-layout(set = 0, binding = 106, rgba16f) uniform readonly image2D giHalfImage;
+layout(set = 0, binding = 106, rgba16f) uniform GI_HALF_ACCESS image2D giHalfImage;// (in the fast mode what fast_light.comp says)
 layout(set = 0, binding = 107, rgba8_snorm) uniform readonly image2D giHalfDirImage;
 #endif
 layout(set = 0, binding = 19) uniform sampler2D gbufNormalPrevTex;// prev world normals (geometric disocclusion)
@@ -831,15 +834,15 @@ float openLike(float a, float b) { return exp(-16.0 * (a - b) * (a - b)); }
 struct FastLight {
     vec3  glow;
     vec2  hue;
-    float glowSeen;
-    float restSeen;
+    vec3  glowSeen;// of each colour
+    vec3  restSeen;// and so the other lights'
     float sunSeen;// (fast_sun_even.comp's)
     vec3  bounce;
     vec4  lobe;// w: how much of it there is
     float lobeSky;// how much is seen of the sky that the surface reflects
     float fine;// how much of bounce and lobe the pixel's very surroundings let by (fast_open.glsl), not yet in them
 };
-FastLight gFastLight = FastLight(vec3(0.0), vec2(0.0), 1.0, 1.0, 1.0, vec3(0.0), vec4(0.0), 1.0, 1.0);
+FastLight gFastLight = FastLight(vec3(0.0), vec2(0.0), vec3(1.0), vec3(1.0), 1.0, vec3(0.0), vec4(0.0), 1.0, 1.0);
 // Four pictures at half resolution lie in reflectImage in the fast mode, each in a quarter of it: where texel tp of the k-th is.
 // Of an odd size the quarters to the right, or below, are a texel narrower, and the last one is the one beside it.
 ivec2 fastQuarter(ivec2 tp, int k) {
@@ -860,7 +863,9 @@ float fastFacing(vec3 light, vec3 way, vec3 n) {
 // Whether the sun's shadows are a ray's at every pixel (fast_sun.comp): directional light 0 has no shadow map.
 bool fastSunRays() { return kFast && flagOn(16384u); }
 // How much is seen of directional light i.
-float fastSunSeen(uint i) { return i == 0u && fastSunRays() ? gFastLight.sunSeen : gFastLight.restSeen; }
+vec3 fastSunSeen(uint i) { return i == 0u && fastSunRays() ? vec3(gFastLight.sunSeen) : gFastLight.restSeen; }
+// Whether there are lights that fast_light.comp asks for besides the glowing surfaces.
+bool othersAsked() { return lights.dirCount > (fastSunRays() ? 1u : 0u) || pc.clusterLightCount > 0u || lights.rectCount > 0u; }
 // Set while what is shaded is the pixel's own surface, whose shadows gFastLight holds; a ray's hit asks for its own.
 bool gFastLit = false;
 bool fastLit() { return kFast && gFastLit; }
@@ -869,13 +874,18 @@ bool fastLit() { return kFast && gFastLit; }
 // (fastSkyLobe), and lobeSky says how much of it is seen: to a ray a sky of bright windows in dark walls is one or the other.
 // (A metal's reflection, which is all it shows, comes from passes of its own: fast_metal.glsl.)
 float fastGloss(float roughness) { return 1.0 - smoothstep(0.55, 0.7, roughness); }
+const vec3 kGlowBright = vec3(0.25, 0.5, 0.25);// YCoCg's Y
+// The colour, at a brightness of 1, of light that is `way` as a vector and has `hue` for Co and Cg, both times the vector's length.
+vec3 glowColour(vec3 way, vec2 hue) {
+    // (Light that only a texel far off the surface has counts for so little that its square is none, and so is its length.)
+    const vec2 h = hue / max(length(way), 1e-12);
+    return max(vec3(1.0 + h.x - h.y, 1.0 + h.y, 1.0 - h.x - h.y), vec3(0.0));
+}
 // What a surface of normal N takes of the glowing surfaces' light, over pi.
 vec3 fastGlow(vec3 N) {
-    const float y = max(dot(N, gFastLight.glow), 0.0) * gFastLight.glowSeen;
+    const float y = max(dot(N, gFastLight.glow), 0.0);
     if (y <= 0.0) return vec3(0.0);
-    // (Light that only a texel far off the surface has counts for so little that its square is none, and so is its length.)
-    const vec2 h = gFastLight.hue / max(length(gFastLight.glow), 1e-12);
-    return max(y * vec3(1.0 + h.x - h.y, 1.0 + h.y, 1.0 - h.x - h.y), vec3(0.0));
+    return y * gFastLight.glowSeen * glowColour(gFastLight.glow, gFastLight.hue);
 }
 
 // DEPTH-AWARE 2×2 bilateral upsample of the half-res RTAO at this full-res
@@ -903,6 +913,9 @@ void rtaoGather(ivec2 px, float centerViewZ, vec3 N,
                            (1.0 - f.x) * f.y,         f.x * f.y);
     float aoAcc = 0.0, nearAcc = 0.0, skyAcc = 0.0; vec3 bnAcc = vec3(0.0); float wSum = 0.0;
     vec4  litR = vec4(0.0), litA = vec4(0.0);
+    float litC = 0.0;
+    vec3  litO = vec3(0.0);
+    const bool others = kFast && othersAsked();
     vec3  litB = vec3(0.0);
     vec4  litL = vec4(0.0);
     float litS = 0.0, litW = 0.0;
@@ -930,7 +943,7 @@ void rtaoGather(ivec2 px, float centerViewZ, vec3 N,
             const float facing = dot(N, texelFetch(gbufNormalTex, tf, 0).xyz * 2.0 - 1.0);
             const float beside = dot(tvh.xyz / tvh.w - ownP, ownN) / (kPlaneNear * max(abs(centerViewZ), 1e-3));
             const vec4 a = imageLoad(shadowVisImage, fastQuarter(tp, 1));
-            if (a.x > 0.5) {// (a surface)
+            if (a.y >= 0.0) {// (a surface)
                 const vec4  way = imageLoad(indirectImage, fastQuarter(tp, 2));
                 const float known = flagOn(2u) ? way.w / (way.w + kFewKnown) : 1.0;// (no AO, no rays that were counted)
                 const float w = (openLike(imageLoad(shadowVisImage, fastQuarter(tp, 2)).x, fine) + 1e-3) * known * (wb[i] + 1e-3) * (off <= 1.0 ? 1.0 : 1e-4 / (off * off)) * (facing > 0.5 ? 1.0 : 1e-2) / (1.0 + beside * beside);
@@ -941,6 +954,10 @@ void rtaoGather(ivec2 px, float centerViewZ, vec3 N,
                 const float turn = fastFacing(lit, way.xyz, N);// (which holds for one that faces much as it does)
                 litB += w * lit * (facing > 0.5 ? turn : min(turn, 1.0));
                 const vec4 r = texelFetch(rtaoTex, tp, 0), aux = imageLoad(rtaoAuxImage, tp);
+                litC += w * aux.r;
+#ifdef SHADE_FAST
+                if (others) litO += w * imageLoad(giHalfImage, tp).rgb;
+#endif
                 litL += w * aux.g * vec4(r.xyz, 1.0);
                 litS += w * r.a;
                 aoAcc   += w * aux.a;
@@ -963,7 +980,7 @@ void rtaoGather(ivec2 px, float centerViewZ, vec3 N,
         bnAcc = N;
     }
     if (kFast && litW > 0.0)
-        gFastLight = FastLight(litR.xyz / litW, litA.zw / litW, clamp(fine * litA.y / litW, 0.0, 1.0), clamp(litR.w / litW, 0.0, 1.0), 1.0,
+        gFastLight = FastLight(litR.xyz / litW, vec2(litA.x, litC) / litW, clamp(fine * litA.yzw / litW, 0.0, 1.0), others ? clamp(litO / litW, 0.0, 1.0) : vec3(1.0), 1.0,
                                litB / litW, vec4(litL.xyz / max(litL.w, 1e-8), litL.w / litW), clamp(fine * litS / litW, 0.0, 1.0),
                                fine);
     if (fastSunRays()) gFastLight.sunSeen = sunShare(imageLoad(momentsImage, px).x);

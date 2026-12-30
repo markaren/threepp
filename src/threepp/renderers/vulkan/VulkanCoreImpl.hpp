@@ -3501,9 +3501,17 @@ namespace threepp {
         // The half-res GI gather's images for this view (RasterGbufImages gi*), the
         // same way: half the render extent while the view runs it, 1x1 otherwise.
         bool ensureGiHalfImages();
-        [[nodiscard]] VkExtent2D giHalfExtent() {
+        [[nodiscard]] VkExtent2D halfExtentIf(bool used) {
             const VkExtent2D r = renderExtent();
-            return giHalfRes_ && !viewRunsRayReconstruction() ? VkExtent2D{(r.width + 1u) / 2u, (r.height + 1u) / 2u} : VkExtent2D{1u, 1u};
+            return used ? VkExtent2D{(r.width + 1u) / 2u, (r.height + 1u) / 2u} : VkExtent2D{1u, 1u};
+        }
+        [[nodiscard]] VkExtent2D giGatherExtent() { return halfExtentIf(giHalfRes_ && !viewRunsRayReconstruction()); }
+        // The rays' image serves the fast mode too, which gathers none (fast_light.comp).
+        [[nodiscard]] VkExtent2D giHalfExtent() { return fastMode_ ? halfExtentIf(true) : giGatherExtent(); }
+        [[nodiscard]] bool giHalfImagesFit() {
+            const auto& g      = view().rasterGbufs[0];
+            const auto  extent = [](const Image2D& i, VkExtent2D e) { return i.image != VK_NULL_HANDLE && i.width == e.width && i.height == e.height; };
+            return extent(g.giHalf, giHalfExtent()) && extent(g.giHalfDir, giGatherExtent());
         }
         // Every view's, at the top of a frame, once Ray Reconstruction is settled
         // for it: idles the device where one changes, and rewrites the descriptors.

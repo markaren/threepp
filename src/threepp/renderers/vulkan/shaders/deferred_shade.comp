@@ -850,7 +850,7 @@ void shadeMain() {
     gSmPlaneN = vec3(0.0);// the points below are other surfaces'
     // The emitters' highlights: by rays of their own, or seen as far as the emitters' light is (gFastLight).
     const bool  glowRays = shadowsOn && !fastLit();
-    const float glowSeen = fastLit() ? gFastLight.glowSeen : 1.0;
+    const vec3  glowSeen = fastLit() ? gFastLight.glowSeen : vec3(1.0);
     gFastLit = false;
 
     // ── Skin lit from behind (MaterialWithSkin) — RASTER PRIMARY ONLY ──────

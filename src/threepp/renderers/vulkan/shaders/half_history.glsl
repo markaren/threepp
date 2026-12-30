@@ -7,8 +7,8 @@
 //   bool halfFetch(ivec2 tp, out HALF_R R, out vec4 A)
 // last frame's two values at a half-res texel, A.x the length of its history; false where it holds none. It has the
 // G-buffer of both frames bound under rtao.comp's names, surface_plane.glsl, pane_uv.glsl and the push block.
-// HALF_R is a vec4 unless it says otherwise. With HALF_EVENS it has a halfEven of its own (below), with HALF_NO_EVEN there is none. With HALF_ALSO a texel has
-// one vec4 more, which halfFetch leaves in gHalfAlso, and halfHistory the surface's there in the end. HALF_LIKE(tp), 0 to 1, is how
+// HALF_R is a vec4 unless it says otherwise. With HALF_EVENS it has a halfEven of its own (below), with HALF_NO_EVEN there is none. With HALF_ALSO, a vec4
+// or a matrix, a texel has that more, which halfFetch leaves in gHalfAlso, and halfHistory the surface's there in the end. HALF_LIKE(tp), 0 to 1, is how
 // much a texel on this surface says of this pixel besides, and where the four say less than HALF_LEAST the best of the 3x3 does.
 
 #ifndef THREEPP_HALF_HISTORY_GLSL
@@ -119,7 +119,7 @@ bool halfHistory(ivec2 pf, vec2 ndc, vec3 N, uvec4 ids, out HALF_R R, out vec4 A
     const vec2  f    = pos - vec2(base);
     HALF_R r;
     vec4   a;
-    HALF_ALSO_DO(vec4 also = vec4(0.0);)
+    HALF_ALSO_DO(HALF_ALSO also = HALF_ALSO(0.0);)
 
     float wSum = 0.0;
     for (int i = 0; i < 4; ++i) {
@@ -141,7 +141,7 @@ bool halfHistory(ivec2 pf, vec2 ndc, vec3 N, uvec4 ids, out HALF_R R, out vec4 A
             HALF_R nR = HALF_R(0.0);
             vec4   nA = vec4(0.0);
             float  n  = 0.0;
-            HALF_ALSO_DO(vec4 nAlso = vec4(0.0);)
+            HALF_ALSO_DO(HALF_ALSO nAlso = HALF_ALSO(0.0);)
             for (int i = 0; i < 4; ++i) {
                 const ivec2 tp = mid + ivec2(i == 0 ? -1 : int(i == 1), i == 2 ? -1 : int(i == 3));
                 if (any(lessThan(tp, ivec2(0))) || any(greaterThan(tp, hm))) continue;

@@ -395,10 +395,12 @@ vec3 leafGlow(vec3 P, vec3 N, vec3 V, vec3 albedo, float translucency, vec3 tint
         const float smV = (kSM && doShadows && primary && i == 0u)
                 ? smSunVis(P, (ndl < 0.0) ? -N : N, vec2(SHADE_THREAD)) : -1.0;
         const float vis = smV >= 0.0 ? smV
-                : fastLit() ? fastSunSeen(i)
+                : fastLit() ? 1.0
                 : doShadows ? sunShadowVis(tOrig, L, pc.sunTanHalfAngle, /*cheapHit=*/true)
                 : 1.0;
-        tSum += lights.dirLights[i].color * (w * vis * leg);
+        vec3 sun = lights.dirLights[i].color;
+        if (fastLit() && smV < 0.0) sun *= fastSunSeen(i);
+        tSum += sun * (w * vis * leg);
     }
     // The light from all round behind it, with no ray: a share of the open sky's, or the probes' where that is less, as
     // it is inside a crown. They do not see how the leaves next to one another shade each other, so alone they light a
@@ -538,8 +540,10 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         // kSM: the shadow map answers the sun at a primary point it covers.
         const float smV = (kSM && doShadows && !cheapHit && i == 0u)
                 ? smSunVis(P, N, vec2(SHADE_THREAD)) : -1.0;
+        vec3 sun = lights.dirLights[i].color;
+        if (fastLit() && smV < 0.0) sun *= fastSunSeen(i);
         float vis = (smV >= 0.0 ? smV
-                : fastLit() ? fastSunSeen(i)
+                : fastLit() ? (dot(sun, vec3(1.0)) > 0.0 ? 1.0 : 0.0)
                 : doShadows ? sunShadowVis(shadowRayOrigin(P, shadowOrig, L), L, pc.sunTanHalfAngle, cheapHit)
                 : i == 0u ? gSunThrough : 1.0) * wDir;
         if (fastLit()) vis *= cloudShadowSample(P) * pdSurfaceLightTransmittance(P, L);// (as analyticDirectSplit has them)
@@ -551,7 +555,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         // no ocean / no murk / above the surface, which is every scene that has
         // never called setUnderwaterMurk.
         lit += evalLight(N, V, L, NdotV, F0, albedo, roughness, metalness, sheenColor, sheenRoughness)
-               * lights.dirLights[i].color * (vis * caus * leg);
+               * sun * (vis * caus * leg);
     }
     // The UBO's point and spot lamps, then the cell's unified records (a point
     // light there carries the cone sentinel, its spotAtten is exactly 1; the
@@ -665,8 +669,9 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
         }
         const float smV = (kSM && doShadows && !cheapHit)
                 ? smLampVis(slot, isSpot, P, N, lampPos, vec2(SHADE_THREAD)) : -1.0;
+        if (fastLit() && slot < 0.0) color *= gFastLight.restSeen;
         const float vis = (smV >= 0.0 ? smV
-                : fastLit() ? (slot >= 0.0 ? 1.0 : gFastLight.restSeen)
+                : fastLit() ? (dot(color, vec3(1.0)) > 0.0 ? 1.0 : 0.0)
                 : doShadows ? lampShadowVis(shadowRayOrigin(P, shadowOrig, toL), toL, dist - 1e-2, cheapHit) : 1.0) * w;
         if (vis <= 0.0) continue;
         lit += evalLight(N, V, toL, NdotV, F0, albedo, roughness, metalness, sheenColor, sheenRoughness)
@@ -682,7 +687,8 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
     // approximated by its closest point to P for diffuse and its closest point to the
     // reflection ray (the most-representative-point) for specular.
     for (uint i = 0u; kSceneBare == 0u && i < lights.rectCount; ++i) {
-        const RectLight rl = lights.rectLights[i];
+        RectLight rl = lights.rectLights[i];
+        if (fastLit()) rl.color *= gFastLight.restSeen;
         const float uLen = length(rl.halfU);
         const float vLen = length(rl.halfV);
         if (uLen < 1e-6 || vLen < 1e-6) continue;
@@ -712,7 +718,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                 const vec3  c3 = rl.position - rl.halfU + rl.halfV;
                 const float ff = rectFormFactor(N, P, c0, c1, c2, c3);
                 if (ff > 0.0) {
-                    float vis = fastLit() ? gFastLight.restSeen : 1.0;
+                    float vis = 1.0;
                     if (doShadows && !fastLit()) {
                         // Blue-noise-like jitter via Interleaved Gradient Noise (Jiménez
                         // 2014), replacing the old white-noise PCG hash so the per-pixel
@@ -772,8 +778,7 @@ vec3 shadeDiffuseDirect(vec3 P, vec3 N, vec3 V, vec3 albedo, float roughness,
                 const float ndl  = dot(N, L);
                 const float cosE = dot(-L, rl.normal);
                 if (ndl > 0.0 && cosE > 0.0) {
-                    const float vis = fastLit() ? gFastLight.restSeen
-                                    : doShadows ? shadowVis(shadowOrig, L, dist - 1e-2) : 1.0;
+                    const float vis = doShadows && !fastLit() ? shadowVis(shadowOrig, L, dist - 1e-2) : 1.0;
                     if (vis > 0.0) {
                         const vec3  H     = normalize(V + L);
                         const float NdotH = max(dot(N, H), 0.0);
