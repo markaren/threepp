@@ -5,6 +5,7 @@
 // [1] with nothing outside but the haze, [2] with a dark cliff out there, so that every ray ends on a surface, [3] in a
 // haze that lies in a layer, [4] with a lamp out there instead of the sun, [5] with more lamps than the lights block
 // lists.
+// [6] High over a thin layer of haze, the sky lights the ground as it does without the haze.
 //
 // Plain exit-code program. Exits 42 (CTest "Skipped") without a Vulkan GPU that traces rays.
 
@@ -19,6 +20,7 @@
 #include "threepp/scenes/Scene.hpp"
 #include "vulkan_test_util.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <optional>
 #include <string>
@@ -114,6 +116,43 @@ namespace {
         }
     }
 
+    // A floor 600 m over a mist of 2 m, under an even sky and a weak sun: where the mist has thinned to nothing, nothing of
+    // it is left to add.
+    void highOver(VulkanRenderer& renderer, const char* name) {
+        std::printf("\n%s\n", name);
+        double seen[2]{};
+        for (const bool mist : {false, true}) {
+            Scene scene;
+            auto sky = vktest::constantEnv(0.4f);
+            scene.environment = sky;
+            scene.background = sky;
+            auto sun = DirectionalLight::create(Color(1.f, 1.f, 1.f), 0.05f);
+            sun->position.set(0.3f, 1.f, 0.2f);
+            scene.add(sun);
+            scene.add(block(40.f, 0.2f, 40.f, 0.f, 599.9f, 0.f, 0.8f));
+            scene.add(block(1.f, 1.f, 1.f, 2.f, 600.5f, 0.f, 0.8f));
+            std::optional<VulkanRenderer::HeightFogSettings> layer;
+            if (mist) {
+                layer.emplace();
+                layer->density = 0.02f;
+                layer->baseY = 0.f;
+                layer->falloff = 2.f;
+                layer->noiseAmount = 0.f;
+            }
+            renderer.setHeightFog(layer);
+            PerspectiveCamera camera(50.f, static_cast<float>(kW) / kH, 0.05f, 5000.f);
+            camera.position.set(0.f, 604.f, 5.f);
+            camera.lookAt({0.f, 600.f, 0.f});
+            for (int i = 0; i < 64; ++i) renderer.render(scene, camera);
+            const auto px = renderer.readRGBPixels();
+            seen[mist] = middle([&](std::size_t i) { return vktest::srgbByteToLinear(px[i]); });
+        }
+        renderer.setHeightFog(std::nullopt);
+        std::printf("  without the mist %.4f, with it %.4f\n", seen[0], seen[1]);
+        check(seen[0] > 0.05, "the sky lights the floor");
+        check(std::abs(seen[1] - seen[0]) < 0.03 * seen[0], "as much with a mist far below");
+    }
+
 }// namespace
 
 int main() {
@@ -138,9 +177,15 @@ int main() {
     floorLitBy(renderer, Air::Even, false, "[4] a lamp in the haze", Lit::Lamp);
     floorLitBy(renderer, Air::Even, true, "[4] a lamp in the haze before a dark cliff", Lit::Lamp);
     floorLitBy(renderer, Air::Even, false, "[5] twelve lamps", Lit::Lamps);
+    highOver(renderer, "[6] high over a mist");
+    renderer.setFastMode(true);
+    highOver(renderer, "[6] high over a mist, in the fast mode");
+    renderer.setFastMode(false);
     renderer.setDlssRayReconstruction(false);
     floorLitBy(renderer, Air::Even, false, "[1] without Ray Reconstruction");
     floorLitBy(renderer, Air::Even, true, "[2] without Ray Reconstruction");
+
+    highOver(renderer, "[6] without Ray Reconstruction");
 
     std::printf("\n%s (%d failed)\n", vktest::failures == 0 ? "PASSED" : "FAILED", vktest::failures);
     return vktest::failures == 0 ? 0 : 1;

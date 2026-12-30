@@ -1625,7 +1625,7 @@ vec3 airBounceLight(vec3 from, vec3 dir, float tEnd, float od, inout uint seed, 
         // The uniform air under a layer (hfAir) scatters no sun here, as in the march.
         const float layer = clouds.hfDensity * exp(-max(x.y - heightFogBaseYAt(x), 0.0) / H);
         L     = normalize(lights.dirLights[pick].direction);
-        light = lights.dirLights[pick].color * (cloudShadowSample(x) * layer / (layer + clouds.hfAir));
+        light = lights.dirLights[pick].color * (cloudShadowSample(x) * layer / max(layer + clouds.hfAir, 1e-30));// far over a layer both are 0
     } else {// a lamp, as the froxels and the beam march have it: 1/max(d2, 1 m2), and its own leg through the air
         const uint i = pick - lights.dirCount, k = i - min(i, lights.pointCount);
         vec3       pos, axis = vec3(0.0, -1.0, 0.0);
@@ -1675,6 +1675,7 @@ vec3 airGlowOnSky(float beside, vec3 from, vec3 dir, bool doShadows, inout uint 
     const vec3 LUM = vec3(0.2126, 0.7152, 0.0722);
     const float tEnd = airMarchLength(from, dir, 1e30);
     const float od   = heightFogOpticalDepth(from, from + dir * tEnd);
+    if (od < 1e-5) return vec3(0.0);// over the haze
     vec3        x, L;
     float       far;
     const vec3  glow = airBounceLight(from, dir, tEnd, od, seed, x, L, far) * (1.0 - exp(-od));
