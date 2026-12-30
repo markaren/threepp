@@ -4804,6 +4804,15 @@ void VulkanRenderer::Impl::admitRebuildEntries(SceneBuildFrame& sb, Camera& came
             // still runs ensureMaterialTexture so the bindless slot is allocated;
             // later hits reuse the slot index it returned.
             std::unordered_map<const Material*, MaterialDesc> matDescMemo;
+            // The new textures' CPU half on worker threads, all of them from
+            // here on: the loop below takes each when it comes to its material.
+            if (!syncAdmission()) {
+                std::unordered_set<const Material*> asked;
+                for (const MeshEntry& en : entries) {
+                    if (!en.mesh || en.isOverlay || en.isParticle || en.isParticleField) continue;
+                    if (asked.insert(en.mesh->material().get()).second) queueTextures(*en.mesh);
+                }
+            }
 
             // Admit every new static geometry (BLAS build) + albedo texture
             // upload through ONE batched submit instead of a queue drain apiece

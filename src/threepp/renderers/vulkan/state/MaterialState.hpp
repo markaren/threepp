@@ -187,12 +187,64 @@ namespace threepp::vulkan::impl {
             std::string name;
         };
 
+        // What of a texture its prepared image depends on: changed since the
+        // job was given, the image is made anew.
+        struct TextureGiven {
+            unsigned int version = 0;
+            ColorSpace colorSpace{};
+            TextureWrapping wrapS{}, wrapT{};
+            bool operator==(const TextureGiven&) const = default;
+            static TextureGiven of(const Texture& t) { return {t.version(), t.colorSpace, t.wrapS, t.wrapT}; }
+        };
         struct PreparingTexture {
             std::shared_ptr<Texture> tex;// held while the job runs
-            unsigned int version = 0;
+            TextureGiven given;
             std::future<PreparedMaterialImage> job;
         };
         std::unordered_map<const Texture*, PreparingTexture> preparingTextures_;
+
+        // The textures of a whole scene (queueTextures), taken in turn by a few
+        // threads: a hundred at once would all lie unpacked in memory together.
+        // Each encode spreads over the pool on its own; the few overlap what
+        // runs on one thread between the encodes.
+        class TextureQueue {
+        public:
+            void add(std::packaged_task<PreparedMaterialImage()>&& job) {
+                {
+                    const std::lock_guard hold(lock_);
+                    waiting_.push_back(std::move(job));
+                }
+                while (hands_.size() < 3u) hands_.emplace_back([this] { work(); });
+                more_.notify_one();
+            }
+            ~TextureQueue() {
+                {
+                    const std::lock_guard hold(lock_);
+                    closing_ = true;
+                }
+                more_.notify_all();
+                for (auto& hand : hands_) hand.join();
+            }
+
+        private:
+            void work() {
+                for (;;) {
+                    std::unique_lock hold(lock_);
+                    more_.wait(hold, [this] { return closing_ || !waiting_.empty(); });
+                    if (closing_) return;
+                    auto job = std::move(waiting_.front());
+                    waiting_.pop_front();
+                    hold.unlock();
+                    job();
+                }
+            }
+            std::mutex lock_;
+            std::condition_variable more_;
+            std::deque<std::packaged_task<PreparedMaterialImage()>> waiting_;
+            std::vector<std::thread> hands_;
+            bool closing_ = false;
+        };
+        TextureQueue textureQueue_;
 
         int bc7Supported_ = -1;
 

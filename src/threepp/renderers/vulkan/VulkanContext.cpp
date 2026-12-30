@@ -549,8 +549,31 @@ namespace threepp::vulkan {
 
     namespace {
 
+        // A path for the log. string() throws at letters the code page has not.
+        std::string shown(const std::filesystem::path& path) {
+            const auto s = path.u8string();
+            return {s.begin(), s.end()};
+        }
+
+        // The temp directory, where all threepp programs of the machine share
+        // the files, and where the one that finds them over the cap drops the
+        // others' pipelines too. THREEPP_VK_PIPELINE_CACHE_DIR gives a program
+        // files of its own.
         std::filesystem::path pipelineCacheDir() {
             std::error_code ec;
+#ifdef _WIN32
+            const wchar_t* own = _wgetenv(L"THREEPP_VK_PIPELINE_CACHE_DIR");// a folder may have letters the code page has not
+#else
+            const char* own = std::getenv("THREEPP_VK_PIPELINE_CACHE_DIR");
+#endif
+            if (own && *own) {
+                const std::filesystem::path dir{own};
+                std::filesystem::create_directories(dir, ec);
+                if (!ec) return dir;
+                THREEPP_LOG_ONCE(kLogPipelineCache, Warn) << "the folder THREEPP_VK_PIPELINE_CACHE_DIR names, " << shown(dir)
+                                                          << ", cannot be made: compiled pipelines are not kept";
+                return {};
+            }
             auto dir = std::filesystem::temp_directory_path(ec);
             if (ec) return {};
             return dir;
@@ -680,7 +703,7 @@ namespace threepp::vulkan {
             const std::filesystem::directory_iterator end;
             while (!ec && it != end) {
                 const auto p = it->path();
-                const auto name = p.filename().string();
+                const auto name = shown(p.filename());
                 if (name.rfind("threepp_pipeline_cache.", 0) == 0 && p.extension() == ".tmp") {
                     std::error_code rmEc;
                     std::filesystem::remove(p, rmEc);
@@ -773,16 +796,16 @@ namespace threepp::vulkan {
                 std::filesystem::remove(tmp, rmEc);
                 return false;
             }
-            THREEPP_LOG(kLogPipelineCache, Debug) << "saved " << sz << " bytes to " << path.string();
+            THREEPP_LOG(kLogPipelineCache, Debug) << "saved " << sz << " bytes to " << shown(path);
             return true;
         }
 
     }// namespace
 
-    std::string VulkanContext::pipelineCacheFile() const {
+    std::filesystem::path VulkanContext::pipelineCacheFile() const {
         VkPhysicalDeviceProperties props{};
         vkGetPhysicalDeviceProperties(physicalDevice_, &props);
-        return pipelineCachePath(pipelineCacheKey(props.pipelineCacheUUID)).string();
+        return pipelineCachePath(pipelineCacheKey(props.pipelineCacheUUID));
     }
 
     void VulkanContext::createPipelineCache() {
@@ -884,12 +907,12 @@ namespace threepp::vulkan {
         // a compile unless the driver's own cache has it.
         if (compact) {
             THREEPP_LOG(kLogPipelineCache, Info)
-                    << "compacting: dropped " << initial.size() << " bytes from " << source.string() << " (over the "
+                    << "compacting: dropped " << initial.size() << " bytes from " << shown(source) << " (over the "
                     << (capBytes >> 20) << " MB cap; this run writes back only what it uses)";
         } else {
             THREEPP_LOG(kLogPipelineCache, Debug)
                     << (usable ? "warm: loaded " : "cold: ignored ") << initial.size() << " bytes from "
-                    << source.string() << (usable ? " (pipelines reused)" : " (no matching cache; pipelines compile)");
+                    << shown(source) << (usable ? " (pipelines reused)" : " (no matching cache; pipelines compile)");
         }
     }
 
@@ -936,7 +959,7 @@ namespace threepp::vulkan {
             if (ok) held = others == VK_NULL_HANDLE && lock.held() ? cacheFileStamp(file) : CacheFileStamp{};
             if (others != VK_NULL_HANDLE) {
                 vkDestroyPipelineCache(device, others, nullptr);
-                THREEPP_LOG(kLogPipelineCache, Debug) << "merged with what another program saved in " << file.string();
+                THREEPP_LOG(kLogPipelineCache, Debug) << "merged with what another program saved in " << shown(file);
             }
             return ok;
         };

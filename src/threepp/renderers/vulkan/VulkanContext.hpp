@@ -16,6 +16,7 @@
 #include <vulkan/vulkan.h>
 
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -105,7 +106,7 @@ namespace threepp::vulkan {
         VkPipelineCache compiledCache() const { return compiledCache_; }
         // The keyed blob file the cache loads from and saves to (empty when
         // there is no temp directory).
-        std::string pipelineCacheFile() const;
+        std::filesystem::path pipelineCacheFile() const;
 
         // Persist the cache during the run, not only at destruction. The
         // destructor save is the one a kill by PID never reaches, and killing

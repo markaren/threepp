@@ -1105,7 +1105,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
             // Safe to write motionMatBuffers[currentFrame] now that the
             // inFlight[currentFrame] fence has been signaled — the GPU has
             // finished its previous use of this slot.
-            computeAndUploadMotionMatrices(currentFrame, lastVisibleEntries_);
+            computeAndUploadMotionMatrices(currentFrame, camera, lastVisibleEntries_);
             // Same fence guarantee covers materialDescsBuffers[currentFrame].
             // ensureSceneBuilt staged any material-value change in
             // matTable_ and marked the record ranges it patched; flush this
@@ -1993,13 +1993,13 @@ void VulkanRenderer::Impl::applyDlssRayReconstruction() {
             const bool canRun = denoiseActive() && useDlss() && dlss_ && dlss_->rayReconstructionAvailable();
             if (dlssRrRequested_ && canRun && !dlss_->rayReconstructionValid()) {
                 // About to start: DLSS SR draws until the RR shade is compiled.
-                if (shade && !shade->switchReady({.rayRecon = true, .giHalf = false})) {
+                if (shade && !shade->switchReady({.rayRecon = true, .giHalf = false, .shadowMaps = shadeReadsMaps(primaryView()), .fast = fastMode_})) {
                     dlssRrEnabled_ = false;
                     return;
                 }
             } else if (!dlssRrRequested_ && useDlssRayReconstruction()) {
                 // Turned off: RR runs on until the plain shade is compiled.
-                if (shade && !shade->switchReady({.rayRecon = false, .giHalf = giHalfWanted()})) return;
+                if (shade && !shade->switchReady({.rayRecon = false, .giHalf = giHalfWanted(), .shadowMaps = shadeReadsMaps(primaryView()), .fast = fastMode_})) return;
             }
             if (dlssRrEnabled_ == dlssRrRequested_) return;
             dlssRrEnabled_ = dlssRrRequested_;
@@ -2021,7 +2021,7 @@ void VulkanRenderer::Impl::applyGiHalfRes() {
             if (want == giHalfRes_) return;
             // Under Ray Reconstruction the primary's kernel is the same either way.
             const auto& shade = primaryView().deferredShade_;
-            if (shade && !useDlssRayReconstruction() && !shade->switchReady({.giHalf = want})) return;
+            if (shade && !useDlssRayReconstruction() && !shade->switchReady({.giHalf = want, .shadowMaps = shadeReadsMaps(primaryView()), .fast = fastMode_})) return;
             giHalfRes_ = want;
         }
 
@@ -2031,11 +2031,14 @@ void VulkanRenderer::Impl::applyFastMode() {
             if (want == fastMode_) return;
             fastMode_ = want;// what the other settings come to with it
             const auto& shade = primaryView().deferredShade_;
-            if (shade && !shade->switchReady({.rayRecon = dlssRrWanted(), .giHalf = giHalfWanted(),
-                                              .shadowMaps = shadowMapsActive(), .fast = want})) {
+            const bool rr = dlssRrWanted(), half = giHalfWanted();
+            if (shade && !shade->switchReady({.rayRecon = rr, .giHalf = half && !rr,
+                                              .shadowMaps = shadeReadsMaps(primaryView()), .fast = want})) {
                 fastMode_ = !want;
                 return;
             }
+            // In the same frame: the kernels are compiled for the two together.
+            giHalfRes_ = half;
 #if defined(THREEPP_WITH_DLSS)
             dlssResetNext_ = true;
 #endif
@@ -2116,6 +2119,7 @@ void VulkanRenderer::Impl::renderFrame(Object3D& scene, Camera& camera) {
             const bool isOrtho = camera.is<OrthographicCamera>() && !orthoSceneRender(camera);
 
             if (frameState_ == FrameState::Idle) {
+                if (!preparingTextures_.empty()) dropUnusedPrepared();
                 resolveUpscalers();
                 // Switches held back while their shade compiles.
                 applyGbufferMsaa();

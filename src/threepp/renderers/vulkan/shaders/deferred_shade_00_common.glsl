@@ -873,7 +873,8 @@ float fastGloss(float roughness) { return 1.0 - smoothstep(0.55, 0.7, roughness)
 vec3 fastGlow(vec3 N) {
     const float y = max(dot(N, gFastLight.glow), 0.0) * gFastLight.glowSeen;
     if (y <= 0.0) return vec3(0.0);
-    const vec2 h = gFastLight.hue / length(gFastLight.glow);
+    // (Light that only a texel far off the surface has counts for so little that its square is none, and so is its length.)
+    const vec2 h = gFastLight.hue / max(length(gFastLight.glow), 1e-12);
     return max(y * vec3(1.0 + h.x - h.y, 1.0 + h.y, 1.0 - h.x - h.y), vec3(0.0));
 }
 

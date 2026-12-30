@@ -1000,6 +1000,7 @@ void shadeMain() {
         if (lobeLit > 0.0) envSpecVis = mix(envSpecVis, gFastLight.lobeSky * specularOcclusion(NdotV, matAo, roughness), lobeLit);
         vec3 skyLobe = underRiver(worldPos) ? riverSkyLobe(R, roughness * maxLod, worldPos)
                      : lobeLit > 0.0 ? fastSkyLobe(V, N, roughness, maxLod) : sampleEnvLod(R, roughness * maxLod);
+        if (lobeLit > 0.0 && airOnBounce(worldPos)) skyLobe = applySkyFog(skyLobe, R, worldPos.y, 1.0);
         lit += murkAmbient(skyLobe, worldPos, R) * envW * envSpecVis
              * pm.envMapIntensity;
         if (metalRays) lit += (lights.ambient + hemiAmbient(R)) * envW * envSpecVis;

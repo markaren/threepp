@@ -410,16 +410,17 @@ namespace threepp::vulkan::impl {
         // Anything else that clears aabbValid clears cullPartial with it.
         bool cullPartial = false;
         uint32_t cullLo = 0, cullHi = 0;
-        // Rows whose motion block may be non-identity, [motionLo, motionHi),
-        // valid while motionCount == count (computeAndUploadMotionMatrices).
+        // Rows whose motion block may be non-identity, or whose previous matrix
+        // is held at an earlier pose, [motionLo, motionHi), valid while
+        // motionCount == count (computeAndUploadMotionMatrices).
         uint32_t motionLo = 0, motionHi = 0;
         uint32_t motionCount = ~0u;
         // How many of the span's packed fade words are non-zero (fadeAny is
         // fadeNonZero > 0), so a fade edit's rows alone are re-packed.
         uint32_t fadeNonZero = 0;
         // True while the motionMat scratch holds non-identity blocks for this
-        // span (set when a moved span writes real deltas; the next static
-        // frame resets its blocks to identity once and clears this).
+        // span, or previous matrices are held (set when a moved span writes real
+        // deltas; the next static frame resets both once and clears this).
         bool motionNonIdentity = false;
         // Chunked world AABBs (fixed-size runs of entries) for large instanced
         // spans, rebuilt together with the span AABB. The frustum cull

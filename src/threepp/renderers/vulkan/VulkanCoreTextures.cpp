@@ -181,7 +181,7 @@ int32_t VulkanRenderer::Impl::ensureMaterialTexture(const std::shared_ptr<Textur
                 THREEPP_CPUPROF_NAMED(texWait, "scene.T1_texPreparedWait");
                 PreparedMaterialImage prepared = pit->second.job.get();
                 texWait.stop();
-                const bool current = pit->second.version == tex->version();
+                const bool current = pit->second.given == TextureGiven::of(*tex);
                 preparingTextures_.erase(pit);
                 THREEPP_CPUPROF("scene.T2_texCreate");
                 out = current ? createPreparedImage(prepared) : buildMaterialImage2D(tex);

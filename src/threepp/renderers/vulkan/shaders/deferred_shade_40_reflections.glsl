@@ -1413,6 +1413,11 @@ struct GiOn {
 };
 GiOn gGiOn = GiOn(false, false, vec3(0.0), vec3(0.0), vec3(0.0), 1.0);
 #endif
+bool airStopsBounce(vec3 from, vec3 dir, float tHit, bool doShadows, inout uint seed, out vec3 light);// deferred_shade_60_fog_volumetrics.glsl
+vec3 airOnSkyBounce(vec3 sky, vec3 from, vec3 dir, bool doShadows, inout uint seed);
+vec3 airGlowOnSky(float beside, vec3 from, vec3 dir, bool doShadows, inout uint seed);
+bool airOnBounce(vec3 from);
+vec3 applySkyFog(vec3 sky, vec3 dir, float fromY, float open);
 vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows, float maxLod, inout uint seed, out bool missed, float envInt) {
     missed = false;
 #ifdef SHADE_FAST
@@ -1444,12 +1449,14 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
         if (!hit && sea != kSeaDown) {
             missed = sea == kSeaNone;// sky visible along this ray — feeds the openness estimate
 #ifdef SHADE_FAST
-            const vec3 there = gGiLobe.w >= 0.0 ? sampleEnvLod(dir, gGiLobe.w) : sampleEnvDiffuse(dir);
-            if (missed) gGiSky = vec4(there * envInt, 1.0);
-            return tput * there * (missed ? envInt : 1.0);
+            const vec3 sky = gGiLobe.w >= 0.0 ? sampleEnvLod(dir, gGiLobe.w) : sampleEnvDiffuse(dir);
+            if (missed) gGiSky = vec4(airOnBounce(o) ? applySkyFog(sky * envInt, dir, o.y, 1.0) : sky * envInt, 1.0);
+            // (What the haze itself sends back is not the sky's, and a reflection's ray asks for it every time.)
+            if (missed && gGiLobe.w >= 0.0 && airOnBounce(o)) return gGiSky.xyz + airGlowOnSky(0.0, o, dir, doShadows, seed);
 #else
-            return tput * sampleEnvDiffuse(dir) * (missed ? envInt : 1.0);// escaped → sky (the env 1st-bounce term)
+            const vec3 sky = sampleEnvDiffuse(dir);// escaped → sky (the env 1st-bounce term)
 #endif
+            return missed ? tput * airOnSkyBounce(sky * envInt, o, dir, doShadows, seed) : tput * sky;
         }
         const int   id    = hit ? rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true) : 0;
         const bool  water = hit && seaSheet(id);
@@ -1457,6 +1464,8 @@ vec3 giRadiance(vec3 origin, vec3 orgN, vec3 orgClear, vec3 dir, bool doShadows,
 #ifdef SHADE_FAST
         if (leg == 0) gGiRayT = t;
 #endif
+        vec3 air;
+        if (leg == 0 && airStopsBounce(o, dir, t, doShadows, seed, air)) return air;
         if (sea == kSeaDown) {
             // Under the sheet: the bed, or none in reach (a crest the ray comes out of is none).
             const bool  bed   = hit && !water;

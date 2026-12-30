@@ -1048,6 +1048,12 @@ namespace threepp {
         void setTextureAnisotropy(float aniso);
         [[nodiscard]] float textureAnisotropy() const;// the override; 0 = auto
 
+        // Starts on the textures of every mesh under `object` (mip chains and block compression, most of a first
+        // frame's time) on worker threads and returns at once: for a scene that is loaded in parts, while the rest of
+        // it is still being made. The frame that first draws them takes them ready, or waits for what is left. A
+        // texture must not be edited before that frame.
+        void prepareTextures(Object3D& object);
+
         // Selects the demodulated filtered-lighting pipeline. Default ON.
         //   ON  — the stochastic 1-spp GI is cleaned by an SVGF variance-guided
         //         à-trous filter, direct shadows use a denoised soft-shadow

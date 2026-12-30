@@ -41,10 +41,12 @@ namespace {
     }
 
     // A copy that is not drawn: where it stands, and nothing of it. The Vulkan renderer makes no draw for such a row, and as it
-    // has not moved, the tree the rays go through is as good as before.
+    // has not moved, the tree the rays go through is as good as before. (The renderer takes a row for put away under a scale of
+    // 1e-8: a copy scaled up by ten or more has to shrink by as much more.)
     Matrix4 away(const Matrix4& at) {
         Matrix4 m = at;
-        for (const int k : {0, 1, 2, 4, 5, 6, 8, 9, 10}) m.elements[static_cast<size_t>(k)] *= 1e-9f;
+        const float nothing = 1e-9f / std::max(1.f, at.getMaxScaleOnAxis());
+        for (const int k : {0, 1, 2, 4, 5, 6, 8, 9, 10}) m.elements[static_cast<size_t>(k)] *= nothing;
         return m;
     }
 

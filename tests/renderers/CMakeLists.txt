@@ -531,6 +531,9 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # it, in a mirror and behind a pane.
     add_vulkan_test(VulkanLeafBounce_test)
 
+    # The sun in the haze outside, on a floor nothing else lights: as the path tracer has it.
+    add_vulkan_test(VulkanHazeBounce_test)
+
     # Camera-model geometry: film gauge / focal length round-trip and the
     # reported cameraIntrinsics() checked against the renderer's own
     # projection. Numeric (not pixel) claims, so unlike the goldens this is
@@ -547,6 +550,21 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # soft an edge before a wall far out of focus as before one in focus, and the
     # far wall's blur is even right up to it.
     add_vulkan_test(VulkanDofNearEdge_test)
+
+    # A body gets its true motion vector as soon as a camera can see it move,
+    # through a lens of a few degrees too, and none for a tremble at rest.
+    add_vulkan_test(VulkanSettledMotion_test)
+
+    # Occlusion culling keeps what shows through a hole in something near, at
+    # picture sizes where the depth pyramid's levels end in three texels too.
+    add_vulkan_test(VulkanOcclusionHole_test)
+
+    # Textures prepared on worker threads ahead of the first frame draw the same.
+    add_vulkan_test(VulkanPrepareTextures_test)
+
+    # Into the fast mode and out of it with a window's background compiles: no
+    # frame compiles a shade kernel itself.
+    add_vulkan_test(VulkanFastSwitch_test)
 
     # DLSS at every render scale while the scale changes, and what a frame shows
     # when NGX refuses it. That last part drives the upscaler on a context of its

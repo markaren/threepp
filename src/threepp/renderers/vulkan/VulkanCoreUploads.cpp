@@ -121,7 +121,7 @@ namespace threepp {
     // genuinely new entries). Caller must have already waited the
     // inFlight[frame] fence — we write a buffer the GPU may have been
     // reading on the previous use of `frame`.
-    void VulkanRenderer::Impl::computeAndUploadMotionMatrices(uint32_t frame,
+    void VulkanRenderer::Impl::computeAndUploadMotionMatrices(uint32_t frame, Camera& camera,
                                         const std::vector<MeshEntry>& entries) {
         // SPLIT, not nested: this phase used to be function-scope and therefore
         // silently included the upload below, so its number was compute+copy and
@@ -153,10 +153,9 @@ namespace threepp {
         // pose persistently — sub-eps accumulation can't drift past the
         // threshold because the reference doesn't update.
         //
-        // 1e-4 covers ~0.1mm translation / ~0.0057° rotation. Tighter
-        // than typical solver residual, looser than visible motion.
-        // Tune up if your physics still wobbles; tune down if real slow
-        // motion gets frozen.
+        // 1e-4 covers ~0.1mm translation / ~0.0057° rotation, about a
+        // typical solver residual. Whether that much is visible is the
+        // view's to say: see kSettledPx below.
         //
         // The rotation part holds for a matrix of scale 1. Geometry in
         // millimetres scaled to metres has elements of 0.001, which a turn of
@@ -181,6 +180,91 @@ namespace threepp {
             return std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]) + sp.localRadius;
         };
 
+        // And no camera may see it. The camera's own motion is in every
+        // motion vector, so a thing that moves along with the camera and is
+        // held here gets a vector that is wrong by its whole movement. Through
+        // a lens of a few degrees 0.1 mm is over a pixel: the sight of a rifle
+        // swaying with the eye shimmered. So an entry is settled only while
+        // none of its points moved by kSettledPx of an output pixel, across or
+        // down, in any view.
+        //
+        // To a camera that stands still a held entry has no vector at all, so
+        // its tremble is taken for what it is, and the picture settles. Its
+        // true vector would keep it moving for the step after ray
+        // reconstruction (rr_settle.comp), and close by any residual is a
+        // hundredth of a pixel. There the limit is kSettledStillPx.
+        //
+        // A point X in the picture moves by at most px / w(X) output pixels per
+        // unit, w being the last row of the view-projection: X's distance in
+        // front of a perspective camera, 1 for an orthographic one. (ndc =
+        // row0 X / w changes by (row0 - ndc row3) d / w, most at the picture's
+        // edge, where ndc is 1 or -1.) Asked of last frame's cameras, whose
+        // picture the motion vector points into, and of this frame's, which are
+        // the next frame's last: else a pose held in a wide view would come out
+        // as motion once the lens is drawn in.
+        constexpr float kSettledPx = 0.01f;
+        constexpr float kSettledStillPx = 0.1f;
+        struct Eye {
+            float w[4];
+            float slope;// how much w changes per unit
+            float px;
+            float limit;// how many pixels count as standing still
+        };
+        std::vector<Eye> eyes;
+        forEachLiveView([&] {
+            const ViewContext& v = view();
+            Camera* cam = v.secondary ? v.camera : &camera;
+            if (v.paused || !cam) return;
+            if (v.secondary) cam->updateMatrixWorld(true);// the view's own prep comes later
+            const VkExtent2D out = viewOutExtent();
+            Matrix4 vpNow;
+            vpNow.multiplyMatrices(cam->projectionMatrix, cam->matrixWorldInverse);
+            const float* now  = vpNow.elements.data();
+            const float* last = v.rasterPrevVPValid_ ? v.rasterPrevVP_ : now;
+            // The third row is depth, which the last picture's has reversed.
+            bool still = true;
+            for (int e = 0; e < 16; ++e) still = still && (e % 4 == 2 || now[e] == last[e]);
+            const auto add = [&](const float* vp) {
+                // Of row `row` with `sign` times the last row added to it.
+                const auto length = [&](int row, float sign) {
+                    const float x = vp[row] + sign * vp[3], y = vp[row + 4] + sign * vp[7], z = vp[row + 8] + sign * vp[11];
+                    return std::sqrt(x * x + y * y + z * z);
+                };
+                const float px = 0.5f * std::max(std::max(length(0, -1.f), length(0, 1.f)) * float(out.width),
+                                                 std::max(length(1, -1.f), length(1, 1.f)) * float(out.height));
+                eyes.push_back({{vp[3], vp[7], vp[11], vp[15]}, length(3, 0.f), px, still ? kSettledStillPx : kSettledPx});
+            };
+            add(now);
+            if (!still) add(last);
+        });
+        const auto seenMoving = [&](const float* cur, const float* prev, const EntrySpan& sp) {
+            // The kinds the frustum cull keeps whole have no bounds that say
+            // where their points are.
+            const MeshEntry& e = entries[sp.first];
+            if (!sp.localBoundsValid || e.isSkinned || e.isDisplaced || e.isGrass || e.isMorphed || e.isTet ||
+                e.isVertexInterop || e.isParticleField)
+                return true;
+            // The furthest any point of the span's bounding sphere moved.
+            const float* c      = sp.localCenter;
+            const float  radius = sp.localRadius + sp.swayPad;
+            float centreSq = 0.f, turnSq = 0.f;
+            for (int row = 0; row < 3; ++row) {
+                const float dx = cur[row] - prev[row], dy = cur[row + 4] - prev[row + 4], dz = cur[row + 8] - prev[row + 8];
+                const float d  = dx * c[0] + dy * c[1] + dz * c[2] + (cur[row + 12] - prev[row + 12]);
+                centreSq += d * d;
+                turnSq += dx * dx + dy * dy + dz * dz;
+            }
+            const float moved = std::sqrt(centreSq) + std::sqrt(turnSq) * radius;
+            const auto  ball  = vulkan::impl::worldSphere(cur, c, radius);
+            for (const Eye& eye : eyes) {
+                const float w = eye.w[0] * ball.center[0] + eye.w[1] * ball.center[1] + eye.w[2] * ball.center[2] + eye.w[3];
+                const float r = eye.slope * ball.radius;
+                if (w + r < 0.f) continue;// all of it behind this camera
+                if (!(moved * eye.px < eye.limit * (w - r))) return true;
+            }
+            return false;
+        };
+
         static constexpr float kIdentity[16] = {1, 0, 0, 0, 0, 1, 0, 0,
                                                 0, 0, 1, 0, 0, 0, 0, 1};
 
@@ -194,23 +278,29 @@ namespace threepp {
         //
         // The blocks of entries [begin, end) of one span, and what they were
         // left as.
-        const auto motionRows = [&](bool stopped, float reach, uint32_t begin, uint32_t end) {
+        const auto motionRows = [&](const MotionJob& job, uint32_t begin, uint32_t end) {
+            const EntrySpan& sp = *job.span;
             MotionFound found;
-            if (stopped) {
+            if (!sp.movedThisFrame) {
                 // Span stopped moving: collapse its blocks back to
-                // identity once. prev already equals cur (unchanged).
-                for (size_t i = begin; i < end; ++i)
+                // identity once. prev equals cur already, but for a settled
+                // entry's: let go of that pose while nothing moves.
+                for (size_t i = begin; i < end; ++i) {
                     std::memcpy(&motionScratch_[i * 16u], kIdentity, 64);
+                    std::memcpy(prevWorldByEntry_[i].data(), entries[i].worldMatrix.data(), 64);
+                }
                 found.changed = end > begin;
                 return found;
             }
+            const float reach = reachOf(sp);
             for (size_t i = begin; i < end; ++i) {
                 const float* cur = entries[i].worldMatrix.data();
                 float* prev = prevWorldByEntry_[i].data();
                 float* dst = &motionScratch_[i * 16u];
-                if (entryPlaced(i)) {
-                    // A row its mesh said was handed to another object: where
-                    // it is now is where it always was (no motion vector).
+                if (entryPlaced(i) || i < job.editLo || i >= job.editHi) {
+                    // A row its mesh said was handed to another object, or one
+                    // that did not move this frame: where it is now is where
+                    // it always was (no motion vector).
                     if (std::memcmp(dst, kIdentity, 64) != 0) {
                         std::memcpy(dst, kIdentity, 64);
                         found.changed = true;
@@ -232,12 +322,15 @@ namespace threepp {
                     const float d = std::abs(cur[e] - prev[e]);
                     if (d > maxDelta) maxDelta = d;
                 }
-                if (maxDelta < kSettledEps && (reach <= 1.f || turned(cur, prev, reach) < kSettledEps)) {
-                    // Settled: motion identity, prev stays anchored.
+                if (maxDelta == 0.f ||
+                    (maxDelta < kSettledEps && (reach <= 1.f || turned(cur, prev, reach) < kSettledEps) && !seenMoving(cur, prev, sp))) {
+                    // Settled: motion identity, prev stays anchored. Asked
+                    // again every frame while it is (keepRow).
                     if (std::memcmp(dst, kIdentity, 64) != 0) {
                         std::memcpy(dst, kIdentity, 64);
                         found.changed = true;
                     }
+                    if (maxDelta != 0.f) found.keepRow(static_cast<uint32_t>(i));
                     continue;
                 }
                 // motion = prev * inverse(cur). World matrices are affine
@@ -282,8 +375,7 @@ namespace threepp {
                 }
                 std::memcpy(prev, cur, 64);
                 found.changed = true;
-                found.nonLo = std::min(found.nonLo, static_cast<uint32_t>(i));
-                found.nonHi = std::max(found.nonHi, static_cast<uint32_t>(i) + 1u);
+                found.keepRow(static_cast<uint32_t>(i));
             }
             return found;
         };
@@ -303,11 +395,11 @@ namespace threepp {
         motionJobs_.clear();
         motionRows_.clear();
         for (auto& sp : entrySpans_) {
-            // The rows that can hold a non-identity block, [motionLo, motionHi),
-            // are known while motionCount is the span's count; the rows this
-            // frame's refresh changed are [rowsLo, rowsHi) when it was ranged
-            // (refreshSpanMatrices). Every other row's block is identity and
-            // stays so: its matrix did not change.
+            // The rows that can hold a non-identity block or an earlier pose,
+            // [motionLo, motionHi), are known while motionCount is the span's
+            // count; the rows this frame's refresh changed are [rowsLo, rowsHi)
+            // when it was ranged (refreshSpanMatrices). Every other row's block
+            // is identity and stays so: its matrix did not change.
             const bool motionKnown = sp.motionCount == sp.count;
             const bool ranged = sp.rowsRanged && motionKnown;
             sp.rowsRanged = false;
@@ -327,12 +419,14 @@ namespace threepp {
                 }
             }
             b = std::max(a, b);
+            const MotionJob job{&sp, sp.first + a, b - a,
+                                sp.first + (ranged ? sp.rowsLo : 0u), sp.first + (ranged ? sp.rowsHi : sp.count)};
             if (b - a > kShortRows) {
-                motionJobs_.push_back({&sp, sp.first + a, b - a});
+                motionJobs_.push_back(job);
                 motionRows_.add(b - a);
                 continue;
             }
-            const MotionFound found = motionRows(!sp.movedThisFrame, reachOf(sp), sp.first + a, sp.first + b);
+            const MotionFound found = motionRows(job, sp.first + a, sp.first + b);
             keep(sp, found);
             if (!found.changed) continue;
             // Joined to the range before it when that one is done too and ends here.
@@ -352,7 +446,7 @@ namespace threepp {
             runs.clear();
             motionRows_.forRuns(chunk, chunks, [&](size_t k, uint32_t lo, uint32_t hi) {
                 const MotionJob& job = motionJobs_[k];
-                runs.push_back({k, motionRows(!job.span->movedThisFrame, reachOf(*job.span), job.first + lo, job.first + hi)});
+                runs.push_back({k, motionRows(job, job.first + lo, job.first + hi)});
             });
         });
 

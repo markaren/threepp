@@ -32,12 +32,14 @@ namespace threepp_py {
         // ---- TextureLoader ---------------------------------------------------
         // Pass color_space=ColorSpace.SRGB for albedo/emissive maps; leave the
         // default (NoColorSpace) for data maps (normal, roughness, ao, ...).
+        // The GIL is released while a file is read and unpacked, so several
+        // Python threads may load at once, through one loader or many.
         py::class_<TextureLoader>(m, "TextureLoader")
                 .def(py::init<bool>(), py::arg("use_cache") = true)
                 .def("load", [](TextureLoader& l, const std::filesystem::path& path, bool flip_y) { return l.load(path, flip_y); },
-                     py::arg("path"), py::arg("flip_y") = true)
+                     py::arg("path"), py::arg("flip_y") = true, py::call_guard<py::gil_scoped_release>())
                 .def("load", [](TextureLoader& l, const std::filesystem::path& path, ColorSpace cs, bool flip_y) { return l.load(path, cs, flip_y); },
-                     py::arg("path"), py::arg("color_space"), py::arg("flip_y") = true)
+                     py::arg("path"), py::arg("color_space"), py::arg("flip_y") = true, py::call_guard<py::gil_scoped_release>())
                 .def("clear_cache", &TextureLoader::clearCache);
 
         // ---- RGBELoader (Radiance .hdr -> float equirect Texture) ------------

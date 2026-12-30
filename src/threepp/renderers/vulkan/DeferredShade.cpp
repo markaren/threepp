@@ -54,9 +54,12 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <initializer_list>
 #include <mutex>
 #include <stdexcept>
+#include <string>
 #include <system_error>
 #include <thread>
 
@@ -1747,34 +1750,29 @@ namespace threepp::vulkan {
         return perm;
     }
 
-    std::string DeferredShade::shadeCacheSidecar(const char* suffix) const {
-        std::string path = ctx_.pipelineCacheFile();
-        if (path.empty()) return path;
-        const auto dot = path.rfind(".bin");
-        return (dot == std::string::npos ? path : path.substr(0, dot)) + suffix;
+    std::filesystem::path DeferredShade::shadeCacheSidecar(const char* suffix) const {
+        auto path = ctx_.pipelineCacheFile();
+        if (!path.empty()) path.replace_extension(suffix);
+        return path;
     }
 
     void DeferredShade::loadShadeHistory() {
         if (shadeHistoryLoaded_) return;
         shadeHistoryLoaded_ = true;
-        const std::string path = shadeCacheSidecar(".shade_history.txt");
-        if (path.empty()) return;
-        std::FILE* f = std::fopen(path.c_str(), "r");
-        if (!f) return;
+        std::ifstream f(shadeCacheSidecar(".shade_history.txt"));
         // Line by line, skipping one that does not parse: processes append to
         // this file concurrently, and a torn line must not hide the rest.
-        char line[128];
-        while (std::fgets(line, sizeof(line), f)) {
+        std::string line;
+        while (std::getline(f, line)) {
             char module[8] = {};
             unsigned mask = 0, probe = 0;
             unsigned long long key = 0;
-            if (std::sscanf(line, "%7s %x %x %llx", module, &mask, &probe, &key) != 4) continue;
+            if (std::sscanf(line.c_str(), "%7s %x %x %llx", module, &mask, &probe, &key) != 4) continue;
             if (std::strcmp(module, "rt") != 0 && std::strcmp(module, "nort") != 0) continue;
             const ShadeHistoryEntry e{std::strcmp(module, "rt") == 0, mask, probe, key};
             // Two processes can append the same line at once; one copy is kept.
             if (std::find(shadeHistory_.begin(), shadeHistory_.end(), e) == shadeHistory_.end()) shadeHistory_.push_back(e);
         }
-        std::fclose(f);
     }
 
     void DeferredShade::recordShadeHistory(uint64_t key) {
@@ -1782,13 +1780,10 @@ namespace threepp::vulkan {
         const ShadeHistoryEntry e{shadeModuleRt_, specMask_, specProbe_ ? 1u : 0u, key};
         if (std::find(shadeHistory_.begin(), shadeHistory_.end(), e) != shadeHistory_.end()) return;
         shadeHistory_.push_back(e);
-        const std::string path = shadeCacheSidecar(".shade_history.txt");
-        if (path.empty()) return;
-        if (std::FILE* f = std::fopen(path.c_str(), "a")) {
-            std::fprintf(f, "%s %x %x %llx\n", e.rt ? "rt" : "nort", e.mask, e.probe,
-                         static_cast<unsigned long long>(e.key));
-            std::fclose(f);
-        }
+        char line[64];
+        std::snprintf(line, sizeof(line), "%s %x %x %llx\n", e.rt ? "rt" : "nort", e.mask, e.probe,
+                      static_cast<unsigned long long>(e.key));
+        std::ofstream(shadeCacheSidecar(".shade_history.txt"), std::ios::app) << line;// (no folder: nothing is written)
     }
 
     std::size_t DeferredShade::prewarmPermutations(unsigned maxThreads) {
@@ -1970,6 +1965,8 @@ namespace threepp::vulkan {
                          static_cast<uint32_t>(key & 0xFFFFFFFFu), specMask_,
                          static_cast<uint32_t>((key >> 32u) & 0xFFu), ms, regs,
                          background ? " on a worker thread" : "");
+        } else {
+            THREEPP_LOGF(kLogShade, Debug, "%s: %.1f ms%s", label, ms, background ? " on a worker thread" : "");
         }
         ctx_.dumpPipelineStats(perm, label);
     }

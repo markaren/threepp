@@ -1620,6 +1620,10 @@ namespace threepp {
         // set is rewritten before the retired image is destroyed, as
         // refreshDirtyMaterialTextures does). VulkanCoreSlots.cpp.
         void pruneFreedAssets();
+        // The textures prepared for meshes (hidden ones, or a whole scene's)
+        // that were dropped before a frame drew them: only their entry holds
+        // them now.
+        void dropUnusedPrepared();
         void reapRetiredRecords(bool all);
         // A GrassMesh on the slot path (VulkanCoreSlots.cpp). Its state is the
         // field's own record plus its rest pose and height fractions: a field
@@ -2754,7 +2758,9 @@ namespace threepp {
         // remap restores surviving history) and by the accumulation resets.
         void seedMotionState(const std::vector<MeshEntry>& entries);
 
-        void computeAndUploadMotionMatrices(uint32_t frame,
+        // `camera` is the primary view's: what counts as standing still is what
+        // no view sees move.
+        void computeAndUploadMotionMatrices(uint32_t frame, Camera& camera,
                                             const std::vector<MeshEntry>& entries);
 
         // ── GPU instance expansion (stage 1) ────────────────────────────────
@@ -3848,6 +3854,11 @@ namespace threepp {
         // so their encodes run side by side; a hidden span's start from
         // pumpHiddenAdmissions, a few a frame.
         uint32_t prepareTexturesAsync(Mesh& m);
+        // The same for many meshes at once, in turn (TextureQueue): a scene
+        // being loaded, or a rebuild's new entries.
+        void queueTextures(const Mesh& m);
+        // Neither resident nor being prepared.
+        bool isNewTexture(const std::shared_ptr<Texture>& t) const;
         // Every map buildMaterialDesc would admit for `m` (null where unset).
         static std::vector<std::shared_ptr<Texture>> texturesOf(const Mesh& m);
         void pumpHiddenAdmissions();
@@ -4145,6 +4156,11 @@ namespace threepp {
         bool shadowModeFromApi_  = false;// setShadowMode was called: it, not the env var, set the request
         [[nodiscard]] bool shadowMapsActive() const {
             return activeShadowMode() == VulkanRenderer::ShadowMode::ShadowMaps;
+        }
+        // Whether the shade kernels of `v` have the maps' code: with a map to read, and in the fast mode without one too (a lamp
+        // that comes into view would bring another set of kernels with it).
+        [[nodiscard]] bool shadeReadsMaps(const ViewContext& v) const {
+            return shadowMapsActive() && (fastMode_ || v.shadowLive);
         }
         // The fast mode finds the sun's shadows with a ray at every pixel (fast_sun.comp), unless setShadowMode asked for
         // maps: no cascades are drawn then.

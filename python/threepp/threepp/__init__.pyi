@@ -20094,6 +20094,10 @@ class VulkanRenderer:
         """
         Whether the mesh's admission has landed: it has renderer entries (its BLAS, its textures uploaded, its rows written), so showing it is a flip of its visibility and nothing more. A mesh added hidden with resident = True is admitted over the frames after it was added; until this says True, showing it pays that admission on the frame of the show. A streamed world shows a prefetched cell once its meshes are admitted. False for a mesh the renderer holds no entries for (not rendered yet, removed, or hidden before its first render without resident). As of the last render().
         """
+    def arm_primary_capture(self, width: typing.SupportsInt | typing.SupportsIndex, height: typing.SupportsInt | typing.SupportsIndex) -> bool:
+        """
+        Asks the next render() to keep a copy of its picture, before overlays, scaled to width x height on the GPU. take_primary_capture() returns it a few frames later. Nothing waits and the frame stays open, unlike with read_pixels(). False when the canvas's images cannot be copied from.
+        """
     def camera_cut(self) -> None:
         """
         The camera jumps with the next render() (a film cut, another seat): drop what is remembered of the last picture, on every view. Unlike reset_temporal_history() it does not wait for the device, and the light probes stay.
@@ -20281,9 +20285,9 @@ class VulkanRenderer:
         """
     def read_segmentation(self, scene: Object3D, camera: Camera) -> numpy.typing.NDArray[numpy.uint8]:
         ...
-    def read_view_rgb_pixels(self, handle: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.uint8]:
+    def read_view_rgb_pixels(self, handle: typing.SupportsInt | typing.SupportsIndex, deferred: bool = False) -> numpy.typing.NDArray[numpy.uint8] | None:
         """
-        This view's most recent frame as (H, W, 3) uint8, TOP-LEFT origin — the same convention as read_pixels. Reads the view's own colour image, never the swapchain. An unknown handle gives an empty (0, 0, 3) array.
+        This view's most recent frame as (H, W, 3) uint8, TOP-LEFT origin — the same convention as read_pixels. Reads the view's own colour image, never the swapchain. An unknown handle gives an empty (0, 0, 3) array. deferred=True queues the read and returns the frame the previous deferred call queued (None the first time), without waiting for the GPU, in a window too.
         """
     def refine_displacement(self) -> None:
         """
@@ -20463,6 +20467,10 @@ class VulkanRenderer:
         
         1:1 ONLY: width/height must equal the size the view was added at, and a mismatch draws NOTHING rather than a filtered rescale. A rect running off the window edge is clipped. Composited after the scene capture and before the UI overlay, so ImGui and screen-space sprites still draw on top.
         """
+    def set_view_paused(self, handle: typing.SupportsInt | typing.SupportsIndex, paused: bool) -> bool:
+        """
+        A paused view is not prepared or drawn, and costs nothing: for a second camera nobody is looking at. It keeps its resources, and its last picture stays readable; resuming is a cut. False for an unknown handle.
+        """
     def set_view_sensor_surfaces(self, handle: typing.SupportsInt | typing.SupportsIndex, enabled: bool) -> bool:
         """
         Let ONE secondary view rasterize sensor-only surfaces. OFF by default for every view, because 'secondary' does not mean 'sensor': an RGB camera preview showing an untextured bake shell in front of the splats it approximates is a defect. A DEPTH consumer is the caller that turns it on. Takes effect only if set_sensor_only_surfaces(True) as well. False for an unknown handle, and for handle 0 — the primary never draws them.
@@ -20491,6 +20499,10 @@ class VulkanRenderer:
         """
         Block until the last submitted frame's interop copies have completed. Waits ONE frame fence, not the whole device: a single queue signals fences in submission order, so this retires every earlier frame too. False before the first frame.
         """
+    def take_primary_capture(self) -> numpy.typing.NDArray[numpy.uint8] | None:
+        """
+        The oldest finished arm_primary_capture() not yet taken, as (H, W, 3) uint8, or None.
+        """
     def view_sensor_surfaces(self, handle: typing.SupportsInt | typing.SupportsIndex) -> bool:
         """
         Whether this view has asked for sensor-only surfaces.
@@ -20502,6 +20514,10 @@ class VulkanRenderer:
     def view_taa(self, handle: typing.SupportsInt | typing.SupportsIndex) -> bool:
         """
         Whether temporal anti-aliasing is on for this view.
+        """
+    def prepare_textures(self, object: Object3D) -> None:
+        """
+        Start on the textures of every mesh under `object` (mip chains and block compression, most of a first frame's time) on worker threads and return at once: for a scene that is loaded in parts, while the rest of it is still being made. The frame that first draws them takes them ready, or waits for what is left. A texture must not be edited before that frame.
         """
     def wait_for_virtualization(self) -> None:
         """

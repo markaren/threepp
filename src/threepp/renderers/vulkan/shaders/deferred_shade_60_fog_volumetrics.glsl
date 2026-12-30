@@ -1590,6 +1590,103 @@ vec3 volumetricDirScatter(vec3 ro, vec3 rd, float tMax, ivec2 px) {
     return volumetricDirScatter(ro, rd, tMax, px, 1e30, 1.0);
 }
 
+// ── The air a bounce ray goes through (giRadiance) ───────────────────────────
+// The eye sees the sun and the sky in the air of its own leg (volumetricDirScatter, heteroFog, applySkyFog). The same air
+// lights the surfaces: a floor under a roof that is open to a hazy valley gets nearly half its light from the haze (path
+// traced), and with bounce rays that went through it as through nothing it stood that much too dark.
+bool airOnBounce(vec3 from) {
+    return clouds.heteroActive > 0.5 && clouds.hfDensity > 0.0 && !(murkLive() && from.y < fog.waterSurfaceY);
+}
+// The light the air along from + dir * [0, tEnd] scatters towards `from`, per unit of what the leg scatters and before any
+// shadow: from one point x, drawn by where the leg scatters (density times transmittance as the exponential through its
+// values at the two ends, as the march spreads its steps), and of one light, the sun or a lamp, drawn by what it brings
+// there. It stands towards L, `far` away.
+vec3 airBounceLight(vec3 from, vec3 dir, float tEnd, float od, inout uint seed, out vec3 x, out vec3 L, out float far) {
+    const float H   = max(clouds.hfFalloff, 1e-3);
+    const vec3  to  = from + dir * tEnd;
+    const float dH  = max(to.y - heightFogBaseYAt(to), 0.0) - max(from.y - heightFogBaseYAt(from), 0.0);
+    const float lam = clamp(od + dH / H, -60.0, 60.0);// fp32 holds e^60
+    const float u   = rnd(seed);
+    x   = from + dir * (tEnd * (abs(lam) < 1e-3 ? u : -log(1.0 - u * (1.0 - exp(-lam))) / lam));
+    L   = dir;
+    far = 1e30;
+    if (fog.waterSurfaceY < 1e29 && x.y < fog.waterSurfaceY) return vec3(0.0);
+    // Every lamp of the scene where the lamp grid has a cell for x. Past it (8 km and more) pickHitLights would weigh the whole
+    // buffer for each ray that leaves for the sky: there the lights block's lamps will do, the strongest.
+    const bool all  = lampsPastUbo() && lampGridCellOf(x, 0u) != kNoLampCell;// hit_lamps.glsl
+    float      w    = 1.0;
+    uint       pick = 0xFFFFFFFFu;
+    if (all) {
+        const HitLights h = pickHitLights(x, vec3(0.0), true, 0, seed);
+        if (h.comp[3] > 0.0) { pick = h.idx[3]; w = h.comp[3]; }
+    } else {
+        pick = pickAnalyticLight(x, seed, w);
+    }
+    if (pick == 0xFFFFFFFFu) return vec3(0.0);
+    vec3 light;
+    if (pick < lights.dirCount) {
+        // The uniform air under a layer (hfAir) scatters no sun here, as in the march.
+        const float layer = clouds.hfDensity * exp(-max(x.y - heightFogBaseYAt(x), 0.0) / H);
+        L     = normalize(lights.dirLights[pick].direction);
+        light = lights.dirLights[pick].color * (cloudShadowSample(x) * layer / max(layer + clouds.hfAir, 1e-30));// far over a layer both are 0
+    } else {// a lamp, as the froxels and the beam march have it: 1/max(d2, 1 m2), and its own leg through the air
+        const uint i = pick - lights.dirCount, k = i - min(i, lights.pointCount);
+        vec3       pos, axis = vec3(0.0, -1.0, 0.0);
+        float      range, outer = -1.1, inner = -1.05;
+        if (all) {
+            pos = clusterLights[i].position; light = clusterLights[i].color; range = clusterLights[i].range;
+            axis = clusterLights[i].direction; outer = clusterLights[i].cosAngleOuter; inner = clusterLights[i].cosAngleInner;
+        } else if (i < lights.pointCount) {
+            pos = lights.pointLights[i].position; light = lights.pointLights[i].color; range = lights.pointLights[i].range;
+        } else {
+            pos = lights.spotLights[k].position; light = lights.spotLights[k].color; range = lights.spotLights[k].range;
+            axis = lights.spotLights[k].direction; outer = lights.spotLights[k].cosAngleOuter; inner = lights.spotLights[k].cosAngleInner;
+        }
+        const float d = max(distance(pos, x), 1e-3);
+        L   = (pos - x) / d;
+        far = d - 1e-2;
+        light *= lightRangeWindow(d, range > 0.0 ? range : 200.0) * smoothstep(outer, inner, dot(-L, axis)) / max(d * d, 1.0)
+               * exp(-heightFogOpticalDepth(x, pos));
+    }
+    return light * ((fog.enabled > 0.5) ? fog.color : vec3(1.0)) * (w * hgPhase(dot(L, dir), fog.anisotropy));
+}
+// On its way to a surface tHit off the ray ends in the air with the chance the leg has of scattering, 1 - T, and `light`
+// is then all it brings. Else it brings what the surface sends, undimmed: the chance has taken T. So a bounce costs no
+// more rays than without air, one shadow ray where the surface's would have been.
+bool airStopsBounce(vec3 from, vec3 dir, float tHit, bool doShadows, inout uint seed, out vec3 light) {
+    light = vec3(0.0);
+    if (!airOnBounce(from)) return false;
+    const vec3  to = from + dir * tHit;
+    const float od = heightFogOpticalDepth(from, to);
+    if (rnd(seed) >= 1.0 - exp(-od)) return false;
+    vec3  x, L;
+    float far;
+    light = airBounceLight(from, dir, tHit, od, seed, x, L, far);
+    if (doShadows && light != vec3(0.0)) light *= shadowVis(x, L, far);
+    light += ((fog.enabled > 0.5) ? fog.color : vec3(1.0)) * (lights.ambient + hazeSkyLight(dir)) * airSkyOpen(from, to, od);
+    return true;
+}
+// The sky at the end of a bounce ray, through the air in front of it. What a light gives that air takes a shadow ray, cast
+// as often as its share of the light the ray brings.
+vec3 airOnSkyBounce(vec3 sky, vec3 from, vec3 dir, bool doShadows, inout uint seed) {
+    if (!airOnBounce(from)) return sky;
+    sky = applySkyFog(sky, dir, from.y, 1.0);
+    return sky + airGlowOnSky(dot(sky, vec3(0.2126, 0.7152, 0.0722)), from, dir, doShadows, seed);
+}
+// What the haze on that way sends back of the sun and the lamps; `beside`, how bright the rest of the ray's light is.
+vec3 airGlowOnSky(float beside, vec3 from, vec3 dir, bool doShadows, inout uint seed) {
+    const vec3 LUM = vec3(0.2126, 0.7152, 0.0722);
+    const float tEnd = airMarchLength(from, dir, 1e30);
+    const float od   = heightFogOpticalDepth(from, from + dir * tEnd);
+    if (od < 1e-5) return vec3(0.0);// over the haze
+    vec3        x, L;
+    float       far;
+    const vec3  glow = airBounceLight(from, dir, tEnd, od, seed, x, L, far) * (1.0 - exp(-od));
+    const float p    = dot(glow, LUM) / max(dot(glow, LUM) + beside, 1e-6);
+    if (rnd(seed) >= p) return vec3(0.0);
+    return glow * ((doShadows ? shadowVis(x, L, far) : 1.0) / p);
+}
+
 // The sun march for a PRIMARY ray (the camera to this pixel's surface, or the
 // sky to the end of the air, airMarchLength). Call it straight after the leg's
 // applyParticleFog: it reads that leg's dust (gPdLegAt, gPdLegT). With
