@@ -176,11 +176,10 @@ namespace {
 }// namespace
 
 int main() {
-    // A folder of the test's own for the cache files (TMP on Windows, TMPDIR
-    // elsewhere), before the first context looks for them.
+    // A folder of the test's own for the cache files, set before the first
+    // context looks for them. That one makes it.
     const fs::path folder = fs::temp_directory_path() / ("threepp_cache_share_" + std::to_string(std::random_device{}()));
-    fs::create_directories(folder);
-    for (const char* name : {"TMP", "TEMP", "TMPDIR"}) vktest::setEnv(name, folder.string().c_str());
+    vktest::setEnv("THREEPP_VK_PIPELINE_CACHE_DIR", folder.string().c_str());
 
     std::unique_ptr<Canvas> canvas;
     try {

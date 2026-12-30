@@ -549,8 +549,16 @@ namespace threepp::vulkan {
 
     namespace {
 
+        // The temp directory, where all threepp programs of the machine share
+        // the files, and where the one that finds them over the cap drops the
+        // others' pipelines too. THREEPP_VK_PIPELINE_CACHE_DIR gives a program
+        // files of its own.
         std::filesystem::path pipelineCacheDir() {
             std::error_code ec;
+            if (const char* own = std::getenv("THREEPP_VK_PIPELINE_CACHE_DIR"); own && *own) {
+                std::filesystem::create_directories(own, ec);
+                return ec ? std::filesystem::path{} : std::filesystem::path{own};
+            }
             auto dir = std::filesystem::temp_directory_path(ec);
             if (ec) return {};
             return dir;
