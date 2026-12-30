@@ -866,7 +866,9 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
   `IkController` moves it there step by step, inside its speed and acceleration limits and clear of
   itself and of obstacles, with several goals at once and a base that can move.
 - `extras/geometry/` — `DistanceField`: how far the nearest surface is from anywhere and which way,
-  for meshes of any shape and for points. `SurfaceSet` gives the same answer exactly.
+  for meshes of any shape and for points. `SurfaceSet` gives the same answer exactly. `sdf::`
+  goes the other way: shapes, blends and noise as distance functions, and `sdf::mesh` for the
+  closed surface of whatever is made of them (`threepp.sdf` in Python).
 - `helpers/` sensors — `LidarSensor`, `PathTracedLidarSensor`, `DepthSensor`, `CameraSensor`,
   `EventCameraSensor`, and on Vulkan `SonarSensor`, `ImagingSonar` and `MarineRadar`: ray-traced
   range, depth, image, event, sonar and radar data for perception work. `extras/sensors/` adds
