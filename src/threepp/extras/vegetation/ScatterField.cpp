@@ -22,9 +22,10 @@ namespace {
     // Places in a tile, rows in a page: what the Vulkan renderer culls at a time. A level has rows to spare that way, for copies
     // that are moved together.
     constexpr std::uint32_t kTile = 64u;
-    // Where levels fade, a part of that: such a field is of things that stay where they grew, often far apart, and there a tile
-    // of 64 is wider than the near levels reach.
-    constexpr std::uint32_t kFadingTile = 16u;
+    // Where levels fade, or the distances go by points, a part of that: such a field is of things that stay where they grew,
+    // often far apart, and there a tile of 64 is wider than the near levels reach.
+    constexpr std::uint32_t kSparseTile = 16u;
+    constexpr std::uint32_t kGroup = 4u;// rows in a group (ScatterField::keepGroups)
     constexpr size_t kWide = 64;// tiles that are found to be out of range at once
     constexpr std::uint32_t kNone = ~0u;
     constexpr std::uint32_t kStrays = kNone - 1u;// a page's holder: the copies that have gone far from their tiles
@@ -68,6 +69,8 @@ namespace {
         return m;
     }
 
+    Vector3 footOf(const ScatterField::Place& p) { return {p.at.elements[12], p.at.elements[13], p.at.elements[14]}; }
+
     // The most tiles any one point has within `to` of the farthest place in them, or a few more: over a grid of cells, those that
     // are so near to some point of the cell. No point outside of where the tiles lie has more.
     size_t mostWithin(const std::vector<Vector3>& middle, const std::vector<float>& radius, float to) {
@@ -104,11 +107,12 @@ namespace {
 }// namespace
 
 ScatterField::ScatterField(const std::vector<Level>& levels, const std::shared_ptr<Material>& material, std::vector<Place> places,
-                           float farthest, float thins, std::vector<Vector3> ends)
+                           float farthest, float thins, std::vector<Vector3> ends, std::vector<Vector3> points)
     : places_(std::move(places)), order_(places_.size()), rank_(places_.size()), on_(places_.size()), isGone_(places_.size(), 0u), how_(places_.size(), 0u),
-      farthest_(farthest), thins_(std::clamp(thins, 0.f, farthest)) {
+      farthest_(farthest), thins_(std::clamp(thins, 0.f, farthest)), pointed_(!points.empty()) {
 
     if (!ends.empty() && ends.size() != places_.size()) throw std::invalid_argument("ScatterField: `ends` must hold one point to a place");
+    if (pointed_ && points.size() != places_.size()) throw std::invalid_argument("ScatterField: `points` must hold one point to a place");
     if (places_.empty() || levels.empty()) return;
 
     held_.resize(levels.size());
@@ -119,12 +123,13 @@ ScatterField::ScatterField(const std::vector<Level>& levels, const std::shared_p
         fades_ = fades_ || held_[l].full > held_[l].from;
     }
     fades_ = fades_ || thins_ > 0.f;
-    tile_ = fades_ ? kFadingTile : kTile;
+    const bool sparse = fades_ || pointed_;
+    tile_ = sparse ? kSparseTile : kTile;
 
     turn_ = static_cast<std::uint32_t>(std::abs(places_.front().at.elements[12]) * 1e5f) ^ static_cast<std::uint32_t>(std::abs(places_.front().at.elements[14]) * 1e6f);
-    std::vector<Vector3> feet;
+    std::vector<Vector3> feet = std::move(points);
     for (const Place& p : places_) {
-        feet.emplace_back(p.at.elements[12], p.at.elements[13], p.at.elements[14]);
+        if (!pointed_) feet.push_back(footOf(p));
         largest_ = std::max(largest_, p.at.getMaxScaleOnAxis());
         colored_ = colored_ || !(p.color == Color(1.f, 1.f, 1.f));
     }
@@ -143,6 +148,7 @@ ScatterField::ScatterField(const std::vector<Level>& levels, const std::shared_p
             for (size_t i = first; i < last; ++i) {
                 what(foot_[i]);
                 if (!ends_.empty()) what(ends_[i]);
+                if (pointed_) what(footOf(placeOf(i)));
             }
         };
         each([&](const Vector3& p) { low.min(p), high.max(p); });
@@ -168,6 +174,38 @@ ScatterField::ScatterField(const std::vector<Level>& levels, const std::shared_p
     still_.assign(middle_.size(), kMixed);
     inView_.assign(middle_.size(), 1u);
 
+    pace();
+
+    for (size_t l = 0; l < levels.size(); ++l) {
+        // A page for every tile the level can reach into from anywhere.
+        const float to = std::min(l + 1 < levels.size() ? held_[l + 1].full : farthest_, farthest_) * (fades_ ? 1.f : 1.f + kHysteresis) + 2.f * ahead_;
+        // Of a dense field, for as wide a stretch around as the widest tile and a quarter more: room for copies that are
+        // moved together.
+        const size_t pages = std::max<size_t>(sparse ? mostWithin(middle_, radius_, to) : mostWithin(middle_, std::vector<float>(middle_.size(), reach_), to + 0.25f * (to + reach_)), 1);
+        const size_t rows = std::min(pages * tile_, places_.size());
+        const auto draw = [&](const std::shared_ptr<BufferGeometry>& geometry, const std::shared_ptr<Material>& own) {
+            auto mesh = InstancedMesh::create(geometry, own ? own : material, rows);
+            mesh->castShadow = true;
+            mesh->receiveShadow = true;
+            mesh->frustumCulled = false;// its rows change
+            add(mesh);
+            return mesh;
+        };
+        meshes_.push_back(draw(levels[l].geometry, levels[l].material));
+        auto& with = with_.emplace_back();
+        for (const Part& part : levels[l].with) with.push_back(draw(part.geometry, part.material));
+        if (fades_) {
+            held_[l].share.assign(rows, 0.f);
+            held_[l].coming = std::make_unique<bool[]>(rows);
+        }
+    }
+    lay(false);
+    send();
+}
+
+// How far the camera may go before the field looks again.
+void ScatterField::pace() {
+
     const float first = held_.front().from > 0.f ? held_.front().from : held_.size() > 1 ? held_[1].from : farthest_ - thins_;
     stride_ = 0.075f * std::min(first, 5.f);
     if (fades_) {
@@ -177,26 +215,26 @@ ScatterField::ScatterField(const std::vector<Level>& levels, const std::shared_p
         for (size_t l = 1; l + 1 < held_.size(); ++l) stride_ = std::min(stride_, std::max(held_[l + 1].from - held_[l].full, 0.f) / 8.1f);
         ahead_ = 2.f * stride_;
     }
+}
 
-    for (size_t l = 0; l < levels.size(); ++l) {
-        // A page for every tile the level can reach into from anywhere.
-        const float to = std::min(l + 1 < levels.size() ? held_[l + 1].full : farthest_, farthest_) * (fades_ ? 1.f : 1.f + kHysteresis) + 2.f * ahead_;
-        // Where levels do not fade, for as wide a stretch around as the widest tile and a quarter more: room for copies that are
-        // moved together.
-        const size_t pages = std::max<size_t>(fades_ ? mostWithin(middle_, radius_, to) : mostWithin(middle_, std::vector<float>(middle_.size(), reach_), to + 0.25f * (to + reach_)), 1);
-        const size_t rows = std::min(pages * tile_, places_.size());
-        auto mesh = InstancedMesh::create(levels[l].geometry, levels[l].material ? levels[l].material : material, rows);
-        mesh->castShadow = true;
-        mesh->receiveShadow = true;
-        mesh->frustumCulled = false;// its rows change
-        add(mesh);
-        meshes_.push_back(mesh);
-        if (fades_) {
-            held_[l].share.assign(rows, 0.f);
-            held_[l].coming = std::make_unique<bool[]>(rows);
-        }
-    }
-    lay(false);
+void ScatterField::setReach(float share) {
+
+    share = std::min(share, 1.f);
+    if (meshes_.empty() || share == share_) return;
+    const float times = share / share_;
+    share_ = share;
+    for (Held& h : held_) h.from *= times, h.full *= times;
+    farthest_ *= times;
+    thins_ *= times;
+    pace();
+    eye_.set(1e30f, 0.f, 0.f);// it looks at the next update, wherever that is from
+    seen_ = eye_;
+}
+
+void ScatterField::keepGroups() {
+
+    groups_ = true;
+    if (!compact_) for (size_t l = 0; l < held_.size(); ++l) group(l);
 }
 
 // Every row back to where it starts from, with no copy drawn.
@@ -215,6 +253,7 @@ void ScatterField::lay(bool compact) {
         Held& h = held_[l];
         const auto rows = static_cast<size_t>(meshes_[l]->instanceMatrix()->count());
         const auto pages = static_cast<std::uint32_t>((rows + tile_ - 1) / tile_);
+        for (const auto& mesh : with_[l]) mesh->setCount(rows), mesh->visible = true;
         meshes_[l]->setCount(rows);
         meshes_[l]->visible = true;
         h.drawn = 0;
@@ -227,7 +266,10 @@ void ScatterField::lay(bool compact) {
         h.since.assign(pages, 0u);
         h.loose.clear();
         for (std::uint32_t p = 0; p < pages; ++p) give(l, p, p);
-        if (fades_) meshes_[l]->setFades(0, rows, h.share.data(), h.coming.get());
+        if (fades_) {
+            meshes_[l]->setFades(0, rows, h.share.data(), h.coming.get());
+            for (const auto& mesh : with_[l]) mesh->setFades(0, rows, h.share.data(), h.coming.get());
+        }
     }
 }
 
@@ -303,6 +345,7 @@ void ScatterField::color(size_t level, size_t row, const Color& color) {
     if (!colored_) return;
     const float rgb[3]{color.r, color.g, color.b};
     meshes_[level]->setColors(row, 1, rgb);
+    for (const auto& mesh : with_[level]) mesh->setColors(row, 1, rgb);
 }
 
 void ScatterField::show(size_t level, size_t row, float share, bool coming) {
@@ -317,10 +360,11 @@ void ScatterField::show(size_t level, size_t row, float share, bool coming) {
 
 void ScatterField::move(size_t place, const Matrix4& at, bool placed) {
 
+    const std::uint32_t i = rank_[place], tile = i / tile_;
+    const Vector3 was = footOf(places_[place]);
     places_[place].at = at;
     largest_ = std::max(largest_, at.getMaxScaleOnAxis());
-    const std::uint32_t i = rank_[place], tile = i / tile_;
-    foot_[i].set(at.elements[12], at.elements[13], at.elements[14]);
+    foot_[i] = pointed_ ? foot_[i] + footOf(places_[place]) - was : footOf(places_[place]);
     settled_[tile] = still_[tile] = kMixed;
     if (!isGone_[i] && foot_[i].distanceTo(middle_[tile]) > radius_[tile]) {
         isGone_[i] = 1;
@@ -335,10 +379,10 @@ void ScatterField::paint(size_t place, const Color& color) {
     places_[place].color = color;
     if (!colored_) {
         colored_ = true;
-        for (const auto& mesh : meshes_) {
-            const auto rows = static_cast<size_t>(mesh->instanceMatrix()->count());
-            mesh->setColors(0, rows, std::vector<float>(3 * rows, 1.f).data());
-        }
+        traverseType<InstancedMesh>([](InstancedMesh& mesh) {
+            const auto rows = static_cast<size_t>(mesh.instanceMatrix()->count());
+            mesh.setColors(0, rows, std::vector<float>(3 * rows, 1.f).data());
+        });
     }
     const std::uint32_t i = rank_[place];
     for (const Spot& s : on_[i]) {
@@ -524,11 +568,11 @@ void ScatterField::update(const Vector3& camera, bool compact, const Frustum* vi
     eye_ = camera;
     viewed_ = view != nullptr;
     if (view && tall_ == 0.f) {
-        for (const auto& mesh : meshes_) {
-            const auto& g = mesh->geometry();
+        traverseType<InstancedMesh>([&](InstancedMesh& mesh) {
+            const auto& g = mesh.geometry();
             if (!g->boundingSphere) g->computeBoundingSphere();
             tall_ = std::max(tall_, g->boundingSphere->center.length() + g->boundingSphere->radius);
-        }
+        });
     }
     if (looks) {
         seen_ = camera;
@@ -638,16 +682,74 @@ void ScatterField::update(const Vector3& camera, bool compact, const Frustum* vi
         if (all) settled_[t] = now;
     }
 
+    send();
+}
+
+// What has been written goes to the renderers, and to the other parts of each level.
+void ScatterField::send() {
+
     for (size_t l = 0; l < held_.size(); ++l) {
         Held& h = held_[l];
-        if (h.lo < h.hi) meshes_[l]->markMatrixRows(h.lo, h.hi - h.lo, true);
-        if (h.movedLo < h.movedHi) meshes_[l]->markMatrixRows(h.movedLo, h.movedHi - h.movedLo);
-        if (h.shareLo < h.shareHi) meshes_[l]->setFades(h.shareLo, h.shareHi - h.shareLo, h.share.data() + h.shareLo, h.coming.get() + h.shareLo);
+        const bool changed = h.lo < h.hi || h.movedLo < h.movedHi;
+        const auto rows = [&](size_t lo, size_t hi, bool placed) {
+            if (lo >= hi) return;
+            meshes_[l]->markMatrixRows(lo, hi - lo, placed);
+            for (const auto& mesh : with_[l]) mesh->setMatrices(lo, hi - lo, meshes_[l]->instanceMatrix()->array().data() + 16 * lo, placed);
+        };
+        rows(h.lo, h.hi, true);
+        rows(h.movedLo, h.movedHi, false);
+        if (h.shareLo < h.shareHi) {
+            meshes_[l]->setFades(h.shareLo, h.shareHi - h.shareLo, h.share.data() + h.shareLo, h.coming.get() + h.shareLo);
+            for (const auto& mesh : with_[l]) mesh->setFades(h.shareLo, h.shareHi - h.shareLo, h.share.data() + h.shareLo, h.coming.get() + h.shareLo);
+        }
         h.lo = h.movedLo = h.shareLo = meshes_[l]->instanceMatrix()->count();
         h.hi = h.movedHi = h.shareHi = 0;
-        if (compact) {
+        if (compact_) {
             meshes_[l]->setCount(h.drawn);
             meshes_[l]->visible = h.drawn > 0;
+            for (const auto& mesh : with_[l]) mesh->setCount(h.drawn), mesh->visible = h.drawn > 0;
+            meshes_[l]->rowGroups.reset();
+            for (const auto& mesh : with_[l]) mesh->rowGroups.reset();
+        } else if (groups_ && changed) {
+            group(l);
         }
     }
+}
+
+// The rows of a level that are in use, a few to a group: by fours along each page, where they lie together, and by what is
+// between them that is not in use.
+void ScatterField::group(size_t level) {
+
+    Held& h = held_[level];
+    if (h.reach.radius < 0.f) {
+        const auto take = [&](const InstancedMesh& mesh) {
+            const auto g = mesh.geometry();
+            if (!g->boundingSphere) g->computeBoundingSphere();
+            h.reach.union_(*g->boundingSphere);
+        };
+        take(*meshes_[level]);
+        for (const auto& mesh : with_[level]) take(*mesh);
+    }
+    std::vector<InstancedMesh::RowGroup> groups;
+    const auto put = [&](std::uint32_t row, std::uint32_t place) {
+        Sphere s = h.reach;
+        s.applyMatrix4(placeOf(place).at);
+        if (groups.empty() || groups.back().first + groups.back().count != row || row % kGroup == 0u) groups.push_back({row, 0u, Sphere().makeEmpty()});
+        ++groups.back().count;
+        groups.back().sphere.union_(s);
+    };
+    for (std::uint32_t page = 0; page < h.holder.size(); ++page) {
+        if (h.busy[page] == 0u || h.holder[page] == kStrays) continue;
+        const std::uint32_t first = h.holder[page] * tile_;
+        for (std::uint32_t k = 0; k < tile_ && first + k < on_.size(); ++k) {
+            const Spot* s = spot(first + k, static_cast<int>(level));
+            if (s && s->row == page * tile_ + k) put(s->row, first + k);
+        }
+    }
+    for (const std::uint32_t place : gone_) {
+        const Spot* s = spot(place, static_cast<int>(level));
+        if (s && h.holder[s->row / tile_] == kStrays) put(s->row, place);
+    }
+    for (const auto& mesh : with_[level]) mesh->rowGroups = groups;
+    meshes_[level]->rowGroups = std::move(groups);
 }

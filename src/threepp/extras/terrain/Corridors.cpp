@@ -2,6 +2,7 @@
 
 #include "threepp/extras/core/NoiseUtils.hpp"
 #include "threepp/extras/curves/CatmullRomCurve3.hpp"
+#include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
@@ -10,6 +11,7 @@
 
 #include <array>
 #include <stdexcept>
+#include <unordered_set>
 
 using namespace threepp;
 using namespace threepp::terrain;
@@ -2037,22 +2039,43 @@ std::size_t Corridors::clear(Object3D& plants) const {
         return squareKey(x, z);
     };
 
+    const auto note = [&](const Matrix4& m, float tall) {
+        const auto& e = m.elements;
+        auto& place = places[keyOf(m)];
+        place.x = e[12];
+        place.z = e[14];
+        place.height = std::max(place.height, tall * std::hypot(e[4], e[5], e[6]));
+    };
+    const auto heightOf = [](BufferGeometry& geometry) {
+        if (!geometry.boundingBox) geometry.computeBoundingBox();
+        return geometry.boundingBox->max().y;
+    };
+
+    // A stand's meshes hold what the camera sees of it: it is its places that go.
+    std::vector<vegetation::Stand*> stands;
+    std::unordered_set<const Object3D*> theirs;
+    plants.traverseType<vegetation::Stand>([&](vegetation::Stand& stand) {
+        stands.push_back(&stand);
+        stand.traverseType<InstancedMesh>([&](InstancedMesh& mesh) { theirs.insert(&mesh); });
+        float tall = 0.f;
+        for (const auto& form : stand.forms()) {
+            for (const auto& part : {form.trunk, form.foliage}) {
+                if (part) tall = std::max(tall, heightOf(*part));
+            }
+        }
+        for (const auto& place : stand.places()) note(Matrix4().multiplyMatrices(*stand.matrixWorld, place), tall);
+    });
+
     std::vector<InstancedMesh*> meshes;
     plants.traverseType<InstancedMesh>([&](InstancedMesh& mesh) {
         const auto geometry = mesh.geometry();
-        if (!geometry || mesh.count() == 0) return;
+        if (!geometry || mesh.count() == 0 || theirs.contains(&mesh)) return;
         meshes.push_back(&mesh);
-        if (!geometry->boundingBox) geometry->computeBoundingBox();
-        const float tall = geometry->boundingBox->max().y;
+        const float tall = heightOf(*geometry);
         Matrix4 m;
         for (std::size_t i = 0; i < mesh.count(); ++i) {
             mesh.getMatrixAt(i, m);
-            m.premultiply(*mesh.matrixWorld);
-            const auto& e = m.elements;
-            auto& place = places[keyOf(m)];
-            place.x = e[12];
-            place.z = e[14];
-            place.height = std::max(place.height, tall * std::hypot(e[4], e[5], e[6]));
+            note(m.premultiply(*mesh.matrixWorld), tall);
         }
     });
 
@@ -2062,6 +2085,19 @@ std::size_t Corridors::clear(Object3D& plants) const {
         gone += place.gone;
     }
 
+    const auto stays = [&](Matrix4& m) {
+        const auto& place = places[keyOf(m)];
+        if (!place.gone) m.elements[13] += laid().heightAt(place.x, place.z) - laid().land.at(place.x, place.z);
+        return !place.gone;
+    };
+    for (auto* stand : stands) {
+        const Matrix4 back = Matrix4(*stand->matrixWorld).invert();
+        std::vector<Matrix4> kept;
+        for (Matrix4 m : stand->places()) {
+            if (stays(m.premultiply(*stand->matrixWorld))) kept.push_back(m.premultiply(back));
+        }
+        stand->plant(std::move(kept));
+    }
     for (auto* mesh : meshes) {
         Matrix4 back = *mesh->matrixWorld;
         back.invert();
@@ -2071,9 +2107,7 @@ std::size_t Corridors::clear(Object3D& plants) const {
         for (std::size_t i = 0; i < mesh->count(); ++i) {
             mesh->getMatrixAt(i, m);
             m.premultiply(*mesh->matrixWorld);
-            const auto& place = places[keyOf(m)];
-            if (place.gone) continue;
-            m.elements[13] += laid().heightAt(place.x, place.z) - laid().land.at(place.x, place.z);
+            if (!stays(m)) continue;
             m.premultiply(back);
             mesh->setMatrixAt(kept, m);
             if (mesh->instanceColor() && kept != i) {

@@ -170,6 +170,88 @@ TEST_CASE("for a renderer that draws every row, a field holds what is in view an
     }
 }
 
+TEST_CASE("groups hold the rows in use and no other, and reach round what stands on them") {
+
+    math::Rng r(21u);
+    const auto places = strewn(3000, 60.f, 9u);
+    // Copies of a square of ten metres go by its middle.
+    std::vector<Vector3> points;
+    for (const auto& p : places) {
+        const Vector3 foot = footOf(p);
+        points.emplace_back(10.f * std::floor(foot.x / 10.f) + 5.f, 0.f, 10.f * std::floor(foot.z / 10.f) + 5.f);
+    }
+    const auto material = MeshStandardMaterial::create();
+    const auto tall = BoxGeometry::create(0.5f, 6.f, 0.5f);
+    ScatterField field({{thing(), 0.f, 0.f, nullptr, {{tall, nullptr}}}, {thing(), 20.f, 0.f, nullptr, {{tall, nullptr}}}}, material, places, 45.f, 0.f, {}, points);
+    field.keepGroups();
+    for (int step = 0; step < 80; ++step) {
+        const Vector3 camera = step < 50 ? Vector3{-20.f + 0.7f * static_cast<float>(step), 2.f, 3.f} : Vector3{r.nextFloat(-60.f, 60.f), 2.f, r.nextFloat(-60.f, 60.f)};
+        field.update(camera);
+        size_t rows = 0, groups = 0, shown = 0;
+        bool right = true;
+        for (const auto& mesh : field.meshes()) {
+            const auto& m = mesh->instanceMatrix()->array();
+            for (size_t k = 0; k < mesh->count(); ++k) shown += m[16 * k] > 1e-3f;
+            REQUIRE(mesh->rowGroups.has_value());
+            std::uint32_t end = 0;
+            for (const auto& g : *mesh->rowGroups) {
+                right = right && g.first >= end && g.count > 0 && g.count <= 4;
+                end = g.first + g.count;
+                for (std::uint32_t k = g.first; k < end; ++k) {
+                    const Vector3 foot{m[16 * k + 12], m[16 * k + 13], m[16 * k + 14]};
+                    right = right && m[16 * k] > 1e-3f && g.sphere.distanceToPoint(foot + Vector3{0.f, 3.f, 0.f}) <= 1e-3f && g.sphere.distanceToPoint(foot - Vector3{0.f, 3.f, 0.f}) <= 1e-3f;
+                }
+                rows += g.count, ++groups;
+            }
+        }
+        INFO("step " << step);
+        REQUIRE(right);
+        REQUIRE(rows == shown);
+        REQUIRE(rows == field.drawn(0) + field.drawn(1));
+        CHECK(groups < rows / 2);
+        // The copies of a square are at one level, all of them.
+        const auto drawn = drawnBy(field);
+        std::map<std::pair<float, float>, int> levelOf;
+        for (size_t i = 0; i < places.size(); ++i) {
+            const auto it = drawn.find({places[i].at.elements[12], places[i].at.elements[14]});
+            const int level = it == drawn.end() ? -1 : static_cast<int>(it->second.front().level);
+            right = right && levelOf.try_emplace({points[i].x, points[i].z}, level).first->second == level;
+        }
+        REQUIRE(right);
+    }
+    CHECK_THROWS_AS(ScatterField({{thing(), 0.f}}, material, places, 9.f, 0.f, {}, {Vector3{}}), std::invalid_argument);
+}
+
+TEST_CASE("a field at half its reach draws as one made for half the distances, on the meshes it had") {
+
+    math::Rng r(5u);
+    const auto places = strewn(4000, 60.f, 3u);
+    const auto material = MeshStandardMaterial::create();
+    ScatterField field({{thing(), 0.f}, {thing(), 16.f}, {thing(), 40.f}}, material, places, 70.f);
+    ScatterField half({{thing(), 0.f}, {thing(), 8.f}, {thing(), 20.f}}, material, places, 35.f);
+    const auto meshes = field.meshes();
+    for (int step = 0; step < 40; ++step) {
+        // From far off each time: what a copy was at before has no say.
+        const Vector3 camera{r.nextFloat(-60.f, 60.f), 2.f, r.nextFloat(-60.f, 60.f)};
+        for (auto* f : {&field, &half}) f->update({900.f, 0.f, 0.f});
+        if (step % 2 == 0) field.setReach(1.f), field.update(camera), field.update({900.f, 0.f, 0.f});
+        field.setReach(0.5f);
+        field.update(camera);
+        half.update(camera);
+        const auto a = drawnBy(field), b = drawnBy(half);
+        REQUIRE(a.size() == b.size());
+        REQUIRE(std::ranges::equal(a, b, [](const auto& x, const auto& y) { return x.first == y.first && x.second.size() == 1 && x.second.front().level == y.second.front().level; }));
+    }
+    // It does so where the camera stands, too.
+    field.setReach(1.f);
+    const size_t drawn = field.drawn(0) + field.drawn(1) + field.drawn(2);
+    field.update(Vector3{});
+    field.setReach(0.1f);
+    field.update(Vector3{});
+    CHECK(field.drawn(0) + field.drawn(1) + field.drawn(2) < drawn);
+    CHECK(field.meshes() == meshes);
+}
+
 TEST_CASE("the first copy of a plain field that is painted leaves the others their colour") {
 
     ScatterField field({{thing(), 0.f}}, MeshStandardMaterial::create(), strewn(200, 4.f, 3u));

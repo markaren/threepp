@@ -672,6 +672,7 @@ set(sources
         "threepp/extras/vegetation/ForestPlan.cpp"
         "threepp/extras/vegetation/LooseLitter.cpp"
         "threepp/extras/vegetation/ScatterField.cpp"
+        "threepp/extras/vegetation/Stand.cpp"
         "threepp/extras/vegetation/WildPlants.cpp"
         "threepp/extras/vehicle/BodyKit.cpp"
         "threepp/extras/vehicle/Buggy.cpp"

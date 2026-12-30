@@ -20,6 +20,7 @@
 
 #include "threepp/math/Color.hpp"
 #include "threepp/math/Matrix4.hpp"
+#include "threepp/math/Sphere.hpp"
 #include "threepp/math/Vector3.hpp"
 #include "threepp/objects/Group.hpp"
 
@@ -40,6 +41,10 @@ namespace threepp {
         class ScatterField: public Group {
 
         public:
+            struct Part {
+                std::shared_ptr<BufferGeometry> geometry;
+                std::shared_ptr<Material> material;// none: the field's
+            };
             struct Level {
                 std::shared_ptr<BufferGeometry> geometry;
                 // The distance it begins to take over at (m). The first one's is 0, unless something else is drawn nearer.
@@ -47,6 +52,7 @@ namespace threepp {
                 // The distance it has taken over by, at the latest where the next level begins. Not above `from`: at once.
                 float full = 0.f;
                 std::shared_ptr<Material> material;// none: the field's
+                std::vector<Part> with{};          // drawn at the same places as `geometry`: a tree's crown with its trunk
             };
             struct Place {
                 Matrix4 at;
@@ -56,8 +62,19 @@ namespace threepp {
             // `levels` from the nearest on. Beyond `farthest` nothing is drawn, and over the last `thins` metres before it the
             // copies fade away. `ends`, one to a place: where that last distance is taken to, if not to the place itself. For a
             // field that hands over to another in which many of its copies are one: they go together, by where that one stands.
+            // `points`, one to a place: where every distance to it is taken to, if not to its foot. Copies with the same point
+            // change level together.
             ScatterField(const std::vector<Level>& levels, const std::shared_ptr<Material>& material, std::vector<Place> places,
-                         float farthest = 1e9f, float thins = 0.f, std::vector<Vector3> ends = {});
+                         float farthest = 1e9f, float thins = 0.f, std::vector<Vector3> ends = {}, std::vector<Vector3> points = {});
+
+            // Another way to spare the GL renderer what is out of view, for things that are few, costly and cast shadows into
+            // view from outside of it, as trees: the rows in use are kept in small groups (InstancedMesh::rowGroups), of which
+            // it draws those in each view and each shadow map. Without `compact`.
+            void keepGroups();
+
+            // From now on every distance is this share, at most 1, of what it was made with, for a camera that zooms. It has the
+            // rows for that: it is made for the farthest zoom.
+            void setReach(float share);
 
             // Once a frame, before it is rendered. It looks again when the camera has moved a twentieth or so of the way to
             // where the first level ends, so a copy that changes level at once does so at most that much nearer than its
@@ -99,6 +116,7 @@ namespace threepp {
                 std::vector<float> share;
                 std::unique_ptr<bool[]> coming;
                 size_t shareLo = 0, shareHi = 0;
+                Sphere reach;// round all parts of the level, at a scale of 1
             };
             // A row a place has. While one level fades into the next it has one in both.
             struct Spot {
@@ -113,7 +131,7 @@ namespace threepp {
             std::uint32_t tile_ = 64u;
             std::vector<std::uint32_t> order_;// which of places_ it is
             std::vector<std::uint32_t> rank_; // and back
-            std::vector<Vector3> foot_, ends_;
+            std::vector<Vector3> foot_, ends_;// `foot`: the point where one was given
             std::vector<std::array<Spot, 2>> on_;
             std::vector<std::uint8_t> isGone_, how_;// moved out of its tile's reach; since the last update 1 moved, 2 placed anew
             // Of each tile, and of each 64 tiles in a row: the middle as it was laid out, and how far the farthest place was.
@@ -128,8 +146,9 @@ namespace threepp {
             std::vector<std::uint32_t> gone_, moved_;
             std::vector<Held> held_;
             std::vector<std::shared_ptr<InstancedMesh>> meshes_;
-            float farthest_, thins_;
-            bool fades_ = false, colored_ = false, compact_ = false, viewed_ = false;
+            std::vector<std::vector<std::shared_ptr<InstancedMesh>>> with_;// of each level: its other parts, row for row the same
+            float farthest_, thins_, share_ = 1.f;
+            bool fades_ = false, colored_ = false, compact_ = false, viewed_ = false, pointed_ = false, groups_ = false;
             std::uint32_t clock_ = 0u;                            // of Held::since
             Vector3 eye_{1e30f, 0.f, 0.f}, seen_{1e30f, 0.f, 0.f};// the camera, and where it was when the field last looked
             float stride_ = 0.f;                                  // how far the camera may go before it looks again, at most
@@ -156,6 +175,9 @@ namespace threepp {
             void fade(size_t place, const Vector3& camera);
             void leave(size_t place, Spot& spot);
             void enter(size_t place, int level);
+            void send();
+            void pace();
+            void group(size_t level);
         };
 
     }// namespace vegetation

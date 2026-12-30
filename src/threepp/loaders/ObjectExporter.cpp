@@ -9,6 +9,8 @@
 #include "threepp/cameras/OrthographicCamera.hpp"
 #include "threepp/extras/DataUtils.hpp"
 #include "threepp/extras/character/HumanoidModel.hpp"
+#include "threepp/extras/vegetation/ScatterField.hpp"
+#include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/cameras/PerspectiveCamera.hpp"
 #include "threepp/geometries/geometries.hpp"
 #include "threepp/geometries/LatheGeometry.hpp"
@@ -2339,6 +2341,24 @@ namespace {
                 levels.push_back(json{{"object", meta.nodeId(*level.object)}, {"distance", level.distance}, {"hysteresis", level.hysteresis}});
             }
             data["levels"] = levels;
+        }
+
+        // ---- stand of trees (threepp extension: three.js gets the trees as
+        // they were last drawn, which are its children)
+        if (auto* stand = dynamic_cast<vegetation::Stand*>(&object); stand && stand->field()) {
+            json forms = json::array();
+            for (const auto& form : stand->forms()) {
+                json entry{{"distance", form.distance}};
+                if (form.trunk) entry["trunk"]["geometry"] = writeGeometry(*form.trunk, meta);
+                if (form.trunkMaterial) entry["trunk"]["material"] = writeMaterial(*form.trunkMaterial, meta);
+                if (form.foliage) entry["foliage"]["geometry"] = writeGeometry(*form.foliage, meta);
+                if (form.foliageMaterial) entry["foliage"]["material"] = writeMaterial(*form.foliageMaterial, meta);
+                forms.push_back(std::move(entry));
+            }
+            json places = json::array();
+            for (const auto& place : stand->places()) places.push_back(toArray(place));
+            data["threeppStand"] = json{{"forms", std::move(forms)}, {"places", std::move(places)}, {"cellSize", stand->cellSize()},
+                                        {"middle", toArray(stand->middle())}, {"drawn", meta.nodeId(*stand->field())}};
         }
 
         // ---- sprite pivot (threepp extension; ignored by three.js)

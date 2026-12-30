@@ -13,6 +13,7 @@
 #include "threepp/animation/tracks/VectorKeyframeTrack.hpp"
 #include "threepp/cameras/OrthographicCamera.hpp"
 #include "threepp/cameras/PerspectiveCamera.hpp"
+#include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/geometries/geometries.hpp"
 #include "threepp/geometries/LatheGeometry.hpp"
 #include "threepp/geometries/OctahedronGeometry.hpp"
@@ -216,6 +217,33 @@ namespace {
 
     std::shared_ptr<Object3D> createSplatCloud(const json& j, const ParseContext& ctx);
 
+    // A stand of trees (threepp extension), planted as it was.
+    std::shared_ptr<Object3D> createStand(const json& j, const ParseContext& ctx) {
+
+        std::vector<vegetation::TreeLevel> forms;
+        if (j.contains("forms")) {
+            for (const auto& entry : j["forms"]) {
+                auto& form = forms.emplace_back();
+                form.distance = value(entry, "distance", 0.f);
+                const auto part = [&](const char* name, std::shared_ptr<BufferGeometry>& geometry, std::shared_ptr<MeshStandardMaterial>& material) {
+                    if (!entry.contains(name)) return;
+                    geometry = lookupGeometry(entry[name], ctx);
+                    const auto materials = lookupMaterials(entry[name], ctx);
+                    if (!materials.empty()) material = std::dynamic_pointer_cast<MeshStandardMaterial>(materials.front());
+                };
+                part("trunk", form.trunk, form.trunkMaterial);
+                part("foliage", form.foliage, form.foliageMaterial);
+            }
+        }
+        std::vector<Matrix4> places;
+        if (j.contains("places")) {
+            for (const auto& place : j["places"]) places.push_back(matrixFrom(place));
+        }
+        Vector3 middle;
+        if (j.contains("middle") && j["middle"].size() >= 3) middle.set(j["middle"][0].get<float>(), j["middle"][1].get<float>(), j["middle"][2].get<float>());
+        return vegetation::makeStand(forms, places, value(j, "cellSize", 20.f), middle);
+    }
+
     std::shared_ptr<Object3D> createObject(const json& j, const ParseContext& ctx) {
 
         const auto type = value<std::string>(j, "type", "Object3D");
@@ -395,6 +423,7 @@ namespace {
             return mesh;
         }
 
+        if (type == "LOD" && j.contains("threeppStand")) return createStand(j["threeppStand"], ctx);
         if (type == "LOD") return LOD::create();
         if (type == "LineSegments") return LineSegments::create(geometry, material);
         if (type == "LineLoop") return LineLoop::create(geometry, material);
@@ -1158,6 +1187,16 @@ namespace {
         if (auto* light = object->as<RectAreaLight>()) adoptQuad(*light, children);
 
         auto* lod = object->as<LOD>();
+
+        // A stand has meshes of its own: those of the document say how they are to be drawn.
+        if (auto* stand = object->as<vegetation::Stand>()) {
+            const auto drawn = value<std::string>(j["threeppStand"], "drawn", "");
+            const auto it = std::ranges::find_if(children, [&](const auto& child) { return child->uuid == drawn; });
+            if (it != children.end()) {
+                stand->dressAs(**it);
+                children.erase(it);
+            }
+        }
 
         if (lod && j.contains("levels")) {
 

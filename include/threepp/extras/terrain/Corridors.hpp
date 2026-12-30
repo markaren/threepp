@@ -363,7 +363,7 @@ namespace threepp::terrain {
         // places on the land as it was: call it once.
         std::size_t clear(std::vector<Matrix4>& places, float height) const;
 
-        // The same for every InstancedMesh in and under `plants`, as buildCanopyForest or makeStand make them.
+        // The same for every InstancedMesh and every stand in and under `plants`, as buildCanopyForest or makeStand make them.
         // Meshes with an instance at one place (trunk and crown, or levels of detail) lose it together.
         std::size_t clear(Object3D& plants) const;
 
