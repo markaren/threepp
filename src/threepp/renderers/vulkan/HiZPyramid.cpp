@@ -126,8 +126,11 @@ namespace threepp::vulkan {
         sets_.clear();
 
         extent_ = extent;
+        // Down to one texel. A box as wide as the picture is tested there; on a
+        // last level of three the test would read the two outer ones only, and
+        // take what shows in the middle for hidden.
         mipCount_ = 1;
-        while (mipDim(extent.width, mipCount_) > 1 || mipDim(extent.height, mipCount_) > 1)
+        while (mipDim(extent.width, mipCount_ - 1) > 1 || mipDim(extent.height, mipCount_ - 1) > 1)
             ++mipCount_;
         for (uint32_t f = 0; f < framesInFlight_; ++f) {
             cachedDepthSerials_[f]   = depthSerials[f];

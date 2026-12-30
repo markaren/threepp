@@ -547,6 +547,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # far wall's blur is even right up to it.
     add_vulkan_test(VulkanDofNearEdge_test)
 
+    # Occlusion culling keeps what shows through a hole in something near, at
+    # picture sizes where the depth pyramid's levels end in three texels too.
+    add_vulkan_test(VulkanOcclusionHole_test)
+
     # DLSS at every render scale while the scale changes, and what a frame shows
     # when NGX refuses it. That last part drives the upscaler on a context of its
     # own, so it sees the library's private include paths, as OceanFftShared_test.
