@@ -941,6 +941,49 @@ TEST_CASE("The fast mode lights and shadows a scene as the default does") {
     CHECK(std::abs(dark - wanted[3].second) < 0.05 * lit);
 }
 
+TEST_CASE("The fast mode draws no black specks on a near edge before a far wall that a lamp lights") {
+
+    const bool dlss = GENERATE(true, false);
+    INFO("DLSS " << (dlss ? "on" : "off"));
+    Rig rig(dlss);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    auto& renderer = *rig.gpu.renderer;
+    if (!renderer.rayTracingSupported()) SKIP("no fast mode without ray tracing");
+
+    // A card with its back to the lamp, which it hides. The only light of the lamp round the card's edges is the wall's, far behind.
+    rig.scene.add(AmbientLight::create(0xffffff, 1.5f));
+    auto white = MeshStandardMaterial::create({{"color", Color(0xffffff)}, {"roughness", 1.f}});
+    auto card = Mesh::create(PlaneGeometry::create(1.2f, 1.2f), white);
+    card->position.z = 3;
+    card->rotation.z = 0.35f;// so that its edges cross the pixels' rows and columns
+    rig.scene.add(card);
+    auto wall = Mesh::create(PlaneGeometry::create(300, 300), white);
+    wall->position.z = -95;
+    rig.scene.add(wall);
+    auto lamp = Mesh::create(SphereGeometry::create(2, 32, 16),
+                             MeshStandardMaterial::create({{"color", Color(0x000000)}, {"emissive", Color(0xff8040)}, {"emissiveIntensity", 60.f}}));
+    lamp->position.z = -75;
+    rig.scene.add(lamp);
+
+    renderer.setFastMode(true);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::minutes(5);
+    do rig.render(1);
+    while (!renderer.fastModeActive() && std::chrono::steady_clock::now() < until);
+    REQUIRE(renderer.fastModeActive());
+
+    int black = 0;
+    for (int frame = 0; frame < 32; ++frame) {
+        const auto shot = rig.shoot(1);
+        for (std::size_t i = 0; i < shot.px.size(); i += 3) black += std::max({shot.px[i], shot.px[i + 1], shot.px[i + 2]}) < 40;
+        if (frame == 31) {
+            INFO("the card " << text(shot.at(0.5, 0.5)) << ", the wall " << text(shot.at(0.05, 0.5)));
+            CHECK(shot.linear(0.5, 0.5) > 0.2);
+            CHECK(shot.linear(0.05, 0.5) > 0.2);
+        }
+    }
+    CHECK(black == 0);
+}
+
 TEST_CASE("A view added with an edit of the scene leaves the first view its own") {
 
     const bool dlss = GENERATE(true, false);
