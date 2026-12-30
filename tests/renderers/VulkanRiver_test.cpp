@@ -2,6 +2,7 @@
 //
 //   a stream over a ledge, round a stone and out of a pool stands as it does on the CPU;
 //   a gate lets through what it does there;
+//   water that is not stepped stands as it was, and goes on when it is;
 //   what the CPU has settled goes on on the GPU without a jump;
 //   a run repeats to the bit;
 //   a river can be removed and another take its place.
@@ -189,6 +190,9 @@ int main() {
         check(before < 0.78f && std::abs(a->volume() - b->volume()) < 0.02f, "from a pond that has sunk to " + number(before) + " m it goes on, " + number(a->volume()) + " m3, " + number(b->volume()) + " on the CPU");
         check(o.depth < 4e-3f, "their depths are " + mm(o.depth) + " apart");
         check(a->gateFlow(0) == 0.f, "nothing passes the shut gate");
+        const float still = a->volume();
+        for (int i = 0; i < 12; ++i) draw();
+        check(a->volume() == still, "not asked to run it stands, " + number(a->volume()) + " m3");
         for (auto* m : {a.get(), b.get()}) m->setGate(0, 0.06f);
         onGpu(*a, 30);
         for (int i = 0; i < 30; ++i) b->step(1.f / 60.f), b->solve();

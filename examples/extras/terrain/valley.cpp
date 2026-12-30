@@ -237,7 +237,21 @@ namespace {
         std::vector<int> streams;// their numbers in `ways`
         int road = -1;
         vegetation::ForestPlan wood;
-        std::vector<std::shared_ptr<River>> rivers;
+        struct Stream {
+            std::shared_ptr<River> water;
+            std::vector<Vector3> line;// a point every few metres
+
+            // Its waves are lost to the eye from farther away. There it stands, and only its ripples run on.
+            void step(float dt, const Vector3& eye) const {
+                constexpr float farthest = 150.f;
+                if (std::any_of(line.begin(), line.end(), [&](const Vector3& p) { return p.distanceTo(eye) < farthest; })) {
+                    water->step(dt);
+                } else if (auto* m = dynamic_cast<MeshStandardMaterial*>(water->material().get())) {
+                    m->flowTime += dt;
+                }
+            }
+        };
+        std::vector<Stream> rivers;
         std::vector<std::shared_ptr<vegetation::ScatterField>> plants;
         std::string told;
     };
@@ -302,13 +316,20 @@ namespace {
         const auto built = out.ways->build();
         for (const auto& thing : out.ways->things(built)) land.place(thing);
         out.all->add(built);
-        std::vector<std::future<std::shared_ptr<River>>> settling;// each runs for a while before it is shown
+        std::vector<std::future<Valley::Stream>> laying;
         for (const int s : out.streams) {
-            if (s >= 0) settling.push_back(std::async(std::launch::async, [&ways = *out.ways, s] { return ways.river(s); }));
+            if (s < 0) continue;
+            laying.push_back(std::async(std::launch::async, [&ways = *out.ways, s] {
+                Valley::Stream one{ways.river(s), {}};
+                const auto line = ways.stream(s);
+                for (std::size_t i = 0; i < line.size(); i += 8) one.line.push_back(line[i]);
+                one.line.push_back(line.back());
+                return one;
+            }));
         }
-        for (auto& r : settling) {
+        for (auto& r : laying) {
             out.rivers.push_back(r.get());
-            land.place(out.rivers.back(), LandClass::Water);
+            land.place(out.rivers.back().water, LandClass::Water);
         }
         say("road and streams built");
         for (const auto& m : models) {
@@ -550,7 +571,7 @@ int main(int argc, char** argv) {
             start();
         }
         const float dt = std::min(clock.getDelta(), 0.1f);
-        for (const auto& river : valley.rivers) river->step(dt);
+        for (const auto& river : valley.rivers) river.step(dt, camera.position);
         for (const auto& field : valley.plants) field->update(camera.position, !isVulkan);
 
         // The shadows go where one looks.
