@@ -28,6 +28,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
@@ -711,7 +712,7 @@ namespace threepp::vulkan {
         std::vector<uint64_t> pending_;         // keys this instance gave the worker
         std::vector<uint64_t> failed_;          // failed there: built on this thread, which reports it
         // <blob stem><suffix> beside the pipeline cache; empty without one.
-        std::string shadeCacheSidecar(const char* suffix) const;
+        std::filesystem::path shadeCacheSidecar(const char* suffix) const;
         // Every permutation this machine has built, in <blob stem>.shade_history.txt:
         // one "<module> <spec mask> <spec probe> <key>" line (module "rt" or
         // "nort", the rest hex), whatever the shader build. It outlives a

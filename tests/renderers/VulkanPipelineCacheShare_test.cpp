@@ -178,8 +178,16 @@ namespace {
 int main() {
     // A folder of the test's own for the cache files, set before the first
     // context looks for them. That one makes it.
-    const fs::path folder = fs::temp_directory_path() / ("threepp_cache_share_" + std::to_string(std::random_device{}()));
-    vktest::setEnv("THREEPP_VK_PIPELINE_CACHE_DIR", folder.string().c_str());
+    // Its name has letters that no Windows code page has all of.
+    const fs::path folder = fs::temp_directory_path() / fs::path(u8"threepp_cache_\u043a\u044d\u0448_\u0141_" + [] {
+                                const std::string n = std::to_string(std::random_device{}());
+                                return std::u8string(n.begin(), n.end());
+                            }());
+#ifdef _WIN32
+    _wputenv_s(L"THREEPP_VK_PIPELINE_CACHE_DIR", folder.c_str());
+#else
+    vktest::setEnv("THREEPP_VK_PIPELINE_CACHE_DIR", folder.c_str());
+#endif
 
     std::unique_ptr<Canvas> canvas;
     try {
