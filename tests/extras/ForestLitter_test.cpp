@@ -324,6 +324,25 @@ TEST_CASE("a field draws every copy once, at the level its distance calls for") 
     }
 }
 
+TEST_CASE("a copy of a field that waits is nothing at any scale of its place") {
+
+    // The Vulkan renderer makes no draw for a row whose axes are all shorter than 1e-8.
+    std::vector<ScatterField::Place> places(3);
+    const float scales[]{0.5f, 20.f, 100.f};
+    for (size_t i = 0; i < 3; ++i) {
+        places[i].at.makeScale(scales[i], scales[i], scales[i]);
+        places[i].at.setPosition(Vector3{static_cast<float>(i), 0.f, 0.f});
+    }
+    ScatterField field({{makeLitter(Litter::Cone, 1, 1), 0.f}}, makeLitterMaterial(Litter::Cone), places, 6.f);
+    field.update({500.f, 0.f, 0.f});
+    REQUIRE(field.drawn(0) == 0);
+    for (size_t k = 0; k < field.meshes()[0]->count(); ++k) {
+        Matrix4 m;
+        field.meshes()[0]->getMatrixAt(k, m);
+        CHECK(m.getMaxScaleOnAxis() < 1e-8f);
+    }
+}
+
 TEST_CASE("copies of a field that move are still drawn once each, where they are now") {
 
     math::Rng r(4u);
