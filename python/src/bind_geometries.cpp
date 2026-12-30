@@ -226,6 +226,15 @@ namespace threepp_py {
                   return simplifyGeometry(geometry, ratio, error);
               },
               py::arg("geometry"), py::arg("ratio"), py::arg("error") = 1e-2f);
+        m.def("thin_geometry",
+              [](const BufferGeometry& geometry, float off, bool keep_rim) {
+                  py::gil_scoped_release release;
+                  return thinGeometry(geometry, off, keep_rim);
+              },
+              py::arg("geometry"), py::arg("off"), py::arg("keep_rim") = false,
+              "The same surface in as few triangles as stay within `off` of it, in the geometry's own units. Vertices are "
+              "left out and none is moved, so uvs, normals, colours and skin weights stay as they were. keep_rim leaves the "
+              "vertices along open edges alone, for a mesh whose edges meet others.");
     }
 
 }// namespace threepp_py

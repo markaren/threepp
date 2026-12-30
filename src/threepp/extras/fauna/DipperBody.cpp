@@ -1,7 +1,7 @@
 #include "threepp/extras/fauna/Dipper.hpp"
 
 #include "threepp/core/BufferGeometry.hpp"
-#include "threepp/extras/pointcloud/MarchingCubes.hpp"
+#include "threepp/extras/geometry/Sdf.hpp"
 #include "threepp/materials/MeshPhysicalMaterial.hpp"
 #include "threepp/math/ImprovedNoise.hpp"
 #include "threepp/math/MathUtils.hpp"
@@ -74,25 +74,10 @@ namespace {
         float ra, rb;
         Vector3 radii;
 
-        [[nodiscard]] float distance(const Vector3& p) const {
-            if (radii.x > 0.f) {
-                const Vector3 q = p - a;
-                const float k0 = Vector3(q.x / radii.x, q.y / radii.y, q.z / radii.z).length();
-                const float k1 = Vector3(q.x / (radii.x * radii.x), q.y / (radii.y * radii.y), q.z / (radii.z * radii.z)).length();
-                return k1 < 1e-6f ? -std::min({radii.x, radii.y, radii.z}) : k0 * (k0 - 1.f) / k1;
-            }
-            const Vector3 ab = b - a, ap = p - a;
-            const float t = saturate(ap.dot(ab) / std::max(ab.dot(ab), 1e-6f));
-            return (ap - ab * t).length() - mix(ra, rb, t);
-        }
+        [[nodiscard]] float distance(const Vector3& p) const { return radii.x > 0.f ? sdf::ellipsoid(p, a, radii) : sdf::cone(p, a, b, ra, rb); }
     };
     Part cone(float blend, const Vector3& a, float ra, const Vector3& b, float rb) { return {blend, a, b, ra, rb, {}}; }
     Part ball(float blend, const Vector3& at, const Vector3& radii) { return {blend, at, at, 0.f, 0.f, radii}; }
-
-    inline float join(float a, float b, float k) {
-        const float h = std::max(k - std::abs(a - b), 0.f) / std::max(k, 1e-6f);
-        return std::min(a, b) - 0.25f * h * h * k;
-    }
 
     // Mirrored: worked out for x >= 0.
     float body(Vector3 p) {
@@ -109,10 +94,10 @@ namespace {
                 cone(4.f, {13.5f, 68.f, -30.f}, 9.f, kWingTip - Vector3(0.f, 0.f, -9.f), 1.7f)};
         p.x = std::abs(p.x);
         float d = parts[0].distance(p);
-        for (size_t i = 1; i < parts.size(); ++i) d = join(d, parts[i].distance(p), parts[i].blend);
+        for (size_t i = 1; i < parts.size(); ++i) d = sdf::join(d, parts[i].distance(p), parts[i].blend);
         // the eye's socket
         const float socket = (p - kEye).length() - (kEyeRadius + 0.05f);
-        return -join(-d, socket, 1.2f);
+        return sdf::cut(d, socket, 1.2f);
     }
     Vector3 bodyNormal(const Vector3& p, float e = 0.6f) {
         return unit({body({p.x + e, p.y, p.z}) - body({p.x - e, p.y, p.z}), body({p.x, p.y + e, p.z}) - body({p.x, p.y - e, p.z}), body({p.x, p.y, p.z + e}) - body({p.x, p.y, p.z - e})});
@@ -318,33 +303,14 @@ namespace {
     // ---------------------------------------------------------------- the parts
 
     Build skinOf(float cell) {
-        ScalarField f;
-        const Vector3 from{-34.f, 22.f, -76.f}, to{34.f, 122.f, 64.f};
-        f.cellSize = cell, f.origin = from;
-        f.nx = static_cast<int>((to.x - from.x) / cell) + 1, f.ny = static_cast<int>((to.y - from.y) / cell) + 1, f.nz = static_cast<int>((to.z - from.z) / cell) + 1;
-        f.data.resize(static_cast<size_t>(f.nx) * static_cast<size_t>(f.ny) * static_cast<size_t>(f.nz));
-        ThreadPool::shared().parallelFor(0, f.nz, [&](int z) {
-            size_t i = static_cast<size_t>(z) * static_cast<size_t>(f.nx) * static_cast<size_t>(f.ny);
-            for (int y = 0; y < f.ny; ++y)
-                for (int x = 0; x < f.nx; ++x) f.data[i++] = -body(from + Vector3(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)) * cell);
-        });
-        const IsoMesh mesh = marchingCubes(f, 0.f);
+        const auto surface = sdf::mesh(body, {{-34.f, 22.f, -76.f}, {34.f, 122.f, 64.f}}, cell);
         Build s;
-        std::unordered_map<std::uint64_t, unsigned int> known;
-        for (size_t i = 0; i + 2 < mesh.positions.size(); i += 3) {
-            std::array<unsigned int, 3> v{};
-            for (size_t k = 0; k < 3; ++k) {
-                const Vector3& p = mesh.positions[i + k];
-                const auto key = [&](float x, float o) { return static_cast<std::uint64_t>(std::llround((x - o) / cell * 512.f)) & 0x1fffffu; };
-                const auto [at, fresh] = known.try_emplace(key(p.x, from.x) | key(p.y, from.y) << 21 | key(p.z, from.z) << 42, static_cast<unsigned int>(s.position.size()));
-                if (fresh) {
-                    const float ring = (Vector3(std::abs(p.x), p.y, p.z) - kEye).length() - kEyeRadius;
-                    s.vertex(p, mesh.normals[i + k], mix(rgb(30, 24, 22), mix(coat(p).base * 0.8f, coat(p).edge * 0.95f, ramp(0.f, 3.f, bib(p))), ramp(0.6f, 1.4f, ring)));
-                }
-                v[k] = at->second;
-            }
-            if (v[0] != v[1] && v[1] != v[2] && v[2] != v[0]) s.index.insert(s.index.end(), v.begin(), v.end());
+        for (size_t i = 0; i < surface.positions.size(); ++i) {
+            const Vector3& p = surface.positions[i];
+            const float ring = (Vector3(std::abs(p.x), p.y, p.z) - kEye).length() - kEyeRadius;
+            s.vertex(p, surface.normals[i], mix(rgb(30, 24, 22), mix(coat(p).base * 0.8f, coat(p).edge * 0.95f, ramp(0.f, 3.f, bib(p))), ramp(0.6f, 1.4f, ring)));
         }
+        s.index = surface.index;
         return s;
     }
 
