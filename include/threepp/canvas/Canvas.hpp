@@ -193,6 +193,10 @@ namespace threepp {
 
             Parameters& antialiasing(int antialiasing);
 
+            /// Show each frame at a refresh of the monitor and begin the next one
+            /// right after it (the default). The program runs at the monitor's
+            /// rate, and the graphics card rests in between. false draws as many
+            /// frames as it can, to time a scene, and keeps the card busy with it.
             Parameters& vsync(bool flag);
 
             Parameters& resizable(bool flag);

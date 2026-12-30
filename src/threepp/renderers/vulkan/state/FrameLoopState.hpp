@@ -8,7 +8,10 @@
 #ifndef THREEPP_VULKAN_STATE_FRAMELOOPSTATE_HPP
 #define THREEPP_VULKAN_STATE_FRAMELOOPSTATE_HPP
 
+#include "../PresentDepth.hpp"
 #include "StateCommon.hpp"
+
+#include <chrono>
 
 namespace threepp::vulkan::impl {
 
@@ -100,6 +103,15 @@ namespace threepp::vulkan::impl {
         // while that flag is set: a frame that threw between its acquire and
         // its submit hands the same image to the slot's next frame.
         std::array<uint32_t, kFramesInFlight> acquiredSwapImage_{};
+
+        // A window shown through DXGI (ctx->dxgi()): how many pictures may be on
+        // their way to the screen. That goes by the work in a frame, and the
+        // processor's is the time from the end of one frame to the submit of the
+        // next, without what was only waited in between (waitedBefore_ is the
+        // waiting there had been by the end of that one).
+        vulkan::PresentDepth presentDepth_;
+        std::chrono::steady_clock::time_point frameEnded_{};
+        double waitedBefore_ = 0.0;
 
         uint32_t currentFrame = 0;
         // A resize is due: the canvas has a new size, setSize() was called, or

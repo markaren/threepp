@@ -681,16 +681,20 @@ namespace threepp_py {
                      "width/height and resizable. It never changes the display mode, so alt-tab behaves "
                      "like any other window. headless=True wins over it (there is no window to show). "
                      "position=(x, y) places the window in screen coordinates instead of letting the OS "
-                     "choose (ignored with fullscreen=True; no-op on Wayland). fast_exit=True makes a "
+                     "choose (ignored with fullscreen=True; no-op on Wayland). vsync=True shows each frame "
+                     "at a refresh of the monitor and begins the next one right after it; False draws as "
+                     "many as it can, to time a scene. fast_exit=True makes a "
                      "VulkanRenderer on this canvas leave its device to process exit even when it is "
                      "deleted mid-script; a renderer that dies with the interpreter does so anyway. "
                      "exit_on_escape=False stops ESC from closing the window, for apps that use ESC "
                      "themselves (a game's back / pause key); the key still reaches on_key_pressed.")
                 .def("set_exit_on_escape", &Canvas::exitOnKeyEscape, py::arg("value"),
                      "Switch whether ESC closes the window (default True; see the exit_on_escape argument).")
-                .def("animate", &Canvas::animate, py::arg("callback"),
+                // Without the GIL: a frame ends with a wait for the screen, and the
+                // program's other threads run in it. The callback takes it back.
+                .def("animate", &Canvas::animate, py::arg("callback"), py::call_guard<py::gil_scoped_release>(),
                      "Run the render loop, calling callback() every frame until the window closes.")
-                .def("animate_once", &Canvas::animateOnce, py::arg("callback"),
+                .def("animate_once", &Canvas::animateOnce, py::arg("callback"), py::call_guard<py::gil_scoped_release>(),
                      "Render a single frame; returns False when the app should quit.")
                 .def("size", [](const Canvas& c) {
                     auto s = c.size();

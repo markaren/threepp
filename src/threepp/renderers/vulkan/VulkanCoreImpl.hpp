@@ -1728,6 +1728,9 @@ namespace threepp {
         // acquireSemPending_ and returns the acquire's VkResult (VK_SUCCESS on
         // the reuse path) for the caller's OUT_OF_DATE / SUBOPTIMAL handling.
         VkResult acquireOrReuseSwapchainImage(uint32_t& imageIndex);
+        // A window shown through DXGI: waits until it takes one more picture, and
+        // returns at once when that has been waited for already.
+        void waitForScreen();
 
         // Allocate, begin, return a one-shot command buffer.
         VkCommandBuffer beginOneShot();

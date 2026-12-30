@@ -332,6 +332,9 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # from a chunk reaches the caller once the chunks have let go, where on a
     # pool worker it ended the process; CPU only.
     add_test_executable(CpuPar_test)
+    # How many pictures a window with vsync may have ahead of the screen
+    # (PresentDepth); CPU only.
+    add_test_executable(PresentDepth_test)
     # TransientPool placement (AliasPacker); CPU only.
     add_test_executable(TransientPool_test)
     # The displacementMap edge refinement (EdgeRefine): conforming, budgeted,

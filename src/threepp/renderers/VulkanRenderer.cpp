@@ -1078,11 +1078,12 @@ namespace threepp {
         finishOpenFrameForReadback(impl);
         auto& now    = impl.readbackDeferred_[impl.readbackDeferredNext_];
         auto& before = impl.readbackDeferred_[1u - impl.readbackDeferredNext_];
-        // A headless canvas's images stay ours between frames. A window's have
-        // gone to the presentation engine, which may hand this one back at the
-        // next acquire: there the copy is made while nothing is in flight, as
+        // A headless canvas's images stay ours between frames, and so do those a
+        // window has only a copy of (DXGI). Those of a Vulkan swapchain have gone
+        // to the presentation engine, which may hand this one back at the next
+        // acquire: there the copy is made while nothing is in flight, as
         // readRGBPixels makes it, and only its delivery is one frame behind.
-        const bool ours = ctx->presentSuppressed();
+        const bool ours = ctx->presentSuppressed() || ctx->ownImages();
         if (!ours) vkDeviceWaitIdle(ctx->device());
         if (impl.queuePixelReadback(now)) impl.readbackDeferredNext_ = 1u - impl.readbackDeferredNext_;
         if (!ours) vkDeviceWaitIdle(ctx->device());

@@ -271,6 +271,17 @@ namespace threepp::vulkan {
         lastTimings_.tlasRefitMs     = pairMs(TP_TlasRefit);
         lastTimings_.dynGeomRefitMs  = pairMs(TP_DynGeomRefit);
         lastTimings_.gpuTotalMs     = pairMs(TP_Frame);
+        frameWorkMs_ = lastTimings_.gpuTotalMs;
+        if (mask & (1ull << TP_Frame)) {
+            uint64_t end = 0;
+            if (vkGetQueryPoolResults(ctx_.device(), pools_[frame], TP_Frame * 2u + 1u, 1u, sizeof end, &end, sizeof end,
+                                      VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {
+                if (lastFrameEnd_ != 0 && end > lastFrameEnd_) {
+                    frameWorkMs_ = std::min(frameWorkMs_, static_cast<float>(end - lastFrameEnd_) * toMs);
+                }
+                lastFrameEnd_ = end;
+            }
+        }
         // The DISJOINT bracketed passes only. TP_SplatProject/Sort/Raster are
         // recorded INSIDE TP_Splat and partition it, so they are excluded or splat
         // frames double-count. TP_SensorImage is named explicitly: it is bracketed

@@ -4881,6 +4881,7 @@ void VulkanRenderer::Impl::recordOverlayAndPresentTransition(VkCommandBuffer cb,
                 toPresent.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
                 toPresent.subresourceRange.levelCount = 1;
                 toPresent.subresourceRange.layerCount = 1;
+                ctx->releaseImage(toPresent);
                 dep.imageMemoryBarrierCount = 1;
                 dep.pImageMemoryBarriers = &toPresent;
                 vkCmdPipelineBarrier2(cb, &dep);
@@ -4905,6 +4906,7 @@ void VulkanRenderer::Impl::recordOverlayAndPresentTransition(VkCommandBuffer cb,
                 toPresent.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
                 toPresent.subresourceRange.levelCount = 1;
                 toPresent.subresourceRange.layerCount = 1;
+                ctx->releaseImage(toPresent);
                 dep.imageMemoryBarrierCount = 1;
                 dep.pImageMemoryBarriers = &toPresent;
                 vkCmdPipelineBarrier2(cb, &dep);

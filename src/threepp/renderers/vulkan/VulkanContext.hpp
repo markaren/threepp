@@ -34,6 +34,8 @@ struct GLFWwindow;
 
 namespace threepp::vulkan {
 
+    class DxgiSwapchain;
+
     struct QueueFamilies {
         uint32_t graphics = UINT32_MAX;
         uint32_t present  = UINT32_MAX;
@@ -189,11 +191,34 @@ namespace threepp::vulkan {
         // (GLFW Null platform with NVIDIA's Linux driver) the same ring runs
         // with no VkSurfaceKHR and no swapchain extension: surface() is null.
         bool offscreen() const { return offscreen_; }
+        // Set for a canvas with vsync in a window on Windows: its frames reach
+        // the screen through DXGI (DxgiSwapchain.hpp has the reason), and there
+        // is no Vulkan swapchain. Null otherwise, also where DXGI could not be
+        // had. THREEPP_VULKAN_DXGI=0 asks for the Vulkan swapchain, for a tool
+        // that needs to see one (RenderDoc) or to compare the two.
+        DxgiSwapchain* dxgi() const { return dxgi_.get(); }
+        // The images are this context's own, one per frame in flight: nothing
+        // is acquired, and image i belongs to frame slot i.
+        bool ownImages() const { return offscreen_ || dxgi_ != nullptr; }
         // The layout a finished frame's image rests in between frames:
-        // PRESENT_SRC for a swapchain image, GENERAL for an offscreen one
+        // PRESENT_SRC for a swapchain image, GENERAL for one of our own
         // (PRESENT_SRC is only for presentable images).
         VkImageLayout presentLayout() const {
-            return offscreen_ ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+            return ownImages() ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+        }
+        // For the barrier that ends a frame's work on its image, and the one
+        // that starts work on a finished frame: what is shown through DXGI
+        // belongs to Direct3D in between. A frame that begins with a barrier
+        // from UNDEFINED needs neither: it asks for nothing the image held.
+        void releaseImage(VkImageMemoryBarrier2& barrier) const {
+            if (!dxgi_) return;
+            barrier.srcQueueFamilyIndex = queueFamilies_.graphics;
+            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+        }
+        void takeBackImage(VkImageMemoryBarrier2& barrier) const {
+            if (!dxgi_) return;
+            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
+            barrier.dstQueueFamilyIndex = queueFamilies_.graphics;
         }
 
         // VK_KHR_ray_query plus acceleration structures: inline rays from
@@ -322,7 +347,9 @@ namespace threepp::vulkan {
         bool                     drawIndirectCount_ = false;
         bool                     fragmentBarycentric_ = false;
 
-        bool vsync_ = true;// FIFO when true, else MAILBOX/IMMEDIATE (see createSwapchain)
+        bool vsync_ = true;// DXGI or FIFO when true, else MAILBOX/IMMEDIATE (see createSwapchain)
+        bool dxgiWanted_ = false;// try DXGI first (see dxgi())
+        std::unique_ptr<DxgiSwapchain> dxgi_;
         bool headlessSurface_ = false;// VK_EXT_headless_surface instead of a window surface
         bool presentSuppressed_ = false;// opt-in headless mode: acquire once per slot, never present
         bool offscreen_ = false;        // headless without VK_EXT_headless_surface: own image ring
@@ -380,6 +407,7 @@ namespace threepp::vulkan {
         // `wait`), and when it can no longer end.
         bool collectCacheSave(bool wait);
         void createSwapchain();
+        bool createDxgiSwapchain();
         void createSwapchainImageViews();
         void destroySwapchainResources();
     };

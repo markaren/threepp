@@ -1,5 +1,6 @@
 #include "CpuPar.hpp"
 #include "DescriptorShadow.hpp"
+#include "DxgiSwapchain.hpp"
 #include "VulkanCoreImpl.hpp"
 #include "StartupTiming.hpp"
 
@@ -8,6 +9,7 @@
 #include "threepp/scenes/Scene.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -15,6 +17,22 @@
 namespace threepp {
 
     namespace rg = vulkan::rg;
+
+    namespace {
+
+        // Counts what this thread has spent waiting in its frames, for the screen
+        // and for the graphics card. By every renderer on it: with two windows in
+        // one loop, the wait for the one is no work of the other's.
+        struct Waiting {
+            static thread_local double totalMs;
+            std::chrono::steady_clock::time_point from = std::chrono::steady_clock::now();
+            ~Waiting() {
+                totalMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+            }
+        };
+        thread_local double Waiting::totalMs = 0.0;
+
+    }// namespace
 
 void VulkanRenderer::Impl::createCommandResources() {
             VkCommandPoolCreateInfo pci{};
@@ -96,11 +114,25 @@ void VulkanRenderer::Impl::createRenderFinishedSemaphores() {
             acquireSemPending_.fill(false);
         }
 
+void VulkanRenderer::Impl::waitForScreen() {
+            const Waiting waiting;
+            // What the other windows in the loop draw is not in this one's numbers.
+            const uint32_t least = vulkan::DxgiSwapchain::windows() > 1 ? 2u : 1u;
+            ctx->dxgi()->takeTurn(std::max(presentDepth_.ahead(), least));
+            // With three pictures ahead the graphics card may still be on the frame
+            // that had this slot. The next one cannot begin before that is done, so
+            // the loop is not let on to read its input before it either.
+            check(vkWaitForFences(ctx->device(), 1, &inFlight[currentFrame], VK_TRUE, UINT64_MAX),
+                  "vkWaitForFences(frame, after present)");
+        }
+
 VkResult VulkanRenderer::Impl::acquireOrReuseSwapchainImage(uint32_t& imageIndex) {
-            if (ctx->offscreen()) {
-                // A headless canvas's own image ring: image i is slot i's for
-                // good, and nothing is acquired, so there is no semaphore to
-                // wait on. The inFlight fence orders the slot's reuse of it.
+            if (ctx->ownImages()) {
+                // Our own image ring: image i is slot i's for good, and nothing
+                // is acquired, so there is no semaphore to wait on. The inFlight
+                // fence orders the slot's reuse of it, and in a window the
+                // submit's wait for Direct3D's copy of it (endFrame).
+                if (ctx->dxgi()) waitForScreen();
                 imageIndex = currentFrame;
                 pinnedSwapImage_[currentFrame] = imageIndex;
                 return VK_SUCCESS;
@@ -949,6 +981,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
                 // on as if the fence had signaled reuses a command buffer and
                 // descriptors still pending, so the error surfaces frames
                 // later at whatever submit comes next (a lidar trace, say).
+                const Waiting waiting;
                 check(vkWaitForFences(d, 1, &inFlight[currentFrame], VK_TRUE, UINT64_MAX),
                       "vkWaitForFences(frame)");
             }
@@ -1554,6 +1587,7 @@ bool VulkanRenderer::Impl::beginFrameOrthoOnly(Object3D& scene) {
             // paths into one number.
             {
                 THREEPP_CPUPROF("frame.0y_fenceWaitOrtho");
+                const Waiting waiting;
                 check(vkWaitForFences(d, 1, &inFlight[currentFrame], VK_TRUE, UINT64_MAX),
                       "vkWaitForFences(frame, ortho)");
             }
@@ -1727,9 +1761,16 @@ void VulkanRenderer::Impl::endFrame() {
             // The inFlight fence is unchanged and remains what orders the slot's
             // reuse of the image and of every per-frame buffer.
             const bool suppressPresent = ctx->presentSuppressed();
+            // Shown through DXGI, a frame waits for Direct3D's copy of the picture
+            // its image held, and Direct3D's copy of this one waits for the frame.
+            vulkan::DxgiSwapchain* const dxgi = ctx->dxgi();
+            if (dxgi) {
+                waitInfo   = dxgi->waitCopied(imageIndex, kAcquireWaitStages);
+                signalInfo = dxgi->signalDrawn();
+            }
             VkSubmitInfo2 submit{};
             submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
-            submit.waitSemaphoreInfoCount = acquireSemPending_[currentFrame] ? 1u : 0u;
+            submit.waitSemaphoreInfoCount = dxgi || acquireSemPending_[currentFrame] ? 1u : 0u;
             submit.pWaitSemaphoreInfos = &waitInfo;
             submit.commandBufferInfoCount = 1;
             submit.pCommandBufferInfos = &cbInfo;
@@ -1776,11 +1817,48 @@ void VulkanRenderer::Impl::endFrame() {
             currentFrame  = (currentFrame + 1) % kFramesInFlight;
             frameState_   = FrameState::Idle;
 
+            if (dxgi) {
+                using Ms = std::chrono::duration<float, std::milli>;
+                const float cpuMs = Ms(std::chrono::steady_clock::now() - frameEnded_).count() - static_cast<float>(Waiting::totalMs - waitedBefore_);
+                {
+                    THREEPP_CPUPROF("frame.K3_present");
+                    dxgi->present(imageIndex);
+                }
+                revealWindow();
+                // A window that has another size by now: its next picture gets it.
+                int w = 0, h = 0;
+                glfwGetFramebufferSize(static_cast<GLFWwindow*>(canvas.windowPtr()), &w, &h);
+                const VkExtent2D shown = ctx->swapchainExtent();
+                if (w > 0 && h > 0 && (static_cast<uint32_t>(w) != shown.width || static_cast<uint32_t>(h) != shown.height)) {
+                    needsResize = true;
+                }
+                // Here, and not when the next frame begins: the loop reads its
+                // input and its clock after this, so what the next picture shows
+                // is as new as it can be. With more windows than one each waits as
+                // its frame begins, or every window in the loop would cost it a
+                // refresh.
+                if (vulkan::DxgiSwapchain::windows() == 1) {
+                    THREEPP_CPUPROF("frame.K4_waitForScreen");
+                    waitForScreen();
+                }
+                const auto now = std::chrono::steady_clock::now();
+                if (gpuTimings_->supported() && frameEnded_ != std::chrono::steady_clock::time_point{}) {
+                    const uint32_t before = presentDepth_.ahead();
+                    const uint32_t ahead  = presentDepth_.update({cpuMs, gpuTimings_->frameWorkMs(), Ms(now - frameEnded_).count()},
+                                                                 dxgi->refreshMs(), dxgi->oneAheadMs());
+                    if (ahead != before) {
+                        THREEPP_LOG(vulkan::kLogFrame, Debug) << "pictures ahead of the screen: " << ahead << ", at frame " << frameSerial_;
+                    }
+                }
+                frameEnded_   = now;
+                waitedBefore_ = Waiting::totalMs;
+            }
+
             // Suppressed: nothing to present to. The image stays app-owned in
             // PRESENT_SRC (recordOverlayAndPresentTransition left it there,
             // which is what readRGBPixels expects), and this slot re-renders
             // into the same image next time round.
-            if (!suppressPresent) {
+            if (!suppressPresent && !dxgi) {
                 VkPresentInfoKHR pi{};
                 pi.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
                 pi.waitSemaphoreCount = 1;
@@ -3179,6 +3257,7 @@ bool VulkanRenderer::Impl::queuePixelReadback(PixelReadback& r) {
             toSrc.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
             toSrc.subresourceRange.levelCount = 1;
             toSrc.subresourceRange.layerCount = 1;
+            ctx->takeBackImage(toSrc);
             VkDependencyInfo dep{};
             dep.sType                   = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
             dep.imageMemoryBarrierCount = 1;
@@ -3194,6 +3273,8 @@ bool VulkanRenderer::Impl::queuePixelReadback(PixelReadback& r) {
             // Back to the layout a finished frame's image rests in. The second
             // scope is every stage, so that the next frame on this image, which
             // starts from a barrier at kAcquireWaitStages, comes after the copy.
+            // A barrier that gives the image away has no second scope: the memory
+            // barrier beside it holds the next frame back then.
             VkImageMemoryBarrier2 toRest = toSrc;
             toRest.srcStageMask          = VK_PIPELINE_STAGE_2_COPY_BIT;
             toRest.srcAccessMask         = 0;
@@ -3201,6 +3282,13 @@ bool VulkanRenderer::Impl::queuePixelReadback(PixelReadback& r) {
             toRest.dstAccessMask         = 0;
             toRest.oldLayout             = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
             toRest.newLayout             = ctx->presentLayout();
+            toRest.srcQueueFamilyIndex   = VK_QUEUE_FAMILY_IGNORED;
+            toRest.dstQueueFamilyIndex   = VK_QUEUE_FAMILY_IGNORED;
+            ctx->releaseImage(toRest);
+            VkMemoryBarrier2 nextFrame{};
+            nextFrame.sType        = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+            nextFrame.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+            nextFrame.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
             VkBufferMemoryBarrier2 toHost{};
             toHost.sType               = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2;
             toHost.srcStageMask        = VK_PIPELINE_STAGE_2_COPY_BIT;
@@ -3214,15 +3302,27 @@ bool VulkanRenderer::Impl::queuePixelReadback(PixelReadback& r) {
             dep.pImageMemoryBarriers     = &toRest;
             dep.bufferMemoryBarrierCount = 1;
             dep.pBufferMemoryBarriers    = &toHost;
+            dep.memoryBarrierCount       = 1;
+            dep.pMemoryBarriers          = &nextFrame;
             vkCmdPipelineBarrier2(r.cb, &dep);
             check(vkEndCommandBuffer(r.cb), "vkEndCommandBuffer(pixel readback)");
 
             check(vkResetFences(d, 1, &r.fence), "vkResetFences(pixel readback)");
-            VkSubmitInfo si{};
-            si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-            si.commandBufferCount = 1;
-            si.pCommandBuffers    = &r.cb;
-            check(vkQueueSubmit(ctx->graphicsQueue(), 1, &si, r.fence), "vkQueueSubmit(pixel readback)");
+            VkCommandBufferSubmitInfo cbInfo{};
+            cbInfo.sType         = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO;
+            cbInfo.commandBuffer = r.cb;
+            VkSemaphoreSubmitInfo copied{};
+            VkSubmitInfo2 si{};
+            si.sType                  = VK_STRUCTURE_TYPE_SUBMIT_INFO_2;
+            si.commandBufferInfoCount = 1;
+            si.pCommandBufferInfos    = &cbInfo;
+            if (const auto* dxgi = ctx->dxgi()) {
+                // Direct3D may still be copying the picture to the window.
+                copied                    = dxgi->waitCopied(frameImageIndex_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT);
+                si.waitSemaphoreInfoCount = 1;
+                si.pWaitSemaphoreInfos    = &copied;
+            }
+            check(vkQueueSubmit2(ctx->graphicsQueue(), 1, &si, r.fence), "vkQueueSubmit2(pixel readback)");
             r.pending = true;
             return true;
         }

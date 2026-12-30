@@ -1099,6 +1099,8 @@ if (THREEPP_WITH_VULKAN)
     )
     list(APPEND privateHeaders
             "threepp/renderers/vulkan/VulkanContext.hpp"
+            "threepp/renderers/vulkan/DxgiSwapchain.hpp"
+            "threepp/renderers/vulkan/PresentDepth.hpp"
             "threepp/renderers/vulkan/BlasBuildPool.hpp"
             "threepp/renderers/vulkan/VulkanResources.hpp"
             "threepp/renderers/vulkan/PipelineJobs.hpp"
@@ -1179,6 +1181,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/splats/SplatSurface.cpp"
             "threepp/renderers/vulkan/VmaImpl.cpp"
             "threepp/renderers/vulkan/VulkanContext.cpp"
+            "threepp/renderers/vulkan/DxgiSwapchain.cpp"
             "threepp/renderers/vulkan/BlasBuildPool.cpp"
             "threepp/renderers/vulkan/VulkanResources.cpp"
             "threepp/renderers/vulkan/RenderGraph.cpp"

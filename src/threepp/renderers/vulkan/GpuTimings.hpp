@@ -235,6 +235,10 @@ namespace threepp::vulkan {
         // --- accessors ---
         [[nodiscard]] VulkanRenderer::FrameTimings timings() const { return lastTimings_; }
         [[nodiscard]] bool supported() const { return timingsSupported_; }
+        // The graphics card's own time on the last frame read back. gpuTotalMs is
+        // a span: a frame submitted while the one before is still being drawn
+        // opens it early, and what is left of that one is no work of this one's.
+        [[nodiscard]] float frameWorkMs() const { return frameWorkMs_; }
 
     private:
         VulkanContext& ctx_;
@@ -245,6 +249,8 @@ namespace threepp::vulkan {
         float timestampPeriodNs_ = 1.0f;
         bool  timingsSupported_  = false;
         bool  suppressed_        = false;
+        float    frameWorkMs_    = 0.f;
+        uint64_t lastFrameEnd_   = 0;// timestamp of the frame read back before
 
         // Pass table. One pool per frame-in-flight, 2 × passCapacity_ queries;
         // passSlots_ names the spans taken in this use of the slot, in order.

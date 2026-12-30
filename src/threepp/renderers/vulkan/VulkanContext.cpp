@@ -5,6 +5,7 @@
 // kFramesInFlight: the suppressed-present swapchain must be deep enough for the
 // frame loop to keep one acquired image per in-flight slot (see createSwapchain).
 #include "VulkanImplCommon.hpp"
+#include "DxgiSwapchain.hpp"
 #include "EnvKnob.hpp"
 #include "StartupTiming.hpp"
 #include "VulkanLog.hpp"
@@ -372,6 +373,10 @@ namespace threepp::vulkan {
             }
         }
 
+#ifdef _WIN32
+        dxgiWanted_ = vsync_ && !preferHeadlessSurface && env::flag("THREEPP_VULKAN_DXGI", true);
+#endif
+
         // Validation defaults on in debug builds and off elsewhere, but
         // THREEPP_VULKAN_VALIDATION overrides either way ("0" forces off, any
         // other value forces on). Without the override, RelWithDebInfo — the
@@ -408,6 +413,7 @@ namespace threepp::vulkan {
                 if (!armed) return;
                 if (c.device_ != VK_NULL_HANDLE) vkDeviceWaitIdle(c.device_);
                 c.destroySwapchainResources();
+                c.dxgi_.reset();
                 if (c.allocator_ != VK_NULL_HANDLE) vmaDestroyAllocator(c.allocator_);
                 if (c.pipelineCache_ != VK_NULL_HANDLE) vkDestroyPipelineCache(c.device_, c.pipelineCache_, nullptr);
                 if (c.secondCache_ != VK_NULL_HANDLE) vkDestroyPipelineCache(c.device_, c.secondCache_, nullptr);
@@ -484,8 +490,6 @@ namespace threepp::vulkan {
         backgroundPipelines_.shutdown(device_, compiledCache_, leaveDevice);
         if (device_ != VK_NULL_HANDLE) vkDeviceWaitIdle(device_);
 
-        destroySwapchainResources();
-
         // THREEPP_LOG=vulkan.exit:debug: the same per-section timing the
         // renderer's destructor prints, for the device and instance teardown.
         const bool exitTiming = kLogExit.enabled(log::Level::Debug);
@@ -497,6 +501,11 @@ namespace threepp::vulkan {
                                          << std::chrono::duration<double, std::milli>(now - last).count() << " ms";
             last = now;
         };
+        destroySwapchainResources();
+        // Once the process is exiting, Direct3D's own teardown may have run.
+        if (processExiting()) (void) dxgi_.release();
+        dxgi_.reset();
+        mark("swapchain");
         if (allocator_ != VK_NULL_HANDLE) vmaDestroyAllocator(allocator_);
         mark("allocator");
         if (pipelineCache_ != VK_NULL_HANDLE) {
@@ -1376,6 +1385,14 @@ namespace threepp::vulkan {
 #endif
         }
 
+        if (dxgiWanted_) {
+            const auto avail = deviceExtensions(physicalDevice_);
+            for (const char* n : DxgiSwapchain::deviceExtensions()) {
+                const bool enabled = std::any_of(extensions.begin(), extensions.end(), [n](const char* e) { return std::strcmp(e, n) == 0; });
+                if (!enabled && hasExtension(avail, n)) extensions.push_back(n);
+            }
+        }
+
 #if defined(THREEPP_WITH_FSR)
         // AMD FidelityFX FSR 3.1's VK backend loads vkGetBufferMemoryRequirements2KHR
         // (and the image variant) by their KHR-SUFFIXED names via vkGetDeviceProcAddr.
@@ -1463,6 +1480,7 @@ namespace threepp::vulkan {
         // texture per wave, TAA-jitter-dependent → flicker). NOT implied by
         // descriptorIndexing above — it is a separate fine-grained feature bit.
         f12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+        f12.timelineSemaphore = VK_TRUE;// DxgiSwapchain's fences; every Vulkan 1.2 device has it
         f12.scalarBlockLayout = VK_TRUE;// GeometryDesc[] / MaterialDesc[] and the vertex streams are read with scalar layout
         f12.pNext = &f13;
 
@@ -1874,6 +1892,7 @@ namespace threepp::vulkan {
             }
             return;
         }
+        if (dxgiWanted_ && createDxgiSwapchain()) return;
 
         VkSurfaceCapabilitiesKHR caps{};
         vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice_, surface_, &caps);
@@ -1909,7 +1928,8 @@ namespace threepp::vulkan {
         // Honor the canvas vsync flag. vsync (default) -> FIFO: present blocks on
         // the display refresh, capping the render loop to the monitor rate instead
         // of spinning the GPU at 100% (and avoids starving
-        // co-resident compute such as on-device inference). vsync off -> prefer
+        // co-resident compute such as on-device inference). On Windows only where
+        // DXGI (above) could not be had: its queue is long. vsync off -> prefer
         // MAILBOX (uncapped, no tearing) then IMMEDIATE, for lowest latency / fastest
         // progressive temporal (TAA/ReSTIR) convergence.
         VkPresentModeKHR chosenMode = VK_PRESENT_MODE_FIFO_KHR;// guaranteed; vsync-capped
@@ -2008,6 +2028,35 @@ namespace threepp::vulkan {
         vkGetSwapchainImagesKHR(device_, swapchain_, &imN, nullptr);
         swapchainImages_.resize(imN);
         vkGetSwapchainImagesKHR(device_, swapchain_, &imN, swapchainImages_.data());
+    }
+
+    // The window's images through DXGI: new ones for its present size. False,
+    // for good, when this window cannot have them: it gets a Vulkan swapchain.
+    bool VulkanContext::createDxgiSwapchain() {
+        int w = 0, h = 0;
+        glfwGetFramebufferSize(window_, &w, &h);
+        const VkExtent2D extent{static_cast<uint32_t>(std::max(w, 1)), static_cast<uint32_t>(std::max(h, 1))};
+        if (dxgi_) {
+            // The renderer's descriptors count on the number of images it began
+            // with, so there is no changing over to a Vulkan swapchain here.
+            dxgi_->resize(extent);
+        } else {
+            std::string why;
+            dxgi_ = DxgiSwapchain::create(physicalDevice_, device_, window_, extent, impl::kFramesInFlight, why);
+            if (!dxgi_) {
+                dxgiWanted_ = false;
+                THREEPP_LOG(kLogDevice, Warn) << "vsync: no DXGI swap chain for this window (" << why
+                                              << "); with a Vulkan swapchain the picture trails the input by several refreshes";
+                return false;
+            }
+            THREEPP_LOG(kLogDevice, Debug) << "present mode: DXGI flip model (vsync)";
+        }
+        swapchainFormat_      = VK_FORMAT_B8G8R8A8_UNORM;
+        swapchainExtent_      = extent;
+        swapchainTransferSrc_ = true;
+        swapchainImages_      = dxgi_->images();
+        for (VkImage image : swapchainImages_) setObjectName(image, "windowFrame");
+        return true;
     }
 
     void VulkanContext::createSwapchainImageViews() {
