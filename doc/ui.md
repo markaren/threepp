@@ -208,8 +208,8 @@ on it.
 ### The renderer's settings
 
 `ui::RendererSettings` is a section with the frame time over it and every setting of the renderer inside: tone mapping and
-exposure, and on Vulkan also resolution and upscaling, lighting, the physical camera, effects, timings and debug views.
-It sees which renderer it was given.
+exposure, and on Vulkan also the fast mode, resolution and upscaling, lighting, the physical camera, effects, timings
+and debug views. It sees which renderer it was given.
 
 ```cpp
 panel.body().add<ui::RendererSettings>(renderer);          // folded; (renderer, "Title", true) opens it

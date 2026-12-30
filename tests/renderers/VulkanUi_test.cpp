@@ -1,7 +1,8 @@
 // The interface (threepp/ui) as VulkanRenderer draws it: the same pixels the
 // CPU rasterizer makes of the list, in each of the three ways to get one into
 // the picture: over a scene in the canvas's loop, alone in the loop, and after
-// a render() outside it (headless).
+// a render() outside it (headless). And the fast mode's switch in the panel of
+// the renderer's settings.
 //
 // Plain exit-code program like VulkanGolden_test; exits 42 (CTest "Skipped")
 // without a Vulkan GPU.
@@ -12,11 +13,26 @@
 
 #include "threepp/cameras/PerspectiveCamera.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/ui/RendererSettings.hpp"
 
 #include <vulkan/vulkan.h>
 
 using namespace threepp;
 using namespace vktest;
+
+namespace {
+
+    // The checkbox in the row of that name, or null.
+    ui::Checkbox* switchNamed(const ui::Element& in, const std::string& name) {
+        const auto& parts = in.children();
+        if (in.type() == "row" && parts.size() == 2 && parts[0]->text() == name) return dynamic_cast<ui::Checkbox*>(parts[1].get());
+        for (const auto& part : parts) {
+            if (auto* found = switchNamed(*part, name)) return found;
+        }
+        return nullptr;
+    }
+
+}// namespace
 
 int main() {
 
@@ -102,6 +118,28 @@ int main() {
         }
         check(there && interface.size().w == static_cast<float>(width) && interface.size().h == static_cast<float>(height),
               "resized to " + std::to_string(width) + " x " + std::to_string(height));
+    }
+
+    // It sets what is asked for, and shows what the program asks for.
+    ui::Document panel(400.f, 900.f);
+    auto& settings = panel.add<ui::RendererSettings>(renderer, "Renderer settings", true);
+    panel.update(0.f);
+    auto* fast = switchNamed(settings, "Fast mode");
+    check((fast != nullptr) == renderer.rayTracingSupported(), "a fast mode switch where rays are traced");
+    if (fast) {
+        const auto click = [&] {
+            panel.pointerMove(fast->bounds().center());
+            panel.pointerDown();
+            panel.pointerUp();
+        };
+        click();
+        check(renderer.fastMode(), "a click turns the fast mode on");
+        click();
+        check(!renderer.fastMode(), "and off");
+        renderer.setFastMode(true);
+        panel.update(0.f);
+        check(fast->value(), "turned on by the program, it is shown on");
+        renderer.setFastMode(false);
     }
 
     return failures ? 1 : 0;

@@ -214,6 +214,15 @@ private:
     bool renderScaleActive_ = false;
 
     void drawVulkan() {
+        // Without ray tracing it changes nothing.
+        if (vk_->rayTracingSupported()) {
+            bool fast = vk_->fastMode();
+            if (ImGui::Checkbox("Fast mode", &fast)) vk_->setFastMode(fast);
+            if (vk_->fastMode() != vk_->fastModeActive()) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("(compiling shaders)");
+            }
+        }
         if (section("Display", true)) {
             drawVulkanDisplay();
             ImGui::TreePop();
@@ -333,11 +342,14 @@ private:
         bool probes = vk_->probeGI();
         if (ImGui::Checkbox("Probe GI (multi-bounce)", &probes)) vk_->setProbeGI(probes);
 
+        // The fast mode runs neither, and leaves them as they were set.
+        ImGui::BeginDisabled(vk_->fastModeActive());
         bool denoise = vk_->denoise();
         if (ImGui::Checkbox("Denoiser", &denoise)) vk_->setDenoise(denoise);
 
         bool restir = vk_->restirDIEnabled();
         if (ImGui::Checkbox("ReSTIR DI", &restir)) vk_->setRestirDIEnabled(restir);
+        ImGui::EndDisabled();
 
         float sunSoft = vk_->sunAngularRadius();
         if (ImGui::SliderFloat("Sun softness (deg)", &sunSoft, 0.f, 3.f, "%.2f")) {

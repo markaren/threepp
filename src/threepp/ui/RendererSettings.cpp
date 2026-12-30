@@ -142,6 +142,19 @@ void RendererSettings::buildVulkan(Fields& into) {
     auto& vk = static_cast<VulkanRenderer&>(renderer_);
     const auto kept = std::make_shared<Remembered>();
 
+    // Without ray tracing it changes nothing.
+    if (vk.rayTracingSupported()) {
+        addToggle(into, "Fast mode", [&vk] { return vk.fastMode(); }, [&vk](bool on) { vk.setFastMode(on); })
+                .setTooltip("For high frame rates: a ray or two a pixel, and no denoiser");
+        auto& compiling = into.label("Compiling shaders. The picture changes when they are ready.");
+        compiling.addClass("muted");
+        // Built ones are taken up by the next frame, which is not worth a line that comes and goes.
+        watch_.push_back([&compiling, &vk, waited = 0]() mutable {
+            waited = vk.fastMode() == vk.fastModeActive() ? 0 : std::min(waited + 1, 10);
+            compiling.setVisible(waited == 10);
+        });
+    }
+
     // ---- Display --------------------------------------------------------------------------------
 
     auto& display = into.section("Display", true);
@@ -192,8 +205,13 @@ void RendererSettings::buildVulkan(Fields& into) {
     auto& lighting = into.section("Lighting & GI", false);
     addToggle(lighting, "RT AO / GI", [&vk] { return vk.deferredAO(); }, [&vk](bool on) { vk.setDeferredAO(on); });
     addToggle(lighting, "Probe GI", [&vk] { return vk.probeGI(); }, [&vk](bool on) { vk.setProbeGI(on); });
-    addToggle(lighting, "Denoiser", [&vk] { return vk.denoise(); }, [&vk](bool on) { vk.setDenoise(on); });
-    addToggle(lighting, "ReSTIR DI", [&vk] { return vk.restirDIEnabled(); }, [&vk](bool on) { vk.setRestirDIEnabled(on); });
+    auto& denoiser = addToggle(lighting, "Denoiser", [&vk] { return vk.denoise(); }, [&vk](bool on) { vk.setDenoise(on); });
+    auto& restir = addToggle(lighting, "ReSTIR DI", [&vk] { return vk.restirDIEnabled(); }, [&vk](bool on) { vk.setRestirDIEnabled(on); });
+    // The fast mode runs neither, and leaves them as they were set.
+    watch_.push_back([&denoiser, &restir, &vk] {
+        denoiser.setDisabled(vk.fastModeActive());
+        restir.setDisabled(vk.fastModeActive());
+    });
     addSlider(lighting, "Sun softness (deg)", 0.f, 3.f, [&vk] { return vk.sunAngularRadius(); }, [&vk](float v) { vk.setSunAngularRadius(v); });
     addChoice(lighting, "Sun from the sky", {"Auto", "Always", "Off"}, [&vk] { return static_cast<int>(vk.envSunPolicy()); },
            [&vk](int i) { vk.setEnvSunPolicy(static_cast<VulkanRenderer::EnvSunPolicy>(i)); });
