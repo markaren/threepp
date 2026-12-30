@@ -25,8 +25,8 @@
 // the air: they stand where the foliage is, so the outline is right from every
 // side and the near clusters move against the far ones.
 //
-// makeTree() puts the levels under a LOD node. For a forest, instance the
-// levels' meshes: every tree of a kind shares them.
+// makeTree() puts the levels under a LOD node. For a forest, makeStand(): every
+// tree of a kind shares them.
 
 #ifndef THREEPP_EXTRAS_VEGETATION_TREELOD_HPP
 #define THREEPP_EXTRAS_VEGETATION_TREELOD_HPP
@@ -777,7 +777,7 @@ namespace threepp::vegetation {
     // From how far off a tree of needles may be drawn as its stand form, every
     // twig one sliver (m). Nearer, the slivers show as slivers.
     inline constexpr float kStandFormFrom = 50.f;
-    // The hysteresis of every LOD node here and in the forest built on this (see
+    // The hysteresis of every LOD here and in the forest built on this (see
     // LOD::addLevel), so a camera lingering on a switching distance does not flip
     // the trees back and forth.
     inline constexpr float kLodHysteresis = 0.05f;
@@ -822,33 +822,64 @@ namespace threepp::vegetation {
         }
     }
 
-    // Many trees of one kind, each drawn by how far off it is. The places (Y up)
-    // are binned on a grid and every cell is a LOD node whose levels instance the
-    // same places, so a tree is one level or another and never two. A cell
-    // switches as a whole, by the camera's distance to it: a tree is off the
-    // level's distance by at most half the cell's diagonal. `middle` is the point
-    // of a tree, in its own metres, that the distance is taken to: its foot, or
-    // the middle of its crown where a level is meant for a few metres from the
-    // leaves and the tree is taller than that.
-    inline std::shared_ptr<Group> makeStand(const std::vector<TreeLevel>& levels, const std::vector<Matrix4>& places,
+    class ScatterField;
+
+    // Many trees of one kind, each drawn by how far off it is, at one level and
+    // never two. However many there are, a stand is a handful of objects, one
+    // mesh to a level's wood and one to its foliage, and a frame costs what the
+    // trees near the camera do (ScatterField).
+    //
+    // It is a LOD without levels of its own: the renderers call update() before
+    // they draw it, and nobody else has to.
+    class Stand: public LOD {
+
+    public:
+        Stand() = default;
+        // The places (Y up) go by cells of a grid, and the trees of a cell change
+        // level together, by the camera's distance to its middle: a tree is off
+        // the level's distance by at most half the cell's diagonal. `middle` is
+        // the point of a tree, in its own metres, that the distance is taken to:
+        // its foot, or the middle of its crown where a level is meant for a few
+        // metres from the leaves and the tree is taller than that.
+        Stand(std::vector<TreeLevel> levels, std::vector<Matrix4> places, float cellSize, const Vector3& middle);
+
+        void update(Camera& camera) override;
+
+        [[nodiscard]] const std::vector<TreeLevel>& forms() const { return forms_; }
+        [[nodiscard]] const std::vector<Matrix4>& places() const { return places_; }
+        // The meshes; null where no tree stands. They are others after plant(),
+        // and at times while a camera zooms in.
+        [[nodiscard]] const std::shared_ptr<ScatterField>& field() const { return field_; }
+
+        [[nodiscard]] float cellSize() const { return cellSize_; }
+        [[nodiscard]] const Vector3& middle() const { return middle_; }
+
+        // Trees at these places in place of the ones there are.
+        void plant(std::vector<Matrix4> places);
+
+        // Shadows, layers and sway as another stand's field() has them, mesh by mesh.
+        void dressAs(const Object3D& field);
+
+        void copy(const Object3D& source, bool recursive = false) override;
+        [[nodiscard]] bool isOwnPart(const Object3D& child) const override;
+
+    protected:
+        std::shared_ptr<Object3D> createDefault() override;
+
+    private:
+        std::vector<TreeLevel> forms_;// nearest first
+        std::vector<Matrix4> places_;
+        float cellSize_ = 20.f;
+        Vector3 middle_;
+        float zoom_ = 1.f;// the most, of the camera's over the stand's own scale, that the field is made for
+        std::shared_ptr<ScatterField> field_;
+
+        void build();
+    };
+
+    inline std::shared_ptr<Stand> makeStand(const std::vector<TreeLevel>& levels, const std::vector<Matrix4>& places,
                                             float cellSize = 20.f, const Vector3& middle = {}) {
-        std::map<std::pair<int, int>, std::vector<Matrix4>> cells;
-        Vector3 p;
-        for (const auto& place : places) {
-            p.setFromMatrixPosition(place);
-            cells[{static_cast<int>(std::floor(p.x / cellSize)), static_cast<int>(std::floor(p.z / cellSize))}].push_back(place);
-        }
-        auto stand = Group::create();
-        for (const auto& [key, members] : cells) {
-            Vector3 origin;
-            for (const auto& place : members) origin.add(p.copy(middle).applyMatrix4(place));
-            origin.divideScalar(static_cast<float>(members.size()));
-            auto cell = LOD::create();
-            cell->position.copy(origin);
-            for (const auto& level : levels) cell->addLevel(detail::instanceLevel(level, members, origin), level.distance, kLodHysteresis);
-            stand->add(cell);
-        }
-        return stand;
+        return std::make_shared<Stand>(levels, places, cellSize, middle);
     }
 
     // One tree: a LOD node over the levels' meshes. Trees of the same kind share

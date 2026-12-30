@@ -70,6 +70,7 @@
 #ifndef THREEPP_EXTRAS_TERRAIN_CORRIDORS_HPP
 #define THREEPP_EXTRAS_TERRAIN_CORRIDORS_HPP
 
+#include "threepp/extras/terrain/OnLand.hpp"
 #include "threepp/extras/terrain/Tunnel.hpp"
 #include "threepp/math/Matrix4.hpp"
 #include "threepp/math/Vector3.hpp"
@@ -194,6 +195,10 @@ namespace threepp::terrain {
 
         // The level of the lake or the sea that it runs out into.
         float mouth = -std::numeric_limits<float>::infinity();
+
+        // The number of an earlier stream that it runs out into, -1 for none: it ends in the middle of that one, nearest to
+        // its own last point, and comes down to its water.
+        int into = -1;
     };
 
     // How something gets over a stream.
@@ -219,6 +224,18 @@ namespace threepp::terrain {
         float length = 0;
         std::array<Vector3, 2> openings;// on the road's surface, in its middle
         std::array<Vector3, 2> inward;  // from each into the hill, level
+    };
+
+    // Something that was laid over the land.
+    struct LaidWay {
+        enum class Kind { Road,
+                          Walkway,
+                          Trail,
+                          Stream };
+        Kind kind = Kind::Road;
+        int number = 0;// among the roads and walkways, the trails, or the streams
+        float width = 0;// of what one drives or walks on, or of the water
+        std::vector<Vector3> middle;// as centreline(), trail() or stream() gives it
     };
 
     struct PoleLineOptions {
@@ -267,8 +284,8 @@ namespace threepp::terrain {
 
         // From the higher end of the points to the lower, through the points or near them. Returns the stream's number, counted
         // apart from the others'. Where the land rises on its way it digs through. Throws std::invalid_argument for fewer than
-        // two points, and when all is laid out for a road that runs along in the stream instead of over it, and for one that
-        // meets another on a bridge.
+        // two points and for one that runs out into a later one, and when all is laid out for a road that runs along in the
+        // stream instead of over it, and for one that meets another on a bridge.
         int addStream(const std::vector<Vector3>& points, const StreamOptions& options = {});
 
         // The middle of a stream the way it runs, a point for about every quarter of a metre, y the water's surface as it
@@ -317,6 +334,9 @@ namespace threepp::terrain {
 
         [[nodiscard]] std::vector<RoadTunnel> tunnels() const;
 
+        // All roads, walkways, trails and streams.
+        [[nodiscard]] std::vector<LaidWay> ways() const;
+
         // The ground with the roads, trails and streams in it. Under these it is a little below the surface, over a tunnel it is
         // the hill's, and under a bridge it is the stream's. Any thread may ask, while nothing is being added.
         [[nodiscard]] float heightAt(float x, float z) const;
@@ -343,13 +363,16 @@ namespace threepp::terrain {
         // places on the land as it was: call it once.
         std::size_t clear(std::vector<Matrix4>& places, float height) const;
 
-        // The same for every InstancedMesh in and under `plants`, as buildCanopyForest or makeStand make them.
+        // The same for every InstancedMesh and every stand in and under `plants`, as buildCanopyForest or makeStand make them.
         // Meshes with an instance at one place (trunk and crown, or levels of detail) lose it together.
         std::size_t clear(Object3D& plants) const;
 
         // The roads with their rails and signs, the trails, the tunnels (each a Tunnel), the streams' beds and stones, the
         // bridges and culverts, the poles and the wires.
         [[nodiscard]] std::shared_ptr<Group> build() const;
+
+        // What build() made, part by part: what each is, and what of it a body can run into. For Land::place().
+        [[nodiscard]] std::vector<OnLand> things(const std::shared_ptr<Group>& built) const;
 
     protected:
         // For a `height` that can fail: once it has, the roads are laid out anew at the next call.

@@ -49,6 +49,9 @@ namespace threepp::gl {
 
         void setup(Object3D* object, Material* material, GLProgram* program, BufferGeometry* geometry, BufferAttribute* index);
 
+        // After setup() of an InstancedMesh: the next draw's first instance is row `first`.
+        void startAtRow(Object3D* object, GLProgram* program, BufferGeometry* geometry, unsigned int first);
+
         void initAttributes();
 
         void enableAttribute(int attribute);

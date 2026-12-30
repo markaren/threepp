@@ -37,6 +37,19 @@ namespace threepp {
         std::optional<Sphere> boundingSphere;
         std::optional<Box3> boundingBox;
 
+        // Rows that stand together, and a sphere round them in the mesh's own
+        // frame.
+        struct RowGroup {
+            uint32_t first = 0, count = 0;
+            Sphere sphere;
+        };
+        // For a mesh whose instances stand far and wide, a wood's: GLRenderer
+        // then draws, in each view and each shadow map, the groups that reach
+        // into it, and no row that is in none. Not set: all rows, as one.
+        // Whoever moves rows in or out of use keeps them up to date.
+        // VulkanRenderer tests every row by itself and does not read them.
+        std::optional<std::vector<RowGroup>> rowGroups;
+
         // Set to make the instances sway with Scene::wind. Read every frame, so
         // it can be changed at any time.
         std::optional<InstanceSway> sway;

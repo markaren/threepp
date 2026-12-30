@@ -583,6 +583,7 @@ namespace threepp::vulkan::impl {
         std::unique_ptr<vulkan::SoftMeshState> soft;
         // A River: the same, and blas->uv and ->uv2 besides (RiverSolver).
         std::unique_ptr<vulkan::RiverState> river;
+        uint32_t stillFrames = 0;// in a row that a River was not asked to run
         Buffer blasScratch {};
         VkDeviceSize blasScratchSize = 0;
         uint32_t blasRefitCounter = 0;
