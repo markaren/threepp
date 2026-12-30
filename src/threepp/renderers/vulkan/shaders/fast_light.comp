@@ -18,7 +18,9 @@
 // without one, and the shade multiplies the two. So the noise of a frame's few rays lies in the soft edges of shadows, and a
 // surface all in the light or all in the shade has none.
 //   The glowing surfaces: their light is summed here, over kGlowSamples points on them, new ones each frame. One ray goes to
-//     one of the points, drawn by what each gives.
+//     one of the points, drawn by what each gives. How much of the light is seen is kept for each colour, red, green and blue: a
+//     ray to a red lamp says something of the red light and nothing of the blue. So where a red lamp is seen and a blue one is not
+//     the light is red. Lamps of one colour, white ones among them, have the three alike, as if they were one number.
 //   The other lights: the shade sums them at every pixel. Up to kRestRays of them get a ray each here; of more, those that
 //     as many even steps along the running sum of what they give fall on.
 //
@@ -43,19 +45,21 @@
 //                   get out of what is near (gGiRoom). The other two are fast_light_even.comp's: the way, and the first, evened
 //                   out for the shade.
 //   shadowVisImage  x   one and how many frames these are the mean of, 0 where the pixel has no surface
-//                   y   the share of the glowing surfaces' light that is seen, not yet in the vector
-//                   zw  their colour, Co and Cg, each times the vector's length
-//                   and in its second quarter the same, evened out (fast_light_even.comp), in its third the fine shade of the
-//                   block's four pixels (fast_open.glsl), which is not in the bounce light, nor in y, and in its fourth the
-//                   bounce light the shade takes, evened out twice
+//                   yzw the share of the glowing surfaces' light that is seen, of the red, the green and the blue, not yet in the
+//                       vector
+//                   and in its second quarter the same, evened out (fast_light_even.comp), y below 0 where there is no surface,
+//                   and x Co of their colour. In its third the fine shade of the block's four pixels (fast_open.glsl), which is
+//                   not in the bounce light, nor in yzw, and in its fourth xyz the bounce light the shade takes, evened out twice,
+//                   w 1 where it is as it was, 0 where it is another (fast_light_even.comp)
 //   reflectImage    four pictures, one in each quarter (fastQuarter):
 //     the first     xyz the bounce light, over pi, w how many frames it is the mean of
 //     the second    xyz what a glossy surface reflects, but the sky, where the third's x is negative, w how much is seen of the sky
 //                   that a surface reflects
 //     the third     x the brightness of the bounce light in the last few frames, below 0 where there is a reflection, y aoNear
 //                   in the last few frames, z aoNear (rtao.comp), w how open the surface is: skyVis where there are probes, else ao
-//     the fourth    is fast_light_even.comp's, drawn right after this: the bounce light evened out once. It writes rtao.comp's
-//                   images in its stead too.
+//     the fourth    xy the colour of all the glowing surfaces, seen or not, Co and Cg, each times the vector's length
+//   rtao.comp's     images are fast_light_even.comp's to write, drawn right after this. rtaoAuxImage's x is Cg of the glowing
+//                   surfaces' colour, evened out.
 //   demodColorImage for fast_light_even.comp alone, which looks at many texels: xy which way the surface faces (octahedral), z how
 //                   far off it lies along the view, 0 where there is none, w its fine shade. In the second quarter that keeps what
 //                   its first round hands to its second.
@@ -97,15 +101,15 @@ const float kOpenNear     = 2.0; // (rtao.comp's AO_RADIUS)
 // any), all three times the frames the bounce light is the mean of, so that a texel without any takes no part in a mean of
 // several.
 #define HALF_R mat4
-#define HALF_ALSO
-vec4 gHalfAlso = vec4(0.0);// (and which way the bounce light comes from and gGiRoom, times its frames)
+#define HALF_ALSO mat2x4
+mat2x4 gHalfAlso = mat2x4(0.0);// (and which way the bounce light comes from and gGiRoom, times its frames; xy the glowing surfaces' colour)
 void bounceFetch(ivec2 tp, inout mat4 R) {
     const vec4 b = texelFetch(reflectPrevTex, tp, 0), o = texelFetch(reflectPrevTex, fastQuarter(tp, 1), 0),
                x = texelFetch(reflectPrevTex, fastQuarter(tp, 2), 0);
     R[1] = vec4(b.xyz * b.w, b.w);
     R[2] = vec4(o.a, x.ba, abs(x.r)) * b.w;
     R[3] = x.r < 0.0 ? vec4(o.xyz, 1.0) * b.w : vec4(0.0);
-    gHalfAlso = texelFetch(giPrevTex, fastQuarter(tp, 1), 0) * b.w;
+    gHalfAlso = mat2x4(texelFetch(giPrevTex, fastQuarter(tp, 1), 0) * b.w, texelFetch(reflectPrevTex, fastQuarter(tp, 3), 0));
 }
 bool halfFetch(ivec2 tp, out mat4 R, out vec4 A) {
     R[0] = texelFetch(giPrevTex, tp, 0);
@@ -133,9 +137,9 @@ float gOpen = 1.0;// this texel's fine shade
 void lightAround(ivec2 px, vec2 ndc, vec3 N, float most, out mat4 was, out vec4 wasA) {
     was       = mat4(0.0);
     wasA      = vec4(0.0);
-    gHalfAlso = vec4(0.0);
+    gHalfAlso = mat2x4(0.0);
     if (flagOn(8192u)) return;// a cut: last frame's is of another moment
-    vec4 way = vec4(0.0), sumA = vec4(0.0), a;
+    vec4 way = vec4(0.0), hue = vec4(0.0), sumA = vec4(0.0), a;
     const vec4  mot  = texelFetch(gbufMotionTex, px, 0);
     const vec2  then = ndc + mot.rg;
     const float z    = viewPointAt(vec2(0.0), motionPrevDepth(mot)).z;
@@ -163,11 +167,13 @@ void lightAround(ivec2 px, vec2 ndc, vec3 N, float most, out mat4 was, out vec4 
         r[0] *= a.x;// (the rest is times its frames already)
         sum  += r;
         sumA += a.x * vec4(1.0, a.yzw);
-        way  += like * gHalfAlso;
+        hue  += a.x * gHalfAlso[1];
+        way  += like * gHalfAlso[0];
     }
-    gHalfAlso = vec4(0.0);
+    gHalfAlso = mat2x4(0.0);
     if (sumA.x > 0.0) {
         was[0] = sum[0] / sumA.x;
+        gHalfAlso[1] = hue / sumA.x;
         wasA   = vec4(1.0 + min(most * kLampStart, kBounceTrust * sumA.x), sumA.yzw / sumA.x);
     }
     if (sum[1].w > 0.0) {
@@ -175,7 +181,7 @@ void lightAround(ivec2 px, vec2 ndc, vec3 N, float most, out mat4 was, out vec4 
         was[1] = sum[1] * s;
         was[2] = sum[2] * s;
         was[3] = sum[3] * s;
-        gHalfAlso = way * s;
+        gHalfAlso[0] = way * s;
     }
 }
 
@@ -232,7 +238,7 @@ vec2 bounceThen(ivec2 px, vec2 ndc) {
     const vec2 then = ndc + texelFetch(gbufMotionTex, px, 0).rg;
     const ivec2 at  = ivec2(round(((vec2(then.x, -then.y) * 0.5 + 0.5) * vec2(float(pc.width), float(pc.height)) - 0.5) * 0.5));
     const ivec2 tp  = clamp(at, ivec2(0), paneHalfSize() - 1);
-    return vec2(texelFetch(reflectPrevTex, fastQuarter(tp, 3), 0).w, texelFetch(reflectPrevTex, fastQuarter(tp, 2), 0).y);
+    return vec2(texelFetch(shadowVisPrevTex, fastQuarter(tp, 3), 0).w, texelFetch(reflectPrevTex, fastQuarter(tp, 2), 0).y);
 }
 
 // A leaf passes on more light than the ground beside it, and far off, where blades are narrower than pixels, it is chance which
@@ -273,7 +279,8 @@ void fastLight() {
     // The sky, an unlit surface; and water, which has a light loop of its own (shadeWater).
     if (id == 0u || nTap.w < 0.0 || geoms[id - 1u].foamAddress != 0ul && mats[matIdxOf(id - 1u)].transmission > 0.0) {
         imageStore(indirectImage, hp, vec4(0.0, 0.0, 0.0, 1.0));
-        imageStore(shadowVisImage, hp, vec4(0.0, 1.0, 0.0, 0.0));
+        imageStore(shadowVisImage, hp, vec4(0.0, 1.0, 1.0, 1.0));
+        if (fastQuarterHas(hp, 3)) imageStore(reflectImage, fastQuarter(hp, 3), vec4(0.0));
         imageStore(demodColorImage, hp, vec4(0.0));
         bounceStore(hp, vec4(0.0), vec4(0.5, 0.5, 1.0, 1.0), vec4(0.0), vec4(0.0));// (as rtao.comp has them)
         return;
@@ -295,6 +302,7 @@ void fastLight() {
     // one of them every frame as the picture is jittered, and light that comes in low is much or none by such a bump. What
     // each pixel gets by its own is the vector's product with it.
     vec3  glow     = vec3(0.0), glowE = vec3(0.0);
+    vec3  glowMore = vec3(1.0);// how many times as much of a colour the point asked has as all of the light, both as bright
     float glowSeen = 1.0;
     if (pc.emissiveCount > 0u && pc.emissiveTotalPower > 0.0) {
         vec3  aim;
@@ -305,6 +313,8 @@ void fastLight() {
             const float part = min(1.0, pc.fireflyClamp / peak) / PI;// as emissiveNEE clamps its samples
             glowE = gGlowE * part;
             glow  = gGlowWay * part;
+            const float y = dot(glowE, kGlowBright);
+            glowMore = mix(glowMore, gGlowOf * (y / max(dot(gGlowOf, kGlowBright), 1e-30)) / max(glowE, vec3(1e-30)), greaterThan(glowE, vec3(1e-4 * y)));
             const vec3  to = aim - orig;
             const float d  = max(length(to), 1e-4);
             // Short of the light by less than the thickness of a lamp whose own near side is to stop the ray, as
@@ -352,7 +362,8 @@ void fastLight() {
     const float y   = dot(glowE, kGlowBright);
     const vec2  hue = y > 0.0 ? vec2(0.5 * (glowE.r - glowE.b), 0.5 * glowE.g - 0.25 * (glowE.r + glowE.b)) / y : vec2(0.0);
     vec4 R = vec4(glow, rest);
-    vec4 A = vec4(1.0 + counts, glowSeen / shut, hue * length(glow));
+    vec4 A = vec4(1.0 + counts, vec3(glowSeen / shut));
+    vec2 C = hue * length(glow);
     mat4 was;
     vec4   wasA;
     gOpen = fine.x;
@@ -364,14 +375,15 @@ void fastLight() {
                                                                        : mix(kSeenFrames, kMovedFrames, ifIrradianceReactivity(idsTap.z))));
         const float a = min(counts / (A.x - 1.0), 1.0), b = max(a, 1.0 / kGlowFrames);
         R.xyz = mix(wasR.xyz, R.xyz, b);
-        A.zw  = mix(wasA.zw, A.zw, b);
+        C     = mix(gHalfAlso[1].xy, C, b);
         // Where no light reaches the surface there is nothing to be seen of it: the share stays what it was, and does not
         // spread to the pixels around as if it were lit.
         R.w = sum > 0.0 ? mix(wasR.w, R.w, gRestSoft ? max(a, 1.0 / kSeenFrames) : seenBefore ? max(a, 1.0 / kHardFrames) : 1.0) : wasR.w;
         // A frame whose points gave twice the light counts twice: what is asked for is how much of the light is seen, and where a
         // near lamp has one of the points only now and then, the mean over the frames as they come is that of the others.
-        const float gives = min(y / max(dot(Ng, wasR.xyz), 1e-6), kGlowMost);
-        A.y = y > 0.0 ? mix(wasA.y, A.y, a * gives / (1.0 - a + a * gives)) : wasA.y;
+        // So with each colour: one that the lamp asked has none of learns nothing of it.
+        const vec3 gives = clamp(glowMore * (y / max(dot(Ng, wasR.xyz), 1e-6)), vec3(1e-6), vec3(kGlowMost));
+        A.yzw = y > 0.0 ? mix(wasA.yzw, A.yzw, a * gives / (1.0 - a + a * gives)) : wasA.yzw;
     }
 
     // ── The bounce light, and how open the surface is ───────────────────────
@@ -396,7 +408,7 @@ void fastLight() {
         }
         if (share > 0.0 && fastNoise(np, pc.frame, 66u) < share)
             gGiLobe = vec4(lobeWay(V, N, alpha, vec2(fastNoise(np, pc.frame, 64u), fastNoise(np, pc.frame, 65u))), lod);
-        const float roomWas = was[1].w > 1e-3 ? gHalfAlso.w / was[1].w : 1.0;
+        const float roomWas = was[1].w > 1e-3 ? gHalfAlso[0].w / was[1].w : 1.0;
         gGiRoom = clamp(roomWas, 0.0, 1.0);
         float sky;
         const vec3 round_ = gtaoMultiBounce(shut, albedo);
@@ -429,7 +441,7 @@ void fastLight() {
         bounce = vec4(mix(w * was[1].xyz, now, a), n);
         if (pm.hair <= 0.0) {
             const vec3 along = gGiDir - dot(gGiDir, N) * N;
-            way = mix(w * gHalfAlso.xyz, lum3(now) * (gGiRayFar ? -along : along), a);
+            way = mix(w * gHalfAlso[0].xyz, lum3(now) * (gGiRayFar ? -along : along), a);
         }
         room    = mix(roomWas, gGiRayT < 1e29 && probesEnabled() ? 1.0 - probeNearHit(worldPos, gGiRayT) : 1.0, back ? 0.0 : a);
         open.yz = mix(w * was[2].yz, vec2(near, (probesEnabled() ? sky : gGiRayT > kOpenNear ? 1.0 : 0.0) / shut), back ? 0.0 : a);
@@ -440,7 +452,8 @@ void fastLight() {
     bounceStore(hp, vec4(min(bounce.xyz, fp16.y), bounce.w), vec4(lobe.xyz, open.x), vec4(min(lately.x, fp16.y) * (lobe.w > 0.5 ? -1.0 : 1.0) - 1e-6 * lobe.w, lately.y, open.yz),
                 vec4(clamp(way, fp16.x, fp16.y), room));
     imageStore(indirectImage, hp, vec4(clamp(R.xyz, fp16.x, fp16.y), R.w));
-    imageStore(shadowVisImage, hp, vec4(A.xy, clamp(A.zw, fp16.x, fp16.y)));
+    imageStore(shadowVisImage, hp, A);
+    if (fastQuarterHas(hp, 3)) imageStore(reflectImage, fastQuarter(hp, 3), vec4(clamp(C, fp16.x, fp16.y), 0.0, 0.0));
     imageStore(demodColorImage, hp, vec4(octEncode(normalize(nTap.xyz * 2.0 - 1.0)), clamp(-viewH.z / viewH.w, 1e-4, 6.0e4), fine.x));// (what a half float holds)
 }
 

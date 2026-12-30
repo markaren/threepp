@@ -19,7 +19,6 @@
 #ifndef FAST_GLOW_GLSL
 #define FAST_GLOW_GLSL
 
-const vec3  kGlowBright = vec3(0.25, 0.5, 0.25);// YCoCg's Y
 const int   kGlowPoints = 32;  // a lamp of more than kEmWhole triangles is taken at so many points, and at a quarter of them where it is nearly one,
 const int   kGlowEdge   = 4;   // and the ray to one that is one point goes to one of so many of it.
 
@@ -29,7 +28,8 @@ float gGlowSum;  // of the brightness of the parts so far, the draw among them,
 float gGlowTurn;
 uint  gGlowLamp; // and the one drawn: a lamp as one point,
 int   gGlowTri;  // a triangle (< 0: none),
-vec3  gGlowAt;   // or a point
+vec3  gGlowAt;   // or a point,
+vec3  gGlowOf;   // and the light it gives: its colour is what the ray's yes or no holds for
 
 // One more part of the light. True: the ray goes to this one, as far as the parts up to it say.
 bool glowAdd(vec3 e, vec3 way) {
@@ -41,6 +41,7 @@ bool glowAdd(vec3 e, vec3 way) {
     const float chance = y / max(gGlowSum, 1e-30);
     const bool  drawn  = gGlowTurn < chance;
     gGlowTurn = drawn ? gGlowTurn / chance : (gGlowTurn - chance) / max(1.0 - chance, 1e-6);
+    gGlowOf   = mix(gGlowOf, e, bvec3(drawn));
     return drawn;
 }
 
@@ -173,6 +174,7 @@ vec3 glowAim(vec3 P, vec3 N, vec3 V, vec2 ray, bool grouped, out float back) {
     if (grouped) {// (of a group it goes to one lamp)
         const uvec2 groups = emGroups();
         gGlowLamp = groups.x + emLampOfGroup(pk, P, groups, gGlowLamp - groups.x, gGlowTurn);
+        gGlowOf   = emissiveTris[gGlowLamp].emission.rgb;
     }
     // A lamp that is one point has its size and its shape in its shadows all the same. The shadow of a pipe under a strip light
     // is sharp one way and soft the other.
@@ -194,7 +196,7 @@ vec3 glowAim(vec3 P, vec3 N, vec3 V, vec2 ray, bool grouped, out float back) {
 // What a surface at P facing N gets of all the glowing surfaces (gGlowE, gGlowWay), and where to ask whether it is seen (`aim`; the
 // ray may end `back` before it). xi: two numbers of [0, 1) for the points of the light, `ray`: three for the ray. False: no light.
 bool glowGather(vec3 P, vec3 N, vec3 V, vec2 xi, vec3 ray, out vec3 aim, out float back) {
-    gGlowE = gGlowWay = vec3(0.0);
+    gGlowE = gGlowWay = gGlowOf = vec3(0.0);
     gGlowSum  = 0.0;
     gGlowTurn = ray.x;
     gGlowLamp = kEmNoLight;
@@ -299,7 +301,7 @@ const float kGlowHitWide = 0.6, kGlowHitFine = 0.03;// (kEmGroupWide, kEmGroupFi
 vec3 glowAtHit(vec3 P, vec3 N, bool doShadows, inout uint seed) {
     const uvec2 groups = emGroups();
     const float gate   = emissiveTris[pc.emissiveCount].v0.y, least = gate > 0.0 ? 1.0 / gate : 0.0;
-    gGlowE = gGlowWay = vec3(0.0);
+    gGlowE = gGlowWay = gGlowOf = vec3(0.0);
     gGlowSum  = 0.0;
     gGlowTurn = rnd(seed);
     gGlowLamp = kEmNoLight;
@@ -329,6 +331,8 @@ vec3 glowAtHit(vec3 P, vec3 N, bool doShadows, inout uint seed) {
     pk.N = N; pk.V = N; pk.a2 = 0.0; pk.f0 = 0.0;
     gGlowLamp = groups.x + emLampOfGroup(pk, P, groups, gGlowLamp - groups.x, gGlowTurn);
     const EmTri r     = emissiveTris[gGlowLamp];
+    // The ray speaks for the lamp it goes to: as bright as all of them, of that one's colour.
+    e = r.emission.rgb * (dot(e, kGlowBright) / max(dot(r.emission.rgb, kGlowBright), 1e-30));
     const float ratio = r.v0.w / max(length(r.v0.xyz - P), 1e-6), near = smoothstep(kEmProxyMaxRatio, 1.5 * kEmProxyMaxRatio, ratio);
     const uvec2 whole = near > 0.0 && !emIsBall(r) ? emWhole(r, gGlowLamp, 0u, groups.y, true) : uvec2(0u);
     if (whole.y > 0u) {
