@@ -23,6 +23,9 @@
 
 namespace threepp::unwrapping {
 
+    // Side 3 i + k of a surface runs from corner k of triangle i to the next one.
+    inline std::size_t after(std::size_t side) { return side % 3 == 2 ? side - 2 : side + 1; }
+
     struct Surface {
         std::vector<Point3> at, eased;// eased: without its wrinkles
         std::vector<Tri> triangles;
@@ -43,6 +46,7 @@ namespace threepp::unwrapping {
             std::vector<Side> all(sides());
             for (std::size_t s = 0; s < all.size(); ++s) all[s] = {std::min(corner(s), next(s)), std::max(corner(s), next(s)), static_cast<int>(s)};
             std::sort(all.begin(), all.end(), [](const Side& p, const Side& q) { return std::tie(p.a, p.b, p.side) < std::tie(q.a, q.b, q.side); });
+            std::vector<std::size_t> crowded;// where more than two triangles meet
             for (std::size_t i = 0; i < all.size();) {
                 std::size_t j = i;
                 while (j < all.size() && all[j].a == all[i].a && all[j].b == all[i].b) ++j;
@@ -50,7 +54,41 @@ namespace threepp::unwrapping {
                     const auto s = static_cast<std::size_t>(all[i].side), t = static_cast<std::size_t>(all[i + 1].side);
                     if (corner(s) == next(t) && s / 3 != t / 3 && (kept.empty() || kept[s / 3] == kept[t / 3])) across[s] = static_cast<int>(t), across[t] = static_cast<int>(s);
                 }
+                for (std::size_t k = i; k < j && j - i > 2; ++k) crowded.push_back(static_cast<std::size_t>(all[k].side));
                 i = j;
+            }
+            // Two layers touch there. Those sides belong to one layer that hang together round an end of the line already;
+            // joining any others would tie the layers together. A longer line closes from its ends like a zip.
+            for (bool more = !crowded.empty(); more;) {
+                more = false;
+                for (const std::size_t s : crowded) {
+                    if (across[s] >= 0) continue;
+                    std::size_t t = after(s);
+                    while (across[t] >= 0) t = after(static_cast<std::size_t>(across[t]));
+                    if (next(t) != corner(s) || s / 3 == t / 3 || (!kept.empty() && kept[s / 3] != kept[t / 3])) continue;
+                    across[s] = static_cast<int>(t), across[t] = static_cast<int>(s);
+                    more = true;
+                }
+            }
+        }
+
+        // Gives each layer a vertex of its own wherever several touch.
+        void layer() {
+            std::vector<char> had(at.size(), 0), seen(sides(), 0);
+            for (std::size_t c = 0; c < seen.size(); ++c) {
+                if (seen[c]) continue;
+                const auto v = static_cast<std::size_t>(corner(c));
+                const int own = had[v] ? static_cast<int>(at.size()) : static_cast<int>(v);
+                if (had[v]) at.push_back(Point3(at[v])), eased.push_back(Point3(eased[v]));
+                had[v] = 1;
+                const auto take = [&](std::size_t o) { seen[o] = 1, triangles[o / 3][o % 3] = own; };
+                take(c);
+                bool round = false;// all the way
+                for (int o = across[after(after(c))]; o >= 0 && !round; o = across[after(after(static_cast<std::size_t>(o)))]) {
+                    round = static_cast<std::size_t>(o) == c;
+                    take(static_cast<std::size_t>(o));
+                }
+                for (int o = across[c]; o >= 0 && !round; o = across[after(static_cast<std::size_t>(o))]) take(after(static_cast<std::size_t>(o)));
             }
         }
 
@@ -78,6 +116,26 @@ namespace threepp::unwrapping {
         [[nodiscard]] Point3 middle(std::size_t i) const { return (eased[index(i, 0)] + eased[index(i, 1)] + eased[index(i, 2)]) * (1. / 3.); }
         [[nodiscard]] std::size_t index(std::size_t i, std::size_t k) const { return static_cast<std::size_t>(triangles[i][k]); }
     };
+
+    // What hangs together, or as much of it as has one label: the triangles of each such body, in order.
+    inline std::vector<std::vector<int>> bodies(const Surface& s, const std::vector<int>& label = {}) {
+        std::vector<std::vector<int>> all;
+        std::vector<char> seen(s.triangles.size(), 0);
+        for (std::size_t i = 0; i < seen.size(); ++i) {
+            if (seen[i]) continue;
+            auto& body = all.emplace_back(1, static_cast<int>(i));
+            seen[i] = 1;
+            for (std::size_t k = 0; k < body.size(); ++k)
+                for (std::size_t e = 0; e < 3; ++e) {
+                    const int o = s.across[3 * static_cast<std::size_t>(body[k]) + e];
+                    if (o < 0 || seen[static_cast<std::size_t>(o) / 3] || (!label.empty() && label[static_cast<std::size_t>(o) / 3] != label[i])) continue;
+                    seen[static_cast<std::size_t>(o) / 3] = 1;
+                    body.push_back(o / 3);
+                }
+            std::sort(body.begin(), body.end());
+        }
+        return all;
+    }
 
     // Of one piece, laid flat.
     struct Laid {
@@ -158,7 +216,6 @@ namespace threepp::unwrapping {
 
         [[nodiscard]] std::size_t outside(std::size_t side) const { return 3 * static_cast<std::size_t>(triangles_[side / 3]) + side % 3; }
         [[nodiscard]] int against(std::size_t side) const { return cut_[side] ? -1 : across_[side]; }
-        static std::size_t after(std::size_t side) { return side % 3 == 2 ? side - 2 : side + 1; }
         [[nodiscard]] const Point3& easedAt(int v) const { return surface_.eased[static_cast<std::size_t>(vertex_[static_cast<std::size_t>(v)])]; }
 
         // Corners are one vertex where the sides between them hold together.
@@ -627,7 +684,7 @@ namespace threepp::unwrapping {
     // Small patches, about as many as asked for: each what is nearest to its middle, where a bend counts as a detour.
     inline std::vector<int> patches(const Surface& s, int wanted) {
         const std::size_t n = s.triangles.size();
-        std::vector<int> of(n, -1), whole(n, -1);
+        std::vector<int> of(n, -1);
         std::vector<Point3> middle(n), normal(n);
         double area = 0;
         for (std::size_t i = 0; i < n; ++i) {
@@ -636,24 +693,13 @@ namespace threepp::unwrapping {
             normal[i] = m * (1. / std::max(length(m), 1e-300));
             area += s.area[i];
         }
-        // What hangs together, and seeds in each by its share of the area.
-        std::vector<std::vector<int>> bodies;
-        for (std::size_t i = 0; i < n; ++i) {
-            if (whole[i] >= 0) continue;
-            auto& body = bodies.emplace_back(1, static_cast<int>(i));
-            whole[i] = static_cast<int>(bodies.size()) - 1;
-            for (std::size_t k = 0; k < body.size(); ++k)
-                for (std::size_t e = 0; e < 3; ++e)
-                    if (const int o = s.across[3 * static_cast<std::size_t>(body[k]) + e]; o >= 0 && whole[static_cast<std::size_t>(o) / 3] < 0) {
-                        whole[static_cast<std::size_t>(o) / 3] = whole[i];
-                        body.push_back(o / 3);
-                    }
-        }
+        // Each body has seeds by its share of the area.
+        const auto all = bodies(s);
         using Entry = std::tuple<double, int, int>;// how far, which triangle, whose
-        std::vector<std::vector<int>> found(bodies.size());
+        std::vector<std::vector<int>> found(all.size());
         std::vector<int> patchOf(n, -1);
-        ThreadPool::shared().parallelFor(0, static_cast<int>(bodies.size()), [&](int b) {
-            const auto& body = bodies[static_cast<std::size_t>(b)];
+        ThreadPool::shared().parallelFor(0, static_cast<int>(all.size()), [&](int b) {
+            const auto& body = all[static_cast<std::size_t>(b)];
             double size = 0;
             for (const int i : body) size += s.area[static_cast<std::size_t>(i)];
             const auto seeds = static_cast<std::size_t>(std::clamp(static_cast<int>(std::lround(wanted * size / std::max(area, 1e-300))), std::min<int>(static_cast<int>(body.size()), 12), static_cast<int>(body.size())));
@@ -696,8 +742,8 @@ namespace threepp::unwrapping {
             }
         }, 1);
         int from = 0;
-        for (std::size_t b = 0; b < bodies.size(); ++b) {
-            for (const int i : bodies[b]) of[static_cast<std::size_t>(i)] = from + patchOf[static_cast<std::size_t>(i)];
+        for (std::size_t b = 0; b < all.size(); ++b) {
+            for (const int i : all[b]) of[static_cast<std::size_t>(i)] = from + patchOf[static_cast<std::size_t>(i)];
             from += static_cast<int>(found[b].size());
         }
         return of;
@@ -727,65 +773,74 @@ namespace threepp::unwrapping {
             group[static_cast<std::size_t>(a)].rim += s.price[e];
             if (b >= 0) group[static_cast<std::size_t>(a)].beside[b] += s.price[e];
         }
+        // Those of one body never meet those of another.
+        std::vector<std::vector<int>> all;
+        for (const auto& body : bodies(s)) {
+            auto& mine = all.emplace_back();
+            for (const int i : body) mine.push_back(patch[static_cast<std::size_t>(i)]);
+            std::sort(mine.begin(), mine.end());
+            mine.erase(std::unique(mine.begin(), mine.end()), mine.end());
+        }
         struct Pair {
             double worth;
             int a, b;
         };
         constexpr int kRounds = 15;
-        for (;;) {
-            std::vector<Pair> pairs;
-            for (std::size_t a = 0; a < group.size(); ++a) {
-                if (group[a].gone) continue;
-                for (const auto& [b, shared] : group[a].beside) {
-                    if (b < static_cast<int>(a) || group[a].not_with.contains(b)) continue;
-                    const Group& o = group[static_cast<std::size_t>(b)];
-                    pairs.push_back({shared / std::min(group[a].rim, o.rim), static_cast<int>(a), b});
+        std::vector<char> busy(group.size(), 0);
+        ThreadPool::shared().parallelFor(0, static_cast<int>(all.size()), [&](int body) {
+            for (;;) {
+                std::vector<Pair> pairs;
+                for (const int a : all[static_cast<std::size_t>(body)]) {
+                    const Group& g = group[static_cast<std::size_t>(a)];
+                    if (g.gone) continue;
+                    busy[static_cast<std::size_t>(a)] = 0;
+                    for (const auto& [b, shared] : g.beside)
+                        if (b > a && !g.not_with.contains(b)) pairs.push_back({shared / std::min(g.rim, group[static_cast<std::size_t>(b)].rim), a, b});
+                }
+                if (pairs.empty()) break;
+                std::sort(pairs.begin(), pairs.end(), [](const Pair& p, const Pair& q) { return p.worth != q.worth ? p.worth > q.worth : std::tie(p.a, p.b) < std::tie(q.a, q.b); });
+                // The best of them that have nothing to do with each other are tried at the same time.
+                std::vector<Pair> now;
+                for (const Pair& p : pairs) {
+                    if (p.worth < 0.6 * pairs.front().worth || now.size() == 64) break;
+                    if (busy[static_cast<std::size_t>(p.a)] || busy[static_cast<std::size_t>(p.b)]) continue;
+                    busy[static_cast<std::size_t>(p.a)] = busy[static_cast<std::size_t>(p.b)] = 1;
+                    now.push_back(p);
+                }
+                std::vector<Laid> laid(now.size());
+                std::vector<std::vector<int>> both(now.size());
+                ThreadPool::shared().parallelFor(0, static_cast<int>(now.size()), [&](int k) {
+                    const auto i = static_cast<std::size_t>(k);
+                    const Group &a = group[static_cast<std::size_t>(now[i].a)], &b = group[static_cast<std::size_t>(now[i].b)];
+                    both[i] = a.triangles;
+                    both[i].insert(both[i].end(), b.triangles.begin(), b.triangles.end());
+                    laid[i] = Piece(s, both[i]).lay(limits.stretch, limits.share, -1, 2, kRounds);
+                }, 1);
+                for (std::size_t i = 0; i < now.size(); ++i) {
+                    Group &a = group[static_cast<std::size_t>(now[i].a)], &b = group[static_cast<std::size_t>(now[i].b)];
+                    const double shared = a.beside[now[i].b];
+                    if (!laid[i].whole || laid[i].strained > limits.share || laid[i].slits - a.slits - b.slits > 0.8 * shared) {
+                        a.not_with.insert(now[i].b), b.not_with.insert(now[i].a);
+                        continue;
+                    }
+                    a.triangles = std::move(both[i]);
+                    a.rim += b.rim - 2. * shared;
+                    a.slits = laid[i].slits, a.darts = laid[i].darts;
+                    a.beside.erase(now[i].b);
+                    b.beside.erase(now[i].a);
+                    for (const auto& [c, rim] : b.beside) {
+                        a.beside[c] += rim;
+                        auto& other = group[static_cast<std::size_t>(c)];
+                        other.beside.erase(now[i].b);
+                        other.beside[now[i].a] += rim;
+                    }
+                    // What would not go with a part of it will hardly go with all of it.
+                    for (const int c : b.not_with) a.not_with.insert(c), group[static_cast<std::size_t>(c)].not_with.insert(now[i].a);
+                    b = {};
+                    b.gone = true;
                 }
             }
-            if (pairs.empty()) break;
-            std::sort(pairs.begin(), pairs.end(), [](const Pair& p, const Pair& q) { return p.worth != q.worth ? p.worth > q.worth : std::tie(p.a, p.b) < std::tie(q.a, q.b); });
-            // The best of them that have nothing to do with each other are tried at the same time.
-            std::vector<Pair> now;
-            std::vector<char> busy(group.size(), 0);
-            for (const Pair& p : pairs) {
-                if (p.worth < 0.6 * pairs.front().worth || now.size() == 64) break;
-                if (busy[static_cast<std::size_t>(p.a)] || busy[static_cast<std::size_t>(p.b)]) continue;
-                busy[static_cast<std::size_t>(p.a)] = busy[static_cast<std::size_t>(p.b)] = 1;
-                now.push_back(p);
-            }
-            std::vector<Laid> laid(now.size());
-            std::vector<std::vector<int>> both(now.size());
-            ThreadPool::shared().parallelFor(0, static_cast<int>(now.size()), [&](int k) {
-                const auto i = static_cast<std::size_t>(k);
-                const Group &a = group[static_cast<std::size_t>(now[i].a)], &b = group[static_cast<std::size_t>(now[i].b)];
-                both[i] = a.triangles;
-                both[i].insert(both[i].end(), b.triangles.begin(), b.triangles.end());
-                laid[i] = Piece(s, both[i]).lay(limits.stretch, limits.share, -1, 2, kRounds);
-            }, 1);
-            for (std::size_t i = 0; i < now.size(); ++i) {
-                Group &a = group[static_cast<std::size_t>(now[i].a)], &b = group[static_cast<std::size_t>(now[i].b)];
-                const double shared = a.beside[now[i].b];
-                if (!laid[i].whole || laid[i].strained > limits.share || laid[i].slits - a.slits - b.slits > 0.8 * shared) {
-                    a.not_with.insert(now[i].b), b.not_with.insert(now[i].a);
-                    continue;
-                }
-                a.triangles = std::move(both[i]);
-                a.rim += b.rim - 2. * shared;
-                a.slits = laid[i].slits, a.darts = laid[i].darts;
-                a.beside.erase(now[i].b);
-                b.beside.erase(now[i].a);
-                for (const auto& [c, rim] : b.beside) {
-                    a.beside[c] += rim;
-                    auto& other = group[static_cast<std::size_t>(c)];
-                    other.beside.erase(now[i].b);
-                    other.beside[now[i].a] += rim;
-                }
-                // What would not go with a part of it will hardly go with all of it.
-                for (const int c : b.not_with) a.not_with.insert(c), group[static_cast<std::size_t>(c)].not_with.insert(now[i].a);
-                b = {};
-                b.gone = true;
-            }
-        }
+        }, 1);
         Cutting c;
         c.piece.assign(patch.size(), -1);
         for (const auto& g : group) {

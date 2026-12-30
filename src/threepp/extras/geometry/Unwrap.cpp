@@ -23,8 +23,10 @@ using namespace threepp::unwrapping;
 
 namespace {
 
-    // Where to cut is found out on a mesh of about this many triangles, whatever the surface has.
+    // Where to cut is found out on a mesh of about this many triangles, whatever the surface has, of which each body has
+    // no fewer than so many, or all of its own.
     constexpr std::size_t kCoarse = 20000;
+    constexpr std::size_t kLeast = 200;
     constexpr int kPatches = 800;
     constexpr int kRounds = 80;
 
@@ -56,22 +58,53 @@ namespace {
         return of;
     }
 
-    // Takes out what is much smaller than `size`.
-    std::vector<Point3> eased(const Surface& s, double size) {
-        std::vector<std::vector<int>> beside(s.at.size());
-        double sum = 0;
-        for (std::size_t e = 0; e < s.sides(); ++e) {
-            beside[static_cast<std::size_t>(s.corner(e))].push_back(s.next(e));
-            beside[static_cast<std::size_t>(s.next(e))].push_back(s.corner(e));
-            sum += length(s.at[static_cast<std::size_t>(s.next(e))] - s.at[static_cast<std::size_t>(s.corner(e))]);
+    // Something that hangs together, and how many triangles its light version has.
+    struct Body {
+        std::vector<int> triangles;
+        std::size_t light;
+        double area;
+    };
+
+    std::vector<Body> lightened(const Surface& s) {
+        std::vector<Body> all;
+        const double area = std::accumulate(s.area.begin(), s.area.end(), 0.);
+        for (auto& triangles : bodies(s)) {
+            Body b{std::move(triangles), 0, 0.};
+            for (const int i : b.triangles) b.area += s.area[static_cast<std::size_t>(i)];
+            b.light = std::max(static_cast<std::size_t>(std::lround(static_cast<double>(kCoarse) * b.area / area)), kLeast);
+            if (s.triangles.size() <= kCoarse * 3 / 2 || b.triangles.size() <= b.light * 3 / 2) b.light = b.triangles.size();
+            all.push_back(std::move(b));
         }
-        const double side = sum / static_cast<double>(std::max<std::size_t>(s.sides(), 1));
-        const int rounds = std::min(static_cast<int>(std::lround(size * size / std::max(side * side, 1e-300))), 100);
+        return all;
+    }
+
+    // Takes out what the light version is too coarse for.
+    std::vector<Point3> eased(const Surface& s, const std::vector<Body>& all) {
+        std::vector<std::vector<int>> beside(s.at.size());
+        std::vector<int> rounds(s.at.size(), 0);
+        for (const Body& b : all) {
+            double sum = 0;
+            for (const int i : b.triangles)
+                for (std::size_t e = 3 * static_cast<std::size_t>(i), end = e + 3; e < end; ++e) {
+                    beside[static_cast<std::size_t>(s.corner(e))].push_back(s.next(e));
+                    beside[static_cast<std::size_t>(s.next(e))].push_back(s.corner(e));
+                    sum += length(s.at[static_cast<std::size_t>(s.next(e))] - s.at[static_cast<std::size_t>(s.corner(e))]);
+                }
+            if (b.light == b.triangles.size()) continue;
+            const double side = sum / static_cast<double>(3 * b.triangles.size()), size = 0.7 * std::sqrt(2. * b.area / static_cast<double>(b.light));
+            const int often = std::min(static_cast<int>(std::lround(size * size / std::max(side * side, 1e-300))), 100);
+            for (const int i : b.triangles)
+                for (const int v : s.triangles[static_cast<std::size_t>(i)]) rounds[static_cast<std::size_t>(v)] = std::max(rounds[static_cast<std::size_t>(v)], often);
+        }
+        const int most = *std::max_element(rounds.begin(), rounds.end());
         std::vector<Point3> now = s.at, next = now;
-        for (int round = 0; round < rounds; ++round) {
+        for (int round = 0; round < most; ++round) {
             ThreadPool::shared().parallelFor(0, static_cast<int>(now.size()), [&](int i) {
                 const auto v = static_cast<std::size_t>(i);
-                if (beside[v].empty()) return;
+                if (round >= rounds[v]) {
+                    next[v] = now[v];
+                    return;
+                }
                 Point3 mean;
                 for (const int o : beside[v]) mean = mean + now[static_cast<std::size_t>(o)];
                 next[v] = now[v] * 0.5 + mean * (0.5 / static_cast<double>(beside[v].size()));
@@ -82,7 +115,7 @@ namespace {
     }
 
     // The same surface in fewer triangles, which keep to vertices it has.
-    Surface coarse(const Surface& s, const std::vector<int>& parts, std::vector<int>& coarseParts, std::vector<Tri>& own, std::vector<int>& number) {
+    Surface coarse(const Surface& s, const std::vector<Body>& all, const std::vector<int>& parts, std::vector<int>& coarseParts, std::vector<Tri>& own, std::vector<int>& number) {
         // A vertex between two parts is one for each of them, and stays where the other is.
         std::map<std::pair<int, int>, int> split;
         std::vector<int> from;
@@ -108,16 +141,27 @@ namespace {
             }
         }
         number = from;
-        if (s.triangles.size() > kCoarse * 3 / 2) {
+        std::vector<std::vector<unsigned int>> light(all.size());
+        ThreadPool::shared().parallelFor(0, static_cast<int>(all.size()), [&](int i) {
+            const Body& b = all[static_cast<std::size_t>(i)];
+            auto& less = light[static_cast<std::size_t>(i)];
+            for (const int t : b.triangles)
+                for (std::size_t k = 0; k < 3; ++k) less.push_back(index[3 * static_cast<std::size_t>(t) + k]);
+            if (b.light == b.triangles.size()) return;
+            auto mine = less;// its vertices
+            std::sort(mine.begin(), mine.end());
+            mine.erase(std::unique(mine.begin(), mine.end()), mine.end());
+            for (auto& v : less) v = static_cast<unsigned int>(std::lower_bound(mine.begin(), mine.end(), v) - mine.begin());
             std::vector<float> at;
-            for (const int v : from) {
-                const Point3& p = s.eased[static_cast<std::size_t>(v)];
+            for (const auto v : mine) {
+                const Point3& p = s.eased[static_cast<std::size_t>(from[v])];
                 at.insert(at.end(), {static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z)});
             }
-            std::vector<unsigned int> less(index.size());
-            less.resize(meshopt_simplify(less.data(), index.data(), index.size(), at.data(), from.size(), 3 * sizeof(float), 3 * kCoarse, 1.f, 0, nullptr));
-            index = std::move(less);
-        }
+            less.resize(meshopt_simplify(less.data(), less.data(), less.size(), at.data(), mine.size(), 3 * sizeof(float), 3 * b.light, 1.f, 0, nullptr));
+            for (auto& v : less) v = mine[v];
+        }, 1);
+        index.clear();
+        for (const auto& less : light) index.insert(index.end(), less.begin(), less.end());
         Surface c;
         c.at.reserve(from.size());
         for (const int v : from) c.at.push_back(s.eased[static_cast<std::size_t>(v)]);
@@ -241,23 +285,13 @@ namespace {
     // Whatever of a piece doesn't hang together with the most of it goes to the piece it has the longest rim with.
     void tidy(const Surface& s, std::vector<int>& piece, int count) {
         for (int round = 0; round < 8; ++round) {
-            std::vector<int> body(piece.size(), -1);
+            std::vector<int> body(piece.size()), whose;
             std::vector<double> area;
-            std::vector<int> whose;
-            std::vector<int> open;
-            for (std::size_t i = 0; i < piece.size(); ++i) {
-                if (body[i] >= 0) continue;
-                const int b = static_cast<int>(area.size());
-                area.push_back(0.), whose.push_back(piece[i]);
-                open.assign(1, static_cast<int>(i));
-                body[i] = b;
-                while (!open.empty()) {
-                    const auto t = static_cast<std::size_t>(open.back());
-                    open.pop_back();
-                    area.back() += s.area[t] + 1e-300;
-                    for (std::size_t e = 3 * t; e < 3 * t + 3; ++e)
-                        if (const int o = s.across[e]; o >= 0 && body[static_cast<std::size_t>(o) / 3] < 0 && piece[static_cast<std::size_t>(o) / 3] == piece[i]) body[static_cast<std::size_t>(o) / 3] = b, open.push_back(o / 3);
-                }
+            for (const auto& triangles : bodies(s, piece)) {
+                whose.push_back(piece[static_cast<std::size_t>(triangles[0])]);
+                double size = 0;
+                for (const int t : triangles) body[static_cast<std::size_t>(t)] = static_cast<int>(area.size()), size += s.area[static_cast<std::size_t>(t)] + 1e-300;
+                area.push_back(size);
             }
             std::vector<int> main(static_cast<std::size_t>(count), -1);
             for (std::size_t b = 0; b < area.size(); ++b)
@@ -381,23 +415,17 @@ Unwrapped threepp::unwrap(const BufferGeometry& geometry, const UnwrapOptions& o
         if (!options.parts.empty()) parts.push_back(options.parts[i]);
     }
     s.eased = s.at;
-    s.join(parts);
+    s.join({});
+    s.layer();
+    if (!parts.empty()) s.join(parts);
     s.measure();
     const double area = std::accumulate(s.area.begin(), s.area.end(), 0.);
     if (!(area > 0.)) throw std::invalid_argument("unwrap: the geometry has no area");
     {// Neither do specks count that are less than a texel, and in the way of what they are stuck to.
-        std::vector<char> seen(s.triangles.size(), 0), speck(s.triangles.size(), 0);
-        std::vector<int> body;
-        for (std::size_t i = 0; i < seen.size(); ++i) {
-            if (seen[i]) continue;
-            body.assign(1, static_cast<int>(i));
-            seen[i] = 1;
+        std::vector<char> speck(s.triangles.size(), 0);
+        for (const auto& body : bodies(s)) {
             double size = 0;
-            for (std::size_t k = 0; k < body.size(); ++k) {
-                size += s.area[static_cast<std::size_t>(body[k])];
-                for (std::size_t e = 0; e < 3; ++e)
-                    if (const int o = s.across[3 * static_cast<std::size_t>(body[k]) + e]; o >= 0 && !seen[static_cast<std::size_t>(o) / 3]) seen[static_cast<std::size_t>(o) / 3] = 1, body.push_back(o / 3);
-            }
+            for (const int t : body) size += s.area[static_cast<std::size_t>(t)];
             if (size < 1e-8 * area)
                 for (const int t : body) speck[static_cast<std::size_t>(t)] = 1;
         }
@@ -416,14 +444,13 @@ Unwrapped threepp::unwrap(const BufferGeometry& geometry, const UnwrapOptions& o
         }
     }
     const std::size_t count = s.triangles.size();
-    if (count > kCoarse * 3 / 2) {
-        s.eased = eased(s, 0.7 * std::sqrt(area * 2. / static_cast<double>(kCoarse)));
-        s.measure();
-    }
+    const auto light = lightened(s);
+    s.eased = eased(s, light);
+    s.measure();
 
     std::vector<int> coarseParts, number;
     std::vector<Tri> own;
-    const Surface c = coarse(s, parts, coarseParts, own, number);
+    const Surface c = coarse(s, light, parts, coarseParts, own, number);
     const auto patch = patches(c, std::min(kPatches, static_cast<int>(c.triangles.size())));
     const Limits limits{options.stretch, 0.05};
     const Cutting cutting = joined(c, patch, limits);
@@ -436,21 +463,15 @@ Unwrapped threepp::unwrap(const BufferGeometry& geometry, const UnwrapOptions& o
         int darts = 0;
         Laid laid;
     };
-    std::vector<Part> open(cutting.darts.size()), done;
-    for (std::size_t p = 0; p < open.size(); ++p) open[p].darts = cutting.darts[p];
-    std::vector<char> seen(count, 0), had(open.size(), 0);
-    for (std::size_t i = 0; i < count; ++i) {// what doesn't hang together is a piece each
-        if (seen[i]) continue;
-        const auto p = static_cast<std::size_t>(piece[i]);
-        Part& part = had[p] ? open.emplace_back() : open[p];
-        had[p] = 1, seen[i] = 1;
-        part.triangles.push_back(static_cast<int>(i));
-        for (std::size_t k = 0; k < part.triangles.size(); ++k)
-            for (std::size_t e = 0; e < 3; ++e)
-                if (const int o = s.across[3 * static_cast<std::size_t>(part.triangles[k]) + e]; o >= 0 && !seen[static_cast<std::size_t>(o) / 3] && piece[static_cast<std::size_t>(o) / 3] == piece[i])
-                    seen[static_cast<std::size_t>(o) / 3] = 1, part.triangles.push_back(o / 3);
-        std::sort(part.triangles.begin(), part.triangles.end());
+    std::vector<Part> open, done;
+    std::vector<std::size_t> most(cutting.darts.size(), 0);// 1 + the largest part of each piece
+    for (auto& triangles : bodies(s, piece)) {             // what doesn't hang together is a piece each
+        auto& m = most[static_cast<std::size_t>(piece[static_cast<std::size_t>(triangles[0])])];
+        open.push_back({std::move(triangles), 0, {}});
+        if (m == 0 || open.back().triangles.size() > open[m - 1].triangles.size()) m = open.size();
     }
+    for (std::size_t p = 0; p < most.size(); ++p)
+        if (most[p] > 0) open[most[p] - 1].darts = cutting.darts[p];
     while (!open.empty()) {
         std::erase_if(open, [](const Part& p) { return p.triangles.empty(); });
         std::stable_sort(open.begin(), open.end(), [](const Part& a, const Part& b) { return a.triangles.size() > b.triangles.size(); });

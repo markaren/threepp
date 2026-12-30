@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <vector>
 
@@ -234,6 +235,54 @@ TEST_CASE("unwrap: triangles that are only a line, sides with four triangles and
     CHECK(l.outside == 0);
     CHECK(l.shared == 0);
     CHECK(l.strained < 0.08);
+}
+
+TEST_CASE("unwrap: a sheet has no seam where another one touches it") {
+
+    // A plane, and a strip folded along a line in the middle of it, where four triangles meet at every side.
+    const auto plane = PlaneGeometry::create(1, 1, 8, 8);
+    auto positions = plane->getAttribute<float>("position")->array();
+    auto index = plane->getIndex()->array();
+    const std::size_t n = index.size() / 3;
+    for (int row = 0; row < 5; ++row)
+        for (const float x : {-0.125f, 0.f, 0.125f}) positions.insert(positions.end(), {x, 0.125f * static_cast<float>(row) - 0.25f, std::abs(x)});
+    for (unsigned int row = 0; row < 4; ++row)
+        for (unsigned int i = 81 + 3 * row; i < 83 + 3 * row; ++i) index.insert(index.end(), {i, i + 1, i + 4, i, i + 4, i + 3});
+    UnwrapOptions o;
+    o.size = 512;
+    const auto u = unwrap(*made(positions, index), o);
+    CHECK(u.count <= 3);
+    const auto layout = study(u, o);
+    CHECK(layout.turned + layout.outside + layout.shared == 0);
+    std::set<unsigned int> used;
+    for (std::size_t i = 0; i < n; ++i) {
+        CHECK(u.pieces[i] == u.pieces[0]);
+        for (std::size_t k = 0; k < 3; ++k) used.insert(u.geometry->getIndex()->array()[3 * i + k]);
+    }
+    CHECK(used.size() == 81);// none of them is there twice
+}
+
+TEST_CASE("unwrap: a small body is cut as well beside a big one as on its own") {
+
+    // A flat, bent little thing, as meshers leave them behind.
+    const std::vector<float> at{-.05f, -.02f, 1.f, -.01f, .4f, -.25f, -.2f, -.38f, .53f, .26f, -.55f, -.1f, .25f, -.6f, -.08f, -.04f, .39f, -.31f, -.09f, .39f, -.44f, -.1f, .39f, -.35f};
+    const std::vector<unsigned int> of{0, 1, 2, 3, 4, 5, 1, 6, 2, 3, 5, 7, 5, 4, 6, 0, 2, 7, 5, 6, 1, 2, 3, 7, 3, 2, 6, 5, 1, 7, 3, 6, 4, 1, 0, 7};
+    const int alone = unwrap(*made(at, of)).count;
+    CHECK(alone <= 2);
+
+    const auto ball = SphereGeometry::create(1, 200, 100);// so fine that it is cut by a lighter version
+    auto positions = ball->getAttribute<float>("position")->array();
+    auto index = ball->getIndex()->array();
+    const std::size_t n = index.size() / 3;
+    for (int k = 0; k < 12; ++k) {
+        const auto from = static_cast<unsigned int>(positions.size() / 3);
+        for (std::size_t i = 0; i < at.size(); i += 3)
+            positions.insert(positions.end(), {0.02f * at[i] + 1.2f * std::cos(0.5f * static_cast<float>(k)), 0.02f * at[i + 1] + 1.2f * std::sin(0.5f * static_cast<float>(k)), 0.02f * at[i + 2]});
+        for (const auto i : of) index.push_back(from + i);
+    }
+    const auto u = unwrap(*made(positions, index));
+    const std::set<int> small(u.pieces.begin() + static_cast<std::ptrdiff_t>(n), u.pieces.end());
+    CHECK(static_cast<int>(small.size()) == 12 * alone);
 }
 
 TEST_CASE("unwrap: everything else a geometry has goes along") {
