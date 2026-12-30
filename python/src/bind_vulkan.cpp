@@ -254,8 +254,15 @@ namespace {
             if (!deferred) return PyPixels(to_numpy(read_rgb_released()));
             return deferred_pixels([this] { return renderer_.readRGBPixelsDeferred(); });
         }
+        bool arm_primary_capture(int width, int height) { return renderer_.armPrimaryCapture(width, height, false); }
         PyPixels flush_pixels() {
             return deferred_pixels([this] { return renderer_.flushDeferredRGBPixels(); });
+        }
+        PyPixels take_primary_capture() {
+            return deferred_pixels([this] {
+                auto frame = renderer_.takePrimaryCapture();
+                return VulkanRenderer::Pixels{std::move(frame.rgb), frame.width, frame.height};
+            });
         }
 
         // Scene-only swapchain capture: the post-TAA / pre-overlay frame, WITHOUT
@@ -288,6 +295,7 @@ namespace {
             return renderer_.setViewDisplayRect(handle, x, y, w, h);
         }
         bool hide_view(uint32_t handle) { return renderer_.hideView(handle); }
+        bool set_view_paused(uint32_t handle, bool paused) { return renderer_.setViewPaused(handle, paused); }
 
         // (w, h) as passed to add_view, or None for an unknown handle.
         py::object view_size(uint32_t handle) const {
@@ -296,10 +304,16 @@ namespace {
             return py::make_tuple(w, h);
         }
 
-        py::array_t<uint8_t> read_view_rgb_pixels(uint32_t handle) {
+        PyPixels read_view_rgb_pixels(uint32_t handle, bool deferred) {
+            if (deferred) {
+                return deferred_pixels([this, handle] {
+                    auto frame = renderer_.readViewDeferred(handle);
+                    return VulkanRenderer::Pixels{std::move(frame.rgb), frame.width, frame.height};
+                });
+            }
             int w = 0, h = 0;
             if (!renderer_.viewSize(handle, w, h) || w <= 0 || h <= 0) {
-                return py::array_t<uint8_t>({py::ssize_t(0), py::ssize_t(0), py::ssize_t(3)});
+                return PyPixels(py::array_t<uint8_t>({py::ssize_t(0), py::ssize_t(0), py::ssize_t(3)}));
             }
             std::vector<unsigned char> px;
             {
@@ -319,7 +333,7 @@ namespace {
                                       static_cast<py::ssize_t>(w),
                                       static_cast<py::ssize_t>(3)});
             std::memcpy(arr.mutable_data(), px.data(), want);
-            return arr;
+            return PyPixels(arr);
         }
 
         // Viewport / scissor (forwarded to the native renderer; (x,y,w,h) overload).
@@ -901,6 +915,16 @@ namespace threepp_py {
                      "still queued after the last render. Headless canvases only gain from it.")
                 .def("flush_pixels", &PyVulkanRenderer::flush_pixels,
                      "The frame a deferred read_pixels() still has queued, or None.")
+                .def("arm_primary_capture", [](PyVulkanRenderer& r, int width, int height) {
+                        if (width <= 0 || height <= 0) throw py::value_error("arm_primary_capture: the size must be positive");
+                        return r.arm_primary_capture(width, height); },
+                     py::arg("width"), py::arg("height"),
+                     "Asks the next render() to keep a copy of its picture, before overlays, scaled to width x "
+                     "height on the GPU. take_primary_capture() returns it a few frames later. Nothing waits "
+                     "and the frame stays open, unlike with read_pixels(). False when the canvas's images "
+                     "cannot be copied from.")
+                .def("take_primary_capture", &PyVulkanRenderer::take_primary_capture,
+                     "The oldest finished arm_primary_capture() not yet taken, as (H, W, 3) uint8, or None.")
                 .def_property("scene_capture",
                               [](PyVulkanRenderer& r) { return r.scene_capture(); },
                               [](PyVulkanRenderer& r, bool v) { r.set_scene_capture(v); },
@@ -933,9 +957,12 @@ namespace threepp_py {
                      "history is dropped rather than reprojected across a discontinuity that "
                      "never happened in world space.")
                 .def("read_view_rgb_pixels", &PyVulkanRenderer::read_view_rgb_pixels, py::arg("handle"),
+                     py::arg("deferred") = false,
                      "This view's most recent frame as (H, W, 3) uint8, TOP-LEFT origin — the "
                      "same convention as read_pixels. Reads the view's own colour image, never "
-                     "the swapchain. An unknown handle gives an empty (0, 0, 3) array.")
+                     "the swapchain. An unknown handle gives an empty (0, 0, 3) array. "
+                     "deferred=True queues the read and returns the frame the previous deferred "
+                     "call queued (None the first time), without waiting for the GPU, in a window too.")
                 .def("set_view_display_rect", &PyVulkanRenderer::set_view_display_rect,
                      py::arg("handle"), py::arg("x"), py::arg("y"), py::arg("width"), py::arg("height"),
                      "Picture-in-picture: show this view inside the primary's frame with its "
@@ -950,6 +977,10 @@ namespace threepp_py {
                 .def("hide_view", &PyVulkanRenderer::hide_view, py::arg("handle"),
                      "Back to a measurement camera: still rendered, still readable, no longer "
                      "drawn into the frame.")
+                .def("set_view_paused", &PyVulkanRenderer::set_view_paused, py::arg("handle"), py::arg("paused"),
+                     "A paused view is not prepared or drawn, and costs nothing: for a second camera nobody "
+                     "is looking at. It keeps its resources, and its last picture stays readable; resuming "
+                     "is a cut. False for an unknown handle.")
                 .def("view_size", &PyVulkanRenderer::view_size, py::arg("handle"),
                      "Pixel size of a view's output as (width, height), or None if the handle is "
                      "unknown.")
