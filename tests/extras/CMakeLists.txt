@@ -85,6 +85,7 @@ add_test_executable(ReachTruck_test)
 add_test_executable(TreeGenerator_test)
 add_test_executable(Tunnel_test)
 add_test_executable(ForestLitter_test)
+add_test_executable(ScatterField_test)
 add_test_executable(LooseLitter_test)
 add_test_executable(WildPlants_test)
 
