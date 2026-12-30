@@ -34,6 +34,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -942,17 +943,14 @@ TEST_CASE("The fast mode lights and shadows a scene as the default does") {
     CHECK(std::abs(dark - wanted[3].second) < 0.05 * lit);
 }
 
-TEST_CASE("The fast mode lights a surface with the colours of the glowing lamps it sees") {
+TEST_CASE("The fast mode lights a surface with the colours of the lamps it sees") {
 
-    // One lamp of each colour, and so many that the fast mode takes them in groups.
-    const int side = GENERATE(1, 5);
-    INFO(side * side << " lamps of each colour");
     Rig rig(false);
     if (!rig.gpu) SKIP("no Vulkan device");
     if (!rig.gpu.renderer->rayTracingSupported()) SKIP("no fast mode without ray tracing");
 
-    // A white floor from straight above, a red, a green and a blue lamp side by side over it, and two black
-    // walls between them that end 1.5 m in front of the lamps. (Black: nothing here lights a floor but the lamps.)
+    // A white floor from straight above, red, green and blue lamps side by side over it, and two black walls
+    // between them that end 1.5 m in front of the lamps. (Black: nothing here lights a floor but the lamps.)
     const auto matte = [](int color) { return MeshStandardMaterial::create({{"color", Color(color)}, {"roughness", 1.f}}); };
     auto floor = Mesh::create(PlaneGeometry::create(40, 40), matte(0xffffff));
     floor->rotation.x = -math::PI / 2;
@@ -962,38 +960,78 @@ TEST_CASE("The fast mode lights a surface with the colours of the glowing lamps 
         wall->position.set(x, 1.25f, 0);
         rig.scene.add(wall);
     }
-    const auto ball = SphereGeometry::create(0.2f / float(side), 32, 16);
-    for (int k = 0; k < 3; ++k) {
-        for (int i = 0; i < side * side; ++i) {
-            auto lamp = Mesh::create(ball, MeshStandardMaterial::create({{"color", Color(0x000000)}, {"emissive", Color(0xff0000 >> (8 * k))}, {"emissiveIntensity", 50.f}}));
-            const float off = 0.5f * float(side - 1);
-            lamp->position.set(2.f * float(k - 1) + 0.12f * (float(i % side) - off), 1, 0.12f * (float(i / side) - off));
-            rig.scene.add(lamp);
-        }
-    }
+    // (The first sun has rays of its own, whose light has nothing to do with this.)
+    rig.scene.add(DirectionalLight::create(0xffffff, 1e-4f));
     rig.camera.fov = 33.4f;// 6 m of the floor from top to bottom, z from -1 to 5
     rig.camera.updateProjectionMatrix();
     rig.camera.position.set(0, 10, 2);
     rig.camera.up.set(0, 0, -1);
     rig.camera.lookAt(0, 0, 2);
 
-    // Places of the floor, and which of the lamps they see.
+    using Lamps = std::vector<std::shared_ptr<Object3D>>;
+    const auto colour = [](int k) { return Color(0xff0000 >> (8 * k)); };
+    // side x side of them close together over their part of the floor.
+    const auto block = [](int k, int side, const auto& make) {
+        Lamps lamps;
+        for (int i = 0; i < side * side; ++i) {
+            const float off = 0.5f * float(side - 1);
+            lamps.push_back(make());
+            lamps.back()->position.set(2.f * float(k - 1) + 0.12f * (float(i % side) - off), 1, 0.12f * (float(i / side) - off));
+        }
+        return lamps;
+    };
+    const auto balls = [&](int k, int side) {
+        const auto ball = SphereGeometry::create(0.2f / float(side), 32, 16);
+        const auto glow = MeshStandardMaterial::create({{"color", Color(0x000000)}, {"emissive", colour(k)}, {"emissiveIntensity", 8.f}});
+        return block(k, side, [&] { return Mesh::create(ball, glow); });
+    };
+    const auto points = [&](int k, int side) {
+        return block(k, side, [&] { return PointLight::create(colour(k), 2.f / float(side * side), 0.f, 2.f); });
+    };
+    struct Kind {
+        const char* name;
+        bool sun;
+        std::function<Lamps(int)> of;
+    };
+    const std::vector<Kind> kinds{
+            {"a glowing ball of each colour", false, [&](int k) { return balls(k, 1); }},
+            {"25 glowing balls of each, which the fast mode takes in groups", false, [&](int k) { return balls(k, 5); }},
+            {"a point light of each", false, [&](int k) { return points(k, 1); }},
+            {"nine point lights of each, more than have a ray each", false, [&](int k) { return points(k, 3); }},
+            {"an area light of each, its own picture hidden", false, [&](int k) {
+                 auto light = RectAreaLight::create(colour(k), 50.f, 0.4f, 0.4f);
+                 light->mesh()->visible = false;
+                 light->rotation.x = -math::PI / 2;
+                 light->position.set(2.f * float(k - 1), 1, 0);
+                 return Lamps{light};
+             }},
+            {"a sun of each, from the left, from above, from the right", true, [&](int k) {
+                 auto light = DirectionalLight::create(colour(k), 0.8f);
+                 light->position.set(3.f * float(k - 1), 3, 0);
+                 return Lamps{light};
+             }},
+    };
+
+    // Places of the floor, and which of the lamps and of the suns they see.
+    using Seen = std::array<bool, 3>;
     struct Place {
-        const char* sees;
         float x, z;
-        std::array<bool, 3> lamps;
+        Seen lamps, suns;
     };
     const std::vector<Place> places{
-            {"red", -2, 1, {true, false, false}},
-            {"green", 0, 1, {false, true, false}},
-            {"blue", 2, 1, {false, false, true}},
-            {"red and green", -2, 4, {true, true, false}},
-            {"green and blue", 2, 4, {false, true, true}},
-            {"all of them", 0, 4, {true, true, true}},
+            {-2, 1, {true, false, false}, {true, true, false}},
+            {0, 1, {false, true, false}, {false, true, false}},
+            {2, 1, {false, false, true}, {false, true, true}},
+            {-2, 4, {true, true, false}, {true, true, true}},
+            {2, 4, {false, true, true}, {true, true, true}},
+            {0, 4, {true, true, true}, {true, true, true}},
     };
-    const auto shoot = [&] {
+    const auto shoot = [&](const Lamps& lamps) {
+        for (auto& l : lamps) rig.scene.add(l);
+        rig.render(1);
         rig.gpu.renderer->resetTemporalHistory();
         const auto shot = rig.shoot(200);
+        for (auto& l : lamps) rig.scene.remove(*l);
         std::vector<Rgb> light;
         for (const auto& p : places) {
             Rgb c = shot.at(0.5 + p.x / 8, (p.z + 1) / 6);
@@ -1002,17 +1040,28 @@ TEST_CASE("The fast mode lights a surface with the colours of the glowing lamps 
         }
         return light;
     };
-    const auto wanted = shoot();
+
+    // The light of all of them is that of each colour's on their own, added up.
     rig.switchTo(true);
-    const auto got = shoot();
-    for (std::size_t i = 0; i < places.size(); ++i) {
-        const auto& p = places[i];
-        const double most = *std::max_element(wanted[i].begin(), wanted[i].end());
-        INFO("where one sees " << p.sees << ": " << got[i][0] << " " << got[i][1] << " " << got[i][2] << ", by default "
-                               << wanted[i][0] << " " << wanted[i][1] << " " << wanted[i][2]);
-        for (std::size_t c = 0; c < 3; ++c) {
-            REQUIRE((wanted[i][c] > 0.3 * most) == p.lamps[c]);
-            CHECK(std::abs(got[i][c] - wanted[i][c]) < 0.15 * most);
+    for (const auto& kind : kinds) {
+        Lamps all;
+        std::array<std::vector<Rgb>, 3> alone;
+        for (int k = 0; k < 3; ++k) {
+            const auto lamps = kind.of(k);
+            alone[k]         = shoot(lamps);
+            all.insert(all.end(), lamps.begin(), lamps.end());
+        }
+        const auto got = shoot(all);
+        for (std::size_t i = 0; i < places.size(); ++i) {
+            const auto& p    = places[i];
+            const Rgb  want{alone[0][i][0], alone[1][i][1], alone[2][i][2]};
+            const double most = *std::max_element(want.begin(), want.end());
+            INFO(kind.name << ", at " << p.x << ", " << p.z << ": " << got[i][0] << " " << got[i][1] << " " << got[i][2]
+                           << ", one colour at a time " << want[0] << " " << want[1] << " " << want[2]);
+            for (std::size_t c = 0; c < 3; ++c) {
+                REQUIRE((want[c] > 0.3 * most) == (kind.sun ? p.suns : p.lamps)[c]);
+                CHECK(std::abs(got[i][c] - want[c]) < 0.06 * most + 1e-3);// (a picture's byte is up to that much of it)
+            }
         }
     }
 }

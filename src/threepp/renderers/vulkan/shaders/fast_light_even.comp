@@ -26,7 +26,7 @@
 // So with the lamps no shadow map answers and the glowing surfaces: how much of them a texel sees is a few rays' word, and of
 // few frames where something moves in their way. Texels that differ by more than that leaves open lie on either side of a
 // shadow's edge, and do not mix. (Of the glowing surfaces, whose colours are seen each for itself, by how much of all the light
-// they differ.)
+// they differ. Of the others each colour mixes for itself.)
 //
 // WHETHER THE LIGHT HAS CHANGED is told here too, for next frame's fast_light.comp (shadowVisImage's fourth picture, w: 1 as it
 // was, 0 another): the mean over the last few frames less the one over many, of the light's brightness and of aoNear. At one
@@ -50,6 +50,7 @@ layout(local_size_x = 8, local_size_y = 8) in;
 #define SHADE_FAST
 #define RTAO_AUX_ACCESS// read (the common functions) and written
 #define DEMOD_COLOR_ACCESS
+#define GI_HALF_ACCESS
 #include "deferred_shade_00_common.glsl"
 #include "surface_plane.glsl"
 #include "fast_lobe.glsl"
@@ -104,7 +105,7 @@ vec3 loneHeld(Lone o, float frames) {
 }
 
 // Whether there is any light a ray was sent to.
-bool lampsAsked() { return pc.emissiveCount > 0u || lights.dirCount > (fastSunRays() ? 1u : 0u) || pc.clusterLightCount > 0u || lights.rectCount > 0u; }
+bool lampsAsked() { return pc.emissiveCount > 0u || othersAsked(); }
 
 // The last few frames less the many.
 vec2 lately(vec4 light, vec4 about) { return vec2(abs(about.x) - lum3(light.xyz), about.y - about.z); }
@@ -199,10 +200,14 @@ void main() {
     vec4 outLight = vec4(light.xyz, 1.0), outLobe = lobe, outAbout = vec4(1.0, shiny, about.zw);
     vec4 outWay = vec4(way, light.w);// w: how many frames all of it is the mean of
     float wild = 1.0;
-    // The lamps' part: the glowing surfaces' light and the others' share, the frames, the glowing surfaces' shares; and their colour.
+    // The lamps' part: the glowing surfaces' light and the others' share of red, the frames, the glowing surfaces' shares; and their
+    // colour, the others' share of green and blue.
     vec4 lampR = imageLoad(indirectImage, hp), lampA = imageLoad(shadowVisImage, hp);
     const vec4 ownR = lampR, ownA = lampA;
-    vec2 lampC = imageLoad(reflectImage, fastQuarter(hp, 3)).xy;
+    vec4 lampC = imageLoad(reflectImage, fastQuarter(hp, 3));
+    const vec3 ownO = vec3(ownR.w, lampC.zw);
+    vec3 lampO = ownO;
+    const bool others = othersAsked();
     const bool lamps = lampsAsked() && ownA.x > 1.0;
     if (ownA.x < 0.5) {
         outAbout = vec4(0.0);// no surface: as rtao.comp has it
@@ -227,9 +232,9 @@ void main() {
         const float ownF = max(ownA.x - 1.0, 1e-3);// its frames
         vec4  sumG = vec4(ownR.xyz, 1.0) * ownF;
         vec3  sumH = ownA.yzw * ownF;
-        vec2  sumC = lampC * ownF;
-        const vec3 ofAll = glowColour(ownR.xyz, lampC) * kGlowBright;// how much of the light's brightness each colour is
-        vec2  sumO = vec2(ownR.w, 1.0) * ownF;
+        vec2  sumC = lampC.xy * ownF;
+        const vec3 ofAll = glowColour(ownR.xyz, lampC.xy) * kGlowBright;// how much of the light's brightness each colour is
+        vec3  sumO = ownO * ownF, allO = vec3(ownF);
         const vec2 mine = lately(light, about);
         vec2  sumD = mine * light.w, sumDD = mine * mine * light.w;
         for (int i = 0; i < 12; ++i) {
@@ -243,15 +248,20 @@ void main() {
             if (light.w > 0.0 && l.w <= 0.0) continue;
             const float like = openLike(its, open);
             if (lamps) {
-                const vec4  R   = imageLoad(indirectImage, tp), A = imageLoad(shadowVisImage, tp);
-                const vec2  by  = vec2(dot(abs(A.yzw - ownA.yzw), ofAll), R.w - ownR.w) / kLampSpread;
+                const vec4  R   = imageLoad(indirectImage, tp), A = imageLoad(shadowVisImage, tp), C = imageLoad(reflectImage, fastQuarter(tp, 3));
+                const float by  = dot(abs(A.yzw - ownA.yzw), ofAll) / kLampSpread.x;
                 const vec3  dif = R.xyz - ownR.xyz;
                 const float gl  = dot(dif, dif) / (kGlowSpread * kGlowSpread * max(max(dot(R.xyz, R.xyz), dot(ownR.xyz, ownR.xyz)), 1e-12));
-                const vec2  is  = like * max(A.x - 1.0, 0.0) * kEach[i >> 2] * smoothstep(0.5, 0.9, facing) * exp(-by * by * min(A.x - 1.0, ownF) - vec2(gl * min(A.x - 1.0, min(ownF, 8.0)), 0.0));
-                sumG += is.x * vec4(R.xyz, 1.0);
-                sumH += is.x * A.yzw;
-                sumC += is.x * imageLoad(reflectImage, fastQuarter(tp, 3)).xy;
-                sumO += is.y * vec2(R.w, 1.0);
+                const float one = like * max(A.x - 1.0, 0.0) * kEach[i >> 2] * smoothstep(0.5, 0.9, facing),
+                            is  = one * exp(-by * by * min(A.x - 1.0, ownF) - gl * min(A.x - 1.0, min(ownF, 8.0)));
+                sumG += is * vec4(R.xyz, 1.0);
+                sumH += is * A.yzw;
+                sumC += is * C.xy;
+                if (others) {
+                    const vec3 O = vec3(R.w, C.zw), offO = (O - ownO) / kLampSpread.y, isO = one * exp(-offO * offO * min(A.x - 1.0, ownF));
+                    sumO += isO * O;
+                    allO += isO;
+                }
             }
             if (light.w <= 0.0) continue;
             const vec4  a    = imageLoad(reflectImage, fastQuarter(tp, 2));
@@ -275,9 +285,10 @@ void main() {
             sumD  += w * d;
             sumDD += w * d * d;
         }
-        lampR = vec4(sumG.xyz / sumG.w, sumO.x / sumO.y);
+        lampR.xyz = sumG.xyz / sumG.w;
         lampA.yzw = sumH / sumG.w;
-        lampC     = sumC / sumG.w;
+        lampC.xy  = sumC / sumG.w;
+        lampO     = sumO / allO;
         if (light.w > 0.0) {
             outLight.xyz = min(loneHeld(sumL, light.w), vec3(kHalfMost));// (a neighbour that faces the light passes on more than it has)
             outWay.xyz   = sumW / all;
@@ -302,6 +313,7 @@ void main() {
     if (fastQuarterHas(hp, 2)) imageStore(demodColorImage, fastQuarter(hp, 2), outAbout.y > 0.5 ? vec4(outLobe.xyz, 1.0 + outLobe.w) : vec4(0.0));
     if (fastQuarterHas(hp, 2)) imageStore(indirectImage, fastQuarter(hp, 2), outWay);
     if (fastQuarterHas(hp, 3)) imageStore(indirectImage, fastQuarter(hp, 3), lampR);
+    if (others) imageStore(giHalfImage, hp, vec4(lampO, 0.0));
     if (fastQuarterHas(hp, 1)) imageStore(shadowVisImage, fastQuarter(hp, 1), lampA);
     imageStore(rtaoImage, hp, outLobe);
     imageStore(rtaoAuxImage, hp, outAbout);

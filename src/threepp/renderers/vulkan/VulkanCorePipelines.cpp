@@ -1158,10 +1158,9 @@ bool VulkanRenderer::Impl::ensureGiHalfImages() {
             // Half the render extent while the half-res GI gather runs, 1x1
             // otherwise: about 7 bytes a pixel of every view that no frame
             // would write, and the descriptors only need something bound.
-            const VkExtent2D ext = giHalfExtent();
+            if (giHalfImagesFit()) return false;
+            const VkExtent2D rays = giHalfExtent(), ext = giGatherExtent();
             auto& g0 = view().rasterGbufs[0];
-            if (g0.giHalf.image != VK_NULL_HANDLE && g0.giHalf.width == ext.width &&
-                g0.giHalf.height == ext.height) return false;
             VkDevice d = ctx->device();
             for (size_t fi = 1; fi < view().rasterGbufs.size(); ++fi) {
                 view().rasterGbufs[fi].giHalf    = {};
@@ -1172,7 +1171,7 @@ bool VulkanRenderer::Impl::ensureGiHalfImages() {
             for (auto& g : view().rasterGbufs) destroyImage2D(ctx->allocator(), d, g.giGuide);
             // The rays: written and read within one frame, so one copy for every
             // slot, as demodColor.
-            g0.giHalf    = createAttachmentImage2D(ext.width, ext.height, VK_FORMAT_R16G16B16A16_SFLOAT,
+            g0.giHalf    = createAttachmentImage2D(rays.width, rays.height, VK_FORMAT_R16G16B16A16_SFLOAT,
                                                    VK_IMAGE_USAGE_STORAGE_BIT,
                                                    VK_IMAGE_ASPECT_COLOR_BIT, "rasterGbuf.giHalf");
             g0.giHalfDir = createAttachmentImage2D(ext.width, ext.height, VK_FORMAT_R8G8B8A8_SNORM,
@@ -1230,10 +1229,8 @@ bool VulkanRenderer::Impl::ensureGiHalfImages() {
 void VulkanRenderer::Impl::syncGiHalfImages() {
             bool idle = false;
             forEachLiveView([&] {
-                const auto& rays = view().rasterGbufs[0].giHalf;
-                const VkExtent2D ext = giHalfExtent();
                 // (A view without images yet gets them with its G-buffer.)
-                if (rays.image == VK_NULL_HANDLE || (rays.width == ext.width && rays.height == ext.height)) return;
+                if (view().rasterGbufs[0].giHalf.image == VK_NULL_HANDLE || giHalfImagesFit()) return;
                 if (!idle) vkDeviceWaitIdle(ctx->device());// what is being replaced may still be in flight
                 idle = true;
                 if (ensureGiHalfImages()) rewriteDeferredDescriptors();

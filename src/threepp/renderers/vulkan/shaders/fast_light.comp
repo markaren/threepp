@@ -22,7 +22,7 @@
 //     ray to a red lamp says something of the red light and nothing of the blue. So where a red lamp is seen and a blue one is not
 //     the light is red. Lamps of one colour, white ones among them, have the three alike, as if they were one number.
 //   The other lights: the shade sums them at every pixel. Up to kRestRays of them get a ray each here; of more, those that
-//     as many even steps along the running sum of what they give fall on.
+//     as many even steps along the running sum of what they give fall on. How much of them is seen is kept for each colour too.
 //
 // THE BOUNCE LIGHT is what one ray over the hemisphere finds, lit where it lands as the other modes' bounce is (gatherEnv).
 // A glossy surface reflects as well, and its ray is drawn from the two by what each passes on, and counts for both by how likely
@@ -57,9 +57,11 @@
 //                   that a surface reflects
 //     the third     x the brightness of the bounce light in the last few frames, below 0 where there is a reflection, y aoNear
 //                   in the last few frames, z aoNear (rtao.comp), w how open the surface is: skyVis where there are probes, else ao
-//     the fourth    xy the colour of all the glowing surfaces, seen or not, Co and Cg, each times the vector's length
+//     the fourth    xy the colour of all the glowing surfaces, seen or not, Co and Cg, each times the vector's length, zw the share
+//                   of the other lights that is seen, of the green and the blue (of the red: indirectImage's w)
 //   rtao.comp's     images are fast_light_even.comp's to write, drawn right after this. rtaoAuxImage's x is Cg of the glowing
 //                   surfaces' colour, evened out.
+//   giHalfImage     fast_light_even.comp's too: xyz the other lights' share, evened out.
 //   demodColorImage for fast_light_even.comp alone, which looks at many texels: xy which way the surface faces (octahedral), z how
 //                   far off it lies along the view, 0 where there is none, w its fine shade. In the second quarter that keeps what
 //                   its first round hands to its second.
@@ -102,7 +104,7 @@ const float kOpenNear     = 2.0; // (rtao.comp's AO_RADIUS)
 // several.
 #define HALF_R mat4
 #define HALF_ALSO mat2x4
-mat2x4 gHalfAlso = mat2x4(0.0);// (and which way the bounce light comes from and gGiRoom, times its frames; xy the glowing surfaces' colour)
+mat2x4 gHalfAlso = mat2x4(0.0);// (and which way the bounce light comes from and gGiRoom, times its frames; xy the glowing surfaces' colour, zw the others' share of green and blue)
 void bounceFetch(ivec2 tp, inout mat4 R) {
     const vec4 b = texelFetch(reflectPrevTex, tp, 0), o = texelFetch(reflectPrevTex, fastQuarter(tp, 1), 0),
                x = texelFetch(reflectPrevTex, fastQuarter(tp, 2), 0);
@@ -189,25 +191,25 @@ void lightAround(ivec2 px, vec2 ndc, vec3 N, float most, out mat4 was, out vec4 
 uint gLampCell  = 0u;
 uint gLampCount = 0u;
 
-// What light k of the list gives a surface at P, as a weight; 0 where a map answers it, or fast_sun.comp. `leaf`: from
-// either side.
-float restWeight(uint k, vec3 P, vec3 N, bool leaf) {
+// What light k of the list gives a surface at P, of each colour; 0 where a map answers it, or fast_sun.comp. `leaf`:
+// from either side.
+vec3 restGives(uint k, vec3 P, vec3 N, bool leaf) {
     if (k < lights.dirCount) {
-        if (k == 0u && (fastSunRays() || !smSunPast(P))) return 0.0;
+        if (k == 0u && (fastSunRays() || !smSunPast(P))) return vec3(0.0);
         vec3 L = normalize(lights.dirLights[k].direction);
         murkSunLeg(P, L);
         const float ndl = dot(N, L);
-        return lum3(lights.dirLights[k].color) * (leaf ? abs(ndl) : max(ndl, 0.0));
+        return lights.dirLights[k].color * (leaf ? abs(ndl) : max(ndl, 0.0));
     }
     k -= lights.dirCount;
     if (k < gLampCount) {
         const uint li = min(clusterGrid[gLampCell + 1u + k], pc.clusterLightCount - 1u);
-        return clusterLights[li].shadowSlot >= 0.0 ? 0.0 : clusterLampPickWeight(li, P, N, leaf, lum3(clusterLights[li].color));
+        return clusterLights[li].shadowSlot >= 0.0 ? vec3(0.0) : clusterLights[li].color * clusterLampPickWeight(li, P, N, leaf, 1.0);
     }
     const RectLight rl = lights.rectLights[k - gLampCount];
-    if (dot(rl.position - P, rl.normal) >= 0.0) return 0.0;
-    return lum3(rl.color) * max(rectFormFactor(N, P, rl.position - rl.halfU - rl.halfV, rl.position + rl.halfU - rl.halfV,
-                                               rl.position + rl.halfU + rl.halfV, rl.position - rl.halfU + rl.halfV), 0.0);
+    if (dot(rl.position - P, rl.normal) >= 0.0) return vec3(0.0);
+    return rl.color * max(rectFormFactor(N, P, rl.position - rl.halfU - rl.halfV, rl.position + rl.halfU - rl.halfV,
+                                         rl.position + rl.halfU + rl.halfV, rl.position - rl.halfU + rl.halfV), 0.0);
 }
 
 // Whether it is wider than a point, and its shadows' edges soft.
@@ -328,42 +330,52 @@ void fastLight() {
     gLampCell  = primaryLampCell(px, worldPos, max(-(viewH.z / viewH.w), 0.0));
     gLampCount = lampRecordCount(gLampCell);
     const uint all = shadowsOn ? lights.dirCount + gLampCount + lights.rectCount : 0u;
-    float sum = 0.0;
-    uint  n   = 0u;
+    vec3 sumC = vec3(0.0);
+    uint n    = 0u;
     for (uint k = 0u; k < all; ++k) {
-        const float w = restWeight(k, worldPos, N, gLeaf);
-        sum += w;
-        n   += w > 0.0 ? 1u : 0u;
+        const vec3 give = restGives(k, worldPos, N, gLeaf);
+        sumC += give;
+        if (lum3(give) > 0.0) ++n;
     }
-    float rest = 1.0;
-    if (sum > 0.0) {
-        rest = 0.0;
-        const float each = sum / float(kRestRays);
+    vec3 rest = vec3(1.0), restMore = vec3(1.0);// (how many times as much of a colour the lights asked have as all of them)
+    if (n > 0u) {
+        vec3  asked = vec3(0.0), found = vec3(0.0);
+        // Drawn by how much of each colour they give, so that a dim blue lamp among bright green ones has its rays too: nothing
+        // else tells of the blue. (Of lamps of one colour that is by their brightness.)
+        const vec3  part = mix(vec3(0.0), kGlowBright / max(sumC, vec3(1e-30)), greaterThan(sumC, vec3(0.0)));
+        const float each = dot(part, sumC) / float(kRestRays);
         float upTo = 0.0, next = each * fastNoise(np, pc.frame, 6u);
         for (uint k = 0u; k < all; ++k) {
-            float w = restWeight(k, worldPos, N, gLeaf);
-            if (w <= 0.0) continue;
+            vec3 give = restGives(k, worldPos, N, gLeaf);
+            if (lum3(give) <= 0.0) continue;
             if (n > kRestRays) {
-                upTo += w;
-                w = 0.0;
-                for (; next < upTo; next += each) w += each;
-                if (w <= 0.0) continue;
-            } else if (w < 1e-3 * sum) {
-                rest += w;// not worth a ray
-                continue;
+                const float chance = dot(part, give);
+                float drawn = 0.0;
+                upTo += chance;
+                for (; next < upTo; next += each) drawn += each;
+                if (drawn <= 0.0) continue;
+                give *= drawn / chance;
             }
-            gRestSoft = gRestSoft || n > kRestRays || restWide(k);
-            rest += w * restSeen(k, orig, worldPos, vec2(fastNoise(np, pc.frame, 7u + 2u * k), fastNoise(np, pc.frame, 8u + 2u * k)));
+            float v = 1.0;
+            if (n > kRestRays || any(greaterThanEqual(give, max(1e-3 * sumC, vec3(1e-30))))) {// (or not worth a ray)
+                gRestSoft = gRestSoft || n > kRestRays || restWide(k);
+                v = restSeen(k, orig, worldPos, vec2(fastNoise(np, pc.frame, 7u + 2u * k), fastNoise(np, pc.frame, 8u + 2u * k)));
+            }
+            asked += give;
+            found += v * give;
         }
-        rest = min(rest / sum, 1.0);
+        // A colour that none of those asked have: nothing is known of it but what the others tell.
+        const bvec3 has = greaterThan(asked, 1e-4 * sumC);
+        rest     = min(mix(vec3(lum3(found) / max(lum3(asked), 1e-30)), found / max(asked, vec3(1e-30)), has), vec3(1.0));
+        restMore = mix(vec3(1.0), asked / max(sumC, vec3(1e-30)), greaterThan(sumC, vec3(0.0)));
     }
 
     // ── With the frames before ──────────────────────────────────────────────
     const float y   = dot(glowE, kGlowBright);
     const vec2  hue = y > 0.0 ? vec2(0.5 * (glowE.r - glowE.b), 0.5 * glowE.g - 0.25 * (glowE.r + glowE.b)) / y : vec2(0.0);
-    vec4 R = vec4(glow, rest);
+    vec4 R = vec4(glow, rest.r);
     vec4 A = vec4(1.0 + counts, vec3(glowSeen / shut));
-    vec2 C = hue * length(glow);
+    vec4 C = vec4(hue * length(glow), rest.gb);
     mat4 was;
     vec4   wasA;
     gOpen = fine.x;
@@ -375,10 +387,19 @@ void fastLight() {
                                                                        : mix(kSeenFrames, kMovedFrames, ifIrradianceReactivity(idsTap.z))));
         const float a = min(counts / (A.x - 1.0), 1.0), b = max(a, 1.0 / kGlowFrames);
         R.xyz = mix(wasR.xyz, R.xyz, b);
-        C     = mix(gHalfAlso[1].xy, C, b);
+        C.xy  = mix(gHalfAlso[1].xy, C.xy, b);
         // Where no light reaches the surface there is nothing to be seen of it: the share stays what it was, and does not
         // spread to the pixels around as if it were lit.
-        R.w = sum > 0.0 ? mix(wasR.w, R.w, gRestSoft ? max(a, 1.0 / kSeenFrames) : seenBefore ? max(a, 1.0 / kHardFrames) : 1.0) : wasR.w;
+        const vec3 restWas = vec3(wasR.w, gHalfAlso[1].zw);
+        if (n > 0u) {// (and of each colour a frame counts by how much of it the lights asked have, as below)
+            const float r = gRestSoft ? max(a, 1.0 / kSeenFrames) : seenBefore ? max(a, 1.0 / kHardFrames) : 1.0;
+            const vec3  g = clamp(restMore, vec3(1e-6), vec3(kGlowMost));
+            rest = mix(restWas, rest, r * g / (1.0 - r + r * g));
+        } else {
+            rest = restWas;
+        }
+        R.w  = rest.r;
+        C.zw = rest.gb;
         // A frame whose points gave twice the light counts twice: what is asked for is how much of the light is seen, and where a
         // near lamp has one of the points only now and then, the mean over the frames as they come is that of the others.
         // So with each colour: one that the lamp asked has none of learns nothing of it.
@@ -453,7 +474,7 @@ void fastLight() {
                 vec4(clamp(way, fp16.x, fp16.y), room));
     imageStore(indirectImage, hp, vec4(clamp(R.xyz, fp16.x, fp16.y), R.w));
     imageStore(shadowVisImage, hp, A);
-    if (fastQuarterHas(hp, 3)) imageStore(reflectImage, fastQuarter(hp, 3), vec4(clamp(C, fp16.x, fp16.y), 0.0, 0.0));
+    if (fastQuarterHas(hp, 3)) imageStore(reflectImage, fastQuarter(hp, 3), vec4(clamp(C.xy, fp16.x, fp16.y), C.zw));
     imageStore(demodColorImage, hp, vec4(octEncode(normalize(nTap.xyz * 2.0 - 1.0)), clamp(-viewH.z / viewH.w, 1e-4, 6.0e4), fine.x));// (what a half float holds)
 }
 
