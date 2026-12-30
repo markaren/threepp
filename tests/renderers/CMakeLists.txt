@@ -561,6 +561,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # Textures prepared on worker threads ahead of the first frame draw the same.
     add_vulkan_test(VulkanPrepareTextures_test)
 
+    # Into the fast mode and out of it with a window's background compiles: no
+    # frame compiles a shade kernel itself.
+    add_vulkan_test(VulkanFastSwitch_test)
+
     # DLSS at every render scale while the scale changes, and what a frame shows
     # when NGX refuses it. That last part drives the upscaler on a context of its
     # own, so it sees the library's private include paths, as OceanFftShared_test.

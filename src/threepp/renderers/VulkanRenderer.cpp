@@ -373,9 +373,7 @@ namespace threepp {
         shadeParams.height             = region().renderExt.height;
         shadeParams.envMipCount        = envImage.mipLevels;
         shadeParams.shadows            = activeShadowMode() != VulkanRenderer::ShadowMode::Off;
-        // The fast mode's kernels have the maps' code whether a lamp in view has a map or not: one that comes into view would
-        // bring another set of kernels with it.
-        shadeParams.shadowMaps         = view().shadowLive || (fastMode_ && shadowMapsActive());
+        shadeParams.shadowMaps         = shadeReadsMaps(view());
         shadeParams.ao                 = rtaoOn;
         shadeParams.frameCounter       = sampleIndex;
         shadeParams.emissiveCount      = emissiveTriCountThisFrame_;

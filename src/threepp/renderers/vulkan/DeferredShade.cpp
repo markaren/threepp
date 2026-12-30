@@ -1970,6 +1970,8 @@ namespace threepp::vulkan {
                          static_cast<uint32_t>(key & 0xFFFFFFFFu), specMask_,
                          static_cast<uint32_t>((key >> 32u) & 0xFFu), ms, regs,
                          background ? " on a worker thread" : "");
+        } else {
+            THREEPP_LOGF(kLogShade, Debug, "%s: %.1f ms%s", label, ms, background ? " on a worker thread" : "");
         }
         ctx_.dumpPipelineStats(perm, label);
     }

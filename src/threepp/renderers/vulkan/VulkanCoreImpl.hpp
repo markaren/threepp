@@ -4157,6 +4157,11 @@ namespace threepp {
         [[nodiscard]] bool shadowMapsActive() const {
             return activeShadowMode() == VulkanRenderer::ShadowMode::ShadowMaps;
         }
+        // Whether the shade kernels of `v` have the maps' code: with a map to read, and in the fast mode without one too (a lamp
+        // that comes into view would bring another set of kernels with it).
+        [[nodiscard]] bool shadeReadsMaps(const ViewContext& v) const {
+            return shadowMapsActive() && (fastMode_ || v.shadowLive);
+        }
         // The fast mode finds the sun's shadows with a ray at every pixel (fast_sun.comp), unless setShadowMode asked for
         // maps: no cascades are drawn then.
         [[nodiscard]] bool sunByRays() const {
