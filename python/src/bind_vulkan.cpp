@@ -2324,6 +2324,9 @@ namespace threepp_py {
                               [](PyVulkanRenderer& r) { return r.native().virtualizedCacheLimitMb(); },
                               [](PyVulkanRenderer& r, unsigned int v) { r.native().setVirtualizedCacheLimitMb(v); },
                               "The most the cluster cache directory keeps, in megabytes (default 4096; 0 = no limit): when a hierarchy is written, and when the directory is first used, the oldest files are deleted until the rest fit (a file that is read counts as new). THREEPP_VULKAN_CLUSTER_CACHE_MB sets the starting value.")
+                .def("prepare_textures",
+                     [](PyVulkanRenderer& r, Object3D& object) { r.native().prepareTextures(object); }, py::arg("object"),
+                     "Start on the textures of every mesh under `object` (mip chains and block compression, most of a first frame's time) on worker threads and return at once: for a scene that is loaded in parts, while the rest of it is still being made. The frame that first draws them takes them ready, or waits for what is left. A texture must not be edited before that frame.")
                 .def("wait_for_virtualization",
                      [](PyVulkanRenderer& r) {
                          py::gil_scoped_release release;

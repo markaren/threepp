@@ -20503,6 +20503,10 @@ class VulkanRenderer:
         """
         Whether temporal anti-aliasing is on for this view.
         """
+    def prepare_textures(self, object: Object3D) -> None:
+        """
+        Start on the textures of every mesh under `object` (mip chains and block compression, most of a first frame's time) on worker threads and return at once: for a scene that is loaded in parts, while the rest of it is still being made. The frame that first draws them takes them ready, or waits for what is left. A texture must not be edited before that frame.
+        """
     def wait_for_virtualization(self) -> None:
         """
         Block until every cluster hierarchy being built has landed (and been written to the cache), for tests and films that want the same picture every run. A frame never waits on its own.

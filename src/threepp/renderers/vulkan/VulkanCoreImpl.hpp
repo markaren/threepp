@@ -3850,6 +3850,11 @@ namespace threepp {
         // so their encodes run side by side; a hidden span's start from
         // pumpHiddenAdmissions, a few a frame.
         uint32_t prepareTexturesAsync(Mesh& m);
+        // The same for many meshes at once, in turn (TextureQueue): a scene
+        // being loaded, or a rebuild's new entries.
+        void queueTextures(const Mesh& m);
+        // Neither resident nor being prepared.
+        bool isNewTexture(const std::shared_ptr<Texture>& t) const;
         // Every map buildMaterialDesc would admit for `m` (null where unset).
         static std::vector<std::shared_ptr<Texture>> texturesOf(const Mesh& m);
         void pumpHiddenAdmissions();

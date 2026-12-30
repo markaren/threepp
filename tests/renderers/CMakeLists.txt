@@ -555,6 +555,9 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # picture sizes where the depth pyramid's levels end in three texels too.
     add_vulkan_test(VulkanOcclusionHole_test)
 
+    # Textures prepared on worker threads ahead of the first frame draw the same.
+    add_vulkan_test(VulkanPrepareTextures_test)
+
     # DLSS at every render scale while the scale changes, and what a frame shows
     # when NGX refuses it. That last part drives the upscaler on a context of its
     # own, so it sees the library's private include paths, as OceanFftShared_test.

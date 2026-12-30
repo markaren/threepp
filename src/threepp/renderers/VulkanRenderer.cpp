@@ -2754,6 +2754,10 @@ namespace threepp {
         return core()->dlssRrAvailableOrPending();
     }
 
+    void VulkanRenderer::prepareTextures(Object3D& object) {
+        object.traverseType<Mesh>([&](Mesh& m) { core()->queueTextures(m); });
+    }
+
     void VulkanRenderer::setTextureAnisotropy(float aniso) {
         core()->setTextureAnisotropy(vulkan::finiteOr(aniso, core()->textureAnisoOverride_, "setTextureAnisotropy"));
     }

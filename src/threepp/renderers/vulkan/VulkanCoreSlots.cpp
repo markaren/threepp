@@ -1369,24 +1369,30 @@ uint32_t VulkanRenderer::Impl::prepareTexturesAsync(Mesh& m) {
             const bool bc7 = bc7SampledSupported();
             uint32_t started = 0u;
             for (const auto& t : texturesOf(m)) {
-                if (!t) continue;
-                const Texture* key = t.get();
-                if (const auto it = textureCache.find(key); it != textureCache.end()) {
-                    const auto live = it->second.ref.lock();
-                    if (live && live.get() == key) continue;// resident already
-                }
-                if (preparingTextures_.count(key) != 0u) continue;
-                PreparingTexture pt;
-                pt.tex = t;
-                pt.version = t->version();
+                if (!isNewTexture(t)) continue;
                 // The CPU half only: it reads the texture's image and nothing of
                 // the renderer's state.
-                pt.job = std::async(std::launch::async,
-                                    [this, t, bc7] { return prepareMaterialImage(t.get(), bc7); });
-                preparingTextures_.emplace(key, std::move(pt));
+                auto job = std::async(std::launch::async, [this, t, bc7] { return prepareMaterialImage(t.get(), bc7); });
+                preparingTextures_.emplace(t.get(), PreparingTexture{t, TextureGiven::of(*t), std::move(job)});
                 ++started;
             }
             return started;
+        }
+
+bool VulkanRenderer::Impl::isNewTexture(const std::shared_ptr<Texture>& t) const {
+            if (!t || preparingTextures_.count(t.get()) != 0u) return false;
+            const auto it = textureCache.find(t.get());
+            return it == textureCache.end() || it->second.ref.lock() != t;
+        }
+
+void VulkanRenderer::Impl::queueTextures(const Mesh& m) {
+            const bool bc7 = bc7SampledSupported();
+            for (const auto& t : texturesOf(m)) {
+                if (!isNewTexture(t)) continue;
+                std::packaged_task<PreparedMaterialImage()> job([this, t, bc7] { return prepareMaterialImage(t.get(), bc7); });
+                preparingTextures_.emplace(t.get(), PreparingTexture{t, TextureGiven::of(*t), job.get_future()});
+                textureQueue_.add(std::move(job));
+            }
         }
 
 void VulkanRenderer::Impl::pumpHiddenAdmissions() {
