@@ -22,6 +22,7 @@
 #include "threepp/lights/SpotLight.hpp"
 #include "threepp/materials/LineBasicMaterial.hpp"
 #include "threepp/materials/MeshBasicMaterial.hpp"
+#include "threepp/materials/MeshPhysicalMaterial.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/objects/LineSegments.hpp"
@@ -942,6 +943,51 @@ TEST_CASE("The fast mode lights and shadows a scene as the default does") {
     INFO("back again: lit " << lit << " and shadowed " << dark << ", before " << wanted[3].first << " and " << wanted[3].second);
     CHECK(std::abs(lit / wanted[3].first - 1) < 0.05);
     CHECK(std::abs(dark - wanted[3].second) < 0.05 * lit);
+}
+
+TEST_CASE("The fast mode lights smooth, coated and soft surfaces as the default does") {
+
+    Rig rig(false);
+    if (!rig.gpu) SKIP("no Vulkan device");
+    if (!rig.gpu.renderer->rayTracingSupported()) SKIP("no fast mode without ray tracing");
+
+    // Four squares side by side, under a lamp without a shadow map whose mirror image is above them.
+    // Three face the eye. The smooth one is long and laid back, for it mirrors at a flat angle only.
+    const std::array<const char*, 4> names{"smooth", "coated", "cloth", "skin"};
+    for (int i = 0; i < 4; ++i) {
+        auto material = MeshPhysicalMaterial::create();
+        material->color = Color(0xb0b0b0);
+        material->roughness = i == 0 ? 0.2f : 0.7f;
+        if (i == 1) material->clearcoat = 1.f;
+        if (i == 2) material->sheenColor = Color(0x8080ff);
+        if (i == 3) material->skin = 1.f;
+        auto square = Mesh::create(PlaneGeometry::create(1, 1), material);
+        square->position.x = 1.2f * (float(i) - 1.5f);
+        if (i == 0) {
+            square->scale.y = 4;
+            square->rotation.x = math::degToRad(-78.f);
+        }
+        rig.scene.add(square);
+    }
+    auto lamp = PointLight::create(0xffffff, 12.f);
+    lamp->position.set(0, 2.5f, 1.5f);
+    rig.scene.add(lamp);
+
+    const auto shoot = [&](bool fast) {
+        rig.switchTo(fast);
+        rig.gpu.renderer->resetTemporalHistory();
+        const auto shot = rig.shoot(60);
+        std::array<double, 4> light{};
+        // (The picture is 7.7 m wide where the squares are.)
+        for (int i = 0; i < 4; ++i) light[i] = shot.linear(0.5 + 1.2 * (i - 1.5) / 7.7, 0.5);
+        return light;
+    };
+    const auto wanted = shoot(false), got = shoot(true);
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        INFO(names[i] << ": " << got[i] << ", by default " << wanted[i]);
+        REQUIRE(wanted[i] > 0.05);
+        CHECK(std::abs(got[i] / wanted[i] - 1) < 0.1);
+    }
 }
 
 TEST_CASE("The fast mode draws no black specks on a near edge before a far wall that a lamp lights") {

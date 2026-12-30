@@ -955,7 +955,7 @@ void rtaoGather(ivec2 px, float centerViewZ, vec3 N,
                 litB += w * lit * (facing > 0.5 ? turn : min(turn, 1.0));
                 const vec4 r = texelFetch(rtaoTex, tp, 0), aux = imageLoad(rtaoAuxImage, tp);
                 litC += w * aux.r;
-#ifdef SHADE_FAST
+#ifndef GI_GATHER_PASS// (it writes that image. Every kernel reads it here: the fast mode's smooth and special surfaces have no SHADE_FAST one)
                 if (others) litO += w * imageLoad(giHalfImage, tp).rgb;
 #endif
                 litL += w * aux.g * vec4(r.xyz, 1.0);
