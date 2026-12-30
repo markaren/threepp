@@ -77,7 +77,7 @@ namespace {
     class Slopes: public WayGrid {
 
     public:
-        Slopes(const Land& land, const StreamOptions& options, const MapPoint& from, const MapPoint& to)
+        Slopes(const OldLand& land, const StreamOptions& options, const MapPoint& from, const MapPoint& to)
             : WayGrid(from, to, std::clamp(0.35 * (to - from).length(), 12.0, 90.0), 1.25), height_(count()), toll_(count()), steep_(count()) {
 
             ThreadPool::shared().parallelFor(0, nz_, [&](int j) {
@@ -111,7 +111,7 @@ namespace {
         std::vector<float> height_, toll_, steep_;
     };
 
-    MapLine wayOf(const Land& land, const StreamOptions& o, const std::vector<Vector3>& points, float seed) {
+    MapLine wayOf(const OldLand& land, const StreamOptions& o, const std::vector<Vector3>& points, float seed) {
 
         MapLine line;
         if (o.wander <= 0.f) {
@@ -183,11 +183,32 @@ void Corridors::Impl::layStreams() {
         const auto& o = st.options;
         if (st.line.stations.empty()) {
             auto points = st.points;
-            if (land.at(points.front().x, points.front().z) < land.at(points.back().x, points.back().z)) std::reverse(points.begin(), points.end());
+            if (o.into < 0 && land.at(points.front().x, points.front().z) < land.at(points.back().x, points.back().z)) std::reverse(points.begin(), points.end());
+            st.mouth = o.mouth;
+            if (o.into >= 0) {
+                const Stream& other = streams[o.into];// which is laid by now
+                const auto& all = other.line.stations;
+                const auto far = [&](const Station& a) { return std::hypot(a.x - points.back().x, a.z - points.back().z); };
+                const auto nearest = std::min_element(all.begin(), all.end(), [&](const Station& a, const Station& b) { return far(a) < far(b); });
+                points.back().set(nearest->x, 0.f, nearest->z);
+                st.mouth = other.top[nearest - all.begin()];
+            }
             st.line.follow(wayOf(land, o, points, 57.f * static_cast<float>(k)));
 
             auto& stations = st.line.stations;
             const int n = static_cast<int>(stations.size());
+            st.meets = n - 1;
+            if (o.into >= 0) {
+                const Stream& other = streams[o.into];
+                const auto isInIt = [&](const Station& p) {
+                    for (std::size_t j = 0; j < other.half.size(); ++j) {
+                        const auto& q = other.line.stations[j];
+                        if (std::hypot(p.x - q.x, p.z - q.z) < other.half[j] + 0.3f) return true;
+                    }
+                    return false;
+                };
+                while (st.meets > n / 2 && isInIt(stations[st.meets])) --st.meets;
+            }
             const auto blur = [&](std::vector<float>& v, int r) {
                 std::vector<double> sum(n + 1, 0.0);
                 for (int i = 0; i < n; ++i) sum[i + 1] = sum[i] + v[i];
@@ -210,10 +231,16 @@ void Corridors::Impl::layStreams() {
                 const auto& p = stations[i];
                 float low = kNowhere;
                 for (const float l : {-st.half[i] - 0.5f, 0.f, st.half[i] + 0.5f}) low = std::min(low, land.at(p.x - p.tz * l, p.z + p.tx * l));
-                const float dug = low - o.bank - o.depth, still = o.mouth - o.depth;
+                const float dug = low - o.bank - o.depth, still = st.mouth - o.depth;
                 st.natural[i] = low < still ? low : std::max(dug, still);
             }
             for (int round = 0; round < 2; ++round) blur(st.natural, 6);
+            if (o.into >= 0) {// level with it from its side on, and up from there ever steeper: it has cut itself down to it
+                for (int i = 0; i < n; ++i) {
+                    const float up = static_cast<float>(std::max(st.meets - i, 0)) * st.line.step;
+                    st.natural[i] = std::min(st.natural[i], st.mouth - o.depth + (0.05f + 0.02f * up) * up);
+                }
+            }
             for (int i = n - 2; i >= 0; --i) st.natural[i] = std::min(st.natural[i], st.natural[i + 1] + kSteepest * st.line.step);
             for (int i = 1; i < n; ++i) st.natural[i] = std::min(st.natural[i], st.natural[i - 1] - kLeastFall * st.line.step);
 
@@ -241,6 +268,9 @@ void Corridors::Impl::digBed(Stream& st, const std::vector<Lowered>& lowered) co
             even[i] = std::max(even[i], 1.f - smooth(0.8f, 2.5f, past));
             if (past < 0.6f) base[i] = std::min(base[i], mix(low.level0, low.level1, std::clamp((s - low.from) / std::max(low.to - low.from, 0.01f), 0.f, 1.f)));
         }
+    }
+    if (o.into >= 0) {// nor bars, where it runs out into another
+        for (int i = 0; i < n; ++i) even[i] = std::max(even[i], 1.f - smooth(0.8f, 2.5f, static_cast<float>(st.meets - i) * step));
     }
     for (int i = n - 2; i >= 0; --i) base[i] = std::min(base[i], base[i + 1] + kSteepest * step);
     for (int i = 1; i < n; ++i) base[i] = std::min(base[i], base[i - 1] - kLeastFall * step);
@@ -293,7 +323,7 @@ void Corridors::Impl::digBed(Stream& st, const std::vector<Lowered>& lowered) co
 
     // It runs over each bar and stands in the pool behind it.
     st.top.resize(n);
-    float level = std::max(st.bed[n - 1] + 0.75f * o.depth, o.mouth);
+    float level = std::max(st.bed[n - 1] + 0.75f * o.depth, st.mouth);
     for (int i = n - 1; i >= 0; --i) st.top[i] = level = std::max(st.bed[i] + 0.75f * o.depth, level);
 }
 
@@ -848,10 +878,10 @@ std::shared_ptr<River> Corridors::river(int number, const std::vector<Object3D*>
         if (!all.streamFoot(x, z, k, f) || k != number) return -1e9f;
         return std::hypot(f.l, f.past) < at(st.half, st.line.step, f.s) + 0.2f ? st.topAt(f.s, f.l) : -1e9f;
     };
-    const auto &first = stations[std::min(stations.size() - 1, static_cast<std::size_t>(0.5f * o.width / st.line.step))], &last = stations.back();
+    const auto &first = stations[std::min(stations.size() - 1, static_cast<std::size_t>(0.5f * o.width / st.line.step))], &last = stations[st.meets];
     const float in = std::max(0.4f * o.width, 2.f * site.cellSize), out = 0.6f * o.width + 0.4f;
     site.inflows = {{first.x - in, first.z - in, first.x + in, first.z + in, st.flow}};
-    site.outflows = {{last.x - out, last.z - out, last.x + out, last.z + out, st.top.back()}};
+    site.outflows = {{last.x - out, last.z - out, last.x + out, last.z + out, st.top[st.meets]}};
     site.freeboard = 0.8f * o.bank;
     site.roughness = [&](float, float) { return st.rough; };
 
@@ -882,6 +912,7 @@ int Corridors::addStream(const std::vector<Vector3>& points, const StreamOptions
     st.options.bank = std::clamp(options.bank, 0.15f, 5.f);
     st.options.bankAngle = std::clamp(options.bankAngle, 10.f, 60.f);
     st.options.clearing = std::max(options.clearing, 0.f);
+    if (options.into < -1 || options.into >= static_cast<int>(pimpl_->streams.size())) throw std::invalid_argument("Corridors: a stream can only run out into an earlier one");
     pimpl_->streams.push_back(std::move(st));
     layAgain();// the roads have to get over it
     return static_cast<int>(pimpl_->streams.size()) - 1;

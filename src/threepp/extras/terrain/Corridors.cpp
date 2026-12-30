@@ -1654,7 +1654,7 @@ Corridors::Corridors(std::function<float(float, float)> height, float cell): pim
 
 Corridors::Corridors(const Mesh& terrain): pimpl_(std::make_unique<Impl>()) {
 
-    pimpl_->land = Land(terrain);
+    pimpl_->land = OldLand(terrain);
     pimpl_->margin = 1.42f * std::min(pimpl_->land.cell(), kFinest);// shape() sees to it
 }
 

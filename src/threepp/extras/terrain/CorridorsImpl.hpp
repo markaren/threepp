@@ -111,13 +111,13 @@ namespace threepp::terrain {
     [[nodiscard]] MapLine evened(const MapLine& line, bool closed, const std::vector<Even>& parts, double own, double least, const std::array<bool, 2>& isBound);
 
     // The ground as it was before any road.
-    class Land {
+    class OldLand {
 
     public:
         std::function<float(float, float)> height;
 
-        Land() = default;
-        explicit Land(const Mesh& terrain);
+        OldLand() = default;
+        explicit OldLand(const Mesh& terrain);
 
         [[nodiscard]] float at(float x, float z) const { return height ? height(x, z) : lattice(x, z); }
 
@@ -366,6 +366,8 @@ namespace threepp::terrain {
         std::vector<float> lips;      // the stations where it falls
         float flow = 0;          // m^3/s
         float rough = 0.045f;    // Manning's n
+        float mouth = -kNowhere; // the water that it runs out into
+        int meets = 0;           // the station where it comes to the side of that, if it is a stream, else its last
 
         // The station whose bed and water are found so far to the right of s, and where to look for those of s.
         [[nodiscard]] float over(float s, float l) const;
@@ -401,7 +403,7 @@ namespace threepp::terrain {
 
     struct Corridors::Impl {
 
-        Land land;
+        OldLand land;
         float margin = 1;// the bed is wider than the road by this, so that no triangle of a slope cuts into the road
 
         // A road as it was asked for, its line through these points alone, and where it is crossed.
@@ -442,7 +444,7 @@ namespace threepp::terrain {
         [[nodiscard]] std::shared_ptr<FloatBufferAttribute> detailOf(const std::vector<float>& positions, const Matrix4& world) const;
 
         // The terrain with finer cells along the roads.
-        [[nodiscard]] std::shared_ptr<BufferGeometry> refine(const BufferGeometry& from, const Land& grid, const Matrix4& world) const;
+        [[nodiscard]] std::shared_ptr<BufferGeometry> refine(const BufferGeometry& from, const OldLand& grid, const Matrix4& world) const;
 
         // Makes the triangles by the tunnels' openings smaller and cuts those between two zones in two, each part on its own
         // side of the step.
