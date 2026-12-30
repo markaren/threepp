@@ -530,6 +530,9 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # it, in a mirror and behind a pane.
     add_vulkan_test(VulkanLeafBounce_test)
 
+    # The sun in the haze outside, on a floor nothing else lights: as the path tracer has it.
+    add_vulkan_test(VulkanHazeBounce_test)
+
     # Camera-model geometry: film gauge / focal length round-trip and the
     # reported cameraIntrinsics() checked against the renderer's own
     # projection. Numeric (not pixel) claims, so unlike the goldens this is
