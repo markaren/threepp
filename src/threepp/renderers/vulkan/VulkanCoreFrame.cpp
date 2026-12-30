@@ -1105,7 +1105,7 @@ bool VulkanRenderer::Impl::beginDeferredFrame(Object3D& scene, Camera& camera) {
             // Safe to write motionMatBuffers[currentFrame] now that the
             // inFlight[currentFrame] fence has been signaled — the GPU has
             // finished its previous use of this slot.
-            computeAndUploadMotionMatrices(currentFrame, lastVisibleEntries_);
+            computeAndUploadMotionMatrices(currentFrame, camera, lastVisibleEntries_);
             // Same fence guarantee covers materialDescsBuffers[currentFrame].
             // ensureSceneBuilt staged any material-value change in
             // matTable_ and marked the record ranges it patched; flush this

@@ -547,6 +547,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # far wall's blur is even right up to it.
     add_vulkan_test(VulkanDofNearEdge_test)
 
+    # A body gets its true motion vector as soon as a camera can see it move,
+    # through a lens of a few degrees too, and none for a tremble at rest.
+    add_vulkan_test(VulkanSettledMotion_test)
+
     # Occlusion culling keeps what shows through a hole in something near, at
     # picture sizes where the depth pyramid's levels end in three texels too.
     add_vulkan_test(VulkanOcclusionHole_test)

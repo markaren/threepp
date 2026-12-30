@@ -221,11 +221,17 @@ namespace threepp::vulkan::impl {
         // without a span so that the ranges are marked in entry order.
         struct MotionJob {
             EntrySpan* span = nullptr;
-            uint32_t   first = 0, count = 0;// the entries to write
+            uint32_t   first = 0, count = 0;  // the entries to write
+            uint32_t   editLo = 0, editHi = 0;// the entries that can have moved this frame
         };
         struct MotionFound {
-            uint32_t nonLo = ~0u, nonHi = 0u;// the entries left non-identity, none when nonLo >= nonHi
+            // the entries left non-identity, or held at an earlier pose; none when nonLo >= nonHi
+            uint32_t nonLo = ~0u, nonHi = 0u;
             bool     changed = false;
+            void keepRow(uint32_t i) {
+                nonLo = std::min(nonLo, i);
+                nonHi = std::max(nonHi, i + 1u);
+            }
             void add(const MotionFound& f) {
                 nonLo   = std::min(nonLo, f.nonLo);
                 nonHi   = std::max(nonHi, f.nonHi);

@@ -2754,7 +2754,9 @@ namespace threepp {
         // remap restores surviving history) and by the accumulation resets.
         void seedMotionState(const std::vector<MeshEntry>& entries);
 
-        void computeAndUploadMotionMatrices(uint32_t frame,
+        // `camera` is the primary view's: what counts as standing still is what
+        // no view sees move.
+        void computeAndUploadMotionMatrices(uint32_t frame, Camera& camera,
                                             const std::vector<MeshEntry>& entries);
 
         // ── GPU instance expansion (stage 1) ────────────────────────────────
