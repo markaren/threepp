@@ -264,7 +264,10 @@ namespace threepp_py {
               "doubled along the seams. It is cut into few pieces, none of which overlap or are mirrored, all at the same "
               "scale. stretch: how much longer or shorter a length may get, for all but a twentieth of a piece; less stretch is "
               "more pieces. size, margin: texels along the sheet, and how many stay free between two pieces. parts: a number "
-              "per triangle; a seam runs wherever two that differ meet.");
+              "per triangle; a seam runs wherever two that differ meet.\n\n"
+              "A piece far longer than the others, such as a strap, is cut across, as it would make the picture coarser for all "
+              "of them. That can only be done between its triangles, and thin_geometry leaves a straight strap with triangles as "
+              "long as it is.");
     }
 
 }// namespace threepp_py

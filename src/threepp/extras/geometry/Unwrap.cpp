@@ -4,6 +4,7 @@
 
 #include "unwrap/Cut.hpp"
 #include "unwrap/Pack.hpp"
+#include "unwrap/Shorten.hpp"
 
 #include "meshoptimizer.h"
 
@@ -469,6 +470,30 @@ Unwrapped threepp::unwrap(const BufferGeometry& geometry, const UnwrapOptions& o
             for (auto& q : parts) next.push_back(std::move(q));
         }
         open = std::move(next);
+    }
+
+    // Those that are so long that the sheet can't be three fifths full for them are cut across, if they hold back enough of the
+    // others. One that is about all there is stays whole.
+    std::vector<double> flat(done.size(), 0.);
+    for (std::size_t i = 0; i < done.size(); ++i)
+        for (const auto& t : done[i].laid.uv) flat[i] += 0.5 * std::abs(cross(t[1] - t[0], t[2] - t[0]));
+    const double whole = std::accumulate(flat.begin(), flat.end(), 0.), side = std::sqrt(whole / 0.6);
+    std::vector<std::size_t> longer;
+    double held = whole;
+    for (std::size_t i = 0; i < done.size(); ++i) {
+        std::vector<Point2> points;
+        for (const auto& rim : done[i].laid.rims) points.insert(points.end(), rim.begin(), rim.end());
+        if (!points.empty() && Extent(points).side > side) longer.push_back(i), held -= flat[i];
+    }
+    if (held < 0.2 * whole) longer.clear();
+    for (const std::size_t i : longer) {
+        auto shorter = Shortener(s, done[i].triangles, done[i].laid.uv).parts(0.5 * side);
+        for (std::size_t k = 0; k < shorter.size(); ++k) {
+            Part part{std::move(shorter[k].first), 0, std::move(shorter[k].second)};
+            if (k == 0) done[i] = std::move(part);
+            else
+                done.push_back(std::move(part));
+        }
     }
 
     std::vector<std::vector<std::vector<Point2>>> rims;

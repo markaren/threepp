@@ -187,6 +187,42 @@ TEST_CASE("unwrap: what is flat already isn't stretched, and the scale is what i
     CHECK(u.density > 240.f);// it is turned so as to fill the sheet from one side to the other, or better
 }
 
+TEST_CASE("unwrap: a piece that is longer than the sheet doesn't hold back the others") {
+
+    // A ball, and a strap beside it: of many triangles, or of two that are as long as it is.
+    const auto with = [](float length, int rows) {
+        const auto ball = SphereGeometry::create(1, 48, 24);
+        const auto strap = PlaneGeometry::create(length, 0.3f, rows, rows > 1 ? 3 : 1);
+        auto positions = ball->getAttribute<float>("position")->array();
+        auto index = ball->getIndex()->array();
+        const auto first = static_cast<unsigned int>(positions.size() / 3);
+        for (const float x : strap->getAttribute<float>("position")->array()) positions.push_back(x + 3.f);
+        for (const auto i : strap->getIndex()->array()) index.push_back(first + i);
+        return made(std::move(positions), std::move(index));
+    };
+    const UnwrapOptions o;
+    const int alone = unwrap(*with(3.f, 30), o).count;
+    for (const float length : {12.f, 24.f, 40.f}) {
+        INFO("a strap of " << length);
+        const auto g = with(length, static_cast<int>(10.f * length));
+        const auto u = unwrap(*g, o);
+        CHECK(u.used > 0.55f);
+        CHECK(u.count > alone);
+        CHECK(u.count <= alone + 16);
+        CHECK(sameTriangles(*g, u));
+        const auto r = study(u, o);
+        CHECK(r.outside == 0);
+        CHECK(r.turned == 0);
+        CHECK(r.shared == 0);
+        CHECK(r.crowded == 0);
+        CHECK(r.strained < 0.05);
+    }
+    // Triangles stay whole, so there is nothing to be had from cutting it.
+    CHECK(unwrap(*with(24.f, 1), o).count == alone);
+    // Nor where there is nothing but a strap.
+    CHECK(unwrap(*PlaneGeometry::create(24, 0.3f, 240, 3), o).count == 1);
+}
+
 TEST_CASE("unwrap: a seam runs between parts, and what isn't joined is never one piece") {
 
     const auto plane = PlaneGeometry::create(1, 1, 8, 8);

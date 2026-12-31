@@ -22619,6 +22619,8 @@ def thin_geometry(geometry: BufferGeometry, off: typing.SupportsFloat | typing.S
 def unwrap(geometry: BufferGeometry, stretch: typing.SupportsFloat | typing.SupportsIndex = 1.2999999523162842, size: typing.SupportsInt | typing.SupportsIndex = 2048, margin: typing.SupportsFloat | typing.SupportsIndex = 4.0, parts: typing.Annotated[numpy.typing.ArrayLike, numpy.int32] | None = None) -> Unwrapped:
     """
     Lays the surface of any mesh out flat, so that a picture can be put on it: gives it a uv, with its vertices doubled along the seams. It is cut into few pieces, none of which overlap or are mirrored, all at the same scale. stretch: how much longer or shorter a length may get, for all but a twentieth of a piece; less stretch is more pieces. size, margin: texels along the sheet, and how many stay free between two pieces. parts: a number per triangle; a seam runs wherever two that differ meet.
+    
+    A piece far longer than the others, such as a strap, is cut across, as it would make the picture coarser for all of them. That can only be done between its triangles, and thin_geometry leaves a straight strap with triangles as long as it is.
     """
 def voxel_downsample(points: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], voxel_size: typing.SupportsFloat | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float32]:
     """

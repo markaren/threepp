@@ -6,6 +6,10 @@
 // The surface is cut into few pieces, each of which lies flat without being stretched more than asked for. Seams run
 // through folds rather than over ridges where there is a choice. No two places share a spot on the sheet, no piece is
 // mirrored, and all have the same number of texels to a unit of length.
+//
+// So one that is far longer than the others, such as a strap, is cut across: it would make the picture coarser for all of
+// them. That can only be done between its triangles, and thinGeometry() leaves a straight strap with triangles as long as it
+// is. One that is about all there is stays whole.
 
 #ifndef THREEPP_UNWRAP_HPP
 #define THREEPP_UNWRAP_HPP
