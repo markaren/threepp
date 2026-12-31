@@ -271,3 +271,55 @@ def test_joint_between_articulation_links_closes_a_loop():
     assert moved > 0.1, "the loop should swing under the sideways gravity"
     assert gap < 0.005, f"the ball joint should hold the loop closed (gap {gap * 1000:.1f} mm)"
     assert gap_after_swing(False)[0] > 0.05, "without the joint the coupler leaves the second bar"
+
+
+@pytest.mark.parametrize("tolerance, slack", [(None, 0.025), (0.0, 0.0), (0.01, 0.01)])
+def test_distance_joint_tolerance_is_the_slack_before_it_pulls(tolerance, slack):
+    """A weight on a springy tether hangs at length + tolerance + weight / stiffness."""
+    world = tp.PhysxWorld(fixed_timestep=1 / 1200, max_substeps=1)
+    ball = tp.Mesh(tp.SphereGeometry(0.02), tp.MeshBasicMaterial())
+    ball.position.set(0, 5, 0)
+    body = world.add(ball, density=1 / (4 / 3 * np.pi * 0.02**3))
+    body.set_linear_damping(5)
+    p = tp.Joint.Params()
+    assert p.tolerance is None
+    p.type, p.upper, p.stiffness, p.damping = tp.Joint.Type.DISTANCE, 0.25, 2000.0, 40.0
+    p.tolerance = tolerance
+    joint = tp.Joint(world, None, body, tp.Vector3(0, 5, 0), params=p)
+    for _ in range(3600):
+        world.step(1 / 1200)
+    assert joint.position == pytest.approx(0.25 + slack + body.mass * 9.81 / 2000, abs=5e-4)
+
+
+def test_joint_refuses_a_negative_tolerance():
+    world = tp.PhysxWorld()
+    body = world.add(box())
+    p = tp.Joint.Params()
+    p.type, p.upper, p.tolerance = tp.Joint.Type.DISTANCE, 1.0, -0.01
+    with pytest.raises(ValueError):
+        tp.Joint(world, None, body, tp.Vector3(), params=p)
+
+
+@pytest.mark.parametrize("kind, default", [("body", 100), ("link", 50)])
+def test_max_angular_velocity_caps_the_spin(kind, default):
+    """A torque takes a rod up to its cap and no further; raised, the rod goes past the old one."""
+    world = tp.PhysxWorld(gravity=tp.Vector3(0, 0, 0), fixed_timestep=1 / 600, max_substeps=1)
+    rod = tp.Mesh(tp.CapsuleGeometry(0.01, 0.4), tp.MeshBasicMaterial())
+    if kind == "body":
+        body = world.add(rod)
+    else:
+        art = world.create_articulation(fixed_base=False)
+        body = art.add_link(rod)
+        art.finalize()
+    assert body.max_angular_velocity == pytest.approx(default)
+
+    def spin():
+        for _ in range(200):  # 1.3 rad/s a step: a link is held before the step's own torque
+            body.add_torque(tp.Vector3(0, 0.005, 0))
+            world.step(1 / 600)
+        return body.angular_velocity.y if kind == "body" else art.root_velocity()[4]
+
+    assert spin() == pytest.approx(default, abs=1.5)
+    body.max_angular_velocity = 1000
+    assert body.max_angular_velocity == pytest.approx(1000)
+    assert default * 1.5 < spin() < 1010
