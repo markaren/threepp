@@ -658,6 +658,39 @@ TEST_CASE("down an ordinary stair he takes one tread at a time, the first one to
     }
 }
 
+TEST_CASE("up an ordinary stair he takes one tread at a time and stays over his feet") {
+
+    constexpr float rise = 0.165f, tread = 0.30f;
+    constexpr int steps = 9;
+    const float speed = GENERATE(1.2f, 1.45f);
+    const auto level = floorOnly();
+    for (int i = 0; i < steps; ++i) box(*level, 0, 0, 3.f + tread * (static_cast<float>(i) + 0.5f), 4, rise * static_cast<float>(i + 1), tread);
+    box(*level, 0, 0, 3.f + tread * steps + 3.f, 4, rise * steps, 6);
+    for (const float from : {0.f, 0.2f, 0.4f, 0.6f}) {
+        Walker w(*level, {0, 0, from});
+        w.controller.settings.walkSpeed = speed;
+        float widest = 0.f, reaches = 0.f;
+        int lands = 0;
+        bool was[2] = {true, true};
+        w.run(7.5f, forward(), [&] {
+            const HumanoidAnimator::Foot feet[2] = {w.animator->foot(true), w.animator->foot(false)};
+            const float z = w.controller.position().z;
+            if (feet[0].planted && feet[1].planted) widest = std::max(widest, std::abs(feet[0].position.y - feet[1].position.y));
+            for (int i = 0; i < 2; ++i) {
+                if (feet[i].planted && !was[i] && z > 3.f + tread && z < 3.f + tread * (steps - 1)) {
+                    reaches += feet[i].position.z - z;
+                    ++lands;
+                }
+                was[i] = feet[i].planted;
+            }
+        });
+        INFO("at " << speed << " m/s from " << from << ": the feet stand up to " << widest << " m apart in height and land " << reaches / static_cast<float>(lands) << " m ahead");
+        CHECK(w.controller.position().y > rise * steps - 0.01f);
+        CHECK(widest < 1.5f * rise);
+        CHECK(reaches / static_cast<float>(lands) < 0.32f);
+    }
+}
+
 TEST_CASE("walking, the leg that carries is nearly straight") {
 
     const auto level = floorOnly();

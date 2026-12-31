@@ -51,7 +51,8 @@ sets the colours of the shells, the inlays and the lights.
   passes the other leg with room between them, and it lands on its own side of the foot on the ground;
 - the walk is fitted to what is measured on people at 0.9 to 1.45 m/s: steps a minute and their length, how the
   heel lands and the foot rolls off over the toes, and how far knee and hip bend at every moment of the stride.
-  Round a bend, on a stair, sideways and crouched it takes shorter, quicker steps, and no two strides are quite alike;
+  Round a bend, on a stair, sideways and crouched it takes shorter, quicker steps, and no two strides are quite alike.
+  Up a stair the steps keep time with the treads, one at a time, with the body over the foot in front;
 - pelvis, spine, arms and head are solved around the two feet. The body leans into a run, the more the
   faster it goes, into a start and into a bend, and follows through from the acceleration.
 

@@ -49,6 +49,10 @@ namespace {
     // How far the back leg still reaches, as a share of its length: its knee bends to 35 degrees while the
     // toes push, and the heel comes up as far as that takes.
     const Curve<6> kWalkGives{{0.4f, 0.58f, 0.7f, 0.8f, 0.9f, 1.f}, {0.9943f, 0.9985f, 0.9985f, 0.9962f, 0.9845f, 0.9569f}};
+    // Up a stair or a slope a foot lands flat and rolls up to its toes early, and the body comes over a bent knee:
+    // the pitch over the time it is on the ground, and through the air.
+    const Curve<4> kClimbStance{{0.55f, 0.73f, 0.88f, 1.f}, {0.f, -11.f, -34.f, -58.f}};
+    const Curve<6> kClimbSwing{{0.f, 0.12f, 0.38f, 0.60f, 0.84f, 1.f}, {-58.f, -60.f, -27.f, -2.f, 13.f, 17.f}};
     // How far a foot in the air has come and how high it is, as a share of the most.
     const Curve<11> kWalkAlong{{0.f, 0.05f, 0.12f, 0.22f, 0.34f, 0.46f, 0.58f, 0.7f, 0.82f, 0.92f, 1.f}, {0.f, 0.01f, 0.041f, 0.121f, 0.263f, 0.465f, 0.678f, 0.836f, 0.935f, 0.98f, 1.f}};
     const Curve<11> kWalkRaise{{0.f, 0.05f, 0.12f, 0.22f, 0.34f, 0.46f, 0.58f, 0.7f, 0.82f, 0.92f, 1.f}, {0.f, 0.14f, 0.554f, 0.999f, 0.875f, 0.375f, 0.200f, 0.190f, 0.205f, 0.135f, 0.f}};
@@ -233,6 +237,7 @@ struct HumanoidAnimator::Impl {
     Follower<float> tall;    // how far up (+) or down (-) the step under way goes
     Follower<float> air;
     Follower<Vector3> travel;// direction of travel, body frame, scaled by how much it moves
+    float slope = 0.f;       // how steep the ground goes up, rise over run, around where it is about to be
     float quick = 0.f;       // brisk(), as it comes on
     float shorter = 0.f;     // how much too short the ground makes the steps, 0 to 1, as it comes on ...
     float shortens = 0.f;    // ... and for the step under way
@@ -568,15 +573,20 @@ struct HumanoidAnimator::Impl {
         return mix(mix(plain, kWalkAlong(t), walks), kRunAlong(t), strides);
     }
 
-    // How much of the way it goes is a walk straight ahead, 0 to 1.
-    [[nodiscard]] float walksOn(float r) const {
+    // How much it climbs, 0 to 1, from a moment before the first tread until the last.
+    [[nodiscard]] float climbs() const { return smooth(0.10f, 0.40f, slope); }
+
+    // How much of the way it goes is a walk straight ahead, 0 to 1 ...
+    [[nodiscard]] float walksAhead(float r) const {
         return (1.f - r) * smooth(0.72f, 0.97f, travel.value.z) * (1.f - crouch.value);
     }
+    // ... and one that does not climb.
+    [[nodiscard]] float walksOn(float r) const { return walksAhead(r) * (1.f - climbs()); }
 
     // How much it takes short, quick steps instead: up and down, round a bend, sideways, crouched.
     [[nodiscard]] float brisk() const {
         const float bends = smooth(1.2f, 5.f, std::abs(wrapPi(placeIn(0.3f).yaw - motion.yaw)) / 0.3f);
-        return clamp01(std::max({bends, std::abs(travel.value.x), -travel.value.z, crouch.value, smooth(0.10f, 0.40f, std::abs(climb.value))}));
+        return clamp01(std::max({bends, std::abs(travel.value.x), -travel.value.z, crouch.value, climbs(), smooth(0.10f, 0.40f, -climb.value)}));
     }
 
     // How badly a planted foot wants to move when the body stands still.
@@ -628,7 +638,7 @@ struct HumanoidAnimator::Impl {
         const float bends = smooth(1.2f, 5.f, std::abs(wrapPi(placeIn(0.3f).yaw - motion.yaw)) / 0.3f);
         turning += (bends - turning) * approach(20.f, dt);
         float rate = cadence(pace, r, quick) * (1.f + 0.50f * bends * (1.f - 0.6f * r)) * (1.f + 0.55f * side * (1.f - 0.6f * r) + 0.12f * back + 0.08f * crouch.value +
-                                          0.48f * smooth(0.15f, 0.5f, std::abs(climb.value)) * (1.f - 0.75f * r)) / std::sqrt(size());
+                                          0.48f * smooth(0.15f, 0.5f, std::max(slope, -climb.value)) * (1.f - 0.75f * r)) / std::sqrt(size());
         if (still > 0.f) {// closing steps and turns, the quicker the further the feet are behind
             const float to = placeIn(0.35f).yaw;
             const float behind = 0.5f * (std::abs(wrapPi(to + toeOut(true) - feet[0].yaw)) + std::abs(wrapPi(to + toeOut(false) - feet[1].yaw)));
@@ -644,7 +654,7 @@ struct HumanoidAnimator::Impl {
         }
         for (int i = 0; i < 2; ++i) {// walking, a foot in the air hurries down when the body leaves the other one behind
             if (standing || !feet[i].planted || feet[1 - i].planted) continue;
-            rate *= 1.f + 1.5f * walksOn(r) * (1.f - smooth(0.f, 0.5f, r)) * smooth(0.43f, 0.62f, -toBodyZ(feet[i].base - motion.position) / size());
+            rate *= 1.f + 1.5f * walksAhead(r) * (1.f - smooth(0.f, 0.5f, r)) * smooth(0.43f, 0.62f, -toBodyZ(feet[i].base - motion.position) / size());
         }
         rate *= 1.f + 0.35f * smooth(0.98f, 1.2f, speedIn(0.3f)) * smooth(0.45f, 0.7f, std::abs(climb.value)) * (1.f - r);// steep and in a hurry
         for (int i = 0; i < 2; ++i) {// a tall step down takes longer, but not in a flight of them: the body would run ahead
@@ -654,6 +664,8 @@ struct HumanoidAnimator::Impl {
             rate *= 1.f - 0.30f * (1.f - 0.6f * r) * smooth(0.20f, 0.38f, (ground - f.to.y) / size()) *
                                   (1.f - smooth(0.08f, 0.20f, (f.from.y - ground) / size()));
         }
+        // On a stair the steps keep time with the treads: a foot lands 0.2 m ahead of the body, or the next comes later or sooner.
+        rate *= 1.f + climbs() * smooth(0.10f, 0.40f, climb.value) * (1.f - r) * std::clamp(2.f * (trails + 0.20f), -0.25f, 0.25f);
         // No two strides of a walk are quite alike.
         const float whim = walksOn(r) * moving.value;
         rate *= 1.f + 0.016f * whim * (std::sin(1.21f * time) + 0.7f * std::sin(2.83f * time + 1.1f));
@@ -858,7 +870,7 @@ struct HumanoidAnimator::Impl {
             }
             // Round a bend the foot is put down for the middle of its time on the ground, not for the beginning.
             const float round = wrapPi(placeIn(left_ + 0.45f * carries).yaw - landing.yaw);
-            const float toYaw = yawThen + 0.75f * hipTurn.value + toeOut(left) + 12.f * kDeg * std::tanh(round / (12.f * kDeg)) * walksOn(r);
+            const float toYaw = yawThen + 0.75f * hipTurn.value + toeOut(left) + 12.f * kDeg * std::tanh(round / (12.f * kDeg)) * walksAhead(r);
             const Onward onward{other.base, way, deepest - 0.01f * size(), highest + 0.01f * size()};
             const Ground hold = foothold(target, toYaw, std::max(f.from.y, motion.position.y), f.aimed ? &f.to : nullptr, other.planted && wants ? &onward : nullptr);
             if (other.planted && wants) {
@@ -890,7 +902,7 @@ struct HumanoidAnimator::Impl {
                 Vector3 shift = (hold.point - f.to) * follow;
                 const float far = std::hypot(shift.x, shift.z), most = mix(9.f, 5.f, r) * size() * dt;
                 shift = shift * std::min(1.f, most / std::max(far, 1e-6f));
-                f.moves = dt > 0.f ? mix(f.moves, shift * (1.f / dt), approach(mix(90.f, 38.f, walksOn(r)), dt)) : f.moves;// it gathers speed
+                f.moves = dt > 0.f ? mix(f.moves, shift * (1.f / dt), approach(mix(90.f, 38.f, walksAhead(r)), dt)) : f.moves;// it gathers speed
                 f.to = f.to + f.moves * dt;
             } else {
                 f.to = hold.point;
@@ -1012,6 +1024,7 @@ struct HumanoidAnimator::Impl {
         const float forwards = clamp01(travel.value.z), backwards = clamp01(-travel.value.z);
         const float roll = std::max(forwards, 0.25f * (1.f - backwards));// sideways the foot hardly rolls
         const float strides = r * forwards;
+        const float up = climbs() * (1.f - r) * forwards;
         const float push = walkPush(v) * (1.f - 0.25f * quick);// how far up the heel is as it leaves: less crouched, on stairs and round bends
         for (int i = 0; i < 2; ++i) {
             auto& f = feet[i];
@@ -1025,6 +1038,7 @@ struct HumanoidAnimator::Impl {
                     // it comes down from whatever pitch it landed with
                     target = f.landPitch * mix(kWalkDown(share), 1.f - smooth(0.f, 0.17f, share), std::max(r, backwards)) +
                              (share < 0.3f ? 0.f : (ahead * roll + astern * backwards) * kDeg);
+                    target = mix(target, f.landPitch * (1.f - smooth(0.f, 0.17f, share)) + kClimbStance(share) * amount * kDeg, up);
                 }
                 const float was = f.pitch, next = was + (target - was) * approach(110.f, dt);
                 f.pitch = was > 0.f ? std::max(next, std::min(was, std::max(was - mix(7.5f, 40.f, r) * dt, std::min(target, 0.f)))) : next;
@@ -1036,7 +1050,7 @@ struct HumanoidAnimator::Impl {
                 // walking, the heel goes on coming up as the toes let go
                 f.leftPitch = std::max(f.leftPitch + f.rolls * dt, std::min(f.leftPitch, -86.f * kDeg));
                 f.rolls -= f.rolls * approach(30.f, dt);
-                const float curve = (mix(push * kWalkSwing(t), kRunSwing(t) * amount, r) * roll + kBackSwing(t) * amount * backwards) * kDeg;
+                const float curve = (mix(mix(push * kWalkSwing(t), kClimbSwing(t) * amount, up), kRunSwing(t) * amount, r) * roll + kBackSwing(t) * amount * backwards) * kDeg;
                 f.pitch = mix(mix(f.leftPitch, curve, smooth(0.f, 0.30f, t)), f.landPitch, smooth(mix(0.62f, 0.80f, strides), mix(0.96f, 1.f, strides), t));
                 // crouched, the shin leans so far over the foot that the heel stays up: the ankle rises over the ball, the toes do not sink
                 f.tips = std::clamp(f.tips + (f.bent - 28.f * kDeg) * approach(16.f, dt), 0.f, 55.f * kDeg);
@@ -1067,7 +1081,7 @@ struct HumanoidAnimator::Impl {
         moving.reset(0.f);
         accel.reset({});
         travel.reset({});
-        quick = turning = shorter = shortens = trails = 0.f;
+        slope = quick = turning = shorter = shortens = trails = 0.f;
         lastVelocity.set(0.f, 0.f, 0.f);
         hipTurn.reset(0.f);
         hips.reset(m.yaw);
@@ -1174,6 +1188,22 @@ struct HumanoidAnimator::Impl {
         const auto toBody = [&](const Vector3& w) { return Vector3(w.x * cy - w.z * sy, w.y, w.x * sy + w.z * cy); };
         const Vector3 dir = v > 0.12f ? toBody(normalized(flat)) : Vector3();
         travel.step(dir, 11.f, dt);
+        {// A stair is climbed with other steps than the level is walked with, and they have to be right from the first tread to the last.
+            float up = 0.f;
+            if (probe && m.grounded && v > 0.12f) {
+                const Vector3 there = placeIn(0.6f).position, reach = normalized(flat) * (0.35f * size());
+                bool none = false, gone = false;
+                const float ahead = groundAt(there + reach, m.position.y + kLooks * size(), &none).point.y;
+                const float behind = groundAt(there - reach, m.position.y, &gone).point.y;
+                if (!none && !gone) up = std::clamp((ahead - behind) / (0.7f * size()), 0.f, 1.f);
+            }
+            // but a step under way ends as it was begun, or its foot would be meant for another place at the last moment
+            float open = 1.f;
+            for (const auto& f : feet) {
+                if (!f.planted) open = std::min(open, 1.f - smooth(0.25f, 0.40f, f.progress));
+            }
+            slope += (up - slope) * approach(20.f * std::max(open, run.value), dt);
+        }
         quick += (brisk() - quick) * approach(9.f, dt);
         Vector3 push = (flat - lastVelocity) * (1.f / dt);
         if (!motion.ahead.empty()) {
@@ -2064,7 +2094,13 @@ struct HumanoidAnimator::Impl {
         const float hipLine = d.hipHeight * scale;
         const float walks = walksOn(r) * mv;
         const float far = std::min(kWalkLands * beta * v / std::max(cadence(v, 0.f, quick), 0.1f), 0.41f);
-        const float vault = walkHips(far, p - 0.5f * beta);
+        float vault = walkHips(far, p - 0.5f * beta);
+        {// climbing they only sink while both feet are down, as far as the leg reaching ahead asks for
+            constexpr float straight = 0.985f * 0.855f;
+            const float reach = std::min(0.385f * beta * v / std::max(cadence(v, 0.f, 1.f), 0.1f), 0.36f);
+            const float sinks = std::max(0.f, straight - std::sqrt(straight * straight - reach * reach) - 0.027f * amount);
+            vault = mix(vault, -0.5f * sinks * (1.f - std::cos(2.f * math::TWO_PI * (p - 0.5f * beta))) - 0.002f * amount, climbs());
+        }
         float down = mix(0.003f, 0.024f + 0.0050f * v, r);
         down += 0.315f * cr;
         // weight over bent knees to brake, to start hard and to spin round
