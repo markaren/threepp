@@ -78,6 +78,7 @@ PYBIND11_MODULE(threepp, m) {
     tp::init_pointcloud(m); // VoxelGrid, ICP, MarchingCubes
     tp::init_sdf(m);        // threepp.sdf (needs Quaternion and BufferGeometry)
     tp::init_bake(m);       // Bake (needs BufferGeometry and Texture)
+    tp::init_skin(m);       // skin_weights (needs BufferGeometry and Skeleton)
     tp::init_terrain(m);    // TerrainGenerator + TerrainParams
     tp::init_vegetation(m); // TreeGenerator, TreeTextures
     tp::init_fauna(m);      // Flock (needs Mesh from init_objects, Camera from init_cameras)

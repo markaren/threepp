@@ -35,6 +35,7 @@ pybind11_add_module(threepp_py
         src/bind_pointcloud.cpp
         src/bind_sdf.cpp
         src/bind_bake.cpp
+        src/bind_skin.cpp
         src/bind_terrain.cpp
         src/bind_vegetation.cpp
         src/bind_fauna.cpp

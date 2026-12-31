@@ -195,6 +195,7 @@ namespace threepp_py {
     void init_pointcloud(py::module_& m); // VoxelGrid, ICP, MarchingCubes
     void init_sdf(py::module_& m);        // threepp.sdf: solids as distance functions, and their triangles
     void init_bake(py::module_& m);       // Bake: textures for a mesh out of a more detailed shape
+    void init_skin(py::module_& m);       // skin_weights: which bones each vertex follows
     void init_terrain(py::module_& m);   // TerrainGenerator + TerrainParams
     void init_vegetation(py::module_& m); // TreeGenerator, TreeTextures
     void init_fauna(py::module_& m);      // Flock (extras/fauna ambient birds)

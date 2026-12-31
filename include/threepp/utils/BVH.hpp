@@ -10,6 +10,7 @@
 #define THREEPP_BVH_HPP
 
 
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -124,6 +125,11 @@ namespace threepp {
         // call from several threads at once.
         [[nodiscard]] std::optional<PointHit> closestPoint(const Vector3& point, float maxDistance = std::numeric_limits<float>::infinity()) const;
 
+        // The same, but by what weigh(triangle, squared distance) makes of each distance, against which maxDistance is held.
+        // That must not be less than the distance itself: more for a triangle that one would rather not have, and infinity
+        // for one that is not to be found at all.
+        [[nodiscard]] std::optional<PointHit> closestPoint(const Vector3& point, float maxDistance, const std::function<float(int, float)>& weigh) const;
+
         void collectBoxes(std::vector<BVHBox3>& boxes) const;
 
         [[nodiscard]] const BufferGeometry* getGeometry() const;
@@ -179,6 +185,9 @@ namespace threepp {
         const BufferGeometry* geometry = nullptr;
 
         void buildTree();
+
+        template<class Weigh>
+        std::optional<PointHit> nearest(const Vector3& point, float maxDistance, const Weigh& weigh) const;
 
         void collectBoxes(int node, std::vector<BVHBox3>& boxes) const;
     };
