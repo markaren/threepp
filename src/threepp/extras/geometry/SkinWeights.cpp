@@ -433,16 +433,25 @@ namespace {
         std::array<float, 4> bone{}, weight{};
     };
 
-    // The strongest of what is given, adding up to 1; nothing if there is none.
+    // The four strongest of what is given, adding up to 1; nothing if there is none. What the fifth has is taken off them all:
+    // so the fourth is down to nothing by where another one takes over from it, and nothing jumps.
     std::optional<Four> strongest(const auto& given) {
-        Four f;
+        std::array<std::pair<float, float>, 5> best{};// weight, bone
         for (const auto& [bone, weight] : given) {
-            if (!(weight > f.weight[3])) continue;
-            std::size_t k = 3;
-            for (; k > 0 && weight > f.weight[k - 1]; --k) f.weight[k] = f.weight[k - 1], f.bone[k] = f.bone[k - 1];
-            f.weight[k] = static_cast<float>(weight), f.bone[k] = static_cast<float>(bone);
+            const auto w = static_cast<float>(weight);
+            if (!(w > best[4].first)) continue;
+            std::size_t k = 4;
+            for (; k > 0 && w > best[k - 1].first; --k) best[k] = best[k - 1];
+            best[k] = {w, static_cast<float>(bone)};
         }
-        const float sum = f.weight[0] + f.weight[1] + f.weight[2] + f.weight[3];
+        const float fifth = best[0].first > best[4].first ? best[4].first : 0.f;
+        Four f;
+        float sum = 0.f;
+        for (std::size_t k = 0; k < 4; ++k) {
+            f.weight[k] = best[k].first - fifth;
+            f.bone[k] = f.weight[k] > 0.f ? best[k].second : 0.f;
+            sum += f.weight[k];
+        }
         if (!(sum > 0.f) || !std::isfinite(sum)) return std::nullopt;
         for (auto& w : f.weight) w /= sum;
         f.weight[0] = 1.f - (f.weight[3] + f.weight[2] + f.weight[1]);

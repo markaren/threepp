@@ -22568,7 +22568,7 @@ def set_log_levels(spec: str) -> bool:
     """
 def set_skin_weights(geometry: BufferGeometry, weights: typing.Any) -> None:
     """
-    Gives a geometry its skinIndex and skinWeight from (V, B) weights, one column for each bone of the skeleton: the four strongest of each vertex, adding up to 1.
+    Gives a geometry its skinIndex and skinWeight from (V, B) weights, one column for each bone of the skeleton: the four strongest of each vertex, adding up to 1. What the fifth has is taken off them all, so that nothing jumps where one bone takes over from another.
     """
 def simplify_geometry(geometry: BufferGeometry, ratio: typing.SupportsFloat | typing.SupportsIndex, error: typing.SupportsFloat | typing.SupportsIndex = 0.009999999776482582) -> BufferGeometry:
     ...

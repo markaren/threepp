@@ -96,7 +96,7 @@ def test_the_four_strongest_make_it_bend(limb, leg):
     six[0] = 0, 0, 0, 0, 0, 3
     tp.set_skin_weights(limb, six)
     back = tp.get_skin_weights(limb, 6)
-    np.testing.assert_allclose(back[1], np.array([0, .5, 0, .1, .2, .15]) / .95, atol=1e-6)
+    np.testing.assert_allclose(back[1], np.array([0, .45, 0, .05, .15, .1]) / .75, atol=1e-6)
     np.testing.assert_array_equal(back[0], [0, 0, 0, 0, 0, 1])
     for wrong in (six[1:], six[0], six * 0):
         with pytest.raises(ValueError):

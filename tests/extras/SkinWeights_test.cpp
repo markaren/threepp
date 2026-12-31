@@ -322,11 +322,11 @@ TEST_CASE("The four strongest go into the geometry, and a skinned mesh follows t
         REQUIRE(index);
         REQUIRE(weight);
         CHECK(index->itemSize() == 4);
-        const float wanted[4][2]{{1.f, 0.5f}, {4.f, 0.2f}, {5.f, 0.15f}, {3.f, 0.1f}};
+        const float wanted[4][2]{{1.f, 0.45f}, {4.f, 0.15f}, {5.f, 0.1f}, {3.f, 0.05f}};// each less the 0.05 of the fifth
         float sum = 0.f;
         for (std::size_t k = 0; k < 4; ++k) {
             CHECK(index->array()[k] == wanted[k][0]);
-            CHECK_THAT(weight->array()[k], WithinAbs(wanted[k][1] / 0.95f, 1e-6));
+            CHECK_THAT(weight->array()[k], WithinAbs(wanted[k][1] / 0.75f, 1e-6));
             sum += weight->array()[k];
         }
         CHECK_THAT(sum, WithinAbs(1.f, 1e-7));
@@ -339,6 +339,24 @@ TEST_CASE("The four strongest go into the geometry, and a skinned mesh follows t
         CHECK_THROWS_AS(setSkinWeights(*g, w), std::invalid_argument);
         w.values.pop_back();
         CHECK_THROWS_AS(setSkinWeights(*g, w), std::invalid_argument);
+    }
+    SECTION("without a jump where one bone takes over from another") {
+        SkinWeights w;
+        w.bones = 6;
+        const auto n = static_cast<float>(at.size());
+        for (std::size_t v = 0; v < at.size(); ++v) {
+            const float t = static_cast<float>(v) / n;// the last two change places halfway
+            w.values.insert(w.values.end(), {0.4f, 0.25f, 0.15f, 0.2f * t, 0.2f * (1.f - t), 0.f});
+        }
+        setSkinWeights(*g, w);
+        const auto four = getSkinWeights(*g, 6);
+        addsUp(four);
+        float jump = 0.f;
+        for (std::size_t i = 6; i < four.values.size(); ++i) jump = std::max(jump, std::abs(four.values[i] - four.values[i - 6]));
+        CHECK(jump < 1.f / n);
+        std::fill(w.values.begin(), w.values.end(), 0.2f);// all the same: any four will do
+        setSkinWeights(*g, w);
+        CHECK(g->getAttribute<float>("skinWeight")->array()[3] == 0.25f);
     }
     SECTION("and it bends") {
         const auto skeleton = twoBones();

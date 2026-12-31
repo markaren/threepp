@@ -54,8 +54,9 @@ namespace threepp {
     // there is no surface or no bone, or the options don't fit.
     [[nodiscard]] SkinWeights skinWeights(const BufferGeometry& geometry, const Skeleton& skeleton, const SkinOptions& options = {});
 
-    // Gives the geometry a skinIndex and a skinWeight: the four strongest of each vertex, adding up to 1. Throws
-    // std::invalid_argument if a vertex follows no bone at all.
+    // Gives the geometry a skinIndex and a skinWeight: the four strongest of each vertex, adding up to 1. What the fifth has
+    // is taken off them all, so that nothing jumps where one bone takes over from another. Throws std::invalid_argument if a
+    // vertex follows no bone at all.
     void setSkinWeights(BufferGeometry& geometry, const SkinWeights& weights);
 
     // The other way round, for a skeleton of so many bones.

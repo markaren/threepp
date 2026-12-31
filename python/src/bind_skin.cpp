@@ -92,7 +92,8 @@ namespace threepp_py {
                     setSkinWeights(geometry, all);
                 },
                 py::arg("geometry"), py::arg("weights"), "Gives a geometry its skinIndex and skinWeight from (V, B) weights, one column for each bone of the skeleton: the four "
-                                                         "strongest of each vertex, adding up to 1.");
+                                                         "strongest of each vertex, adding up to 1. What the fifth has is taken off them all, so that nothing jumps where one "
+                                                         "bone takes over from another.");
 
         m.def(
                 "get_skin_weights", [](const BufferGeometry& geometry, int bones) {
