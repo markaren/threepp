@@ -432,7 +432,7 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   `FenceParams.of(FenceStyle.Roundpole)` has the usual sizes of one, and `FenceParams.plot(style, length, width)` goes
   round a garden. `fence.swing(0, 1)` opens a gate, and `world.add_collider_boxes(fence, fence.colliders())` gives it a body.
 - **Characters**: `HumanoidModel` is an android, `HumanoidAnimator` computes its steps and gestures, and
-  `CharacterController` walks it through the scene's meshes and up its ladders. See
+  `CharacterController` walks it through the scene's meshes, over fences, up walls and up its ladders. See
   [`doc/character.md`](https://github.com/markaren/threepp/blob/master/doc/character.md).
 - **Warehouse**: `Warehouse(params)` lays out a whole one from its size, its trucks and its number of docks: racks, aisles,
   docks, yard and ways for people. `warehouse.locations` has every place for a pallet with the code on its label, and

@@ -2,15 +2,35 @@
 
 #include "Boarding.hpp"
 #include "LadderRoute.hpp"
+#include "Lying.hpp"
+#include "Traversal.hpp"
+#include "WalkTo.hpp"
 
 #include "../core/TriangleColliders.hpp"
 #include "threepp/core/Object3D.hpp"
 #include "threepp/extras/industrial/Ladder.hpp"
 
+#include <algorithm>
+#include <utility>
 #include <vector>
 
 using namespace threepp;
 using namespace threepp::character;
+
+namespace {
+
+    // To a place without turning, on hands and knees.
+    void creepTo(CharacterController::Body& b, const Vector3& position, const Vector3& place, const CharacterController::Settings& settings, float dt) {
+
+        const Vector3 to(place.x - position.x, 0.f, place.z - position.z);
+        const float far = to.length(), pull = approach(10.f, dt);
+        const Vector3 target = to * (std::min(settings.crawlSpeed, 5.f * far) / std::max(far, 1e-5f));
+        b.velocity.x += (target.x - b.velocity.x) * pull;
+        b.velocity.z += (target.z - b.velocity.z) * pull;
+        b.turning *= 1.f - approach(22.f, dt);
+    }
+
+}// namespace
 
 struct CharacterController::Impl {
 
@@ -25,12 +45,190 @@ struct CharacterController::Impl {
     bool crouched = false;
     bool jumpHeld = false;
     Input input;// the last one, for the path ahead
+    Bend bend;  // ... and how it turns
     float sinceGround = 1.f; // seconds
+    float standsFor = 0.f;   // ... since it came down
     float sincePressed = 1.f;// seconds since jump was pressed
     Vector3 slope{0.f, 1.f, 0.f};
 
     Climber climber;
     Boarding boarding;
+    Traversal traversal;
+    float low = 0.f; // 0 on its feet, 1 on hands and knees
+    float flat = 0.f;// ... and from there to flat on the ground
+    // rolling over sideways, to the left: how far, how fast; radians
+    float rolled = 0.f, spin = 0.f;
+    int against = 0;// the side on which something stopped it, for as long as it is still wanted there
+    bool rollHeld = false;
+
+    // Where it goes to get down or up, if it has not the room for that where it is.
+    enum class Posture { Upright,
+                         Kneeling,
+                         Flat };
+    struct Seeking {
+        Posture posture = Posture::Upright;
+        std::optional<Vector3> place;
+        bool settled = false;// it has stopped, and goes there
+        float tries = 0.f;
+        std::optional<Vector3> refused;// there was no such place from here
+    };
+    std::optional<Seeking> seeks;
+
+    void upright() {
+        low = flat = rolled = spin = 0.f;
+        against = 0;
+        seeks = std::nullopt;
+    }
+
+    // Rise over run of the ground just ahead.
+    [[nodiscard]] float climbs(const Vector3& place, const Vector3& speed) const {
+
+        constexpr float far = 0.8f;
+        const float v = std::hypot(speed.x, speed.z);
+        if (v < 0.3f) return 0.f;
+        const auto hit = below(place + Vector3(speed.x, 0.f, speed.z) * (far / v) + Vector3(0.f, far, 0.f), 2.f * far);
+        return hit ? (hit->point.y - place.y) / far : 0.f;
+    }
+
+    // The body as balls, from the place it is at: a column above what it steps over, on hands and knees a row
+    // from the feet to the head, and flat two of those, as wide as it is.
+    struct Ball {
+        Vector3 centre;
+        float radius;
+    };
+    [[nodiscard]] std::vector<Ball> bulk(Posture posture, const Vector3& place, const Settings& settings, bool crouches = false) const {
+
+        const float s = settings.height / 1.78f, r = settings.radius;
+        const Vector3 ahead(std::sin(yaw), 0.f, std::cos(yaw)), left(ahead.z, 0.f, -ahead.x);
+        std::vector<Ball> out;
+        if (posture == Posture::Upright) {
+            const float tall = std::max(crouches ? settings.crouchedHeight : settings.height, 2.f * r + settings.stepHeight + 0.02f);
+            const float lowest = settings.stepHeight + r, highest = tall - r;
+            const int n = static_cast<int>(std::ceil((highest - lowest) / (1.2f * r)));
+            for (int i = 0; i <= n; ++i) out.push_back({{0.f, lowest + (highest - lowest) * static_cast<float>(i) / static_cast<float>(std::max(n, 1)), 0.f}, r});
+        } else if (posture == Posture::Kneeling) {
+            const float thick = 0.21f * s;
+            for (int i = 0; i < 4; ++i) out.push_back({ahead * ((-0.42f + 0.265f * static_cast<float>(i)) * s) + Vector3(0.f, settings.crawlingHeight - thick - 0.01f, 0.f), thick});
+        } else {
+            const float thick = 0.115f * s;
+            for (int i = 0; i < 7; ++i) {
+                for (const float side : {0.13f, -0.13f}) out.push_back({ahead * ((-1.12f + 0.26f * static_cast<float>(i)) * s) + left * (side * s) + Vector3(0.f, thick + 0.02f * s, 0.f), thick});
+            }
+        }
+        if (posture != Posture::Upright) {// along a slope, but not up onto what stands on the ground
+            const auto climbs = [&](const Vector3& way, float far) {
+                const auto at = [&](float d) { return below(place + way * d + Vector3(0.f, 0.45f * s, 0.f), 0.9f * s); };
+                const auto before = at(far), here = at(0.f), behind = at(-far);
+                if (!before || !here || !behind) return 0.f;
+                const float a = (before->point.y - here->point.y) / far, b = (here->point.y - behind->point.y) / far;
+                return a * b <= 0.f ? 0.f : std::abs(a) < std::abs(b) ? a : b;
+            };
+            const float up = climbs(ahead, 0.45f * s), aside = climbs(left, 0.25f * s);
+            for (auto& b : out) b.centre.y += up * b.centre.dot(ahead) + aside * b.centre.dot(left);
+        }
+        return out;
+    }
+
+    [[nodiscard]] bool fits(Posture posture, const Vector3& place, const Settings& settings) const {
+
+        const float s = settings.height / 1.78f;
+        const auto ground = below(place + Vector3(0.f, 0.35f * s, 0.f), 0.7f * s);
+        if (!ground) return false;
+        bool free = true;
+        const Vector3 on(place.x, ground->point.y, place.z);
+        for (const auto& b : bulk(posture, on, settings)) {
+            Vector3 at = on + b.centre;
+            pushOut(at, posture == Posture::Upright ? 0.95f * b.radius : posture == Posture::Flat ? b.radius + 0.025f * s : b.radius,
+                    [&](const Vector3& normal) { free = free && posture != Posture::Upright && normal.y > 0.5f; });
+            if (!free) return false;
+        }
+        return true;
+    }
+
+    // The nearest place with that much room, and nothing in the way to it.
+    [[nodiscard]] std::optional<Vector3> nearest(Posture posture, const Settings& settings) const {
+
+        if (fits(posture, position, settings)) return position;
+        const float s = settings.height / 1.78f, apart = 0.12f * s;
+        const int most = posture == Posture::Upright ? 3 : 6;
+        const Vector3 ahead(std::sin(yaw), 0.f, std::cos(yaw)), left(ahead.z, 0.f, -ahead.x);
+        std::vector<std::pair<int, Vector3>> ways;
+        for (int i = -most; i <= most; ++i) {
+            for (int k = -most; k <= most; ++k) {
+                if (const int far = i * i + k * k; far > 0 && far <= most * most) ways.emplace_back(far, (ahead * static_cast<float>(i) + left * static_cast<float>(k)) * apart);
+            }
+        }
+        std::stable_sort(ways.begin(), ways.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        for (const auto& [far, way] : ways) {
+            bool open = true;
+            const int parts = static_cast<int>(std::ceil(std::sqrt(static_cast<float>(far))));
+            for (int i = 1; i <= parts && open; ++i) {
+                for (const float up : {0.20f, 0.45f, 0.70f}) {
+                    Vector3 at = position + way * (static_cast<float>(i) / static_cast<float>(parts)) + Vector3(0.f, up * s, 0.f);
+                    pushOut(at, 0.13f * s, [&](const Vector3& normal) { open = open && normal.y > 0.5f; });
+                }
+            }
+            if (open && fits(posture, position + way, settings)) return position + way;
+        }
+        return std::nullopt;
+    }
+
+    // Whether it is where it can change to that. If not it goes there, for as long as this is asked for.
+    bool ready(Posture posture, const Settings& settings, float dt) {
+
+        if (!seeks || seeks->posture != posture) seeks = Seeking{posture, std::nullopt, false, 0.f, std::nullopt};
+        auto& s = *seeks;
+        s.tries += dt;
+        if (s.refused) {
+            if (s.refused->distanceTo(position) < 0.1f && s.tries < 1.f) return false;
+            s = Seeking{posture, std::nullopt, false, 0.f, std::nullopt};
+        }
+        const bool resting = std::hypot(velocity.x, velocity.z) < 0.15f;
+        if (!s.place || (!s.settled && resting)) {
+            s.settled = resting;
+            s.place = nearest(posture, settings);
+        }
+        if (!s.place || s.tries > 3.f) {
+            s = Seeking{posture, std::nullopt, false, 0.f, position};
+            return false;
+        }
+        if (!s.settled || !resting || std::hypot(s.place->x - position.x, s.place->z - position.z) > 0.022f) return false;
+        seeks = std::nullopt;
+        return true;
+    }
+    [[nodiscard]] bool goesThere() const { return seeks && seeks->settled; }
+
+    // One step of that.
+    void goThere(Body& body, const Vector3& from, const Settings& settings, float dt) const {
+
+        if (low > 0.f) creepTo(body, from, *seeks->place, settings, dt);
+        else walkTo(body, from, *seeks->place, body.yaw, settings, dt);
+    }
+
+    // It rolls while that is wanted, and on to its front or its back. Gives back how fast it goes to its left.
+    float rollOver(const Settings& settings, const Input& input, float wanted, float dt) {
+
+        const float most = input.run ? 4.4f : 2.8f, sharp = 10.f;
+        const int side = !input.lie || std::abs(wanted) < 0.3f ? 0 : wanted > 0.f ? 1 : -1;
+        if (side != against) against = 0;
+        float to;
+        if (side != 0 && against == 0) {
+            to = static_cast<float>(side) * most;
+        } else {// to the next side it can rest on, and to its front if it is to get up
+            const float half = input.lie ? math::PI : math::TWO_PI, n = rolled / half;
+            const float rest = half * (spin > 0.3f ? std::ceil(n - 0.03f) : spin < -0.3f ? std::floor(n + 0.03f) : std::round(n)), left = rest - rolled;
+            if (std::abs(left) < 0.012f && std::abs(spin) < 0.35f) {
+                rolled = wrapPi(rest);
+                spin = 0.f;
+                return 0.f;
+            }
+            to = std::copysign(std::min(most, std::sqrt(1.1f * sharp * std::abs(left))), left);
+        }
+        const float gains = to * spin >= 0.f && std::abs(to) > std::abs(spin) ? 0.5f * sharp : sharp;// the arms have to come in first
+        spin += std::clamp(to - spin, -gains * dt, gains * dt);
+        rolled += spin * dt;
+        return spin * Lying::height(rolled) * settings.height / 1.78f;
+    }
 
     // The cars as things in the way, where they are now.
     struct Block {
@@ -96,6 +294,31 @@ struct CharacterController::Impl {
             if (const Vector3 at = ground->point + Vector3(0.f, up, 0.f); colliders.closest(at, 0.85f * settings.radius)) return std::nullopt;
         }
         return ground->point;
+    }
+
+    [[nodiscard]] Traversal::World world(const Settings& settings) const {
+
+        return {[this](const Vector3& from, float distance) { return below(from, distance); },
+                [this](const Vector3& from, const Vector3& direction, float distance) -> std::optional<float> {
+                    const auto hit = colliders.raycast(Ray(from, direction), distance);
+                    return hit ? std::optional(hit->distance) : std::nullopt;
+                },
+                [this](const Vector3& centre, float radius) {
+                    Vector3 at = centre;
+                    return !colliders.closest(centre, radius) && !pushOutOfCars(at, radius, [](const Vector3&) {});
+                },
+                [this, settings](const Vector3& place) { return room(place, settings); }};
+    }
+
+    // Whether it can stand up where it crouches or crawls.
+    [[nodiscard]] bool headroom(const Settings& settings) const {
+
+        const float from = crouched ? settings.height - settings.radius : settings.stepHeight + settings.radius + 0.1f;
+        for (float up = settings.height - settings.radius; up >= from; up -= settings.radius) {
+            Vector3 head = position + Vector3(0.f, up, 0.f);
+            if (pushOut(head, settings.radius * 0.9f, [](const Vector3&) {})) return false;
+        }
+        return true;
     }
 
     // Aboard a car the body is wherever that is now, also after update().
@@ -189,9 +412,11 @@ void CharacterController::takeWheel(vehicle::DrivenBuggy& vehicle) {
 
     auto& d = *pimpl_;
     d.climber.reset();
+    d.traversal.reset();
     d.boarding.take(vehicle, settings);
     d.grounded = true;
     d.crouched = false;
+    d.upright();
     d.follow();
 }
 
@@ -200,10 +425,13 @@ void CharacterController::teleport(const Vector3& position, float yaw) {
     auto& d = *pimpl_;
     d.climber.reset();
     d.boarding.reset();
+    d.traversal.reset();
+    d.upright();
     d.position = position;
     d.velocity.set(0.f, 0.f, 0.f);
     d.yaw = wrapPi(yaw);
     d.turning = 0.f;
+    d.bend = {};
     d.climb = 0.f;
     d.grounded = false;
     d.sinceGround = 1.f;
@@ -249,14 +477,14 @@ void CharacterController::steer(Body& d, const Settings& settings, const Input& 
     }
     const float off = wrapPi(aim - d.yaw);
     // On the spot no faster than the feet can step round.
-    const float fastest = settings.turnSpeed * mix(1.f, mix(0.50f, 0.72f, smooth(0.1f, 0.9f, speed)), momentum);
+    const float fastest = settings.turnSpeed * (d.crawling ? 0.20f : mix(1.f, mix(0.50f, 0.72f, smooth(0.1f, 0.9f, speed)), momentum));
     const float rate = std::clamp(off * 12.f, -fastest, fastest);
     d.turning += (rate - d.turning) * approach(22.f, dt);
     const float turn = std::abs(d.turning * dt) > std::abs(off) ? off : d.turning * dt;
     d.yaw = wrapPi(d.yaw + turn);
 
     // --- speed
-    float top = d.crouched ? settings.crouchSpeed : (input.run ? settings.runSpeed : settings.walkSpeed);
+    float top = d.crawling ? settings.crawlSpeed * (input.run ? 1.5f : 1.f) : d.crouched ? settings.crouchSpeed : (input.run ? settings.runSpeed : settings.walkSpeed);
     if (settings.facing == Facing::Movement) {
         if (moving > 0.05f) {// slow while it turns round
             const float ahead = (wish.x * std::sin(d.yaw) + wish.z * std::cos(d.yaw)) / moving;
@@ -287,23 +515,58 @@ void CharacterController::steer(Body& d, const Settings& settings, const Input& 
     if (moving < 0.05f && std::hypot(d.velocity.x, d.velocity.z) < 0.04f) d.velocity.x = d.velocity.z = 0.f;
 }
 
-std::vector<HumanoidAnimator::Motion::Ahead> CharacterController::foresee(Body body, const Settings& settings, const Input& input,
-                                                                           const Vector3& position) {
+void CharacterController::Bend::follow(const Input& from, const Input& to, float dt) {
+
+    if (dt <= 0.f) return;
+    const auto turn = [&](float& rate, float by) {
+        by = wrapPi(by) / dt;
+        // so fast it is another direction, not a bend
+        rate = std::abs(by) > 7.f ? 0.f : rate + (by - rate) * approach(9.f, dt);
+    };
+    turn(view, to.viewYaw - from.viewYaw);
+    if (std::min(std::hypot(from.forward, from.strafe), std::hypot(to.forward, to.strafe)) > 0.3f) {
+        turn(stick, std::atan2(to.strafe, to.forward) - std::atan2(from.strafe, from.forward));
+    } else {
+        stick = 0.f;
+    }
+}
+
+// `goes` is told of every little part of the way, and changes the body by what is there.
+template<class Goes>
+static std::vector<HumanoidAnimator::Motion::Ahead> foreseen(CharacterController::Body body, const CharacterController::Settings& settings, const CharacterController::Input& input,
+                                                             const Vector3& position, const CharacterController::Bend& bend, const Goes& goes) {
 
     constexpr int kSamples = 10, kParts = 3;
     constexpr float dt = 0.1f / kParts;
     std::vector<HumanoidAnimator::Motion::Ahead> out;
     out.reserve(kSamples);
     Vector3 p = position;
+    constexpr float lasts = 0.6f;// seconds a bend goes on for, little by little less
+    const bool bends = std::max(std::abs(bend.view), std::abs(bend.stick)) > 0.02f;
+    CharacterController::Input to = input;
     for (int i = 1; i <= kSamples; ++i) {
         for (int k = 0; k < kParts; ++k) {
-            steer(body, settings, input, dt);
+            if (bends) {
+                const float on = lasts * (1.f - std::exp(-(static_cast<float>((i - 1) * kParts + k + 1) * dt) / lasts));
+                to.viewYaw = input.viewYaw + std::clamp(bend.view, -2.5f, 2.5f) * on;
+                const float a = std::clamp(bend.stick, -2.5f, 2.5f) * on, s = std::sin(a), c = std::cos(a);
+                to.forward = input.forward * c - input.strafe * s;
+                to.strafe = input.strafe * c + input.forward * s;
+            }
+            CharacterController::steer(body, settings, to, dt);
             p.x += body.velocity.x * dt;
             p.z += body.velocity.z * dt;
+            goes(body, p, dt);
         }
         out.push_back({0.1f * static_cast<float>(i), p, body.yaw});
     }
     return out;
+}
+
+std::vector<HumanoidAnimator::Motion::Ahead> CharacterController::foresee(Body body, const Settings& settings, const Input& input,
+                                                                           const Vector3& position, const Bend& bend) {
+
+    return foreseen(body, settings, input, position, bend, [](Body&, const Vector3&, float) {});
 }
 
 void CharacterController::update(float dt, const Input& input) {
@@ -311,16 +574,20 @@ void CharacterController::update(float dt, const Input& input) {
     auto& d = *pimpl_;
     dt = std::clamp(dt, 0.f, 0.1f);
     if (dt <= 0.f) return;
+    d.bend.follow(d.input, input, dt);
     d.input = input;
 
-    Body body{d.velocity, d.yaw, d.turning, d.climb, d.grounded, d.crouched};
+    Body body{d.velocity, d.yaw, d.turning, d.climb, d.grounded, d.crouched, d.low > 0.f};
     const auto takeOver = [&] {
         d.velocity = body.velocity;
         d.yaw = body.yaw;
         d.turning = body.turning;
     };
+    const bool tumble = input.roll && !d.rollHeld;
+    d.rollHeld = input.roll;
     d.placeBlocks();
-    const auto ride = d.climber.climbing() ? Boarding::Step::Free : d.boarding.update(body, d.position, settings, input, dt, [&](const Vector3& at) { return d.room(at, settings); });
+    const bool busy = d.climber.climbing() || d.traversal.over() || d.low > 0.f;
+    const auto ride = busy ? Boarding::Step::Free : d.boarding.update(body, d.position, settings, input, dt, [&](const Vector3& at) { return d.room(at, settings); });
     if (ride == Boarding::Step::Aboard) {
         takeOver();
         d.climb = 0.f;
@@ -331,7 +598,9 @@ void CharacterController::update(float dt, const Input& input) {
         d.jumpHeld = input.jump;
         return;
     }
-    const auto way = ride == Boarding::Step::Approach ? Climber::Step::Approach : d.climber.update(body, d.position, settings, input, dt);
+    auto way = ride == Boarding::Step::Approach ? Climber::Step::Approach
+               : d.traversal.over() || d.low > 0.f  ? Climber::Step::Free
+                                                  : d.climber.update(body, d.position, settings, input, dt);
     if (way == Climber::Step::Climb) {
         takeOver();
         d.climb = body.climb;
@@ -347,23 +616,96 @@ void CharacterController::update(float dt, const Input& input) {
         d.sinceGround = d.sincePressed = 1.f;
     }
 
+    // --- a jump at something it can go over or up
+    if (way == Climber::Step::Free && d.low <= 0.f) {
+        const bool pressed = input.jump && !d.jumpHeld;
+        const auto step = d.traversal.update(body, d.position, settings, input, pressed, tumble, dt, d.world(settings));
+        if (step == Traversal::Step::Over) {
+            takeOver();
+            d.climb = 0.f;
+            d.grounded = true;
+            d.crouched = false;
+            d.sinceGround = 0.f;
+            d.sincePressed = 1.f;
+            d.jumpHeld = input.jump;
+            return;
+        }
+        if (step == Traversal::Step::Approach) {
+            way = Climber::Step::Approach;
+            d.jumpHeld = true;
+            d.sincePressed = 1.f;
+        }
+    } else if (d.low > 0.f || way != Climber::Step::Free) {
+        d.traversal.reset();
+    }
+
+    // --- down on hands and knees and flat on the ground, and up again, all from being still and with room for it
+    d.standsFor = d.grounded ? d.standsFor + dt : 0.f;
+    const bool down = (input.crawl || input.lie) && d.grounded && way == Climber::Step::Free && (d.low > 0.f || d.standsFor > 0.3f);// it lands first
+    using Posture = Impl::Posture;
+    if (!d.grounded) {
+        d.upright();
+    } else if (d.flat > 0.f || (d.low >= 1.f && input.lie)) {
+        const bool prone = d.rolled == 0.f && d.spin == 0.f;
+        if (input.lie) {
+            if (d.flat > 0.f || d.ready(Posture::Flat, settings, dt)) d.flat = std::min(1.f, d.flat + dt / 1.25f);
+        } else if (prone && (d.flat < 1.f || d.ready(Posture::Kneeling, settings, dt))) {
+            d.flat = std::max(0.f, d.flat - dt / 1.15f);
+        }
+    } else if (down && d.low < 1.f) {
+        if (d.low > 0.f || d.ready(Posture::Kneeling, settings, dt)) d.low = std::min(1.f, d.low + dt / 1.15f);
+    } else if (!down && d.low > 0.f) {
+        if (d.low < 1.f || d.ready(Posture::Upright, settings, dt)) d.low = std::max(0.f, d.low - dt / 1.05f);
+        if (d.low <= 0.f && !d.headroom(settings)) d.crouched = true;
+    } else {
+        d.seeks = std::nullopt;
+    }
+    const bool halts = d.flat > 0.f || (d.low > 0.f && d.low < 1.f) || (d.seeks && !d.seeks->refused);
+    body.crawling = d.low > 0.f;
+
     // --- crouching; standing up again needs the room
     if (input.crouch) {
         d.crouched = true;
     } else if (d.crouched) {
-        Vector3 head = d.position + Vector3(0.f, settings.height - settings.radius, 0.f);
-        if (!d.pushOut(head, settings.radius * 0.9f, [](const Vector3&) {})) d.crouched = false;
+        if (d.headroom(settings)) d.crouched = false;
     }
+    if (d.low > 0.f) d.crouched = false;
 
     body.crouched = d.crouched;
-    if (way != Climber::Step::Approach) steer(body, settings, input, dt);
+    if (d.goesThere()) {
+        d.goThere(body, d.position, settings, dt);
+    } else if (halts) {
+        Input still = input;
+        still.forward = still.strafe = 0.f;
+        still.viewYaw = body.yaw;
+        steer(body, settings, still, dt);
+    } else if (way != Climber::Step::Approach) {
+        steer(body, settings, input, dt);
+    }
     takeOver();
+    const Vector3 toLeft(std::cos(d.yaw), 0.f, -std::sin(d.yaw));
+    float over = 0.f;
+    if (d.flat >= 1.f) {
+        const Vector3 f(std::sin(input.viewYaw), 0.f, std::cos(input.viewYaw));
+        over = d.rollOver(settings, input, Vector3(input.forward * f.x + input.strafe * f.z, 0.f, input.forward * f.z - input.strafe * f.x).dot(toLeft), dt);
+        d.velocity.x = toLeft.x * over;
+        d.velocity.z = toLeft.z * over;
+    }
+    if (d.low > 0.f) {// down there it does not go over an edge
+        const Vector3 flat(d.velocity.x, 0.f, d.velocity.z);
+        if (const float v = flat.length(); v > 0.02f) {
+            const float size = settings.height / 1.78f;
+            const Vector3 on = d.position + flat * (0.48f * size / v);
+            const auto ground = d.below(on + Vector3(0.f, 0.4f * size, 0.f), 0.75f * size);
+            if (!ground) d.velocity.x = d.velocity.z = 0.f;
+        }
+    }
 
     // --- jumping: a press shortly before the landing counts, and so does one just past an edge
     if (input.jump && !d.jumpHeld) d.sincePressed = 0.f;
     else d.sincePressed += dt;
     d.jumpHeld = input.jump;
-    if (d.sincePressed < 0.12f && d.sinceGround < 0.10f && !d.crouched) {
+    if (d.sincePressed < 0.12f && d.sinceGround < 0.10f && !d.crouched && d.low <= 0.f) {
         d.velocity.y = std::sqrt(2.f * settings.gravity * std::max(settings.jumpHeight, 0.f));
         d.grounded = false;
         d.sinceGround = 1.f;
@@ -372,8 +714,7 @@ void CharacterController::update(float dt, const Input& input) {
 
     // --- moving, in steps no longer than a ball can notice a wall in
     const float radius = settings.radius;
-    const float tall = std::max(d.crouched ? settings.crouchedHeight : settings.height, 2.f * radius + settings.stepHeight + 0.02f);
-    const float low = settings.stepHeight + radius, high = tall - radius;
+    const auto bulk = d.bulk(d.flat > 0.5f ? Posture::Flat : d.low >= 0.5f ? Posture::Kneeling : Posture::Upright, d.position, settings, d.crouched);
     if (!d.grounded) d.velocity.y -= settings.gravity * dt;
     const Vector3 start = d.position;
     const int steps = std::clamp(static_cast<int>(std::ceil(d.velocity.length() * dt / (0.4f * radius))), 1, 24);
@@ -382,13 +723,11 @@ void CharacterController::update(float dt, const Input& input) {
     for (int n = 0; n < steps; ++n) {
         d.position = d.position + Vector3(d.velocity.x, d.grounded ? 0.f : d.velocity.y, d.velocity.z) * h;
 
-        // The body above the step height is a column of balls; what is lower is for the feet.
-        const int balls = 1 + static_cast<int>(std::ceil((high - low) / (1.2f * radius)));
-        for (int b = 0; b < balls; ++b) {
-            const float up = balls == 1 ? low : low + (high - low) * static_cast<float>(b) / static_cast<float>(balls - 1);
-            Vector3 centre = d.position + Vector3(0.f, up, 0.f);
+        for (const auto& ball : bulk) {
+            Vector3 centre = d.position + ball.centre;
             const Vector3 before = centre;
-            d.pushOut(centre, radius, [&](const Vector3& normal) {
+            d.pushOut(centre, ball.radius, [&](const Vector3& normal) {
+                if (d.low >= 0.5f && std::abs(normal.y) > 0.5f) return;// its back, or a stone under it
                 if (normal.y < -0.5f) {// the head meets a ceiling
                     d.velocity.y = std::min(d.velocity.y, 0.f);
                     return;
@@ -445,15 +784,15 @@ void CharacterController::update(float dt, const Input& input) {
         }
     }
     d.sinceGround = d.grounded ? 0.f : d.sinceGround + dt;
+    if (const float gone = (d.position - start).dot(toLeft); std::abs(over) * dt > 1e-4f && gone * over < 0.5f * over * over * dt) {
+        // something is in its way: back to the side it came from
+        d.rolled += (gone - over * dt) / (Lying::height(d.rolled) * settings.height / 1.78f);
+        d.against = over > 0.f ? 1 : -1;
+        d.spin = std::copysign(0.6f, -over);
+    }
     body.climb = d.climb;
     body.grounded = d.grounded;
-    float ahead = 0.f;
-    if (const float v = std::hypot(d.velocity.x, d.velocity.z); d.grounded && v > 0.3f) {
-        constexpr float far = 0.8f;
-        const Vector3 at = d.position + Vector3(d.velocity.x, 0.f, d.velocity.z) * (far / v);
-        if (const auto hit = d.below(at + Vector3(0.f, far, 0.f), 2.f * far)) ahead = (hit->point.y - d.position.y) / far;
-    }
-    body.measureClimb(d.position - start, dt, ahead);
+    body.measureClimb(d.position - start, dt, d.grounded ? d.climbs(d.position, d.velocity) : 0.f);
     d.climb = body.climb;
 }
 
@@ -476,7 +815,17 @@ bool CharacterController::grounded() const { return pimpl_->grounded; }
 
 bool CharacterController::crouched() const { return pimpl_->crouched; }
 
+bool CharacterController::crawling() const { return pimpl_->low > 0.f && pimpl_->flat <= 0.f; }
+
+bool CharacterController::lying() const { return pimpl_->flat > 0.f; }
+
 bool CharacterController::climbing() const { return pimpl_->climber.climbing(); }
+
+bool CharacterController::vaulting() const { return pimpl_->traversal.vaults(); }
+
+bool CharacterController::scrambling() const { return pimpl_->traversal.climbs(); }
+
+bool CharacterController::tumbling() const { return pimpl_->traversal.rolls(); }
 
 bool CharacterController::driving() const { return pimpl_->boarding.driving(); }
 
@@ -485,7 +834,7 @@ vehicle::DrivenBuggy* CharacterController::vehicle() const { return pimpl_->boar
 vehicle::DrivenBuggy* CharacterController::vehicleInReach() const {
 
     const auto& d = *pimpl_;
-    return d.grounded && !d.crouched && !d.climber.climbing() ? d.boarding.inReach(d.position) : nullptr;
+    return d.grounded && !d.crouched && !d.climber.climbing() && !d.traversal.over() && d.low <= 0.f ? d.boarding.inReach(d.position) : nullptr;
 }
 
 HumanoidAnimator::Motion CharacterController::motion() const {
@@ -493,26 +842,57 @@ HumanoidAnimator::Motion CharacterController::motion() const {
     pimpl_->follow();
     const auto& d = *pimpl_;
     HumanoidAnimator::Motion out{d.position, d.yaw, d.velocity, d.grounded, d.crouched ? 1.f : 0.f, {}, nullptr, 0.f, std::nullopt};
-    const Body body{d.velocity, d.yaw, d.turning, d.climb, d.grounded, d.crouched};
-    if (d.boarding.describe(out, body, settings) || d.climber.describe(out, body, settings) || !d.grounded) return out;
-    out.ahead = foresee(body, settings, d.input, d.position);
-    // not through walls: past the first place the body does not fit it stays there
-    const Vector3 chest(0.f, settings.stepHeight + settings.radius + 0.05f, 0.f);
-    Vector3 push;
+    out.crawl = d.low;
+    out.lie = d.flat;
+    out.rolled = d.rolled;
+    const Body body{d.velocity, d.yaw, d.turning, d.climb, d.grounded, d.crouched, d.low > 0.f};
+    if (d.boarding.describe(out, body, settings) || d.climber.describe(out, body, settings) || d.traversal.describe(out, body, settings) || !d.grounded) return out;
+    if ((d.low > 0.f && d.low < 1.f) || d.flat > 0.f) return out;
+    if (d.goesThere()) {
+        Body b = body;
+        Vector3 p = d.position;
+        for (int i = 1; i <= 30; ++i) {
+            d.goThere(b, p, settings, 1.f / 30.f);
+            p = p + Vector3(b.velocity.x, 0.f, b.velocity.z) * (1.f / 30.f);
+            if (i % 3 == 0) out.ahead.push_back({static_cast<float>(i) / 30.f, p, b.yaw});
+        }
+        return out;
+    }
+    Input input = d.input;
+    if (input.lie || input.crawl != (d.low > 0.f)) input.forward = input.strafe = 0.f, input.viewYaw = d.yaw;// it stops for that
+    // it eases off for a stair or a slope before it is there, and the feet have to know
+    Vector3 on = d.position;
+    float climbs = 0.f, since = 1.f;
+    out.ahead = foreseen(body, settings, input, d.position, d.bend, [&](Body& b, const Vector3& p, float dt) {
+        if ((since += dt) > 0.09f) {
+            since = 0.f;
+            const auto hit = d.below({p.x, on.y + settings.stepHeight, p.z}, 2.f * settings.stepHeight);
+            on.set(p.x, hit ? hit->point.y : on.y, p.z);
+            climbs = d.climbs(on, b.velocity);
+        }
+        b.measureClimb({b.velocity.x * dt, 0.f, b.velocity.z * dt}, dt, climbs);
+    });
+    // not through walls: along them, and where that leads nowhere it stays
+    Vector3 at = d.position, open = d.position;
+    float ground = d.position.y;// under that place: up a steep stair the second riser is no wall, the body is a step higher by then
     bool stopped = false;
-    for (std::size_t i = 0; i < out.ahead.size(); ++i) {
-        auto& a = out.ahead[i];
-        if (stopped) {
-            a.position = out.ahead[i - 1].position;
-            continue;
+    for (auto& a : out.ahead) {
+        const Vector3 way = a.position - open, from = at;
+        open = a.position;
+        const int parts = std::clamp(static_cast<int>(std::ceil(way.length() / (0.75f * settings.radius))), 1, 4);
+        for (int k = 0; k < parts && !stopped; ++k) {
+            at = at + way * (1.f / static_cast<float>(parts));
+            const auto hit = d.below({at.x, ground + settings.stepHeight, at.z}, 2.f * settings.stepHeight);
+            if (hit && hit->normal.y > 0.35f) ground = hit->point.y;
+            Vector3 centre(at.x, ground + settings.stepHeight + settings.radius + 0.05f, at.z);
+            if (!d.pushOut(centre, 0.95f * settings.radius, [](const Vector3&) {})) continue;
+            a.wall = normalized({centre.x - at.x, 0.f, centre.z - at.z}, {});
+            at.x = centre.x;
+            at.z = centre.z;
         }
-        Vector3 centre = a.position + chest;
-        if (d.pushOut(centre, 0.95f * settings.radius, [](const Vector3&) {})) {
-            a.position.x = centre.x;
-            a.position.z = centre.z;
-            stopped = std::hypot(centre.x - a.position.x, centre.z - a.position.z) > 0.f || i == 0 ||
-                      a.position.distanceTo(out.ahead[i - 1].position) < 0.03f;
-        }
+        if (stopped) a.wall = (&a - 1)->wall;
+        else stopped = a.wall.length() > 0.5f && at.distanceTo(from) < 0.03f;
+        a.position = at;
     }
     return out;
 }

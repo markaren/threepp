@@ -1,7 +1,10 @@
 #include "threepp/extras/character/HumanoidAnimator.hpp"
 
+#include "CrawlGait.hpp"
 #include "HumanoidRigData.hpp"
 #include "LadderRoute.hpp"
+#include "Lying.hpp"
+#include "ObstacleRoute.hpp"
 #include "SeatRoute.hpp"
 
 #include <utility>
@@ -21,23 +24,53 @@ namespace {
     // How far from walking to running, 0 to 1.
     float runShare(float v) { return smooth(1.85f, 2.55f, v); }
 
-    // Strides (two steps) per second.
-    float cadence(float v, float run) {
-        const float walk = 0.55f + 0.375f * v;
+    // Strides (two steps) per second. `brisk`, 0 to 1: the shorter, quicker steps of a stair, a bend or
+    // a sidestep, against those of somebody walking straight ahead.
+    float cadence(float v, float run, float brisk = 0.f) {
+        const float walk = mix(0.37f + 0.394f * v, 0.55f + 0.375f * v, std::max(brisk, smooth(1.85f, 2.2f, v)));// and shortly before it runs
         const float jog = 1.15f + 0.04f * v + 0.008f * v * v;
         return mix(walk, jog, run);
     }
 
     // The share of a stride a foot is on the ground.
     float duty(float v, float run) {
-        return mix(std::clamp(0.665f - 0.045f * v, 0.56f, 0.665f), std::clamp(0.485f - 0.044f * v, 0.23f, 0.42f), run);
+        return mix(std::clamp(0.700f - 0.066f * v, 0.56f, 0.68f), std::clamp(0.485f - 0.044f * v, 0.23f, 0.42f), run);
+    }
+
+    // Walking forwards, all of it is fitted to the hip, knee and foot angles of people at 0.9 to 1.45 m/s
+    // with the hips at the height that walkHips() gives.
+    // How far the foot pitches, in degrees: toes up as it lands, heel up as it leaves.
+    float walkLanding(float v) { return (11.5f + 9.6f * v) * smooth(0.f, 0.6f, v); }
+    float walkPush(float v) { return (34.9f + 29.1f * v) * smooth(0.05f, 0.7f, v); }
+    // The share of the landing's pitch that is left over the time it is on the ground; then the heel comes up as far as the leg takes it ...
+    const Curve<6> kWalkDown{{0.f, 0.045f, 0.09f, 0.14f, 0.2f, 0.28f}, {1.f, 0.504f, 0.217f, 0.063f, 0.f, 0.f}};
+    // ... and the pitch through the air as a share of the push, toes up. pitchFeet() leads its end over into the pitch it lands with.
+    const Curve<10> kWalkSwing{{0.f, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.72f, 0.86f, 1.f}, {-1.f, -1.171f, -0.984f, -0.790f, -0.485f, -0.185f, 0.022f, 0.155f, 0.253f, 0.372f}};
+    // How far the back leg still reaches, as a share of its length: its knee bends to 35 degrees while the
+    // toes push, and the heel comes up as far as that takes.
+    const Curve<6> kWalkGives{{0.4f, 0.58f, 0.7f, 0.8f, 0.9f, 1.f}, {0.9943f, 0.9985f, 0.9985f, 0.9962f, 0.9845f, 0.9569f}};
+    // Up a stair or a slope a foot lands flat and rolls up to its toes early, and the body comes over a bent knee:
+    // the pitch over the time it is on the ground, and through the air.
+    const Curve<4> kClimbStance{{0.55f, 0.73f, 0.88f, 1.f}, {0.f, -11.f, -34.f, -58.f}};
+    const Curve<6> kClimbSwing{{0.f, 0.12f, 0.38f, 0.60f, 0.84f, 1.f}, {-58.f, -60.f, -27.f, -2.f, 13.f, 17.f}};
+    // How far a foot in the air has come and how high it is, as a share of the most.
+    const Curve<11> kWalkAlong{{0.f, 0.05f, 0.12f, 0.22f, 0.34f, 0.46f, 0.58f, 0.7f, 0.82f, 0.92f, 1.f}, {0.f, 0.01f, 0.041f, 0.121f, 0.263f, 0.465f, 0.678f, 0.836f, 0.935f, 0.98f, 1.f}};
+    const Curve<11> kWalkRaise{{0.f, 0.05f, 0.12f, 0.22f, 0.34f, 0.46f, 0.58f, 0.7f, 0.82f, 0.92f, 1.f}, {0.f, 0.14f, 0.554f, 0.999f, 0.875f, 0.375f, 0.200f, 0.190f, 0.205f, 0.135f, 0.f}};
+    // A foot lands this share of its time on the ground ahead of the body, times the speed.
+    constexpr float kWalkLands = 0.4f;
+    float walkClearance(float v) { return std::max(0.03f, 0.024f + 0.040f * v); }
+
+    // Where the hips are, in metres over standing. The body rides over the leg it stands on like a pendulum
+    // turned over: highest in the middle, lowest while both feet are down. `far`: how far ahead of the body
+    // a foot lands. `p`: the stride since the middle of a leg's time on the ground.
+    float walkHips(float far, float p) {
+        const float w = 2.f * math::TWO_PI * p;
+        return far * far * (-0.155f + 0.144f * std::cos(w + 0.467f) - 0.002f * std::cos(2.f * w) + 0.012f * std::sin(2.f * w));
     }
 
     // Pitch of the foot in degrees, toes up, over the time it is on the ground ...
-    const Curve<7> kWalkStance{{0.f, 0.07f, 0.15f, 0.55f, 0.73f, 0.88f, 1.f}, {17.f, 6.f, 0.f, 0.f, -11.f, -34.f, -58.f}};
     const Curve<5> kRunStance{{0.f, 0.12f, 0.42f, 0.72f, 1.f}, {4.f, 0.f, 0.f, -27.f, -64.f}};
-    // ... and through the air, as a share of the pitch it left with (first half) and lands with.
-    const Curve<6> kWalkSwing{{0.f, 0.12f, 0.38f, 0.60f, 0.84f, 1.f}, {-58.f, -60.f, -27.f, -2.f, 13.f, 17.f}};
+    // ... and through the air.
     const Curve<9> kRunSwing{{0.f, 0.10f, 0.22f, 0.38f, 0.50f, 0.62f, 0.74f, 0.86f, 1.f}, {-64.f, -88.f, -87.f, -88.f, -72.f, -38.f, -9.f, 15.f, 4.f}};
 
     // Running forwards, how far a foot in the air has come and how high it is, as a share of the most.
@@ -63,6 +96,7 @@ namespace {
         // the step under way
         Vector3 from, to, fromNormal, toNormal;
         float fromYaw = 0.f, toYaw = 0.f;
+        float turns = 0.f;    // how far off the hips it is as it lands
         float start = 0.f;// its phase when it left the ground
         float progress = 0.f;
         float lift = 0.f;
@@ -70,9 +104,19 @@ namespace {
         float early = 0.f;    // ... and going down after it
         float remaining = 0.f;// seconds to the landing
         float off = 0.f;      // how far the plan has moved from where it is going
+        float waits = 0.f;    // how much it slows down to get there, 0 to 1
         float side = 0.f;     // how far left of the body it was when it left the ground
         float across = 0.f;   // ... and how far it is on its way
         float leftPitch = 0.f, landPitch = 0.f;
+        float bent = 0.f;     // how far the shin leaned over it in the last pose
+        float tips = 0.f;     // ... and how far its heel is up for that, in the air
+        float stands = 1.f;            // seconds since it landed
+        float shown = 0.f, rolls = 0.f;// the pitch it stands with, and how fast that changes
+        Vector3 moves;                 // how fast the place where it lands is being moved
+        float pushed = 0.f;            // whether it rolled up to its toes before it left, 0 to 1
+        float knee = 0.f;              // how far the knee is bent at least, trailing in the air
+        float high = 0.f;              // how far it still has to come down after it should have landed
+        float hurries = 0.f;           // 1: it may take two tall treads at once
         bool aimed = false;// has a target
     };
 
@@ -182,6 +226,7 @@ struct HumanoidAnimator::Impl {
     Follower<float> hips;// heading of the hips, world
     Follower<float> spin;// 0 to 1: how sharply it is about to turn
     Follower<float> sink;// the knee bend of braking, starting hard and spinning round
+    Follower<float> inward;// how far the legs lean into a bend, degrees
     float yawRate = 0.f;
     float hurry = 0.f;// 0 to 1: how far the feet are behind in a turn on the spot
     Follower<float> support;// height of the ground the body rests on
@@ -192,12 +237,26 @@ struct HumanoidAnimator::Impl {
     Follower<float> tall;    // how far up (+) or down (-) the step under way goes
     Follower<float> air;
     Follower<Vector3> travel;// direction of travel, body frame, scaled by how much it moves
+    float slope = 0.f;       // how steep the ground goes up, rise over run, around where it is about to be
+    float quick = 0.f;       // brisk(), as it comes on
+    float shorter = 0.f;     // how much too short the ground makes the steps, 0 to 1, as it comes on ...
+    float shortens = 0.f;    // ... and for the step under way
+    float trails = 0.f;      // how far behind the body a foot comes down
+    float turning = 0.f;     // how sharply it is about to turn, 0 to 1, as it comes on
+    float loose[2] = {0.f, 0.f};// how much more the fingers of a swinging hand are closed
     float dip = 0.f, dipRate = 0.f;
     float fall = 0.f;// downward speed while in the air
+    float clears[2] = {0.f, 0.f};// how far a foot in the air is lifted off what is under it
+    bool eases[2] = {false, false};// and whether it is on its way there
     Follower<float> lag;// how far the body is off the motion's height while in the air
     std::optional<float> raised[2];// the pitch a short trailing leg forced on its foot
     bool overdue[2] = {false, false};// left behind so far that it has to step now
     Follower<float> give;            // the landing's knee bend as the upper body feels it
+    struct Asked {
+        Vector3 body, foot;
+        float yaw = 0.f, time = -1e9f;
+        bool helps = false;
+    } asked[2];// see helps()
     float hipSide = 0.f;             // how far the hips are to the left of the body's place
     // The upper body's own momentum: it swings on when the feet stop, start or turn, and settles.
     float carryPitch = 0.f, carryPitchRate = 0.f, carryRoll = 0.f, carryRollRate = 0.f;// degrees
@@ -227,12 +286,14 @@ struct HumanoidAnimator::Impl {
             Vector3 ankle;
             Quat turn;
             float bend = 0.f;// of the toes
+            Vector3 rate;    // of the ankle
         } foot[2];
     };
     std::optional<Given> given;
     struct Grip {
         HumanoidGesture::Hand hand;
         float come = 0.f, turned = 0.f;
+        bool close = true;// it gets there close to the body, not round the shoulder
     } grip[2];
     Vector3 knee[2];       // which way the knees are to point, from the heading
     Follower<float> kneesTo;// ... and how much of that counts
@@ -257,6 +318,12 @@ struct HumanoidAnimator::Impl {
     Follower<Vector3> sway;                // the trunk follows what it feels
     float backing = 0.f;                   // seconds it goes backwards
 
+    // --- on hands and knees, over a fence or up a wall
+    CrawlGait crawler;
+    Lying lying;
+    bool crawls = false;
+    std::optional<ObstacleMoves> moves;
+
     // Where one of these takes over from walking, or walking from it, the body goes on from the pose it had:
     // what the new one is off by runs out.
     struct Turned {
@@ -264,10 +331,11 @@ struct HumanoidAnimator::Impl {
     };
     struct Solved {
         Follower<Vector3> hips, ankle[2];
-        Turned trunk[3], foot[2], toe[2];
+        Turned trunk[3], arm[2][4], foot[2], toe[2];
     } last, apart;
     bool switched = false;
     float settling = 0.f;// 1 to 0
+    float remains = 0.f; // of what it was off by
 
     [[nodiscard]] const Rig::Data& data() const { return rig->data(); }
     [[nodiscard]] float leg() const { return (data().thigh + data().calf) * scale; }
@@ -276,8 +344,13 @@ struct HumanoidAnimator::Impl {
 
     // ------------------------------------------------------------------ the ground
 
-    [[nodiscard]] Ground groundAt(const Vector3& p, float around) const {
+    // The highest step a leg takes, and how much further up it looks for the ground ahead.
+    static constexpr float kHighest = 0.55f, kLooks = 0.40f;
 
+    // `none`: there is none, or it is out of reach; then it is taken to be level with the body.
+    [[nodiscard]] Ground groundAt(const Vector3& p, float around, bool* none = nullptr) const {
+
+        if (none) *none = false;
         if (probe) {
             const float s = size();
             // Ground further down than a leg can step is an edge, not a foothold.
@@ -287,34 +360,50 @@ struct HumanoidAnimator::Impl {
                 if (hit->normal.y < 0.35f) hit->normal.set(0.f, 1.f, 0.f);
                 return *hit;
             }
+            if (none) *none = true;
         }
         return {{p.x, motion.position.y, p.z}, {0.f, 1.f, 0.f}};
     }
 
+    // A step under way: the place of the foot it is taken from, which way it goes, and how far down and up it may.
+    struct Onward {
+        Vector3 from, way;
+        float lowest = 0.f, highest = 0.f;
+    };
+
     // A place near `target` where the foot has ground under both the ball and the heel: on a stair the
     // step is lengthened or shortened so that it lands on a tread. Given the `chosen` place of a step
     // under way, it stays with that one unless another is clearly better.
-    [[nodiscard]] Ground foothold(const Vector3& target, float yaw, float around, const Vector3* chosen = nullptr) const {
+    [[nodiscard]] Ground foothold(const Vector3& target, float yaw, float around, const Vector3* chosen = nullptr, const Onward* onward = nullptr) const {
 
         if (!probe) return groundAt(target, around);
-        const float s = scale;
+        const float s = scale, from = around + kLooks * size();// from inside a tall step no ground is seen
         const Vector3 fwd(std::sin(yaw), 0.f, std::cos(yaw));
+        const auto gets = [&](const Vector3& p) { return onward ? (p - onward->from).dot(onward->way) / size() : 1.f; };
+        const float on = std::min(gets(target), 0.20f);
         Ground best;
         float bestCost = 1e9f;
-        for (const float offset : {0.f, 0.03f, -0.03f, 0.06f, -0.06f, 0.09f, -0.09f, 0.12f, -0.12f, 0.15f, -0.15f, 0.18f, -0.18f}) {
+        float kept = chosen ? std::clamp((*chosen - target).dot(fwd) / size(), -0.30f, 0.30f) : 0.f;
+        for (const float tried : {0.f, 0.03f, -0.03f, 0.06f, -0.06f, 0.09f, -0.09f, 0.12f, -0.12f, 0.15f, -0.15f, 0.18f, -0.18f, 1.f}) {
+            const float offset = tried == 1.f ? kept : tried;// last the place it has
+            if (tried == 1.f && kept == 0.f) break;
             const float off = offset * size();
-            const Ground mid = groundAt(target + fwd * off, around);
+            bool nothing = false;
+            const Ground mid = groundAt(target + fwd * off, from, &nothing);
             // How far the ground at a point of the foot is above (+) or below (-) the sole.
             const auto off1 = [&](float along) {
                 const Vector3 at = mid.point + fwd * along;
                 const float plane = mid.point.y - (mid.normal.x * fwd.x + mid.normal.z * fwd.z) / mid.normal.y * along;
-                return (groundAt(at, around).point.y - plane) / size();
+                bool none = false;
+                const float g = (groundAt(at, from, &none).point.y - plane) / size();
+                return none && !nothing ? -1.f : g;
             };
             const auto price = [](float g, float into, float over) {
                 return g > 0.f ? into * std::clamp(g - 0.012f, 0.f, 0.1f) : over * std::clamp(-g - 0.012f, 0.f, 0.1f);
             };
-            const float cost = price(off1((data().ball + data().toe) * s), 9.f, 0.5f) + price(off1(data().ball * s), 9.f, 5.f) +
-                               price(off1(-data().heel * s), 9.f, 2.f) + 0.55f * std::abs(offset) +
+            const float fit = price(off1((data().ball + data().toe) * s), 9.f, 0.5f) + price(off1(data().ball * s), 9.f, 5.f) +
+                              price(off1(-data().heel * s), 9.f, 2.f);
+            const float cost = fit + (nothing || (onward && (mid.point.y < onward->lowest || mid.point.y > onward->highest)) ? 2.f : 0.f) + 0.55f * std::abs(offset) + 5.f * std::max((mid.point.y - around) / size() - kHighest, 0.f) + 6.f * std::max(on - gets(mid.point), 0.f) +
                                (around - mid.point.y > 0.12f * size() ? price(off1(-data().heel * s - 0.05f * size()), 6.f, 0.f) : 0.f) +
                                (chosen ? 0.9f * std::min(std::hypot(mid.point.x - chosen->x, mid.point.z - chosen->z) / size(), 0.5f) : 0.f);
             if (cost < bestCost) {
@@ -322,6 +411,7 @@ struct HumanoidAnimator::Impl {
                 best = mid;
             }
             if (offset == 0.f && cost < (chosen ? 0.02f : 1e-4f)) break;
+            if (offset == 0.f && fit < 0.02f) kept = 0.f;// there is room where it should be
         }
         return best;
     }
@@ -331,6 +421,7 @@ struct HumanoidAnimator::Impl {
     struct Place {
         Vector3 position;
         float yaw = 0.f;
+        Vector3 wall{};// out from what stops it there
     };
 
     // Where the body will be in `t` seconds.
@@ -344,7 +435,7 @@ struct HumanoidAnimator::Impl {
         for (const auto& b : motion.ahead) {
             if (t <= b.time || &b == &motion.ahead.back()) {
                 const float u = (t - a.time) / std::max(b.time - a.time, 1e-4f);
-                return {a.position + (b.position - a.position) * u, a.yaw + wrapPi(b.yaw - a.yaw) * std::min(u, 1.f)};
+                return {a.position + (b.position - a.position) * u, a.yaw + wrapPi(b.yaw - a.yaw) * std::min(u, 1.f), b.wall};
             }
             a = b;
         }
@@ -362,7 +453,7 @@ struct HumanoidAnimator::Impl {
 
     [[nodiscard]] float stanceHalfWidth() const {
         const float side = std::abs(travel.value.x);
-        float w = mix(0.098f, mix(0.066f, 0.034f, run.value), moving.value);
+        float w = mix(0.098f, mix(mix(0.066f, 0.050f, walksOn(run.value)), 0.034f, run.value), moving.value);
         w += 0.030f * crouch.value + 0.035f * side * moving.value + 0.060f * spin.value;
         return w * size();
     }
@@ -394,6 +485,7 @@ struct HumanoidAnimator::Impl {
         f.fromNormal = f.normal;
         f.pitch = std::min(f.pitch, raised[i].value_or(f.pitch));
         f.leftPitch = f.pitch;
+        f.pushed = smooth(20.f * kDeg, 60.f * kDeg, -f.pitch);
         f.start = startPhase;
         f.progress = 0.f;
         f.off = 0.f;
@@ -423,15 +515,23 @@ struct HumanoidAnimator::Impl {
         a = normalized(a, {0.f, -1.f, 0.f});
         const float c = (l1 * l1 + dist * dist - l2 * l2) / (2.f * l1 * dist);
         const Vector3 bend = orthogonal(fwd + Vector3(0.05f * out, 0.f, 0.f), a);
-        return {hip, hip + (a * c + bend * std::sqrt(std::max(0.f, 1.f - c * c))) * l1, hip + a * dist};
+        return {hip, hip + (a * c + bend * std::sqrt(std::max(0.f, 1.f - c * c))) * l1, ankle};// the foot is where it is, within reach or not
     }
 
     // How far to the left a foot in the air at `sole` has to go for its leg to pass the other one on
     // its own side: no point of the shin comes closer to the other leg at the same height.
-    [[nodiscard]] float around(int i, const Vector3& sole, float yaw) const {
+    // `gone`: how far the body has moved on by then.
+    [[nodiscard]] float around(int i, const Vector3& sole, float yaw, const Vector3& gone = {}) const {
 
         const float out = i == 0 ? 1.f : -1.f;
-        const auto own = legAt(i, sole, yaw), other = legAt(1 - i, feet[1 - i].base, yaw);
+        const auto own = legAt(i, sole - gone, yaw);
+        auto other = legAt(1 - i, feet[1 - i].base - gone, yaw);
+        if (feet[1 - i].planted && feet[1 - i].stands > 0.03f) {// at the end of its reach the foot tips and the ankle is not where the sole says
+            const Vector3 off = fromBody(last.ankle[1 - i].value - gone, motion.position, yaw) - other[2];
+            other[2] = other[2] + off;
+            other[1] = other[1] + off * 0.5f;
+        }
+        const float room = mix(0.125f, 0.108f, walksOn(run.value) * (1.f - quick));
         float most = 0.f;
         for (const float up : {0.f, 0.25f, 0.5f, 0.75f, 1.f}) {
             const Vector3 p = mix(own[2], own[1], up);
@@ -440,28 +540,53 @@ struct HumanoidAnimator::Impl {
             const Vector3 q = mix(a, b, clamp01((p.y - a.y) / std::max(b.y - a.y, 0.02f * size())));
             const float passing = 1.f - smooth(0.10f, 0.28f, std::abs(p.z - q.z) / size());
             // moving the ankle moves the knee half as far
-            most = std::max(most, (0.125f * size() - out * (p.x - q.x)) * passing / (1.f - 0.5f * up));
+            most = std::max(most, (room * size() - out * (p.x - q.x)) * passing / (1.f - 0.5f * up));
         }
         return out * std::min(most, 0.30f * size());
     }
 
-    void touchDown(int i, float strength) {
+    // The fastest a leg puts its foot down, m/s.
+    [[nodiscard]] float legSpeed(float v) const { return (3.0f + 1.9f * v) * size(); }
+
+    void touchDown(int i, float strength, float dt) {
         auto& f = feet[i];
+        const float falls = legSpeed(speed.value) * dt;
         f.planted = true;
         if (const Ground under = groundAt(f.to, f.to.y); std::abs(under.point.y - f.to.y) < 0.06f * size()) f.to.y = under.point.y;
+        // Where the plan changed at the last moment it is still up: down it comes, as fast as a leg moves.
+        f.high = f.aimed ? std::max(f.base.y - f.to.y - std::max(0.02f * size(), falls), 0.f) : 0.f;
         f.base = f.to;
-        f.yaw = f.toYaw;
+        f.base.y += f.high;
+        f.toYaw = f.yaw;
         f.normal = f.toNormal;
         f.progress = 1.f;
         if (feet[1 - i].planted) dipRate -= 2.2f * std::clamp((feet[1 - i].base.y - f.base.y) / size() - 0.14f, 0.f, 0.4f);
+        f.stands = 0.f;
         if (footstep) footstep(i == 0, f.base, strength);
     }
 
     // How far a step has come: it leaves the ground with some speed, the push, and lands with none.
-    // `strides`: how much of it is a run forwards.
-    static float advance(float t, float r, float strides) {
+    // `walks`, `strides`: how much of it is a walk or a run forwards.
+    static float advance(float t, float r, float walks, float strides) {
         const float m = mix(0.22f, 0.75f, r);
-        return mix(t * (m + t * (3.f - 2.f * m + t * (m - 2.f))), kRunAlong(t), strides);
+        const float plain = t * (m + t * (3.f - 2.f * m + t * (m - 2.f)));
+        return mix(mix(plain, kWalkAlong(t), walks), kRunAlong(t), strides);
+    }
+
+    // How much it climbs, 0 to 1, from a moment before the first tread until the last.
+    [[nodiscard]] float climbs() const { return smooth(0.10f, 0.40f, slope); }
+
+    // How much of the way it goes is a walk straight ahead, 0 to 1 ...
+    [[nodiscard]] float walksAhead(float r) const {
+        return (1.f - r) * smooth(0.72f, 0.97f, travel.value.z) * (1.f - crouch.value);
+    }
+    // ... and one that does not climb.
+    [[nodiscard]] float walksOn(float r) const { return walksAhead(r) * (1.f - climbs()); }
+
+    // How much it takes short, quick steps instead: up and down, round a bend, sideways, crouched.
+    [[nodiscard]] float brisk() const {
+        const float bends = smooth(1.2f, 5.f, std::abs(wrapPi(placeIn(0.3f).yaw - motion.yaw)) / 0.3f);
+        return clamp01(std::max({bends, std::abs(travel.value.x), -travel.value.z, crouch.value, climbs(), smooth(0.10f, 0.40f, -climb.value)}));
     }
 
     // How badly a planted foot wants to move when the body stands still.
@@ -473,7 +598,24 @@ struct HumanoidAnimator::Impl {
         // A turn that is coming counts already: the first step goes with it, not after it.
         const float now = std::abs(wrapPi(motion.yaw + toeOut(left) - f.yaw));
         const float soon = std::abs(wrapPi(placeIn(0.35f).yaw + toeOut(left) - f.yaw));
-        return std::max(away / 0.13f, std::max(now, soon) / (38.f * kDeg));
+        // One foot far ahead of the other is no way to stand either.
+        const float split = std::abs(std::abs(toBodyZ(feet[0].base - feet[1].base)) / size() - 0.05f);
+        return std::max({away / 0.13f, std::min(split / 0.095f, away / 0.06f), std::max(now, soon) / (38.f * kDeg)});
+    }
+
+    // Whether a step would bring a foot of a body that stands anywhere else: on a stair it may be as good as it gets.
+    [[nodiscard]] bool helps(int i) {
+        const auto& f = feet[i];
+        const float yaw = motion.yaw + toeOut(i == 0);
+        if (!probe || std::abs(wrapPi(yaw - f.yaw)) > 20.f * kDeg) return true;
+        // It stands there for long: the ground is looked at again when something has moved, or a while later.
+        auto& a = asked[i];
+        if (time - a.time > 0.5f || time < a.time || a.body.distanceTo(motion.position) > 0.005f * size() || a.foot.distanceTo(f.base) > 0.005f * size() ||
+            std::abs(wrapPi(a.yaw - yaw)) > 1.f * kDeg) {
+            const Vector3 at = foothold(neutral(i == 0, motion.position, motion.yaw), yaw, motion.position.y).point;
+            a = {motion.position, f.base, yaw, time, std::hypot(at.x - f.base.x, at.z - f.base.z) > 0.04f * size()};
+        }
+        return a.helps;
     }
 
     // Whether a planted foot is on the wrong side of the body, or soon will be: the legs cross.
@@ -493,9 +635,10 @@ struct HumanoidAnimator::Impl {
         const float side = std::abs(travel.value.x), back = std::max(0.f, -travel.value.z);
         // Slow for a moment on the way to another direction is no reason to step slowly.
         const float pace = std::max(v, std::min(speedIn(0.25f), v + 0.9f));
-        const float turning = smooth(1.2f, 5.f, std::abs(wrapPi(placeIn(0.3f).yaw - motion.yaw)) / 0.3f) * (1.f - 0.6f * r);
-        float rate = cadence(pace, r) * (1.f + 0.50f * turning) * (1.f + 0.55f * side * (1.f - 0.6f * r) + 0.12f * back + 0.08f * crouch.value +
-                                          0.48f * smooth(0.15f, 0.5f, std::abs(climb.value)) * (1.f - 0.75f * r)) / std::sqrt(size());
+        const float bends = smooth(1.2f, 5.f, std::abs(wrapPi(placeIn(0.3f).yaw - motion.yaw)) / 0.3f);
+        turning += (bends - turning) * approach(20.f, dt);
+        float rate = cadence(pace, r, quick) * (1.f + 0.50f * bends * (1.f - 0.6f * r)) * (1.f + 0.55f * side * (1.f - 0.6f * r) + 0.12f * back + 0.08f * crouch.value +
+                                          0.48f * smooth(0.15f, 0.5f, std::max(slope, -climb.value)) * (1.f - 0.75f * r)) / std::sqrt(size());
         if (still > 0.f) {// closing steps and turns, the quicker the further the feet are behind
             const float to = placeIn(0.35f).yaw;
             const float behind = 0.5f * (std::abs(wrapPi(to + toeOut(true) - feet[0].yaw)) + std::abs(wrapPi(to + toeOut(false) - feet[1].yaw)));
@@ -507,8 +650,13 @@ struct HumanoidAnimator::Impl {
         // A foot that has to go somewhere else at the last moment takes the time to get there.
         // Running it is too late for that: the foot comes down, and the next step goes the new way.
         for (const auto& f : feet) {
-            if (!f.planted) rate *= 1.f - mix(0.60f, 0.15f, r) * smooth(0.10f, 0.24f, f.off) * smooth(0.35f, 0.60f, f.progress);
+            if (!f.planted) rate *= 1.f - mix(0.60f, 0.15f, r) * f.waits;
         }
+        for (int i = 0; i < 2; ++i) {// walking, a foot in the air hurries down when the body leaves the other one behind
+            if (standing || !feet[i].planted || feet[1 - i].planted) continue;
+            rate *= 1.f + 1.5f * walksAhead(r) * (1.f - smooth(0.f, 0.5f, r)) * smooth(0.43f, 0.62f, -toBodyZ(feet[i].base - motion.position) / size());
+        }
+        rate *= 1.f + 0.35f * smooth(0.98f, 1.2f, speedIn(0.3f)) * smooth(0.45f, 0.7f, std::abs(climb.value)) * (1.f - r);// steep and in a hurry
         for (int i = 0; i < 2; ++i) {// a tall step down takes longer, but not in a flight of them: the body would run ahead
             const auto& f = feet[i];
             if (f.planted || !f.aimed) continue;
@@ -516,7 +664,22 @@ struct HumanoidAnimator::Impl {
             rate *= 1.f - 0.30f * (1.f - 0.6f * r) * smooth(0.20f, 0.38f, (ground - f.to.y) / size()) *
                                   (1.f - smooth(0.08f, 0.20f, (f.from.y - ground) / size()));
         }
+        // On a stair the steps keep time with the treads: a foot lands 0.2 m ahead of the body, or the next comes later or sooner.
+        rate *= 1.f + climbs() * smooth(0.10f, 0.40f, climb.value) * (1.f - r) * std::clamp(2.f * (trails + 0.20f), -0.25f, 0.25f);
+        // No two strides of a walk are quite alike.
+        const float whim = walksOn(r) * moving.value;
+        rate *= 1.f + 0.016f * whim * (std::sin(1.21f * time) + 0.7f * std::sin(2.83f * time + 1.1f));
+        // Where the ground allows only short steps, more of them.
+        shorter += (shortens - shorter) * approach(14.f, dt);
+        shortens = 0.f;
+        rate *= 1.f + 0.8f * shorter;
         const float period = 1.f / rate;
+
+        for (auto& f : feet) {// down the rest of the way
+            if (!f.planted || f.high <= 0.f) continue;
+            f.high = std::max(f.high - legSpeed(v) * dt, 0.f);
+            f.base.y = f.to.y + f.high;
+        }
 
         const bool wants = goes;
         if (standing) {
@@ -535,11 +698,23 @@ struct HumanoidAnimator::Impl {
             } else {
                 const float a = discomfort(0), b = discomfort(1);
                 if (std::max(a, b) > 1.f) first = a >= b ? 0 : 1;
+                if (first >= 0 && !helps(first)) first = (first == 0 ? b : a) > 1.f && helps(1 - first) ? 1 - first : -1;
             }
             if (first < 0) return;
             standing = false;
             jumpPhase(first == 0 ? beta : fract(beta + 0.5f));
             liftOff(first, beta);
+        }
+
+        if (!standing && !wants && feet[0].planted && feet[1].planted) {// it has come to rest in the middle of a stride
+            const int far = discomfort(0) >= discomfort(1) ? 0 : 1;
+            if (discomfort(far) > 0.52f && helps(far)) {
+                jumpPhase(far == 0 ? beta : fract(beta + 0.5f));
+                liftOff(far, beta);
+            } else {
+                standing = true;
+                return;
+            }
         }
 
         phase = fract(phase + dt * rate);
@@ -564,11 +739,11 @@ struct HumanoidAnimator::Impl {
             }
 
             if (own < f.start - 0.02f) {// wrapped past the end: it is down
-                touchDown(i, clamp01(0.25f + 0.15f * v));
+                touchDown(i, clamp01(0.25f + 0.15f * v), dt);
                 if (!wants) {// stopping: the other foot closes up, or the body stands
                     const int other = 1 - i;
                     if (feet[other].planted) {
-                        if (discomfort(other) > 0.42f) {
+                        if (discomfort(other) > 0.52f && helps(other)) {
                             jumpPhase(other == 0 ? beta : fract(beta + 0.5f));
                             liftOff(other, beta);
                         } else {
@@ -586,7 +761,7 @@ struct HumanoidAnimator::Impl {
 
             // --- where it will land: beside the place the body passes a little before the middle
             // of the time this foot carries it. Uphill that is earlier, downhill later.
-            const float share = mix(0.385f, 0.325f, r) + 0.26f * std::clamp(climb.value, -0.45f, 0.6f);
+            const float share = mix(mix(0.385f, kWalkLands, walksOn(r)), 0.325f, r) + 0.26f * std::clamp(climb.value, -0.45f, 0.6f);
             const Place landing = placeIn(left_), over = placeIn(left_ + share * beta * period);
             float yawThen = landing.yaw + std::clamp(wrapPi(over.yaw - landing.yaw), -42.f * kDeg, 42.f * kDeg);
             if (feet[1 - i].planted) {// one step turns only so far from the foot it is taken on, less so inwards
@@ -596,7 +771,7 @@ struct HumanoidAnimator::Impl {
             }
             Vector3 ahead = over.position - landing.position;
             ahead.y = 0.f;
-            const float limit = mix(0.36f, 0.42f, r) * size();
+            const float limit = mix(mix(0.36f, 0.41f, walksOn(r)), 0.42f, r) * size();
             if (ahead.length() > limit) ahead = ahead * (limit / ahead.length());
             // A foot changes the body's speed by standing to one side of it: in front to brake, on the
             // outside of a bend, behind to start. The distance goes with the change this step makes.
@@ -608,6 +783,13 @@ struct HumanoidAnimator::Impl {
             const float furthest = mix(0.14f, 0.20f, r) * size();
             if (push.length() > furthest) push = push * (furthest / push.length());
             Vector3 target = neutral(left, landing.position, yawThen + 0.7f * hipTurn.value) + ahead + push;
+            {// a wall stops it: there is no room for a foot out in front to brake with
+                const float towards = -(target - landing.position).dot(over.wall), room = 0.03f * size();
+                if (towards > room) target = target + over.wall * (towards - room);
+            }
+            const float aside = 0.006f * size() * whim * (std::sin(1.73f * time + (left ? 0.f : 2.4f)) + 0.6f * std::sin(3.1f * time + (left ? 1.9f : 0.3f)));
+            target.x += aside * std::cos(yawThen);
+            target.z -= aside * std::sin(yawThen);
 
             // The legs do not cross: not as the body stands when this foot lands, nor as the hips
             // do, which are still half turned to the foot on the ground.
@@ -631,28 +813,100 @@ struct HumanoidAnimator::Impl {
             {
                 Vector3 d = target - landing.position;
                 d.y = 0.f;
-                const float comfortable = 0.40f * size();
+                const float comfortable = (mix(0.40f, 0.43f, walksOn(r)) - 0.08f * walksOn(r) * smooth(1.5f, 4.f, accel.value.z)) * size();// a start is no lunge
                 if (d.length() > comfortable) {
                     const Vector3 in = d * (comfortable / d.length());
                     target.x = landing.position.x + in.x;
                     target.z = landing.position.z + in.z;
                 }
             }
-            const float toYaw = yawThen + 0.75f * hipTurn.value + toeOut(left);
-            const Ground hold = foothold(target, toYaw, std::max(f.from.y, motion.position.y), f.aimed ? &f.to : nullptr);
+            const Vector3 way = normalized(Vector3(over.position.x - motion.position.x, 0.f, over.position.z - motion.position.z), {});
+            const float would = (target - other.base).dot(way) / size();
+            float highest = 1e9f;
+            // Two treads at once, on a stair where one is a good step, only for somebody the feet do not keep up with.
+            const float hastens = smooth(0.98f, 1.12f, speedIn(left_ + 0.3f)), late = smooth(0.05f, 0.30f, trails);
+            if (probe && other.planted) {// up a steep stair no higher than a leg can step
+                // settled early: a foot that is nearly down does not get up another tread
+                f.hurries += (std::max({late, hastens, side}) - f.hurries) * (f.aimed ? approach(20.f * (1.f - smooth(0.30f, 0.50f, t)), dt) : 1.f);
+                highest = std::min(std::max(other.base.y, motion.position.y) + kHighest * size(), other.base.y + mix(0.55f, 0.85f, f.hurries) * size());
+                for (int k = 0; k <= 14; ++k) {
+                    const Vector3 at = mix(target, other.base, static_cast<float>(k) / 14.f);
+                    if (groundAt(at, motion.position.y + kLooks * size()).point.y > highest) continue;
+                    target.x = at.x;
+                    target.z = at.z;
+                    break;
+                }
+            }
+            float deepest = -1e9f;
+            if (probe && other.planted) {// down a stair it takes the steps there are, not three at once
+                // but where they are so narrow that his feet do not keep up, or one of them only joins the other;
+                // and at his ease one at a time
+                const float most = other.base.y - std::max(mix(0.36f, 0.75f, std::max({r, late, 0.7f * side})), mix(0.36f, 0.56f, hastens)) * size();
+                const bool calm = r < 0.5f && std::max({late, hastens, side}) < 0.3f;
+                bool found = false;
+                for (const float limit : {calm ? other.base.y - 0.30f * size() : most, most}) {
+                    deepest = limit;
+                    bool none = false;
+                    found = groundAt(target, motion.position.y, &none).point.y >= deepest && !none;
+                    if (found) break;
+                    const Vector3 ball = normalized(Vector3(target.x - other.base.x, 0.f, target.z - other.base.z), {std::sin(yawThen), 0.f, std::cos(yawThen)}) * (data().ball * scale);
+                    for (int k = 1; k <= 24; ++k) {
+                        const Vector3 at = mix(target, other.base, static_cast<float>(k) / 24.f);
+                        const Ground there = groundAt(at, motion.position.y, &none);
+                        if (none) continue;
+                        if (there.point.y > other.base.y - 0.05f * size()) break;
+                        // with room for the ball of the foot; the toes may be over the edge
+                        const float level = there.point.y - there.normal.dot(ball) / there.normal.y;
+                        if (there.point.y >= deepest && groundAt(at + ball, motion.position.y).point.y >= level - 0.03f * size()) {
+                            target.x = at.x;
+                            target.z = at.z;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (found) break;
+                }
+                if (!found) deepest = -1e9f;
+            }
+            // Round a bend the foot is put down for the middle of its time on the ground, not for the beginning.
+            const float round = wrapPi(placeIn(left_ + 0.45f * carries).yaw - landing.yaw);
+            const float toYaw = yawThen + 0.75f * hipTurn.value + toeOut(left) + 12.f * kDeg * std::tanh(round / (12.f * kDeg)) * walksAhead(r);
+            const Onward onward{other.base, way, deepest - 0.01f * size(), highest + 0.01f * size()};
+            const Ground hold = foothold(target, toYaw, std::max(f.from.y, motion.position.y), f.aimed ? &f.to : nullptr, other.planted && wants ? &onward : nullptr);
+            if (other.planted && wants) {
+                const float does = (hold.point - other.base).dot(way) / size();
+                shortens = std::clamp(would / std::max(does, 0.12f) - 1.f, 0.f, 1.f) * smooth(0.10f, 0.25f, would);
+                trails += ((landing.position - hold.point).dot(way) / size() - trails) * approach(14.f, dt);
+            }
 
             // The target follows the plan closely at first and is fixed shortly before the landing.
             // Only a plan that has changed a lot, a new direction, still moves it after that.
             const float off = std::hypot(hold.point.x - f.to.x, hold.point.z - f.to.z) / size();
-            const float open = std::max(1.f - smooth(0.30f, 0.80f, t), smooth(0.08f, 0.22f, off) * (1.f - 0.7f * smooth(0.86f, 1.f, t)));
+            // So does one that would leave its toes in a step, or cross the foot on the ground.
+            bool misplaced = false;
+            if (f.aimed && other.planted) {
+                const Vector3 d = f.to - other.base;
+                const float c = std::cos(yawThen), s = std::sin(yawThen);
+                const float x = (d.x * c - d.z * s) * (left ? 1.f : -1.f), z = d.x * s + d.z * c;
+                misplaced = x < mix(0.065f, 0.02f, r) * size() * (1.f - smooth(0.16f, 0.42f, std::abs(z) / size()));
+            }
+            if (f.aimed && probe && !misplaced) {
+                const Vector3 toes = Vector3(std::sin(f.toYaw), 0.f, std::cos(f.toYaw)) * ((data().ball + data().toe) * scale);
+                misplaced = groundAt(f.to + toes, std::max(f.from.y, motion.position.y)).point.y > f.to.y + 0.03f * size();
+            }
+            const float open = misplaced ? 1.f : std::max(1.f - smooth(0.30f, 0.80f, t), smooth(0.08f, 0.22f, off) * (1.f - 0.7f * smooth(0.86f, 1.f, t)));
             const float follow = f.aimed ? approach(mix(34.f, 17.f, smooth(0.5f, 0.8f, t)) * open, dt) : 1.f;
             f.off = f.aimed ? off * (1.f - follow) : 0.f;
+            f.waits = f.aimed ? f.waits + (smooth(0.10f, 0.24f, f.off) * smooth(0.35f, 0.60f, t) - f.waits) * approach(30.f, dt) : 0.f;
             if (f.aimed) {// no faster than a leg can be thrown about
-                const Vector3 shift = (hold.point - f.to) * follow;
+                Vector3 shift = (hold.point - f.to) * follow;
                 const float far = std::hypot(shift.x, shift.z), most = mix(9.f, 5.f, r) * size() * dt;
-                f.to = f.to + shift * std::min(1.f, most / std::max(far, 1e-6f));
+                shift = shift * std::min(1.f, most / std::max(far, 1e-6f));
+                f.moves = dt > 0.f ? mix(f.moves, shift * (1.f / dt), approach(mix(90.f, 38.f, walksAhead(r)), dt)) : f.moves;// it gathers speed
+                f.to = f.to + f.moves * dt;
             } else {
                 f.to = hold.point;
+                f.moves = {};
             }
             f.toNormal = normalized(mix(f.toNormal, hold.normal, follow));
             f.toYaw = f.aimed ? f.toYaw + wrapPi(toYaw - f.toYaw) * approach(15.f * open, dt) : toYaw;
@@ -665,16 +919,16 @@ struct HumanoidAnimator::Impl {
             const float rise = (f.to.y - f.from.y) / size();
             const float wait = 0.10f * smooth(0.04f, 0.14f, rise) * (1.f - 0.6f * r);// up a step: lift first, then forward
             f.wait += (wait - f.wait) * (f.aimed ? approach(5.f, dt) : 1.f);
-            const float strides = r * clamp01(travel.value.z);
+            const float strides = r * clamp01(travel.value.z), walks = walksOn(r) * f.pushed * smooth(0.15f, 0.7f, v);
             // down a tall one: out over the edge first, then down; a run has no time for that
             const float early = 0.30f * smooth(0.12f, 0.32f, (feet[1 - i].base.y - f.to.y) / size()) * (feet[1 - i].planted ? 1.f - strides : 0.f);
             f.early += (early - f.early) * (f.aimed ? approach(9.f, dt) : 1.f);
-            const auto along = [&](float u) { return advance(clamp01((u - f.wait) / (1.f - f.wait - f.early)), r, strides); };
-            const auto shape = [&](float u) { return std::pow(std::sin(math::PI * std::pow(clamp01(u), mix(0.90f, 0.80f, r))), 1.3f); };
+            const auto along = [&](float u) { return advance(clamp01((u - f.wait) / (1.f - f.wait - f.early)), r, walks, strides); };
+            const auto shape = [&](float u) { return std::pow(std::max(std::sin(math::PI * std::pow(clamp01(u), mix(0.90f, 0.80f, r))), 0.f), 1.3f); };
             // going down, the ground falls away from under the foot by itself
             const float falls = size() * (1.f - 0.65f * smooth(0.08f, 0.45f, -rise));
             const auto lift = [&](float u) {
-                const float usual = mix(0.030f + 0.012f * v, 0.085f + 0.036f * v, r) * shape(u);
+                const float usual = mix(mix(0.030f + 0.012f * v, 0.085f + 0.036f * v, r) * shape(u), walkClearance(v) * kWalkRaise(u), walks);
                 return falls * (mix(usual, (0.005f + 0.069f * v) * kRunRaise(u), strides) + 0.02f * crouch.value * shape(u));
             };
             const auto plain = [&](float u) {
@@ -691,10 +945,23 @@ struct HumanoidAnimator::Impl {
                 const float lands = fromBody(f.to, landing.position, landing.yaw + 0.7f * hipTurn.value).x;
                 const float line = fromBody(f.base, motion.position, yaw).x;
                 const Vector3 leftwards(std::cos(yaw), 0.f, -std::sin(yaw));
-                float want = mix(f.side, lands, e);
-                want += around(i, f.base + leftwards * (want - line), yaw) * (1.f - smooth(0.80f, 1.f, t));
-                f.across += (want - f.across) * approach(45.f, dt);
-                f.base = f.base + leftwards * ((f.across - line) * smooth(0.f, 0.15f, t) * smooth(0.f, 0.08f, 1.f - t));
+                // What smooths this is 1/45 s behind, so it is given where the foot will be by then. The leg is
+                // quick: how it passes the other one is looked at from now until a little after that.
+                const float lag = 1.f / 45.f, whole = std::max(left_ / std::max(1.f - t, 0.02f), 0.1f);
+                float want = 0.f, aside = 0.f;
+                for (const int k : {0, 1, 2}) {
+                    const float soon = static_cast<float>(k) * lag, u = std::min(t + soon / whole, 1.f);
+                    const Vector3 gone = placeIn(soon).position - motion.position;
+                    const float there = mix(f.side, lands, along(u));
+                    Vector3 sole = mix(f.from, f.to, along(u));
+                    sole.y = plain(u);
+                    sole = sole + leftwards * (there - fromBody(sole, motion.position + gone, yaw).x);
+                    const float room = around(i, sole, yaw, gone);
+                    if (std::abs(room) > std::abs(aside)) aside = room;
+                    if (k == 1) want = there;
+                }
+                f.across += (want + aside * (1.f - smooth(0.80f, 1.f, t)) - f.across) * approach(45.f, dt);
+                f.base = f.base + leftwards * ((f.across - line) * smooth(0.f, 0.15f, t) * smooth(0.f, 0.16f, 1.f - t));
             }
             if (probe) {
                 // Heights the sole has to pass, at places along the way; each reaches out to its
@@ -715,8 +982,10 @@ struct HumanoidAnimator::Impl {
                         h = std::max(h, g);
                     }
                     // the toes hang down while the heel comes up
-                    const float hang = strides * data().toe * scale * std::sin(std::clamp(-kRunSwing(u), 0.f, 90.f) * kDeg) * smooth(0.f, 0.32f, u);
-                    const float room = 0.030f * size() * std::min(1.f, 4.f * std::min(u, 1.f - u)) + hang;
+                    const float down = std::max(strides * std::sin(std::clamp(-kRunSwing(u), 0.f, 90.f) * kDeg),
+                                                walks * smooth(0.04f, 0.12f, rise) * std::sin(std::clamp(-walkPush(v) * kWalkSwing(u), 0.f, 90.f) * kDeg));
+                    const float hang = data().toe * scale * down * smooth(0.f, 0.32f, u);
+                    const float room = mix(0.030f, 0.018f, walks) * size() * std::min(1.f, 4.f * std::min(u, 1.f - u)) + hang;
                     const float d = u - t;
                     over = std::max(over, h + room - 4.2f * size() * d * d);
                 }
@@ -727,13 +996,19 @@ struct HumanoidAnimator::Impl {
                 f.base.y += f.lift;
             }
             // no faster than a leg moves, even when the plan changes under way
-            const float most = (3.0f + 1.9f * v) * size() * dt;
+            const float most = legSpeed(v) * dt;
             f.base.y = std::clamp(f.base.y, was - most, was + most);
-            f.yaw = f.fromYaw + wrapPi(f.toYaw - f.fromYaw) * e;
+            {// It turns with the hips and never far from them: spinning fast it is half a turn and more from where it left.
+                constexpr float most = 60.f * kDeg;
+                if (const float behind = wrapPi(f.fromYaw - hips.value); std::abs(behind) > most) f.fromYaw -= (behind - std::copysign(most, behind)) * approach(24.f, dt);
+                const float lands = std::clamp(wrapPi(f.toYaw - hips.value), -most, most);
+                f.turns = f.aimed ? f.turns + (lands - f.turns) * approach(60.f, dt) : lands;
+                f.yaw = hips.value + mix(wrapPi(f.fromYaw - hips.value), f.turns, e);
+            }
             f.normal = normalized(mix(f.fromNormal, f.toNormal, e));
 
             // Up a stair the whole sole comes down, down a stair the toes first.
-            const float flatLanding = mix(17.f, 4.f, r) * smooth(0.f, 0.6f, v);
+            const float flatLanding = mix(walkLanding(v), 4.f * smooth(0.f, 0.6f, v), r);
             const float forwards = clamp01(travel.value.z), backwards = clamp01(-travel.value.z);
             const float level = flatLanding * forwards - 16.f * smooth(0.f, 0.6f, v) * backwards;
             f.landPitch = (rise > 0.f ? mix(level, 1.f, smooth(0.03f, 0.12f, rise))
@@ -749,23 +1024,37 @@ struct HumanoidAnimator::Impl {
         const float forwards = clamp01(travel.value.z), backwards = clamp01(-travel.value.z);
         const float roll = std::max(forwards, 0.25f * (1.f - backwards));// sideways the foot hardly rolls
         const float strides = r * forwards;
+        const float up = climbs() * (1.f - r) * forwards;
+        const float push = walkPush(v) * (1.f - 0.25f * quick);// how far up the heel is as it leaves: less crouched, on stairs and round bends
         for (int i = 0; i < 2; ++i) {
             auto& f = feet[i];
             if (f.planted) {
+                f.stands += dt;
                 float target = 0.f;
                 if (!standing && still <= 0.f) {
                     const float share = clamp01(fract(phase + (i == 0 ? 0.f : 0.5f)) / beta);
-                    const float ahead = std::min(mix(kWalkStance(share), kRunStance(share), r), 0.f);
-                    const float astern = std::max(kBackStance(share), 0.f);
+                    const float ahead = std::min(kRunStance(share), 0.f) * amount * smooth(0.f, 0.35f, r);
+                    const float astern = std::max(kBackStance(share), 0.f) * amount;
                     // it comes down from whatever pitch it landed with
-                    target = share < 0.3f ? f.landPitch * (1.f - smooth(0.f, 0.17f, share))
-                                          : (ahead * roll + astern * backwards) * amount * kDeg;
+                    target = f.landPitch * mix(kWalkDown(share), 1.f - smooth(0.f, 0.17f, share), std::max(r, backwards)) +
+                             (share < 0.3f ? 0.f : (ahead * roll + astern * backwards) * kDeg);
+                    target = mix(target, f.landPitch * (1.f - smooth(0.f, 0.17f, share)) + kClimbStance(share) * amount * kDeg, up);
                 }
-                f.pitch += (target - f.pitch) * approach(mix(60.f, 110.f, r), dt);
+                const float was = f.pitch, next = was + (target - was) * approach(110.f, dt);
+                f.pitch = was > 0.f ? std::max(next, std::min(was, std::max(was - mix(7.5f, 40.f, r) * dt, std::min(target, 0.f)))) : next;
+                // the heel comes up when the shin leans more than 36 degrees over the foot, as far as an ankle bends: crouched, down a stair
+                if (f.bent > 20.f * kDeg) f.pitch = std::min(f.pitch, std::max(was - approach(42.f, dt) * (f.bent - 36.f * kDeg), -60.f * kDeg));
+                f.tips = 0.f;
             } else {
                 const float t = f.progress;
-                const float curve = (mix(kWalkSwing(t), kRunSwing(t), r) * roll + kBackSwing(t) * backwards) * amount * kDeg;
+                // walking, the heel goes on coming up as the toes let go
+                f.leftPitch = std::max(f.leftPitch + f.rolls * dt, std::min(f.leftPitch, -86.f * kDeg));
+                f.rolls -= f.rolls * approach(30.f, dt);
+                const float curve = (mix(mix(push * kWalkSwing(t), kClimbSwing(t) * amount, up), kRunSwing(t) * amount, r) * roll + kBackSwing(t) * amount * backwards) * kDeg;
                 f.pitch = mix(mix(f.leftPitch, curve, smooth(0.f, 0.30f, t)), f.landPitch, smooth(mix(0.62f, 0.80f, strides), mix(0.96f, 1.f, strides), t));
+                // crouched, the shin leans so far over the foot that the heel stays up: the ankle rises over the ball, the toes do not sink
+                f.tips = std::clamp(f.tips + (f.bent - 28.f * kDeg) * approach(16.f, dt), 0.f, 55.f * kDeg);
+                f.pitch = std::min(f.pitch, std::max(f.pitch - f.tips * (1.f - r), -60.f * kDeg));
             }
         }
     }
@@ -779,6 +1068,12 @@ struct HumanoidAnimator::Impl {
         standing = true;
         phase = 0.f;
         still = 1.f;
+        {// how large it is now: the feet go down for that
+            Vector3 s;
+            rig->root().updateWorldMatrix(true, false);
+            s.setFromMatrixScale(*rig->root().matrixWorld);
+            scale = std::max(s.y, 1e-6f);
+        }
         crouch.reset(std::clamp(m.crouch, 0.f, 1.f));
         speed.reset(0.f);
         run.reset(0.f);
@@ -786,11 +1081,13 @@ struct HumanoidAnimator::Impl {
         moving.reset(0.f);
         accel.reset({});
         travel.reset({});
+        slope = quick = turning = shorter = shortens = trails = 0.f;
         lastVelocity.set(0.f, 0.f, 0.f);
         hipTurn.reset(0.f);
         hips.reset(m.yaw);
         spin.reset(0.f);
         sink.reset(0.f);
+        inward.reset(0.f);
         climb.reset(0.f);
         drop.reset(0.f);
         stepping.reset(0.f);
@@ -801,6 +1098,7 @@ struct HumanoidAnimator::Impl {
         carryPitch = carryPitchRate = carryRoll = carryRollRate = 0.f;
         phaseOffset = 0.f;
         hipSide = 0.f;
+        asked[0] = asked[1] = {};
         overdue[0] = overdue[1] = false;
         yawRate = 0.f;
         hurry = 0.f;
@@ -843,6 +1141,17 @@ struct HumanoidAnimator::Impl {
             sit(std::clamp(dt, 0.f, 0.1f), m, fresh || elsewhere);
             return;
         }
+        if (m.over) {
+            if (!started) begin(m);
+            pass(std::clamp(dt, 0.f, 0.1f), m);
+            return;
+        }
+        if (m.crawl > 0.f) {
+            const bool fresh = !started;
+            if (fresh) begin(m);
+            crawl(std::clamp(dt, 0.f, 0.1f), m, fresh || elsewhere);
+            return;
+        }
         if (given) stepOff(m);
         if (!started || elsewhere) {
             begin(m);
@@ -879,6 +1188,23 @@ struct HumanoidAnimator::Impl {
         const auto toBody = [&](const Vector3& w) { return Vector3(w.x * cy - w.z * sy, w.y, w.x * sy + w.z * cy); };
         const Vector3 dir = v > 0.12f ? toBody(normalized(flat)) : Vector3();
         travel.step(dir, 11.f, dt);
+        {// A stair is climbed with other steps than the level is walked with, and they have to be right from the first tread to the last.
+            float up = 0.f;
+            if (probe && m.grounded && v > 0.12f) {
+                const Vector3 there = placeIn(0.6f).position, reach = normalized(flat) * (0.35f * size());
+                bool none = false, gone = false;
+                const float ahead = groundAt(there + reach, m.position.y + kLooks * size(), &none).point.y;
+                const float behind = groundAt(there - reach, m.position.y, &gone).point.y;
+                if (!none && !gone) up = std::clamp((ahead - behind) / (0.7f * size()), 0.f, 1.f);
+            }
+            // but a step under way ends as it was begun, or its foot would be meant for another place at the last moment
+            float open = 1.f;
+            for (const auto& f : feet) {
+                if (!f.planted) open = std::min(open, 1.f - smooth(0.25f, 0.40f, f.progress));
+            }
+            slope += (up - slope) * approach(20.f * std::max(open, run.value), dt);
+        }
+        quick += (brisk() - quick) * approach(9.f, dt);
         Vector3 push = (flat - lastVelocity) * (1.f / dt);
         if (!motion.ahead.empty()) {
             // A runner leans into a start or a bend before it comes. Not into a stop: along a wall
@@ -892,7 +1218,8 @@ struct HumanoidAnimator::Impl {
         }
         accel.step(toBody(push), 8.f, dt);
         lastVelocity = flat;
-        sink.step(0.025f * spin.value + 0.014f * smooth(2.5f, 8.f, std::hypot(accel.value.x, accel.value.z)), 9.f, dt);
+        sink.step(0.025f * spin.value + 0.014f * mix(0.35f, 1.f, eager.value) * smooth(2.5f, 8.f, std::hypot(accel.value.x, accel.value.z)), 9.f, dt);
+        inward.step(10.f * std::tanh(0.4f * accel.value.x * std::abs(travel.value.z)), 5.f, dt);
 
         // The hips turn part of the way into a sideways walk, further into a sideways run, where the
         // legs would cross at every step; backwards they turn the other way round.
@@ -1033,6 +1360,8 @@ struct HumanoidAnimator::Impl {
     void letGo() {
         way = nullptr;
         seat = nullptr;
+        moves = std::nullopt;
+        crawls = false;
         given = std::nullopt;
         switched = false;
         settling = 0.f;
@@ -1044,20 +1373,21 @@ struct HumanoidAnimator::Impl {
     // What is left of the walk runs out.
     void leaveWalk(float dt, const Motion& m) {
 
-        for (auto* f : {&speed, &run, &eager, &moving, &crouch, &spin, &sink, &hipTurn, &climb, &drop, &stepping, &tall, &give, &air}) f->step(0.f, 14.f, dt);
+        for (auto* f : {&speed, &run, &eager, &moving, &crouch, &spin, &sink, &inward, &hipTurn, &climb, &drop, &stepping, &tall, &give, &air}) f->step(0.f, 14.f, dt);
         accel.step({}, 10.f, dt);
         travel.step({}, 10.f, dt);
         hips.reset(m.yaw);
         lastVelocity.set(0.f, 0.f, 0.f);
         for (float* x : {&carryPitch, &carryPitchRate, &carryRoll, &carryRollRate, &dip, &dipRate, &phaseOffset}) *x *= 1.f - approach(9.f, dt);
         fall = hurry = 0.f;
+        clears[0] = clears[1] = 0.f;
         standing = true;
         support.reset(m.position.y);
         path.reset(m.position.y);
     }
 
     // The foot is where it is given, and says so when it comes down.
-    void putFoot(int i, const Vector3& base, float yaw, float pitch, bool holds_) {
+    void putFoot(int i, const Vector3& base, float yaw, float pitch, bool holds_, float strength = 0.35f) {
 
         auto& f = feet[i];
         const bool lands = holds_ && !f.planted;
@@ -1065,12 +1395,12 @@ struct HumanoidAnimator::Impl {
         f.yaw = f.fromYaw = f.toYaw = yaw;
         f.base = f.from = f.to = base;
         f.normal = f.fromNormal = f.toNormal = Vector3(0.f, 1.f, 0.f);
-        f.pitch = f.landPitch = f.leftPitch = pitch;
+        f.pitch = f.landPitch = f.leftPitch = f.shown = pitch;
         f.progress = 1.f;
-        f.lift = 0.f;
+        f.lift = f.rolls = f.knee = f.tips = f.high = 0.f;
         raised[i] = std::nullopt;
         overdue[i] = false;
-        if (lands && footstep) footstep(i == 0, f.base, 0.35f);
+        if (lands && footstep) footstep(i == 0, f.base, strength);
     }
 
     // `elsewhere`: it was put there, and does not go on from where it was.
@@ -1079,6 +1409,8 @@ struct HumanoidAnimator::Impl {
         time += dt;
         if (way != m.ladder) {
             seat = nullptr;
+            moves = std::nullopt;
+            crawls = false;
             for (auto& w : splay) w.reset(10.f * kDeg);
             kneesTo.reset(0.f);
             stoodLow = m.climbed < 0.5f * m.ladder->length();
@@ -1140,7 +1472,9 @@ struct HumanoidAnimator::Impl {
         const Quat turned = Quat::aboutY(m.yaw).inverse() * given->heading;
         for (auto& k : knee) k = turned * k;
         // out of a car only where its feet are on the ground
-        const bool stood = way || (given && besideKnown && feet[0].planted && feet[1].planted && seated < 0.18f);
+        const bool stood = way || moves || crawls || (seat && besideKnown && feet[0].planted && feet[1].planted && seated < 0.18f);
+        const bool runs = moves && moves->route().obstacle().kind != ObstacleRoute::Kind::Climb && m.grounded;
+        const int leads = moves ? moves->leads() : 0;
         begin(m);
         lookYaw = yaw;
         lookPitch = pitch;
@@ -1152,10 +1486,157 @@ struct HumanoidAnimator::Impl {
             }
             support.reset(0.5f * (feet[0].base.y + feet[1].base.y));
         }
+        if (runs) runOn(m, leads);
         way = nullptr;
         seat = nullptr;
+        moves = std::nullopt;
+        crawls = false;
         given = std::nullopt;
         switched = true;
+    }
+
+    // On from a vault without a stop: the foot that came down first carries, and the other one is on its way.
+    void runOn(const Motion& m, int leads) {
+
+        const Vector3 flat(m.velocity.x, 0.f, m.velocity.z);
+        support.reset(feet[leads].base.y);
+        lastVelocity = flat;
+        if (flat.length() < 0.12f * std::sqrt(size())) return;
+        stride(m, leads, 0.f, 1.f);
+        standing = false;
+        still = 0.f;
+        feet[1 - leads].planted = true;// until its step begins, in this very frame
+    }
+
+    // The stride it goes on with, `before` it does and as much of it as it has then.
+    void stride(const Motion& m, int leads, float before, float much) {
+
+        const Vector3 flat(m.velocity.x, 0.f, m.velocity.z);
+        const float v = flat.length() / std::sqrt(size()), r = runShare(v);
+        speed.reset(v * much);
+        run.reset(r * much);
+        eager.reset(r * much);
+        moving.reset(smooth(0.05f, 0.5f, v) * much);
+        travel.reset(Quat::aboutY(-m.yaw) * normalized(flat) * much);
+        const float other = std::max(0.54f, duty(v, r) + 0.01f);
+        phase = fract(other + (leads == 0 ? 0.5f : 0.f) - before * cadence(v, r) / std::sqrt(size()));
+    }
+
+    // ------------------------------------------------------------------ on hands and knees, over a fence or up a wall
+
+    [[nodiscard]] HeldBody held() const {
+        const auto& d = data();
+        const auto &shoulder = d.bones[Rig::UpperArmL].position, &elbow = d.bones[Rig::LowerArmL].position, &wrist = d.bones[Rig::HandL].position;
+        const auto& hip = d.bones[Rig::ThighL].position;
+        return {size(), d.hipHeight * scale, d.thigh * scale, d.calf * scale, d.ankleHeight * scale, d.ball * scale, std::abs(hip.x) * scale,
+                (shoulder.distanceTo(elbow) + elbow.distanceTo(wrist)) * scale, std::abs(shoulder.x) * scale, (shoulder.y - hip.y) * scale};
+    }
+
+    [[nodiscard]] std::array<HeldStand, 2> standing_(const Motion& m, bool elsewhere) const {
+        std::array<HeldStand, 2> out;
+        for (int i = 0; i < 2; ++i) {
+            const auto& f = feet[i];
+            if (m.grounded && !elsewhere) out[i] = {f.base, f.yaw, f.planted, f.planted ? raised[i].value_or(f.pitch) : 0.f};
+            else out[i] = {groundAt(neutral(i == 0, m.position, m.yaw), m.position.y).point, m.yaw + toeOut(i == 0), true};
+        }
+        return out;
+    }
+
+    // The body as a plan has it.
+    void hold(float dt, const Motion& m, const HeldPose& p, const HeldPose* soon, float later, float strength) {
+
+        leaveWalk(dt, m);
+        if (moves && moves->route().obstacle().kind != ObstacleRoute::Kind::Climb && std::hypot(m.velocity.x, m.velocity.z) > 0.12f) {// its arms swing on into the run
+            if (const float left = std::max(moves->route().length() - m.passed, 0.f); left < 0.30f) stride(m, moves->leads(), left, smooth(0.30f, 0.02f, left));
+        }
+        for (auto& g : playing) g.release(std::min(g.gesture.out, 0.25f));// it needs its hands
+        for (int i = 0; i < 2; ++i) putFoot(i, p.foot[i].base, p.foot[i].yaw, p.foot[i].pitch, p.foot[i].holds, strength);
+        lookStep(dt);
+        gesticulate(dt);
+
+        const auto turn = [](const Vector3& a) { return Quat::aboutY(a.y) * Quat::aboutZ(a.z) * Quat::aboutX(a.x); };
+        Given g;
+        g.heading = Quat::aboutY(m.yaw);
+        g.hips = p.hips;
+        g.pelvis = p.tilt * turn(p.pelvis);
+        g.chest = p.tilt * turn(p.chest);
+        g.head = Quat::aboutY(0.6f * p.look * lookYaw.value) * p.tilt * turn(p.head + Vector3(0.6f * p.look * lookPitch.value, 0.f, 0.f));
+        for (int i = 0; i < 2; ++i) {
+            const auto& f = p.foot[i];
+            g.foot[i] = {f.ankle, f.turn, f.bend, soon ? (soon->foot[i].ankle - f.ankle) * (1.f / later) : Vector3()};
+            knee[i] = f.knee;
+            const auto& h = p.hand[i];
+            auto& to = grip[i];
+            to.come = h.come;
+            to.turned = h.turned;
+            to.close = false;
+            to.hand.to = HumanoidGesture::Hand::To::World;
+            to.hand.at = h.wrist;
+            to.hand.fingers = h.fingers;
+            to.hand.palm = h.palm;
+            to.hand.elbow = h.elbow;
+            to.hand.raise = h.raise;
+            to.hand.reach = h.reach;
+            to.hand.curl = {0.6f * h.curl, h.curl, h.curl, h.curl, h.curl};
+        }
+        given = g;
+        solve(dt);
+    }
+
+    void pass(float dt, const Motion& m) {
+
+        time += dt;
+        if (!moves || &moves->route() != m.over.get()) {
+            moves.emplace(m.over, held(), standing_(m, false));
+            way = nullptr;
+            seat = nullptr;
+            crawls = false;
+            kneesTo.reset(0.f);
+            switched = true;
+        }
+        motion = m;
+        goes = true;
+        still = 0.f;
+        yawRate *= 1.f - approach(9.f, dt);
+        constexpr float later = 0.005f;
+        const auto soon = moves->at(m.passed + later);
+        hold(dt, m, moves->at(m.passed), &soon, later, 0.7f);
+    }
+
+    void crawl(float dt, const Motion& m, bool elsewhere) {
+
+        time += dt;
+        if (dt > 0.f) yawRate += (std::clamp(wrapPi(m.yaw - motion.yaw) / dt, -4.f, 4.f) - yawRate) * approach(9.f, dt);
+        const bool fresh = !crawls || elsewhere;
+        const auto stands_ = standing_(m, elsewhere);
+        motion = m;
+        const CrawlGait::Place place{m.position, m.yaw};
+        const CrawlGait::World world{[this](const Vector3& at) { return groundAt(at, motion.position.y).point; },
+                                     [this](float t) {
+                                         const auto p = placeIn(t);
+                                         return CrawlGait::Place{p.position, p.yaw};
+                                     },
+                                     nullptr};
+        if (fresh) {
+            crawler.begin(place, stands_, held(), world);
+            lying.begin(held());
+            way = nullptr;
+            seat = nullptr;
+            moves = std::nullopt;
+            crawls = true;
+            kneesTo.reset(elsewhere ? 1.f : 0.f);
+            switched = !elsewhere;
+            if (elsewhere) settling = 0.f, apart = {};
+        }
+        const Place later = placeIn(0.35f);
+        const float v = std::hypot(m.velocity.x, m.velocity.z);
+        goes = m.crawl >= 1.f && m.lie <= 0.f && (v > 0.06f || std::hypot(later.position.x - m.position.x, later.position.z - m.position.z) > 0.03f * size() ||
+                                  std::abs(wrapPi(later.yaw - m.yaw)) > 0.05f);
+        still = goes ? 0.f : std::max(0.f, still) + dt;
+        if (m.lie >= 1.f) crawler.rest(place, world);// where it has rolled to
+        auto pose = crawler.update(dt, m.crawl, place, v + 0.35f * std::abs(yawRate) * size(), goes, world);
+        if (m.lie > 0.f) pose = lying.update(dt, m.lie, m.rolled, place, pose, world);
+        hold(dt, m, pose, nullptr, 1.f, 0.12f);
     }
 
     // ------------------------------------------------------------------ in a car
@@ -1172,6 +1653,8 @@ struct HumanoidAnimator::Impl {
         const Quat car = Quat::from(r.rotation).normalized(), back = car.inverse();
         if (!seat) {
             way = nullptr;
+            moves = std::nullopt;
+            crawls = false;
             besideKnown = r.along < 0.5f * r.way->length() && m.grounded && !elsewhere;
             for (int i = 0; i < 2 && besideKnown; ++i) {
                 const auto& f = feet[i];
@@ -1270,6 +1753,7 @@ struct HumanoidAnimator::Impl {
         for (int i = 0; i < 2; ++i) {
             const auto& h = sits.hand[i];
             auto& g = grip[i];
+            g.close = true;
             g.come = h.come;
             g.turned = h.turned;
             if (h.come <= 0.f) continue;
@@ -1302,6 +1786,7 @@ struct HumanoidAnimator::Impl {
             auto& g = grip[i];
             g.come = h.come;
             g.turned = h.turned;
+            g.close = true;
             if (h.come <= 0.f) continue;
             const float side = i == 0 ? 1.f : -1.f;
             // from the shoulder, seen by the climber, the left one's way round
@@ -1361,7 +1846,9 @@ struct HumanoidAnimator::Impl {
     void turnHips(float dt) {
 
         const auto turned = [&](int i) {
-            return std::clamp(wrapPi(feet[i].yaw - toeOut(i == 0) - motion.yaw - 0.7f * hipTurn.value), -2.2f, 2.2f);
+            const float by = wrapPi(feet[i].yaw - toeOut(i == 0) - motion.yaw - 0.7f * hipTurn.value);
+            // One that is half a turn behind might as well be half a turn ahead: it holds the hips no longer.
+            return std::clamp(by, -2.2f, 2.2f) * (1.f - smooth(1.9f, 2.9f, std::abs(by)));
         };
         const float beta = duty(speed.value, run.value);
         const float l = standing ? 0.5f : 0.5f + 0.28f * std::cos(math::TWO_PI * (phase - 0.5f * beta));
@@ -1393,6 +1880,8 @@ struct HumanoidAnimator::Impl {
             f.planted = true;
             f.progress = 1.f;
             f.landPitch = 0.f;
+            f.stands = f.rolls = f.knee = f.tips = 0.f;
+            f.shown = f.pitch;
             if (footstep) footstep(left, f.base, clamp01(0.4f + 0.1f * impact));
         }
         standing = v < 0.12f;
@@ -1575,7 +2064,7 @@ struct HumanoidAnimator::Impl {
         };
         if (!seat) gestures();
         for (int i = 0; i < 2; ++i) {
-            if (grip[i].come > 0.f) put(i, &grip[i].hand, {grip[i].come, grip[i].come, grip[i].turned}, true);
+            if (grip[i].come > 0.f) put(i, &grip[i].hand, {grip[i].come, grip[i].come, grip[i].turned}, grip[i].close);
         }
         if (seat) gestures();// it takes a hand off the steering wheel for them
     }
@@ -1603,25 +2092,27 @@ struct HumanoidAnimator::Impl {
 
         // pelvis
         const float hipLine = d.hipHeight * scale;
-        // Walking, the body rides over the leg it stands on like a pendulum turned over: highest in the
-        // middle, lowest while both feet are down, by as much as the leg reaching ahead asks for.
-        float vault = 0.f;
-        {
-            const float far = std::min(0.385f * beta * v / std::max(cadence(v, r), 0.1f), 0.36f);
-            const float straight = 0.985f * 0.855f;
-            vault = std::max(0.f, straight - std::sqrt(straight * straight - far * far) - 0.027f * amount) * mv;
+        const float walks = walksOn(r) * mv;
+        const float far = std::min(kWalkLands * beta * v / std::max(cadence(v, 0.f, quick), 0.1f), 0.41f);
+        float vault = walkHips(far, p - 0.5f * beta);
+        {// climbing they only sink while both feet are down, as far as the leg reaching ahead asks for
+            constexpr float straight = 0.985f * 0.855f;
+            const float reach = std::min(0.385f * beta * v / std::max(cadence(v, 0.f, 1.f), 0.1f), 0.36f);
+            const float sinks = std::max(0.f, straight - std::sqrt(straight * straight - reach * reach) - 0.027f * amount);
+            vault = mix(vault, -0.5f * sinks * (1.f - std::cos(2.f * math::TWO_PI * (p - 0.5f * beta))) - 0.002f * amount, climbs());
         }
-        float down = mix(0.003f + 0.002f * amount, 0.024f + 0.0050f * v, r);
+        float down = mix(0.003f, 0.024f + 0.0050f * v, r);
         down += 0.315f * cr;
         // weight over bent knees to brake, to start hard and to spin round
         down += sink.value * mv * ground * (1.f - cr);
-        const float bobWalk = -0.5f * vault * (1.f - std::cos(2.f * math::TWO_PI * (p - 0.5f * beta)));
+        const float bobWalk = vault * mv;
         const float bobRun = -(0.046f - 0.0025f * v) * std::cos(2.f * math::TWO_PI * (p - 0.5f * beta));
         float height = -down + mix(bobWalk * (1.f - 0.5f * cr), bobRun, r) * ground + dip * 1.f;
         height += 0.0016f * breath * (1.f - mv);
         // Downhill the hips stay lower, or the next foothold is out of reach.
         height -= (climb.value < 0.f ? -0.12f * climb.value * mix(0.35f, 1.f, r) : 0.05f * climb.value) * ground;
-        float sway = mix(mix(0.036f * stepping.value, 0.024f, mv), 0.009f, r) * carry * ground + 0.024f * shift;
+        const float swaying = std::clamp(0.0435f - 0.0135f * v, 0.017f, 0.033f);// the slower, the more
+        float sway = mix(mix(0.036f * stepping.value, swaying, mv), 0.009f, r) * carry * ground + 0.024f * shift;
         float surge = 0.006f * amount * std::sin(2.f * math::TWO_PI * p) * (1.f - r);
 
         const float uphill = std::clamp(climb.value, -0.7f, 0.7f);
@@ -1632,27 +2123,47 @@ struct HumanoidAnimator::Impl {
         // faster it goes. Downhill it holds back, and backwards it hardly leans at all.
         const float into = std::min(7.f + 2.6f * v, 24.f) * (1.f - 0.3f * inAir) * (1.f + 0.9f * std::min(uphill, 0.f));
         const float ahead = into * (along > 0.f ? along : 0.3f * along);
-        const float bank = std::clamp(-accel.value.x * mix(1.6f, 2.3f, e), -steepest, steepest) * ground - 0.4f * into * e * travel.value.x;
+        // Round a bend he leans into it, or he would fall outwards: the hips come in over the inner foot and the back follows.
+        const float leans = mix(9.f * std::tanh(4.f * accel.value.x / 9.f), 2.3f * accel.value.x, e);
+        const float over = std::sin(inward.value * kDeg) * 0.85f * mv * ground * (1.f - 0.5f * cr);
+        const float bank = std::clamp(-leans, -steepest, steepest) * ground - 0.4f * into * e * travel.value.x;
 
-        const float pelvisYaw = -mix(4.5f * amount, 8.0f, r) * lead * along * ground * kDeg;
-        const float pelvisRoll = (mix(3.2f * amount, 4.2f, r) * std::sin(math::TWO_PI * (p + 0.04f)) * ground + 2.2f * shift + mix(0.45f, 0.75f, e) * bank - extra.pelvis.z) * kDeg;
-        const float pelvisPitch = (mix(1.5f * amount * along, 0.62f * ahead, e) + 14.f * cr + 0.45f * lean + 7.f * uphill + 16.f * std::max(tall.value, 0.f) - 18.f * give.value + extra.pelvis.x) * kDeg;
+        // Walking, each part of the body turns, tilts and leans by as much as people's do from 0.9 to 1.45 m/s,
+        // and at the time in the stride theirs does. `wave`: once a stride, 1 at `peak` after the left heel lands;
+        // `beat`: twice a stride, after either heel.
+        const auto wave = [&](float peak) { return std::cos(math::TWO_PI * (p - peak)); };
+        const auto beat = [&](float peak) { return std::cos(2.f * math::TWO_PI * (p - peak)); };
+        const float pace = std::min(v, 1.9f) * mv;
+        const float dropsHip = 0.82f * (std::sin(math::TWO_PI * p) + 0.4f * std::sin(2.f * math::TWO_PI * p));// the free side falls fast and comes up slowly
+        const float turnsLate = std::clamp(0.12f - 0.19f * (v - 0.9f), 0.01f, 0.12f);
+        const float pelvisYaw = -mix(4.0f * pace * wave(turnsLate), 8.0f * lead, r) * along * ground * kDeg;
+        const float pelvisRoll = (mix(3.2f * pace * dropsHip, 4.2f * std::sin(math::TWO_PI * (p + 0.04f)), r) * ground + 2.2f * shift + mix(0.45f, 0.75f, e) * bank - extra.pelvis.z) * kDeg;
+        // As the free side drops the hip over the standing leg goes up. The body comes down by as much, so that its knee gives.
+        // The knee gives the more the faster he walks.
+        const float gives = pace / 1.45f;
+        height -= 0.094f * std::sin(3.2f * pace * kDeg) * gives * gives * dropsHip * dropsHip * walks * ground;
+        const float pelvisPitch = (mix(1.5f * amount * along + 1.0f * amount * beat(0.99f) * (1.f - r) * ground, 0.62f * ahead, e) + 14.f * cr + 0.45f * lean + 7.f * uphill + 16.f * std::max(tall.value, 0.f) - 18.f * give.value + extra.pelvis.x) * kDeg;
 
         const float behind = wrapPi(this->hips.value - motion.yaw - hipTurn.value);// the hips, see turnHips
         const float hipYaw = hipTurn.value + behind + pelvisYaw + extra.pelvis.y * kDeg;
         Quat P = Quat::aboutY(hipYaw) * Quat::aboutZ(pelvisRoll) * Quat::aboutX(pelvisPitch);
 
         // --- chest and head
-        const float chestYaw = (mix(5.0f * amount, 12.f, r) * std::cos(math::TWO_PI * (p - 0.03f)) * along * ground) * kDeg + 0.34f * behind +
+        const float chestYaw = (mix(4.0f * amount * wave(-0.09f), 12.f * wave(0.03f), r) * along * ground) * kDeg + 0.34f * behind +
                                0.22f * hipTurn.value + 0.25f * lookYaw.value + extra.chest.y * kDeg;
-        const float nod = mix(0.7f * amount, 1.7f, r) * std::cos(2.f * math::TWO_PI * (p - 0.06f)) * ground;
-        const float chestPitch = (mix(1.2f * amount * along, ahead, e) + nod + 31.f * cr + lean + 15.f * std::max(uphill, 0.f) + 4.f * std::min(uphill, 0.f) + 34.f * std::max(tall.value, 0.f) - 14.f * std::min(tall.value, 0.f) -
+        const float nod = mix(0.8f * amount * beat(0.09f), 1.7f * beat(0.06f), r) * ground;
+        const float chestPitch = (mix(2.8f * amount * along, ahead, e) + nod + 31.f * cr + lean + 15.f * std::max(uphill, 0.f) + 4.f * std::min(uphill, 0.f) + 34.f * std::max(tall.value, 0.f) - 14.f * std::min(tall.value, 0.f) -
                                   62.f * give.value - 0.7f * breath * (1.f - mv) + 5.f * inAir + carryPitch + extra.chest.x) * kDeg + 0.15f * lookPitch.value;
-        const float chestRoll = (-mix(1.2f * amount, 2.0f, r) * std::sin(math::TWO_PI * (p + 0.04f)) * ground - 1.2f * shift + bank + carryRoll - extra.chest.z) * kDeg;
+        const float chestRoll = (-mix(1.6f * pace * wave(0.14f), 2.0f * std::sin(math::TWO_PI * (p + 0.04f)), r) * ground - 1.2f * shift + bank + carryRoll - extra.chest.z) * kDeg;
         Quat C = Quat::aboutY(chestYaw) * Quat::aboutZ(chestRoll) * Quat::aboutX(chestPitch);
 
-        const float headPitch = lookPitch.value + (0.12f * chestPitch) + (r + extra.head.x) * kDeg;
-        Quat H = Quat::aboutY(lookYaw.value + 0.06f * chestYaw + extra.head.y * kDeg) * Quat::aboutZ(0.30f * chestRoll - extra.head.z * kDeg) *
+        // the head keeps to one place ahead while the body goes up and down and from side to side
+        const float steady = amount * (1.f - r) * ground;
+        // nor is it held quite still
+        const float idly = (1.f - r) * mv, glance = idly * (1.3f * std::sin(0.43f * time + 0.6f) + 0.9f * std::sin(0.97f * time)), bow = idly * 0.7f * std::sin(0.61f * time + 1.7f);
+        const float headPitch = lookPitch.value + 0.12f * chestPitch + (r + 0.9f * steady * beat(0.31f) + extra.head.x + bow) * kDeg;
+        const float headYaw = lookYaw.value + 0.06f * chestYaw + (extra.head.y - 1.4f * steady * along * wave(0.33f) + glance) * kDeg;
+        Quat H = Quat::aboutY(headYaw) * Quat::aboutZ(0.30f * chestRoll - extra.head.z * kDeg) *
                  Quat::aboutX(headPitch);
         const Quat heading = given ? given->heading : Quat::aboutY(motion.yaw);
         if (given) {
@@ -1666,17 +2177,10 @@ struct HumanoidAnimator::Impl {
         } else {
             settling = std::max(0.f, settling - dt / 0.34f);
         }
-        const float remains = Playing::ease(settling);
-        const auto turnOn = [&](Turned& off, Turned& from, const Quat& q) {// on from the last pose
-            if (switched) off.now = (off.step * off.now * q.inverse()).normalized();
-            const Quat was = from.now;
-            from.now = remains > 0.f ? slerp({}, off.now, remains) * q : q;
-            if (dt > 0.f) from.step = (from.now * was.inverse()).normalized();
-            return from.now;
-        };
+        remains = Playing::ease(settling);
         {
             Quat* const trunk[3] = {&P, &C, &H};
-            for (int k = 0; k < 3; ++k) *trunk[k] = heading.inverse() * turnOn(apart.trunk[k], last.trunk[k], heading * *trunk[k]);
+            for (int k = 0; k < 3; ++k) *trunk[k] = heading.inverse() * turnOn(apart.trunk[k], last.trunk[k], heading * *trunk[k], dt);
         }
 
         Pose pose;
@@ -1695,7 +2199,7 @@ struct HumanoidAnimator::Impl {
         const float s = size();
         Vector3 hips = motion.position;
         hips.y = support.value;
-        Vector3 off(sway * s - std::sin(bank * kDeg) * 0.30f * hipLine, 0.f, surge * s + std::sin((0.55f * lean + 5.f * uphill) * kDeg) * 0.30f * hipLine);
+        Vector3 off(sway * s + (over - std::sin(bank * kDeg) * 0.30f) * hipLine, 0.f, surge * s + std::sin((0.55f * lean + 5.f * uphill) * kDeg) * 0.30f * hipLine);
         off.z -= (0.055f * cr + 0.20f * give.value) * s;                       // the weight stays over the feet
         hipSide = off.x;
         hips = hips + toWorld(off + extra.hips * s);
@@ -1710,37 +2214,63 @@ struct HumanoidAnimator::Impl {
             Quat foot, toe;
             float bend = 0.f;
         } target[2];
-        const float reach = 0.996f * leg();
+        // Walking on, the leg that carries is straight but for a few degrees, and so is the one about to land.
+        // Down to a lower foothold it stays bent: `straight` is the share of the first, for each leg.
+        float straight[2];
+        for (int i = 0; i < 2; ++i) straight[i] = walks * (1.f - smooth(0.03f, 0.10f, (support.value - (feet[i].planted ? feet[i].base.y : feet[i].to.y)) / size()));
         const Quat Pw = heading * P;
 
         const auto hipAt = [&](int i, const Vector3& mid) {
             const int j = i == 0 ? Rig::ThighL : Rig::ThighR;
             return mid + Pw * ((d.bones[j].position - hipMid) * scale);
         };
-        const auto ankleAt = [&](const Vector3& base, const Vector3& normal, float yaw, float pitch) {
+        // A distance kept as it is up to `from`, and bent over so that it never passes `most`.
+        const auto limited = [](float x, float from, float most) {
+            return x <= from ? x : from + (most - from) * (1.f - std::exp(-(x - from) / (most - from)));
+        };
+        // Walking, a heel that is about 50 degrees up rolls the foot on over the tips of its toes:
+        // the pitch of the foot, and how far the toes are off the ground.
+        const auto rolled = [&](float pitch) {
+            constexpr float from = 50.f * kDeg, soft = 14.f * kDeg;// the toes let go little by little
+            const float up = -pitch;
+            if (up <= from - soft || walks <= 0.f) return std::pair{pitch, 0.f};
+            const float x = up - from + soft, toes = std::min(1.1f * (x < 2.f * soft ? x * x / (4.f * soft) : up - from), 40.f * kDeg) * walks;
+            if (up <= from) return std::pair{pitch, toes};
+            return std::pair{-mix(up, limited(up, from, 68.f * kDeg), walks), toes};
+        };
+        const auto ankleAt = [&](const Vector3& base, const Vector3& normal, float yaw, float roll) {
+            const auto [pitch, toes] = rolled(roll);
             const Vector3 n = normalized(normal);
             const Vector3 fwd = orthogonal({std::sin(yaw), 0.f, std::cos(yaw)}, n);
             const Vector3 pivot(0.f, 0.f, (pitch > 0.f ? -d.heel : d.ball) * scale);
-            return base + Quat::fromAxes(cross(n, fwd), n, fwd) * (pivot + Quat::aboutX(-pitch) * (Vector3(0.f, d.ankleHeight * scale, 0.f) - pivot));
+            const Vector3 peeled = Vector3(0.f, std::sin(toes), 1.f - std::cos(toes)) * (d.toe * scale);
+            return base + Quat::fromAxes(cross(n, fwd), n, fwd) * (pivot + peeled + Quat::aboutX(-pitch) * (Vector3(0.f, d.ankleHeight * scale, 0.f) - pivot));
         };
         const auto place = [&](int i, float pitch) {
             const auto& f = feet[i];
             const Vector3 n = normalized(f.normal);
             const Vector3 fwd = orthogonal({std::sin(f.yaw), 0.f, std::cos(f.yaw)}, n);
             const Quat onGround = Quat::fromAxes(cross(n, fwd), n, fwd);
-            const Quat tilt = Quat::aboutX(-pitch);
+            const auto [heel, toes] = rolled(pitch);
+            const Quat tilt = Quat::aboutX(-heel);
             Target t;
             t.ankle = ankleAt(f.base, f.normal, f.yaw, pitch);
+            if (!f.planted) {// in the air it goes over from its ball to its heel in one curve
+                constexpr float turn = 20.f * kDeg;
+                const float b = d.ball * scale, h = d.heel * scale;
+                if (std::abs(pitch) < turn) {
+                    const float round = (h + b) / (4.f * turn) * pitch * pitch + 0.5f * (h - b) * pitch + 0.25f * (h + b) * turn - (pitch < 0.f ? -b * pitch : h * pitch);
+                    t.ankle.y += round * walks * smooth(0.f, 0.15f, f.progress) * (1.f - smooth(0.8f, 1.f, f.progress));
+                }
+            }
             t.foot = onGround * tilt;
             // On the ground the toes stay flat while the heel rises; in the air they straighten.
-            t.bend = std::clamp(-pitch, 0.f, 62.f * kDeg) * (f.planted ? 1.f : 1.f - smooth(0.f, 0.32f, f.progress));
+            t.bend = std::clamp(-heel - toes, 0.f, 62.f * kDeg) * (f.planted ? 1.f : 1.f - smooth(0.f, 0.32f, f.progress));
+            // Walking they are held up a little, clear of the ground.
+            if (!f.planted) t.bend = std::max(t.bend, 13.f * kDeg * walks * smooth(0.15f, 0.40f, f.progress) * (1.f - smooth(0.85f, 1.f, f.progress)));
             return t;
         };
         float lower = 0.f;
-        // A distance kept as it is up to `from`, and bent over so that it never passes `most`.
-        const auto limited = [](float x, float from, float most) {
-            return x <= from ? x : from + (most - from) * (1.f - std::exp(-(x - from) / (most - from)));
-        };
         for (int i = 0; i < 2 && given; ++i) {
             Target t;
             t.foot = given->foot[i].turn;
@@ -1756,13 +2286,27 @@ struct HumanoidAnimator::Impl {
             // A trailing leg that is too short lifts its heel ...
             overdue[i] = false;
             if (inAir < 0.5f && f.planted) {
-                const Vector3 hip = hipAt(i, hips);
+                Vector3 hip = hipAt(i, hips);
                 const float behind = smooth(0.04f * s, -0.14f * s, toBodyZ(f.base - hip));
+                // It stays until it is quite straight and on the tips of its toes when he walks on, not down a tall step nor into a sharp turn.
+                const auto& next = feet[1 - i];
+                // Nor where he goes off to the side of it.
+                const Vector3 goes_ = normalized(Vector3(motion.velocity.x, 0.f, motion.velocity.z), {std::sin(f.yaw), 0.f, std::cos(f.yaw)});
+                const float follows = smooth(0.50f, 0.85f, goes_.x * std::sin(f.yaw) + goes_.z * std::cos(f.yaw));
+                const float stays = walks * follows * (1.f - turning) * (1.f - smooth(0.05f, 0.16f, (f.base.y - (next.planted ? next.base.y : next.to.y)) / size()));
+                // The hips have sunk for a foot that has just landed far off: its heel takes over from them little by little.
+                hip.y -= std::max(drop.value, 0.f) * (1.f - smooth(0.f, 0.25f, f.stands));
                 const float wanted = t.ankle.distanceTo(hip);
-                const float allowed = mix(wanted, limited(wanted, 0.968f * leg(), 0.994f * leg()), behind);
+                float allowed = mix(wanted, limited(wanted, mix(0.968f, 0.9965f, stays) * leg(), mix(0.994f, 0.9994f, stays) * leg()), behind);
+                if (!standing && still <= 0.f) {// the back knee gives while the toes still push
+                    const float share = clamp01(fract(phase + (i == 0 ? 0.f : 0.5f)) / beta);
+                    allowed = mix(allowed, std::min(allowed, kWalkGives(share) * leg()), behind * stays * smooth(0.02f, 0.16f, f.stands));
+                }
                 if (wanted - allowed > 1e-5f) {
                     // the pitch that brings the ankle closest, no steeper than a foot can stand
-                    const float steepest = std::min(-62.f * kDeg, f.pitch);
+                    // or its ankle stretches
+                    const float stretch = f.shown - std::max(50.f * kDeg + f.bent, -200.f * kDeg * dt);
+                    const float steepest = std::min(std::max(mix(-62.f, -86.f, stays) * kDeg, stretch), f.pitch);
                     float lo = f.pitch, closest = wanted;
                     for (int k = 1; k <= 8; ++k) {
                         const float m = mix(f.pitch, steepest, static_cast<float>(k) / 8.f);
@@ -1777,11 +2321,20 @@ struct HumanoidAnimator::Impl {
                         if (place(i, m).ankle.distanceTo(hip) > allowed) hi = m;
                         else lo = m;
                     }
+                    // walking, the heel comes up no faster than this
+                    if (walks > 0.5f && dt > 0.f && f.stands > 2.f * dt) lo = std::max(lo, std::min(f.pitch, f.shown - 16.f * dt));
                     t = place(i, lo);
                     raised[i] = lo;
                 }
+                if (dt > 0.f) {
+                    const float shows = raised[i].value_or(f.pitch);
+                    f.rolls = std::clamp((shows - f.shown) / dt, -12.f, 0.f) * walks;
+                    f.shown = shows;
+                    // walking, a foot that is about to stand on the tips of its toes lets go
+                    if (walks > 0.5f && shows + 0.025f * f.rolls < -86.f * kDeg) overdue[i] = true;
+                }
                 // ... and when that is not enough, the next step starts early
-                if (t.ankle.distanceTo(hip) > 0.985f * leg()) overdue[i] = true;
+                if (t.ankle.distanceTo(hip) > mix(0.985f, 0.9996f, smooth(0.f, 0.4f, stays)) * leg()) overdue[i] = true;
                 // ... and so does the one of a leg left folded on a ledge the body has stepped down from
                 if (feet[1 - i].planted && f.base.y - feet[1 - i].base.y > 0.16f * s && t.ankle.distanceTo(hip) < 0.70f * leg()) overdue[i] = true;
             }
@@ -1812,10 +2365,12 @@ struct HumanoidAnimator::Impl {
                 float weight = 1.f;
                 if (!f.planted) {
                     hip = hip + Vector3(motion.velocity.x, std::min(support.velocity, 0.f), motion.velocity.z) * f.remaining;
+                    hip.y += (walkHips(far, -0.5f * beta) - vault) * (1.f - r) * mv * s;
                     ankle = ankleAt(f.to, f.toNormal, f.toYaw, f.landPitch);
                     weight = smooth(mix(0.10f, 0.30f, r), mix(0.95f, 1.f, r), f.progress);
                 }
                 const Vector3 e = hip - ankle;
+                const float reach = mix(0.996f, 0.9990f, straight[i]) * leg();
                 const float most = std::sqrt(std::max(reach * reach - e.x * e.x - e.z * e.z, 0.04f * reach * reach));
                 // The hips sink for a lower foothold, but hardly for a distant one: that foot lets go.
                 const float below = std::max(0.f, support.value - (f.planted ? f.base.y : f.to.y));
@@ -1826,9 +2381,25 @@ struct HumanoidAnimator::Impl {
         if (!given) hips.y -= std::max(drop.value, 0.f);
         for (int i = 0; i < 2 && !way; ++i) {// what is out of reach after all is drawn in rather than snapping the knee straight
             const Vector3 hip = hipAt(i, hips);
-            const Vector3 e = target[i].ankle - hip;
+            const float l1 = d.thigh * scale, l2 = d.calf * scale;
+            const auto bentBy = [&](float knee) { return std::sqrt(l1 * l1 + l2 * l2 + 2.f * l1 * l2 * std::cos(knee)); };
+            const auto kneeAt = [&](float l) { return std::acos(std::clamp((l * l - l1 * l1 - l2 * l2) / (2.f * l1 * l2), -1.f, 1.f)); };
+            Vector3 e = target[i].ankle - hip;
+            if (walks > 0.f && inAir < 0.5f) {// a leg that trails in the air goes on folding its knee
+                auto& f = feet[i];
+                const float behind = smooth(0.06f * s, -0.24f * s, toBodyZ(e)) * walks * (1.f - smooth(0.35f, 0.75f, f.progress));
+                if (f.planted) {
+                    f.knee = kneeAt(e.length());
+                } else if (behind > 0.f) {
+                    f.knee = std::max(std::min(f.knee + 6.5f * dt, 34.f * kDeg), std::min(kneeAt(e.length()), 34.f * kDeg));
+                    const float l = e.length(), most = bentBy(f.knee);
+                    if (l > most) e = e * mix(1.f, most / l, behind);
+                    target[i].ankle = hip + e;
+                }
+            }
             const float l = e.length();
-            target[i].ankle = hip + e * (limited(l, (feet[i].planted ? 0.988f : 0.980f) * leg(), 0.995f * leg()) / std::max(l, 1e-6f));
+            const float full = straight[i] * (feet[i].planted ? 1.f : smooth(-0.38f * s, -0.12f * s, toBodyZ(e)));// in the air not one that is far behind
+            target[i].ankle = hip + e * (limited(l, mix(feet[i].planted ? 0.988f : 0.980f, 0.9970f, full) * leg(), mix(0.995f, 0.9994f, full) * leg()) / std::max(l, 1e-6f));
             // nor does a knee fold further than its shells allow
             const float least = 0.40f * leg(), folded = target[i].ankle.distanceTo(hip);
             if (folded < least) {
@@ -1856,8 +2427,16 @@ struct HumanoidAnimator::Impl {
                 t.ankle = hipAt(i, hips) + frame * (Vector3(side * 0.015f, -hang, front) * s);
                 t.foot = frame * Quat::aboutX(-pitch);
                 t.toe = t.foot * Quat::aboutX(-std::clamp(-0.4f * pitch, 0.f, 0.5f));
-                const float sole = groundAt(t.ankle, motion.position.y).point.y + (d.ankleHeight + std::max(0.f, std::sin(-pitch)) * d.ball) * scale;
-                t.ankle.y = std::max(t.ankle.y, sole);
+                const float under = groundAt(t.ankle, motion.position.y).point.y;
+                const float sole = under + (d.ankleHeight + std::max(0.f, std::sin(-pitch)) * d.ball) * scale;
+                // what is well above the feet of the body is beside it: a wall, a fence
+                const float counts = smooth(0.55f * s, 0.30f * s, under - motion.position.y), lift = std::max(sole - t.ankle.y, 0.f) * counts;
+                // and it lets go of the foot, also past its edge, no faster than that
+                const float most = (5.f * s + std::abs(motion.velocity.y)) * dt;
+                if (inAir < 0.3f || std::abs(clears[i] - lift) <= most) eases[i] = false;
+                else if (counts < 1.f || clears[i] - lift > 0.20f * s) eases[i] = true;
+                clears[i] = eases[i] ? std::clamp(lift, clears[i] - most, clears[i] + most) : lift;
+                t.ankle.y += clears[i];
                 target[i].ankle = mix(target[i].ankle, t.ankle, inAir);
                 target[i].foot = slerp(target[i].foot, t.foot, inAir);
                 target[i].toe = slerp(target[i].toe, t.toe, inAir);
@@ -1865,27 +2444,33 @@ struct HumanoidAnimator::Impl {
         }
 
         // --- on from the last pose, where one way of moving takes over from another
-        const auto moveOn = [&](Follower<Vector3>& off, Follower<Vector3>& from, Vector3& p, const Vector3& moves) {
+        const auto moveOn = [&](Follower<Vector3>& off, Follower<Vector3>& from, Vector3& p, const Vector3& moves, bool foot = false) {
             if (switched) off = {off.value + off.velocity * dt - p, off.velocity - moves};
             else if (off.value.length() > 1e-5f) off.step({}, 13.f, dt);
             else off.reset({});
+            if (foot && off.value.y < 0.f) {// a foot on its way down stops at the ground
+                const float least = std::min(groundAt(p + off.value, motion.position.y).point.y + d.ankleHeight * scale - p.y, 0.f);
+                if (off.value.y < least) {
+                    off.value.y = least;
+                    off.velocity.y = std::max(off.velocity.y, 0.f);
+                }
+            }
             p = p + off.value;
             if (dt > 0.f) from.velocity = (p - from.value) * (1.f / dt);
             from.value = p;
         };
         moveOn(apart.hips, last.hips, hips, motion.velocity);
         for (int i = 0; i < 2; ++i) {
-            moveOn(apart.ankle[i], last.ankle[i], target[i].ankle, motion.grounded ? Vector3() : motion.velocity);
-            target[i].foot = turnOn(apart.foot[i], last.foot[i], target[i].foot);
-            target[i].toe = turnOn(apart.toe[i], last.toe[i], target[i].toe);
+            moveOn(apart.ankle[i], last.ankle[i], target[i].ankle, given ? given->foot[i].rate : motion.grounded ? Vector3() : motion.velocity, true);
+            target[i].foot = turnOn(apart.foot[i], last.foot[i], target[i].foot, dt);
+            target[i].toe = turnOn(apart.toe[i], last.toe[i], target[i].toe, dt);
         }
-        switched = false;
         kneesTo.step(given ? 1.f : 0.f, 12.f, dt);
         if (way) {
             takeHold(hips);
         } else if (seat) {
             takeWheel();
-        } else {
+        } else if (!given) {
             for (auto& g : grip) {// lets go
                 g.come = std::max(0.f, g.come - dt / 0.22f);
                 g.turned = std::min(g.turned, g.come);
@@ -1943,16 +2528,45 @@ struct HumanoidAnimator::Impl {
             q[Rig::CalfL + o] = Quat::aim(calfDir, bendDir) * d.bones[Rig::CalfL + o].aimed.inverse();
             q[Rig::FootL + o] = foot;
             q[Rig::ToeL + o] = rootInv * target[i].toe;
+            // in the air, also on the way to where it is to stand, it follows its shin, as far up as an ankle bends
+            const Quat& shin = q[Rig::CalfL + o];
+            const Vector3 points = shin.inverse() * foot * Vector3(0.f, 0.f, 1.f);
+            // a foot that is turned far off its shin is not bent up by it
+            const float level = std::max(std::hypot(points.x, points.z), 1e-6f), along_ = points.z / level;
+            const float lifted = std::atan2(points.y, mix(points.z, level, smooth(-0.7f, 0.f, along_)));
+            feet[i].bent = lifted;
+            const float free = way || seat ? 0.f
+                               : feet[i].planted ? given ? smooth(0.04f, 0.12f, apart.ankle[i].value.length() / scale) : 0.f
+                               : given           ? 1.f
+                                                 : smooth(0.f, 0.15f, feet[i].progress) * (1.f - smooth(0.85f, 1.f, feet[i].progress));
+            if (free > 0.f) {
+                if (const float most = limited(lifted, 24.f * kDeg, 31.f * kDeg); lifted > most) {
+                    const Quat down = shin * Quat::aboutX(free * (lifted - most) * smooth(0.f, 0.6f, along_)) * shin.inverse();
+                    q[Rig::FootL + o] = down * foot;
+                    q[Rig::ToeL + o] = down * q[Rig::ToeL + o];
+                }
+            }
         }
 
-        arms(pose, v, r, mv, cr, inAir, along, strength, amount, breath, shift, std::max(ahead - 8.f, 0.f));
+        arms(pose, p, v, r, mv, cr, inAir, along, strength, amount, breath, shift, std::max(ahead - 8.f, 0.f), dt);
+        switched = false;
         hands(pose, toRoot, body);
         write(pose, r, mv, inAir);
     }
 
     [[nodiscard]] float toBodyZ(const Vector3& w) const { return w.x * std::sin(motion.yaw) + w.z * std::cos(motion.yaw); }
 
-    void arms(Pose& pose, float v, float r, float mv, float cr, float inAir, float along, float strength, float amount, float breath, float shift, float lean) {
+    // On from the last pose.
+    Quat turnOn(Turned& off, Turned& from, const Quat& q, float dt) const {
+
+        if (switched) off.now = (off.step * off.now * q.inverse()).normalized();
+        const Quat was = from.now;
+        from.now = remains > 0.f ? slerp({}, off.now, remains) * q : q;
+        if (dt > 0.f) from.step = (from.now * was.inverse()).normalized();
+        return from.now;
+    }
+
+    void arms(Pose& pose, float p, float v, float r, float mv, float cr, float inAir, float along, float strength, float amount, float breath, float shift, float lean, float dt) {
 
         const auto& d = data();
         auto& q = pose.joint;
@@ -1967,16 +2581,27 @@ struct HumanoidAnimator::Impl {
             const float late = -side * std::cos(math::TWO_PI * (phase + phaseOffset - 0.085f)) * along;
 
             ArmPose a;
-            const float walkSwing = 1.f + 16.5f * amount * swing;
+            // Walking, shoulder, elbow, forearm and wrist each have their own time, as measured on people: the arm is
+            // furthest back just after the heel on its side lands, the elbow folds after the shoulder, and
+            // the hand trails. One arm swings a little more than the other, and no two swings are quite alike.
+            const float own = p + (left ? 0.f : 0.5f);
+            const auto waves = [&](float one, float at, float two, float then) {
+                return (one * std::cos(math::TWO_PI * (own - at)) + two * std::cos(2.f * math::TWO_PI * (own - then))) * along;
+            };
+            const float drift = std::sin(0.83f * time + (left ? 0.f : 2.1f)) + 0.6f * std::sin(1.37f * time + (left ? 1.3f : 0.4f));
+            const float more = (left ? 1.06f : 0.90f) * (1.f + 0.045f * drift);
+            const float shoulder = std::min(19.5f * v, 34.f) * mv * more, elbow = std::min(12.8f * v * v, 34.f) * mv * more;
+            const float walkSwing = 1.f - 0.6f * amount + shoulder * waves(0.474f, 0.491f, 0.056f, 0.387f);
+            const float walkElbow = 13.f - 4.f * amount + 0.5f * elbow + elbow * waves(0.493f, 0.510f, 0.075f, 0.482f);
             // The shoulders lean with the chest; the elbows go no higher behind it for that.
             const float runSwing = -13.f + 0.8f * lean + (22.f + 2.6f * v) * swing * strength;
             a.swing = mix(walkSwing, runSwing, r);
-            a.elbow = mix(13.f + 5.f * amount + 9.f * amount * clamp01(0.5f + 0.5f * late), 86.f + 13.f * late, r);
-            a.spread = mix(8.5f - 1.5f * amount, 13.f, r);
-            a.twist = mix(13.f - 7.f * amount + 3.f * amount * late, 20.f + 12.f * late, r);
-            a.wrist = mix(5.f - 4.f * amount * late, 2.f, r);
-            a.turn = mix(6.f, 12.f, r);
-            a.reach = mix(1.f * amount, 4.f, r) * swing;
+            a.elbow = mix(walkElbow, 86.f + 13.f * late, r);
+            a.spread = mix(8.5f - 2.8f * amount + amount * waves(1.2f, 0.362f, 0.6f, 0.466f), 13.f, r);
+            a.twist = mix(12.f + amount * waves(3.6f, 0.527f, 1.6f, 0.258f), 20.f + 12.f * late, r);
+            a.wrist = mix(5.f - 6.f * amount + 3.4f * amount * waves(1.f, 0.002f, 0.15f, 0.178f), 2.f, r);
+            a.turn = mix(18.f + amount * waves(2.7f, 0.943f, 0.5f, 0.460f), 12.f, r);
+            a.reach = mix(2.4f * amount * waves(1.f, 0.42f, 0.f, 0.f), 4.f * swing, r);
             a.shrug = mix(0.5f * breath * (1.f - mv), 1.5f, r);
             a.spread += 0.4f * breath * (1.f - mv) - side * 1.2f * shift;
             // the arms swing on with the body, and open a little when it brakes
@@ -1995,6 +2620,9 @@ struct HumanoidAnimator::Impl {
             a.spread = mix(a.spread, mix(22.f, 46.f, smooth(0.5f, -0.9f, up)), inAir);
             a.spread += -110.f * give.value * ground;
             a.elbow += -120.f * give.value * ground;
+
+            // The fingers close a little as the hand goes back, and open as it comes forward.
+            loose[i] = 0.16f * waves(1.f, 0.05f, 0.f, 0.f) * std::min(amount, 1.f) * (1.f - r) * (1.f - cr) * ground;
 
             const Quat& chest = q[d.bones[Rig::Spine3].node ? Rig::Spine3 : (d.bones[Rig::Spine2].node ? Rig::Spine2 : Rig::Spine1)];
             const Quat collar = chest * Quat::aboutY(-side * a.reach * kDeg) * Quat::aboutZ(side * a.shrug * kDeg);
@@ -2015,6 +2643,16 @@ struct HumanoidAnimator::Impl {
             const Vector3 inwards = cross(fore, grip) * side;
             const Vector3 hand = normalized(fore * std::cos(a.wrist * kDeg) + inwards * std::sin(a.wrist * kDeg));
             q[Rig::HandL + o] = collar * Quat::aim(hand, grip) * d.bones[Rig::HandL + o].aimed.inverse();
+
+            // each from the one above it, on from the last pose where one way of moving takes over from another
+            Quat above = chest, now = chest;
+            for (int k = 0; k < 4; ++k) {
+                auto& bone = q[(k == 0 ? Rig::ClavicleL : k == 1 ? Rig::UpperArmL : k == 2 ? Rig::LowerArmL : Rig::HandL) + o];
+                const Quat own = above.inverse() * bone;
+                above = bone;
+                now = now * turnOn(apart.arm[i][k], last.arm[i][k], own, dt);
+                bone = now;
+            }
         }
     }
 
@@ -2041,8 +2679,9 @@ struct HumanoidAnimator::Impl {
         for (auto& f : d.fingers) {
             if (!f.node) continue;
             float c = kCurl[f.segment] * (f.thumb ? 0.45f : 0.80f + 0.13f * static_cast<float>(f.digit));
-            c *= 1.f + 1.35f * r * mv - 0.35f * inAir;
+            c *= 1.f + mix(0.55f, 1.35f, r) * mv - 0.35f * inAir;// a hand that swings is not held flat
             const int hand = &f - d.fingers.data() < 15 ? 0 : 1;
+            c *= 1.f + loose[hand] * (0.7f + 0.15f * static_cast<float>(f.digit));
             c = mix(c, curl[hand][f.digit] * (f.thumb ? kThumb : kFist)[f.segment], curled[hand]);
             const Quat l = (f.local * Quat::about(f.axis, c * kDeg)).normalized();
             f.node->quaternion.set(l.x, l.y, l.z, l.w);

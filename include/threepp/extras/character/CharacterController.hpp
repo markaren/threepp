@@ -1,5 +1,5 @@
-// Moves an upright body through a scene: walking, running, crouching and jumping, up stairs, slopes
-// and ladders, sliding along walls, and at the wheel of a car. No physics engine needed; it collides with the
+// Moves a body through a scene: walking, running, crouching, crawling and jumping, up stairs, slopes and
+// ladders, over fences and up walls, sliding along them, and at the wheel of a car. No physics engine needed; it collides with the
 // meshes it is given.
 //
 //     auto model = HumanoidModel::create();
@@ -50,11 +50,13 @@ namespace threepp {
         struct Settings {
             float height = 1.78f;
             float crouchedHeight = 1.42f;
+            float crawlingHeight = 0.76f;
             float radius = 0.27f;
 
             float walkSpeed = 1.45f;
             float runSpeed = 3.9f;
             float crouchSpeed = 0.95f;
+            float crawlSpeed = 0.55f;// half as fast again with `run`
 
             float acceleration = 13.f;
             float braking = 15.f;
@@ -83,10 +85,15 @@ namespace threepp {
             float forward = 0.f;// -1 to 1, along the view
             float strafe = 0.f; // -1 to 1, positive to the left
             bool run = false;
-            bool jump = false;// may stay down: one jump per press
+            // May stay down: one jump per press. With a fence in the way it goes over that with a hand on it, and
+            // onto what is higher than a step and up to 2.35 m it climbs, if there is room to stand there.
+            bool jump = false;
             bool crouch = false;
             float viewYaw = 0.f;// where the view looks, 0 along +Z
             bool use = false;   // gets into a car and out of it; may stay down: once per press
+            bool crawl = false; // on hands and knees for as long as it is down, or there is no room to stand up
+            bool lie = false;   // flat on the ground for as long as it is down; `strafe` rolls it over sideways
+            bool roll = false;  // forward over a shoulder and up again, if there is room; may stay down: once per press
         };
 
         // A ladder to climb, in the scene: addLadder reads this off an industrial::Ladder.
@@ -119,6 +126,7 @@ namespace threepp {
             float climb = 0.f;  // rise over run of the ground it walks on
             bool grounded = true;
             bool crouched = false;
+            bool crawling = false;
 
             // Call after moving, with how far it went and the rise over run of the ground just ahead,
             // if known: it eases off before the first step.
@@ -129,10 +137,21 @@ namespace threepp {
         // as a physics engine's own character. Leaves the vertical speed as it is.
         static void steer(Body& body, const Settings& settings, const Input& input, float dt);
 
+        // How fast an input turns the way it goes, radians per second: a bend that is being steered.
+        struct Bend {
+            float view = 0.f, stick = 0.f;
+            void follow(const Input& from, const Input& to, float dt);
+        };
+
         // Where steer() takes a body from `position` over the next second with this input, on open
-        // ground: HumanoidAnimator's path ahead.
+        // ground: HumanoidAnimator's path ahead. A bend goes on for a while, or the feet would be put
+        // down for the way it went before.
         [[nodiscard]] static std::vector<HumanoidAnimator::Motion::Ahead> foresee(
-                Body body, const Settings& settings, const Input& input, const Vector3& position);
+                Body body, const Settings& settings, const Input& input, const Vector3& position, const Bend& bend);
+        [[nodiscard]] static std::vector<HumanoidAnimator::Motion::Ahead> foresee(
+                Body body, const Settings& settings, const Input& input, const Vector3& position) {
+            return foresee(body, settings, input, position, Bend{});
+        }
 
         // The ladders of update() alone, for a body that something else moves. Every step starts with its
         // update(), which says who moves the body.
@@ -201,7 +220,7 @@ namespace threepp {
         // At its wheel at once, wherever the body is now.
         void takeWheel(vehicle::DrivenBuggy& vehicle);
 
-        // Also gets it off a ladder and out of a car.
+        // Also gets it off a ladder, out of a car and up from the floor.
         void teleport(const Vector3& position, float yaw = 0.f);
 
         void update(float dt, const Input& input);
@@ -212,7 +231,12 @@ namespace threepp {
         [[nodiscard]] float yaw() const;
         [[nodiscard]] bool grounded() const;
         [[nodiscard]] bool crouched() const;
+        [[nodiscard]] bool crawling() const;// or on its way down or up
         [[nodiscard]] bool climbing() const;// on a ladder; that counts as grounded
+        [[nodiscard]] bool vaulting() const;  // over a fence
+        [[nodiscard]] bool scrambling() const;// up onto something
+        [[nodiscard]] bool tumbling() const;  // over a shoulder; all three count as grounded
+        [[nodiscard]] bool lying() const;     // on the ground, or on its way down from hands and knees or up to them
         [[nodiscard]] bool driving() const; // at the wheel, where the input goes to the car
         // The car it is in or gets into, or null; and the one that `use` would take it to from here.
         [[nodiscard]] vehicle::DrivenBuggy* vehicle() const;

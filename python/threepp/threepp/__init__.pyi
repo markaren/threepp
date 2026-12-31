@@ -1852,7 +1852,7 @@ class CatmullRomCurve3(Curve3):
         ...
 class CharacterController:
     """
-    Moves an upright body through the meshes it is given: walking, running, crouching and jumping, up stairs and slopes, sliding along walls. No physics engine needed.
+    Moves a body through the meshes it is given: walking, running, crouching, crawling and jumping, up stairs and slopes, over fences and up walls, sliding along them. No physics engine needed.
     """
     class Climbable:
         """
@@ -2033,6 +2033,20 @@ class CharacterController:
         def climb_slowdown(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
             ...
         @property
+        def crawl_speed(self) -> float:
+            """
+            Half as fast again with `run`.
+            """
+        @crawl_speed.setter
+        def crawl_speed(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def crawling_height(self) -> float:
+            ...
+        @crawling_height.setter
+        def crawling_height(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
         def crouch_speed(self) -> float:
             ...
         @crouch_speed.setter
@@ -2167,14 +2181,19 @@ class CharacterController:
         """
         Also gets it off a ladder and out of a car.
         """
-    def update(self, dt: typing.SupportsFloat | typing.SupportsIndex, forward: typing.SupportsFloat | typing.SupportsIndex = 0.0, strafe: typing.SupportsFloat | typing.SupportsIndex = 0.0, run: bool = False, jump: bool = False, crouch: bool = False, view_yaw: typing.SupportsFloat | typing.SupportsIndex = 0.0, use: bool = False) -> None:
+    def update(self, dt: typing.SupportsFloat | typing.SupportsIndex, forward: typing.SupportsFloat | typing.SupportsIndex = 0.0, strafe: typing.SupportsFloat | typing.SupportsIndex = 0.0, run: bool = False, jump: bool = False, crouch: bool = False, view_yaw: typing.SupportsFloat | typing.SupportsIndex = 0.0, use: bool = False, crawl: bool = False, lie: bool = False, roll: bool = False) -> None:
         """
-        forward and strafe: -1 to 1, along the view and to its left. view_yaw: where the view looks, 0 along +Z. use: into the car within reach, or out of it.
+        forward and strafe: -1 to 1, along the view and to its left. view_yaw: where the view looks, 0 along +Z. use: into the car within reach, or out of it. jump: with a fence in the way, over that with a hand on it; onto what is higher than a step and up to 2.35 m it climbs. crawl: on hands and knees for as long as it is set, or there is no room to stand up. lie: flat on the ground, and strafe then rolls it over sideways. roll: forward over a shoulder and up again, if there is room.
         """
     @property
     def climbing(self) -> bool:
         """
         On a ladder; that counts as grounded.
+        """
+    @property
+    def crawling(self) -> bool:
+        """
+        On hands and knees, or on the way down or up.
         """
     @property
     def crouched(self) -> bool:
@@ -2188,9 +2207,29 @@ class CharacterController:
     def grounded(self) -> bool:
         ...
     @property
+    def lying(self) -> bool:
+        """
+        Flat on the ground, or between there and hands and knees.
+        """
+    @property
     def position(self) -> Vector3:
         """
         Between the feet.
+        """
+    @property
+    def scrambling(self) -> bool:
+        """
+        On its way up onto something; that counts as grounded.
+        """
+    @property
+    def tumbling(self) -> bool:
+        """
+        Rolling forward over a shoulder; that counts as grounded.
+        """
+    @property
+    def vaulting(self) -> bool:
+        """
+        On its way over a fence; that counts as grounded.
         """
     @property
     def vehicle(self) -> DrivenBuggy | None:
@@ -6497,6 +6536,7 @@ class HumanoidAnimator:
         """
         class Ahead:
             position: Vector3
+            wall: Vector3
             def __init__(self, time: typing.SupportsFloat | typing.SupportsIndex, position: Vector3, yaw: typing.SupportsFloat | typing.SupportsIndex) -> None:
                 ...
             @property
@@ -6524,6 +6564,14 @@ class HumanoidAnimator:
         def ahead(self, arg1: collections.abc.Sequence[HumanoidAnimator.Motion.Ahead]) -> None:
             ...
         @property
+        def crawl(self) -> float:
+            """
+            0 on its feet, 1 on hands and knees, and between them on the way down or up. The position is then under the middle of the trunk.
+            """
+        @crawl.setter
+        def crawl(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
         def crouch(self) -> float:
             """
             0 upright, 1 a deep crouch.
@@ -6532,12 +6580,28 @@ class HumanoidAnimator:
         def crouch(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
             ...
         @property
+        def lie(self) -> float:
+            """
+            From hands and knees to flat on the ground, 0 to 1; `crawl` stays 1 then.
+            """
+        @lie.setter
+        def lie(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
         def position(self) -> Vector3:
             """
             On the ground, between the feet.
             """
         @position.setter
         def position(self, arg0: Vector3) -> None:
+            ...
+        @property
+        def rolled(self) -> float:
+            """
+            How far it has rolled over to its left while it lies, radians: 0 on its front, pi on its back.
+            """
+        @rolled.setter
+        def rolled(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
             ...
         @property
         def yaw(self) -> float:

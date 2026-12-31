@@ -1,7 +1,8 @@
 // The character: HumanoidRig's reading of skeletons, the steps HumanoidAnimator takes, the
-// controller's collisions, ladders, and the built-in model in a saved scene.
+// controller's collisions, ladders, fences, walls and moving along the ground, and the built-in model in a saved scene.
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include "threepp/extras/character/CharacterController.hpp"
@@ -226,7 +227,7 @@ TEST_CASE("changing direction, feet land where the body goes") {
     // How far footholds are from the path the body then takes over them, in metres: the mean over the
     // steps after the change. `ahead` off is a driver that does not say where it is going.
     const auto level = floorOnly();
-    const auto miss = [&](bool fast, const CharacterController::Input& then, bool ahead) {
+    const auto missAt = [&](int change, bool fast, const CharacterController::Input& then, bool ahead) {
         Walker w(*level);
         struct Step {
             Vector3 foot;
@@ -235,8 +236,8 @@ TEST_CASE("changing direction, feet land where the body goes") {
         std::vector<Step> steps;
         std::vector<Vector3> path;
         w.animator->onFootstep([&](bool, const Vector3& p, float) { steps.push_back({p, path.size()}); });
-        for (int i = 0; i < 240; ++i) {
-            w.controller.update(dt, i < 110 ? forward(fast) : then);
+        for (int i = 0; i < change + 130; ++i) {
+            w.controller.update(dt, i < change ? forward(fast) : then);
             w.controller.place(*w.model);
             auto motion = w.controller.motion();
             if (!ahead) motion.ahead.clear();
@@ -246,7 +247,7 @@ TEST_CASE("changing direction, feet land where the body goes") {
         float sum = 0.f;
         int n = 0;
         for (const auto& s : steps) {
-            if (s.at < 110 || s.at > 200) continue;
+            if (s.at < static_cast<std::size_t>(change) || s.at > static_cast<std::size_t>(change) + 90) continue;
             float nearest = 1e9f;
             for (std::size_t i = s.at; i < std::min(s.at + 30, path.size()); ++i) nearest = std::min(nearest, s.foot.distanceTo(path[i]));
             sum += nearest;
@@ -254,6 +255,12 @@ TEST_CASE("changing direction, feet land where the body goes") {
         }
         REQUIRE(n >= 2);
         return sum / static_cast<float>(n);
+    };
+    // the change can come at any moment of a stride
+    const auto miss = [&](bool fast, const CharacterController::Input& then, bool ahead) {
+        float sum = 0.f;
+        for (int k = 0; k < 8; ++k) sum += missAt(110 + 8 * k, fast, then, ahead);
+        return sum / 8.f;
     };
     for (const bool fast : {false, true}) {
         auto left = forward(fast), back = forward(fast);
@@ -629,6 +636,61 @@ TEST_CASE("a steep flight is climbed and descended tread by tread") {
     }
 }
 
+TEST_CASE("down an ordinary stair he takes one tread at a time, the first one too") {
+
+    constexpr float rise = 0.17f, tread = 0.30f;
+    constexpr int steps = 9;
+    const float speed = GENERATE(1.2f, 1.45f, 1.6f);
+    const auto level = floorOnly();
+    for (int i = 0; i < steps; ++i) box(*level, 0, 0, 3.f + tread * (static_cast<float>(i) + 0.5f), 4, rise * static_cast<float>(steps - 1 - i) + 0.001f, tread);
+    box(*level, 0, 0, 1.5f, 4, rise * steps, 3);
+    for (const float from : {0.4f, 0.6f, 0.8f, 1.f}) {
+        Walker w(*level, {0, rise * steps, from});
+        w.controller.settings.walkSpeed = speed;
+        float widest = 0.f;
+        w.run(6.5f, forward(), [&] {
+            const auto l = w.animator->foot(true), r = w.animator->foot(false);
+            if (l.planted && r.planted) widest = std::max(widest, std::abs(l.position.y - r.position.y));
+        });
+        INFO("at " << speed << " m/s from " << from << ": the feet stand up to " << widest << " m apart in height");
+        CHECK(w.controller.position().y < 0.01f);
+        CHECK(widest < 1.5f * rise);
+    }
+}
+
+TEST_CASE("up an ordinary stair he takes one tread at a time and stays over his feet") {
+
+    constexpr float rise = 0.165f, tread = 0.30f;
+    constexpr int steps = 9;
+    const float speed = GENERATE(1.2f, 1.45f);
+    const auto level = floorOnly();
+    for (int i = 0; i < steps; ++i) box(*level, 0, 0, 3.f + tread * (static_cast<float>(i) + 0.5f), 4, rise * static_cast<float>(i + 1), tread);
+    box(*level, 0, 0, 3.f + tread * steps + 3.f, 4, rise * steps, 6);
+    for (const float from : {0.f, 0.2f, 0.4f, 0.6f}) {
+        Walker w(*level, {0, 0, from});
+        w.controller.settings.walkSpeed = speed;
+        float widest = 0.f, reaches = 0.f;
+        int lands = 0;
+        bool was[2] = {true, true};
+        w.run(7.5f, forward(), [&] {
+            const HumanoidAnimator::Foot feet[2] = {w.animator->foot(true), w.animator->foot(false)};
+            const float z = w.controller.position().z;
+            if (feet[0].planted && feet[1].planted) widest = std::max(widest, std::abs(feet[0].position.y - feet[1].position.y));
+            for (int i = 0; i < 2; ++i) {
+                if (feet[i].planted && !was[i] && z > 3.f + tread && z < 3.f + tread * (steps - 1)) {
+                    reaches += feet[i].position.z - z;
+                    ++lands;
+                }
+                was[i] = feet[i].planted;
+            }
+        });
+        INFO("at " << speed << " m/s from " << from << ": the feet stand up to " << widest << " m apart in height and land " << reaches / static_cast<float>(lands) << " m ahead");
+        CHECK(w.controller.position().y > rise * steps - 0.01f);
+        CHECK(widest < 1.5f * rise);
+        CHECK(reaches / static_cast<float>(lands) < 0.32f);
+    }
+}
+
 TEST_CASE("walking, the leg that carries is nearly straight") {
 
     const auto level = floorOnly();
@@ -649,7 +711,311 @@ TEST_CASE("walking, the leg that carries is nearly straight") {
     std::nth_element(bends.begin(), bends.begin() + static_cast<long>(bends.size() / 2), bends.end());
     const float median = bends[bends.size() / 2];
     INFO("the knee is bent by " << median << " degrees");
-    CHECK(median < 31.f);
+    CHECK(median < 16.f);
+}
+
+TEST_CASE("he walks with a person's steps, knees and feet") {
+
+    // Against what is measured on people: longer and quicker steps with the speed, a foot on the ground
+    // for a little under two thirds of the stride, a knee that is nearly straight as the heel lands,
+    // gives as it takes the weight and folds to some 60 degrees in the air, and a foot that swings at
+    // about four times the walking speed and no more.
+    struct Person {
+        float speed, steps, length;// m/s, a minute, m
+    };
+    const auto level = floorOnly();
+    for (const auto& person : {Person{0.9f, 87.f, 0.62f}, Person{1.2f, 102.f, 0.71f}, Person{1.45f, 113.f, 0.77f}, Person{1.7f, 124.f, 0.82f}}) {
+        Walker w(*level, {0, 0, -20});
+        w.controller.settings.walkSpeed = person.speed;
+        w.run(3.f, forward());
+        const HumanoidRig::Joint thigh[] = {HumanoidRig::ThighL, HumanoidRig::ThighR}, calf[] = {HumanoidRig::CalfL, HumanoidRig::CalfR}, foot[] = {HumanoidRig::FootL, HumanoidRig::FootR};
+        int steps = 0, planted = 0, frames = 0;
+        float contact = 0.f, straight = 1e9f, folded = 0.f, gives = 0.f, swings = 0.f, apart = 0.f, lowest = 1e9f, highest = 0.f;
+        Vector3 before[2];
+        bool was[2] = {true, true};
+        float since[2] = {9.f, 9.f};
+        const float from = w.controller.position().z;
+        w.run(10.f, forward(), [&] {
+            w.model->updateMatrixWorld(true);
+            for (int i = 0; i < 2; ++i) {
+                const Vector3 ankle = worldOf(*w.animator, foot[i]);
+                const Vector3 bend = worldOf(*w.animator, calf[i]);
+                const float knee = (bend - worldOf(*w.animator, thigh[i])).angleTo(ankle - bend) * math::RAD2DEG;
+                const bool on = w.animator->foot(i == 0).planted;
+                since[i] = on ? since[i] + dt : 0.f;
+                if (on && !was[i]) {
+                    ++steps;
+                    contact = std::max(contact, knee);
+                    apart += std::abs(ankle.x - worldOf(*w.animator, foot[1 - i]).x);
+                }
+                if (on && since[i] > 0.05f && since[i] < 0.25f) gives = std::max(gives, knee);
+                straight = std::min(straight, knee);
+                folded = std::max(folded, knee);
+                if (frames > 0) swings = std::max(swings, ankle.distanceTo(before[i]) / dt);
+                before[i] = ankle;
+                was[i] = on;
+                planted += on;
+            }
+            const float hips = worldOf(*w.animator, HumanoidRig::Pelvis).y;
+            lowest = std::min(lowest, hips);
+            highest = std::max(highest, hips);
+            ++frames;
+        });
+        const float speed = (w.controller.position().z - from) / 10.f, perMinute = static_cast<float>(steps) * 6.f;
+        const float stance = static_cast<float>(planted) / static_cast<float>(2 * frames);
+        INFO(speed << " m/s: " << perMinute << " steps a minute, " << speed * 60.f / perMinute << " m long, on the ground " << stance << ", ankles " << apart / static_cast<float>(steps)
+                   << " m apart, knee " << contact << " at the landing, " << gives << " under the weight, " << straight << " to " << folded << ", ankle up to " << swings << " m/s, hips move by "
+                   << highest - lowest);
+        CHECK_THAT(speed, WithinAbs(person.speed, 0.03));
+        CHECK_THAT(perMinute, WithinAbs(person.steps, 7.));
+        CHECK_THAT(speed * 60.f / perMinute, WithinAbs(person.length, 0.05));
+        CHECK(stance > 0.57f);
+        CHECK(stance < 0.68f);
+        CHECK(apart / static_cast<float>(steps) > 0.08f);
+        CHECK(apart / static_cast<float>(steps) < 0.14f);
+        CHECK(contact < 17.f);// the model's knee is some 5 degrees bent at rest
+        CHECK(straight > 0.5f);
+        CHECK(gives > contact + 3.f);
+        CHECK(gives < 26.f);
+        CHECK(folded > 50.f);
+        CHECK(folded < 73.f);
+        CHECK(swings > 3.2f * speed);
+        CHECK(swings < 4.8f * speed);
+        CHECK(highest - lowest > 0.015f);
+        CHECK(highest - lowest < 0.05f);
+    }
+}
+
+TEST_CASE("stopped at any moment of a stride, he brings his feet together") {
+
+    const auto level = floorOnly();
+    const auto rests = [](const Walker& w) {
+        const auto l = w.animator->foot(true), r = w.animator->foot(false);
+        CHECK(l.planted);
+        CHECK(r.planted);
+        CHECK(std::abs(l.position.z - r.position.z) < 0.14f);
+        for (const auto& f : {l, r}) CHECK(std::abs(f.position.z - w.controller.position().z) < 0.14f);
+    };
+    for (const float speed : {1.f, 0.55f}) {
+        for (int k = 0; k < 20; ++k) {
+            INFO("speed " << speed << ", after " << 60 + 3 * k << " frames");
+            Walker w(*level);
+            auto input = forward();
+            input.forward = speed;
+            w.run(static_cast<float>(60 + 3 * k) * dt, input);
+            w.run(1.6f, {});
+            rests(w);
+            // and again when he goes on for a moment only, in the middle of coming to rest
+            w.run(static_cast<float>(12 + 2 * k) * dt, input);
+            w.run(static_cast<float>(4 + k) * dt, {});
+            w.run(static_cast<float>(10 + 3 * k) * dt, input);
+            w.run(1.6f, {});
+            rests(w);
+        }
+    }
+}
+
+TEST_CASE("the path ahead goes on up a steep flight") {
+
+    const auto [rise, tread] = GENERATE(std::pair{0.30f, 0.34f}, std::pair{0.20f, 0.25f}, std::pair{0.30f, 0.30f}, std::pair{0.17f, 0.29f});
+    const auto level = floorOnly();
+    for (int i = 0; i < 6; ++i) box(*level, 0, 0, 3.f + tread * (static_cast<float>(i) + 0.5f), 4, rise * static_cast<float>(i + 1), tread);
+    box(*level, 0, 0, 3.f + tread * 6.f + 1.f, 4, rise * 6.f, 2);
+    box(*level, 0, 0, 3.f + tread * 6.f + 2.5f, 4, 6.f, 1);// a wall at the end of it
+    Walker w(*level, {0, 0, 1.f});
+    w.run(7.f, forward(), [&] {
+        const auto motion = w.controller.motion();
+        REQUIRE_FALSE(motion.ahead.empty());
+        const float end = motion.ahead.back().position.z;
+        const float wall = 3.f + tread * 6.f + 2.f, at = w.controller.position().z;
+        if (at < wall - 1.5f) CHECK(end > at + 0.6f);// a second on: no riser stops it
+        CHECK(end < wall);
+    });
+    CHECK(w.controller.position().y > 6.f * rise - 0.02f);
+}
+
+TEST_CASE("on stairs of any steepness no leg leaps, and no foot stands in a step") {
+
+    struct Flight {
+        float rise, tread, speed;
+    };
+    for (const auto& flight : {Flight{0.17f, 0.29f, 1.45f}, Flight{0.25f, 0.29f, 1.45f}, Flight{0.25f, 0.28f, 1.8f}, Flight{0.30f, 0.30f, 1.6f}, Flight{0.30f, 0.30f, 2.f}, Flight{0.30f, 0.36f, 1.46f}}) {
+        const auto level = floorOnly();
+        constexpr int n = 6;
+        const float run = flight.tread * n, top = flight.rise * n;
+        for (int i = 0; i < n; ++i) {
+            box(*level, 0, 0, 1.f + flight.tread * (static_cast<float>(i) + 0.5f), 6, flight.rise * static_cast<float>(i + 1), flight.tread);
+            box(*level, 0, 0, 3.f + run + flight.tread * (static_cast<float>(i) + 0.5f), 6, flight.rise * static_cast<float>(n - i), flight.tread);
+        }
+        box(*level, 0, 0, 2.f + run, 6, top, 2);
+        const auto height = [&](float z) {
+            const float up = (z - 1.f) / flight.tread, down = (z - 3.f - run) / flight.tread;
+            if (up < 0.f || down >= n) return 0.f;
+            if (up < n) return flight.rise * (std::floor(up) + 1.f);
+            return down < 0.f ? top : flight.rise * (n - std::floor(down));
+        };
+        Walker w(*level, {0, 0, -0.5f});
+        w.controller.settings.walkSpeed = flight.speed;
+        w.run(0.5f, forward());
+        const HumanoidRig::Joint thigh[] = {HumanoidRig::ThighL, HumanoidRig::ThighR}, calf[] = {HumanoidRig::CalfL, HumanoidRig::CalfR}, foot[] = {HumanoidRig::FootL, HumanoidRig::FootR};
+        Vector3 before[2], was[2];
+        float leaps = 0.f, turns = 0.f, off = 0.f, inside = 0.f, behind = 0.f, longest = 0.f, stands[2] = {};
+        bool first = true;
+        w.run((7.f + 2.f * run) / flight.speed, forward(), [&] {
+            w.model->updateMatrixWorld(true);
+            for (int i = 0; i < 2; ++i) {
+                const Vector3 hip = worldOf(*w.animator, thigh[i]), way = (worldOf(*w.animator, calf[i]) - hip).normalize();
+                if (!first) turns = std::max(turns, way.angleTo(before[i]) * math::RAD2DEG);
+                before[i] = way;
+                const Vector3 ankle = worldOf(*w.animator, foot[i]);
+                if (!first) leaps = std::max(leaps, ankle.distanceTo(was[i]));
+                was[i] = ankle;
+                const auto f = w.animator->foot(i == 0);
+                stands[i] = f.planted ? stands[i] + dt : 0.f;
+                if (f.planted) {
+                    if (stands[i] > 0.08f) off = std::max(off, std::abs(f.position.y - height(f.position.z)));// where the plan changes late it is still coming down
+                    const float ball = f.position.z + 0.12f;// where the ball of the foot is
+                    inside = std::max(inside, height(ball) - height(f.position.z));
+                }
+            }
+            first = false;
+            // the legs keep up with the body, on the way down too
+            const float body = w.controller.position().z;
+            behind = std::max(w.animator->foot(true).position.z, w.animator->foot(false).position.z) < body - 0.06f ? behind + dt : 0.f;
+            longest = std::max(longest, behind);
+        });
+        INFO(flight.rise << " x " << flight.tread << " at " << flight.speed << " m/s: a thigh turns " << turns << " degrees and an ankle moves " << leaps << " m in a frame, a foot stands "
+                         << off << " m off its tread and " << inside << " m under the next, both are behind the body for " << longest << " s");
+        CHECK(longest < 0.25f);
+        CHECK(turns < 32.f);
+        CHECK(leaps < 0.25f);
+        CHECK(off < 0.03f);
+        CHECK(inside < 0.01f);
+        CHECK(w.controller.position().y < 0.02f);
+    }
+}
+
+TEST_CASE("down a flight steeper than any stair he does not stand on air") {
+
+    constexpr float rise = 0.35f, tread = 0.30f;
+    constexpr int n = 6;
+    const auto level = floorOnly();
+    box(*level, 0, 0, -1.f, 4, rise * n, 2);
+    for (int i = 0; i < n - 1; ++i) box(*level, 0, 0, tread * (static_cast<float>(i) + 0.5f), 4, rise * static_cast<float>(n - 1 - i), tread);
+    for (const float speed : {1.f, 1.45f, 1.6f}) {
+        for (const float from : {-1.9f, -1.7f, -1.5f}) {
+            Walker w(*level, {0, rise * n, from});
+            w.controller.settings.walkSpeed = speed;
+            float off = 0.f, since[2] = {};
+            w.run(5.f, forward(), [&] {
+                for (int i = 0; i < 2; ++i) {
+                    const auto f = w.animator->foot(i == 0);
+                    since[i] = f.planted ? since[i] + dt : 0.f;
+                    const float down = f.position.z / tread;
+                    const float ground = down < 0.f ? rise * n : rise * std::max(n - 1 - std::floor(down), 0.f);
+                    if (since[i] > 0.12f) off = std::max(off, std::abs(f.position.y - ground));// where the plan changes late it is still coming down
+                }
+            });
+            INFO("at " << speed << " m/s from " << from << ": a foot stands " << off << " m off the ground");
+            CHECK(off < 0.03f);
+            CHECK(w.controller.position().y < 0.02f);
+        }
+    }
+}
+
+TEST_CASE("walking in a tight circle no limb turns over") {
+
+    const auto level = floorOnly();
+    for (const float speed : {0.9f, 1.45f}) {
+        for (const float turns : {-4.f, 2.5f, 4.f}) {
+            Walker w(*level);
+            w.controller.settings.walkSpeed = speed;
+            const HumanoidRig::Joint from[] = {HumanoidRig::ThighL, HumanoidRig::ThighR, HumanoidRig::Pelvis, HumanoidRig::Pelvis}, to[] = {HumanoidRig::FootL, HumanoidRig::FootR, HumanoidRig::HandL, HumanoidRig::HandR};
+            Vector3 before[4];
+            float leaps = 0.f, yaws = 0.f, was[2] = {};
+            auto input = forward();
+            int frame = 0;
+            w.run(6.f, input, [] {});// up to speed, straight on
+            for (; frame < 360; ++frame) {
+                input.viewYaw += turns * dt;
+                w.step(input);
+                w.model->updateMatrixWorld(true);
+                for (int i = 0; i < 4; ++i) {
+                    const Vector3 at = worldOf(*w.animator, to[i]) - worldOf(*w.animator, from[i]);
+                    if (frame > 0) leaps = std::max(leaps, at.distanceTo(before[i]));
+                    before[i] = at;
+                }
+                for (int i = 0; i < 2; ++i) {
+                    Vector3 toes(0, 0, 1);
+                    Quaternion q;
+                    w.animator->rig().node(i == 0 ? HumanoidRig::CalfL : HumanoidRig::CalfR)->getWorldQuaternion(q);
+                    toes.set(1, 0, 0).applyQuaternion(q);
+                    const float yaw = std::atan2(toes.x, toes.z);
+                    if (frame > 0) yaws = std::max(yaws, std::abs(std::remainder(yaw - was[i], math::TWO_PI)));
+                    was[i] = yaw;
+                }
+            }
+            INFO(speed << " m/s, " << turns << " rad/s: a hand or a foot moves " << leaps << " m in a frame, a shin turns " << yaws * math::RAD2DEG << " degrees");
+            CHECK(leaps < 0.20f);
+            CHECK(yaws * math::RAD2DEG < 60.f);
+        }
+    }
+}
+
+TEST_CASE("round a bend he leans inwards and his feet point the way he goes") {
+
+    const auto level = floorOnly();
+    for (const float turns : {0.6f, -0.6f}) {
+        Walker w(*level);
+        auto input = forward();
+        w.run(2.f, input);
+        const float inner = turns > 0.f ? 1.f : -1.f;// to the left
+        float leans = 0.f, points[2] = {};
+        int n = 0, on[2] = {};
+        for (int i = 0; i < 480; ++i) {
+            input.viewYaw += turns * dt;
+            w.step(input);
+            if (i < 60) continue;
+            w.model->updateMatrixWorld(true);
+            const Vector3 v = w.controller.velocity();
+            const Vector3 left = Vector3(v.z, 0, -v.x).normalize();
+            const Vector3 feet = (worldOf(*w.animator, HumanoidRig::FootL) + worldOf(*w.animator, HumanoidRig::FootR)) * 0.5f, head = worldOf(*w.animator, HumanoidRig::Head);
+            leans += std::atan2((head - feet).dot(left) * inner, head.y) * math::RAD2DEG;
+            ++n;
+            for (int k = 0; k < 2; ++k) {
+                const auto f = w.animator->foot(k == 0);
+                if (!f.planted) continue;
+                const Vector3 toes = worldOf(*w.animator, k == 0 ? HumanoidRig::ToeL : HumanoidRig::ToeR) - worldOf(*w.animator, k == 0 ? HumanoidRig::FootL : HumanoidRig::FootR);
+                points[k] += std::atan2(toes.dot(left) * (k == 0 ? 1.f : -1.f), toes.dot(Vector3(v.x, 0, v.z).normalize())) * math::RAD2DEG;
+                ++on[k];
+            }
+        }
+        const float out[] = {points[0] / static_cast<float>(on[0]), points[1] / static_cast<float>(on[1])};
+        INFO(turns << " rad/s: he leans in by " << leans / static_cast<float>(n) << " degrees, the feet point out by " << out[0] << " and " << out[1]);
+        CHECK(leans / static_cast<float>(n) > 1.8f);// 5 would hold him
+        CHECK(leans / static_cast<float>(n) < 6.f);
+        for (const float o : out) {
+            CHECK(o > -2.f);
+            CHECK(o < 19.f);
+        }
+    }
+}
+
+TEST_CASE("walking into a wall, the feet stay in front of it") {
+
+    const auto level = floorOnly();
+    box(*level, 0, 0, 3.5f, 10, 2.5f, 1);
+    for (int k = 0; k < 16; ++k) {
+        Walker w(*level, {0, 0, -0.1f * static_cast<float>(k / 2)});
+        w.controller.settings.walkSpeed = k % 2 ? 1.6f : 1.45f;
+        float in = 0.f;
+        w.run(4.f, forward(), [&] {
+            w.model->updateMatrixWorld(true);
+            for (const auto toe : {HumanoidRig::ToeL, HumanoidRig::ToeR}) in = std::max(in, worldOf(*w.animator, toe).z - 3.f);
+        });
+        INFO("from " << -0.1f * static_cast<float>(k / 2) << " at " << w.controller.settings.walkSpeed << " m/s: the ball of a foot goes " << in << " m into the wall");
+        CHECK(in < 0.06f);
+    }
 }
 
 TEST_CASE("turning round on the spot, the feet step round with the body") {
@@ -1126,6 +1492,349 @@ TEST_CASE("nothing an input does on a ladder makes the pose fall apart") {
         CHECK(beyond < 2.f);
         CHECK(sunk < 0.35f);
     }
+}
+
+namespace {
+
+    // The largest a joint moves in a frame, the longest leg and the lowest point of the limbs: what falls apart first.
+    struct Watch {
+
+        std::vector<Vector3> was;
+        std::string state;// what it does where a joint is lowest
+        float jump = 0.f, leg = 0.f, lowest = 1e9f;
+        int looks = 0, when = 0, lowWhen = 0;// the frames with these
+        std::size_t which = 0, lowWhich = 0; // the joints, by their place in the list below
+
+        void look(const Walker& w) {
+            using R = HumanoidRig;
+            constexpr std::array joints{R::Pelvis, R::Head, R::HandL, R::HandR, R::LowerArmL, R::LowerArmR, R::CalfL, R::CalfR, R::FootL, R::FootR, R::ToeL, R::ToeR};
+            std::vector<Vector3> now;
+            for (const auto j : joints) {
+                now.push_back(worldOf(*w.animator, j));
+                REQUIRE(std::isfinite(now.back().x + now.back().y + now.back().z));
+                if (now.back().y < lowest) {
+                    lowest = now.back().y, lowWhen = looks + 1, lowWhich = now.size() - 1;
+                    const auto& c = w.controller;
+                    state = std::to_string(c.position().x) + " " + std::to_string(c.position().y) + " " + std::to_string(c.position().z) + (c.vaulting() ? " over" : c.scrambling() ? " up" : c.tumbling() ? " rolling" : c.lying() ? " lying" : c.crawling() ? " crawling" : c.grounded() ? " on its feet" : " in the air");
+                }
+            }
+            ++looks;
+            for (std::size_t i = 0; i < was.size(); ++i) {
+                if (const float far = now[i].distanceTo(was[i]); far > jump) jump = far, when = looks, which = i;
+            }
+            was = std::move(now);
+            for (const auto& [hip, ankle] : {std::pair{R::ThighL, R::FootL}, std::pair{R::ThighR, R::FootR}}) {
+                leg = std::max(leg, worldOf(*w.animator, hip).distanceTo(worldOf(*w.animator, ankle)));
+            }
+        }
+
+        void check(const Walker& w) const {
+            INFO("joint " << which << " goes " << jump << " m in frame " << when << ", a leg is " << leg << " m long, joint " << lowWhich << " is at " << lowest << " m in frame " << lowWhen << ", at " << state);
+            CHECK(jump < 0.40f);
+            CHECK(leg < w.animator->rig().legLength() + 1e-3f);
+            CHECK(lowest > -0.06f);
+        }
+    };
+
+    bool toesUp(const Walker& w) {
+        return worldOf(*w.animator, HumanoidRig::ToeL).y > worldOf(*w.animator, HumanoidRig::FootL).y;
+    }
+
+}// namespace
+
+TEST_CASE("he goes over a fence with one hand on it") {
+
+    const auto [height, fast] = GENERATE(std::pair{0.7f, false}, std::pair{1.f, false}, std::pair{1.f, true}, std::pair{1.2f, true});
+    INFO("a fence of " << height << " m, " << (fast ? "running" : "walking"));
+    const auto level = floorOnly();
+    box(*level, 0, 0, 0, 4, height, 0.05f);
+    Walker w(*level, {0, 0, -4});
+    Watch watch;
+    std::array<int, 2> on{};
+    float least = 1e9f;
+    bool vaulted = false;
+    auto input = forward(fast);
+    w.run(4.5f, input, [&] {
+        watch.look(w);
+        if (w.controller.vaulting()) {
+            vaulted = true;
+            for (int i = 0; i < 2; ++i) {
+                const Vector3 hand = worldOf(*w.animator, i == 0 ? HumanoidRig::HandL : HumanoidRig::HandR);
+                if (std::abs(hand.z) < 0.16f && std::abs(hand.y - height - 0.04f) < 0.06f) ++on[i];
+            }
+            for (const auto j : {HumanoidRig::Pelvis, HumanoidRig::CalfL, HumanoidRig::CalfR, HumanoidRig::FootL, HumanoidRig::FootR, HumanoidRig::ToeL, HumanoidRig::ToeR}) {
+                const Vector3 p = worldOf(*w.animator, j);
+                if (std::abs(p.z) < 0.03f) least = std::min(least, p.y - height);
+            }
+        }
+        input.jump = w.controller.position().z > (fast ? -2.2f : -1.6f);
+    });
+    CHECK(vaulted);
+    CHECK(w.controller.position().z > 1.f);
+    CHECK_THAT(w.controller.position().y, WithinAbs(0., 1e-3));
+    INFO("frames with a hand on it " << on[0] << " and " << on[1] << ", the closest a joint gets " << least << " m");
+    CHECK(std::max(on[0], on[1]) >= 5);
+    CHECK(least > 0.f);
+    watch.check(w);
+}
+
+TEST_CASE("he goes over a fence that he meets aslant") {
+
+    const float aslant = GENERATE(-15.f, 15.f, 30.f, 45.f) * math::DEG2RAD;
+    const bool fast = GENERATE(false, true);
+    INFO(aslant * math::RAD2DEG << " degrees, " << (fast ? "running" : "walking"));
+    const auto level = floorOnly();
+    box(*level, 0, 0, 0, 12, 1.f, 0.05f);
+    Walker w(*level, {0, 0, -3});
+    w.controller.teleport({-3.f * std::tan(aslant), 0, -3}, aslant);
+    bool vaulted = false;
+    int on = 0;
+    auto input = forward(fast);
+    input.viewYaw = aslant;
+    w.run(4.5f, input, [&] {
+        vaulted = vaulted || w.controller.vaulting();
+        for (const auto j : {HumanoidRig::HandL, HumanoidRig::HandR}) {
+            const Vector3 hand = worldOf(*w.animator, j);
+            if (w.controller.vaulting() && std::abs(hand.z) < 0.16f && std::abs(hand.y - 1.04f) < 0.06f) ++on;
+        }
+        input.jump = w.controller.position().z > (fast ? -1.8f : -1.2f);
+    });
+    CHECK(vaulted);
+    CHECK(on > 8);
+    CHECK(w.controller.position().z > 0.5f);
+}
+
+TEST_CASE("he climbs onto what is too high to jump on, and not onto what is too high to reach") {
+
+    const float height = GENERATE(0.8f, 1.f, 1.4f, 2.f, 2.3f, 2.8f);
+    INFO("a block of " << height << " m");
+    const auto level = floorOnly();
+    box(*level, 0, 0, 2, 4, height, 4);
+    Walker w(*level, {0, 0, -1.6f});
+    Watch watch;
+    int both = 0;
+    auto input = forward();
+    for (int i = 0; i < 60 * 6; ++i) {
+        input.jump = w.controller.position().z > -0.8f;
+        input.forward = w.controller.position().y > 0.5f * height ? 0.f : 1.f;
+        w.step(input);
+        watch.look(w);
+        const Vector3 l = worldOf(*w.animator, HumanoidRig::HandL), r = worldOf(*w.animator, HumanoidRig::HandR);
+        if (w.controller.scrambling() && std::abs(l.y - height) < 0.09f && std::abs(r.y - height) < 0.09f) ++both;
+    }
+    if (height > 2.35f) {
+        CHECK(both == 0);
+        CHECK_THAT(w.controller.position().y, WithinAbs(0., 0.9));
+        return;
+    }
+    CHECK_THAT(w.controller.position().y, WithinAbs(height, 0.01));
+    CHECK(both > 12);
+    watch.check(w);
+}
+
+TEST_CASE("on hands and knees he gets under what he cannot walk under, and stands up after it") {
+
+    const auto level = floorOnly();
+    box(*level, 0, 0.82f, 2.f, 3, 0.1f, 1.6f);
+    Walker w(*level, {0, 0, -0.2f});
+    Watch watch;
+    auto input = forward();
+    input.crawl = true;
+    float highest = 0.f;
+    bool stayed = true;
+    for (int i = 0; i < 60 * 12; ++i) {
+        input.crawl = w.controller.position().z < 2.f;// let go of in the middle of it
+        w.step(input);
+        watch.look(w);
+        const float z = w.controller.position().z;
+        if (z > 1.2f && z < 2.8f) {
+            highest = std::max(highest, worldOf(*w.animator, HumanoidRig::Head).y);
+            stayed = stayed && w.controller.crawling();
+        }
+    }
+    INFO("his head at " << highest << " m");
+    CHECK(stayed);
+    CHECK(highest < 0.80f);
+    CHECK_FALSE(w.controller.crawling());
+    CHECK(w.controller.position().z > 3.f);
+    CHECK(worldOf(*w.animator, HumanoidRig::Head).y > 1.45f);
+    watch.check(w);
+}
+
+TEST_CASE("he lies down, rolls over sideways and gets up again") {
+
+    const auto level = floorOnly();
+    box(*level, -1.4f, 0, 0, 0.2f, 1, 6);// to his right
+    Walker w(*level);
+    Watch watch;
+    CharacterController::Input input;
+    input.lie = true;
+    const auto look = [&] { watch.look(w); };
+    w.run(3.f, input, look);
+    CHECK(w.controller.lying());
+    CHECK(worldOf(*w.animator, HumanoidRig::Pelvis).y < 0.2f);
+    CHECK(worldOf(*w.animator, HumanoidRig::Head).y < 0.4f);
+    CHECK_FALSE(toesUp(w));
+
+    SECTION("to his left, onto his back, and on") {
+        input.strafe = 1.f;
+        w.run(0.6f, input, look);
+        input.strafe = 0.f;
+        w.run(1.5f, input, look);
+        CHECK(toesUp(w));
+        CHECK(w.controller.position().x > 0.3f);
+        const float half = w.controller.position().x;
+        input.strafe = 1.f;
+        w.run(2.f, input, look);
+        CHECK(w.controller.position().x > half + 0.6f);
+    }
+    SECTION("to his right, against a wall") {
+        input.strafe = -1.f;
+        w.run(4.f, input, look);
+        CHECK(w.controller.position().x < -0.2f);
+        CHECK(w.controller.position().x > -1.2f);
+        const Vector3 was = w.controller.position();
+        w.run(0.5f, input, look);
+        CHECK(was.distanceTo(w.controller.position()) < 1e-3f);// it does not go on trying
+    }
+    w.run(6.f, {}, look);
+    CHECK_FALSE(w.controller.lying());
+    CHECK_FALSE(w.controller.crawling());
+    CHECK(worldOf(*w.animator, HumanoidRig::Head).y > 1.5f);
+    watch.check(w);
+}
+
+TEST_CASE("he stays where he lies down on a slope") {
+
+    const float steep = GENERATE(-15.f, -8.f, 8.f, 15.f) * math::DEG2RAD;
+    const float yaw = GENERATE(0.f, math::PI / 2);
+    INFO(steep * math::RAD2DEG << " degrees, facing " << yaw);
+    const auto level = Group::create();
+    auto ramp = Mesh::create(BoxGeometry::create(12, 0.4f, 12), MeshBasicMaterial::create());
+    ramp->rotation.x = steep;
+    level->add(ramp);
+    Walker w(*level, {0, 0.25f, 0});
+    w.controller.teleport({0, 0.25f, 0}, yaw);
+    CharacterController::Input input;
+    input.viewYaw = yaw;
+    w.run(0.5f, input);
+    input.lie = true;
+    w.run(3.5f, input);
+    CHECK(w.controller.lying());
+    const Vector3 there = w.controller.position();
+    w.run(3.f, input);
+    CHECK(there.distanceTo(w.controller.position()) < 0.02f);
+}
+
+TEST_CASE("he rolls over a shoulder and comes up on his feet") {
+
+    const float speed = GENERATE(0.f, 1.f, 2.f);// standing, walking, running
+    INFO("speed " << speed);
+    const auto level = floorOnly();
+    Walker w(*level, {0, 0, -8});
+    Watch watch;
+    auto input = forward(speed > 1.f);
+    input.forward = std::min(speed, 1.f);
+    w.run(1.5f, input, [&] { watch.look(w); });
+    const float from = w.controller.position().z;
+    input.roll = true;
+    float low = 1e9f;
+    bool over = false;
+    int rolls = 0;
+    w.run(2.5f, input, [&] {// held: once
+        watch.look(w);
+        const Vector3 pelvis = worldOf(*w.animator, HumanoidRig::Pelvis), head = worldOf(*w.animator, HumanoidRig::Head);
+        if (w.controller.tumbling()) {
+            if (rolls == 0) rolls = 1;
+            low = std::min(low, head.y);
+            over = over || pelvis.y > head.y + 0.25f;
+        } else if (rolls == 1) {
+            rolls = 2;
+        }
+        if (rolls == 2) CHECK_FALSE(w.controller.tumbling());
+    });
+    CHECK(rolls == 2);
+    CHECK(over);
+    CHECK(low > 0.05f);// the base of the skull, on his shoulders
+    CHECK(w.controller.position().z > from + 1.f);
+    CHECK(worldOf(*w.animator, HumanoidRig::Head).y > 1.4f);
+    watch.check(w);
+}
+
+TEST_CASE("he lands on his feet and not through the ground, crouched or not") {
+
+    const float height = GENERATE(1.f, 1.8f, 2.5f);
+    const bool crouched = GENERATE(false, true);
+    INFO("from " << height << " m" << (crouched ? ", crouched" : ""));
+    const auto level = floorOnly();
+    Walker w(*level, {0, height, 0});
+    CharacterController::Input input;
+    input.crouch = crouched;
+    float lowest = 1e9f;
+    w.run(2.f, input, [&] {
+        for (const auto j : {HumanoidRig::ToeL, HumanoidRig::ToeR}) lowest = std::min(lowest, worldOf(*w.animator, j).y);
+    });
+    CHECK(lowest > 0.f);
+}
+
+TEST_CASE("he does not roll where there is no room for it") {
+
+    const auto level = floorOnly();
+    box(*level, 0, 0, 1.2f, 4, 1.f, 0.3f);
+    Walker w(*level);
+    CharacterController::Input input;
+    input.roll = true;
+    w.run(0.3f, input);
+    CHECK_FALSE(w.controller.tumbling());
+
+    auto pier = Group::create();
+    box(*pier, 0, 2, 0, 2, 0.3f, 2);
+    Walker edge(*pier, {0, 2.3f, 0.4f});
+    edge.run(0.3f, input);
+    CHECK_FALSE(edge.controller.tumbling());
+}
+
+TEST_CASE("nothing an input does with fences, blocks and the ground makes the pose fall apart") {
+
+    const auto level = floorOnly();
+    box(*level, 0, 0, 2, 5, 1.f, 0.05f);
+    box(*level, 0, 0, -2, 5, 0.75f, 0.10f);
+    box(*level, 4, 0, 0, 2, 1.5f, 4);
+    box(*level, -4, 0, 0, 2, 2.1f, 4);
+    box(*level, 0, 0.82f, 0, 1.6f, 0.1f, 1.2f);
+    const unsigned seed = GENERATE(1u, 2u, 3u, 4u);
+    INFO("seed " << seed);
+    Walker w(*level, {0, 0, 1.2f});
+    Watch watch;
+    std::mt19937 random(seed);
+    std::uniform_real_distribution<float> one(0.f, 1.f);
+    CharacterController::Input input;
+    std::array<int, 5> seen{};
+    float down = 0.f;
+    for (int i = 0; i < 60 * 60; ++i) {
+        if (i % 20 == 0) {
+            input = {std::round(2.f * one(random) - 1.f), std::round(2.f * one(random) - 1.f), one(random) > 0.5f, one(random) > 0.6f,
+                     one(random) > 0.9f, math::TWO_PI * one(random)};
+            input.roll = one(random) > 0.8f;
+        }
+        if (i % 300 == 0) down = one(random);
+        input.crawl = down > 0.75f && i % 300 < 160;
+        input.lie = down > 0.50f && down < 0.75f && i % 300 < 160;
+        w.step(input);
+        watch.look(w);
+        const std::array now{w.controller.vaulting(), w.controller.scrambling(), w.controller.crawling(), w.controller.lying(), w.controller.tumbling()};
+        for (int k = 0; k < 5; ++k) seen[k] += now[k];
+        if (std::hypot(w.controller.position().x, w.controller.position().z) > 7.f) {
+            w.controller.teleport({0, 0, 1.2f});
+            w.controller.place(*w.model);
+            w.animator->reset(w.controller.motion());
+            watch.was.clear();
+        }
+    }
+    INFO("frames over " << seen[0] << ", up " << seen[1] << ", crawling " << seen[2] << ", lying " << seen[3] << ", rolling " << seen[4]);
+    CHECK(seen[2] + seen[3] > 0);
+    CHECK(seen[0] + seen[1] + seen[4] > 0);
+    watch.check(w);
 }
 
 TEST_CASE("the same inputs give the same pose") {

@@ -92,12 +92,22 @@ int main() {
     });
     auto facing = CharacterController::Facing::Movement;
     bool toBench = false;// on its way there to sit down
+    bool crawls = false, lies = false;
     canvas.onKeyPressed([&](KeyEvent e) {
         if (e.key == Key::F) {// face the view, and step sideways, or turn to where it walks
             facing = facing == CharacterController::Facing::View ? CharacterController::Facing::Movement
                                                                  : CharacterController::Facing::View;
         }
-        if (e.key == Key::R) controller.teleport({0.f, 0.f, 0.f});
+        if (e.key == Key::R) {
+            controller.teleport({0.f, 0.f, 0.f});
+            crawls = lies = false;
+        }
+        // down there it stays until the same key or a jump
+        if (e.key == Key::Z || e.key == Key::V || e.key == Key::SPACE) {
+            crawls = e.key == Key::Z && (!crawls || lies);
+            lies = e.key == Key::V && !lies;
+            toBench = false;
+        }
         if (e.key == Key::B) {
             toBench = animator->playing() != "sit" && !toBench;
             animator->stop();
@@ -111,6 +121,8 @@ int main() {
     });
 
     std::cout << "WASD walk, SHIFT run, SPACE jump, C crouch, F strafe mode, R back to the start\n"
+                 "SPACE in front of a fence: over it with a hand on top; in front of a block: up onto it\n"
+                 "Z crawl, V lie down and A or D to roll over sideways, G roll forward over a shoulder\n"
                  "Walk to a ladder to climb it: W up, S down, SPACE lets go\n"
                  "Drag to look around, scroll to zoom\n"
                  "B sit on the bench";
@@ -133,6 +145,9 @@ int main() {
         input.run = canvas.isKeyDown(Key::LEFT_SHIFT);
         input.jump = canvas.isKeyDown(Key::SPACE);
         input.crouch = canvas.isKeyDown(Key::C);
+        input.crawl = crawls;
+        input.lie = lies;
+        input.roll = canvas.isKeyDown(Key::G);
         input.viewYaw = std::atan2(view.x, view.z);
         controller.settings.facing = facing;
 

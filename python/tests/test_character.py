@@ -145,6 +145,54 @@ def test_climbs_a_ladder():
     assert controller.add_ladder(own)
 
 
+def _box(level, y, z, height, depth):
+    mesh = tp.Mesh(tp.BoxGeometry(4, height, depth), tp.MeshStandardMaterial())
+    mesh.position.set(0, y + height / 2, z)
+    level.add(mesh)
+
+
+def test_over_a_fence_and_onto_a_block():
+    model, controller, animator = _character()
+    level = tp.Group()
+    _box(level, 0.0, -5.0, 1.0, 0.05)
+    _box(level, 0.0, -11.0, 1.4, 4.0)
+    controller.add_collider(level)
+    controller.teleport(tp.Vector3(0, 0, -2.0), math.pi)
+    seen = set()
+    for _ in range(round(9.0 / DT)):
+        z = controller.position.z
+        controller.update(DT, forward=1.0 if z > -10.0 else 0.0, view_yaw=math.pi, jump=-4.6 < z < -3.8 or -8.7 < z < -7.8)
+        controller.place(model)
+        animator.update(DT, controller.motion())
+        seen |= {name for name in ("vaulting", "scrambling") if getattr(controller, name)}
+    assert seen == {"vaulting", "scrambling"}
+    assert controller.position.y == pytest.approx(1.4, abs=0.01)
+
+
+def test_along_the_ground():
+    model, controller, animator = _character()
+    Joint = tp.HumanoidRig.Joint
+    head = animator.rig.node(Joint.Head)
+    _run(model, controller, animator, 3.0, forward=1.0, crawl=True)
+    assert controller.crawling and controller.position.z > 0.5
+    assert head.get_world_position().y < 0.9
+    _run(model, controller, animator, 2.0, lie=True)
+    assert controller.lying and not controller.crawling
+    x = controller.position.x
+    _run(model, controller, animator, 0.6, lie=True, strafe=1.0)
+    _run(model, controller, animator, 2.0, lie=True)
+    assert controller.position.x > x + 0.3                    # to his left
+    assert head.get_world_position().y < 0.35
+    _run(model, controller, animator, 5.0)
+    assert not (controller.lying or controller.crawling)
+    assert head.get_world_position().y > 1.5
+    controller.teleport(tp.Vector3(0, 0, -8))
+    _run(model, controller, animator, 0.1, roll=True)
+    assert controller.tumbling
+    _run(model, controller, animator, 2.0)
+    assert not controller.tumbling and controller.position.z > -7.5
+
+
 def test_not_a_humanoid():
     with pytest.raises(ValueError, match="not a humanoid"):
         tp.HumanoidAnimator.create(tp.Group())

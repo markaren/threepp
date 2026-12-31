@@ -29,7 +29,7 @@ animator->update(dt, controller.motion());
 ```
 
 `examples/animation/character_controller.cpp` is the whole program, with a course of stairs, ramps,
-ledges, a low tunnel, uneven ground and two ladders.
+ledges, tunnels, fences, blocks to climb, uneven ground and two ladders.
 
 ## The model
 
@@ -44,11 +44,15 @@ sets the colours of the shells, the inlays and the lights.
 - a foot on the ground stays where it was put down, in world space, until its next step;
 - the next foothold is planned from the velocity and looked up on the ground through the probe: steps land
   on stair treads, are lengthened or shortened to miss the edges, tilt with a slope, and pass over what is
-  in between;
+  in between. On steep stairs, up or down, a step goes no further than to the treads a leg can reach;
 - in a turn, a stop or a change of direction the foothold follows the path ahead, which the controller
   works out from the input (`Motion::ahead`): in front of the body to brake, outside it in a bend;
 - the legs do not cross: in a bend a foot follows the body around instead of cutting the corner, its shin
   passes the other leg with room between them, and it lands on its own side of the foot on the ground;
+- the walk is fitted to what is measured on people at 0.9 to 1.45 m/s: steps a minute and their length, how the
+  heel lands and the foot rolls off over the toes, and how far knee and hip bend at every moment of the stride.
+  Round a bend, on a stair, sideways and crouched it takes shorter, quicker steps, and no two strides are quite alike.
+  Up a stair the steps keep time with the treads, one at a time, with the body over the foot in front;
 - pelvis, spine, arms and head are solved around the two feet. The body leans into a run, the more the
   faster it goes, into a start and into a bend, and follows through from the acceleration.
 
@@ -59,6 +63,30 @@ landing, for sound or dust.
 It drives any skeleton `HumanoidRig` recognises by its bone names: game-engine names (`upperarm_l`) and
 Mixamo's (`mixamorig:LeftArm`). The pose its skin was bound in has to be a T or A pose; which way
 it faces does not matter.
+
+## Over, onto and along the ground
+
+| input | what he does |
+| --- | --- |
+| `jump`, with a fence ahead | goes over it sideways with one hand on top, from standing, walking or running: 0.55 to 1.25 m high, and no thicker than 0.5 m |
+| `jump`, with a wall ahead | climbs onto it, up to 2.35 m, if there is room to stand up there. From 1.5 m he hangs by his hands first and pulls himself up |
+| `crawl` | on hands and knees for as long as it is held, and until there is room to stand up; `run` is half as fast again |
+| `lie` | goes down flat on his front for as long as it is held. `strafe` rolls him over sideways, and he comes to rest on his front or his back |
+| `roll` | forward over a shoulder and up again, into the walk or run he came from |
+
+```cpp
+input.jump = canvas.isKeyDown(Key::SPACE);   // the same key as ever
+input.crawl = crawls;
+input.lie = lies;
+input.roll = canvas.isKeyDown(Key::G);
+```
+
+Nothing has to be marked: the controller looks for the fence or the edge in its colliders, and jumps as usual where
+there is none it can take. A little away from it he first takes the steps that are missing. For a roll the
+ground has to be fairly even and clear all the way, or nothing happens. On hands and knees and lying down he does not go over an edge.
+
+`vaulting()`, `scrambling()`, `crawling()`, `lying()` and `tumbling()` tell which of them is under way. The moves are computed
+like the steps, for the height, the speed and the footing at hand, and hands and feet hold on to where they are put.
 
 ## Ladders
 
@@ -142,13 +170,13 @@ animator->play(halt);
 
 ## The controller
 
-`CharacterController` moves an upright capsule through the meshes it was given. It walks up steps of
+`CharacterController` moves a capsule through the meshes it was given, upright or along the ground. It walks up steps of
 `stepHeight`, slides down slopes steeper than `slopeLimit`, slides along walls, and stays crouched where
 there is no room to stand.
 
 | setting | default | |
 | --- | --- | --- |
-| `walkSpeed`, `runSpeed`, `crouchSpeed` | 1.45, 3.9, 0.95 m/s | |
+| `walkSpeed`, `runSpeed`, `crouchSpeed`, `crawlSpeed` | 1.45, 3.9, 0.95, 0.55 m/s | |
 | `momentum` | 1 | 0: speed and direction change at once. 1: a run builds up, takes a few steps to stop (about 1.3 m) and swings wide in a turn |
 | `climbSlowdown` | 0.42 | share of the speed lost on a stair or a 30° slope; a walk then takes one tread per step, a run two |
 | `facing` | `Movement` | `View` always faces along the view and sidesteps |
@@ -160,6 +188,7 @@ Colliders are copied when they are added: after moving one, remove it and add it
 
 With a physics engine moving the body, use `CharacterController::steer()` for the speed and heading,
 `foresee()` for the path ahead, and a ray into that engine's world as the animator's ground. The editor does that with PhysX.
+Fences, walls, crawling, lying down and rolling need `update()`: the editor does not have them.
 
 ## In Python
 
