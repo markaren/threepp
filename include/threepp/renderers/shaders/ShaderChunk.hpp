@@ -152,6 +152,10 @@ namespace threepp::shaders {
             return get("envmap_vertex");
         }
 
+        const std::string& height_fog() {
+            return get("height_fog");
+        }
+
         const std::string& fog_vertex() {
             return get("fog_vertex");
         }

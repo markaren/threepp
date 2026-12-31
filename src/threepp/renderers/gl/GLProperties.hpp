@@ -51,7 +51,7 @@ namespace threepp::gl {
         GLProgram* currentProgram = nullptr;
         std::unordered_map<std::string, GLProgram*> programs{};
 
-        std::optional<FogVariant> fog;
+        int fogKind = 0;// fogKindOf
 
         int numIntersection{};
         std::optional<int> numClippingPlanes;

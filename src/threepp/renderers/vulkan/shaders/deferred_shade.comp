@@ -1597,7 +1597,7 @@ void shadeMain() {
     // extinction, in contrast, multiplies the surface radiance itself
     // (different per sample's worldPos/albedo), so both dispatches apply it
     // to their own `lit`.
-    // Surface extinction. HETEROGENEOUS air medium (scene.fog / setHeightFog):
+    // Surface extinction. HETEROGENEOUS air medium (scene.fog / scene.heightFog):
     // from the froxel LUT (per-slice height-fog σ) + closed-form beyond 512 m; the
     // in-scatter is added below via froxelInscatter. The vestigial homogeneous
     // branch runs only when no medium is present (a no-op then). The underwater

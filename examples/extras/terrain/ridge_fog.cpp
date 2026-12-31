@@ -1,33 +1,35 @@
-// Vulkan deferred — valley fog with a noise-displaced top.
+// Valley fog with a noise-displaced top, on either renderer.
 //
-// A procedural ridged valley under a low sun, filled with a height-fog layer
-// whose top is displaced by a drifting 3D noise (HeightFogSettings::topNoise),
-// so the fog line climbs and falls along the slopes. The displacement reaches
-// the surface extinction and the sun's march at any distance; the older
-// noiseAmount only reaches the froxels' clustered-light glow.
+// A procedural ridged valley under a low sun, filled with a layer of fog
+// (Scene::heightFog) whose top is displaced by a drifting 3D noise
+// (HeightFog::topNoise), so the fog line climbs and falls along the slopes. The
+// ridges shadow the fog: VulkanRenderer traces the sun through it, GLRenderer
+// has a GodRaysPass for that, which goes through the sun's shadow map.
 //
-//   vulkan_ridge_fog [--shot name.png] [--frames N] [--time seconds]
-//                    [--top-noise metres] [--top-scale metres] [--density sigma]
-//                    [--base y] [--falloff metres] [--cam x,y,z] [--look x,y,z]
+//   ridge_fog [--gl | --vulkan] [--shot name.png] [--frames N] [--time seconds]
+//             [--top-noise metres] [--top-scale metres] [--density sigma]
+//             [--base y] [--falloff metres] [--no-shafts] [--cam x,y,z] [--look x,y,z]
 //
 // --time pins the renderer clock, so two captures at the same time are the same
 // fog field and two at different times show its motion.
 
 #include "capture_util.hpp"
+#include "renderer_factory.hpp"
+#include "uniform_environment.hpp"
 
 #include "threepp/lights/AmbientLight.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
-#include "threepp/renderers/VulkanRenderer.hpp"
+#include "threepp/postprocessing/postprocessing.hpp"
 #include "threepp/threepp.hpp"
 #include "threepp/ui/ui.hpp"
-#include "uniform_environment.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -105,7 +107,9 @@ namespace {
                                                         .roughness(0.95f)
                                                         .metalness(0.f)
                                                         .vertexColors(true));
-        return Mesh::create(geo, mat);
+        auto mesh = Mesh::create(geo, mat);
+        mesh->castShadow = mesh->receiveShadow = true;
+        return mesh;
     }
 
 }// namespace
@@ -115,7 +119,9 @@ int main(int argc, char** argv) {
     const auto args = capture::parseArgs(argc, argv);
     std::string shotPath;
     double pinnedTime = -1.0;
-    VulkanRenderer::HeightFogSettings hf;
+    std::optional<GraphicsAPI> api;
+    bool shafts = true;
+    HeightFog hf;
     // The displacement is kept below the falloff: the noise then modulates a
     // soft gradient. Several falloffs of displacement make the layer nearly
     // binary, and since the noise is read at the surface point the fog then
@@ -129,6 +135,9 @@ int main(int argc, char** argv) {
     hf.topNoiseSpeed = 4.f;
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--shot") && i + 1 < argc) shotPath = argv[++i];
+        else if (!std::strcmp(argv[i], "--gl")) api = GraphicsAPI::OpenGL;
+        else if (!std::strcmp(argv[i], "--vulkan")) api = GraphicsAPI::Vulkan;
+        else if (!std::strcmp(argv[i], "--no-shafts")) shafts = false;
         else if (!std::strcmp(argv[i], "--time") && i + 1 < argc) pinnedTime = std::atof(argv[++i]);
         else if (!std::strcmp(argv[i], "--top-noise") && i + 1 < argc) hf.topNoise = static_cast<float>(std::atof(argv[++i]));
         else if (!std::strcmp(argv[i], "--top-scale") && i + 1 < argc) hf.topNoiseScale = static_cast<float>(std::atof(argv[++i]));
@@ -139,15 +148,15 @@ int main(int argc, char** argv) {
     const int shotFrames = args.frames.value_or(90);
     int shotFrame = 0;
 
-    Canvas canvas("Vulkan Deferred - Ridge fog", {{"vsync", false}, {"headless", !shotPath.empty()}});
-    VulkanRenderer renderer(canvas);
-    renderer.toneMapping = ToneMapping::ACESFilmic;
-    renderer.toneMappingExposure = 0.75f;
-    renderer.setAutoExposure(false);
+    Canvas canvas("Ridge fog", {{"vsync", false}, {"headless", !shotPath.empty()}});
+    auto renderer = createRenderer(canvas, api);
+    auto* gl = dynamic_cast<GLRenderer*>(renderer.get());
+    renderer->toneMapping = ToneMapping::ACESFilmic;
+    renderer->toneMappingExposure = 0.75f;
+    renderer->shadowMap().enabled = true;
 
     Scene scene;
     const Color sky(0.62f, 0.72f, 0.82f);
-    renderer.setClearColor(sky);
     scene.background = sky;
     scene.environment = uniformEnvironment(sky);// the sky lights the slopes and the fog, not only the backdrop
     // The medium's colour. Under an explicit height fog, scene.fog's density stays
@@ -161,11 +170,20 @@ int main(int argc, char** argv) {
     // what the lit fog reads against.
     auto sun = DirectionalLight::create(Color(1.0f, 0.82f, 0.62f), 3.6f);
     sun->position.set(-600.f, 150.f, -250.f);
+    sun->castShadow = true;
+    if (auto* box = sun->shadow->camera->as<OrthographicCamera>()) {// the whole valley: the fog past it would all be lit
+        box->left = box->bottom = -1000.f;
+        box->right = box->top = 1000.f;
+        box->nearPlane = -1200.f;
+        box->farPlane = 2200.f;
+    }
+    sun->shadow->mapSize.set(4096, 4096);
+    sun->shadow->normalBias = 1.f;
     scene.add(sun);
     scene.add(AmbientLight::create(Color(0.62f, 0.72f, 0.82f), 0.18f * math::PI));// irradiance (three.js r155+)
 
-    renderer.setHeightFog(hf);
-    if (pinnedTime >= 0.0) renderer.setSimTime(pinnedTime);
+    scene.heightFog = hf;
+    if (pinnedTime >= 0.0) renderer->setSimTime(pinnedTime);
 
     PerspectiveCamera camera(45.f, canvas.aspect(), 1.f, 6000.f);
     camera.position.copy(args.camPos.value_or(Vector3(-60.f, 85.f, 400.f)));
@@ -173,36 +191,53 @@ int main(int argc, char** argv) {
     controls.target.copy(args.camTarget.value_or(Vector3(0.f, 25.f, 0.f)));
     controls.update();
 
+    std::unique_ptr<EffectComposer> composer;
+    std::shared_ptr<GodRaysPass> rays;
+    if (gl && shafts) {
+        EffectComposer::Options options;
+        options.samples = 4;
+        composer = std::make_unique<EffectComposer>(*gl, options);
+        composer->addPass(std::make_shared<RenderPass>(scene, camera));
+        rays = std::make_shared<GodRaysPass>(scene, camera, *sun);
+        rays->maxDistance = 1800.f;
+        rays->anisotropy = 0.f;// as the renderers' own fog
+        composer->addPass(rays);
+        composer->addPass(std::make_shared<OutputPass>());
+    }
+
     // Interactive runs only draw it: the capture path must not draw UI into its frames.
     ui::Document ui(canvas);
-    auto& panel = ui.add<ui::Panel>("Vulkan Deferred - Ridge fog");
+    auto& panel = ui.add<ui::Panel>("Ridge fog");
     panel.label("Valley fog. \"Top noise\" displaces the top of the layer with a "
                 "drifting noise; at 0 the layer is flat.");
     panel.separator();
     auto& fog = panel.body().add<ui::Fields>("div");
     fog.setStyle("gap: 6px");
-    fog.onChange([&] { renderer.setHeightFog(hf); });
+    fog.onChange([&] { scene.heightFog = hf; });
     fog.slider("Density", hf.density, 0.001f, 0.1f).setLogarithmic();
     fog.slider("Base Y (m)", hf.baseY, -20.f, 120.f);
     fog.slider("Falloff (m)", hf.falloff, 1.f, 80.f);
     fog.slider("Top noise (m)", hf.topNoise, 0.f, 60.f);
     fog.slider("Top noise scale (m)", hf.topNoiseScale, 20.f, 600.f);
     fog.slider("Top noise speed (m/s)", hf.topNoiseSpeed, 0.f, 30.f);
-    panel.body().add<ui::RendererSettings>(renderer);
+    if (rays) fog.checkbox("Ridge shadows in the fog", rays->enabled);
+    panel.body().add<ui::RendererSettings>(*renderer);
 
     canvas.onWindowResize([&](const WindowSize& ns) {
-        renderer.setSize(ns);
+        renderer->setSize(ns);
+        if (composer) composer->setSize(ns.width(), ns.height());
         camera.aspect = canvas.aspect();
         camera.updateProjectionMatrix();
     });
 
     canvas.animate([&] {
         controls.update();
-        renderer.render(scene, camera);
+        if (composer) composer->render();
+        else renderer->render(scene, camera);
         if (shotPath.empty()) {
-            ui.render(renderer);
+            ui.render(*renderer);
         } else if (++shotFrame >= shotFrames) {
-            capture::finishShot(renderer, shotPath);
+            capture::finishShot(*renderer, shotPath);
         }
     });
 

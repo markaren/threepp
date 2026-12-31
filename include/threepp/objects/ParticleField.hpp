@@ -369,7 +369,7 @@ namespace threepp {
             // output: no depth pass runs and the fragment branch is not taken.
             float softDistance = 0.f;
             // ── Fog on the sprites ──────────────────────────────────────────
-            // The share of the camera leg's medium (scene.fog and setHeightFog,
+            // The share of the camera leg's medium (scene.fog and scene.heightFog,
             // and the underwater murk) that dims this field's sprites: their
             // light is taken down by exp(-fog x the leg's optical depth). 1 (the
             // default) is the physical answer and the exact pre-knob output; 0

@@ -2179,7 +2179,7 @@ def test_half_res_fog_march_lights_the_haze_as_the_full_res_one(vk_renderer):
     try:
         r.fog_anisotropy = 0.6
         for density, falloff in ((1.5e-4, 400.0), (3e-3, 60.0)):  # the air carries light 40 km, then 2 km
-            r.set_height_fog(density=density, base_y=0.0, falloff=falloff, noise_amount=0.0)
+            scene.height_fog = tp.HeightFog(density=density, falloff=falloff, noise_amount=0.0)
             full, half = glow(False), glow(True)
             assert min(full.values()) > 12.0 and max(full.values()) < 240.0, f"the glow is out of range: {full}"
             for name in patches:
@@ -2187,7 +2187,6 @@ def test_half_res_fog_march_lights_the_haze_as_the_full_res_one(vk_renderer):
     finally:
         r.fog_march_half_res = False
         r.fog_anisotropy = anisotropy
-        r.disable_height_fog()
 
 
 def test_fog_glow_is_the_same_at_the_edge_of_a_wide_picture(vk_renderer):
@@ -2212,13 +2211,10 @@ def test_fog_glow_is_the_same_at_the_edge_of_a_wide_picture(vk_renderer):
         img = r.read_pixels()[..., :3].astype(np.float64) / 255.0
         return float((img[H // 2 - 4:H // 2 + 4, x - 4:x + 4] ** 2.2).mean())
 
-    try:
-        r.set_height_fog(density=0.03, base_y=0.0, falloff=1e6, noise_amount=0.0)
-        middle, edge = glow(0.0), glow(float(np.arctan(0.9 * half)))
-        assert middle > 0.005, "the fog does not glow"
-        assert edge == pytest.approx(middle, rel=0.08), (middle, edge)
-    finally:
-        r.disable_height_fog()
+    scene.height_fog = tp.HeightFog(density=0.03, falloff=1e6, noise_amount=0.0)
+    middle, edge = glow(0.0), glow(float(np.arctan(0.9 * half)))
+    assert middle > 0.005, "the fog does not glow"
+    assert edge == pytest.approx(middle, rel=0.08), (middle, edge)
 
 
 def test_a_setting_sun_stays_behind_an_overcast(vk_renderer):
@@ -2289,34 +2285,30 @@ def test_scene_fog_is_air_under_an_explicit_height_fog(vk_renderer):
                 img[2:12, W // 2 - 20:W // 2 + 20].reshape(-1, 3).mean(0))
 
     def mist():
-        r.set_height_fog(density=0.03, base_y=0.0, falloff=1.5, noise_amount=0.0)
+        scene.height_fog = tp.HeightFog(density=0.03, falloff=1.5, noise_amount=0.0)
 
-    try:
-        mist()
-        scene.clear_fog()
-        wall_mist, sky_mist = shot()
-        scene.set_fog_exp2(grey, 0.01)                   # optical depth 3 to the wall
-        wall_air, sky_air = shot()
-        r.disable_height_fog()
-        wall_fog, _ = shot()
-        assert np.abs(wall_air - wall_mist).max() > 40.0, "the air under the mist left the far wall clear"
-        assert np.abs(wall_air - wall_fog).max() < np.abs(wall_air - wall_mist).max() / 3.0, \
-            (wall_mist, wall_air, wall_fog)
+    mist()
+    scene.clear_fog()
+    wall_mist, sky_mist = shot()
+    scene.set_fog_exp2(grey, 0.01)                   # optical depth 3 to the wall
+    wall_air, sky_air = shot()
+    scene.height_fog = None
+    wall_fog, _ = shot()
+    assert np.abs(wall_air - wall_mist).max() > 40.0, "the air under the mist left the far wall clear"
+    assert np.abs(wall_air - wall_fog).max() < np.abs(wall_air - wall_mist).max() / 3.0, \
+        (wall_mist, wall_air, wall_fog)
 
-        # a sun ahead: the mist's shafts glow, the air's sun glow stays the sky's own
-        sun = tp.DirectionalLight(0xffffff, 3.0)
-        sun.position.set(0.0, 200.0, -600.0)
-        scene.add(sun)
-        mist()
-        scene.clear_fog()
-        _, sky_mist_sun = shot()
-        scene.set_fog_exp2(grey, 0.01)
-        _, sky_air_sun = shot()
-        assert np.abs(sky_air_sun - sky_mist_sun).max() < 25.0, \
-            f"the air veiled the sky: {sky_mist_sun} -> {sky_air_sun}"
-    finally:
-        scene.clear_fog()
-        r.disable_height_fog()
+    # a sun ahead: the mist's shafts glow, the air's sun glow stays the sky's own
+    sun = tp.DirectionalLight(0xffffff, 3.0)
+    sun.position.set(0.0, 200.0, -600.0)
+    scene.add(sun)
+    mist()
+    scene.clear_fog()
+    _, sky_mist_sun = shot()
+    scene.set_fog_exp2(grey, 0.01)
+    _, sky_air_sun = shot()
+    assert np.abs(sky_air_sun - sky_mist_sun).max() < 25.0, \
+        f"the air veiled the sky: {sky_mist_sun} -> {sky_air_sun}"
 
 
 @pytest.mark.skipif(not hasattr(tp, "Windscreen"), reason="built without Windscreen")

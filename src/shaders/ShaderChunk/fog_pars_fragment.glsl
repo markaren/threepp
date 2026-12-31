@@ -15,18 +15,54 @@
 
 	#endif
 
-	// What gets through the scene's fog on a way of this length. It is air, as in
-	// the Vulkan renderer (updateFogUbo, height_fog.glsl): FogExp2's density is its
-	// extinction, a Fog's is one over its span, and it begins at the eye.
-	float fogClear( float way ) {
+	#ifdef FOG_LAYER
 
-		#ifdef FOG_EXP2
+		varying vec3 fogFrom;
 
-			return exp( - min( fogDensity * way, 80.0 ) );
+		// Scene::heightFog (AirMedium): the density at its base, its falloff, its
+		// base height, and the even air under it
+		uniform vec4 fogLayer;
+
+		#ifdef FOG_TOP_NOISE
+
+			uniform vec2 fogTop;// how far the top climbs and falls, one over its size
+			uniform vec3 fogTopOffset;
+
+		#endif
+
+		#include <height_fog>
+
+	#else
+
+		#define fogFrom vec3( 0.0 )
+
+	#endif
+
+	// What gets through the scene's fog on a way from `from`, both in view space. It
+	// is air, as in the Vulkan renderer (updateFogUbo, height_fog.glsl): FogExp2's
+	// density is its extinction, a Fog's is one over its span, and it begins at the
+	// eye. Scene::heightFog lays it over the ground.
+	float fogClear( vec3 from, vec3 way ) {
+
+		#if defined( FOG_LAYER )
+
+			vec3 a = cameraPosition + ( vec4( from, 0.0 ) * viewMatrix ).xyz;
+			vec3 b = a + ( vec4( way, 0.0 ) * viewMatrix ).xyz;
+			float base = fogLayer.z;
+			#ifdef FOG_TOP_NOISE
+
+				base = heightFogDisplacedBaseY( b, base, fogTop.x, fogTop.y, fogTopOffset );
+
+			#endif
+			return exp( - heightFogAirLegOpticalDepth( a.y, b.y, length( way ), fogLayer.x, fogLayer.y, base, fogLayer.w ) );
+
+		#elif defined( FOG_EXP2 )
+
+			return exp( - min( fogDensity * length( way ), 80.0 ) );
 
 		#else
 
-			return exp( - min( way / max( fogFar - fogNear, 1e-4 ), 80.0 ) );
+			return exp( - min( length( way ) / max( fogFar - fogNear, 1e-4 ), 80.0 ) );
 
 		#endif
 

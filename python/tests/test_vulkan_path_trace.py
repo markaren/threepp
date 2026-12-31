@@ -185,7 +185,7 @@ def test_thin_haze_glows_alike_in_the_frame_a_mirror_and_the_trace(vk_renderer):
     try:
         r.fog_anisotropy = 0.6
         for density, falloff in ((1.5e-4, 400.0), (3e-3, 60.0)):  # the air carries light 40 km, then 2 km
-            r.set_height_fog(density=density, base_y=0.0, falloff=falloff, noise_amount=0.0)
+            scene.height_fog = tp.HeightFog(density=density, falloff=falloff, noise_amount=0.0)
             r.reset_temporal_history()
             frame = np.zeros((H, W, 3))
             for i in range(48):
@@ -202,7 +202,6 @@ def test_thin_haze_glows_alike_in_the_frame_a_mirror_and_the_trace(vk_renderer):
                     assert value == pytest.approx(sky, rel=0.08), (density, elevation, name, sky, seen)
     finally:
         r.fog_anisotropy = anisotropy
-        r.disable_height_fog()
 
 
 def test_half_res_gi_lights_a_room_as_the_trace_does(vk_renderer):

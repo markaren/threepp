@@ -42,6 +42,7 @@
 #include "threepp/scenes/Downwash.hpp"
 #include "threepp/scenes/Fog.hpp"
 #include "threepp/scenes/FogExp2.hpp"
+#include "threepp/scenes/HeightFog.hpp"
 #include "threepp/scenes/Scene.hpp"
 #include "threepp/textures/Texture.hpp"
 
@@ -1069,9 +1070,32 @@ namespace threepp_py {
         py::class_<FogExp2>(m, "FogExp2")
                 .def(py::init<const Color&, float>(), py::arg("color"), py::arg("density") = 0.00025f,
                      "Exponential (Beer-Lambert) participating-media fog. density = σ_t (extinction per metre). "
-                     "On Vulkan this drives full volumetric single-scattering; on GL it falls back to GL_EXP2.")
+                     "On Vulkan with full volumetric single scattering, on GL evenly lit.")
                 .def_readwrite("color",   &FogExp2::color)
                 .def_readwrite("density", &FogExp2::density);
+
+        // ---- HeightFog (scene.height_fog) ------------------------------------
+        py::class_<HeightFog>(m, "HeightFog",
+                              "Fog in a layer over the ground, on both renderers: assign to scene.height_fog. The extinction "
+                              "is density * exp(-max(y - base_y, 0) / falloff) per metre at world height y. scene.set_fog "
+                              "and scene.set_fog_exp2 give the colour (white without one), and stay as even air under the "
+                              "layer; with a density of 0 here, theirs is what lies in the layer.")
+                .def(py::init([](float density, float baseY, float falloff, float noiseAmount, float topNoise, float topNoiseScale, float topNoiseSpeed) {
+                         return HeightFog{density, baseY, falloff, noiseAmount, topNoise, topNoiseScale, topNoiseSpeed};
+                     }),
+                     py::arg("density") = 0.02f, py::arg("base_y") = 0.f, py::arg("falloff") = 80.f, py::arg("noise_amount") = 0.6f,
+                     py::arg("top_noise") = 0.f, py::arg("top_noise_scale") = 150.f, py::arg("top_noise_speed") = 4.f)
+                .def_readwrite("density", &HeightFog::density, "Extinction per metre at and below base_y.")
+                .def_readwrite("base_y", &HeightFog::baseY)
+                .def_readwrite("falloff", &HeightFog::falloff, "The layer thins to 1/e over this height above base_y (m).")
+                .def_readwrite("noise_amount", &HeightFog::noiseAmount,
+                               "VulkanRenderer only: how much a drifting noise breaks up the glow of lamps in the layer, 0 to 1.")
+                .def_readwrite("top_noise", &HeightFog::topNoise,
+                               "Above 0 the top of the layer climbs and falls by up to this many metres, after a drifting 3D "
+                               "noise. The sky, particles and splats see the layer level.")
+                .def_readwrite("top_noise_scale", &HeightFog::topNoiseScale, "The size of the noise's largest features (m).")
+                .def_readwrite("top_noise_speed", &HeightFog::topNoiseSpeed, "How fast the noise changes in place (m/s).")
+                .def("__eq__", [](const HeightFog& a, const HeightFog& b) { return a == b; }, py::is_operator());
 
         // ---- SceneWind (scene.wind) ------------------------------------------
         const auto vector2Of = [](const py::object& v) {
@@ -1143,7 +1167,13 @@ namespace threepp_py {
                      "Exponential participating-media fog. On Vulkan: Beer-Lambert + volumetric scattering. "
                      "Call renderer.fog_anisotropy to tune the Henyey-Greenstein phase (0 = isotropic, "
                      "+0.9 = forward god-rays, -0.9 = back-scatter halo).")
-                .def("clear_fog", [](Scene& s) { s.fog.reset(); });
+                .def("clear_fog", [](Scene& s) { s.fog.reset(); })
+                .def_property("height_fog",
+                              [](Scene& s) -> HeightFog* { return s.heightFog ? &*s.heightFog : nullptr; },
+                              [](Scene& s, const std::optional<HeightFog>& fog) { s.heightFog = fog; },
+                              py::return_value_policy::reference_internal,
+                              "The scene's HeightFog, which lays its fog in a layer over the ground, or None (the "
+                              "default). Its fields can be set in place: scene.height_fog.density = 0.01.");
     }
 
 }// namespace threepp_py

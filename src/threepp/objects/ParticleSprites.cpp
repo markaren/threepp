@@ -73,6 +73,7 @@ flat varying vec3 vAirLight;
 #include <common>
 #include <bsdfs>
 #include <lights_pars_begin>
+#undef FOG_TOP_NOISE// sprites lie in a level layer
 #include <fog_pars_fragment>
 
 // Henyey-Greenstein, x4pi so an isotropic lobe is 1 (the same lobe VulkanRenderer lights

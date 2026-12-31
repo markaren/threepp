@@ -141,7 +141,7 @@ if a.no_probes:
 else:
     r.probe_cascades = 3
 if not a.no_fog:
-    r.set_height_fog(density=0.00015, base_y=0.0, falloff=260.0, noise_amount=0.0)
+    scene.height_fog = tp.HeightFog(density=0.00015, falloff=260.0, noise_amount=0.0)
     r.fog_march_steps, r.fog_march_rt_range = 6, 260.0
     r.fog_march_half_res = a.fog_half
 if a.clouds:

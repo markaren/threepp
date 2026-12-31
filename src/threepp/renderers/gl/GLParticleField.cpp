@@ -70,7 +70,10 @@ namespace {
 
         #ifdef USE_FOG
             uniform float fogShare;
-            #ifdef FOG_EXP2
+            #if defined(FOG_LAYER)
+                uniform vec4 fogLayer;
+                #include <height_fog>
+            #elif defined(FOG_EXP2)
                 uniform float fogDensity;
             #else
                 uniform float fogNear;
@@ -188,9 +191,14 @@ namespace {
             float seen = 1.0;
             if (nearFade > 0.0) seen *= clamp(camDist / nearFade, 0.0, 1.0);
             #ifdef USE_FOG
-                // fogClear() of fog_pars_fragment
+                // fogClear() of fog_pars_fragment, the layer level
                 float way = projectionMatrix[2][3] != 0.0 ? length(centre.xyz) : - centre.z;
-                #ifdef FOG_EXP2
+                #if defined(FOG_LAYER)
+                    vec3 eye = projectionMatrix[2][3] != 0.0 ? vec3(0.0) : vec3(centre.xy, 0.0);
+                    float fromY = cameraPosition.y + (vec4(eye, 0.0) * viewMatrix).y;
+                    float toY = cameraPosition.y + (vec4(centre.xyz, 0.0) * viewMatrix).y;
+                    float clear = exp(- heightFogAirLegOpticalDepth(fromY, toY, way, fogLayer.x, fogLayer.y, fogLayer.z, fogLayer.w));
+                #elif defined(FOG_EXP2)
                     float clear = exp(- min(fogDensity * way, 80.0));
                 #else
                     float clear = exp(- min(way / max(fogFar - fogNear, 1e-4), 80.0));

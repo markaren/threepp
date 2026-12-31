@@ -98,7 +98,7 @@ void main() {
 
     // Medium parameters. HOMOGENEOUS (today): scene fog drives σ/g/albedo,
     // max'd with the explicit beam density; pc.volDensity alone gives clear-air
-    // beams (the lighthouse). HETEROGENEOUS (setHeightFog): σ_t is the LOCAL
+    // beams (the lighthouse). HETEROGENEOUS (scene.heightFog): σ_t is the LOCAL
     // mediumExtinction (height fog + any cloud dipping below 512 m) at x; the
     // albedo/anisotropy fall back to the fog UBO when scene fog is present, else
     // a bright neutral mist.

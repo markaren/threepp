@@ -293,6 +293,18 @@ namespace {
                 }
             }
 
+            if (j.contains("threeppHeightFog") && j["threeppHeightFog"].is_object()) {
+                const auto& layer = j["threeppHeightFog"];
+                auto& fog = scene->heightFog.emplace();
+                fog.density = value(layer, "density", fog.density);
+                fog.baseY = value(layer, "baseY", fog.baseY);
+                fog.falloff = value(layer, "falloff", fog.falloff);
+                fog.noiseAmount = value(layer, "noiseAmount", fog.noiseAmount);
+                fog.topNoise = value(layer, "topNoise", fog.topNoise);
+                fog.topNoiseScale = value(layer, "topNoiseScale", fog.topNoiseScale);
+                fog.topNoiseSpeed = value(layer, "topNoiseSpeed", fog.topNoiseSpeed);
+            }
+
             if (j.contains("threeppWind") && j["threeppWind"].is_object()) {
                 const auto& wind = j["threeppWind"];
                 if (wind.contains("toward")) scene->wind.toward = vector2From(wind["toward"], scene->wind.toward);

@@ -352,7 +352,7 @@ int main(int argc, char** argv) {
         panel.checkbox("Flipped", flipped);
         panel.slider("Gates open", open, 0.f, 1.f);
         panel.checkbox("Grass", grass);
-        panel.body().add<ui::RendererSettings>(*renderer);
+        panel.body().add<ui::RendererSettings>(*renderer, scene);
     }
 
     canvas.onWindowResize([&](WindowSize size) {

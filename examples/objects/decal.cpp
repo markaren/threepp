@@ -130,7 +130,7 @@ int main() {
     ui::Document ui(canvas);
     auto& panel = ui.add<ui::Panel>("Options");
     panel.checkbox("Clear", clear);
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, *scene);
     std::vector<Mesh*> decals;
 
     Matrix4 mouseHelper;

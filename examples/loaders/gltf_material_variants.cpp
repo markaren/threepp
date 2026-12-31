@@ -82,7 +82,7 @@ int main() {
             buttons.push_back(&panel.button(variants.names[i], [&, i] { select(i); }));
         }
     }
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, *scene);
 
     canvas.onWindowResize([&](WindowSize size) {
         renderer->setSize(size);

@@ -16,7 +16,7 @@ import numpy.typing
 import os
 import pathlib
 import typing
-from . import Camera as _Camera, Canvas as _Canvas, Color as _Color, Font as _Font, Mesh as _Mesh, Plot as _Plot, Texture as _Texture, Vector3 as _Vector3
+from . import Camera as _Camera, Canvas as _Canvas, Color as _Color, Font as _Font, Mesh as _Mesh, Plot as _Plot, Scene as _Scene, Texture as _Texture, Vector3 as _Vector3
 __all__: list[str] = ['Button', 'Checkbox', 'ColorField', 'Dialog', 'Divider', 'Dock', 'Document', 'Drawing', 'Element', 'Event', 'Fields', 'FileDialog', 'ImageView', 'Label', 'List', 'Menu', 'MenuBar', 'MenuItem', 'NumberField', 'Painter', 'Panel', 'Plot', 'Progress', 'RendererSettings', 'Section', 'Select', 'Slider', 'Sparkline', 'Surface', 'Svg', 'Switch', 'Table', 'Tabs', 'TextArea', 'TextField', 'TextInput', 'Tree', 'VectorField', 'light_theme']
 class Button(Element):
     def __init__(self, text: str = '', on_click: typing.Any = None) -> None:
@@ -739,9 +739,9 @@ class Progress(Element):
         ...
 class RendererSettings(Fields):
     """
-    What a renderer can be set to while the program runs: a line with the frame rate, and a folded section with the tone map, the exposure and, for a VulkanRenderer, the upscaler, the lighting, the camera, the effects and the timings. Put it into a panel: panel.body.add(tp.ui.RendererSettings(renderer)).
+    What a renderer can be set to while the program runs: a line with the frame rate, and a folded section with the tone map, the exposure and, for a VulkanRenderer, the upscaler, the lighting, the camera, the effects and the timings. With the scene its height fog is among them. Put it into a panel: panel.body.add(tp.ui.RendererSettings(renderer, scene=scene)).
     """
-    def __init__(self, renderer: typing.Any, title: str = 'Renderer settings', open: bool = False) -> None:
+    def __init__(self, renderer: typing.Any, title: str = 'Renderer settings', open: bool = False, scene: _Scene = None) -> None:
         ...
     @property
     def section(self) -> Section:

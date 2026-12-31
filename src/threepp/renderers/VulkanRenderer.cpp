@@ -281,7 +281,7 @@ namespace threepp {
         // a medium exists this frame. Inject reads the cluster grid; the
         // shade samples the LUT.
         // Phase 2: the froxels run whenever the unified AIR medium exists
-        // (scene.fog OR setHeightFog — resolved into mediumActiveThisFrame_ by
+        // (scene.fog OR scene.heightFog — resolved into mediumActiveThisFrame_ by
         // updateFogUbo) or the explicit clear-air beam density is set.
         // …AND there is at least one clustered light: froxel_inject only ever
         // accumulates inside `if (pc.clusterLightCount > 0u)` (the sun term was
@@ -294,7 +294,7 @@ namespace threepp {
         // …and phase 2 adds the third way a medium can exist: a ParticleField
         // with a live density volume. It breaks BOTH halves of the gate above,
         // deliberately:
-        //   • it is a medium that neither scene.fog nor setHeightFog declared
+        //   • it is a medium that neither scene.fog nor scene.heightFog declared
         //     (mediumActiveThisFrame_ knows nothing about it), and
         //   • its frames run the passes with zero clustered lights too. (The
         //     surface path once read the dust's transmittance out of the LUT;
@@ -3752,36 +3752,6 @@ namespace threepp {
         s.topY        = pimpl_->cloudTopY_;
         s.evolveSpeed = pimpl_->cloudEvolveSpeed_;
         s.wind        = Vector3(pimpl_->cloudWind_[0], pimpl_->cloudWind_[1], pimpl_->cloudWind_[2]);
-        return s;
-    }
-
-    void VulkanRenderer::setHeightFog(const std::optional<HeightFogSettings>& settings) {
-        if (settings) {
-            // A member that is not finite keeps the value the fog has (the defaults before it was set).
-            const char* const who = "setHeightFog";
-            pimpl_->heightFogEnabled_     = true;
-            pimpl_->heightFogDensity_     = std::max(vulkan::finiteOr(settings->density, pimpl_->heightFogDensity_, who), 0.f);
-            pimpl_->heightFogBaseY_       = vulkan::finiteOr(settings->baseY, pimpl_->heightFogBaseY_, who);
-            pimpl_->heightFogFalloff_     = std::max(vulkan::finiteOr(settings->falloff, pimpl_->heightFogFalloff_, who), 1.f);
-            pimpl_->heightFogNoiseAmount_ = std::clamp(vulkan::finiteOr(settings->noiseAmount, pimpl_->heightFogNoiseAmount_, who), 0.f, 1.f);
-            pimpl_->heightFogTopNoise_      = std::max(vulkan::finiteOr(settings->topNoise, pimpl_->heightFogTopNoise_, who), 0.f);
-            pimpl_->heightFogTopNoiseScale_ = std::max(vulkan::finiteOr(settings->topNoiseScale, pimpl_->heightFogTopNoiseScale_, who), 1.f);
-            pimpl_->heightFogTopNoiseSpeed_ = vulkan::finiteOr(settings->topNoiseSpeed, pimpl_->heightFogTopNoiseSpeed_, who);
-        } else {
-            pimpl_->heightFogEnabled_ = false;
-        }
-    }
-
-    std::optional<VulkanRenderer::HeightFogSettings> VulkanRenderer::heightFog() const {
-        if (!pimpl_->heightFogEnabled_) return std::nullopt;
-        HeightFogSettings s;
-        s.density     = pimpl_->heightFogDensity_;
-        s.baseY       = pimpl_->heightFogBaseY_;
-        s.falloff     = pimpl_->heightFogFalloff_;
-        s.noiseAmount = pimpl_->heightFogNoiseAmount_;
-        s.topNoise      = pimpl_->heightFogTopNoise_;
-        s.topNoiseScale = pimpl_->heightFogTopNoiseScale_;
-        s.topNoiseSpeed = pimpl_->heightFogTopNoiseSpeed_;
         return s;
     }
 

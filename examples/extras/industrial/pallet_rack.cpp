@@ -153,7 +153,7 @@ int main(int argc, char** argv) {
         panel.slider("Fill", params.fill, 0.f, 1.f);
         panel.checkbox("Pallets on the floor", params.floorPallets);
         panel.checkbox("Column guards", params.guards);
-        panel.body().add<ui::RendererSettings>(*renderer);
+        panel.body().add<ui::RendererSettings>(*renderer, scene);
     }
 
     canvas.onWindowResize([&](WindowSize size) {

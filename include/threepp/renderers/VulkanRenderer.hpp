@@ -2302,7 +2302,7 @@ namespace threepp {
         // f-number focused at setFocusDistance); the background (its
         // blurriness and intensity, and the procedural star field) on a
         // camera miss and the environment on any other;
-        // the air medium (scene.fog and setHeightFog) on every leg as the
+        // the air medium (scene.fog and scene.heightFog) on every leg as the
         // frame fogs its camera leg, with the sun's in-scatter traced to the
         // shadows of the scene, and the point and spot lights' beams in it
         // and in setDeferredVolumetrics's clear-air density, shadowed where the
@@ -2678,59 +2678,18 @@ namespace threepp {
         void setClouds(const std::optional<CloudSettings>& settings);
         [[nodiscard]] std::optional<CloudSettings> clouds() const;
 
-        // ── Fog medium PROFILE control (advanced) ────────────────────────────
-        // Phase 2 fog unification: there is ONE air-fog medium. `scene.fog` is
-        // the primary knob — present, it supplies the medium DENSITY (FogExp2
-        // density / linear-Fog span) and COLOUR, and the volumetrics run
-        // automatically. setHeightFog is the ADVANCED control of that same
-        // medium's PROFILE: an exponential height falloff (baseY / falloff) ×
-        // wind-scrolled 3D noise, evaluated inside the 0.25–512 m view froxels.
-        //
-        // DENSITY PRECEDENCE (the PROFILE — baseY/falloff/noiseAmount — always
-        // applies when setHeightFog is set):
-        //   • setHeightFog density > 0 → the deliberate ADVANCED OVERRIDE: it WINS
-        //     over scene.fog (so an explicit ground-mist density holds even while a
-        //     scene sets scene.fog per frame).
-        //   • setHeightFog density <= 0 → "profile-only": scene.fog supplies the
-        //     density (keeping a live Fog-density slider effective in scenes that
-        //     drive scene.fog every frame), setHeightFog only shapes the profile.
-        //   • setHeightFog absent → scene.fog's density drives the medium with a
-        //     near-uniform default profile (baseY 0, huge falloff ≈ homogeneous).
-        //   • neither present → no air medium.
-        //
-        // The froxels run HETEROGENEOUS whenever a medium exists: per-slice
-        // density, a froxel sun in-scatter term (1 RT shadow ray + a short
-        // self-shadow march) for [0, 512 m], and the per-pixel march for the far
-        // tail. NOTE the froxel medium is the height-fog profile ONLY: the
-        // setClouds layer is integrated by the far cloud march over the WHOLE ray,
-        // so the two volumes split by phenomenon — no cloud/froxel hand-off. The
-        // underwater murk is a SEPARATE medium (setUnderwaterMurk). nullopt = the
-        // default near-uniform profile (no explicit height falloff).
-        struct HeightFogSettings {
-            float density     = 0.02f;// σ_t at baseY; > 0 OVERRIDES scene.fog,
-                                      // <= 0 = profile-only (scene.fog's density)
-            float baseY       = 0.0f;
-            float falloff     = 80.0f;// exponential height scale (m)
-            float noiseAmount = 0.6f; // 0 = smooth analytic, 1 = fully noise-modulated
-            // A noise-displaced fog top. noiseAmount above reaches the froxels
-            // only (the clustered-light glow inside 512 m); the surface
-            // extinction and the sun's march integrate the smooth profile. With
-            // topNoise > 0 those two shift baseY by up to ±topNoise metres from
-            // a filamentary 3D noise whose largest features are topNoiseScale
-            // metres (finer octaves ride on them), sampled at
-            // the far end of each leg (the surface point; each step of the sun
-            // march), at any distance. The field drifts with the cloud wind
-            // (CloudSettings::wind, {8, 0, 2} m/s while setClouds is unset) and
-            // changes in place at topNoiseSpeed m/s. The base height of a leg is
-            // the one at its far end, not an integral of the noise along it.
-            // Sky pixels, particles, splats and the path tracer keep the
-            // undisplaced baseY. 0 = off (default), and off costs nothing.
-            float topNoise      = 0.0f;  // peak displacement of baseY (m)
-            float topNoiseScale = 150.0f;// feature size (m)
-            float topNoiseSpeed = 4.0f;  // in-place evolution (m/s through the field)
-        };
-        void setHeightFog(const std::optional<HeightFogSettings>& settings);
-        [[nodiscard]] std::optional<HeightFogSettings> heightFog() const;
+        // ── The air (Scene::fog, Scene::heightFog) ───────────────────────────
+        // There is ONE air medium, and the scene holds it: scene.fog gives its
+        // density and colour, scene.heightFog its height profile (HeightFog.hpp),
+        // with a density of its own if that is above 0. The volumetrics run by
+        // themselves wherever there is air: a per-pixel march of the sun's
+        // light with a traced shadow ray at each step, and froxels (0.25 to
+        // 512 m) for the glow of point and spot lights, which
+        // HeightFog::noiseAmount breaks up. The froxel medium is the profile
+        // ONLY: the setClouds layer is integrated by the far cloud march over
+        // the WHOLE ray, so the two volumes split by phenomenon, with no hand-off
+        // between them. The underwater murk is a SEPARATE medium
+        // (setUnderwaterMurk).
 
         // Procedural star field on SKY pixels — hash-based points in direction
         // space, pixel-crisp at any resolution/FOV. 0 disables; ~1.0 = night sky.

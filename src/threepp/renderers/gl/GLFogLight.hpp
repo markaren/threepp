@@ -17,6 +17,7 @@
 #include "threepp/math/Color.hpp"
 #include "threepp/math/Matrix3.hpp"
 #include "threepp/math/Vector3.hpp"
+#include "threepp/renderers/common/AirMedium.hpp"
 #include "threepp/scenes/Scene.hpp"
 
 #include <array>
@@ -33,6 +34,12 @@ namespace threepp::gl {
         // and sine of the azimuth (x, z). 4, 5: times those of twice it.
         using Terms = std::vector<Vector3>;
 
+        // How the fog lies: Scene::heightFog.
+        struct Layer {
+            AirMedium medium;
+            Vector3 topOffset;// topNoiseOffset now
+        };
+
         // The same light from everywhere.
         [[nodiscard]] static Terms even(const Color& light);
 
@@ -42,7 +49,7 @@ namespace threepp::gl {
 
         // Over the background in the bound framebuffer, in the viewport that is set,
         // before anything else is drawn.
-        void hazeBackground(const Terms& air, float density, Camera& camera,
+        void hazeBackground(const Terms& air, const AirMedium& medium, Camera& camera,
                             ToneMapping toneMapping, float exposure, ColorSpace outputColorSpace, GLState& state);
 
         void dispose(GLState& state);
@@ -58,13 +65,21 @@ namespace threepp::gl {
         unsigned int program_{0}, vao_{0};
         ToneMapping builtToneMapping_{ToneMapping::None};
         ColorSpace builtColorSpace_{ColorSpace::NoColorSpace};
-        int air_{-1}, view_{-1}, up_{-1}, frustum_{-1}, parallel_{-1}, strength_{-1}, exposure_{-1};
+        int air_{-1}, view_{-1}, up_{-1}, frustum_{-1}, parallel_{-1}, strength_{-1}, layer_{-1}, eyeY_{-1}, exposure_{-1};
 
         void build(ToneMapping toneMapping, ColorSpace outputColorSpace, GLState& state);
     };
 
-    // A fog's extinction per unit of length, as the Vulkan renderer takes it.
-    [[nodiscard]] float fogDensityOf(const FogVariant& fog);
+    // What a program holds of a scene's fog, as bits: that it is there, that it is a
+    // FogExp2, that Scene::heightFog lays it over the ground, and that the layer's
+    // top is noisy. Its values are uniforms.
+    enum FogKind : int {
+        FogPresent = 1,
+        FogExponential = 2,
+        FogLayered = 4,
+        FogNoisyTop = 8
+    };
+    [[nodiscard]] int fogKindOf(const Scene& scene);
 
 }// namespace threepp::gl
 

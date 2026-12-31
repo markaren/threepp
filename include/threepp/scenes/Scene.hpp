@@ -9,6 +9,7 @@
 
 #include "threepp/scenes/Fog.hpp"
 #include "threepp/scenes/FogExp2.hpp"
+#include "threepp/scenes/HeightFog.hpp"
 
 #include <memory>
 #include <variant>
@@ -62,6 +63,8 @@ namespace threepp {
         Background background;
         std::shared_ptr<Texture> environment;
         std::optional<FogVariant> fog;
+        // Lays the fog in a layer over the ground; drawn with or without `fog`.
+        std::optional<HeightFog> heightFog;
 
         // three.js r146-r163 background/environment controls (same names, same
         // defaults; the defaults reproduce the renderer's output from before

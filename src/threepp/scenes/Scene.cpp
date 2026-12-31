@@ -21,6 +21,7 @@ void Scene::copy(const Object3D& source, bool recursive) {
         background = s->background;
         environment = s->environment;
         fog = s->fog;
+        heightFog = s->heightFog;
         backgroundBlurriness = s->backgroundBlurriness;
         backgroundIntensity = s->backgroundIntensity;
         backgroundRotation.copy(s->backgroundRotation);

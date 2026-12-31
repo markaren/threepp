@@ -559,7 +559,7 @@ int main(int argc, char** argv) {
         for (const auto& [title, name] : {std::pair{"From above", "over"}, {"On the road", "road"}, {"By the stream", "stream"}, {"In the wood", "wood"}}) {
             panel.button(title, [&, name = std::string(name)] { look(viewOf(valley, name)); });
         }
-        panel.body().add<ui::RendererSettings>(*renderer);
+        panel.body().add<ui::RendererSettings>(*renderer, scene);
     }
 
     Clock clock;

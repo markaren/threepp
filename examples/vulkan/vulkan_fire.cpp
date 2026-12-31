@@ -475,7 +475,7 @@ namespace {
         // is a white blot, and the smoke is what the day is for.
         renderer.setBloomIntensity(day ? 0.12f : 0.55f);
         renderer.setBloomThreshold(1.15f);
-        VulkanRenderer::HeightFogSettings hf;
+        HeightFog hf;
         hf.baseY = 0.0f;
         if (day) {
             const Color sky(0.36f, 0.52f, 0.76f);
@@ -521,7 +521,7 @@ namespace {
             hf.falloff     = 2.4f;
             hf.noiseAmount = 0.55f;
         }
-        renderer.setHeightFog(hf);
+        scene.heightFog = hf;
     }
 
 }// namespace
@@ -687,7 +687,7 @@ int main(int argc, char** argv) {
         panel.label("One FireEffect: an emissive ParticleField for the flame, "
                     "a second field for the smoke, ember billboards, and one "
                     "PointLight. SPACE toggles it, D toggles day/night.");
-        panel.body().add<ui::RendererSettings>(renderer);
+        panel.body().add<ui::RendererSettings>(renderer, scene);
         keys = std::make_unique<KeyAdapter>(KeyAdapter::Mode::KEY_PRESSED, [&](KeyEvent evt) {
             if (evt.key == Key::SPACE) {
                 if (fire->lit()) fire->extinguish();

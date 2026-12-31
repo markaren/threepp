@@ -118,7 +118,7 @@ int main() {
     ui::Document ui(canvas);
     auto& panel = ui.add<ui::Panel>("Font");
     panel.select("Select Font", selectedIndex, fonts);
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, *scene);
 
     canvas.animate([&] {
         renderer->render(*scene, *camera);

@@ -725,7 +725,7 @@ int main(int argc, char** argv) {
             start();
             lay();
         });
-        panel.body().add<ui::RendererSettings>(*renderer);
+        panel.body().add<ui::RendererSettings>(*renderer, scene);
     }
 
     Clock clock;

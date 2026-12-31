@@ -1203,10 +1203,14 @@ namespace threepp_py {
         py::class_<RendererSettings, Fields, std::shared_ptr<RendererSettings>>(
                 m, "RendererSettings",
                 "What a renderer can be set to while the program runs: a line with the frame rate, and a folded section with the tone map, "
-                "the exposure and, for a VulkanRenderer, the upscaler, the lighting, the camera, the effects and the timings. Put it into a "
-                "panel: panel.body.add(tp.ui.RendererSettings(renderer)).")
-                .def(py::init([](const py::object& renderer, const std::string& title, bool open) { return std::make_shared<RendererSettings>(rendererOf(renderer), title, open); }),
-                     py::arg("renderer"), py::arg("title") = "Renderer settings", py::arg("open") = false, py::keep_alive<1, 2>())
+                "the exposure and, for a VulkanRenderer, the upscaler, the lighting, the camera, the effects and the timings. With the scene "
+                "its height fog is among them. Put it into a panel: panel.body.add(tp.ui.RendererSettings(renderer, scene=scene)).")
+                .def(py::init([](const py::object& renderer, const std::string& title, bool open, const std::shared_ptr<Scene>& scene) {
+                         return scene ? std::make_shared<RendererSettings>(rendererOf(renderer), *scene, title, open)
+                                      : std::make_shared<RendererSettings>(rendererOf(renderer), title, open);
+                     }),
+                     py::arg("renderer"), py::arg("title") = "Renderer settings", py::arg("open") = false, py::arg("scene") = nullptr,
+                     py::keep_alive<1, 2>(), py::keep_alive<1, 5>())
                 .def_property_readonly("section", &RendererSettings::section, ref, "Where the settings are, to add rows of your own to.");
 
         py::class_<Panel, Fields, std::shared_ptr<Panel>>(m, "Panel", "A box with a title and rows. On the root it floats at the top left until its style says otherwise, and with a title it is then moved by it and folded by the arrow in it.")

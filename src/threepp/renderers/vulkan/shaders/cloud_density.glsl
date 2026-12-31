@@ -1,4 +1,4 @@
-// The near-field media the froxels sample: heterogeneous height fog (setHeightFog)
+// The near-field media the froxels sample: heterogeneous height fog (scene.heightFog)
 // and the ParticleField density volumes. The cloud deck itself is cloud_layer.glsl.
 //
 // REQUIRES the `clouds` uniform block in scope (cloud_ubo.glsl).

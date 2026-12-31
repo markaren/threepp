@@ -1,8 +1,8 @@
 // The valley's air, for the GL renderer: every lit material's fog step is replaced (onBeforeCompile) by air that is
 // denser low in the valley and thins with height (exponential height fog, integrated exactly along the view ray),
 // and lit: the sky's light from all round plus the sun's, scattered forward (Henyey-Greenstein), so the air glows
-// toward the sun and the far woods sink into a blue-green haze. VulkanRenderer and its path tracer have their own
-// air medium (scene.fog with setHeightFog), which also casts the canopy's shadows as shafts.
+// toward the sun and the far woods sink into a blue-green haze. With VulkanRenderer and its path tracer the air is
+// the scene's own (scene.fog with scene.heightFog), which also casts the canopy's shadows as shafts.
 
 #ifndef THREEPP_EXAMPLE_WATERMILL_ATMOSPHERE_HPP
 #define THREEPP_EXAMPLE_WATERMILL_ATMOSPHERE_HPP

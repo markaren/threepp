@@ -92,7 +92,7 @@ void main() {
     const uint  k   = gl_LocalInvocationID.x;
 
     // HOMOGENEOUS (today): one global σ (fog-driven, max'd with the explicit
-    // beam density). HETEROGENEOUS (setHeightFog): σ_t is evaluated PER SLICE
+    // beam density). HETEROGENEOUS (scene.heightFog): σ_t is evaluated PER SLICE
     // from mediumExtinction at the slice-centre world position — the analytic
     // per-slice density that couples the froxels to the far cloud march.
     const bool  hetero    = clouds.heteroActive > 0.5;

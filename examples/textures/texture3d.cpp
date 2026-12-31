@@ -115,7 +115,7 @@ int main() {
 
     panel.separator();
     panel.checkbox("Auto-rotate", autoRotate);
-    panel.body().add<ui::RendererSettings>(renderer);
+    panel.body().add<ui::RendererSettings>(renderer, scene);
 
     Clock clock;
     canvas.animate([&] {

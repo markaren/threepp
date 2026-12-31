@@ -329,7 +329,7 @@ int main() {
     panel.label("Detection runs on GPU; only the visualisation "
                 "memcpy is host-side. 2-frame display latency "
                 "due to the readback ring.");
-    panel.body().add<ui::RendererSettings>(renderer);
+    panel.body().add<ui::RendererSettings>(renderer, scene);
 
     Clock clock;
     auto frameTp = std::chrono::steady_clock::now();

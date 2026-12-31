@@ -11,7 +11,7 @@
 //     cards, a wire fence from afar), where each such sheet was a solid board;
 //   * all eight density volumes a frame can hold are in the beam's way, where
 //     the fifth and later ones were not;
-//   * the height fog (setHeightFog) takes a beam as Beer-Lambert says for its
+//   * the height fog (Scene::heightFog) takes a beam as Beer-Lambert says for its
 //     exponential profile; it was not there at all, and scene.fog under it
 //     was taken as uniform;
 //   * what a medium sends back falls with the square of its distance, as what
@@ -378,23 +378,23 @@ TEST_CASE("Lidar: the height fog takes a beam as its profile says") {
     double air = 0;
     const auto sigma = [&](double y) { return air + sigma0 * std::exp(-std::max(y - base, 0.0) / falloff); };
 
-    VulkanRenderer::HeightFogSettings fog;
+    HeightFog fog;
     fog.density = static_cast<float>(sigma0);
     fog.baseY = static_cast<float>(base);
     fog.falloff = static_cast<float>(falloff);
     fog.noiseAmount = 0.f;
 
     SECTION("on its own") {
-        rig.gpu.renderer->setHeightFog(fog);
+        rig.scene.heightFog = fog;
     }
     SECTION("over a thin scene fog") {
-        rig.gpu.renderer->setHeightFog(fog);
+        rig.scene.heightFog = fog;
         rig.scene.fog = FogExp2(Color(1.f, 1.f, 1.f), 0.01f);
         air = 0.01;
     }
     SECTION("as the shape of the scene fog") {
         fog.density = 0.f;
-        rig.gpu.renderer->setHeightFog(fog);
+        rig.scene.heightFog = fog;
         rig.scene.fog = FogExp2(Color(1.f, 1.f, 1.f), static_cast<float>(sigma0));
     }
     rig.frames(4);
@@ -449,11 +449,11 @@ TEST_CASE("Lidar: what the fog sends back falls with the square of its distance"
         rig.scene.fog = FogExp2(Color(1.f, 1.f, 1.f), static_cast<float>(sigma));
     }
     SECTION("height fog") {
-        VulkanRenderer::HeightFogSettings fog;
+        HeightFog fog;
         fog.density = static_cast<float>(sigma);
         fog.baseY = 10.f;// the beams are all under it
         fog.noiseAmount = 0.f;
-        rig.gpu.renderer->setHeightFog(fog);
+        rig.scene.heightFog = fog;
     }
     rig.frames(4);
 

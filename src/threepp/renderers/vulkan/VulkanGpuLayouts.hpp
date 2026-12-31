@@ -175,7 +175,7 @@ namespace threepp::vulkan::impl {
         float anisotropy;    // HG g, clamped [-0.95, 0.95] by setFogAnisotropy
         float waterSurfaceY; // world-Y of the water surface; 1e30 = no limit
         float worldUp[3];    // world up axis (= camera.up) for sky aerial perspective
-        // Unified fog medium (setHeightFog / resolved scene.fog) params,
+        // Unified fog medium (scene.heightFog / scene.fog) params,
         // MIRRORED from GpuCloudUbo so the deferred FILTER recombines
         // (deferred_filter_common.glsl, which binds only this fog UBO — not
         // the CloudUbo) can carry the same hetero extinction the shade pass
@@ -195,7 +195,7 @@ namespace threepp::vulkan::impl {
         // Appended, so a shader block that stops at murkColor still lines up.
         float murkSigma[3];  // murk σ_t per channel; all three = murkDensity for the scalar murk
         float murkAmbientK;  // setUnderwaterAmbientFalloff; 0 = the ambient terms ignore depth
-        // The noise-displaced fog top (HeightFogSettings::topNoise), read by the
+        // The noise-displaced fog top (HeightFog::topNoise), read by the
         // deferred shade and the deferred filters: baseY shifts by
         // hfTopNoise * n, n in [-1, 1] a noise of p * hfTopInvScale
         // (heightFogDisplacedBaseY, height_fog.glsl).
@@ -226,7 +226,7 @@ namespace threepp::vulkan::impl {
     static_assert(sizeof(GpuFogUbo) == 164);
 
     // Volumetric cloud layer (VulkanRenderer::setClouds) + near-field
-    // heterogeneous height fog (VulkanRenderer::setHeightFog). Both ride the
+    // heterogeneous height fog (Scene::heightFog). Both ride the
     // one binding-58 scalar UBO (they share wind + timeSec). clouds.enabled
     // == 0 short-circuits the far cloud march; heteroActive == 0 keeps the
     // froxel volumetrics on today's homogeneous path (off = free /

@@ -1510,7 +1510,7 @@ int main(int argc, char** argv) {
         panel.value("sim", [&] { return ui::format(hudSimMs, 2) + " ms"; });
         hudFrameRow = panel.value("renderer", [&] { return ui::format(hudFrameMs, 2) + " ms"; }).parent();
         hudGbufRow = panel.value("gbuf", [&] { return ui::format(hudGbufMs, 2) + " ms"; }).parent();
-        panel.body().add<ui::RendererSettings>(*renderer);
+        panel.body().add<ui::RendererSettings>(*renderer, scene);
     }
 
     using Clk = std::chrono::high_resolution_clock;

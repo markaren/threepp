@@ -445,7 +445,7 @@ int main(int argc, char** argv) {
     fog->slider("Density", fogDensity, 0.001f, 0.5f).setLogarithmic();
     fog->color("Color", fogColor);
     fog->slider("Anisotropy g", fogG, -0.9f, 0.9f);
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, scene);
 
     // What follows the model: called every frame.
     const auto showModel = [&] {
