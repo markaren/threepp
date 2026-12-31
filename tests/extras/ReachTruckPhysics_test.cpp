@@ -326,8 +326,11 @@ TEST_CASE("The pilot moves the pallets of a warehouse, and touches no other") {
     CHECK(is.q.getBasisVector1().y > 0.9999f);
     CHECK(std::all_of(others.begin(), others.end(), [](const auto& o) { return (o.first->getGlobalPose().p - o.second.p).magnitude() < 0.002f; }));
 
-    // With its tail in the wall it cannot go anywhere, and says so.
-    drive.place({-0.5f * warehouse->hall().innerLength() + 1.f, 0.f, node.y}, 0.5f * math::PI);
+    // Up against something that it does not see, for that is no body that can move, it gets no further, and says so.
+    // It is to stand free of the walls: put into one it is thrown out, and where to is anyone's guess.
+    const float x = -0.5f * warehouse->hall().innerLength() + 2.f;
+    world.addStatic(PxBoxGeometry(0.25f, 0.5f, 1.5f), PxTransform(PxVec3(x + 1.75f, 0.5f, node.y)));
+    drive.place({x, 0.f, node.y}, 0.5f * math::PI);
     pilot.fetch(from->code);
     CHECK(work() < 60.f);
     CHECK(pilot.problem() == "something holds it back");
