@@ -119,22 +119,32 @@ TEST_CASE("a thinned mesh keeps to the surface, with vertices of the old one") {
 
 TEST_CASE("no triangle of a thin blade is turned over, though it has no normals") {
 
-    // Its two sides lie about as close together as the thinning may be off.
-    const auto blade = SphereGeometry::create(1.f, 192, 96);
-    blade->deleteAttribute("normal");
-    blade->deleteAttribute("uv");
-    blade->scale(0.3f, 1.f, 0.02f);
-    const auto thin = thinGeometry(*mergeVertices(*blade, 1e-6f), 0.01f);
-    const auto& index = thin->getIndex()->array();
-    CHECK(index.size() < 3 * 1000);
+    // Its two sides lie about as close together as the thinning may be off, so that near the edge one may lie where the other was.
+    // Which of them a triangle belongs to is told by the way the blade faces at its corners, then, and not by where it is. One
+    // that is narrower than half of what may be off is let be.
+    constexpr float off = 0.01f;
+    const auto ball = SphereGeometry::create(1.f, 192, 96);
+    ball->deleteAttribute("normal");
+    ball->deleteAttribute("uv");
+    for (int i = 0; i < 24; ++i) {
+        const float thick = 0.012f + 0.002f * static_cast<float>(i);
+        INFO("half as thick as " << thick);
+        const auto blade = ball->clone();
+        blade->scale(0.3f, 1.f, thick);
+        const auto thin = thinGeometry(*mergeVertices(*blade, 1e-6f), off);
+        const auto& index = thin->getIndex()->array();
+        CHECK(index.size() < 3 * 1000);
 
-    size_t turned = 0;
-    for (size_t t = 0; t < index.size(); t += 3) {
-        const auto a = row(*thin, "position", index[t]), b = row(*thin, "position", index[t + 1]), c = row(*thin, "position", index[t + 2]);
-        const Vector3 middle = a + b + c, out{middle.x / 0.09f, middle.y, middle.z / 0.0004f};
-        turned += Vector3().crossVectors(b - a, c - a).dot(out) < 0.f;
+        size_t turned = 0;
+        for (size_t t = 0; t < index.size(); t += 3) {
+            const auto a = row(*thin, "position", index[t]), b = row(*thin, "position", index[t + 1]), c = row(*thin, "position", index[t + 2]);
+            const auto out = [&](const Vector3& at) { return Vector3{at.x / 0.09f, at.y, at.z / (thick * thick)}.normalize(); };
+            Vector3 face = Vector3().crossVectors(b - a, c - a);
+            const float width = face.length() / std::max({(b - a).length(), (c - a).length(), (c - b).length()});
+            turned += width > 0.5f * off && face.normalize().dot((out(a) + out(b) + out(c)).normalize()) < -0.01f;
+        }
+        CHECK(turned == 0);
     }
-    CHECK(turned == 0);
 }
 
 TEST_CASE("more slack leaves fewer triangles of a grainy surface, with normals or without") {
