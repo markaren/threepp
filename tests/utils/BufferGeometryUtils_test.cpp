@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <random>
 #include <set>
 #include <utility>
 #include <vector>
@@ -108,6 +109,30 @@ TEST_CASE("no triangle of a thin blade is turned over, though it has no normals"
         turned += Vector3().crossVectors(b - a, c - a).dot(out) < 0.f;
     }
     CHECK(turned == 0);
+}
+
+TEST_CASE("more slack leaves fewer triangles of a grainy surface, with normals or without") {
+
+    const auto smooth = SphereGeometry::create(1.f, 96, 48);
+    smooth->deleteAttribute("normal");
+    smooth->deleteAttribute("uv");
+    const auto ball = mergeVertices(*smooth, 1e-5f);
+    auto& at = ball->getAttribute<float>("position")->array();
+    std::mt19937 random(1);
+    for (size_t i = 0; i < at.size(); i += 3) {
+        const float out = 1.f + 0.03f * static_cast<float>(random()) / 4294967296.f;
+        for (size_t k = i; k < i + 3; ++k) at[k] *= out;
+    }
+
+    for (const bool normals : {false, true}) {
+        INFO("normals " << normals);
+        if (normals) ball->computeVertexNormals();
+        const size_t some = thinnedIndex(*ball, 0.02f).size(), few = thinnedIndex(*ball, 0.04f).size(), fewer = thinnedIndex(*ball, 0.07f).size();
+        CHECK(some < 3 * 5000);
+        CHECK(few < 3 * 1200);
+        CHECK(fewer < 3 * 500);
+        CHECK(fewer > 3 * 50);
+    }
 }
 
 TEST_CASE("what is painted on a flat sheet stays") {

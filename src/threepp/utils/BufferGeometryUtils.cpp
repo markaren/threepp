@@ -598,10 +598,13 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
     // only. And along an edge of the texture one can come out as a line in it, its picture smeared. The vertices round such a
     // place are kept, and it is done again. Such triangles as the mesh came with are its own.
     //
+    // The coarser the mesh becomes, the more such places it has, and what is kept for them can outweigh all the rest. Once it
+    // makes the mesh a quarter heavier, a triangle that is narrower than half of `off` may stay turned, and round the others
+    // the mesh becomes as it is in a finer one, with a quarter off, instead of as it was.
+    //
     // A mesh without normals is known by its shape alone, which leaves fewer triangles, and what is mended has to be light
-    // as well: a triangle that is narrower than half of `off` may stay turned, and round the others the mesh becomes as it is
-    // in a finer one, with a quarter off, instead of as it was. That mends more, so only what lies on turned triangles of the
-    // mesh's own altogether is excused.
+    // as well, so it is done that way at once. That mends more, and only what lies on turned triangles of the mesh's own
+    // altogether is excused.
     const auto* normal = geometry.getAttribute<float>("normal");
     const bool bare = !normal || normal->array().size() != at.size();
     const auto corner = [&](unsigned int i) { return Vector3{at[3 * i], at[3 * i + 1], at[3 * i + 2]}; };
@@ -628,9 +631,9 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
     }
     // Where there are many, the normals say nothing of the faces, or the texture is not laid out on them.
     const bool mindTurned = turnedOwn * 3 <= from.size() / 50, mindSmeared = texel > 0.f && smearedOwn * 3 <= from.size() / 50;
-    const auto spoilt = [&](unsigned int a, unsigned int b, unsigned int c) {
+    const auto spoilt = [&](unsigned int a, unsigned int b, unsigned int c, bool slivers) {// `slivers`: however narrow
         if (bare ? own[a] && own[b] && own[c] : own[a] || own[b] || own[c]) return false;
-        return (mindTurned && turned(a, b, c)) || (mindSmeared && smeared(a, b, c));
+        return (mindTurned && turned(a, b, c) && (slivers || wide(a, b, c, 0.5f))) || (mindSmeared && smeared(a, b, c));
     };
 
     // Some of the triangles, and the vertices they have.
@@ -664,10 +667,10 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
     };
 
     // The corners of a part's thinned triangles that are spoilt.
-    const auto spoiltIn = [&](const Part& part, const std::vector<unsigned int>& thin) {
+    const auto spoiltIn = [&](const Part& part, const std::vector<unsigned int>& thin, bool slivers) {
         std::vector<unsigned char> corners;
         for (size_t t = 0; t < thin.size(); t += 3) {
-            if (!spoilt(part.vertices[thin[t]], part.vertices[thin[t + 1]], part.vertices[thin[t + 2]])) continue;
+            if (!spoilt(part.vertices[thin[t]], part.vertices[thin[t + 1]], part.vertices[thin[t + 2]], slivers)) continue;
             corners.resize(part.vertices.size(), 0);
             corners[thin[t]] = corners[thin[t + 1]] = corners[thin[t + 2]] = 1;
         }
@@ -675,48 +678,61 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
     };
 
     // The same until none is spoilt. `finer`: how often it may turn to a finer one.
+    constexpr int often = 3;
     const std::function<std::vector<unsigned int>(std::span<const unsigned int>, float, bool, int)> lean =
             [&](std::span<const unsigned int> of, float within, bool keepEdge, int finer) {
                 Part part(of);
-                std::vector<unsigned char> keep(part.vertices.size(), 0);
-                auto thin = fewer(part, within, keepEdge, keep);
-                auto near = spoiltIn(part, thin);
-                if (!near.empty() && finer > 0) {
-                    part = Part(lean(of, 0.25f * within, keepEdge, finer - 1));
-                    within *= 0.97f;// the two, each its own way, are 1 together
+                bool slivers = finer == often;
+                std::vector<unsigned char> keep, near;
+                std::vector<unsigned int> thin;
+                const auto start = [&] {
                     keep.assign(part.vertices.size(), 0);
                     thin = fewer(part, within, keepEdge, keep);
-                    near = spoiltIn(part, thin);
-                }
-                for (int attempt = 0; !near.empty() && attempt < 12; ++attempt) {
-                    for (int ring = 0; ring <= attempt; ++ring) {
-                        const auto inner = near;
-                        for (size_t t = 0; t < part.index.size(); t += 3) {
-                            const auto i = part.index[t], j = part.index[t + 1], k = part.index[t + 2];
-                            if (inner[i] || inner[j] || inner[k]) near[i] = near[j] = near[k] = 1;
+                    near = spoiltIn(part, thin, slivers);
+                };
+                // Keeps what is round the spoilt ones, more of it each time; false once it takes `most` times the triangles.
+                const auto mend = [&](float most) {
+                    const auto light = static_cast<float>(thin.size());
+                    for (int attempt = 0; !near.empty() && attempt < 12; ++attempt) {
+                        for (int ring = 0; ring <= attempt; ++ring) {
+                            const auto inner = near;
+                            for (size_t t = 0; t < part.index.size(); t += 3) {
+                                const auto i = part.index[t], j = part.index[t + 1], k = part.index[t + 2];
+                                if (inner[i] || inner[j] || inner[k]) near[i] = near[j] = near[k] = 1;
+                            }
                         }
+                        for (size_t i = 0; i < keep.size(); ++i) keep[i] |= near[i];
+                        thin = fewer(part, within, keepEdge, keep);
+                        if (static_cast<float>(thin.size()) > most * light) return false;
+                        near = spoiltIn(part, thin, slivers);
                     }
-                    for (size_t i = 0; i < keep.size(); ++i) keep[i] |= near[i];
-                    thin = fewer(part, within, keepEdge, keep);
-                    near = spoiltIn(part, thin);
+                    return true;
+                };
+                start();
+                if (finer > 0 && !near.empty() && (bare || !mend(1.25f))) {
+                    part = Part(lean(of, 0.25f * within, keepEdge, finer - 1));
+                    within *= 0.97f;// the two, each its own way, are 1 together
+                    slivers = false;
+                    start();
+                    finer = 0;
                 }
+                if (finer == 0) mend(std::numeric_limits<float>::infinity());
                 for (auto& i : thin) i = part.vertices[i];
                 return thin;
             };
-    const int finer = bare ? 3 : 0;
 
     // A large mesh goes through it in pieces first, side by side: 0.8 off and then 0.6, each its own way, are 1 together.
     constexpr size_t piece = 3 * 12000;
-    if (from.size() < 3 * piece) return lean(from, off, keepRim, finer);
+    if (from.size() < 3 * piece) return lean(from, off, keepRim, often);
     const size_t pieces = (from.size() + piece - 1) / piece;
     std::vector<std::vector<unsigned int>> parts(pieces);
     ThreadPool::shared().parallelFor(0, static_cast<int>(pieces), [&](int i) {
         const size_t first = static_cast<size_t>(i) * piece;
-        parts[static_cast<size_t>(i)] = lean(std::span(from).subspan(first, std::min(piece, from.size() - first)), 0.8f * off, true, finer);
+        parts[static_cast<size_t>(i)] = lean(std::span(from).subspan(first, std::min(piece, from.size() - first)), 0.8f * off, true, often);
     }, 1);
     std::vector<unsigned int> joined;
     for (const auto& part : parts) joined.insert(joined.end(), part.begin(), part.end());
-    return lean(joined, 0.6f * off, keepRim, finer);
+    return lean(joined, 0.6f * off, keepRim, often);
 }
 
 std::shared_ptr<BufferGeometry> threepp::thinGeometry(const BufferGeometry& geometry, float off, bool keepRim) {
