@@ -22612,7 +22612,7 @@ def terrain_to_json(params: TerrainParams) -> str:
     """
 def thin_geometry(geometry: BufferGeometry, off: typing.SupportsFloat | typing.SupportsIndex, keep_rim: bool = False) -> BufferGeometry:
     """
-    The same surface in as few triangles as stay within `off` of it, in the geometry's own units. Vertices are left out and none is moved, so uvs, normals, colours and skin weights stay as they were. keep_rim leaves the vertices along open edges alone, for a mesh whose edges meet others.
+    The same surface in as few triangles as stay within `off` of it, in the geometry's own units. Vertices are left out and none is moved, so uvs, normals, colours and skin weights stay as they were. Open edges, such as the hem of a cloth or a hole, stay within `off` as well; keep_rim leaves the vertices along them alone, for a mesh whose edges meet others.
     
     A mesh that will get a normal map from a Bake needs no normals of its own, and gets lighter without them: delete_attribute("normal") before this, and compute_vertex_normals() after it.
     """

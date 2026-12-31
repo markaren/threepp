@@ -10,6 +10,8 @@
 #include <meshoptimizer.h>
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -477,9 +479,10 @@ namespace {
 
     // A mesh as it stands, or as a morph target of its shape and normals has it: which way its triangles face.
     struct FacingPose {
-        std::vector<float> at, normal;
+        std::vector<float> at, normal;// none if it isn't known
 
         [[nodiscard]] bool turned(unsigned int a, unsigned int b, unsigned int c) const {
+            if (normal.empty()) return false;
             const auto row = [](const std::vector<float>& of, unsigned int i) { return Vector3{of[3 * i], of[3 * i + 1], of[3 * i + 2]}; };
             const Vector3 o = row(at, a), face = Vector3().crossVectors(row(at, b) - o, row(at, c) - o);
             return face.dot(row(normal, a) + row(normal, b) + row(normal, c)) < 0.f;
@@ -516,17 +519,108 @@ namespace {
         };
         for (size_t i = 0; morphs.contains("position") && i < morphs.at("position").size(); ++i) {
             const auto *to = target("position", i), *turned = target("normal", i);
-            if (!to || (normal && !turned)) continue;
-            FacingPose pose{*to, normal ? *turned : std::vector<float>{}};
+            if (!to) continue;
+            FacingPose pose{*to, normal && turned ? *turned : std::vector<float>{}};
             for (size_t k = 0; geometry.morphTargetsRelative && k < at.size(); ++k) {
                 pose.at[k] += at[k];
-                if (normal) pose.normal[k] += (*normal)[k];
+                if (normal && turned) pose.normal[k] += (*normal)[k];
             }
             if (!normal) pose.normal = facing(pose.at, index);
             poses.push_back(std::move(pose));
         }
         return poses;
     }
+
+    // Where a surface ends: its hem, and the rims of its holes. Vertices in the same place are one here, so that a seam of
+    // the texture is none of it.
+    struct Hems {
+        using Side = std::array<unsigned int, 2>;// from one to the next
+
+        std::vector<unsigned int> first, vertices;   // those in place p are vertices[first[p]], up to vertices[first[p + 1]]
+        std::vector<std::vector<unsigned int>> lines;// of places, in order. A closed one ends where it began; else more than one go on there.
+
+        // Which of them go on from each.
+        struct Onward {
+            std::vector<unsigned int> first, to;
+
+            Onward(const std::vector<Side>& sides, size_t count): first(count + 1, 0), to(sides.size()) {
+                for (const auto& [a, b] : sides) ++first[a + 1];
+                std::partial_sum(first.begin(), first.end(), first.begin());
+                auto slot = first;
+                for (const auto& [a, b] : sides) to[slot[a]++] = b;
+            }
+            [[nodiscard]] std::span<const unsigned int> from(unsigned int a) const { return {to.data() + first[a], to.data() + first[a + 1]}; }
+        };
+
+        // Those that aren't there the other way round as well, once each.
+        static std::vector<Side> open(const std::vector<Side>& sides, size_t count) {
+            const Onward onward(sides, count);
+            std::vector<Side> found;
+            for (unsigned int a = 0; a < count; ++a) {
+                const auto on = onward.from(a);
+                for (auto b = on.begin(); b != on.end(); ++b)
+                    if (std::find(on.begin(), b, *b) == b && std::ranges::find(onward.from(*b), a) == onward.from(*b).end()) found.push_back({a, *b});
+            }
+            return found;
+        }
+
+        Hems() = default;
+
+        Hems(const std::vector<float>& at, const std::vector<unsigned int>& index) {
+
+            // First by the vertices, which nearly all sides share.
+            std::vector<Side> sides;
+            sides.reserve(index.size());
+            for (size_t t = 0; t < index.size(); t += 3)
+                for (size_t k = 0; k < 3; ++k) sides.push_back({index[t + k], index[t + (k + 1) % 3]});
+            sides = open(sides, at.size() / 3);
+            if (sides.empty()) return;
+
+            // Then by the places of those that are left.
+            const auto bits = [&](unsigned int v) {// 0 and -0 are one, and what isn't a number has its place too
+                const auto of = [&](size_t k) { return std::bit_cast<std::uint32_t>(at[k] + 0.f); };
+                return std::array{of(3 * size_t{v}), of(3 * size_t{v} + 1), of(3 * size_t{v} + 2)};
+            };
+            std::vector<unsigned int> place(at.size() / 3, ~0u), ends, found(std::bit_ceil(4 * sides.size()), ~0u);// one that is there, by a hash of where
+            unsigned int places = 0;
+            for (const auto& side : sides) {
+                for (const auto v : side) {
+                    if (place[v] != ~0u) continue;
+                    const auto where = bits(v);
+                    std::uint64_t hash = where[0];
+                    for (const auto part : where) hash = (hash ^ part) * 0x9e3779b97f4a7c15ull, hash ^= hash >> 32;
+                    size_t k = hash & (found.size() - 1);
+                    while (found[k] != ~0u && bits(found[k]) != where) k = (k + 1) & (found.size() - 1);
+                    if (found[k] == ~0u) found[k] = v, place[v] = places++;
+                    else
+                        place[v] = place[found[k]];
+                    ends.push_back(v);
+                }
+            }
+            first.assign(places + 1, 0), vertices.resize(ends.size());
+            for (const auto v : ends) ++first[place[v] + 1];
+            std::partial_sum(first.begin(), first.end(), first.begin());
+            auto slot = first;
+            for (const auto v : ends) vertices[slot[place[v]]++] = v;
+            for (auto& [a, b] : sides) a = place[a], b = place[b];
+
+            // And from one to the next, first from those where it isn't one alone.
+            const Onward onward(open(sides, places), places);
+            std::vector<unsigned int> come(places, 0), left(places);
+            for (const auto b : onward.to) ++come[b];
+            for (unsigned int p = 0; p < places; ++p) left[p] = static_cast<unsigned int>(onward.from(p).size());
+            const auto forks = [&](unsigned int p) { return come[p] != 1 || onward.from(p).size() != 1; };
+            for (const bool alone : {false, true}) {
+                for (unsigned int p = 0; p < places; ++p) {
+                    while (left[p] > 0 && (alone || forks(p))) {
+                        auto& line = lines.emplace_back(1, p);
+                        do line.push_back(onward.from(line.back())[--left[line.back()]]);
+                        while (line.back() != p && !forks(line.back()));
+                    }
+                }
+            }
+        }
+    };
 
 }// namespace
 
@@ -636,6 +730,10 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
         return (mindTurned && turned(a, b, c) && (slivers || wide(a, b, c, 0.5f))) || (mindSmeared && smeared(a, b, c));
     };
 
+    // The simplifier weighs how far a hem moves against all that lies round it, so that one can stray by several times what is
+    // allowed, and a hole can close. So what each needs to stay within that is kept beforehand, and more if it strays still.
+    Hems hems;
+
     // Some of the triangles, and the vertices they have.
     struct Part {
         std::vector<unsigned int> vertices, index;// the mesh's own, in order; and three for each triangle, counted in those
@@ -677,17 +775,99 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
         return corners;
     };
 
-    // The same until none is spoilt. `finer`: how often it may turn to a finer one.
+    // Keeps what the hems of a part need to be within `hem` of what they were, going by what its thinned triangles have left of
+    // them; false if that is nothing more. `mine`: which of its vertices those of the hems are, or ~0.
+    const auto hold = [&](const std::vector<unsigned int>& mine, const std::vector<unsigned int>& thin, float hem, std::vector<unsigned char>& keep) {
+        std::vector<unsigned char> used(keep.size(), 0);
+        for (const auto i : thin) used[i] = 1;
+        const auto any = [&](unsigned int place, const auto& of) {// of the part's vertices there
+            return std::any_of(mine.begin() + hems.first[place], mine.begin() + hems.first[place + 1], [&](unsigned int i) { return i != ~0u && of(i); });
+        };
+        const auto left = [&](unsigned int place) { return any(place, [&](unsigned int i) { return used[i] != 0; }); };
+        bool more = false;
+        const auto take = [&](unsigned int place) {
+            any(place, [&](unsigned int i) {
+                more |= !keep[i], keep[i] = 1;
+                return false;
+            });
+        };
+        std::vector<float> away;
+        std::vector<std::pair<size_t, size_t>> open;
+        for (auto line : hems.lines) {
+            // Of those between two of them the one that is furthest from the line from `a` to `b`, in whichever pose, and how
+            // far that is; and the furthest that the part has.
+            const auto furthest = [&](size_t from, size_t to, size_t a, size_t b) {
+                away.assign(to - from, 0.f);
+                for (const auto& pose : poses) {
+                    const auto in = [&](size_t k) {
+                        const size_t v = 3 * size_t{hems.vertices[hems.first[line[k]]]};
+                        return Vector3{pose.at[v], pose.at[v + 1], pose.at[v + 2]};
+                    };
+                    const Vector3 start = in(a), along = in(b) - start;
+                    const float size = along.lengthSq();
+                    for (size_t i = from + 1; i < to; ++i) {
+                        const Vector3 there = in(i) - start;
+                        away[i - from] = std::max(away[i - from], (there - along * (size > 0.f ? std::clamp(there.dot(along) / size, 0.f, 1.f) : 0.f)).length());
+                    }
+                }
+                size_t pick = from;
+                for (size_t i = from + 1; i < to; ++i)
+                    if (away[i - from] > away[pick - from] && any(line[i], [](unsigned int) { return true; })) pick = i;
+                return std::pair{*std::ranges::max_element(away), pick};
+            };
+            const size_t last = line.size() - 1;
+            const bool closed = line.front() == line.back();
+            const auto begin = [&](size_t i) {
+                line.pop_back();
+                std::ranges::rotate(line, line.begin() + static_cast<std::ptrdiff_t>(i));
+                line.push_back(line.front());
+            };
+            if (const auto some = static_cast<size_t>(std::ranges::find_if(line, left) - line.begin()); some <= last) {
+                if (closed) begin(some);
+            } else {// all of it is gone, and what lies about it may be: three that are kept make a triangle that stays
+                if (closed) begin(furthest(0, last, 0, 0).second);
+                const auto [most, far] = furthest(0, last, 0, closed ? 0 : last);
+                if (most <= hem) continue;
+                take(line[furthest(0, last, 0, far).second]);
+            }
+            for (size_t a = 0, b; a < last; a = b) {
+                for (b = a + 1; b < last && !left(line[b]); ++b) {}
+                open.assign(1, {a, b});
+                while (!open.empty()) {
+                    const auto [from, to] = open.back();
+                    open.pop_back();
+                    const auto [most, pick] = furthest(from, to, from, to);
+                    if (most <= hem || pick == from) continue;
+                    take(line[from]), take(line[pick]), take(line[to]);
+                    open.emplace_back(from, pick), open.emplace_back(pick, to);
+                }
+            }
+        }
+        return more;
+    };
+
+    // The same until none is spoilt, with its hems within `hem`, or as they are if that is 0. `finer`: how often it may turn to
+    // a finer one.
     constexpr int often = 3;
-    const std::function<std::vector<unsigned int>(std::span<const unsigned int>, float, bool, int)> lean =
-            [&](std::span<const unsigned int> of, float within, bool keepEdge, int finer) {
+    const std::function<std::vector<unsigned int>(std::span<const unsigned int>, float, float, int)> lean =
+            [&](std::span<const unsigned int> of, float within, float hem, int finer) {
                 Part part(of);
                 bool slivers = finer == often;
                 std::vector<unsigned char> keep, near;
-                std::vector<unsigned int> thin;
+                std::vector<unsigned int> thin, mine;
+                const auto shorten = [&] {
+                    do thin = fewer(part, within, hem <= 0.f, keep);
+                    while (!mine.empty() && hold(mine, thin, hem, keep));
+                };
                 const auto start = [&] {
                     keep.assign(part.vertices.size(), 0);
-                    thin = fewer(part, within, keepEdge, keep);
+                    mine.assign(hem > 0.f ? hems.vertices.size() : 0, ~0u);
+                    for (size_t i = 0; i < mine.size(); ++i) {
+                        const auto at = std::ranges::lower_bound(part.vertices, hems.vertices[i]);
+                        if (at != part.vertices.end() && *at == hems.vertices[i]) mine[i] = static_cast<unsigned int>(at - part.vertices.begin());
+                    }
+                    if (!mine.empty()) hold(mine, {}, hem, keep);
+                    shorten();
                     near = spoiltIn(part, thin, slivers);
                 };
                 // Keeps what is round the spoilt ones, more of it each time; false once it takes `most` times the triangles.
@@ -702,7 +882,7 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
                             }
                         }
                         for (size_t i = 0; i < keep.size(); ++i) keep[i] |= near[i];
-                        thin = fewer(part, within, keepEdge, keep);
+                        shorten();
                         if (static_cast<float>(thin.size()) > most * light) return false;
                         near = spoiltIn(part, thin, slivers);
                     }
@@ -710,7 +890,7 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
                 };
                 start();
                 if (finer > 0 && !near.empty() && (bare || !mend(1.25f))) {
-                    part = Part(lean(of, 0.25f * within, keepEdge, finer - 1));
+                    part = Part(lean(of, 0.25f * within, 0.25f * hem, finer - 1));
                     within *= 0.97f;// the two, each its own way, are 1 together
                     slivers = false;
                     start();
@@ -723,16 +903,20 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
 
     // A large mesh goes through it in pieces first, side by side: 0.8 off and then 0.6, each its own way, are 1 together.
     constexpr size_t piece = 3 * 12000;
-    if (from.size() < 3 * piece) return lean(from, off, keepRim, often);
+    if (from.size() < 3 * piece) {
+        if (!keepRim) hems = Hems(at, from);
+        return lean(from, off, keepRim ? 0.f : off, often);
+    }
     const size_t pieces = (from.size() + piece - 1) / piece;
     std::vector<std::vector<unsigned int>> parts(pieces);
     ThreadPool::shared().parallelFor(0, static_cast<int>(pieces), [&](int i) {
         const size_t first = static_cast<size_t>(i) * piece;
-        parts[static_cast<size_t>(i)] = lean(std::span(from).subspan(first, std::min(piece, from.size() - first)), 0.8f * off, true, often);
+        parts[static_cast<size_t>(i)] = lean(std::span(from).subspan(first, std::min(piece, from.size() - first)), 0.8f * off, 0.f, often);
     }, 1);
     std::vector<unsigned int> joined;
     for (const auto& part : parts) joined.insert(joined.end(), part.begin(), part.end());
-    return lean(joined, 0.6f * off, keepRim, often);
+    if (!keepRim) hems = Hems(at, joined);// as they were: no piece has lost any of its edges
+    return lean(joined, 0.6f * off, keepRim ? 0.f : off, often);
 }
 
 std::shared_ptr<BufferGeometry> threepp::thinGeometry(const BufferGeometry& geometry, float off, bool keepRim) {
