@@ -22582,9 +22582,9 @@ def skin_weights(geometry: BufferGeometry, skeleton: Skeleton, ends: collections
         figure = tp.SkinnedMesh(geometry, material)
         figure.bind(skeleton, tp.Matrix4())
     
-    The skeleton is taken as it was bound, and the geometry as standing in the same place. Each vertex is held by the nearest bone it can see from inside the body, so nothing reaches across a gap, from one finger to the next or from a hand to the hip beside it. Then the bones go over into each other about as softly as the limb is thick, or `soft` times that.
+    The skeleton is taken as it was bound, and the geometry as standing in the same place. Each vertex is held by the nearest bone it can see from inside the body, so nothing reaches across a gap, from one finger to the next or from a hand to the hip beside it. A thin arm holds little of the thick chest it hangs by, and a head goes with its bone as one thing. Then the bones go over into each other about as softly as the limb is thick, or `soft` times that.
     
-    A bone runs to every joint that comes next, and the last one of a limb as far as the limb goes. `ends` says where one ends instead, as {"jaw": (0, 1.5, .1)}: bones go by name or number. `leave_out` are bones that hold nothing, because you give them a share yourself afterwards; a root that stands on the floor is left out without being asked. `allow` is a (V, B) array that says which bones may hold which vertices, if the shape alone does not. A vertex that none may hold follows those round it.
+    A bone runs to every joint that comes next, and the last one of a limb as far as the limb goes. `ends` says where one ends instead, as {"head": (0, 1.8, 0)}: bones go by name or number. `leave_out` are bones that hold nothing, because you give them a share yourself afterwards. A jaw is best done so: its joint is in the middle of the head, and by itself it would take half the face along. A root that stands on the floor is left out without being asked. `allow` is a (V, B) array that says which bones may hold which vertices, if the shape alone does not. A vertex that none may hold follows those round it.
     """
 def sonar_ray_directions(model: SonarModel) -> numpy.typing.NDArray[numpy.float32]:
     """

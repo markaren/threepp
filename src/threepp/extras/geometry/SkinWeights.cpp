@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iterator>
 #include <limits>
+#include <numbers>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
@@ -32,6 +34,12 @@ namespace {
     constexpr float kGap = 0.05f;
     // The way over which one bone goes over into the next, for a limb of radius 1.
     constexpr double kSoft = 0.7;
+    // What is further from a bone than so many times as far as its limb is thick counts as further still.
+    constexpr float kReach = 1.7f;
+    // Skin that sees a joint gives way there over as far as the limb is thick, but never less than this part of the way there.
+    constexpr float kFade = 0.4f;
+    // Whoever gets further than this from within a body has gone out through a hole.
+    constexpr auto kOpen = static_cast<float>(4. * kSize);
     // Of a piece that sees less than this of any bone, such as a coat, all goes by plain distance.
     constexpr double kSeen = 0.1;
     // Cloth is between two parts of the body if one is less than so many times as far as the other, and those are two if more
@@ -229,11 +237,14 @@ namespace {
             return hit ? hit->distance : std::numeric_limits<float>::infinity();
         }
 
+        // Whether a place is in the body.
+        [[nodiscard]] bool has(const Vector3& place) const { return around(place) > 0; }
+
         // Whether most of a line is in the body.
         [[nodiscard]] bool holds(const Vector3& a, const Vector3& b) const {
             constexpr int kPlaces = 15;
             int in = 0;
-            for (int i = 0; i < kPlaces; ++i) in += around(a + (b - a) * ((static_cast<float>(i) + 0.5f) / static_cast<float>(kPlaces))) > 0;
+            for (int i = 0; i < kPlaces; ++i) in += has(a + (b - a) * ((static_cast<float>(i) + 0.5f) / static_cast<float>(kPlaces)));
             return 2 * in > kPlaces;
         }
 
@@ -262,26 +273,94 @@ namespace {
         }
     };
 
-    struct Line {
-        int bone;
-        Vector3 from, to;
+    // Two ways at right angles to one, and to each other.
+    std::pair<Vector3, Vector3> beside(const Vector3& way) {
+        Vector3 side, up;
+        side.crossVectors(way, std::abs(way.y) < 0.9f ? Vector3(0.f, 1.f, 0.f) : Vector3(1.f, 0.f, 0.f)).normalize();
+        up.crossVectors(way, side);
+        return {side, up};
+    }
 
-        [[nodiscard]] Vector3 nearest(const Vector3& p) const {
+    // A straight line that a bone runs along.
+    struct Line {
+        static constexpr std::size_t kPlaces = 9;
+        int bone, next;// the one that begins where it ends, or -1
+        Vector3 from, to;
+        std::array<float, kPlaces> thick{};// the body round it, at places from one end to the other; kOpen: it can't be told
+
+        // The place on it that is nearest to something, how far that is, and how thick the body is there.
+        struct Near {
+            float far, thick;
+            Vector3 place;
+            int bone;
+
+            [[nodiscard]] bool within() const { return thick < kOpen && far < thick; }
+            // What is further off than the limb is thick is hardly part of it: an arm does not hold the chest that it hangs by.
+            [[nodiscard]] float counts() const { return far * std::max(1.f, far / (kReach * thick)); }
+        };
+        [[nodiscard]] Near near(const Vector3& p) const {
             const Vector3 way = to - from;
-            const float l = way.dot(way);
-            return l > 0.f ? from + way * std::clamp((p - from).dot(way) / l, 0.f, 1.f) : from;
+            const float l = way.dot(way), along = l > 0.f ? std::clamp((p - from).dot(way) / l, 0.f, 1.f) : 0.f;
+            const float at = along * static_cast<float>(kPlaces - 1);
+            const auto k = std::min(static_cast<std::size_t>(at), kPlaces - 2);
+            const Vector3 place = from + way * along;
+            return {p.distanceTo(place), thick[k] + (thick[k + 1] - thick[k]) * (at - static_cast<float>(k)), place, bone};
+        }
+
+        [[nodiscard]] Vector3 at(std::size_t place) const { return from + (to - from) * (static_cast<float>(place) / static_cast<float>(kPlaces - 1)); }
+
+        // Ways straight out to its sides, all round.
+        [[nodiscard]] std::array<Vector3, 16> aside() const {
+            const auto [side, up] = beside((to - from).normalize());
+            std::array<Vector3, 16> ways;
+            for (std::size_t i = 0; i < ways.size(); ++i) {
+                const float turn = 2.f * std::numbers::pi_v<float> * static_cast<float>(i) / static_cast<float>(ways.size());
+                ways[i] = side * std::cos(turn) + up * std::sin(turn);
+            }
+            return ways;
+        }
+
+        // Finds how thick the body is round it: as far as it is to the skin on most sides.
+        void measure(const Inside& inside) {
+            thick.fill(kOpen);
+            if (from.distanceTo(to) <= 0.f) return;
+            const auto ways = aside();
+            for (std::size_t k = 0; k < kPlaces; ++k) {
+                if (!inside.has(at(k))) continue;
+                std::array<float, 16> far{};
+                for (std::size_t i = 0; i < far.size(); ++i) far[i] = inside.skinAlong(at(k), ways[i], kOpen);
+                std::nth_element(far.begin(), far.begin() + far.size() / 2, far.end());
+                thick[k] = std::max(far[far.size() / 2], kGap);
+            }
+            // The joint of an arm may be in the chest: the arm is as thick there as it is a little further out.
+            const auto all = thick;
+            for (std::size_t k = 0; k < kPlaces; ++k) thick[k] = *std::min_element(all.begin() + static_cast<std::ptrdiff_t>(k < 2 ? 0 : k - 2), all.begin() + static_cast<std::ptrdiff_t>(std::min(k + 3, kPlaces)));
         }
     };
 
-    // Where the last bone of a limb ends: as far as one can go in the body from its joint, and rather on the way that the bone
-    // before it came than to the side. So a foot runs to the toes, and an arm down when the shoulder it hangs from is level.
-    Vector3 endOf(const Vector3& joint, const Vector3& way, float usual, const Inside& inside) {
-        constexpr auto kOpen = static_cast<float>(4. * kSize);
+    // Where a bone begins, and how thick the body is there.
+    struct Joint {
+        Vector3 at;
+        float thick;
+    };
+
+    struct Bones {
+        std::vector<Line> lines;
+        std::vector<Joint> joints;
+    };
+
+    // Where the last bone of a limb ends: of the places in the skin that one gets to straight from its joint, the furthest from
+    // all other bones, and rather on the way that the bone before it came than to the side. So a foot runs to the toes, and an
+    // arm out of the body and not into it.
+    Vector3 endOf(const Vector3& joint, const Vector3& way, float usual, const Inside& inside, const std::vector<Line>& others) {
         Vector3 best = way;
         float far = usual, good = 0.f;
         const auto look = [&](const Vector3& d) {
-            const float run = inside.skinAlong(joint, d, kOpen), worth = run * 0.5f * (1.f + d.dot(way));
-            if (run < kOpen && worth > good) best = d, far = run, good = worth;// the others go out through a hole
+            const float run = inside.skinAlong(joint, d, kOpen);
+            if (run >= kOpen) return;// that is out through a hole
+            float away = run;
+            for (const Line& l : others) away = std::min(away, l.near(joint + d * run).far);
+            if (const float worth = away * 0.5f * (1.f + d.dot(way)); worth > good) best = d, far = run, good = worth;
         };
         look(way);
         // All round at first, and then closer and closer round the best.
@@ -289,9 +368,7 @@ namespace {
         for (int round = 0; round < 5; ++round) {
             constexpr int kWays = 256;
             const Vector3 axis = best;
-            Vector3 side, up;
-            side.crossVectors(axis, std::abs(axis.y) < 0.9f ? Vector3(0.f, 1.f, 0.f) : Vector3(1.f, 0.f, 0.f)).normalize();
-            up.crossVectors(axis, side);
+            const auto [side, up] = beside(axis);
             for (int i = 0; i < kWays; ++i) {
                 const float along = 1.f - (static_cast<float>(i) + 0.5f) / static_cast<float>(kWays) * (1.f - least), out = std::sqrt(1.f - along * along), turn = 2.39996323f * static_cast<float>(i);
                 look(axis * along + side * (out * std::cos(turn)) + up * (out * std::sin(turn)));
@@ -301,8 +378,25 @@ namespace {
         return joint + best * far;
     }
 
-    // The straight lines that bones run along, where the figure is as large as `fit` makes it.
-    std::vector<Line> linesOf(const Skeleton& skeleton, const SkinOptions& options, const Fit& fit, const Inside& inside) {
+    // What the last bone of a limb holds is one thing, as a head is. Where that is thicker than the neck it sits on, the bone
+    // reaches out to the sides too, until it is no further under the skin there than at its joint; but not into what is round
+    // another bone.
+    void widen(std::vector<Line>& lines, std::size_t count, const Line& l, const Inside& inside) {
+        const float neck = l.thick.front();
+        if (neck >= kOpen) return;
+        for (std::size_t k = 1; k + 1 < Line::kPlaces; ++k)
+            for (const auto& way : l.aside()) {
+                const float far = inside.skinAlong(l.at(k), way, kOpen);
+                if (far >= kOpen || far < 1.2f * neck) continue;
+                const Vector3 to = l.at(k) + way * (far - neck);
+                if (std::any_of(lines.begin(), lines.begin() + static_cast<std::ptrdiff_t>(count), [&](const Line& other) { return other.bone != l.bone && other.near(to).within(); })) continue;
+                lines.push_back({l.bone, -1, l.at(k), to});
+                lines.back().thick.fill(neck);
+            }
+    }
+
+    // The straight lines that bones run along, and where they begin, for a figure as large as `fit` makes it.
+    Bones bonesOf(const Skeleton& skeleton, const SkinOptions& options, const Fit& fit, const Inside& inside) {
         const std::size_t bones = skeleton.bones.size();
         std::vector<char> takes(bones, 1);
         for (const int b : options.leaveOut) {
@@ -334,32 +428,38 @@ namespace {
 
         std::vector<Line> lines;
         std::vector<char> root;// lines of a bone that none comes before
+        std::vector<std::size_t> lasts;
         constexpr float kNone = 1e-3f;
+        const auto add = [&](std::size_t b, const Vector3& to, bool first = false, int next = -1) {
+            lines.push_back({static_cast<int>(b), next, joint[b], to});
+            root.push_back(first);
+        };
         for (std::size_t b = 0; b < bones; ++b) {
             if (!takes[b]) continue;
-            const Vector3& from = joint[b];
-            const auto add = [&](const Vector3& to, bool first) {
-                lines.push_back({static_cast<int>(b), from, to});
-                root.push_back(first);
-            };
             if (const auto end = options.ends.find(static_cast<int>(b)); end != options.ends.end()) {
-                add(toVector(fit.of(end->second)), false);
-            } else if (!after[b].empty()) {
+                add(b, toVector(fit.of(end->second)));
+            } else if (after[b].empty()) {
+                lasts.push_back(b);
+            } else {
                 // One that starts where the next one does holds nothing, as a root in the hips.
                 for (const int next : after[b])
-                    if (from.distanceTo(joint[static_cast<std::size_t>(next)]) > kNone) add(joint[static_cast<std::size_t>(next)], before[b] < 0);
-            } else {
-                int last = before[b];
-                while (last >= 0 && from.distanceTo(joint[static_cast<std::size_t>(last)]) <= kNone) last = before[static_cast<std::size_t>(last)];
-                if (last < 0) {
-                    add(from, false);
-                    continue;
-                }
-                Vector3 way = from - joint[static_cast<std::size_t>(last)];
-                const float l = way.length();
-                way *= 1.f / l;
-                add(inside.holds(from, from) ? endOf(from, way, l, inside) : from + way * l, false);
+                    if (const Vector3& to = joint[static_cast<std::size_t>(next)]; joint[b].distanceTo(to) > kNone) add(b, to, before[b] < 0, next);
             }
+        }
+        std::vector<Line> others;
+        std::copy_if(lines.begin(), lines.end(), std::back_inserter(others), [&](const Line& l) { return inside.holds(l.from, l.to); });
+        for (const std::size_t b : lasts) {
+            const Vector3& from = joint[b];
+            int last = before[b];
+            while (last >= 0 && from.distanceTo(joint[static_cast<std::size_t>(last)]) <= kNone) last = before[static_cast<std::size_t>(last)];
+            if (last < 0) {
+                add(b, from);
+                continue;
+            }
+            Vector3 way = from - joint[static_cast<std::size_t>(last)];
+            const float l = way.length();
+            way *= 1.f / l;
+            add(b, inside.has(from) ? endOf(from, way, l, inside, others) : from + way * l);
         }
         // A root on the floor would hold the crotch: that is where it comes in.
         std::vector<char> in(lines.size());
@@ -371,12 +471,27 @@ namespace {
             lines = std::move(some);
         }
         if (lines.empty()) throw std::invalid_argument("skinWeights: there is no bone that could hold anything");
-        return lines;
+
+        ThreadPool::shared().parallelFor(0, static_cast<int>(lines.size()), [&](int i) { lines[static_cast<std::size_t>(i)].measure(inside); });
+        // Where bones meet, the body is as thick for each of them: as thick as for the thinnest.
+        std::vector<Joint> joints(bones, {{}, kOpen});
+        const auto meet = [&](const auto& fn) {
+            for (Line& l : lines) {
+                fn(joints[static_cast<std::size_t>(l.bone)], l.from, l.thick.front());
+                if (l.next >= 0) fn(joints[static_cast<std::size_t>(l.next)], l.to, l.thick.back());
+            }
+        };
+        meet([](Joint& j, const Vector3& at, const float& thick) { j = {at, std::min(j.thick, thick)}; });
+        meet([](const Joint& j, const Vector3&, float& thick) { thick = j.thick; });
+        for (std::size_t i = 0, all = lines.size(); i < all; ++i)
+            if (const Line l = lines[i]; after[static_cast<std::size_t>(l.bone)].empty()) widen(lines, all, l, inside);
+        joints.erase(std::remove_if(joints.begin(), joints.end(), [](const Joint& j) { return j.thick >= kOpen; }), joints.end());
+        return {std::move(lines), std::move(joints)};
     }
 
     // The bones that hold a vertex: the nearest that may, or as many as are equally near.
     struct Hold {
-        float far = -1.f;// to the nearest there is, which tells how thick the body is there; below zero: it sees none
+        float far = -1.f;// to the nearest there is, or over how far it bends there if that is less; below zero: it sees none
         int count = 0;
         std::array<int, 4> bones{};
 
@@ -384,31 +499,35 @@ namespace {
     };
 
     Hold holdOf(const Vector3& p, const std::vector<Line>& lines, const auto& may, const auto& sees) {
-        struct Near {
-            float far;
-            Vector3 place;
-            int bone;
-        };
-        std::vector<Near> near;
+        std::vector<Line::Near> near;
         near.reserve(lines.size());
-        for (const Line& l : lines) {
-            const Vector3 place = l.nearest(p);
-            near.push_back({p.distanceTo(place), place, l.bone});
-        }
-        std::stable_sort(near.begin(), near.end(), [](const Near& a, const Near& b) { return a.far < b.far; });
+        for (const Line& l : lines) near.push_back(l.near(p));
+        std::stable_sort(near.begin(), near.end(), [](const auto& a, const auto& b) { return a.counts() < b.counts(); });
         Hold h;
         float first = 0.f;
-        for (const Near& n : near) {
-            if (h.count > 0 && n.far > first * 1.001f) break;
+        for (const auto& n : near) {
+            if (h.count > 0 && n.counts() > first * 1.001f) break;
             const bool holds = may(n.bone);
             if ((!holds && h.far >= 0.f) || h.has(n.bone) || !sees(n.place)) continue;
             if (h.far < 0.f) h.far = n.far;
             if (!holds) continue;
-            if (h.count == 0) first = n.far;
+            if (h.count == 0) first = n.counts();
             h.bones[static_cast<std::size_t>(h.count++)] = n.bone;
             if (h.count == static_cast<int>(h.bones.size())) break;
         }
         return h;
+    }
+
+    // Over how far it bends there. A limb bends at its joint, over about as far as it is thick, and what it sits on does too:
+    // so a chest that is much thicker than the arm does not come along when that is lifted.
+    float bendOf(const Vector3& p, float far, const std::vector<Joint>& joints, const auto& sees) {
+        std::vector<std::pair<float, std::size_t>> near;
+        for (std::size_t j = 0; j < joints.size(); ++j)
+            if (const float over = std::max(joints[j].thick, kFade * p.distanceTo(joints[j].at)); over < far) near.emplace_back(over, j);
+        std::sort(near.begin(), near.end());
+        for (const auto& [over, j] : near)
+            if (sees(joints[j].at)) return over;
+        return far;
     }
 
     using Some = std::array<double, kAtOnce>;
@@ -491,7 +610,7 @@ SkinWeights threepp::skinWeights(const BufferGeometry& geometry, const Skeleton&
     const Surface s(shape, fit);
     if (s.triangles.empty()) throw std::invalid_argument("skinWeights: the geometry has no surface");
     const Inside inside(s);
-    const auto lines = linesOf(skeleton, options, fit, inside);
+    const auto [lines, joints] = bonesOf(skeleton, options, fit, inside);
 
     const std::size_t places = s.at.size();
     std::vector<unsigned char> allowed(options.allow.empty() ? 0 : places * bones);
@@ -504,13 +623,18 @@ SkinWeights threepp::skinWeights(const BufferGeometry& geometry, const Skeleton&
     };
 
     std::vector<Hold> hold(places);
-    each(places, [&](std::size_t v) { hold[v] = holdOf(toVector(s.at[v]), lines, may(v), [&](const Vector3& place) { return inside.sees(v, place); }); });
+    each(places, [&, &lines = lines, &joints = joints](std::size_t v) {
+        const Vector3 p = toVector(s.at[v]);
+        const auto sees = [&](const Vector3& place) { return inside.sees(v, place); };
+        hold[v] = holdOf(p, lines, may(v), sees);
+        hold[v].far = bendOf(p, hold[v].far, joints, sees);
+    });
     std::vector<double> whole(static_cast<std::size_t>(s.pieces)), seen(whole.size());
     for (std::size_t v = 0; v < places; ++v) {
         whole[static_cast<std::size_t>(s.piece[v])] += s.area[v];
         if (hold[v].count > 0) seen[static_cast<std::size_t>(s.piece[v])] += s.area[v];
     }
-    each(places, [&](std::size_t v) {
+    each(places, [&, &lines = lines](std::size_t v) {
         // Who says which bones may hold a vertex means it, whether it sees them or not.
         const auto piece = static_cast<std::size_t>(s.piece[v]);
         const auto mine = may(v);

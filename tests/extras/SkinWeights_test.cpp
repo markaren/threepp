@@ -167,6 +167,34 @@ TEST_CASE("Nothing reaches across a gap") {
     }
 }
 
+TEST_CASE("A thin limb holds little of the thick body it sits on") {
+    // An arm that is .1 thick, out of the side of a trunk that is .5 thick and has the joint of the arm in it.
+    const auto body = [](const Vector3& p) { return sdf::join(sdf::capsule(p, {0.f, -1.5f, 0.f}, {0.f, 1.5f, 0.f}, 0.5f), sdf::capsule(p, {0.f, 0.f, 0.f}, {1.6f, 0.f, 0.f}, 0.1f), 0.05f); };
+    const auto g = sdf::mesh(body, Box3({-0.8f, -2.3f, -0.8f}, {2.f, 2.3f, 0.8f}), 0.03f).geometry();
+    SkinOptions options;
+    options.ends = {{0, Vector3(0.f, 1.5f, 0.f)}};
+    const auto w = skinWeights(*g, *skeletonOf({{-1, {0.f, -1.5f, 0.f}}, {0, {0.4f, 0.f, 0.f}}}), options);
+    addsUp(w);
+    const auto at = placesOf(*g);
+    CHECK(most(w, at, 1, [](const Vector3& p) { return std::hypot(p.y, p.z) > 0.45f; }) < 0.12f);
+    CHECK(least(w, at, 1, [](const Vector3& p) { return p.x > 0.75f; }) > 0.98f);
+}
+
+TEST_CASE("A head goes with its bone as one thing") {
+    // It is thicker than the neck, the joint is at the bottom of it, and the chin hangs below that in front.
+    const auto body = [](const Vector3& p) {
+        const float head = sdf::join(p.distanceTo({0.f, 1.6f, 0.1f}) - 0.4f, sdf::capsule(p, {0.f, 1.3f, 0.3f}, {0.f, 1.12f, 0.42f}, 0.1f), 0.1f);
+        return sdf::join(sdf::capsule(p, {0.f, 0.f, 0.f}, {0.f, 1.2f, 0.f}, 0.12f), head, 0.05f);
+    };
+    const auto g = sdf::mesh(body, Box3({-0.6f, -0.3f, -0.6f}, {0.6f, 2.2f, 0.8f}), 0.025f).geometry();
+    const auto w = skinWeights(*g, *skeletonOf({{-1, {0.f, 0.f, 0.f}}, {0, {0.f, 0.6f, 0.f}}, {1, {0.f, 1.2f, 0.f}}}));
+    addsUp(w);
+    const auto at = placesOf(*g);
+    CHECK(least(w, at, 2, [](const Vector3& p) { return p.z > 0.4f && p.y < 1.2f; }) > 0.97f);
+    CHECK(least(w, at, 2, [](const Vector3& p) { return p.y > 1.35f; }) > 0.97f);
+    CHECK(most(w, at, 2, [](const Vector3& p) { return p.y < 0.9f; }) < 0.05f);
+}
+
 TEST_CASE("A body may be of many pieces") {
     // Two halves of a limb pushed into each other, a horn stuck in one and a ball that floats beside it.
     const auto part = [](const auto& distance, float shift = 0.f) { return sdf::mesh(distance, Box3({-1.f - shift, -1.f - shift, -1.f - shift}, {1.f, 5.f, 1.f}), 0.025f).geometry(); };

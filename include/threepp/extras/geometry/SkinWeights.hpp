@@ -6,9 +6,10 @@
 //   carryWeights(*geometry, *coat);     // and the coat goes along
 //
 // Each vertex is held by the nearest bone that it can see from inside the body, so nothing reaches across a gap: a finger
-// does not pull at the next one, nor a hand at the hip it hangs beside. From there the hold spreads over the surface as
-// heat does, until one bone goes over into the next about as softly as the limb is thick (Baran and Popovic 2007,
-// "Automatic Rigging and Animation of 3D Characters").
+// does not pull at the next one, nor a hand at the hip it hangs beside. A thin arm holds little of the thick chest that it
+// hangs by, and what is thicker than its neck, as a head is, goes with the last bone as one thing. From there the hold
+// spreads over the surface as heat does, until one bone goes over into the next about as softly as the limb is thick (Baran
+// and Popovic 2007, "Automatic Rigging and Animation of 3D Characters").
 //
 // Any mesh will do. It may be of many pieces and have holes, and vertices at the same place, as along a seam of the
 // texture, get the same weights.
@@ -42,7 +43,8 @@ namespace threepp {
         // Where bones end, by their number in the skeleton. The others run to every joint that comes next, and the last one of
         // a limb as far as the limb goes.
         std::map<int, Vector3> ends;
-        // Bones that hold nothing: those that you give a share yourself afterwards, such as a cheek or a belly. A root that
+        // Bones that hold nothing: those that you give a share yourself afterwards, such as a cheek or a belly. A jaw is best
+        // done so too: its joint is in the middle of the head, and by itself it would take half the face along. A root that
         // stands on the floor is left out without being asked.
         std::vector<int> leaveOut;
         // Which bones each vertex may be held by, one number for each bone and vertex, 0 for no; empty: any. Where two such
