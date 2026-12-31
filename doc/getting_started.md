@@ -873,6 +873,7 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
   it looks a detailed mesh or such a function up from a light mesh, and keeps its bumps and colours as
   pictures on that. `skinWeights` makes a figure bend: it works out how much each vertex follows each bone
   of a skeleton, and `carryWeights` lets clothes, hair and a lighter mesh go along.
+  [`python/examples/salamander.py`](../python/examples/salamander.py) goes the whole way in one file.
 - `helpers/` sensors — `LidarSensor`, `PathTracedLidarSensor`, `DepthSensor`, `CameraSensor`,
   `EventCameraSensor`, and on Vulkan `SonarSensor`, `ImagingSonar` and `MarineRadar`: ray-traced
   range, depth, image, event, sonar and radar data for perception work. `extras/sensors/` adds

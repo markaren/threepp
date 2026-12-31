@@ -31,7 +31,8 @@ TAIL = np.array([[0, 1.2, -3], [0, 1.08, -4.6], [0, .92, -6.2], [0, .74, -7.8], 
 FRONT = np.array([[.75, 1.1, 3.2], [2, 1.4, 2.6], [2.45, .3, 3.3]])  # shoulder, elbow, wrist
 HIND = np.array([[.7, 1.05, -3], [2, 1.3, -2.4], [2.55, .3, -3.2]])  # hip, knee, ankle
 MIDDLE = np.concatenate([TAIL[:0:-1], SPINE])  # tip of the tail to neck
-EYE = (.88, 1.85, 6.02)
+EYE = np.array([.88, 1.85, 6.02])
+GAZE = np.array([.9, .08, .43])  # which way the left one looks
 LOW, HIGH = (-4.6, -.3, -13), (4.6, 3.2, 7.6)  # a box round all of it
 
 
@@ -53,7 +54,7 @@ def shape(p):
     # The head is broad and flat: skull, snout, the gland behind each eye, the lids.
     head = sdf.ellipsoid(m, (0, 1.5, 5.4), (1.16, .7, 1.45))
     head = sdf.join(head, sdf.ellipsoid(m, (0, 1.4, 6.3), (.84, .52, .74)), .35)
-    head = sdf.join(head, sdf.ellipsoid(m, (.74, 1.66, 4.75), (.42, .42, .95)), .2)
+    head = sdf.join(head, sdf.ellipsoid(m, (.78, 1.66, 4.75), (.42, .43, .95)), .1)
     head = sdf.join(head, sdf.ellipsoid(m, (.74, 1.84, 5.95), (.38, .34, .46)), .16)
     d = sdf.join(d, head, .35)
     mouth = y - (1.32 + .05 * np.cos(x * 1.6) - .03 * (6.9 - z))
@@ -61,8 +62,10 @@ def shape(p):
     d = sdf.cut(d, sdf.sphere(m, (.27, 1.56, 7), .05), .05)  # nostrils
     d = sdf.join(d, limb(m, FRONT, [.52, .4, .33], 4), .35)
     d = sdf.join(d, limb(m, HIND, [.62, .46, .36], 5), .35)
-    d = sdf.cut(d, sdf.sphere(m, (.98, 1.86, 6.03), .3), .06)
-    return sdf.join(d, sdf.sphere(m, EYE, .33), .02)
+    # The eye sits in its lids: a thicker ball, open to the front, the upper lid farther over it than the lower.
+    lids = sdf.meet(sdf.sphere(m, EYE, .385), sdf.halfspace(m, EYE + .13 * GAZE, GAZE + (0, -.35, 0)), .05)
+    d = sdf.join(sdf.cut(d, sdf.sphere(m, EYE + .12 * GAZE, .32), .05), lids, .06)
+    return sdf.join(d, sdf.sphere(m, EYE, .33))
 
 
 def limb(p, joints, radii, toes):
@@ -70,9 +73,9 @@ def limb(p, joints, radii, toes):
     d = sdf.join(sdf.tube(p, joints, radii, .25), sdf.ellipsoid(p, palm, (.42, .2, .45)), .2)
     for i, turn in enumerate(np.linspace(-.45, 1.25, toes)):  # they fan out, the middle ones are the longest
         way = np.array([np.sin(turn), 0, np.cos(turn)])
-        tip = .3 + .51 * (1 - .35 * abs(2 * i / (toes - 1) - 1))
-        line = [palm + .15 * way, palm + (.15 + tip / 2) * way + (0, .03, 0), palm + tip * way + (0, -.05, 0)]
-        d = sdf.join(d, sdf.tube(p, line, [.19, .16, .14]), .12)
+        tip = .3 + .62 * (1 - .4 * abs(2 * i / (toes - 1) - 1))
+        line = [palm + .15 * way, palm + (.15 + tip / 2) * way + (0, .03, 0), palm + tip * way + (0, -.17, 0)]
+        d = sdf.join(d, sdf.tube(p, line, [.17, .12, .08]), .1)
     return d
 
 
@@ -88,16 +91,28 @@ def paint(p, normals):
     legs = np.clip((x - 1.35) * 3, 0, 1) * np.clip(normals[:, 1] * 2 + .8, 0, 1)
     gland = np.exp(-1.2 * (((x - .78) / .42) ** 2 + ((z - 4.8) / .95) ** 2 + ((y - 2) / .5) ** 2))
     blotch = 1.15 * rows + .9 * legs + 1.7 * gland + 1.15 * n(1.25, 3) + .2 * n(.45, 4) - .95
-    yellow = np.clip(blotch / .05 + .5, 0, 1)[:, None]
-    colour = (1 - yellow) * (.012, .011, .013) + yellow * (.86, .38, .003) * (1 + .12 * n(.4, 5) + .1 * n(.07, 6))[:, None]
-    # Grains all over, and pores on the glands.
-    near, _, _ = sdf.cells(p / .17, 2)
+    blotch += .13 * n(.17, 5) + .08 * n(.07, 6)  # their edges are ragged
+    yellow = np.clip(blotch / .07 + .5, 0, 1)[:, None]
+    deep = np.clip(1 - blotch / .5, 0, 1)[:, None]  # more orange towards the edge
+    colour = (1 - deep) * (.88, .42, .004) + deep * (.8, .27, .002)
+    colour = (1 - yellow) * (.012, .011, .013) + yellow * colour * (1 + .14 * n(.3, 7) + .1 * n(.06, 8))[:, None]
+    # The skin is all small grains. Pores open on the glands and in a row down each side of the spine.
+    grain, _, number = sdf.cells(p / .085, 2)
+    height = .0055 * np.clip(1 - 1.6 * grain ** 2, 0, 1) * (.5 + number) + .006 * n(.16, 9)
+    near, _, _ = sdf.cells(p / .17, 3)
     pores = np.exp(-(near / .2) ** 2) * np.clip(gland * 1.6 - .3, 0, 1)
-    colour *= 1 - .75 * pores[:, None]
-    height = .006 * n(.11, 7) + .004 * n(.05, 8) - .035 * pores
-    rough = .34 + .1 * n(.2, 9)
-    eye = np.linalg.norm(np.stack([x, y, z], 1) - EYE, axis=1) < .34
-    colour[eye], height[eye], rough[eye] = .003, 0, .04
+    beside = np.hypot((z / .38 % 1 - .5) * .38, x - .2 - .02 * n(.4, 10)) * np.where((z > -9) & (z < 4) & (turn < 1), 1, 9)
+    height += .03 * np.exp(-(beside / .09) ** 2) - .04 * np.exp(-(beside / .035) ** 2) - .035 * pores
+    colour *= 1 - .75 * np.maximum(pores, np.exp(-(beside / .04) ** 2))[:, None]
+    rough = .34 + .1 * n(.2, 11)
+    # The eye: a wide pupil in a dark brown iris with some gold in it.
+    ball = np.stack([x, y, z], 1) - EYE
+    colour *= np.clip((np.linalg.norm(ball, axis=1) - .335) / .04, .02, 1)[:, None]  # dark along the lids
+    eye = np.linalg.norm(ball, axis=1) < .338
+    off = np.arccos(np.clip(ball[eye] @ GAZE / .33, -1, 1))[:, None]  # how far off the middle, as an angle
+    gold = np.clip(.5 + n(.035, 12)[eye][:, None], 0, 1) * np.exp(-((off - .62) / .16) ** 2)
+    iris = (.03, .012, .004) + gold * (.2, .085, .012)
+    colour[eye], height[eye], rough[eye] = np.where(off < .5, .002, iris * (off < 1)), 0, .03
     return colour, height, rough
 
 
@@ -285,9 +300,10 @@ def make_plants(path, seed=4):
     trodden = np.array([path(d)[0][[0, 2]] for d in np.arange(0, 130, .5)])
     group = tp.Group()
     for plant, level, count, scale, room, reach, apart in (  # room: cm to the path, apart: to the next one
-            (tp.WildPlant.FeatherMoss, 0, 190, 62, 9.2, 60, 5),
+            (tp.WildPlant.FeatherMoss, 0, 190, 62, 11.6, 60, 5),
             (tp.WildPlant.WoodSorrel, 0, 34, 60, 13.5, 54, 9),
-            (tp.WildPlant.WoodFern, 0, 16, 62, 37, 64, 15)):
+            (tp.WildPlant.WoodFern, 0, 16, 62, 37, 64, 15),
+            (tp.WildPlant.FeatherMoss, 0, 150, 38, 8.2, 32, 3.2)):  # small tufts, nearer
         places = np.empty((0, 2))
         for place in rng.uniform(-reach, reach, (5000, 2)):
             clear = np.linalg.norm(trodden - place, axis=1).min() > room and np.linalg.norm(place) < reach
@@ -378,7 +394,7 @@ def main():
     canvas.on_window_resize(on_resize)
 
     finished, bare, triangles = salamander.mesh.material, tp.MeshStandardMaterial(), tp.MeshStandardMaterial()
-    bare.color = triangles.color = tp.Color(.55, .5, .42)
+    bare.color = triangles.color = tp.Color(.3, .26, .21)
     triangles.wireframe = True
     clock, going, held = tp.Clock(), True, False
 
@@ -387,11 +403,11 @@ def main():
         dt = min(clock.get_delta(), .1)
         for key, material in ("1", finished), ("2", bare), ("3", triangles):
             if canvas.is_key_down(key):
-                salamander.mesh.material = material
+                salamander.mesh.set_material(material)
         space = canvas.is_key_down("SPACE")
         going, held = going != (space and not held), space
         if going:
-            walked += 4.5 * dt
+            walked += 3.6 * dt
             salamander.walk(walked)
         # The camera comes along.
         before, target = target, look()
