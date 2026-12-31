@@ -90,6 +90,26 @@ TEST_CASE("a thinned mesh keeps to the surface, with vertices of the old one") {
     }
 }
 
+TEST_CASE("no triangle of a thin blade is turned over, though it has no normals") {
+
+    // Its two sides lie about as close together as the thinning may be off.
+    const auto blade = SphereGeometry::create(1.f, 192, 96);
+    blade->deleteAttribute("normal");
+    blade->deleteAttribute("uv");
+    blade->scale(0.3f, 1.f, 0.02f);
+    const auto thin = thinGeometry(*mergeVertices(*blade, 1e-6f), 0.01f);
+    const auto& index = thin->getIndex()->array();
+    CHECK(index.size() < 3 * 1000);
+
+    size_t turned = 0;
+    for (size_t t = 0; t < index.size(); t += 3) {
+        const auto a = row(*thin, "position", index[t]), b = row(*thin, "position", index[t + 1]), c = row(*thin, "position", index[t + 2]);
+        const Vector3 middle = a + b + c, out{middle.x / 0.09f, middle.y, middle.z / 0.0004f};
+        turned += Vector3().crossVectors(b - a, c - a).dot(out) < 0.f;
+    }
+    CHECK(turned == 0);
+}
+
 TEST_CASE("what is painted on a flat sheet stays") {
 
     const auto sheet = PlaneGeometry::create(2.f, 2.f, 40, 40);
