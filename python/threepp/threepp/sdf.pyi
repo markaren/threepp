@@ -15,7 +15,7 @@ import numpy
 import numpy.typing
 import typing
 from . import BufferGeometry as _BufferGeometry, Quaternion as _Quaternion, Vector3 as _Vector3
-__all__: list[str] = ['Surface', 'box', 'capsule', 'cells', 'cone', 'cut', 'cylinder', 'ellipsoid', 'fbm', 'halfspace', 'join', 'local', 'meet', 'mesh', 'noise', 'ridged', 'sphere', 'torus', 'tube']
+__all__: list[str] = ['Surface', 'box', 'capsule', 'cells', 'cone', 'convexity', 'cut', 'cylinder', 'ellipsoid', 'fbm', 'halfspace', 'join', 'local', 'meet', 'mesh', 'noise', 'normals', 'occlusion', 'ridged', 'sphere', 'torus', 'tube']
 class Surface:
     """
     Triangles that share their vertices, wound to be seen from outside.
@@ -55,6 +55,10 @@ def cells(points: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], seed:
 def cone(points: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], a: _Vector3 | typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"], b: _Vector3 | typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"], ra: typing.SupportsFloat | typing.SupportsIndex, rb: typing.SupportsFloat | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float32]:
     """
     Round at both ends, its radius running from `ra` at `a` to `rb` at `b`.
+    """
+def convexity(distance: collections.abc.Callable, points: typing.Any, size: typing.SupportsFloat | typing.SupportsIndex, batch: typing.SupportsInt | typing.SupportsIndex = 400000) -> numpy.typing.NDArray[numpy.float32]:
+    """
+    -1 in a crease, 0 where it is flat and 1 on an edge or a knob, those of about the given size: where dirt gathers and where paint wears off.
     """
 def cut(a: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], b: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], blend: typing.Annotated[numpy.typing.ArrayLike, numpy.float32] = 0.0) -> typing.Any:
     """
@@ -99,6 +103,16 @@ def mesh(distance: collections.abc.Callable, low: _Vector3 | typing.Annotated[co
 def noise(points: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], seed: typing.SupportsInt | typing.SupportsIndex = 0) -> numpy.typing.NDArray[numpy.float32]:
     """
     Smooth and without order, -1..1, with one bump or hollow to about every unit.
+    """
+def normals(distance: collections.abc.Callable, points: typing.Any, step: typing.SupportsFloat | typing.SupportsIndex, batch: typing.SupportsInt | typing.SupportsIndex = 400000) -> numpy.typing.NDArray[numpy.float32]:
+    """
+    Which way the surface of a solid faces at each of the points on it or near it: where the distance grows fastest, (N, 3) and of unit length. `step` is how far off it is looked at, and what is smaller than that isn't seen.
+    
+    `distance` is a function as in mesh(), here and in the next two.
+    """
+def occlusion(distance: collections.abc.Callable, points: typing.Any, normals: typing.Any, reach: typing.SupportsFloat | typing.SupportsIndex, batch: typing.SupportsInt | typing.SupportsIndex = 400000) -> numpy.typing.NDArray[numpy.float32]:
+    """
+    How open it is at each of the points, seen along the normal: 1 on a plain, 0 deep in a slit. What is farther off than `reach` hides nothing. An ao_map wants just this.
     """
 def ridged(points: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], octaves: typing.SupportsInt | typing.SupportsIndex = 4, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> numpy.typing.NDArray[numpy.float32]:
     """

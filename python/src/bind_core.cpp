@@ -426,6 +426,7 @@ namespace threepp_py {
                     if (name == "position" && !g.getIndex()) g.setDrawRange(0, n);
                     return g;
                 }, py::arg("name"), py::arg("data"), py::return_value_policy::reference_internal)
+                .def("delete_attribute", [](BufferGeometry& g, const std::string& name) -> BufferGeometry& { g.deleteAttribute(name); return g; }, py::arg("name"), py::return_value_policy::reference_internal, "Takes an attribute away.")
                 // Overwrite the first N rows of an existing float attribute in place (no realloc, no GPU
                 // buffer churn) and flag it for re-upload. N may be <= the allocated capacity; pair with
                 // set_draw_range(0, N) to render exactly the rows you wrote. Raises if the attribute is

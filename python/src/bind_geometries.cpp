@@ -3,12 +3,14 @@
 // C++ headers so Python construction matches three.js.
 #include "bindings.hpp"
 
+#include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/geometries/geometries.hpp"
 // Not aggregated by geometries.hpp:
 #include "threepp/extras/core/Shape.hpp"
+#include "threepp/extras/geometry/Unwrap.hpp"
 #include "threepp/geometries/ConvexGeometry.hpp"
 #include "threepp/geometries/ExtrudeGeometry.hpp"
 #include "threepp/geometries/OctahedronGeometry.hpp"
@@ -233,8 +235,39 @@ namespace threepp_py {
               },
               py::arg("geometry"), py::arg("off"), py::arg("keep_rim") = false,
               "The same surface in as few triangles as stay within `off` of it, in the geometry's own units. Vertices are "
-              "left out and none is moved, so uvs, normals, colours and skin weights stay as they were. keep_rim leaves the "
-              "vertices along open edges alone, for a mesh whose edges meet others.");
+              "left out and none is moved, so uvs, normals, colours and skin weights stay as they were. Open edges, such as the "
+              "hem of a cloth or a hole, stay within `off` as well; keep_rim leaves the vertices along them alone, for a mesh "
+              "whose edges meet others.\n\n"
+              "A mesh that will get a normal map from a Bake needs no normals of its own, and gets lighter without them: "
+              "delete_attribute(\"normal\") before this, and compute_vertex_normals() after it.");
+
+        py::class_<Unwrapped>(m, "Unwrapped", "What unwrap() returns.")
+                .def_readonly("geometry", &Unwrapped::geometry,
+                              "The same triangles in the same order, with an index and a uv. Every other attribute is as it was.")
+                .def_property_readonly("pieces", [](const Unwrapped& u) { return py::array_t<int>(static_cast<py::ssize_t>(u.pieces.size()), u.pieces.data()); }, "The piece each triangle belongs to.")
+                .def_property_readonly("vertices", [](const Unwrapped& u) { return py::array_t<unsigned int>(static_cast<py::ssize_t>(u.vertices.size()), u.vertices.data()); }, "Which of the old vertices each vertex was.")
+                .def_readonly("count", &Unwrapped::count, "The number of pieces.")
+                .def_readonly("density", &Unwrapped::density, "Texels to a unit of length.")
+                .def_readonly("used", &Unwrapped::used, "The share of the sheet that is covered.");
+        m.def("unwrap",
+              [](const BufferGeometry& geometry, float stretch, int size, float margin, const std::optional<py::array_t<int, py::array::c_style | py::array::forcecast>>& parts) {
+                  UnwrapOptions options{stretch, size, margin, {}};
+                  if (parts) {
+                      if (parts->ndim() != 1) throw std::invalid_argument("unwrap: parts must be one number per triangle");
+                      options.parts.assign(parts->data(), parts->data() + parts->size());
+                  }
+                  py::gil_scoped_release release;
+                  return unwrap(geometry, options);
+              },
+              py::arg("geometry"), py::arg("stretch") = 1.3f, py::arg("size") = 2048, py::arg("margin") = 4.f, py::arg("parts") = py::none(),
+              "Lays the surface of any mesh out flat, so that a picture can be put on it: gives it a uv, with its vertices "
+              "doubled along the seams. It is cut into few pieces, none of which overlap or are mirrored, all at the same "
+              "scale. stretch: how much longer or shorter a length may get, for all but a twentieth of a piece; less stretch is "
+              "more pieces. size, margin: texels along the sheet, and how many stay free between two pieces. parts: a number "
+              "per triangle; a seam runs wherever two that differ meet.\n\n"
+              "A piece far longer than the others, such as a strap, is cut across, as it would make the picture coarser for all "
+              "of them. That can only be done between its triangles, and thin_geometry leaves a straight strap with triangles as "
+              "long as it is.");
     }
 
 }// namespace threepp_py

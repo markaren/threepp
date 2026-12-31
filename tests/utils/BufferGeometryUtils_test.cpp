@@ -9,7 +9,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <map>
+#include <random>
 #include <set>
 #include <utility>
 #include <vector>
@@ -25,7 +27,7 @@ namespace {
     }
 
     // Sides that only one triangle has.
-    size_t openSides(const std::vector<unsigned int>& index) {
+    std::set<std::pair<unsigned int, unsigned int>> hem(const std::vector<unsigned int>& index) {
 
         std::set<std::pair<unsigned int, unsigned int>> open;
         for (size_t t = 0; t < index.size(); t += 3) {
@@ -34,7 +36,32 @@ namespace {
                 if (!open.erase({b, a})) open.insert({a, b});
             }
         }
-        return open.size();
+        return open;
+    }
+
+    size_t openSides(const std::vector<unsigned int>& index) { return hem(index).size(); }
+
+    // How far the hem of a mesh is from where it was, with vertices of the same geometry.
+    float hemMoved(const std::vector<Vector3>& at, const std::vector<unsigned int>& before, const std::vector<unsigned int>& after) {
+
+        const auto now = hem(after);
+        float most = 0.f;
+        for (const auto& [i, unused] : hem(before)) {
+            float nearest = std::numeric_limits<float>::infinity();
+            for (const auto& [a, b] : now) {
+                const Vector3 along = at[b] - at[a], to = at[i] - at[a];
+                nearest = std::min(nearest, (to - along * std::clamp(to.dot(along) / along.lengthSq(), 0.f, 1.f)).length());
+            }
+            most = std::max(most, nearest);
+        }
+        return most;
+    }
+
+    std::vector<Vector3> places(const BufferGeometry& g) {
+
+        std::vector<Vector3> at;
+        for (unsigned int i = 0; i < static_cast<unsigned int>(g.getAttribute<float>("position")->count()); ++i) at.push_back(row(g, "position", i));
+        return at;
     }
 
 }// namespace
@@ -88,6 +115,123 @@ TEST_CASE("a thinned mesh keeps to the surface, with vertices of the old one") {
         CHECK(sunk < 3.f * off);
         CHECK(turned > 0.f);
     }
+}
+
+TEST_CASE("no triangle of a thin blade is turned over, though it has no normals") {
+
+    // Its two sides lie about as close together as the thinning may be off.
+    const auto blade = SphereGeometry::create(1.f, 192, 96);
+    blade->deleteAttribute("normal");
+    blade->deleteAttribute("uv");
+    blade->scale(0.3f, 1.f, 0.02f);
+    const auto thin = thinGeometry(*mergeVertices(*blade, 1e-6f), 0.01f);
+    const auto& index = thin->getIndex()->array();
+    CHECK(index.size() < 3 * 1000);
+
+    size_t turned = 0;
+    for (size_t t = 0; t < index.size(); t += 3) {
+        const auto a = row(*thin, "position", index[t]), b = row(*thin, "position", index[t + 1]), c = row(*thin, "position", index[t + 2]);
+        const Vector3 middle = a + b + c, out{middle.x / 0.09f, middle.y, middle.z / 0.0004f};
+        turned += Vector3().crossVectors(b - a, c - a).dot(out) < 0.f;
+    }
+    CHECK(turned == 0);
+}
+
+TEST_CASE("more slack leaves fewer triangles of a grainy surface, with normals or without") {
+
+    const auto smooth = SphereGeometry::create(1.f, 96, 48);
+    smooth->deleteAttribute("normal");
+    smooth->deleteAttribute("uv");
+    const auto ball = mergeVertices(*smooth, 1e-5f);
+    auto& at = ball->getAttribute<float>("position")->array();
+    std::mt19937 random(1);
+    for (size_t i = 0; i < at.size(); i += 3) {
+        const float out = 1.f + 0.03f * static_cast<float>(random()) / 4294967296.f;
+        for (size_t k = i; k < i + 3; ++k) at[k] *= out;
+    }
+
+    for (const bool normals : {false, true}) {
+        INFO("normals " << normals);
+        if (normals) ball->computeVertexNormals();
+        const size_t some = thinnedIndex(*ball, 0.02f).size(), few = thinnedIndex(*ball, 0.04f).size(), fewer = thinnedIndex(*ball, 0.07f).size();
+        CHECK(some < 3 * 5000);
+        CHECK(few < 3 * 1200);
+        CHECK(fewer < 3 * 500);
+        CHECK(fewer > 3 * 50);
+    }
+}
+
+TEST_CASE("the hem of a cloth stays within what may be off") {
+
+    // The larger goes through it in pieces.
+    for (const int fine : {100, 160}) {
+        const auto cloth = PlaneGeometry::create(1.f, 1.f, fine, fine);
+        cloth->deleteAttribute("uv");
+        auto& at = cloth->getAttribute<float>("position")->array();
+        for (size_t i = 0; i < at.size(); i += 3) {
+            const float x = at[i] + 0.5f, y = at[i + 1] + 0.5f;
+            at[i + 1] += 0.01f * std::sin(60.f * x);
+            at[i + 2] = 0.03f * std::sin(22.f * x) * (0.3f + y) + 0.01f * std::sin(9.f * y + 5.f * x);
+        }
+        cloth->computeVertexNormals();
+        const auto& index = cloth->getIndex()->array();
+        for (const bool normals : {true, false}) {
+            if (!normals) cloth->deleteAttribute("normal");
+            for (const float off : {0.001f, 0.004f, 0.02f}) {
+                INFO("rows " << fine << ", normals " << normals << ", off " << off);
+                const auto thin = thinnedIndex(*cloth, off);
+                CHECK(hemMoved(places(*cloth), index, thin) <= 1.001f * off);
+                CHECK(thin.size() < thinnedIndex(*cloth, off, true).size());
+            }
+        }
+    }
+}
+
+TEST_CASE("a hem that bends only in a morph target stays there too") {
+
+    const auto cloth = PlaneGeometry::create(1.f, 1.f, 60, 60);
+    cloth->deleteAttribute("uv");
+    std::vector<float> moved;
+    std::vector<Vector3> bent;
+    for (const auto& p : places(*cloth)) {
+        moved.insert(moved.end(), {0.f, 0.02f * std::sin(40.f * p.x), 0.f});
+        bent.push_back(p + Vector3{0.f, moved[moved.size() - 2], 0.f});
+    }
+    cloth->getOrCreateMorphAttribute("position")->push_back(FloatBufferAttribute::create(moved, 3));
+    cloth->morphTargetsRelative = true;
+    const auto thin = thinnedIndex(*cloth, 0.005f);
+    CHECK(thin.size() < 3 * 1000);
+    CHECK(hemMoved(bent, cloth->getIndex()->array(), thin) <= 0.00501f);
+}
+
+TEST_CASE("only a hole or a scrap that is smaller than what may be off goes") {
+
+    const auto cloth = PlaneGeometry::create(1.f, 1.f, 100, 100);
+    const auto at = places(*cloth);
+    const auto with = [&](const auto& has) {
+        std::vector<unsigned int> index;
+        const auto& all = cloth->getIndex()->array();
+        for (size_t t = 0; t < all.size(); t += 3)
+            if (has((at[all[t]] + at[all[t + 1]] + at[all[t + 2]]) * (1.f / 3.f))) index.insert(index.end(), all.begin() + static_cast<std::ptrdiff_t>(t), all.begin() + static_cast<std::ptrdiff_t>(t + 3));
+        const auto g = cloth->clone();
+        g->setIndex(index);
+        return g;
+    };
+    constexpr float off = 0.03f;
+
+    // Holes, each about twice as wide as may be off.
+    const auto holes = with([](const Vector3& p) { return std::hypot(std::remainder(p.x, 0.2f), std::remainder(p.y, 0.2f)) > off; });
+    const auto thin = thinnedIndex(*holes, off);
+    CHECK(thin.size() < holes->getIndex()->array().size() / 10);
+    CHECK(hemMoved(at, holes->getIndex()->array(), thin) <= 1.001f * off);
+
+    // A lace that is narrower than that, but long.
+    const auto lace = with([](const Vector3& p) { return std::abs(p.y) < 0.4f * off; });
+    CHECK(hemMoved(at, lace->getIndex()->array(), thinnedIndex(*lace, off)) <= 1.001f * off);
+
+    const auto speck = with([](const Vector3& p) { return p.length() < 0.4f * off; });
+    CHECK(!speck->getIndex()->array().empty());
+    CHECK(thinnedIndex(*speck, off).empty());
 }
 
 TEST_CASE("what is painted on a flat sheet stays") {

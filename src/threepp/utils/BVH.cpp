@@ -843,7 +843,8 @@ namespace {
 
 }// namespace
 
-std::optional<BVH::PointHit> BVH::closestPoint(const Vector3& point, float maxDistance) const {
+template<class Weigh>
+std::optional<BVH::PointHit> BVH::nearest(const Vector3& point, float maxDistance, const Weigh& weigh) const {
     if (nodes.empty() || !(maxDistance >= 0.f)) return std::nullopt;
     const float p[3] = {point.x, point.y, point.z};
     if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) return std::nullopt;
@@ -868,8 +869,10 @@ std::optional<BVH::PointHit> BVH::closestPoint(const Vector3& point, float maxDi
         if (n.isLeaf()) {
             for (int i = n.first; i < n.first + n.count; ++i) {
                 float w[3];
-                const float d = nearestOnTriangle(rayTriangles[i], p, w);
+                float d = nearestOnTriangle(rayTriangles[i], p, w);
                 // Written so a NaN (from edges that overflow) is never the nearest.
+                if (!(d <= bestSq)) continue;
+                d = weigh(i, d);
                 if (!(d <= bestSq)) continue;
                 bestSq = d;
                 best = i;
@@ -887,6 +890,16 @@ std::optional<BVH::PointHit> BVH::closestPoint(const Vector3& point, float maxDi
     const Triangle& t = triangles[best];
     const Vector3 at = t.a() * weights[0] + t.b() * weights[1] + t.c() * weights[2];
     return PointHit{std::sqrt(bestSq), sourceIndex[best], at, {weights[0], weights[1], weights[2]}};
+}
+
+std::optional<BVH::PointHit> BVH::closestPoint(const Vector3& point, float maxDistance) const {
+    return nearest(point, maxDistance, [](int, float sq) { return sq; });
+}
+
+std::optional<BVH::PointHit> BVH::closestPoint(const Vector3& point, float maxDistance, const std::function<float(int, float)>& weigh) const {
+    auto hit = nearest(point, maxDistance, [&](int i, float sq) { return weigh(sourceIndex[i], sq); });
+    if (hit) hit->distance = hit->point.distanceTo(point);
+    return hit;
 }
 
 void BVH::collectBoxes(std::vector<BVHBox3>& boxes) const {

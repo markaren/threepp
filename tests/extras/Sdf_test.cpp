@@ -255,6 +255,50 @@ TEST_CASE("The same solid gives the same triangles, however it is asked for") {
     CHECK(most <= 5000);
 }
 
+TEST_CASE("A solid tells which way it faces, how open a place is and where it is sharp") {
+
+    const auto ball = sdf::inBatches([](const Vector3& p) { return sdf::sphere(p, {}, 0.5f); });
+    std::vector<Vector3> on;
+    for (int i = 0; i < 2000; ++i) {
+        const float z = 1.f - 2.f * (static_cast<float>(i) + 0.5f) / 2000.f, a = 2.4f * static_cast<float>(i), r = std::sqrt(1.f - z * z);
+        on.emplace_back(0.5f * r * std::cos(a), 0.5f * r * std::sin(a), 0.5f * z);
+    }
+    const auto out = sdf::normals(ball, on, 0.01f, 999);
+    const auto round = sdf::convexity(ball, on, 0.05f, 999), open = sdf::occlusion(ball, on, out, 0.1f, 999);
+    float turned = 0.f, bent = 0.f, hidden = 0.f;
+    for (std::size_t i = 0; i < on.size(); ++i) {
+        turned = std::max(turned, out[i].distanceTo(on[i] * 2.f));
+        bent = std::max(bent, std::abs(round[i] - 0.1f));// its size over the radius
+        hidden = std::max(hidden, 1.f - open[i]);
+    }
+    CHECK(turned < 1e-3f);
+    CHECK(bent < 3e-3f);
+    CHECK(hidden < 1e-3f);
+
+    // The floor of a pit, 0.2 wide and deep, in a block.
+    const auto pit = sdf::inBatches([](const Vector3& p) {
+        return std::max(p.y, -sdf::box(p, {}, {0.1f, 0.2f, 10.f}));
+    });
+    const std::vector<Vector3> places{{0.7f, 0.f, 0.f}, {0.f, -0.2f, 0.f}, {0.0999f, -0.2f, 0.f}, {0.1f, 0.f, 0.f}};
+    const std::vector<Vector3> up(places.size(), Vector3(0.f, 1.f, 0.f));
+    const auto light = sdf::occlusion(pit, places, up, 0.2f);
+    CHECK_THAT(light[0], WithinAbs(1.f, 1e-4f));
+    CHECK(light[1] > 0.3f);
+    CHECK(light[1] < 0.95f);
+    CHECK(light[2] < 0.05f);
+    const auto edge = sdf::convexity(pit, places, 0.02f);
+    CHECK_THAT(edge[0], WithinAbs(0.f, 1e-4f));
+    CHECK(edge[2] < -0.4f);
+    CHECK(edge[3] > 0.4f);
+
+    CHECK(sdf::normals([](const Vector3*, float* d, std::size_t n) { std::fill_n(d, n, 1.f); }, {{}}, 0.1f).front() == Vector3());
+    CHECK(sdf::normals(ball, {}, 0.1f).empty());
+    CHECK_THROWS_AS(sdf::normals(ball, on, 0.f), std::invalid_argument);
+    CHECK_THROWS_AS(sdf::convexity(ball, on, -1.f), std::invalid_argument);
+    CHECK_THROWS_AS(sdf::occlusion(ball, on, out, 0.f), std::invalid_argument);
+    CHECK_THROWS_AS(sdf::occlusion(ball, on, up, 0.1f), std::invalid_argument);
+}
+
 TEST_CASE("Nothing there is nothing, and what makes no sense is refused") {
 
     const auto ball = [](const Vector3& p) { return sdf::sphere(p, {}, 0.5f); };

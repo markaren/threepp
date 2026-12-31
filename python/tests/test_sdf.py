@@ -119,3 +119,12 @@ def test_thin_geometry_leaves_out_what_is_flat():
     s = sdf.mesh(lambda p: sdf.box(p, (0, 0, 0), (.5, .5, .5), .1), (-1, -1, -1), (1, 1, 1), .05)
     thin = tp.thin_geometry(s.geometry(), off=.004)
     assert len(thin.get_index()) < len(s.geometry().get_index()) / 3
+
+
+def test_thin_geometry_goes_further_without_normals():
+    g = sdf.mesh(lambda p: .8 * (sdf.sphere(p, (0, 0, 0), 1) + .02 * sdf.noise(p * 16)), (-1.2,) * 3, (1.2,) * 3, .02).geometry()
+    whole = len(g.get_index())
+    held = len(tp.thin_geometry(g, off=.03).get_index())
+    assert held < whole / 40
+    assert g.delete_attribute("normal").get_attribute("normal") is None
+    assert len(tp.thin_geometry(g, off=.03).get_index()) < .8 * held

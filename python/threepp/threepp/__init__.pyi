@@ -12,7 +12,7 @@ from . import imgui
 from . import plot
 from . import sdf
 from . import ui
-__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdSpecies', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Buggy', 'BuggyDrive', 'BuggyDust', 'BuggyDynamics', 'BuggyInput', 'BuggyPhysics', 'Bush', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'Corridors', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'DrivenBuggy', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallArea', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Fence', 'FenceGate', 'FenceParams', 'FenceStyle', 'FenceTop', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'Junction', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'LoadPiece', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'PalletRackRun', 'Papery', 'ParticleField', 'Pass', 'Passage', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'ReachTruck', 'ReachTruckPhysics', 'ReachTruckPilot', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'River', 'RoadSign', 'RoadTunnel', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Sign', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'StreamCrossing', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tunnel', 'URDFLoader', 'UnrealBloomPass', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'Warehouse', 'WarehouseDock', 'WarehouseLane', 'WarehouseLocation', 'WarehouseParams', 'WarehouseStaged', 'WarehouseTruck', 'WarehouseWay', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_load_pieces', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sdf', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'simplify_geometry', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'thin_geometry', 'ui', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'write_wav']
+__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'Bake', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdSpecies', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Buggy', 'BuggyDrive', 'BuggyDust', 'BuggyDynamics', 'BuggyInput', 'BuggyPhysics', 'Bush', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'Corridors', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'DrivenBuggy', 'EXPONENTIAL', 'EXRLoader', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallArea', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Fence', 'FenceGate', 'FenceParams', 'FenceStyle', 'FenceTop', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'Junction', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'LoadPiece', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'PalletRackRun', 'Papery', 'ParticleField', 'Pass', 'Passage', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'ReachTruck', 'ReachTruckPhysics', 'ReachTruckPilot', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'River', 'RoadSign', 'RoadTunnel', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Sign', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'StreamCrossing', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tunnel', 'URDFLoader', 'UnrealBloomPass', 'Unwrapped', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'Warehouse', 'WarehouseDock', 'WarehouseLane', 'WarehouseLocation', 'WarehouseParams', 'WarehouseStaged', 'WarehouseTruck', 'WarehouseWay', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'carry_weights', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'get_skin_weights', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_load_pieces', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sdf', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'set_skin_weights', 'simplify_geometry', 'skin_weights', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'thin_geometry', 'ui', 'unwrap', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'write_wav']
 class AcousticMaterial:
     """
     Backscatter per unit area: Lambert mu cos^2 plus a Kirchhoff facet glint.
@@ -644,6 +644,119 @@ class Background:
         ...
     def is_texture(self) -> bool:
         ...
+class Bake:
+    """
+    Textures for a mesh with a uv: what a detailed shape looks like, kept as pictures on a light one, which then looks like it with a fraction of its triangles.
+    
+        light = tp.unwrap(sdf.mesh(troll, low, high, .05).geometry()).geometry
+        bake = tp.Bake(light, 4096)
+        on = bake.onto(troll, reach=.05)       # the place on it that each texel stands for
+        m = tp.MeshStandardMaterial()
+        m.normal_map = bake.normal_map(on.normals)
+        m.map = bake.texture(paint(on.positions))
+    
+    The detailed shape can be a geometry or a function as sdf.mesh() takes. Colours need not come from anywhere: `positions` says where on the surface each texel lies, and the rest can be worked out from that. An array with one row for each texel goes by the order of `texels` everywhere.
+    """
+    class Places:
+        """
+        Where on a shape each texel lies.
+        """
+        def interpolate(self, values: typing.Any) -> numpy.typing.NDArray[numpy.float32]:
+            """
+            What each texel has of something that the vertices of the detailed geometry have: (V,) or (V, C) values, as (N,) or (N, C).
+            """
+        @property
+        def found(self) -> numpy.typing.NDArray[numpy.bool]:
+            """
+            (N,) bool: whether the shape was there. If not, the place is the nearest one on a geometry, or the texel's own with a function; and the normal is the texel's own.
+            """
+        @property
+        def normals(self) -> numpy.typing.NDArray[numpy.float32]:
+            """
+            (N, 3) float32, of unit length.
+            """
+        @property
+        def positions(self) -> numpy.typing.NDArray[numpy.float32]:
+            """
+            (N, 3) float32.
+            """
+        @property
+        def triangles(self) -> numpy.typing.NDArray[numpy.uint32]:
+            """
+            (N,) uint32: the triangle it is on. Empty for a function.
+            """
+        @property
+        def weights(self) -> numpy.typing.NDArray[numpy.float32]:
+            """
+            (N, 3) float32: how much of each corner is in it.
+            """
+    def __init__(self, geometry: BufferGeometry, size: typing.SupportsInt | typing.SupportsIndex = 2048) -> None:
+        """
+        A picture with `size` texels to a side for a geometry with a uv, such as unwrap() gives it. The geometry is copied.
+        """
+    def interpolate(self, values: typing.Any) -> numpy.typing.NDArray[numpy.float32]:
+        """
+        What each texel has of something that the vertices have: (V,) or (V, C) values, as (N,) or (N, C).
+        """
+    def normal_map(self, normals: typing.Any) -> Texture:
+        """
+        A material's normal_map for the surface to face the way these (N, 3) normals do.
+        """
+    @typing.overload
+    def onto(self, detailed: BufferGeometry, reach: typing.SupportsFloat | typing.SupportsIndex) -> Bake.Places:
+        """
+        Each texel's place on a more detailed shape: what one sees of it looking straight at the texel from `reach` in front of it, and as far behind. That is how far apart the two may be; what lies farther off isn't found, and with more than is needed some of it may be of a neighbour, as where two fingers lie side by side.
+        """
+    @typing.overload
+    def onto(self, distance: collections.abc.Callable, reach: typing.SupportsFloat | typing.SupportsIndex, batch: typing.SupportsInt | typing.SupportsIndex = 400000) -> Bake.Places:
+        """
+        The same on a solid given by its distances, a function as in sdf.mesh(). The normals are its slope over a texel.
+        """
+    def picture(self, values: typing.Any) -> numpy.ndarray:
+        """
+        The whole picture, (size, size) or (size, size, C), out of a value for each texel, (N,) or (N, C). What the surface shows nothing of has the value of the texel nearest to it. The first row is v = 0, as data_texture() wants it; a file has it last.
+        """
+    def relief(self, heights: typing.Any, positions: typing.Any | None = None, normals: typing.Any | None = None) -> numpy.typing.NDArray[numpy.float32]:
+        """
+        The normals of a surface that stands out by so much at each texel, given as (N,) heights: folds, pores, scales. It stands out from the mesh, or from a more detailed shape with the positions and normals that onto() found.
+        """
+    def texture(self, values: typing.Any, srgb: bool = True) -> Texture:
+        """
+        A texture out of a value for each texel, a single one (N,), a colour (N, 3) or a colour with alpha (N, 4). Floats go from 0 to 1, and with srgb=True they are linear colours that are stored as sRGB, which is right for map and emissive_map. srgb=False is for roughness_map, metalness_map and ao_map. uint8 values are stored as they are.
+        """
+    @property
+    def normals(self) -> numpy.typing.NDArray[numpy.float32]:
+        """
+        (N, 3) float32: which way the surface is shaded there, of unit length.
+        """
+    @property
+    def positions(self) -> numpy.typing.NDArray[numpy.float32]:
+        """
+        (N, 3) float32: the place on the surface that each shows.
+        """
+    @property
+    def size(self) -> int:
+        ...
+    @property
+    def texel_size(self) -> float:
+        """
+        How wide a texel is on the surface, taken over all of it.
+        """
+    @property
+    def texels(self) -> numpy.typing.NDArray[numpy.uint32]:
+        """
+        (N,) uint32: the texels that the surface shows any of, as column + size * row. The first row is v = 0.
+        """
+    @property
+    def triangles(self) -> numpy.typing.NDArray[numpy.uint32]:
+        """
+        (N,) uint32: the triangle each lies on.
+        """
+    @property
+    def weights(self) -> numpy.typing.NDArray[numpy.float32]:
+        """
+        (N, 3) float32: how much of each of its corners is in it.
+        """
 class BakePose:
     """
     One capture viewpoint for bake_surface. `fov` is vertical degrees; the bake renders at the renderer's own framebuffer extent, so the horizontal field follows from its aspect.
@@ -1106,6 +1219,10 @@ class BufferGeometry:
         ...
     def compute_vertex_normals(self) -> None:
         ...
+    def delete_attribute(self, name: str) -> BufferGeometry:
+        """
+        Takes an attribute away.
+        """
     def dispose(self) -> None:
         ...
     def get_attribute(self, name: str) -> numpy.typing.NDArray[numpy.float32] | None:
@@ -19825,6 +19942,40 @@ class UnrealBloomPass(Pass):
     @threshold.setter
     def threshold(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
+class Unwrapped:
+    """
+    What unwrap() returns.
+    """
+    @property
+    def count(self) -> int:
+        """
+        The number of pieces.
+        """
+    @property
+    def density(self) -> float:
+        """
+        Texels to a unit of length.
+        """
+    @property
+    def geometry(self) -> BufferGeometry:
+        """
+        The same triangles in the same order, with an index and a uv. Every other attribute is as it was.
+        """
+    @property
+    def pieces(self) -> numpy.typing.NDArray[numpy.int32]:
+        """
+        The piece each triangle belongs to.
+        """
+    @property
+    def used(self) -> float:
+        """
+        The share of the sheet that is covered.
+        """
+    @property
+    def vertices(self) -> numpy.typing.NDArray[numpy.uint32]:
+        """
+        Which of the old vertices each vertex was.
+        """
 class Vector2:
     __hash__: typing.ClassVar[None] = None
     def __add__(self, arg0: Vector2) -> Vector2:
@@ -22285,6 +22436,12 @@ def capture_log(enabled: bool = True, echo: bool = False) -> None:
     """
     Queue log messages for take_log() instead of writing them to stderr; `echo` keeps the stderr line as well. capture_log(False) restores the stderr output. Records already queued stay until taken.
     """
+def carry_weights(skin: BufferGeometry, to: BufferGeometry, reach: typing.SupportsFloat | typing.SupportsIndex = 0.0, from_points: typing.Any | None = None) -> None:
+    """
+    Gives another geometry, standing in the same place, the skinIndex and skinWeight that `skin` has where it is nearest: a lighter version of the same figure, its clothes, its hair. What lies on the skin moves with it, and what hangs loose moves the more evenly the further off it is. A sleeve goes by the arm in it and not by the body beside it.
+    
+    What is further from the skin than `reach` goes only by the rest of its own surface, as the hem of a stiff coat does by the coat; 0 is no limit. `from_points` gives each vertex a place to take its weights from instead of its own: with its root for each vertex of a hair, the hair stays as stiff as it is.
+    """
 def clamp(value: typing.SupportsFloat | typing.SupportsIndex, low: typing.SupportsFloat | typing.SupportsIndex, high: typing.SupportsFloat | typing.SupportsIndex) -> float:
     ...
 def create_pallet(kind: LoadKind = LoadKind.Cartons, max_height: typing.SupportsFloat | typing.SupportsIndex = 1.2000000476837158, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> Group:
@@ -22329,6 +22486,10 @@ def follow_slope(place: Matrix4, rise_x: typing.SupportsFloat | typing.SupportsI
     """
 def generate_uuid() -> str:
     ...
+def get_skin_weights(geometry: BufferGeometry, bones: typing.SupportsInt | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float32]:
+    """
+    The skinIndex and skinWeight of a geometry as (V, B) weights, for a skeleton of so many bones.
+    """
 def icp_point_to_point(source: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], target: VoxelGrid, pose: Matrix4, opts: IcpOptions = ...) -> IcpResult:
     """
     Register source (N,3) float32 array against a VoxelGrid target. pose (Matrix4) is updated in place; seed it with an initial guess first.
@@ -22469,8 +22630,26 @@ def set_log_levels(spec: str) -> bool:
     """
     Several thresholds at once, in the THREEPP_LOG form: 'vulkan.probe:debug,core:warn'. Returns False if an entry was not understood (the others still apply).
     """
+def set_skin_weights(geometry: BufferGeometry, weights: typing.Any) -> None:
+    """
+    Gives a geometry its skinIndex and skinWeight from (V, B) weights, one column for each bone of the skeleton: the four strongest of each vertex, adding up to 1. What the fifth has is taken off them all, so that nothing jumps where one bone takes over from another.
+    """
 def simplify_geometry(geometry: BufferGeometry, ratio: typing.SupportsFloat | typing.SupportsIndex, error: typing.SupportsFloat | typing.SupportsIndex = 0.009999999776482582) -> BufferGeometry:
     ...
+def skin_weights(geometry: BufferGeometry, skeleton: Skeleton, ends: collections.abc.Mapping[typing.SupportsInt | typing.SupportsIndex | str, Vector3 | typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"]] = {}, leave_out: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex | str] = [], allow: typing.Annotated[numpy.typing.ArrayLike, numpy.bool] | None = None, soft: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> numpy.typing.NDArray[numpy.float32]:
+    """
+    How much each vertex of a mesh follows each bone of a skeleton, which is what lets a figure bend: (V, B) float32, each row adding up to 1.
+    
+        w = tp.skin_weights(geometry, skeleton)
+        w[ear] = w[ear] * .5 + only_the_ear * .5       # change them as you like
+        tp.set_skin_weights(geometry, w)
+        figure = tp.SkinnedMesh(geometry, material)
+        figure.bind(skeleton, tp.Matrix4())
+    
+    The skeleton is taken as it was bound, and the geometry as standing in the same place. Each vertex is held by the nearest bone it can see from inside the body, so nothing reaches across a gap, from one finger to the next or from a hand to the hip beside it. A thin arm holds little of the thick chest it hangs by, and a head goes with its bone as one thing. Then the bones go over into each other about as softly as the limb is thick, or `soft` times that.
+    
+    A bone runs to every joint that comes next, and the last one of a limb as far as the limb goes. `ends` says where one ends instead, as {"head": (0, 1.8, 0)}: bones go by name or number. `leave_out` are bones that hold nothing, because you give them a share yourself afterwards. A jaw is best done so: its joint is in the middle of the head, and by itself it would take half the face along. A root that stands on the floor is left out without being asked. `allow` is a (V, B) array that says which bones may hold which vertices, if the shape alone does not. A vertex that none may hold follows those round it.
+    """
 def sonar_ray_directions(model: SonarModel) -> numpy.typing.NDArray[numpy.float32]:
     """
     Sensor-local unit ray directions, (beams * vertical_samples, 3), beam-major. The table a SonarSensor traces; also what to feed renderer.scan_lidar for a hand-rolled fan.
@@ -22497,7 +22676,15 @@ def terrain_to_json(params: TerrainParams) -> str:
     """
 def thin_geometry(geometry: BufferGeometry, off: typing.SupportsFloat | typing.SupportsIndex, keep_rim: bool = False) -> BufferGeometry:
     """
-    The same surface in as few triangles as stay within `off` of it, in the geometry's own units. Vertices are left out and none is moved, so uvs, normals, colours and skin weights stay as they were. keep_rim leaves the vertices along open edges alone, for a mesh whose edges meet others.
+    The same surface in as few triangles as stay within `off` of it, in the geometry's own units. Vertices are left out and none is moved, so uvs, normals, colours and skin weights stay as they were. Open edges, such as the hem of a cloth or a hole, stay within `off` as well; keep_rim leaves the vertices along them alone, for a mesh whose edges meet others.
+    
+    A mesh that will get a normal map from a Bake needs no normals of its own, and gets lighter without them: delete_attribute("normal") before this, and compute_vertex_normals() after it.
+    """
+def unwrap(geometry: BufferGeometry, stretch: typing.SupportsFloat | typing.SupportsIndex = 1.2999999523162842, size: typing.SupportsInt | typing.SupportsIndex = 2048, margin: typing.SupportsFloat | typing.SupportsIndex = 4.0, parts: typing.Annotated[numpy.typing.ArrayLike, numpy.int32] | None = None) -> Unwrapped:
+    """
+    Lays the surface of any mesh out flat, so that a picture can be put on it: gives it a uv, with its vertices doubled along the seams. It is cut into few pieces, none of which overlap or are mirrored, all at the same scale. stretch: how much longer or shorter a length may get, for all but a twentieth of a piece; less stretch is more pieces. size, margin: texels along the sheet, and how many stay free between two pieces. parts: a number per triangle; a seam runs wherever two that differ meet.
+    
+    A piece far longer than the others, such as a strap, is cut across, as it would make the picture coarser for all of them. That can only be done between its triangles, and thin_geometry leaves a straight strap with triangles as long as it is.
     """
 def voxel_downsample(points: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], voxel_size: typing.SupportsFloat | typing.SupportsIndex) -> numpy.typing.NDArray[numpy.float32]:
     """

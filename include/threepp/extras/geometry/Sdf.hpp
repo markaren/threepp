@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace threepp {
@@ -200,6 +201,24 @@ namespace threepp::sdf {
         return {std::sqrt(first), std::sqrt(second), static_cast<float>(whose & 1023u) / 1023.f};
     }
 
+    // ---------------------------------------------------------------- many points at once
+
+    // Gives `count` points their distances. What takes one of these calls it from the calling thread only, with up to
+    // `batch` points at a time: for a function that is itself spread over many threads or runs on the GPU.
+    using Distances = std::function<void(const Vector3* points, float* distances, std::size_t count)>;
+
+    // The same out of float distance(const Vector3&), which is called from several threads at once and must not throw.
+    template<class Distance>
+    [[nodiscard]] Distances inBatches(Distance distance) {
+        return [distance = std::move(distance)](const Vector3* points, float* distances, std::size_t count) {
+            constexpr std::size_t kBlock = 256;
+            ThreadPool::shared().parallelFor(0, static_cast<int>((count + kBlock - 1) / kBlock), [&](int b) {
+                const std::size_t from = static_cast<std::size_t>(b) * kBlock, to = std::min(from + kBlock, count);
+                for (std::size_t i = from; i < to; ++i) distances[i] = distance(points[i]);
+            });
+        };
+    }
+
     // ---------------------------------------------------------------- triangles
 
     // Triangles that share their vertices, wound to be seen from outside.
@@ -234,25 +253,31 @@ namespace threepp::sdf {
     //
     // Throws std::invalid_argument for a cell size or a box that is none, and std::length_error for
     // a grid far too fine for its box, which is a cell size in the wrong unit.
-    //
-    // This one calls `distance` from the calling thread only, with up to `batch` points at a time:
-    // for a function that is itself spread over many threads or runs on the GPU.
-    using Distances = std::function<void(const Vector3* points, float* distances, std::size_t count)>;
     [[nodiscard]] Surface meshInBatches(const Distances& distance, const Box3& box, float cell,
                                         const MeshOptions& options = {}, std::size_t batch = 400'000);
 
-    // This one calls float distance(const Vector3&) from several threads at once; it must not throw.
     template<class Distance>
     [[nodiscard]] Surface mesh(const Distance& distance, const Box3& box, float cell, const MeshOptions& options = {}) {
-        return meshInBatches([&](const Vector3* points, float* distances, std::size_t count) {
-            constexpr std::size_t kBlock = 256;
-            ThreadPool::shared().parallelFor(0, static_cast<int>((count + kBlock - 1) / kBlock), [&](int b) {
-                const std::size_t from = static_cast<std::size_t>(b) * kBlock, to = std::min(from + kBlock, count);
-                for (std::size_t i = from; i < to; ++i) distances[i] = distance(points[i]);
-            });
-        },
-                             box, cell, options);
+        return meshInBatches(inBatches(std::cref(distance)), box, cell, options);
     }
+
+    // ---------------------------------------------------------------- what it is like at a place
+
+    // For places on the solid's surface or near it, to paint by.
+
+    // Which way the surface faces at each: where the distance grows fastest, of unit length. `step` is how far off it is
+    // looked at, and what is smaller than that isn't seen.
+    [[nodiscard]] std::vector<Vector3> normals(const Distances& distance, const std::vector<Vector3>& points, float step,
+                                               std::size_t batch = 400'000);
+
+    // How open it is there, seen along the normal: 1 on a plain, 0 deep in a slit. What is farther off than `reach`
+    // hides nothing.
+    [[nodiscard]] std::vector<float> occlusion(const Distances& distance, const std::vector<Vector3>& points,
+                                               const std::vector<Vector3>& normals, float reach, std::size_t batch = 400'000);
+
+    // -1 in a crease, 0 where it is flat and 1 on an edge or a knob, those of about the given size.
+    [[nodiscard]] std::vector<float> convexity(const Distances& distance, const std::vector<Vector3>& points, float size,
+                                               std::size_t batch = 400'000);
 
 }// namespace threepp::sdf
 

@@ -12,6 +12,7 @@
 #include "threepp/utils/TriangleIntersect.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -939,4 +940,52 @@ TEST_CASE("closestPoint finds the nearest place on any triangle") {
 
     CHECK_FALSE(BVH().closestPoint({0.f, 0.f, 0.f}));
     CHECK_FALSE(bvh.closestPoint({std::numeric_limits<float>::quiet_NaN(), 0.f, 0.f}));
+}
+
+TEST_CASE("closestPoint goes by what is made of the distances") {
+
+    const auto geometry = tube({-1.f, 0.f, 0.f}, {1.f, 2.f, 1.f}, 0.4f);
+    BVH bvh(4);
+    bvh.build(*geometry);
+    const auto* position = geometry->getAttribute<float>("position");
+    const auto* index = geometry->getIndex();
+    std::vector<Triangle> all;
+    for (int i = 0; i < static_cast<int>(bvh.triangleCount()); ++i) {
+        std::array<Vector3, 3> c;
+        for (int k = 0; k < 3; ++k) {
+            const auto v = index->getX(static_cast<std::size_t>(3 * i + k));
+            c[static_cast<std::size_t>(k)].set(position->getX(v), position->getY(v), position->getZ(v));
+        }
+        all.emplace_back(c[0], c[1], c[2]);
+    }
+    constexpr float inf = std::numeric_limits<float>::infinity();
+
+    int other = 0;
+    for (int i = 0; i < 400; ++i) {
+        const auto t = static_cast<float>(i);
+        const Vector3 p(2.f * std::sin(1.7f * t), 1.f + 2.f * std::sin(2.3f * t + 1.f), 2.f * std::sin(0.9f * t + 2.f));
+        const Vector3 facing = Vector3(std::sin(3.1f * t), std::sin(1.3f * t + 1.f), std::sin(2.9f * t + 2.f)).normalize();
+        // Up to three times as far for facing the wrong way, and every fifth not at all.
+        const auto times = [&](int n) {
+            Vector3 normal;
+            all[static_cast<std::size_t>(n)].getNormal(normal);
+            return n % 5 == 0 ? inf : 2.f - normal.dot(facing);
+        };
+        float nearest = inf;
+        for (int n = 0; n < static_cast<int>(all.size()); ++n) {
+            Vector3 place;
+            all[static_cast<std::size_t>(n)].closestPointToPoint(p, place);
+            nearest = std::min(nearest, place.distanceTo(p) * times(n));
+        }
+        const auto weigh = [&](int n, float sq) { return sq * times(n) * times(n); };
+        const auto hit = bvh.closestPoint(p, inf, weigh);
+        REQUIRE(hit);
+        REQUIRE(hit->triangleIndex % 5 != 0);
+        REQUIRE_THAT(hit->distance * times(hit->triangleIndex), WithinAbs(nearest, 1e-4));
+        REQUIRE_THAT(hit->point.distanceTo(p), WithinAbs(hit->distance, 1e-6));
+        REQUIRE_FALSE(bvh.closestPoint(p, 0.99f * nearest, weigh));
+        REQUIRE(bvh.closestPoint(p, 1.01f * nearest, weigh));
+        other += hit->distance > 1.01f * bvh.closestPoint(p)->distance;
+    }
+    CHECK(other > 50);// so it has made a difference
 }
