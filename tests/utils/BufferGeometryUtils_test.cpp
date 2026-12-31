@@ -13,6 +13,7 @@
 #include <map>
 #include <random>
 #include <set>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -194,6 +195,107 @@ TEST_CASE("the hem of a cloth stays within what may be off") {
                 CHECK(thin.size() < thinnedIndex(*cloth, off, true).size());
             }
         }
+    }
+}
+
+TEST_CASE("where there is to be more detail a thinned mesh keeps closer to what it was") {
+
+    // The larger goes through it in pieces.
+    for (const int fine : {96, 256}) {
+        INFO("rings " << fine);
+        const auto ball = SphereGeometry::create(1.f, 2 * fine, fine);
+        constexpr float off = 0.008f, more = 4.f;
+        std::vector<float> detail;
+        for (const auto& p : places(*ball)) detail.push_back(p.x > 0.f ? more : 1.f);
+        const auto thin = thinGeometry(*ball, off, false, detail);
+        const auto& index = thin->getIndex()->array();
+        CHECK(openSides(index) <= openSides(ball->getIndex()->array()));
+
+        std::map<bool, float> sunk;// by half
+        std::map<bool, size_t> count;
+        for (size_t t = 0; t < index.size(); t += 3) {
+            const auto a = row(*thin, "position", index[t]), b = row(*thin, "position", index[t + 1]), c = row(*thin, "position", index[t + 2]);
+            const bool near = std::max({a.x, b.x, c.x}) > 0.f;
+            if (near && std::min({a.x, b.x, c.x}) < 0.f) continue;// between the two
+            sunk[near] = std::max(sunk[near], 1.f - ((a + b + c) * (1.f / 3.f)).length()), ++count[near];
+        }
+        CHECK(sunk[true] < 3.f * off / more);
+        CHECK(sunk[false] < 3.f * off);
+        CHECK(sunk[false] > 2.f * sunk[true]);
+        CHECK(count[true] > 2 * count[false]);
+        CHECK(index.size() < thinnedIndex(*ball, off / more).size());
+
+        // As much of it everywhere is nothing but less that it may be off.
+        CHECK(thinnedIndex(*ball, off, false, std::vector<float>(detail.size(), 1.f)) == thinnedIndex(*ball, off));
+        CHECK(thinnedIndex(*ball, off, false, std::vector<float>(detail.size(), more)) == thinnedIndex(*ball, off / more));
+    }
+
+    const auto sheet = PlaneGeometry::create(1.f, 1.f, 8, 8);
+    CHECK_THROWS_AS(thinnedIndex(*sheet, 0.1f, false, std::vector<float>(3, 1.f)), std::invalid_argument);
+    for (const float wrong : {0.f, -1.f, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+        std::vector<float> detail(81, 1.f);
+        detail[40] = wrong;
+        CHECK_THROWS_AS(thinGeometry(*sheet, 0.1f, false, detail), std::invalid_argument);
+    }
+}
+
+TEST_CASE("where a texture has more texels it slides less, as if that were a mesh by itself") {
+
+    // Flat sheets, one above the other, whose pictures lie on them in waves. The one with four times the detail has four times
+    // the texels and waves a quarter as high, so in the texture they are alike.
+    constexpr float off = 0.002f;
+    struct Sheets {
+        std::vector<float> at, uv, detail;
+        std::vector<unsigned int> index;
+        std::shared_ptr<BufferGeometry> geometry = BufferGeometry::create();
+    };
+    const auto made = [&](const std::vector<float>& details) {
+        const auto sheet = PlaneGeometry::create(1.f, 1.f, 60, 60);
+        Sheets s;
+        for (const float more : details) {
+            const auto first = static_cast<unsigned int>(s.detail.size());
+            const float high = 0.02f / more, texels = 0.1f * more;
+            for (const auto& p : places(*sheet)) {
+                s.at.insert(s.at.end(), {p.x, p.y, 0.1f * more});
+                s.uv.insert(s.uv.end(), {texels * (p.x + high * std::sin(9.f * p.y)), texels * (p.y + high * std::sin(9.f * p.x))});
+                s.detail.push_back(more);
+            }
+            for (const auto i : sheet->getIndex()->array()) s.index.push_back(first + i);
+        }
+        s.geometry->setAttribute("position", FloatBufferAttribute::create(s.at, 3));
+        s.geometry->setAttribute("uv", FloatBufferAttribute::create(s.uv, 2));
+        s.geometry->setIndex(s.index);
+        return s;
+    };
+    // How far the picture of each sheet has slid on it, on average over the places there were.
+    const auto slid = [](const Sheets& s, const std::vector<unsigned int>& thin) {
+        std::map<float, float> sum;
+        std::map<float, float> count;
+        for (size_t v = 0; v < s.detail.size(); ++v) {
+            float here = std::numeric_limits<float>::infinity();
+            for (size_t t = 0; t < thin.size(); t += 3) {
+                if (s.detail[thin[t]] != s.detail[v]) continue;
+                const auto *a = &s.at[3 * thin[t]], *b = &s.at[3 * thin[t + 1]], *c = &s.at[3 * thin[t + 2]], *p = &s.at[3 * v];
+                const float all = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+                if (std::abs(all) < 1e-9f) continue;
+                const float j = ((p[0] - a[0]) * (c[1] - a[1]) - (p[1] - a[1]) * (c[0] - a[0])) / all, k = ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / all;
+                if (j < -1e-3f || k < -1e-3f || j + k > 1.001f) continue;
+                const auto is = [&](size_t n) { return (1.f - j - k) * s.uv[2 * thin[t] + n] + j * s.uv[2 * thin[t + 1] + n] + k * s.uv[2 * thin[t + 2] + n]; };
+                here = std::min(here, std::hypot(is(0) - s.uv[2 * v], is(1) - s.uv[2 * v + 1]) / (0.1f * s.detail[v]));
+            }
+            sum[s.detail[v]] += here, ++count[s.detail[v]];
+        }
+        for (auto& [detail, far] : sum) far /= count[detail];
+        return sum;
+    };
+    const auto both = made({1.f, 4.f});
+    const auto thin = thinnedIndex(*both.geometry, off, false, both.detail);
+    CHECK(thin.size() < both.index.size() / 40);
+    auto together = slid(both, thin);
+    CHECK(together[1.f] > 2.f * together[4.f]);
+    for (const float more : {1.f, 4.f}) {
+        const auto one = made({more});
+        CHECK(together[more] < 1.4f * slid(one, thinnedIndex(*one.geometry, off / more))[more]);
     }
 }
 

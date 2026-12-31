@@ -5,6 +5,7 @@
 
 #include "threepp/core/BufferGeometry.hpp"
 
+#include <span>
 #include <vector>
 
 namespace threepp {
@@ -33,10 +34,11 @@ namespace threepp {
     // Where the surface ends, as at the hem of a cloth or round a hole, its edge stays within `off` as well, all along, and only a
     // hole or a scrap that is smaller than that goes. `keepRim` leaves the vertices there alone, for a mesh whose edges meet
     // others. Where two edges of the mesh itself lie exactly on each other, as at a seam of the texture, both are thinned alike.
-    std::shared_ptr<BufferGeometry> thinGeometry(const BufferGeometry& geometry, float off, bool keepRim = false);
+    // With `detail`, a number above 0 for each vertex, it stays within `off` over that round each: half as far off where it is 2.
+    std::shared_ptr<BufferGeometry> thinGeometry(const BufferGeometry& geometry, float off, bool keepRim = false, std::span<const float> detail = {});
 
     // The triangles thinGeometry() keeps, three each of the geometry's own vertices.
-    std::vector<unsigned int> thinnedIndex(const BufferGeometry& geometry, float off, bool keepRim = false);
+    std::vector<unsigned int> thinnedIndex(const BufferGeometry& geometry, float off, bool keepRim = false, std::span<const float> detail = {});
 
     // Which attributes compressAttributes() should narrow. Each is only rewritten
     // when it is currently float and its values fit the target range; anything

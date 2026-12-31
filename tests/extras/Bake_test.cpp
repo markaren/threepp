@@ -256,6 +256,51 @@ TEST_CASE("A detailed shape is found from a light one, as a mesh and as a functi
     CHECK_THROWS_AS(onSolid.interpolate(*detailed->getAttribute<float>("position")), std::invalid_argument);
 }
 
+TEST_CASE("Each texel is as wide as its own piece has them, and sees what is that large") {
+
+    // Two sheets, one of them with four times as many texels to a length.
+    const auto sheet = PlaneGeometry::create(1.f, 1.f, 8, 8);
+    std::vector<float> at;
+    std::vector<unsigned int> index;
+    UnwrapOptions o;
+    o.size = 512;
+    for (const float more : {1.f, 4.f}) {
+        const auto first = static_cast<unsigned int>(o.detail.size());
+        const auto& p = sheet->getAttribute<float>("position")->array();
+        for (std::size_t i = 0; i < p.size(); i += 3) at.insert(at.end(), {p[i] + more, p[i + 1], 0.f}), o.detail.push_back(more);
+        for (const auto i : sheet->getIndex()->array()) index.push_back(first + i);
+    }
+    const auto both = BufferGeometry::create();
+    both->setAttribute("position", FloatBufferAttribute::create(at, 3));
+    both->setAttribute("normal", FloatBufferAttribute::create([&] {
+                           std::vector<float> up;
+                           for (std::size_t i = 0; i < o.detail.size(); ++i) up.insert(up.end(), {0.f, 0.f, 1.f});
+                           return up;
+                       }(),
+                                                              3));
+    both->setIndex(index);
+    const auto laid = unwrap(*both, o);
+    const Bake bake(*laid.geometry, o.size);
+    const auto wide = bake.texelSizes();
+    const auto on = bake.positions();
+    REQUIRE(wide.size() == on.size());
+    const auto fine = [&](std::size_t i) { return on[i].x > 2.5f; };
+    float off = 0.f;
+    for (std::size_t i = 0; i < on.size(); ++i) off = std::max(off, std::abs(wide[i] * laid.density * (fine(i) ? 4.f : 1.f) - 1.f));
+    CHECK(off < 1e-3f);
+
+    // Waves as long as a texel of the first sheet is wide: too small to be seen there, and there to be seen on the other.
+    const float texel = 1.f / laid.density, high = 0.05f * texel;
+    const auto seen = bake.onto([&](const Vector3& p) { return p.z - high * std::sin(2.f * math::PI * p.x / texel); }, 0.5f * texel);
+    float most[2]{};
+    for (std::size_t i = 0; i < on.size(); ++i) {
+        REQUIRE(seen.found[i]);
+        most[fine(i)] = std::max(most[fine(i)], degrees(seen.normals[i], {0.f, 0.f, 1.f}));
+    }
+    CHECK(most[0] < 1.f);
+    CHECK(most[1] > 8.f);
+}
+
 TEST_CASE("A thin plate finds its own side, however far it reaches") {
 
     const int size = 200;

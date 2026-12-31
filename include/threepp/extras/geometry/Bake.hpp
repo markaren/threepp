@@ -72,8 +72,9 @@ namespace threepp {
         [[nodiscard]] const std::vector<unsigned int>& texels() const { return texels_; }
         [[nodiscard]] const std::vector<Spot>& spots() const { return spots_; }
 
-        // How wide a texel is on the surface, taken over all of it.
+        // How wide a texel is on the surface, taken over all of it; and how wide each of the texels() is.
         [[nodiscard]] float texelSize() const { return texelSize_; }
+        [[nodiscard]] std::vector<float> texelSizes() const;
 
         // On the surface itself.
         [[nodiscard]] std::vector<Vector3> positions() const;

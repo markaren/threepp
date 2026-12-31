@@ -9,10 +9,12 @@
 #include "threepp/math/MathUtils.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <limits>
 #include <map>
+#include <random>
 #include <set>
 #include <stdexcept>
 #include <vector>
@@ -223,6 +225,93 @@ TEST_CASE("Where a solid runs out of the box its surface ends on the box, so two
     CHECK_THAT(shape.area, WithinRel(2.f * math::PI * 0.36f, 0.02f));
 }
 
+TEST_CASE("Where the grid is finer it is one surface all the same") {
+
+    // Boxes anywhere, one in another and across each other, up to three times halved: in noise, and in signs without any order,
+    // which leave out no way in which small cells and large ones can meet.
+    std::mt19937 random(11);
+    const auto any = [&](float from, float to) { return from + (to - from) * static_cast<float>(random() >> 8) / 16777216.f; };
+    for (int run = 0; run < 16; ++run) {
+        const bool chaos = run % 2 == 1;
+        const float cell = 0.1f;
+        sdf::MeshOptions o;
+        if (chaos) o.pulls = 0;
+        for (int k = 0; k <= run % 4; ++k) {
+            const Vector3 at(any(-1.f, 1.f), any(-1.f, 1.f), any(-1.f, 1.f)), half(any(0.f, 0.4f), any(0.f, 0.4f), any(0.f, 0.4f));
+            o.finer.push_back({{at - half, at + half}, cell / any(1.2f, 7.9f)});
+        }
+        const auto solid = [&](const Vector3& p) {
+            if (!chaos) return 0.1f * sdf::noise(p * 9.f, run) + 0.8f * std::max(p.length() - 0.75f, 0.f);
+            const auto h = sdf::detail::hash(static_cast<int>(std::lround(p.x * 80.f)), static_cast<int>(std::lround(p.y * 80.f)), static_cast<int>(std::lround(p.z * 80.f)), static_cast<unsigned int>(run));
+            return p.length() > 0.95f ? 0.1f : (h & 1u ? 0.1f : -0.1f) * (0.2f + static_cast<float>(h >> 8 & 255u) / 255.f);
+        };
+        const auto s = sdf::mesh(solid, kRoom, cell, o);
+        const Shape shape = study(s);
+        CAPTURE(run, s.positions.size());
+        CHECK(s.positions.size() > 2000);
+        CHECK(shape.open == 0);
+        CHECK(shape.crowded == 0);
+        CHECK(shape.pinched == 0);
+    }
+}
+
+TEST_CASE("The grid is finer in a box, and elsewhere as it was") {
+
+    const auto ball = [](const Vector3& p) { return sdf::sphere(p, {}, 0.7f); };
+    const auto with = [](const Box3& box, float cell) {
+        sdf::MeshOptions o;
+        o.finer.push_back({box, cell});
+        return o;
+    };
+    const float cell = 0.08f;
+    const Box3 corner({0.2f, 0.2f, 0.2f}, {1.f, 1.f, 1.f});
+    const auto plain = sdf::mesh(ball, kRoom, cell), s = sdf::mesh(ball, kRoom, cell, with(corner, 0.02f));
+    const Shape shape = study(s);
+    CHECK(shape.open == 0);
+    CHECK(shape.pieces == 1);
+    CHECK(shape.turned == 0);
+    CHECK_THAT(shape.area, WithinRel(4.f * math::PI * 0.49f, 0.01f));
+    CHECK_THAT(shape.volume, WithinRel(4.f / 3.f * math::PI * 0.343f, 0.01f));
+
+    float longest = 0.f, off = 0.f;
+    for (std::size_t t = 0; t < s.index.size(); t += 3)
+        for (std::size_t k = 0; k < 3; ++k) {
+            const Vector3 &a = s.positions[s.index[t + k]], &b = s.positions[s.index[t + (k + 1) % 3]];
+            if (corner.containsPoint(a) && corner.containsPoint(b)) longest = std::max(longest, a.distanceTo(b));
+        }
+    CHECK(longest < 3.f * 0.02f);
+    for (const auto& p : s.positions) off = std::max(off, std::abs(ball(p)));
+    CHECK(off < 1e-5f);
+    const auto away = [](const sdf::Surface& of) {
+        std::set<std::array<float, 3>> all;
+        for (const auto& p : of.positions)
+            if (p.x < 0.f) all.insert({p.x, p.y, p.z});
+        return all;
+    };
+    CHECK(away(s).size() > 200);
+    CHECK(away(s) == away(plain));
+
+    // One that is no finer, or where nothing is, changes nothing, and neither does asking for many points at once.
+    for (const auto& o : {with(corner, 0.1f), with({{0.9f, 0.9f, 0.9f}, {1.f, 1.f, 1.f}}, 0.02f), with({{3.f, 3.f, 3.f}, {4.f, 4.f, 4.f}}, 0.02f)}) {
+        const auto same = sdf::mesh(ball, kRoom, cell, o);
+        CHECK(same.index == plain.index);
+        CHECK(same.positions == plain.positions);
+    }
+    const auto many = sdf::meshInBatches(sdf::inBatches(ball), kRoom, cell, with(corner, 0.02f), 3000);
+    CHECK(many.index == s.index);
+    CHECK(many.positions == s.positions);
+
+    // Where the solid runs out of the room its surface still ends there.
+    const auto half = sdf::mesh(ball, {{0.f, -1.f, -1.f}, {1.f, 1.f, 1.f}}, cell, with({{-0.2f, 0.4f, -0.3f}, {0.3f, 0.9f, 0.4f}}, 0.01f));
+    const Shape open = study(half);
+    CHECK(open.crowded == 0);
+    CHECK(open.pieces == 1);
+    CHECK(open.rim.size() > 80);
+    float astray = 0.f;
+    for (const auto v : open.rim) astray = std::max({astray, half.positions[v].x, std::abs(ball(half.positions[v]))});
+    CHECK(astray < 1e-4f);
+}
+
 TEST_CASE("Crumbs are left out, and what is large is not") {
 
     const auto solid = [](const Vector3& p) {
@@ -291,6 +380,15 @@ TEST_CASE("A solid tells which way it faces, how open a place is and where it is
     CHECK(edge[2] < -0.4f);
     CHECK(edge[3] > 0.4f);
 
+    // Each place may be looked at in its own way: a wave that is as long as twice the step isn't seen.
+    const auto waves = sdf::inBatches([](const Vector3& p) { return p.y - 0.01f * std::sin(100.f * p.x); });
+    const auto own = sdf::normals(waves, {{}, {}}, std::vector<float>{1e-3f, math::PI / 100.f});
+    CHECK_THAT(own[0].x, WithinAbs(-std::sqrt(0.5f), 1e-2f));
+    CHECK_THAT(own[1].x, WithinAbs(0.f, 1e-4f));
+    CHECK(sdf::normals(ball, on, std::vector<float>(on.size(), 0.01f)) == out);
+    CHECK_THROWS_AS(sdf::normals(ball, on, std::vector<float>(3, 0.01f)), std::invalid_argument);
+    CHECK_THROWS_AS(sdf::normals(ball, on, std::vector<float>(on.size(), 0.f)), std::invalid_argument);
+
     CHECK(sdf::normals([](const Vector3*, float* d, std::size_t n) { std::fill_n(d, n, 1.f); }, {{}}, 0.1f).front() == Vector3());
     CHECK(sdf::normals(ball, {}, 0.1f).empty());
     CHECK_THROWS_AS(sdf::normals(ball, on, 0.f), std::invalid_argument);
@@ -313,4 +411,13 @@ TEST_CASE("Nothing there is nothing, and what makes no sense is refused") {
     CHECK_THROWS_AS(sdf::mesh(ball, kRoom, 0.f), std::invalid_argument);
     CHECK_THROWS_AS(sdf::mesh(ball, Box3(), 0.1f), std::invalid_argument);
     CHECK_THROWS_AS(sdf::mesh(ball, kRoom, 1e-5f), std::length_error);
+    const auto finer = [&](const Box3& box, float cell) {
+        sdf::MeshOptions o;
+        o.finer.push_back({box, cell});
+        return sdf::mesh(ball, kRoom, 0.1f, o);
+    };
+    CHECK_THROWS_AS(finer(kRoom, 0.f), std::invalid_argument);
+    CHECK_THROWS_AS(finer(Box3(), 0.05f), std::invalid_argument);
+    CHECK_THROWS_AS(finer(kRoom, 1e-5f), std::length_error);
+    CHECK_THROWS_AS(finer({{0.f, 0.f, 0.f}, {0.1f, 0.1f, 0.1f}}, 1e-30f), std::length_error);
 }

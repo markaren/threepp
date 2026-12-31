@@ -319,6 +319,60 @@ TEST_CASE("The caller can say which bones hold what") {
     }
 }
 
+TEST_CASE("A piece of the skin is held by its own bones only, and goes over into the next as they share it") {
+    const auto g = limb();
+    const auto at = placesOf(*g);
+    // One bone after the other, and a third that runs right beside the first, in the same limb.
+    const auto three = skeletonOf({{-1, {0.f, 0.f, 0.f}}, {0, {0.f, 2.f, 0.f}}, {0, {0.05f, 0.2f, 0.f}}});
+    SkinOptions options;
+    options.ends = {{2, Vector3(0.05f, 1.8f, 0.f)}};
+    const auto over = [](float from, float to, float y) { return std::clamp((y - from) / (to - from), 0.f, 1.f); };
+    CHECK(most(skinWeights(*g, *three, options), at, 2, everywhere) > 0.3f);
+
+    SECTION("one piece: as if there were no other bones") {
+        options.parts = {{{0, 1}, std::vector<float>(at.size(), 1.f)}};
+        const auto w = skinWeights(*g, *three, options);
+        addsUp(w);
+        CHECK(most(w, at, 2, everywhere) == 0.f);
+        float off = 0.f;
+        for (std::size_t v = 0; v < at.size(); ++v)
+            if (at[v].y > 0.8f && at[v].y < 3.2f) off = std::max(off, std::abs(w.of(v)[1] - second(at[v].y)));
+        CHECK(off < 0.03f);
+        // How softly is its own matter, on top of that of the whole.
+        options.parts[0].soft = 0.5f, options.soft = 4.f;
+        const auto soft = skinWeights(*g, *three, options);
+        options.parts.clear(), options.leaveOut = {2}, options.soft = 2.f;
+        CHECK(furthest(soft, skinWeights(*g, *three, options)) < 1e-4f);
+    }
+    SECTION("of one bone each: just as their shares, however sharp") {
+        options.parts = {{{0}, {}}, {{2}, {}}};
+        for (const auto& p : at) options.parts[1].share.push_back(over(1.f, 1.2f, p.y)), options.parts[0].share.push_back(1.f - options.parts[1].share.back());
+        auto w = skinWeights(*g, *three, options);
+        addsUp(w);
+        const auto astray = [&] {
+            float off = most(w, at, 1, everywhere);
+            for (std::size_t v = 0; v < at.size(); ++v) off = std::max(off, std::abs(w.of(v)[2] - over(1.f, 1.2f, at[v].y)));
+            return off;
+        };
+        CHECK(astray() < 1e-5f);
+        // Shares needn't come to 1 by themselves, and a bone that is left out of the rest holds its own piece all the same.
+        for (auto& part : options.parts)
+            for (float& s : part.share) s *= 3.f;
+        options.leaveOut = {2};
+        w = skinWeights(*g, *three, options);
+        CHECK(astray() < 1e-5f);
+    }
+    SECTION("where two meet, each is what it would be by itself") {
+        options.parts = {{{0, 2}, {}}, {{1, 2}, {}}};
+        for (const auto& p : at) options.parts[1].share.push_back(over(0.5f, 1.5f, p.y)), options.parts[0].share.push_back(1.f - options.parts[1].share.back());
+        const auto w = skinWeights(*g, *three, options);
+        addsUp(w);
+        CHECK(most(w, at, 1, [](const Vector3& p) { return p.y < 0.5f; }) == 0.f);
+        CHECK(most(w, at, 0, [](const Vector3& p) { return p.y > 1.5f; }) == 0.f);
+        CHECK(least(w, at, 1, [](const Vector3& p) { return p.y > 3.f; }) > 0.98f);
+    }
+}
+
 TEST_CASE("A root on the floor does not hold the crotch it stands under") {
     const auto body = [](const Vector3& p) {
         const Vector3 q(std::abs(p.x), p.y, p.z);
@@ -496,6 +550,16 @@ TEST_CASE("It says what is wrong with what it is given") {
     wrong([](SkinOptions& o) { o.leaveOut = {0, 1}; });
     wrong([](SkinOptions& o) { o.ends[-1] = Vector3(); });
     wrong([](SkinOptions& o) { o.allow.assign(7, 1); });
+    const std::vector<float> all(placesOf(*g).size(), 1.f);
+    auto gap = all, none = all;
+    gap[7] = 0.f, none[7] = std::numeric_limits<float>::quiet_NaN();
+    wrong([&](SkinOptions& o) { o.parts = {{{0}, {1.f, 1.f, 1.f}}}; });
+    wrong([&](SkinOptions& o) { o.parts = {{{}, all}}; });
+    wrong([&](SkinOptions& o) { o.parts = {{{2}, all}}; });
+    wrong([&](SkinOptions& o) { o.parts = {{{0, 1}, all, 0.f}}; });
+    wrong([&](SkinOptions& o) { o.parts = {{{0, 1}, gap}}; });
+    wrong([&](SkinOptions& o) { o.parts = {{{0, 1}, none}}; });
+    wrong([&](SkinOptions& o) { o.parts = {{{0, 1}, all}}, o.allow.assign(2 * all.size(), 1); });
     g->getAttribute<float>("position")->setX(3, std::numeric_limits<float>::quiet_NaN());
     CHECK_THROWS_AS(skinWeights(*g, *skeleton), std::invalid_argument);
 }

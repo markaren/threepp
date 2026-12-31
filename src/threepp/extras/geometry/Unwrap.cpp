@@ -37,13 +37,15 @@ namespace {
         double area;
     };
 
-    std::vector<Body> lightened(const Surface& s) {
+    // `size`: as how large each triangle counts.
+    std::vector<Body> lightened(const Surface& s, const std::vector<double>& size) {
         std::vector<Body> all;
-        const double area = std::accumulate(s.area.begin(), s.area.end(), 0.);
+        const double whole = std::accumulate(size.begin(), size.end(), 0.);
         for (auto& triangles : bodies(s)) {
             Body b{std::move(triangles), 0, 0.};
-            for (const int i : b.triangles) b.area += s.area[static_cast<std::size_t>(i)];
-            b.light = std::max(static_cast<std::size_t>(std::lround(static_cast<double>(kCoarse) * b.area / area)), kLeast);
+            double sum = 0;
+            for (const int i : b.triangles) b.area += s.area[static_cast<std::size_t>(i)], sum += size[static_cast<std::size_t>(i)];
+            b.light = std::max(static_cast<std::size_t>(std::lround(static_cast<double>(kCoarse) * sum / whole)), kLeast);
             if (s.triangles.size() <= kCoarse * 3 / 2 || b.triangles.size() <= b.light * 3 / 2) b.light = b.triangles.size();
             all.push_back(std::move(b));
         }
@@ -371,6 +373,9 @@ Unwrapped threepp::unwrap(const BufferGeometry& geometry, const UnwrapOptions& o
     if (all == 0) throw std::invalid_argument("unwrap: the geometry has no triangles");
     if (*std::max_element(index.begin(), index.end()) >= static_cast<unsigned int>(position->count())) throw std::invalid_argument("unwrap: the index has vertices that the geometry doesn't");
     if (!options.parts.empty() && options.parts.size() != all) throw std::invalid_argument("unwrap: " + std::to_string(options.parts.size()) + " parts for " + std::to_string(all) + " triangles");
+    if (!options.detail.empty() && options.detail.size() != static_cast<std::size_t>(position->count())) throw std::invalid_argument("unwrap: " + std::to_string(options.detail.size()) + " numbers of detail for " + std::to_string(position->count()) + " vertices");
+    if (!std::all_of(options.detail.begin(), options.detail.end(), [](float d) { return d > 0.f && std::isfinite(d); })) throw std::invalid_argument("unwrap: detail has to be more than 0 everywhere");
+    const auto detail = [&](std::size_t t) { return std::max({options.detail[index[3 * t]], options.detail[index[3 * t + 1]], options.detail[index[3 * t + 2]]}); };// of a triangle
 
     Surface s;
     s.at.reserve(static_cast<std::size_t>(position->count()));
@@ -386,6 +391,26 @@ Unwrapped threepp::unwrap(const BufferGeometry& geometry, const UnwrapOptions& o
         s.triangles.push_back(t), which.push_back(i);
         if (!options.parts.empty()) parts.push_back(options.parts[i]);
     }
+    std::vector<double> times;// as large as it is each part is on the sheet, next to the one with the least detail
+    if (!options.detail.empty()) {// what differs in detail can't be of one piece
+        const float least = *std::min_element(options.detail.begin(), options.detail.end());
+        std::map<std::pair<int, int>, int> number;
+        for (std::size_t i = 0; i < which.size(); ++i) {
+            const int halfs = static_cast<int>(std::floor(2.f * std::log2(detail(which[i]) / least) + 1e-3f));// how often it grows by a half, or nearly
+            const auto [it, fresh] = number.try_emplace({parts.size() > i ? parts[i] : 0, halfs}, static_cast<int>(number.size()));
+            if (fresh) times.push_back(std::ldexp(1., halfs));
+            if (options.parts.empty()) parts.push_back(it->second);
+            else
+                parts[i] = it->second;
+        }
+        if (number.size() == 1) parts.clear(), times.clear();
+    }
+    // All that is shared out goes by this.
+    const auto sizes = [&](const Surface& of, const std::vector<int>& part) {
+        std::vector<double> size = of.area;
+        for (std::size_t i = 0; i < size.size() && !times.empty(); ++i) size[i] *= times[static_cast<std::size_t>(part[i])];
+        return size;
+    };
     s.eased = s.at;
     s.sheets();
     if (!parts.empty()) s.join(parts);
@@ -415,14 +440,16 @@ Unwrapped threepp::unwrap(const BufferGeometry& geometry, const UnwrapOptions& o
         }
     }
     const std::size_t count = s.triangles.size();
-    const auto light = lightened(s);
+    const auto size = sizes(s, parts);
+    const double whole = std::accumulate(size.begin(), size.end(), 0.);
+    const auto light = lightened(s, size);
     s.eased = eased(s, light);
     s.measure();
 
     std::vector<int> coarseParts, number;
     std::vector<Tri> own;
     const Surface c = coarse(s, light, parts, coarseParts, own, number);
-    const auto patch = patches(c, std::min(kPatches, static_cast<int>(c.triangles.size())));
+    const auto patch = patches(c, std::min(kPatches, static_cast<int>(c.triangles.size())), sizes(c, coarseParts));
     const Limits limits{options.stretch, 0.05};
     const Cutting cutting = joined(c, patch, limits);
     std::vector<int> piece = spread(s, own, number, c, cutting.piece);
@@ -453,10 +480,10 @@ Unwrapped threepp::unwrap(const BufferGeometry& geometry, const UnwrapOptions& o
         }, 1);
         std::vector<Part> next;
         for (auto& p : open) {
-            double size = 0;
-            for (const int i : p.triangles) size += s.area[static_cast<std::size_t>(i)];
+            double sum = 0;
+            for (const int i : p.triangles) sum += size[static_cast<std::size_t>(i)];
             // A crumpled spot that is next to nothing of the whole isn't worth a piece of its own.
-            if ((p.laid.whole && p.laid.strained * size <= std::max(3. * limits.share * size, 5e-4 * area)) || p.triangles.size() == 1) {
+            if ((p.laid.whole && p.laid.strained * sum <= std::max(3. * limits.share * sum, 5e-4 * whole)) || p.triangles.size() == 1) {
                 done.push_back(std::move(p));
                 continue;
             }
@@ -472,20 +499,34 @@ Unwrapped threepp::unwrap(const BufferGeometry& geometry, const UnwrapOptions& o
         open = std::move(next);
     }
 
+    if (!options.detail.empty()) {// more texels to a length: as if it were larger
+        for (auto& p : done) {
+            double all = 1e-300, sum = 0;
+            for (const int i : p.triangles) {
+                const double here = s.area[static_cast<std::size_t>(i)] + 1e-300 / static_cast<double>(p.triangles.size());
+                all += here, sum += here * detail(which[static_cast<std::size_t>(i)]);
+            }
+            for (auto& t : p.laid.uv)
+                for (auto& q : t) q = q * (sum / all);
+            for (auto& rim : p.laid.rims)
+                for (auto& q : rim) q = q * (sum / all);
+        }
+    }
+
     // Those that are so long that the sheet can't be three fifths full for them are cut across, if they hold back enough of the
     // others. One that is about all there is stays whole.
     std::vector<double> flat(done.size(), 0.);
     for (std::size_t i = 0; i < done.size(); ++i)
         for (const auto& t : done[i].laid.uv) flat[i] += 0.5 * std::abs(cross(t[1] - t[0], t[2] - t[0]));
-    const double whole = std::accumulate(flat.begin(), flat.end(), 0.), side = std::sqrt(whole / 0.6);
+    const double laid = std::accumulate(flat.begin(), flat.end(), 0.), side = std::sqrt(laid / 0.6);
     std::vector<std::size_t> longer;
-    double held = whole;
+    double held = laid;
     for (std::size_t i = 0; i < done.size(); ++i) {
         std::vector<Point2> points;
         for (const auto& rim : done[i].laid.rims) points.insert(points.end(), rim.begin(), rim.end());
         if (!points.empty() && Extent(points).side > side) longer.push_back(i), held -= flat[i];
     }
-    if (held < 0.2 * whole) longer.clear();
+    if (held < 0.2 * laid) longer.clear();
     for (const std::size_t i : longer) {
         auto shorter = Shortener(s, done[i].triangles, done[i].laid.uv).parts(0.5 * side);
         for (std::size_t k = 0; k < shorter.size(); ++k) {

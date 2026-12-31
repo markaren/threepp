@@ -95,6 +95,11 @@ namespace threepp_py {
                  "A picture with `size` texels to a side for a geometry with a uv, such as unwrap() gives it. The geometry is copied.")
                 .def_property_readonly("size", &Bake::size)
                 .def_property_readonly("texel_size", &Bake::texelSize, "How wide a texel is on the surface, taken over all of it.")
+                .def_property_readonly("texel_sizes", [](const Bake& b) {
+                         auto wide = b.texelSizes();
+                         const auto n = static_cast<py::ssize_t>(wide.size());
+                         return handedOver<float>(std::move(wide), {n});
+                     }, "(N,) float32: how wide each of them is. They differ where unwrap() was given a detail.")
                 .def_property_readonly("texels", [](const Bake& b) { return py::array_t<unsigned int>(static_cast<py::ssize_t>(b.texels().size()), b.texels().data()); },
                                        "(N,) uint32: the texels that the surface shows any of, as column + size * row. The first row is v = 0.")
                 .def_property_readonly("triangles", [](const Bake& b) { return triangles(b.spots()); }, "(N,) uint32: the triangle each lies on.")

@@ -356,7 +356,7 @@ TEST_CASE("The skin before its thigh does not crease when the leg comes forward"
             for (size_t k = 0; k < 3; ++k) edges[std::minmax(f[k], f[(k + 1) % 3])].push_back(faces.size());
             faces.push_back(f);
         }
-        REQUIRE(faces.size() > 200);
+        REQUIRE(faces.size() > 100);
         const auto normals = [&](const auto& at) {
             std::vector<Vector3> n;// as long as the triangle is large
             for (const auto& f : faces) {

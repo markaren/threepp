@@ -20,6 +20,10 @@
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/utils/BufferGeometryUtils.hpp"
 
+#include <optional>
+#include <span>
+#include <stdexcept>
+
 using namespace threepp;
 
 namespace threepp_py {
@@ -229,15 +233,19 @@ namespace threepp_py {
               },
               py::arg("geometry"), py::arg("ratio"), py::arg("error") = 1e-2f);
         m.def("thin_geometry",
-              [](const BufferGeometry& geometry, float off, bool keep_rim) {
+              [](const BufferGeometry& geometry, float off, bool keep_rim, const std::optional<py::array_t<float, py::array::c_style | py::array::forcecast>>& detail) {
+                  const std::span<const float> own(detail ? detail->data() : nullptr, detail ? static_cast<std::size_t>(detail->size()) : 0);
+                  if (detail && (detail->ndim() != 1 || own.empty())) throw std::invalid_argument("thin_geometry: detail must be one number per vertex");
                   py::gil_scoped_release release;
-                  return thinGeometry(geometry, off, keep_rim);
+                  return thinGeometry(geometry, off, keep_rim, own);
               },
-              py::arg("geometry"), py::arg("off"), py::arg("keep_rim") = false,
+              py::arg("geometry"), py::arg("off"), py::arg("keep_rim") = false, py::arg("detail") = py::none(),
               "The same surface in as few triangles as stay within `off` of it, in the geometry's own units. Vertices are "
               "left out and none is moved, so uvs, normals, colours and skin weights stay as they were. Open edges, such as the "
               "hem of a cloth or a hole, stay within `off` as well; keep_rim leaves the vertices along them alone, for a mesh "
               "whose edges meet others.\n\n"
+              "`detail` is a number above 0 for each vertex, and it stays within `off` over that round each: half as far off where it "
+              "is 2. sdf.Parts.detail() gives it for a solid of named parts.\n\n"
               "A mesh that will get a normal map from a Bake needs no normals of its own, and gets lighter without them: "
               "delete_attribute(\"normal\") before this, and compute_vertex_normals() after it.");
 
@@ -247,24 +255,30 @@ namespace threepp_py {
                 .def_property_readonly("pieces", [](const Unwrapped& u) { return py::array_t<int>(static_cast<py::ssize_t>(u.pieces.size()), u.pieces.data()); }, "The piece each triangle belongs to.")
                 .def_property_readonly("vertices", [](const Unwrapped& u) { return py::array_t<unsigned int>(static_cast<py::ssize_t>(u.vertices.size()), u.vertices.data()); }, "Which of the old vertices each vertex was.")
                 .def_readonly("count", &Unwrapped::count, "The number of pieces.")
-                .def_readonly("density", &Unwrapped::density, "Texels to a unit of length.")
+                .def_readonly("density", &Unwrapped::density, "Texels to a unit of length, where the detail is 1.")
                 .def_readonly("used", &Unwrapped::used, "The share of the sheet that is covered.");
         m.def("unwrap",
-              [](const BufferGeometry& geometry, float stretch, int size, float margin, const std::optional<py::array_t<int, py::array::c_style | py::array::forcecast>>& parts) {
-                  UnwrapOptions options{stretch, size, margin, {}};
+              [](const BufferGeometry& geometry, float stretch, int size, float margin, const std::optional<py::array_t<int, py::array::c_style | py::array::forcecast>>& parts, const std::optional<py::array_t<float, py::array::c_style | py::array::forcecast>>& detail) {
+                  UnwrapOptions options{stretch, size, margin, {}, {}};
                   if (parts) {
                       if (parts->ndim() != 1) throw std::invalid_argument("unwrap: parts must be one number per triangle");
                       options.parts.assign(parts->data(), parts->data() + parts->size());
                   }
+                  if (detail) {
+                      if (detail->ndim() != 1 || detail->size() == 0) throw std::invalid_argument("unwrap: detail must be one number per vertex");
+                      options.detail.assign(detail->data(), detail->data() + detail->size());
+                  }
                   py::gil_scoped_release release;
                   return unwrap(geometry, options);
               },
-              py::arg("geometry"), py::arg("stretch") = 1.3f, py::arg("size") = 2048, py::arg("margin") = 4.f, py::arg("parts") = py::none(),
+              py::arg("geometry"), py::arg("stretch") = 1.3f, py::arg("size") = 2048, py::arg("margin") = 4.f, py::arg("parts") = py::none(), py::arg("detail") = py::none(),
               "Lays the surface of any mesh out flat, so that a picture can be put on it: gives it a uv, with its vertices "
               "doubled along the seams. It is cut into few pieces, none of which overlap or are mirrored, all at the same "
               "scale. stretch: how much longer or shorter a length may get, for all but a twentieth of a piece; less stretch is "
               "more pieces. size, margin: texels along the sheet, and how many stay free between two pieces. parts: a number "
-              "per triangle; a seam runs wherever two that differ meet.\n\n"
+              "per triangle; a seam runs wherever two that differ meet. detail: a number above 0 per vertex, for so many times as many "
+              "texels to a length there, as sdf.Parts.detail() gives it. A piece has one scale for all of it, so a seam runs where two of "
+              "them meet that differ by about a half or more.\n\n"
               "A piece far longer than the others, such as a strap, is cut across, as it would make the picture coarser for all "
               "of them. That can only be done between its triangles, and thin_geometry leaves a straight strap with triangles as "
               "long as it is.");

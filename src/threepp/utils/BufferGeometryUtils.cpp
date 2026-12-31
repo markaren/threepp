@@ -20,6 +20,7 @@
 #include <map>
 #include <numeric>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -622,13 +623,47 @@ namespace {
         }
     };
 
+    // How much detail there is to be round each vertex, and the few steps that comes to: in each it differs by less than a half.
+    class Steps {
+
+    public:
+        Steps(std::span<const float> detail, size_t vertices): detail_(detail) {
+            if (detail.empty()) return;
+            if (detail.size() != vertices) throw std::invalid_argument("thinGeometry: " + std::to_string(detail.size()) + " numbers of detail for " + std::to_string(vertices) + " vertices");
+            if (!std::ranges::all_of(detail, [](float d) { return d > 0.f && std::isfinite(d); })) throw std::invalid_argument("thinGeometry: detail has to be more than 0 everywhere");
+            const float least = std::ranges::min(detail);
+            const auto halfs = [&](float d) { return static_cast<int>(std::floor(2.f * std::log2(d / least) + 1e-3f)); };// how often it grows by a half, or nearly
+            std::map<int, float, std::greater<>> most;
+            for (const float d : detail) {
+                auto& m = most.try_emplace(halfs(d), d).first->second;
+                m = std::max(m, d);
+            }
+            most_.clear();
+            std::map<int, size_t> place;
+            for (const auto& [h, m] : most) place[h] = most_.size(), most_.push_back(m);
+            step_.reserve(vertices);
+            for (const float d : detail) step_.push_back(place[halfs(d)]);
+        }
+
+        [[nodiscard]] size_t count() const { return most_.size(); }
+        [[nodiscard]] float most(size_t step) const { return most_[step]; }// in that step, of which the first has the most of all
+        [[nodiscard]] size_t of(unsigned int vertex) const { return step_.empty() ? 0 : step_[vertex]; }
+        [[nodiscard]] float detail(unsigned int vertex) const { return detail_.empty() ? 1.f : detail_[vertex]; }
+
+    private:
+        std::span<const float> detail_;
+        std::vector<float> most_{1.f};
+        std::vector<size_t> step_;
+    };
+
 }// namespace
 
-std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, float off, bool keepRim) {
+std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, float off, bool keepRim, std::span<const float> detail) {
 
     const auto* position = geometry.getAttribute<float>("position");
     if (!position) return {};
     const auto vertices = static_cast<size_t>(position->count());
+    const Steps steps(detail, vertices);
 
     std::vector<unsigned int> from;
     if (const auto* index = geometry.getIndex()) {
@@ -677,6 +712,26 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
     if (const auto& morphs = geometry.getMorphAttributes(); morphs.contains("position")) {
         for (const auto& target : morphs.at("position")) carry(dynamic_cast<const TypedBufferAttribute<float>*>(target.get()), 1.f);
     }
+    // With detail the texture has several scales as well, as unwrap() lays it out, so each piece of it is measured by itself.
+    std::vector<float> scale;// of each vertex, so many times the one above
+    if (texel > 0.f && steps.count() > 1) {
+        std::vector<unsigned int> of(vertices);
+        std::iota(of.begin(), of.end(), 0u);
+        const auto piece = [&](unsigned int v) {
+            while (of[v] != v) v = of[v] = of[of[v]];
+            return v;
+        };
+        for (size_t t = 0; t < from.size(); t += 3) of[piece(from[t + 1])] = piece(from[t]), of[piece(from[t + 2])] = piece(from[t]);
+        std::vector<std::pair<double, double>> size(vertices);
+        for (size_t t = 0; t < from.size(); t += 3) {
+            const auto [real, flat] = areas(from[t], from[t + 1], from[t + 2]);
+            auto& [surface, texture] = size[piece(from[t])];
+            surface += real, texture += flat;
+        }
+        scale.assign(vertices, 1.f);
+        for (unsigned int v = 0; v < vertices; ++v)
+            if (const auto& [surface, texture] = size[piece(v)]; surface > 0. && texture > 1e-12 * surface / (double(texel) * texel)) scale[v] = static_cast<float>(std::sqrt(surface / texture)) / texel;
+    }
 
     std::vector<float> values, weights;
     values.reserve(vertices * static_cast<size_t>(components));
@@ -684,7 +739,8 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
     for (size_t i = 0; i < vertices; ++i) {
         for (const auto& [attribute, weight] : carried) {
             const auto size = static_cast<size_t>(attribute->itemSize());
-            for (size_t k = 0; k < size; ++k) values.push_back(attribute->array()[i * size + k]);
+            const float times = attribute == uv && !scale.empty() ? scale[i] : 1.f;
+            for (size_t k = 0; k < size; ++k) values.push_back(times * attribute->array()[i * size + k]);
         }
     }
 
@@ -704,7 +760,8 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
     const auto corner = [&](unsigned int i) { return Vector3{at[3 * i], at[3 * i + 1], at[3 * i + 2]}; };
     const auto wide = [&](unsigned int a, unsigned int b, unsigned int c, float times) {// so many times that
         const Vector3 u = corner(b) - corner(a), v = corner(c) - corner(a), w = corner(c) - corner(b);
-        return Vector3().crossVectors(u, v).length() > times * off * std::max({u.length(), v.length(), w.length()});
+        const float here = off / std::max({steps.detail(a), steps.detail(b), steps.detail(c)});
+        return Vector3().crossVectors(u, v).length() > times * here * std::max({u.length(), v.length(), w.length()});
     };
     const auto poses = facingPoses(geometry, at, from);
     const auto turned = [&](unsigned int a, unsigned int b, unsigned int c) {
@@ -713,7 +770,8 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
     const auto smeared = [&](unsigned int a, unsigned int b, unsigned int c) {
         if (texel <= 0.f) return false;
         const auto [real, flat] = areas(a, b, c);
-        return flat * texel * texel < 0.02f * real && wide(a, b, c, 3.f);
+        const float here = scale.empty() ? texel : texel * scale[a];
+        return flat * here * here < 0.02f * real && wide(a, b, c, 3.f);
     };
     size_t turnedOwn = 0, smearedOwn = 0;
     std::vector<unsigned char> own(vertices, 0);
@@ -847,10 +905,10 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
     };
 
     // The same until none is spoilt, with its hems within `hem`, or as they are if that is 0. `finer`: how often it may turn to
-    // a finer one.
+    // a finer one. What isn't of this step stays as it is.
     constexpr int often = 3;
-    const std::function<std::vector<unsigned int>(std::span<const unsigned int>, float, float, int)> lean =
-            [&](std::span<const unsigned int> of, float within, float hem, int finer) {
+    const std::function<std::vector<unsigned int>(std::span<const unsigned int>, float, float, int, size_t)> lean =
+            [&](std::span<const unsigned int> of, float within, float hem, int finer, size_t step) {
                 Part part(of);
                 bool slivers = finer == often;
                 std::vector<unsigned char> keep, near;
@@ -861,6 +919,7 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
                 };
                 const auto start = [&] {
                     keep.assign(part.vertices.size(), 0);
+                    for (size_t i = 0; i < keep.size(); ++i) keep[i] = steps.of(part.vertices[i]) != step;
                     mine.assign(hem > 0.f ? hems.vertices.size() : 0, ~0u);
                     for (size_t i = 0; i < mine.size(); ++i) {
                         const auto at = std::ranges::lower_bound(part.vertices, hems.vertices[i]);
@@ -890,7 +949,7 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
                 };
                 start();
                 if (finer > 0 && !near.empty() && (bare || !mend(1.25f))) {
-                    part = Part(lean(of, 0.25f * within, 0.25f * hem, finer - 1));
+                    part = Part(lean(of, 0.25f * within, 0.25f * hem, finer - 1, step));
                     within *= 0.97f;// the two, each its own way, are 1 together
                     slivers = false;
                     start();
@@ -901,25 +960,42 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
                 return thin;
             };
 
-    // A large mesh goes through it in pieces first, side by side: 0.8 off and then 0.6, each its own way, are 1 together.
+    // All steps in turn, each with the triangles that have some of it, as far off as it may be there so many times.
+    const auto inSteps = [&](std::vector<unsigned int> of, float times, bool hemmed) {
+        for (size_t step = 0; step < steps.count(); ++step) {
+            std::vector<unsigned int> some, rest;
+            for (size_t t = 0; t < of.size(); t += 3) {
+                auto& to = steps.of(of[t]) == step || steps.of(of[t + 1]) == step || steps.of(of[t + 2]) == step ? some : rest;
+                to.insert(to.end(), {of[t], of[t + 1], of[t + 2]});
+            }
+            if (some.empty()) continue;
+            const float most = off / steps.most(step);
+            of = lean(some, times * most, hemmed ? most : 0.f, often, step);
+            of.insert(of.end(), rest.begin(), rest.end());
+        }
+        return of;
+    };
+    // A large mesh goes in pieces first, side by side. How far off the two are adds up as the sides of a right angle do, each its
+    // own way: 0.8 and then 0.6 are 1 together.
     constexpr size_t piece = 3 * 12000;
-    if (from.size() < 3 * piece) {
-        if (!keepRim) hems = Hems(at, from);
-        return lean(from, off, keepRim ? 0.f : off, often);
+    float left = 1.f;
+    if (from.size() >= 3 * piece) {
+        std::vector<std::vector<unsigned int>> parts((from.size() + piece - 1) / piece);
+        ThreadPool::shared().parallelFor(0, static_cast<int>(parts.size()), [&](int i) {
+            const auto begin = from.begin() + static_cast<std::ptrdiff_t>(static_cast<size_t>(i) * piece);
+            auto& part = parts[static_cast<size_t>(i)];
+            part.assign(begin, begin + static_cast<std::ptrdiff_t>(std::min(piece, static_cast<size_t>(from.end() - begin))));
+            part = inSteps(std::move(part), 0.8f, false);
+        }, 1);
+        from.clear();
+        for (const auto& part : parts) from.insert(from.end(), part.begin(), part.end());
+        left = 0.6f;
     }
-    const size_t pieces = (from.size() + piece - 1) / piece;
-    std::vector<std::vector<unsigned int>> parts(pieces);
-    ThreadPool::shared().parallelFor(0, static_cast<int>(pieces), [&](int i) {
-        const size_t first = static_cast<size_t>(i) * piece;
-        parts[static_cast<size_t>(i)] = lean(std::span(from).subspan(first, std::min(piece, from.size() - first)), 0.8f * off, 0.f, often);
-    }, 1);
-    std::vector<unsigned int> joined;
-    for (const auto& part : parts) joined.insert(joined.end(), part.begin(), part.end());
-    if (!keepRim) hems = Hems(at, joined);// as they were: no piece has lost any of its edges
-    return lean(joined, 0.6f * off, keepRim ? 0.f : off, often);
+    if (!keepRim) hems = Hems(at, from);// as they were: no piece has lost any of its edges
+    return inSteps(std::move(from), left, !keepRim);
 }
 
-std::shared_ptr<BufferGeometry> threepp::thinGeometry(const BufferGeometry& geometry, float off, bool keepRim) {
+std::shared_ptr<BufferGeometry> threepp::thinGeometry(const BufferGeometry& geometry, float off, bool keepRim, std::span<const float> detail) {
 
     std::vector<std::pair<std::string, WeldedAttribute>> attributes;
     for (const auto& [name, attribute] : geometry.getAttributes()) attributes.emplace_back(name, WeldedAttribute(*attribute));
@@ -934,7 +1010,7 @@ std::shared_ptr<BufferGeometry> threepp::thinGeometry(const BufferGeometry& geom
         return geometry.clone();
     }
 
-    auto index = thinnedIndex(geometry, off, keepRim);
+    auto index = thinnedIndex(geometry, off, keepRim, detail);
     std::vector<unsigned int> place(static_cast<size_t>(geometry.getAttribute<float>("position")->count()), ~0u);
     unsigned int kept = 0;
     for (auto& i : index) {

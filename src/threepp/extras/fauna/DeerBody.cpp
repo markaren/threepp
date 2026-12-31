@@ -3,6 +3,7 @@
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/extras/geometry/Bake.hpp"
 #include "threepp/extras/geometry/Sdf.hpp"
+#include "threepp/extras/geometry/SdfParts.hpp"
 #include "threepp/extras/geometry/SkinWeights.hpp"
 #include "threepp/extras/geometry/Unwrap.hpp"
 #include "threepp/materials/MeshPhysicalMaterial.hpp"
@@ -19,9 +20,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
-#include <numeric>
 #include <optional>
-#include <span>
 #include <vector>
 
 using namespace threepp;
@@ -152,6 +151,15 @@ namespace {
         }
         // No nearer than this.
         [[nodiscard]] float atLeast(const Vector3& p) const { return (p - middle_).length() - reach_; }
+        // All of it is in here.
+        [[nodiscard]] Box3 box() const {
+            Box3 all;
+            for (const auto& s : samples_) {
+                const float r = std::max({s.ring.over, s.ring.under, s.ring.side});
+                all.expandByPoint(s.ring.at - Vector3(r, r, r)), all.expandByPoint(s.ring.at + Vector3(r, r, r));
+            }
+            return all;
+        }
 
     private:
         struct Sample {
@@ -243,6 +251,9 @@ namespace {
         std::array<Vector3, Rig::count> joints;
         std::array<Vector3, 2> toes;// of the left hoof in front and behind: the middle of its sole
 
+        sdf::Parts solid;// all of it but its antlers
+
+        Sculpt(const Sculpt&) = delete;// its parts know where it is
         explicit Sculpt(const Build& b): build(b) {
 
             const float n = b.neck, d = b.depth, w = b.slim, l = b.limbs, f = 48.f * (b.length - 1.f);// the neck goes with the chest
@@ -346,6 +357,7 @@ namespace {
             toes = {Vector3(9.2f * w, 0.f, 36.5f * b.length + 7.0f), Vector3(9.2f * w, 0.f, -52.4f * b.length + 7.2f)};
 
             grow();
+            assemble();
         }
 
         static Vector3 mirrored(const Vector3& p) { return {-p.x, p.y, p.z}; }
@@ -365,31 +377,7 @@ namespace {
         [[nodiscard]] static Vector3 turnedFromHead(const Vector3& h) { return Vector3(h.x, 0.f, 0.f) + kUp * h.y + kOut * h.z; }
 
         // All of it but its antlers.
-        [[nodiscard]] float operator()(const Vector3& at) const { return trunkAndLimbs(at, true); }
-        [[nodiscard]] float trunkAndLimbs(const Vector3& at, bool tail) const {
-            const Vector3 p = left(at);
-            float d = parts_[0].shape.distance(p);
-            for (size_t i = 1; i < parts_.size(); ++i) {
-                const Part& part = parts_[i];
-                if (part.region == Dock && !tail) continue;
-                if (part.shape.atLeast(p) < d + part.blend) d = sdf::join(d, part.shape.distance(p), part.blend);
-            }
-            d = sdf::join(d, trunkDetails(p), 6.f);
-            if ((p - origin_).length() < 52.f * build.head) d = sdf::join(d, head(inHead(p)) * (build.head * std::min(build.broad, 1.f)), 4.f);
-            if (p.y < 22.f) {
-                for (int k = 0; k < 2; ++k) {
-                    if (const Vector3 q = p - toes[static_cast<size_t>(k)]; q.length() < 26.f) d = foot(d, q);
-                }
-            }
-            return d;
-        }
-
-        // How much of a place on the skin is tail, 0 to 1: as far as it stands out of where the rump would be without one.
-        [[nodiscard]] float tailAt(const Vector3& at) const {
-            for (const Part& part : parts_)
-                if (part.region == Dock && part.shape.atLeast(left(at)) < 1.f) return ramp(0.4f, 2.6f, trunkAndLimbs(at, false));
-            return 0.f;
-        }
+        [[nodiscard]] float operator()(const Vector3& at) const { return solid(at); }
 
         // `fine` with its furrows and pearls, which are for the pictures.
         [[nodiscard]] float antler(const Vector3& at, bool fine = true) const {
@@ -493,14 +481,6 @@ namespace {
             return x;
         }
 
-        // Bones that show under the skin.
-        [[nodiscard]] float trunkDetails(const Vector3& p) const {
-            const float l = build.length, w = build.slim;
-            float d = sdf::ellipsoid(p, {9.6f * w, 108.5f, -25.f * l}, {4.2f, 3.6f, 6.5f});             // the point of the hip
-            d = std::min(d, sdf::ellipsoid(p, {5.0f * w, 104.f, -57.5f * l}, {3.0f, 4.0f, 3.2f}));       // and of the buttock
-            return std::min(d, sdf::ellipsoid(p, {10.6f * w, 85.f, 50.5f * l}, {3.6f, 4.8f, 3.6f}));     // and of the shoulder
-        }
-
         // The skull and what is on it, but for its openings.
         [[nodiscard]] float bones(const Vector3& p) const {
             float d = face_->distance(p);
@@ -555,21 +535,63 @@ namespace {
             return d;
         }
 
-        // What is below the fetlock, `p` from the middle of the sole, and the shank `d` runs into it.
-        [[nodiscard]] float foot(float d, const Vector3& p) const {
-            const float l = build.limbs;
-            const float x = std::abs(p.x) / l;// the two toes are alike
-            const Vector3 q{x, p.y, p.z};
-            d = sdf::join(d, sdf::cone(q, {0.9f, 13.f, -6.7f}, {1.45f, 6.6f, -2.3f}, 2.0f, 1.75f), 1.3f);
-            // the hoof: round in front and outside, flat within and below, drawn out to its tip
-            const float skew = q.z + 0.55f * (q.y - 1.f);
-            float claw = sdf::ellipsoid({q.x, q.y, skew}, {1.35f, 0.4f, -0.1f}, {1.7f - 0.028f * (q.z + 4.f), 6.6f, 4.9f});
-            claw = std::max(claw, 0.8f * (q.y + 0.52f * q.z - 5.4f));// the coronet slopes back
-            claw = std::max({claw, -q.y, 0.17f + 0.02f * std::max(q.z, 0.f) - q.x});
-            d = sdf::join(d, claw, 0.35f);
-            // the two small ones behind
-            d = sdf::join(d, sdf::cone(q, {1.6f, 11.6f, -9.0f}, {1.85f, 8.2f, -9.9f}, 0.95f, 0.55f), 0.6f);
-            return d;
+        // Names what it is made of, and says which bones hold it.
+        void assemble() {
+            const auto run = [](std::initializer_list<std::pair<int, int>> from) {
+                std::vector<int> all;
+                for (const auto& [first, last] : from)
+                    for (int bone = first; bone <= last; ++bone) all.push_back(bone);
+                return all;
+            };
+            solid["trunk"].bones = run({{Rig::Pelvis, Rig::Chest}});
+            solid["neck"] = {.bones = run({{Rig::Chest, Rig::NeckTop}}), .soft = 2.f};// its root is on the chest as well
+            solid["head"] = {.bones = {Rig::Head}, .give = 14.f, .cell = 0.24f, .detail = 2.f};// it is where one looks
+            solid["ear"] = {.mirrored = true, .bones = {Rig::Head, Rig::EarLeft, Rig::EarRight}};
+            solid["foreleg"] = {.mirrored = true, .bones = run({{Rig::BladeLeft, Rig::HoofLeft}, {Rig::BladeRight, Rig::HoofRight}})};
+            // A haunch is as much on the pelvis as on the thigh, and takes the skin round it along a good way.
+            solid["hindleg"] = {.mirrored = true, .bones = run({{Rig::Pelvis, Rig::Pelvis}, {Rig::ThighLeft, Rig::HindHoofLeft}, {Rig::ThighRight, Rig::HindHoofRight}}), .give = 32.f};
+            solid["tail"].bones = run({{Rig::Tail, Rig::TailTip}});
+            solid["hoof"] = {.mirrored = true, .cell = 0.24f};
+            // The knee comes far forward and goes far back. Halfway from it to the ribs the skin is loose.
+            solid["flank"] = {.mirrored = true, .bones = {Rig::FlankLeft, Rig::FlankRight}, .give = 28.f};
+
+            constexpr std::array<const char*, regions> names{"trunk", "neck", "head", "foreleg", "hindleg", "tail"};
+            for (const Part& part : parts_) solid.join(names[part.region], [&shape = part.shape](const Vector3& p) { return shape.distance(p); }, part.shape.box(), part.blend);
+
+            // Bones that show under the skin: the points of the hip, of the buttock and of the shoulder.
+            const float l = build.length, w = build.slim;
+            const auto knob = [&](const char* part, const Vector3& at, const Vector3& radii) {
+                solid.join(part, [=](const Vector3& p) { return sdf::ellipsoid(left(p), at, radii); }, {{-at.x - radii.x, at.y - radii.y, at.z - radii.z}, at + radii}, 6.f);
+            };
+            knob("trunk", {9.6f * w, 108.5f, -25.f * l}, {4.2f, 3.6f, 6.5f});
+            knob("trunk", {5.0f * w, 104.f, -57.5f * l}, {3.0f, 4.0f, 3.2f});
+            const Vector3 shoulder{10.6f * w, 85.f, 50.5f * l}, radii{3.6f, 4.8f, 3.6f};
+            solid.join("foreleg", [=](const Vector3& p) { return sdf::ellipsoid(p, shoulder, radii); }, {shoulder - radii, shoulder + radii}, 6.f);
+
+            const float h = build.head;
+            solid.join("head", [this](const Vector3& p) { return head(inHead(left(p))) * (build.head * std::min(build.broad, 1.f)); }, {origin_ - Vector3(23.f, 19.f, 7.f) * h, origin_ + Vector3(23.f, 18.5f, 38.f) * h}, 4.f);
+            // An ear takes some of the head along, but nothing of the eye.
+            solid.mark("ear", [this](const Vector3& p) { return build.head * sdf::capsule(inHead(p), kEarRoot, kEarRoot + kEarUp * kEarLength, 6.5f); }, sdf::Parts::everywhere(), 5.f);
+            // The breastbone is of the ribs. The neck runs down over it, but goes to the grass without it.
+            solid.mark("trunk", [w, l](const Vector3& p) { return sdf::ellipsoid(p, {0.f, 76.f, 48.f * l}, {12.f * w, 10.f, 14.f}); }, sdf::Parts::everywhere(), 14.f);
+            solid.mark("flank", [l](const Vector3& p) { return sdf::capsule(p, {13.f, 104.f, -24.f * l}, {13.f, 80.f, -20.f * l}, 6.f); });
+
+            for (const Vector3& toe : toes) {
+                const float thick = build.limbs;
+                const auto put = [&](const Vector3& low, const Vector3& high, float blend, const auto& shape) {// all about the middle of the sole; the two toes are alike
+                    solid.join("hoof", [shape, thick, toe](const Vector3& p) { return shape(Vector3(std::abs(p.x - toe.x) / thick, p.y - toe.y, p.z - toe.z)); }, {toe + low, toe + high}, blend);
+                };
+                put({-4.f, 4.f, -9.f}, {4.f, 15.5f, 0.f}, 1.3f, [](const Vector3& q) { return sdf::cone(q, {0.9f, 13.f, -6.7f}, {1.45f, 6.6f, -2.3f}, 2.0f, 1.75f); });
+                // the hoof: round in front and outside, flat within and below, drawn out to its tip
+                put({-4.f, -0.5f, -9.f}, {4.f, 8.f, 7.f}, 0.35f, [](const Vector3& q) {
+                    const float skew = q.z + 0.55f * (q.y - 1.f);
+                    float claw = sdf::ellipsoid({q.x, q.y, skew}, {1.35f, 0.4f, -0.1f}, {1.7f - 0.028f * (q.z + 4.f), 6.6f, 4.9f});
+                    claw = std::max(claw, 0.8f * (q.y + 0.52f * q.z - 5.4f));// the coronet slopes back
+                    return std::max({claw, -q.y, 0.17f + 0.02f * std::max(q.z, 0.f) - q.x});
+                });
+                // the two small ones behind
+                put({-4.f, 7.f, -11.f}, {4.f, 13.f, -7.5f}, 0.6f, [](const Vector3& q) { return sdf::cone(q, {1.6f, 11.6f, -9.0f}, {1.85f, 8.2f, -9.9f}, 0.95f, 0.55f); });
+            }
         }
 
         // The antlers: a beam that sweeps back, out and in again, with its tines.
@@ -636,6 +658,15 @@ namespace {
         return all;
     }
 
+    // How much finer than the rest each place on the skin is. The antlers are not of the solid.
+    std::vector<float> detailOf(const Sculpt& sculpt, const BufferGeometry& skin) {
+        const auto at = vectorsOf(skin, "position");
+        auto detail = sculpt.solid.detail(at);
+        for (size_t i = 0; i < at.size(); ++i)
+            if (sculpt.onAntler(at[i])) detail[i] = 1.f;
+        return detail;
+    }
+
     // The whole of it in one plain skin, with the weights that all else gets its own from.
     std::shared_ptr<BufferGeometry> held(const Sculpt& sculpt) {
         const auto plain = sdf::mesh(sculpt, {{-34.f, -1.f, -80.f}, {34.f, 170.f, 138.f}}, 1.1f, {.crumbs = 0.05f}).geometry();
@@ -649,7 +680,8 @@ namespace {
         }
         bones[0]->updateMatrixWorld(true);
         SkinOptions options;
-        options.leaveOut = {Rig::Jaw, Rig::LidLeft, Rig::LidRight, Rig::Tail, Rig::TailTip, Rig::FlankLeft, Rig::FlankRight};
+        options.parts = sculpt.solid.held(*plain);
+        options.leaveOut = {Rig::FlankLeft, Rig::FlankRight};// they hang from the trunk and are no part of it
         const Vector3 ear = sculpt.fromHead(kEarRoot + kEarUp * kEarLength);
         options.ends = {{Rig::Head, sculpt.fromHead({0.f, 0.f, 35.f})}, {Rig::EarLeft, ear}, {Rig::EarRight, Sculpt::mirrored(ear)}};
         for (int k = 0; k < 2; ++k) {
@@ -657,81 +689,7 @@ namespace {
             options.ends[Rig::HoofLeft + 6 * k] = sculpt.toes[0] * side + Vector3(0.f, 1.f, 3.f);
             options.ends[Rig::HindHoofLeft + 5 * k] = sculpt.toes[1] * side + Vector3(0.f, 1.f, 3.f);
         }
-        auto weights = skinWeights(*plain, *Skeleton::create(bones), options);
-        const auto at = vectorsOf(*plain, "position");
-        // Belly and flanks hang from the trunk: an elbow that comes up does not take them along.
-        for (size_t i = 0; i < at.size(); ++i) {
-            const auto w = weights.of(i);
-            const float z = at[i].z / sculpt.build.length, stays = ramp(-23.f, -9.f, z) * ramp(28.f, 18.f, z) * ramp(50.f, 56.f, at[i].y);
-            for (size_t b = Rig::BladeLeft; b <= Rig::HoofRight; ++b) w[Rig::Back] += w[b] * stays, w[b] *= 1.f - stays;
-        }
-        // From the thigh to the ribs the skin gives way little by little. The knee comes far forward and goes far back, and in a
-        // short stretch the skin before it would fold. Halfway it is held by the flank.
-        for (size_t i = 0; i < at.size(); ++i) {
-            const auto w = weights.of(i);
-            const float y = at[i].y, z = at[i].z / sculpt.build.length;
-            const auto along = [&](float a, float b, float c, float d) {// at heights of 70, 80, 92 and 104
-                return y < 80.f ? mix(a, b, saturate((y - 70.f) / 10.f)) : (y < 92.f ? mix(b, c, (y - 80.f) / 12.f) : mix(c, d, saturate((y - 92.f) / 12.f)));
-            };
-            const float from = along(-26.f, -32.f, -42.f, -46.f), to = along(-3.f, -2.f, -2.f, -4.f), t = saturate((z - from) / (to - from));
-            const float low = ramp(58.f, 66.f, y), here = ramp(-46.f, -30.f, z) * low;
-            for (const int side : {0, 1}) {
-                const std::span<float> leg = w.subspan(static_cast<size_t>(Rig::ThighLeft + 5 * side), 5);
-                const float was = std::accumulate(leg.begin(), leg.end(), 0.f), x = side == 0 ? at[i].x : -at[i].x;
-                float held = 0.f, flank = 0.f;
-                if (x > 0.f) {
-                    const float most = ramp(114.f, 92.f, y) * ramp(1.f, 9.f, x / sculpt.build.slim), all = mix(was, most * (1.f - t), here);
-                    flank = most * (1.f - std::abs(2.f * t - 1.f)) * ramp(104.f, 86.f, y) * here;
-                    held = std::max(all - 0.5f * flank, 0.f), flank = std::min(flank, 1.f - held);
-                } else {
-                    held = was * (1.f - ramp(-26.f, -14.f, z) * low);
-                }
-                if (was > 1e-4f) {
-                    for (float& of : leg) of *= held / was;
-                } else {
-                    leg[0] = 0.6f * held, leg[1] = 0.4f * held;
-                }
-                w[static_cast<size_t>(Rig::FlankLeft + side)] = flank;
-                w[Rig::Back] += was - held - flank;
-            }
-        }
-        // The trunk goes from one bone of the spine to the next by where it is along it, so slowly that it does not fold.
-        for (size_t i = 0; i < at.size(); ++i) {
-            constexpr std::array<std::pair<int, float>, 4> spine{{{Rig::Pelvis, -46.f}, {Rig::Loin, -20.f}, {Rig::Back, 8.f}, {Rig::Chest, 42.f}}};// each and its middle
-            const auto w = weights.of(i);
-            const float z = at[i].z / sculpt.build.length;
-            float all = 0.f;
-            for (const auto& [bone, middle] : spine) all += w[static_cast<size_t>(bone)];
-            all = std::max(all, 0.f);
-            for (size_t k = 0; k < spine.size(); ++k) {
-                const float from = k > 0 ? ramp(spine[k - 1].second, spine[k].second, z) : 1.f, to = k + 1 < spine.size() ? ramp(spine[k].second, spine[k + 1].second, z) : 0.f;
-                w[static_cast<size_t>(spine[k].first)] = all * (from - to);
-            }
-        }
-        // The breast between its legs stays with the ribs when a leg goes back.
-        for (size_t i = 0; i < at.size(); ++i) {
-            const auto w = weights.of(i);
-            const Vector3 p = left(at[i]);
-            const float ribs = ramp(7.5f, 5.f, p.x / sculpt.build.slim) * ramp(56.f, 62.f, p.y);
-            for (const int side : {0, 6}) {
-                for (const auto& [bone, share] : {std::pair{Rig::ArmLeft, 0.6f}, {Rig::ForearmLeft, 1.f}, {Rig::ShinLeft, 1.f}}) {
-                    float& of = w[static_cast<size_t>(bone + side)];
-                    w[Rig::Chest] += of * ribs * share, of *= 1.f - ribs * share;
-                }
-            }
-        }
-        // The tail has its own skin and no other: the buttocks beside it would go up with it.
-        const Vector3 dock = sculpt.joints[Rig::Tail], way = sculpt.joints[Rig::TailTip] - dock;
-        const float bone = way.length();
-        for (size_t i = 0; i < at.size(); ++i) {
-            const float tail = sculpt.tailAt(at[i]);
-            if (tail <= 0.f) continue;
-            const auto w = weights.of(i);
-            for (float& of : w) of *= 1.f - tail;
-            const float tip = ramp(bone - 4.f, bone + 4.f, (at[i] - dock).dot(way) / bone);
-            w[Rig::Tail] = tail * (1.f - tip), w[Rig::TailTip] = tail * tip;
-        }
-        setSkinWeights(*plain, weights);
+        setSkinWeights(*plain, skinWeights(*plain, *Skeleton::create(bones), options));
         return plain;
     }
 
@@ -759,7 +717,8 @@ namespace {
     }
 
     // In as few triangles as it takes to stay within `off` of it, at rest and with every joint bent.
-    std::shared_ptr<BufferGeometry> thinned(const BufferGeometry& skin, const std::array<Vector3, Rig::count>& rest, float off) {
+    std::shared_ptr<BufferGeometry> thinned(const BufferGeometry& skin, const Sculpt& sculpt, float off) {
+        const auto& rest = sculpt.joints;
         const auto &position = skin.getAttribute<float>("position")->array(), &index = skin.getAttribute<float>("skinIndex")->array(), &weight = skin.getAttribute<float>("skinWeight")->array();
         const auto posed = skin.clone();
         posed->deleteAttribute("normal");
@@ -779,7 +738,7 @@ namespace {
             posed->getOrCreateMorphAttribute("position")->emplace_back(FloatBufferAttribute::create(bent, 3));
         }
         const auto thin = skin.clone();
-        thin->setIndex(thinnedIndex(*posed, off));
+        thin->setIndex(thinnedIndex(*posed, off, false, detailOf(sculpt, skin)));
         thin->deleteAttribute("normal");
         return thinGeometry(*thin, 0.f);// without the vertices that are left over
     }
@@ -1076,7 +1035,10 @@ namespace {
         for (size_t i = 0; i < count; ++i) {
             if (places[i].y < 16.f || places[i].y > 150.f || sculpt.inHead(left(places[i])).z > -8.f) of.push_back(i), fine.push_back(places[i]);
         }
-        fine = sdf::normals(sdf::inBatches([&](const Vector3& p) { return sculpt.whole(p); }), fine, 0.6f * bake.texelSize());
+        const auto wide = bake.texelSizes();
+        std::vector<float> steps(of.size());
+        for (size_t i = 0; i < of.size(); ++i) steps[i] = 0.6f * wide[of[i]];
+        fine = sdf::normals(sdf::inBatches([&](const Vector3& p) { return sculpt.whole(p); }), fine, steps);
         for (size_t i = 0; i < of.size(); ++i) faces[of[i]] = fine[i];
         const auto fur = furOf(sculpt, skin, kPicture, colours, seed + 1).geometry();
         const auto hairs = bake.onto(*fur, 2.5f);
@@ -1222,38 +1184,37 @@ DeerBody fauna::makeDeer(const DeerParams& params) {
     body.rig.gaze = Sculpt::turnedFromHead(kGaze), body.rig.lids = Sculpt::turnedFromHead(kFore), body.rig.ear = Sculpt::turnedFromHead(kEarUp), body.rig.tail = kTailOut;
     for (size_t f = 0; f < 4; ++f) body.rig.soles[f] = (f % 2 == 0 ? sculpt.toes[f / 2] : Sculpt::mirrored(sculpt.toes[f / 2])) * scale;
 
-    // The skin: the head and the feet finer than the rest, each cut off by the same plane as what it sits on.
-    const float chin = 78.f + 48.f * (sculpt.build.length - 1.f);
-    std::array<sdf::Surface, 4> cut;
+    sdf::Surface hide, antlers;
     std::shared_ptr<BufferGeometry> weights;
-    ThreadPool::shared().parallelFor(0, 5, [&](int i) {
-        if (i == 0) cut[0] = sdf::mesh(sculpt, {{-34.f, 16.f, -80.f}, {34.f, 172.f, chin}}, 0.8f);
-        if (i == 1) cut[1] = sdf::mesh(sculpt, {{-30.f, 98.f, chin}, {30.f, 172.f, chin + 60.f}}, 0.24f);
-        if (i == 2) cut[2] = sdf::mesh(sculpt, {{-20.f, -1.f, -75.f}, {20.f, 16.f, 60.f}}, 0.32f);
-        if (i == 3 && sculpt.hasAntlers()) cut[3] = sdf::mesh([&](const Vector3& p) { return sculpt.antler(p, false); }, {{-48.f, 135.f, 30.f}, {48.f, 250.f, 130.f}}, 0.36f, {.crumbs = 0.02f});
-        if (i == 4) weights = held(sculpt);
+    ThreadPool::shared().parallelFor(0, 3, [&](int i) {
+        if (i == 0) hide = sdf::mesh(sculpt.solid, {{-34.f, -1.f, -80.f}, {34.f, 172.f, 138.f + 48.f * (sculpt.build.length - 1.f)}}, 0.96f, {.crumbs = 0.01f});
+        if (i == 1 && sculpt.hasAntlers()) antlers = sdf::mesh([&](const Vector3& p) { return sculpt.antler(p, false); }, {{-48.f, 135.f, 30.f}, {48.f, 250.f, 130.f}}, 0.36f, {.crumbs = 0.02f});
+        if (i == 2) weights = held(sculpt);
     }, 1);
-    std::vector<Vector3> at;
-    std::vector<unsigned int> index;
-    for (const auto& s : cut) {
-        const auto from = static_cast<unsigned int>(at.size());
-        at.insert(at.end(), s.positions.begin(), s.positions.end());
-        for (const auto i : s.index) index.push_back(i + from);
-    }
-    const size_t skinCount = at.size() - cut[3].positions.size();
-    auto skin = geometryOf(at, index);
+    auto skin = geometryOf(hide.positions, hide.index);
     carryWeights(*weights, *skin);
     jaw(*skin, sculpt);
-    // The antlers are of the head alone.
-    {
-        auto &b = skin->getAttribute<float>("skinIndex")->array(), &w = skin->getAttribute<float>("skinWeight")->array();
-        for (size_t i = skinCount; i < at.size(); ++i)
-            for (size_t k = 0; k < 4; ++k) b[4 * i + k] = k == 0 ? static_cast<float>(Rig::Head) : 0.f, w[4 * i + k] = k == 0 ? 1.f : 0.f;
+    if (!antlers.empty()) {// they are of the head alone
+        const auto on = geometryOf(antlers.positions, antlers.index);
+        std::vector<float> b(4 * antlers.positions.size(), 0.f), w = b;
+        for (size_t i = 0; i < b.size(); i += 4) b[i] = static_cast<float>(Rig::Head), w[i] = 1.f;
+        on->setAttribute("skinIndex", FloatBufferAttribute::create(b, 4));
+        on->setAttribute("skinWeight", FloatBufferAttribute::create(w, 4));
+        skin = mergeBufferGeometries({skin, on});
     }
 
-    skin = thinned(*skin, sculpt.joints, kLevels[0].off);
+    skin = thinned(*skin, sculpt, kLevels[0].off);
     UnwrapOptions flat;
     flat.size = params.texture;
+    flat.detail = detailOf(sculpt, *skin);
+    // The legs are cut off, so that no piece of the texture goes from the body on down into them.
+    std::vector<float> leg(static_cast<size_t>(skin->getAttribute<float>("position")->count()), 0.f);
+    for (const char* part : {"foreleg", "hindleg", "hoof"}) {
+        const auto share = sculpt.solid.share(part, *skin);
+        for (size_t i = 0; i < leg.size(); ++i) leg[i] += share[i];
+    }
+    const auto& corner = skin->getIndex()->array();
+    for (size_t t = 0; t < corner.size(); t += 3) flat.parts.push_back(leg[corner[t]] + leg[corner[t + 1]] + leg[corner[t + 2]] > 1.5f);
     skin = unwrap(*skin, flat).geometry;
     face(*skin, sculpt);
 
@@ -1271,7 +1232,7 @@ DeerBody fauna::makeDeer(const DeerParams& params) {
         auto& level = body.levels[l];
         level.skin = skin;
         if (l > 0) {
-            level.skin = thinned(*skin, sculpt.joints, f.off);
+            level.skin = thinned(*skin, sculpt, f.off);
             face(*level.skin, sculpt);
         }
         if (f.longer > 0.f) {

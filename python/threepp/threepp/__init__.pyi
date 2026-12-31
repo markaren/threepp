@@ -751,6 +751,11 @@ class Bake:
         How wide a texel is on the surface, taken over all of it.
         """
     @property
+    def texel_sizes(self) -> numpy.typing.NDArray[numpy.float32]:
+        """
+        (N,) float32: how wide each of them is. They differ where unwrap() was given a detail.
+        """
+    @property
     def texels(self) -> numpy.typing.NDArray[numpy.uint32]:
         """
         (N,) uint32: the texels that the surface shows any of, as column + size * row. The first row is v = 0.
@@ -20148,7 +20153,7 @@ class Unwrapped:
     @property
     def density(self) -> float:
         """
-        Texels to a unit of length.
+        Texels to a unit of length, where the detail is 1.
         """
     @property
     def geometry(self) -> BufferGeometry:
@@ -22822,7 +22827,7 @@ def set_skin_weights(geometry: BufferGeometry, weights: typing.Any) -> None:
     """
 def simplify_geometry(geometry: BufferGeometry, ratio: typing.SupportsFloat | typing.SupportsIndex, error: typing.SupportsFloat | typing.SupportsIndex = 0.009999999776482582) -> BufferGeometry:
     ...
-def skin_weights(geometry: BufferGeometry, skeleton: Skeleton, ends: collections.abc.Mapping[typing.SupportsInt | typing.SupportsIndex | str, Vector3 | typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"]] = {}, leave_out: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex | str] = [], allow: typing.Annotated[numpy.typing.ArrayLike, numpy.bool] | None = None, soft: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> numpy.typing.NDArray[numpy.float32]:
+def skin_weights(geometry: BufferGeometry, skeleton: Skeleton, ends: collections.abc.Mapping[typing.SupportsInt | typing.SupportsIndex | str, Vector3 | typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"]] = {}, leave_out: collections.abc.Sequence[typing.SupportsInt | typing.SupportsIndex | str] = [], allow: typing.Annotated[numpy.typing.ArrayLike, numpy.bool] | None = None, soft: typing.SupportsFloat | typing.SupportsIndex = 1.0, parts: sdf.Parts | None = None) -> numpy.typing.NDArray[numpy.float32]:
     """
     How much each vertex of a mesh follows each bone of a skeleton, which is what lets a figure bend: (V, B) float32, each row adding up to 1.
     
@@ -22835,6 +22840,8 @@ def skin_weights(geometry: BufferGeometry, skeleton: Skeleton, ends: collections
     The skeleton is taken as it was bound, and the geometry as standing in the same place. Each vertex is held by the nearest bone it can see from inside the body, so nothing reaches across a gap, from one finger to the next or from a hand to the hip beside it. A thin arm holds little of the thick chest it hangs by, and a head goes with its bone as one thing. Then the bones go over into each other about as softly as the limb is thick, or `soft` times that.
     
     A bone runs to every joint that comes next, and the last one of a limb as far as the limb goes. `ends` says where one ends instead, as {"head": (0, 1.8, 0)}: bones go by name or number. `leave_out` are bones that hold nothing, because you give them a share yourself afterwards. A jaw is best done so: its joint is in the middle of the head, and by itself it would take half the face along. A root that stands on the floor is left out without being asked. `allow` is a (V, B) array that says which bones may hold which vertices, if the shape alone does not. A vertex that none may hold follows those round it.
+    
+    `parts` are the sdf.Parts that the figure is made of, where they are known: each is held by its own bones as if there were no others, and where two of them meet, the one goes over into the other as their shapes do. A belly does not go along with the leg beside it, however near that is. Bones that no part has hold nothing, and one that is left out still holds a part that names it.
     """
 def sonar_ray_directions(model: SonarModel) -> numpy.typing.NDArray[numpy.float32]:
     """
@@ -22860,15 +22867,17 @@ def terrain_to_json(params: TerrainParams) -> str:
     """
     Serialise TerrainParams to a JSON string.
     """
-def thin_geometry(geometry: BufferGeometry, off: typing.SupportsFloat | typing.SupportsIndex, keep_rim: bool = False) -> BufferGeometry:
+def thin_geometry(geometry: BufferGeometry, off: typing.SupportsFloat | typing.SupportsIndex, keep_rim: bool = False, detail: typing.Annotated[numpy.typing.ArrayLike, numpy.float32] | None = None) -> BufferGeometry:
     """
     The same surface in as few triangles as stay within `off` of it, in the geometry's own units. Vertices are left out and none is moved, so uvs, normals, colours and skin weights stay as they were. Open edges, such as the hem of a cloth or a hole, stay within `off` as well; keep_rim leaves the vertices along them alone, for a mesh whose edges meet others.
     
+    `detail` is a number above 0 for each vertex, and it stays within `off` over that round each: half as far off where it is 2. sdf.Parts.detail() gives it for a solid of named parts.
+    
     A mesh that will get a normal map from a Bake needs no normals of its own, and gets lighter without them: delete_attribute("normal") before this, and compute_vertex_normals() after it.
     """
-def unwrap(geometry: BufferGeometry, stretch: typing.SupportsFloat | typing.SupportsIndex = 1.2999999523162842, size: typing.SupportsInt | typing.SupportsIndex = 2048, margin: typing.SupportsFloat | typing.SupportsIndex = 4.0, parts: typing.Annotated[numpy.typing.ArrayLike, numpy.int32] | None = None) -> Unwrapped:
+def unwrap(geometry: BufferGeometry, stretch: typing.SupportsFloat | typing.SupportsIndex = 1.2999999523162842, size: typing.SupportsInt | typing.SupportsIndex = 2048, margin: typing.SupportsFloat | typing.SupportsIndex = 4.0, parts: typing.Annotated[numpy.typing.ArrayLike, numpy.int32] | None = None, detail: typing.Annotated[numpy.typing.ArrayLike, numpy.float32] | None = None) -> Unwrapped:
     """
-    Lays the surface of any mesh out flat, so that a picture can be put on it: gives it a uv, with its vertices doubled along the seams. It is cut into few pieces, none of which overlap or are mirrored, all at the same scale. stretch: how much longer or shorter a length may get, for all but a twentieth of a piece; less stretch is more pieces. size, margin: texels along the sheet, and how many stay free between two pieces. parts: a number per triangle; a seam runs wherever two that differ meet.
+    Lays the surface of any mesh out flat, so that a picture can be put on it: gives it a uv, with its vertices doubled along the seams. It is cut into few pieces, none of which overlap or are mirrored, all at the same scale. stretch: how much longer or shorter a length may get, for all but a twentieth of a piece; less stretch is more pieces. size, margin: texels along the sheet, and how many stay free between two pieces. parts: a number per triangle; a seam runs wherever two that differ meet. detail: a number above 0 per vertex, for so many times as many texels to a length there, as sdf.Parts.detail() gives it. A piece has one scale for all of it, so a seam runs where two of them meet that differ by about a half or more.
     
     A piece far longer than the others, such as a strap, is cut across, as it would make the picture coarser for all of them. That can only be done between its triangles, and thin_geometry leaves a straight strap with triangles as long as it is.
     """

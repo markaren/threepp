@@ -1,6 +1,7 @@
 // Skin weights: how much each vertex of a mesh follows each bone (extras/geometry/SkinWeights.hpp).
 #include "bindings.hpp"
 #include "float_arrays.hpp"
+#include "named_parts.hpp"
 
 #include <pybind11/stl.h>
 
@@ -20,16 +21,8 @@ namespace py = pybind11;
 
 namespace {
 
-    using Named = std::variant<int, std::string>;
+    using Named = threepp_py::NamedBone;
     using Place = std::variant<Vector3, std::array<float, 3>>;// tp.Vector3, or three numbers
-
-    int numberOf(const Skeleton& skeleton, const Named& bone) {
-        if (const auto* number = std::get_if<int>(&bone)) return *number;
-        const auto& name = std::get<std::string>(bone);
-        for (std::size_t b = 0; b < skeleton.bones.size(); ++b)
-            if (skeleton.bones[b] && skeleton.bones[b]->name == name) return static_cast<int>(b);
-        throw py::value_error("skin_weights: there is no bone called " + name);
-    }
 
     std::size_t vertices(const BufferGeometry& geometry) {
         const auto* position = geometry.getAttribute("position");
@@ -43,7 +36,7 @@ namespace threepp_py {
     void init_skin(py::module_& m) {
 
         m.def(
-                "skin_weights", [](const BufferGeometry& geometry, const Skeleton& skeleton, const std::map<Named, Place>& ends, const std::vector<Named>& leave_out, const std::optional<py::array_t<bool, py::array::c_style | py::array::forcecast>>& allow, float soft) {
+                "skin_weights", [](const BufferGeometry& geometry, const Skeleton& skeleton, const std::map<Named, Place>& ends, const std::vector<Named>& leave_out, const std::optional<py::array_t<bool, py::array::c_style | py::array::forcecast>>& allow, float soft, const std::optional<std::shared_ptr<NamedParts>>& parts) {
                     SkinOptions options;
                     options.soft = soft;
                     for (const auto& [bone, end] : ends) {
@@ -57,14 +50,17 @@ namespace threepp_py {
                             throw py::value_error("skin_weights: allow must have a row for each of the " + std::to_string(rows) + " vertices and a column for each of the " + std::to_string(bones) + " bones");
                         options.allow.assign(allow->data(), allow->data() + allow->size());
                     }
+                    const sdf::Parts* pieces = parts ? &(*parts)->now(&skeleton) : nullptr;
                     SkinWeights weights;
                     {
                         py::gil_scoped_release release;
+                        if (pieces) options.parts = pieces->held(geometry);
+                        if (pieces && options.parts.empty()) throw py::value_error("skin_weights: none of the parts has any bones");
                         weights = skinWeights(geometry, skeleton, options);
                     }
                     return handedOver<float>(std::move(weights.values), {static_cast<py::ssize_t>(rows), static_cast<py::ssize_t>(bones)});
                 },
-                py::arg("geometry"), py::arg("skeleton"), py::arg("ends") = std::map<Named, Place>{}, py::arg("leave_out") = std::vector<Named>{}, py::arg("allow") = py::none(), py::arg("soft") = 1.f, "How much each vertex of a mesh follows each bone of a skeleton, which is what lets a figure bend: (V, B) float32, "
+                py::arg("geometry"), py::arg("skeleton"), py::arg("ends") = std::map<Named, Place>{}, py::arg("leave_out") = std::vector<Named>{}, py::arg("allow") = py::none(), py::arg("soft") = 1.f, py::arg("parts") = py::none(), "How much each vertex of a mesh follows each bone of a skeleton, which is what lets a figure bend: (V, B) float32, "
                                                                                                                                                                                                          "each row adding up to 1.\n\n"
                                                                                                                                                                                                          "    w = tp.skin_weights(geometry, skeleton)\n"
                                                                                                                                                                                                          "    w[ear] = w[ear] * .5 + only_the_ear * .5       # change them as you like\n"
@@ -80,7 +76,11 @@ namespace threepp_py {
                                                                                                                                                                                                          "because you give them a share yourself afterwards. A jaw is best done so: its joint is in the middle of the head, and by "
                                                                                                                                                                                                          "itself it would take half the face along. A root that stands on the floor is left out without being asked. `allow` is a "
                                                                                                                                                                                                          "(V, B) array that says which bones may hold which vertices, if the shape alone does not. A vertex that none may hold "
-                                                                                                                                                                                                         "follows those round it.");
+                                                                                                                                                                                                         "follows those round it.\n\n"
+                                                                                                                                                                                                         "`parts` are the sdf.Parts that the figure is made of, where they are known: each is held by its own bones as if there "
+                                                                                                                                                                                                         "were no others, and where two of them meet, the one goes over into the other as their shapes do. A belly does not go "
+                                                                                                                                                                                                         "along with the leg beside it, however near that is. Bones that no part has hold nothing, and one that is left out "
+                                                                                                                                                                                                         "still holds a part that names it.");
 
         m.def(
                 "set_skin_weights", [](BufferGeometry& geometry, const py::object& weights) {

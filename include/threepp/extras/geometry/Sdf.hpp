@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -230,6 +231,12 @@ namespace threepp::sdf {
         [[nodiscard]] std::shared_ptr<BufferGeometry> geometry() const;
     };
 
+    // A box in which the nodes of the grid are closer than elsewhere, at most `cell` apart.
+    struct Finer {
+        Box3 box;
+        float cell;
+    };
+
     struct MeshOptions {
         // How many times each vertex is pulled onto the solid's exact surface.
         int pulls = 2;
@@ -237,6 +244,9 @@ namespace threepp::sdf {
         float crumbs = 0.f;
         // Over how many cells the slope is taken that gives the normals: more is smoother.
         float normals = 0.5f;
+        // Where the grid is to be finer. Cells are halved as often as that takes, and at least one of each size is between
+        // small ones and large ones, so that the triangles grow little by little. It is one surface all the same.
+        std::vector<Finer> finer;
     };
 
     // The surface of the solid inside `box`, from a grid with nodes `cell` apart. The first is in
@@ -268,6 +278,9 @@ namespace threepp::sdf {
     // Which way the surface faces at each: where the distance grows fastest, of unit length. `step` is how far off it is
     // looked at, and what is smaller than that isn't seen.
     [[nodiscard]] std::vector<Vector3> normals(const Distances& distance, const std::vector<Vector3>& points, float step,
+                                               std::size_t batch = 400'000);
+    // The same with a step for each.
+    [[nodiscard]] std::vector<Vector3> normals(const Distances& distance, const std::vector<Vector3>& points, std::span<const float> steps,
                                                std::size_t batch = 400'000);
 
     // How open it is there, seen along the normal: 1 on a plain, 0 deep in a slit. What is farther off than `reach`
