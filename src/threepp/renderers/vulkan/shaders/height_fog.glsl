@@ -122,6 +122,20 @@ float heightFogSkyOpticalDepth(float up, float fromY, float density, float fallo
                          : density / m * (H - hCam);
 }
 
+// The way a view ray to the sky gathers light along. One that does not rise sees the
+// sky only where the land ends short of the horizon. Followed down it goes into the
+// layer and brings back all the light a closed fog holds, before a sky which the haze
+// above, its elevation floored, has hardly dimmed: over a layer that was a line along
+// the horizon. It is taken to rise a quarter of a degree instead. Not the haze's 0.02:
+// thin haze is still closing under that, and the sky would part from the sea below it.
+vec3 heightFogSkyLeg(vec3 dir) {
+    float rise = 0.004;
+    if (dir.y >= rise) return dir;
+    float level = length(dir.xz);
+    vec2  way   = level > 1e-6 ? dir.xz / level : vec2(1.0, 0.0);
+    return vec3(way.x, rise, way.y);// a unit vector to 1e-5
+}
+
 // -- Noise-displaced fog top (HeightFog::topNoise) --
 // The base height a leg ending at world point p integrates with: baseY shifted
 // by amp * n, n in [-1, 1] a two-octave value noise of p * invScale + offset

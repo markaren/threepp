@@ -117,7 +117,9 @@ namespace threepp::shaders {
                     float base = baseHeight;
                     #if HEIGHT_FOG == 1
                     // as fogClear() has it; the haze before the sky is level
-                    if ( topNoise.x > 0.0 && depth < 0.9999999 ) base = heightFogDisplacedBaseY( to, base, topNoise.x, topNoise.y, topOffset );
+                    bool sky = depth > 0.9999995;// cleared to 1, which unpacks to a few ulps less
+                    if ( sky ) dir = heightFogSkyLeg( dir );
+                    else if ( topNoise.x > 0.0 ) base = heightFogDisplacedBaseY( to, base, topNoise.x, topNoise.y, topOffset );
                     #endif
 
                     float ds = reach / float( steps );
@@ -138,6 +140,13 @@ namespace threepp::shaders {
                     #if HEIGHT_FOG == 1
                     // The part of the way's light that is not in shadow, of as much as the fog has drawn
                     float drawn = 1.0 - exp( - heightFogAirLegOpticalDepth( from.y, from.y + dir.y * reach, reach, density, heightFalloff, base, evenAir ) );
+                    if ( sky ) {
+                        // The haze before it is less than the way holds (GLFogLight's hazeBackground)
+                        bool layered = heightFalloff < 4000.0;
+                        float haze = ( 1.0 - exp( - 45.0 * ( layered ? evenAir : density ) ) ) * exp( - 2.5 * clamp( dir.y, 0.0, 1.0 ) );
+                        if ( layered ) haze = 1.0 - ( 1.0 - haze ) * exp( - min( heightFogSkyOpticalDepth( dir.y, from.y, density, heightFalloff, base ), 80.0 ) );
+                        drawn = min( drawn, haze );
+                    }
                     float seen = gathered / max( 1.0 - through, 1e-6 );
                     gl_FragColor = vec4( lightColor * ( drawn * ( gain * seen * phase - 1.0 / ( 4.0 * PI ) ) ), 1.0 );
                     #else

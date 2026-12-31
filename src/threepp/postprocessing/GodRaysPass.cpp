@@ -116,16 +116,20 @@ void GodRaysPass::render(GLRenderer& renderer, RenderTarget* writeBuffer, Render
         }
     }
 
-    // Depth, cleared to the far plane. The shadow maps stand as they are.
+    // Depth, cleared to the far plane: a background's colour would be read as a
+    // distance. The shadow maps stand as they are.
     const bool shadowsUpdate = renderer.shadowMap().autoUpdate;
     renderer.shadowMap().autoUpdate = false;
     auto oldOverrideMaterial = scene_->overrideMaterial;
+    const auto oldBackground = scene_->background;
     scene_->overrideMaterial = depthMaterial_;
+    scene_->background = Background();
     renderer.setClearColor(Color(0xffffff), 1.f);
     renderer.setRenderTarget(depthTarget_.get());
     renderer.clear();
     renderer.render(*scene_, *camera_);
     scene_->overrideMaterial = oldOverrideMaterial;
+    scene_->background = oldBackground;
     renderer.shadowMap().autoUpdate = shadowsUpdate;
 
     const auto medium = airMediumOf(*scene_);

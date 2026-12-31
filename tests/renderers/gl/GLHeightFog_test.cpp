@@ -380,3 +380,58 @@ TEST_CASE("GodRaysPass takes the sun out of height fog where it does not shine")
     CHECK_THAT(highShaded, WithinAbs(high, 4.0));
     CHECK(lowShaded < 0.4 * low);
 }
+
+TEST_CASE("GodRaysPass takes no more from the sky than its haze has of the sun") {
+
+    // All of the air in shadow: what is left is the sky as it is without the sun.
+    Rig rig(1.f);
+    rig.renderer.shadowMap().enabled = true;
+    rig.scene->background = Color(0.5f, 0.5f, 0.5f);
+    auto roof = Mesh::create(BoxGeometry::create(4000.f, 1.f, 4000.f), MeshBasicMaterial::create());
+    roof->position.y = 1500.f;// out of sight
+    roof->castShadow = true;
+    rig.scene->add(roof);
+    auto sun = DirectionalLight::create(0xffffff, 8.f);
+    sun->position.set(0.f, 1600.f, 0.f);
+    sun->castShadow = true;
+    auto* box = sun->shadow->camera->as<OrthographicCamera>();
+    box->left = box->bottom = -2000.f;
+    box->right = box->top = 2000.f;
+    box->farPlane = 5000.f;
+    rig.scene->add(sun);
+    // no land: the lower half is the sky under the horizon
+    const auto camera = PerspectiveCamera::create(30, 1.f, 0.1f, 3000.f);
+    camera->position.y = 85.f;
+
+    SECTION("over a layer") {
+        rig.scene->heightFog = layerOf(0.025f, 12.f, 11.f);
+    }
+    SECTION("over a layer in even air") {
+        rig.scene->heightFog = layerOf(0.025f, 12.f, 11.f);
+        rig.scene->fog = FogExp2(Color(1.f, 1.f, 1.f), 0.002f);
+    }
+    SECTION("in a layer as good as even") {
+        rig.scene->heightFog = layerOf(0.002f, 0.f, 1e6f);
+    }
+
+    const auto rows = [&](float intensity) {
+        sun->intensity = intensity;
+        EffectComposer composer(rig.renderer);
+        composer.addPass(std::make_shared<RenderPass>(*rig.scene, *camera));
+        auto rays = std::make_shared<GodRaysPass>(*rig.scene, *camera, *sun);
+        rays->maxDistance = 1500.f;
+        rays->anisotropy = 0.f;
+        composer.addPass(rays);
+        composer.addPass(std::make_shared<OutputPass>());
+        composer.render();
+        const auto px = rig.renderer.readRGBPixels();
+        std::vector<double> mean(RT_HEIGHT);
+        for (int i = 0; i < DATA_SIZE; ++i) mean[i / (RT_WIDTH * 3)] += px[i] / (RT_WIDTH * 3.0);
+        return mean;
+    };
+    const auto without = rows(0.f), shaded = rows(8.f);
+    for (int row = 0; row < RT_HEIGHT; row += 4) {
+        INFO("row " << row << " from below");
+        CHECK_THAT(shaded[row], WithinAbs(without[row], 2.0));
+    }
+}

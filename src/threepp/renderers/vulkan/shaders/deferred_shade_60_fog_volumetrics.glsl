@@ -1353,6 +1353,12 @@ vec3 volumetricSpotScatter(vec3 ro, vec3 rd, float tMax, ivec2 px) {
     return sum;
 }
 
+// The way volumetricDirScatter marches a leg of length tMax along rd: one out to the sky
+// (tMax 1e30) by heightFogSkyLeg, unless there is a water surface, which ends the air
+// under the horizon.
+vec3 airSkyLeg(vec3 rd, float tMax) {
+    return tMax > 1e29 && fog.waterSurfaceY > 1e29 ? heightFogSkyLeg(rd) : rd;
+}
 // How far volumetricDirScatter marches a leg of length tMax from ro along rd:
 // to its end, or to the nearest of two limits past which nothing is left to
 // gather, so a sky pixel's huge tMax doesn't spend its steps there:
@@ -1379,7 +1385,7 @@ float airMarchLength(vec3 ro, vec3 rd, float tMax) {
 // airMarchLength as the half-res march stores it and the upsample matches it
 // (fogHalfImage.a, rgba16f: 65504 at most). The sky shares its value with the
 // land beside it when that is past the air, where their marches are the same.
-float fogHalfLeg(vec3 ro, vec3 rd, float tMax) { return min(airMarchLength(ro, rd, tMax), 6.5e4); }
+float fogHalfLeg(vec3 ro, vec3 rd, float tMax) { return min(airMarchLength(ro, airSkyLeg(rd, tMax), tMax), 6.5e4); }
 
 // ── Directional-light volumetric single scattering (god rays / aerial glow) ───
 // Ray-marches the WHOLE camera→surface (or →sky-cap) segment [0, tEnd]; at each
@@ -1423,6 +1429,9 @@ vec3 volumetricDirScatter(vec3 ro, vec3 rd, float tMax, ivec2 px, float dustAt, 
     // (never exactly at ro), so no epsilon is needed; heightFogOpticalDepth(ro,ro)
     // is 0 (T=1) anyway.
     float tStart = 0.0;
+    // The steps stand along the leg, the phase is the ray's own.
+    const vec3 eyeRay = rd;
+    rd = airSkyLeg(rd, tMax);
     // The per-step `trCam` break below is the exact cutoff; airMarchLength only
     // sizes dt.
     const float tEnd = airMarchLength(ro, rd, tMax);
@@ -1471,7 +1480,7 @@ vec3 volumetricDirScatter(vec3 ro, vec3 rd, float tMax, ivec2 px, float dustAt, 
     float phase[8];// lights.dirLights
     float phaseMax = 0.0;
     for (uint i = 0u; i < lights.dirCount; ++i) {
-        phase[i] = hgPhase(dot(normalize(lights.dirLights[i].direction), rd), hgG);// forward glow toward the sun
+        phase[i] = hgPhase(dot(normalize(lights.dirLights[i].direction), eyeRay), hgG);// forward glow toward the sun
         phaseMax = max(phaseMax, phase[i]);
     }
 
