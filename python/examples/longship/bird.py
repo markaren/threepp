@@ -1,15 +1,11 @@
-"""The sea eagle that keeps her company: the white-tailed eagle of scripts/eagle, riding the gale beside the ship.
+"""The sea eagle that keeps her company, riding the gale beside the ship.
 
 She hangs head to the wind and sweeps across it and back, a lying figure of eight: up into the wind as she turns at
 either end, down and away across the middle. Where that takes her, what the gusts do and how the air heaves over the
 waves settle the rest: her head is where the air comes from, she leans as far as the turn asks, her wings give under the
-load and draw in when she runs, and she beats them when the climbing has cost more than the air gave back. The model is
-built once (twenty seconds) into assets/built.
+load and draw in when she runs, and she beats them when the climbing has cost more than the air gave back.
 """
 import math
-import os
-import subprocess
-import sys
 
 import numpy as np
 
@@ -17,23 +13,8 @@ import threepp as tp
 
 from ship import quaternion
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-FILE = os.path.join(HERE, "assets", "built", "eagle.glb")
-BUILDER = os.path.join(HERE, "..", "..", "..", "scripts", "eagle", "build.py")
-
-
-def load(scene, log=print):
-    if not os.path.exists(FILE) and os.path.exists(BUILDER):
-        log("building the eagle: twenty seconds, once")
-        got = subprocess.run([sys.executable, BUILDER, "--out", os.path.dirname(FILE)], capture_output=True, text=True)
-        if got.returncode:
-            log("no eagle (scripts/eagle/build.py needs numpy, scipy and pillow): " + (got.stderr.strip().splitlines() or ["?"])[-1])
-    return Eagle(scene) if os.path.exists(FILE) else None
-
-
 G = 9.81
-PERIOD = 0.62                                 # s: one wingbeat of the "Flap" clip, wings up at 0
-WINGS = [("shoulder", 0), ("elbow", 1), ("wrist", 2), ("fingers", 3)]
+PERIOD = tp.Eagle.length(tp.EagleAct.Flap)    # s: one wingbeat
 
 
 def smooth(a, b, x):
@@ -55,24 +36,10 @@ def times(a, b):
 
 
 class Eagle:
-    def __init__(self, scene):
-        got = tp.GLTFLoader().load(FILE)
-        self.node = got.scene
-        self.bones = {}
-
-        def ready(o):
-            if isinstance(o, tp.Mesh):
-                o.frustum_culled = False              # (its bounds do not follow the wings)
-                o.cast_shadow = o.receive_shadow = True
-            elif isinstance(o, tp.Bone):
-                self.bones[o.name] = [o, None]
-        self.node.traverse(ready)
-        self.mixer = tp.AnimationMixer(self.node)
-        clips = {c.name: c for c in got.animations}
-        self.glide, self.flap = (self.mixer.clip_action(clips[n]) for n in ("Glide", "Flap"))
-        self.glide.play()
-        self.flap.play()
-        self.flap.time_scale = 0.0                    # (she says where in the beat she is)
+    def __init__(self, scene, body):
+        self.node = tp.Eagle(body)
+        self.bones = {n: self.node.bone(n) for n in ["head", "tail"] + [l + n for l in ("l_", "r_") for n in ("shoulder", "elbow", "wrist", "fingers")]}
+        self.gliding = 0.0                             # (s)
         self.chance = np.random.default_rng(11)
         self.gust, self.gusting = np.zeros(3), np.zeros(3)
         self.off, self.off_way = np.zeros(3), np.zeros(3)      # what the air has done to the way she meant to go
@@ -164,24 +131,16 @@ class Eagle:
             self.spent = max(self.spent - 45 * self.beating * dt / PERIOD, -12.0)
             if left <= 0:
                 self.beats = self.beating = self.rested = 0.0
-        self.flap.time = (self.stroke % 1.0) * PERIOD
 
     def _pose(self, dt, off_course):
-        for bone, q in self.bones.values():           # (back to what the clips made of them: they write only what they change)
-            if q:
-                bone.quaternion.set(*q)
-        self.glide.set_effective_weight(1.0 - self.beating)
-        self.flap.set_effective_weight(max(self.beating, 1e-4))
-        self.mixer.update(dt)
-        for held in self.bones.values():
-            q = held[0].quaternion
-            held[1] = (q.x, q.y, q.z, q.w)
+        self.gliding += dt
+        self.node.fly(self.gliding, self.stroke, self.beating)
         n, k = min(max(self.load, -0.6), 0.9), self.tuck
         roll = min(max(self.roll, -1.2), 1.2)
 
         def put(name, *turn):
-            bone, q = self.bones[name]
-            bone.quaternion.set(*times(q, turned(*map(math.radians, turn))))
+            q = self.bones[name].quaternion
+            q.set(*times((q.x, q.y, q.z, q.w), turned(*map(math.radians, turn))))
         for s, l in ((1, "l_"), (-1, "r_")):
             # The wing gives under the load, most at its tips; drawn in, it is an M; and a twist of it rolls her.
             give = -7.0 * s * roll

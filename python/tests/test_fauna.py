@@ -1,3 +1,5 @@
+import pytest
+
 import threepp as tp
 
 
@@ -54,3 +56,27 @@ def test_herring_gulls_have_bodies_and_songbirds_have_none():
     assert gulls.params.species == tp.BirdSpecies.HerringGull
     assert gulls.flying_count() == 4
     assert sum(c.visible for c in gulls.children) >= 4
+
+
+def test_an_eagle_takes_off_flies_and_can_be_flown_by_hand():
+    body = tp.EagleBody(texture=128)
+    eagle = tp.Eagle(body)
+    assert eagle.doing == tp.EagleAct.Perch
+    grip = eagle.joint("l_foot")
+    eagle.act(tp.EagleAct.TakeOff)
+    for _ in range(int(60 * (tp.Eagle.length(tp.EagleAct.TakeOff) + 0.5))):
+        eagle.update(1 / 60)
+    assert eagle.doing == tp.EagleAct.Fly
+    assert eagle.joint("l_foot").z > grip.z + 5
+
+    other = tp.Eagle(body)
+    other.fly(0.0, 0.0, 1.0)
+    up = other.joint("l_wrist").y
+    other.fly(0.0, 0.56, 1.0)
+    assert other.joint("l_wrist").y < up - 0.2
+    turned = other.bone("head").quaternion
+    turned.set(0.0, 0.5, 0.0, 0.75 ** 0.5)
+    assert other.bone("head").quaternion.y == 0.5
+
+    with pytest.raises(KeyError):
+        other.bone("wing")

@@ -1,6 +1,7 @@
 """The scene: a longship reaching along a lee shore in a storm. play.py is the live window, film.py the film."""
 import math
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -35,6 +36,7 @@ def deg(a):
 class World:
     def __init__(self, renderer, spray=1_040_000, log=print, mountains=True):
         self.r, self.t, self.log = renderer, 0.0, log
+        eagle = ThreadPoolExecutor(1).submit(tp.EagleBody)    # (ten seconds, while the rest is made)
         r = renderer
         r.tone_mapping = tp.ToneMapping.ACESFilmic
         r.tone_mapping_exposure = EXPOSURE
@@ -73,7 +75,7 @@ class World:
         scene.add(self.ship)
         self.rig = rig.Rig(self.ship, self.info["mats"])
         self.v = voyage.Voyage(o, HEADING, 5.0, toward, WIND)
-        self.eagle = bird.load(scene, log)
+        self.eagle = bird.Eagle(scene, eagle.result())
         self.wash = tp.VesselWash(o, 0, length=23.0, half_length=10.6, half_beam=2.3, mass=self.v.mass, draft=0.85, waves="thickness", size=110.0)
         self.wash.lanes = False               # (nothing lies smooth in this)
         self.wash.bow_foam = False            # (a steel ship's; hers is laid where her planking meets the water, step())
@@ -114,8 +116,7 @@ class World:
             self.wash.put(name, (float(q[0]), 0.0, float(q[2])), (0.0, 0.0, 0.0), r, push=push)
         for name, q, u, r, foam, air, stir in v.trail():
             self.wash.put(name, (float(q[0]), 0.0, float(q[2])), (float(u[0]), 0.0, float(u[2])), r, foam=foam, aeration=air, turbulence=stir)
-        if self.eagle:
-            self.eagle.update(dt, v, self.t)
+        self.eagle.update(dt, v, self.t)
         if self.land:                         # she runs along it at a fifth of her way, or the voyage would end
             self.land.position.set(0.8 * float(v.pos[0]), 0.0, 0.8 * float(v.pos[2]))
         self.t += dt

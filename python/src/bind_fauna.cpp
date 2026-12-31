@@ -14,7 +14,9 @@
 // the header argues for at length at each site.
 #include "bindings.hpp"
 
+#include "threepp/extras/fauna/Eagle.hpp"
 #include "threepp/extras/fauna/Flock.hpp"
+#include "threepp/objects/Bone.hpp"
 
 #include <pybind11/functional.h>
 #include <pybind11/stl.h>
@@ -237,6 +239,55 @@ namespace threepp_py {
                 .def("stalled_updates", &Flock::stalledUpdates)
                 .def_property_readonly("params", [](Flock& f) { return f.params(); },
                                        "A COPY of the construction params (read-only).");
+
+        // ---- the white-tailed eagle ------------------------------------------
+        using fauna::Eagle;
+        using fauna::EagleBody;
+        using fauna::EagleRig;
+
+        py::enum_<Eagle::Act>(m, "EagleAct")
+                .value("Perch", Eagle::Act::Perch, "Looking about, its toes round what is at the origin.")
+                .value("TakeOff", Eagle::Act::TakeOff, "From there, 6 m ahead and 1 m up.")
+                .value("Land", Eagle::Act::Land, "To there, in from 6 m behind and a little above.")
+                .value("Flap", Eagle::Act::Flap, "One wingbeat after the other, on the spot.")
+                .value("Glide", Eagle::Act::Glide)
+                .value("Fly", Eagle::Act::Fly, "A few wingbeats and a glide, in turn.");
+
+        py::class_<EagleBody, std::shared_ptr<EagleBody>>(m, "EagleBody", "The parts of an Eagle, which several of them may share.")
+                .def(py::init([](std::uint64_t seed, int texture) {
+                         py::gil_scoped_release release;
+                         return std::make_shared<EagleBody>(fauna::makeEagle({seed, texture}));
+                     }),
+                     py::arg("seed") = 0, py::arg("texture") = 3072,
+                     "Takes some seconds. texture: texels to a side of the pictures of its head and of its trunk; the other ones are smaller.");
+
+        const auto jointOf = [](const Eagle& e, const std::string& name) {
+            for (int j = 0; j < EagleRig::count; ++j)
+                if (e.bone(static_cast<EagleRig::Joint>(j))->name == name) return static_cast<EagleRig::Joint>(j);
+            throw py::key_error(name);
+        };
+        py::class_<Eagle, Group, std::shared_ptr<Eagle>>(
+                m, "Eagle",
+                "A white-tailed eagle that perches, takes off, flies and lands. It looks along +z, and what it perches on is at the origin. "
+                "act() begins something, and update(dt) once a frame moves it; the scene moves it through the air.")
+                .def(py::init([](std::uint64_t seed, int texture) {
+                         py::gil_scoped_release release;
+                         return std::make_shared<Eagle>(fauna::EagleParams{seed, texture});
+                     }),
+                     py::arg("seed") = 0, py::arg("texture") = 3072, "One with a body of its own, which takes some seconds to make.")
+                .def(py::init([](const std::shared_ptr<EagleBody>& body) { return std::make_shared<Eagle>(body); }), py::arg("body"))
+                .def("act", &Eagle::act, py::arg("what"), "Begins with that, going over from what it does. It perches when it has landed, and flies on when it has taken off.")
+                .def_property_readonly("doing", &Eagle::doing)
+                .def("update", &Eagle::update, py::arg("dt"))
+                .def("pose", &Eagle::pose, py::arg("what"), py::arg("seconds"), "Just as it is so many seconds into it, for a scene that keeps the time itself.")
+                .def_static("length", &Eagle::length, py::arg("what"), "How long it takes until it is over or begins again (s).")
+                .def("fly", &Eagle::fly, py::arg("seconds"), py::arg("stroke"), py::arg("beating"),
+                     "In the air by hand: a glide that is `seconds` old, and over it a wingbeat, with the wings up at `stroke` 0 and 1, as far as `beating` "
+                     "says, 0 to 1. The bones may be turned further after that.")
+                .def("bone", [jointOf](const Eagle& e, const std::string& name) { return e.bone(jointOf(e, name)); }, py::arg("name"),
+                     "root, head, tail, and with l_ or r_ before them shoulder, elbow, wrist, fingers, thigh and foot.")
+                .def("joint", [jointOf](const Eagle& e, const std::string& name) { return e.joint(jointOf(e, name)); }, py::arg("name"),
+                     "Where that bone's joint is now, in this object's frame.");
     }
 
 }// namespace threepp_py
