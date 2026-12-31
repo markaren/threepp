@@ -325,6 +325,12 @@ float Bake::texelOf(unsigned int triangle) const {
     return wide > 0.f && std::isfinite(wide) ? wide : texelSize_;
 }
 
+std::vector<float> Bake::texelSizes() const {
+    std::vector<float> out(texels_.size());
+    each(out.size(), [&](std::size_t i) { out[i] = texelOf(spots_[i].triangle); });
+    return out;
+}
+
 void Bake::check(std::size_t count, const char* what) const {
     if (count != texels_.size()) throw std::invalid_argument("Bake: " + std::to_string(count) + " " + what + " for " + std::to_string(texels_.size()) + " texels");
 }
@@ -471,9 +477,10 @@ Bake::Places Bake::onto(const sdf::Distances& distance, float reach, std::size_t
 
     std::vector<std::size_t> which;
     std::vector<Vector3> there;
+    std::vector<float> steps;
     for (std::size_t i = 0; i < out.found.size(); ++i)
-        if (out.found[i]) which.push_back(i), there.push_back(out.positions[i]);
-    const auto slopes = sdf::normals(distance, there, texelSize_, batch);
+        if (out.found[i]) which.push_back(i), there.push_back(out.positions[i]), steps.push_back(std::max(texelOf(spots_[i].triangle), 0.05f * texelSize_));
+    const auto slopes = sdf::normals(distance, there, steps, batch);
     each(which.size(), [&](std::size_t i) { out.normals[which[i]] = unit(slopes[i], out.normals[which[i]]); });
     return out;
 }

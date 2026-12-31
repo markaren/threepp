@@ -129,3 +129,35 @@ def test_clothes_and_hair_go_along(limb, leg):
     wide.translate(0, 2, 0)
     tp.carry_weights(limb, wide, reach=.1)
     assert tp.get_skin_weights(wide, 2)[:, 1].min() > .99
+
+
+def test_each_part_is_held_by_its_own_bones():
+    # Two legs so close together that by the shape alone the one would go along with the other.
+    legs = skeleton_of(dict(root=(None, (0, 3, 0)), left=("root", (.25, 2, 0)), right=("root", (-.25, 2, 0))))
+    trunk = lambda p: sdf.capsule(p, (0, 2.4, 0), (0, 4, 0), .5)  # noqa: E731
+    leg = lambda p: sdf.capsule(p, (.25, 0, 0), (.25, 2.2, 0), .22)  # noqa: E731
+    parts = sdf.Parts()
+    parts.join("trunk", trunk)
+    parts.join("leg", leg, (0, -.3, -.3), (.6, 2.5, .3), blend=.05)
+    parts["trunk"].bones = ["root"]
+    parts["leg"] = sdf.Part(mirrored=True, bones=["left", 2], give=.2)
+    skin = sdf.mesh(parts, (-1, -1, -1), (1, 5, 1), .05).geometry()
+    p = places(skin)
+
+    w = tp.skin_weights(skin, legs, parts=parts)
+    np.testing.assert_allclose(w.sum(1), 1, atol=1e-5)
+    low = p[:, 1] < 1.2
+    np.testing.assert_allclose(w[low], np.c_[0 * p[low, 0], p[low, 0] > 0, p[low, 0] < 0], atol=.01)
+    of_trunk = parts.share("trunk", skin)
+    np.testing.assert_allclose(w[:, 0], of_trunk, atol=1e-5)
+    assert of_trunk[p[:, 1] > 3].min() == 1
+
+    parts["leg"].bones = ["left", "rihgt"]
+    with pytest.raises(ValueError, match="no bone called rihgt"):
+        tp.skin_weights(skin, legs, parts=parts)
+    parts["leg"].bones = parts["trunk"].bones = []
+    with pytest.raises(ValueError, match="none of the parts has any bones"):
+        tp.skin_weights(skin, legs, parts=parts)
+    parts["trunk"].bones = ["root"]
+    with pytest.raises(ValueError):
+        tp.skin_weights(skin, legs, parts=parts, allow=np.ones((len(p), 3), bool))

@@ -43,8 +43,20 @@ def test_seams_run_between_parts():
     assert tp.unwrap(plane, size=256).count == 1
 
 
+def test_some_of_it_gets_more_texels():
+    plane = tp.PlaneGeometry(1, 1, 20, 20)
+    x = np.asarray(plane.get_attribute("position"))[:, 0]
+    flat = tp.unwrap(plane, size=512, detail=np.where(x > .01, 2, 1))
+    p, uv = corners(flat.geometry)
+    long = np.sqrt(np.abs(signed(uv)) / np.abs(signed(p[:, :, :2]))) * 512
+    at = p[:, :, 0].mean(1)
+    np.testing.assert_allclose(long[at < -.06], flat.density, rtol=.02)
+    np.testing.assert_allclose(long[at > .06], 2 * flat.density, rtol=.02)
+
+
 def test_what_makes_no_sense_is_refused():
     plane = tp.PlaneGeometry(1, 1)
-    for wrong in (dict(stretch=1), dict(size=4), dict(margin=-1), dict(parts=[1, 2, 3]), dict(parts=[[1, 2]])):
+    for wrong in (dict(stretch=1), dict(size=4), dict(margin=-1), dict(parts=[1, 2, 3]), dict(parts=[[1, 2]]),
+                  dict(detail=[1, 1]), dict(detail=[1, 1, 0, 1]), dict(detail=[]), dict(detail=[[1], [1], [1], [1]])):
         with pytest.raises(ValueError):
             tp.unwrap(plane, **wrong)

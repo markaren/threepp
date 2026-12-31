@@ -342,6 +342,7 @@ namespace {
     struct Joint {
         Vector3 at;
         float thick;
+        int bone;
     };
 
     struct Bones {
@@ -403,6 +404,13 @@ namespace {
             if (b < 0 || static_cast<std::size_t>(b) >= bones) throw std::invalid_argument("skinWeights: there is no bone " + std::to_string(b) + " to leave out");
             takes[static_cast<std::size_t>(b)] = 0;
         }
+        std::vector<char> apart(bones, 0);// left out, but a piece names it: it holds from where it is, and is of no chain
+        if (!options.parts.empty()) {
+            std::vector<char> named(bones, 0);
+            for (const auto& part : options.parts)
+                for (const int b : part.bones) named[static_cast<std::size_t>(b)] = 1;
+            for (std::size_t b = 0; b < bones; ++b) apart[b] = named[b] && !takes[b], takes[b] = named[b] && takes[b];
+        }
         for (const auto& [b, end] : options.ends)
             if (b < 0 || static_cast<std::size_t>(b) >= bones) throw std::invalid_argument("skinWeights: there is no bone " + std::to_string(b) + " to end anywhere");
 
@@ -410,7 +418,7 @@ namespace {
         std::unordered_map<const Object3D*, int> number;
         for (std::size_t b = 0; b < bones; ++b) {
             if (!skeleton.bones[b] || b >= skeleton.boneInverses.size()) {
-                takes[b] = 0;
+                takes[b] = apart[b] = 0;
                 continue;
             }
             Matrix4 stands = skeleton.boneInverses[b];
@@ -470,18 +478,24 @@ namespace {
                 if (in[i] || !root[i]) some.push_back(lines[i]);
             lines = std::move(some);
         }
+        for (std::size_t b = 0; b < bones; ++b) {
+            if (!apart[b]) continue;
+            const auto end = options.ends.find(static_cast<int>(b));
+            lines.push_back({static_cast<int>(b), -1, joint[b], end == options.ends.end() ? joint[b] : toVector(fit.of(end->second))});
+        }
         if (lines.empty()) throw std::invalid_argument("skinWeights: there is no bone that could hold anything");
 
         ThreadPool::shared().parallelFor(0, static_cast<int>(lines.size()), [&](int i) { lines[static_cast<std::size_t>(i)].measure(inside); });
         // Where bones meet, the body is as thick for each of them: as thick as for the thinnest.
-        std::vector<Joint> joints(bones, {{}, kOpen});
+        std::vector<Joint> joints(bones, {{}, kOpen, -1});
         const auto meet = [&](const auto& fn) {
             for (Line& l : lines) {
                 fn(joints[static_cast<std::size_t>(l.bone)], l.from, l.thick.front());
                 if (l.next >= 0) fn(joints[static_cast<std::size_t>(l.next)], l.to, l.thick.back());
             }
         };
-        meet([](Joint& j, const Vector3& at, const float& thick) { j = {at, std::min(j.thick, thick)}; });
+        for (std::size_t b = 0; b < bones; ++b) joints[b].bone = static_cast<int>(b);
+        meet([](Joint& j, const Vector3& at, const float& thick) { j = {at, std::min(j.thick, thick), j.bone}; });
         meet([](const Joint& j, const Vector3&, float& thick) { thick = j.thick; });
         for (std::size_t i = 0, all = lines.size(); i < all; ++i)
             if (const Line l = lines[i]; after[static_cast<std::size_t>(l.bone)].empty()) widen(lines, all, l, inside);
@@ -548,6 +562,72 @@ namespace {
     // round the vertex.
     double pullOf(double area, double far, double soft) { return area / (soft * soft * (far * far + area)); }
 
+    // How much each of its bones holds of one piece of the skin, as if there were no others, with a row for each place of the
+    // whole. Places it has no share of get nothing.
+    std::vector<float> alone(const Surface& s, const Inside& inside, const Bones& all, const SkinPart& part, const std::vector<float>& share, double soft) {
+        const std::size_t bones = part.bones.size();
+        std::vector<float> of(s.at.size() * bones, 0.f);
+        if (bones == 1) {
+            for (std::size_t v = 0; v < s.at.size(); ++v) of[v] = share[v] > 0.f ? 1.f : 0.f;
+            return of;
+        }
+        const auto has = [&](int bone) { return std::find(part.bones.begin(), part.bones.end(), bone) != part.bones.end(); };
+        std::vector<Line> lines;
+        std::vector<Joint> joints;
+        std::copy_if(all.lines.begin(), all.lines.end(), std::back_inserter(lines), [&](const Line& l) { return has(l.bone); });
+        std::copy_if(all.joints.begin(), all.joints.end(), std::back_inserter(joints), [&](const Joint& j) { return has(j.bone); });
+        if (lines.empty()) throw std::invalid_argument("skinWeights: none of the bones of a piece, of which bone " + std::to_string(part.bones.front()) + " is the first, runs anywhere");
+
+        // Its own surface: the triangles that any of it is on.
+        std::vector<int> local(s.at.size(), -1), place;
+        std::vector<Point3> at;
+        std::vector<Tri> triangles;
+        for (const Tri& t : s.triangles) {
+            if (std::none_of(t.begin(), t.end(), [&](int v) { return share[static_cast<std::size_t>(v)] > 0.f; })) continue;
+            Tri own{};
+            for (std::size_t k = 0; k < 3; ++k) {
+                const auto v = static_cast<std::size_t>(t[k]);
+                if (local[v] < 0) local[v] = static_cast<int>(place.size()), place.push_back(t[k]), at.push_back(s.at[v]);
+                own[k] = local[v];
+            }
+            triangles.push_back(own);
+        }
+        std::vector<Hold> hold(place.size());
+        std::vector<double> pull(place.size());
+        each(place.size(), [&](std::size_t i) {
+            const auto v = static_cast<std::size_t>(place[i]);
+            const Vector3 p = toVector(s.at[v]);
+            const auto sees = [&](const Vector3& to) { return inside.sees(v, to); };
+            const auto any = [](int) { return true; };
+            Hold h = holdOf(p, lines, any, sees);
+            const float thick = h.far = bendOf(p, h.far, joints, sees);
+            if (h.count == 0) {// it is one of its own, seen or not
+                h = holdOf(p, lines, any, [](const Vector3&) { return true; });
+                if (thick >= 0.f) h.far = thick;
+            }
+            hold[i] = h, pull[i] = pullOf(s.area[v], h.far, soft);
+        });
+        Laplacian l(at, triangles);
+        for (std::size_t i = 0; i < pull.size(); ++i) l.sum[i] += pull[i];
+        spread(
+                Solver(l, at, std::vector<char>(place.size(), 0)), place.size(), bones,
+                [&](std::size_t i, std::size_t first, Some& row) {
+                    for (int k = 0; k < hold[i].count; ++k) {
+                        const auto b = static_cast<std::size_t>(std::find(part.bones.begin(), part.bones.end(), hold[i].bones[static_cast<std::size_t>(k)]) - part.bones.begin());
+                        if (b - first < kAtOnce) row[b - first] = pull[i] / hold[i].count;
+                    }
+                },
+                [&](std::size_t i, std::size_t first, const Some& row) {
+                    for (std::size_t b = first; b < std::min(first + kAtOnce, bones); ++b) of[static_cast<std::size_t>(place[i]) * bones + b] = static_cast<float>(std::max(row[b - first], 0.));
+                });
+        each(place.size(), [&](std::size_t i) {
+            float* const row = &of[static_cast<std::size_t>(place[i]) * bones];
+            const float sum = std::accumulate(row, row + bones, 0.f);
+            for (std::size_t b = 0; b < bones; ++b) row[b] = share[static_cast<std::size_t>(place[i])] > 0.f ? row[b] / sum : 0.f;
+        });
+        return of;
+    }
+
     struct Four {
         std::array<float, 4> bone{}, weight{};
     };
@@ -606,13 +686,42 @@ SkinWeights threepp::skinWeights(const BufferGeometry& geometry, const Skeleton&
     if (!(options.soft > 0.f) || !std::isfinite(options.soft)) throw std::invalid_argument("skinWeights: soft must be more than 0");
     if (!options.allow.empty() && options.allow.size() != vertices * bones)
         throw std::invalid_argument("skinWeights: allow has " + std::to_string(options.allow.size()) + " numbers for " + std::to_string(vertices) + " vertices and " + std::to_string(bones) + " bones");
+    if (!options.parts.empty() && !options.allow.empty()) throw std::invalid_argument("skinWeights: either parts or allow says which bones may hold what");
+    for (const SkinPart& part : options.parts) {
+        if (part.share.size() != vertices) throw std::invalid_argument("skinWeights: a part has " + std::to_string(part.share.size()) + " shares for " + std::to_string(vertices) + " vertices");
+        if (!(part.soft > 0.f) || !std::isfinite(part.soft)) throw std::invalid_argument("skinWeights: soft must be more than 0");
+        if (part.bones.empty()) throw std::invalid_argument("skinWeights: a part has no bones");
+        for (const int b : part.bones)
+            if (b < 0 || static_cast<std::size_t>(b) >= bones) throw std::invalid_argument("skinWeights: there is no bone " + std::to_string(b) + " to hold a part");
+    }
     const Fit fit(shape.at);
     const Surface s(shape, fit);
     if (s.triangles.empty()) throw std::invalid_argument("skinWeights: the geometry has no surface");
     const Inside inside(s);
-    const auto [lines, joints] = bonesOf(skeleton, options, fit, inside);
+    const Bones all = bonesOf(skeleton, options, fit, inside);
+    const auto& [lines, joints] = all;
 
     const std::size_t places = s.at.size();
+    if (!options.parts.empty()) {
+        SkinWeights weights;
+        weights.bones = static_cast<int>(bones);
+        weights.values.assign(vertices * bones, 0.f);
+        std::vector<float> sum(vertices, 0.f), share(places);
+        for (const SkinPart& part : options.parts)
+            for (std::size_t v = 0; v < vertices; ++v) sum[v] += std::max(part.share[v], 0.f);
+        for (std::size_t v = 0; v < vertices; ++v)
+            if (!(sum[v] > 0.f) || !std::isfinite(sum[v])) throw std::invalid_argument("skinWeights: vertex " + std::to_string(v) + " is of no part");
+        for (const SkinPart& part : options.parts) {
+            std::fill(share.begin(), share.end(), 0.f);
+            for (std::size_t v = 0; v < vertices; ++v) share[static_cast<std::size_t>(s.place[v])] = std::max(part.share[v], 0.f);
+            const auto of = alone(s, inside, all, part, share, kSoft * options.soft * part.soft);
+            each(vertices, [&](std::size_t v) {
+                for (std::size_t b = 0; b < part.bones.size(); ++b)
+                    weights.values[v * bones + static_cast<std::size_t>(part.bones[b])] += std::max(part.share[v], 0.f) / sum[v] * of[static_cast<std::size_t>(s.place[v]) * part.bones.size() + b];
+            });
+        }
+        return weights;
+    }
     std::vector<unsigned char> allowed(options.allow.empty() ? 0 : places * bones);
     if (!allowed.empty())
         for (std::size_t v = 0; v < vertices; ++v)

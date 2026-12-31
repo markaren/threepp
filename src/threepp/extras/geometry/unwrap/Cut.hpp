@@ -763,19 +763,20 @@ namespace threepp::unwrapping {
         double share = 0.05;// of a piece that may be stretched more than that
     };
 
-    // Small patches, about as many as asked for: each what is nearest to its middle, where a bend counts as a detour.
-    inline std::vector<int> patches(const Surface& s, int wanted) {
+    // Small patches, about as many as asked for: each what is nearest to its middle, where a bend counts as a detour. `counts`: as
+    // how large each triangle counts.
+    inline std::vector<int> patches(const Surface& s, int wanted, const std::vector<double>& counts) {
         const std::size_t n = s.triangles.size();
         std::vector<int> of(n, -1);
         std::vector<Point3> middle(n), normal(n);
-        double area = 0;
+        double whole = 0;
         for (std::size_t i = 0; i < n; ++i) {
             middle[i] = s.middle(i);
             const Point3 m = cross(s.eased[s.index(i, 1)] - s.eased[s.index(i, 0)], s.eased[s.index(i, 2)] - s.eased[s.index(i, 0)]);
             normal[i] = m * (1. / std::max(length(m), 1e-300));
-            area += s.area[i];
+            whole += counts[i];
         }
-        // Each body has seeds by its share of the area.
+        // Each body has seeds by its share of it all.
         const auto all = bodies(s);
         using Entry = std::tuple<double, int, int>;// how far, which triangle, whose
         std::vector<std::vector<int>> found(all.size());
@@ -783,8 +784,8 @@ namespace threepp::unwrapping {
         ThreadPool::shared().parallelFor(0, static_cast<int>(all.size()), [&](int b) {
             const auto& body = all[static_cast<std::size_t>(b)];
             double size = 0;
-            for (const int i : body) size += s.area[static_cast<std::size_t>(i)];
-            const auto seeds = static_cast<std::size_t>(std::clamp(static_cast<int>(std::lround(wanted * size / std::max(area, 1e-300))), std::min<int>(static_cast<int>(body.size()), 12), static_cast<int>(body.size())));
+            for (const int i : body) size += counts[static_cast<std::size_t>(i)];
+            const auto seeds = static_cast<std::size_t>(std::clamp(static_cast<int>(std::lround(wanted * size / std::max(whole, 1e-300))), std::min<int>(static_cast<int>(body.size()), 12), static_cast<int>(body.size())));
             auto& seed = found[static_cast<std::size_t>(b)];
             for (std::size_t k = 0; k < seeds; ++k) seed.push_back(body[k * body.size() / seeds]);
             if (seeds == body.size()) {

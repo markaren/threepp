@@ -5,7 +5,7 @@
 //
 // The surface is cut into few pieces, each of which lies flat without being stretched more than asked for. Seams run
 // through folds rather than over ridges where there is a choice. No two places share a spot on the sheet, no piece is
-// mirrored, and all have the same number of texels to a unit of length.
+// mirrored, and all have the same number of texels to a unit of length, unless there is to be more detail in some.
 //
 // So one that is far longer than the others, such as a strap, is cut across: it would make the picture coarser for all of
 // them. That can only be done between its triangles, and thinGeometry() leaves a straight strap with triangles as long as it
@@ -30,6 +30,9 @@ namespace threepp {
         float margin = 4.f;
         // One number per triangle, if given: a seam runs wherever two that differ meet.
         std::vector<int> parts;
+        // One number above 0 per vertex, if given: so many times as many texels to a unit of length. A piece has one scale for
+        // all of it, so a seam runs where two of them meet that differ by about a half or more.
+        std::vector<float> detail;
     };
 
     struct Unwrapped {
@@ -38,7 +41,7 @@ namespace threepp {
         std::vector<int> pieces;           // of each triangle
         std::vector<unsigned int> vertices;// which of the old ones each vertex was
         int count = 0;                     // of pieces
-        float density = 0.f;               // texels to a unit of length
+        float density = 0.f;               // texels to a unit of length, where the detail is 1
         float used = 0.f;                  // the share of the sheet that is covered
     };
 

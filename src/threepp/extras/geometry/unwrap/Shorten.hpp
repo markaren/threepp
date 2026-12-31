@@ -1,7 +1,7 @@
 // Cuts flat pieces that are too long for the sheet across, as a strap (see extras/geometry/Unwrap.hpp).
 //
-// All pieces have one scale, so one that is longer than the sheet would hold back all the others. It is cut between its
-// triangles, and its parts stay as flat as they are.
+// All pieces go onto the sheet by one scale, so one that is longer than the sheet would hold back all the others. It is cut
+// between its triangles, and its parts stay as flat as they are.
 
 #ifndef THREEPP_UNWRAP_SHORTEN_HPP
 #define THREEPP_UNWRAP_SHORTEN_HPP

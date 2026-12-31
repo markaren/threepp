@@ -39,12 +39,12 @@ namespace {
         const auto& t = u.geometry->getAttribute<float>("uv")->array();
         const auto& index = u.geometry->getIndex()->array();
         for (const float v : t) r.outside += !(v >= 0.f && v <= 1.f);
-        const double scale = u.density / o.size;
         const auto n = static_cast<std::size_t>(o.size);
         std::vector<int> piece(n * n, -1);
         double whole = 0;
         for (std::size_t i = 0; i < index.size(); i += 3) {
-            double at[3][3], x[3], y[3];
+            double at[3][3], x[3], y[3], scale = u.density / o.size;
+            if (!o.detail.empty()) scale *= std::max({o.detail[u.vertices[index[i]]], o.detail[u.vertices[index[i + 1]]], o.detail[u.vertices[index[i + 2]]]});
             for (std::size_t k = 0; k < 3; ++k) {
                 for (std::size_t c = 0; c < 3; ++c) at[k][c] = p[3 * index[i + k] + c];
                 x[k] = t[2 * index[i + k]], y[k] = t[2 * index[i + k] + 1];
@@ -246,6 +246,50 @@ TEST_CASE("unwrap: a seam runs between parts, and what isn't joined is never one
     const auto many = unwrap(*made(positions, index), {1.3f, 512, 2.f, {}});
     CHECK(many.count == 40);
     CHECK(study(many, {1.3f, 512, 2.f, {}}).shared == 0);
+}
+
+TEST_CASE("unwrap: where there is to be more detail there are more texels, and the rest pays for them") {
+
+    const auto ball = SphereGeometry::create(1, 64, 32);
+    const auto& at = ball->getAttribute<float>("position")->array();
+    UnwrapOptions even, o;
+    even.size = o.size = 512;
+    for (std::size_t i = 0; i < at.size(); i += 3) o.detail.push_back(at[i + 1] > 0.3f ? 3.f : 1.f);
+    const auto plain = unwrap(*ball, even), u = unwrap(*ball, o);
+    CHECK(sameTriangles(*ball, u));
+    CHECK(u.used > 0.3f);
+    CHECK(u.density < 0.8f * plain.density);
+    CHECK(u.density > plain.density / 3.f);
+    const auto l = study(u, o);
+    CHECK(l.turned == 0);
+    CHECK(l.outside == 0);
+    CHECK(l.shared == 0);
+    CHECK(l.crowded == 0);
+    CHECK(l.strained < 0.08);
+
+    // No piece is of both. A triangle that has a corner in the finer half is of that one.
+    const auto& index = u.geometry->getIndex()->array();
+    std::vector<std::set<float>> of(static_cast<std::size_t>(u.count));
+    for (std::size_t i = 0; i < index.size(); i += 3)
+        of[static_cast<std::size_t>(u.pieces[i / 3])].insert(std::max({o.detail[u.vertices[index[i]]], o.detail[u.vertices[index[i + 1]]], o.detail[u.vertices[index[i + 2]]]}));
+    for (const auto& all : of) CHECK(all.size() == 1);
+
+    // The same everywhere changes nothing but what is said of it, and little more of it here than there makes no seam.
+    even.detail.assign(o.detail.size(), 2.f);
+    const auto twice = unwrap(*ball, even);
+    CHECK(twice.pieces == plain.pieces);
+    CHECK_THAT(twice.density, WithinRel(plain.density / 2.f, 1e-3f));
+    for (std::size_t i = 0; i < at.size(); i += 3) even.detail[i / 3] = 1.15f + 0.15f * at[i];
+    CHECK(unwrap(*ball, even).pieces == plain.pieces);
+
+    // A seam that was asked for is there as well.
+    o.parts.assign(index.size() / 3, 0);
+    for (std::size_t i = 0; i < o.parts.size(); ++i) o.parts[i] = at[3 * ball->getIndex()->array()[3 * i]] > 0.f;
+    const auto cut = unwrap(*ball, o);
+    std::vector<std::set<int>> sides(static_cast<std::size_t>(cut.count));
+    for (std::size_t i = 0; i < o.parts.size(); ++i) sides[static_cast<std::size_t>(cut.pieces[i])].insert(o.parts[i]);
+    for (const auto& all : sides) CHECK(all.size() == 1);
+    CHECK(study(cut, o).strained < 0.08);
 }
 
 TEST_CASE("unwrap: triangles that are only a line, sides with four triangles and turned neighbours don't stop it") {
@@ -473,4 +517,7 @@ TEST_CASE("unwrap: says what is wrong with what it is given") {
     CHECK_THROWS_AS(unwrap(*plane, {1.3f, 512, -1.f}), std::invalid_argument);
     CHECK_THROWS_AS(unwrap(*plane, {1.3f, 512, 100.f}), std::invalid_argument);
     CHECK_THROWS_AS(unwrap(*plane, {1.3f, 512, 4.f, {1, 2, 3}}), std::invalid_argument);
+    CHECK_THROWS_AS(unwrap(*plane, {1.3f, 512, 4.f, {}, {1.f, 1.f, 1.f}}), std::invalid_argument);
+    CHECK_THROWS_AS(unwrap(*plane, {1.3f, 512, 4.f, {}, {1.f, 1.f, 1.f, 0.f}}), std::invalid_argument);
+    CHECK_THROWS_AS(unwrap(*plane, {1.3f, 512, 4.f, {}, {1.f, 1.f, 1.f, std::numeric_limits<float>::quiet_NaN()}}), std::invalid_argument);
 }

@@ -50,6 +50,20 @@ def test_each_texel_has_a_place_on_the_surface(light, bake):
     assert bake.texel_size == pytest.approx((4 * np.pi / np.mean(off < 1e-3) / n) ** .5, rel=.03)
 
 
+def test_each_texel_knows_how_wide_it_is(bake):
+    wide = bake.texel_sizes
+    assert wide.dtype == np.float32 and wide.shape == bake.texels.shape
+    np.testing.assert_allclose(wide, bake.texel_size, rtol=.35)
+
+    plane = tp.PlaneGeometry(1, 1, 20, 20)
+    more = np.where(np.asarray(plane.get_attribute("position"))[:, 0] > .01, 2, 1)
+    flat = tp.unwrap(plane, size=256, detail=more)
+    half = tp.Bake(flat.geometry, 256)
+    x = half.positions[:, 0]
+    np.testing.assert_allclose(half.texel_sizes[x < -.06] * flat.density, 1, rtol=.02)
+    np.testing.assert_allclose(half.texel_sizes[x > .06] * flat.density, .5, rtol=.02)
+
+
 def test_a_picture_has_every_value_where_it_belongs(bake):
     number = np.arange(len(bake.texels))
     picture = bake.picture(number)

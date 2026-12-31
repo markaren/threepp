@@ -37,6 +37,13 @@ namespace threepp {
         [[nodiscard]] std::span<const float> of(std::size_t vertex) const { return std::span(values).subspan(vertex * static_cast<std::size_t>(bones), static_cast<std::size_t>(bones)); }
     };
 
+    // A piece of the skin, and the bones that hold it.
+    struct SkinPart {
+        std::vector<int> bones;
+        std::vector<float> share;// how much of each vertex is of this piece: 0 to 1, and 1 for all the pieces together
+        float soft = 1.f;        // so many times as softly as the rest they go over into each other
+    };
+
     struct SkinOptions {
         // How softly one bone goes over into the next. Half of it bends more sharply, and takes half as long about it.
         float soft = 1.f;
@@ -45,11 +52,15 @@ namespace threepp {
         std::map<int, Vector3> ends;
         // Bones that hold nothing: those that you give a share yourself afterwards, such as a cheek or a belly. A jaw is best
         // done so too: its joint is in the middle of the head, and by itself it would take half the face along. A root that
-        // stands on the floor is left out without being asked.
+        // stands on the floor is left out without being asked. One that a piece in `parts` names holds that all the same.
         std::vector<int> leaveOut;
         // Which bones each vertex may be held by, one number for each bone and vertex, 0 for no; empty: any. Where two such
         // regions meet, their bones still go over into each other. A vertex that no bone may hold follows those round it.
         std::vector<unsigned char> allow;
+        // The pieces that the skin is made of, where that is known, as sdf::Parts::held() tells it. Each is held by its own bones
+        // as if there were no others, and where two of them meet, the one goes over into the other just as their shares do: a
+        // belly does not go along with the leg beside it, however near that is. Bones that no piece has hold nothing.
+        std::vector<SkinPart> parts;
     };
 
     // The skeleton is taken as it was bound, and the geometry as standing in the same place. Throws std::invalid_argument if
