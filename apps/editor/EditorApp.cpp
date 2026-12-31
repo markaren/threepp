@@ -1667,7 +1667,7 @@ bool EditorApp::applyDocumentView() {
 void EditorApp::applyDocumentRender() {
 
     // value_or(renderDefaults_), not "leave the renderer alone": a document that
-    // says nothing about fog wants the editor's fog, not the ground mist the
+    // says nothing about clouds wants the editor's sky, not the overcast the
     // document opened before it was carrying. read() already layers whatever the
     // document DOES say over the same defaults, key by key.
     const auto config = RenderConfig::read(document_.scene(), renderDefaults_)

@@ -117,7 +117,7 @@ int main() {
     plane.slider("widthSegments", count(planeParams.widthSegments), 1, 10, 1);
     plane.slider("heightSegments", count(planeParams.heightSegments), 1, 10, 1);
 
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, *scene);
 
     Clock clock;
     canvas.animate([&] {

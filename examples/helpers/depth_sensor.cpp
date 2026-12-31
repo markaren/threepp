@@ -120,7 +120,7 @@ int main() {
     panel.body().add<ui::Checkbox>("Show sensor helper").bind(helper->visible);
     panel.body().add<ui::Checkbox>("Sample colors").bind(withColors);
     panel.body().add<ui::Checkbox>("Show sensor data only").bind(sensorOnly);
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, *scene);
 
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();

@@ -468,7 +468,7 @@ int main(int argc, char** argv) {
         panel.slider("Lichen", params.lichen, 0.f, 1.f);
         panel.checkbox("Bare", bare);
         panel.checkbox("Wireframe", wire);
-        panel.body().add<ui::RendererSettings>(*renderer);
+        panel.body().add<ui::RendererSettings>(*renderer, scene);
     }
 
     canvas.onWindowResize([&](WindowSize size) {

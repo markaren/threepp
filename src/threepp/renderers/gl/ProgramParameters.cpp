@@ -2,6 +2,7 @@
 #include "threepp/renderers/gl/ProgramParameters.hpp"
 
 #include "threepp/renderers/Renderer.hpp"
+#include "threepp/renderers/gl/GLFogLight.hpp"
 #include "threepp/renderers/gl/GLMorphTargets.hpp"
 #include "threepp/renderers/gl/GLUtils.hpp"
 #include "threepp/renderers/shaders/ShaderLib.hpp"
@@ -288,9 +289,12 @@ ProgramParameters::ProgramParameters(
     vertexUvs = true;     // TODO
     uvsVertexOnly = false;// TODO;
 
-    fog = scene->fog.has_value();
+    const int fogKind = fogKindOf(*scene);
+    fog = fogKind != 0;
     useFog = material->fog;
-    fogExp2 = scene->fog.has_value() && std::holds_alternative<FogExp2>(*scene->fog);
+    fogExp2 = (fogKind & FogExponential) != 0;
+    fogLayer = (fogKind & FogLayered) != 0;
+    fogTopNoise = (fogKind & FogNoisyTop) != 0;
 
     if (flatshadeMaterial) {
         flatShading = flatshadeMaterial->flatShading;
@@ -425,6 +429,8 @@ std::string ProgramParameters::hash() const {
     s << std::to_string(fog) << '\n';
     s << std::to_string(useFog) << '\n';
     s << std::to_string(fogExp2) << '\n';
+    s << std::to_string(fogLayer) << '\n';
+    s << std::to_string(fogTopNoise) << '\n';
 
     s << std::to_string(flatShading) << '\n';
 

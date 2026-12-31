@@ -246,7 +246,7 @@ int main() {
     auto& panel = ui.add<ui::Panel>("Make selection");
     panel.select("Demos", 0, names, {}).bind({[&] { return static_cast<int>(selected); },
                                               [&](const int& index) { start(index); }});
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, scene);
 
 
     Clock clock;

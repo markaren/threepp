@@ -85,7 +85,7 @@ int main() {
     local.checkbox("Shadows", material->clipShadows);
     local.slider("Plane", localPlane.constant, 0.3f, 1.25f);
     local.separator();
-    local.body().add<ui::RendererSettings>(renderer);
+    local.body().add<ui::RendererSettings>(renderer, *scene);
 
     auto& global = ui.add<ui::Panel>("Global clipping");
     global.setStyle("left: 300px; top: 0px");

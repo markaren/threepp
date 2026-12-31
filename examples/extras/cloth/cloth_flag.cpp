@@ -229,7 +229,7 @@ int main(int argc, char** argv) {
         clothRows.slider("Stretch compliance", cloth.params.stretchCompliance, 0.f, 0.01f).setFormat("%.4f m/N");
         clothRows.slider("Damping", cloth.params.damping, 0.f, 2.f).setFormat("%.2f /s");
 
-        panel.body().add<ui::RendererSettings>(*renderer);
+        panel.body().add<ui::RendererSettings>(*renderer, scene);
     }
 
     Clock clock;

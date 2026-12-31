@@ -272,7 +272,7 @@ int main(int argc, char** argv) {
         goods.slider("In the racks", params.fill, 0.f, 1.f, 0.01f).onChange(again);
         goods.slider("By the docks", params.stagingFill, 0.f, 1.f, 0.01f).onChange(again);
         goods.slider("Seed", seed, 0, 100).onChange(again);
-        panel.body().add<ui::RendererSettings>(*renderer);
+        panel.body().add<ui::RendererSettings>(*renderer, scene);
     }
 
     canvas.onWindowResize([&](WindowSize size) {

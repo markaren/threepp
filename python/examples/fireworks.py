@@ -432,7 +432,7 @@ def add_night(scene, renderer):
     sky[..., :3] = low * (1 - up) + high * up
     scene.environment = scene.background = tp.float_texture(sky)
     scene.set_fog_exp2(tp.Color(*low), 0.00016)
-    renderer.set_height_fog(density=0.0016, base_y=0.0, falloff=14.0, noise_amount=0.5)
+    scene.height_fog = tp.HeightFog(density=0.0016, falloff=14.0, noise_amount=0.5)
     renderer.starfield = 0.22
     moon = tp.DirectionalLight(0xa8c4ff, 0.16)
     moon.position.set(-600.0, 700.0, -500.0)

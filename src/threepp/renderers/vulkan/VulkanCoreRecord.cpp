@@ -1627,7 +1627,7 @@ void VulkanRenderer::Impl::finishSplatParams(vulkan::SplatPass::RecordParams& p,
             // camera->splat leg. Both terms are the ones splat_common.glsl's
             // splatFog actually evaluates; with neither, the fog branch is
             // skipped outright and the frame is bit-identical to a fogless one.
-            p.fog = (heightFogEnabled_ && heightFogDensity_ > 0.f) || murkDensity_ > 0.f;
+            p.fog = mediumOwnDensityThisFrame_ || murkDensity_ > 0.f;
             // The factor the shade already baked into every sceneHdr store.
             // Getting this wrong is invisible until the physical camera is on,
             // and then the splats are wrong by the whole exposure gain.

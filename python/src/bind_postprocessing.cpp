@@ -248,7 +248,8 @@ namespace threepp_py {
                 "Sun shafts in hazy air, marched through a DirectionalLight's shadow map: they hold with the sun "
                 "beside or behind the camera. The light has to cast shadows, and its shadow camera to cover the air "
                 "that is seen (outside it all air is lit). Goes after the RenderPass. Renders the scene's depth once "
-                "more per frame. VulkanRenderer has its own: set_height_fog.")
+                "more per frame. With a scene.height_fog the air is that layer, and density, base_height and "
+                "height_falloff are not read. VulkanRenderer needs no such pass: its fog has them.")
                 .def(py::init([](Scene& scene, Camera& camera, DirectionalLight& light, float density, float intensity,
                                  float maxDistance, float anisotropy) {
                          auto p = std::make_shared<GodRaysPass>(scene, camera, light);

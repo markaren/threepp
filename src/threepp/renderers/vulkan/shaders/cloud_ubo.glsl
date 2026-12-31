@@ -1,6 +1,6 @@
 // The cloud + height-fog block (GpuCloudUbo, VulkanGpuLayouts.hpp): the far
 // cloud layer (VulkanRenderer::setClouds) and the near-field heterogeneous
-// height fog (setHeightFog) ride one scalar UBO, since they share wind and
+// height fog (scene.heightFog) ride one scalar UBO, since they share wind and
 // timeSec. The deferred shade, cloud_shadow.comp, froxel_inject.comp,
 // froxel_integrate.comp, particle_light.comp and cloud_march.comp (the one
 // reader of `epoch`) bind it at 58 of the deferred set; splat_common.glsl

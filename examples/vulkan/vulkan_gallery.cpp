@@ -370,7 +370,7 @@ int main() {
 
     panel.separator();
     panel.label("Drag = orbit, scroll = zoom").addClass("muted");
-    panel.body().add<ui::RendererSettings>(renderer);
+    panel.body().add<ui::RendererSettings>(renderer, scene);
 
     canvas.onWindowResize([&](const WindowSize& ns) {
         renderer.setSize(ns);

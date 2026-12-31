@@ -641,10 +641,15 @@ struct GLMaterials::Impl {
         }
     }
 
-    void refreshFogUniforms(UniformMap& uniforms, FogVariant& fog, const std::vector<Vector3>& air, ColorSpace outputColorSpace) {
+    void refreshFogUniforms(UniformMap& uniforms, FogVariant& fog, const std::vector<Vector3>& air, const GLFogLight::Layer& layer, ColorSpace outputColorSpace) {
 
         // the fog's colour in the scene's light (GLFogLight), which the shader shows as it shows its own
         uniforms["fogAir"].setValue(air);
+        if (const auto& medium = layer.medium; medium.layer) {
+            uniforms["fogLayer"].setValue(Vector4(medium.density, medium.layer->falloff, medium.layer->baseY, medium.air));
+            uniforms["fogTop"].setValue(Vector2(medium.layer->topNoise, 1.f / medium.layer->topNoiseScale));
+            uniforms["fogTopOffset"].setValue(layer.topOffset);
+        }
 
         // fogColor is for shaders with a fog of their own, as three.js has it.
         //
@@ -793,9 +798,9 @@ struct GLMaterials::Impl {
     }
 };
 
-void GLMaterials::refreshFogUniforms(UniformMap& uniforms, FogVariant& fog, const std::vector<Vector3>& air, ColorSpace outputColorSpace) {
+void GLMaterials::refreshFogUniforms(UniformMap& uniforms, FogVariant& fog, const std::vector<Vector3>& air, const GLFogLight::Layer& layer, ColorSpace outputColorSpace) {
 
-    return pimpl_->refreshFogUniforms(uniforms, fog, air, outputColorSpace);
+    return pimpl_->refreshFogUniforms(uniforms, fog, air, layer, outputColorSpace);
 }
 
 void GLMaterials::refreshMaterialUniforms(UniformMap& uniforms, Material* material, float pixelRatio, int height, RenderTarget* transmissionRenderTarget) {

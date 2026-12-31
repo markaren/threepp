@@ -71,7 +71,7 @@ int main() {
     panel.slider("Scale", scale, 0.1f, 5.f).onChange([&](float value) {
         text->setWorldScale(value);
     });
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, scene);
 
     canvas.onWindowResize([&](WindowSize newSize) {
         renderer->setSize(newSize);

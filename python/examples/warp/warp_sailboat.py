@@ -2438,7 +2438,7 @@ ocean.params.wave_scale = knob["wave_scale"]
 scene.set_fog_exp2(tp.Color(0.72, 0.74, 0.78), knob["fog"])
 # Profile only: density MUST be passed as 0 here or it would override the
 # scene fog and take the live slider out of the loop.
-renderer.set_height_fog(density=0.0, base_y=0.0, falloff=knob["fog_h"], noise_amount=0.45)
+scene.height_fog = tp.HeightFog(density=0.0, falloff=knob["fog_h"], noise_amount=0.45)
 renderer.fog_anisotropy = knob["fog_g"]
 renderer.set_clouds(coverage=knob["cloud"], density=1.0, bottom_y=380.0, top_y=1050.0,
                     wind=tp.Vector3(6.0, 0.0, 3.0), evolve_speed=1.0)
@@ -3357,8 +3357,7 @@ def update_world(dt):
             or abs(fog_noise - _applied["fog_n"]) > 0.02):
         _applied["fog_h"] = knob["fog_h"] = weather["fog_h"]
         _applied["fog_n"] = fog_noise
-        renderer.set_height_fog(density=0.0, base_y=0.0,
-                                falloff=knob["fog_h"], noise_amount=fog_noise)
+        scene.height_fog = tp.HeightFog(density=0.0, falloff=knob["fog_h"], noise_amount=fog_noise)
 
     if _applied["cloud"] is None or abs(weather["coverage"] - _applied["cloud"]) > 0.006:
         _applied["cloud"] = knob["cloud"] = weather["coverage"]

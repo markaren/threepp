@@ -540,12 +540,13 @@ Two rules make them safe rather than surprising:
 
 A third key on the **scene root** carries what the **View ▸ Renderer Settings**
 panel was set to when the document was saved — exposure and tone map, render
-scale and upscaler, GI and denoiser, fog, bloom, clouds, depth of field, the
-camera triplet. It is written on every save and read by the same open paths as
-`editorView`, plus File ▸ New:
+scale and upscaler, GI and denoiser, bloom, clouds, depth of field, the camera
+triplet. (Fog is the scene's own: `Scene::fog`, `Scene::heightFog`.) It is
+written on every save and read by the same open paths as `editorView`, plus File
+▸ New:
 
 ```
-userData["render"]   renderscale=0.5;bloom=0.4;heightfog=1;fogdensity=0.05
+userData["render"]   renderscale=0.5;bloom=0.4;clouds=1;cloudcoverage=0.3
 ```
 
 `RenderConfig::encode()` / `decode()` own that format — the same flat
@@ -566,7 +567,7 @@ What is different from every other config in the editor is that the string is a
   read, and an `upscaler` the machine does not have stays too, although the
   picture on it is TAA's (`RenderConfig::store()`).
 * On **open**, the text is layered over the same baseline key by key. A document
-  that says nothing about fog gets *the editor's* fog — not the ground mist the
+  that says nothing about clouds gets *the editor's* sky — not the overcast the
   previously open document left on the renderer. That inheritance is the bug the
   baseline exists to prevent, and it is why File ▸ New applies it too.
 

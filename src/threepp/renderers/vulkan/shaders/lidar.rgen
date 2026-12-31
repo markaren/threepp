@@ -187,7 +187,7 @@ vec2 inMediumInterval(vec3 origin, vec3 dir, float segMax, float surfaceY) {
 }
 
 // ── The height fog ───────────────────────────────────────────────────────────
-// The air medium as the picture has it: setHeightFog's exponential profile,
+// The air medium as the picture has it: scene.heightFog's exponential profile,
 // the thin air of a scene.fog under it, both above the water's surface only.
 // (Without the noise on the fog's top, which the picture takes at the far end
 // of a leg: a beam is stopped somewhere along it.)
@@ -356,7 +356,7 @@ void main() {
     //      uses so the LIDAR sees the water column even when the camera
     //      is above water and the renderer's visual fog is off.
     //   2) Shared FogUbo: the renderer's air medium, which is scene.fog,
-    //      setHeightFog's layer, or both. Used when the caller doesn't
+    //      scene.heightFog's layer, or both. Used when the caller doesn't
     //      override via LidarParams. A scene.fog alone is homogeneous and
     //      takes the arithmetic below; one with a profile, or with a water
     //      surface that it stops at, takes airOpticalDepth (airProfile).

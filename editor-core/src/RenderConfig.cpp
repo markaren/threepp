@@ -155,13 +155,6 @@ RenderConfig RenderConfig::capture(const Renderer& renderer) {
 
     config.bloom = vk->bloomIntensity();
     config.bloomThreshold = vk->bloomThreshold();
-    if (const auto fog = vk->heightFog()) {
-        config.heightFog = true;
-        config.fogDensity = fog->density;
-        config.fogBaseY = fog->baseY;
-        config.fogFalloff = fog->falloff;
-        config.fogNoise = fog->noiseAmount;
-    }
     config.fogAnisotropy = vk->getFogAnisotropy();
     const auto [beams, beamAniso] = vk->deferredVolumetrics();
     config.beamDensity = beams;
@@ -252,23 +245,6 @@ void RenderConfig::apply(Renderer& renderer) const {
 
     if (bloom != now.bloom) vk->setBloomIntensity(bloom);
     if (bloomThreshold != now.bloomThreshold) vk->setBloomThreshold(bloomThreshold);
-    if (heightFog != now.heightFog || fogDensity != now.fogDensity ||
-        fogBaseY != now.fogBaseY || fogFalloff != now.fogFalloff ||
-        fogNoise != now.fogNoise) {
-        if (heightFog) {
-            VulkanRenderer::HeightFogSettings fog;
-            fog.density = fogDensity;
-            fog.baseY = fogBaseY;
-            fog.falloff = fogFalloff;
-            fog.noiseAmount = fogNoise;
-            vk->setHeightFog(fog);
-        } else if (now.heightFog) {
-            // Only clear a medium that is actually there: with no explicit fog
-            // on either side the profile fields describe nothing, and calling
-            // the setter would be a write for a difference nobody can see.
-            vk->setHeightFog(std::nullopt);
-        }
-    }
     if (fogAnisotropy != now.fogAnisotropy) vk->setFogAnisotropy(fogAnisotropy);
     if (beamDensity != now.beamDensity || beamAnisotropy != now.beamAnisotropy) {
         vk->setDeferredVolumetrics(beamDensity, beamAnisotropy);
@@ -347,11 +323,6 @@ std::string RenderConfig::encode(const RenderConfig& base) const {
 
     putFloat("bloom", bloom, base.bloom);
     putFloat("bloomthreshold", bloomThreshold, base.bloomThreshold);
-    putBool("heightfog", heightFog, base.heightFog);
-    putFloat("fogdensity", fogDensity, base.fogDensity);
-    putFloat("fogbase", fogBaseY, base.fogBaseY);
-    putFloat("fogfalloff", fogFalloff, base.fogFalloff);
-    putFloat("fognoise", fogNoise, base.fogNoise);
     putFloat("foganiso", fogAnisotropy, base.fogAnisotropy);
     putFloat("beams", beamDensity, base.beamDensity);
     putFloat("beamaniso", beamAnisotropy, base.beamAnisotropy);
@@ -459,16 +430,6 @@ RenderConfig RenderConfig::decode(const std::string& text, const RenderConfig& b
             config.bloom = toFloat(value, config.bloom);
         } else if (key == "bloomthreshold") {
             config.bloomThreshold = toFloat(value, config.bloomThreshold);
-        } else if (key == "heightfog") {
-            config.heightFog = toBool(value, config.heightFog);
-        } else if (key == "fogdensity") {
-            config.fogDensity = toFloat(value, config.fogDensity);
-        } else if (key == "fogbase") {
-            config.fogBaseY = toFloat(value, config.fogBaseY);
-        } else if (key == "fogfalloff") {
-            config.fogFalloff = toFloat(value, config.fogFalloff);
-        } else if (key == "fognoise") {
-            config.fogNoise = toFloat(value, config.fogNoise);
         } else if (key == "foganiso") {
             config.fogAnisotropy = toFloat(value, config.fogAnisotropy);
         } else if (key == "beams") {

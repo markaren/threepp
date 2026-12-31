@@ -4,6 +4,7 @@
 #include "threepp/renderers/gl/GLProgram.hpp"
 #include "threepp/renderers/gl/GLState.hpp"
 #include "threepp/renderers/shaders/ShaderChunk.hpp"
+#include "threepp/utils/StringUtils.hpp"
 
 #ifndef __EMSCRIPTEN__
 #include <glad/glad.h>
@@ -39,18 +40,25 @@ void main() {
 }
 )";
 
-    // applySkyFog of deferred_shade_60_fog_volumetrics.glsl, for a fog without a height
+    // applySkyFog of deferred_shade_60_fog_volumetrics.glsl
     constexpr const char* kFragment = R"(
 in vec2 ndc;
 uniform vec3 up;
 uniform vec4 frustum;// the tangents to a pixel: scale, offset
 uniform bool parallel;
-uniform float strength;
+uniform float strength;// of the even air
+uniform vec4 layer;// Scene::heightFog: density, falloff, base height; density 0: none
+uniform float eyeY;
 out vec4 outColor;
 void main() {
-    vec3 way = parallel ? vec3(0.0, 0.0, -1.0) : vec3(ndc * frustum.xy + frustum.zw, -1.0);
+    vec2 at = ndc * frustum.xy + frustum.zw;
+    vec3 way = parallel ? vec3(0.0, 0.0, -1.0) : vec3(at, -1.0);
     vec3 dir = normalize((vec4(way, 0.0) * viewMatrix).xyz);
     float haze = strength * exp(-2.5 * clamp(dot(dir, up), 0.0, 1.0));
+    if (layer.x > 0.0) {
+        float fromY = eyeY + (parallel ? (vec4(at, 0.0, 0.0) * viewMatrix).y : 0.0);
+        haze = 1.0 - (1.0 - haze) * exp(-min(heightFogSkyOpticalDepth(dir.y, fromY, layer.x, layer.y, layer.z), 80.0));
+    }
     outColor = vec4(fogHaze(way) * haze, haze);
 }
 )";
@@ -74,11 +82,15 @@ void main() {
 
 }// namespace
 
-float threepp::gl::fogDensityOf(const FogVariant& fog) {
+int threepp::gl::fogKindOf(const Scene& scene) {
 
-    if (const auto* exp2 = std::get_if<FogExp2>(&fog)) return exp2->density;
-    const auto& linear = std::get<Fog>(fog);
-    return 1.f / std::max(linear.farPlane - linear.nearPlane, 1e-4f);
+    int kind = 0;
+    if (scene.fog) kind |= FogPresent | (std::holds_alternative<FogExp2>(*scene.fog) ? FogExponential : 0);
+    if (scene.heightFog) {
+        const auto medium = airMediumOf(scene);
+        if (medium.active()) kind |= FogPresent | FogLayered | (medium.noisyTop() ? FogNoisyTop : 0);
+    }
+    return kind;
 }
 
 GLFogLight::Terms GLFogLight::even(const Color& light) {
@@ -179,7 +191,9 @@ void GLFogLight::build(ToneMapping toneMapping, ColorSpace outputColorSpace, GLS
     }
     fragment += chunks.encodings_pars_fragment();
     fragment += "\n" + texelEncodingFunction("linearToOutputTexel", outputColorSpace) + "\n";
-    fragment += chunks.fog_pars_fragment();
+    std::string fog = chunks.fog_pars_fragment();
+    utils::replaceAll(fog, "#include <height_fog>", "");
+    fragment += chunks.height_fog() + "\n" + fog;
     fragment += kFragment;
 
     const auto vs = compile(GL_VERTEX_SHADER, std::string(kVersion) + kVertex);
@@ -200,17 +214,21 @@ void GLFogLight::build(ToneMapping toneMapping, ColorSpace outputColorSpace, GLS
     frustum_ = glGetUniformLocation(program_, "frustum");
     parallel_ = glGetUniformLocation(program_, "parallel");
     strength_ = glGetUniformLocation(program_, "strength");
+    layer_ = glGetUniformLocation(program_, "layer");
+    eyeY_ = glGetUniformLocation(program_, "eyeY");
     exposure_ = glGetUniformLocation(program_, "toneMappingExposure");
     if (vao_ == 0) glGenVertexArrays(1, &vao_);
     builtToneMapping_ = toneMapping;
     builtColorSpace_ = outputColorSpace;
 }
 
-void GLFogLight::hazeBackground(const Terms& air, float density, Camera& camera,
+void GLFogLight::hazeBackground(const Terms& air, const AirMedium& medium, Camera& camera,
                                 ToneMapping toneMapping, float exposure, ColorSpace outputColorSpace, GLState& state) {
 
-    const float strength = 1.f - std::exp(-45.f * std::max(density, 0.f));
-    if (strength <= 0.f) return;
+    // A layer thicker than this is as good as even: its way to the sky has no end.
+    const bool layered = medium.active() && medium.layer && medium.layer->falloff < 4000.f;
+    const float strength = 1.f - std::exp(-45.f * std::max(layered ? medium.air : medium.density, 0.f));
+    if (strength <= 0.f && !layered) return;
 
     const auto sceneProgram = state.currentProgram;
     build(toneMapping, outputColorSpace, state);
@@ -230,8 +248,12 @@ void GLFogLight::hazeBackground(const Terms& air, float density, Camera& camera,
     const auto& p = camera.projectionMatrix.elements;
     const bool parallel = p[11] == 0.f;
     glUniform1i(parallel_, parallel);
-    if (!parallel) glUniform4f(frustum_, 1.f / p[0], 1.f / p[5], p[8] / p[0], p[9] / p[5]);
+    if (parallel) glUniform4f(frustum_, 1.f / p[0], 1.f / p[5], -p[12] / p[0], -p[13] / p[5]);
+    else glUniform4f(frustum_, 1.f / p[0], 1.f / p[5], p[8] / p[0], p[9] / p[5]);
     glUniform1f(strength_, strength);
+    if (layered) glUniform4f(layer_, medium.density, medium.layer->falloff, medium.layer->baseY, 0.f);
+    else glUniform4f(layer_, 0.f, 1.f, 0.f, 0.f);
+    glUniform1f(eyeY_, camera.matrixWorld->elements[13]);
     if (exposure_ >= 0) glUniform1f(exposure_, exposure);
 
     state.depthBuffer.setTest(false);

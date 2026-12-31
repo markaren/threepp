@@ -249,7 +249,7 @@ int main(int argc, char** argv) {
     panel.checkbox("Rotate object", rotating).onChange([&](bool on) { rotation->setVisible(on); });
     rotation = &panel.body().add<ui::Fields>("div");
     rotation->slider("Speed", rotSpeed, 0.0f, 3.0f);
-    panel.body().add<ui::RendererSettings>(renderer);
+    panel.body().add<ui::RendererSettings>(renderer, scene);
 
     canvas.onWindowResize([&](const WindowSize& ns) {
         renderer.setSize(ns);

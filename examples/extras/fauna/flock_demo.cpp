@@ -692,7 +692,7 @@ int main(int argc, char** argv) {
             if (markers) markers->visible = showMarkers;
         });
 
-        panel.body().add<ui::RendererSettings>(*renderer);
+        panel.body().add<ui::RendererSettings>(*renderer, scene);
     }
 
     if (!capturing) {

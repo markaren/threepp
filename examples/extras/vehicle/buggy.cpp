@@ -544,7 +544,7 @@ int main(int argc, char** argv) {
     panel.slider("Power (kW)", settings.power, 30.f, 200.f);
     panel.slider("Drive to the rear", settings.rearDrive, 0.f, 1.f);
     panel.slider("Help", settings.help, 0.f, 1.f);
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, scene);
 
     // ── every frame ─────────────────────────────────────────────────────────
     const auto held = [&](Key key) { return canvas.isKeyDown(key) ? 1.f : 0.f; };

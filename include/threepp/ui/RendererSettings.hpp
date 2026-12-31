@@ -22,6 +22,7 @@
 namespace threepp {
 
     class Renderer;
+    class Scene;
 
 }// namespace threepp
 
@@ -33,6 +34,9 @@ namespace threepp::ui {
     public:
         explicit RendererSettings(Renderer& renderer, std::string title = "Renderer settings", bool open = false);
 
+        // With the scene, whose height fog (Scene::heightFog) is then among them.
+        RendererSettings(Renderer& renderer, Scene& scene, std::string title = "Renderer settings", bool open = false);
+
         // The section the settings are in, to add rows of your own to.
         [[nodiscard]] Section& section() const { return *section_; }
 
@@ -40,6 +44,7 @@ namespace threepp::ui {
 
     private:
         Renderer& renderer_;
+        Scene* scene_{nullptr};
         Section* section_{nullptr};
         float seconds_{0.f}, frames_{0.f}, rate_{0.f};
         // Asked every frame: rows that are only there in some states, and the like.
@@ -47,9 +52,12 @@ namespace threepp::ui {
 
         void when(Element& control, std::function<bool()> shown);
         void build(Fields& into);
+        RendererSettings(Renderer& renderer, Scene* scene, std::string title, bool open);
+
         void buildGL(Fields& into);
         void buildVulkan(Fields& into);
         void toneMap(Fields& into, std::function<bool()> automatic);
+        void heightFog(Fields& into, bool glow);
     };
 
 }// namespace threepp::ui

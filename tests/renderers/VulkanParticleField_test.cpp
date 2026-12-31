@@ -2077,12 +2077,12 @@ int main() {
 
             // Leg 2: a thick, tall height fog, so the whole camera leg to the
             // sparks is inside the medium.
-            VulkanRenderer::HeightFogSettings hf;
+            HeightFog hf;
             hf.density     = 0.20f;
             hf.baseY       = 0.f;
             hf.falloff     = 40.f;// tall: no height falloff over a 5 m leg
             hf.noiseAmount = 0.f;
-            renderer.setHeightFog(hf);
+            scene.heightFog = hf;
             sparks->billboardRepr().enabled = false;
             for (int i = 0; i < 20; ++i) frame();
             const auto fogOff = renderer.readRGBPixels();
@@ -2193,9 +2193,7 @@ int main() {
                   "water surface carries the air fog over its above-water part only");
 
             // Back to a clear scene for everything downstream.
-            VulkanRenderer::HeightFogSettings none;
-            none.density = 0.f;
-            renderer.setHeightFog(none);
+            scene.heightFog.reset();
             for (int i = 0; i < 8; ++i) frame();
         }
 

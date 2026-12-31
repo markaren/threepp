@@ -71,7 +71,7 @@ int main() {
         colorMap.clear();
         setupInstancedMesh(*mesh, amount);
     });
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, *scene);
 
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();

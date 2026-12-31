@@ -41,7 +41,7 @@
 // (flags bit 1), so the disc is not counted twice. Unlit materials
 // (roughness < 0) return their albedo.
 //
-// The air is the deferred shade's air medium (scene.fog and setHeightFog
+// The air is the deferred shade's air medium (scene.fog and scene.heightFog
 // feed it: an exponential height profile, height_fog.glsl, with fog.color
 // as its single-scattering albedo and fog.anisotropy as its HG g), applied
 // to every leg of the path as the deferred shade applies it to the camera
@@ -378,7 +378,7 @@ vec3 sampleBackground(vec3 dir) {
 }
 
 // ── The air medium ──────────────────────────────────────────────────────────
-// The deferred shade's one air medium (scene.fog and setHeightFog both feed
+// The deferred shade's one air medium (scene.fog and scene.heightFog both feed
 // it): sigma_t = hfAir + hfDensity · e^(−max(y − hfBaseY, 0) / hfFalloff),
 // stopping at the waterline, with fog.color as its single-scattering albedo
 // (white for a height fog without a scene.fog) and fog.anisotropy as its HG g.
@@ -2138,10 +2138,11 @@ vec3 tracePaths(uvec2 px, uint idx, uint s, uint end) {
                 if (miss) {
                     const float Tsky  = airSkyTransmittance(o, d);
                     const float tEnd  = airSkyLegLength(o);
-                    const float odEnd = airOpticalDepth(o, o + d * tEnd);
+                    const vec3  way   = delta && fog.waterSurfaceY > 1e29 ? heightFogSkyLeg(d) : d;// the sky as it is seen: airSkyLeg
+                    const float odEnd = airOpticalDepth(o, o + way * tEnd);
                     L += throughput * (airAlbedo() * airSkyLight(d) * ((1.0 - Tsky) *
-                                       airSkyVisibility(o, d, tEnd, odEnd, seed)) +
-                                       airSunScatter(o, d, tEnd, odEnd, dustAt, dl.T, seed));
+                                       airSkyVisibility(o, way, tEnd, odEnd, seed)) +
+                                       airSunScatter(o, way, tEnd, odEnd, dustAt, dl.T, seed));
                     legT = Tsky;
                 } else {
                     const float od = airOpticalDepth(o, o + d * tHit);

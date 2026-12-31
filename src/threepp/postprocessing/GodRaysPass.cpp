@@ -7,9 +7,11 @@
 #include "threepp/lights/LightShadow.hpp"
 #include "threepp/materials/MeshDepthMaterial.hpp"
 #include "threepp/materials/ShaderMaterial.hpp"
+#include "threepp/math/MathUtils.hpp"
 #include "threepp/postprocessing/shaders/GodRaysShader.hpp"
 #include "threepp/renderers/GLRenderer.hpp"
 #include "threepp/renderers/RenderTarget.hpp"
+#include "threepp/renderers/common/AirMedium.hpp"
 #include "threepp/renderers/gl/GLShadowMap.hpp"
 #include "threepp/scenes/Scene.hpp"
 #include "threepp/textures/DepthTexture.hpp"
@@ -68,6 +70,7 @@ GodRaysPass::GodRaysPass(Scene& scene, Camera& camera, DirectionalLight& light)
 
     marchMaterial_ = materialOf(shaders::godRaysShader());
     marchMaterial_->defines["SHADOW_KIND"] = "1";
+    marchMaterial_->defines["HEIGHT_FOG"] = "0";
     marchMaterial_->uniforms.at("tDepth").setValue(depthTarget_->texture.get());
 
     compositeMaterial_ = materialOf(shaders::godRaysCompositeShader());
@@ -113,20 +116,27 @@ void GodRaysPass::render(GLRenderer& renderer, RenderTarget* writeBuffer, Render
         }
     }
 
-    // Depth, cleared to the far plane. The shadow maps stand as they are.
+    // Depth, cleared to the far plane: a background's colour would be read as a
+    // distance. The shadow maps stand as they are.
     const bool shadowsUpdate = renderer.shadowMap().autoUpdate;
     renderer.shadowMap().autoUpdate = false;
     auto oldOverrideMaterial = scene_->overrideMaterial;
+    const auto oldBackground = scene_->background;
     scene_->overrideMaterial = depthMaterial_;
+    scene_->background = Background();
     renderer.setClearColor(Color(0xffffff), 1.f);
     renderer.setRenderTarget(depthTarget_.get());
     renderer.clear();
     renderer.render(*scene_, *camera_);
     scene_->overrideMaterial = oldOverrideMaterial;
+    scene_->background = oldBackground;
     renderer.shadowMap().autoUpdate = shadowsUpdate;
 
-    if (marchMaterial_->defines["SHADOW_KIND"] != kind) {
-        marchMaterial_->defines["SHADOW_KIND"] = kind;
+    const auto medium = airMediumOf(*scene_);
+    const bool layered = medium.active() && medium.layer;
+    for (const auto& [name, value] : {std::pair<const char*, std::string>{"SHADOW_KIND", kind}, {"HEIGHT_FOG", layered ? "1" : "0"}}) {
+        if (marchMaterial_->defines[name] == value) continue;
+        marchMaterial_->defines[name] = value;
         marchMaterial_->needsUpdate();
     }
 
@@ -140,13 +150,27 @@ void GodRaysPass::render(GLRenderer& renderer, RenderTarget* writeBuffer, Render
     marched.at("inverseProjection").setValue(camera_->projectionMatrixInverse);
     marched.at("cameraWorld").setValue(*camera_->matrixWorld);
     marched.at("toLight").setValue(toLight);
-    const float strength = light_->visible ? light_->intensity * intensity : 0.f;
-    marched.at("lightColor").setValue(Vector3(light_->color.r, light_->color.g, light_->color.b).multiplyScalar(strength));
-    marched.at("density").setValue(std::max(density, 0.f));
+    Vector3 lightColor(light_->color.r, light_->color.g, light_->color.b);
+    lightColor.multiplyScalar(light_->visible ? light_->intensity : 0.f);
     marched.at("maxDistance").setValue(maxDistance);
     marched.at("anisotropy").setValue(std::clamp(anisotropy, -0.95f, 0.95f));
-    marched.at("baseHeight").setValue(baseHeight);
-    marched.at("heightFalloff").setValue(heightFalloff);
+    if (layered) {
+        const auto& layer = *medium.layer;
+        lightColor.multiply(Vector3(medium.colour.r, medium.colour.g, medium.colour.b));
+        if (renderer.useLegacyLights) lightColor.multiplyScalar(math::PI);
+        marched.at("density").setValue(medium.density);
+        marched.at("baseHeight").setValue(layer.baseY);
+        marched.at("heightFalloff").setValue(layer.falloff);
+        marched.at("evenAir").setValue(medium.air);
+        marched.at("topNoise").setValue(Vector2(layer.topNoise, 1.f / layer.topNoiseScale));
+        marched.at("topOffset").setValue(topNoiseOffset(layer, kLayerWind, airSeconds(renderer.simTime())));
+    } else {
+        marched.at("density").setValue(std::max(density, 0.f));
+        marched.at("baseHeight").setValue(baseHeight);
+        marched.at("heightFalloff").setValue(heightFalloff);
+    }
+    marched.at("lightColor").setValue(lightColor);
+    marched.at("gain").setValue(intensity);
     marched.at("steps").setValue(std::max(steps, 1));
 
     renderer.setRenderTarget(raysTarget_.get());

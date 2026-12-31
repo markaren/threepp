@@ -54,6 +54,7 @@
 
 #include <threepp/canvas/Canvas.hpp>
 #include <threepp/input/IOCapture.hpp>
+#include <threepp/scenes/Scene.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -70,6 +71,9 @@ public:
 #endif
         gl_ = dynamic_cast<threepp::GLRenderer*>(&renderer);
     }
+
+    // The scene whose height fog (Scene::heightFog) the panel sets; null: none.
+    void setScene(threepp::Scene* scene) { scene_ = scene; }
 
     // One collapsed row that expands into the full panel — the compact,
     // embed-anywhere form.
@@ -107,6 +111,8 @@ public:
 private:
     threepp::Renderer* renderer_;
     threepp::GLRenderer* gl_ = nullptr;
+    threepp::Scene* scene_ = nullptr;
+    threepp::HeightFog lastHeightFog_{};// remembered across an off→on toggle
 
     // ---- shared widgets --------------------------------------------------
 
@@ -199,6 +205,35 @@ private:
             ImGui::Checkbox("Auto update", &sm.autoUpdate);
             ImGui::TreePop();
         }
+        if (scene_ && section("Height fog", false)) {
+            drawHeightFog(false);
+            ImGui::TreePop();
+        }
+    }
+
+    // `glow`: with the noise in the glow of the lamps, which only Vulkan draws.
+    void drawHeightFog(bool glow) {
+        if (!scene_) return;
+        auto& layer = scene_->heightFog;
+        float density = layer ? layer->density : 0.f;
+        if (ImGui::SliderFloat("Height fog density", &density, 0.f, 0.2f, "%.4f", ImGuiSliderFlags_Logarithmic)) {
+            if (density > 1e-6f) {
+                if (!layer) layer = lastHeightFog_;
+                layer->density = density;
+            } else if (layer) {
+                lastHeightFog_ = *layer;
+                layer.reset();
+            }
+        }
+        if (!layer) return;
+        ImGui::SliderFloat("Base Y (m)", &layer->baseY, -100.f, 500.f, "%.0f");
+        ImGui::SliderFloat("Falloff (m)", &layer->falloff, 1.f, 2000.f, "%.0f", ImGuiSliderFlags_Logarithmic);
+        if (glow) ImGui::SliderFloat("Noise", &layer->noiseAmount, 0.f, 1.f, "%.2f");
+        ImGui::SliderFloat("Top noise (m)", &layer->topNoise, 0.f, 100.f, "%.1f");
+        if (layer->topNoise > 0.f) {
+            ImGui::SliderFloat("Top noise scale (m)", &layer->topNoiseScale, 5.f, 2000.f, "%.0f", ImGuiSliderFlags_Logarithmic);
+            ImGui::SliderFloat("Top noise speed (m/s)", &layer->topNoiseSpeed, 0.f, 50.f, "%.1f");
+        }
     }
 
 #ifdef THREEPP_WITH_VULKAN
@@ -207,7 +242,6 @@ private:
 
     // Remembered across an off→on toggle of the optional-struct settings.
     threepp::VulkanRenderer::CloudSettings lastClouds_{};
-    threepp::VulkanRenderer::HeightFogSettings lastHeightFog_{};
     // Live slider value while a waitIdle-heavy setting is being dragged;
     // applied on release (see renderScale below).
     float renderScaleEdit_ = 1.f;
@@ -603,57 +637,13 @@ private:
             }
         }
 
-        // ── Fog (one unified volumetric medium) ─────────────────────────────
-        // ONE primary knob: Fog density. This drives the RENDERER-side medium
-        // (setHeightFog) — the froxel volumetrics (god rays, aerial perspective)
-        // run automatically whenever a medium is present, so there is no separate
-        // "volumetric fog" toggle any more. This slider sets an EXPLICIT
-        // setHeightFog density > 0, which OVERRIDES scene.fog's density (the
-        // deliberate advanced override) — so it stays live even in scenes that set
-        // scene.fog every frame. Drag it to ~0 to hand density back to scene.fog.
-        // scene.fog still supplies the fog COLOUR; the panel holds the renderer,
-        // not the scene, so it cannot read/write scene.fog directly.
-        {
-            auto hf = vk_->heightFog();
-            float fogDensity = hf ? hf->density : 0.f;
-            if (ImGui::SliderFloat("Fog density", &fogDensity, 0.f, 0.2f, "%.4f",
-                                   ImGuiSliderFlags_Logarithmic)) {
-                if (fogDensity > 1e-6f) {
-                    threepp::VulkanRenderer::HeightFogSettings s = hf.value_or(lastHeightFog_);
-                    s.density = fogDensity;
-                    vk_->setHeightFog(s);
-                } else {
-                    if (hf) lastHeightFog_ = *hf;
-                    vk_->setHeightFog(std::nullopt);
-                }
+        if (ImGui::TreeNode("Fog")) {
+            float fogG = vk_->getFogAnisotropy();
+            if (ImGui::SliderFloat("Anisotropy", &fogG, -0.95f, 0.95f, "%.2f")) {
+                vk_->setFogAnisotropy(fogG);
             }
-            if (ImGui::TreeNode("Advanced fog")) {
-                float fogG = vk_->getFogAnisotropy();
-                if (ImGui::SliderFloat("Anisotropy", &fogG, -0.95f, 0.95f, "%.2f")) {
-                    vk_->setFogAnisotropy(fogG);
-                }
-                // Profile (only meaningful once a renderer-side medium exists —
-                // a near-uniform default otherwise). Editing these switches the
-                // medium from the uniform default to a layered height fog.
-                if (auto m = vk_->heightFog()) {
-                    auto s = *m;
-                    bool ch = false;
-                    ch |= ImGui::SliderFloat("Base Y (m)", &s.baseY, -100.f, 500.f, "%.0f");
-                    ch |= ImGui::SliderFloat("Falloff (m)", &s.falloff, 1.f, 2000.f, "%.0f",
-                                             ImGuiSliderFlags_Logarithmic);
-                    ch |= ImGui::SliderFloat("Noise", &s.noiseAmount, 0.f, 1.f, "%.2f");
-                    ch |= ImGui::SliderFloat("Top noise (m)", &s.topNoise, 0.f, 100.f, "%.1f");
-                    if (s.topNoise > 0.f) {
-                        ch |= ImGui::SliderFloat("Top noise scale (m)", &s.topNoiseScale, 5.f, 2000.f, "%.0f",
-                                                 ImGuiSliderFlags_Logarithmic);
-                        ch |= ImGui::SliderFloat("Top noise speed (m/s)", &s.topNoiseSpeed, 0.f, 50.f, "%.1f");
-                    }
-                    if (ch) vk_->setHeightFog(s);
-                } else {
-                    ImGui::TextDisabled("(uniform profile — raise Fog density to shape it)");
-                }
-                ImGui::TreePop();
-            }
+            drawHeightFog(true);
+            ImGui::TreePop();
         }
 
         auto [beamDensity, beamAniso] = vk_->deferredVolumetrics();

@@ -639,16 +639,16 @@ int main() {
             // its own anisotropy. Seen from the side 0.6 scatters 0.4 times what
             // the fog's 0 does, which the trace took for it.
             s4.remove(*slab);
-            VulkanRenderer::HeightFogSettings thin;
+            HeightFog thin;
             thin.density     = 0.02f;
             thin.baseY       = 10.f;
             thin.noiseAmount = 0.f;
-            renderer.setHeightFog(thin);
+            s4.heightFog = thin;
             renderer.setDeferredVolumetrics(0.15f, 0.6f);
             for (int i = 0; i < 30; ++i) renderer.render(s4, *cam4);
             const Rgb foggedFrame = beam(toLinear(renderer.readRGBPixels()));
             const Rgb fogged      = traced();
-            renderer.setHeightFog(std::nullopt);
+            s4.heightFog.reset();
             renderer.setDeferredVolumetrics(0.f);
             std::printf("  beam in a thin height fog: frame %.4f, traced %.4f\n", foggedFrame.lum(), fogged.lum());
             check(fogged.lum() > 0.75 * foggedFrame.lum() && fogged.lum() < 1.33 * foggedFrame.lum(),
@@ -675,11 +675,11 @@ int main() {
             cam5->position.set(0, 1.5f, 2.5f);
             cam5->lookAt(0, -2, 0);
             cam5->updateMatrixWorld();
-            VulkanRenderer::HeightFogSettings hf;
+            HeightFog hf;
             hf.density     = 0.3f;
             hf.baseY       = 10.f;
             hf.noiseAmount = 0.f;
-            renderer.setHeightFog(hf);
+            s5.heightFog = hf;
             const auto haze = [&](Rgb& frame, Rgb& trace) {
                 const auto mid = [&](const std::vector<float>& img) {
                     return meanLinear(img, kW, kW / 2 - 15, kW / 2 + 15, kH / 2 - 15, kH / 2 + 15);
@@ -694,7 +694,6 @@ int main() {
             haze(openFrame, openTrace);
             s5.add(room);
             haze(shutFrame, shutTrace);
-            renderer.setHeightFog(std::nullopt);
             std::printf("  sky-lit haze: open, frame %.4f, traced %.4f; in a closed room, frame %.4f, traced %.4f\n",
                         openFrame.lum(), openTrace.lum(), shutFrame.lum(), shutTrace.lum());
             check(openTrace.lum() > 0.3, "the sky lights the fog in the open");
@@ -757,12 +756,12 @@ int main() {
             cam7->position.set(0, 0, 2.5f);
             cam7->lookAt(0, 0, 0);
             cam7->updateMatrixWorld();
-            VulkanRenderer::HeightFogSettings haze;
+            HeightFog haze;
             haze.density     = 0.3f;
             haze.baseY       = -3.f;
             haze.falloff     = 1000.f;
             haze.noiseAmount = 0.f;
-            renderer.setHeightFog(haze);
+            shutScene.heightFog = openScene.heightFog = haze;
             const auto centre = [&](Scene& s) {
                 std::vector<float> img;
                 int iw = 0, ih = 0;
@@ -773,7 +772,6 @@ int main() {
             };
             const Rgb shut = centre(shutScene);
             const Rgb open = centre(openScene);
-            renderer.setHeightFog(std::nullopt);
             std::printf("  haze: in a shut room %.4f, in the open %.4f\n", shut.lum(), open.lum());
             check(open.lum() > 0.2, "the haze glows with the sky in the open");
             check(shut.lum() < 0.02, "and stays dark in a shut room");

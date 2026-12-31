@@ -393,7 +393,7 @@ int main(int argc, char** argv) {
         panel.slider("Daylight", params.daylight, 0.f, 20.f);
         panel.slider("Aisle (m)", params.aisleWidth, 0.f, 6.f, 0.25f);
         panel.slider("Seed", seed, 0, 100);
-        panel.body().add<ui::RendererSettings>(*renderer);
+        panel.body().add<ui::RendererSettings>(*renderer, scene);
     }
 
     canvas.onWindowResize([&](WindowSize size) {

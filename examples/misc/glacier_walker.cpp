@@ -2943,14 +2943,12 @@ int main(int argc, char** argv) {
         // leaves the fog, and the in-scatter along it veils the whole sky however thin the
         // fog is. The panorama already carries its own horizon haze, so the layer is low.
         scene->fog = FogExp2(horizon, 1.f / 7000.f);
-#ifdef THREEPP_WITH_VULKAN
-        VulkanRenderer::HeightFogSettings air;
+        HeightFog air;
         air.density = 0.f;// the profile only: scene.fog gives the density
         air.baseY = 0.f;
         air.falloff = 300.f;
         air.noiseAmount = 0.f;
-        vk->setHeightFog(air);
-#endif
+        scene->heightFog = air;
         // the snow's traced bounce light, and the haze over the sky, add what GL leaves out
         renderer.toneMappingExposure = 0.9f;
     } else {

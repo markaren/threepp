@@ -382,3 +382,17 @@ def test_instances_past_the_capacity_raise():
             inst.set_colors(np.zeros((2, 3)), offset=offset)
         with pytest.raises(ValueError):
             inst.set_fades(np.zeros(2), offset=offset)
+
+
+def test_a_scene_holds_its_height_fog():
+    """None until one is assigned; its fields can be set in place, on the scene's own."""
+    scene = tp.Scene()
+    assert scene.height_fog is None
+    layer = tp.HeightFog(density=0.01, base_y=2.0, falloff=30.0, top_noise=9.0)
+    scene.height_fog = layer
+    assert scene.height_fog == layer
+    scene.height_fog.density = 0.02
+    assert scene.height_fog.density == pytest.approx(0.02)
+    assert layer.density == pytest.approx(0.01)
+    scene.height_fog = None
+    assert scene.height_fog is None

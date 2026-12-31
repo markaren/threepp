@@ -76,7 +76,7 @@ int main() {
 
         geometry->getAttribute<float>("position")->needsUpdate();
     });
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, *scene);
 
     Clock clock;
     canvas.animate([&] {

@@ -5,7 +5,7 @@
 	if ( flowWhite < 0.5 ) {
 		#ifdef USE_FOG
 
-			flowHaze = 1.0 - fogClear( length( fogLeg ) );
+			flowHaze = 1.0 - fogClear( fogFrom, fogLeg );
 
 		#endif
 

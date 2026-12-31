@@ -2,6 +2,7 @@
 
 #include "threepp/renderers/GLRenderer.hpp"
 #include "threepp/renderers/Renderer.hpp"
+#include "threepp/scenes/Scene.hpp"
 
 #ifdef THREEPP_WITH_VULKAN
 #include "threepp/renderers/VulkanRenderer.hpp"
@@ -66,7 +67,14 @@ namespace {
 
 }// namespace
 
-RendererSettings::RendererSettings(Renderer& renderer, std::string title, bool open): Fields("settings"), renderer_(renderer) {
+RendererSettings::RendererSettings(Renderer& renderer, std::string title, bool open)
+    : RendererSettings(renderer, nullptr, std::move(title), open) {}
+
+RendererSettings::RendererSettings(Renderer& renderer, Scene& scene, std::string title, bool open)
+    : RendererSettings(renderer, &scene, std::move(title), open) {}
+
+RendererSettings::RendererSettings(Renderer& renderer, Scene* scene, std::string title, bool open)
+    : Fields("settings"), renderer_(renderer), scene_(scene) {
     value("Frame", [this] { return rate_ > 0.f ? print("%.1f ms  %.0f fps", 1000.f / rate_, rate_) : std::string("-"); });
     section_ = &Fields::section(title, open);
     build(*section_);
@@ -105,6 +113,36 @@ void RendererSettings::toneMap(Fields& into, std::function<bool()> automatic) {
     if (automatic) watch_.push_back([&exposure, automatic = std::move(automatic)] { exposure.setDisabled(automatic()); });
 }
 
+void RendererSettings::heightFog(Fields& into, bool glow) {
+
+    if (!scene_) return;
+    auto& layer = scene_->heightFog;
+    // A density here is the layer's own; near zero there is no layer, and scene.fog has the air to itself.
+    addSlider(into, "Height fog density", 0.f, 0.2f, [&layer] { return layer ? layer->density : 0.f; }, [&layer, kept = HeightFog()](float v) mutable {
+        if (v > 1e-6f) {
+            if (!layer) layer = kept;
+            layer->density = v;
+        } else if (layer) {
+            kept = *layer;
+            layer.reset();
+        }
+    }, true);
+    const auto profile = [&](const char* name, float min, float max, float HeightFog::*field, bool logarithmic, bool ofTop = false) {
+        when(addSlider(into, name, min, max, [&layer, field] { return layer ? *layer.*field : 0.f; }, [&layer, field](float v) {
+            if (layer) (*layer).*field = v;
+        }, logarithmic), [&layer, ofTop] { return layer && (!ofTop || layer->topNoise > 0.f); });
+    };
+    profile("Base Y (m)", -100.f, 500.f, &HeightFog::baseY, false);
+    profile("Falloff (m)", 1.f, 2000.f, &HeightFog::falloff, true);
+    if (glow) profile("Noise", 0.f, 1.f, &HeightFog::noiseAmount, false);
+    profile("Top noise (m)", 0.f, 100.f, &HeightFog::topNoise, false);
+    profile("Top noise scale (m)", 5.f, 2000.f, &HeightFog::topNoiseScale, true, true);
+    profile("Top noise speed (m/s)", 0.f, 50.f, &HeightFog::topNoiseSpeed, false, true);
+    auto& none = into.label("No layer: raise the density to shape one.");
+    none.addClass("muted");
+    watch_.push_back([&none, &layer] { none.setVisible(!layer); });
+}
+
 void RendererSettings::build(Fields& into) {
 #ifdef THREEPP_WITH_VULKAN
     if (dynamic_cast<VulkanRenderer*>(&renderer_)) return buildVulkan(into);
@@ -121,6 +159,10 @@ void RendererSettings::buildGL(Fields& into) {
     addChoice(shadows, "Type", {"Basic", "PCF", "PCF soft", "VSM"}, [&map] { return static_cast<int>(map.type); },
            [&map](int i) { map.type = static_cast<ShadowMap>(i); map.needsUpdate = true; });
     addToggle(shadows, "Auto update", [&map] { return map.autoUpdate; }, [&map](bool on) { map.autoUpdate = on; });
+    if (scene_) {
+        auto& fog = into.section("Height fog", false);
+        heightFog(fog, false);
+    }
 }
 
 #ifdef THREEPP_WITH_VULKAN
@@ -130,7 +172,6 @@ namespace {
     // Kept for when a setting is switched back on.
     struct Remembered {
         VulkanRenderer::CloudSettings clouds;
-        VulkanRenderer::HeightFogSettings fog;
         float scale{1.f};
         bool scaling{false};// the render scale is being dragged: it costs a reallocation, so at the end
     };
@@ -320,40 +361,9 @@ void RendererSettings::buildVulkan(Fields& into) {
     addSlider(effects, "Bloom", 0.f, 1.f, [&vk] { return vk.bloomIntensity(); }, [&vk](float v) { vk.setBloomIntensity(v); }, true);
     when(addSlider(effects, "Bloom threshold", 0.f, 8.f, [&vk] { return vk.bloomThreshold(); }, [&vk](float v) { vk.setBloomThreshold(v); }),
          [&vk] { return vk.bloomIntensity() > 0.f; });
-    // A density here is the renderer's own medium, which overrides the density of scene.fog; near
-    // zero gives that back.
-    addSlider(effects, "Fog density", 0.f, 0.2f, [&vk] { return vk.heightFog() ? vk.heightFog()->density : 0.f; }, [&vk, kept](float v) {
-        const auto now = vk.heightFog();
-        if (v > 1e-6f) {
-            auto s = now.value_or(kept->fog);
-            s.density = v;
-            vk.setHeightFog(s);
-        } else {
-            if (now) kept->fog = *now;
-            vk.setHeightFog(std::nullopt);
-        }
-    }, true);
-    auto& fog = effects.section("Advanced fog", false);
+    auto& fog = effects.section("Fog", false);
     addSlider(fog, "Anisotropy", -0.95f, 0.95f, [&vk] { return vk.getFogAnisotropy(); }, [&vk](float v) { vk.setFogAnisotropy(v); });
-    const auto profile = [&](const char* name, float min, float max, float VulkanRenderer::HeightFogSettings::*field, bool logarithmic, std::function<bool()> shown) {
-        when(addSlider(fog, name, min, max, [&vk, field] { return vk.heightFog() ? *vk.heightFog().*field : 0.f; }, [&vk, field](float v) {
-            if (auto s = vk.heightFog()) {
-                (*s).*field = v;
-                vk.setHeightFog(*s);
-            }
-        }, logarithmic), std::move(shown));
-    };
-    const auto medium = [&vk] { return vk.heightFog().has_value(); };
-    using Fog = VulkanRenderer::HeightFogSettings;
-    profile("Base Y (m)", -100.f, 500.f, &Fog::baseY, false, medium);
-    profile("Falloff (m)", 1.f, 2000.f, &Fog::falloff, true, medium);
-    profile("Noise", 0.f, 1.f, &Fog::noiseAmount, false, medium);
-    profile("Top noise (m)", 0.f, 100.f, &Fog::topNoise, false, medium);
-    profile("Top noise scale (m)", 5.f, 2000.f, &Fog::topNoiseScale, true, [&vk] { return vk.heightFog() && vk.heightFog()->topNoise > 0.f; });
-    profile("Top noise speed (m/s)", 0.f, 50.f, &Fog::topNoiseSpeed, false, [&vk] { return vk.heightFog() && vk.heightFog()->topNoise > 0.f; });
-    auto& uniform = fog.label("Uniform: raise the fog density to shape it.");
-    uniform.addClass("muted");
-    watch_.push_back([&uniform, &vk] { uniform.setVisible(!vk.heightFog()); });
+    heightFog(fog, true);
     addSlider(effects, "Spot beams (1/m)", 0.f, 0.2f, [&vk] { return vk.deferredVolumetrics().first; }, [&vk](float v) { vk.setDeferredVolumetrics(v, vk.deferredVolumetrics().second); }, true);
     addSlider(effects, "Beam anisotropy", -0.9f, 0.9f, [&vk] { return vk.deferredVolumetrics().second; }, [&vk](float v) { vk.setDeferredVolumetrics(vk.deferredVolumetrics().first, v); });
     addToggle(effects, "Volumetric clouds", [&vk] { return vk.clouds().has_value(); }, [&vk, kept](bool on) {

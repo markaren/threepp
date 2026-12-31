@@ -157,6 +157,8 @@ TEST_CASE("Object JSON round-trip preserves a mixed scene") {
     scene->name = "root";
     scene->background = Background(Color(0x203040));
     scene->fog = Fog(Color(0x445566), 5.f, 250.f);
+    const HeightFog layer{0.01f, 2.f, 30.f, 0.25f, 9.f, 200.f, 3.f};
+    scene->heightFog = layer;
     scene->userData["label"] = std::string("demo");
     scene->userData["count"] = 7;
     scene->userData["enabled"] = true;
@@ -295,6 +297,7 @@ TEST_CASE("Object JSON round-trip preserves a mixed scene") {
         CHECK(fog.color.getHex() == 0x445566);
         CHECK_THAT(fog.nearPlane, WithinAbs(5.f, 1e-5));
         CHECK_THAT(fog.farPlane, WithinAbs(250.f, 1e-5));
+        CHECK(parsedScene->heightFog == layer);
 
         CHECK(std::any_cast<std::string>(parsedScene->userData.at("label")) == "demo");
         CHECK(std::any_cast<int>(parsedScene->userData.at("count")) == 7);

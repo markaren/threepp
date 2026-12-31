@@ -293,12 +293,12 @@ int main(int argc, char** argv) {
         clouds.topY = 2100.f;
         clouds.wind.set(7.f * std::cos(windTo), 0.f, 7.f * std::sin(windTo));
         vk->setClouds(clouds);
-        VulkanRenderer::HeightFogSettings air;
+        HeightFog air;
         air.density = 0.00034f;
         air.baseY = 0.f;
         air.falloff = 220.f;
         air.noiseAmount = 0.f;
-        vk->setHeightFog(air);
+        scene->heightFog = air;
         vk->setFogWaterSurfaceY(0.f);
         vk->setBloomIntensity(0.08f);
         vk->setBloomThreshold(1.1f);

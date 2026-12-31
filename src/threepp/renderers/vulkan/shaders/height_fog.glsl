@@ -4,7 +4,9 @@
 // the GI/reflection recombine (deferred_filter_common.glsl), lit and unlit
 // particles (particle_light.comp, particle.frag), ParticleField billboards
 // (particlefield_billboard.vert) and splats (splat_common.glsl). Callers pass
-// their own UBO fields; nothing here reads a binding.
+// their own UBO fields; nothing here reads a binding. GLRenderer draws with the
+// same text (cmake/embed.cmake makes it the shader chunk height_fog): it has to
+// stay GLSL 3.30, where a const cannot be initialised at run time.
 //
 //   a, b / yA, yB  the leg's two ends (world points, or world heights)
 //   len            leg length (the height form only)
@@ -40,6 +42,9 @@
 // sigma0 * len * (e^{-ya/H} - e^{-yb/H}) / ((yb - ya)/H); that difference
 // cancels catastrophically in fp32 as x = (yb - ya)/H -> 0 (a huge H, i.e.
 // near-uniform fog), where the Taylor series of (1 - e^{-x})/x is used.
+// Both ends are clamped to baseY first, and the leg is not cut there: one that
+// crosses baseY comes out thinner than the integral, by the constant part of it
+// under baseY. One that stays on either side of it is exact.
 
 #ifndef THREEPP_HEIGHT_FOG_GLSL
 #define THREEPP_HEIGHT_FOG_GLSL
@@ -48,15 +53,15 @@
 float heightFogAirLegOpticalDepth(float yA, float yB, float len,
                                   float density, float falloff, float baseY, float air) {
     len = min(len, 1.0e7);
-    const float uniformOd = max(air, 0.0) * len;
+    float uniformOd = max(air, 0.0) * len;
     if (density <= 0.0) return min(uniformOd, 80.0);
-    const float H  = max(falloff, 1e-3);
-    const float ya = max(yA - baseY, 0.0);
-    const float yb = max(yB - baseY, 0.0);
-    const float ea = exp(-ya / H);
-    const float eb = exp(-yb / H);
-    const float x  = (yb - ya) / H;
-    const float f  = (abs(x) < 1e-3) ? (ea * (1.0 - 0.5 * x + x * x * (1.0 / 6.0)))
+    float H  = max(falloff, 1e-3);
+    float ya = max(yA - baseY, 0.0);
+    float yb = max(yB - baseY, 0.0);
+    float ea = exp(-ya / H);
+    float eb = exp(-yb / H);
+    float x  = (yb - ya) / H;
+    float f  = (abs(x) < 1e-3) ? (ea * (1.0 - 0.5 * x + x * x * (1.0 / 6.0)))
                                      : ((ea - eb) / x);
     return min(density * len * f + uniformOd, 80.0);
 }
@@ -67,10 +72,10 @@ float heightFogLegOpticalDepth(vec3 a, vec3 b,
                                float waterSurfaceY) {
     if (density <= 0.0 && air <= 0.0) return 0.0;
     if (waterSurfaceY < 1e29) {
-        const float wa = a.y - waterSurfaceY;
-        const float wb = b.y - waterSurfaceY;
+        float wa = a.y - waterSurfaceY;
+        float wb = b.y - waterSurfaceY;
         if (wa < 0.0 && wb < 0.0) return 0.0;// wholly submerged
-        const float tc = wa / (wa - wb);      // surface crossing, fraction from a
+        float tc = wa / (wa - wb);      // surface crossing, fraction from a
         if (wa < 0.0)      a = mix(a, b, tc);
         else if (wb < 0.0) b = mix(a, b, tc);
     }
@@ -84,10 +89,10 @@ float heightFogLegOpticalDepth(float yA, float yB, float len,
     if (density <= 0.0 && air <= 0.0) return 0.0;
     len = min(len, 1.0e7);
     if (waterSurfaceY < 1e29) {
-        const float wa = yA - waterSurfaceY;
-        const float wb = yB - waterSurfaceY;
+        float wa = yA - waterSurfaceY;
+        float wb = yB - waterSurfaceY;
         if (wa < 0.0 && wb < 0.0) return 0.0;// wholly submerged
-        const float tc = wa / (wa - wb);      // surface crossing, fraction from A
+        float tc = wa / (wa - wb);      // surface crossing, fraction from A
         if (wa < 0.0) {
             yA = waterSurfaceY;
             len *= 1.0 - tc;
@@ -99,7 +104,39 @@ float heightFogLegOpticalDepth(float yA, float yB, float len,
     return heightFogAirLegOpticalDepth(yA, yB, len, density, falloff, baseY, air);
 }
 
-// ── Noise-displaced fog top (HeightFogSettings::topNoise) ────────────────────
+// The optical depth of an INFINITE view ray from height fromY, `up` the y of its
+// direction: the sky's aerial-perspective haze band (the finite leg above taken
+// to infinity). The ray geometry itself horizon-weights it (a short column at
+// the zenith -> clear for thin mist; a long grazing column near the horizon ->
+// closed). Near-horizontal and downward rays never leave the layer, so the
+// elevation is floored (else it is infinite).
+float heightFogSkyOpticalDepth(float up, float fromY, float density, float falloff, float baseY) {
+    if (density <= 0.0) return 0.0;
+    float H    = max(falloff, 1e-3);
+    float hCam = fromY - baseY;     // height of the ray's START above the fog base
+    float m    = max(up, 0.02);     // elevation; floor the horizon
+    // The integral of sigma0 e^{-max(hCam + m t, 0)/H} over t. Above base: a pure
+    // decaying column; below base: a constant slab (-hCam/m long) precedes the
+    // decaying part.
+    return (hCam >= 0.0) ? density * H / m * exp(-hCam / H)
+                         : density / m * (H - hCam);
+}
+
+// The way a view ray to the sky gathers light along. One that does not rise sees the
+// sky only where the land ends short of the horizon. Followed down it goes into the
+// layer and brings back all the light a closed fog holds, before a sky which the haze
+// above, its elevation floored, has hardly dimmed: over a layer that was a line along
+// the horizon. It is taken to rise a quarter of a degree instead. Not the haze's 0.02:
+// thin haze is still closing under that, and the sky would part from the sea below it.
+vec3 heightFogSkyLeg(vec3 dir) {
+    float rise = 0.004;
+    if (dir.y >= rise) return dir;
+    float level = length(dir.xz);
+    vec2  way   = level > 1e-6 ? dir.xz / level : vec2(1.0, 0.0);
+    return vec3(way.x, rise, way.y);// a unit vector to 1e-5
+}
+
+// -- Noise-displaced fog top (HeightFog::topNoise) --
 // The base height a leg ending at world point p integrates with: baseY shifted
 // by amp * n, n in [-1, 1] a two-octave value noise of p * invScale + offset
 // (the host folds wind drift and evolution into offset). A caller passes the
@@ -140,10 +177,10 @@ float heightFogDisplacedBaseY(vec3 p, float baseY, float amp, float invScale, ve
     if (amp <= 0.0) return baseY;
     if (abs(p.x) + abs(p.y) + abs(p.z) > 1.0e6) return baseY;
     // offset.xz is the wind drift; offset.y is the evolution phase.
-    const vec3  q = p * invScale + vec3(offset.x, 0.0, offset.z);
+    vec3 q = p * invScale + vec3(offset.x, 0.0, offset.z);
     // Two fields an octave apart, the finer one evolving a little faster so
     // the pattern changes shape as it drifts. Their sum has mean ~0.57.
-    const float n = heightFogTriNoise(q, offset.y) + heightFogTriNoise(q * 2.0, offset.y * 1.2);
+    float n = heightFogTriNoise(q, offset.y) + heightFogTriNoise(q * 2.0, offset.y * 1.2);
     return baseY + amp * clamp((n - 0.57) * 3.0, -1.0, 1.0);
 }
 

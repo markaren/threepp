@@ -105,12 +105,12 @@ int main(int argc, char** argv) {
     renderer.toneMappingExposure = 1.0f;
     renderer.setAutoExposure(false);
     renderer.setDeferredStarfield(0.f);
-    VulkanRenderer::HeightFogSettings hf;
+    HeightFog hf;
     hf.baseY       = 0.f;
     hf.density     = 0.004f;
     hf.falloff     = 3.f;
     hf.noiseAmount = 0.3f;
-    renderer.setHeightFog(hf);
+    scene.heightFog = hf;
 
     auto sun = DirectionalLight::create();
     sun->color.setRGB(1.00f, 0.96f, 0.88f);

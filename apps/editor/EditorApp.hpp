@@ -1292,7 +1292,7 @@ namespace threepp::editor {
         // is what a document that carries no render block opens with, and it is
         // the baseline a save is written as a difference FROM — so a scene that
         // never touched the Renderer Settings panel saves no render block at
-        // all, and one that dialled in fog saves the fog and nothing else.
+        // all, and one that dialled in bloom saves the bloom and nothing else.
         RenderConfig renderDefaults_;
 
         SceneDocument document_;

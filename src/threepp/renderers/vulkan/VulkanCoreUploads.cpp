@@ -4,6 +4,7 @@
 #include "VulkanCpuPhaseProf.hpp"
 
 #include "threepp/lights/HemisphereLight.hpp"
+#include "threepp/renderers/common/AirMedium.hpp"
 #include "threepp/scenes/Weather.hpp"
 
 #include <algorithm>
@@ -2402,30 +2403,15 @@ namespace threepp {
         // medium's params; the froxel hetero path (hf* below) carries the actual
         // extinction + in-scatter, but the spot-beam march + sky band still read
         // sigmaT/color/enabled here.
-        bool  fogPresent = false;
-        float sigma = 0.f;
-        if (auto* sc = dynamic_cast<Scene*>(&scene); sc && sc->fog.has_value()) {
-            Color tint{1.f, 1.f, 1.f};
-            if (std::holds_alternative<FogExp2>(*sc->fog)) {
-                const auto& f = std::get<FogExp2>(*sc->fog);
-                sigma = f.density;
-                tint  = f.color;
-            } else if (std::holds_alternative<Fog>(*sc->fog)) {
-                const auto& f = std::get<Fog>(*sc->fog);
-                const float span = std::max(1e-4f, f.farPlane - f.nearPlane);
-                sigma = 1.f / span;
-                tint  = f.color;
-            }
-            if (sigma > 0.f) {
-                fogPresent    = true;
-                ubo.sigmaT[0] = sigma;
-                ubo.sigmaT[1] = sigma;
-                ubo.sigmaT[2] = sigma;
-                ubo.enabled   = 1.f;
-                ubo.color[0]  = tint.r;
-                ubo.color[1]  = tint.g;
-                ubo.color[2]  = tint.b;
-            }
+        const AirMedium air = airMediumOf(scene);
+        if (air.even > 0.f) {
+            ubo.sigmaT[0] = air.even;
+            ubo.sigmaT[1] = air.even;
+            ubo.sigmaT[2] = air.even;
+            ubo.enabled   = 1.f;
+            ubo.color[0]  = air.colour.r;
+            ubo.color[1]  = air.colour.g;
+            ubo.color[2]  = air.colour.b;
         }
         // HG anisotropy is a property of the MEDIUM, not of scene.fog — set it
         // unconditionally so a heightFog-only medium (panel Fog density, no
@@ -2433,36 +2419,26 @@ namespace threepp {
         // medium-active conditions, so this is inert when no medium exists.
         ubo.anisotropy = fogAnisotropy_;
 
-        // ── Resolve the ONE air medium (Phase 2 unification) ─────────────────
-        // scene.fog is the primary one-knob density. setHeightFog is the ADVANCED
-        // control, layered so an app that drives scene.fog per frame keeps the
-        // panel's Fog-density slider live:
-        //   • PROFILE (baseY/falloff/noise) — always from setHeightFog when set,
-        //     so scene.fog's density can be shaped into a ground layer.
-        //   • DENSITY precedence — an EXPLICIT setHeightFog density > 0 is the
-        //     deliberate advanced OVERRIDE and WINS over scene.fog. A heightFog
-        //     with density <= 0 is "profile-only": scene.fog supplies the density
-        //     (the panel slider / FogExp2), heightFog only shapes the profile.
-        //   • scene.fog otherwise drives it; neither present → no medium.
-        const bool hfExplicitDensity = heightFogEnabled_ && heightFogDensity_ > 0.0f;
-        mediumDensityThisFrame_ = hfExplicitDensity ? heightFogDensity_
-                                : (fogPresent ? sigma : 0.0f);
-        mediumActiveThisFrame_  = mediumDensityThisFrame_ > 0.0f;
-        // Under an explicit height fog, scene.fog's density stays in the medium as
-        // uniform air (σ_t added at every height) instead of being dropped: a scene
-        // with a ground mist and a thin haze above it gets both, so far terrain
-        // fades with distance however high it stands. Without scene.fog, or with
-        // scene.fog alone, nothing changes.
-        mediumAirThisFrame_     = (hfExplicitDensity && fogPresent) ? sigma : 0.0f;
-        mediumBaseYThisFrame_   = heightFogEnabled_ ? heightFogBaseY_   : 0.0f;
-        mediumFalloffThisFrame_ = heightFogEnabled_ ? heightFogFalloff_ : kUniformFogFalloff;
-        mediumNoiseThisFrame_   = heightFogEnabled_ ? heightFogNoiseAmount_ : 0.0f;
+        // ── The ONE air medium (AirMedium.hpp) ───────────────────────────────
+        //   • PROFILE (baseY/falloff/noise): scene.heightFog's, or near-uniform.
+        //   • DENSITY: scene.heightFog's own if it is above 0, and scene.fog's
+        //     then stays in the medium as uniform air (σ_t added at every
+        //     height), so a ground mist and a thin haze above it are both there
+        //     and far terrain fades with distance however high it stands. Else
+        //     scene.fog's, in the profile. Neither → no medium.
+        mediumDensityThisFrame_    = air.density;
+        mediumActiveThisFrame_     = air.active();
+        mediumOwnDensityThisFrame_ = air.ownDensity();
+        mediumAirThisFrame_        = air.air;
+        mediumBaseYThisFrame_      = air.layer ? air.layer->baseY : 0.0f;
+        mediumFalloffThisFrame_    = air.layer ? air.layer->falloff : kUniformFogFalloff;
+        mediumNoiseThisFrame_      = air.layer ? air.layer->noiseAmount : 0.0f;
         // Air-fog tint (= scene.fog colour when present, else white — mirrors the
         // shade pass's medAlbedo). The overlay particle draw fades smoke toward
         // this; ubo.color already holds it for the fogPresent case.
-        mediumTintThisFrame_[0] = fogPresent ? ubo.color[0] : 1.0f;
-        mediumTintThisFrame_[1] = fogPresent ? ubo.color[1] : 1.0f;
-        mediumTintThisFrame_[2] = fogPresent ? ubo.color[2] : 1.0f;
+        mediumTintThisFrame_[0] = air.colour.r;
+        mediumTintThisFrame_[1] = air.colour.g;
+        mediumTintThisFrame_[2] = air.colour.b;
 
         // Mirror the resolved medium into the fog UBO's hf* (the FILTER recombines
         // bind only this UBO; the shade/froxel read the CloudUbo copy). 0 = off →
@@ -2472,19 +2448,18 @@ namespace threepp {
         ubo.hfFalloff = mediumFalloffThisFrame_;
         ubo.hfAir     = mediumActiveThisFrame_ ? mediumAirThisFrame_ : 0.0f;
 
-        // The noise-displaced fog top (HeightFogSettings::topNoise). The shaders
+        // The noise-displaced fog top (HeightFog::topNoise). The shaders
         // sample the field at p * hfTopInvScale shifted by hfTopOffset.xz (the
         // wind drift) with hfTopOffset.y as its evolution phase; both are
         // resolved here, so neither the wind nor the clock has to be in this
         // block. 0 amplitude = off.
-        if (mediumActiveThisFrame_ && heightFogEnabled_ && heightFogTopNoise_ > 0.0f) {
-            const float inv = 1.0f / heightFogTopNoiseScale_;
-            const float t   = mediumClockSec();
-            ubo.hfTopNoise     = heightFogTopNoise_;
-            ubo.hfTopInvScale  = inv;
-            ubo.hfTopOffset[0] = cloudWind_[0] * t * inv;
-            ubo.hfTopOffset[1] = heightFogTopNoiseSpeed_ * t * inv;// the noise's phase, not a Y scroll
-            ubo.hfTopOffset[2] = cloudWind_[2] * t * inv;
+        if (air.noisyTop()) {
+            const Vector3 offset = topNoiseOffset(*air.layer, {cloudWind_[0], cloudWind_[1], cloudWind_[2]}, mediumClockSec());
+            ubo.hfTopNoise     = air.layer->topNoise;
+            ubo.hfTopInvScale  = 1.0f / air.layer->topNoiseScale;
+            ubo.hfTopOffset[0] = offset.x;
+            ubo.hfTopOffset[1] = offset.y;
+            ubo.hfTopOffset[2] = offset.z;
         }
 
         // Underwater murk (setUnderwaterMurk) — a SEPARATE homogeneous medium
@@ -2627,7 +2602,7 @@ namespace threepp {
         ubo.timeSec     = mediumClockSec();
         // Heterogeneous near-field froxels run whenever an AIR medium exists this
         // frame — Phase 2: scene.fog alone is enough (the resolved medium below),
-        // not only the explicit setHeightFog. The froxel medium is the height-fog
+        // not only the explicit scene.heightFog. The froxel medium is the height-fog
         // profile ONLY — the far cloud march already integrates the cloud over the
         // whole 0→far ray (including below 512 m), so folding cloudDensity into the
         // froxels too would double-count it (see mediumExtinction in cloud_density.glsl).

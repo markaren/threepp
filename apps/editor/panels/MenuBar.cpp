@@ -388,6 +388,7 @@ void EditorApp::drawMenuBar() {
         // Free-floating (the only such window): it is a transient inspection
         // tool, not part of the fixed layout.
         if (!rendererSettings_) rendererSettings_ = std::make_shared<RendererSettings>(*renderer_);
+        rendererSettings_->setScene(&document_.scene());
         ImGui::SetNextWindowSize({360 * contentScale_, 0}, ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowPos({ImGui::GetMainViewport()->Size.x - 380 * contentScale_,
                                  menuHeight_ + 20 * contentScale_},

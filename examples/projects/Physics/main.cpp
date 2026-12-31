@@ -314,7 +314,7 @@ int main() {
     buttons.add<ui::Button>("Reset (R)", [&] { resetPending = true; });
     panel.value("Loose props", [&] { return std::to_string(props.size()); });
     panel.separator();
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, *scene);
 
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();

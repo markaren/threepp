@@ -481,7 +481,7 @@ int main(int argc, char** argv) {
         }
 
         panel.button("Generate", [&] { regenRequested = true; });
-        panel.body().add<ui::RendererSettings>(*renderer);
+        panel.body().add<ui::RendererSettings>(*renderer, scene);
     }
 
     // ── Render loop ──────────────────────────────────────────────────────

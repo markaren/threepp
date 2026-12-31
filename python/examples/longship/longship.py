@@ -41,8 +41,8 @@ class World:
         r.set_color_grade(contrast=1.08, saturation=0.94)
         # The sun in the haze: shadows are traced near by only, for nothing stands between the far air and the light.
         r.fog_march_steps, r.fog_march_rt_range = 4, 400.0
-        r.set_height_fog(density=SALT[0], base_y=0.0, falloff=SALT[1], noise_amount=0.0)
         self.scene = scene = tp.Scene()
+        scene.height_fog = tp.HeightFog(density=SALT[0], falloff=SALT[1], noise_amount=0.0)
         scene.background = scene.environment = weather.sky(fetch_file(SKY, os.path.join(HERE, "assets")), SUN)
         # The sun, low behind thin cloud: pale, and not strong.
         e = deg(8.5)

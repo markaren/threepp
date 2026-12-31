@@ -367,7 +367,7 @@ int main() {
             for (const auto& series : plot->series()) series->clear();
         }
     });
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, scene);
 
     constexpr double kStep = 0.001;          // [s], the simulation's fixed step
     constexpr double kSampleInterval = 0.02;// [s] of simulated time between plotted samples

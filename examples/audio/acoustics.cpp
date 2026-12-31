@@ -590,7 +590,7 @@ int main(int argc, char** argv) {
     panel.checkbox("Floor waves", showWaves);
     panel.checkbox("Sight lines", showLines);
     panel.slider("Volume", volume, 0.f, 1.f).onChange([&](float v) { listener.setMasterVolume(v); });
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, *scene);
 
     canvas.onKeyPressed([&](KeyEvent e) {
         if (e.key == Key::G) strolling = true;

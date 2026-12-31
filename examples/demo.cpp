@@ -123,7 +123,7 @@ int main() {
     panel.slider("Opacity", planeMaterial->opacity, 0.f, 1.f).onChange([&](float opacity) {
         planeMaterial->transparent = opacity != 1;
     });
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, *scene);
 
 
     Clock clock;

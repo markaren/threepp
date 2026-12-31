@@ -311,7 +311,7 @@ int main(int argc, char** argv) {
     panel.select("Colour by", colourBy, {"Height", "Range", "Intensity"});
     panel.checkbox("Returns only", returnsOnly);
     panel.body().add<ui::Label>([&] { return std::to_string(returns.size()) + " returns, scan " + ui::format(scanMs, 1) + " ms"; });
-    panel.body().add<ui::RendererSettings>(renderer);
+    panel.body().add<ui::RendererSettings>(renderer, *scene);
 
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();

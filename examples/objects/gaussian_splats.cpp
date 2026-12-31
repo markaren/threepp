@@ -541,6 +541,8 @@ int main(int argc, char** argv) {
                           .antialiasing(msaa)
                           .vsync(shotPath.empty() && benchFrames <= 0));
 
+    auto scene = Scene::create();
+
     std::unique_ptr<GLRenderer> glRenderer;
     Renderer* renderer = nullptr;
 #if defined(THREEPP_WITH_VULKAN)
@@ -596,12 +598,12 @@ int main(int argc, char** argv) {
             // density cannot do that: 0.012 was picked for a metres-scale building
             // and leaves the unit-radius procedural cloud at T = 0.97 — --fog then
             // renders a frame that looks right while testing nothing.
-            VulkanRenderer::HeightFogSettings hf;
+            HeightFog hf;
             hf.density = 0.45f / std::max(1e-3f, fit.radius);
             hf.baseY = -50.f;
             hf.falloff = 400.f;
             hf.noiseAmount = 0.f;
-            vkRenderer->setHeightFog(hf);
+            scene->heightFog = hf;
             std::cout << "  height fog on (density " << hf.density << ")" << std::endl;
         }
         renderer = vkRenderer.get();
@@ -621,7 +623,6 @@ int main(int argc, char** argv) {
                                             : "GL (instanced quads)")
               << std::endl;
 
-    auto scene = Scene::create();
     scene->background = Color(0x101014);
 
     // Clip planes scale with the scene. A fixed far plane is fine for a

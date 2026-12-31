@@ -14,7 +14,7 @@ set(THREEPP_SHADERLIB_CODE)
 # threepp target so the custom commands below are part of the build graph.
 set(THREEPP_GENERATED_SHADER_HEADERS)
 
-# embed_glsl_dir(<source subdir> <namespace> <code accumulator var>)
+# embed_glsl_dir(<source subdir> <namespace> <code accumulator var> [<more files>...])
 #
 # One build-time custom command per shader, mirroring how the Vulkan backend
 # treats its .comp/.glsl (see cmake/CompileVulkanShaders.cmake). Editing a
@@ -33,6 +33,7 @@ set(THREEPP_GENERATED_SHADER_HEADERS)
 function(embed_glsl_dir subdir ns codeVar)
 
     file(GLOB files CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/src/shaders/${subdir}/*.glsl")
+    list(APPEND files ${ARGN})
 
     set(_includes "${THREEPP_SHADER_INCLUDES}")
     set(_code "${${codeVar}}")
@@ -67,7 +68,9 @@ function(embed_glsl_dir subdir ns codeVar)
 
 endfunction()
 
-embed_glsl_dir(ShaderChunk shaderchunk THREEPP_SHADERCHUNK_CODE)
+# height_fog.glsl is the Vulkan shaders' own: one text for both renderers.
+embed_glsl_dir(ShaderChunk shaderchunk THREEPP_SHADERCHUNK_CODE
+        "${PROJECT_SOURCE_DIR}/src/threepp/renderers/vulkan/shaders/height_fog.glsl")
 embed_glsl_dir(ShaderLib shaderlib THREEPP_SHADERLIB_CODE)
 
 configure_file(

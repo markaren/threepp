@@ -6,6 +6,7 @@
 #include "threepp/materials/Material.hpp"
 
 #include "threepp/core/Uniform.hpp"
+#include "threepp/renderers/gl/GLFogLight.hpp"
 #include "threepp/scenes/Scene.hpp"
 
 namespace threepp {
@@ -22,7 +23,7 @@ namespace threepp::gl {
 
         explicit GLMaterials(GLProperties& properties);
 
-        void refreshFogUniforms(UniformMap& uniforms, FogVariant& fog, const std::vector<Vector3>& air, ColorSpace outputColorSpace);
+        void refreshFogUniforms(UniformMap& uniforms, FogVariant& fog, const std::vector<Vector3>& air, const GLFogLight::Layer& layer, ColorSpace outputColorSpace);
 
         void refreshMaterialUniforms(UniformMap& uniforms, Material* material, float pixelRatio, int height, RenderTarget* transmissionRenderTarget = nullptr);
 

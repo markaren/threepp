@@ -385,8 +385,8 @@ namespace {
 
         VulkanRenderer::CloudSettings cs;
         renderer.setClouds(cs);
-        VulkanRenderer::HeightFogSettings hf;
-        renderer.setHeightFog(hf);
+        HeightFog hf;
+        scene.heightFog = hf;
     }
 
     // Skinned (GPU skinning + BLAS refit), morph targets (CPU blend + BLAS
