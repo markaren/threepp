@@ -196,7 +196,8 @@ namespace threepp_py {
                      py::arg("time"), py::arg("position"), py::arg("yaw"))
                 .def_readwrite("time", &Motion::Ahead::time)
                 .def_readwrite("position", &Motion::Ahead::position)
-                .def_readwrite("yaw", &Motion::Ahead::yaw);
+                .def_readwrite("yaw", &Motion::Ahead::yaw)
+                .def_readwrite("wall", &Motion::Ahead::wall, "Where something is in the way: level, straight out from it.");
         motion.def(py::init([](const Vector3& position, float yaw, const Vector3& velocity, bool grounded, float crouch, std::vector<Motion::Ahead> ahead) {
                        return Motion{position, yaw, velocity, grounded, crouch, std::move(ahead)};
                    }),
@@ -207,6 +208,11 @@ namespace threepp_py {
                 .def_readwrite("velocity", &Motion::velocity)
                 .def_readwrite("grounded", &Motion::grounded)
                 .def_readwrite("crouch", &Motion::crouch, "0 upright, 1 a deep crouch.")
+                .def_readwrite("crawl", &Motion::crawl,
+                               "0 on its feet, 1 on hands and knees, and between them on the way down or up. The position is then under the "
+                               "middle of the trunk.")
+                .def_readwrite("lie", &Motion::lie, "From hands and knees to flat on the ground, 0 to 1; `crawl` stays 1 then.")
+                .def_readwrite("rolled", &Motion::rolled, "How far it has rolled over to its left while it lies, radians: 0 on its front, pi on its back.")
                 .def_property("ahead", copyOf(&Motion::ahead), assignTo(&Motion::ahead),
                                "Where the body will be over the next second, soonest first: without it the velocity is taken to last. "
                                "A copy: assign a list to change it.");
@@ -260,8 +266,8 @@ namespace threepp_py {
         using Controller = CharacterController;
 
         py::class_<Controller> controller(m, "CharacterController",
-                                          "Moves an upright body through the meshes it is given: walking, running, crouching and jumping, up "
-                                          "stairs and slopes, sliding along walls. No physics engine needed.");
+                                          "Moves a body through the meshes it is given: walking, running, crouching, crawling and jumping, up "
+                                          "stairs and slopes, over fences and up walls, sliding along them. No physics engine needed.");
 
         py::enum_<Controller::Facing>(controller, "Facing")
                 .value("Movement", Controller::Facing::Movement, "Turns towards where it is going.")
@@ -271,10 +277,12 @@ namespace threepp_py {
                 .def(py::init<>())
                 .def_readwrite("height", &Controller::Settings::height)
                 .def_readwrite("crouched_height", &Controller::Settings::crouchedHeight)
+                .def_readwrite("crawling_height", &Controller::Settings::crawlingHeight)
                 .def_readwrite("radius", &Controller::Settings::radius)
                 .def_readwrite("walk_speed", &Controller::Settings::walkSpeed)
                 .def_readwrite("run_speed", &Controller::Settings::runSpeed)
                 .def_readwrite("crouch_speed", &Controller::Settings::crouchSpeed)
+                .def_readwrite("crawl_speed", &Controller::Settings::crawlSpeed, "Half as fast again with `run`.")
                 .def_readwrite("acceleration", &Controller::Settings::acceleration)
                 .def_readwrite("braking", &Controller::Settings::braking)
                 .def_readwrite("momentum", &Controller::Settings::momentum,
@@ -333,7 +341,7 @@ namespace threepp_py {
                 .def("teleport", &Controller::teleport, py::arg("position"), py::arg("yaw") = 0.f, "Also gets it off a ladder and out of a car.")
                 .def(
                         "update",
-                        [](Controller& c, float dt, float forward, float strafe, bool run, bool jump, bool crouch, float viewYaw, bool use) {
+                        [](Controller& c, float dt, float forward, float strafe, bool run, bool jump, bool crouch, float viewYaw, bool use, bool crawl, bool lie, bool roll) {
                             Controller::Input input;
                             input.forward = forward;
                             input.strafe = strafe;
@@ -342,17 +350,28 @@ namespace threepp_py {
                             input.crouch = crouch;
                             input.viewYaw = viewYaw;
                             input.use = use;
+                            input.crawl = crawl;
+                            input.lie = lie;
+                            input.roll = roll;
                             c.update(dt, input);
                         },
                         py::arg("dt"), py::arg("forward") = 0.f, py::arg("strafe") = 0.f, py::arg("run") = false, py::arg("jump") = false,
-                        py::arg("crouch") = false, py::arg("view_yaw") = 0.f, py::arg("use") = false,
+                        py::arg("crouch") = false, py::arg("view_yaw") = 0.f, py::arg("use") = false, py::arg("crawl") = false, py::arg("lie") = false, py::arg("roll") = false,
                         "forward and strafe: -1 to 1, along the view and to its left. view_yaw: where the view looks, 0 along +Z. use: into "
-                        "the car within reach, or out of it.")
+                        "the car within reach, or out of it. jump: with a fence in the way, over that with a hand on it; onto what is higher "
+                        "than a step and up to 2.35 m it climbs. crawl: on hands and knees for as long as it is set, or there is no room to "
+                        "stand up. lie: flat on the ground, and strafe then rolls it over sideways. roll: forward over a shoulder and up "
+                        "again, if there is room.")
                 .def_property_readonly("position", [](const Controller& c) { return c.position(); }, "Between the feet.")
                 .def_property_readonly("velocity", [](const Controller& c) { return c.velocity(); })
                 .def_property_readonly("yaw", &Controller::yaw)
                 .def_property_readonly("grounded", &Controller::grounded)
                 .def_property_readonly("crouched", &Controller::crouched)
+                .def_property_readonly("crawling", &Controller::crawling, "On hands and knees, or on the way down or up.")
+                .def_property_readonly("lying", &Controller::lying, "Flat on the ground, or between there and hands and knees.")
+                .def_property_readonly("tumbling", &Controller::tumbling, "Rolling forward over a shoulder; that counts as grounded.")
+                .def_property_readonly("vaulting", &Controller::vaulting, "On its way over a fence; that counts as grounded.")
+                .def_property_readonly("scrambling", &Controller::scrambling, "On its way up onto something; that counts as grounded.")
                 .def_property_readonly("climbing", &Controller::climbing, "On a ladder; that counts as grounded.")
                 .def_property_readonly("driving", &Controller::driving, "At the wheel, where the input goes to the car.")
                 .def_property_readonly("vehicle", [orNone](const Controller& c) { return orNone(c.vehicle()); }, "The car it is in or gets into, or None.")

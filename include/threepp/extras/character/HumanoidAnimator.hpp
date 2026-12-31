@@ -31,6 +31,7 @@ namespace threepp {
 
     namespace character {
         class LadderRoute;
+        class ObstacleRoute;
         class SeatRoute;
     }
 
@@ -52,6 +53,7 @@ namespace threepp {
                 float time = 0.f;// seconds from now
                 Vector3 position;
                 float yaw = 0.f;
+                Vector3 wall{};// where something is in the way: level, straight out from it
             };
             std::vector<Ahead> ahead;
 
@@ -77,6 +79,19 @@ namespace threepp {
                 Vector3 acceleration;// what the driver feels, m/s2 in the car's axes and without gravity
             };
             std::optional<Ride> ride;
+
+            // 0 on its feet, 1 on hands and knees; between them it is on the way down or up. The position is
+            // then under the middle of the trunk.
+            float crawl = 0.f;
+            // From hands and knees to flat on the ground, 0 to 1; `crawl` stays 1 then. And how far it has rolled
+            // over to its left, radians: 0 on its front, pi on its back.
+            float lie = 0.f;
+            float rolled = 0.f;
+
+            // Over a fence, up a wall or over a shoulder, from CharacterController::motion(): the way, and for how long it has
+            // been on it.
+            std::shared_ptr<const character::ObstacleRoute> over;
+            float passed = 0.f;
         };
 
         struct Ground {

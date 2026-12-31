@@ -75,7 +75,9 @@ namespace {
         };
         const float most = 0.970f * body.leg;
         if (raised(0.f).ankle.distanceTo(hip) <= most) return raised(0.f);
-        float lo = 0.f, hi = 58.f * kDeg;
+        // Over the ball the ankle goes on a circle, nearest to the hip where it points at it: no higher than that.
+        const Vector3 to = flat.inverse() * (hip - stand.base) - ball;
+        float lo = 0.f, hi = std::clamp(std::atan2(to.y, -to.z) - std::atan2(body.ankle, body.ball), 0.f, 58.f * kDeg);
         for (int n_ = 0; n_ < 12; ++n_) {
             const float by = 0.5f * (lo + hi);
             if (raised(by).ankle.distanceTo(hip) > most) lo = by;

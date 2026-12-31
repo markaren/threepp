@@ -1,5 +1,5 @@
-// The playground of the character_controller example: stairs, ramps, ledges, a low tunnel and
-// uneven ground, all plain boxes, and two ladders.
+// The playground of the character_controller example: stairs, ramps, ledges, tunnels, fences, walls to
+// climb and uneven ground, all plain boxes, and two ladders.
 
 #ifndef THREEPP_EXAMPLE_CHARACTER_COURSE_HPP
 #define THREEPP_EXAMPLE_CHARACTER_COURSE_HPP
@@ -9,6 +9,7 @@
 
 #include <cmath>
 #include <random>
+#include <utility>
 #include <vector>
 
 struct CharacterCourse {
@@ -88,6 +89,22 @@ inline CharacterCourse createCharacterCourse() {
     box(wood, 6.35f, 0.f, -5.f, 0.2f, 1.5f, 4.f);
     box(wood, 8.15f, 0.f, -5.f, 0.2f, 1.5f, 4.f);
     box(wood, 7.25f, 1.5f, -5.f, 2.f, 0.15f, 4.f);
+
+    // One to crawl through.
+    box(wood, 10.2f, 0.f, -5.f, 0.2f, 0.82f, 3.f);
+    box(wood, 11.8f, 0.f, -5.f, 0.2f, 0.82f, 3.f);
+    box(wood, 11.f, 0.82f, -5.f, 1.8f, 0.10f, 3.f);
+
+    // Fences to go over with a hand on the top rail.
+    for (const auto& [z, height] : {std::pair{-3.6f, 0.95f}, std::pair{-7.2f, 1.15f}}) {
+        for (const float y : {0.38f * height, height - 0.09f}) box(wood, 2.2f, y, z, 3.6f, 0.09f, 0.04f);
+        for (int i = 0; i < 4; ++i) box(dark, 0.5f + 1.133f * static_cast<float>(i), 0.f, z + 0.05f, 0.09f, height - 0.02f, 0.06f);
+    }
+
+    // Blocks to climb onto: as high as the chest, the chin, and an arm stretched up.
+    box(stone, 0.8f, 0.f, -12.5f, 2.2f, 1.f, 3.f);
+    box(stone, 3.2f, 0.f, -12.5f, 2.2f, 1.5f, 3.f);
+    box(stone, 5.6f, 0.f, -12.5f, 2.2f, 2.1f, 3.f);
 
     // Uneven ground.
     std::mt19937 random(7);
