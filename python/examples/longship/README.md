@@ -14,8 +14,8 @@ the sea are made in code; the mountains are the real ones, from Kartverket's ele
 | 6 | at the helm |
 | Space | hold the sea still |
 
-Some 60 to 75 frames a second at 1920 x 1080 on an RTX 5080. The first run carves the dragon and the crew (half a minute),
-builds the eagle (twenty seconds) and fetches a sky and two textures from Poly Haven.
+Some 60 to 75 frames a second at 1920 x 1080 on an RTX 5080. The first run carves the dragon and the crew (half a minute)
+and fetches a sky and two textures from Poly Haven.
 
 ## How it is made
 
@@ -26,7 +26,7 @@ builds the eagle (twenty seconds) and fetches a sky and two textures from Poly H
 | `paint.py` | wood, iron, rope, wool, shields, the striped sail |
 | `rig.py` | yard, shrouds, sheets, bowline, and the sail: a `ClothMesh` that is pressed full over the crests and goes soft in the troughs, where there is less wind |
 | `voyage.py` | how she goes: the water's height is read along both sides and pushes on each station, and the water takes her along as the waves move it, so the foam goes by at her own speed. The sail leans her over, and a crest that breaks on her side shoves her, heels her and is thrown back off her planking as spray and as a wave. Astern she leaves a wake |
-| `bird.py` | the sea eagle that keeps her company, from [`scripts/eagle`](../../../scripts/eagle): how she sweeps across the gale, leans into her turns, rides the air over the waves and beats when she must |
+| `bird.py` | the sea eagle that keeps her company, a `threepp.Eagle`: how she sweeps across the gale, leans into her turns, rides the air over the waves and beats when she must |
 | `mountains.py` | cuts the wall by Reine out of a 1 m elevation model (10 m outside it), as fine as a pixel is at each distance: four million points, with snow, rock, scree and heath by height, slope and shelter |
 | `weather.py` | the sky, darker where it is heavy and open low over the sea |
 | `longship.py` | all of it together: `World(renderer)`, then `step(dt)` and `render(camera)` |
