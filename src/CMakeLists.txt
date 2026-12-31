@@ -647,6 +647,7 @@ set(sources
         "threepp/extras/fauna/eagle/Shape.cpp"
         "threepp/extras/fauna/eagle/Skins.cpp"
         "threepp/extras/fauna/eagle/Wings.cpp"
+        "threepp/extras/fauna/fish/Head.cpp"
         "threepp/extras/fauna/Fish.cpp"
         "threepp/extras/fauna/Gull.cpp"
         "threepp/extras/fauna/GullBody.cpp"

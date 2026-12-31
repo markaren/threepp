@@ -2,10 +2,12 @@
 //
 //   fish [--vulkan | --gl] [--view all | side | head | front | above | seeds | levels] [--species 0..2] [--seed N]
 //        [--condition f] [--spread f] [--mouth f] [--morph f] [--texture N] [--width N] [--bare]
+//        [--camera x,y,z,X,Y,Z]
 //
 // `--view all` shows the three from the side, each at the same length in the picture, `side`, `head`, `front`
 // and `above` one of them, `seeds` six of a kind and `levels` the levels of detail side by side. `--mouth` opens it, 0 to 1,
 // and `--morph` does so with the morph target; without either the mouths open and shut. `--bare` leaves the colour off.
+// `--camera` looks from one point to another.
 
 #include "renderer_factory.hpp"
 
@@ -15,6 +17,7 @@
 #include "threepp/threepp.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
@@ -35,6 +38,7 @@ int main(int argc, char** argv) {
     int width = 0;
     std::optional<float> morph;
     bool still = false;
+    std::optional<std::array<float, 6>> look;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         const bool more = i + 1 < argc;
@@ -49,7 +53,15 @@ int main(int argc, char** argv) {
         else if (arg == "--spread" && more) params.spread = static_cast<float>(std::atof(argv[++i]));
         else if (arg == "--mouth" && more) params.mouth = static_cast<float>(std::atof(argv[++i])), still = true;
         else if (arg == "--morph" && more) morph = static_cast<float>(std::atof(argv[++i]));
-        else if (arg == "--texture" && more) params.textureSize = std::atoi(argv[++i]);
+        else if (arg == "--camera" && more) {
+            look.emplace();
+            const char* next = argv[++i];
+            for (auto& f : *look) {
+                char* rest = nullptr;
+                f = std::strtof(next, &rest);
+                next = *rest == ',' ? rest + 1 : rest;
+            }
+        } else if (arg == "--texture" && more) params.textureSize = std::atoi(argv[++i]);
     }
 
     auto window = Canvas::Parameters().title("Fish").antialiasing(4);
@@ -132,6 +144,10 @@ int main(int argc, char** argv) {
         } else {
             camera.position.set(1.55f, 0.f, 0.f);
         }
+    }
+    if (look) {
+        camera.position.set((*look)[0], (*look)[1], (*look)[2]);
+        controls.target.set((*look)[3], (*look)[4], (*look)[5]);
     }
     controls.update();
 
