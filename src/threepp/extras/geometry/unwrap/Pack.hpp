@@ -80,11 +80,11 @@ namespace threepp::unwrapping {
             return m;
         }
 
-        // The same with `by` cells more on every side.
+        // With all the cells that another piece must stay out of for `by` of them to be free between the two.
         inline Mask grown(const Mask& m, int by) {
             Mask g(m.w + 2 * by, m.h + 2 * by);
             for (int dy = -by; dy <= by; ++dy) {
-                const int reach = static_cast<int>(std::sqrt(static_cast<double>((by + 0.5) * (by + 0.5) - dy * dy)));
+                const int up = std::max(std::abs(dy) - 1, 0), reach = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(by * by - up * up))));
                 for (int y = 0; y < m.h; ++y) {
                     const Word* r = m.row(y);
                     for (int x = 0; x < m.w;) {
@@ -104,15 +104,18 @@ namespace threepp::unwrapping {
             return g;
         }
 
-        // The runs of cells in each row of a mask, those rows first that are likeliest to hit something.
+        // The runs of cells in each row of a mask, those first that are likeliest to hit something: long ones, and of those
+        // that are about as long, not one after the other but from all over it.
         struct Runs {
             struct Run {
                 int y, from, count;
+                int level;// 2^level is the most that isn't longer
             };
             int w = 0, h = 0;
             std::vector<Run> all;
 
             explicit Runs(const Mask& m): w(m.w), h(m.h) {
+                std::vector<Run> found;
                 for (int y = 0; y < m.h; ++y) {
                     const Word* r = m.row(y);
                     for (int x = 0; x < m.w;) {
@@ -124,46 +127,46 @@ namespace threepp::unwrapping {
                         x += std::countr_zero(rest);
                         int end = x;
                         while (end < m.w && (r[end / 64] >> (end % 64) & 1)) ++end;
-                        all.push_back({y, x, end - x});
+                        found.push_back({y, x, end - x, std::bit_width(static_cast<unsigned int>(end - x)) - 1});
                         x = end;
                     }
                 }
-                std::stable_sort(all.begin(), all.end(), [](const Run& a, const Run& b) { return a.count > b.count; });
+                all.reserve(found.size());
+                for (std::size_t step = std::bit_ceil(found.size()); step > 0; step /= 2)
+                    for (std::size_t i = step - 1; i < found.size(); i += step)
+                        if (step == std::bit_ceil(found.size()) || (i + 1) / step % 2 == 1) all.push_back(found[i]);
+                std::stable_sort(all.begin(), all.end(), [](const Run& a, const Run& b) { return a.level > b.level; });
             }
         };
 
         class Grid {
 
         public:
-            explicit Grid(int side): side_(side), words_((side + 63) / 64), taken_(side, side), widest_(static_cast<std::size_t>(side), side) {}
+            explicit Grid(int side): side_(side), words_(side / 64 + 1), stride_(2 * words_ + 1), levels_(std::bit_width(static_cast<unsigned int>(side))),
+                                     taken_(static_cast<std::size_t>(levels_) * static_cast<std::size_t>(side) * static_cast<std::size_t>(stride_), ~Word{0}), widest_(static_cast<std::size_t>(side), side) {
+                for (int y = 0; y < side; ++y) {
+                    Word* t = row(0, y);
+                    std::fill(t, t + side / 64, Word{0});
+                    t[side / 64] = ~Word{0} << (side % 64);
+                    spread(y);
+                }
+            }
 
             // The lowest place for it, and the leftmost there; `below`: only if its top ends up under this.
             [[nodiscard]] bool find(const Runs& r, int below, int& x, int& y) const {
                 if (r.w > side_ || r.h > side_) return false;
-                const int across = side_ - r.w + 1;
-                std::array<Word, 64> bad{}, wide{};
                 for (y = 0; y + r.h <= side_ && y + r.h < below; ++y) {
                     if (std::any_of(r.all.begin(), r.all.begin() + std::min<std::ptrdiff_t>(4, std::ssize(r.all)), [&](const auto& run) { return widest_[static_cast<std::size_t>(y + run.y)] < run.count; })) continue;
-                    std::fill(bad.begin(), bad.begin() + words_, Word{0});
-                    if (across < side_) set(bad, across);
-                    bool full = false;
-                    for (const auto& run : r.all) {
-                        const Word* t = taken_.row(y + run.y);
-                        std::copy(t, t + words_, wide.begin());
-                        int have = 1;
-                        for (; 2 * have <= run.count; have *= 2) shifted(wide, wide, have);
-                        if (have < run.count) shifted(wide, wide, run.count - have);
-                        shifted(bad, wide, run.from);
-                        full = true;
-                        for (int i = 0; i < words_ && full; ++i) full = bad[static_cast<std::size_t>(i)] == ~Word{0};
-                        if (full) break;
-                    }
-                    if (full) continue;
-                    for (int i = 0; i < words_; ++i) {
-                        if (const Word free = ~bad[static_cast<std::size_t>(i)]; free != 0) {
-                            x = 64 * i + std::countr_zero(free);
-                            return true;
+                    for (int i = 0; i < words_; ++i) {// 64 places at a time
+                        Word bad = 0;
+                        for (const auto& run : r.all) {
+                            const Word* t = row(run.level, y + run.y) + i;
+                            bad |= from(t, run.from) | from(t, run.from + run.count - (1 << run.level));
+                            if (bad == ~Word{0}) break;
                         }
+                        if (bad == ~Word{0}) continue;
+                        x = 64 * i + std::countr_one(bad);
+                        return true;
                     }
                 }
                 return false;
@@ -171,9 +174,18 @@ namespace threepp::unwrapping {
 
             // With its first cell at (x, y), which may lie outside.
             void put(const Runs& r, int x, int y) {
-                for (const auto& run : r.all) taken_.fill(y + run.y, x + run.from, x + run.from + run.count - 1);
+                for (const auto& run : r.all) {
+                    if (y + run.y < 0 || y + run.y >= side_) continue;
+                    Word* t = row(0, y + run.y);
+                    const int end = std::min(x + run.from + run.count, side_);
+                    for (int i = std::max(x + run.from, 0); i < end;) {
+                        const int bit = i % 64, n = std::min(64 - bit, end - i);
+                        t[i / 64] |= (n == 64 ? ~Word{0} : ((Word{1} << n) - 1)) << bit;
+                        i += n;
+                    }
+                }
                 for (int j = std::max(y, 0); j < std::min(y + r.h, side_); ++j) {
-                    const Word* t = taken_.row(j);
+                    const Word* t = row(0, j);
                     int most = 0, free = 0;
                     for (int i = 0; i < side_;) {
                         const Word rest = t[i / 64] >> (i % 64);
@@ -188,26 +200,27 @@ namespace threepp::unwrapping {
                         }
                     }
                     widest_[static_cast<std::size_t>(j)] = most;
+                    spread(j);
                 }
             }
 
         private:
-            int side_, words_;
-            Mask taken_;
+            int side_, words_, stride_, levels_;
+            // Of each cell whether it or any of the 2^level - 1 after it is taken, for each level. Beyond the sheet all are.
+            std::vector<Word> taken_;
             std::vector<int> widest_;// of the free runs in each row
 
-            // Everything from `from` on.
-            void set(std::array<Word, 64>& a, int from) const {
-                for (int i = from / 64; i < words_; ++i) a[static_cast<std::size_t>(i)] |= i == from / 64 ? ~Word{0} << (from % 64) : ~Word{0};
-            }
+            [[nodiscard]] const Word* row(int level, int y) const { return taken_.data() + (static_cast<std::size_t>(level) * static_cast<std::size_t>(side_) + static_cast<std::size_t>(y)) * static_cast<std::size_t>(stride_); }
+            Word* row(int level, int y) { return const_cast<Word*>(std::as_const(*this).row(level, y)); }
 
-            // a |= b, moved down by `by` cells.
-            void shifted(std::array<Word, 64>& a, const std::array<Word, 64>& b, int by) const {
-                const int w = by / 64, bit = by % 64;
-                for (int i = 0; i + w < words_; ++i) {
-                    Word v = b[static_cast<std::size_t>(i + w)] >> bit;
-                    if (bit != 0 && i + w + 1 < words_) v |= b[static_cast<std::size_t>(i + w + 1)] << (64 - bit);
-                    a[static_cast<std::size_t>(i)] |= v;
+            // The 64 cells that begin `by` after these.
+            [[nodiscard]] static Word from(const Word* t, int by) { return t[by / 64] >> (by % 64) | t[by / 64 + 1] << 1 << (63 - by % 64); }
+
+            void spread(int y) {
+                for (int level = 1; level < levels_; ++level) {
+                    const Word* t = row(level - 1, y);
+                    Word* to = row(level, y);
+                    for (int i = 0; i < words_; ++i) to[i] = t[i] | from(t + i, 1 << (level - 1));
                 }
             }
         };
@@ -253,11 +266,15 @@ namespace threepp::unwrapping {
             std::vector<std::vector<Point2>> rims;
         };
         std::vector<std::vector<Turned>> ways(n);
-        std::vector<double> area(n, 0.);
+        std::vector<double> area(n, 0.), round(n, 0.);
         ThreadPool::shared().parallelFor(0, static_cast<int>(n), [&](int k) {
             const auto& rims = pieces[static_cast<std::size_t>(k)];
             for (const auto& r : rims)
-                for (std::size_t i = 0; i < r.size(); ++i) area[static_cast<std::size_t>(k)] += 0.5 * cross(r[i] - r[0], r[(i + 1) % r.size()] - r[0]);
+                for (std::size_t i = 0; i < r.size(); ++i) {
+                    const Point2 &p = r[i], &q = r[(i + 1) % r.size()];
+                    area[static_cast<std::size_t>(k)] += 0.5 * cross(p - r[0], q - r[0]);
+                    round[static_cast<std::size_t>(k)] += std::hypot(q.x - p.x, q.y - p.y);
+                }
             const double first = detail::upright(rims);
             for (int turn = 0; turn < 8; ++turn) {
                 Turned t{first + turn * 0.25 * std::numbers::pi, {1e300, 1e300}, {-1e300, -1e300}, rims};
@@ -304,10 +321,14 @@ namespace threepp::unwrapping {
             p.scale = scale / cells;
             return p;
         };
-        // From one that can't fit downwards, several at a time.
-        const double top = cells / std::sqrt(std::max(std::accumulate(area.begin(), area.end(), 0.), 1e-300));
-        double high = top, low = 0;
-        for (int round = 0; round < 12 && (low == 0 || high / low > 1.004); ++round) {
+        // Several scales at a time, about the one at which the cells they touch and half the gap round each would just fill
+        // the sheet. They can't do better than fill it, and there can be too many of them at any scale.
+        const double all = std::max(std::accumulate(area.begin(), area.end(), 0.), 1e-300), rims = std::accumulate(round.begin(), round.end(), 0.) * (2. / std::numbers::pi + 0.5 * gap);
+        const double room = static_cast<double>(cells) * cells - static_cast<double>(n) * (1. + 2. * gap + 0.25 * std::numbers::pi * gap * gap);
+        if (room <= 0.) return best;
+        const double top = std::sqrt(room / all);
+        double high = std::min(top, 1.15 * 2. * room / (rims + std::sqrt(rims * rims + 4. * all * room))), low = 0;
+        for (int tries = 0; tries < 12 && (low == 0 || high / low > 1.004); ++tries) {
             constexpr int kTries = 12;
             std::array<Packing, kTries> tried;
             const double from = low == 0 ? high * 0.6 : low;
@@ -321,9 +342,9 @@ namespace threepp::unwrapping {
                 else high = scaleOf(0);
                 continue;
             }
+            const double beyond = fits + 1 < kTries ? scaleOf(fits + 1) : low == 0 ? std::min(top, 1.3 * high) : high;
             best = std::move(tried[static_cast<std::size_t>(fits)]);
-            low = best.scale * cells;
-            if (fits + 1 < kTries) high = scaleOf(fits + 1);
+            low = best.scale * cells, high = beyond;
         }
         return best;
     }

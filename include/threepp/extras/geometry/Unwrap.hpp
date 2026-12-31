@@ -38,7 +38,8 @@ namespace threepp {
         float used = 0.f;                  // the share of the sheet that is covered
     };
 
-    // Throws std::invalid_argument if there is nothing to unwrap or the options make no sense.
+    // Throws std::invalid_argument if there is nothing to unwrap, the options make no sense or the sheet is too small for
+    // that many pieces.
     [[nodiscard]] Unwrapped unwrap(const BufferGeometry& geometry, const UnwrapOptions& options = {});
 
 }// namespace threepp

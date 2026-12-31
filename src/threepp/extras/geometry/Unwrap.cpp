@@ -29,6 +29,7 @@ namespace {
     constexpr std::size_t kLeast = 200;
     constexpr int kPatches = 800;
     constexpr int kRounds = 80;
+    constexpr int kFewRounds = 15;// to find out how many slits a part takes
 
     // Vertices at the same place are one, and those that only rounding keeps apart, as at the pole of a sphere.
     std::vector<int> welded(const std::vector<Point3>& at) {
@@ -415,8 +416,7 @@ Unwrapped threepp::unwrap(const BufferGeometry& geometry, const UnwrapOptions& o
         if (!options.parts.empty()) parts.push_back(options.parts[i]);
     }
     s.eased = s.at;
-    s.join({});
-    s.layer();
+    s.sheets();
     if (!parts.empty()) s.join(parts);
     s.measure();
     const double area = std::accumulate(s.area.begin(), s.area.end(), 0.);
@@ -460,14 +460,14 @@ Unwrapped threepp::unwrap(const BufferGeometry& geometry, const UnwrapOptions& o
 
     struct Part {
         std::vector<int> triangles;
-        int darts = 0;
+        int darts = -1;// below zero: not known yet
         Laid laid;
     };
     std::vector<Part> open, done;
     std::vector<std::size_t> most(cutting.darts.size(), 0);// 1 + the largest part of each piece
     for (auto& triangles : bodies(s, piece)) {             // what doesn't hang together is a piece each
         auto& m = most[static_cast<std::size_t>(piece[static_cast<std::size_t>(triangles[0])])];
-        open.push_back({std::move(triangles), 0, {}});
+        open.push_back({std::move(triangles), -1, {}});
         if (m == 0 || open.back().triangles.size() > open[m - 1].triangles.size()) m = open.size();
     }
     for (std::size_t p = 0; p < most.size(); ++p)
@@ -477,6 +477,7 @@ Unwrapped threepp::unwrap(const BufferGeometry& geometry, const UnwrapOptions& o
         std::stable_sort(open.begin(), open.end(), [](const Part& a, const Part& b) { return a.triangles.size() > b.triangles.size(); });
         ThreadPool::shared().parallelFor(0, static_cast<int>(open.size()), [&](int i) {
             Part& p = open[static_cast<std::size_t>(i)];
+            if (p.darts < 0) p.darts = Piece(s, p.triangles).lay(limits.stretch, limits.share, -1, 2, kFewRounds).darts;
             p.laid = Piece(s, p.triangles).lay(limits.stretch, limits.share, p.darts, 2, kRounds);
         }, 1);
         std::vector<Part> next;
@@ -490,7 +491,7 @@ Unwrapped threepp::unwrap(const BufferGeometry& geometry, const UnwrapOptions& o
             }
             if (p.laid.apart.empty()) {
                 auto [a, b] = halves(s, p.triangles);
-                next.push_back({std::move(a), 0, {}}), next.push_back({std::move(b), 0, {}});
+                next.push_back({std::move(a), -1, {}}), next.push_back({std::move(b), -1, {}});
                 continue;
             }
             std::vector<Part> parts(1 + static_cast<std::size_t>(*std::max_element(p.laid.apart.begin(), p.laid.apart.end())));

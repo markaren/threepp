@@ -37,7 +37,89 @@ namespace threepp::unwrapping {
         [[nodiscard]] int corner(std::size_t side) const { return triangles[side / 3][side % 3]; }
         [[nodiscard]] int next(std::size_t side) const { return triangles[side / 3][(side + 1) % 3]; }
 
-        // Finds what lies against what; `kept`: one number per triangle, no two of which are ever one piece.
+        // Finds what lies against what in a mesh as it comes, and gives each sheet of it vertices of its own. Two triangles
+        // with the same corners are never neighbours: they are the front and the back of something, or it is there twice.
+        void sheets() {
+            across.assign(sides(), -1);
+            struct Side {
+                int a, b;
+                bool back;// it runs from b to a
+                int beyond, side;
+                int copy = 0;// how many others there are before it in the same place
+            };
+            std::vector<Side> all(sides());
+            for (std::size_t s = 0; s < all.size(); ++s) all[s] = {std::min(corner(s), next(s)), std::max(corner(s), next(s)), corner(s) > next(s), corner(after(after(s))), static_cast<int>(s)};
+            std::sort(all.begin(), all.end(), [](const Side& p, const Side& q) { return std::tie(p.a, p.b, p.back, p.beyond, p.side) < std::tie(q.a, q.b, q.back, q.beyond, q.side); });
+            // 1 where the surface goes on flat, -1 where it comes straight back.
+            const auto straight = [&](std::size_t s, std::size_t t) {
+                const auto normal = [&](std::size_t i) { return cross(at[index(i, 1)] - at[index(i, 0)], at[index(i, 2)] - at[index(i, 0)]); };
+                const Point3 n = normal(s / 3), m = normal(t / 3);
+                return dot(n, m) / std::max(length(n) * length(m), 1e-300);
+            };
+            constexpr double kBack = -0.999;
+            const auto beyond = [&](std::size_t s) { return corner(after(after(s))); };
+            std::vector<std::size_t> open;// sides that may close
+            std::vector<std::tuple<double, std::size_t, std::size_t>> choice, some;
+            std::array<std::vector<std::size_t>, 2> way;
+            for (std::size_t i = 0, j = 0; i < all.size(); i = j) {
+                for (j = i + 1; j < all.size() && all[j].a == all[i].a && all[j].b == all[i].b; ++j)
+                    if (all[j].back == all[j - 1].back && all[j].beyond == all[j - 1].beyond) all[j].copy = all[j - 1].copy + 1;
+                for (int copy = 0; j - i > 1; ++copy) {
+                    for (auto& w : way) w.clear();
+                    for (std::size_t k = i; k < j; ++k)
+                        if (all[k].copy == copy) way[all[k].back].push_back(static_cast<std::size_t>(all[k].side));
+                    if (way[0].empty() || way[1].empty()) break;
+                    const bool two = way[0].size() + way[1].size() == 2;
+                    for (const std::size_t s : way[0]) {
+                        some.clear();
+                        for (const std::size_t t : way[1]) {
+                            if (beyond(s) == beyond(t)) continue;// what it is the back of
+                            if (two) across[s] = static_cast<int>(t), across[t] = static_cast<int>(s);
+                            else if (const double d = straight(s, t); d > kBack) some.emplace_back(-d, s, t);
+                        }
+                        const auto few = std::min<std::size_t>(some.size(), 8);
+                        std::partial_sort(some.begin(), some.begin() + static_cast<std::ptrdiff_t>(few), some.end());
+                        choice.insert(choice.end(), some.begin(), some.begin() + static_cast<std::ptrdiff_t>(few));
+                    }
+                    if (two) continue;
+                    for (const auto& w : way) open.insert(open.end(), w.begin(), w.end());
+                    std::sort(open.end() - static_cast<std::ptrdiff_t>(way[0].size() + way[1].size()), open.end());
+                }
+            }
+            const auto tie = [&](std::size_t s, std::size_t t) {
+                across[s] = static_cast<int>(t), across[t] = static_cast<int>(s);
+                for (const std::size_t from : {s, t}) {// back round where it starts, to the one that this may close
+                    std::size_t e = after(after(from));
+                    while (across[e] >= 0 && static_cast<std::size_t>(across[e]) != from) e = after(after(static_cast<std::size_t>(across[e])));
+                    if (across[e] < 0) open.push_back(e);
+                }
+            };
+            // Where several sheets touch, those sides belong to one that hang together round an end of the line already; joining
+            // any others would tie the sheets together. A longer line closes from its ends like a zip. But where all of that is
+            // flat it is the front and the back of something.
+            std::size_t done = 0;
+            const auto zip = [&] {
+                for (; done < open.size(); ++done) {
+                    const std::size_t s = open[done];
+                    if (across[s] >= 0) continue;
+                    std::size_t t = after(s);
+                    bool flat = true;
+                    while (across[t] >= 0) {
+                        t = after(static_cast<std::size_t>(across[t]));
+                        flat = flat && std::abs(straight(s, t)) > -kBack;
+                    }
+                    if (next(t) == corner(s) && s / 3 != t / 3 && beyond(s) != beyond(t) && !(flat && straight(s, t) < kBack)) tie(s, t);
+                }
+            };
+            zip();
+            // Lines that no end tells anything about: the straightest way on first.
+            std::sort(choice.begin(), choice.end());
+            for (const auto& [_, s, t] : choice)
+                if (across[s] < 0 && across[t] < 0) tie(s, t), zip();
+            layer();
+        }
+
+        // The same once each sheet has its own; `kept`: one number per triangle, no two of which are ever one piece.
         void join(const std::vector<int>& kept) {
             across.assign(sides(), -1);
             struct Side {
@@ -57,8 +139,7 @@ namespace threepp::unwrapping {
                 for (std::size_t k = i; k < j && j - i > 2; ++k) crowded.push_back(static_cast<std::size_t>(all[k].side));
                 i = j;
             }
-            // Two layers touch there. Those sides belong to one layer that hang together round an end of the line already;
-            // joining any others would tie the layers together. A longer line closes from its ends like a zip.
+            // Something thin has fallen in on itself there: what still hangs together round an end of the line stays together.
             for (bool more = !crowded.empty(); more;) {
                 more = false;
                 for (const std::size_t s : crowded) {
@@ -69,26 +150,6 @@ namespace threepp::unwrapping {
                     across[s] = static_cast<int>(t), across[t] = static_cast<int>(s);
                     more = true;
                 }
-            }
-        }
-
-        // Gives each layer a vertex of its own wherever several touch.
-        void layer() {
-            std::vector<char> had(at.size(), 0), seen(sides(), 0);
-            for (std::size_t c = 0; c < seen.size(); ++c) {
-                if (seen[c]) continue;
-                const auto v = static_cast<std::size_t>(corner(c));
-                const int own = had[v] ? static_cast<int>(at.size()) : static_cast<int>(v);
-                if (had[v]) at.push_back(Point3(at[v])), eased.push_back(Point3(eased[v]));
-                had[v] = 1;
-                const auto take = [&](std::size_t o) { seen[o] = 1, triangles[o / 3][o % 3] = own; };
-                take(c);
-                bool round = false;// all the way
-                for (int o = across[after(after(c))]; o >= 0 && !round; o = across[after(after(static_cast<std::size_t>(o)))]) {
-                    round = static_cast<std::size_t>(o) == c;
-                    take(static_cast<std::size_t>(o));
-                }
-                for (int o = across[c]; o >= 0 && !round; o = across[after(static_cast<std::size_t>(o))]) take(after(static_cast<std::size_t>(o)));
             }
         }
 
@@ -115,6 +176,27 @@ namespace threepp::unwrapping {
 
         [[nodiscard]] Point3 middle(std::size_t i) const { return (eased[index(i, 0)] + eased[index(i, 1)] + eased[index(i, 2)]) * (1. / 3.); }
         [[nodiscard]] std::size_t index(std::size_t i, std::size_t k) const { return static_cast<std::size_t>(triangles[i][k]); }
+
+    private:
+        // Gives each sheet a vertex of its own wherever several touch.
+        void layer() {
+            std::vector<char> had(at.size(), 0), seen(sides(), 0);
+            for (std::size_t c = 0; c < seen.size(); ++c) {
+                if (seen[c]) continue;
+                const auto v = static_cast<std::size_t>(corner(c));
+                const int own = had[v] ? static_cast<int>(at.size()) : static_cast<int>(v);
+                if (had[v]) at.push_back(Point3(at[v])), eased.push_back(Point3(eased[v]));
+                had[v] = 1;
+                const auto take = [&](std::size_t o) { seen[o] = 1, triangles[o / 3][o % 3] = own; };
+                take(c);
+                bool round = false;// all the way
+                for (int o = across[after(after(c))]; o >= 0 && !round; o = across[after(after(static_cast<std::size_t>(o)))]) {
+                    round = static_cast<std::size_t>(o) == c;
+                    take(static_cast<std::size_t>(o));
+                }
+                for (int o = across[c]; o >= 0 && !round; o = across[after(static_cast<std::size_t>(o))]) take(after(static_cast<std::size_t>(o)));
+            }
+        }
     };
 
     // What hangs together, or as much of it as has one label: the triangles of each such body, in order.

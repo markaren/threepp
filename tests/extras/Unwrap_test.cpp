@@ -8,8 +8,10 @@
 #include "threepp/extras/geometry/Sdf.hpp"
 #include "threepp/extras/geometry/Unwrap.hpp"
 #include "threepp/geometries/geometries.hpp"
+#include "threepp/math/Vector2.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -260,6 +262,102 @@ TEST_CASE("unwrap: a sheet has no seam where another one touches it") {
         for (std::size_t k = 0; k < 3; ++k) used.insert(u.geometry->getIndex()->array()[3 * i + k]);
     }
     CHECK(used.size() == 81);// none of them is there twice
+}
+
+TEST_CASE("unwrap: what lies on top of each other is a sheet each") {
+
+    // A bent strip, as hair is made of, in any order of its triangles.
+    const auto strip = PlaneGeometry::create(0.2f, 1, 2, 12);
+    auto positions = strip->getAttribute<float>("position")->array();
+    for (std::size_t i = 0; i < positions.size(); i += 3) positions[i + 2] = 0.3f * positions[i + 1] * positions[i + 1];
+    const auto& front = strip->getIndex()->array();
+    const std::size_t n = front.size() / 3;
+    const auto stacked = [&](const std::vector<int>& turns) {// of each copy: 1 as it is, -1 seen from behind
+        std::vector<unsigned int> index;
+        for (std::size_t k = 0; k < turns.size() * n; ++k) {
+            const std::size_t i = k * 31 % (turns.size() * n), t = 3 * (i % n);
+            const bool back = turns[i / n] < 0;
+            index.insert(index.end(), {front[t], front[t + (back ? 2 : 1)], front[t + (back ? 1 : 2)]});
+        }
+        return made(positions, index);
+    };
+    UnwrapOptions o;
+    o.size = 512;
+    for (const std::vector<int>& turns : {std::vector{1, -1}, {1, 1}, {1, -1, 1, -1}, {1, 1, 1}}) {
+        INFO(turns.size() << " sheets");
+        const auto g = stacked(turns);
+        const auto u = unwrap(*g, o);
+        CHECK(sameTriangles(*g, u));
+        CHECK(u.count == static_cast<int>(turns.size()));
+        const auto l = study(u, o);
+        CHECK(l.turned + l.outside + l.shared + l.crowded == 0);
+    }
+
+    // The same behind it, but each square parted along its other diagonal.
+    std::vector<unsigned int> index = front;
+    for (std::size_t q = 0; q < front.size(); q += 6) {// a b d, b c d
+        const auto a = front[q], b = front[q + 1], d = front[q + 2], c = front[q + 4];
+        index.insert(index.end(), {a, c, b, a, d, c});
+    }
+    CHECK(unwrap(*made(positions, index), o).count <= 4);// not one for every square
+
+    // A ball with an inside.
+    const auto ball = SphereGeometry::create(1, 32, 16);
+    index = ball->getIndex()->array();
+    for (std::size_t i = 0, end = index.size(); i < end; i += 3) index.insert(index.end(), {index[i], index[i + 2], index[i + 1]});
+    CHECK(unwrap(*made(ball->getAttribute<float>("position")->array(), index), o).count <= 6);
+}
+
+TEST_CASE("unwrap: where several sheets meet, each goes on the straightest way") {
+
+    // Two planes that cross, and one that ends on another.
+    const auto plane = PlaneGeometry::create(1, 1, 4, 4);
+    const auto& one = plane->getAttribute<float>("position")->array();
+    const auto& of = plane->getIndex()->array();
+    auto positions = one;
+    auto index = of;
+    for (std::size_t i = 0; i < one.size(); i += 3) positions.insert(positions.end(), {0.3f * one[i], one[i + 1], one[i]});
+    for (const auto i : of) index.push_back(25 + i);
+    UnwrapOptions o;
+    o.size = 512;
+    CHECK(unwrap(*made(positions, index), o).count == 2);
+
+    index.resize(of.size());
+    for (std::size_t t = 0; t < of.size(); t += 3) {// what of the second one is on this side
+        float x = 0;
+        for (std::size_t k = 0; k < 3; ++k) x += one[3 * of[t + k]];
+        if (x > 0) index.insert(index.end(), {25 + of[t], 25 + of[t + 1], 25 + of[t + 2]});
+    }
+    const auto u = unwrap(*made(positions, index), o);
+    CHECK(u.count == 2);
+    for (std::size_t t = 0; t < u.pieces.size(); ++t) CHECK((u.pieces[t] == u.pieces[0]) == (t < of.size() / 3));
+}
+
+TEST_CASE("unwrap: pieces thinner than a texel have a place of their own too") {
+
+    std::vector<float> positions;
+    for (int i = 0; i < 700; ++i) {
+        const float x = static_cast<float>(i), tall = 1.f + 0.001f * static_cast<float>(i);
+        positions.insert(positions.end(), {x, 0, 0, x + 0.002f, 0, 0, x, tall, 0});
+    }
+    UnwrapOptions o;
+    o.size = 512, o.margin = 2.f;
+    const auto u = unwrap(*made(positions), o);
+    REQUIRE(u.count == 700);
+    const auto& uv = u.geometry->getAttribute<float>("uv")->array();
+    const auto& index = u.geometry->getIndex()->array();
+    std::vector<std::array<Vector2, 2>> at(700);// from end to end
+    for (std::size_t i = 0; i < index.size(); i += 3)
+        for (const std::size_t k : {0, 2}) at[i / 3][k / 2] = Vector2(uv[2 * index[i + k]], uv[2 * index[i + k] + 1]) * 512.f;
+    const auto far = [](const Vector2& p, const std::array<Vector2, 2>& line) {
+        const Vector2 way = line[1] - line[0], to = p - line[0];
+        return (to - way * std::clamp(to.dot(way) / way.dot(way), 0.f, 1.f)).length();
+    };
+    int close = 0;
+    for (std::size_t i = 0; i < at.size(); ++i)
+        for (std::size_t k = 0; k < at.size(); ++k)
+            for (float s = 0.f; s <= 1.f && k != i; s += 1.f / 64.f) close += far(at[i][0] + (at[i][1] - at[i][0]) * s, at[k]) < 1.98f;
+    CHECK(close == 0);
 }
 
 TEST_CASE("unwrap: a small body is cut as well beside a big one as on its own") {
