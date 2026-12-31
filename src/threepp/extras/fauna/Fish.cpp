@@ -707,7 +707,16 @@ namespace {
                     if (std::min(at(c[1]), at(c[2])) < a.mouth) {
                         const auto p = part(c[0], c[1]), q = part(c[0], c[2]);
                         const unsigned int own = count == 1 ? 0u : 1u, other = 1u - own;
-                        index_.insert(index_.end(), {c[0], p + own, q + own, p + other, c[1], c[2], p + other, c[2], q + other});
+                        index_.insert(index_.end(), {c[0], p + own, q + own});
+                        // What is left has four corners. It is cut the way that leaves no needle, which can turn over as the mouth opens.
+                        const std::array left{p + other, c[1], c[2], q + other};
+                        const auto narrow = [&](std::size_t i) {// the smaller of the two, cut from there to the one across
+                            const auto size = [&](std::size_t j) { return cross(place_[left[(j + 1) % 4]] - place_[left[j]], place_[left[(j + 2) % 4]] - place_[left[j]]).length(); };
+                            return std::min(size(i), size((i + 2) % 4));
+                        };
+                        if (narrow(0) >= narrow(1)) index_.insert(index_.end(), {left[0], left[1], left[2], left[0], left[2], left[3]});
+                        else
+                            index_.insert(index_.end(), {left[0], left[1], left[3], left[1], left[2], left[3]});
                         lips.emplace_back(count == 1 ? p : q, count == 1 ? q : p);
                         continue;
                     }
