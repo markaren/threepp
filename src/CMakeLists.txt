@@ -924,6 +924,7 @@ set(sources
         "threepp/objects/SoftMeshModel.hpp"
         "threepp/objects/SplatCloud.cpp"
 
+        "threepp/splats/GridSurface.hpp"
         "threepp/splats/PointSurface.cpp"
         "threepp/splats/SplatData.cpp"
         "threepp/splats/SplatLod.cpp"

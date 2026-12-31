@@ -2,13 +2,13 @@
 #include "threepp/splats/SplatSurface.hpp"
 
 #include "threepp/cameras/PerspectiveCamera.hpp"
-#include "threepp/extras/pointcloud/MarchingCubes.hpp"// the standard MC tables
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/objects/Mesh.hpp"
 #include "threepp/objects/SplatCloud.hpp"
 #include "threepp/renderers/VulkanRenderer.hpp"
 #include "threepp/scenes/Scene.hpp"
+#include "threepp/splats/GridSurface.hpp"
 
 #include <algorithm>
 #include <array>
@@ -18,7 +18,6 @@
 #include <limits>
 #include <memory>
 #include <unordered_map>
-#include <unordered_set>
 
 using namespace threepp;
 
@@ -51,14 +50,6 @@ namespace {
         // voxels from the origin and no scan reaches it.
         const auto p = [](int v) { return static_cast<uint64_t>(static_cast<uint32_t>(v + (1 << 20)) & 0x1FFFFFu); };
         return (p(bx) << 42) | (p(by) << 21) | p(bz);
-    }
-
-    // A welded marching-cubes vertex is identified by the LOW node of the edge
-    // it sits on plus the edge's axis: 20 bits an axis leaves room for the two
-    // axis bits inside 64.
-    inline uint64_t edgeKey(int x, int y, int z, int axis) {
-        const auto p = [](int v) { return static_cast<uint64_t>(static_cast<uint32_t>(v + (1 << 19)) & 0xFFFFFu); };
-        return (((p(x) << 40) | (p(y) << 20) | p(z)) << 2) | static_cast<uint64_t>(axis);
     }
 
     struct Volume {
@@ -747,18 +738,10 @@ namespace threepp::splats {
         out.stats.fuseMs = fuseMs;
         if (vol.blocks.empty()) return out;
 
-        // ── marching cubes ──────────────────────────────────────────────────
+        // ── the triangles ───────────────────────────────────────────────────
         const auto t2 = clock::now();
-        const auto& edgeTable = threepp::detail::mcEdgeTable();
-        const auto& triTable = threepp::detail::mcTriTable();
-        static constexpr int cx[8] = {0, 1, 1, 0, 0, 1, 1, 0};
-        static constexpr int cy[8] = {0, 0, 1, 1, 0, 0, 1, 1};
-        static constexpr int cz[8] = {0, 0, 0, 0, 1, 1, 1, 1};
-        static constexpr int edge[12][2] = {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6}, {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
-
-        // The field is -tsdf so the tables' "corner value > isolevel means
-        // inside" convention (extras/pointcloud/MarchingCubes.hpp) puts the
-        // solid side, tsdf < 0, inside.
+        // The field is -tsdf: meshGrid takes values above the isolevel as inside,
+        // and the solid side is tsdf < 0.
         Block* cache = nullptr;
         uint64_t cacheKey = ~0ull;
         auto sample = [&](int vx, int vy, int vz, float& value) {
@@ -782,165 +765,25 @@ namespace threepp::splats {
         // determinism contract and an unordered_map's walk is not a promise.
         std::sort(order.begin(), order.end());
 
-        std::unordered_map<uint64_t, uint32_t> vertexOf;
-        std::vector<uint64_t> triCell;
-        auto edgeVertex = [&](int vx, int vy, int vz, int e, const float val[8]) -> uint32_t {
-            const int a = edge[e][0], b = edge[e][1];
-            int ax = vx + cx[a], ay = vy + cy[a], az = vz + cz[a];
-            int bx = vx + cx[b], by = vy + cy[b], bz = vz + cz[b];
-            float va = val[a], vb = val[b];
-            // Orient low-to-high along the edge axis so that both cells sharing
-            // this edge compute the same vertex, bit for bit, and weld.
-            if (bx < ax || by < ay || bz < az) {
-                std::swap(ax, bx);
-                std::swap(ay, by);
-                std::swap(az, bz);
-                std::swap(va, vb);
-            }
-            const int axis = (bx != ax) ? 0 : (by != ay) ? 1 : 2;
-            const uint64_t key = edgeKey(ax, ay, az, axis);
-            const auto it = vertexOf.find(key);
-            if (it != vertexOf.end()) return it->second;
-
-            const float denom = vb - va;
-            float t = (std::abs(denom) > 1e-12f) ? (0.f - va) / denom : 0.5f;
-            t = std::clamp(t, 0.f, 1.f);
-            const Vector3 pa{(static_cast<float>(ax) + 0.5f) * voxel,
-                             (static_cast<float>(ay) + 0.5f) * voxel,
-                             (static_cast<float>(az) + 0.5f) * voxel};
-            const Vector3 pb{(static_cast<float>(bx) + 0.5f) * voxel,
-                             (static_cast<float>(by) + 0.5f) * voxel,
-                             (static_cast<float>(bz) + 0.5f) * voxel};
-            const auto id = static_cast<uint32_t>(out.positions.size() / 3);
-            out.positions.push_back(pa.x + t * (pb.x - pa.x));
-            out.positions.push_back(pa.y + t * (pb.y - pa.y));
-            out.positions.push_back(pa.z + t * (pb.z - pa.z));
-            vertexOf.emplace(key, id);
-            return id;
-        };
-
-        float val[8];
-        for (const uint64_t key : order) {
-            const Block* blk = vol.find(key);
-            if (!blk) continue;
-            const int b0x = blk->bx * kB, b0y = blk->by * kB, b0z = blk->bz * kB;
-            for (int k = 0; k < kB; ++k)
-                for (int j = 0; j < kB; ++j)
-                    for (int i = 0; i < kB; ++i) {
-
-                        const int vx = b0x + i, vy = b0y + j, vz = b0z + k;
-                        bool complete = true;
-                        int cube = 0;
-                        for (int c = 0; c < 8 && complete; ++c) {
-                            if (!sample(vx + cx[c], vy + cy[c], vz + cz[c], val[c])) complete = false;
-                            else if (val[c] > 0.f) cube |= (1 << c);
-                        }
-                        // A cell missing a corner sits at the edge of what was
-                        // observed; guessing its other side would invent surface.
-                        if (!complete) continue;
-                        if (edgeTable[cube] == 0) continue;
-
-                        const auto& tri = triTable[cube];
-                        for (int t = 0; tri[t] != -1; t += 3) {
-                            // Reversed against the table's own order, as
-                            // marchingCubes() does: Bourke's tables set the cube
-                            // bit for corners BELOW the isolevel, and a
-                            // collider's triangles have to face the free side.
-                            out.indices.push_back(edgeVertex(vx, vy, vz, tri[t], val));
-                            out.indices.push_back(edgeVertex(vx, vy, vz, tri[t + 2], val));
-                            out.indices.push_back(edgeVertex(vx, vy, vz, tri[t + 1], val));
-                            triCell.push_back(blockKey(vx, vy, vz));
-                        }
+        // A voxel's value is the one at its centre.
+        detail::meshGrid(
+                out, {.voxelSize = voxel, .nodeOffset = 0.5f, .isolevel = 0.f, .minComponentVoxels = options.minComponentVoxels},
+                [&](const auto& visit) {
+                    for (const uint64_t key : order) {
+                        const Block* blk = vol.find(key);
+                        if (!blk) continue;
+                        const int b0x = blk->bx * kB, b0y = blk->by * kB, b0z = blk->bz * kB;
+                        for (int k = 0; k < kB; ++k)
+                            for (int j = 0; j < kB; ++j)
+                                for (int i = 0; i < kB; ++i) visit(b0x + i, b0y + j, b0z + k);
                     }
-        }
+                },
+                sample);
+
         for (const auto& b : vol.blocks)
             for (int i = 0; i < kBV; ++i)
                 if (b.w[i] >= options.weightFloor) ++out.stats.observedVoxels;
 
-        if (out.indices.empty()) {
-            out.stats.meshMs = std::chrono::duration<double, std::milli>(clock::now() - t2).count();
-            return out;
-        }
-
-        // ── connected components ────────────────────────────────────────────
-        // What survives carving is islands; a scan's floaters are small ones.
-        const auto nv = static_cast<uint32_t>(out.positions.size() / 3);
-        std::vector<uint32_t> parent(nv);
-        for (uint32_t i = 0; i < nv; ++i) parent[i] = i;
-        auto root = [&parent](uint32_t a) {
-            while (parent[a] != a) {
-                parent[a] = parent[parent[a]];
-                a = parent[a];
-            }
-            return a;
-        };
-        auto unite = [&](uint32_t a, uint32_t b) {
-            a = root(a);
-            b = root(b);
-            if (a != b) parent[std::max(a, b)] = std::min(a, b);
-        };
-        for (size_t t = 0; t < out.indices.size(); t += 3) {
-            unite(out.indices[t], out.indices[t + 1]);
-            unite(out.indices[t], out.indices[t + 2]);
-        }
-
-        // Size a component in CELLS, not triangles: minComponentVoxels is a
-        // metric size once multiplied by the voxel, which triangle count is not.
-        std::vector<std::pair<uint32_t, uint64_t>> cells;
-        cells.reserve(triCell.size());
-        for (size_t t = 0; t < triCell.size(); ++t)
-            cells.emplace_back(root(out.indices[t * 3]), triCell[t]);
-        std::sort(cells.begin(), cells.end());
-        cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
-        std::unordered_map<uint32_t, uint32_t> cellCount;
-        for (const auto& [r, c] : cells) ++cellCount[r];
-        out.stats.components = static_cast<uint32_t>(cellCount.size());
-
-        std::vector<uint32_t> keptIndices;
-        keptIndices.reserve(out.indices.size());
-        std::unordered_set<uint32_t> culled;
-        for (size_t t = 0; t < triCell.size(); ++t) {
-            const uint32_t r = root(out.indices[t * 3]);
-            if (static_cast<int>(cellCount[r]) < options.minComponentVoxels) {
-                ++out.stats.culledTriangles;
-                culled.insert(r);
-                continue;
-            }
-            keptIndices.push_back(out.indices[t * 3]);
-            keptIndices.push_back(out.indices[t * 3 + 1]);
-            keptIndices.push_back(out.indices[t * 3 + 2]);
-        }
-        out.stats.culledComponents = static_cast<uint32_t>(culled.size());
-
-        // Compact: renumber in first-use order, so the arrays stay a function of
-        // the field and not of which vertices happened to be culled.
-        std::vector<uint32_t> remap(nv, ~0u);
-        std::vector<float> pos;
-        pos.reserve(out.positions.size());
-        for (auto& idx : keptIndices) {
-            if (remap[idx] == ~0u) {
-                remap[idx] = static_cast<uint32_t>(pos.size() / 3);
-                pos.push_back(out.positions[idx * 3]);
-                pos.push_back(out.positions[idx * 3 + 1]);
-                pos.push_back(out.positions[idx * 3 + 2]);
-            }
-            idx = remap[idx];
-        }
-        out.positions = std::move(pos);
-        out.indices = std::move(keptIndices);
-
-        if (!out.positions.empty()) {
-            out.stats.aabbMin.set(out.positions[0], out.positions[1], out.positions[2]);
-            out.stats.aabbMax = out.stats.aabbMin;
-            for (size_t i = 0; i < out.positions.size(); i += 3) {
-                out.stats.aabbMin.x = std::min(out.stats.aabbMin.x, out.positions[i]);
-                out.stats.aabbMin.y = std::min(out.stats.aabbMin.y, out.positions[i + 1]);
-                out.stats.aabbMin.z = std::min(out.stats.aabbMin.z, out.positions[i + 2]);
-                out.stats.aabbMax.x = std::max(out.stats.aabbMax.x, out.positions[i]);
-                out.stats.aabbMax.y = std::max(out.stats.aabbMax.y, out.positions[i + 1]);
-                out.stats.aabbMax.z = std::max(out.stats.aabbMax.z, out.positions[i + 2]);
-            }
-        }
         out.stats.meshMs = std::chrono::duration<double, std::milli>(clock::now() - t2).count();
         return out;
     }
