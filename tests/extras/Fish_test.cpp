@@ -242,7 +242,7 @@ TEST_CASE("No fish is heavy to draw, and each head has its shade in the maps") {
         auto p = small(kind);
         p.textureSize = 256;
         const auto fish = makeFish(p);
-        CHECK(fish.levels[0]->getIndex()->count() < 3 * 8000);
+        CHECK(fish.levels[0]->getIndex()->count() < 3 * 10000);
         const auto& m = *fish.material;
         REQUIRE(m.aoMap);
         CHECK(m.aoMap == m.roughnessMap);

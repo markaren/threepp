@@ -299,6 +299,55 @@ TEST_CASE("where a texture has more texels it slides less, as if that were a mes
     }
 }
 
+TEST_CASE("a texture stays in its place on a thinned mesh, however large that is") {
+
+    // A sheet that bends, with a picture that fans out over it, as the rays do in the tail of a fish. The larger goes through it
+    // in pieces, and beside one lies a scrap far away, which makes the mesh large and the sheet a small part of it.
+    struct Kind {
+        int fine;
+        float away, most;// so many times `off`
+    };
+    constexpr float off = 0.001f;
+    for (const auto& [fine, away, most] : {Kind{60, 0.f, 3.2f}, Kind{60, 20.f, 3.2f}, Kind{160, 0.f, 4.5f}}) {
+        INFO("sides " << fine << ", scrap at " << away);
+        const auto sheet = PlaneGeometry::create(1.f, 1.f, fine, fine);
+        std::vector<float> at, uv;
+        for (const auto& p : places(*sheet)) {
+            at.insert(at.end(), {p.x, p.y, 0.05f * std::sin(4.f * p.x)});
+            uv.insert(uv.end(), {p.x + 0.5f, 0.5f + p.y / (1.f + 0.8f * (p.x + 0.5f))});
+        }
+        auto index = sheet->getIndex()->array();
+        const size_t vertices = at.size() / 3;
+        if (away > 0.f) {
+            for (const auto& [x, y] : {std::pair{0.f, 0.f}, {0.1f, 0.f}, {0.f, 0.1f}}) index.push_back(static_cast<unsigned int>(at.size() / 3)), at.insert(at.end(), {away + x, y, 0.f}), uv.insert(uv.end(), {x, y});
+        }
+        const auto mesh = BufferGeometry::create();
+        mesh->setAttribute("position", FloatBufferAttribute::create(at, 3));
+        mesh->setAttribute("uv", FloatBufferAttribute::create(uv, 2));
+        mesh->setIndex(index);
+        const auto thin = thinnedIndex(*mesh, off);
+        CHECK(thin.size() < index.size() / 10);
+
+        float furthest = 0.f;
+        for (size_t v = 0; v < vertices; ++v) {
+            float here = std::numeric_limits<float>::infinity();
+            for (size_t t = 0; t < thin.size(); t += 3) {
+                const auto *a = &at[3 * thin[t]], *b = &at[3 * thin[t + 1]], *c = &at[3 * thin[t + 2]], *p = &at[3 * v];
+                const float all = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+                if (std::abs(all) < 1e-9f) continue;
+                const float j = ((p[0] - a[0]) * (c[1] - a[1]) - (p[1] - a[1]) * (c[0] - a[0])) / all, k = ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / all;
+                if (j < -1e-3f || k < -1e-3f || j + k > 1.001f) continue;
+                const auto is = [&](size_t n) { return (1.f - j - k) * uv[2 * thin[t] + n] + j * uv[2 * thin[t + 1] + n] + k * uv[2 * thin[t + 2] + n]; };
+                // back on the sheet, where the picture is so many times as wide, and lies aslant
+                const float wide = 1.f + 0.8f * (p[0] + 0.5f), u = is(0) - uv[2 * v];
+                here = std::min(here, std::hypot(u, wide * (is(1) - uv[2 * v + 1]) + 0.8f * u * p[1] / wide));
+            }
+            furthest = std::max(furthest, here);
+        }
+        CHECK(furthest <= most * off);
+    }
+}
+
 TEST_CASE("a hem that bends only in a morph target stays there too") {
 
     const auto cloth = PlaneGeometry::create(1.f, 1.f, 60, 60);

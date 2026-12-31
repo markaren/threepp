@@ -5,6 +5,7 @@
 #include "threepp/objects/DisplacedMesh.hpp"
 #include "threepp/objects/GrassMesh.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
+#include "threepp/utils/BVH.hpp"
 #include "threepp/utils/ThreadPool.hpp"
 
 #include <meshoptimizer.h>
@@ -712,25 +713,29 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
     if (const auto& morphs = geometry.getMorphAttributes(); morphs.contains("position")) {
         for (const auto& target : morphs.at("position")) carry(dynamic_cast<const TypedBufferAttribute<float>*>(target.get()), 1.f);
     }
+    // The pieces that the texture is cut into: for each vertex one that all of its piece have in common.
+    std::vector<unsigned int> pieces(texel > 0.f ? vertices : 0);
+    if (texel > 0.f) {
+        std::iota(pieces.begin(), pieces.end(), 0u);
+        const auto piece = [&](unsigned int v) {
+            while (pieces[v] != v) v = pieces[v] = pieces[pieces[v]];
+            return v;
+        };
+        for (size_t t = 0; t < from.size(); t += 3) pieces[piece(from[t + 1])] = piece(from[t]), pieces[piece(from[t + 2])] = piece(from[t]);
+        for (unsigned int v = 0; v < vertices; ++v) pieces[v] = piece(v);
+    }
     // With detail the texture has several scales as well, as unwrap() lays it out, so each piece of it is measured by itself.
     std::vector<float> scale;// of each vertex, so many times the one above
     if (texel > 0.f && steps.count() > 1) {
-        std::vector<unsigned int> of(vertices);
-        std::iota(of.begin(), of.end(), 0u);
-        const auto piece = [&](unsigned int v) {
-            while (of[v] != v) v = of[v] = of[of[v]];
-            return v;
-        };
-        for (size_t t = 0; t < from.size(); t += 3) of[piece(from[t + 1])] = piece(from[t]), of[piece(from[t + 2])] = piece(from[t]);
         std::vector<std::pair<double, double>> size(vertices);
         for (size_t t = 0; t < from.size(); t += 3) {
             const auto [real, flat] = areas(from[t], from[t + 1], from[t + 2]);
-            auto& [surface, texture] = size[piece(from[t])];
+            auto& [surface, texture] = size[pieces[from[t]]];
             surface += real, texture += flat;
         }
         scale.assign(vertices, 1.f);
         for (unsigned int v = 0; v < vertices; ++v)
-            if (const auto& [surface, texture] = size[piece(v)]; surface > 0. && texture > 1e-12 * surface / (double(texel) * texel)) scale[v] = static_cast<float>(std::sqrt(surface / texture)) / texel;
+            if (const auto& [surface, texture] = size[pieces[v]]; surface > 0. && texture > 1e-12 * surface / (double(texel) * texel)) scale[v] = static_cast<float>(std::sqrt(surface / texture)) / texel;
     }
 
     std::vector<float> values, weights;
@@ -792,6 +797,31 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
     // allowed, and a hole can close. So what each needs to stay within that is kept beforehand, and more if it strays still.
     Hems hems;
 
+    // The simplifier weighs how far the texture slides by how large the surface round it is, so that on a large mesh it can slide
+    // by many times what is allowed. So the vertices that hold it in place are found afterwards, and kept.
+    //
+    // How far one goes on the surface at each vertex while the texture goes by one, to its side and up: as on the largest triangle
+    // there, and nothing if the texture is not laid out on that.
+    std::vector<std::array<Vector3, 2>> along(texel > 0.f ? vertices : 0);
+    if (texel > 0.f) {
+        std::vector<float> largest(vertices, 0.f);
+        for (size_t t = 0; t < from.size(); t += 3) {
+            const std::array of{from[t], from[t + 1], from[t + 2]};
+            const auto [a, b, c] = of;
+            const auto [real, flat] = areas(a, b, c);
+            const float size = scale.empty() ? texel : texel * scale[a];
+            std::array<Vector3, 2> here;
+            if (flat * size * size >= 0.02f * real) {
+                const Vector3 p = corner(b) - corner(a), q = corner(c) - corner(a);
+                const float pu = uv->getX(b) - uv->getX(a), pv = uv->getY(b) - uv->getY(a), qu = uv->getX(c) - uv->getX(a), qv = uv->getY(c) - uv->getY(a);
+                const float per = 1.f / (pu * qv - pv * qu);
+                here = {(p * qv - q * pv) * per, (q * pu - p * qu) * per};
+            }
+            for (const auto v : of)
+                if (real > largest[v]) largest[v] = real, along[v] = here;
+        }
+    }
+
     // Some of the triangles, and the vertices they have.
     struct Part {
         std::vector<unsigned int> vertices, index;// the mesh's own, in order; and three for each triangle, counted in those
@@ -820,6 +850,48 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
                 with.data(), m * sizeof(float), weight.data(), m,
                 keep.data(), 0, within / scale, keepEdge ? meshopt_SimplifyLockBorder : 0u, nullptr));
         return thin;
+    };
+
+    // Keeps, on each of a part's thinned triangles, the vertex from which the texture has slid the furthest, if that is more than
+    // `most`; false if that is nothing more.
+    const auto pin = [&](const Part& part, const std::vector<unsigned int>& thin, float most, std::vector<unsigned char>& keep) {
+        if (thin.empty()) return false;
+        std::vector<unsigned int> index;
+        std::vector<Vector3> faces;
+        std::vector<unsigned char> used(keep.size(), 0);
+        for (const auto i : thin) used[i] = 1, index.push_back(part.vertices[i]);
+        for (size_t t = 0; t < index.size(); t += 3) faces.push_back(Vector3().crossVectors(corner(index[t + 1]) - corner(index[t]), corner(index[t + 2]) - corner(index[t])));
+        BVH surface;
+        surface.build(at, index);
+        std::vector<std::pair<float, int>> slid(keep.size(), {0.f, -1});// how far, and on which triangle
+        ThreadPool::shared().parallelFor(0, static_cast<int>(slid.size()), [&](int i) {
+            if (used[static_cast<size_t>(i)]) return;
+            const auto v = part.vertices[static_cast<size_t>(i)];
+            const auto& facing = poses.front().normal;
+            const Vector3 up{facing[3 * v], facing[3 * v + 1], facing[3 * v + 2]};
+            // In the same piece of the texture, and not on the other side of a thin sheet.
+            const auto hit = surface.closestPoint(corner(v), std::numeric_limits<float>::infinity(), [&](int t, float far) {
+                const bool same = pieces[index[3 * static_cast<size_t>(t)]] == pieces[v] && faces[static_cast<size_t>(t)].dot(up) >= 0.f;
+                return same ? far : std::numeric_limits<float>::infinity();
+            });
+            if (!hit) return;
+            float x = -uv->getX(v), y = -uv->getY(v);
+            for (int k = 0; k < 3; ++k) {
+                const auto there = index[static_cast<size_t>(3 * hit->triangleIndex + k)];
+                x += hit->barycentric[k] * uv->getX(there), y += hit->barycentric[k] * uv->getY(there);
+            }
+            slid[static_cast<size_t>(i)] = {(along[v][0] * x + along[v][1] * y).length(), hit->triangleIndex};
+        });
+        std::vector<size_t> furthest(faces.size(), slid.size());
+        bool more = false;
+        for (size_t i = 0; i < slid.size(); ++i) {
+            if (!(slid[i].first > most)) continue;
+            auto& there = furthest[static_cast<size_t>(slid[i].second)];
+            if (there == slid.size() || slid[i].first > slid[there].first) there = i;
+        }
+        for (const auto i : furthest)
+            if (i < slid.size() && !keep[i]) keep[i] = 1, more = true;
+        return more;
     };
 
     // The corners of a part's thinned triangles that are spoilt.
@@ -904,8 +976,9 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
         return more;
     };
 
-    // The same until none is spoilt, with its hems within `hem`, or as they are if that is 0. `finer`: how often it may turn to
-    // a finer one. What isn't of this step stays as it is.
+    // The same until none is spoilt, with its hems within `hem`, or as they are if that is 0, and its texture within three times
+    // `within`: to hold that as closely as the shape would take many more triangles, for what one hardly sees. `finer`: how often
+    // it may turn to a finer one. What isn't of this step stays as it is.
     constexpr int often = 3;
     const std::function<std::vector<unsigned int>(std::span<const unsigned int>, float, float, int, size_t)> lean =
             [&](std::span<const unsigned int> of, float within, float hem, int finer, size_t step) {
@@ -914,8 +987,11 @@ std::vector<unsigned int> threepp::thinnedIndex(const BufferGeometry& geometry, 
                 std::vector<unsigned char> keep, near;
                 std::vector<unsigned int> thin, mine;
                 const auto shorten = [&] {
-                    do thin = fewer(part, within, hem <= 0.f, keep);
-                    while (!mine.empty() && hold(mine, thin, hem, keep));
+                    for (bool more = true; more;) {
+                        thin = fewer(part, within, hem <= 0.f, keep);
+                        more = !mine.empty() && hold(mine, thin, hem, keep);
+                        if (texel > 0.f) more |= pin(part, thin, 3.f * within, keep);
+                    }
                 };
                 const auto start = [&] {
                     keep.assign(part.vertices.size(), 0);
