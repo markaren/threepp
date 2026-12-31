@@ -9,7 +9,9 @@
 #include "threepp/textures/Texture.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -193,10 +195,61 @@ TEST_CASE("The morph target opens the mouth the rest of the way") {
 
 TEST_CASE("A gaping fish can be filled too") {
 
-    auto p = small(FishSpecies::Saithe);
-    const auto shut = SoftMesh::create(makeFish(p).levels[1], nullptr)->tetCount();
-    p.mouth = 1.f;
-    const auto wide = SoftMesh::create(makeFish(p).levels[1], nullptr)->tetCount();
-    CHECK(wide > shut * 3 / 4);
-    CHECK(wide < shut * 5 / 4);
+    for (const auto kind : kinds) {
+        auto p = small(kind);
+        const auto shut = SoftMesh::create(makeFish(p).levels[1], nullptr)->tetCount();
+        p.mouth = 1.f;
+        const auto wide = SoftMesh::create(makeFish(p).levels[1], nullptr)->tetCount();
+        CHECK(wide > shut * 3 / 4);
+        CHECK(wide < shut * 5 / 4);
+    }
+}
+
+TEST_CASE("One cannot look through a fish between its lips and its palate") {
+
+    for (const auto kind : kinds) {
+        for (const float mouth : {0.3f, 1.f}) {
+            auto p = small(kind);
+            p.mouth = mouth;
+            const auto fish = makeFish(p);
+            for (const auto& g : fish.levels) {
+                const auto &at = floats(*g, "position"), &uv = floats(*g, "uv");
+                const auto& index = g->getIndex()->array();
+                using Place = std::array<long, 3>;
+                const auto place = [&](unsigned int i) { return Place{std::lround(2e5f * at[3 * i]), std::lround(2e5f * at[3 * i + 1]), std::lround(2e5f * at[3 * i + 2])}; };
+                std::map<std::pair<Place, Place>, int> sides;// how often an edge is there, less how often the other way round
+                std::map<std::pair<Place, Place>, float> skin;
+                for (std::size_t t = 0; t < index.size(); t += 3) {
+                    for (std::size_t e = 0; e < 3; ++e) {
+                        const auto i = index[t + e], j = index[t + (e + 1) % 3];
+                        if (place(i) == place(j)) continue;
+                        ++sides[{place(i), place(j)}], --sides[{place(j), place(i)}];
+                        // of the skin, in front of the corner of the mouth
+                        if (uv[2 * i + 1] < 0.625f && uv[2 * j + 1] < 0.625f && at[3 * i + 2] > 0.415f * fish.length) skin[{place(i), place(j)}] = (row(at, i) - row(at, j)).length();
+                    }
+                }
+                float open = 0.f;
+                for (const auto& [edge, length] : skin) open += sides[edge] > 0 ? length : 0.f;
+                CHECK(open < (kind == FishSpecies::Cod ? 0.04f : 0.002f) * fish.length);// a cod has a barbel stuck into its chin
+            }
+        }
+    }
+}
+
+TEST_CASE("No fish is heavy to draw, and each head has its shade in the maps") {
+
+    for (const auto kind : kinds) {
+        auto p = small(kind);
+        p.textureSize = 256;
+        const auto fish = makeFish(p);
+        CHECK(fish.levels[0]->getIndex()->count() < 3 * 8000);
+        const auto& m = *fish.material;
+        REQUIRE(m.aoMap);
+        CHECK(m.aoMap == m.roughnessMap);
+        const auto& texels = m.aoMap->image().data<unsigned char>();
+        std::size_t dark = 0;
+        for (std::size_t i = 0; i < texels.size(); i += 4) dark += texels[i] < 128 ? 1 : 0;
+        CHECK(dark > texels.size() / 4 / 200);// along the lips, in the nostrils, under the gill cover, in the throat
+        CHECK(dark < texels.size() / 4 / 4);
+    }
 }

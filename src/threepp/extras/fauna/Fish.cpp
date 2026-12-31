@@ -1,13 +1,17 @@
 #include "threepp/extras/fauna/Fish.hpp"
 
+#include "fish/Head.hpp"
+
 #include "threepp/core/BufferGeometry.hpp"
-#include "threepp/extras/core/TextureBake.hpp"
+#include "threepp/extras/geometry/Bake.hpp"
+#include "threepp/extras/geometry/Sdf.hpp"
 #include "threepp/materials/MeshPhysicalMaterial.hpp"
 #include "threepp/math/Box3.hpp"
 #include "threepp/math/ImprovedNoise.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/math/Rng.hpp"
 #include "threepp/objects/Mesh.hpp"
+#include "threepp/textures/DataTexture.hpp"
 #include "threepp/utils/BufferGeometryUtils.hpp"
 #include "threepp/utils/ThreadPool.hpp"
 
@@ -112,12 +116,14 @@ namespace {
         float gape;                            // degrees the lower jaw swings down
         float lineFrom, lineTo, arch, archEnd; // the lateral line's height at the gill and the tail, and its arch
         float barbel;
-        float lips;  // how thick: 1 a cod's
-        float usual;// length, m
+        float teeth, tongue;// how large, 1 a cod's
+        float usual;        // length, m
+        float off;          // how far the near meshes may be from the skin, in 1/176: less for one that shines
+        fish::Features head;
     };
 
     // Places in the texture for the parts that are not the body.
-    enum Cell { CTail, CBack1, CBack2, CBack3, CEye, CBelly1, CBelly2, CPectoral, CPelvic, CFinlet, CellCount };
+    enum Cell { CTail, CBack1, CBack2, CBack3, CEye, CBelly1, CBelly2, CPectoral, CPelvic, CMouth };
     constexpr float kBody = 0.625f;// of the texture's height is the body's
     constexpr float kCellW = 0.2f, kCellH = 0.5f * (1.f - kBody);
 
@@ -132,47 +138,137 @@ namespace {
     const Anatomy& anatomyOf(FishSpecies species) {
 
         static const Anatomy saithe{
-                {{0.f, .012f, .015f, .012f}, {.03f, .025f, .031f, .022f}, {.08f, .044f, .054f, .036f}, {.15f, .063f, .078f, .047f}, {.25f, .081f, .102f, .055f}, {.35f, .088f, .112f, .057f}, {.45f, .085f, .107f, .053f}, {.55f, .073f, .089f, .044f}, {.65f, .054f, .062f, .031f}, {.74f, .034f, .036f, .018f}, {.80f, .023f, .023f, .010f}, {.83f, .021f, .021f, .007f}, {.862f, .025f, .025f, .0026f}},
-                .022f,
+                {{0.f, .0150f, .0165f, .0140f}, {.03f, .0262f, .0315f, .0232f}, {.08f, .044f, .054f, .036f}, {.15f, .063f, .078f, .047f}, {.25f, .081f, .102f, .055f}, {.35f, .088f, .112f, .057f}, {.45f, .085f, .107f, .053f}, {.55f, .073f, .089f, .044f}, {.65f, .054f, .062f, .031f}, {.74f, .034f, .036f, .018f}, {.80f, .023f, .023f, .010f}, {.83f, .021f, .021f, .007f}, {.862f, .025f, .025f, .0026f}},
+                .016f,
                 {{.310f, .405f, .100f, 46.f, .86f, .12f, .20f, .85f, CBack1}, {.425f, .646f, .092f, 46.f, .60f, .15f, .16f, .60f, CBack2}, {.660f, .808f, .064f, 52.f, .55f, .24f, .30f, .85f, CBack3}},
                 {{.415f, .646f, .092f, 46.f, .55f, .22f, .16f, .65f, CBelly1}, {.662f, .812f, .058f, 52.f, .55f, .24f, .30f, .85f, CBelly2}},
                 {.256f, -13.f, .024f, .118f, 17.f, 9.f, 32.f, .85f, CPectoral},
                 {.222f, -66.f, .013f, .072f, 24.f, 26.f, 14.f, .9f, CPelvic},
                 {.812f, .143f, .200f, 26.f, 1.25f},
                 0,
-                .106f, .016f, .0165f,
-                .238f, -.012f,
-                .066f, .002f, .22f, 38.f,
+                .106f, .0155f, .0180f,
+                .246f, -.016f,
+                .070f, .001f, .22f, 38.f,
                 .043f, .000f, .000f, .5f,
-                0.f, .5f, .70f};
+                0.f, .55f, .74f, .70f, .092f,
+                {.tip = .0035f,
+                 .overhang = -.0050f,
+                 .muscle = {.0022f, .150f, -.012f, .036f, .032f},
+                 .cover = {.0026f, .196f, .008f, .036f, .036f},
+                 .hollow = {-.0014f, .062f, .006f, .022f, .0085f},
+                 .knob = {.0008f, .012f, .006f, .012f, .008f},
+                 .joint = {-.0014f, .092f, -.030f, .020f, .010f},
+                 .brow = .0010f,
+                 .flat = .0008f,
+                 .jaw = .0012f,
+                 .chin = .0020f,
+                 .gillOver = 8.f,
+                 .gillUnder = 8.f,
+                 .stands = .0036f,
+                 .shoulder = .0040f,
+                 .skin = .0110f,
+                 .rays = .00020f,
+                 .bone = .050f,
+                 .slant = .15f,
+                 .step = .0006f,
+                 .upperLip = .0024f,
+                 .lowerLip = .0036f,
+                 .sunk = .0014f,
+                 .fold = .0008f,
+                 .strap = {.012f, .0056f, .044f, .0056f, .0030f, -.0012f, .0012f, .0024f, .0048f, .0011f},
+                 .plate = 0.f,
+                 .rim = .030f,
+                 .lids = .35f,
+                 .nostrils = {{{2.85f, .72f, .0012f}, {2.50f, .84f, .0015f}}},
+                 .skull = .4f}};
         static const Anatomy cod{
-                {{0.f, .019f, .010f, .017f}, {.03f, .034f, .029f, .031f}, {.08f, .054f, .057f, .046f}, {.15f, .077f, .086f, .058f}, {.25f, .097f, .117f, .066f}, {.34f, .101f, .124f, .066f}, {.45f, .093f, .109f, .057f}, {.55f, .077f, .086f, .045f}, {.65f, .057f, .061f, .031f}, {.74f, .038f, .038f, .019f}, {.80f, .028f, .027f, .012f}, {.835f, .025f, .024f, .008f}, {.868f, .029f, .028f, .0028f}},
-                .028f,
+                {{0.f, .0205f, .026f, .0235f}, {.022f, .0285f, .0385f, .0335f}, {.05f, .0405f, .0485f, .0430f}, {.095f, .0585f, .0640f, .0525f}, {.15f, .0770f, .0830f, .0605f}, {.25f, .097f, .115f, .066f}, {.34f, .101f, .124f, .066f}, {.45f, .093f, .109f, .057f}, {.55f, .077f, .086f, .045f}, {.65f, .057f, .061f, .031f}, {.74f, .038f, .038f, .019f}, {.80f, .028f, .027f, .012f}, {.835f, .025f, .024f, .008f}, {.868f, .029f, .028f, .0028f}},
+                .018f,
                 {{.300f, .430f, .098f, 36.f, .62f, .30f, .30f, 1.7f, CBack1}, {.440f, .632f, .088f, 40.f, .60f, .22f, .24f, 1.15f, CBack2}, {.645f, .812f, .078f, 42.f, .52f, .36f, .42f, 1.6f, CBack3}},
                 {{.452f, .640f, .084f, 40.f, .52f, .36f, .28f, 1.4f, CBelly1}, {.652f, .808f, .074f, 42.f, .52f, .38f, .42f, 1.6f, CBelly2}},
                 {.266f, -13.f, .030f, .124f, 19.f, 10.f, 46.f, .15f, CPectoral},
                 {.212f, -62.f, .017f, .088f, 26.f, 34.f, 16.f, .85f, CPelvic},
                 {.817f, .168f, .190f, 23.f, 2.2f},
                 0,
-                .100f, .025f, .0200f,
+                .093f, .0245f, .0172f,
                 .250f, -.014f,
-                .074f, -.009f, .20f, 42.f,
+                .086f, -.0095f, .27f, 42.f,
                 .038f, .000f, .026f, .56f,
-                .038f, 1.f, .80f};
+                .038f, 1.f, 1.f, .80f, .115f,
+                {.tip = .009f,
+                 .overhang = .011f,
+                 .muscle = {.0042f, .150f, -.006f, .034f, .030f},
+                 .cover = {.0030f, .205f, .018f, .034f, .034f},
+                 .hollow = {-.0036f, .052f, .010f, .020f, .0085f},
+                 .knob = {.0026f, .014f, .004f, .012f, .010f},
+                 .joint = {-.0030f, .118f, -.040f, .020f, .012f},
+                 .brow = .0030f,
+                 .flat = .0016f,
+                 .jaw = .0026f,
+                 .chin = .0032f,
+                 .gillOver = 9.f,
+                 .gillUnder = 7.f,
+                 .stands = .0044f,
+                 .shoulder = .0046f,
+                 .skin = .0215f,
+                 .rays = .00042f,
+                 .bone = .054f,
+                 .slant = 0.f,
+                 .step = .0011f,
+                 .upperLip = .0052f,
+                 .lowerLip = .0058f,
+                 .sunk = .0026f,
+                 .fold = .0016f,
+                 .strap = {.020f, .0130f, .066f, .0095f, .0070f, -.0010f, .0018f, .0036f, .0064f, .0019f},
+                 .plate = 0.f,
+                 .rim = .050f,
+                 .lids = 0.f,
+                 .nostrils = {{{2.02f, .42f, .0014f}, {1.70f, .66f, .0019f}}},
+                 .skull = 1.f}};
         static const Anatomy mackerel{
-                {{0.f, .008f, .009f, .008f}, {.03f, .020f, .023f, .018f}, {.08f, .038f, .045f, .032f}, {.15f, .056f, .068f, .044f}, {.25f, .070f, .087f, .053f}, {.35f, .076f, .095f, .056f}, {.45f, .075f, .093f, .055f}, {.55f, .067f, .081f, .048f}, {.65f, .051f, .061f, .037f}, {.75f, .031f, .035f, .022f}, {.83f, .014f, .015f, .011f}, {.875f, .011f, .011f, .008f}, {.896f, .015f, .015f, .0026f}},
-                .018f,
+                {{0.f, .0110f, .0108f, .0098f}, {.03f, .0212f, .0236f, .0190f}, {.08f, .038f, .045f, .032f}, {.15f, .056f, .068f, .044f}, {.25f, .070f, .087f, .053f}, {.35f, .076f, .095f, .056f}, {.45f, .075f, .093f, .055f}, {.55f, .067f, .081f, .048f}, {.65f, .051f, .061f, .037f}, {.75f, .031f, .035f, .022f}, {.83f, .014f, .015f, .011f}, {.875f, .011f, .011f, .008f}, {.896f, .015f, .015f, .0026f}},
+                .013f,
                 {{.325f, .425f, .078f, 40.f, .92f, .10f, .12f, .90f, CBack1}, {.600f, .665f, .048f, 50.f, .80f, .15f, .30f, .70f, CBack2}},
                 {{.615f, .680f, .046f, 50.f, .80f, .15f, .30f, .70f, CBelly1}},
                 {.230f, 10.f, .018f, .092f, 15.f, 2.f, 30.f, .85f, CPectoral},
                 {.292f, -68.f, .012f, .060f, 16.f, 18.f, 14.f, .8f, CPelvic},
                 {.860f, .055f, .167f, 36.f, 1.25f},
                 5,
-                .096f, .008f, .0165f,
-                .215f, -.010f,
-                .078f, .001f, .16f, 36.f,
+                .092f, .0095f, .0176f,
+                .222f, -.026f,
+                .082f, .001f, .17f, 36.f,
                 .036f, .002f, .000f, .5f,
-                0.f, .3f, .35f};
+                0.f, .42f, .66f, .35f, .098f,
+                {.tip = .0020f,
+                 .overhang = -.0022f,
+                 .muscle = {.0014f, .145f, -.012f, .034f, .030f},
+                 .cover = {.0016f, .180f, .000f, .036f, .036f},
+                 .hollow = {-.0010f, .050f, .014f, .018f, .0060f},
+                 .knob = {.0000f, .012f, .004f, .012f, .010f},
+                 .joint = {-.0008f, .104f, -.034f, .016f, .008f},
+                 .brow = .0012f,
+                 .flat = .0004f,
+                 .jaw = .0010f,
+                 .chin = .0018f,
+                 .gillOver = 5.f,
+                 .gillUnder = 13.f,
+                 .stands = .0028f,
+                 .shoulder = .0032f,
+                 .skin = .0040f,
+                 .rays = .00005f,
+                 .bone = .046f,
+                 .slant = .40f,
+                 .step = .0009f,
+                 .upperLip = .0010f,
+                 .lowerLip = .0013f,
+                 .sunk = .0006f,
+                 .fold = .0002f,
+                 .strap = {.010f, .0016f, .045f, .0022f, .0030f, -.0008f, .0010f, .0018f, .0034f, .0004f},
+                 .plate = .0012f,
+                 .rim = .020f,
+                 .lids = 1.f,
+                 .nostrils = {{{3.55f, .22f, .0010f}, {2.35f, .62f, .0010f}}},
+                 .skull = .3f}};
         switch (species) {
             case FishSpecies::Cod: return cod;
             case FishSpecies::Mackerel: return mackerel;
@@ -190,23 +286,33 @@ namespace {
         const Anatomy& a;
         float root;// where the body ends, over the tail's rays
 
-        Body(const Anatomy& anatomy, float condition): a(anatomy), root(anatomy.stations.back().x) {
+        Body(const Anatomy& anatomy, float condition)
+            : a(anatomy), root(anatomy.stations.back().x),
+              // The weight goes with the section; the head does not get any fatter.
+              fat_(std::sqrt(std::clamp(condition, 0.5f, 1.8f))), slope_(slopes(anatomy)),
+              head([&](float x) {
+                  const Station s = section(x, false);
+                  return std::array<float, 3>{s.up, s.down, s.half};
+              },
+                   {a.round, a.eyeX, a.eyeY, a.eye, a.gillX, a.gillY, a.mouth, a.mouthY, a.mouthFall}, a.head) {}
 
-            // The weight goes with the section; the head does not get any fatter.
-            fat_ = std::sqrt(std::clamp(condition, 0.5f, 1.8f));
-            const auto n = a.stations.size();
-            for (int k = 0; k < 3; ++k) {
-                std::vector<float> d(n - 1);
-                for (std::size_t i = 0; i + 1 < n; ++i) d[i] = (value(i + 1, k) - value(i, k)) / (a.stations[i + 1].x - a.stations[i].x);
-                slope_[k].assign(n, 0.f);
-                slope_[k].front() = d.front();
-                slope_[k].back() = d.back();
-                // the harmonic mean: no bumps between the stations
-                for (std::size_t i = 1; i + 1 < n; ++i) slope_[k][i] = d[i - 1] * d[i] > 0.f ? 2.f * d[i - 1] * d[i] / (d[i - 1] + d[i]) : 0.f;
-            }
+        // The texture's v at `round` of the way from the belly round to it, and back. Round the body it has a
+        // margin, so that nothing of the fins' part shows along the line where it closes.
+        [[nodiscard]] float over(float round) const { return kBody * (kMargin + (1.f - 2.f * kMargin) * round); }
+        [[nodiscard]] float round(float v) const { return saturate((v / kBody - kMargin) / (1.f - 2.f * kMargin)); }
+
+        // The texture's u at x, and x at u. The head has more of the texture than its length would give it.
+        [[nodiscard]] float across(float x) const { return spread(x) / spread(root); }
+        [[nodiscard]] float pace(float x) const { return spread(root) / (1.f + kMore * std::exp(-x / kOver)); }// of x, as u grows
+        [[nodiscard]] float at(float u) const {
+
+            float x = u * root;
+            for (int i = 0; i < 5; ++i) x -= (spread(x) - u * spread(root)) / (1.f + kMore * std::exp(-x / kOver));
+            return x;
         }
 
-        [[nodiscard]] Station section(float x) const {
+        // `rounded` towards the tip of the snout, as it is; or as if it were cut off there.
+        [[nodiscard]] Station section(float x, bool rounded = true) const {
 
             x = std::clamp(x, 0.f, root);
             std::size_t i = 0;
@@ -214,11 +320,12 @@ namespace {
             const float h = a.stations[i + 1].x - a.stations[i].x, t = (x - a.stations[i].x) / h;
             const float t2 = t * t, t3 = t2 * t;
             const auto at = [&](int k) {
-                return (2.f * t3 - 3.f * t2 + 1.f) * value(i, k) + (t3 - 2.f * t2 + t) * h * slope_[k][i] +
-                       (3.f * t2 - 2.f * t3) * value(i + 1, k) + (t3 - t2) * h * slope_[k][i + 1];
+                const auto& slope = slope_[static_cast<std::size_t>(k)];
+                return (2.f * t3 - 3.f * t2 + 1.f) * value(a.stations[i], k) + (t3 - 2.f * t2 + t) * h * slope[i] +
+                       (3.f * t2 - 2.f * t3) * value(a.stations[i + 1], k) + (t3 - t2) * h * slope[i + 1];
             };
             const float q = 1.f - std::min(x / a.round, 1.f);
-            const float blunt = std::sqrt(std::max(1.f - q * q, 0.f));
+            const float blunt = rounded ? std::sqrt(std::max(1.f - q * q, 0.f)) : 1.f;
             const float fat = mix(1.f, fat_, ramp(0.12f, 0.32f, x));
             return {x, at(0) * blunt * mix(1.f, fat, 0.5f), at(1) * blunt * fat, at(2) * blunt * fat};
         }
@@ -230,26 +337,9 @@ namespace {
         }
 
         // The hind edge of the gill cover at height y.
-        [[nodiscard]] float gill(float y) const {
-
-            const float d = y - a.gillY;
-            return a.gillX - (d > 0.f ? 9.f : 7.f) * d * d;
-        }
+        [[nodiscard]] float gill(float y) const { return head.gill(y); }
         // How far behind the edge of the bone that carries the gill cover a point is.
         [[nodiscard]] float beforeCover(const Vector3& p) const { return p.x - (gill(p.y) - 0.052f - 0.5f * std::max(p.y, 0.f)); }
-        // How far a point is from the fold that hangs down behind the corner of the mouth.
-        [[nodiscard]] float corner(const Vector3& p) const {
-
-            const float t = std::clamp((corner() + 0.012f - p.y) / 0.030f, 0.f, 1.f);// from its top to where it runs out
-            const float x = a.mouth + 0.0085f - 0.012f * t * t, y = corner() + 0.012f - 0.030f * t;
-            return std::hypot(p.x - x, p.y - y) + 0.004f * t * t;
-        }
-        // How far a point of the head is from the line of the mouth, over it or under it, and how much of it is there.
-        [[nodiscard]] float mouth(const Vector3& p, float& there) const {
-
-            there = ramp(a.mouth, 0.62f * a.mouth, p.x);
-            return p.y - (a.mouthY - a.mouthFall * p.x);
-        }
         // How much of the lower jaw's turn about the corner of the mouth a point makes when it swings down: all of it on the
         // jaw, less over the skin of the throat, which is drawn after it, and a little the other way on the snout. `jaw` is 1
         // for the lower one, -1 for the upper, which points on the line between them need to be told.
@@ -272,7 +362,6 @@ namespace {
         }
         // The height of the corner of the mouth.
         [[nodiscard]] float corner() const { return a.mouthY - a.mouthFall * a.mouth; }
-        [[nodiscard]] float fromEye(const Vector3& p) const { return std::hypot(p.x - a.eyeX, p.y - a.eyeY); }
 
         // Where the ring that would stand at x goes on this side of the body: those near the gill cover follow its edge.
         [[nodiscard]] float ring(float x, float angle) const {
@@ -284,51 +373,21 @@ namespace {
             return to;
         }
 
-        [[nodiscard]] float relief(const Vector3& p, const Station& s) const {
-
-            if (p.x > a.gillX + 0.12f) return 0.f;
-            // the gill cover stands out over the shoulder behind it
-            const float behind = p.x - gill(p.y);
-            const float cover = 0.0040f * std::exp(-std::max(-behind, 0.f) / 0.030f), shoulder = -0.0030f * std::exp(-std::max(behind, 0.f) / 0.030f);
-            const float flank = ramp(-1.f, -0.72f, p.y / std::max(s.down, 1e-4f));
-            float out = mix(cover, shoulder, ramp(-0.0035f, 0.0035f, behind)) * ramp(0.075f, 0.035f, p.y - a.gillY) * flank;
-            // the bone before it, a step across the cheek
-            out += 0.0020f * (ramp(0.006f, -0.006f, beforeCover(p)) * ramp(-0.050f, -0.010f, beforeCover(p)) - 0.4f) * ramp(0.045f, 0.015f, p.y) * flank * ramp(0.004f, -0.020f, behind) * ramp(-0.075f, -0.045f, beforeCover(p));
-            // the lips meet in a groove, each with a thick roll beside it
-            float there;
-            const float lip = mouth(p, there);
-            out += there * (-0.0036f * bell(lip / 0.0030f) + 0.0026f * a.lips * bell((std::abs(lip) - 0.0078f) / 0.0056f) - 0.0013f * bell((std::abs(lip) - 0.0185f) / 0.0050f));
-            out += -0.0020f * bell(corner(p) / 0.0042f);
-            // the socket, the brow over it, the hollow before it and the full cheek behind
-            const float dx = p.x - a.eyeX, dy = p.y - a.eyeY, r = std::hypot(dx, dy) / a.eye;
-            out += -0.0014f * ramp(1.04f, 0.70f, r) + 0.0012f * bell((r - 1.22f) / 0.20f);
-            out += 0.0026f * bell((dy - 1.45f * a.eye + 5.f * dx * dx) / (0.45f * a.eye)) * bell(dx / (2.1f * a.eye));
-            out += -0.0036f * bell(std::hypot((dx + 2.3f * a.eye) / 1.3f, dy + 0.35f * a.eye) / (0.85f * a.eye));
-            out += 0.0034f * bell(std::hypot(dx - 2.6f * a.eye, 1.2f * (dy + 1.1f * a.eye)) / (1.9f * a.eye));
-            return out;
-        }
-
-        // A point of the skin and the way out of it. `rough` leaves the head's relief off, for coarse meshes.
+        // A point of the skin and the way out of it. `rough` leaves the head's finer forms off, for coarse meshes.
         [[nodiscard]] Vector3 skin(float x, float angle, Vector3* normal, bool rough) const {
 
-            const auto at = [&](float px, float pa) {
-                const Station s = section(px);
-                const Vector3 p = point(s, pa);
-                if (rough) return p;
-                const float out = relief(p, s);
-                if (out == 0.f) return p;
-                const Vector3 n = unit({0.f, std::sin(pa) * s.half, std::cos(pa) * 0.5f * (s.up + s.down)}, {-1.f, 0.f, 0.f});
-                return p + n * out * std::min(1.f, 40.f * s.half);
-            };
-            const Vector3 p = at(x, angle);
-            if (normal) {
-                constexpr float e = 0.0012f;
-                const float x0 = std::max(x - e, 0.f), x1 = std::min(x + e, root), da = 0.03f;
-                const Vector3 along = at(x1, angle) - at(x0, angle), round = at(x, angle + da) - at(x, angle - da);
-                *normal = unit(cross(along, round), {-1.f, 0.f, 0.f});
-                if (x < 1e-6f) *normal = {-1.f, 0.f, 0.f};
+            using Detail = fish::Head::Detail;
+            if (x < fish::Head::end) {
+                const Vector3 p = head.skin(x, angle, rough ? Detail::Large : Detail::Form);
+                if (normal) *normal = head.normal(p, rough ? 0.004f : 0.0018f, rough ? Detail::Large : Detail::Form);
+                return p;
             }
-            return p;
+            if (normal) {
+                constexpr float e = 0.0012f, da = 0.03f;
+                const Vector3 along = point(section(x + e), angle) - point(section(x - e), angle), round = point(section(x), angle + da) - point(section(x), angle - da);
+                *normal = unit(cross(along, round), {-1.f, 0.f, 0.f});
+            }
+            return point(section(x), angle);
         }
 
         // The height of the lateral line.
@@ -346,24 +405,45 @@ namespace {
         }
         [[nodiscard]] float volume() const {
 
-            float v = 0.f;
+            constexpr float from = fish::Head::end;
+            float v = head.volume();
             constexpr int n = 400;
             for (int i = 0; i < n; ++i) {
-                const Station s = section(root * (static_cast<float>(i) + 0.5f) / n);
-                v += 0.5f * PI * s.half * (s.up + s.down) * root / n;
+                const Station s = section(from + (root - from) * (static_cast<float>(i) + 0.5f) / n);
+                v += 0.5f * PI * s.half * (s.up + s.down) * (root - from) / n;
             }
             return v;
         }
 
     private:
-        float fat_ = 1.f;
+        static constexpr float kMore = 0.5f, kOver = 0.25f, kMargin = 0.008f;
+        static float spread(float x) { return x + kMore * kOver * (1.f - std::exp(-x / kOver)); }
+
+        [[nodiscard]] static float value(const Station& s, int k) { return k == 0 ? s.up : k == 1 ? s.down : s.half; }
+
+        // How each of the three changes along x at the stations.
+        static std::array<std::vector<float>, 3> slopes(const Anatomy& a) {
+
+            std::array<std::vector<float>, 3> slope;
+            const auto n = a.stations.size();
+            for (int k = 0; k < 3; ++k) {
+                std::vector<float> d(n - 1);
+                for (std::size_t i = 0; i + 1 < n; ++i) d[i] = (value(a.stations[i + 1], k) - value(a.stations[i], k)) / (a.stations[i + 1].x - a.stations[i].x);
+                auto& own = slope[static_cast<std::size_t>(k)];
+                own.assign(n, 0.f);
+                own.front() = d.front();
+                own.back() = d.back();
+                // the harmonic mean: no bumps between the stations
+                for (std::size_t i = 1; i + 1 < n; ++i) own[i] = d[i - 1] * d[i] > 0.f ? 2.f * d[i - 1] * d[i] / (d[i - 1] + d[i]) : 0.f;
+            }
+            return slope;
+        }
+
+        float fat_;
         std::array<std::vector<float>, 3> slope_;
 
-        [[nodiscard]] float value(std::size_t i, int k) const {
-
-            const auto& s = a.stations[i];
-            return k == 0 ? s.up : k == 1 ? s.down : s.half;
-        }
+    public:
+        fish::Head head;// made of the rest, so the last
     };
 
     // ------------------------------------------------------------------ mesh
@@ -385,9 +465,13 @@ namespace {
             skin(rings, around);
             cutMouth(std::max(rings / 20, 2));
             fins(std::max(rings / 12, 2), std::max(rings / 6, 4));
-            eyes(std::max(around / 10, 1), std::max(around / 2, 6));
-            if (body.a.barbel > 0.f && !rough) barbel();
-            thin(0.06f / static_cast<float>(std::max(rings, 44)));
+            if (rough) eyes(std::max(around / 10, 1), std::max(around / 2, 6));
+            // the maps hold the head's finer forms, whatever the near meshes leave out of them
+            thin((rough ? 0.06f : body.a.off) / static_cast<float>(std::max(rings, 44)));
+            if (rough) return;
+            // what is too small to be thinned as roughly as the rest
+            eyes(5, around > 72 ? 26 : 16);
+            if (body.a.barbel > 0.f) barbel();
         }
 
         // The mesh with its mouth open so far, 0 to 1. `morph` adds the way from there to 1 as a morph target.
@@ -424,6 +508,7 @@ namespace {
         std::vector<signed char> jaw_;    // 1 the lower, -1 the upper, 0 for its height to tell
         std::vector<float> uv_;
         std::vector<unsigned int> index_;
+        std::size_t tip_ = 0;// so much of the index, its beginning, is the tip of the snout
 
         unsigned int vertex(const Vector3& p, const Vector3& n, float u, float v, int jaw = 0) {
 
@@ -467,7 +552,9 @@ namespace {
         // bent as it is in swimming. Which they are does not hang on how far its mouth is open.
         void thin(float off) {
 
-            const auto g = geometry(0.f, true, true);
+            // With the mouth shut the edges of both lips, the palate and the floor all lie on one line, and nothing says which two
+            // belong together. Open by a hair, each lip's has only its own lining's on it, and the two are thinned alike.
+            const auto g = geometry(0.002f, true, true);
             const auto &position = g->getAttribute<float>("position")->array(), &index = g->getAttribute<float>("skinIndex")->array(), &weight = g->getAttribute<float>("skinWeight")->array();
             for (const bool level : {true, false}) {
                 std::vector<float> bent(position.size());
@@ -487,7 +574,10 @@ namespace {
                 g->getOrCreateMorphAttribute("position")->emplace_back(FloatBufferAttribute::create(bent, 3));
             }
 
-            index_ = thinnedIndex(*g, off * length_);
+            const std::vector<unsigned int> tip(index_.begin(), index_.begin() + static_cast<std::ptrdiff_t>(tip_));
+            g->setIndex(std::vector<unsigned int>(index_.begin() + static_cast<std::ptrdiff_t>(tip_), index_.end()));
+            index_ = thinnedIndex(*g, off * length_, true);
+            index_.insert(index_.begin(), tip.begin(), tip.end());
             std::vector<unsigned int> to(place_.size(), ~0u);
             for (const auto i : index_) to[i] = 0;
             unsigned int kept = 0;
@@ -542,16 +632,31 @@ namespace {
         void skin(int rings, int around) {
 
             const auto first = static_cast<unsigned int>(place_.size());
+            std::vector<float> stations;
+            // closer together over the head
+            for (int i = 0; i <= rings; ++i) stations.push_back(body_.root * std::pow(static_cast<float>(i) / static_cast<float>(rings), 1.6f));
+            // The lines of the texture run together in the tip of the snout. Rings lie close round it, all of which stay: long
+            // triangles from one to the next but one would draw the texture out of shape.
+            const std::vector<float> near = rough_ ? std::vector{0.0025f, 0.0080f} : std::vector{0.0022f, 0.0060f, 0.0115f};
+            std::erase_if(stations, [&](float x) { return x > 0.f && x < 1.25f * near.back(); });
+            stations.insert(stations.begin() + 1, near.begin(), near.end());
+            tip_ = 3 * static_cast<std::size_t>(around) * (2 * near.size() - 1);
+            if (!rough_) {// down the edge of the gill cover
+                const std::array<float, 4> edge{body_.a.gillX - 0.0030f, body_.a.gillX - 0.0007f, body_.a.gillX + 0.0010f, body_.a.gillX + 0.0034f};
+                std::erase_if(stations, [&](float x) { return x > edge.front() - 0.0016f && x < edge.back() + 0.0016f; });
+                stations.insert(stations.end(), edge.begin(), edge.end());
+                std::ranges::sort(stations);
+            }
+            rings = static_cast<int>(stations.size()) - 1;
             for (int i = 0; i <= rings; ++i) {
-                // closer together over the head
-                const float x0 = body_.root * std::pow(static_cast<float>(i) / static_cast<float>(rings), 1.6f);
+                const float x0 = stations[static_cast<std::size_t>(i)];
                 for (int j = 0; j <= around; ++j) {
                     const float v = static_cast<float>(j) / static_cast<float>(around);
                     Vector3 n;
                     // the last is the first: the seam has to close to the bit
                     const float angle = -0.5f * PI + 2.f * PI * (j == around ? 0.f : v), x = rough_ ? x0 : body_.ring(x0, angle);
                     const Vector3 p = body_.skin(x, angle, &n, rough_);
-                    vertex(p, n, x / body_.root, v * kBody);
+                    vertex(p, n, body_.across(x), body_.over(v));
                 }
             }
             grid(first, rings, around);
@@ -566,8 +671,8 @@ namespace {
             }
         }
 
-        // Parts the skin along the mouth and lines what is behind it: from each lip back to one point in the throat, so that
-        // the body stays closed whether the mouth is open or not.
+        // Parts the skin along the mouth and lines what is behind it, so that the body stays closed whether the mouth is open
+        // or not.
         void cutMouth(int deep) {
 
             const Anatomy& a = body_.a;
@@ -585,12 +690,12 @@ namespace {
                     const float f = along(i, j), u = mix(uv_[2 * i], uv_[2 * j], f), v = mix(uv_[2 * i + 1], uv_[2 * j + 1], f);
                     const Vector3 p = mix(place_[i], place_[j], f), n = unit(mix(out_[i], out_[j], f), out_[i]);
                     it->second = vertex(p, n, u, v, -1);
-                    vertex(p, n, u, v, 1);
+                    vertex(p, n, u, v, p.x < a.mouth ? 1 : -1);// in the corner both lips stay together
                 }
                 return it->second;
             };
 
-            std::vector<std::pair<unsigned int, unsigned int>> lips;
+            std::vector<std::pair<unsigned int, unsigned int>> lips;// the upper one's skin has them in this order, the lower's in the other
             for (std::size_t t = 0; t < skin.size(); t += 3) {
                 std::array<unsigned int, 3> c{skin[t], skin[t + 1], skin[t + 2]};
                 const auto over = [&](unsigned int i) { return overMouth(place_[i]) >= 0.f; };
@@ -603,32 +708,66 @@ namespace {
                         const auto p = part(c[0], c[1]), q = part(c[0], c[2]);
                         const unsigned int own = count == 1 ? 0u : 1u, other = 1u - own;
                         index_.insert(index_.end(), {c[0], p + own, q + own, p + other, c[1], c[2], p + other, c[2], q + other});
-                        lips.emplace_back(p, q);
+                        lips.emplace_back(count == 1 ? p : q, count == 1 ? q : p);
                         continue;
                     }
                 }
                 index_.insert(index_.end(), {c[0], c[1], c[2]});
             }
+            // The skin behind the corner gets the point where the lips end too.
+            skin.swap(index_);
+            index_.clear();
+            for (std::size_t t = 0; t < skin.size(); t += 3) {
+                std::vector<std::array<unsigned int, 3>> left{{skin[t], skin[t + 1], skin[t + 2]}};
+                while (!left.empty()) {
+                    const auto c = left.back();
+                    left.pop_back();
+                    std::size_t e = 0;
+                    auto cut = edges.end();
+                    for (; e < 3 && cut == edges.end(); ++e) cut = edges.find(std::minmax(c[e], c[(e + 1) % 3]));
+                    if (cut == edges.end()) {
+                        index_.insert(index_.end(), c.begin(), c.end());
+                        continue;
+                    }
+                    const auto i = c[e - 1], j = c[e % 3], k = c[(e + 1) % 3], middle = cut->second;
+                    left.push_back({i, middle, k});
+                    left.push_back({middle, j, k});
+                }
+            }
 
-            const float throat = 1.35f * a.mouth;
-            const Vector3 end(throat, a.mouthY - a.mouthFall * throat, 0.f);
+            inside(lips, deep);
+        }
+
+        // A palate and a floor that run from each lip back to one point in the gullet, with teeth and a tongue.
+        void inside(const std::vector<std::pair<unsigned int, unsigned int>>& lips, int deep) {
+
+            const Anatomy& a = body_.a;
+            deep = rough_ ? deep : std::max(deep, 9);
+            const auto line = [&](float x) { return a.mouthY - a.mouthFall * x; };
+            const float gullet = 1.62f * a.mouth;
+            const Vector3 end(gullet, line(gullet) - 0.004f, 0.f);
+            // how far the palate or the floor has gone from the line of the mouth, d of the way back
+            const auto hollow = [&](const Vector3& from, float d, float x, float z, int jaw) {
+                const float wide = std::sqrt(saturate(1.f - from.x / a.mouth));// none at the corner
+                const Station s = body_.section(x);
+                const float middle = 1.f - std::min(z * z / std::max(s.half * s.half, 1e-8f), 1.f);
+                const float arched = ramp(0.03f, 0.42f, d) * std::sqrt(1.f - ramp(0.55f, 1.f, d));
+                return (jaw < 0 ? 0.40f * s.up : 0.42f * s.down) * arched * wide * std::sqrt(middle);
+            };
             std::map<unsigned int, unsigned int> columns;
-            const auto column = [&](unsigned int lip) {
+            const auto column = [&](unsigned int lip, bool floor) {
                 const auto [it, isNew] = columns.try_emplace(lip, 0u);
                 if (isNew) {
                     const int jaw = jaw_[lip];
                     const Vector3 from = place_[lip];
-                    const float wide = std::sqrt(saturate(1.f - from.x / a.mouth));// none at the corner
+                    const float level = from.x < a.mouth ? 1.f : 0.f;// in the corner, where the two meet, it faces neither up nor down
                     for (int k = 0; k <= deep; ++k) {
-                        const float d = static_cast<float>(k) / static_cast<float>(deep);
+                        const float d = std::pow(static_cast<float>(k) / static_cast<float>(deep), 1.3f);
                         Vector3 p = mix(from, end, d);
-                        const Station s = body_.section(p.x);
-                        p.z = from.z * std::sqrt(1.f - d) * (1.f - 0.10f * ramp(0.f, 0.15f, d));
-                        const float middle = 1.f - std::min(p.z * p.z / std::max(s.half * s.half, 1e-8f), 1.f);
-                        const float vault = 0.55f * (jaw < 0 ? s.up : s.down) * std::pow(std::sin(PI * std::min(d, 0.999f)), 0.8f) * wide * std::sqrt(middle);
-                        p.y -= static_cast<float>(jaw) * vault;
-                        const Vector3 n = unit({-0.35f, static_cast<float>(jaw), -0.9f * p.z / std::max(s.half, 1e-3f)}, {0.f, static_cast<float>(jaw), 0.f});
-                        const auto uv = inCell(CFinlet, 0.78f + 0.18f * std::clamp(from.z / 0.04f, -1.f, 1.f), d);
+                        p.z = from.z * std::sqrt(1.f - d) * (1.f - 0.14f * ramp(0.f, 0.12f, d));
+                        p.y -= static_cast<float>(jaw) * hollow(from, d, p.x, p.z, jaw);
+                        const Vector3 n = unit({-0.30f, level * static_cast<float>(jaw), -0.9f * p.z / std::max(body_.section(p.x).half, 1e-3f)}, {0.f, static_cast<float>(jaw), 0.f});
+                        const auto uv = inCell(CMouth, (floor ? 0.75f : 0.25f) + 0.18f * std::clamp(from.z / 0.05f, -1.f, 1.f), d);
                         const auto i = vertex(p, n, uv.x, uv.y, jaw);
                         if (k == 0) it->second = i;
                     }
@@ -637,18 +776,79 @@ namespace {
             };
             for (const auto& [p, q] : lips) {
                 for (const unsigned int jaw : {0u, 1u}) {
-                    const auto c0 = column(p + jaw), c1 = column(q + jaw);
+                    const auto c0 = column(p + jaw, jaw == 1), c1 = column(q + jaw, jaw == 1);
                     for (int k = 0; k < deep; ++k) {
                         const auto i = static_cast<unsigned int>(k);
-                        triangle(c0 + i, c1 + i, c0 + i + 1);
-                        triangle(c1 + i, c1 + i + 1, c0 + i + 1);
+                        const auto add = [&](unsigned int a, unsigned int b, unsigned int c) {
+                            if (jaw_[p + jaw] == jaw_[q + jaw]) return triangle(a, b, c);
+                            // Beside the corner one has no area until the mouth opens. It is turned by the skin it hangs on.
+                            if (jaw == 0) std::swap(a, b);
+                            index_.insert(index_.end(), {a, b, c});
+                        };
+                        add(c0 + i, c1 + i, c0 + i + 1);
+                        if (k + 1 < deep) add(c1 + i, c1 + i + 1, c0 + i + 1);// they all end in one point
                     }
                 }
             }
+            if (rough_) return;
+
+            // The teeth, small and close, in a band behind either lip.
+            std::vector<Vector3> edge;
+            for (const auto& [p, q] : lips) edge.push_back(place_[p]), edge.push_back(place_[q]);
+            std::ranges::sort(edge, {}, [](const Vector3& p) { return std::atan2(p.z, 0.05f - p.x); });
+            const Vector3 middle(0.75f * a.mouth, line(0.75f * a.mouth), 0.f);
+            math::Rng rng(5);
+            for (const int jaw : {-1, 1}) {
+                const float down = static_cast<float>(-jaw);// its way out of the gum: a lower tooth stands, an upper one hangs
+                float gone = 0.f, next = 0.f;
+                for (std::size_t i = 1; i < edge.size(); ++i) {
+                    const float step = (edge[i] - edge[i - 1]).length();
+                    for (; next < gone + step; next += 0.0027f) {
+                        const Vector3 at = mix(edge[i - 1], edge[i], (next - gone) / step), in = unit(middle - at, {1.f, 0.f, 0.f});
+                        if (at.x > 0.80f * a.mouth) continue;
+                        const float set = rng.nextFloat(0.0040f, 0.0066f) * a.tongue, l = rng.nextFloat(0.0020f, 0.0034f) * a.teeth * mix(1.f, 0.55f, at.x / a.mouth);
+                        const Vector3 foot = at + in * set + Vector3(0.f, down * 0.0008f, 0.f), tip = foot + Vector3(0.f, -down * l, 0.f) + in * (0.35f * l);
+                        tooth(foot, tip, 0.0007f * a.teeth, jaw);
+                    }
+                    gone += step;
+                }
+            }
+
+            // The tongue lies free on the floor, blunt in front.
+            constexpr int long_ = 8, round = 10;
+            const auto first = static_cast<unsigned int>(place_.size());
+            const Vector3 at(0.66f * a.mouth, line(0.66f * a.mouth) - 0.0155f * a.tongue, 0.f), half(0.026f * a.tongue, 0.0060f * a.tongue, 0.0135f * a.tongue);
+            for (int i = 0; i <= long_; ++i) {
+                for (int j = 0; j <= round; ++j) {
+                    const float t = PI * static_cast<float>(i) / long_, r = 2.f * PI * static_cast<float>(j % round) / round;
+                    const float thin = std::pow(saturate(std::sin(t)), 0.75f);
+                    const Vector3 d(-std::cos(t), thin * std::sin(r), thin * std::cos(r));
+                    const Vector3 n = unit({d.x / half.x, d.y / half.y, d.z / half.z}, {0.f, 1.f, 0.f});
+                    const auto uv = inCell(CMouth, 0.75f + 0.10f * d.z, 0.20f + 0.08f * d.x);
+                    vertex(at + Vector3(d.x * half.x, d.y * half.y - a.mouthFall * d.x * half.x, d.z * half.z), n, uv.x, uv.y, 1);
+                }
+            }
+            grid(first, long_, round);
         }
 
-        // A fin of a surface f(across the rays, out along them), given thickness: thin, and thinner towards its edge.
-        void fin(const std::function<Vector3(float, float)>& f, int cell, int out, int across, float thick) {
+        void tooth(const Vector3& foot, const Vector3& tip, float thick, int jaw) {
+
+            const Vector3 way = unit(tip - foot, {0.f, 1.f, 0.f}), e1 = unit(cross(way, {1.f, 0.f, 0.f}), {0.f, 0.f, 1.f}), e2 = cross(way, e1);
+            std::array<unsigned int, 4> ring{};
+            for (std::size_t j = 0; j < 3; ++j) {
+                const float r = 2.f * PI * static_cast<float>(j) / 3.f;
+                const Vector3 d = e1 * std::cos(r) + e2 * std::sin(r);
+                const auto uv = inCell(CMouth, 0.486f + 0.014f * static_cast<float>(j), j == 1 ? 0.3f : 0.2f);
+                ring[j] = vertex(foot + d * thick, d, uv.x, uv.y, jaw);
+            }
+            const auto uv = inCell(CMouth, 0.5f, 0.6f);
+            const auto top = vertex(tip, way, uv.x, uv.y, jaw);
+            for (std::size_t j = 0; j < 3; ++j) triangle(ring[j], ring[(j + 1) % 3], top);
+        }
+
+        // A fin of a surface f(across the rays, out along them), given thickness: thin, and thinner towards its edge. It has
+        // so much of its cell's width.
+        void fin(const std::function<Vector3(float, float)>& f, int cell, int out, int across, float thick, float part = 1.f) {
 
             const auto over = [&](float u, float w) {
                 constexpr float e = 0.01f;
@@ -665,7 +865,7 @@ namespace {
                         const Vector3 own = unit(over(u, w), facing);
                         const Vector3 n = unit(own * ramp(0.2f, 0.7f, own.dot(facing)) + facing * 0.05f, facing) * side;
                         const float rim = i == out || j == 0 || j == across ? 0.f : 1.f;// the two sides meet there
-                        const auto uv = inCell(cell, cell == CFinlet ? 0.46f * u : u, w);
+                        const auto uv = inCell(cell, part * u, w);
                         vertex(f(u, w) + n * (0.5f * thick * mix(1.f, 0.35f, w) * rim), n, uv.x, uv.y);
                     }
                 }
@@ -686,7 +886,7 @@ namespace {
         void fins(int out, int across) {
 
             int number = 0;
-            const auto standing = [&](const Fin& d, float side, int o, int c) {
+            const auto standing = [&](const Fin& d, float side, int o, int c, float part = 1.f) {
                 const float sway = pose_.sway[static_cast<std::size_t>(number++ % 16)];
                 fin([&, side, sway](float u, float w) {
                     const float x = mix(d.from, d.to, u);
@@ -697,15 +897,15 @@ namespace {
                     const float y = (side > 0.f ? s.up : s.down) - 0.005f;
                     return Vector3(x + w * l * std::sin(bent), side * (y + w * (l + 0.005f) * std::cos(bent)), sway * w * w * l);
                 },
-                    d.cell, o, c, 0.0050f);
+                    d.cell, o, c, 0.0050f, part);
             };
             for (const auto& d : body_.a.back) standing(d, 1.f, out, across);
             for (const auto& d : body_.a.belly) standing(d, -1.f, out, across);
             for (int i = 0; i < body_.a.finlets; ++i) {
                 const float x = mix(0.690f, 0.835f, static_cast<float>(i) / static_cast<float>(body_.a.finlets - 1));
-                const Fin d{x, x + 0.014f, 0.022f, 62.f, 1.f, .1f, .35f, 1.f, CFinlet};
-                standing(d, 1.f, 1, 2);
-                standing(d, -1.f, 1, 2);
+                const Fin d{x, x + 0.014f, 0.022f, 62.f, 1.f, .1f, .35f, 1.f, CBack3};// what has finlets has no third fin
+                standing(d, 1.f, 1, 2, 0.18f);
+                standing(d, -1.f, 1, 2, 0.18f);
             }
 
             const Tail& t = body_.a.tail;
@@ -751,22 +951,19 @@ namespace {
 
         void eyes(int rings, int around) {
 
-            const float y = body_.a.eyeY;
-            const Station s = body_.section(body_.a.eyeX);
-            const float angle = std::asin(saturate(y / s.up)), r = body_.a.eye;
-            Vector3 n;
-            const Vector3 p = body_.skin(body_.a.eyeX, angle, &n, true);
-            const Vector3 e1 = unit(Vector3(1.f, 0.f, 0.f) - n * n.x, {1.f, 0.f, 0.f});
-            const Vector3 e2 = cross(n, e1) * (cross(n, e1).y < 0.f ? -1.f : 1.f);
+            // A ball that looks out through the hole in the skin, only its front.
+            const Vector3 p = body_.head.eye(), n = body_.head.gaze();
+            const float wide = 1.30f * body_.a.eye, ball = 1.80f * body_.a.eye;
+            const Vector3 e1 = unit(Vector3(1.f, 0.f, 0.f) - n * n.x, {1.f, 0.f, 0.f}), e2 = cross(n, e1) * (cross(n, e1).y < 0.f ? -1.f : 1.f);
             for (const float side : {1.f, -1.f}) {
                 const auto first = static_cast<unsigned int>(place_.size());
                 for (int i = 0; i <= rings; ++i) {
                     for (int j = 0; j <= around; ++j) {
-                        const float q = static_cast<float>(i) / static_cast<float>(rings), a = 2.f * PI * static_cast<float>(j == around ? 0 : j) / static_cast<float>(around);
-                        const Vector3 d = e1 * std::cos(a) + e2 * std::sin(a);
-                        // a dome that goes in under the skin at its edge
-                        const Vector3 c = p + d * (r * 1.04f * q) + n * (r * (0.15f - 0.30f * q * q)), m = unit(n + d * (0.95f * q), n);
-                        const auto uv = inCell(CEye, 0.5f + 0.48f * q * std::cos(a), 0.5f + 0.48f * q * std::sin(a));
+                        const float q = static_cast<float>(i) / static_cast<float>(rings), r = 2.f * PI * static_cast<float>(j == around ? 0 : j) / static_cast<float>(around);
+                        const Vector3 d = e1 * std::cos(r) + e2 * std::sin(r);
+                        const float up = std::sqrt(ball * ball - wide * wide * q * q) - ball;
+                        const Vector3 c = p + d * (wide * q) + n * (0.23f * body_.a.eye + up), m = unit(d * (wide * q) + n * (ball + up), n);
+                        const auto uv = inCell(CEye, 0.5f + 0.48f * q * std::cos(r), 0.5f + 0.48f * q * std::sin(r));
                         vertex({c.x, c.y, side * c.z}, {m.x, m.y, side * m.z}, uv.x, uv.y);
                     }
                 }
@@ -776,10 +973,14 @@ namespace {
 
         void barbel() {
 
-            const float l = body_.a.barbel, x = 0.034f;
-            const Station s = body_.section(x);
-            constexpr int rings = 10, around = 8;
-            const auto spine = [&](float t) { return Vector3(x + l * (0.10f * t + 0.45f * t * t), -s.down + 0.002f - l * (0.95f * t - 0.18f * t * t), pose_.sway[12] * l * t * t); };
+            const float l = body_.a.barbel;
+            // under the chin, just behind the lower lip
+            float u = 0.06f;
+            while (u > 0.001f && body_.head.skin(u, -0.5f * PI, fish::Head::Detail::Form).x > 0.034f) u -= 0.001f;
+            const Vector3 root = body_.head.skin(u, -0.5f * PI, fish::Head::Detail::Form);
+            constexpr float deep = 0.0055f, flare = 1.1f;// it grows out of the chin, not from a point on it
+            constexpr int rings = 7, around = 6;
+            const auto spine = [&](float t) { return Vector3(root.x + l * (0.10f * t + 0.45f * t * t), root.y + deep - l * (0.95f * t - 0.18f * t * t), pose_.sway[12] * l * t * t); };
             const auto first = static_cast<unsigned int>(place_.size());
             for (int i = 0; i <= rings; ++i) {
                 const float t = static_cast<float>(i) / rings;
@@ -787,7 +988,9 @@ namespace {
                 for (int j = 0; j <= around; ++j) {
                     const float a = 2.f * PI * static_cast<float>(j == around ? 0 : j) / around;
                     const Vector3 d = e1 * std::cos(a) + e2 * std::sin(a);
-                    vertex(spine(t) + d * (0.0021f * (1.f - 0.85f * t)), d, 0.10f, 0.22f * kBody);
+                    const float side = static_cast<float>(j) / static_cast<float>(around);
+                    const Vector2 uv(body_.across(0.13f + 0.03f * t), body_.over(0.150f + 0.025f * side));
+                    vertex(spine(t) + d * (0.0021f * (1.f - 0.85f * t) * (1.f + flare * std::exp(-t / 0.12f))), d, uv.x, uv.y);
                 }
             }
             grid(first, rings, around);
@@ -799,6 +1002,7 @@ namespace {
     struct Texel {
         Vector3 colour;
         float rough = 0.4f, metal = 0.f;
+        float open = 1.f;// to the light from all round
         float height = 0.f;// of the fine relief, in lengths of the fish
     };
 
@@ -872,6 +1076,47 @@ namespace {
         return std::sqrt(least);
     }
 
+    // The colours of the head's parts, and how far each goes over what is there.
+    struct Face {
+        Vector3 upperLip, lowerLip;
+        float upperBy, lowerBy, wrinkled;
+        Vector3 jawbone;
+        float jawboneBy;
+        Vector3 plate;    // between the mouth and the eye
+        Vector3 skin;     // the gill cover's edge
+        Vector3 tip;      // of the snout and the jaw
+        float tipBy, blood;
+        Vector3 under, over;// round the eye
+        Vector3 irisDark, irisLight, irisRim, ring, edge;
+        float pupil, shine;
+        Vector3 gum, flesh, palate;
+    };
+    const Face& faceOf(FishSpecies species) {
+
+        static const Face saithe{
+                rgb(52, 54, 54), rgb(112, 104, 98), 0.72f, 0.70f, 0.25f,
+                rgb(96, 98, 94), 0.40f,
+                {}, rgb(188, 191, 184), rgb(44, 46, 48), 0.55f, 0.07f,
+                rgb(92, 98, 98), rgb(32, 38, 42),
+                rgb(52, 64, 74), rgb(118, 130, 134), rgb(34, 44, 54), rgb(196, 186, 146), rgb(38, 46, 54), 0.54f, 0.45f,
+                rgb(142, 132, 128), rgb(150, 130, 124), rgb(172, 156, 150)};
+        static const Face cod{
+                rgb(196, 176, 160), rgb(216, 202, 192), 0.58f, 0.80f, 1.f,
+                rgb(178, 168, 138), 0.30f,
+                {}, rgb(218, 219, 212), {}, 0.f, 0.20f,
+                rgb(112, 104, 80), rgb(58, 54, 42),
+                rgb(92, 82, 58), rgb(164, 150, 112), rgb(74, 70, 54), rgb(206, 190, 142), rgb(84, 80, 64), 0.53f, 0.40f,
+                rgb(214, 190, 178), rgb(218, 176, 164), rgb(226, 202, 192)};
+        static const Face mackerel{
+                rgb(38, 42, 48), rgb(158, 164, 166), 0.85f, 0.55f, 0.f,
+                rgb(52, 54, 60), 0.75f,
+                rgb(196, 206, 206), rgb(214, 218, 216), rgb(24, 32, 38), 0.85f, 0.03f,
+                rgb(74, 72, 74), rgb(30, 38, 42),
+                rgb(128, 140, 136), rgb(206, 212, 200), rgb(70, 96, 96), rgb(226, 226, 210), rgb(44, 60, 62), 0.50f, 0.60f,
+                rgb(104, 104, 108), rgb(158, 142, 140), rgb(176, 166, 164)};
+        return species == FishSpecies::Cod ? cod : species == FishSpecies::Mackerel ? mackerel : saithe;
+    }
+
     // `up` is how far round the body: 0 the middle of the belly, 1 the back; v the same on the texture.
     Texel paintBody(FishSpecies species, const Body& body, const Station& s, const Vector3& p, float up, float v, const Tint& tint) {
 
@@ -879,7 +1124,8 @@ namespace {
         const Anatomy& a = body.a;
         const float n = noises(p, 9.f, tint.offset), fine = noises(p, 70.f, tint.offset + 31.f), grain = noise(p, 260.f, tint.offset);
         // height over the middle as a part of the body's, -1 the belly .. 1 the back
-        const float level = p.y > 0.f ? p.y / std::max(s.up, 1e-4f) : p.y / std::max(s.down, 1e-4f);
+        const float least = p.x < fish::Head::end ? 0.022f : 1e-4f;// the snout is blunt, and does not go from back to belly in a hair's breadth
+        const float level = p.y > 0.f ? p.y / std::max(s.up, least) : p.y / std::max(s.down, least);
         const float fromLine = p.y - body.line(p.x) + 0.0011f * noise(p, 34.f, tint.offset + 23.f);
         const float behindGill = p.x - body.gill(p.y);
         const float trunk = ramp(-0.004f, 0.004f, behindGill);
@@ -891,9 +1137,12 @@ namespace {
                 const Vector3 back = mix(rgb(24, 31, 33), rgb(42, 45, 36), 0.5f + tint.warm), flank = mix(rgb(118, 127, 124), rgb(132, 132, 106), 0.5f + tint.warm);
                 const Vector3 low = rgb(190, 194, 184), belly = rgb(222, 224, 216);
                 // dark down to the line, then silver
-                const float dark = ramp(-0.030f, 0.030f, fromLine + 0.010f * n);
+                // and further down over the snout
+                const float dark = ramp(-0.030f, 0.030f, fromLine + 0.010f * n + (1.f - trunk) * mix(0.012f, 0.040f, ramp(0.095f, 0.010f, p.x)) * ramp(-0.012f, 0.012f, p.y));
                 t.colour = mix(mix(belly, low, ramp(-0.85f, -0.45f, level + 0.08f * n)), flank, ramp(-0.62f, 0.05f, level + 0.10f * n));
                 t.colour = mix(t.colour, back, mix(0.88f, 0.97f, tint.dark) * dark);
+                const float smudge = ramp(0.06f, 0.42f, noises(p, 30.f, tint.offset + 43.f)) * (1.f - trunk) * ramp(-0.050f, -0.015f, p.y) * ramp(0.05f, 0.10f, p.x);
+                t.colour = mix(t.colour, back * 1.5f, 0.42f * smudge);
                 t.colour = t.colour * (1.f + 0.10f * fine + 0.05f * grain);
                 t.metal = 0.34f * (1.f - dark) * ramp(-0.95f, -0.5f, level) + 0.06f;
                 t.rough = mix(0.36f, 0.44f, dark) + 0.05f * fine;
@@ -923,7 +1172,9 @@ namespace {
                 break;
             }
             case FishSpecies::Mackerel: {
-                const float back = ramp(0.10f, 0.34f, level + 0.05f * n), belly = ramp(-0.30f, -0.80f, level + 0.06f * n);
+                // the back's dark ends over the eye, unevenly
+                const float up = (1.f - trunk) * (0.30f - 0.26f * ramp(0.085f, 0.02f, p.x) - 0.10f * ramp(0.13f, 0.20f, p.x));
+                const float back = ramp(0.10f, 0.34f, level + 0.05f * n - up - 0.10f * fine * (1.f - trunk)), belly = ramp(-0.30f, -0.80f, level + 0.06f * n);
                 t.colour = mix(rgb(202, 208, 208), mix(rgb(24, 62, 74), rgb(48, 84, 66), 0.5f + 0.9f * n + tint.warm), back);
                 // the flank's sheen: rose, then brass lower down
                 const Vector3 sheen = mix(rgb(204, 196, 150), rgb(214, 184, 182), ramp(-0.35f, 0.05f, level + 0.3f * n));
@@ -935,7 +1186,7 @@ namespace {
                 const float bar = ramp(-0.10f, 0.38f, std::sin(2.f * PI * phase)) * ramp(reach - 0.05f, reach + 0.09f, level) * ramp(0.185f, 0.235f, p.x);
                 t.colour = mix(t.colour, rgb(10, 22, 28), 0.93f * bar);
                 // the top of the head is plain and dark
-                t.colour = mix(t.colour, rgb(26, 48, 54), 0.9f * ramp(0.235f, 0.18f, p.x) * ramp(0.12f, 0.42f, level));
+                t.colour = mix(t.colour, rgb(26, 48, 54), 0.9f * ramp(0.235f, 0.18f, p.x) * back);
                 t.colour = t.colour * (1.f + 0.10f * fine);
                 t.metal = 0.56f * (1.f - 0.7f * belly) * (1.f - bar) * (1.f - 0.75f * back);
                 t.rough = 0.30f + 0.06f * fine + 0.10f * belly + 0.06f * back;
@@ -1002,44 +1253,41 @@ namespace {
             const float leaf = ramp(0.02f, 0.38f, noises(p, 44.f, tint.offset + 71.f)) * bell(std::hypot(cx, 1.3f * cy) / (3.2f * a.eye)) * head;
             t.colour = mix(t.colour, species == FishSpecies::Cod ? rgb(186, 182, 152) : species == FishSpecies::Saithe ? rgb(186, 190, 172) : rgb(214, 206, 172), 0.55f * leaf);
             t.metal = std::max(t.metal, 0.45f * leaf);
-            // pores in a row under the eye and along the jaw
+            // pores in a row under the eye and along the jaw, on its sides
             const float row = std::min(std::abs(p.y - (a.eyeY - 1.9f * a.eye + 0.30f * (p.x - a.eyeX))), std::abs(p.y - (body.corner() - 0.024f)));
-            const float pore = bell(row / 0.0016f) * ramp(0.80f, 0.97f, std::cos(2.f * PI * (58.f * p.x + 0.9f * n))) * ramp(a.mouth * 0.4f, a.mouth * 0.7f, p.x) * ramp(a.gillX - 0.06f, a.gillX - 0.08f, p.x);
+            const float pore = (species == FishSpecies::Mackerel ? 0.4f : 1.f) * ramp(0.35f, 0.60f, std::abs(p.z) / std::max(s.half, 1e-3f)) * bell(row / 0.0016f) * ramp(0.80f, 0.97f, std::cos(2.f * PI * (58.f * p.x + 0.9f * n))) * ramp(a.mouth * 0.4f, a.mouth * 0.7f, p.x) * ramp(a.gillX - 0.06f, a.gillX - 0.08f, p.x);
             t.height += -0.0004f * pore;
             t.colour = t.colour * (1.f - 0.22f * pore);
             // lines that fan out over the gill cover
             const float fx = p.x - (a.eyeX + 3.0f * a.eye), fy = p.y - (a.eyeY + 0.3f * a.eye);
-            t.height += 0.00013f * std::sin(34.f * std::atan2(fy, fx) + 3.f * n) * ramp(0.02f, 0.05f, std::hypot(fx, fy)) * ramp(-0.004f, 0.006f, body.beforeCover(p)) * head;
+            t.height += (species == FishSpecies::Mackerel ? 0.00005f : 0.00013f) * std::sin(34.f * std::atan2(fy, fx) + 3.f * n) * ramp(0.02f, 0.05f, std::hypot(fx, fy)) * ramp(-0.004f, 0.006f, body.beforeCover(p)) * head;
         }
 
-        // the mouth, the plates of the cheek, the nostrils
-        float there;
-        const float lip = body.mouth(p, there);
-        const float cleft = bell(lip / 0.0019f) * there;
-        const float low = ramp(0.004f, -0.045f, p.y - a.gillY), high = ramp(0.070f, 0.030f, p.y - a.gillY);
-        // the gill cover ends in a thin pale skin with shade in under it, and has folds beside it low down
-        const float slit = bell((behindGill - 0.0010f) / mix(0.0012f, 0.0022f, low)) * high * (0.75f + 0.5f * n);
-        const float under = (behindGill > 0.f ? std::exp(-behindGill / 0.0075f) : 0.f) * high;
-        const float rim = bell((behindGill + 0.0040f) / 0.0028f) * high;
-        const float folds = (bell((behindGill + 0.0125f + 0.002f * n) / 0.0020f) + 0.7f * bell((behindGill + 0.0225f + 0.003f * n) / 0.0022f)) * low;
-        const float cheek = bell(body.beforeCover(p) / 0.0034f) * ramp(0.040f, 0.010f, p.y) * ramp(-0.095f, -0.060f, p.y);
-        const float crease = bell(body.corner(p) / 0.0026f);
-        const auto hole = [&](float x, float y, float size) { return bell(std::hypot(p.x - (a.eyeX - x * a.eye), p.y - (a.eyeY + y * a.eye)) / size); };
-        const float nostril = std::max(hole(1.72f, 0.46f, 0.0021f), hole(1.45f, 0.62f, 0.0026f));
-        const float fromEye = body.fromEye(p) / a.eye;
-        const float socket = bell((fromEye - 1.02f) / 0.10f), lid = bell((fromEye - 1.22f) / 0.10f);
-        const float lips = there * bell((std::abs(lip) - 0.0070f) / 0.0056f);
-        t.colour = mix(t.colour, species == FishSpecies::Cod ? rgb(202, 184, 174) : rgb(112, 112, 108), mix(0.62f, 0.40f, static_cast<float>(lip > 0.f)) * lips);
-        t.colour = mix(t.colour, t.colour * 0.5f + rgb(226, 220, 202) * 0.5f, 0.45f * rim);
-        t.colour = t.colour * ((1.f - 0.66f * cleft) * (1.f - 0.58f * saturate(slit)) * (1.f - 0.42f * under) * (1.f - 0.14f * cheek) * (1.f - 0.26f * saturate(folds)) *
-                               (1.f - 0.42f * crease) * (1.f - 0.72f * nostril) * (1.f - 0.40f * socket) * (1.f - 0.12f * lid));
-        t.metal *= (1.f - cleft) * (1.f - 0.7f * lips) * (1.f - under) * (1.f - 0.5f * rim);
-        t.height += -0.0016f * cleft - 0.0011f * slit + 0.0005f * rim - 0.0009f * folds - 0.0005f * cheek - 0.0010f * crease - 0.0013f * nostril + 0.0007f * hole(1.60f, 0.54f, 0.0070f) - 0.0003f * lid;
-        t.height += 0.00020f * a.lips * lips * std::sin(2.f * PI * (190.f * p.x + 1.5f * fine));// the lips are wrinkled
-
-        // Wet, but not evenly: slime lies thick here and thin there, and what is folded in holds none of the light.
+        // The forms of the head are there already; what is left are their colours.
+        if (p.x < fish::Head::end) {
+            const Face& f = faceOf(species);
+            const auto m = body.head.marks(p);
+            t.colour = mix(t.colour, rgb(168, 124, 108), f.blood * ramp(0.085f, 0.020f, p.x) * ramp(0.022f, 0.002f, p.y) * (0.8f + 0.8f * n) * (1.f - m.lip));// shows through the snout
+            const float eyeHeight = ramp(-0.4f * a.eye, 0.8f * a.eye, p.y - a.eyeY);
+            t.colour = mix(t.colour, f.plate * (1.f + 0.06f * fine), 0.75f * m.plate);
+            t.metal = mix(t.metal, 0.62f, m.plate);
+            t.rough = mix(t.rough, 0.32f, 0.8f * m.plate);
+            t.colour = mix(t.colour, f.jawbone, f.jawboneBy * m.jawbone * (1.f - m.plate) * (1.f + n));
+            const float lower = ramp(0.0008f, -0.0008f, p.y - (a.mouthY - a.mouthFall * p.x)), lip = m.lip * (1.f - m.plate);
+            t.colour = mix(t.colour, mix(f.upperLip, f.lowerLip, lower) * (1.f + 0.12f * fine + 0.10f * n), mix(f.upperBy, f.lowerBy, lower) * lip);
+            t.colour = mix(t.colour, f.tip, f.tipBy * ramp(0.020f, 0.007f, p.x) * ramp(-0.0095f, -0.0030f, p.y - a.mouthY));
+            t.colour = mix(t.colour, f.skin, 0.80f * m.membrane);
+            t.colour = mix(t.colour, mix(f.under, f.over, eyeHeight), 0.72f * std::max(m.socket, m.lid));
+            t.rough = mix(t.rough, 0.18f, 0.85f * m.lid * (1.f - m.socket)) + 0.14f * m.socket;
+            t.colour = t.colour * (1.f - 0.80f * m.nostril) * (1.f - 0.55f * m.seam);
+            t.metal = std::max(t.metal * (1.f - lip) * (1.f - m.socket) * (1.f - m.lid), 0.16f * m.membrane);
+            t.height += f.wrinkled * 0.00012f * m.lip * (noise(p, 210.f, tint.offset + 101.f) + 0.6f * std::sin(2.f * PI * (150.f * p.x + 1.5f * fine)));
+            t.height += 0.00010f * noises(p, 150.f, tint.offset + 105.f) * head * (1.f - m.lip) * (1.f - m.lid) * (1.f - 0.6f * m.plate);
+            t.rough += -0.07f * lip;
+        }
+        // Wet, but not evenly: slime lies thick here and thin there.
         t.rough += -0.05f + 0.15f * noises(p, 15.f, tint.offset + 81.f) + 0.07f * noise(p, 52.f, tint.offset + 83.f) + 0.7f * k.shade * (scale.b - 0.5f) * behind;
-        t.rough = std::clamp(mix(t.rough, 0.7f, std::max({cleft, socket, 0.7f * under, nostril})), 0.20f, 0.75f);
+        t.rough = std::clamp(t.rough, 0.12f, 0.75f);
         return t;
     }
 
@@ -1048,37 +1296,54 @@ namespace {
 
         Texel t;
         if (cell == CEye) {
-            const float x = (u - 0.5f) / 0.48f, y = (w - 0.5f) / 0.48f, r = std::hypot(x, y);
-            // metal leaf, mottled, with a bright ring at the pupil, and dark above where the light comes from
-            const float mottle = noises({2.2f * x, 2.2f * y, 0.f}, 1.7f, tint.offset + 90.f), fibre = noise({9.f * std::atan2(y, x), 1.5f * r, 0.f}, 1.f, tint.offset + 95.f);
-            const float leaf = saturate(0.5f + 0.75f * mottle + 0.16f * fibre);
-            Vector3 iris = species == FishSpecies::Cod ? mix(rgb(100, 88, 62), rgb(194, 182, 146), leaf) : species == FishSpecies::Saithe ? mix(rgb(96, 100, 94), rgb(188, 190, 176), leaf)
-                                                                                                                                          : mix(rgb(128, 122, 88), rgb(214, 208, 170), leaf);
-            iris = mix(iris, rgb(40, 38, 32), 0.75f * ramp(0.05f, 0.75f, y + 0.18f * mottle) + 0.45f * ramp(0.80f, 0.94f, r));
-            const float pupil = (species == FishSpecies::Cod ? 0.57f : 0.60f) + 0.025f * std::cos(2.f * std::atan2(y, x)) + 0.012f * mottle;
-            t.colour = mix(rgb(6, 7, 9), iris, ramp(pupil - 0.015f, pupil + 0.02f, r));
-            t.colour = mix(t.colour, rgb(230, 222, 192), 0.55f * bell((r - pupil - 0.035f) / 0.018f));
-            t.colour = mix(t.colour, rgb(26, 28, 28), ramp(0.92f, 1.f, r));
-            t.rough = 0.06f;
-            t.metal = 0.45f * ramp(pupil, pupil + 0.05f, r) * ramp(1.f, 0.9f, r);
+            const float x = (u - 0.5f) / 0.48f, y = (w - 0.5f) / 0.48f;
+            const float r = 1.16f * std::hypot(x, y);// it goes on under the skin
+            const Face& f = faceOf(species);
+            const float turn = std::atan2(y, x), mottle = noises({2.2f * x, 2.2f * y, 0.f}, 1.7f, tint.offset + 90.f);
+            const float fibre = noises({3.5f * std::cos(turn), 3.5f * std::sin(turn), 0.9f * r}, 2.2f, tint.offset + 95.f), leaf = saturate(0.5f + 0.55f * mottle + 0.35f * fibre);
+            // the pupil is a little drawn out forward, where the lens leaves a gap
+            const float pupil = f.pupil + 0.030f * std::cos(turn - PI) + 0.010f * mottle;
+            // darker outward and over the pupil, and clouded where the skin begins
+            Vector3 iris = mix(f.irisDark, f.irisLight, leaf);
+            iris = mix(iris, f.irisRim, 0.72f * ramp(0.62f, 0.88f, r) + 0.35f * ramp(0.10f, 0.8f, y) * ramp(0.5f, 0.7f, r));
+            t.colour = mix(rgb(5, 7, 10), iris, ramp(pupil - 0.012f, pupil + 0.020f, r));
+            t.colour = mix(t.colour, f.ring, 0.80f * bell((r - pupil - 0.042f) / 0.024f));
+            t.colour = mix(t.colour, f.edge, ramp(0.80f, 0.93f, r));
+            t.colour = t.colour * (1.f - 0.55f * ramp(0.84f, 0.95f, r));
+            t.rough = 0.07f;
+            t.metal = f.shine * ramp(pupil, pupil + 0.05f, r) * ramp(0.95f, 0.70f, r);
             return t;
         }
-        if (cell == CFinlet) {
-            if (u > 0.5f) {// the inside of the mouth: the lip, pale flesh, and dark towards the throat
-                const float mottle = noises({6.f * u, 3.f * w, 0.f}, 3.f, tint.offset + 70.f);
-                const Vector3 lip = species == FishSpecies::Cod ? rgb(196, 182, 168) : rgb(120, 122, 116);
-                const Vector3 flesh = species == FishSpecies::Cod ? rgb(204, 168, 152) : species == FishSpecies::Saithe ? rgb(136, 120, 114) : rgb(150, 132, 126);
-                t.colour = mix(lip, flesh, ramp(0.02f, 0.16f, w)) * (1.f + 0.14f * mottle);
-                t.colour = mix(t.colour, rgb(66, 26, 24), ramp(0.14f, 0.50f, w + 0.06f * mottle));
-                t.colour = mix(t.colour, rgb(8, 4, 4), ramp(0.40f, 0.82f, w));
-                t.rough = mix(0.34f, 0.75f, ramp(0.08f, 0.40f, w + 0.1f * mottle));
+        if (cell == CMouth) {
+            const Face& f = faceOf(species);
+            const float mottle = noises({6.f * u, 4.f * w, 0.f}, 3.f, tint.offset + 70.f), vein = noises({14.f * u, 5.f * w, 2.f}, 4.f, tint.offset + 75.f);
+            if (std::abs(u - 0.5f) < 0.026f) {// the teeth
+                t.colour = rgb(236, 230, 214);
+                t.rough = 0.28f;
                 return t;
             }
-            u = saturate(u / 0.46f);
+            const float side = 5.5f * std::abs(u - (u < 0.5f ? 0.25f : 0.75f));// 0 in the middle, 1 at the corner of the mouth
+            t.colour = mix(f.gum, f.flesh, ramp(0.03f, 0.10f, w));
+            t.colour = mix(t.colour, f.palate, 0.5f * ramp(0.12f, 0.30f, w)) * (1.f + 0.10f * mottle + 0.06f * vein);
+            // folds along the palate and the floor
+            const float fold = std::cos(2.f * PI * (17.f * u + 0.5f * mottle)) * ramp(0.10f, 0.22f, w) * ramp(0.60f, 0.45f, w);
+            t.colour = t.colour * (1.f + 0.07f * fold);
+            t.height = 0.0004f * fold + 0.0002f * vein;
+            // the arches of the gills, pale over dark red, one behind the other on either side
+            const float back = w + 0.10f * side * side, arch = std::pow(0.5f + 0.5f * std::cos(2.f * PI * back / 0.105f), 1.6f);
+            const float gills = ramp(0.40f, 0.50f, back + 0.02f * mottle) * ramp(0.10f, 0.32f, side);
+            t.colour = mix(t.colour, mix(rgb(104, 22, 24), rgb(214, 160, 150), arch), gills);
+            t.height += 0.0012f * gills * arch;
+            t.colour = mix(t.colour, rgb(120, 52, 48), 0.8f * ramp(0.42f, 0.62f, w) * (1.f - gills));
+            // little light gets in here
+            t.colour = t.colour * mix(1.f, 0.10f, ramp(0.30f, 1.00f, w));
+            t.open = mix(1.f, 0.30f, ramp(0.02f, 0.60f, w));
+            t.rough = mix(0.30f, 0.65f, std::max(ramp(0.3f, 0.8f, w), ramp(0.14f, 0.06f, w))) + 0.06f * mottle;// the gums do not glare
+            return t;
         }
         const Vector3 at(u, 0.7f * w, 0.37f * static_cast<float>(cell));
         const float n = noises(at, 5.f, tint.offset + 50.f), fine = noises(at, 34.f, tint.offset + 60.f);
-        const float rays = cell == CTail ? 26.f : cell == CPectoral ? 14.f : cell == CPelvic ? 6.f : cell == CFinlet ? 4.f : 22.f;
+        const float rays = cell == CTail ? 26.f : cell == CPectoral ? 14.f : cell == CPelvic ? 6.f : 22.f;
         // each ray splits in two on its way out
         u += 0.10f / rays * n;
         const float one = 0.5f + 0.5f * std::cos(2.f * PI * rays * u), two = 0.5f + 0.5f * std::cos(4.f * PI * rays * u);
@@ -1128,85 +1393,125 @@ namespace {
         std::shared_ptr<DataTexture> colour, normal, surface;
     };
 
-    Maps bake(const FishParams& params, const Body& body, const Tint& tint) {
+    // Which cell a place on the texture is in, and where in it.
+    int cellAt(float u, float v, float& cu, float& cw) {
 
-        const int size = std::clamp(params.textureSize, 32, 4096);
-        const auto S = static_cast<std::size_t>(size);
-        std::vector<unsigned char> colour(4 * S * S), normal(4 * S * S), surface(4 * S * S);
-        std::vector<float> height(S * S);
-        const auto at = [&](int i) { return (static_cast<float>(i) + 0.5f) / static_cast<float>(size); };
+        const float cx = u / kCellW, cy = (v - kBody) / kCellH;
+        const int i = std::clamp(static_cast<int>(cx), 0, 4), j = std::clamp(static_cast<int>(cy), 0, 1);
+        cu = saturate((cx - static_cast<float>(i) - 0.03f) / 0.94f);
+        cw = saturate((cy - static_cast<float>(j) - 0.03f) / 0.94f);
+        return j * 5 + i;
+    }
 
-        std::vector<Station> columns(S);
-        std::vector<float> girths(S);
-        for (int x = 0; x < size; ++x) {
-            columns[static_cast<std::size_t>(x)] = body.section(at(x) * body.root);
-            girths[static_cast<std::size_t>(x)] = std::max(body.girth(columns[static_cast<std::size_t>(x)]), 0.01f);
+    // What the finest mesh, with the mouth shut, leaves out of the sculpture is in the maps.
+    Maps bake(const FishParams& params, const Body& body, const Tint& tint, const BufferGeometry& mesh, float length) {
+
+        const Bake atlas(mesh, std::clamp(params.textureSize, 32, 4096));
+        const auto& texels = atlas.texels();
+        const auto n = texels.size(), S = static_cast<std::size_t>(atlas.size());
+        const auto at = [&](std::size_t i) { return (static_cast<float>(i) + 0.5f) / static_cast<float>(S); };
+        const auto each = [&](std::size_t count, const auto& fn) {
+            constexpr std::size_t block = 1024;
+            ThreadPool::shared().parallelFor(0, static_cast<int>((count + block - 1) / block), [&](int b) {
+                for (std::size_t i = static_cast<std::size_t>(b) * block; i < std::min((static_cast<std::size_t>(b) + 1) * block, count); ++i) fn(i);
+            });
+        };
+        using Head = fish::Head;
+        const Head& head = body.head;
+
+        // where each texel of the skin is, in lengths of the fish, and which way it faces
+        auto places = atlas.positions(), facing = atlas.normals();
+        std::vector<Vector3> skin(n), out(n);
+        const float step = 0.6f * atlas.texelSize() / length;
+        each(n, [&](std::size_t i) {
+            const float v = at(texels[i] / S);
+            if (v >= kBody) return;
+            const float x = body.at(at(texels[i] % S)), angle = -0.5f * PI + 2.f * PI * body.round(v);
+            if (x < Head::end) skin[i] = head.skin(x, angle);
+            else skin[i] = body.skin(x, angle, &out[i], false);
+            places[i] = Vector3(skin[i].z, skin[i].y, 0.5f - skin[i].x) * length;
+            facing[i] = {out[i].z, out[i].y, -out[i].x};
+        });
+
+        // how open it lies
+        std::vector<unsigned int> on;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (at(texels[i] / S) < kBody && skin[i].x < Head::end) on.push_back(static_cast<unsigned int>(i));
         }
-        const auto cellOf = [&](float u, float v, float& cu, float& cw) {
-            const float cx = u / kCellW, cy = (v - kBody) / kCellH;
-            const int i = std::clamp(static_cast<int>(cx), 0, 4), j = std::clamp(static_cast<int>(cy), 0, 1);
-            cu = saturate((cx - static_cast<float>(i) - 0.03f) / 0.94f);
-            cw = saturate((cy - static_cast<float>(j) - 0.03f) / 0.94f);
-            return j * 5 + i;
-        };
-
-        auto& pool = ThreadPool::shared();
-        pool.parallelFor(0, size, [&](int y) {
-            for (int x = 0; x < size; ++x) {
-                const float u = at(x), v = at(y);
-                Texel t;
-                if (v < kBody) {
-                    const float round = v / kBody;
-                    const Station& s = columns[static_cast<std::size_t>(x)];
-                    t = paintBody(params.species, body, s, Body::point(s, -0.5f * PI + 2.f * PI * round), 1.f - std::abs(2.f * round - 1.f), round, tint);
-                } else {
-                    float cu, cw;
-                    const int cell = cellOf(u, v, cu, cw);
-                    t = paintFin(params.species, body, cell, cu, cw, tint);
-                }
-                const std::size_t i = static_cast<std::size_t>(y) * S + static_cast<std::size_t>(x);
-                height[i] = t.height;
-                const auto byte = [](float f) { return static_cast<unsigned char>(std::lround(255.f * saturate(f))); };
-                colour[4 * i] = byte(t.colour.x);
-                colour[4 * i + 1] = byte(t.colour.y);
-                colour[4 * i + 2] = byte(t.colour.z);
-                colour[4 * i + 3] = 255;
-                surface[4 * i] = 255;
-                surface[4 * i + 1] = byte(t.rough);
-                surface[4 * i + 2] = byte(t.metal);
-                surface[4 * i + 3] = 255;
-            }
-        });
-        const int bodyRows = static_cast<int>(kBody * static_cast<float>(size));
-        pool.parallelFor(0, size, [&](int y) {
-            for (int x = 0; x < size; ++x) {
-                const bool skin = y < bodyRows;
-                const int first = skin ? 0 : bodyRows, last = skin ? bodyRows - 1 : size - 1;
-                // the body closes on itself over the seam; a fin's cell does not
-                const int y0 = y > first ? y - 1 : skin ? last : y, y1 = y < last ? y + 1 : skin ? first : y;
-                const int x0 = std::max(x - 1, 0), x1 = std::min(x + 1, size - 1);
-                const auto h = [&](int px, int py) { return height[static_cast<std::size_t>(py) * S + static_cast<std::size_t>(px)]; };
-                // How long a texel is on the fish, along and round it. The shader scales both slopes by the finer of the two.
-                const float along = skin ? body.root / static_cast<float>(size) : 0.9f / static_cast<float>(size);
-                const float round = skin ? girths[static_cast<std::size_t>(x)] / static_cast<float>(bodyRows) : 0.5f / static_cast<float>(size);
-                const float least = std::min(along, round);
-                const float nx = -(h(x1, y) - h(x0, y)) / (2.f * least), ny = -(h(x, y1) - h(x, y0)) / (2.f * least);
-                const float l = 1.f / std::sqrt(nx * nx + ny * ny + 1.f);
-                const std::size_t i = 4 * (static_cast<std::size_t>(y) * S + static_cast<std::size_t>(x));
-                const auto byte = [](float f) { return static_cast<unsigned char>(std::lround(255.f * saturate(0.5f + 0.5f * f))); };
-                normal[i] = byte(nx * l);
-                normal[i + 1] = byte(ny * l);
-                normal[i + 2] = byte(l);
-                normal[i + 3] = 255;
-            }
+        std::vector<Vector3> points(on.size()), normals(on.size());
+        each(on.size(), [&](std::size_t i) { points[i] = skin[on[i]], normals[i] = head.normal(points[i], step); });
+        const auto solid = sdf::inBatches([&](const Vector3& p) { return head.distance(p); });
+        const auto wide = sdf::occlusion(solid, points, normals, 0.014f), narrow = sdf::occlusion(solid, points, normals, 0.0035f);
+        std::vector<float> open(n, 1.f), hidden(n, 0.f);
+        each(on.size(), [&](std::size_t i) {
+            const auto k = on[i];
+            hidden[k] = 1.f - saturate(1.3f * narrow[i]);
+            open[k] = mix(0.25f, 1.f, saturate(wide[i] * 1.15f)) * mix(0.10f, 1.f, saturate(narrow[i] * 1.2f));
+            // what lies between the lips comes to light when they part
+            const float lips = head.marks(points[i]).lip;
+            open[k] = mix(open[k], std::max(open[k], 0.55f), lips);
+            // the walls of a groove do not shine as its rim does
+            const float flat = 0.85f * hidden[k];
+            Vector3& n = out[k] = normals[i];
+            if (flat > 0.f) n = unit(mix(n, head.normal(points[i], 0.0030f, Head::Detail::Form), flat), n);
+            facing[k] = {n.z, n.y, -n.x};
         });
 
-        const auto texture = [&](std::vector<unsigned char>& from, bool srgb) {
-            auto t = DataTexture::create(ImageData{std::move(from)}, static_cast<unsigned int>(size), static_cast<unsigned int>(size));
-            texgen::finishTexture(t, srgb, false, 8);
-            return t;
-        };
-        return {texture(colour, true), texture(normal, false), texture(surface, false)};
+        std::vector<unsigned char> colour(3 * n), surface(3 * n);
+        std::vector<float> sculpted(n), drawn(S * S);
+        each(n, [&](std::size_t i) {
+            const float u = at(texels[i] % S), v = at(texels[i] / S);
+            Texel t;
+            if (v < kBody) {
+                const float round = body.round(v);
+                t = paintBody(params.species, body, body.section(skin[i].x), skin[i], 1.f - std::abs(2.f * round - 1.f), round, tint);
+                t.colour = t.colour * mix(0.45f, 1.f, open[i]);
+                t.open = open[i];
+                t.rough = mix(t.rough, 0.75f, hidden[i]);
+                t.metal *= 1.f - hidden[i];
+            } else {
+                float cu, cw;
+                const int cell = cellAt(u, v, cu, cw);
+                t = paintFin(params.species, body, cell, cu, cw, tint);
+            }
+            const float behind = v < kBody ? ramp(Head::end - 0.03f, Head::end, skin[i].x) : 1.f;
+            sculpted[i] = t.height * (1.f - behind) * length;
+            drawn[texels[i]] = t.height * behind;
+            const auto byte = [](float f) { return static_cast<unsigned char>(std::lround(255.f * saturate(f))); };
+            colour[3 * i] = byte(t.colour.x), colour[3 * i + 1] = byte(t.colour.y), colour[3 * i + 2] = byte(t.colour.z);
+            surface[3 * i] = byte(t.open), surface[3 * i + 1] = byte(t.rough), surface[3 * i + 2] = byte(t.metal);
+        });
+
+        // The scales and the rays, on top of the shape. GLRenderer scales the slopes along both sides of the texture by the
+        // finer of the two, and where that is stretched, as at the tail, they would all but disappear along the fish. So
+        // they are steeper there by as much.
+        const auto shape = atlas.normalMap(atlas.relief(sculpted, places, facing));
+        const auto& is = shape->image().data<unsigned char>();
+        std::vector<char> there(S * S, 0);
+        for (const auto texel : texels) there[texel] = 1;
+        std::vector<float> finest(S);
+        for (std::size_t x = 0; x < S; ++x) {
+            const float along = body.at(at(x));
+            finest[x] = std::min(body.pace(along), std::max(body.girth(body.section(along)), 0.01f) / kBody);
+        }
+        std::vector<float> normal(3 * n);
+        each(n, [&](std::size_t i) {
+            const std::size_t k = texels[i], x = k % S, y = k / S;
+            const bool onSkin = at(y) < kBody;
+            const auto slope = [&](std::size_t before, std::size_t after) {
+                const auto same = [&](std::size_t o) { return there[o] && (at(o / S) < kBody) == onSkin ? o : k; };
+                before = same(before), after = same(after);
+                const float texelsApart = static_cast<float>((before != k) + (after != k));
+                return texelsApart > 0.f ? (drawn[before] - drawn[after]) / texelsApart * static_cast<float>(S) : 0.f;
+            };
+            const float least = onSkin ? finest[x] : 0.5f;
+            const auto of = [&](std::size_t c) { return static_cast<float>(is[4 * k + c]) / 127.5f - 1.f; };
+            const float up = std::max(of(2), 0.05f);
+            const Vector3 to = unit({of(0) / up + slope(x > 0 ? k - 1 : k, x + 1 < S ? k + 1 : k) / least,
+                                     of(1) / up + slope(y > 0 ? k - S : k, y + 1 < S ? k + S : k) / least, 1.f}, {0.f, 0.f, 1.f});
+            for (std::size_t c = 0; c < 3; ++c) normal[3 * i + c] = 0.5f + 0.5f * to[static_cast<unsigned int>(c)];
+        });
+        return {atlas.texture(colour, 3, true), atlas.texture(normal, 3, false), atlas.texture(surface, 3, false)};
     }
 
 }// namespace
@@ -1231,9 +1536,12 @@ Fish threepp::fauna::makeFish(const FishParams& params) {
     fish.length = params.length > 0.f ? params.length : anatomy.usual;
     fish.mass = kFlesh * body.volume() * fish.length * fish.length * fish.length;
     fish.levels.resize(4);
+    std::shared_ptr<BufferGeometry> shut;
     ThreadPool::shared().parallelFor(0, 4, [&](int i) {
-        const int rings = 176 >> i, around = 72 >> i;
-        fish.levels[static_cast<std::size_t>(i)] = Mesher(body, fish.length, pose, rings, around, i > 1).geometry(params.rig ? 0.f : params.mouth, params.mouthMorph, params.rig);
+        const int rings = 176 >> i, around = (i == 0 ? 104 : 72 >> i);
+        const Mesher mesher(body, fish.length, pose, rings, around, i > 1);
+        fish.levels[static_cast<std::size_t>(i)] = mesher.geometry(params.rig ? 0.f : params.mouth, params.mouthMorph, params.rig);
+        if (i == 0) shut = mesher.geometry(0.f, false, false);
     });
     fish.min = fish.levels.front()->boundingBox->min();
     fish.max = fish.levels.front()->boundingBox->max();
@@ -1242,13 +1550,15 @@ Fish threepp::fauna::makeFish(const FishParams& params) {
     fish.rig.rest[FishRig::jaw] = fish.rig.rest[FishRig::snout] = place(anatomy.mouth, body.corner());
     fish.rig.gape = anatomy.gape * math::DEG2RAD;
 
-    const auto maps = bake(params, body, tint);
+    const auto maps = bake(params, body, tint, *shut, fish.length);
+    for (const auto& map : {maps.colour, maps.normal, maps.surface}) map->anisotropy = 8;// seen along the flank more often than not
     fish.material = MeshPhysicalMaterial::create();
     fish.material->name = "fish";
     fish.material->morphTargets = fish.material->morphNormals = params.mouthMorph;
     fish.material->map = maps.colour;
     fish.material->normalMap = maps.normal;
     fish.material->roughnessMap = fish.material->metalnessMap = maps.surface;
+    fish.material->aoMap = maps.surface;
     fish.material->roughness = fish.material->metalness = 1.f;
     return fish;
 }

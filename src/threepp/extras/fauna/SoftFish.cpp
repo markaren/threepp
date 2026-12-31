@@ -129,7 +129,7 @@ struct SoftFish::Impl {
         if (across > 1) {
             material->map = sideBySide(colour, across, true);
             material->normalMap = sideBySide(slope, across, false);
-            material->roughnessMap = material->metalnessMap = sideBySide(surface, across, false);
+            material->roughnessMap = material->metalnessMap = material->aoMap = sideBySide(surface, across, false);
         }
 
         const math::Rng seeds(p.seed);

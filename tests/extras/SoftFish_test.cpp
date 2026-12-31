@@ -4,6 +4,7 @@
 #include "threepp/extras/fauna/SoftFish.hpp"
 #include "threepp/materials/MeshPhysicalMaterial.hpp"
 #include "threepp/math/MathUtils.hpp"
+#include "threepp/math/Triangle.hpp"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -63,8 +64,13 @@ namespace {
         return out;
     }
 
-    // How many of the points are inside a fish as drawn: how often its skin winds round each.
-    int inside(const std::vector<Vector3>& points, const SoftFish& f, int fish) {
+    struct Inside {
+        int count = 0;
+        float deepest = 0.f;// under the skin
+    };
+
+    // Which of the points are inside a fish as drawn: how often its skin winds round each.
+    Inside inside(const std::vector<Vector3>& points, const SoftFish& f, int fish) {
 
         const auto& g = *f.body()->geometry();
         const auto* p = g.getAttribute<float>("position");
@@ -73,7 +79,7 @@ namespace {
         const auto at = [&](std::size_t i) { return Vector3(p->getX(index[i]), p->getY(index[i]), p->getZ(index[i])); };
         Vector3 lo(1e9f, 1e9f, 1e9f), hi(-1e9f, -1e9f, -1e9f);
         for (const auto& v : skin(f, fish)) lo.min(v), hi.max(v);
-        int n = 0;
+        Inside in;
         for (const auto& q : points) {
             if (q.x < lo.x || q.y < lo.y || q.z < lo.z || q.x > hi.x || q.y > hi.y || q.z > hi.z) continue;
             float turns = 0.f;
@@ -85,9 +91,17 @@ namespace {
                 const float la = a.length(), lb = b.length(), lc = c.length();
                 turns += std::atan2(a.dot(bc), la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb) / (2.f * math::PI);
             }
-            n += std::abs(turns) > 0.5f;
+            if (std::abs(turns) <= 0.5f) continue;
+            float depth = 1e9f;
+            for (std::size_t i = 0; i < index.size(); i += 3) {
+                if (static_cast<int>(part->getX(index[i])) != fish) continue;
+                Vector3 nearest;
+                Triangle(at(i), at(i + 1), at(i + 2)).closestPointToPoint(q, nearest);
+                depth = std::min(depth, nearest.distanceTo(q));
+            }
+            ++in.count, in.deepest = std::max(in.deepest, depth);
         }
-        return n;
+        return in;
     }
 
     float extent(const std::vector<Vector3>& points, int axis) {
@@ -125,6 +139,8 @@ TEST_CASE("they are fish of all three species, each with its own size and its ow
     REQUIRE(material);
     REQUIRE(material->map->image().width() == 3 * 64);
     REQUIRE(material->map->image().height() == 3 * 64);
+    CHECK(material->aoMap);
+    CHECK(material->aoMap == material->roughnessMap);
     // The texel under a vertex of the fifth fish is the one its own fish has there.
     auto alone = f->params().kinds[4];
     const auto one = makeFish(alone);
@@ -260,7 +276,8 @@ TEST_CASE("the mouth of one does not go into the side of another") {
     // Across it, with the snout a hand from its flank, sliding that way.
     f->place(1, Matrix4().makeRotationY(math::PI / 2).multiply(Matrix4().makeRotationZ(math::PI / 2)).setPosition(-0.5f * long1 - 0.2f * long0, 0.09f * long1, 0.05f * long0), {1.5f, 0.f, 0.f});
     float nearest = 1.f;
-    int worst = 0, all = 0;
+    float worst = 0.f;
+    int all = 0;
     for (int k = 0; k < 24; ++k) {
         run(*f, 0.05f);
         const auto one = skin(*f, 1), other = skin(*f, 0);
@@ -271,12 +288,13 @@ TEST_CASE("the mouth of one does not go into the side of another") {
         for (const auto& a : head)
             for (const auto& b : other) nearest = std::min(nearest, a.distanceTo(b));
         all = static_cast<int>(head.size());
-        worst = std::max({worst, inside(head, *f, 0), inside(other, *f, 1)});
+        worst = std::max({worst, inside(head, *f, 0).deepest, inside(other, *f, 1).deepest});
     }
-    INFO(1000.f * nearest << " mm apart at the nearest, " << worst << " points inside at the worst, of the " << all << " of its head");
+    INFO(1000.f * nearest << " mm apart at the nearest, " << 1000.f * worst << " mm inside at the worst, of the " << all << " points of its head");
     CHECK(nearest < 0.02f);
     REQUIRE(all > 50);
-    CHECK(worst <= all / 50);
+    // They meet by the balls that fill them, and those keep to the skin of the two within an eighth of a cell.
+    CHECK(worst < std::max(long0, long1) / static_cast<float>(8 * SoftFishParams::usualFlesh().cells));
 }
 
 TEST_CASE("they lie on one another in a tub, and the same tub twice is the same to the bit") {
@@ -307,7 +325,7 @@ TEST_CASE("they lie on one another in a tub, and the same tub twice is the same 
             farthest = std::max(farthest, d);
             out += d > 0.01f, ++all;
         }
-        for (int k = 0; k < 8; ++k) in += k == i ? 0 : inside(skin(*one, i), *one, k);
+        for (int k = 0; k < 8; ++k) in += k == i ? 0 : inside(skin(*one, i), *one, k).count;
     }
     INFO("from " << low << " to " << high << ", " << farthest << " through the sides, " << out << " of " << all << " vertices more than a centimetre, " << in << " in another fish");
     CHECK(low > 0.01f);
