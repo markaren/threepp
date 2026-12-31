@@ -150,6 +150,11 @@ namespace threepp {
 
         // Joint speed cap in rad/s (m/s for prismatic). PhysX defaults to 100.
         void setMaxJointVelocity(float v) { joint()->setMaxJointVelocity(v); }
+        // How fast the link itself may turn (rad/s), whatever its joint allows.
+        // PhysX defaults to 50 for a link and 100 for a free rigid body, and
+        // holds a faster one there: a thin rod rolling on its end passes both.
+        void setMaxAngularVelocity(float v) { link_->setMaxAngularVelocity(v); }
+        [[nodiscard]] float maxAngularVelocity() const { return link_->getMaxAngularVelocity(); }
         // Reflected rotor inertia added to this joint's DOF, in kg·m² (kg for prismatic).
         void setArmature(float a) { joint()->setArmature(axis_, a); }
 

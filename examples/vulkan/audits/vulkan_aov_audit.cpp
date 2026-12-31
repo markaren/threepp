@@ -398,11 +398,11 @@ int main(int argc, char** argv) {
         // Water column: murk clipped to below the surface.
         if (!off("fog")) {
             scene.fog = FogExp2(Color(0.62f, 0.70f, 0.78f), 0.0025f);
-            VulkanRenderer::HeightFogSettings hf;
+            HeightFog hf;
             hf.density = 0.f;// profile-only: scene.fog supplies the density
             hf.baseY = seaLevel;
             hf.falloff = 120.f;
-            renderer.setHeightFog(hf);
+            scene.heightFog = hf;
         }
         if (!off("clouds")) {
             VulkanRenderer::CloudSettings cs;

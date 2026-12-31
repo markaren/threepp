@@ -90,7 +90,7 @@ int main() {
     auto& panel = ui.add<ui::Panel>("Morphing");
     panel.slider("sphere", mesh->morphTargetInfluences().at(0), 0, 1);
     panel.slider("twist", mesh->morphTargetInfluences().at(1), 0, 1);
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, *scene);
 
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();

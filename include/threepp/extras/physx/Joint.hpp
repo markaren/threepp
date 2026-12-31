@@ -30,6 +30,7 @@
 
 #include <PxPhysicsAPI.h>
 
+#include <optional>
 #include <stdexcept>
 
 namespace threepp {
@@ -79,6 +80,13 @@ namespace threepp {
             float target = 0.f;
             float velocity = 0.f;
 
+            // Distance only: how far (metres) the anchors go past lower/upper
+            // before the joint acts at all; its spring is measured from there
+            // too. Unset leaves PhysX's own, 0.025 x Settings::toleranceLength:
+            // 2.5 cm of slack, more than a short cord stretches under load.
+            // Zero makes a cord pull from its length on.
+            std::optional<float> tolerance;
+
             // The constraint breaks (and the bodies separate for good) when
             // the solver needs more than this. Zero or negative = unbreakable.
             float breakForce = 0.f;
@@ -100,6 +108,7 @@ namespace threepp {
 
             if (!a && !b) throw std::invalid_argument("Joint: both sides are the world");
             if (a == b) throw std::invalid_argument("Joint: both sides are the same actor");
+            if (params.tolerance && !(*params.tolerance >= 0.f)) throw std::invalid_argument("Joint: tolerance must be zero or more");
 
             // A null actor's "local" frame is the world frame itself.
             const PxTransform frameA = a ? a->getGlobalPose().transformInv(frame) : frame;
@@ -114,6 +123,7 @@ namespace threepp {
                 joint->setMaxDistance(maxD);
                 joint->setDistanceJointFlag(PxDistanceJointFlag::eMIN_DISTANCE_ENABLED, minD > 0.f);
                 joint->setDistanceJointFlag(PxDistanceJointFlag::eMAX_DISTANCE_ENABLED, true);
+                if (params.tolerance) joint->setTolerance(*params.tolerance);
                 if (params.stiffness > 0.f || params.damping > 0.f) {
                     joint->setStiffness(params.stiffness);
                     joint->setDamping(params.damping);

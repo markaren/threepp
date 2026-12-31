@@ -36,9 +36,9 @@ namespace {
     // the bitangent along +v, and +v runs up the picture only when the rows
     // were stored bottom-up: a map kept top-down (Texture::flipY false, which
     // is every glTF image) takes y negated, the flip three.js's GLTFLoader
-    // writes into normalScale itself. That stays out of the material because
-    // VulkanRenderer reads normalScale too, and its bitangent, cross(N, T),
-    // already points up the picture. Vertex tangents carry their own bitangent,
+    // writes into normalScale itself. Here it stays out of the material, whose
+    // map may be swapped for one stored the other way; VulkanRenderer makes the
+    // same flip (materialDescOf). Vertex tangents carry their own bitangent,
     // cross(normal, tangent) * w, and get no flip. A back side turns both axes
     // round, as in three.js.
     void writeNormalScale(UniformMap& uniforms, const char* name, const Vector2& scale,
@@ -641,10 +641,15 @@ struct GLMaterials::Impl {
         }
     }
 
-    void refreshFogUniforms(UniformMap& uniforms, FogVariant& fog, const std::vector<Vector3>& air, ColorSpace outputColorSpace) {
+    void refreshFogUniforms(UniformMap& uniforms, FogVariant& fog, const std::vector<Vector3>& air, const GLFogLight::Layer& layer, ColorSpace outputColorSpace) {
 
         // the fog's colour in the scene's light (GLFogLight), which the shader shows as it shows its own
         uniforms["fogAir"].setValue(air);
+        if (const auto& medium = layer.medium; medium.layer) {
+            uniforms["fogLayer"].setValue(Vector4(medium.density, medium.layer->falloff, medium.layer->baseY, medium.air));
+            uniforms["fogTop"].setValue(Vector2(medium.layer->topNoise, 1.f / medium.layer->topNoiseScale));
+            uniforms["fogTopOffset"].setValue(layer.topOffset);
+        }
 
         // fogColor is for shaders with a fog of their own, as three.js has it.
         //
@@ -793,9 +798,9 @@ struct GLMaterials::Impl {
     }
 };
 
-void GLMaterials::refreshFogUniforms(UniformMap& uniforms, FogVariant& fog, const std::vector<Vector3>& air, ColorSpace outputColorSpace) {
+void GLMaterials::refreshFogUniforms(UniformMap& uniforms, FogVariant& fog, const std::vector<Vector3>& air, const GLFogLight::Layer& layer, ColorSpace outputColorSpace) {
 
-    return pimpl_->refreshFogUniforms(uniforms, fog, air, outputColorSpace);
+    return pimpl_->refreshFogUniforms(uniforms, fog, air, layer, outputColorSpace);
 }
 
 void GLMaterials::refreshMaterialUniforms(UniformMap& uniforms, Material* material, float pixelRatio, int height, RenderTarget* transmissionRenderTarget) {

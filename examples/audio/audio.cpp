@@ -86,7 +86,7 @@ int main() {
     panel.checkbox("Play", play).onChange([&](bool) {
         audio.togglePlay();
     });
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, scene);
 
     canvas.onWindowResize([&](WindowSize size) {
         camera.aspect = size.aspect();

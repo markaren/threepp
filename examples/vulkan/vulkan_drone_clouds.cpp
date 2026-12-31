@@ -169,13 +169,13 @@ int main(int argc, char** argv) {
 
     // Near-field heterogeneous height fog filling the valley (Phase C). Toggled
     // with H interactively or forced on with --heightfog for capture.
-    VulkanRenderer::HeightFogSettings hfCfg;
+    HeightFog hfCfg;
     hfCfg.density     = 0.06f;
     hfCfg.baseY       = 0.f;
     hfCfg.falloff     = 200.f;
     hfCfg.noiseAmount = 0.7f;
     bool heightFogOn = heightFog;
-    if (heightFogOn) renderer.setHeightFog(hfCfg);
+    if (heightFogOn) scene.heightFog = hfCfg;
 
     PerspectiveCamera camera(55.f, canvas.aspect(), 1.f, 60000.f);
     OrbitControls controls{camera, canvas};
@@ -243,11 +243,11 @@ int main(int argc, char** argv) {
         if (cloudsOn) renderer.setClouds(cloudCfg);
     });
     panel.label("F: flight  C: clouds  H: height fog  drag: orbit").addClass("muted");
-    panel.body().add<ui::RendererSettings>(renderer);
+    panel.body().add<ui::RendererSettings>(renderer, scene);
 
     KeyAdapter keyAdapter(KeyAdapter::KEY_PRESSED, [&](KeyEvent evt) {
         if (evt.key == Key::C) { cloudsOn = !cloudsOn; renderer.setClouds(cloudsOn ? std::optional{cloudCfg} : std::nullopt); }
-        else if (evt.key == Key::H) { heightFogOn = !heightFogOn; renderer.setHeightFog(heightFogOn ? std::optional{hfCfg} : std::nullopt); }
+        else if (evt.key == Key::H) { heightFogOn = !heightFogOn; if (heightFogOn) scene.heightFog = hfCfg; else scene.heightFog.reset(); }
         else if (evt.key == Key::F) { flightOn = !flightOn; controls.enabled = !flightOn; }
     });
     canvas.addKeyListener(keyAdapter);

@@ -41,7 +41,7 @@ layout(set = 0, binding = 33, scalar) uniform FogUbo {
     float anisotropy;
     float waterSurfaceY;
     vec3  worldUp;       // present in GpuFogUbo — declared to align the hf offsets
-    // Height-fog (setHeightFog) params — mirror GpuCloudUbo's hf* so the filter
+    // Height-fog (scene.heightFog) params — mirror GpuCloudUbo's hf* so the filter
     // recombines carry the SAME hetero extinction the shade pass applies (the
     // froxel LUT/CloudUbo are NOT bound here → the closed form below stands in).
     float hfDensity;     // air-medium σ_t at baseY (0 = no air medium)
@@ -53,7 +53,7 @@ layout(set = 0, binding = 33, scalar) uniform FogUbo {
     vec3  murkColor;     // murk tint (unused here — the recombine carries extinction only)
     vec3  murkSigma;     // murk σ_t per channel (all three = murkDensity for the scalar murk)
     float murkAmbientK;  // unused here — declared to align the fields below
-    // The noise-displaced fog top (HeightFogSettings::topNoise); the shade pass
+    // The noise-displaced fog top (HeightFog::topNoise); the shade pass
     // reads the same three from this block.
     float hfTopNoise;    // peak displacement of the base height (m); 0 = off
     float hfTopInvScale; // 1 / feature size (1/m)
@@ -125,7 +125,7 @@ float heightFogOpticalDepth(vec3 a, vec3 b) {
 // added radiance glows through the fog (the "fog missed ocean water" class of
 // bug). Composes BOTH unified media multiplicatively (their optical depths add),
 // mirroring the shade pass:
-//   AIR medium (scene.fog / setHeightFog) → applyHeteroSurfaceFog's whole-path
+//   AIR medium (scene.fog / scene.heightFog) → applyHeteroSurfaceFog's whole-path
 //     closed-form height-fog extinction (no froxel LUT bound here — an accepted
 //     approximation of LUT+tail); NOT water-clipped. The homogeneous branch is
 //     vestigial (the air medium is always hetero when present).

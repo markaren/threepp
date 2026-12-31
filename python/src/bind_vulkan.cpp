@@ -2612,7 +2612,7 @@ namespace threepp_py {
                 .def("size", &PyVulkanRenderer::size)
                 // Volumetric fog: Henyey-Greenstein phase anisotropy of the ONE air
                 // medium. Clamped to [-0.95, 0.95]. Takes effect whenever a medium is
-                // present — scene.set_fog_exp2(...) OR set_height_fog (the whole froxel
+                // present — scene.set_fog_exp2(...) OR scene.height_fog (the whole froxel
                 // volumetric path reads it, not just the homogeneous scene.fog case).
                 // 0 = isotropic scattering, +0.9 = forward god-rays, -0.9 = back-scatter halo.
                 .def_property("fog_anisotropy",
@@ -2625,7 +2625,7 @@ namespace threepp_py {
                      py::arg("density"), py::arg("anisotropy") = 0.55f,
                      "Spot lights' beams in clear air: ray-marched single scattering through a uniform thin haze. "
                      "density: the scattering coefficient (1/m), 0 = off, no cost. With scene.set_fog_exp2 the beams "
-                     "appear by themselves; with set_height_fog alone they need this.")
+                     "appear by themselves; with scene.height_fog alone they need this.")
                 .def("deferred_volumetrics",
                      [](PyVulkanRenderer& r) { return r.native().deferredVolumetrics(); },
                      "(density, anisotropy) as last set.")
@@ -2748,43 +2748,6 @@ namespace threepp_py {
                                        "bytes: allocated_bytes (every buffer, image and acceleration "
                                        "structure it created) and reserved_bytes (the memory blocks "
                                        "those live in, slack included). Cheap enough to read every frame.")
-                // Fog medium PROFILE control (advanced). Phase 2: there is ONE air
-                // medium. scene.set_fog_exp2(...) is the primary knob (density +
-                // colour); set_height_fog is the ADVANCED control of that medium's
-                // exponential height PROFILE (baseY / falloff) × wind-scrolled
-                // noise, in the 0.25-512 m view froxels. PRECEDENCE: the PROFILE
-                // (baseY/falloff/noise) always applies when set. DENSITY — an
-                // explicit density > 0 here is the deliberate OVERRIDE and WINS
-                // over scene.fog; density <= 0 is "profile-only" (scene.fog, or
-                // the panel slider, supplies the density and this only shapes it).
-                // The underwater murk is a SEPARATE medium (set_underwater_murk).
-                .def("set_height_fog",
-                     [](PyVulkanRenderer& r, float density, float base_y,
-                        float falloff, float noise_amount, float top_noise,
-                        float top_noise_scale, float top_noise_speed) {
-                         VulkanRenderer::HeightFogSettings s;
-                         s.density       = density;
-                         s.baseY         = base_y;
-                         s.falloff       = falloff;
-                         s.noiseAmount   = noise_amount;
-                         s.topNoise      = top_noise;
-                         s.topNoiseScale = top_noise_scale;
-                         s.topNoiseSpeed = top_noise_speed;
-                         r.native().setHeightFog(s);
-                     },
-                     py::arg("density") = 0.02f, py::arg("base_y") = 0.0f,
-                     py::arg("falloff") = 80.0f, py::arg("noise_amount") = 0.6f,
-                     py::arg("top_noise") = 0.0f, py::arg("top_noise_scale") = 150.0f,
-                     py::arg("top_noise_speed") = 4.0f,
-                     "Enable near-field heterogeneous height fog. density = sigma_t "
-                     "at base_y; base_y world-Y; falloff exponential height scale (m); "
-                     "noise_amount 0=smooth..1=fully noise-modulated (froxels only). "
-                     "top_noise > 0 displaces base_y by up to that many metres with a "
-                     "drifting 3D noise of top_noise_scale-metre features, in the "
-                     "surface fog and the sun's march at any distance; top_noise_speed "
-                     "is its in-place evolution in m/s. The field drifts with the cloud wind.")
-                .def("disable_height_fog", [](PyVulkanRenderer& r) { r.native().setHeightFog(std::nullopt); },
-                     "Turn near-field height fog off (default).")
                 // Automatic exposure (eye adaptation). When enabled the renderer
                 // samples the scene's log-luma histogram each frame and adapts
                 // toneMappingExposure automatically. toneMappingExposure is ignored

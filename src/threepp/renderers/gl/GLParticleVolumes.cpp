@@ -399,6 +399,7 @@ namespace {
         uniform bool picture;
         uniform sampler2D behind;
 
+        #undef FOG_TOP_NOISE
         #include <fog_pars_fragment>
 
         vec3 shown(vec3 light) {
@@ -460,7 +461,7 @@ namespace {
             vec3 haze = vec3(0.0);
             float clear = 1.0;
             #ifdef USE_FOG
-                clear = fogClear(length(dir) * 0.5 * (start + end));
+                clear = fogClear(from, dir * 0.5 * (start + end));
                 haze = fogHaze(dir) * (1.0 - clear);
             #endif
 

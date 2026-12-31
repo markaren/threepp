@@ -209,14 +209,14 @@ on it.
 
 `ui::RendererSettings` is a section with the frame time over it and every setting of the renderer inside: tone mapping and
 exposure, and on Vulkan also the fast mode, resolution and upscaling, lighting, the physical camera, effects, timings
-and debug views. It sees which renderer it was given.
+and debug views. It sees which renderer it was given. With the scene, its height fog (`Scene::heightFog`) is there too.
 
 ```cpp
-panel.body().add<ui::RendererSettings>(renderer);          // folded; (renderer, "Title", true) opens it
+panel.body().add<ui::RendererSettings>(renderer, *scene);  // folded; (renderer, *scene, "Title", true) opens it
 ```
 
 ```python
-panel.body.add(tp.ui.RendererSettings(renderer))
+panel.body.add(tp.ui.RendererSettings(renderer, scene=scene))
 ```
 
 ### Plots

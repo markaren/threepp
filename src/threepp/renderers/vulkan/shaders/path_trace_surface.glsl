@@ -4,8 +4,9 @@
 //   - the geometric normal, the interpolated vertex normal and the uv;
 //   - the tangent along u from the triangle's positions and uvs, the
 //     per-triangle form of gbuffer.frag's screen-derivative frame (dp/du,
-//     Gram-Schmidt against the normal, B = N x T), so a normal map bends the
-//     traced normal as it bends the raster's;
+//     Gram-Schmidt against the normal, B = N x T, turned where the uvs are
+//     mirrored), so a normal map bends the traced normal as it bends the
+//     raster's;
 //   - the per-vertex colour (GeometryDesc.colorAddress) on the albedo;
 //   - the world-anchored detail layer (MaterialWithDetailMap) and the terrain
 //     bands (MaterialWithTerrainMaps): the same triplanar projections,
@@ -29,6 +30,7 @@ struct PtHit {
     vec3 Ng;  // geometric normal, world, unit (the triangle's winding side)
     vec3 Ns;  // interpolated vertex normal, world, unit
     vec3 dpdu;// world tangent along u (not normalised); zero without uvs
+    float turn;// -1 where the uvs are mirrored on the triangle's front, else 1
     vec2 uv;
     vec3 vcol;// per-vertex colour, (1,1,1) without one
     vec3  P;    // world, from the triangle's corners: exact however long the ray
@@ -62,6 +64,7 @@ PtHit ptFetchHit(int instIdx, int primId, vec2 bary, mat4x3 objToWorld, mat4x3 w
 
     h.uv   = vec2(0.0);
     h.dpdu = vec3(0.0);
+    h.turn = 1.0;
     if (g.uvAddress != 0ul) {
         const vec2 u0 = gfetchUv(g, idx.x);
         const vec2 u1 = gfetchUv(g, idx.y);
@@ -70,7 +73,11 @@ PtHit ptFetchHit(int instIdx, int primId, vec2 bary, mat4x3 objToWorld, mat4x3 w
         const vec2  d1  = u1 - u0;
         const vec2  d2  = u2 - u0;
         const float det = d1.x * d2.y - d2.x * d1.y;
-        if (abs(det) > 1e-20) h.dpdu = lin * ((e1 * d2.y - e2 * d1.y) / det);
+        if (abs(det) > 1e-20) {
+            h.dpdu = lin * ((e1 * d2.y - e2 * d1.y) / det);
+            const vec3 dpdv = lin * ((e2 * d1.x - e1 * d2.x) / det);
+            if (dot(cross(h.Ng, h.dpdu), dpdv) < 0.0) h.turn = -1.0;
+        }
     }
 
     h.P     = objToWorld * vec4(w * p0 + bary.x * p1 + bary.y * p2, 1.0);
@@ -97,15 +104,15 @@ vec4 ptTex(int texIndex, vec2 uv) {
     return textureLod(albedoMaps[nonuniformEXT(i)], uv, 0.0);
 }
 
-// gbuffer.frag's tangent-space normal map: T from dp/du, B = N x T, the map's
-// xy scaled by normalScale and z rebuilt.
-vec3 ptNormalMap(const MaterialDesc m, vec3 N, vec3 dpdu, vec2 uv) {
+// gbuffer.frag's tangent-space normal map: T from dp/du, B = N x T (turned
+// where the uvs are mirrored), the map's xy scaled by normalScale and z rebuilt.
+vec3 ptNormalMap(const MaterialDesc m, vec3 N, vec3 dpdu, float turn, vec2 uv) {
     if (m.normalTexIndex < 0 || m.flow > 0.0) return N;// running water's map lies over the ground, not in its uv
     vec3        T  = dpdu - dot(dpdu, N) * N;
     const float tl = length(T);
     if (tl <= 1e-12) return N;
     T /= tl;
-    const vec3 B  = cross(N, T);
+    const vec3 B  = turn * cross(N, T);
     vec3       ns = ptTex(m.normalTexIndex, (m.uvTransformNormal * vec3(uv, 1.0)).xy).rgb * 2.0 - 1.0;
     ns.xy *= m.normalScale;
     ns.z = sqrt(max(0.0, 1.0 - dot(ns.xy, ns.xy)));
@@ -280,7 +287,7 @@ struct PtSurface {
 
 PtSurface ptSurface(const MaterialDesc m, const PtHit h, vec3 P, vec3 N, vec3 Ngeo) {
     PtSurface s;
-    N = ptNormalMap(m, N, h.dpdu, h.uv);
+    N = ptNormalMap(m, N, h.dpdu, h.turn, h.uv);
 
     // Terrain world-space normal map: replaces the normal outright.
     if (m.terrainNormalTexIndex >= 0) {

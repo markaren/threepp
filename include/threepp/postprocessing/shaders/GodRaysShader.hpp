@@ -9,7 +9,8 @@
 namespace threepp::shaders {
 
     // The march: rgb = the light scattered toward the camera, a = what gets
-    // through of the light from behind.
+    // through of the light from behind. HEIGHT_FOG 1: the air is the scene's own
+    // fog, drawn already and lit evenly, so rgb is the difference and a is 1.
     //
     // SHADOW_KIND: 0 raw depth (ShadowMap::Basic), 1 a comparing sampler (PCF),
     // 2 moments (VSM).
@@ -24,11 +25,15 @@ namespace threepp::shaders {
                         {"cameraWorld", Uniform(Matrix4())},
                         {"toLight", Uniform(Vector3(0, 1, 0))},
                         {"lightColor", Uniform(Vector3(1, 1, 1))},
+                        {"gain", Uniform(1.f)},
                         {"density", Uniform(0.f)},
                         {"maxDistance", Uniform(1.f)},
                         {"anisotropy", Uniform(0.f)},
                         {"baseHeight", Uniform(0.f)},
                         {"heightFalloff", Uniform(0.f)},
+                        {"evenAir", Uniform(0.f)},
+                        {"topNoise", Uniform(Vector2())},
+                        {"topOffset", Uniform(Vector3())},
                         {"shadowIntensity", Uniform(1.f)},
                         {"steps", Uniform(48)}},
 
@@ -57,6 +62,7 @@ namespace threepp::shaders {
                 uniform mat4 cameraWorld;
                 uniform vec3 toLight;
                 uniform vec3 lightColor;
+                uniform float gain;
                 uniform float density;
                 uniform float maxDistance;
                 uniform float anisotropy;
@@ -64,6 +70,13 @@ namespace threepp::shaders {
                 uniform float heightFalloff;
                 uniform float shadowIntensity;
                 uniform int steps;
+
+                #if HEIGHT_FOG == 1
+                uniform float evenAir;
+                uniform vec2 topNoise;
+                uniform vec3 topOffset;
+                #include <height_fog>
+                #endif
 
                 float lit( vec3 p ) {
                     vec4 q = shadowMatrix * vec4( p, 1.0 );
@@ -85,7 +98,8 @@ namespace threepp::shaders {
                 void main() {
 
                     vec3 from = worldAt( -1.0 );
-                    vec3 to = worldAt( unpackRGBAToDepth( texture2D( tDepth, vUv ) ) * 2.0 - 1.0 );
+                    float depth = unpackRGBAToDepth( texture2D( tDepth, vUv ) );
+                    vec3 to = worldAt( depth * 2.0 - 1.0 );
                     float reach = min( distance( from, to ), maxDistance );
                     vec3 dir = normalize( to - from );
 
@@ -100,19 +114,44 @@ namespace threepp::shaders {
                     int rank = ( ( a & 1 ) << 3 ) | ( ( cell.y & 1 ) << 2 ) | ( a & 2 ) | ( ( cell.y & 2 ) >> 1 );
                     float jitter = ( float( rank ) + 0.5 ) / 16.0;
 
+                    float base = baseHeight;
+                    #if HEIGHT_FOG == 1
+                    // as fogClear() has it; the haze before the sky is level
+                    bool sky = depth > 0.9999995;// cleared to 1, which unpacks to a few ulps less
+                    if ( sky ) dir = heightFogSkyLeg( dir );
+                    else if ( topNoise.x > 0.0 ) base = heightFogDisplacedBaseY( to, base, topNoise.x, topNoise.y, topOffset );
+                    #endif
+
                     float ds = reach / float( steps );
                     float through = 1.0;
                     float gathered = 0.0;
                     for ( int i = 0; i < steps; i ++ ) {
                         vec3 p = from + dir * ( ( float( i ) + jitter ) * ds );
                         float sigma = density;
-                        if ( heightFalloff > 0.0 ) sigma *= exp( - max( p.y - baseHeight, 0.0 ) / heightFalloff );
+                        if ( heightFalloff > 0.0 ) sigma *= exp( - max( p.y - base, 0.0 ) / heightFalloff );
+                        #if HEIGHT_FOG == 1
+                        sigma += evenAir;
+                        #endif
                         float pass = exp( - sigma * ds );
                         gathered += through * ( 1.0 - pass ) * lit( p );
                         through *= pass;
                     }
 
-                    gl_FragColor = vec4( lightColor * ( gathered * phase ), through );
+                    #if HEIGHT_FOG == 1
+                    // The part of the way's light that is not in shadow, of as much as the fog has drawn
+                    float drawn = 1.0 - exp( - heightFogAirLegOpticalDepth( from.y, from.y + dir.y * reach, reach, density, heightFalloff, base, evenAir ) );
+                    if ( sky ) {
+                        // The haze before it is less than the way holds (GLFogLight's hazeBackground)
+                        bool layered = heightFalloff < 4000.0;
+                        float haze = ( 1.0 - exp( - 45.0 * ( layered ? evenAir : density ) ) ) * exp( - 2.5 * clamp( dir.y, 0.0, 1.0 ) );
+                        if ( layered ) haze = 1.0 - ( 1.0 - haze ) * exp( - min( heightFogSkyOpticalDepth( dir.y, from.y, density, heightFalloff, base ), 80.0 ) );
+                        drawn = min( drawn, haze );
+                    }
+                    float seen = gathered / max( 1.0 - through, 1e-6 );
+                    gl_FragColor = vec4( lightColor * ( drawn * ( gain * seen * phase - 1.0 / ( 4.0 * PI ) ) ), 1.0 );
+                    #else
+                    gl_FragColor = vec4( lightColor * ( gain * gathered * phase ), through );
+                    #endif
                 })"};
     }
 
@@ -178,7 +217,7 @@ namespace threepp::shaders {
                     }
                     vec4 rays = sum / weight;
                     vec4 color = texture2D( tColor, vUv );
-                    gl_FragColor = vec4( color.rgb * rays.a + rays.rgb, color.a );
+                    gl_FragColor = vec4( max( color.rgb * rays.a + rays.rgb, vec3( 0.0 ) ), color.a );
 
                     #include <encodings_fragment>
                 })"};

@@ -325,7 +325,7 @@ int main(int argc, char** argv) {
         panel.button("Fetch and store", work);
         panel.button("Stop", [&] { told(); });
         panel.body().add<ui::Label>("W S drive, A D steer, R F lift, T G reach, Z X aside, C tilt\n1 2 3 4 views, L lamps, Space its own work");
-        panel.body().add<ui::RendererSettings>(*renderer);
+        panel.body().add<ui::RendererSettings>(*renderer, scene);
     }
 
     canvas.onWindowResize([&](WindowSize size) {

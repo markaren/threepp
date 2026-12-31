@@ -309,6 +309,7 @@ struct GLRenderer::Impl {
     gl::GLHdrFrame hdrFrame_;
     gl::GLFogLight fogLight_;
     gl::GLFogLight::Terms fogAir_ = gl::GLFogLight::even(Color(1, 1, 1));// the fog of the scene being drawn, lit
+    gl::GLFogLight::Layer fogLayer_;                                      // and how it lies
     RenderTarget* hdrTarget_ = nullptr;// while a scene for the screen is drawn into it
     bool premultipliedAlpha_ = false;
     bool hdrClears_ = false;           // that render clears the window, too
@@ -541,10 +542,12 @@ struct GLRenderer::Impl {
         // A render nested in this one (a pass of its own scene) leaves this wind as it was.
         const Wind outerWind = wind_;
         const auto outerFogAir = fogAir_;
+        const auto outerFogLayer = fogLayer_;
         if (const auto* asScene = scene->as<Scene>()) wind_.set(asScene->wind);
-        utils::ScopeExit finish([this, stateDepth, listDepth, firstOcean, firstLitParticles, outerWind, outerFogAir] {
+        utils::ScopeExit finish([this, stateDepth, listDepth, firstOcean, firstLitParticles, outerWind, outerFogAir, outerFogLayer] {
             wind_ = outerWind;
             fogAir_ = outerFogAir;
+            fogLayer_ = outerFogLayer;
             oceans_.resize(firstOcean);
             litParticles_.resize(firstLitParticles);
 
@@ -626,7 +629,7 @@ struct GLRenderer::Impl {
 
         // Before the shadows, too: prefiltering a background is a render of its own.
         std::optional<gl::GLParticleVolumes::Air> fogSky;
-        if (const auto* asScene = scene->as<Scene>(); asScene && asScene->fog && !labels) fogSky = airOf(scene);
+        if (const auto* asScene = scene->as<Scene>(); asScene && gl::fogKindOf(*asScene) != 0 && !labels) fogSky = airOf(scene);
 
         if (firstOcean < oceans_.size()) {
             const auto air = airOf(scene);
@@ -1150,7 +1153,7 @@ struct GLRenderer::Impl {
         return air;
     }
 
-    // The fog's colour in the light of the lights and of the sky, `sky`.
+    // The fog's colour in the light of the lights and of the sky, `sky`, and how it lies.
     void lightFog(Scene& scene, const gl::GLParticleVolumes::Air& sky) {
 
         const auto& lights = currentRenderState->getLights().state;
@@ -1170,7 +1173,9 @@ struct GLRenderer::Impl {
 
         const auto texture = sky.map ? properties.textureProperties.get(sky.map)->glTexture : std::nullopt;
         fogAir_ = texture ? fogLight_.sky(*texture, sky.map->id, sky.toMap, sky.intensity) : gl::GLFogLight::even(sky.light);
-        const Color colour = std::visit([](const auto& fog) { return fog.color; }, *scene.fog);
+        fogLayer_.medium = airMediumOf(scene);
+        if (fogLayer_.medium.noisyTop()) fogLayer_.topOffset = topNoiseOffset(*fogLayer_.medium.layer, kLayerWind, airSeconds(scope.simTime()));
+        const Color& colour = fogLayer_.medium.colour;
         for (size_t i = 0; i < fogAir_.size(); ++i) {
             auto& term = fogAir_[i];
             if (i < 2) term.add({ambient.r, ambient.g, ambient.b});
@@ -1183,7 +1188,7 @@ struct GLRenderer::Impl {
     void renderSolid(const std::vector<RenderItem*>& items, Object3D* scene, Camera* camera) {
 
         const auto* asScene = scene->as<Scene>();
-        if (!asScene || !asScene->fog || asScene->overrideMaterial || labelPass_) {
+        if (!asScene || gl::fogKindOf(*asScene) == 0 || asScene->overrideMaterial || labelPass_) {
             if (!items.empty()) renderObjects(items, scene, camera);
             return;
         }
@@ -1201,7 +1206,7 @@ struct GLRenderer::Impl {
         if (!own || (scene.background.empty() && background.getClearAlpha() < 1.f)) return;
 
         const bool toScreen = !_currentRenderTarget || _currentRenderTarget->displayTarget;
-        fogLight_.hazeBackground(fogAir_, gl::fogDensityOf(*scene.fog), *camera,
+        fogLight_.hazeBackground(fogAir_, fogLayer_.medium, *camera,
                                  toScreen ? scope.toneMapping : ToneMapping::None, scope.toneMappingExposure,
                                  currentOutputColorSpace(), state);
         bindingStates.reset();
@@ -1925,7 +1930,7 @@ struct GLRenderer::Impl {
         materialProperties->environment = (material->is<MeshStandardMaterial>() || material->is<MeshPhongMaterial>() || material->is<MeshLambertMaterial>())
                                                   ? scene->environment.get()
                                                   : nullptr;
-        materialProperties->fog = scene->fog;
+        materialProperties->fogKind = gl::fogKindOf(*scene);
         auto materialWithEnvMap = material->as<MaterialWithEnvMap>();
         if (materialWithEnvMap && materialWithEnvMap->envMap) {
             materialProperties->envMap = cubemaps.getPMREM(materialWithEnvMap->envMap.get());
@@ -2018,8 +2023,13 @@ struct GLRenderer::Impl {
             wireLights(uniforms, lights.state, material->is<ShaderMaterial>());
         }
 
-        // a shader material that includes the fog has its uniforms, but not this one
-        if (scene->fog && material->fog && !uniforms.contains("fogAir")) uniforms["fogAir"].setValue(std::vector<Vector3>(6));
+        // a shader material that includes the fog has its uniforms, but not these
+        if (materialProperties->fogKind != 0 && material->fog) {
+            if (!uniforms.contains("fogAir")) uniforms["fogAir"].setValue(std::vector<Vector3>(6));
+            if (!uniforms.contains("fogLayer")) uniforms["fogLayer"].setValue(Vector4());
+            if (!uniforms.contains("fogTop")) uniforms["fogTop"].setValue(Vector2());
+            if (!uniforms.contains("fogTopOffset")) uniforms["fogTopOffset"].setValue(Vector3());
+        }
 
         auto progUniforms = program->getUniforms();
         auto uniformsList = gl::GLUniforms::seqWithValue(progUniforms->seq, *materialProperties->uniforms);
@@ -2123,7 +2133,7 @@ struct GLRenderer::Impl {
 
         textures.resetTextureUnits();
 
-        auto& fog = scene->fog;
+        const int fogKind = material->fog ? gl::fogKindOf(*scene) : 0;
         // three.js r184 (#32791, #32795): Lambert and Phong read scene.environment too.
         // no shared_ptr copy: this runs on every draw
         Texture* environment = (isMeshStandardMaterial || isMeshPhongMaterial || isMeshLambertMaterial) ? scene->environment.get() : nullptr;
@@ -2215,9 +2225,7 @@ struct GLRenderer::Impl {
 
                 needsProgramChange = true;
 
-            } else if (material->fog &&
-                       (fog.has_value() != materialProperties->fog.has_value() ||
-                        (fog && fog->index() != materialProperties->fog->index()))) {
+            } else if (material->fog && fogKind != materialProperties->fogKind) {
 
                 // USE_FOG is a compile-time define, so the program has to be
                 // rebuilt when a scene's fog APPEARS or DISAPPEARS, not only when
@@ -2229,9 +2237,9 @@ struct GLRenderer::Impl {
                 // r129 compares `materialProperties.fog !== fog`, either side
                 // nullable: the fog's identity, which a change of its colour or
                 // range leaves alone. What the program holds of the fog is that
-                // it is there (USE_FOG) and its kind (FOG_EXP2); its values are
-                // uniforms that refreshFogUniforms writes each frame, so only
-                // presence and kind are compared. Comparing the values resolved
+                // it is there (USE_FOG) and its kind (FOG_EXP2, FOG_LAYER,
+                // FOG_TOP_NOISE); its values are uniforms that refreshFogUniforms
+                // writes each frame, so only presence and kind are compared. Comparing the values resolved
                 // the program of every fogged material on each frame a fog was
                 // animated.
                 needsProgramChange = true;
@@ -2391,7 +2399,8 @@ struct GLRenderer::Impl {
                 isMeshPhongMaterial ||
                 isMeshToonMaterial ||
                 isMeshStandardMaterial ||
-                isEnvMap) {
+                isEnvMap ||
+                fogKind != 0) {
 
                 if (p_uniforms->map.contains("cameraPosition")) {
 
@@ -2418,6 +2427,7 @@ struct GLRenderer::Impl {
                 isMeshStandardMaterial ||
                 isShaderMaterial ||
                 isShadowMaterial ||
+                fogKind != 0 ||
                 utils::typeCast<SkinnedMesh>(object)) {
 
                 p_uniforms->setValue("viewMatrix", camera->matrixWorldInverse);
@@ -2528,16 +2538,13 @@ struct GLRenderer::Impl {
 
             // refresh uniforms common to several materials
 
-            if (fog && material->fog) {
+            if (fogKind != 0) {
 
-                if (drawsShownLight()) {
-                    // a shader's own fog has to come out as the colour the scene gave it
-                    FogVariant lit = *fog;
-                    std::visit([this](auto& f) { f.color = lightOf(f.color); }, lit);
-                    materials.refreshFogUniforms(m_uniforms, lit, fogAir_, currentOutputColorSpace());
-                } else {
-                    materials.refreshFogUniforms(m_uniforms, *fog, fogAir_, currentOutputColorSpace());
-                }
+                // for a shader with a fog of its own, a layer without one is as dense everywhere as at its base
+                FogVariant fog = scene->fog ? *scene->fog : Fog(fogLayer_.medium.colour, 0.f, 1.f / std::max(fogLayer_.medium.density, 1e-6f));
+                // and it has to come out as the colour the scene gave it
+                if (drawsShownLight()) std::visit([this](auto& f) { f.color = lightOf(f.color); }, fog);
+                materials.refreshFogUniforms(m_uniforms, fog, fogAir_, fogLayer_, currentOutputColorSpace());
             }
 
             materials.refreshMaterialUniforms(m_uniforms, material, _pixelRatio, _size.height(), _transmissionRenderTarget.get());

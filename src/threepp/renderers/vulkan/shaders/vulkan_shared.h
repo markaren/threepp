@@ -487,7 +487,7 @@ namespace threepp::vulkan_pt {
         // read it). skinScatter scales the profile's distances (1 = human skin).
         float skin;
         float skinScatter;
-        // Material::fog false: 1 = the air medium (scene.fog, setHeightFog) and
+        // Material::fog false: 1 = the air medium (scene.fog, scene.heightFog) and
         // the underwater murk leave this surface's own light alone (three.js's
         // material.fog = false: a sky dome, a backdrop), 0 = fogged, as every
         // record that never sets it is. What an additive or alpha blend lets

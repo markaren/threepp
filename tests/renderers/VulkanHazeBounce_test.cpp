@@ -1,4 +1,4 @@
-// VulkanHazeBounce_test: the light the haze itself gives (scene.fog, setHeightFog), on what no other light reaches.
+// VulkanHazeBounce_test: the light the haze itself gives (scene.fog, scene.heightFog), on what no other light reaches.
 //
 // A floor under a roof, with a wall behind it, open to one side. The sun is behind the wall and the sky is black, so all
 // that lights the floor is the sun in the air outside. In clear air it is black; in haze it is as the path tracer has it:
@@ -83,7 +83,7 @@ namespace {
         scene.add(block(8.f, 2.8f, 0.2f, 0.f, 1.2f, 3.1f, 0.1f));
         if (cliff) scene.add(block(4000.f, 4000.f, 10.f, 0.f, 0.f, -120.f, 0.f));
         if (air != Air::Clear) scene.fog = FogExp2(Color(1.f, 1.f, 1.f), air == Air::Even ? 0.01f : 1e-7f);
-        std::optional<VulkanRenderer::HeightFogSettings> layer;
+        std::optional<HeightFog> layer;
         if (air == Air::Layer) {
             layer.emplace();
             layer->density = 0.02f;
@@ -91,7 +91,7 @@ namespace {
             layer->falloff = 30.f;
             layer->noiseAmount = 0.f;
         }
-        renderer.setHeightFog(layer);
+        scene.heightFog = layer;
 
         PerspectiveCamera camera(50.f, static_cast<float>(kW) / kH, 0.05f, 5000.f);
         camera.position.set(0.f, 1.2f, 1.6f);
@@ -131,7 +131,7 @@ namespace {
             scene.add(sun);
             scene.add(block(40.f, 0.2f, 40.f, 0.f, 599.9f, 0.f, 0.8f));
             scene.add(block(1.f, 1.f, 1.f, 2.f, 600.5f, 0.f, 0.8f));
-            std::optional<VulkanRenderer::HeightFogSettings> layer;
+            std::optional<HeightFog> layer;
             if (mist) {
                 layer.emplace();
                 layer->density = 0.02f;
@@ -139,7 +139,7 @@ namespace {
                 layer->falloff = 2.f;
                 layer->noiseAmount = 0.f;
             }
-            renderer.setHeightFog(layer);
+            scene.heightFog = layer;
             PerspectiveCamera camera(50.f, static_cast<float>(kW) / kH, 0.05f, 5000.f);
             camera.position.set(0.f, 604.f, 5.f);
             camera.lookAt({0.f, 600.f, 0.f});
@@ -147,7 +147,6 @@ namespace {
             const auto px = renderer.readRGBPixels();
             seen[mist] = middle([&](std::size_t i) { return vktest::srgbByteToLinear(px[i]); });
         }
-        renderer.setHeightFog(std::nullopt);
         std::printf("  without the mist %.4f, with it %.4f\n", seen[0], seen[1]);
         check(seen[0] > 0.05, "the sky lights the floor");
         check(std::abs(seen[1] - seen[0]) < 0.03 * seen[0], "as much with a mist far below");

@@ -455,10 +455,15 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     add_vulkan_test(VulkanEmitterVideo_test)
 
     # A glTF normal map leans the surface up the picture with and without a
-    # TANGENT attribute, and Texture::flipY (GLRenderer's, see
-    # GLGltfNormalMap_test) leaves the Vulkan frame as it is. Twice: ray
-    # traced where the GPU can, and in the no-ray-tracing mode.
+    # TANGENT attribute, and Texture::flipY turns it over as it does on GL
+    # (GLGltfNormalMap_test). Twice: ray traced where the GPU can, and in the
+    # no-ray-tracing mode.
     add_vulkan_test(VulkanGltfNormalMap_test SRC NORT)
+
+    # A normal map leans the surface the way its picture says whichever way the
+    # UVs run, mirrored too: the G-buffer both ways it is drawn, and the path
+    # tracer (GLMirroredNormalMap_test holds GL to the same numbers).
+    add_vulkan_test(VulkanMirroredNormalMap_test NORT)
 
     # A material edited after its first frame (a colour, an emission, a map's
     # offset, a map swapped, an edit while hidden) shows without needsUpdate(),

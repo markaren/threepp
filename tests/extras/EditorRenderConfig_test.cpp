@@ -40,9 +40,9 @@ TEST_CASE("a config identical to the baseline encodes to nothing", "[render]") {
 
     // ...and the difference is what a save writes, not the whole state.
     RenderConfig fogged = base;
-    fogged.heightFog = true;
-    fogged.fogDensity = 0.05f;
-    REQUIRE(fogged.encode(base) == "heightfog=1;fogdensity=0.05");
+    fogged.fogAnisotropy = 0.5f;
+    fogged.beamDensity = 0.05f;
+    REQUIRE(fogged.encode(base) == "foganiso=0.5;beams=0.05");
 }
 
 TEST_CASE("an absent key means the baseline, not the struct default", "[render]") {
@@ -94,11 +94,6 @@ TEST_CASE("every field survives the round trip", "[render]") {
     config.motionBlur = 0.35f;
     config.bloom = 0.15f;
     config.bloomThreshold = 2.f;
-    config.heightFog = true;
-    config.fogDensity = 0.03f;
-    config.fogBaseY = -2.f;
-    config.fogFalloff = 120.f;
-    config.fogNoise = 0.8f;
     config.fogAnisotropy = 0.4f;
     config.beamDensity = 0.02f;
     config.beamAnisotropy = 0.7f;
@@ -146,8 +141,8 @@ TEST_CASE("a save from a renderer without a setting passes the stored one on", "
     RenderConfig now = base;
     now.exposure = 1.75f;
 
-    const auto text = now.encodeOver("exposure=0.5;bloom=0.4;heightfog=1;upscaler=taa;newfangled=7", base, keep);
-    REQUIRE(text == "exposure=1.75;bloom=0.4;heightfog=1;upscaler=taa;newfangled=7");
+    const auto text = now.encodeOver("exposure=0.5;bloom=0.4;clouds=1;upscaler=taa;newfangled=7", base, keep);
+    REQUIRE(text == "exposure=1.75;bloom=0.4;clouds=1;upscaler=taa;newfangled=7");
 
     // A setting that went back to the baseline is not brought back by the entry.
     REQUIRE(base.encodeOver("exposure=0.5;bloom=0.4", base, keep) == "bloom=0.4");

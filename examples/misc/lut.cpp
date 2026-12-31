@@ -208,7 +208,7 @@ int main() {
     auto& panel = ui.add<ui::Panel>("Lut");
     panel.select("Functions", 0, names, {}).bind({[&] { return static_cast<int>(std::ranges::find(names, selectedFunction) - names.begin()); },
                                                   [&](const int& index) { changeFunction(names[index]); }});
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, scene);
 
     canvas.onKeyPressed([&](KeyEvent evt) {
         std::optional<size_t> key;

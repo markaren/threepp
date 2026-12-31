@@ -235,7 +235,7 @@ int main() {
 
     gui.separator();
     gui.label("Drag = orbit, scroll = zoom").addClass("muted");
-    gui.body().add<ui::RendererSettings>(renderer);
+    gui.body().add<ui::RendererSettings>(renderer, scene);
 
     canvas.onWindowResize([&](const WindowSize& ns) {
         renderer.setSize(ns);

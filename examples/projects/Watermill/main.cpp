@@ -173,14 +173,12 @@ int main(int argc, char** argv) {
         // thinner by the water than GL's, but thinning far more slowly with height, so the ranges kilometres off
         // stand in blue haze behind the valley
         scene->fog = FogExp2(Color(0.62f, 0.70f, 0.74f), 0.004f * airScale);
-#ifdef THREEPP_WITH_VULKAN
-        VulkanRenderer::HeightFogSettings air;
+        HeightFog air;
         air.density = 0.f;
         air.baseY = 0.f;
         air.falloff = 150.f;
         air.noiseAmount = 0.f;
-        vk->setHeightFog(air);
-#endif
+        scene->heightFog = air;
     }
 
     auto sun = DirectionalLight::create(Color(1.f, 0.94f, 0.82f), 3.4f);

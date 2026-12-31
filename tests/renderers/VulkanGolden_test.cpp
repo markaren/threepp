@@ -406,7 +406,6 @@ int main(int argc, char** argv) {
     const auto shadowMode0 = renderer.shadowMode();
     const bool probeGI0 = renderer.probeGI();
     const auto clouds0 = renderer.clouds();
-    const auto heightFog0 = renderer.heightFog();
     const auto volumetrics0 = renderer.deferredVolumetrics();
     const float sunRadius0 = renderer.sunAngularRadius();
     const float dispPixelEdge0 = renderer.displacementPixelEdge();
@@ -417,7 +416,6 @@ int main(int argc, char** argv) {
         renderer.setShadowMode(shadowMode0);
         renderer.setProbeGI(probeGI0);
         renderer.setClouds(clouds0);
-        renderer.setHeightFog(heightFog0);
         renderer.setDeferredVolumetrics(volumetrics0.first, volumetrics0.second);
         renderer.setSunAngularRadius(sunRadius0);
     };
@@ -526,14 +524,13 @@ int main(int argc, char** argv) {
             // bit-exact with and without RT; gated as lamps for the same reason.
             {"fog_froxels", [](Scene& s, PerspectiveCamera& cam, const std::shared_ptr<Texture>&) {
                  buildLampRoom(s, cam);
+                 auto& layer = s.heightFog.emplace();
+                 layer.density = 0.2f;
+                 layer.baseY = -1.f;
+                 layer.falloff = 6.f;
+                 layer.noiseAmount = 0.f;// a smooth profile, independent of the noise field
              },
              /*maxDelta=*/96, [](VulkanRenderer& r) {
-                 VulkanRenderer::HeightFogSettings hf;
-                 hf.density = 0.2f;
-                 hf.baseY = -1.f;
-                 hf.falloff = 6.f;
-                 hf.noiseAmount = 0.f;// a smooth profile, independent of the noise field
-                 r.setHeightFog(hf);
                  r.setDeferredVolumetrics(0.3f, 0.6f);
              }},
             // A room open to the sky on one side and lit only through that

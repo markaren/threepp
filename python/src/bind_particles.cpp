@@ -159,7 +159,7 @@ namespace threepp_py {
                                "many metres of view depth, so a quad through the ground meets it as a "
                                "gradient instead of a hard line. 0 = off (the default). Vulkan only.")
                 .def_readwrite("fog", &ParticleField::BillboardRepr::fog,
-                               "Share of the camera leg's fog (scene.fog, set_height_fog, the underwater murk) "
+                               "Share of the camera leg's fog (scene.fog, scene.height_fog, the underwater murk) "
                                "that dims the sprites: exp(-fog x optical depth). 1 (default) = physical; 0 = "
                                "unfogged, as material.fog = False; in between for sky-scale sprites km away, whose "
                                "sky is fogged by a horizon band, not by its distance.")

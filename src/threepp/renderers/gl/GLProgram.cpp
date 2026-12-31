@@ -227,7 +227,7 @@ namespace {
                 ss << "unable to resolve #include <" << sub.str() << ">";
                 throw std::logic_error(ss.str());
             }
-            result.append(r);
+            result.append(resolveIncludes(r));// a chunk may include another
             ++rex_it;
         }
 
@@ -437,6 +437,7 @@ GLProgram::GLProgram(const GLRenderer* renderer, std::string cacheKey, const Pro
                     "#define MAX_BONES " + std::to_string(parameters->maxBones),
                     (parameters->useFog && parameters->fog) ? "#define USE_FOG" : "",
                     (parameters->useFog && parameters->fogExp2) ? "#define FOG_EXP2" : "",
+                    (parameters->useFog && parameters->fogLayer) ? "#define FOG_LAYER" : "",
 
                     parameters->map ? "#define USE_MAP" : "",
                     parameters->envMap ? "#define USE_ENVMAP" : "",
@@ -591,6 +592,8 @@ GLProgram::GLProgram(const GLRenderer* renderer, std::string cacheKey, const Pro
 
                     (parameters->useFog && parameters->fog) ? "#define USE_FOG" : "",
                     (parameters->useFog && parameters->fogExp2) ? "#define FOG_EXP2" : "",
+                    (parameters->useFog && parameters->fogLayer) ? "#define FOG_LAYER" : "",
+                    (parameters->useFog && parameters->fogTopNoise) ? "#define FOG_TOP_NOISE" : "",
 
                     parameters->map ? "#define USE_MAP" : "",
                     parameters->matcap ? "#define USE_MATCAP" : "",

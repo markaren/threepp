@@ -189,7 +189,7 @@ int main() {
     functionSelect->bind({[&] { return indexOf(functionNames, selectedFunction); },
                           [&](const int& i) { changeFunction(functionNames[i]); }});
     panel.row("Functions", functionSelect);
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, scene);
 
     canvas.onKeyPressed([&](KeyEvent evt) {
         std::optional<int> key;

@@ -176,7 +176,7 @@ int main() {
     ui::Document ui(canvas);
     auto& panel = ui.add<ui::Panel>("Options");
     panel.checkbox("animate", animate);
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, scene);
 
     Clock clock;
     canvas.animate([&] {

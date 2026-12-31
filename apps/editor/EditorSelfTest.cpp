@@ -6853,9 +6853,9 @@ int EditorApp::runSelfTest() {
         // What this renderer or this machine does not have is passed on, not dropped.
         auto& stored = document_.scene().userData[RenderConfig::userDataKey];
         if (!usingVulkan()) {
-            stored = std::string("exposure=0.5;bloom=0.4;heightfog=1;fogdensity=0.05");
+            stored = std::string("exposure=0.5;bloom=0.4;clouds=1;cloudcoverage=0.3");
             saveSceneAs(renderPath);
-            check(entry() == "exposure=1.75;bloom=0.4;heightfog=1;fogdensity=0.05",
+            check(entry() == "exposure=1.75;bloom=0.4;clouds=1;cloudcoverage=0.3",
                   "a save under OpenGL keeps what only Vulkan has");
         }
 #ifdef THREEPP_WITH_VULKAN

@@ -28,7 +28,7 @@ namespace threepp::vulkan::impl {
         // Phase 2 "one knob": scene.fog is the primary control — when present it
         // supplies the medium density (FogExp2.density / linear-Fog span) + colour
         // and the froxel volumetrics run in heterogeneous mode with a near-uniform
-        // default profile (baseY 0, huge falloff). setHeightFog is the advanced
+        // default profile (baseY 0, huge falloff). scene.heightFog is the advanced
         // profile control: it sets baseY/falloff/noise. An explicit height-fog
         // density (> 0) is the profile's density; scene.fog's density then stays
         // in the medium as uniform air under it (mediumAirThisFrame_ below).
@@ -37,6 +37,7 @@ namespace threepp::vulkan::impl {
         float mediumBaseYThisFrame_   = 0.0f;
         float mediumFalloffThisFrame_ = 1.0e6f;
         float mediumNoiseThisFrame_   = 0.0f;
+        bool  mediumOwnDensityThisFrame_ = false;// Scene::heightFog has a density above 0
         // The air under an explicit height fog: scene.fog's density (FogExp2
         // density, or linear Fog's 1 / span) as a uniform σ_t added to the height
         // fog's profile, so a ground mist and the thin air above it are one medium
@@ -53,7 +54,7 @@ namespace threepp::vulkan::impl {
         // approximation). Consumed by the overlay particle draw in the record.
         float mediumTintThisFrame_[3] = {1.0f, 1.0f, 1.0f};
         // Near-uniform default profile falloff (m) when scene.fog drives the
-        // medium without an explicit setHeightFog profile. exp(-y/H) ≈ 1 over any
+        // medium without an explicit scene.heightFog profile. exp(-y/H) ≈ 1 over any
         // real scene extent, and heightFogOpticalDepth clamps y<baseY to full
         // density → a homogeneous medium (the degenerate case of the height-fog
         // integral). The sky path detects this magnitude to avoid a divergent
@@ -78,16 +79,6 @@ namespace threepp::vulkan::impl {
         float cloudTopY_       = 1400.0f;
         float cloudEvolveSpeed_= 1.0f;
         float cloudWind_[3]    = {8.0f, 0.0f, 2.0f};
-        // Near-field heterogeneous height fog (VulkanRenderer::setHeightFog).
-        bool  heightFogEnabled_    = false;
-        float heightFogDensity_    = 0.02f;
-        float heightFogBaseY_      = 0.0f;
-        float heightFogFalloff_    = 80.0f;
-        float heightFogNoiseAmount_= 0.6f;
-        float heightFogTopNoise_      = 0.0f;
-        float heightFogTopNoiseScale_ = 150.0f;
-        float heightFogTopNoiseSpeed_ = 4.0f;
-
         uint32_t fogMarchSteps_   = kFogMarchSteps;
         float    fogMarchRtRange_ = 0.f;
         // setFogMarchHalfRes: fog_march.comp at half res.

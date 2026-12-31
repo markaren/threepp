@@ -516,14 +516,14 @@ std::shared_ptr<DataTexture> Bake::normalMap(std::span<const Vector3> normals) c
     check(normals.size(), "normals");
     std::vector<float> out(3 * texels_.size());
     each(texels_.size(), [&](std::size_t i) {
-        // The axes the renderers take: along the surface where u grows, square to the normal, and the third to these two.
+        // The axes the renderers take: along the surface where u grows, square to the normal, and the third to these two, on the side where v grows.
         const unsigned int* v = &mesh_->index[3 * static_cast<std::size_t>(spots_[i].triangle)];
         const Vector3 a = mesh_->positions[v[0]], e = mesh_->positions[v[1]] - a, f = mesh_->positions[v[2]] - a, up = mesh_->facing(spots_[i]);
         const float* p = &uv_[2 * static_cast<std::size_t>(v[0])];
         const float *q = &uv_[2 * static_cast<std::size_t>(v[1])], *r = &uv_[2 * static_cast<std::size_t>(v[2])];
         const bool mirrored = (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]) < 0.f;
         const Vector3 along = (e * (r[1] - p[1]) - f * (q[1] - p[1])) * (mirrored ? -1.f : 1.f);
-        const Vector3 x = unit(along - up * along.dot(up), {}), y = cross(up, x);
+        const Vector3 x = unit(along - up * along.dot(up), {}), y = cross(up, x) * (mirrored ? -1.f : 1.f);
         const Vector3 is = unit({normals[i].dot(x), normals[i].dot(y), std::max(normals[i].dot(up), kUpright)}, {0.f, 0.f, 1.f});
         for (std::size_t k = 0; k < 3; ++k) out[3 * i + k] = is[k] * 0.5f + 0.5f;
     });

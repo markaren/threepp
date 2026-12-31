@@ -603,7 +603,7 @@ int main(int argc, char** argv) {
         scene.fog = FogExp2(Color(0.52f, 0.64f, 0.82f), 2.6e-5f * haze * std::sqrt(24000.f / params.worldSize));
     });
 
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, scene);
 
     canvas.onWindowResize([&](const WindowSize& ns) {
         renderer->setSize(ns);

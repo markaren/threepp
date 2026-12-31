@@ -91,7 +91,10 @@ namespace threepp::shaders {
                 {"fogNear", Uniform(1.f)},
                 {"fogFar", Uniform(2000.f)},
                 {"fogColor", Uniform(Color(0xffffff))},
-                {"fogAir", Uniform(std::vector<Vector3>(6))}};
+                {"fogAir", Uniform(std::vector<Vector3>(6))},
+                {"fogLayer", Uniform(Vector4())},
+                {"fogTop", Uniform(Vector2())},
+                {"fogTopOffset", Uniform(Vector3())}};
 
         UniformMap lights{
                 {"ambientLightColor", Uniform()},

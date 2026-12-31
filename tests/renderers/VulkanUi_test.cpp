@@ -32,6 +32,15 @@ namespace {
         return nullptr;
     }
 
+    const ui::Element* rowNamed(const ui::Element& in, const std::string& name) {
+        const auto& parts = in.children();
+        if (in.type() == "row" && !parts.empty() && parts[0]->text() == name) return &in;
+        for (const auto& part : parts) {
+            if (const auto* found = rowNamed(*part, name)) return found;
+        }
+        return nullptr;
+    }
+
 }// namespace
 
 int main() {
@@ -140,6 +149,19 @@ int main() {
         panel.update(0.f);
         check(fast->value(), "turned on by the program, it is shown on");
         renderer.setFastMode(false);
+    }
+
+    // The scene's height fog is there with a scene, its shape with a layer.
+    auto& ofScene = panel.add<ui::RendererSettings>(renderer, *scene, "With the scene", true);
+    check(!rowNamed(settings, "Height fog density") && rowNamed(ofScene, "Height fog density"), "the scene's fog where there is a scene");
+    if (const auto* falloff = rowNamed(ofScene, "Falloff (m)")) {
+        panel.update(0.f);
+        check(!falloff->visible(), "no shape without a layer");
+        scene->heightFog.emplace();
+        panel.update(0.f);
+        check(falloff->visible(), "and one with it");
+    } else {
+        check(false, "a row for the falloff");
     }
 
     return failures ? 1 : 0;

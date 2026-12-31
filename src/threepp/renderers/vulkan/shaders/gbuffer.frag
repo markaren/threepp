@@ -426,7 +426,10 @@ void main() {
             const float Tlen = length(T);
             if (Tlen > 1e-6) {
                 T /= Tlen;
-                const vec3 B = cross(N, T);
+                // The third axis goes the way v grows, which is cross(N, T) only where the picture is not mirrored. The
+                // window's y runs down, so det is negative where it is not, seen from the front; seen from the back
+                // every picture is mirrored once more, and its frame stays the one it has on the front.
+                const vec3 B = (det < 0.0) == FRONT_FACING ? cross(N, T) : -cross(N, T);
                 const int nidx = clamp(m.normalTexIndex, 0, int(kMaxMaterialTextures) - 1);
                 const vec2 uvN = (m.uvTransformNormal * vec3(vUv, 1.0)).xy;
                 const vec3 nTap = MAP(nidx, uvN, mat2(m.uvTransformNormal) * duvx, mat2(m.uvTransformNormal) * duvy).rgb * 2.0 - 1.0;

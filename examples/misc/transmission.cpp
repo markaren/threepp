@@ -81,7 +81,7 @@ int main() {
     iridescence.slider("Iridescence", glassMat->iridescence, 0.f, 1.f).onChange(changed);
     iridescence.slider("Iridescence IOR", glassMat->iridescenceIOR, 1.f, 2.5f).onChange(changed);
     iridescence.slider("Film Thickness (nm)", glassMat->iridescenceThicknessNm, 0.f, 1600.f).onChange(changed);
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, *scene);
 
     OrbitControls controls(*camera, canvas);
 

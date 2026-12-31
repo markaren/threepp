@@ -352,12 +352,12 @@ namespace {
         ambient.color.setRGB(0.66f, 0.71f, 0.80f);
         ambient.intensity = (rain ? 0.35f : 0.50f) * math::PI;// irradiance (three.js r155+)
 
-        VulkanRenderer::HeightFogSettings hf;
+        HeightFog hf;
         hf.baseY       = 0.0f;
         hf.density     = rain ? 0.016f : 0.010f;
         hf.falloff     = 2.2f;
         hf.noiseAmount = 0.35f;
-        renderer.setHeightFog(hf);
+        scene.heightFog = hf;
     }
 
 }// namespace
@@ -461,12 +461,12 @@ int main(int argc, char** argv) {
         // Same argument as the thinner density above: the F5 pose looks DOWN a
         // short leg at pale surfaces, and the falling column's air haze buys
         // nothing there but contrast it takes away.
-        VulkanRenderer::HeightFogSettings hf;
+        HeightFog hf;
         hf.baseY       = 0.f;
         hf.density     = 0.005f;
         hf.falloff     = 2.2f;
         hf.noiseAmount = 0.35f;
-        renderer.setHeightFog(hf);
+        scene.heightFog = hf;
     }
 
     // ── The field ───────────────────────────────────────────────────────────
@@ -770,7 +770,7 @@ int main(int argc, char** argv) {
                     "written on the device by particle_emit.comp from a "
                     "closed-form trajectory. Per-frame CPU cost: two floats. "
                     "SPACE stops it.");
-        panel.body().add<ui::RendererSettings>(renderer);
+        panel.body().add<ui::RendererSettings>(renderer, scene);
         keys = std::make_unique<KeyAdapter>(KeyAdapter::Mode::KEY_PRESSED, [&](KeyEvent evt) {
             if (evt.key == Key::SPACE) {
                 falling = !falling;

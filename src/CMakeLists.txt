@@ -390,6 +390,7 @@ set(privateHeaders
 
         "threepp/renderers/GLCubeRenderTarget.hpp"
 
+        "threepp/renderers/common/AirMedium.hpp"
         "threepp/renderers/common/EnvSunExtract.hpp"
         "threepp/renderers/common/Lights.hpp"
         "threepp/renderers/common/RenderLists.hpp"
@@ -975,6 +976,8 @@ set(sources
         # the radiance along a direction, its sun as an EnvSunExtract. The
         # Vulkan backend bakes the model from it (vulkan/SkyBake).
         "threepp/renderers/common/PreethamSky.cpp"
+        # Scene::fog and Scene::heightFog as the one air both renderers draw.
+        "threepp/renderers/common/AirMedium.cpp"
         # The cloud layer's noise as two tiling volumes (VulkanRenderer::setClouds).
         "threepp/renderers/common/CloudNoise.cpp"
         "threepp/renderers/common/OceanFoamTile.cpp"

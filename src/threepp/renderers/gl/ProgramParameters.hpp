@@ -120,6 +120,8 @@ namespace threepp {
             bool fog{};
             bool useFog{};
             bool fogExp2{};
+            bool fogLayer{};   // Scene::heightFog
+            bool fogTopNoise{};// and its topNoise
 
             bool flatShading{};
 

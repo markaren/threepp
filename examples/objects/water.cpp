@@ -99,7 +99,7 @@ int main() {
     panel.slider("azimuth", azimuth, -180, 180).onChange([&](float) {
         computeSunPosition();
     });
-    panel.body().add<ui::RendererSettings>(renderer);
+    panel.body().add<ui::RendererSettings>(renderer, *scene);
 
     Clock clock;
     auto& timeUniform = waterUniforms.at("time");

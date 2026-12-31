@@ -138,7 +138,7 @@ int main(int argc, char** argv) {
     ui::Document ui(canvas);
     auto& panel = ui.add<ui::Panel>("Bistro scene");
     panel.button("Toggle bistro lights", toggleBistroLights);
-    panel.body().add<ui::RendererSettings>(renderer);
+    panel.body().add<ui::RendererSettings>(renderer, scene);
 
     canvas.onWindowResize([&](const WindowSize& ns) {
         renderer.setSize(ns);

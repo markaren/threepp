@@ -34,7 +34,7 @@ float fogPathLength(vec3 a, vec3 b) {
     const float t = ya / (ya - yb);               // surface crossing
     return (ya < 0.0) ? full * t : full * (1.0 - t);
 }
-// ── Heterogeneous height-fog surface extinction (setHeightFog) ───────────────
+// ── Heterogeneous height-fog surface extinction (scene.heightFog) ───────────────
 // Closed-form exponential-height-fog optical depth along [a,b] (ignores the
 // noise modulation — a smooth mean is exactly what the FAR remainder wants).
 // Clipped at the waterline, so the air medium does not fill the water column
@@ -43,7 +43,7 @@ float fogPathLength(vec3 a, vec3 b) {
 // carry an extinction the shade never applied and glow through the murk.
 #include "height_fog.glsl"
 // The base height of a leg ending at p: clouds.hfBaseY, displaced by the fog-top
-// noise when HeightFogSettings::topNoise is set.
+// noise when HeightFog::topNoise is set.
 float heightFogBaseYAt(vec3 p) {
     return heightFogDisplacedBaseY(p, clouds.hfBaseY, fog.hfTopNoise, fog.hfTopInvScale, fog.hfTopOffset);
 }
@@ -1118,29 +1118,13 @@ vec3 murkAmbient(vec3 amb, vec3 P, vec3 dir) {
 // the zenith — aerial perspective / a horizon haze band. Density drives overall
 // strength so thin fog barely tints the sky and thick fog closes it off. The
 // volumetric sun glow is added AFTER this, so it still blooms through the haze.
-// Closed-form height-fog optical depth of an INFINITE view ray from height
-// `fromY` toward `dir` — the sky's aerial-perspective haze band (the surface
-// path's finite heightFogOpticalDepth taken to t→∞). World-Y profile, matching the
-// surface path so a distant valley wall and the sky behind it converge to the
-// SAME haze at the horizon. The ray geometry itself horizon-weights it (a short
-// column at the zenith → clear for thin mist; a long grazing column near the
-// horizon → closed). Near-horizontal / downward rays never leave the layer, so
-// the elevation is floored (else OD→∞).
-float heightFogSkyOpticalDepth(vec3 dir, float fromY) {
-    if (clouds.hfDensity <= 0.0) return 0.0;
-    const float H    = max(clouds.hfFalloff, 1e-3);
-    // Height of the ray's START above the fog base.
-    const float hCam = fromY - clouds.hfBaseY;
-    const float m    = max(dir.y, 0.02);                     // elevation; floor the horizon
-    // ∫₀^∞ σ0·e^(−max(hCam+m·t,0)/H) dt. Above base: a pure decaying column;
-    // below base: a constant-σ0 slab (−hCam/m long) precedes the decaying part.
-    return (hCam >= 0.0) ? clouds.hfDensity * H / m * exp(-hCam / H)
-                         : clouds.hfDensity / m * (H - hCam);
-}
+// The sky's haze band is heightFogSkyOpticalDepth's: a world-Y profile, matching
+// the surface path, so a distant valley wall and the sky behind it converge to
+// the SAME haze at the horizon.
 // open: how much of the sky lights the haze on this leg (airSkyOpen).
 vec3 applySkyFog(vec3 sky, vec3 dir, float fromY, float open) {
     // Phase 2: ONE air medium. Its density is hfDensity when the froxels are
-    // active (scene.fog OR setHeightFog both feed it now), else the homogeneous
+    // active (scene.fog OR scene.heightFog both feed it now), else the homogeneous
     // scene-fog σ (a vestigial path — the air medium is always hetero when fog is
     // present). Composing BOTH bands would double the sky haze, so pick one.
     const bool  hetero = clouds.hfDensity > 0.0;
@@ -1160,7 +1144,7 @@ vec3 applySkyFog(vec3 sky, vec3 dir, float fromY, float open) {
     // finite leg) does the horizon closure, exactly as the homogeneous march did.
     float T;
     if (hetero && clouds.hfFalloff < 4000.0) {
-        T = exp(-min(heightFogSkyOpticalDepth(dir, fromY), 80.0));// saturate: no Inf into exp
+        T = exp(-min(heightFogSkyOpticalDepth(dir.y, fromY, clouds.hfDensity, clouds.hfFalloff, clouds.hfBaseY), 80.0));// saturate: no Inf into exp
         // The uniform air under the layer (hfAir): its column to infinity is
         // infinite, so it takes the bounded horizon band a uniform scene fog
         // gets below, and the distant surfaces' closed-form haze closes the
@@ -1369,6 +1353,12 @@ vec3 volumetricSpotScatter(vec3 ro, vec3 rd, float tMax, ivec2 px) {
     return sum;
 }
 
+// The way volumetricDirScatter marches a leg of length tMax along rd: one out to the sky
+// (tMax 1e30) by heightFogSkyLeg, unless there is a water surface, which ends the air
+// under the horizon.
+vec3 airSkyLeg(vec3 rd, float tMax) {
+    return tMax > 1e29 && fog.waterSurfaceY > 1e29 ? heightFogSkyLeg(rd) : rd;
+}
 // How far volumetricDirScatter marches a leg of length tMax from ro along rd:
 // to its end, or to the nearest of two limits past which nothing is left to
 // gather, so a sky pixel's huge tMax doesn't spend its steps there:
@@ -1395,7 +1385,7 @@ float airMarchLength(vec3 ro, vec3 rd, float tMax) {
 // airMarchLength as the half-res march stores it and the upsample matches it
 // (fogHalfImage.a, rgba16f: 65504 at most). The sky shares its value with the
 // land beside it when that is past the air, where their marches are the same.
-float fogHalfLeg(vec3 ro, vec3 rd, float tMax) { return min(airMarchLength(ro, rd, tMax), 6.5e4); }
+float fogHalfLeg(vec3 ro, vec3 rd, float tMax) { return min(airMarchLength(ro, airSkyLeg(rd, tMax), tMax), 6.5e4); }
 
 // ── Directional-light volumetric single scattering (god rays / aerial glow) ───
 // Ray-marches the WHOLE camera→surface (or →sky-cap) segment [0, tEnd]; at each
@@ -1439,6 +1429,9 @@ vec3 volumetricDirScatter(vec3 ro, vec3 rd, float tMax, ivec2 px, float dustAt, 
     // (never exactly at ro), so no epsilon is needed; heightFogOpticalDepth(ro,ro)
     // is 0 (T=1) anyway.
     float tStart = 0.0;
+    // The steps stand along the leg, the phase is the ray's own.
+    const vec3 eyeRay = rd;
+    rd = airSkyLeg(rd, tMax);
     // The per-step `trCam` break below is the exact cutoff; airMarchLength only
     // sizes dt.
     const float tEnd = airMarchLength(ro, rd, tMax);
@@ -1487,7 +1480,7 @@ vec3 volumetricDirScatter(vec3 ro, vec3 rd, float tMax, ivec2 px, float dustAt, 
     float phase[8];// lights.dirLights
     float phaseMax = 0.0;
     for (uint i = 0u; i < lights.dirCount; ++i) {
-        phase[i] = hgPhase(dot(normalize(lights.dirLights[i].direction), rd), hgG);// forward glow toward the sun
+        phase[i] = hgPhase(dot(normalize(lights.dirLights[i].direction), eyeRay), hgG);// forward glow toward the sun
         phaseMax = max(phaseMax, phase[i]);
     }
 

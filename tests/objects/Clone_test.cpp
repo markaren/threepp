@@ -364,6 +364,7 @@ TEST_CASE("a Scene clone keeps background and fog") {
     auto scene = Scene::create();
     scene->background = Color(0x102030);
     scene->fog = Fog(0x405060, 2, 80);
+    scene->heightFog = HeightFog{0.01f, 2.f, 30.f};
     scene->autoUpdate = false;
     scene->add(Mesh::create(BoxGeometry::create(), MeshBasicMaterial::create()));
 
@@ -373,6 +374,7 @@ TEST_CASE("a Scene clone keeps background and fog") {
     CHECK(clone->background.color() == Color(0x102030));
     REQUIRE(clone->fog.has_value());
     CHECK(std::get<Fog>(*clone->fog) == Fog(0x405060, 2, 80));
+    CHECK(clone->heightFog == scene->heightFog);
     CHECK_FALSE(clone->autoUpdate);
     CHECK(clone->children.size() == 1);
 }

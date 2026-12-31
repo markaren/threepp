@@ -2287,6 +2287,10 @@ namespace {
                 }
                 data["fog"] = entry;
             }
+            if (const auto& layer = scene->heightFog) {
+                data["threeppHeightFog"] = json{{"density", layer->density}, {"baseY", layer->baseY}, {"falloff", layer->falloff}, {"noiseAmount", layer->noiseAmount},
+                                                {"topNoise", layer->topNoise}, {"topNoiseScale", layer->topNoiseScale}, {"topNoiseSpeed", layer->topNoiseSpeed}};
+            }
             if (const auto& wind = scene->wind; wind.strength != 0 || wind.time != 0 || !wind.toward.equals(SceneWind().toward)) {
                 data["threeppWind"] = json{{"toward", toArray(wind.toward)}, {"strength", wind.strength}, {"time", wind.time}};
             }

@@ -147,7 +147,7 @@ int main(int argc, char** argv) {
     views.setStyle("display: flex; gap: 8px");
     views.add<ui::Button>("Sensor view", [&] { resetView(true); });
     views.add<ui::Button>("Orbit view", [&] { resetView(false); });
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, *scene);
 
     auto printIntrinsics = [](const char* name, const RealSenseL515::Intrinsics& k) {
         std::cout << name << " " << k.width << "x" << k.height << ": fx " << k.fx << " fy " << k.fy

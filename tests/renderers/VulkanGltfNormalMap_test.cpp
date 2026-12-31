@@ -1,18 +1,16 @@
 // VulkanGltfNormalMap_test - a glTF normal map on VulkanRenderer leans the
-// surface the way the map says, with and without a TANGENT attribute, and
-// Texture::flipY does not change what Vulkan draws.
+// surface the way the map says, with and without a TANGENT attribute.
 //
 // The G-buffer builds a normal map's frame from screen-space derivatives with
-// the bitangent cross(N, T), which points up the picture for either row order,
-// so it reads a glTF map correctly as it is. Texture::flipY is for GLRenderer,
-// whose derivative frame runs along +v instead (GLGltfNormalMap_test); Vulkan
-// must not read it. The fixture is gltf_relief_quad.hpp: a quad whose normal
-// map leans it up the picture (world +Y), lit once from above and once from
-// below.
+// the bitangent along +v, as GLRenderer does (GLGltfNormalMap_test). glTF runs
+// v down the picture, so the map's y is negated for a texture whose rows were
+// decoded top-down (Texture::flipY false, which the glTF loader sets). The
+// fixture is gltf_relief_quad.hpp: a quad whose normal map leans it up the
+// picture (world +Y), lit once from above and once from below.
 //
 //   1. No TANGENT: brighter lit from above.
 //   2. TANGENT: the same.
-//   3. The map's flipY set the other way: the same frame.
+//   3. The map's flipY set the other way: the relief comes out upside down.
 //   4. No validation errors.
 //
 // ctest runs it twice: as is (ray traced where the GPU can) and with
@@ -70,14 +68,12 @@ namespace {
 
     struct Lit {
         double above = 0, below = 0;
-        std::vector<unsigned char> aboveFrame;
     };
 
     Lit litBothWays(VulkanRenderer& r, Scene& scene, Camera& cam, DirectionalLight& light) {
         Lit lit;
         light.position.copy(reliefquad::lightAbove(false)).multiplyScalar(5.f);
-        lit.aboveFrame = settle(r, scene, cam);
-        lit.above = middle(lit.aboveFrame);
+        lit.above = middle(settle(r, scene, cam));
         light.position.copy(reliefquad::lightBelow(false)).multiplyScalar(5.f);
         lit.below = middle(settle(r, scene, cam));
         return lit;
@@ -148,19 +144,8 @@ int main() {
             material->needsUpdate();
         }
         const Lit flipped = litBothWays(renderer, scene, *camera, *sun);
-        int worst = 0;
-        if (flipped.aboveFrame.size() == noTangent.aboveFrame.size()) {
-            for (std::size_t i = 0; i < flipped.aboveFrame.size(); ++i)
-                worst = std::max(worst, std::abs(int(flipped.aboveFrame[i]) - int(noTangent.aboveFrame[i])));
-        } else {
-            worst = 255;
-        }
-        std::printf("  lit from above %.4f, from below %.4f; largest byte difference from [1]: %d\n",
-                    flipped.above, flipped.below, worst);
-        check(std::abs(flipped.above - noTangent.above) <= 0.002 * noTangent.above &&
-                      std::abs(flipped.below - noTangent.below) <= 0.002 * std::max(noTangent.below, 0.01),
-              "Vulkan does not read the flag");
-        check(worst <= 2, "the frame lit from above is the same frame");
+        std::printf("  lit from above %.4f, from below %.4f\n", flipped.above, flipped.below);
+        check(flipped.below > 2.0 * flipped.above, "the surface leans down the picture, as on GL");
     }
 
     // ── 4. Validation ───────────────────────────────────────────────────────

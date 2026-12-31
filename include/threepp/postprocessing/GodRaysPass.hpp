@@ -26,6 +26,12 @@ namespace threepp {
     // air to be seen: outside it all air is lit. Goes after the RenderPass, on
     // scene-linear colour, before any OutputPass. Renders the scene's depth
     // once more, as BokehPass does.
+    //
+    // In a scene with a Scene::heightFog the air is that layer, its noisy top and
+    // Scene::fog's even air under it included, and density, baseHeight and
+    // heightFalloff are not read. The fog has the light of its suns in it
+    // already, the same everywhere; the pass takes this light's share out again
+    // as far as maxDistance and puts back what the shadows and the phase leave.
     class GodRaysPass: public Pass {
 
     public:

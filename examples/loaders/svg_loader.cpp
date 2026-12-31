@@ -157,7 +157,7 @@ int main(int argc, char** argv) {
     panel.setStyle("left: 0px; top: 0px; width: 250px");
     panel.select("SVG file", selectedIndex, svgNames);
     panel.separator();
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, *scene);
 
     Box3 bb;
     auto box3Helper = Box3Helper::create(bb, Color::grey);

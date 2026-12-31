@@ -198,7 +198,7 @@ int main() {
         }
     });
     panel.separator();
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, *scene);
 
     canvas.onWindowResize([&](WindowSize size) {
         renderer->setSize(size);

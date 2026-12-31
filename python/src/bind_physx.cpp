@@ -136,6 +136,8 @@ inline ::physx::PxCombineMode::Enum combineModeFromString(const std::string& s) 
         }
         void setLinearDamping(float d) { dyn()->setLinearDamping(d); }
         void setAngularDamping(float d) { dyn()->setAngularDamping(d); }
+        void setMaxAngularVelocity(float v) { dyn()->setMaxAngularVelocity(v); }
+        float maxAngularVelocity() const { return dyn()->getMaxAngularVelocity(); }
         float mass() const { return dyn()->getMass(); }
         void wakeUp() { dyn()->wakeUp(); }
         void setKinematic(bool k) { dyn()->setRigidBodyFlag(::physx::PxRigidBodyFlag::eKINEMATIC, k); }
@@ -514,6 +516,9 @@ namespace threepp_py {
                      "makes about the centre of mass, consumed by the next step().")
                 .def("set_linear_damping", &RigidBody::setLinearDamping, py::arg("d"))
                 .def("set_angular_damping", &RigidBody::setAngularDamping, py::arg("d"))
+                .def_property("max_angular_velocity", &RigidBody::maxAngularVelocity, &RigidBody::setMaxAngularVelocity,
+                              "How fast the body may turn (rad/s, PhysX's default is 100); a faster one is held "
+                              "there. Raise it for thin or small bodies that roll or spin fast.")
                 .def_property_readonly("mass", &RigidBody::mass)
                 .def("wake_up", &RigidBody::wakeUp)
                 .def("set_kinematic", &RigidBody::setKinematic, py::arg("kinematic"),
@@ -529,6 +534,9 @@ namespace threepp_py {
                 .def_property_readonly("quaternion", &ArticulationLink::quaternion)
                 .def_property_readonly("joint_position", &ArticulationLink::jointPosition, "Joint angle (radians).")
                 .def_property_readonly("joint_velocity", &ArticulationLink::jointVelocity, "Joint angular velocity (rad/s).")
+                .def_property("max_angular_velocity", &ArticulationLink::maxAngularVelocity, &ArticulationLink::setMaxAngularVelocity,
+                              "How fast the link itself may turn (rad/s, PhysX's default is 50); a faster one is "
+                              "held there. Raise it for thin or small links that roll or spin fast.")
                 .def_property_readonly("mass", [](const ArticulationLink& l) { return l.raw()->getMass(); },
                                        "Mass (kg) PhysX computed for this link from its collider volume and the "
                                        "add_link density -- what a per-link gravity force on the direct-GPU path "
@@ -929,6 +937,10 @@ namespace threepp_py {
                 .def_readwrite("max_force", &Joint::Params::maxForce)
                 .def_readwrite("target", &Joint::Params::target)
                 .def_readwrite("velocity", &Joint::Params::velocity)
+                .def_readwrite("tolerance", &Joint::Params::tolerance,
+                               "DISTANCE only: how far (m) the anchors go past lower/upper before the "
+                               "joint acts; its spring is measured from there too. None leaves PhysX's "
+                               "own, 0.025 m. Set 0 for a cord that pulls from its length on.")
                 .def_readwrite("break_force", &Joint::Params::breakForce)
                 .def_readwrite("break_torque", &Joint::Params::breakTorque)
                 .def_readwrite("collide", &Joint::Params::collide);

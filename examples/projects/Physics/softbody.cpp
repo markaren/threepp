@@ -179,7 +179,7 @@ int main() {
         debugRenderer.visible = on;
         if (on) debugRenderer.enableDefaults();
     });
-    panel.body().add<ui::RendererSettings>(*renderer);
+    panel.body().add<ui::RendererSettings>(*renderer, *scene);
 
     canvas.onWindowResize([&](WindowSize size) {
         camera->aspect = size.aspect();

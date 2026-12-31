@@ -108,14 +108,6 @@ namespace threepp::editor {
         // --- Vulkan: effects -------------------------------------------------
         float bloom = 0.f;
         float bloomThreshold = 1.f;
-        // heightFog false = no explicit renderer-side medium: scene.fog drives
-        // the density with a near-uniform profile. The profile fields are kept
-        // either way, so switching the fog off and on again does not lose them.
-        bool heightFog = false;
-        float fogDensity = 0.02f;
-        float fogBaseY = 0.f;
-        float fogFalloff = 80.f;
-        float fogNoise = 0.6f;
         float fogAnisotropy = 0.f;
         float beamDensity = 0.f;
         float beamAnisotropy = 0.55f;

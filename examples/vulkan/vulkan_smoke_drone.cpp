@@ -125,12 +125,12 @@ int main(int argc, char** argv) {
         renderer.toneMappingExposure = exposure;
         renderer.setAutoExposure(false);
         renderer.setDeferredStarfield(0.f);
-        VulkanRenderer::HeightFogSettings hf;
+        HeightFog hf;
         hf.baseY       = 0.f;
         hf.density     = 0.0015f;
         hf.falloff     = 2.f;
         hf.noiseAmount = 0.2f;
-        renderer.setHeightFog(hf);
+        scene.heightFog = hf;
     } else {
         const Color skyC(0.58f, 0.72f, 0.92f);
         renderer.setClearColor(skyC);
@@ -139,12 +139,12 @@ int main(int argc, char** argv) {
         renderer.toneMappingExposure = exposure;
         renderer.setAutoExposure(false);
         renderer.setDeferredStarfield(0.f);
-        VulkanRenderer::HeightFogSettings hf;
+        HeightFog hf;
         hf.baseY       = 0.f;
         hf.density     = 0.003f;
         hf.falloff     = 3.f;
         hf.noiseAmount = 0.3f;
-        renderer.setHeightFog(hf);
+        scene.heightFog = hf;
         sun = DirectionalLight::create();
         sun->color.setRGB(1.00f, 0.96f, 0.88f);
         sun->intensity = 2.6f;

@@ -653,7 +653,7 @@ int main(int argc, char** argv) {
         });
         auto& wind = panel.section("Wind");
         wind.slider("Strength", windStrength, 0.f, 0.5f);
-        panel.body().add<ui::RendererSettings>(*renderer);
+        panel.body().add<ui::RendererSettings>(*renderer, scene);
     }
 
     Clock clock;

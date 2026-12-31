@@ -185,7 +185,7 @@ def test_thin_haze_glows_alike_in_the_frame_a_mirror_and_the_trace(vk_renderer):
     try:
         r.fog_anisotropy = 0.6
         for density, falloff in ((1.5e-4, 400.0), (3e-3, 60.0)):  # the air carries light 40 km, then 2 km
-            r.set_height_fog(density=density, base_y=0.0, falloff=falloff, noise_amount=0.0)
+            scene.height_fog = tp.HeightFog(density=density, falloff=falloff, noise_amount=0.0)
             r.reset_temporal_history()
             frame = np.zeros((H, W, 3))
             for i in range(48):
@@ -202,7 +202,57 @@ def test_thin_haze_glows_alike_in_the_frame_a_mirror_and_the_trace(vk_renderer):
                     assert value == pytest.approx(sky, rel=0.08), (density, elevation, name, sky, seen)
     finally:
         r.fog_anisotropy = anisotropy
-        r.disable_height_fog()
+
+
+def test_fog_draws_no_line_along_the_horizon(vk_renderer):
+    """The sky under the horizon, which is seen where the land ends short of it, in the
+    light of a sun. Over a layer of fog it is the sky above the horizon again: a ray that
+    goes down into the layer does not bring its light back to a sky the layer has not
+    closed. In thin haze over a sea both sides of the horizon are the haze."""
+    skip_without_ray_tracing(vk_renderer)
+    r = vk_renderer
+    f = H / 2 / np.tan(np.radians(25.0))
+
+    def rows(land, eye, layer, sky):
+        """The frame and the trace, linear, as a mean per row; the horizon is under row H // 2."""
+        scene = tp.Scene()
+        scene.background = sky
+        sun = tp.DirectionalLight(0xffffff, 3.0)
+        sun.position.set(-600.0, 150.0, -250.0)
+        scene.add(sun)
+        black = tp.MeshStandardMaterial()
+        black.color = 0x000000
+        black.roughness = 1.0
+        ground = tp.Mesh(tp.PlaneGeometry(land, land), black)
+        ground.rotation.x = -np.pi / 2
+        scene.add(ground)
+        scene.height_fog = layer
+        cam = tp.PerspectiveCamera(50, W / H, 0.5, 200000)
+        cam.position.set(0.0, eye, 0.0)
+        cam.look_at(0.0, eye, -20.0)
+        r.reset_temporal_history()
+        frame = np.zeros(H)
+        for i in range(32):
+            r.render(scene, cam)
+            if i >= 16:
+                v = r.read_pixels()[..., :3].astype(np.float64) / 255.0
+                frame += np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4).mean((1, 2)) / 16
+        return {"frame": frame, "trace": r.path_trace(scene, cam, samples=64, samples_per_frame=16)[..., :3].mean((1, 2))}
+
+    end = int(f * 85.0 / 800.0) - 3                      # rows of sky under the horizon, before the land
+    assert end > 12
+    over = rows(1600.0, 85.0, tp.HeightFog(density=0.025, base_y=12.0, falloff=11.0, noise_amount=0.0),
+                tp.Color(0.1, 0.1, 0.1))
+    for name, row in over.items():
+        above = row[H // 2 - 30:H // 2 - 10].mean()
+        assert 0.05 < above < 0.2, (name, above)
+        assert row[H // 2 - 10:H // 2 + end] == pytest.approx(above, rel=0.25), name
+
+    haze = rows(200000.0, 40.0, tp.HeightFog(density=5e-4, falloff=80.0, noise_amount=0.0), tp.Color(0.0, 0.0, 0.0))
+    for name, row in haze.items():
+        sky, sea = row[H // 2 - 3:H // 2 - 1].mean(), row[H // 2 + 1:H // 2 + 3].mean()
+        assert sea > 0.05, (name, sea)
+        assert sky == pytest.approx(sea, rel=0.12), name
 
 
 def test_half_res_gi_lights_a_room_as_the_trace_does(vk_renderer):
