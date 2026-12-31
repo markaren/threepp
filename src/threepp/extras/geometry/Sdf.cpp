@@ -516,7 +516,79 @@ namespace {
         }
     };
 
+    // The distances at N places about each of `count` points: place(i, k) is the k-th of the i-th, done(i, distances) gets
+    // the N of it.
+    template<std::size_t N, class Place, class Done>
+    void about(const Distances& distance, std::size_t count, std::size_t batch, const Place& place, const Done& done) {
+        const std::size_t most = std::max<std::size_t>(batch / N, 1);
+        std::vector<Vector3> p;
+        std::vector<float> d;
+        for (std::size_t from = 0; from < count; from += most) {
+            const std::size_t n = std::min(most, count - from);
+            p.resize(n * N), d.resize(n * N);
+            ThreadPool::shared().parallelFor(0, static_cast<int>(n), [&](int i) {
+                const auto s = static_cast<std::size_t>(i);
+                for (std::size_t k = 0; k < N; ++k) p[N * s + k] = place(from + s, k);
+            });
+            distance(p.data(), d.data(), p.size());
+            ThreadPool::shared().parallelFor(0, static_cast<int>(n), [&](int i) {
+                const auto s = static_cast<std::size_t>(i);
+                done(from + s, &d[N * s]);
+            });
+        }
+    }
+
+    // The six that are `step` away from each point, there and back along x, y and z.
+    template<class Done>
+    void aside(const Distances& distance, const std::vector<Vector3>& points, float step, std::size_t batch, const Done& done) {
+        const auto place = [&](std::size_t i, std::size_t k) {
+            Vector3 p = points[i];
+            p[k / 2] += k % 2 == 0 ? step : -step;
+            return p;
+        };
+        about<6>(distance, points.size(), batch, place, done);
+    }
+
 }// namespace
+
+std::vector<Vector3> sdf::normals(const Distances& distance, const std::vector<Vector3>& points, float step, std::size_t batch) {
+    if (!(step > 0.f)) throw std::invalid_argument("sdf::normals: the step must be above 0");
+    std::vector<Vector3> out(points.size());
+    aside(distance, points, step, batch, [&](std::size_t i, const float* d) {
+        const Vector3 g(d[0] - d[1], d[2] - d[3], d[4] - d[5]);
+        const float l = g.length();
+        out[i] = l > 0.f && std::isfinite(l) ? g * (1.f / l) : Vector3();
+    });
+    return out;
+}
+
+std::vector<float> sdf::occlusion(const Distances& distance, const std::vector<Vector3>& points, const std::vector<Vector3>& facing, float reach, std::size_t batch) {
+    if (!(reach > 0.f)) throw std::invalid_argument("sdf::occlusion: the reach must be above 0");
+    if (facing.size() != points.size()) throw std::invalid_argument("sdf::occlusion: " + std::to_string(facing.size()) + " normals for " + std::to_string(points.size()) + " points");
+    constexpr std::size_t kSteps = 5;
+    const auto far = [&](std::size_t k) { return reach * static_cast<float>(k + 1) / static_cast<float>(kSteps); };
+    std::vector<float> out(points.size());
+    const auto place = [&](std::size_t i, std::size_t k) { return points[i] + facing[i] * far(k); };
+    about<kSteps>(distance, points.size(), batch, place, [&](std::size_t i, const float* d) {
+        // On a plain the distance is as much as one has gone. What is near counts for more.
+        float hidden = 0.f, all = 0.f, weight = 1.f;
+        for (std::size_t k = 0; k < kSteps; ++k, weight *= 0.75f) {
+            hidden += weight * std::clamp(1.f - d[k] / far(k), 0.f, 1.f);
+            all += weight;
+        }
+        out[i] = 1.f - hidden / all;
+    });
+    return out;
+}
+
+std::vector<float> sdf::convexity(const Distances& distance, const std::vector<Vector3>& points, float size, std::size_t batch) {
+    if (!(size > 0.f)) throw std::invalid_argument("sdf::convexity: the size must be above 0");
+    std::vector<float> out(points.size());
+    aside(distance, points, size, batch, [&](std::size_t i, const float* d) {
+        out[i] = std::clamp((d[0] + d[1] + d[2] + d[3] + d[4] + d[5]) / (2.f * size), -1.f, 1.f);
+    });
+    return out;
+}
 
 Surface sdf::meshInBatches(const Distances& distance, const Box3& box, float cell, const MeshOptions& options, std::size_t batch) {
     return Mesher(distance, box, cell, options, batch).run();

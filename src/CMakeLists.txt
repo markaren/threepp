@@ -624,6 +624,7 @@ set(sources
         "threepp/core/Uniform.cpp"
 
         "threepp/extras/ShapeUtils.cpp"
+        "threepp/extras/geometry/Bake.cpp"
         "threepp/extras/geometry/DistanceField.cpp"
         "threepp/extras/geometry/Sdf.cpp"
         "threepp/extras/geometry/Unwrap.cpp"

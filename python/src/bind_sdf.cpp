@@ -4,41 +4,30 @@
 // from points to distances: one made of these, of numpy, or one that runs on the GPU in torch
 // or Warp.
 #include "bindings.hpp"
+#include "float_arrays.hpp"
 
 #include <pybind11/functional.h>
-#include <pybind11/numpy.h>
 #include <pybind11/stl.h>
 
 #include "threepp/core/BufferGeometry.hpp"
-#include "threepp/extras/geometry/Sdf.hpp"
 
 #include <array>
 #include <cstring>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <variant>
 
 using namespace threepp;
+using namespace threepp_py;
 namespace py = pybind11;
 
 namespace {
 
-    using Floats = py::array_t<float, py::array::c_style | py::array::forcecast>;
     using Place = std::variant<Vector3, std::array<float, 3>>;// tp.Vector3, or three numbers
-
-    static_assert(sizeof(Vector3) == 3 * sizeof(float) && std::is_standard_layout_v<Vector3>,
-                  "Vector3 must be three tightly packed floats for the copies below");
 
     Vector3 vec(const Place& v) {
         if (const auto* xyz = std::get_if<std::array<float, 3>>(&v)) return {(*xyz)[0], (*xyz)[1], (*xyz)[2]};
         return std::get<Vector3>(v);
-    }
-
-    Floats rows(const std::vector<Vector3>& from) {
-        Floats to({static_cast<py::ssize_t>(from.size()), py::ssize_t{3}});
-        if (!from.empty()) std::memcpy(to.mutable_data(), from.data(), from.size() * sizeof(Vector3));
-        return to;
     }
 
     std::size_t countOf(const Floats& points) {
@@ -65,13 +54,6 @@ namespace {
         float* d = out.mutable_data();
         eachPoint(points, [&](const Vector3& p, std::size_t i) { d[i] = fn(p); });
         return out;
-    }
-
-    // What a function gave back, wherever it keeps it: numpy, torch (on the GPU too), Warp.
-    Floats floatsOf(py::object o) {
-        if (py::hasattr(o, "detach")) o = o.attr("detach")().attr("cpu")();
-        if (!py::isinstance<py::array>(o) && py::hasattr(o, "numpy")) o = o.attr("numpy")();
-        return Floats(o);
     }
 
 }// namespace
@@ -178,16 +160,7 @@ namespace threepp_py {
 
         m.def("mesh",
               [](const py::function& distance, const Place& low, const Place& high, float cell, int pulls, float crumbs, float normals, std::size_t batch) {
-                  const auto ask = [&](const Vector3* points, float* to, std::size_t count) {
-                      py::gil_scoped_acquire gil;
-                      Floats p({static_cast<py::ssize_t>(count), py::ssize_t{3}});
-                      std::memcpy(p.mutable_data(), points, count * sizeof(Vector3));
-                      const Floats d = floatsOf(distance(p));
-                      if (static_cast<std::size_t>(d.size()) != count) {
-                          throw py::value_error("sdf.mesh: the function gave " + std::to_string(d.size()) + " distances for " + std::to_string(count) + " points");
-                      }
-                      std::memcpy(to, d.data(), count * sizeof(float));
-                  };
+                  const auto ask = distancesOf(distance, "sdf.mesh");
                   sdf::MeshOptions options;
                   options.pulls = pulls, options.crumbs = crumbs, options.normals = normals;
                   sdf::Surface s;
@@ -206,6 +179,53 @@ namespace threepp_py {
               "It is closed, every edge belongs to two triangles, and where the solid runs out of the box it ends on the box. "
               "Each vertex is pulled onto the exact surface `pulls` times. Loose pieces with less than `crumbs` of the "
               "largest one's vertices are left out. The normals are taken over `normals` cells: more is smoother.");
+
+        // ---- what it is like at a place ----------------------------------------
+        m.def("normals",
+              [](const py::function& distance, const py::object& points, float step, std::size_t batch) {
+                  const auto at = pointsOf(points, "sdf.normals: the points");
+                  std::vector<Vector3> out;
+                  {
+                      const auto ask = distancesOf(distance, "sdf.normals");
+                      py::gil_scoped_release release;
+                      out = sdf::normals(ask, at, step, batch);
+                  }
+                  return rows(std::move(out));
+              },
+              py::arg("distance"), py::arg("points"), py::arg("step"), py::arg("batch") = std::size_t{400'000},
+              "Which way the surface of a solid faces at each of the points on it or near it: where the distance grows "
+              "fastest, (N, 3) and of unit length. `step` is how far off it is looked at, and what is smaller than that isn't seen.\n\n"
+              "`distance` is a function as in mesh(), here and in the next two.");
+        m.def("occlusion",
+              [](const py::function& distance, const py::object& points, const py::object& normals, float reach, std::size_t batch) {
+                  const auto at = pointsOf(points, "sdf.occlusion: the points"), up = pointsOf(normals, "sdf.occlusion: the normals");
+                  std::vector<float> out;
+                  {
+                      const auto ask = distancesOf(distance, "sdf.occlusion");
+                      py::gil_scoped_release release;
+                      out = sdf::occlusion(ask, at, up, reach, batch);
+                  }
+                  const auto n = static_cast<py::ssize_t>(out.size());
+                  return handedOver<float>(std::move(out), {n});
+              },
+              py::arg("distance"), py::arg("points"), py::arg("normals"), py::arg("reach"), py::arg("batch") = std::size_t{400'000},
+              "How open it is at each of the points, seen along the normal: 1 on a plain, 0 deep in a slit. What is farther off "
+              "than `reach` hides nothing. An ao_map wants just this.");
+        m.def("convexity",
+              [](const py::function& distance, const py::object& points, float size, std::size_t batch) {
+                  const auto at = pointsOf(points, "sdf.convexity: the points");
+                  std::vector<float> out;
+                  {
+                      const auto ask = distancesOf(distance, "sdf.convexity");
+                      py::gil_scoped_release release;
+                      out = sdf::convexity(ask, at, size, batch);
+                  }
+                  const auto n = static_cast<py::ssize_t>(out.size());
+                  return handedOver<float>(std::move(out), {n});
+              },
+              py::arg("distance"), py::arg("points"), py::arg("size"), py::arg("batch") = std::size_t{400'000},
+              "-1 in a crease, 0 where it is flat and 1 on an edge or a knob, those of about the given size: where dirt gathers "
+              "and where paint wears off.");
     }
 
 }// namespace threepp_py
