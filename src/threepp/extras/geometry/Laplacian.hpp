@@ -113,6 +113,16 @@ namespace threepp::surfaces {
         }
     };
 
+    // What the solver does with the numbers of a vertex.
+    template<std::size_t N>
+    void lessen(std::array<double, N>& numbers, const std::array<double, N>& by, double times) {
+        for (std::size_t k = 0; k < N; ++k) numbers[k] -= by[k] * times;
+    }
+    template<std::size_t N>
+    void scale(std::array<double, N>& numbers, double times) {
+        for (std::size_t k = 0; k < N; ++k) numbers[k] *= times;
+    }
+
     // Solves with the Laplacian, exactly. The vertices are halved again and again, and those between two halves come after
     // both: then whatever fills in does so in solid blocks, one for each such border, that can be worked through at full
     // speed and beside each other (George 1973, "Nested Dissection of a Regular Finite Element Mesh"; Liu 1992, "The
@@ -154,16 +164,10 @@ namespace threepp::surfaces {
                 ThreadPool::shared().parallelFor(0, static_cast<int>(level.size()), [&](int i) { eliminate(blocks_[static_cast<std::size_t>(level[static_cast<std::size_t>(i)])], l); });
         }
 
-        // In: what each vertex is to get, N numbers at once; out: where that puts it. Those held stay as they are.
-        template<std::size_t N>
-        void solve(std::vector<std::array<double, N>>& b) const {
-            using Row = std::array<double, N>;
-            const auto take = [](Row& r, const Row& o, double times) {
-                for (std::size_t k = 0; k < N; ++k) r[k] -= o[k] * times;
-            };
-            const auto scale = [](Row& r, double times) {
-                for (std::size_t k = 0; k < N; ++k) r[k] *= times;
-            };
+        // In: what each vertex is to get; out: where that puts it. Those held stay as they are. A `Row` is all the numbers of a
+        // vertex, anything there is a `lessen` and a `scale` for.
+        template<class Row>
+        void solve(std::vector<Row>& b) const {
             std::vector<Row> x(order_.size()), far;
             for (std::size_t i = 0; i < x.size(); ++i) x[i] = b[static_cast<std::size_t>(order_[i])];
             for (const Block& block : blocks_) {
@@ -173,10 +177,10 @@ namespace threepp::surfaces {
                 for (std::size_t j = 0; j < own; ++j) {
                     const double* const c = block.factor.data() + j * high;
                     scale(mine[j], c[j]);
-                    for (std::size_t i = j + 1; i < own; ++i) take(mine[i], mine[j], c[i]);
-                    for (std::size_t i = own; i < high; ++i) take(far[i - own], mine[j], c[i]);
+                    for (std::size_t i = j + 1; i < own; ++i) lessen(mine[i], mine[j], c[i]);
+                    for (std::size_t i = own; i < high; ++i) lessen(far[i - own], mine[j], c[i]);
                 }
-                for (std::size_t i = 0; i < far.size(); ++i) take(x[static_cast<std::size_t>(block.beyond[i])], far[i], -1.);
+                for (std::size_t i = 0; i < far.size(); ++i) lessen(x[static_cast<std::size_t>(block.beyond[i])], far[i], -1.);
             }
             for (auto block = blocks_.rbegin(); block != blocks_.rend(); ++block) {
                 const std::size_t own = block->own, high = own + block->beyond.size();
@@ -185,8 +189,8 @@ namespace threepp::surfaces {
                 for (std::size_t i = 0; i < far.size(); ++i) far[i] = x[static_cast<std::size_t>(block->beyond[i])];
                 for (std::size_t j = own; j-- > 0;) {
                     const double* const c = block->factor.data() + j * high;
-                    for (std::size_t i = own; i < high; ++i) take(mine[j], far[i - own], c[i]);
-                    for (std::size_t i = j + 1; i < own; ++i) take(mine[j], mine[i], c[i]);
+                    for (std::size_t i = own; i < high; ++i) lessen(mine[j], far[i - own], c[i]);
+                    for (std::size_t i = j + 1; i < own; ++i) lessen(mine[j], mine[i], c[i]);
                     scale(mine[j], c[j]);
                 }
             }

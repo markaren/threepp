@@ -15,6 +15,8 @@
 #ifndef THREEPP_UNWRAP_FLATTEN_HPP
 #define THREEPP_UNWRAP_FLATTEN_HPP
 
+#include "../Laplacian.hpp"
+
 #include "threepp/utils/ThreadPool.hpp"
 
 #include <algorithm>
@@ -31,6 +33,8 @@
 
 namespace threepp::unwrapping {
 
+    using namespace surfaces;
+
     struct Point2 {
         double x = 0, y = 0;
         Point2 operator+(const Point2& o) const { return {x + o.x, y + o.y}; }
@@ -40,18 +44,9 @@ namespace threepp::unwrapping {
     inline double dot(const Point2& a, const Point2& b) { return a.x * b.x + a.y * b.y; }
     inline double cross(const Point2& a, const Point2& b) { return a.x * b.y - a.y * b.x; }
 
-    struct Point3 {
-        double x = 0, y = 0, z = 0;
-        Point3 operator+(const Point3& o) const { return {x + o.x, y + o.y, z + o.z}; }
-        Point3 operator-(const Point3& o) const { return {x - o.x, y - o.y, z - o.z}; }
-        Point3 operator*(double s) const { return {x * s, y * s, z * s}; }
-        [[nodiscard]] double operator[](int axis) const { return axis == 0 ? x : axis == 1 ? y : z; }
-    };
-    inline double dot(const Point3& a, const Point3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-    inline Point3 cross(const Point3& a, const Point3& b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
-    inline double length(const Point3& a) { return std::sqrt(dot(a, a)); }
-
-    using Tri = std::array<int, 3>;
+    // What the solver does with a point.
+    inline void lessen(Point2& p, const Point2& by, double times) { p = p - by * times; }
+    inline void scale(Point2& p, double times) { p = p * times; }
 
     // A sheet with one rim, in vertices of its own.
     struct Sheet {
@@ -61,195 +56,6 @@ namespace threepp::unwrapping {
         std::size_t real = 0;// from here on they only close holes
         std::size_t own = 0; // from here on vertices are only the middles of holes
         std::vector<int> rim;// in order, the sheet on its left
-    };
-
-    // The graph Laplacian of a sheet's triangles, each side weighed by the angles across from it.
-    struct Laplacian {
-        std::vector<int> start, to;
-        std::vector<double> weight, sum;
-
-        // `stiff`: how much more each triangle counts than it would by itself.
-        Laplacian(const std::vector<Point3>& at, const std::vector<Tri>& triangles, const std::vector<double>& stiff = {}) {
-            const std::size_t n = at.size();
-            std::vector<std::vector<std::pair<int, double>>> row(n);
-            for (std::size_t i = 0; i < triangles.size(); ++i) {
-                const auto& t = triangles[i];
-                const double times = stiff.empty() ? 1. : stiff[i];
-                for (std::size_t k = 0; k < 3; ++k) {
-                    const int a = t[k], b = t[(k + 1) % 3], c = t[(k + 2) % 3];
-                    const Point3 u = at[static_cast<std::size_t>(a)] - at[static_cast<std::size_t>(c)], v = at[static_cast<std::size_t>(b)] - at[static_cast<std::size_t>(c)];
-                    // Kept above nothing: it stays solvable whatever the triangles are like.
-                    const double w = times * 0.5 * std::clamp(dot(u, v) / std::max(length(cross(u, v)), 1e-30), 0.02, 20.);
-                    row[static_cast<std::size_t>(a)].emplace_back(b, w);
-                    row[static_cast<std::size_t>(b)].emplace_back(a, w);
-                }
-            }
-            start.reserve(n + 1);
-            start.push_back(0);
-            sum.assign(n, 0.);
-            for (std::size_t i = 0; i < n; ++i) {
-                auto& r = row[i];
-                std::sort(r.begin(), r.end());
-                for (std::size_t j = 0; j < r.size(); ++j) {
-                    if (j > 0 && r[j].first == r[j - 1].first) weight.back() += r[j].second;
-                    else {
-                        to.push_back(r[j].first);
-                        weight.push_back(r[j].second);
-                    }
-                    sum[i] += r[j].second;
-                }
-                start.push_back(static_cast<int>(to.size()));
-            }
-        }
-    };
-
-    // Solves with the Laplacian where some vertices are held in place.
-    class Solver {
-
-    public:
-        // `held`: 1 for each vertex that is. At least one must be.
-        Solver(const Laplacian& l, const std::vector<Point3>& at, const std::vector<char>& held) {
-            number_.assign(at.size(), -1);
-            order_.reserve(at.size());
-            std::vector<int> all;
-            for (std::size_t i = 0; i < at.size(); ++i)
-                if (!held[i]) all.push_back(static_cast<int>(i));
-            side_.assign(at.size(), -1);
-            dissect(l, at, all.data(), all.data() + all.size());
-            side_ = {};
-            for (std::size_t i = 0; i < order_.size(); ++i) number_[static_cast<std::size_t>(order_[i])] = static_cast<int>(i);
-            plan(l);
-            factor(l);
-        }
-
-        // In: what each vertex is to get; out: where that puts it. Those held stay as they are.
-        void solve(std::vector<Point2>& b) const {
-            const std::size_t n = order_.size();
-            std::vector<Point2> x(n);
-            for (std::size_t i = 0; i < n; ++i) x[i] = b[static_cast<std::size_t>(order_[i])];
-            for (std::size_t j = 0; j < n; ++j) {
-                x[j] = x[j] * (1. / value_[column_[j]]);
-                for (std::size_t p = column_[j] + 1; p < column_[j + 1]; ++p) x[static_cast<std::size_t>(row_[p])] = x[static_cast<std::size_t>(row_[p])] - x[j] * value_[p];
-            }
-            for (std::size_t j = n; j-- > 0;) {
-                for (std::size_t p = column_[j] + 1; p < column_[j + 1]; ++p) x[j] = x[j] - x[static_cast<std::size_t>(row_[p])] * value_[p];
-                x[j] = x[j] * (1. / value_[column_[j]]);
-            }
-            for (std::size_t i = 0; i < n; ++i) b[static_cast<std::size_t>(order_[i])] = x[i];
-        }
-
-    private:
-        std::vector<int> order_, number_, side_, row_;
-        std::vector<std::size_t> column_;
-        std::vector<double> value_;
-
-        // Halves the vertices again and again, those between the halves last, so that little fills in.
-        void dissect(const Laplacian& l, const std::vector<Point3>& at, int* from, int* end) {
-            const auto n = end - from;
-            if (n <= 24) {
-                order_.insert(order_.end(), from, end);
-                return;
-            }
-            Point3 low = at[static_cast<std::size_t>(*from)], high = low;
-            for (const int* v = from; v != end; ++v) {
-                const Point3& p = at[static_cast<std::size_t>(*v)];
-                low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
-                high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
-            }
-            const Point3 size = high - low;
-            const int axis = size.x >= size.y && size.x >= size.z ? 0 : size.y >= size.z ? 1 : 2;
-            int* middle = from + n / 2;
-            std::nth_element(from, middle, end, [&](int a, int b) {
-                const double p = at[static_cast<std::size_t>(a)][axis], q = at[static_cast<std::size_t>(b)][axis];
-                return p != q ? p < q : a < b;
-            });
-            const int mark = *middle;
-            for (const int* v = middle; v != end; ++v) side_[static_cast<std::size_t>(*v)] = mark;
-            for (const int* v = from; v != middle; ++v) side_[static_cast<std::size_t>(*v)] = -1;
-            int* between = std::stable_partition(from, middle, [&](int v) {
-                for (int e = l.start[static_cast<std::size_t>(v)]; e < l.start[static_cast<std::size_t>(v) + 1]; ++e)
-                    if (side_[static_cast<std::size_t>(l.to[static_cast<std::size_t>(e)])] == mark) return false;
-                return true;
-            });
-            const std::vector<int> last(between, middle);
-            dissect(l, at, middle, end);
-            dissect(l, at, from, between);
-            order_.insert(order_.end(), last.begin(), last.end());
-        }
-
-        std::vector<int> parent_;
-
-        template<class Fn>
-        void lower(const Laplacian& l, std::size_t k, const Fn& fn) const {
-            const auto v = static_cast<std::size_t>(order_[k]);
-            for (int e = l.start[v]; e < l.start[v + 1]; ++e)
-                if (const int i = number_[static_cast<std::size_t>(l.to[static_cast<std::size_t>(e)])]; i >= 0 && i < static_cast<int>(k)) fn(i, l.weight[static_cast<std::size_t>(e)]);
-        }
-
-        // What row k is made of, in the order to take it in: the end of `stack` from what this returns.
-        std::size_t reach(const Laplacian& l, std::size_t k, std::vector<int>& seen, std::vector<int>& stack) const {
-            std::size_t top = order_.size();
-            seen[k] = static_cast<int>(k);
-            lower(l, k, [&](int i, double) {
-                std::size_t len = 0;
-                for (; seen[static_cast<std::size_t>(i)] != static_cast<int>(k); i = parent_[static_cast<std::size_t>(i)]) {
-                    stack[len++] = i;
-                    seen[static_cast<std::size_t>(i)] = static_cast<int>(k);
-                }
-                while (len > 0) stack[--top] = stack[--len];
-            });
-            return top;
-        }
-
-        // Finds out where there will be something (Davis 2006, "Direct Methods for Sparse Linear Systems").
-        void plan(const Laplacian& l) {
-            const std::size_t n = order_.size();
-            parent_.assign(n, -1);
-            std::vector<int> root(n, -1);
-            for (std::size_t k = 0; k < n; ++k)
-                lower(l, k, [&](int i, double) {
-                    while (i != -1 && i < static_cast<int>(k)) {
-                        const int next = root[static_cast<std::size_t>(i)];
-                        root[static_cast<std::size_t>(i)] = static_cast<int>(k);
-                        if (next == -1) parent_[static_cast<std::size_t>(i)] = static_cast<int>(k);
-                        i = next;
-                    }
-                });
-            std::vector<int> seen(n, -1), stack(n);
-            std::vector<std::size_t> count(n, 1);
-            for (std::size_t k = 0; k < n; ++k)
-                for (std::size_t p = reach(l, k, seen, stack); p < n; ++p) ++count[static_cast<std::size_t>(stack[p])];
-            column_.assign(n + 1, 0);
-            for (std::size_t k = 0; k < n; ++k) column_[k + 1] = column_[k] + count[k];
-            row_.resize(column_[n]);
-            value_.resize(column_[n]);
-        }
-
-    public:
-        // The same again for other weights. Cholesky, a row at a time.
-        void factor(const Laplacian& l) {
-            const std::size_t n = order_.size();
-            std::vector<std::size_t> next(column_.begin(), column_.end() - 1);
-            std::vector<int> seen(n, -1), stack(n);
-            std::vector<double> x(n, 0.);
-            for (std::size_t k = 0; k < n; ++k) {
-                const std::size_t top = reach(l, k, seen, stack);
-                double d = l.sum[static_cast<std::size_t>(order_[k])];
-                const double whole = d;
-                lower(l, k, [&](int i, double w) { x[static_cast<std::size_t>(i)] = -w; });
-                for (std::size_t p = top; p < n; ++p) {
-                    const auto i = static_cast<std::size_t>(stack[p]);
-                    const double v = x[i] / value_[column_[i]];
-                    x[i] = 0.;
-                    for (std::size_t q = column_[i] + 1; q < next[i]; ++q) x[static_cast<std::size_t>(row_[q])] -= value_[q] * v;
-                    d -= v * v;
-                    row_[next[i]] = static_cast<int>(k);
-                    value_[next[i]++] = v;
-                }
-                row_[next[k]] = static_cast<int>(k);
-                value_[next[k]++] = std::sqrt(std::max(d, 1e-12 * whole));
-            }
-        }
     };
 
     // A vertex that has to stay on the outer side of a line, by at least `gap`.

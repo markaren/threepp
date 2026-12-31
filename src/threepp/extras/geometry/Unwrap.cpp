@@ -10,8 +10,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstdint>
-#include <cstring>
 #include <map>
 #include <numeric>
 #include <stdexcept>
@@ -30,34 +28,6 @@ namespace {
     constexpr int kPatches = 800;
     constexpr int kRounds = 80;
     constexpr int kFewRounds = 15;// to find out how many slits a part takes
-
-    // Vertices at the same place are one, and those that only rounding keeps apart, as at the pole of a sphere.
-    std::vector<int> welded(const std::vector<Point3>& at) {
-        Point3 low = at[0], high = at[0];
-        for (const auto& p : at) {
-            low = {std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z)};
-            high = {std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z)};
-        }
-        const double near = 1e-6 * length(high - low), cell = 8. * near;
-        std::vector<int> of(at.size());
-        if (!(near > 0.)) return of;// all of it is one point
-        std::unordered_map<std::int64_t, std::vector<int>> in;
-        in.reserve(at.size());
-        for (std::size_t i = 0; i < at.size(); ++i) {
-            of[i] = static_cast<int>(i);
-            const Point3 p = at[i] - low;
-            const auto number = [&](double v) { return static_cast<std::int64_t>(std::floor(v / cell)); };
-            const auto key = [&](std::int64_t x, std::int64_t y, std::int64_t z) { return (x + 1) << 42 | (y + 1) << 21 | (z + 1); };
-            for (auto x = number(p.x - near); x <= number(p.x + near); ++x)
-                for (auto y = number(p.y - near); y <= number(p.y + near); ++y)
-                    for (auto z = number(p.z - near); z <= number(p.z + near); ++z)
-                        if (const auto it = in.find(key(x, y, z)); it != in.end())
-                            for (const int o : it->second)
-                                if (const Point3 d = at[static_cast<std::size_t>(o)] - at[i]; o < of[i] && dot(d, d) <= near * near) of[i] = o;
-            if (of[i] == static_cast<int>(i)) in[key(number(p.x), number(p.y), number(p.z))].push_back(static_cast<int>(i));
-        }
-        return of;
-    }
 
     // Something that hangs together, and how many triangles its light version has.
     struct Body {
