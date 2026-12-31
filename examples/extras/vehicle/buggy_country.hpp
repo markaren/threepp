@@ -4,12 +4,12 @@
 #ifndef THREEPP_EXAMPLES_BUGGY_COUNTRY_HPP
 #define THREEPP_EXAMPLES_BUGGY_COUNTRY_HPP
 
-#include "../vegetation/forest_floor.hpp"
 #include "../vegetation/forest_mountains.hpp"
 
 #include "threepp/extras/curves/CatmullRomCurve3.hpp"
 #include "threepp/extras/terrain/GroundGrain.hpp"
 #include "threepp/extras/terrain/Rock.hpp"
+#include "threepp/extras/vegetation/ScatterField.hpp"
 #include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/extras/vegetation/WildPlants.hpp"
 #include "threepp/math/ImprovedNoise.hpp"
@@ -21,7 +21,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <deque>
 #include <future>
 #include <memory>
 #include <optional>
@@ -224,7 +223,7 @@ namespace buggydemo {
         // Before each frame: every plant and stone in the form for how far off it is. `view`: only what is in it. For a
         // renderer that finds that out itself, none.
         void update(const Vector3& camera, const Frustum* view) {
-            for (const auto& level : levels_) level->update(camera, view);
+            for (const auto& field : fields_) field->update(camera, view != nullptr, view);
         }
 
         // Of the ground as it is drawn.
@@ -693,22 +692,22 @@ namespace buggydemo {
         static constexpr float kFar = 200.f;
         void strew(std::vector<Matrix4> places, const std::vector<Form>& forms) {
 
-            using forestfloor::PlantLevel;
-            const auto& kept = places_.emplace_back(std::move(places));
-            std::optional<PlantLevel::Band> in;
+            using vegetation::ScatterField;
+            std::vector<ScatterField::Place> at;
+            for (const auto& place : places) at.push_back({place});
+            // Each takes over from the one before it round the distance where that ends.
+            std::vector<ScatterField::Level> levels;
+            float from = 0.f;
             for (const auto& [geometry, material, until] : forms) {
-                const PlantLevel::Band out{0.92f * until, 1.08f * until};
-                const auto& level = levels_.emplace_back(std::make_unique<PlantLevel>(geometry, material, kept, 0.5f * size, in, out));
-                level->mesh->castShadow = true;
-                level->mesh->sway = {};
-                scene->add(level->mesh);
-                in = out;
+                levels.push_back({geometry, 0.92f * from, 1.08f * from, material});
+                from = until;
             }
+            fields_.push_back(std::make_shared<ScatterField>(levels, nullptr, std::move(at), 1.08f * from, 0.16f * from));
+            scene->add(fields_.back());
         }
 
         std::vector<Vector3> stones_;// x, z and the reach of what stands in the way
-        std::deque<std::vector<Matrix4>> places_;// the levels read them
-        std::vector<std::unique_ptr<forestfloor::PlantLevel>> levels_;
+        std::vector<std::shared_ptr<vegetation::ScatterField>> fields_;
     };
 
 }// namespace buggydemo

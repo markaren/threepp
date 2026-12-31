@@ -205,6 +205,70 @@ struct GLBindingStates::Impl {
         }
     }
 
+    // An attribute that an InstancedMesh has a row of for each instance, from row `first` on. False if `name` is none of them.
+    bool bindInstances(const std::string& name, int programAttribute, Object3D* object, unsigned int first) {
+
+        if (name == "instanceMatrix") {
+
+            const auto attribute = attributes_.get(utils::typeCast<InstancedMesh>(object)->instanceMatrix());
+
+            glBindBuffer(GL_ARRAY_BUFFER, attribute.buffer);
+
+            for (int column = 0; column < 4; ++column) {
+
+                enableAttributeAndDivisor(programAttribute + column, 1);
+                glVertexAttribPointer(programAttribute + column, 4, attribute.type, false, 64, reinterpret_cast<void*>(static_cast<size_t>(first) * 64 + 16 * column));
+            }
+
+            return true;
+        }
+
+        FloatBufferAttribute* values;
+        int size;
+
+        if (name == "instanceFade") {
+
+            // Uploaded here too: the first fade may be newer than the collect.
+            values = utils::typeCast<InstancedMesh>(object)->instanceFade();
+            attributes_.update(values, GL_ARRAY_BUFFER);
+            size = 2;
+
+        } else if (name == "instanceSway") {
+
+            // Uploaded here too: `sway` may have been set since the object was collected.
+            values = utils::typeCast<InstancedMesh>(object)->updateSwayDraws();
+            attributes_.update(values, GL_ARRAY_BUFFER);
+            size = 4;
+
+        } else if (name == "instanceColor") {
+
+            values = utils::typeCast<InstancedMesh>(object)->instanceColor();
+            size = 3;
+
+        } else {
+
+            return false;
+        }
+
+        const auto attribute = attributes_.get(values);
+
+        enableAttributeAndDivisor(programAttribute, 1);
+        glBindBuffer(GL_ARRAY_BUFFER, attribute.buffer);
+        glVertexAttribPointer(programAttribute, size, attribute.type, false, 4 * size, reinterpret_cast<void*>(static_cast<size_t>(first) * 4 * size));
+
+        return true;
+    }
+
+    void startAtRow(Object3D* object, GLProgram* program, BufferGeometry* geometry, unsigned int first) {
+
+        const auto& geometryAttributes = geometry->getAttributes();
+
+        for (const auto& [name, programAttribute] : program->getAttributes()) {
+
+            if (programAttribute >= 0 && !geometryAttributes.contains(name)) bindInstances(name, programAttribute, object, first);
+        }
+    }
+
     void setupVertexAttributes(Object3D* object, Material* material, GLProgram* program, BufferGeometry* geometry) {
 
         initAttributes();
@@ -276,63 +340,9 @@ struct GLBindingStates::Impl {
                         vertexAttribPointer(programAttribute, size, type, normalized, 0, 0);
                     }
 
-                } else if (name == "instanceMatrix") {
+                } else if (bindInstances(name, programAttribute, object, 0)) {
 
-                    auto attribute = attributes_.get(utils::typeCast<InstancedMesh>(object)->instanceMatrix());
-
-                    auto buffer = attribute.buffer;
-                    auto type = attribute.type;
-
-                    enableAttributeAndDivisor(programAttribute + 0, 1);
-                    enableAttributeAndDivisor(programAttribute + 1, 1);
-                    enableAttributeAndDivisor(programAttribute + 2, 1);
-                    enableAttributeAndDivisor(programAttribute + 3, 1);
-
-                    glBindBuffer(GL_ARRAY_BUFFER, buffer);
-
-                    glVertexAttribPointer(programAttribute + 0, 4, type, false, 64, reinterpret_cast<void*>(0));
-                    glVertexAttribPointer(programAttribute + 1, 4, type, false, 64, reinterpret_cast<void*>(16));
-                    glVertexAttribPointer(programAttribute + 2, 4, type, false, 64, reinterpret_cast<void*>(32));
-                    glVertexAttribPointer(programAttribute + 3, 4, type, false, 64, reinterpret_cast<void*>(48));
-
-                } else if (name == "instanceFade") {
-
-                    // Uploaded here too: the first fade may be newer than the collect.
-                    const auto fades = utils::typeCast<InstancedMesh>(object)->instanceFade();
-                    attributes_.update(fades, GL_ARRAY_BUFFER);
-                    auto attribute = attributes_.get(fades);
-
-                    enableAttributeAndDivisor(programAttribute, 1);
-
-                    glBindBuffer(GL_ARRAY_BUFFER, attribute.buffer);
-
-                    glVertexAttribPointer(programAttribute, 2, attribute.type, false, 8, nullptr);
-
-                } else if (name == "instanceSway") {
-
-                    // Uploaded here too: `sway` may have been set since the object was collected.
-                    const auto draws = utils::typeCast<InstancedMesh>(object)->updateSwayDraws();
-                    attributes_.update(draws, GL_ARRAY_BUFFER);
-                    auto attribute = attributes_.get(draws);
-
-                    enableAttributeAndDivisor(programAttribute, 1);
-
-                    glBindBuffer(GL_ARRAY_BUFFER, attribute.buffer);
-
-                    glVertexAttribPointer(programAttribute, 4, attribute.type, false, 16, nullptr);
-
-                } else if (name == "instanceColor") {
-
-                    auto attribute = attributes_.get(utils::typeCast<InstancedMesh>(object)->instanceColor());
-
-                    auto buffer = attribute.buffer;
-                    auto type = attribute.type;
-
-                    enableAttributeAndDivisor(programAttribute, 1);
-
-                    glBindBuffer(GL_ARRAY_BUFFER, buffer);
-
-                    glVertexAttribPointer(programAttribute, 3, type, false, 12, 0);
+                    // an InstancedMesh's own
 
                 } else if (!materialDefaultAttributeValues.empty()) {
 
@@ -414,6 +424,11 @@ GLBindingStates::GLBindingStates(GLAttributes& attributes)
 void GLBindingStates::setup(Object3D* object, Material* material, GLProgram* program, BufferGeometry* geometry, BufferAttribute* index) {
 
     pimpl_->setup(object, material, program, geometry, index);
+}
+
+void GLBindingStates::startAtRow(Object3D* object, GLProgram* program, BufferGeometry* geometry, unsigned int first) {
+
+    pimpl_->startAtRow(object, program, geometry, first);
 }
 
 void GLBindingStates::initAttributes() {

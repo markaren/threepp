@@ -2,6 +2,7 @@
 // solver is held to this one in tests/renderers/VulkanRiver_test.cpp.
 
 #include "threepp/core/BufferGeometry.hpp"
+#include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/geometries/BoxGeometry.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/objects/River.hpp"
@@ -239,6 +240,13 @@ TEST_CASE("River: it goes round what stands in it, and nowhere it cannot get to"
     CHECK(r->at(0.f, 4.5f).level > r->at(0.f, 5.6f).level);// it piles up in front of it
     CHECK(r->cellCount() < 30u * 100u);
     CHECK(r->cellCount() > 25u * 90u);
+
+    // The same stone among those of a stand, which draws it in its far form for now: the water meets the near one.
+    const auto rock = MeshStandardMaterial::create();
+    const auto many = vegetation::makeStand({{stone->geometry(), nullptr, rock, nullptr, 0.f}, {BoxGeometry::create(3.f, 9.f, 3.f), nullptr, rock, nullptr, 20.f}},
+                                            {Matrix4().makeTranslation(0.f, 0.f, 5.f), Matrix4().makeTranslation(0.f, 0.f, 500.f)});
+    s.obstacles = {many.get()};
+    CHECK(River::create(s)->cellCount() == r->cellCount());
 }
 
 TEST_CASE("River: water all over its site stops where the surface can still look at the cells beside it") {

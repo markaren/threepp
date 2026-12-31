@@ -1,9 +1,8 @@
 #include "threepp/extras/fauna/Squirrel.hpp"
 
 #include "threepp/core/BufferGeometry.hpp"
-#include "threepp/extras/pointcloud/MarchingCubes.hpp"
+#include "threepp/extras/geometry/Sdf.hpp"
 #include "threepp/materials/MeshPhysicalMaterial.hpp"
-#include "threepp/math/Box3.hpp"
 #include "threepp/math/ImprovedNoise.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/math/Rng.hpp"
@@ -12,7 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <unordered_map>
+#include <limits>
 
 using namespace threepp;
 using namespace threepp::fauna;
@@ -112,26 +111,10 @@ namespace {
         float ra = 0.f, rb = 0.f;
         Vector3 radii;
 
-        [[nodiscard]] float distance(const Vector3& p) const {
-            if (radii.x > 0.f) {
-                const Vector3 q = p - a;
-                const float k0 = Vector3(q.x / radii.x, q.y / radii.y, q.z / radii.z).length();
-                const float k1 = Vector3(q.x / (radii.x * radii.x), q.y / (radii.y * radii.y), q.z / (radii.z * radii.z)).length();
-                return k1 < 1e-6f ? -std::min({radii.x, radii.y, radii.z}) : k0 * (k0 - 1.f) / k1;
-            }
-            const Vector3 ab = b - a, ap = p - a;
-            const float t = saturate(ap.dot(ab) / std::max(ab.dot(ab), 1e-6f));
-            return (ap - ab * t).length() - mix(ra, rb, t);
-        }
+        [[nodiscard]] float distance(const Vector3& p) const { return radii.x > 0.f ? sdf::ellipsoid(p, a, radii) : sdf::cone(p, a, b, ra, rb); }
     };
     Part cone(int bone, float blend, float reach, const Vector3& a, float ra, const Vector3& b, float rb) { return {bone, blend, reach, a, b, ra, rb, {}}; }
     Part ball(int bone, float blend, float reach, const Vector3& at, const Vector3& radii) { return {bone, blend, reach, at, at, 0.f, 0.f, radii}; }
-
-    inline float join(float a, float b, float k) {
-        const float h = std::max(k - std::abs(a - b), 0.f) / std::max(k, 1e-6f);
-        return std::min(a, b) - 0.25f * h * h * k;
-    }
-    inline float cut(float a, float b, float k) { return -join(-a, b, k); }
 
     struct Paw {
         std::vector<Part> parts;
@@ -205,7 +188,7 @@ namespace {
 
     float everything(const std::vector<Part>& parts, const Vector3& p) {
         float d = parts[0].distance(p);
-        for (size_t i = 1; i < parts.size(); ++i) d = join(d, parts[i].distance(p), parts[i].blend);
+        for (size_t i = 1; i < parts.size(); ++i) d = sdf::join(d, parts[i].distance(p), parts[i].blend);
         return d;
     }
 
@@ -222,14 +205,14 @@ namespace {
             const float w = q.dot(open) - 0.10f * u * u + 1.6f - 0.004f * (v - 7.f) * (v - 7.f);
             const float edge = std::abs(u) - half, thick = std::abs(w) - mix(1.4f, 0.55f, t), end = std::max(v - 22.f, -6.f - v);
             const float ear = std::max({0.8f * edge, 0.8f * thick, end});
-            d = join(d, ear, 2.6f);
+            d = sdf::join(d, ear, 2.6f);
         }
         // the eye's socket
-        d = cut(d, (p - kEye).length() - (kEyeRadius + 0.15f), 0.8f);
+        d = sdf::cut(d, (p - kEye).length() - (kEyeRadius + 0.15f), 0.8f);
         // the nostrils
-        d = cut(d, (p - Vector3(1.5f, 78.9f, 111.f)).length() - 0.7f, 0.5f);
+        d = sdf::cut(d, (p - Vector3(1.5f, 78.9f, 111.f)).length() - 0.7f, 0.5f);
         // the mouth
-        if (p.z > 94.f) d = cut(d, std::max(std::abs(p.y - lips(p.z)) - 0.55f * ramp(95.f, 99.f, p.z), 95.f - p.z), 0.4f);
+        if (p.z > 94.f) d = sdf::cut(d, std::max(std::abs(p.y - lips(p.z)) - 0.55f * ramp(95.f, 99.f, p.z), 95.f - p.z), 0.4f);
         return d;
     }
 
@@ -302,39 +285,24 @@ namespace {
 
     template<class Distance, class Hold, class Keep>
     Skin wrap(const Vector3& from, const Vector3& to, float cell, const Distance& distance, const Hold& hold, const Keep& keep) {
-        ScalarField f;
-        f.cellSize = cell;
-        f.origin = from;
-        f.nx = static_cast<int>(std::ceil((to.x - from.x) / cell)) + 1;
-        f.ny = static_cast<int>(std::ceil((to.y - from.y) / cell)) + 1;
-        f.nz = static_cast<int>(std::ceil((to.z - from.z) / cell)) + 1;
-        f.data.resize(static_cast<size_t>(f.nx) * static_cast<size_t>(f.ny) * static_cast<size_t>(f.nz));
-        ThreadPool::shared().parallelFor(0, f.nz, [&](int z) {
-            size_t i = static_cast<size_t>(z) * static_cast<size_t>(f.nx) * static_cast<size_t>(f.ny);
-            for (int y = 0; y < f.ny; ++y)
-                for (int x = 0; x < f.nx; ++x) f.data[i++] = -distance(from + Vector3(static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)) * cell);
-        });
-        const IsoMesh mesh = marchingCubes(f, 0.f);
+        const auto surface = sdf::mesh(distance, {from, to}, cell);
 
         Skin s;
-        std::unordered_map<std::uint64_t, unsigned int> known;
-        const auto vertex = [&](size_t i) {
-            const Vector3& p = mesh.positions[i];
-            const auto key = [&](float v, float o) { return static_cast<std::uint64_t>(std::llround((v - o) / cell * 512.f)) & 0x1fffffu; };
-            const std::uint64_t k = key(p.x, from.x) | key(p.y, from.y) << 21 | key(p.z, from.z) << 42;
-            const auto [at, fresh] = known.try_emplace(k, static_cast<unsigned int>(s.position.size()));
-            if (fresh) {
+        constexpr unsigned int none = std::numeric_limits<unsigned int>::max();
+        std::vector<unsigned int> known(surface.positions.size(), none);
+        const auto vertex = [&](unsigned int i) {
+            if (known[i] == none) {
+                known[i] = static_cast<unsigned int>(s.position.size());
+                const Vector3 &p = surface.positions[i], &n = surface.normals[i];
                 s.position.push_back(p);
-                Vector3 n = mesh.normals[i];
-                if (p.x < 1e-4f) n = unit({0.f, n.y, n.z});// the two halves meet here
-                s.normal.push_back(n);
+                s.normal.push_back(p.x < 1e-4f ? unit({0.f, n.y, n.z}) : n);// the two halves meet here
             }
-            return at->second;
+            return known[i];
         };
-        for (size_t i = 0; i < mesh.positions.size(); i += 3) {
-            if (!keep((mesh.positions[i] + mesh.positions[i + 1] + mesh.positions[i + 2]) * (1.f / 3.f))) continue;
-            const auto a = vertex(i), b = vertex(i + 1), c = vertex(i + 2);
-            if (a != b && b != c && c != a) s.index.insert(s.index.end(), {a, b, c});
+        for (size_t i = 0; i < surface.index.size(); i += 3) {
+            const auto a = surface.index[i], b = surface.index[i + 1], c = surface.index[i + 2];
+            if (!keep((surface.positions[a] + surface.positions[b] + surface.positions[c]) * (1.f / 3.f))) continue;
+            for (const auto v : {a, b, c}) s.index.push_back(vertex(v));
         }
         s.weight.resize(s.position.size());
         ThreadPool::shared().parallelFor(0, static_cast<int>(s.position.size()), [&](int i) {

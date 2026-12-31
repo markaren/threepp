@@ -642,7 +642,6 @@ int main(int argc, char** argv) {
     said("plants");
 
     // ---- the wood ----
-    std::vector<std::shared_ptr<Group>> nearby;
     {
         // The rest: spruce in groups on the shady side, birch where a gap lets the light in, hazel round the gap. The sun comes
         // in by a lane where old trees have fallen.
@@ -666,10 +665,7 @@ int main(int argc, char** argv) {
             // Those one can walk up to change level each by itself, the rest in groups.
             std::vector<Matrix4> near, far;
             for (const Matrix4& m : at[s]) (std::hypot(m.elements[12], m.elements[14]) < 12.f ? near : far).push_back(m);
-            if (!near.empty()) {
-                nearby.push_back(makeStand(levels(s), near, 0.5f));
-                scene.add(nearby.back());
-            }
+            if (!near.empty()) scene.add(makeStand(levels(s), near, 0.5f));
             if (!far.empty()) scene.add(makeStand(levels(s), far, 9.f));
         }
         said("wood, " + std::to_string(taken.size()) + " trees");
@@ -808,18 +804,7 @@ int main(int argc, char** argv) {
         loose.update(dt);
         scene.wind = {Vector2(0.8f, 0.6f), 0.35f, time};
         for (const auto& k : kinds) k->update(camera.position, !vk);
-        // Every level of the near trees is in the first frame, so that none is made ready as one walks up to it.
-        const auto showAll = [&](bool all) {
-            for (const auto& stand : nearby) {
-                stand->traverseType<LOD>([&](LOD& tree) {
-                    tree.autoUpdate = !all;
-                    for (const auto& level : tree.children) level->visible = true;
-                });
-            }
-        };
-        if (frame == 0) showAll(true);
         renderer->render(scene, camera);
-        if (frame == 0) showAll(false);
         view.setFromProjectionMatrix(Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
         ++frame;
         if (frame == 1) {

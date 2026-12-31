@@ -1554,7 +1554,11 @@ void VulkanRenderer::Impl::refreshTetBlas(Mesh& m, TetMeshState& st) {
             // motion vectors.
             if (st.river) {
                 vulkan::RiverSolver::takeWork(static_cast<River&>(m), *st.river);
-                pendingTetRebuilds_.push_back(&st);
+                // Water that is not run stands as it was, in its BLAS too. It is queued until the previous positions have
+                // caught up and its last report has come back, and from then on costs only its drawing.
+                const bool runs = st.river->due || st.primitiveCount != st.blas->blasBuiltPrims || forceBlasRebuild_ || blasRebuildThisFrame_;
+                st.stillFrames = runs ? 0u : std::min(st.stillFrames + 1u, 1000u);
+                if (st.stillFrames <= vulkan::RiverState::kReports) pendingTetRebuilds_.push_back(&st);
                 return;
             }
             if (st.soft) {

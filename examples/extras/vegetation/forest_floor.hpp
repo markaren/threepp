@@ -7,15 +7,14 @@
 
 #include "threepp/core/Shader.hpp"
 #include "threepp/extras/core/TextureBake.hpp"
+#include "threepp/extras/vegetation/ScatterField.hpp"
 #include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/extras/vegetation/WildPlants.hpp"
 #include "threepp/materials/MeshPhysicalMaterial.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
-#include "threepp/math/Box3.hpp"
 #include "threepp/math/Frustum.hpp"
 #include "threepp/math/Matrix4.hpp"
 #include "threepp/math/Quaternion.hpp"
-#include "threepp/math/Sphere.hpp"
 #include "threepp/math/Vector2.hpp"
 #include "threepp/math/Vector3.hpp"
 #include "threepp/objects/Group.hpp"
@@ -25,11 +24,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <deque>
 #include <functional>
-#include <map>
 #include <memory>
-#include <optional>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -256,214 +252,6 @@ namespace forestfloor {
     }
 
     // ── The plants ───────────────────────────────────────────────────────
-    // One level of detail of one kind, drawn between two distances from the
-    // camera and faded over a band at each end. Where a level fades out the
-    // next fades in on the pixels it leaves, so no plant pops or shows twice.
-    // Only the plants of cells that can be seen hold a row of the mesh, packed
-    // at its front, and they keep it meanwhile: a step of the camera changes a few.
-    class PlantLevel {
-
-    public:
-        struct Band {
-            float from = 0.f, to = 0.f;
-        };
-
-        // `plants` must outlive the level. No `in`: drawn from the camera on.
-        // `stands`, one to a plant, when the next level draws the plants many to a
-        // mesh: where that mesh stands. They fade out by how far off that is, all
-        // of them together, as it fades in. Must outlive the level too.
-        PlantLevel(const std::shared_ptr<BufferGeometry>& geometry, const std::shared_ptr<Material>& material,
-                   const std::vector<Matrix4>& plants, float half, std::optional<Band> in, Band out, const std::vector<Vector3>* stands = nullptr)
-            : plants_(plants), stands_(stands), in_(in), out_(out), half_(half), cell_(std::clamp(out.to / 3.f, 2.f, 30.f)),
-              across_(static_cast<int>(2.f * half / cell_) + 1), start_(static_cast<size_t>(across_) * across_ + 1, 0) {
-
-            // The plants by cell: those of cell c are order_[start_[c] .. start_[c + 1]).
-            std::vector<uint32_t> cellOf(plants.size());
-            for (size_t i = 0; i < plants.size(); ++i) {
-                const Vector3 p = outFrom(i);
-                cellOf[i] = static_cast<uint32_t>(at(p.z) * across_ + at(p.x));
-                ++start_[cellOf[i] + 1];
-            }
-            for (size_t c = 1; c < start_.size(); ++c) start_[c] += start_[c - 1];
-            order_.resize(plants.size());
-            auto next = start_;
-            for (size_t i = 0; i < plants.size(); ++i) order_[next[cellOf[i]]++] = static_cast<uint32_t>(i);
-
-            for (size_t c = 0; c + 1 < start_.size(); ++c) {
-                Box3 box;
-                for (size_t i = start_[c]; i < start_[c + 1]; ++i) {
-                    box.expandByPoint(foot(order_[i]));
-                    box.expandByPoint(outFrom(order_[i]));
-                }
-                Sphere& bounds = bounds_.emplace_back();
-                if (start_[c] < start_[c + 1]) {
-                    box.getCenter(bounds.center);
-                    bounds.radius = bounds.center.distanceTo(box.max());
-                }
-            }
-
-            // The cells some point of the camera's cell can reach, and the most
-            // plants they hold wherever the camera stands.
-            const int k = static_cast<int>(std::ceil(out_.to / cell_)) + 1;
-            for (int j = -k; j <= k; ++j) {
-                for (int i = -k; i <= k; ++i) {
-                    if (std::hypot(std::max(std::abs(i) - 1, 0), std::max(std::abs(j) - 1, 0)) * cell_ < out_.to) window_.emplace_back(i, j);
-                }
-            }
-            size_t most = 1;
-            for (int j = 0; j < across_; ++j) {
-                for (int i = 0; i < across_; ++i) {
-                    size_t held = 0;
-                    for (const auto& [di, dj] : window_) {
-                        if (inside(i + di, j + dj)) held += count(index(i + di, j + dj));
-                    }
-                    most = std::max(most, held);
-                }
-            }
-
-            parked_.compose({0.f, plants.empty() ? 0.f : plants.front().elements[13], 0.f}, Quaternion(), {1e-4f, 1e-4f, 1e-4f});
-            mesh = InstancedMesh::create(geometry, material, most);
-            for (size_t r = 0; r < most; ++r) mesh->setMatrixAt(r, parked_);
-            fades_.assign(most, 0.f);
-            incoming_ = std::make_unique<bool[]>(most);
-            mesh->setFades(0, most, fades_.data());
-            owners_.resize(most);
-            mesh->frustumCulled = false;
-            mesh->receiveShadow = true;
-            mesh->sway = InstanceSway{0.22f, 0.05f, 1.7f, {}};
-        }
-
-        // `view`: draw only what is in it. For a renderer that culls instances
-        // itself, or traces rays to those out of sight, none.
-        void update(const Vector3& camera, const Frustum* view) {
-            if (!view && camera == seen_) return;
-            seen_ = camera;
-            stream(camera, view);
-
-            size_t lo = fades_.size(), hi = 0;
-            for (auto& [c, block] : held_) {
-                // A cell drawn whole, and so the last time too.
-                const float d = camera.distanceTo(bounds_[c].center), nearest = d - bounds_[c].radius, farthest = d + bounds_[c].radius;
-                const bool whole = farthest <= out_.from && (!in_ || nearest >= in_->to);
-                if (whole && block.whole) continue;
-                block.whole = whole;
-                for (size_t i = 0; i < block.rows.size(); ++i) {
-                    const size_t plant = order_[start_[c] + i];
-                    // In 32nds, so that a camera standing nearly still sends nothing.
-                    const auto passed = [](const Band& b, float away) { return std::round(32.f * std::clamp((away - b.from) / (b.to - b.from), 0.f, 1.f)) / 32.f; };
-                    const float away = camera.distanceTo(foot(plant));
-                    const bool incoming = in_ && away < in_->to;
-                    const float fade = incoming ? passed(*in_, away) : 1.f - passed(out_, stands_ ? camera.distanceTo(outFrom(plant)) : away);
-                    const uint32_t row = block.rows[i];
-                    if (fades_[row] == fade && incoming_[row] == incoming) continue;
-                    fades_[row] = fade;
-                    incoming_[row] = incoming;
-                    lo = std::min<size_t>(lo, row);
-                    hi = std::max<size_t>(hi, row + 1);
-                }
-            }
-            if (lo < hi) mesh->setFades(lo, hi - lo, fades_.data() + lo, incoming_.get() + lo);
-        }
-
-        std::shared_ptr<InstancedMesh> mesh;
-
-    private:
-        struct Block {
-            std::vector<uint32_t> rows;
-            bool whole = false;
-        };
-        const std::vector<Matrix4>& plants_;
-        const std::vector<Vector3>* stands_;
-        std::optional<Band> in_;
-        Band out_;
-        float half_, cell_;
-        int across_;
-        std::vector<uint32_t> start_, order_;
-        std::vector<Sphere> bounds_;// of each cell's plants
-        std::vector<std::pair<size_t, uint32_t>> owners_;// of each row: the cell, and which of its plants
-        size_t used_ = 0;
-        std::vector<std::pair<int, int>> window_;
-        std::map<size_t, Block> held_;
-        std::vector<float> fades_;
-        std::unique_ptr<bool[]> incoming_;
-        Matrix4 parked_;
-        Vector3 seen_{1e9f, 0.f, 0.f};
-
-        [[nodiscard]] Vector3 foot(size_t plant) const {
-            const auto& e = plants_[plant].elements;
-            return {e[12], e[13], e[14]};
-        }
-        // What the distance is taken to that a plant fades out by.
-        [[nodiscard]] Vector3 outFrom(size_t plant) const { return stands_ ? (*stands_)[plant] : foot(plant); }
-
-        [[nodiscard]] int at(float x) const { return static_cast<int>(std::floor((x + half_) / cell_)); }
-        [[nodiscard]] bool inside(int i, int j) const { return i >= 0 && j >= 0 && i < across_ && j < across_; }
-        [[nodiscard]] size_t index(int i, int j) const { return static_cast<size_t>(j) * across_ + i; }
-        [[nodiscard]] size_t count(size_t c) const { return start_[c + 1] - start_[c]; }
-
-        // Rows from the cells that can no longer be seen to those that now can.
-        void stream(const Vector3& camera, const Frustum* view) {
-            constexpr float tall = 2.6f;// what a plant or a stand reaches beyond its place (m)
-            const auto seen = [&](size_t c) {
-                const Sphere& cell = bounds_[c];
-                const float d = camera.distanceTo(cell.center);
-                return d - cell.radius < out_.to && !(in_ && d + cell.radius <= in_->from) &&
-                       (!view || view->intersectsSphere(Sphere(cell.center, cell.radius + tall)));
-            };
-            size_t lo = fades_.size(), hi = 0;
-            const auto touch = [&](size_t row) {
-                lo = std::min(lo, row);
-                hi = std::max(hi, row + 1);
-            };
-            for (auto it = held_.begin(); it != held_.end();) {
-                if (seen(it->first)) {
-                    ++it;
-                    continue;
-                }
-                // The last row in use moves into each one it leaves.
-                for (const uint32_t row : it->second.rows) {
-                    const auto last = static_cast<uint32_t>(--used_);
-                    if (row != last) {
-                        const auto [cell, plant] = owners_[row] = owners_[last];
-                        held_.at(cell).rows[plant] = row;
-                        mesh->setMatrixAt(row, plants_[order_[start_[cell] + plant]]);
-                        fades_[row] = fades_[last];
-                        incoming_[row] = incoming_[last];
-                        touch(row);
-                    }
-                    mesh->setMatrixAt(last, parked_);
-                    fades_[last] = 0.f;
-                    incoming_[last] = false;
-                    touch(last);
-                }
-                it = held_.erase(it);
-            }
-            const int ci = at(camera.x), cj = at(camera.z);
-            for (const auto& [di, dj] : window_) {
-                const int i = ci + di, j = cj + dj;
-                if (!inside(i, j)) continue;
-                const size_t c = index(i, j);
-                if (count(c) == 0 || held_.count(c) || !seen(c)) continue;
-                Block& block = held_[c];
-                for (uint32_t k = 0; k < count(c); ++k) {
-                    mesh->setMatrixAt(used_, plants_[order_[start_[c] + k]]);
-                    owners_[used_] = {c, k};
-                    block.rows.push_back(static_cast<uint32_t>(used_));
-                    touch(used_++);
-                }
-            }
-            if (lo < hi) {
-                // The rows hold other plants now; none of them has moved.
-                mesh->markMatrixRows(lo, hi - lo, true);
-                mesh->setFades(lo, hi - lo, fades_.data() + lo, incoming_.get() + lo);
-            }
-            if (view) {
-                mesh->setCount(used_);
-                mesh->visible = used_ > 0;
-            }
-        }
-    };
-
     // What grows on the floor: turf and tall grass where it is open, hair grass
     // and heather on the dry rises, moss under the conifers, bracken in the
     // damp shade, fireweed along the rim of the glades, flowers in the meadow,
@@ -478,8 +266,7 @@ namespace forestfloor {
         // New ground: everything on it grows again.
         void grow(const GroundMap& map) {
             clear();
-            levels_.clear();
-            plants_.clear();
+            fields_.clear();
             using vegetation::WildPlant;
             for (int k = 0; k < static_cast<int>(kinds.size()); ++k) {
                 const Kind& kind = kinds[k];
@@ -492,11 +279,9 @@ namespace forestfloor {
                 // rows so: its tiles lie turned any way, and off their middle.
                 const bool closed = kind.plant == WildPlant::Grass;
 
-                std::array<Places*, kSeeds> singles{};
-                for (auto& s : singles) s = &plants_.emplace_back();
+                std::array<Places, kSeeds> singles;
                 const auto tile = layTile(k, many, side, closed ? 32 : 3);
-                std::vector<Places*> stands;// the tiles filled to each step
-                for (int f = 0; f < steps; ++f) stands.push_back(&plants_.emplace_back());
+                std::vector<Places> stands(static_cast<size_t>(steps));// the tiles filled to each step
                 const auto held = [&](int fill) { return static_cast<size_t>(std::lround(static_cast<float>(many * fill) / static_cast<float>(steps))); };
 
                 const int s = 97 * k + 7;
@@ -523,50 +308,54 @@ namespace forestfloor {
                             over = over || std::max(std::abs(e[12]), std::abs(e[14])) >= map.half();
                         }
                         if (over) continue;
-                        stands[static_cast<size_t>(fill - 1)]->at.push_back(lie);
+                        stands[static_cast<size_t>(fill - 1)].at.push_back({lie});
                         for (size_t n = 0; n < on.size(); ++n) {
-                            auto& of = *singles[static_cast<size_t>(tile[n].seed)];
-                            of.at.push_back(on[n]);
+                            auto& of = singles[static_cast<size_t>(tile[n].seed)];
+                            of.at.push_back({on[n]});
                             of.stand.emplace_back(x, ground.height - 0.01f, z);
                         }
                     }
                 }
 
                 const auto material = vegetation::makeWildPlantMaterial(kind.plant);
-                const auto level = [&](const std::shared_ptr<BufferGeometry>& shape, const Places& places,
-                                       std::optional<PlantLevel::Band> in, PlantLevel::Band out, bool toStands = false) {
-                    add(levels_.emplace_back(std::make_unique<PlantLevel>(shape, material, places.at, map.half(), in, out, toStands ? &places.stand : nullptr))->mesh);
+                using vegetation::ScatterField;
+                const auto lay = [&](std::vector<ScatterField::Level> levels, Places& places, float farthest, float thins) {
+                    if (places.at.empty()) return;
+                    const auto& field = fields_.emplace_back(std::make_shared<ScatterField>(levels, material, std::move(places.at), farthest, thins, std::move(places.stand)));
+                    for (const auto& mesh : field->meshes()) {
+                        mesh->castShadow = false;
+                        mesh->sway = InstanceSway{0.22f, 0.05f, 1.7f, {}};
+                    }
+                    add(field);
                 };
                 // Each stands among many here, so it gives way to its simpler self sooner than one alone.
                 auto hands = vegetation::wildPlantDistances(kind.plant);
                 for (float& h : hands) h *= 0.65f;
-                std::optional<PlantLevel::Band> in;
-                for (int l = 0; l < 3; ++l) {
-                    const PlantLevel::Band out{0.85f * hands[l], 1.15f * hands[l]};
-                    for (int seed = 0; seed < kSeeds; ++seed) {
-                        const auto& places = *singles[static_cast<size_t>(seed)];
-                        if (!places.at.empty()) level(vegetation::makeWildPlant(kind.plant, seed, l), places, in, out, l == 2);
+                for (int seed = 0; seed < kSeeds; ++seed) {
+                    std::vector<ScatterField::Level> levels;
+                    for (int l = 0; l < 3; ++l) {
+                        const float hand = l > 0 ? hands[l - 1] : 0.f;
+                        levels.push_back({vegetation::makeWildPlant(kind.plant, seed, l), 0.85f * hand, 1.15f * hand});
                     }
-                    in = out;
+                    lay(std::move(levels), singles[static_cast<size_t>(seed)], 1.15f * hands[2], 0.3f * hands[2]);
                 }
                 // Farther off a tile is one mesh, of the same plants.
                 for (int f = 0; f < steps; ++f) {
-                    const auto& places = *stands[static_cast<size_t>(f)];
-                    if (places.at.empty()) continue;
                     const std::vector<vegetation::WildPlantPlace> on(tile.begin(), tile.begin() + static_cast<std::ptrdiff_t>(held(f + 1)));
-                    level(vegetation::mergeWildPlants(kind.plant, on), places, in, {0.72f * kind.reach, kind.reach});
+                    lay({{vegetation::mergeWildPlants(kind.plant, on), 0.85f * hands[2], 1.15f * hands[2]}}, stands[static_cast<size_t>(f)], kind.reach, 0.28f * kind.reach);
                 }
             }
         }
 
+        // `view`: draw only what is in it, for the GL renderer. For Vulkan, which finds that out itself, none.
         void update(const Vector3& camera, const Frustum* view) {
-            for (const auto& level : levels_) level->update(camera, view);
+            for (const auto& field : fields_) field->update(camera, view != nullptr, view);
         }
 
     private:
         // Single plants, or stands of them.
         struct Places {
-            std::vector<Matrix4> at;
+            std::vector<vegetation::ScatterField::Place> at;
             std::vector<Vector3> stand;// where the stand is that each single plant is of
         };
         struct Kind {
@@ -589,8 +378,7 @@ namespace forestfloor {
                 {vegetation::WildPlant::Cranesbill, 1.f, 0.9f, 1.2f, 70.f},
                 {vegetation::WildPlant::Bilberry, 1.4f, 0.85f, 1.25f, 60.f},
         }};
-        std::deque<Places> plants_;// the levels read them
-        std::vector<std::unique_ptr<PlantLevel>> levels_;
+        std::vector<std::shared_ptr<vegetation::ScatterField>> fields_;
 
         // How many of a kind a square metre holds here, as a share of the most.
         [[nodiscard]] static float density(int kind, const Ground& g, float x, float z) {

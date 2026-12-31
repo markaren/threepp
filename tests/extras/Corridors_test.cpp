@@ -6,10 +6,13 @@
 
 #include "threepp/core/BufferGeometry.hpp"
 #include "threepp/extras/terrain/Corridors.hpp"
+#include "threepp/extras/vegetation/ScatterField.hpp"
+#include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/geometries/BoxGeometry.hpp"
 #include "threepp/geometries/PlaneGeometry.hpp"
 #include "threepp/geometries/SphereGeometry.hpp"
 #include "threepp/materials/MeshBasicMaterial.hpp"
+#include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/math/MathUtils.hpp"
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
@@ -1446,6 +1449,27 @@ TEST_CASE("Clearing fells whole trees and leaves the others on the new ground", 
     }
     CHECK(land.clear(list, 10.f) == gone);
     CHECK(list.size() == places.size() - gone);
+
+    // And for a stand, whose meshes hold a tree at one level or another.
+    const auto wood = BoxGeometry::create(1, 10, 1);
+    wood->translate(0, 5, 0);
+    const auto bark = MeshStandardMaterial::create();
+    const auto stand = vegetation::makeStand({{wood, nullptr, bark, nullptr, 0.f}, {wood, nullptr, bark, nullptr, 40.f}}, places);
+    const auto grown = Group::create();
+    grown->position.copy(off);
+    grown->add(stand);
+    CHECK(land.clear(*grown) == gone);
+    REQUIRE(stand->places().size() == places.size() - gone);
+    std::size_t drawn = 0;
+    for (const auto& mesh : stand->field()->meshes()) {
+        for (const auto& group : *mesh->rowGroups) drawn += group.count;
+    }
+    CHECK(drawn == stand->places().size());
+    for (const auto& m : stand->places()) {
+        const Vector3 p = Vector3().setFromMatrixPosition(m).add(off);
+        REQUIRE_FALSE(land.blocks(p.x, p.z, 10.f));
+        REQUIRE_THAT(p.y, WithinAbs(land.heightAt(p.x, p.z), 0.05));
+    }
 }
 
 TEST_CASE("Paint goes along the roads only", "[corridors]") {

@@ -576,6 +576,7 @@ threepp/threepp/__init__.pyi     # the threepp.threepp extension module
 threepp/threepp/imgui.pyi        # the threepp.threepp.imgui submodule
 threepp/threepp/ui.pyi           # the threepp.threepp.ui submodule
 threepp/threepp/plot.pyi         # the threepp.threepp.plot submodule
+threepp/threepp/sdf.pyi          # the threepp.threepp.sdf submodule
 threepp/threepp/editor.pyi       # the threepp.threepp.editor submodule — HAND-MAINTAINED
 ```
 

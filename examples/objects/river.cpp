@@ -8,12 +8,12 @@
 // The keys 1 to 6 are the views; Up and Down let in more or less water. --shot writes a picture of each view named, or of
 // all of them (--view all), after N frames, and exits.
 
-#include "../extras/vegetation/forest_floor.hpp"
 #include "renderer_factory.hpp"
 
 #include "threepp/canvas/Canvas.hpp"
 #include "threepp/controls/OrbitControls.hpp"
 #include "threepp/extras/terrain/Rock.hpp"
+#include "threepp/extras/vegetation/ScatterField.hpp"
 #include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/extras/vegetation/WildPlants.hpp"
 #include "threepp/lights/DirectionalLight.hpp"
@@ -30,7 +30,6 @@
 
 #include <chrono>
 #include <cstring>
-#include <deque>
 #include <iostream>
 #include <map>
 #include <optional>
@@ -272,7 +271,7 @@ namespace {
             std::uniform_real_distribution<float> u(0.f, 1.f);
             for (const auto& kind : {Kind{WildPlant::Grass, 5200, 0.35f, 0.05f}, {WildPlant::Moss, 1700, 0.15f, -0.3f}, {WildPlant::Bilberry, 1300, 1.1f, -0.1f},
                                      {WildPlant::Bracken, 260, 1.4f, 0.f}, {WildPlant::SedgeTussock, 130, 0.1f, -0.1f}}) {
-                auto& places = plants_.emplace_back();
+                std::vector<Matrix4> places;
                 for (int k = 0, n = 0; k < 60000 && n < kind.count; ++k) {
                     const float z = (u(rng) - 0.5f) * kLength, side = u(rng) < 0.5f ? -1.f : 1.f;
                     const float out = kind.from + 12.f * u(rng) * u(rng), x = middle(z) + side * (halfWidth(z) + out);
@@ -289,28 +288,30 @@ namespace {
                     vegetation::followSlope(m, riseX, riseZ, 1.1f);
                     places.push_back(m);
                 }
-                const auto                                   hands = vegetation::wildPlantDistances(kind.plant);
-                const auto                                   material = vegetation::makeWildPlantMaterial(kind.plant);
-                std::optional<forestfloor::PlantLevel::Band> in;
+                using vegetation::ScatterField;
+                const auto                       hands = vegetation::wildPlantDistances(kind.plant);
+                std::vector<ScatterField::Level> levels;
                 for (int l = 0; l < vegetation::kWildPlantLevels; ++l) {
-                    const auto out = l < 3 ? forestfloor::PlantLevel::Band{0.85f * hands[l], 1.15f * hands[l]} : forestfloor::PlantLevel::Band{80.f, 100.f};
-                    auto&      level = levels_.emplace_back(std::make_unique<forestfloor::PlantLevel>(vegetation::makeWildPlant(kind.plant, 3, l), material, places, 32.f, in, out));
-                    level->mesh->castShadow = true;
-                    if (kind.plant == WildPlant::Moss) level->mesh->sway.reset();
-                    add(level->mesh);
-                    in = out;
+                    const float hand = l > 0 ? hands[l - 1] : 0.f;
+                    levels.push_back({vegetation::makeWildPlant(kind.plant, 3, l), 0.85f * hand, 1.15f * hand});
                 }
+                std::vector<ScatterField::Place> at;
+                for (const auto& place : places) at.push_back({place});
+                const auto& field = fields_.emplace_back(std::make_shared<ScatterField>(levels, vegetation::makeWildPlantMaterial(kind.plant), std::move(at), 100.f, 20.f));
+                if (kind.plant != WildPlant::Moss) {
+                    for (const auto& mesh : field->meshes()) mesh->sway = InstanceSway{0.22f, 0.05f, 1.7f, {}};
+                }
+                add(field);
             }
         }
 
-        // `view`: draw only what is in it (forest_floor.hpp)
+        // `view`: draw only what is in it, for the GL renderer
         void update(const Vector3& eye, const Frustum* view) {
-            for (const auto& level : levels_) level->update(eye, view);
+            for (const auto& field : fields_) field->update(eye, view != nullptr, view);
         }
 
     private:
-        std::deque<std::vector<Matrix4>>                      plants_;// the levels read them
-        std::vector<std::unique_ptr<forestfloor::PlantLevel>> levels_;
+        std::vector<std::shared_ptr<vegetation::ScatterField>> fields_;
 
         static float rise(float x, float z, float dx, float dz) {
             return (ground(x + dx, z + dz) - ground(x - dx, z - dz)) / (2.f * (dx + dz));
