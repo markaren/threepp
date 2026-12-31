@@ -36,9 +36,9 @@ namespace {
     // the bitangent along +v, and +v runs up the picture only when the rows
     // were stored bottom-up: a map kept top-down (Texture::flipY false, which
     // is every glTF image) takes y negated, the flip three.js's GLTFLoader
-    // writes into normalScale itself. That stays out of the material because
-    // VulkanRenderer reads normalScale too, and its bitangent, cross(N, T),
-    // already points up the picture. Vertex tangents carry their own bitangent,
+    // writes into normalScale itself. Here it stays out of the material, whose
+    // map may be swapped for one stored the other way; VulkanRenderer makes the
+    // same flip (materialDescOf). Vertex tangents carry their own bitangent,
     // cross(normal, tangent) * w, and get no flip. A back side turns both axes
     // round, as in three.js.
     void writeNormalScale(UniformMap& uniforms, const char* name, const Vector2& scale,

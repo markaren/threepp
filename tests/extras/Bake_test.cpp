@@ -182,6 +182,11 @@ TEST_CASE("A renderer gets the normals back out of a normal map") {
 
     const int size = 512;
     const auto light = flat(*IcosahedronGeometry::create(1.f, 6), size);
+    SECTION("whose pictures stand upright") {}
+    SECTION("whose pictures stand mirrored") {
+        auto& uv = light->getAttribute<float>("uv")->array();
+        for (std::size_t i = 0; i < uv.size(); i += 2) uv[i] = 1.f - uv[i];
+    }
     const Bake bake(*light, size);
     const auto wanted = [](const Vector3& p) { return unit(p + Vector3(std::sin(7.f * p.y), std::sin(5.f * p.z), std::sin(6.f * p.x)) * 0.4f); };
     auto normals = bake.positions();
@@ -197,7 +202,8 @@ TEST_CASE("A renderer gets the normals back out of a normal map") {
         const Vector3 n = unit(mixed(t.n, b, c)), in = look(read, size, mixed(t.uv, b, c));
         const Vector2 d1 = t.uv[1] - t.uv[0], d2 = t.uv[2] - t.uv[0];
         const Vector3 du = ((t.p[1] - t.p[0]) * d2.y - (t.p[2] - t.p[0]) * d1.y) * (1.f / (d1.x * d2.y - d1.y * d2.x));
-        const Vector3 along = unit(du - n * du.dot(n)), other = cross(n, along);
+        const Vector3 dv = ((t.p[2] - t.p[0]) * d1.x - (t.p[1] - t.p[0]) * d2.x) * (1.f / (d1.x * d2.y - d1.y * d2.x));
+        const Vector3 along = unit(du - n * du.dot(n)), side = cross(n, along), other = side * (side.dot(dv) < 0.f ? -1.f : 1.f);
         off.push_back(degrees(along * in.x + other * in.y + n * in.z, wanted(mixed(t.p, b, c))));
     });
     std::sort(off.begin(), off.end());

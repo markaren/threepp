@@ -85,9 +85,9 @@ namespace threepp {
         // first, so v runs up the picture as OpenGL lays out UVs; false keeps
         // the file's top-down rows, as glTF does because its UV origin is the
         // top-left corner. Nothing reorders the rows on upload: this only
-        // records which way they went. GLRenderer reads it for a normal map
-        // drawn without vertex tangents, whose frame it builds along the
-        // surface's +v (see GLMaterials).
+        // records which way they went. The renderers read it for a normal map,
+        // whose frame they build along the surface's +v (GLRenderer unless the
+        // material has vertex tangents, see GLMaterials).
         bool flipY = true;
 
         Mapping mapping = DEFAULT_MAPPING;

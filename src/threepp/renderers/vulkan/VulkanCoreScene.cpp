@@ -6706,8 +6706,11 @@ VulkanRenderer::Impl::MaterialDesc VulkanRenderer::Impl::materialDescOf(const Ma
                 d.emissiveIntensity = em->emissiveIntensity;
             }
             if (auto* nm = v.normal) {
-                d.normalScale[0] = nm->normalScale.x;
-                d.normalScale[1] = nm->normalScale.y;
+                // The shaders lean +y the way v grows, which is up the picture only where its
+                // rows were stored bottom-up (Texture::flipY; GLMaterials does the same).
+                const bool topDown = nm->normalMap && !nm->normalMap->flipY;
+                d.normalScale[0]   = nm->normalScale.x;
+                d.normalScale[1]   = topDown ? -nm->normalScale.y : nm->normalScale.y;
             }
             if (auto* tr = v.trans) {
                 d.transmission = tr->transmission;
