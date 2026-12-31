@@ -124,13 +124,24 @@ namespace threepp::surfaces {
         // weights.
         Solver(const Laplacian& l, const std::vector<Point3>& at, const std::vector<char>& held) {
             number_.assign(at.size(), -1);
-            std::vector<int> all;
-            all.reserve(at.size());
-            for (std::size_t i = 0; i < at.size(); ++i)
-                if (!held[i]) all.push_back(static_cast<int>(i));
-            order_.reserve(all.size());
             side_.assign(at.size(), -1);
-            dissect(l, at, all.data(), all.data() + all.size());
+            // Each piece by itself: a cut through thousands of hairs would put what has nothing to do with each other in one block.
+            std::vector<char> seen = held;
+            std::vector<int> piece;
+            for (std::size_t first = 0; first < at.size(); ++first) {
+                if (seen[first]) continue;
+                seen[first] = 1;
+                piece.assign(1, static_cast<int>(first));
+                for (std::size_t i = 0; i < piece.size(); ++i) {
+                    const auto v = static_cast<std::size_t>(piece[i]);
+                    for (int e = l.start[v]; e < l.start[v + 1]; ++e)
+                        if (const int o = l.to[static_cast<std::size_t>(e)]; !seen[static_cast<std::size_t>(o)]) {
+                            seen[static_cast<std::size_t>(o)] = 1;
+                            piece.push_back(o);
+                        }
+                }
+                dissect(l, at, piece.data(), piece.data() + piece.size());
+            }
             side_ = {};
             for (std::size_t i = 0; i < order_.size(); ++i) number_[static_cast<std::size_t>(order_[i])] = static_cast<int>(i);
             plan(l);

@@ -604,7 +604,7 @@ void threepp::carryWeights(const BufferGeometry& skin, BufferGeometry& to, const
 
     const Fit fit(from.at);
     BVH tree;
-    std::vector<Vector3> facing, corner;// of each triangle
+    std::vector<Vector3> facing;// of each triangle
     {
         std::vector<float> positions;
         for (const auto& p : from.at)
@@ -615,7 +615,6 @@ void threepp::carryWeights(const BufferGeometry& skin, BufferGeometry& to, const
             const Point3& a = from.at[static_cast<std::size_t>(t[0])];
             const Point3 n = cross(from.at[static_cast<std::size_t>(t[1])] - a, from.at[static_cast<std::size_t>(t[2])] - a);
             facing.push_back(toVector(n * (1. / std::max(length(n), 1e-300))));
-            corner.push_back(toVector(fit.of(a)));
         }
         tree.build(positions, index);
     }
@@ -665,86 +664,100 @@ void threepp::carryWeights(const BufferGeometry& skin, BufferGeometry& to, const
     const std::size_t places = s.at.size();
     std::vector<std::vector<Share>> known(places);
     std::vector<float> far(places, 0.f);
+    std::vector<char> held(places, 0);// lies on the skin, and moves with it
+    // Whether there is another part of the body, not much further away than the skin it found: then it can't tell by itself
+    // which of the two it belongs to.
+    const auto between = [&](const Vector3& p, const BVH::PointHit& hit, const std::vector<Share>& found) {
+        Vector3 away = p - hit.point;
+        if (away.length() > 0.f) away.normalize();
+        else
+            away = facing[static_cast<std::size_t>(hit.triangleIndex)];
+        Vector3 side, up;
+        side.crossVectors(away, std::abs(away.y) < 0.9f ? Vector3(0.f, 1.f, 0.f) : Vector3(1.f, 0.f, 0.f)).normalize();
+        up.crossVectors(away, side);
+        constexpr int kWays = 16;
+        for (int i = 0; i < kWays; ++i) {
+            const float along = 1.f - static_cast<float>(i) / static_cast<float>(kWays), out = std::sqrt(1.f - along * along), turn = 2.39996323f * static_cast<float>(i);
+            const Vector3 way = away * along + side * (out * std::cos(turn)) + up * (out * std::sin(turn));
+            const auto ahead = tree.raycast(Ray(p, way), kBetween * std::max(hit.distance, kGap));
+            if (!ahead || facing[static_cast<std::size_t>(ahead->triangleIndex)].dot(way) >= 0.f) continue;
+            float same = 0.f;
+            for (const auto& [bone, w] : shares(*tree.closestPoint(ahead->point)))
+                for (const auto& [b, x] : found)
+                    if (b == bone) same += std::min(w, x);
+            if (same < 1.f - kApart) return true;
+        }
+        return false;
+    };
     // Finds the skin that a vertex goes by. Skin that faces the other way counts as up to three times as far: a sleeve that
     // is a sheet has the arm behind it, facing as it does, and in front of it the body beside. In cloth with walls both sides
     // face some skin, and there it only counts as further off by how thick the wall is.
-    const auto look = [&](std::size_t v, float reach, bool sure) {
+    const auto look = [&](std::size_t v, float reach, bool any) {
         const Vector3 p = toVector(s.at[v]), out = toVector(s.out[v]);
         const float thick = own.ahead(p - out * kUnder, out * -1.f);
-        const auto weighed = [&](std::size_t triangle, float d) { return d + (1.f - facing[triangle].dot(out)) * std::min(d, 0.5f * thick); };
         const auto hit = tree.closestPoint(p, kFar, [&](int i, float sq) {
-            const float w = weighed(static_cast<std::size_t>(i), std::sqrt(sq));
+            const float d = std::sqrt(sq), w = d + (1.f - facing[static_cast<std::size_t>(i)].dot(out)) * std::min(d, 0.5f * thick);
             return w * w;
         });
         if (!hit || hit->distance > reach) return;
         auto found = shares(*hit);
-        if (sure) {
-            // Where two parts of the body face each other and it is between them, it can't tell by itself which it belongs to.
-            const auto first = static_cast<std::size_t>(hit->triangleIndex);
-            const auto other = tree.closestPoint(p, kBetween * weighed(first, hit->distance), [&](int i, float sq) {
-                const auto t = static_cast<std::size_t>(i);
-                if (facing[t].dot(facing[first]) >= 0.f || facing[t].dot(p - corner[t]) <= 0.f) return kFar;
-                const float w = weighed(t, std::sqrt(sq));
-                return w * w;
-            });
-            if (other) {
-                float same = 0.f;
-                for (const auto& [bone, w] : shares(*other))
-                    for (const auto& [b, x] : found)
-                        if (b == bone) same += std::min(w, x);
-                if (same < 1.f - kApart) return;
-            }
-        }
+        const bool on = static_cast<double>(hit->distance) * hit->distance < 0.25 * s.area[v];
+        if (!on && !any && between(p, *hit, found)) return;
         known[v] = std::move(found);
         far[v] = hit->distance;
+        held[v] = on;
     };
-    each(places, [&](std::size_t v) { look(v, options.reach > 0.f ? options.reach * static_cast<float>(fit.times) : kFar, true); });
-    std::vector<char> near(static_cast<std::size_t>(s.pieces), 0), held(places, 0);
+    each(places, [&](std::size_t v) { look(v, options.reach > 0.f ? options.reach * static_cast<float>(fit.times) : kFar, false); });
+    std::vector<char> near(static_cast<std::size_t>(s.pieces), 0);
     for (std::size_t v = 0; v < places; ++v)
         if (!known[v].empty()) near[static_cast<std::size_t>(s.piece[v])] = 1;
     each(places, [&](std::size_t v) {
-        if (!near[static_cast<std::size_t>(s.piece[v])]) look(v, kFar, false);
+        if (!near[static_cast<std::size_t>(s.piece[v])]) look(v, kFar, true);
     });
-    // What lies on the skin moves with it. The looser it hangs, the more it goes by what is round it as well.
-    std::size_t loose = 0;
+    // The looser it hangs, the more it goes by what is round it as well.
+    std::vector<int> some;                      // the bones there are
+    std::vector<std::size_t> row(places), loose;// what is not held, and where in `found` it is
     for (std::size_t v = 0; v < places; ++v) {
-        held[v] = !known[v].empty() && static_cast<double>(far[v]) * far[v] < 0.25 * s.area[v];
-        loose += !held[v];
+        for (const auto& [bone, w] : known[v]) some.push_back(bone);
+        if (held[v]) continue;
+        row[v] = loose.size();
+        loose.push_back(v);
     }
-    if (loose > 0) {
+    std::sort(some.begin(), some.end());
+    some.erase(std::unique(some.begin(), some.end()), some.end());
+    std::vector<float> found(loose.size() * some.size());
+    if (!loose.empty()) {
         Laplacian l(s.at, s.triangles);
         std::vector<double> pull(places, 0.);
-        std::vector<int> some;
-        for (std::size_t v = 0; v < places; ++v) {
-            for (const auto& [bone, w] : known[v]) some.push_back(bone);
-            if (held[v] || known[v].empty()) continue;
+        for (const std::size_t v : loose) {
+            if (known[v].empty()) continue;
             pull[v] = pullOf(s.area[v], far[v], kSoft);
             l.sum[v] += pull[v];
         }
-        std::sort(some.begin(), some.end());
-        some.erase(std::unique(some.begin(), some.end()), some.end());
-        std::vector<std::vector<Share>> found(places);
-        for (std::size_t v = 0; v < places; ++v)
-            if (!held[v]) found[v].resize(some.size());
         spread(
                 Solver(l, s.at, held), places, some.size(),
-                [&](std::size_t v, std::size_t first, Some& row) {
+                [&](std::size_t v, std::size_t first, Some& of) {
                     if (held[v]) return;
-                    const auto add = [&](const std::vector<Share>& of, double times) {
-                        for (const auto& [bone, w] : of)
-                            if (const std::size_t n = static_cast<std::size_t>(std::lower_bound(some.begin(), some.end(), bone) - some.begin()) - first; n < kAtOnce) row[n] += times * w;
+                    const auto add = [&](const std::vector<Share>& shares, double times) {
+                        for (const auto& [bone, w] : shares)
+                            if (const std::size_t n = static_cast<std::size_t>(std::lower_bound(some.begin(), some.end(), bone) - some.begin()) - first; n < kAtOnce) of[n] += times * w;
                     };
                     add(known[v], pull[v]);
                     for (int e = l.start[v]; e < l.start[v + 1]; ++e)
                         if (const auto o = static_cast<std::size_t>(l.to[static_cast<std::size_t>(e)]); held[o]) add(known[o], l.weight[static_cast<std::size_t>(e)]);
                 },
-                [&](std::size_t v, std::size_t first, const Some& row) {
+                [&](std::size_t v, std::size_t first, const Some& of) {
                     if (held[v]) return;
-                    for (std::size_t n = first; n < std::min(first + kAtOnce, some.size()); ++n) found[v][n] = {some[n], static_cast<float>(row[n - first])};
+                    for (std::size_t n = first; n < std::min(first + kAtOnce, some.size()); ++n) found[row[v] * some.size() + n] = static_cast<float>(of[n - first]);
                 });
-        for (std::size_t v = 0; v < places; ++v)
-            if (!held[v]) known[v] = std::move(found[v]);
     }
-    each(all.size(), [&](std::size_t v) { take(v, known[static_cast<std::size_t>(s.place[v])]); });
+    each(all.size(), [&](std::size_t i) {
+        const auto v = static_cast<std::size_t>(s.place[i]);
+        if (held[v]) return take(i, known[v]);
+        std::vector<Share> of;
+        for (std::size_t n = 0; n < some.size(); ++n)
+            if (const float w = found[row[v] * some.size() + n]; w > 0.f) of.emplace_back(some[n], w);
+        take(i, of);
+    });
     finish();
 }
