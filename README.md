@@ -302,6 +302,9 @@ to a rendered image that can be captured headless and judged.
 <td align="center" colspan="2"><img src="doc/screenshots/runde_puffin.jpg" width="826" alt="A puffin on a rock below Runde lighthouse"><br><em>Vulkan, path traced and graded afterwards: a puffin below Runde lighthouse, the bird modelled in code feather by feather, the headland built on 1 m terrain with scanned rock and sky (the scene is not in the repository; terrain © Kartverket, CC BY 4.0; buildings © OpenStreetMap contributors; scans from Poly Haven, CC0)</em></td>
 </tr>
 <tr>
+<td align="center" colspan="2"><img src="doc/screenshots/gl_salamander.jpg" width="826" alt="A fire salamander walking past moss"><br><em>OpenGL from Python: a fire salamander sculpted, thinned, unwrapped, painted and walking on its own bones, in one file with no model or picture behind it (<a href="python/examples/salamander.py">salamander.py</a>)</em></td>
+</tr>
+<tr>
 <td align="center"><img src="doc/screenshots/rover_sand.jpg" width="400" alt="Rover on a sand slope"><br><em>Vulkan and Warp: a rover climbs loose sand in GPU grains, with slip plotted against tilt-bed data (<a href="python/examples/rover">rover</a>)</em></td>
 <td align="center"><img src="doc/screenshots/gl_showpiece.jpg" width="400" alt="OpenGL showpiece"><br><em>OpenGL: room lighting, glass, soft shadows, GTAO, bloom and outline in one frame (<a href="examples/misc/showpiece.cpp">showpiece</a>)</em></td>
 </tr>

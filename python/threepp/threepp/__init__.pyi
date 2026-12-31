@@ -431,6 +431,14 @@ class ArticulationLink:
         Mass (kg) PhysX computed for this link from its collider volume and the add_link density -- what a per-link gravity force on the direct-GPU path has to be scaled by, since write_link_force takes newtons at the centre of mass.
         """
     @property
+    def max_angular_velocity(self) -> float:
+        """
+        How fast the link itself may turn (rad/s, PhysX's default is 50); a faster one is held there. Raise it for thin or small links that roll or spin fast.
+        """
+    @max_angular_velocity.setter
+    def max_angular_velocity(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
     def position(self) -> Vector3:
         ...
     @property
@@ -8470,6 +8478,14 @@ class Joint:
         def target(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
             ...
         @property
+        def tolerance(self) -> float | None:
+            """
+            DISTANCE only: how far (m) the anchors go past lower/upper before the joint acts; its spring is measured from there too. None leaves PhysX's own, 0.025 m. Set 0 for a cord that pulls from its length on.
+            """
+        @tolerance.setter
+        def tolerance(self, arg0: typing.SupportsFloat | typing.SupportsIndex | None) -> None:
+            ...
+        @property
         def twist_lower(self) -> float:
             """
             SPHERICAL with limited: the twist about the frame's X is bounded to [twist_lower, twist_upper] radians when twist_lower < twist_upper (left equal, the twist is free).
@@ -15988,6 +16004,14 @@ class RigidBody:
         ...
     @property
     def mass(self) -> float:
+        ...
+    @property
+    def max_angular_velocity(self) -> float:
+        """
+        How fast the body may turn (rad/s, PhysX's default is 100); a faster one is held there. Raise it for thin or small bodies that roll or spin fast.
+        """
+    @max_angular_velocity.setter
+    def max_angular_velocity(self, arg1: typing.SupportsFloat | typing.SupportsIndex) -> None:
         ...
     @property
     def position(self) -> Vector3:
