@@ -478,9 +478,8 @@ Bake::Places Bake::onto(const sdf::Distances& distance, float reach, std::size_t
     return out;
 }
 
-std::vector<Vector3> Bake::relief(std::span<const float> heights, std::span<const Vector3> normals) const {
-    check(heights.size(), "heights"), check(normals.size(), "normals");
-    const auto at = positions();
+std::vector<Vector3> Bake::relief(std::span<const float> heights, std::span<const Vector3> positions, std::span<const Vector3> normals) const {
+    check(heights.size(), "heights"), check(positions.size(), "positions"), check(normals.size(), "normals");
     std::vector<Vector3> out(texels_.size());
     each(texels_.size(), [&](std::size_t i) {
         const int x = static_cast<int>(texels_[i]) % size_, y = static_cast<int>(texels_[i]) / size_;
@@ -497,7 +496,7 @@ std::vector<Vector3> Bake::relief(std::span<const float> heights, std::span<cons
                     const auto there = static_cast<std::size_t>(row) * static_cast<std::size_t>(size_) + static_cast<std::size_t>(column);
                     const std::size_t o = nearest_[there];
                     if (texels_[o] != there) continue;
-                    const Vector3 way = at[o] - at[i];
+                    const Vector3 way = positions[o] - positions[i];
                     if (way.lengthSq() > far * far || normals[o].dot(up) <= 0.f) continue;// on another piece
                     const float p = way.dot(one) / texel, q = way.dot(other) / texel, h = heights[o] - heights[i];
                     aa += p * p, ab += p * q, bb += q * q, ah += p * h, bh += q * h;

@@ -300,7 +300,7 @@ TEST_CASE("Heights turn the normals as their slope does") {
     const auto at = plane.positions();
     std::vector<float> heights;
     for (const auto& p : at) heights.push_back(0.05f * std::sin(6.f * p.x) * std::cos(4.f * p.y));
-    auto normals = plane.relief(heights, plane.normals());
+    auto normals = plane.relief(heights, at, plane.normals());
     float turned = 0.f;
     for (std::size_t i = 0; i < at.size(); ++i) {
         const Vector3 p = at[i];
@@ -314,7 +314,7 @@ TEST_CASE("Heights turn the normals as their slope does") {
     const auto on = bake.positions(), up = bake.normals();
     heights.clear();
     for (const auto& p : on) heights.push_back(0.02f * std::cos(10.f * std::atan2(p.x, p.z)));
-    normals = bake.relief(heights, up);
+    normals = bake.relief(heights, on, up);
     turned = 0.f;
     for (std::size_t i = 0; i < on.size(); ++i) {
         const float a = std::atan2(on[i].x, on[i].z);
@@ -322,10 +322,33 @@ TEST_CASE("Heights turn the normals as their slope does") {
     }
     CHECK(turned < 1.5f);
 
-    const auto same = bake.relief(std::vector<float>(on.size(), 3.f), up);
+    const auto same = bake.relief(std::vector<float>(on.size(), 3.f), on, up);
     turned = 0.f;
     for (std::size_t i = 0; i < on.size(); ++i) turned = std::max(turned, degrees(same[i], up[i]));
     CHECK(turned < 0.1f);
+}
+
+TEST_CASE("Heights stand out from the detailed shape, however it lies to the light one") {
+
+    // Hills as steep as 45 degrees over a plane, with ripples on them.
+    const Bake bake(*PlaneGeometry::create(2.f, 2.f), 512);
+    const auto hill = [](float x, float y) { return Vector3(x, y, 0.25f * std::sin(4.f * x) * std::cos(4.f * y)); };
+    const auto facing = [&](float x, float y) { return unit({-std::cos(4.f * x) * std::cos(4.f * y), std::sin(4.f * x) * std::sin(4.f * y), 1.f}); };
+    const auto ripple = [](float x, float y) { return 0.003f * std::sin(25.f * (x + y)); };
+    const auto rippled = [&](float x, float y) { return hill(x, y) + facing(x, y) * ripple(x, y); };
+    std::vector<Vector3> on, up;
+    std::vector<float> heights;
+    for (const auto& p : bake.positions()) on.push_back(hill(p.x, p.y)), up.push_back(facing(p.x, p.y)), heights.push_back(ripple(p.x, p.y));
+    const auto normals = bake.relief(heights, on, up);
+    float turned = 0.f, steep = 0.f;
+    for (std::size_t i = 0; i < on.size(); ++i) {
+        const float x = on[i].x, y = on[i].y, h = 2e-3f;
+        const Vector3 wanted = cross(rippled(x + h, y) - rippled(x - h, y), rippled(x, y + h) - rippled(x, y - h));
+        turned = std::max(turned, degrees(normals[i], wanted));
+        steep = std::max(steep, up[i].angleTo({0.f, 0.f, 1.f}));
+    }
+    CHECK(math::radToDeg(steep) > 44.f);
+    CHECK(turned < 0.5f);
 }
 
 TEST_CASE("Values are stored the way a texture is read") {
@@ -383,7 +406,8 @@ TEST_CASE("What can't be baked is refused") {
     CHECK_THROWS_AS(bake.onto(bumpy, -1.f), std::invalid_argument);
     CHECK_THROWS_AS(bake.normalMap(std::vector<Vector3>(3)), std::invalid_argument);
     CHECK_THROWS_AS(bake.picture(std::vector<int>(3)), std::invalid_argument);
-    CHECK_THROWS_AS(bake.relief(std::vector<float>(3), bake.normals()), std::invalid_argument);
+    CHECK_THROWS_AS(bake.relief(std::vector<float>(3), bake.positions(), bake.normals()), std::invalid_argument);
+    CHECK_THROWS_AS(bake.relief(std::vector<float>(bake.texels().size()), {}, bake.normals()), std::invalid_argument);
     CHECK_THROWS_AS(bake.texture(std::vector<float>(2 * bake.texels().size()), 2, false), std::invalid_argument);
     CHECK_THROWS_AS(bake.texture(std::vector<float>(5), 3, false), std::invalid_argument);
     CHECK_THROWS_AS(bake.interpolate(std::vector<float>(5), 3), std::invalid_argument);

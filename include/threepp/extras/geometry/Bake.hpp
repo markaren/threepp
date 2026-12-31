@@ -93,8 +93,9 @@ namespace threepp {
             return onto(sdf::inBatches(std::cref(distance)), reach);
         }
 
-        // The normals of a surface that stands out from one with `normals` by so much at each texel.
-        [[nodiscard]] std::vector<Vector3> relief(std::span<const float> heights, std::span<const Vector3> normals) const;
+        // The normals of a surface that stands out by so much at each texel: from this one with its own positions() and
+        // normals(), or from a detailed shape with those of onto().
+        [[nodiscard]] std::vector<Vector3> relief(std::span<const float> heights, std::span<const Vector3> positions, std::span<const Vector3> normals) const;
 
         // A normalMap for the surface to face the way `normals` do.
         [[nodiscard]] std::shared_ptr<DataTexture> normalMap(std::span<const Vector3> normals) const;

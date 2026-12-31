@@ -716,9 +716,9 @@ class Bake:
         """
         The whole picture, (size, size) or (size, size, C), out of a value for each texel, (N,) or (N, C). What the surface shows nothing of has the value of the texel nearest to it. The first row is v = 0, as data_texture() wants it; a file has it last.
         """
-    def relief(self, heights: typing.Any, normals: typing.Any | None = None) -> numpy.typing.NDArray[numpy.float32]:
+    def relief(self, heights: typing.Any, positions: typing.Any | None = None, normals: typing.Any | None = None) -> numpy.typing.NDArray[numpy.float32]:
         """
-        The normals of a surface that stands out by so much at each texel from the one with `normals`, or from the mesh's own: folds, pores, scales, given as (N,) heights.
+        The normals of a surface that stands out by so much at each texel, given as (N,) heights: folds, pores, scales. It stands out from the mesh, or from a more detailed shape with the positions and normals that onto() found.
         """
     def texture(self, values: typing.Any, srgb: bool = True) -> Texture:
         """

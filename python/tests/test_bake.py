@@ -109,7 +109,7 @@ def test_heights_turn_normals(bake):
     wanted = n - slope
     wanted /= np.linalg.norm(wanted, axis=1, keepdims=True)
     got = bake.relief(height)
-    np.testing.assert_array_equal(got, bake.relief(height, n))
+    np.testing.assert_array_equal(got, bake.relief(height, p, n))
     assert np.degrees(np.arccos(np.clip((got * wanted).sum(1), -1, 1))).max() < 1.5
 
 
@@ -162,6 +162,8 @@ def test_mistakes_are_named(bake):
         bake.normal_map(np.zeros((4, 3)))
     with pytest.raises(ValueError, match=r"\(N, 3\)"):
         bake.normal_map(np.zeros(4))
+    with pytest.raises(ValueError, match="together"):
+        bake.relief(np.zeros(len(bake.texels)), bake.positions)
     with pytest.raises(ValueError, match="1, 3 or 4"):
         bake.texture(np.zeros((len(bake.texels), 2)))
     with pytest.raises(ValueError, match="uint8"):

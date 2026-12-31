@@ -118,20 +118,22 @@ namespace threepp_py {
                      },
                      py::arg("distance"), py::arg("reach"), py::arg("batch") = std::size_t{400'000},
                      "The same on a solid given by its distances, a function as in sdf.mesh(). The normals are its slope over a texel.")
-                .def("relief", [](const Bake& b, const py::object& heights, const std::optional<py::object>& normals) {
+                .def("relief", [](const Bake& b, const py::object& heights, const std::optional<py::object>& positions, const std::optional<py::object>& normals) {
                          const Floats h = floatsOf(heights);
-                         std::vector<Vector3> up, out;
-                         if (normals && !normals->is_none()) up = pointsOf(*normals, "Bake.relief: the normals");
+                         const auto given = [](const std::optional<py::object>& o) { return o && !o->is_none(); };
+                         if (given(positions) != given(normals)) throw py::value_error("Bake.relief: positions and normals go together");
+                         std::vector<Vector3> at, up, out;
+                         if (given(positions)) at = pointsOf(*positions, "Bake.relief: the positions"), up = pointsOf(*normals, "Bake.relief: the normals");
                          {
                              py::gil_scoped_release release;
-                             if (up.empty()) up = b.normals();
-                             out = b.relief(span(h), up);
+                             if (at.empty()) at = b.positions(), up = b.normals();
+                             out = b.relief(span(h), at, up);
                          }
                          return rows(std::move(out));
                      },
-                     py::arg("heights"), py::arg("normals") = py::none(),
-                     "The normals of a surface that stands out by so much at each texel from the one with `normals`, or from the "
-                     "mesh's own: folds, pores, scales, given as (N,) heights.")
+                     py::arg("heights"), py::arg("positions") = py::none(), py::arg("normals") = py::none(),
+                     "The normals of a surface that stands out by so much at each texel, given as (N,) heights: folds, pores, scales. "
+                     "It stands out from the mesh, or from a more detailed shape with the positions and normals that onto() found.")
                 .def("normal_map", [](const Bake& b, const py::object& normals) -> std::shared_ptr<Texture> {
                          const auto up = pointsOf(normals, "Bake.normal_map: the normals");
                          py::gil_scoped_release release;
