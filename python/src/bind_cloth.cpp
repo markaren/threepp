@@ -1,5 +1,6 @@
-// CPU cloth: threepp::Cloth and threepp::ClothMesh from extras/cloth, exposed
-// to Python.
+// CPU cloth: threepp::Cloth and threepp::ClothMesh from extras/cloth, and
+// threepp::Garment and threepp::GarmentSkin for what characters wear, exposed to
+// Python.
 //
 // Cloth is the XPBD solver (particles, triangles, pins, colliders, wind);
 // ClothMesh welds a BufferGeometry's vertices into a Cloth and writes positions
@@ -19,9 +20,20 @@
 // exception, and it is opt-in: it is called once per particle per step, which
 // is fine for a few hundred particles and a reason to prefer set_wind (a
 // uniform wind with the solver's own gusts) for anything per-frame.
+//
+// Garment is the C++ usage line for line too:
+//
+//     jacket = tp.Garment(points, triangles)          # as they lie in the bind pose
+//     jacket.set_skin(bones, weights)                 # (N, 4) each
+//     jacket.set_body(body_points, body_triangles, body_bones, body_weights)
+//     jacket.set_reach(reach)
+//     skin = tp.GarmentSkin(jacket, positions, normals)
+//     ...each frame, after scene.update_matrix_world():
+//     jacket.step(dt, skeleton); skin.write(jacket, mesh.geometry)
 #include "bindings.hpp"
 
 #include "threepp/extras/cloth/Cloth.hpp"
+#include "threepp/extras/cloth/Garment.hpp"
 
 #include <pybind11/functional.h>
 #include <pybind11/numpy.h>
@@ -120,6 +132,66 @@ namespace threepp_py {
             }
         };
 
+        // Three indices per triangle, flat or (M, 3). The solvers check them
+        // against their particles; here only that they fit.
+        std::vector<unsigned int> toTriangles(const IndexArray& a, const char* what) {
+            std::vector<unsigned int> out(static_cast<size_t>(a.size()));
+            const std::int64_t* p = a.data();
+            for (size_t i = 0; i < out.size(); ++i) {
+                if (p[i] < 0 || p[i] > std::numeric_limits<unsigned int>::max()) {
+                    throw std::invalid_argument(std::string(what) + ": negative or oversized index");
+                }
+                out[i] = static_cast<unsigned int>(p[i]);
+            }
+            return out;
+        }
+
+        // (N, 4), or flat. The solver checks N.
+        void requireFours(const py::array& a, const char* what) {
+            if (a.ndim() > 2 || (a.ndim() == 2 && a.shape(1) != 4)) throw std::invalid_argument(std::string(what) + ": expected (N, 4) bones and weights");
+        }
+
+        std::vector<int> toBones(const IndexArray& a, const char* what) {
+            requireFours(a, what);
+            std::vector<int> out(static_cast<size_t>(a.size()));
+            const std::int64_t* p = a.data();
+            for (size_t i = 0; i < out.size(); ++i) {
+                if (p[i] < 0 || p[i] > std::numeric_limits<int>::max()) throw std::invalid_argument(std::string(what) + ": negative or oversized bone");
+                out[i] = static_cast<int>(p[i]);
+            }
+            return out;
+        }
+
+        std::vector<std::uint32_t> toMasks(const IndexArray& a, const char* what) {
+            std::vector<std::uint32_t> out(static_cast<size_t>(a.size()));
+            const std::int64_t* p = a.data();
+            for (size_t i = 0; i < out.size(); ++i) {
+                if (p[i] < 0 || p[i] > std::numeric_limits<std::uint32_t>::max()) throw std::invalid_argument(std::string(what) + ": a mask is 32 bits, 0 to 0xFFFFFFFF");
+                out[i] = static_cast<std::uint32_t>(p[i]);
+            }
+            return out;
+        }
+
+        std::vector<float> toFloats(const FloatArray& a) { return {a.data(), a.data() + a.size()}; }
+
+        std::vector<float> toWeights(const FloatArray& a, const char* what) {
+            requireFours(a, what);
+            return toFloats(a);
+        }
+
+        // (B, 4, 4), the translation in the last column, as Matrix4.to_numpy() has it.
+        std::vector<Matrix4> toMatrices(const FloatArray& a) {
+            if (a.ndim() != 3 || a.shape(1) != 4 || a.shape(2) != 4) throw std::invalid_argument("Garment.step: expected (B, 4, 4) bone matrices");
+            std::vector<Matrix4> out(static_cast<size_t>(a.shape(0)));
+            const float* p = a.data();
+            for (size_t b = 0; b < out.size(); ++b) {
+                for (int r = 0; r < 4; ++r) {
+                    for (int c = 0; c < 4; ++c) out[b].elements[static_cast<size_t>(4 * c + r)] = p[16 * b + 4 * r + c];
+                }
+            }
+            return out;
+        }
+
         py::array_t<std::int64_t> indexArray(const std::vector<size_t>& v) {
             py::array_t<std::int64_t> out(static_cast<py::ssize_t>(v.size()));
             std::int64_t* o = out.mutable_data();
@@ -165,15 +237,7 @@ namespace threepp_py {
                 .def_readwrite("thickness", &Cloth::Params::thickness, "m of padding on every collider.");
 
         cloth.def(py::init([](const FloatArray& positions, const IndexArray& indices, const Cloth::Params& params) {
-                      std::vector<unsigned int> idx(static_cast<size_t>(indices.size()));
-                      const std::int64_t* p = indices.data();
-                      for (size_t i = 0; i < idx.size(); ++i) {
-                          if (p[i] < 0 || p[i] > std::numeric_limits<unsigned int>::max()) {
-                              throw std::invalid_argument("Cloth: negative or oversized index");
-                          }
-                          idx[i] = static_cast<unsigned int>(p[i]);
-                      }
-                      return std::make_unique<Cloth>(toVectors(positions, "Cloth"), std::move(idx), params);
+                      return std::make_unique<Cloth>(toVectors(positions, "Cloth"), toTriangles(indices, "Cloth"), params);
                   }),
                   py::arg("positions"), py::arg("indices"), py::arg("params") = Cloth::Params{},
                   "positions: (N, 3) float; indices: three per triangle, flat or (M, 3).")
@@ -289,6 +353,146 @@ namespace threepp_py {
                 .def("update", &GuardedClothMesh::update, py::arg("dt"), "Step the cloth by dt and write the geometry.")
                 .def("write", &GuardedClothMesh::write,
                      "Write the cloth's positions and normals into the geometry without stepping.");
+
+        auto garment = py::class_<Garment>(m, "Garment",
+                                           "A garment worn by a skinned character (a jacket, a coat, a skirt), simulated live on the "
+                                           "CPU against the moving body inside it and against itself. Each particle has the place "
+                                           "skinning would give it and a reach, the farthest it may be from there. XPBD with small "
+                                           "steps on several threads; the same inputs on the same machine give bit-identical "
+                                           "positions. Metres, in the bones' world. The sheet needs one particle for each place: "
+                                           "weld a mesh that is split along its texture's seams first. The body may be split.");
+
+        py::class_<Garment::Params>(garment, "Params")
+                .def(py::init<>())
+                .def_readwrite("gravity", &Garment::Params::gravity, "m/s2")
+                .def_readwrite("substeps", &Garment::Params::substeps,
+                               "In a sixtieth of a second; a shorter step takes fewer, so the cloth is the same at "
+                               "any frame rate.")
+                .def_readwrite("max_step", &Garment::Params::maxStep, "A step() longer than this (s) is clamped.")
+                .def_readwrite("density", &Garment::Params::density,
+                               "Mass per area, kg/m2; a lined leather jacket is about 0.9. Read at construction and "
+                               "by set_reach.")
+                .def_readwrite("stretch_compliance", &Garment::Params::stretchCompliance,
+                               "m/N; 0 = as stiff as the substeps allow.")
+                .def_readwrite("bend_stiffness", &Garment::Params::bendStiffness,
+                               "The sheet's, in N m, whatever the mesh's fineness: about 1e-5 for shirt cotton, 1e-3 "
+                               "to 1e-2 for jacket leather.")
+                .def_readwrite("bend_damping", &Garment::Params::bendDamping, "How fast a fold's movement dies, s.")
+                .def_readwrite("rest_bend", &Garment::Params::restBend,
+                               "The share of the rest shape's curvature the sheet springs back to.")
+                .def_readwrite("thickness", &Garment::Params::thickness, "m the sheet's middle keeps from the body.")
+                .def_readwrite("layer", &Garment::Params::layer,
+                               "m the sheet keeps from other parts of itself; 0 = no self-contact.")
+                .def_readwrite("friction", &Garment::Params::friction, "Coulomb friction against the body and itself.")
+                .def_readwrite("damping", &Garment::Params::damping, "Velocity against the skinned pose lost per second.")
+                .def_readwrite("drag", &Garment::Params::drag, "Air drag across the sheet: 0.5 * air density * coefficient.");
+
+        garment.def(py::init([](const FloatArray& positions, const IndexArray& indices, const Garment::Params& params) {
+                        return std::make_unique<Garment>(toVectors(positions, "Garment"), toTriangles(indices, "Garment"), params);
+                    }),
+                    py::arg("positions"), py::arg("indices"), py::arg("params") = Garment::Params{},
+                    "positions: (N, 3) float, as the garment lies in the bind pose; indices: three per triangle, flat "
+                    "or (M, 3).")
+                .def_readwrite("params", &Garment::params, "Live parameters, but for density.")
+                .def("particle_count", &Garment::particleCount)
+                .def("stretch_constraint_count", &Garment::stretchCount)
+                .def("bend_constraint_count", &Garment::bendCount)
+                .def("contact_count", &Garment::touchCount, "Pairs of particles that could touch in the last step.")
+                .def_property_readonly("positions", [](const Garment& g) {
+                    py::array_t<float> out({static_cast<py::ssize_t>(g.particleCount()), py::ssize_t{3}});
+                    float* o = out.mutable_data();
+                    for (size_t i = 0; i < g.particleCount(); ++i) {
+                        const Vector3 p = g.position(i);
+                        o[3 * i] = p.x;
+                        o[3 * i + 1] = p.y;
+                        o[3 * i + 2] = p.z;
+                    }
+                    return out; }, "(N, 3) float32 copy of the particle positions in the world.")
+                .def_property_readonly("normals", [](const Garment& g) {
+                    py::array_t<float> out({static_cast<py::ssize_t>(g.particleCount()), py::ssize_t{3}});
+                    float* o = out.mutable_data();
+                    for (const auto& n : g.normals()) {
+                        *o++ = n.x;
+                        *o++ = n.y;
+                        *o++ = n.z;
+                    }
+                    return out; }, "(N, 3) float32 copy of the area-weighted vertex normals, refreshed by step().")
+                .def_property_readonly("indices", [](const Garment& g) {
+                    const auto& t = g.indices();
+                    py::array_t<std::uint32_t> out({static_cast<py::ssize_t>(t.size() / 3), py::ssize_t{3}});
+                    std::copy(t.begin(), t.end(), out.mutable_data());
+                    return out; }, "(M, 3) uint32 copy of the triangles' particle indices.")
+                // ── What it is worn on ────────────────────────────────────
+                .def("set_skin", [](Garment& g, const IndexArray& bones, const FloatArray& weights) {
+                         g.setSkin(toBones(bones, "set_skin"), toWeights(weights, "set_skin"));
+                     },
+                     py::arg("bones"), py::arg("weights"),
+                     "Four bones and four weights per particle, (N, 4) each: where skinning would take it.")
+                .def("set_body", [](Garment& g, const FloatArray& positions, const IndexArray& indices, const IndexArray& bones, const FloatArray& weights, const std::optional<IndexArray>& regions) {
+                         g.setBody(toVectors(positions, "set_body"), toTriangles(indices, "set_body"), toBones(bones, "set_body"), toWeights(weights, "set_body"),
+                                   regions ? toMasks(*regions, "set_body") : std::vector<std::uint32_t>{});
+                     },
+                     py::arg("positions"), py::arg("indices"), py::arg("bones"), py::arg("weights"), py::arg("regions") = py::none(),
+                     "The skinned body the garment is kept out of, in the bind pose, its triangles' outer sides "
+                     "counter-clockwise. regions: a 32-bit mask per body point, for set_regions.")
+                .def("set_regions", [](Garment& g, const IndexArray& masks) { g.setRegions(toMasks(masks, "set_regions")); },
+                     py::arg("masks"),
+                     "A 32-bit mask per particle: it is kept out of the parts of the body that share a bit with it, "
+                     "each on its own (a sleeve out of its own arm only). Where two leave no room between them, the "
+                     "lower bit wins.")
+                .def("set_reach", [](Garment& g, const FloatArray& reach) { g.setReach(toFloats(reach)); }, py::arg("reach"),
+                     "The farthest each particle may be from its skinned place, m, (N,). 0 holds it there; 0.05 to "
+                     "begin with.")
+                .def("set_layers", [](Garment& g, const IndexArray& masks) { g.setLayers(toMasks(masks, "set_layers")); },
+                     py::arg("masks"),
+                     "A 32-bit mask per particle: two that share a bit may lie closer together than params.layer.")
+                // ── Fitting ───────────────────────────────────────────────
+                .def("let_out", &Garment::letOut, py::arg("most") = 0.1f,
+                     "Let the pattern out where it is tight as it lies now: what is stretched takes the length it "
+                     "has, at most this share longer than it was cut. For a garment that has come to rest.")
+                .def("wear_in", &Garment::wearIn, py::arg("folds") = 1.f, py::arg("take_in") = 0.f,
+                     "Wear the garment in as it lies now: its folds come to rest nearer those it has (1: all the "
+                     "way), and a length it does not fill is taken in, at most this share shorter than it was cut. "
+                     "A sleeve cut for an arm held out stands off one that hangs until it is worn in.")
+                // ── Stepping ──────────────────────────────────────────────
+                .def("reset", &Garment::reset, "Lay the garment where skinning puts it at the next step.")
+                .def("step", [](Garment& g, float dt, const Skeleton& skeleton) { g.step(dt, skeleton); },
+                     py::arg("dt"), py::arg("skeleton"), py::call_guard<py::gil_scoped_release>(),
+                     "Advance by dt seconds to the pose the skeleton's bones have now. Their world matrices must be "
+                     "current: call update_matrix_world() first. A pose much farther from the last than anyone moves "
+                     "is a new place, where the garment is laid on afresh.")
+                .def("step", [](Garment& g, float dt, const FloatArray& bones) {
+                         const auto M = toMatrices(bones);
+                         const py::gil_scoped_release release;
+                         g.step(dt, M);
+                     },
+                     py::arg("dt"), py::arg("bones"),
+                     "The same from (B, 4, 4) matrices: each bone's world matrix times its inverse bind matrix, the "
+                     "translation in the last column.");
+
+        py::class_<GarmentSkin>(m, "GarmentSkin",
+                                "The finer mesh that is drawn, with its thickness, seams and zips, carried by a Garment: each "
+                                "vertex keeps its place over the triangle of the sheet nearest to it in the bind pose.")
+                .def(py::init([](const Garment& g, const FloatArray& positions, const FloatArray& normals) {
+                         const auto p = toVectors(positions, "GarmentSkin"), n = toVectors(normals, "GarmentSkin");
+                         const py::gil_scoped_release release;
+                         return std::make_unique<GarmentSkin>(g, p, n);
+                     }),
+                     py::arg("garment"), py::arg("positions"), py::arg("normals"),
+                     "positions and normals: (V, 3) each, in the bind pose, where the garment's own positions are.")
+                .def("vertex_count", &GarmentSkin::size)
+                .def("write", [](const GarmentSkin& s, const Garment& g, BufferGeometry& geometry, const Vector3& shift) { s.write(g, geometry, shift); },
+                     py::arg("garment"), py::arg("geometry"), py::arg("shift") = Vector3{},
+                     "Write positions and normals into a geometry of the same vertices, for a mesh that stands at "
+                     "`shift` in the world, unrotated and unscaled.")
+                .def("arrays", [](const GarmentSkin& s, const Garment& g, const Vector3& shift) {
+                         const auto n = static_cast<py::ssize_t>(s.size());
+                         py::array_t<float> positions({n, py::ssize_t{3}}), normals({n, py::ssize_t{3}});
+                         s.write(g, positions.mutable_data(), normals.mutable_data(), shift);
+                         return py::make_tuple(std::move(positions), std::move(normals));
+                     },
+                     py::arg("garment"), py::arg("shift") = Vector3{},
+                     "The same as two new (V, 3) float32 arrays: (positions, normals).");
     }
 
 }// namespace threepp_py
