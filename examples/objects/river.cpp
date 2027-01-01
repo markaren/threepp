@@ -223,7 +223,7 @@ namespace {
             small[rng() % small.size()].places.push_back(placed(x, ground(x, z) - 0.18f * size, z, 6.28f * u(rng), size / 0.2f, 0.5f * (u(rng) - 0.5f)));
         }
         for (const auto& kind : big) {
-            if (!kind.places.empty()) stones.boulders->add(many(kind.rock.levels[std::min<std::size_t>(1, kind.rock.levels.size() - 1)], kind.rock.material, kind.places));
+            if (!kind.places.empty()) stones.boulders->add(many(kind.rock.levels[0], kind.rock.material, kind.places));
         }
         for (const auto& kind : small) stones.cobbles->add(many(kind.rock.levels.back(), kind.rock.material, kind.places));
         return stones;

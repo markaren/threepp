@@ -134,8 +134,7 @@ namespace {
             p.textureSize = kind.size > 3.f ? 2 * textureSize : kind.size < 0.5f ? textureSize / 2 : textureSize;
             const auto rock = makeRock(p.dress(kind.look));
             const bool large = kind.size > 0.5f;
-            // Seen from a few metres, where the second level is enough.
-            auto mesh = InstancedMesh::create(rock.levels[1], rock.material, static_cast<std::size_t>(kind.count));
+            auto mesh = InstancedMesh::create(rock.levels[0], rock.material, static_cast<std::size_t>(kind.count));
             mesh->castShadow = mesh->receiveShadow = true;
             std::size_t put = 0;
             for (int tries = 0; tries < 40 * kind.count && put < static_cast<std::size_t>(kind.count); ++tries) {

@@ -82,8 +82,8 @@ TEST_CASE("RockConfig: the generated node follows the config and stays the same"
     config.syncDerived(*rock);
     auto* node = RockConfig::derived(*rock);
     REQUIRE(node);
-    CHECK(node->getLevels().size() == 4);
-    CHECK(node->children.size() == 4);
+    CHECK(node->getLevels().size() == 3);
+    CHECK(node->children.size() == 3);
     CHECK(node->position.y == 0.f);
 
     auto helper = Object3D::create();
@@ -105,8 +105,8 @@ TEST_CASE("RockConfig: the generated node follows the config and stays the same"
     config.size = 0.8f;
     config.syncDerived(*rock);
     CHECK(RockConfig::derived(*rock) == node);
-    CHECK(node->getLevels().size() == 5);
-    CHECK(node->children.size() == 5);
+    CHECK(node->getLevels().size() == 4);
+    CHECK(node->children.size() == 4);
     CHECK(rock->children.size() == 2);
     CHECK(finest(*rock) != before);
 }

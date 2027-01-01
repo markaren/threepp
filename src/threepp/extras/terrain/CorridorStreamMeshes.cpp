@@ -151,7 +151,6 @@ const Corridors::Impl::StoneKinds& Corridors::Impl::stoneKinds() const {
             auto& kind = made->kinds[k];
             kind.rock = makeRock(p);
             kind.size = p.size;
-            kind.rock.levels.erase(kind.rock.levels.begin());// the finest is for one stone, looked at closely
         }, 1);
         keptStones = made;
         shared = keptStones;
@@ -459,7 +458,7 @@ std::shared_ptr<Group> Corridors::Impl::buildStreams() const {
             auto lod = LOD::create();
             lod->position.copy(origin);
             float distance = 0.f;
-            int quads = 6 << (kind.rock.levels.size() - 1);// across it: half a side of its grid, which is 12 in the last (Rock.hpp)
+            int quads = 6 << (kind.rock.levels.size() - 1);// a side of the next one's grid, which is 12 in the last (Rock.hpp)
             for (const auto& level : kind.rock.levels) {
                 // These hold on to all the kinds, which are there still when something more is laid.
                 auto mesh = InstancedMesh::create(std::shared_ptr<BufferGeometry>(keptStones, level.get()), std::shared_ptr<Material>(keptStones, kind.rock.material.get()), members.size());
@@ -473,7 +472,7 @@ std::shared_ptr<Group> Corridors::Impl::buildStreams() const {
                 mesh->receiveShadow = true;
                 mesh->computeBoundingSphere();
                 lod->addLevel(mesh, distance, 0.1f);
-                // It takes over where its quads are 3 pixels across, as createRock() has it.
+                // The next takes over where its quads are 3 pixels across, as createRock() has it.
                 distance = 1160.f * 2.f * largest / static_cast<float>(quads) / 3.f + 0.5f * kCell;
                 quads /= 2;
             }

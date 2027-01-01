@@ -95,7 +95,7 @@ namespace {
             p.moss = 0.35f;// weed
             p.lichen = 0.f;
             const auto rock = makeRock(p);
-            auto mesh = InstancedMesh::create(rock.levels[1], rock.material, static_cast<std::size_t>(kind.count));
+            auto mesh = InstancedMesh::create(rock.levels[0], rock.material, static_cast<std::size_t>(kind.count));
             mesh->castShadow = mesh->receiveShadow = true;
             for (int i = 0; i < kind.count; ++i) {
                 // in heaps, thinning outwards

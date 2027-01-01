@@ -161,7 +161,7 @@ TEST_CASE("a scaled rock weighs its scale, mirrored or not") {
 TEST_CASE("a field of instances gets a body each") {
 
     const auto rock = make(RockShape::Boulder, 0.6f);
-    auto mesh = InstancedMesh::create(rock.levels[2], rock.material, 4);
+    auto mesh = InstancedMesh::create(rock.levels[1], rock.material, 4);
     for (std::size_t i = 0; i < 4; ++i) {
         Quaternion turn;
         turn.setFromAxisAngle({0, 1, 0}, static_cast<float>(i));

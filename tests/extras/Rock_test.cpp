@@ -106,7 +106,7 @@ namespace {
 TEST_CASE("a rock is the same every time") {
 
     const auto a = makeRock(small(RockShape::Block, 7)), b = makeRock(small(RockShape::Block, 7)), c = makeRock(small(RockShape::Block, 8));
-    REQUIRE(a.levels.size() == 6);
+    REQUIRE(a.levels.size() == 5);
     for (std::size_t i = 0; i < a.levels.size(); ++i) {
         CHECK(a.levels[i]->getAttribute<float>("position")->array() == b.levels[i]->getAttribute<float>("position")->array());
     }
@@ -138,8 +138,8 @@ TEST_CASE("a rock is closed, faces outwards and keeps its shape from level to le
     for (const auto shape : shapes) {
         INFO("shape " << static_cast<int>(shape));
         const auto rock = makeRock(small(shape, 3));
-        const std::size_t quads[] = {384, 192, 96, 48, 24, 12};// a side, before the smooth parts are thinned
-        REQUIRE(rock.levels.size() == 6);
+        const std::size_t quads[] = {384, 96, 48, 24, 12};// a side, before the smooth parts are thinned
+        REQUIRE(rock.levels.size() == 5);
         float finest = 0.f;
         for (std::size_t l = 0; l < rock.levels.size(); ++l) {
             INFO("level " << l);
@@ -147,7 +147,8 @@ TEST_CASE("a rock is closed, faces outwards and keeps its shape from level to le
             const auto& n = rock.levels[l]->getAttribute<float>("normal")->array();
             const auto& index = rock.levels[l]->getIndex()->array();
             CHECK(index.size() / 3 < 2 * quads[l] * quads[l]);
-            CHECK(index.size() / 3 > 2 * quads[l] * quads[l] / 10);
+            CHECK(index.size() / 3 > 2 * quads[l] * quads[l] / (l == 0 ? 60 : 10));
+            if (l > 0) CHECK(index.size() < rock.levels[l - 1]->getIndex()->array().size());
             CHECK(std::all_of(p.begin(), p.end(), [](float v) { return std::isfinite(v); }));
             float volume = 0.f;
             for (std::size_t i = 0; i < index.size(); i += 3) {
@@ -157,7 +158,7 @@ TEST_CASE("a rock is closed, faces outwards and keeps its shape from level to le
             }
             CHECK(volume > 0.f);
             if (l == 0) finest = volume;
-            CHECK_THAT(volume, WithinAbs(finest, (l == 5 ? 0.12f : 0.05f) * finest));
+            CHECK_THAT(volume, WithinAbs(finest, (l == 4 ? 0.12f : 0.05f) * finest));
 
             std::size_t bad = 0;
             for (std::size_t i = 0; i < n.size() / 3; ++i) bad += std::abs(row(n, static_cast<unsigned int>(i)).length() - 1.f) > 1e-3f;
@@ -194,7 +195,7 @@ TEST_CASE("a rock's texture is not stretched") {
         for (std::uint64_t seed = 0; seed < 12; ++seed) {
             auto p = small(shape, seed);
             p.size = 0.9f;
-            const auto s = stretch(*makeRock(p).levels[2]);
+            const auto s = stretch(*makeRock(p).levels[1]);
             INFO("shape " << static_cast<int>(shape) << " seed " << seed << ": " << s.typical << " " << s.most);
             CHECK(s.typical < 1.8f);
             // A slab's steps are thin and face away from its middle.
@@ -246,7 +247,8 @@ TEST_CASE("a rock's finest triangles are small whatever its size") {
         for (std::size_t i = 0; i < index.size(); i += 3) sides.push_back(row(position, index[i]).distanceTo(row(position, index[i + 1])));
         std::nth_element(sides.begin(), sides.begin() + static_cast<std::ptrdiff_t>(sides.size() / 2), sides.end());
         INFO("size " << size);
-        CHECK(sides[sides.size() / 2] < (size > 2.f ? 0.052f : 0.016f));
+        CHECK(sides[sides.size() / 2] < (size > 2.f ? 0.15f : 0.045f));
+        CHECK(rock.levels[0]->getIndex()->count() < 3 * 30000);// light enough to draw near the camera
         CHECK(rock.levels.back()->getIndex()->count() <= 3 * 288);
     }
 }
@@ -257,7 +259,7 @@ TEST_CASE("createRock puts the levels under a LOD node") {
     CHECK(rock.density == densityOf(Stone::Gneiss));
     const auto lod = createRock(rock);
     const auto& levels = lod->getLevels();
-    REQUIRE(levels.size() == 6);
+    REQUIRE(levels.size() == 5);
     CHECK(levels[0].distance == 0.f);
     const Material* material = nullptr;
     for (std::size_t i = 0; i < levels.size(); ++i) {

@@ -1224,12 +1224,17 @@ Rock threepp::terrain::makeRock(const RockParams& given) {
     const Mesher mesher(grid, body, params.size);
 
     Rock rock;
-    // Each level is as close to the rock as its grid's quads are small, in the fewest triangles that take it there. The edges of
-    // the square, which are folded onto themselves, stay as they are.
-    for (int step = 1; n / step >= kCoarsestGrid; step *= 2) rock.levels.emplace_back();
-    ThreadPool::shared().parallelFor(0, static_cast<int>(rock.levels.size()), [&](int l) {
-        const int step = 1 << l;
-        rock.levels[static_cast<std::size_t>(l)] = thinGeometry(*mesher.geometry(step), 0.06f * 2.f * params.size * static_cast<float>(step) / static_cast<float>(n), true);
+    // The finest is within a third of a quad of the whole grid: what is smaller is in the normal map. A grid half as fine would
+    // not come out lighter than that, so the next has a quarter of its quads a side. From there on each has half of the one
+    // before, and is as close to the rock as its quads are small. All are in the fewest triangles that take them there. The
+    // edges of the square, which are folded onto themselves, stay as they are.
+    std::vector<int> steps{1};
+    for (int step = 4; n / step >= kCoarsestGrid; step *= 2) steps.push_back(step);
+    rock.levels.resize(steps.size());
+    ThreadPool::shared().parallelFor(0, static_cast<int>(steps.size()), [&](int l) {
+        const int step = steps[static_cast<std::size_t>(l)];
+        const float off = step == 1 ? 1.f / 3.f : 0.06f * static_cast<float>(step);// in quads of the whole grid
+        rock.levels[static_cast<std::size_t>(l)] = thinGeometry(*mesher.geometry(step), off * 2.f * params.size / static_cast<float>(n), true);
     });
     rock.levels.front()->computeBoundingBox();
     rock.min = rock.levels.front()->boundingBox->min();

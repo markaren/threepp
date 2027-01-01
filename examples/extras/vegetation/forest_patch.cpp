@@ -460,12 +460,12 @@ int main(int argc, char** argv) {
         p.size = s.size;
         p.dress(terrain::RockLook::Mossy);
         const auto rock = terrain::makeRock(p);
-        auto mesh = Mesh::create(rock.levels[s.size > 0.5f ? 1 : 0], rock.material);
+        auto mesh = Mesh::create(rock.levels[0], rock.material);
         mesh->castShadow = mesh->receiveShadow = true;
         mesh->position.set(s.x, groundAt(s.x, s.z) - 0.03f, s.z);
         mesh->rotation.y = s.yaw;
         mesh->updateMatrixWorld(true);
-        bed.settle(*rock.levels[1], *mesh->matrixWorld);
+        bed.settle(*rock.levels[0], *mesh->matrixWorld);
         scene.add(mesh);
     }
     for (size_t kind = 0; kind < at.size(); ++kind) {

@@ -601,14 +601,14 @@ int main(int argc, char** argv) {
         mesh->updateMatrixWorld(true);
         box.setFromObject(*mesh);
         std::cout << "stone at " << s.x << ", " << s.z << ": foot " << box.min().y - groundAt(s.x, s.z) << " over the bed" << std::endl;
-        const auto shape = rock.levels[std::min<size_t>(1, rock.levels.size() - 1)];
+        const auto shape = rock.levels[0];
         scene.add(mesh);
         // The water stands still about the pool's stones and may as well run on inside them: cut out round one that
         // overhangs, its edge would hang down as a curtain.
         if (s.z > -3.4f) {
             pool.emplace_back([&bed, shape, mesh] { bed.settle(*shape, *mesh->matrixWorld); });
             keep.emplace_back(s.x, s.z, 0.45f * s.size);
-            if (s.look == Look::Mossy) drowned.emplace_back(rock.levels[std::min<size_t>(1, rock.levels.size() - 1)], *mesh->matrixWorld);
+            if (s.look == Look::Mossy) drowned.emplace_back(shape, *mesh->matrixWorld);
         } else {
             bed.settle(*shape, *mesh->matrixWorld);
             inWater.push_back(mesh.get());
@@ -728,7 +728,7 @@ int main(int argc, char** argv) {
             for (size_t coarse = 0; coarse < places[k].size(); ++coarse) {
                 if (places[k][coarse].empty()) continue;
                 all += places[k][coarse].size();
-                auto field = std::make_shared<Kinds>(1, [&](int, int l) { return static_cast<size_t>(l) + coarse > 2 ? plain : levels[std::min(static_cast<size_t>(l) + coarse, levels.size() - 1)]; }, std::array<float, 3>{0.9f, 2.2f, 4.f}, rocks[k].material, places[k][coarse]);
+                auto field = std::make_shared<Kinds>(1, [&](int, int l) { const auto step = static_cast<size_t>(l) + coarse; return step > 2 ? plain : levels[step > 1 ? 1 : 0]; }, std::array<float, 3>{0.9f, 2.2f, 4.f}, rocks[k].material, places[k][coarse]);
                 scene.add(field);
                 kinds.push_back(field);
             }
