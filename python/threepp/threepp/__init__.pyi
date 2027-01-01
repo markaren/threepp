@@ -16359,7 +16359,7 @@ class Rock:
     @property
     def levels(self) -> list[BufferGeometry]:
         """
-        Geometries from the finest, each cut half as finely as the one before, and thinned where the stone is smooth.
+        Geometries from the finest. The second is cut a quarter as finely, each after that half as finely as the one before, and all are thinned where the stone is smooth.
         """
     @property
     def material(self) -> typing.Any:

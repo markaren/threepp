@@ -473,7 +473,7 @@ namespace buggydemo {
                 places[kind].push_back(m);
                 if (kinds[kind].small) return;
                 const auto& levels = kinds[kind].rock.levels;
-                auto body = Mesh::create(levels[std::min<std::size_t>(levels.size() - 1, kinds[kind].size > 3.f ? 3 : 4)]);
+                auto body = Mesh::create(levels[std::min<std::size_t>(levels.size() - 1, kinds[kind].size > 3.f ? 2 : 3)]);
                 body->position.copy(at);
                 body->quaternion.copy(q);
                 body->scale.set(scale, scale, scale);
@@ -518,13 +518,13 @@ namespace buggydemo {
             for (std::size_t k = 0; k < kinds.size(); ++k) {
                 const auto& rock = kinds[k].rock;
                 if (kinds[k].small) {
-                    strew(std::move(places[k]), {{rock.levels[1], rock.material, 11.f}, {rock.levels[2], rock.material, 17.f}, {rock.levels[3], rock.material, kFar}});
+                    strew(std::move(places[k]), {{rock.levels[0], rock.material, 11.f}, {rock.levels[1], rock.material, 17.f}, {rock.levels[2], rock.material, kFar}});
                     continue;
                 }
                 std::vector<vegetation::TreeLevel> levels;
                 for (std::size_t l = 0; l < rock.levels.size(); ++l) {
-                    // Each where its triangles are some three pixels across.
-                    const float edge = kinds[k].size / static_cast<float>(192 >> l);
+                    // Each where its triangles are some three pixels across. The second is cut from 96 quads a side, which go twice across it.
+                    const float edge = kinds[k].size / static_cast<float>(96 >> l);
                     levels.push_back({rock.levels[l], nullptr, rock.material, nullptr, l == 0 ? 0.f : 0.5f * edge * 1160.f / 3.f});
                 }
                 scene->add(vegetation::makeStand(levels, places[k], 5.f));

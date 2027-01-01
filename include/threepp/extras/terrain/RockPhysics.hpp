@@ -27,8 +27,8 @@ namespace threepp::terrain {
 
     namespace rock_physics {
 
-        // The finest level of at most 18432 triangles, whose edges are 1/48 of the rock's size: 3 cm on
-        // one of 1.5 m.
+        // The finest level of at most 18432 triangles: the finest there is, or the next one of a large and
+        // uneven rock.
         inline const BufferGeometry& colliderLevel(const Rock& rock) {
 
             if (rock.levels.empty()) throw std::invalid_argument("addRock: the rock has no levels");

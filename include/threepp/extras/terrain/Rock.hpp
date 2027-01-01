@@ -77,10 +77,11 @@ namespace threepp::terrain {
     };
 
     struct Rock {
-        // From the finest, each cut from a grid with half as many quads a side as the one before, down to 12.
-        // The finest has 96 for a rock under half a metre, 192 under one and 384 above: enough for an outline
-        // without corners a step away. Where a grid is finer than the stone is uneven it is thinned, so the
-        // smoother a rock the fewer triangles it has. All take `material`.
+        // From the finest, which is cut from a grid with 96 quads a side for a rock under half a metre, 192
+        // under one and 384 above: enough for an outline without corners a step away. The next has a quarter
+        // as many, and each after that half as many as the one before, down to 12. Where a grid is finer than
+        // the stone is uneven it is thinned, so the smoother a rock the fewer triangles it has: the finest is
+        // within 4 mm of the rock up to two metres, and the normal map has what is smaller. All take `material`.
         std::vector<std::shared_ptr<BufferGeometry>> levels;
         // Colour, normal and roughness maps of this very rock.
         std::shared_ptr<MeshStandardMaterial> material;

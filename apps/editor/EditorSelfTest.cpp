@@ -6215,7 +6215,7 @@ int EditorApp::runSelfTest() {
                     RockConfig::read(*rock).value_or(RockConfig{}), after));
             step(2);
         };
-        check(node() && node()->getLevels().size() == 6, "a new rock has six levels of detail");
+        check(node() && node()->getLevels().size() == 5, "a new rock has five levels of detail");
         const auto* made = mesh();
         step(3);
         check(made && mesh() == made, "which the sync leaves as the factory made them");
@@ -6229,14 +6229,14 @@ int EditorApp::runSelfTest() {
         after.textureSize = 256;
         after.dress(terrain::RockLook::Mossy);
         edit(after);
-        check(mesh() != made && node()->getLevels().size() == 5, "an edit to its size makes a new one");
+        check(mesh() != made && node()->getLevels().size() == 4, "an edit to its size makes a new one");
         while (commands_.canUndo() && RockConfig::read(*rockNow()) != before) commands_.undo();
         step(2);
-        check(node()->getLevels().size() == 6 && node()->position.y == 0.f, "undo gives back the rock it was");
+        check(node()->getLevels().size() == 5 && node()->position.y == 0.f, "undo gives back the rock it was");
         edit(after);
         if (node()) node()->removeFromParent();
         step(2);
-        check(node() && node()->getLevels().size() == 5, "meshes that were deleted come back");
+        check(node() && node()->getLevels().size() == 4, "meshes that were deleted come back");
 
         selectObject(rockNow());
         step(2);
@@ -6247,7 +6247,7 @@ int EditorApp::runSelfTest() {
         saveSceneAs(path);
         openScene(path);
         step(2);
-        check(rockNow() && RockConfig::read(*rockNow()) == after && node() && node()->getLevels().size() == 5 && node()->position.y > 0.f,
+        check(rockNow() && RockConfig::read(*rockNow()) == after && node() && node()->getLevels().size() == 4 && node()->position.y > 0.f,
               "the rock survives save and reload");
 
         startPlay();
