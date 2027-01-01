@@ -470,7 +470,12 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   materials, lights and environment the frame renders; also
   `renderer.path_trace_begin()` / `path_trace_read()` for a session driven by
   your own render loop), and reads and writes PNGs with the standard library
-  alone. `threepp.post` does a film's per-pixel work on the GPU instead of in
+  alone. `threepp.clay` shows the shape of a model alone: from the same places
+  and in the same light every time, at any moment of a clip, and coloured by its
+  parts, its bones, or where the skin is drawn out, pressed together or goes
+  through itself (`python -m threepp.clay fox.glb --clip Run --at 0,.2,.4
+  --views side,head --color stretch --out run.png`, or without `--out` in a
+  window). `threepp.post` does a film's per-pixel work on the GPU instead of in
   NumPy (composite in linear light, grade, vignette, grain, fades, motion blur
   from sub-frames; needs `warp-lang`): `fx = Post(renderer=renderer)`, then
   after each render `fx.load()`, the passes, and `fx.read()` for the encoder.
