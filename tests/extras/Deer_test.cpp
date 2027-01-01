@@ -62,6 +62,62 @@ namespace {
         return s;
     }
 
+    // How much skin is folded (cm2) at the worst of a second or so, in the part of it that is `inside` (cm, on a stag of the usual
+    // size). Two triangles that meet there are folded when they stand 60 degrees sharper against each other than at rest. A
+    // crease is a whole row of them; some small ones are not to be seen under the fur.
+    float creased(const std::shared_ptr<const DeerBody>& body, const std::function<bool(const Vector3&)>& inside, const std::function<void(Deer&)>& does) {
+        const auto& g = *body->levels[0].skin;
+        const float cm = body->height / 122.f;
+        const auto &p = floats(g, "position"), &w = floats(g, "skinWeight"), &b = floats(g, "skinIndex");
+        const auto& index = g.getIndex()->array();
+        std::map<std::array<int, 3>, unsigned int> places;// one vertex for each place, over the seams of the picture
+        const auto whole = [&](unsigned int i) {
+            const Vector3 v = row(p, i) * (100.f / cm);
+            return places.try_emplace({static_cast<int>(std::lround(v.x)), static_cast<int>(std::lround(v.y)), static_cast<int>(std::lround(v.z))}, i).first->second;
+        };
+        std::vector<std::array<unsigned int, 3>> faces;
+        std::map<std::pair<unsigned int, unsigned int>, std::vector<size_t>> edges;
+        for (size_t t = 0; t + 2 < index.size(); t += 3) {
+            const std::array<unsigned int, 3> f{whole(index[t]), whole(index[t + 1]), whole(index[t + 2])};
+            if (!inside((row(p, f[0]) + row(p, f[1]) + row(p, f[2])) * (1.f / (3.f * cm)))) continue;
+            for (size_t k = 0; k < 3; ++k) edges[std::minmax(f[k], f[(k + 1) % 3])].push_back(faces.size());
+            faces.push_back(f);
+        }
+        REQUIRE(faces.size() > 100);
+        const auto normals = [&](const auto& at) {
+            std::vector<Vector3> n;// as long as the triangle is large
+            for (const auto& f : faces) {
+                const Vector3 a = at(f[0]);
+                n.push_back(Vector3().crossVectors(at(f[1]) - a, at(f[2]) - a) * 0.5f);
+            }
+            return n;
+        };
+        const auto between = [](const Vector3& a, const Vector3& c) { return a.angleTo(c) * 180.f / 3.14159265f; };
+        const auto rest = normals([&](unsigned int i) { return row(p, i); });
+        Deer d(body);
+        does(d);
+        for (int f = 0; f < 60 * 4; ++f) d.update(1.f / 60.f);
+        float most = 0.f;
+        for (int f = 0; f < 36; ++f) {
+            d.update(1.f / 30.f);
+            const auto now = normals([&](unsigned int i) {
+                Vector3 to;
+                for (size_t k = 4 * i; k < 4 * i + 4; ++k) {
+                    const auto bone = static_cast<size_t>(b[k]);
+                    if (w[k] > 0.f) to += (d.children[bone]->position + (row(p, i) - body->rig.rest[bone]).applyQuaternion(d.children[bone]->quaternion)) * w[k];
+                }
+                return to;
+            });
+            float folded = 0.f;
+            for (const auto& [edge, on] : edges) {
+                if (on.size() != 2 || between(now[on[0]], now[on[1]]) - between(rest[on[0]], rest[on[1]]) < 60.f) continue;
+                folded += std::min(rest[on[0]].length(), rest[on[1]].length()) / (cm * cm);
+            }
+            most = std::max(most, folded);
+        }
+        return most;
+    }
+
 }// namespace
 
 TEST_CASE("The same parameters give the same deer, another seed another") {
@@ -334,64 +390,29 @@ TEST_CASE("Its tail moves by itself, and the rump stays with the hips") {
 
 TEST_CASE("The skin before its thigh does not crease when the leg comes forward") {
 
-    // Two triangles that meet there are folded when they stand 60 degrees sharper against each other than at rest. A crease is a
-    // whole row of them; some small ones are not to be seen under the fur.
     for (const auto kind : {DeerKind::Hind, DeerKind::Stag, DeerKind::Calf}) {
         const auto body = bodyOf(kind);
-        const auto& g = *body->levels[0].skin;
-        const float cm = body->height / 122.f, l = body->rig.rest[DeerRig::Pelvis].z / (-42.f * cm);
-        const auto &p = floats(g, "position"), &w = floats(g, "skinWeight"), &b = floats(g, "skinIndex");
-        const auto& index = g.getIndex()->array();
-        std::map<std::array<int, 3>, unsigned int> places;// one vertex for each place, over the seams of the picture
-        const auto whole = [&](unsigned int i) {
-            const Vector3 v = row(p, i) * (100.f / cm);
-            return places.try_emplace({static_cast<int>(std::lround(v.x)), static_cast<int>(std::lround(v.y)), static_cast<int>(std::lround(v.z))}, i).first->second;
-        };
-        std::vector<std::array<unsigned int, 3>> faces;
-        std::map<std::pair<unsigned int, unsigned int>, std::vector<size_t>> edges;
-        for (size_t t = 0; t + 2 < index.size(); t += 3) {
-            const std::array<unsigned int, 3> f{whole(index[t]), whole(index[t + 1]), whole(index[t + 2])};
-            const Vector3 middle = (row(p, f[0]) + row(p, f[1]) + row(p, f[2])) * (1.f / (3.f * cm));
-            if (middle.x < 6.f || middle.y < 82.f || middle.y > 102.f || middle.z < -31.f * l || middle.z > 2.f * l) continue;
-            for (size_t k = 0; k < 3; ++k) edges[std::minmax(f[k], f[(k + 1) % 3])].push_back(faces.size());
-            faces.push_back(f);
-        }
-        REQUIRE(faces.size() > 100);
-        const auto normals = [&](const auto& at) {
-            std::vector<Vector3> n;// as long as the triangle is large
-            for (const auto& f : faces) {
-                const Vector3 a = at(f[0]);
-                n.push_back(Vector3().crossVectors(at(f[1]) - a, at(f[2]) - a) * 0.5f);
-            }
-            return n;
-        };
-        const auto between = [](const Vector3& a, const Vector3& c) { return a.angleTo(c) * 180.f / 3.14159265f; };
-        const auto rest = normals([&](unsigned int i) { return row(p, i); });
+        const float l = body->rig.rest[DeerRig::Pelvis].z / (-42.f * body->height / 122.f);
         for (const float speed : {1.2f, 3.4f, 6.2f, 11.f}) {
-            Deer d(body);
-            d.go({{0.f, 0.f, 400.f}}, speed);
-            for (int f = 0; f < 60 * 4; ++f) d.update(1.f / 60.f);
-            float most = 0.f;// cm2 of folded skin
-            for (int f = 0; f < 36; ++f) {
-                d.update(1.f / 30.f);
-                const auto now = normals([&](unsigned int i) {
-                    Vector3 to;
-                    for (size_t k = 4 * i; k < 4 * i + 4; ++k) {
-                        const auto bone = static_cast<size_t>(b[k]);
-                        if (w[k] > 0.f) to += (d.children[bone]->position + (row(p, i) - body->rig.rest[bone]).applyQuaternion(d.children[bone]->quaternion)) * w[k];
-                    }
-                    return to;
-                });
-                float folded = 0.f;
-                for (const auto& [edge, on] : edges) {
-                    if (on.size() != 2 || between(now[on[0]], now[on[1]]) - between(rest[on[0]], rest[on[1]]) < 60.f) continue;
-                    folded += std::min(rest[on[0]].length(), rest[on[1]].length()) / (cm * cm);
-                }
-                most = std::max(most, folded);
-            }
+            const float folded = creased(body, [&](const Vector3& v) { return v.x > 6.f && v.y > 82.f && v.y < 102.f && v.z > -31.f * l && v.z < 2.f * l; }, [&](Deer& d) { d.go({{0.f, 0.f, 400.f}}, speed); });
             CAPTURE(kind, speed);
-            CHECK(most < 15.f);
+            CHECK(folded < 15.f);
         }
+    }
+}
+
+TEST_CASE("The skin behind its elbow and under its neck does not crease") {
+
+    for (const auto kind : {DeerKind::Hind, DeerKind::Stag, DeerKind::Calf}) {
+        const auto body = bodyOf(kind);
+        for (const float speed : {1.2f, 3.4f, 6.2f, 11.f}) {
+            const float folded = creased(body, [](const Vector3& v) { return v.x > 4.f && v.y > 66.f && v.y < 100.f && v.z > 5.f && v.z < 38.f; }, [&](Deer& d) { d.go({{0.f, 0.f, 400.f}}, speed); });
+            CAPTURE(kind, speed, folded);
+            CHECK(folded < 38.f);
+        }
+        const float folded = creased(body, [](const Vector3& v) { return v.y > 80.f && v.y < 125.f && v.z > 44.f && v.z < 72.f; }, [](Deer& d) { d.act(Deer::Act::Graze, 100.f); });
+        CAPTURE(kind, folded);// the stag has the thickest neck
+        CHECK(folded < (kind == DeerKind::Stag ? 70.f : 30.f));
     }
 }
 
@@ -412,6 +433,27 @@ TEST_CASE("Its hind legs bend no further than such legs do") {
         CAPTURE(speed);
         CHECK(stifle > 55.f);
         CHECK(hock > 40.f);
+    }
+}
+
+TEST_CASE("Its front legs bend no further than such legs do") {
+
+    // A horse's elbow shuts to 53 degrees as it swims, and its wrist to 31 by hand (doi 10.3389/fvets.2021.752375).
+    using R = DeerRig;
+    for (const float speed : {0.f, 1.2f, 3.4f, 6.2f, 11.f}) {
+        Deer d(bodyOf(DeerKind::Hind));
+        if (speed > 0.f) d.go({{0.f, 0.f, 400.f}}, speed);
+        else d.act(Deer::Act::Graze, 100.f);
+        float elbow = 180.f, wrist = 180.f;
+        for (int f = 0; f < 60 * 8; ++f) {
+            d.update(1.f / 60.f);
+            const auto at = [&](R::Joint a, R::Joint b, R::Joint c) { return (d.joint(a) - d.joint(b)).angleTo(d.joint(c) - d.joint(b)) * 180.f / 3.14159265f; };
+            elbow = std::min({elbow, at(R::ArmLeft, R::ForearmLeft, R::ShinLeft), at(R::ArmRight, R::ForearmRight, R::ShinRight)});
+            wrist = std::min({wrist, at(R::ForearmLeft, R::ShinLeft, R::PasternLeft), at(R::ForearmRight, R::ShinRight, R::PasternRight)});
+        }
+        CAPTURE(speed);
+        CHECK(elbow > 53.f);
+        CHECK(wrist > 45.f);
     }
 }
 

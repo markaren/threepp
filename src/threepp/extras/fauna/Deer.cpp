@@ -345,7 +345,7 @@ struct Deer::Impl {
                 if (h.t < 0.8f) h.to = belongs(f, there, then + 0.5f * turning * carries / std::max(often, 0.35f), before2), h.upTo = normal(h.to), h.yawTo = then;
             }
             const float t = ramp(0.f, 1.f, h.t), arc = std::sin(PI * std::pow(h.t, isHind(f) ? mix(0.85f, 0.62f, gallop) : 0.8f));// up early, and long on its way down
-            h.at = mix(h.from, h.to, t);
+            h.at = mix(h.from, h.to, isHind(f) ? t : mix(t, h.t, 0.3f * gallop));// no farther ahead in a gallop than a shoulder lets it
             h.at.y += arc * h.lift;
             h.up = unit(mix(h.upFrom, h.upTo, t));
             h.yaw = h.yawFrom + wrapped(h.yawTo - h.yawFrom) * t;
@@ -583,9 +583,22 @@ struct Deer::Impl {
                 const int blade = Rig::BladeLeft + 6 * side, arm = blade + 1, fore = blade + 2, shin = blade + 3, pastern = blade + 4, hoof = blade + 5;
                 const auto length = [&](int a, int b) { return (rest[static_cast<size_t>(b)] - rest[static_cast<size_t>(a)]).length(); };
                 const float upper = length(arm, fore), a = length(fore, shin), b = length(shin, pastern);
-                // The wrist folds as the hoof comes forward.
-                const float fold = (0.95f + 0.5f * trot) * swing * strong * (h.down ? 0.f : ramp(1.f, 0.72f, h.t));
-                const float lower = std::sqrt(a * a + b * b + 2.f * a * b * std::cos(fold));
+                // Elbow and wrist bend together as the hoof comes forward: a horse's elbow shuts to some 58 degrees and its
+                // wrist to 31 by hand, 53 and 61 as it swims (Kinematic Analysis During Straight Line Free Swimming in Horses:
+                // Part 1, doi 10.3389/fvets.2021.752375, 2021). While it carries the wrist is straight.
+                constexpr float kLeast = 0.35f, kMost = 2.06f;// how far the elbow is bent
+                const float folds = h.down ? 0.f : ramp(0.f, 0.2f, h.t) * ramp(1.f, 0.72f, h.t) * strong;
+                struct Chain {
+                    float fold, lower, before, far;// the wrist's bend, from elbow to fetlock, how far the forearm is ahead of that, and from shoulder to fetlock
+                };
+                const auto bend = [&](float elbow) {
+                    Chain r{};
+                    r.fold = folds * 1.47f * std::max(elbow - 0.6f, 0.f);
+                    r.lower = std::sqrt(a * a + b * b + 2.f * a * b * std::cos(r.fold));
+                    r.before = std::atan2(b * std::sin(r.fold), a + b * std::cos(r.fold));
+                    r.far = std::sqrt(upper * upper + r.lower * r.lower + 2.f * upper * r.lower * std::cos(elbow - r.before));
+                    return r;
+                };
                 Hold hold = holds(f, heel, bent);
                 // The blade swings with the leg, about its upper end, and gives way up and down.
                 const Vector3 top = hung(blade, Rig::Chest);
@@ -593,14 +606,22 @@ struct Deer::Impl {
                 const Quaternion swung = chest * pitched(std::clamp(0.0085f * reachOut, -0.33f, 0.33f));
                 const Vector3 toArm = rest[static_cast<size_t>(arm)] - rest[static_cast<size_t>(blade)];
                 Vector3 joint = top + swung * toArm;
-                const float most = 0.992f * (upper + lower);
+                const float most = bend(kLeast).far;
                 for (int i = 0; i < 8 && (hold.joint - joint).length() > most; ++i) heel += 0.11f, hold = holds(f, heel, bent);
                 Vector3 way = hold.joint - joint;
                 const float over = std::max(way.length() - most, 0.f);
-                const Vector3 give = unit(way) * std::min(over, 9.f);
+                // It gives way down to a leg that is too far off, and up between the shoulders over one that carries.
+                const float under = h.down ? std::max(bend(1.2f).far - way.length(), 0.f) : 0.f;
+                const Vector3 give = unit(way) * (std::min(over, 9.f) - 7.f * (1.f - std::exp(-under / 9.f)));
                 joint += give, way = hold.joint - joint;
                 set(blade, top + give, swung);
-                const float d = std::clamp(way.length(), std::abs(upper - lower) + 1.f, upper + lower - 0.01f);
+                const float d = std::clamp(way.length(), bend(kMost).far, most);
+                float low = kLeast, high = kMost;// straighter is longer
+                for (int i = 0; i < 18; ++i) {
+                    const float k = 0.5f * (low + high);
+                    (bend(k).far > d ? low : high) = k;
+                }
+                const auto [fold, lower, before, far] = bend(0.5f * (low + high));
                 way = unit(way);
                 const float x = (d * d + upper * upper - lower * lower) / (2.f * d), y = std::sqrt(std::max(upper * upper - x * x, 0.f));
                 const Vector3 backward = unit(cross(way, across));// square to the leg in the plane it bends in, the elbow's way
@@ -609,7 +630,6 @@ struct Deer::Impl {
                 lay(arm, fore, joint, elbow - joint, across);
                 const Vector3 down = unit(foot - elbow);
                 const Vector3 forward = unit(pole * -1.f + down * down.dot(pole));
-                const float before = std::asin(std::clamp(b * std::sin(fold) / lower, -1.f, 1.f));
                 const Vector3 wrist = elbow + (down * std::cos(before) + forward * std::sin(before)) * a;
                 lay(fore, shin, elbow, wrist - elbow, across);
                 lay(shin, pastern, wrist, foot - wrist, across);
