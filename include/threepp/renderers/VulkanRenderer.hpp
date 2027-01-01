@@ -1727,8 +1727,14 @@ namespace threepp {
         void setColorGrade(const ColorGrade& grade);
 
         // ── Depth of field (thin lens, post) ─────────────────────────────
-        // Half-res near/far scatter-as-gather bokeh on the HDR scene before
-        // bloom/TAA (defocused highlights still bloom). The circle of
+        // Blurs the HDR scene before the bloom (defocused highlights still
+        // bloom), and before the TAA or after DLSS, the way the lens of
+        // pathTraceToFile does: each point over its own disc, up to a radius of
+        // an eighth of the picture's height, near things see-through at their
+        // edges, bright points as clean discs. What a blurred thing in front
+        // hides is guessed from what is round it, and what is seen in a mirror
+        // or through glass is blurred as the surface is. Costs 0.6 to 1.2 ms at
+        // 1080p on an RTX 5080, with the picture's area. The circle of
         // confusion is CAMERA-derived, not a strength slider: aperture is
         // setCameraExposure's f-number (the aperture drives bokeh size even
         // while physicalCamera is off — exposure and DoF are independent
@@ -1740,7 +1746,8 @@ namespace threepp {
         // longer lens (narrower FOV) → shallower depth of field, as on a
         // real camera; a SMALLER sensor at the same framing → deeper depth
         // of field, also as on a real camera (which is why phone cameras
-        // need to fake it). OFF by default (zero cost).
+        // need to fake it). OFF by default (no cost, and no memory until it is
+        // first turned on).
         void setDepthOfField(bool enabled);
         [[nodiscard]] bool depthOfField() const;
 

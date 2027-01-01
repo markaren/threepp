@@ -2098,6 +2098,14 @@ void VulkanRenderer::Impl::syncDlssRayReconstruction() {
 #endif
         }
 
+void VulkanRenderer::Impl::fitDof() {
+            if (!dofEnabled_ || (dof_->valid() && (dofUpscaled_->valid() || !dofOnUpscaled()))) return;
+            // Turned on with frames still on the GPU.
+            vkDeviceWaitIdle(ctx->device());
+            ViewScope primary(*this, primaryView());
+            rewriteBloomDescriptors();
+        }
+
 void VulkanRenderer::Impl::advanceHeadlessClock() {
             if (simTimeSec_ >= 0.0 || !ctx || !ctx->presentSuppressed()) return;
             if (headlessClockSec_ < 0.0) {
@@ -2192,6 +2200,7 @@ void VulkanRenderer::Impl::renderFrame(Object3D& scene, Camera& camera) {
                     // would only create a feature the funnel releases again.
                     if (!pendingRenderScaleRealloc_) syncDlssRayReconstruction();
 #endif
+                    fitDof();
                     if (!beginDeferredFrame(scene, camera)) {
                         // Dropped at the acquire (out of date): a HUD or pane
                         // render after this one in the iteration must not open

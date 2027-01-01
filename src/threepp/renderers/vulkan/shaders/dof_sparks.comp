@@ -1,0 +1,124 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+
+// DoF pass 3/7: the bright points (vulkan/DofPass.hpp).
+//
+// The blur's samples are some pixels apart, so the edge of a disc is that soft.
+// It shows where a small thing is so bright that its disc stands out: a lamp, a
+// glint. What such a thing has over its surroundings is taken out of the layers
+// here and drawn as a disc with a clean edge (dof_spark.vert). The rest stays in
+// the layers, and the two add up to the whole, so a thing that grows brighter or
+// moves from the one into the other changes nothing but how clean its edge is.
+//
+// Thousands of large discs (the sun on water far out of focus) would cost many
+// milliseconds, and there no one of them is seen for the others. So it runs twice:
+// first it adds up the area they would cover, by how clearly they stand out, and
+// then it takes the clearest, as many as there is room for (dof_sparks.glsl). They
+// fade out as the room fills, so that none comes or goes at once when it does.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "dof_pc.glsl"
+#include "dof_radius.glsl"
+#include "dof_sparks.glsl"
+layout(set = 0, binding = 0) uniform sampler2D lightTex;// dof_tile: brightness round each tile, bilinear
+layout(set = 0, binding = 1, rgba16f) uniform image2D nearImg;// dof_setup, level 0
+layout(set = 0, binding = 2, rgba16f) uniform image2D farImg;
+layout(set = 0, binding = 3, rgba16f) uniform image2D backImg;// holds what farImg does
+layout(set = 0, binding = 4, rgba16f) uniform image2D nearThinImg;
+layout(set = 0, binding = 5, rgba16f) uniform image2D farThinImg;
+layout(set = 0, binding = 6, std430) buffer Sparks {
+    uint  vertexCount, count, firstVertex, firstInstance;// VkDrawIndirectCommand
+    uint  area[kSparkBins];// in units of areaUnit()
+    Spark sparks[];
+};
+
+const float kOver  = 4.0; // times the usual brightness round it (the mean of its log, in which the
+                          // bright points themselves hardly count): what is above is a spark's
+// Of a wide bright surface nothing is: its edges would be thousands of them. The mean
+// brightness over its own is how much of the surroundings is as bright.
+const float kSmall = 0.4;
+const float kWide  = 0.7;
+const float kFaint = 0.01;// a disc this faint against the usual brightness is not worth drawing, and from
+const float kClear = 0.03;// here on it is drawn whole
+
+// Coarser the larger the picture, so the sum of all there can be fits.
+float areaUnit() { return max(kSparkPx, float(pc.halfW * pc.halfH) / 16384.0); }
+
+// How clearly a disc stands out, two bins to a doubling.
+float binOf(float clear) { return clamp(2.0 * log2(clear / kFaint), 0.0, float(kSparkBins) - 0.01); }
+
+// How much of a bin is drawn, by the area of it and of all that stand out more:
+// nothing of one that does not fit whole. And of the next fainter one.
+vec2 drawn(int bin) {
+    const float room = min(float(sparks.length()) * kSparkPx, float(pc.halfW * pc.halfH) * kDiscLayers) / areaUnit();
+    float sum = 0.0;
+    for (int b = kSparkBins - 1; b >= bin; --b) sum += float(area[b]);
+    const float next = sum + (bin > 0 ? float(area[bin - 1]) : 0.0);
+    return 1.0 - smoothstep(0.5 * room, room, vec2(sum, next));
+}
+
+void find(bool near, ivec2 p, float mean, float usual) {
+    const float over = kOver * usual;
+    vec4  v[4], thin[4];
+    float take[4];
+    vec3  light = vec3(0.0);
+    vec3  at    = vec3(0.0);// position, radius
+    for (int i = 0; i < 4; ++i) {
+        const ivec2 q = p + ivec2(i & 1, i >> 1);
+        v[i] = near ? imageLoad(nearImg, q) : imageLoad(farImg, q);
+        take[i] = 0.0;
+        const float l = dofLuma(v[i].rgb);
+        if (v[i].a <= 0.0 || l <= over || any(greaterThanEqual(q, ivec2(pc.halfW, pc.halfH)))) continue;
+        thin[i] = near ? imageLoad(nearThinImg, q) : imageLoad(farThinImg, q);
+        const float r = sqrt(dofRadii2(v[i], thin[i]).y);
+        // Small discs are drawn sample by sample anyway.
+        take[i] = (1.0 - over / l) * smoothstep(3.0, 6.0, r) * (1.0 - smoothstep(kSmall, kWide, mean / l));
+        light += v[i].rgb * take[i];
+        at    += vec3(vec2(q) + 0.5, r) * l * take[i];
+    }
+    const float whole = dofLuma(light);
+    if (whole <= 0.0) return;
+    at /= whole;
+    const float clear = whole / (3.14159265 * at.z * at.z * max(usual, 1e-6));
+    if (clear <= kFaint) return;
+    const float x   = binOf(clear);
+    const int   bin = int(x);
+    if (pc.step == 0u) {
+        const float side = 2.0 * (at.z + 1.0);// dof_spark.vert
+        atomicAdd(area[bin], uint(ceil(side * side / areaUnit())));
+        return;
+    }
+    const vec2  room  = drawn(bin);
+    const float share = smoothstep(kFaint, kClear, clear) * (room.x > 0.0 ? mix(room.y, room.x, fract(x)) : 0.0);
+    if (share <= 0.0) return;// it stays in the layers
+    const uint n = atomicAdd(count, 1u);
+    if (n >= uint(sparks.length())) return;
+    sparks[n] = Spark(at.xy, at.z, near ? 1.0 : 0.0, vec4(light * share, 0.0));
+    for (int i = 0; i < 4; ++i) {
+        if (take[i] <= 0.0) continue;
+        const ivec2 q = p + ivec2(i & 1, i >> 1);
+        const float taken = take[i] * share;
+        const vec4  left  = vec4(vec3(1.0 - taken), 1.0);
+        if (near) {
+            imageStore(nearImg, q, v[i] * left);
+            imageStore(nearThinImg, q, thin[i] * left);
+        } else {
+            const vec4 back = imageLoad(backImg, q);
+            imageStore(farImg, q, v[i] * left);
+            imageStore(farThinImg, q, thin[i] * left);
+            imageStore(backImg, q, vec4(max(back.rgb - v[i].rgb * taken, 0.0), back.a));
+        }
+    }
+}
+
+void main() {
+    const ivec2 p = ivec2(gl_GlobalInvocationID.xy) * 2;
+    if (p.x >= int(pc.halfW) || p.y >= int(pc.halfH)) return;
+    const vec2 tiles  = vec2(textureSize(lightTex, 0));
+    const vec2 part   = ceil(vec2(float(pc.halfW), float(pc.halfH)) / 8.0);
+    const vec2 around = textureLod(lightTex, clamp((vec2(p) + 1.0) / 8.0, vec2(0.5), part - 0.5) / tiles, 0.0).rg;
+    const float usual = exp2(around.y);
+    find(true, p, around.x, usual);
+    find(false, p, around.x, usual);
+}

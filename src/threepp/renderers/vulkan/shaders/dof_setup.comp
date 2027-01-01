@@ -1,0 +1,97 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+
+// DoF pass 1/7: the layers at half res, and the tiles (vulkan/DofPass.hpp).
+//
+// Every full-res pixel is divided between three layers by its own circle of
+// confusion: out of focus in front of the focus plane, out of focus behind it,
+// and the rest, which stays sharp. The 2x2 pixels under a half-res one are then
+// averaged layer by layer, each colour multiplied by its share (dof_radius.glsl),
+// so no layer ever takes up another's colour and every later average (dof_down,
+// the bilinear fetches of dof_gather) stays exact.
+//
+// One workgroup is one 8x8 tile: the largest and smallest radius in it and how
+// bright it is, for dof_tile.
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "camera_ubo.glsl"// cam + viewDepth()
+#include "dof_pc.glsl"
+layout(set = 0, binding = 1) uniform sampler2D depthTex;// depth extent, reversed-Z
+layout(set = 0, binding = 2) uniform sampler2D sceneTex;// full res, linear HDR
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D nearImg;// colour · share, share
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D farImg; // the same
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D backImg;// all that is not in front: colour · share, share
+layout(set = 0, binding = 6, rgba16f) uniform writeonly image2D nearThinImg;// the same · dofThin
+layout(set = 0, binding = 7, rgba16f) uniform writeonly image2D farThinImg;
+layout(set = 0, binding = 8, rgba16f) uniform writeonly image2D tileImg;// largest near, far; smallest near, far (half-res px)
+layout(set = 0, binding = 9, rg16f) uniform writeonly image2D lightImg; // mean brightness, mean log2 of it
+layout(set = 0, binding = 10, rg8) uniform writeonly image2D shareImg;   // full res: the near and far share
+
+#include "dof_layers.glsl"
+
+shared vec4 gRadii[64];
+shared vec2 gLight[64];
+
+// Past what a half float holds only where something far brighter than white is almost in focus.
+vec4 held(vec4 v) { return vec4(v.rgb * min(1.0, 65000.0 / max(max(v.r, max(v.g, v.b)), 1.0)), v.a); }
+
+void main() {
+    const ivec2 hp = ivec2(gl_GlobalInvocationID.xy);
+    vec4 radii = vec4(0.0, 0.0, 1e4, 1e4);
+    vec2 light = vec2(0.0);
+    if (hp.x < int(pc.halfW) && hp.y < int(pc.halfH)) {
+        const ivec2 mx = ivec2(int(pc.fullW) - 1, int(pc.fullH) - 1);
+        vec4 nearC = vec4(0.0), farC = vec4(0.0), backC = vec4(0.0);
+        vec4 nearThin = vec4(0.0), farThin = vec4(0.0);
+        DofLayers four[4];
+        float most = 0.0, farMost = 1e-5;
+        for (int i = 0; i < 4; ++i) {
+            four[i] = dofLayersAt(min(hp * 2 + ivec2(i & 1, i >> 1), mx));
+            if (four[i].near > 0.0) most = max(most, four[i].nearR);
+            farMost = max(farMost, four[i].far);
+        }
+        for (int i = 0; i < 4; ++i) {
+            const ivec2 q = hp * 2 + ivec2(i & 1, i >> 1);
+            const ivec2 c = min(q, mx);
+            vec3 col = texelFetch(sceneTex, c, 0).rgb;
+            if (any(isnan(col)) || any(isinf(col))) col = vec3(0.0);// it would fill a whole disc
+            col = min(col * pc.exposure, 32768.0);// half of what the images hold, so no sum of discs is past it
+            DofLayers l = four[i];
+            // On the outline of a thing far out of focus, what lies behind it but
+            // before the focus plane as well is left out of the layer: in one texel
+            // the small disc would take the large one's share for its own.
+            if (c == q) imageStore(shareImg, q, vec4(l.near, l.far, 0.0, 0.0));
+            if (l.near > 0.0) l.near *= smoothstep(0.35, 0.7, l.nearR * l.nearR / (most * most));
+            nearC += vec4(col, 1.0) * l.near;
+            farC  += vec4(col, 1.0) * l.far;
+            nearThin += vec4(col, 1.0) * l.near * dofThin(l.nearR * 0.5, kLeastNear);
+            // The less of a pixel is out of focus, the less its radius says of the texel's.
+            farThin  += vec4(col, l.far / farMost) * l.far * dofThin(l.farR * 0.5, kLeastFar);
+            backC += vec4(col, 1.0) * (1.0 - l.near);
+            if (l.near > 0.0) radii.xz = vec2(max(radii.x, l.nearR * 0.5), min(radii.z, l.nearR * 0.5));
+            if (l.far > 0.0)  radii.yw = vec2(max(radii.y, l.farR * 0.5), min(radii.w, l.farR * 0.5));
+        }
+        const float lum = dofLuma(nearC.rgb + backC.rgb) * 0.25;
+        light = vec2(lum, log2(max(lum, 1e-3)));
+        imageStore(nearImg, hp, nearC * 0.25);
+        imageStore(farImg, hp, farC * 0.25);
+        imageStore(backImg, hp, backC * 0.25);
+        imageStore(nearThinImg, hp, held(nearThin * 0.25));
+        imageStore(farThinImg, hp, held(farThin * 0.25));
+    }
+    gRadii[gl_LocalInvocationIndex] = radii;
+    gLight[gl_LocalInvocationIndex] = light;
+    barrier();
+    if (gl_LocalInvocationIndex == 0u) {
+        vec4 m = gRadii[0];
+        vec2 l = gLight[0];
+        for (int i = 1; i < 64; ++i) {
+            m = vec4(max(m.xy, gRadii[i].xy), min(m.zw, gRadii[i].zw));
+            l += gLight[i];
+        }
+        const ivec2 in_ = min(ivec2(int(pc.halfW), int(pc.halfH)) - ivec2(gl_WorkGroupID.xy) * 8, ivec2(8));// the last tile may be cut
+        imageStore(lightImg, ivec2(gl_WorkGroupID.xy), vec4(l / float(in_.x * in_.y), 0.0, 0.0));
+        imageStore(tileImg, ivec2(gl_WorkGroupID.xy), m);
+    }
+}

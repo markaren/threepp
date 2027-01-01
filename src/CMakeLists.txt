@@ -1611,9 +1611,13 @@ if (THREEPP_WITH_VULKAN)
     # frame, after the overlay pass so it covers everything the camera sees.
     # See vulkan/SensorPass.{hpp,cpp}.
     compile_vulkan_shader(threepp "${_vk_shaders}/sensor_image.comp" kSensorImageCompSpv)
-    # Thin-lens depth of field (CoC prefilter → tile max/dilate → near/far
-    # scatter-as-gather → full-res combine). See vulkan/DofPass.{hpp,cpp}.
-    compile_vulkan_shader(threepp "${_vk_shaders}/dof_coc.comp" kDofCocCompSpv)
+    # Thin-lens depth of field (layers by circle of confusion → mips and tile
+    # radii → blur by lens share → full-res combine). See vulkan/DofPass.{hpp,cpp}.
+    compile_vulkan_shader(threepp "${_vk_shaders}/dof_setup.comp" kDofSetupCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/dof_down.comp" kDofDownCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/dof_sparks.comp" kDofSparksCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/dof_spark.vert" kDofSparkVertSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/dof_spark.frag" kDofSparkFragSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/dof_tile.comp" kDofTileCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/dof_gather.comp" kDofGatherCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/dof_combine.comp" kDofCombineCompSpv)

@@ -107,7 +107,12 @@ void VulkanRenderer::Impl::rewriteBloomDescriptors() {
             // lens by scope), so letting a secondary through here would resize
             // the primary's DoF scratch to the secondary's extent and re-point
             // its descriptors at the secondary's G-buffer.
-            if (dof_ && !view().secondary) {
+            //
+            // Only what the lens uses is made (fitDof makes the rest when it does).
+            if (dof_ && !view().secondary && !dofEnabled_) {
+                dof_->release();
+                dofUpscaled_->release();
+            } else if (dof_ && !view().secondary) {
                 std::array<VkBuffer, kFramesInFlight>    camBufs{};
                 std::array<VkImageView, kFramesInFlight> depthViews{};
                 for (uint32_t f = 0; f < kFramesInFlight; ++f) {
@@ -122,7 +127,9 @@ void VulkanRenderer::Impl::rewriteBloomDescriptors() {
                 // The lens after the upscaler (Ray Reconstruction, or DLSS in
                 // the fast mode) defocuses the resolved picture: the history
                 // slot this frame-in-flight writes, at its own (display) extent.
-                if (dofUpscaled_) {
+                if (!dofOnUpscaled()) {
+                    dofUpscaled_->release();
+                } else {
                     const auto& hist = view().taa_->historyImage2D(vulkan::TaaResolve::writeSlotFor(0));
                     din.sceneHdrPerFrame = hdrSceneViews.data();
                     dofUpscaled_->resize(hist.width, hist.height, din);

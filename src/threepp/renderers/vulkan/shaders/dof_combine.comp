@@ -1,63 +1,52 @@
 #version 460
 #extension GL_GOOGLE_include_directive : enable
 
-// DoF pass 4/4 — full-res combine (see vulkan/DofPass.{hpp,cpp}).
+// DoF pass 7/7: back to full res (vulkan/DofPass.hpp).
 //
-// Re-evaluates the exact per-pixel CoC from full-res depth (the half-res
-// chain can't provide a crisp focus edge; on the upscaled picture, from the
-// render-extent depth round the pixel, dof_depth.glsl), then layers:
-//   1. sharp → far field, blended in as the pixel's own FAR CoC exceeds a
-//      pixel (smoothstep 0.5..2.0 px — in-focus geometry stays untouched),
-//   2. near field over the result by the gather's coverage alpha (the
-//      foreground's blur skirt spills over whatever is behind it).
-// Reads AND writes sceneHdr in place — each invocation only touches its own
-// pixel (the same RMW pattern as the deferred denoise recombine), so bloom
-// and the PostComposite downstream see the defocused HDR scene (bright
-// bokeh blooms, as it should).
+// The layer in front of the focus plane lies over the rest with its coverage.
+// Under it each pixel shows its own sharp colour for the share of it that is in
+// focus (dof_setup) and the blurred picture for the share behind the focus plane.
+// Where the pixel itself belongs to the layer in front and that layer does not
+// cover it, it shows a guess at what it hides, as far as the lens sees past the
+// edge there, and else more of that layer (dof_gather). The discs of the bright
+// points come on top; those behind the focus plane are hidden by what is in focus.
+//
+// Reads AND writes the colour in place, each invocation its own pixel, so the
+// bloom and the composite after it see the defocused HDR picture.
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
-#include "camera_ubo.glsl"// cam + viewDepth()
-layout(set = 0, binding = 1) uniform sampler2D depthTex;// depth extent, reversed-Z
-layout(set = 0, binding = 2) uniform sampler2D farTex;  // half res, bilinear
-layout(set = 0, binding = 3) uniform sampler2D nearTex; // half res, bilinear (premultiplied rgb + coverage)
-layout(set = 0, binding = 4, rgba16f) uniform image2D sceneImg;// RMW
-
-layout(push_constant) uniform Pc {
-    uint  fullW, fullH, halfW, halfH;
-    float cocScale;
-    float focusDist;
-    float maxCoc;// FULL-res px radius
-    float _pad;
-    uint  depthW, depthH;          // the depth's extent (dof_depth.glsl)
-    float depthShiftX, depthShiftY;// where this frame's jitter moved it
-} pc;
-
-#include "dof_depth.glsl"
+#include "dof_pc.glsl"
+layout(set = 0, binding = 0) uniform sampler2D shareTex;// full res: near and far share
+layout(set = 0, binding = 1) uniform sampler2D nearTex; // half res, bilinear: colour · coverage, coverage
+layout(set = 0, binding = 2) uniform sampler2D farTex;  // half res, bilinear: colour · weight, weight
+layout(set = 0, binding = 3) uniform sampler2D hiddenTex;// half res, bilinear: colour · past, past: how much of the lens sees past the edge
+layout(set = 0, binding = 4) uniform sampler2D nearDiscTex;// half res, bilinear (dof_spark)
+layout(set = 0, binding = 5) uniform sampler2D farDiscTex;
+layout(set = 0, binding = 6, rgba16f) uniform image2D sceneImg;
 
 void main() {
     const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (px.x >= int(pc.fullW) || px.y >= int(pc.fullH)) return;
 
-    // Over the half-res images' written part, a split-screen pane's half at
-    // their origin (pane_uv.glsl), kept half a texel inside it.
-    const vec2 size  = vec2(textureSize(nearTex, 0));
+    // The half-res pixels lie 2x2 over the full-res ones from the picture's origin.
     const vec2 part  = vec2(float(pc.halfW), float(pc.halfH));
-    const vec2 uv    = clamp((vec2(px) + 0.5) / vec2(float(pc.fullW), float(pc.fullH)) * (part / size),
-                             0.5 / size, (part - 0.5) / size);
-    const vec4 nearC = texture(nearTex, uv);
+    const vec2 uv    = min((vec2(px) + 0.5) * 0.5, part - kEdge) / vec2(textureSize(nearTex, 0));
+    const vec4 front = textureLod(nearTex, uv, 0.0);
+    const vec2 share = texelFetch(shareTex, px, 0).rg;
+    if (front.a <= 0.0 && share.x + share.y <= 0.0) return;
 
-    vec3 outC = imageLoad(sceneImg, px).rgb;
-    // Far field: only where this pixel itself is behind the focus plane
-    // (dof_depth.glsl: on the upscaled picture, the mean over its depth samples).
-    // None where not even the horizon is out of focus enough: its CoC is cocScale.
-    const float fb = pc.cocScale > 0.5 ? dofFarBlendAt(px, pc.cocScale, pc.focusDist, pc.maxCoc) : 0.0;
-    if (fb > 0.0) outC = mix(outC, texture(farTex, uv).rgb, fb);
-    // Near field on top — coverage is nonzero wherever a defocused
-    // foreground's skirt reaches, including over in-focus background. The
-    // field is premultiplied (dof_gather), so the bilinear upsample across a
-    // passthrough border (vec4(0)) blends the composite, never darkens it.
-    outC = outC * (1.0 - nearC.a) + nearC.rgb;
-
-    imageStore(sceneImg, px, vec4(outC, 1.0));
+    const float open  = 1.0 - front.a;            // of the lens, past what is in front
+    const float own   = min(open, 1.0 - share.x); // of that, this pixel's own: not hidden by itself
+    const float far   = own * min(share.y / max(1.0 - share.x, 1e-4), 1.0);
+    const vec3  scene = imageLoad(sceneImg, px).rgb * pc.exposure;// as the layers are
+    const vec4  blur  = textureLod(farTex, uv, 0.0);
+    const vec3  back  = blur.rgb / max(blur.a, 1e-5);
+    const vec4  hid   = textureLod(hiddenTex, uv, 0.0);
+    const float rest  = open - own;
+    const float past  = min(rest, share.x * hid.a);
+    const vec3  more  = mix(scene, front.rgb / max(front.a, 1e-4), smoothstep(0.0, 0.1, front.a));
+    const vec3  discs = textureLod(nearDiscTex, uv, 0.0).rgb + textureLod(farDiscTex, uv, 0.0).rgb * min(share.x + share.y, 1.0);
+    const vec3  sum   = front.rgb + scene * (own - far) + back * far + hid.rgb / max(hid.a, 1e-5) * past + more * (rest - past) + discs;
+    imageStore(sceneImg, px, vec4(sum / pc.exposure, 1.0));
 }
