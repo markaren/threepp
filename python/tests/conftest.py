@@ -77,7 +77,7 @@ def renderer():
 
 
 # The modules that build a GL renderer of their own, on a canvas of their own.
-_OWN_GL_RENDERER = ("test_imgui.py", "test_vision_labels.py")
+_OWN_GL_RENDERER = ("test_clay.py", "test_imgui.py", "test_vision_labels.py")
 
 
 def pytest_collection_modifyitems(items):
@@ -88,7 +88,8 @@ def pytest_collection_modifyitems(items):
     `renderer` after such a module would draw into the wrong context (flat frames,
     failed links, a segfault under llvmpipe). Run first, their contexts are gone before
     `renderer` exists, whichever test file asks for the session renderer first. A new
-    test that calls tp.GLRenderer(canvas) itself goes in the list above.
+    test that calls tp.GLRenderer(canvas), itself or through a module such as
+    threepp.clay, goes in the list above.
     """
     items.sort(key=lambda item: item.path.name not in _OWN_GL_RENDERER)
 
