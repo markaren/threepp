@@ -2093,10 +2093,14 @@ std::size_t Corridors::clear(Object3D& plants) const {
     for (auto* stand : stands) {
         const Matrix4 back = Matrix4(*stand->matrixWorld).invert();
         std::vector<Matrix4> kept;
-        for (Matrix4 m : stand->places()) {
-            if (stays(m.premultiply(*stand->matrixWorld))) kept.push_back(m.premultiply(back));
+        std::vector<Color> colours;
+        for (std::size_t i = 0; i < stand->places().size(); ++i) {
+            Matrix4 m = stand->places()[i];
+            if (!stays(m.premultiply(*stand->matrixWorld))) continue;
+            kept.push_back(m.premultiply(back));
+            if (!stand->colors().empty()) colours.push_back(stand->colors()[i]);
         }
-        stand->plant(std::move(kept));
+        stand->plant(std::move(kept), std::move(colours));
     }
     for (auto* mesh : meshes) {
         Matrix4 back = *mesh->matrixWorld;

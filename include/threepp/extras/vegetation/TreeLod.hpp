@@ -840,13 +840,15 @@ namespace threepp::vegetation {
         // the level's distance by at most half the cell's diagonal. `middle` is
         // the point of a tree, in its own metres, that the distance is taken to:
         // its foot, or the middle of its crown where a level is meant for a few
-        // metres from the leaves and the tree is taller than that.
-        Stand(std::vector<TreeLevel> levels, std::vector<Matrix4> places, float cellSize, const Vector3& middle);
+        // metres from the leaves and the tree is taller than that. `colors`, one to
+        // a place if any: each multiplies the materials' (linear).
+        Stand(std::vector<TreeLevel> levels, std::vector<Matrix4> places, float cellSize, const Vector3& middle, std::vector<Color> colors = {});
 
         void update(Camera& camera) override;
 
         [[nodiscard]] const std::vector<TreeLevel>& forms() const { return forms_; }
         [[nodiscard]] const std::vector<Matrix4>& places() const { return places_; }
+        [[nodiscard]] const std::vector<Color>& colors() const { return colors_; }
         // The meshes; null where no tree stands. They are others after plant(),
         // and at times while a camera zooms in.
         [[nodiscard]] const std::shared_ptr<ScatterField>& field() const { return field_; }
@@ -854,8 +856,8 @@ namespace threepp::vegetation {
         [[nodiscard]] float cellSize() const { return cellSize_; }
         [[nodiscard]] const Vector3& middle() const { return middle_; }
 
-        // Trees at these places in place of the ones there are.
-        void plant(std::vector<Matrix4> places);
+        // Trees at these places, in these colors if any, in place of the ones there are.
+        void plant(std::vector<Matrix4> places, std::vector<Color> colors = {});
 
         // Shadows, layers and sway as another stand's field() has them, mesh by mesh.
         void dressAs(const Object3D& field);
@@ -869,6 +871,7 @@ namespace threepp::vegetation {
     private:
         std::vector<TreeLevel> forms_;// nearest first
         std::vector<Matrix4> places_;
+        std::vector<Color> colors_;
         float cellSize_ = 20.f;
         Vector3 middle_;
         float zoom_ = 1.f;// the most, of the camera's over the stand's own scale, that the field is made for
@@ -878,8 +881,8 @@ namespace threepp::vegetation {
     };
 
     inline std::shared_ptr<Stand> makeStand(const std::vector<TreeLevel>& levels, const std::vector<Matrix4>& places,
-                                            float cellSize = 20.f, const Vector3& middle = {}) {
-        return std::make_shared<Stand>(levels, places, cellSize, middle);
+                                            float cellSize = 20.f, const Vector3& middle = {}, const std::vector<Color>& colors = {}) {
+        return std::make_shared<Stand>(levels, places, cellSize, middle, colors);
     }
 
     // One tree: a LOD node over the levels' meshes. Trees of the same kind share

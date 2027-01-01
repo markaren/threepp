@@ -2148,7 +2148,7 @@ TEST_CASE("a stand of trees comes back planted as it was, and goes on changing l
     const auto bark = MeshStandardMaterial::create(), leaves = MeshStandardMaterial::create();
     const auto scene = Scene::create();
     const auto stand = makeStand({{near, near, bark, leaves, 0.f}, {far, nullptr, bark, nullptr, 30.f}},
-                                 {Matrix4(), Matrix4().makeTranslation(70.f, 1.f, 3.f)}, 10.f, {0.f, 2.f, 0.f});
+                                 {Matrix4(), Matrix4().makeTranslation(70.f, 1.f, 3.f)}, 10.f, {0.f, 2.f, 0.f}, {Color(1.f, 0.5f, 0.25f), Color(0.125f, 1.f, 1.f)});
     stand->traverseType<InstancedMesh>([](InstancedMesh& mesh) { mesh.receiveShadow = false; });
     scene->add(stand);
 
@@ -2163,6 +2163,7 @@ TEST_CASE("a stand of trees comes back planted as it was, and goes on changing l
     CHECK(back->middle() == stand->middle());
     REQUIRE(back->places().size() == 2);
     CHECK(back->places()[1].elements == stand->places()[1].elements);
+    CHECK(back->colors() == stand->colors());
     REQUIRE(back->forms().size() == 2);
     CHECK(back->forms()[1].distance == 30.f);
     CHECK(back->forms()[1].foliage == nullptr);

@@ -2363,6 +2363,11 @@ namespace {
             for (const auto& place : stand->places()) places.push_back(toArray(place));
             data["threeppStand"] = json{{"forms", std::move(forms)}, {"places", std::move(places)}, {"cellSize", stand->cellSize()},
                                         {"middle", toArray(stand->middle())}, {"drawn", meta.nodeId(*stand->field())}};
+            if (!stand->colors().empty()) {
+                json colors = json::array();
+                for (const auto& c : stand->colors()) colors.push_back({c.r, c.g, c.b});
+                data["threeppStand"]["colors"] = std::move(colors);
+            }
         }
 
         // ---- sprite pivot (threepp extension; ignored by three.js)

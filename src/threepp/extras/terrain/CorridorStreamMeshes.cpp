@@ -10,11 +10,11 @@
 #include "threepp/extras/core/NoiseUtils.hpp"
 #include "threepp/extras/terrain/GroundGrain.hpp"
 #include "threepp/extras/terrain/Rock.hpp"
+#include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/math/Rng.hpp"
 #include "threepp/objects/Group.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
-#include "threepp/objects/LOD.hpp"
 #include "threepp/utils/ThreadPool.hpp"
 
 #include <map>
@@ -266,12 +266,12 @@ std::vector<Corridors::Impl::StreamStone> Corridors::Impl::stonesOf(int number) 
 
 namespace {
 
-    Matrix4 placed(const Vector3& at, const Vector3& up, float turn, float scale, const Vector3& origin) {
+    Matrix4 placed(const Vector3& at, const Vector3& up, float turn, float scale) {
         Quaternion lean, spin;
         lean.setFromUnitVectors({0, 1, 0}, Vector3(0, 1, 0).lerp(up, 0.6f).normalize());
         spin.setFromAxisAngle({0, 1, 0}, turn);
         Matrix4 m;
-        m.compose(at - origin, lean.multiply(spin), {scale, scale, scale});
+        m.compose(at, lean.multiply(spin), {scale, scale, scale});
         return m;
     }
 
@@ -282,7 +282,7 @@ std::shared_ptr<Group> Corridors::Impl::stonesInWater(int number) const {
     std::map<int, std::vector<Matrix4>> places;
     for (const auto& stone : stonesOf(number)) {
         if (stone.size < 0.2f || stone.out > 0.3f) continue;
-        places[stone.kind].push_back(placed(stone.at, stone.up, stone.turn, stone.size / stoneKinds().kinds[stone.kind].size, {}));
+        places[stone.kind].push_back(placed(stone.at, stone.up, stone.turn, stone.size / stoneKinds().kinds[stone.kind].size));
     }
     if (places.empty()) return nullptr;
     auto out = Group::create();
@@ -291,6 +291,65 @@ std::shared_ptr<Group> Corridors::Impl::stonesInWater(int number) const {
         auto mesh = InstancedMesh::create(rock.levels.back(), rock.material, all.size());
         for (std::size_t i = 0; i < all.size(); ++i) mesh->setMatrixAt(i, all[i]);
         out->add(mesh);
+    }
+    return out;
+}
+
+// Those of all streams, each drawn by how far off it is. The ones of a kind within some metres of each other are a patch, which
+// changes level as one, by the distance to its middle and the largest stone in it. The patches whose largest are about as large
+// are one stand, which goes by the upper end of that: no stone is drawn coarser than its own patch would have it.
+std::shared_ptr<Group> Corridors::Impl::layStones() const {
+
+    constexpr float kPatch = 7.f, kCasts = 0.12f, kApart = 1.25f;
+    struct Patch {
+        std::vector<StreamStone> stones;
+        float largest = 0;
+    };
+    std::map<std::array<int, 3>, Patch> patches;
+    for (int number = 0; number < static_cast<int>(streams.size()); ++number) {
+        for (const auto& stone : stonesOf(number)) {
+            auto& patch = patches[{stone.kind, static_cast<int>(std::floor(stone.at.x / kPatch)), static_cast<int>(std::floor(stone.at.z / kPatch))}];
+            patch.stones.push_back(stone);
+            patch.largest = std::max(patch.largest, stone.size);
+        }
+    }
+    if (patches.empty()) return nullptr;
+
+    struct Pile {
+        std::vector<Matrix4> places;
+        std::vector<Color> colours;
+    };
+    std::map<std::array<int, 2>, Pile> piles;// by kind, and size in steps of kApart up from kCasts
+    for (const auto& [key, patch] : patches) {
+        const int size = static_cast<int>(std::ceil(std::log(patch.largest / kCasts) / std::log(kApart)));
+        auto& pile = piles[{key[0], size}];
+        for (const auto& stone : patch.stones) {
+            pile.places.push_back(placed(stone.at, stone.up, stone.turn, stone.size / stoneKinds().kinds[stone.kind].size));
+            const float light = mix(0.62f, 1.f, smooth(-0.15f, 0.35f, stone.out));// wet
+            pile.colours.emplace_back(light, light, light);
+        }
+    }
+
+    auto out = Group::create();
+    out->name = "stones";
+    for (const auto& [key, pile] : piles) {
+        const auto& rock = stoneKinds().kinds[key[0]].rock;
+        const float largest = kCasts * std::pow(kApart, static_cast<float>(key[1]));
+        // These hold on to all the kinds, which are there still when something more is laid.
+        const std::shared_ptr<MeshStandardMaterial> material(keptStones, rock.material.get());
+        std::vector<vegetation::TreeLevel> levels;
+        float distance = 0.f;
+        int quads = 6 << (rock.levels.size() - 1);// a side of the next one's grid, which is 12 in the last (Rock.hpp)
+        for (const auto& level : rock.levels) {
+            levels.push_back({std::shared_ptr<BufferGeometry>(keptStones, level.get()), nullptr, material, nullptr, distance});
+            // The next takes over where its quads are 3 pixels across, as createRock() has it.
+            distance = 1160.f * 2.f * largest / static_cast<float>(quads) / 3.f + 0.5f * kPatch;
+            quads /= 2;
+        }
+        levels.push_back({nullptr, nullptr, nullptr, nullptr, 1160.f * largest / 2.f + kPatch});// two pixels
+        const auto stand = vegetation::makeStand(levels, pile.places, kPatch, {}, pile.colours);
+        stand->traverseType<InstancedMesh>([&](InstancedMesh& mesh) { mesh.castShadow = key[1] > 0; });
+        out->add(stand);
     }
     return out;
 }
@@ -438,49 +497,8 @@ std::shared_ptr<Group> Corridors::Impl::buildStreams() const {
             mesh->geometry()->setAttribute("color", FloatBufferAttribute::create(colours, 3));
             here->add(mesh);
         }
-
-        // The stones, some metres of the stream together.
-        constexpr float kCell = 7.f;
-        std::map<std::array<int, 3>, std::vector<const StreamStone*>> cells;
-        const auto stones = stonesOf(number);
-        for (const auto& stone : stones) cells[{stone.kind, static_cast<int>(std::floor(stone.at.x / kCell)), static_cast<int>(std::floor(stone.at.z / kCell))}].push_back(&stone);
-        auto field = Group::create();
-        field->name = "stones";
-        for (const auto& [key, members] : cells) {
-            const auto& kind = stoneKinds().kinds[key[0]];
-            Vector3 origin;
-            float largest = 0;
-            for (const auto* stone : members) {
-                origin.add(stone->at);
-                largest = std::max(largest, stone->size);
-            }
-            origin.divideScalar(static_cast<float>(members.size()));
-            auto lod = LOD::create();
-            lod->position.copy(origin);
-            float distance = 0.f;
-            int quads = 6 << (kind.rock.levels.size() - 1);// a side of the next one's grid, which is 12 in the last (Rock.hpp)
-            for (const auto& level : kind.rock.levels) {
-                // These hold on to all the kinds, which are there still when something more is laid.
-                auto mesh = InstancedMesh::create(std::shared_ptr<BufferGeometry>(keptStones, level.get()), std::shared_ptr<Material>(keptStones, kind.rock.material.get()), members.size());
-                for (std::size_t i = 0; i < members.size(); ++i) {
-                    const auto& stone = *members[i];
-                    mesh->setMatrixAt(i, placed(stone.at, stone.up, stone.turn, stone.size / kind.size, origin));
-                    const float light = mix(0.62f, 1.f, smooth(-0.15f, 0.35f, stone.out));// wet
-                    mesh->setColorAt(i, Color(light, light, light));
-                }
-                mesh->castShadow = largest > 0.12f;
-                mesh->receiveShadow = true;
-                mesh->computeBoundingSphere();
-                lod->addLevel(mesh, distance, 0.1f);
-                // The next takes over where its quads are 3 pixels across, as createRock() has it.
-                distance = 1160.f * 2.f * largest / static_cast<float>(quads) / 3.f + 0.5f * kCell;
-                quads /= 2;
-            }
-            lod->addLevel(Object3D::create(), 1160.f * largest / 2.f + kCell, 0.1f);// two pixels
-            field->add(lod);
-        }
-        if (!cells.empty()) here->add(field);
         out->add(here);
     }
+    if (const auto stones = layStones()) out->add(stones);
     return out;
 }
