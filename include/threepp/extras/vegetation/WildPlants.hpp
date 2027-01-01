@@ -15,6 +15,7 @@
 #define THREEPP_EXTRAS_VEGETATION_WILDPLANTS_HPP
 
 #include "threepp/math/Matrix4.hpp"
+#include "threepp/math/Vector3.hpp"
 
 #include <array>
 #include <memory>
@@ -62,6 +63,16 @@ namespace threepp::vegetation {
 
     // level: 0 close up .. 3 far off.
     [[nodiscard]] std::shared_ptr<BufferGeometry> makeWildPlant(WildPlant plant, int seed, int level = 0);
+
+    // An open flower of a plant: where something could sit on it, in the plant's own frame, and up from there.
+    struct WildPlantFlower {
+        Vector3 position;
+        Vector3 normal;
+    };
+
+    // The open flowers of the plant makeWildPlant() gives for this seed, at any level: the meadow's (buttercup, daisy, clover,
+    // cranesbill, cow parsley) and fireweed; none for the others.
+    [[nodiscard]] std::vector<WildPlantFlower> wildPlantFlowers(WildPlant plant, int seed);
 
     // One plant of a stand: the seed it is grown from and where it stands, turned and sized evenly.
     struct WildPlantPlace {

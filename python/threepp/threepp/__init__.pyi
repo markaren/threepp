@@ -12,7 +12,7 @@ from . import imgui
 from . import plot
 from . import sdf
 from . import ui
-__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'Bake', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdSpecies', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Buggy', 'BuggyDrive', 'BuggyDust', 'BuggyDynamics', 'BuggyInput', 'BuggyPhysics', 'Bush', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'Corridors', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'Deer', 'DeerAct', 'DeerBody', 'DeerKind', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'DrivenBuggy', 'EXPONENTIAL', 'EXRLoader', 'Eagle', 'EagleAct', 'EagleBody', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallArea', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Fence', 'FenceGate', 'FenceParams', 'FenceStyle', 'FenceTop', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'Garment', 'GarmentSkin', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'HeightFog', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'Junction', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'LoadPiece', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'PalletRackRun', 'Papery', 'ParticleField', 'Pass', 'Passage', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'ReachTruck', 'ReachTruckPhysics', 'ReachTruckPilot', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'River', 'RoadSign', 'RoadTunnel', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Sign', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'StreamCrossing', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tunnel', 'URDFLoader', 'UnrealBloomPass', 'Unwrapped', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'Warehouse', 'WarehouseDock', 'WarehouseLane', 'WarehouseLocation', 'WarehouseParams', 'WarehouseStaged', 'WarehouseTruck', 'WarehouseWay', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'carry_weights', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'get_skin_weights', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_load_pieces', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sdf', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'set_skin_weights', 'simplify_geometry', 'skin_weights', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'thin_geometry', 'ui', 'unwrap', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'write_wav']
+__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'Bake', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdSpecies', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Buggy', 'BuggyDrive', 'BuggyDust', 'BuggyDynamics', 'BuggyInput', 'BuggyPhysics', 'Bush', 'Butterflies', 'Butterfly', 'ButterflyFlier', 'ButterflyFlower', 'ButterflyPose', 'ButterflySpecies', 'ButterflyState', 'ButterflyTraits', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'Corridors', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'Deer', 'DeerAct', 'DeerBody', 'DeerKind', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'DrivenBuggy', 'EXPONENTIAL', 'EXRLoader', 'Eagle', 'EagleAct', 'EagleBody', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallArea', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Fence', 'FenceGate', 'FenceParams', 'FenceStyle', 'FenceTop', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'Garment', 'GarmentSkin', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'HeightFog', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'Junction', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'LoadPiece', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'PalletRackRun', 'Papery', 'ParticleField', 'Pass', 'Passage', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'ReachTruck', 'ReachTruckPhysics', 'ReachTruckPilot', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'River', 'RoadSign', 'RoadTunnel', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Sign', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'StreamCrossing', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tunnel', 'URDFLoader', 'UnrealBloomPass', 'Unwrapped', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'Warehouse', 'WarehouseDock', 'WarehouseLane', 'WarehouseLocation', 'WarehouseParams', 'WarehouseStaged', 'WarehouseTruck', 'WarehouseWay', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'butterfly_beat', 'butterfly_traits', 'capture_log', 'carry_weights', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'get_skin_weights', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_load_pieces', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sdf', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'set_skin_weights', 'simplify_geometry', 'skin_weights', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'thin_geometry', 'ui', 'unwrap', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'wild_plant_flowers', 'write_wav']
 class AcousticMaterial:
     """
     Backscatter per unit area: Lambert mu cos^2 plus a Kirchhoff facet glint.
@@ -1750,6 +1750,306 @@ class BuggyPhysics(DrivenBuggy):
     def body(self) -> RigidBody:
         """
         What stands in for it in the world.
+        """
+class Butterflies(Object3D):
+    """
+    Butterflies that fly about a meadow by themselves: they flutter and glide, feed on flowers, and spiral up round each other. set_flowers() says where they may sit, and update(dt) once a frame flies them.
+    """
+    def __init__(self, count: typing.SupportsInt | typing.SupportsIndex = 30, species: collections.abc.Sequence[ButterflySpecies] = [], center: Vector3 | typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"] = [0.0, 0.0, 0.0], radius: typing.SupportsFloat | typing.SupportsIndex = 6.0, height: typing.SupportsFloat | typing.SupportsIndex = 1.399999976158142, seed: typing.SupportsInt | typing.SupportsIndex = 1) -> None:
+        """
+        species: those that fly here, in turn; empty, all seven. center and radius: the ground they keep to. height: the highest they wander over it (m).
+        """
+    def __len__(self) -> int:
+        ...
+    def flier(self, i: typing.SupportsInt | typing.SupportsIndex) -> ButterflyFlier:
+        ...
+    def set_flowers(self, flowers: collections.abc.Sequence[ButterflyFlower]) -> None:
+        ...
+    def set_ground(self, height: collections.abc.Callable[[typing.SupportsFloat | typing.SupportsIndex, typing.SupportsFloat | typing.SupportsIndex], float]) -> None:
+        """
+        height(x, z) of the ground. None: flat, at center's y.
+        """
+    def settle(self, i: typing.SupportsInt | typing.SupportsIndex, flower: typing.SupportsInt | typing.SupportsIndex) -> None:
+        """
+        Puts one at rest on a flower now, for a picture.
+        """
+    def startle(self, from_: Vector3 | typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"], radius: typing.SupportsFloat | typing.SupportsIndex = 1.0) -> None:
+        """
+        Puts up those within radius of the point and sends them away from it.
+        """
+    def update(self, dt: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+class Butterfly(Object3D):
+    """
+    One butterfly, its wings painted both sides, to pose and to place. It faces +z, and the origin is the middle of its thorax.
+    """
+    def __init__(self, species: ButterflySpecies = ButterflySpecies.Peacock) -> None:
+        ...
+    def pose(self, pose: ButterflyPose) -> None:
+        ...
+    @property
+    def species(self) -> ButterflySpecies:
+        ...
+    @property
+    def stand(self) -> float:
+        """
+        How high its thorax is over its feet (m).
+        """
+class ButterflyFlier:
+    """
+    One of Butterflies, as it is now.
+    """
+    @property
+    def flower(self) -> int:
+        """
+        The one it sits on or makes for, or -1.
+        """
+    @property
+    def pose(self) -> ButterflyPose:
+        ...
+    @property
+    def position(self) -> Vector3:
+        ...
+    @property
+    def rotation(self) -> Quaternion:
+        ...
+    @property
+    def size(self) -> float:
+        """
+        Against the species' usual.
+        """
+    @property
+    def species(self) -> ButterflySpecies:
+        ...
+    @property
+    def state(self) -> ButterflyState:
+        ...
+    @property
+    def velocity(self) -> Vector3:
+        ...
+class ButterflyFlower:
+    """
+    A place for a butterfly to sit.
+    """
+    def __init__(self, position: Vector3 | typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"], normal: Vector3 | typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"] = [0.0, 1.0, 0.0], nectar: bool = True) -> None:
+        ...
+    @property
+    def nectar(self) -> bool:
+        """
+        It feeds there; else it only rests.
+        """
+    @nectar.setter
+    def nectar(self, arg0: bool) -> None:
+        ...
+    @property
+    def normal(self) -> Vector3:
+        """
+        Up from there.
+        """
+    @normal.setter
+    def normal(self, arg0: Vector3) -> None:
+        ...
+    @property
+    def position(self) -> Vector3:
+        """
+        Where its feet go.
+        """
+    @position.setter
+    def position(self, arg0: Vector3) -> None:
+        ...
+class ButterflyPose:
+    """
+    How a butterfly holds itself.
+    """
+    def __init__(self, raise_: typing.SupportsFloat | typing.SupportsIndex = 0.0, hind_raise: typing.SupportsFloat | typing.SupportsIndex = 0.0, sweep: typing.SupportsFloat | typing.SupportsIndex = 0.0, hind_sweep: typing.SupportsFloat | typing.SupportsIndex = 0.0, twist: typing.SupportsFloat | typing.SupportsIndex = 0.0, legs: typing.SupportsFloat | typing.SupportsIndex = 1.0, proboscis: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        ...
+    @property
+    def hind_raise(self) -> float:
+        ...
+    @hind_raise.setter
+    def hind_raise(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def hind_sweep(self) -> float:
+        ...
+    @hind_sweep.setter
+    def hind_sweep(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def legs(self) -> float:
+        """
+        Let down from 0.5 up, drawn up under it below.
+        """
+    @legs.setter
+    def legs(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def proboscis(self) -> float:
+        """
+        0 rolled up, 1 out and down to what it stands on.
+        """
+    @proboscis.setter
+    def proboscis(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def raise_(self) -> float:
+        """
+        The forewings' angle over the flat (rad): 0 spread, 1.55 shut over the back.
+        """
+    @raise_.setter
+    def raise_(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def sweep(self) -> float:
+        """
+        The forewings swung forward (rad).
+        """
+    @sweep.setter
+    def sweep(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    @property
+    def twist(self) -> float:
+        """
+        The wings turned about their length, the leading edge down (rad).
+        """
+    @twist.setter
+    def twist(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+class ButterflySpecies:
+    """
+    Seven butterflies of a Norwegian summer.
+    
+    Members:
+    
+      Peacock
+    
+      SmallTortoiseshell
+    
+      RedAdmiral
+    
+      Swallowtail
+    
+      Brimstone
+    
+      LargeWhite
+    
+      CommonBlue
+    """
+    Brimstone: typing.ClassVar[ButterflySpecies]  # value = <ButterflySpecies.Brimstone: 4>
+    CommonBlue: typing.ClassVar[ButterflySpecies]  # value = <ButterflySpecies.CommonBlue: 6>
+    LargeWhite: typing.ClassVar[ButterflySpecies]  # value = <ButterflySpecies.LargeWhite: 5>
+    Peacock: typing.ClassVar[ButterflySpecies]  # value = <ButterflySpecies.Peacock: 0>
+    RedAdmiral: typing.ClassVar[ButterflySpecies]  # value = <ButterflySpecies.RedAdmiral: 2>
+    SmallTortoiseshell: typing.ClassVar[ButterflySpecies]  # value = <ButterflySpecies.SmallTortoiseshell: 1>
+    Swallowtail: typing.ClassVar[ButterflySpecies]  # value = <ButterflySpecies.Swallowtail: 3>
+    __members__: typing.ClassVar[dict[str, ButterflySpecies]]  # value = {'Peacock': <ButterflySpecies.Peacock: 0>, 'SmallTortoiseshell': <ButterflySpecies.SmallTortoiseshell: 1>, 'RedAdmiral': <ButterflySpecies.RedAdmiral: 2>, 'Swallowtail': <ButterflySpecies.Swallowtail: 3>, 'Brimstone': <ButterflySpecies.Brimstone: 4>, 'LargeWhite': <ButterflySpecies.LargeWhite: 5>, 'CommonBlue': <ButterflySpecies.CommonBlue: 6>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
+class ButterflyState:
+    """
+    Members:
+    
+      Flying
+    
+      Landing : Making for a flower.
+    
+      Settled : Sitting on it.
+    
+      Dancing : Spiralling up round another.
+    """
+    Dancing: typing.ClassVar[ButterflyState]  # value = <ButterflyState.Dancing: 3>
+    Flying: typing.ClassVar[ButterflyState]  # value = <ButterflyState.Flying: 0>
+    Landing: typing.ClassVar[ButterflyState]  # value = <ButterflyState.Landing: 1>
+    Settled: typing.ClassVar[ButterflyState]  # value = <ButterflyState.Settled: 2>
+    __members__: typing.ClassVar[dict[str, ButterflyState]]  # value = {'Flying': <ButterflyState.Flying: 0>, 'Landing': <ButterflyState.Landing: 1>, 'Settled': <ButterflyState.Settled: 2>, 'Dancing': <ButterflyState.Dancing: 3>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
+class ButterflyTraits:
+    """
+    What a species is like.
+    """
+    @property
+    def basks(self) -> bool:
+        """
+        Sits with its wings spread; else they stay shut when it rests.
+        """
+    @property
+    def beat(self) -> float:
+        """
+        Wingbeats a second.
+        """
+    @property
+    def glide(self) -> float:
+        """
+        The share of its flight it glides.
+        """
+    @property
+    def name(self) -> str:
+        """
+        In English.
+        """
+    @property
+    def quivers(self) -> bool:
+        """
+        Keeps its wings going while it feeds.
+        """
+    @property
+    def span(self) -> float:
+        """
+        Wing tip to wing tip, spread flat (m).
+        """
+    @property
+    def speed(self) -> float:
+        """
+        It flies at about (m/s).
         """
 class Camera(Object3D):
     def update_projection_matrix(self) -> None:
@@ -22975,6 +23275,12 @@ def bake_surface(renderer: typing.Any, cloud: SplatCloud, voxel_size: typing.Sup
     
     An empty result is diagnosed from .stats: see its docstring.
     """
+def butterfly_beat(species: ButterflySpecies, phase: typing.SupportsFloat | typing.SupportsIndex, glide: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> ButterflyPose:
+    """
+    The wings as they are `phase` of the way through a beat (0 at the top of the stroke), flying; `glide` from 0, beating, to 1, held still in a shallow V.
+    """
+def butterfly_traits(species: ButterflySpecies) -> ButterflyTraits:
+    ...
 def capture_log(enabled: bool = True, echo: bool = False) -> None:
     """
     Queue log messages for take_log() instead of writing them to stderr; `echo` keeps the stderr line as well. capture_log(False) restores the stderr output. Records already queued stay until taken.
@@ -23260,6 +23566,10 @@ def vulkan_validation_error_count() -> int:
 def wild_plant_distances(plant: WildPlant) -> typing.Annotated[list[float], "FixedSize(3)"]:
     """
     Where levels 1, 2 and 3 take over, in metres, in a picture 1080 pixels and 50 degrees high.
+    """
+def wild_plant_flowers(plant: WildPlant, seed: typing.SupportsInt | typing.SupportsIndex) -> list[tuple[Vector3, Vector3]]:
+    """
+    Where the open flowers of make_wild_plant(plant, seed) are, as (position, up) in the plant's own frame: the meadow's plants and fireweed have them.
     """
 def write_wav(path: os.PathLike | str | bytes, samples: collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], sample_rate: typing.SupportsInt | typing.SupportsIndex = 44100) -> None:
     """
