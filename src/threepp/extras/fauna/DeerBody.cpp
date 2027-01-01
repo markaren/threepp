@@ -544,10 +544,12 @@ namespace {
                 return all;
             };
             solid["trunk"].bones = run({{Rig::Pelvis, Rig::Chest}});
-            solid["neck"] = {.bones = run({{Rig::Chest, Rig::NeckTop}}), .soft = 2.f};// its root is on the chest as well
+            // Its root is on the chest as well, and the skin round that goes with it a good way: it is to reach the grass.
+            solid["neck"] = {.bones = run({{Rig::Chest, Rig::NeckTop}}), .soft = 2.f, .give = 24.f};
             solid["head"] = {.bones = {Rig::Head}, .give = 14.f, .cell = 0.24f, .detail = 2.f};// it is where one looks
             solid["ear"] = {.mirrored = true, .bones = {Rig::Head, Rig::EarLeft, Rig::EarRight}};
-            solid["foreleg"] = {.mirrored = true, .bones = run({{Rig::BladeLeft, Rig::HoofLeft}, {Rig::BladeRight, Rig::HoofRight}})};
+            // A shoulder slides over the ribs, and the skin behind the elbow is loose.
+            solid["foreleg"] = {.mirrored = true, .bones = run({{Rig::BladeLeft, Rig::HoofLeft}, {Rig::BladeRight, Rig::HoofRight}}), .give = 28.f};
             // A haunch is as much on the pelvis as on the thigh, and takes the skin round it along a good way.
             solid["hindleg"] = {.mirrored = true, .bones = run({{Rig::Pelvis, Rig::Pelvis}, {Rig::ThighLeft, Rig::HindHoofLeft}, {Rig::ThighRight, Rig::HindHoofRight}}), .give = 32.f};
             solid["tail"].bones = run({{Rig::Tail, Rig::TailTip}});
