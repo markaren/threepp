@@ -107,6 +107,7 @@ namespace {
         float waits = 0.f;    // how much it slows down to get there, 0 to 1
         float side = 0.f;     // how far left of the body it was when it left the ground
         float across = 0.f;   // ... and how far it is on its way
+        Vector3 round;        // how far it goes round the other foot, where one of them is turned
         float leftPitch = 0.f, landPitch = 0.f;
         float bent = 0.f;     // how far the shin leaned over it in the last pose
         float tips = 0.f;     // ... and how far its heel is up for that, in the air
@@ -228,6 +229,7 @@ struct HumanoidAnimator::Impl {
     Follower<float> sink;// the knee bend of braking, starting hard and spinning round
     Follower<float> inward;// how far the legs lean into a bend, degrees
     float yawRate = 0.f;
+    float wayRate = 0.f;// how fast the way it goes turns
     float hurry = 0.f;// 0 to 1: how far the feet are behind in a turn on the spot
     Follower<float> support;// height of the ground the body rests on
     Follower<float> path;   // the motion's own height, without its jumps from tread to tread
@@ -427,9 +429,14 @@ struct HumanoidAnimator::Impl {
     // Where the body will be in `t` seconds.
     [[nodiscard]] Place placeIn(float t) const {
 
-        if (motion.ahead.empty()) {
-            return {motion.position + Vector3(motion.velocity.x, 0.f, motion.velocity.z) * t,
-                    motion.yaw + std::clamp(yawRate * t, -0.6f, 0.6f)};
+        if (motion.ahead.empty()) {// a bend goes on for a while, and the way with it
+            constexpr float most = 1.1f;
+            const Vector3 v(motion.velocity.x, 0.f, motion.velocity.z);
+            const float turns = std::clamp(wayRate * t, -most, most), rounds = std::abs(wayRate) > 0.01f ? turns / wayRate : t;
+            const Vector3 then = Quat::aboutY(turns) * v;
+            // on the arc, and straight on from its end
+            const Vector3 arc = std::abs(turns) > 1e-3f ? (v * std::sin(turns) + Vector3(v.z, 0.f, -v.x) * (1.f - std::cos(turns))) * (1.f / wayRate) : v * rounds;
+            return {motion.position + arc + then * (t - rounds), motion.yaw + std::clamp(yawRate * t, -most, most)};
         }
         Motion::Ahead a{0.f, motion.position, motion.yaw};
         for (const auto& b : motion.ahead) {
@@ -491,6 +498,7 @@ struct HumanoidAnimator::Impl {
         f.off = 0.f;
         f.side = fromBody(f.base, motion.position, motion.yaw + 0.7f * hipTurn.value).x;
         f.across = f.side;
+        f.round = {};
         f.aimed = false;
     }
 
@@ -543,6 +551,38 @@ struct HumanoidAnimator::Impl {
             most = std::max(most, (room * size() - out * (p.x - q.x)) * passing / (1.f - 0.5f * up));
         }
         return out * std::min(most, 0.30f * size());
+    }
+
+    // How far a foot at `sole` has to move, on the level, for its sole to be beside the other one's and not on it.
+    // They are as good as parallel on a straight way, which leaves room enough; one that is turned takes more.
+    [[nodiscard]] Vector3 clearOf(int i, const Vector3& sole, float yaw) const {
+
+        const auto& other = feet[1 - i];
+        const float turned = smooth(12.f * kDeg, 30.f * kDeg, std::abs(wrapPi(yaw - (other.planted ? other.yaw : other.toYaw))));
+        if (turned <= 0.f) return {};
+        // both soles as lines down their middle
+        const auto line = [&](const Vector3& at, float a) {
+            const Vector3 fwd(std::sin(a), 0.f, std::cos(a));
+            return std::pair{Vector3(at.x, 0.f, at.z) - fwd * (0.35f * data().heel * scale), Vector3(at.x, 0.f, at.z) + fwd * ((data().ball + 0.55f * data().toe) * scale)};
+        };
+        const auto [a0, a1] = line(sole, yaw);
+        const auto [b0, b1] = line(other.planted ? other.base : other.to, other.planted ? other.yaw : other.toYaw);
+        const auto towards = [](const Vector3& p, const Vector3& q0, const Vector3& q1) {// from the line to the point
+            const Vector3 d = q1 - q0;
+            return p - (q0 + d * clamp01((p - q0).dot(d) / std::max(d.dot(d), 1e-8f)));
+        };
+        Vector3 away = towards(a0, b0, b1);
+        for (const Vector3& v : {towards(a1, b0, b1), towards(b0, a0, a1) * -1.f, towards(b1, a0, a1) * -1.f}) {
+            if (v.length() < away.length()) away = v;
+        }
+        const float side = i == 0 ? 1.f : -1.f, room = 0.105f * size(), gap = away.length();
+        const Vector3 outwards(std::cos(yaw) * side, 0.f, -std::sin(yaw) * side);
+        const Vector3 u = a1 - a0, w = b1 - b0, d = a0 - b0;
+        if (const float n = u.x * w.z - u.z * w.x; std::abs(n) > 1e-8f) {
+            const float s = (w.x * d.z - w.z * d.x) / n, t = (u.x * d.z - u.z * d.x) / n;
+            if (s >= 0.f && s <= 1.f && t >= 0.f && t <= 1.f) return outwards * ((room + std::min(gap, room)) * turned);// one across the other
+        }
+        return gap < room ? normalized(away, outwards) * ((room - gap) * turned) : Vector3();
     }
 
     // The fastest a leg puts its foot down, m/s.
@@ -809,6 +849,7 @@ struct HumanoidAnimator::Impl {
                     target.z -= push * s;
                 }
             }
+            target = target + clearOf(i, target, yawThen + toeOut(left));
             // No further from the body than a leg reaches with the knees a little bent.
             {
                 Vector3 d = target - landing.position;
@@ -888,7 +929,8 @@ struct HumanoidAnimator::Impl {
                 const Vector3 d = f.to - other.base;
                 const float c = std::cos(yawThen), s = std::sin(yawThen);
                 const float x = (d.x * c - d.z * s) * (left ? 1.f : -1.f), z = d.x * s + d.z * c;
-                misplaced = x < mix(0.065f, 0.02f, r) * size() * (1.f - smooth(0.16f, 0.42f, std::abs(z) / size()));
+                misplaced = x < mix(0.065f, 0.02f, r) * size() * (1.f - smooth(0.16f, 0.42f, std::abs(z) / size())) ||
+                            clearOf(i, f.to, f.toYaw).length() > 0.012f * size();
             }
             if (f.aimed && probe && !misplaced) {
                 const Vector3 toes = Vector3(std::sin(f.toYaw), 0.f, std::cos(f.toYaw)) * ((data().ball + data().toe) * scale);
@@ -961,7 +1003,11 @@ struct HumanoidAnimator::Impl {
                     if (k == 1) want = there;
                 }
                 f.across += (want + aside * (1.f - smooth(0.80f, 1.f, t)) - f.across) * approach(45.f, dt);
-                f.base = f.base + leftwards * ((f.across - line) * smooth(0.f, 0.15f, t) * smooth(0.f, 0.16f, 1.f - t));
+                const float ends = smooth(0.f, 0.15f, t) * smooth(0.f, 0.16f, 1.f - t);
+                f.base = f.base + leftwards * ((f.across - line) * ends);
+                const float low = 1.f - smooth(0.05f, 0.11f, (f.base.y - feet[1 - i].base.y) / size());
+                f.round = f.round + (clearOf(i, f.base, f.yaw) * low - f.round) * approach(40.f, dt);
+                f.base = f.base + f.round * ends;
             }
             if (probe) {
                 // Heights the sole has to pass, at places along the way; each reaches out to its
@@ -1100,7 +1146,7 @@ struct HumanoidAnimator::Impl {
         hipSide = 0.f;
         asked[0] = asked[1] = {};
         overdue[0] = overdue[1] = false;
-        yawRate = 0.f;
+        yawRate = wayRate = 0.f;
         hurry = 0.f;
         lookYaw.reset(0.f);
         lookPitch.reset(0.f);
@@ -1171,6 +1217,11 @@ struct HumanoidAnimator::Impl {
 
         // --- what the body is doing, smoothed
         const Vector3 flat(m.velocity.x, 0.f, m.velocity.z);
+        float bend = std::min(flat.length(), std::hypot(lastVelocity.x, lastVelocity.z)) > 0.3f
+                             ? std::atan2(lastVelocity.z * flat.x - lastVelocity.x * flat.z, lastVelocity.x * flat.x + lastVelocity.z * flat.z)
+                             : 0.f;
+        if (std::abs(bend) > 9.f * dt) bend = 0.f;// that is another direction, not a bend
+        wayRate += (bend / dt - wayRate) * approach(14.f, dt);
         const float v = flat.length() / std::sqrt(size());
         {
             const Vector3 later = placeIn(0.35f).position - m.position;
@@ -1215,6 +1266,11 @@ struct HumanoidAnimator::Impl {
             soon = soon + way * (std::max(soon.dot(way), std::min(push.dot(way), 0.f)) - soon.dot(way));
             push = mix(push, soon, 0.6f);
             if (push.length() > 14.f * size()) push = push * (14.f * size() / push.length());
+        }
+        {// The push keeps its direction on the ground while the body turns over the feet, and goes round with the way in a bend.
+            const Quat on = Quat::aboutY(bend - turned * dt);
+            accel.value = on * accel.value;
+            accel.velocity = on * accel.velocity;
         }
         accel.step(toBody(push), 8.f, dt);
         lastVelocity = flat;
