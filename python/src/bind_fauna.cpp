@@ -18,6 +18,7 @@
 #include "threepp/extras/fauna/Deer.hpp"
 #include "threepp/extras/fauna/Eagle.hpp"
 #include "threepp/extras/fauna/Flock.hpp"
+#include "threepp/extras/fauna/Gull.hpp"
 #include "threepp/objects/Bone.hpp"
 
 #include <pybind11/functional.h>
@@ -245,6 +246,39 @@ namespace threepp_py {
                 .def("stalled_updates", &Flock::stalledUpdates)
                 .def_property_readonly("params", [](Flock& f) { return f.params(); },
                                        "A COPY of the construction params (read-only).");
+
+        // ---- the herring gull by itself ---------------------------------------
+        using fauna::BirdPose;
+        using fauna::Gull;
+
+        py::class_<BirdPose>(m, "BirdPose", "How a bird is held at a moment: where it is, its wings, head, tail and legs. Flock makes one for each of its birds.")
+                .def(py::init<>(), "In the air at the origin, its bill along +z, at the top of a wingbeat.")
+                .def_readwrite("position", &BirdPose::pos)
+                .def_readwrite("left", &BirdPose::bx, "The bird's own axes, of unit length and square to each other.")
+                .def_readwrite("up", &BirdPose::by)
+                .def_readwrite("ahead", &BirdPose::bz)
+                .def_readwrite("scale", &BirdPose::scale)
+                .def_readwrite("cycle", &BirdPose::cyclePos, "How far through a wingbeat it is, 0 to 1, the wings up at 0.")
+                .def_readwrite("flap", &BirdPose::flapWeight, "How much of a wingbeat there is, 0 to 1; 0 is a glide.")
+                .def_readwrite("fold", &BirdPose::perchFold, "0 to 1, the wings folded against the flanks.")
+                .def_readwrite("head_yaw", &BirdPose::headYaw)
+                .def_readwrite("head_pitch", &BirdPose::headPitch)
+                .def_readwrite("head_roll", &BirdPose::headRoll)
+                .def_readwrite("tail_spread", &BirdPose::tailSpread, "0 to 1")
+                .def_readwrite("tail_pitch", &BirdPose::tailPitch)
+                .def_readwrite("legs", &BirdPose::legExtend, "0 to 1, from tucked up to stretched down.")
+                .def_readwrite("feet", &BirdPose::footWorld, "Where the left foot and the right one stand, if they are planted.")
+                .def_readwrite("planted", &BirdPose::feetPlanted);
+
+        py::class_<Gull, Object3D, std::shared_ptr<Gull>>(
+                m, "Gull", "A herring gull that is posed by hand. All of them share one body. Flocks of FlockParams.herring_gull() make theirs by themselves.")
+                .def(py::init([](float length) {
+                         py::gil_scoped_release release;
+                         return std::make_shared<Gull>(length);
+                     }),
+                     py::arg("length") = fauna::kGullLength, "length: from the tip of its bill to that of its tail (m).")
+                .def("pose", [](Gull& g, const BirdPose& pose) { g.pose(pose); }, py::arg("pose"), "Puts it there, in its parent's space.")
+                .def_property_readonly("level", &Gull::level, "Which level of detail shows, 0 the finest. The camera it is drawn with picks it.");
 
         // ---- the white-tailed eagle ------------------------------------------
         using fauna::Eagle;

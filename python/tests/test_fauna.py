@@ -60,6 +60,25 @@ def test_herring_gulls_have_bodies_and_songbirds_have_none():
     assert sum(c.visible for c in gulls.children) >= 4
 
 
+def test_a_gull_is_posed_by_hand():
+    gull = tp.Gull()
+    pose = tp.BirdPose()
+    pose.flap = 0.0
+    tips = []
+    for fold in (0.0, 1.0):
+        pose.fold = fold
+        gull.pose(pose)
+        gull.update_matrix_world(True)
+        skin = next(o for o in gull.children if isinstance(o, tp.SkinnedMesh))
+        names = [b.name for b in skin.skeleton.bones]
+        assert {"body", "neck", "head", "tail_0", "l_tibia", "r_foot", "l_wing_0", "r_arm_7"} <= set(names)
+        assert len(names) == len(set(names))
+        box = tp.Box3().set_from_object(gull, True)
+        tips.append(box.max().x - box.min().x)
+    assert 1.1 < tips[0] < 1.6, "a span of about 1.35 m"
+    assert tips[1] < 0.3 * tips[0], "folded against the flanks"
+
+
 def test_a_deer_walks_and_grazes():
     body = tp.DeerBody(tp.DeerKind.Hind, texture=64)
     assert 0.9 < body.height < 1.3

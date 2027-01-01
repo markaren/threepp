@@ -24,6 +24,7 @@
 #include "threepp/materials/SpriteMaterial.hpp"
 #include "threepp/objects/GrassMesh.hpp"
 #include "threepp/objects/Group.hpp"
+#include "threepp/objects/Hair.hpp"
 #include "threepp/objects/InstancedMesh.hpp"
 #include "threepp/objects/LOD.hpp"
 #include "threepp/objects/Line.hpp"
@@ -845,6 +846,67 @@ namespace threepp_py {
         param("iterations", &SoftMesh::Params::iterations, "Elastic sweeps a substep.");
         param("max_substep", &SoftMesh::Params::maxSubstep, "step(dt) is cut into substeps no longer than this (s).");
         param("part_contact", &SoftMesh::Params::partContact, "Whether the parts push on one another, and meet the colliders with their skin; a body of one part has to be made with it.");
+
+        // ---- Hair ------------------------------------------------------------
+        auto hair = py::class_<Hair, Mesh, std::shared_ptr<Hair>>(m, "Hair",
+                "Real hair (objects/Hair.hpp): a strand of its own for every hair, up to some hundred thousand of them, live. It "
+                "follows the bones of a Skeleton, swings behind them, and is drawn as ribbons a hair wide that turn towards the "
+                "camera. Moved on the GPU by VulkanRenderer and on the CPU by the others. Call step(dt) every frame before rendering.");
+        using HairFloats = py::array_t<float, py::array::c_style | py::array::forcecast>;
+        using HairBones = py::array_t<std::uint16_t, py::array::c_style | py::array::forcecast>;
+        hair.def(py::init([](const HairFloats& positions, const std::optional<HairFloats>& normals, const std::optional<HairFloats>& colors, const std::optional<HairFloats>& radii,
+                             const std::optional<HairBones>& skinIndex, const std::optional<HairFloats>& skinWeight, const py::object& material) {
+                     if (positions.ndim() != 3 || positions.shape(2) != 3) throw py::value_error("Hair: positions must have shape (strands, points, 3)");
+                     const auto n = positions.shape(0), k = positions.shape(1);
+                     const auto take = [&](const auto& given, auto& to, py::ssize_t per, const char* name) {
+                         if (!given) return;
+                         const bool right = per == 0 ? given->ndim() == 1 && given->shape(0) == n
+                                                     : given->ndim() == 3 && given->shape(0) == n && given->shape(1) == k && given->shape(2) == per;
+                         if (!right) throw py::value_error(std::string("Hair: ") + name + " must have shape " + (per == 0 ? "(strands,)" : "(strands, points, " + std::to_string(per) + ")"));
+                         to.assign(given->data(), given->data() + given->size());
+                     };
+                     Hair::Strands s;
+                     s.points = static_cast<int>(k);
+                     s.positions.assign(positions.data(), positions.data() + positions.size());
+                     take(normals, s.normals, 3, "normals");
+                     take(colors, s.colors, 3, "colors");
+                     take(radii, s.radii, 0, "radii");
+                     take(skinIndex, s.skinIndex, 4, "skin_index");
+                     take(skinWeight, s.skinWeight, 4, "skin_weight");
+                     return Hair::create(s, material.is_none() ? nullptr : as_material(material));
+                 }),
+                 py::arg("positions"), py::arg("normals") = py::none(), py::arg("colors") = py::none(), py::arg("radii") = py::none(),
+                 py::arg("skin_index") = py::none(), py::arg("skin_weight") = py::none(), py::arg("material") = py::none(),
+                 "positions: (strands, points, 3), m, each strand from its root to its tip, in the skeleton's bind pose. normals: the way out "
+                 "of the hair at each point. colors: (strands, points, 3). radii: (strands,), m. skin_index, skin_weight: (strands, points, 4), "
+                 "the skeleton's bones. Without a material it gets strand_material().")
+                .def_static("strand_material", &Hair::strandMaterial, "Human hair, in the strands' own colours.")
+                .def("bind", [](Hair& h, const std::shared_ptr<Skeleton>& skeleton, const std::optional<Matrix4>& bindMatrix) { h.bind(skeleton, bindMatrix.value_or(Matrix4())); },
+                     py::arg("skeleton"), py::arg("bind_matrix") = py::none(), "The bones that carry it from now on.")
+                .def("step", &Hair::step, py::arg("dt"), "Asks for dt seconds more (0.1 at most), run when it is next drawn.")
+                .def("reset", &Hair::reset, "Hangs still where the bones have it when it is next drawn.")
+                .def("solve", &Hair::solve, py::arg("camera"), py::arg("pixels"), py::call_guard<py::gil_scoped_release>(),
+                     "Runs what was asked for now, on the CPU, for that camera and a picture `pixels` high, and writes the geometry.")
+                .def("add_ball", [](Hair& h, const Vector3& center, float radius, int bone) { h.balls.push_back({bone, center, radius}); },
+                     py::arg("center"), py::arg("radius"), py::arg("bone") = -1,
+                     "A ball the hair stays outside of, in the coordinates of a bone of its skeleton (-1: of the hair itself).")
+                .def("clear_balls", [](Hair& h) { h.balls.clear(); })
+                .def_property_readonly("ball_count", [](const Hair& h) { return h.balls.size(); })
+                .def_property_readonly("strand_count", &Hair::strandCount)
+                .def_property_readonly("drawn_count", &Hair::drawnCount, "Of them, in the last picture.")
+                .def_property_readonly("point_count", &Hair::pointCount, "On each strand.");
+        const auto comb = [&hair](const char* name, float Hair::Params::*field, const char* doc) {
+            hair.def_property(name, [field](const Hair& h) { return h.params.*field; }, [field](Hair& h, float v) { h.params.*field = v; }, doc);
+        };
+        comb("width", &Hair::Params::width, "Times the strands' own.");
+        comb("least_pixels", &Hair::Params::leastPixels, "The thinnest a ribbon is drawn: of thinner ones there are fewer.");
+        comb("spread", &Hair::Params::spread, "How differently strands that lie together are turned to the light.");
+        comb("root_stiffness", &Hair::Params::rootStiffness, "1/s: how fast it comes back, near the root.");
+        comb("tip_stiffness", &Hair::Params::tipStiffness, "1/s, at the tip.");
+        comb("damping", &Hair::Params::damping, "1/s.");
+        comb("reach", &Hair::Params::reach, "m: how far the tip swings from where the bones have it. 0: it does not.");
+        comb("press", &Hair::Params::press, "m: how much further in than at rest it may be pressed.");
+        comb("breeze", &Hair::Params::breeze, "m/s^2, at the tip.");
 
         // ---- River -----------------------------------------------------------
         auto river = py::class_<River, Mesh, std::shared_ptr<River>>(m, "River",

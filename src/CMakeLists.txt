@@ -291,6 +291,7 @@ set(publicHeaders
         "threepp/objects/TextSprite.hpp"
         "threepp/objects/Water.hpp"
         "threepp/objects/GrassMesh.hpp"
+        "threepp/objects/Hair.hpp"
         "threepp/objects/ParticleField.hpp"
         "threepp/objects/River.hpp"
         "threepp/objects/SoftMesh.hpp"
@@ -659,6 +660,9 @@ set(sources
         "threepp/extras/fauna/Fish.cpp"
         "threepp/extras/fauna/Gull.cpp"
         "threepp/extras/fauna/GullBody.cpp"
+        "threepp/extras/fauna/gull/Holds.cpp"
+        "threepp/extras/fauna/gull/Shape.cpp"
+        "threepp/extras/fauna/gull/Skin.cpp"
         "threepp/extras/fauna/School.cpp"
         "threepp/extras/fauna/SoftFish.cpp"
         "threepp/extras/fauna/Squirrel.cpp"
@@ -933,6 +937,8 @@ set(sources
         "threepp/objects/Water.cpp"
         "threepp/objects/WaterWake.cpp"
         "threepp/objects/GrassMesh.cpp"
+        "threepp/objects/Hair.cpp"
+        "threepp/objects/HairModel.hpp"
         "threepp/objects/ParticleField.cpp"
         "threepp/objects/River.cpp"
         "threepp/objects/RiverCpu.hpp"
@@ -1153,6 +1159,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/EventCameraDetector.hpp"
             "threepp/renderers/vulkan/SkinningPipeline.hpp"
             "threepp/renderers/vulkan/TetSkinningPipeline.hpp"
+            "threepp/renderers/vulkan/HairSolver.hpp"
             "threepp/renderers/vulkan/RiverSolver.hpp"
             "threepp/renderers/vulkan/RiverShare.hpp"
             "threepp/renderers/vulkan/SoftMeshSolver.hpp"
@@ -1255,6 +1262,7 @@ if (THREEPP_WITH_VULKAN)
             "threepp/renderers/vulkan/EventCameraDetector.cpp"
             "threepp/renderers/vulkan/SkinningPipeline.cpp"
             "threepp/renderers/vulkan/TetSkinningPipeline.cpp"
+            "threepp/renderers/vulkan/HairSolver.cpp"
             "threepp/renderers/vulkan/RiverSolver.cpp"
             "threepp/renderers/vulkan/RiverShare.cpp"
             "threepp/renderers/vulkan/SoftMeshSolver.cpp"
@@ -1871,6 +1879,8 @@ if (THREEPP_WITH_VULKAN)
     compile_vulkan_shader(threepp "${_vk_shaders}/soft_mesh_touch.comp" kSoftMeshTouchCompSpv)
     # River: RiverSolver.{hpp,cpp} and shaders/river_kernel.h, which the CPU shares.
     compile_vulkan_shader(threepp "${_vk_shaders}/river.comp" kRiverCompSpv)
+    # Hair: HairSolver.{hpp,cpp} and shaders/hair_kernel.h, which the CPU shares.
+    compile_vulkan_shader(threepp "${_vk_shaders}/hair.comp" kHairCompSpv)
     # FFT-based ocean (DisplacedMesh): Phillips spectrum, time-evolution,
     # IFFT (twiddle table + horizontal/vertical butterflies + permute) and
     # a vertex-displacement compute that writes into the BLAS vertex buffer.

@@ -63,6 +63,7 @@
 #include "threepp/objects/ParticleSprites.hpp"
 #include "threepp/objects/Points.hpp"
 #include "threepp/objects/SkinnedMesh.hpp"
+#include "threepp/objects/Hair.hpp"
 #include "threepp/objects/River.hpp"
 #include "threepp/objects/SoftMesh.hpp"
 #include "threepp/objects/Sky.hpp"
@@ -1023,6 +1024,7 @@ struct GLRenderer::Impl {
                 // what its step() asked for since it was last drawn, on the CPU
                 if (auto soft = utils::typeCast<SoftMesh>(object)) soft->solve();
                 if (auto river = utils::typeCast<River>(object)) solveRiver(*river);
+                if (auto hair = utils::typeCast<Hair>(object)) hair->solve(*camera, static_cast<float>(_currentViewport.w));
 
                 if (!object->frustumCulled || _frustum.intersectsObject(*object)) {
 
