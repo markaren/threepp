@@ -113,6 +113,8 @@ namespace threepp::vulkan::impl {
         std::unordered_map<const Mesh*, std::unique_ptr<SoftBody>> softBodies_;
         // River's, likewise.
         std::unique_ptr<vulkan::RiverSolver> rivers_;
+        // And Hair's.
+        std::unique_ptr<vulkan::HairSolver> hairs_;
 
         VkDeviceSize deformHostBytes_ = 0;
     };

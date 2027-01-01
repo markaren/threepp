@@ -375,6 +375,10 @@ if (THREEPP_WITH_VULKAN AND THREEPP_WITH_GLFW)
     # validation for the same reason.
     add_vulkan_test(VulkanRiver_test NORT ENVIRONMENT THREEPP_VULKAN_VALIDATION=1 THREEPP_VULKAN_STRICT_VALIDATION=1)
 
+    # Hair on the GPU against the same hair solved on the CPU. Strict validation
+    # for the same reason.
+    add_vulkan_test(VulkanHair_test NORT ENVIRONMENT THREEPP_VULKAN_VALIDATION=1 THREEPP_VULKAN_STRICT_VALIDATION=1)
+
     # ParticleField::GridSmoke, measured on the solver's own state (readGridSmoke):
     # the projection leaves no divergence the solve did not, a sealed box keeps its
     # smoke, walls keep their two sides apart, a symmetric plume stays symmetric,

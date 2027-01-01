@@ -450,8 +450,8 @@ void VulkanRenderer::Impl::recordSkinnedDeforms(VkCommandBuffer cb) {
 
 // ── Tet-skinning (PhysX soft bodies) — same structure as the skinned pass:
 // prevVertex snapshot → barrier → tet_skinning dispatch → barrier → BLAS refit.
-// Separate pipeline + pending list. A SoftMesh and a River go the same way, with
-// their solvers (SoftMeshSolver, RiverSolver) in the dispatch's place.
+// Separate pipeline + pending list. A SoftMesh, a River and Hair go the same way, with
+// their solvers (SoftMeshSolver, RiverSolver, HairSolver) in the dispatch's place.
 void VulkanRenderer::Impl::recordTetDeforms(VkCommandBuffer cb) {
             // The surfaces that have other triangles now (stageSoftSurface). The
             // last frame may still draw and trace the old ones.
@@ -485,7 +485,9 @@ void VulkanRenderer::Impl::recordTetDeforms(VkCommandBuffer cb) {
             for (auto* st : pendingTetRebuilds_) {
                 if (st->blas->prevVertex.handle == VK_NULL_HANDLE) continue;
                 VkBufferCopy region{};
-                region.size = VkDeviceSize(st->vertexCount) * 3u * sizeof(float);
+                // of hair, the strands that are drawn
+                const auto vertices = st->hair ? static_cast<uint32_t>(st->hair->model->live * st->hair->model->model->points * 2) : st->vertexCount;
+                region.size = VkDeviceSize(vertices) * 3u * sizeof(float);
                 vkCmdCopyBuffer(cb, st->blas->vertex.handle,
                                 st->blas->prevVertex.handle, 1, &region);
             }
@@ -507,6 +509,7 @@ void VulkanRenderer::Impl::recordTetDeforms(VkCommandBuffer cb) {
 
             std::vector<vulkan::SoftMeshState*> soft;
             std::vector<vulkan::RiverState*> rivers;
+            std::vector<vulkan::HairState*> hairs;
             for (auto* st : pendingTetRebuilds_) {
                 if (!st->soft) continue;
                 st->soft->outPos   = st->blas->vertex.address;
@@ -527,12 +530,14 @@ void VulkanRenderer::Impl::recordTetDeforms(VkCommandBuffer cb) {
             for (auto* st : pendingTetRebuilds_) {
                 if (st->soft) soft.push_back(st->soft);
                 if (st->river) rivers.push_back(st->river.get());
+                if (st->hair) hairs.push_back(st->hair.get());
             }
             if (!soft.empty()) softMeshes_->record(cb, soft);
             if (!rivers.empty()) rivers_->record(cb, rivers);
+            if (!hairs.empty()) hairs_->record(cb, hairs);
             tetSkinning_->bindPipeline(cb);
             for (auto* st : pendingTetRebuilds_) {
-                if (!st->soft && !st->insideOf && !st->river) tetSkinning_->recordDispatch(cb, st->tetDescSet[st->tetPosSlot], st->vertexCount);
+                if (!st->soft && !st->insideOf && !st->river && !st->hair) tetSkinning_->recordDispatch(cb, st->tetDescSet[st->tetPosSlot], st->vertexCount);
             }
 
             {

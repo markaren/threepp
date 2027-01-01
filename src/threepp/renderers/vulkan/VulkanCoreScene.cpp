@@ -134,7 +134,7 @@ namespace {
             if (dynamic_cast<GrassMesh*>(m)) k |= kNodeGrass;
             if (dynamic_cast<ParticleField*>(m)) k |= kNodeField;
             if (dynamic_cast<Windscreen*>(m)) k |= kNodeWindscreen;
-            if (dynamic_cast<SoftMesh*>(m) || dynamic_cast<softmesh::Inside*>(m) || dynamic_cast<River*>(m)) k |= kNodeSoft;
+            if (dynamic_cast<SoftMesh*>(m) || dynamic_cast<softmesh::Inside*>(m) || dynamic_cast<River*>(m) || dynamic_cast<Hair*>(m)) k |= kNodeSoft;
         }
         if (dynamic_cast<Camera*>(&o)) k |= kNodeCamera;
         if (dynamic_cast<Light*>(&o)) k |= kNodeLight;
@@ -2916,6 +2916,13 @@ void VulkanRenderer::Impl::scanDeformers(SceneBuildFrame& sb, Camera& camera) {
                 ++drawFactsEpoch_;
                 return true;
             };
+            // Hair draws as many of its strands as this view has a use for.
+            for (const uint32_t s : spanKinds_.tet) {
+                auto* hair = dynamic_cast<Hair*>(entries[entrySpans_[s].first].mesh);
+                if (!hair) continue;
+                hair->impl()->look(*hair, camera, static_cast<float>(renderExtent().height));
+                if (const auto it = tetMeshStates.find(hair); it != tetMeshStates.end()) rangeMoved(*it->second, *hair);
+            }
             {
             THREEPP_CPUPROF("scene.6_deformerScans");
             // Deformer kinds are per-MESH: each scan goes over the spans of its
@@ -4659,6 +4666,7 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                         vulkan::destroyExternalBuffer(ctx->device(), it->second->tetPosExt);
                         for (auto& slot : it->second->surface) destroyBuffer(ctx->allocator(), slot);
                         if (it->second->river) rivers_->destroy(*it->second->river);
+                        if (it->second->hair) hairs_->destroy(*it->second->hair);
                         destroyBuffer(ctx->allocator(), it->second->blasScratch);
                         // destroyBlasRecord, not a hand-rolled subset — the
                         // manual copy here missed rec->color + rec->blasScratch.

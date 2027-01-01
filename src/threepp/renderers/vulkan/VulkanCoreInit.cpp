@@ -436,6 +436,7 @@ void VulkanRenderer::Impl::releaseDeviceObjects() {
                 vulkan::destroyExternalBuffer(d, st->tetPosExt);
                 for (auto& slot : st->surface) destroyBuffer(ctx->allocator(), slot);
                 if (st->river) rivers_->destroy(*st->river);
+                if (st->hair) hairs_->destroy(*st->hair);
                 destroyBuffer(ctx->allocator(), st->blasScratch);
                 if (st->blas) destroyBlasRecord(*st->blas);
             }
@@ -539,6 +540,7 @@ void VulkanRenderer::Impl::releaseDeviceObjects() {
             tetSkinning_.reset();
             softMeshes_.reset();
             rivers_.reset();
+            hairs_.reset();
 
             // Water displace pipeline owns its handles + sampler.
             waterDisplace_.reset();

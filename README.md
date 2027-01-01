@@ -67,6 +67,8 @@ controls, material fixes, the newer post-processing passes).
   damped-least-squares IK solver
 * Cloth for flags, sails and curtains (`ClothMesh`) and for clothes on a moving character (`Garment`),
   simulated on the CPU
+* Hair strand by strand: up to some hundred thousand of them on a character's bones, moved in a compute
+  pass, with fewer drawn the further away they are (`Hair`)
 * Running water: brooks, rapids, falls and sluices over any bed, shallow-water equations solved on
   the GPU for both backends (`River`)
 * Soft and granular ground from Python on NVIDIA Warp: Bekker-Wong mud and snow, and MLS-MPM grains
