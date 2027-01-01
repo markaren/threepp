@@ -418,7 +418,10 @@ writes) the answer. They live in [`examples/probes/`](https://github.com/markare
   The low-level `tp.DisplacedMesh` (own geometry + material)
   is exposed too. Not tied to any "hero" object — see
   [`examples/vulkan_ocean.py`](https://github.com/markaren/threepp/blob/master/python/examples/vulkan_ocean.py).
-- **Cloth**: `ClothMesh` simulates a flag, a sail or a curtain on the CPU. It needs no PhysX.
+- **Cloth**: `ClothMesh` simulates a flag, a sail or a curtain on the CPU. It needs no PhysX. `Garment`
+  simulates what a skinned character wears, a jacket or a skirt, against the moving body inside it: give
+  it the sheet, the body and their skin weights, call `step(dt, skeleton)` each frame, and let a
+  `GarmentSkin` write the mesh that is drawn.
 - **Outdoor scenes**: `Sky` (daylight from the sun's height), `TerrainGenerator`, `TreeGenerator`,
   `Corridors` for roads, walkways and pole lines that grade the terrain and clear the trees in their way, with road marks,
   signs, guardrails and tunnels, for forest trails that wind between the trees, and for streams with their beds, stones,

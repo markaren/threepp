@@ -65,7 +65,8 @@ controls, material fixes, the newer post-processing passes).
 * PhysX: rigid bodies, articulations built from URDF/xacro with PD drives, tendons and cables, soft
   bodies, GPU particles, vehicles, character controllers and V-HACD convex decomposition, plus a
   damped-least-squares IK solver
-* Cloth for flags, sails and curtains, simulated on the CPU (`ClothMesh`)
+* Cloth for flags, sails and curtains (`ClothMesh`) and for clothes on a moving character (`Garment`),
+  simulated on the CPU
 * Running water: brooks, rapids, falls and sluices over any bed, shallow-water equations solved on
   the GPU for both backends (`River`)
 * Soft and granular ground from Python on NVIDIA Warp: Bekker-Wong mud and snow, and MLS-MPM grains
