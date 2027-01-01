@@ -578,9 +578,18 @@ namespace threepp::vulkan::impl {
         uint32_t primitiveCount = 0;
         bool     indexed        = false;
         std::array<VkDescriptorSet, kTetPosSlots> tetDescSet {};
-        // A SoftMesh: its solver's state. It writes blas->vertex and ->normal
-        // itself (SoftMeshSolver), and none of the tet inputs above exist.
-        std::unique_ptr<vulkan::SoftMeshState> soft;
+        // A SoftMesh: its solver's state (DeformState::softBodies_ has it: a body
+        // that is cut outgrows its geometry, and this with it, and goes on
+        // moving). It writes blas->vertex and ->normal itself (SoftMeshSolver),
+        // and none of the tet inputs above exist.
+        vulkan::SoftMeshState* soft = nullptr;
+        // What a blade laid bare of it (softmesh::Inside), a mesh of its own:
+        // the body, whose solver writes this one's buffers too.
+        const Mesh* insideOf = nullptr;
+        uint32_t softVersion = 0;// the surface the index, uv and color buffers have
+        std::array<Buffer, kTetPosSlots> surface {};// a changed one, on its way there
+        uint32_t surfaceSlot = 0;
+        bool     surfaceDue = false;
         // A River: the same, and blas->uv and ->uv2 besides (RiverSolver).
         std::unique_ptr<vulkan::RiverState> river;
         uint32_t stillFrames = 0;// in a row that a River was not asked to run

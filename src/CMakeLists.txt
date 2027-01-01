@@ -938,7 +938,10 @@ set(sources
         "threepp/objects/RiverCpu.hpp"
         "threepp/objects/RiverModel.hpp"
         "threepp/objects/SoftMesh.cpp"
+        "threepp/objects/SoftMeshCutter.cpp"
+        "threepp/objects/SoftMeshCutter.hpp"
         "threepp/objects/SoftMeshModel.hpp"
+        "threepp/objects/SoftMeshTriangulation.hpp"
         "threepp/objects/SplatCloud.cpp"
 
         "threepp/splats/GridSurface.hpp"
@@ -1861,6 +1864,7 @@ if (THREEPP_WITH_VULKAN)
     # SoftMesh: SoftMeshSolver.{hpp,cpp} and shaders/soft_mesh_common.glsl.
     compile_vulkan_shader(threepp "${_vk_shaders}/soft_mesh.comp" kSoftMeshCompSpv)
     compile_vulkan_shader(threepp "${_vk_shaders}/soft_mesh_fit.comp" kSoftMeshFitCompSpv)
+    compile_vulkan_shader(threepp "${_vk_shaders}/soft_mesh_touch.comp" kSoftMeshTouchCompSpv)
     # River: RiverSolver.{hpp,cpp} and shaders/river_kernel.h, which the CPU shares.
     compile_vulkan_shader(threepp "${_vk_shaders}/river.comp" kRiverCompSpv)
     # FFT-based ocean (DisplacedMesh): Phillips spectrum, time-evolution,

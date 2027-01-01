@@ -2000,6 +2000,7 @@ namespace threepp {
         // PhysxWorld::syncSoftBodies refreshes each frame), then queue the GPU skin +
         // BLAS rebuild — recorded by the "deform.tet" pass next to the skinned one.
         void refreshTetBlas(Mesh& m, TetMeshState& st);
+        void stageSoftSurface(const Mesh& m, TetMeshState& st);
 
         // Rewrite binding 6 (tetPos — see tet_skinning.comp) of every ring slot's
         // descriptor set to point at `buf` (the single exported interop buffer).
@@ -2714,6 +2715,7 @@ namespace threepp {
         void pollInstanceColors(SceneBuildFrame& sb);
         void queueDeformerRefits(SceneBuildFrame& sb);
         void refreshTetMeshes(SceneBuildFrame& sb);
+        void cutSoftBodies();
         void enqueueVertexInterop(SceneBuildFrame& sb);
         bool refreshDirtyGeometry(SceneBuildFrame& sb);
         void queueSkinnedPrevResyncs(SceneBuildFrame& sb);

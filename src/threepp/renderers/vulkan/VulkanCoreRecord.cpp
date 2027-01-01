@@ -453,6 +453,35 @@ void VulkanRenderer::Impl::recordSkinnedDeforms(VkCommandBuffer cb) {
 // Separate pipeline + pending list. A SoftMesh and a River go the same way, with
 // their solvers (SoftMeshSolver, RiverSolver) in the dispatch's place.
 void VulkanRenderer::Impl::recordTetDeforms(VkCommandBuffer cb) {
+            // The surfaces that have other triangles now (stageSoftSurface). The
+            // last frame may still draw and trace the old ones.
+            if (std::any_of(pendingTetRebuilds_.begin(), pendingTetRebuilds_.end(), [](const auto* st) { return st->surfaceDue; })) {
+                VkMemoryBarrier2 mb{};
+                mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
+                mb.srcStageMask  = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+                mb.srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT;
+                mb.dstStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT;
+                mb.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                VkDependencyInfo dep{};
+                dep.sType              = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+                dep.memoryBarrierCount = 1;
+                dep.pMemoryBarriers    = &mb;
+                vkCmdPipelineBarrier2(cb, &dep);
+                for (const auto* st : pendingTetRebuilds_) {
+                    if (!st->surfaceDue) continue;
+                    VkBufferCopy region{};
+                    for (const auto* to : {&st->blas->index, &st->blas->uv, &st->blas->color}) {
+                        region.size = to->size;
+                        if (region.size > 0) vkCmdCopyBuffer(cb, st->surface[st->surfaceSlot].handle, to->handle, 1, &region);
+                        region.srcOffset += region.size;
+                    }
+                }
+                mb.srcStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT;
+                mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                mb.dstStageMask  = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+                mb.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT;
+                vkCmdPipelineBarrier2(cb, &dep);
+            }
             for (auto* st : pendingTetRebuilds_) {
                 if (st->blas->prevVertex.handle == VK_NULL_HANDLE) continue;
                 VkBufferCopy region{};
@@ -479,14 +508,31 @@ void VulkanRenderer::Impl::recordTetDeforms(VkCommandBuffer cb) {
             std::vector<vulkan::SoftMeshState*> soft;
             std::vector<vulkan::RiverState*> rivers;
             for (auto* st : pendingTetRebuilds_) {
-                if (st->soft) soft.push_back(st->soft.get());
+                if (!st->soft) continue;
+                st->soft->outPos   = st->blas->vertex.address;
+                st->soft->outNrm   = st->blas->normal.address;
+                st->soft->outPrev  = st->blas->prevVertex.address;
+                st->soft->outPos2  = 0;
+                st->soft->outNrm2  = 0;
+                st->soft->outPrev2 = 0;
+            }
+            for (auto* st : pendingTetRebuilds_) {
+                if (!st->insideOf) continue;
+                const auto body = softBodies_.find(st->insideOf);
+                if (body == softBodies_.end()) continue;
+                body->second->state.outPos2  = st->blas->vertex.address;
+                body->second->state.outNrm2  = st->blas->normal.address;
+                body->second->state.outPrev2 = st->blas->prevVertex.address;
+            }
+            for (auto* st : pendingTetRebuilds_) {
+                if (st->soft) soft.push_back(st->soft);
                 if (st->river) rivers.push_back(st->river.get());
             }
             if (!soft.empty()) softMeshes_->record(cb, soft);
             if (!rivers.empty()) rivers_->record(cb, rivers);
             tetSkinning_->bindPipeline(cb);
             for (auto* st : pendingTetRebuilds_) {
-                if (!st->soft && !st->river) tetSkinning_->recordDispatch(cb, st->tetDescSet[st->tetPosSlot], st->vertexCount);
+                if (!st->soft && !st->insideOf && !st->river) tetSkinning_->recordDispatch(cb, st->tetDescSet[st->tetPosSlot], st->vertexCount);
             }
 
             {
@@ -512,7 +558,7 @@ void VulkanRenderer::Impl::recordTetDeforms(VkCommandBuffer cb) {
             }
 
             for (auto* st : pendingTetRebuilds_) {
-                const bool fullRebuild = blasRebuildThisFrame_ ||
+                const bool fullRebuild = blasRebuildThisFrame_ || std::exchange(st->surfaceDue, false) ||
                         st->primitiveCount != st->blas->blasBuiltPrims ||// see the skinned refit
                         st->blasRefitCounter >= TetMeshState::kBlasFullRebuildInterval;
                 st->blasRefitCounter = fullRebuild ? 0u : (st->blasRefitCounter + 1u);

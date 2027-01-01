@@ -18114,9 +18114,15 @@ class SoftMesh(Mesh):
         def wave_number(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
             ...
     gravity: Vector3
-    def __init__(self, geometry: BufferGeometry, material: typing.Any, cells: typing.SupportsInt | typing.SupportsIndex = 12, hollow: bool = False, youngs_modulus: typing.SupportsFloat | typing.SupportsIndex = 25000.0, poisson_ratio: typing.SupportsFloat | typing.SupportsIndex = 0.4699999988079071, density: typing.SupportsFloat | typing.SupportsIndex = 1000.0, viscosity: typing.SupportsFloat | typing.SupportsIndex = 0.0020000000949949026, damping: typing.SupportsFloat | typing.SupportsIndex = 2.0, drag: typing.SupportsFloat | typing.SupportsIndex = 0.0, iterations: typing.SupportsInt | typing.SupportsIndex = 3, max_substep: typing.SupportsFloat | typing.SupportsIndex = 0.0020833334419876337, part_contact: bool = False, firmness: collections.abc.Callable[[Vector3], float] = None, rolling: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+    def __init__(self, geometry: BufferGeometry, material: typing.Any, cells: typing.SupportsInt | typing.SupportsIndex = 12, hollow: bool = False, youngs_modulus: typing.SupportsFloat | typing.SupportsIndex = 25000.0, poisson_ratio: typing.SupportsFloat | typing.SupportsIndex = 0.4699999988079071, density: typing.SupportsFloat | typing.SupportsIndex = 1000.0, viscosity: typing.SupportsFloat | typing.SupportsIndex = 0.0020000000949949026, damping: typing.SupportsFloat | typing.SupportsIndex = 2.0, drag: typing.SupportsFloat | typing.SupportsIndex = 0.0, iterations: typing.SupportsInt | typing.SupportsIndex = 3, max_substep: typing.SupportsFloat | typing.SupportsIndex = 0.0020833334419876337, part_contact: bool = False, firmness: collections.abc.Callable[[Vector3], float] = None, rolling: typing.SupportsFloat | typing.SupportsIndex = 0.0, inside: typing.Any = None, inside_uv: collections.abc.Callable[[Vector3], Vector2] = None, friction: typing.SupportsFloat | typing.SupportsIndex = 0.3499999940395355) -> None:
         """
         firmness(point at rest) says how many times stiffer than youngs_modulus the material is there: bone in flesh, which no muscle bends.
+        
+        With an `inside` material the body can be cut: add_blade(), then move the blade's frame through it. The pieces are parts of the body, touch one another with `friction`, and show the inside material where they were cut. inside_uv(point at rest) places its maps; without it a cut face is laid flat, in metres.
+        """
+    def add_blade(self, a: Vector3 = ..., b: Vector3 = ..., back: Vector3 = ..., height: typing.SupportsFloat | typing.SupportsIndex = 0.07999999821186066, thickness: typing.SupportsFloat | typing.SupportsIndex = 0.0020000000949949026, bevel: typing.SupportsFloat | typing.SupportsIndex = 0.004999999888241291, friction: typing.SupportsFloat | typing.SupportsIndex = 0.10000000149011612, frame: typing.SupportsInt | typing.SupportsIndex = -1) -> None:
+        """
+        A blade for a body made with an `inside`: a straight edge from a to b and the flat behind it, toward `back`. It cuts where its edge moves forward. Move it with set_frame(frame, pose), before every step().
         """
     def add_box(self, center: Vector3, half_extents: Vector3, radius: typing.SupportsFloat | typing.SupportsIndex = 0.0, friction: typing.SupportsFloat | typing.SupportsIndex = 0.4000000059604645, frame: typing.SupportsInt | typing.SupportsIndex = -1) -> None:
         """
@@ -18138,6 +18144,8 @@ class SoftMesh(Mesh):
         """
         A part's centre of mass, as last known.
         """
+    def clear_blades(self) -> None:
+        ...
     def clear_colliders(self) -> None:
         ...
     def nodes(self) -> numpy.typing.NDArray[numpy.float32]:
@@ -18168,6 +18176,13 @@ class SoftMesh(Mesh):
         """
         Asks for dt seconds more (0.1 at most), run when the mesh is next drawn. step(0) says that the frames start from where they are.
         """
+    def volume(self, part: typing.SupportsInt | typing.SupportsIndex = -1) -> float:
+        """
+        m^3 of body at rest, of a part or (-1) of all of them. Pieces that were cut off are parts.
+        """
+    @property
+    def blade_count(self) -> int:
+        ...
     @property
     def cells(self) -> int:
         ...
@@ -18204,6 +18219,11 @@ class SoftMesh(Mesh):
     @property
     def hollow(self) -> bool:
         ...
+    @property
+    def inside(self) -> Mesh:
+        """
+        What blades laid bare, a Mesh of its own under this one; None for a body that cannot be cut.
+        """
     @property
     def iterations(self) -> int:
         """

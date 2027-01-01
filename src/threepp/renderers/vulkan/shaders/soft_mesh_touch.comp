@@ -1,0 +1,286 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+
+// A body that can be cut: its surface against the colliders, the blades and its own other pieces. The method and the
+// reasons for it are in objects/SoftMesh.cpp, from "a body that can be cut" on, function for function.
+//
+// Every kLook substeps, ahead of the fit (and after a DEFORM):
+//   BOX, CLEAR   where each cell of the cage is, and an empty grid
+//   INSERT       every cell into the cells of the grid it reaches
+//   LOOK         the pairs of a contact point and a cell it may come into
+// Every substep, in the place of COLLIDE and COMMIT:
+//   POINTS, PAIRS  what each point has to go to be out of a collider or a blade, and each pair out of one another, summed on
+//                  the nodes round them in whole numbers: nothing depends on the order it is done in
+//   SETTLE         each node goes its share
+
+#include "soft_mesh_common.glsl"
+
+layout(local_size_x = 64) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer SoftUints { uint v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer SoftInts { int v[]; };
+// A cell of the cage in a cell of the grid: the next one there, and which cell of the grid. Cell c's are c * kRoom on.
+struct SoftLink { uint next, key; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) buffer SoftLinks { SoftLink l[]; };
+// The pairs found: a VkDispatchIndirectCommand for PAIRS, how many, and a point and a cell each.
+layout(buffer_reference, scalar, buffer_reference_align = 16) buffer SoftPairs { uint x, y, z, n; uvec2 p[]; };
+
+const float kOut = 0.2, kHard = 0.5, kOpen = 0.02, kLeast = 0.25, kNear = 0.2;
+const float kUnit = 1048576.0;
+const int   kSpan = 4;
+const uint  kRoom = 64u;// kSpan^3
+const uint  kLookEvery = 8u;
+const uint  kNone = 0xffffffffu;
+
+uint cornerOf(SoftGlobals G, uint cell, uint k) { return SoftUvec4(G.cells).v[cell * 2u + (k >> 2u)][k & 3u]; }
+
+void give(SoftGlobals G, uint n, float w, vec3 push, vec3 theirs, float grip, float cell) {
+    SoftInts    S    = SoftInts(G.sums);
+    const float len  = w * kUnit / cell, most = 4.0 * cell;
+    const ivec3 a    = ivec3(round(push * len)), b = ivec3(round(clamp(theirs, vec3(-most), vec3(most)) * len));
+    const uint  i    = n * 8u;
+    atomicAdd(S.v[i], a.x);      atomicAdd(S.v[i + 1u], a.y); atomicAdd(S.v[i + 2u], a.z);
+    atomicAdd(S.v[i + 3u], int(round(w * kUnit)));
+    atomicAdd(S.v[i + 4u], b.x); atomicAdd(S.v[i + 5u], b.y); atomicAdd(S.v[i + 6u], b.z);
+    atomicAdd(S.v[i + 7u], int(round(grip * w * kUnit)));
+}
+
+// Where a place in a cell is: skinVertex() without the normal.
+vec3 inCell(SoftGlobals G, uint cell, vec3 at, float size) {
+    SoftVec4 X = SoftVec4(G.x), D = SoftVec4(G.deform);
+    vec3 p = vec3(0.0);
+    for (uint k = 0u; k < 8u; ++k) {
+        const uint n = cornerOf(G, cell, k);
+        const vec3 d = (at - vec3(k & 1u, (k >> 1u) & 1u, k >> 2u)) * size;
+        p += (X.v[n].xyz + D.v[n * 3u].xyz * d.x + D.v[n * 3u + 1u].xyz * d.y + D.v[n * 3u + 2u].xyz * d.z) * shareOf(at, k);
+    }
+    return p;
+}
+
+struct Spot {
+    vec3  p, moved;// where a contact point is, and how far it came in this substep
+    uint  node[8];
+    float w[8];
+};
+Spot spotOf(SoftGlobals G, uint point, float size) {
+    SoftVec4   X = SoftVec4(G.x), P = SoftVec4(G.prev);
+    const vec4 at   = SoftVec4In(G.points).v[point * 2u];
+    const uint cell = floatBitsToUint(at.w);
+    const vec3 in_  = clamp(at.xyz, vec3(0.0), vec3(1.0));
+    Spot s;
+    s.p     = inCell(G, cell, at.xyz, size);
+    s.moved = vec3(0.0);
+    for (uint k = 0u; k < 8u; ++k) {
+        s.node[k] = cornerOf(G, cell, k);
+        s.w[k]    = shareOf(in_, k);
+        s.moved  += (X.v[s.node[k]].xyz - P.v[s.node[k]].xyz) * s.w[k];
+    }
+    return s;
+}
+
+uint gridSlot(SoftGlobals G, ivec3 g) {
+    return ((uint(g.x) * 73856093u) ^ (uint(g.y) * 19349663u) ^ (uint(g.z) * 83492791u)) & (G.slots - 1u);
+}
+uint gridKey(ivec3 g) { return (uint(g.x) & 1023u) | ((uint(g.y) & 1023u) << 10u) | ((uint(g.z) & 1023u) << 20u); }
+
+void entered(SoftGlobals G, uint c, float size, out ivec3 lo, out ivec3 hi) {
+    const vec4 a = SoftVec4(G.around).v[c * 2u], b = SoftVec4(G.around).v[c * 2u + 1u];
+    lo = ivec3(floor((a.xyz - a.w) / size));
+    hi = min(ivec3(floor((b.xyz + a.w) / size)), lo + (kSpan - 1));
+}
+
+void boxCell(SoftGlobals G, uint c, float size) {
+    SoftVec4 X = SoftVec4(G.x), P = SoftVec4(G.prev), R = SoftVec4(G.around);
+    vec3  lo = vec3(1e30), hi = vec3(-1e30);
+    float way = 0.0;
+    for (uint k = 0u; k < 8u; ++k) {
+        const uint n = cornerOf(G, c, k);
+        const vec3 p = X.v[n].xyz;
+        lo  = min(lo, p);
+        hi  = max(hi, p);
+        way = max(way, distance(p, P.v[n].xyz));
+    }
+    R.v[c * 2u]      = vec4(lo - 0.08 * size, min(way * float(kLookEvery), 0.5 * size));
+    R.v[c * 2u + 1u] = vec4(hi + 0.08 * size, 0.0);
+}
+
+void insertCell(SoftGlobals G, uint c, float size) {
+    SoftUints H = SoftUints(G.heads);
+    SoftLinks L = SoftLinks(G.links);
+    ivec3     lo, hi;
+    entered(G, c, size, lo, hi);
+    uint at = c * kRoom;
+    for (int z = lo.z; z <= hi.z; ++z)
+        for (int y = lo.y; y <= hi.y; ++y)
+            for (int x = lo.x; x <= hi.x; ++x, ++at) {
+                const ivec3 g = ivec3(x, y, z);
+                L.l[at].key   = gridKey(g);
+                L.l[at].next  = atomicExchange(H.v[gridSlot(G, g)], at);
+            }
+}
+
+void lookRound(SoftGlobals G, uint i, float size) {
+    SoftVec4In  rest = SoftVec4In(G.rest);
+    SoftVec4    R = SoftVec4(G.around);
+    SoftUints   H = SoftUints(G.heads);
+    SoftLinks   L = SoftLinks(G.links);
+    SoftPairs   Q = SoftPairs(G.pairs);
+    const vec4  at = SoftVec4In(G.points).v[i * 2u], N = SoftVec4In(G.points).v[i * 2u + 1u];
+    const uint  own = floatBitsToUint(at.w);
+    const vec3  p = inCell(G, own, at.xyz, size);
+    const vec4  r0 = rest.v[cornerOf(G, own, 0u)];
+    const vec3  X = r0.xyz + at.xyz * size;
+    const float mine = kNear * size + R.v[own * 2u].w;
+    const ivec3 from = ivec3(floor((p - mine) / size)), to = min(ivec3(floor((p + mine) / size)), from + 2);
+    for (int z = from.z; z <= to.z; ++z)
+        for (int y = from.y; y <= to.y; ++y)
+            for (int x = from.x; x <= to.x; ++x) {
+                const ivec3 g   = ivec3(x, y, z);
+                const uint  key = gridKey(g);
+                for (uint l = H.v[gridSlot(G, g)]; l != kNone; l = L.l[l].next) {
+                    const uint c = l / kRoom;
+                    if (L.l[l].key != key || c == own) continue;
+                    const vec4  lo = R.v[c * 2u], hi = R.v[c * 2u + 1u], first = rest.v[cornerOf(G, c, 0u)];
+                    const bool  same = first.w == r0.w;
+                    const float r = same ? kNear * size : mine + lo.w;
+                    if (any(lessThan(p, lo.xyz - r)) || any(greaterThan(p, hi.xyz + r))) continue;
+                    ivec3 a, b;
+                    entered(G, c, size, a, b);// it is found in the first cell of the grid the two have in common
+                    if (g != max(a, from)) continue;
+                    if (same) {
+                        // Of its own piece only what it is not joined to, and of that, close by at rest, what lies out
+                        // there: the other side of a slit.
+                        bool joined = false;
+                        for (uint k = 0u; k < 8u && !joined; ++k) {
+                            const uint n = cornerOf(G, c, k);
+                            for (uint j = 0u; j < 8u; ++j) joined = joined || n == cornerOf(G, own, j);
+                        }
+                        if (joined) continue;
+                        const vec3 d = first.xyz + 0.5 * size - X, e = abs(d);
+                        if (max(e.x, max(e.y, e.z)) < 2.5 * size && dot(d, N.xyz) <= 0.0) continue;
+                    }
+                    const uint n = atomicAdd(Q.n, 1u);
+                    if (n >= G.pairRoom) return;
+                    Q.p[n] = uvec2(i, c);
+                    atomicMax(Q.x, n / 64u + 1u);
+                }
+            }
+}
+
+void touchPoint(SoftGlobals G, SoftStep s, uint i, float size) {
+    const float from = float(pc.substep) / float(s.substeps), to = float(pc.substep + 1u) / float(s.substeps);
+    const Spot  o = spotOf(G, i, size);
+    for (uint k = 0u; k < s.colliders; ++k) {
+        const SoftCollider c = SoftColliders(G.colliders).c[s.colliderBase + k];
+        SoftPose was = SoftPose(vec4(1, 0, 0, 0), vec4(0, 1, 0, 0), vec4(0, 0, 1, 0)), now = was;
+        if (c.frame >= 0) {
+            was = softPose(G, s.frameBase + uint(c.frame), from);
+            now = softPose(G, s.frameBase + uint(c.frame), to);
+        }
+        const vec3  l = poseLocal(now, o.p);
+        vec3        out_;
+        const float in_ = -outside(c, l, out_);
+        if (!(in_ > 0.0)) continue;
+        const vec3 push = poseDirection(now, out_) * min(in_, 0.25 * size), theirs = posePoint(now, l) - posePoint(was, l);
+        for (uint j = 0u; j < 8u; ++j) give(G, o.node[j], o.w[j], push, theirs, c.friction, size);
+    }
+    const float side = SoftVec4In(G.points).v[i * 2u + 1u].w;
+    if (side == 64.0) return;// Impl::kNotYet
+    for (uint b = 0u; b < s.blades; ++b) {
+        const SoftBlade B = SoftBlades(G.blades).b[s.bladeBase + b];
+        const vec3  a = mix(B.a, B.a1, to), e = mix(B.b, B.b1, to) - a;
+        const float wide = length(e);
+        const vec3  along = e / wide, back = normalize(mix(B.back, B.back1, to)), n = normalize(cross(along, -back)), d = o.p - a;
+        const float x = dot(d, along), up = dot(d, back), off = dot(d, n);
+        if (x < 0.0 || x > wide || up < 0.0 || up > B.height) continue;
+        // On the side it came from: near its edge a blade is thinner than what it goes in a substep.
+        const vec3  a0 = mix(B.a, B.a1, from);
+        const float came = dot(o.p - o.moved - a0, cross(mix(B.b, B.b1, from) - a0, -mix(B.back, B.back1, from)));
+        const float way = (abs(side) == 1.0 + float(b) ? side : came) < 0.0 ? -1.0 : 1.0;
+        const float in_ = min(up * B.slope, B.halfWide) - off * way;
+        if (!(in_ > 0.0)) continue;
+        const vec3  went = mix(B.a1 - B.a, B.b1 - B.b, x / wide) / float(s.substeps);
+        const float most = max(0.0, dot(went - o.moved, n) * way + kOpen * s.h);// however hard it is pressed on
+        const vec3  push = n * (way * min(min(in_, 0.25 * size) * kHard, most));
+        for (uint j = 0u; j < 8u; ++j) give(G, o.node[j], o.w[j], push, went, B.friction, size);
+    }
+}
+
+void touchPair(SoftGlobals G, SoftStep s, uint i, float size) {
+    SoftPairs   Q = SoftPairs(G.pairs);
+    if (i >= min(Q.n, G.pairRoom)) return;
+    SoftVec4    X = SoftVec4(G.x), P = SoftVec4(G.prev);
+    SoftVec4In  I = SoftVec4In(G.info);
+    const uvec2 pair = Q.p[i];
+    const vec4  at   = SoftVec4In(G.points).v[pair.x * 2u];
+    const vec3  p    = inCell(G, floatBitsToUint(at.w), at.xyz, size);
+    for (uint t = 0u; t < 5u; ++t) {
+        const uvec4 n  = SoftUvec4(G.tets).v[pair.y * 5u + t];
+        const vec3  x0 = X.v[n.x].xyz, x1 = X.v[n.y].xyz, x2 = X.v[n.z].xyz, x3 = X.v[n.w].xyz;
+        const vec3  e1 = x1 - x0, e2 = x2 - x0, e3 = x3 - x0, d = p - x0;
+        const vec3  c1 = cross(e2, e3), c2 = cross(e3, e1), c3 = cross(e1, e2);
+        const float det = dot(e1, c1);
+        if (abs(det) < 1e-6 * size * size * size) continue;
+        const vec3  w = vec3(dot(c1, d), dot(c2, d), dot(c3, d)) / det;
+        const float w0 = 1.0 - w.x - w.y - w.z;
+        if (min(w0, min(w.x, min(w.y, w.z))) < -1e-5) continue;
+        const float z0 = I.v[n.x].z;
+        const vec3  zs = vec3(I.v[n.y].z, I.v[n.z].z, I.v[n.w].z);
+        const float z  = w0 * z0 + dot(w, zs);
+        if (z >= 0.0) return;
+        const vec3  up = (c1 * (zs.x - z0) + c2 * (zs.y - z0) + c3 * (zs.z - z0)) / det;
+        const float l  = length(up);
+        if (l < 1e-6) return;
+        const vec3  push  = up * (0.5 * min(-z * min(l, 1.0), 0.25 * size) * kOut / l);
+        const vec3  moved = (x0 - P.v[n.x].xyz) * w0 + (x1 - P.v[n.y].xyz) * w.x + (x2 - P.v[n.z].xyz) * w.y + (x3 - P.v[n.w].xyz) * w.z;
+        const Spot  o     = spotOf(G, pair.x, size);
+        for (uint j = 0u; j < 8u; ++j) give(G, o.node[j], o.w[j], push, moved, s.friction, size);
+        give(G, n.x, w0, -push, o.moved, s.friction, size);
+        give(G, n.y, w.x, -push, o.moved, s.friction, size);
+        give(G, n.z, w.y, -push, o.moved, s.friction, size);
+        give(G, n.w, w.z, -push, o.moved, s.friction, size);
+        return;
+    }
+}
+
+void settleNode(SoftGlobals G, uint i, float size) {
+    SoftInts    S = SoftInts(G.sums);
+    const uint  k = i * 8u;
+    const vec3  push   = vec3(S.v[k], S.v[k + 1u], S.v[k + 2u]) * (size / kUnit);
+    const vec3  theirs = vec3(S.v[k + 4u], S.v[k + 5u], S.v[k + 6u]) * (size / kUnit);
+    const float all = float(S.v[k + 3u]) / kUnit, grip = float(S.v[k + 7u]) / kUnit;
+    if (S.v[k + 3u] == 0) return;
+    for (uint j = 0u; j < 8u; ++j) S.v[k + j] = 0;
+    if (all < 1e-5 || SoftVec4In(G.info).v[i].w >= 0.0) return;
+    const float over = max(all, kLeast), far = length(push) / over;
+    if (far < 1e-9) return;
+    SoftVec4    X = SoftVec4(G.x), P = SoftVec4(G.prev);
+    const vec3  N = push / (over * far), before = P.v[i].xyz;
+    vec3        p = X.v[i].xyz + N * far;
+    const vec3  rel = p - before - theirs / all, slip = rel - N * dot(rel, N);
+    const float side = length(slip);
+    if (side > 1e-9) p -= slip * (min(1.0, grip * far / (all * side)) * all / over);
+    X.v[i] = vec4(p, 0.0);
+    P.v[i] = vec4(before + N * clamp(dot(rel, N), 0.0, far), 1.0);
+}
+
+void main() {
+    SoftGlobals G = SoftGlobals(pc.globals);
+    const uint  i = gl_GlobalInvocationID.x;
+    const float size = cellOf(G, 0u);
+    switch (pc.mode) {
+        case kBox:    if (i < G.cellCount) boxCell(G, i, size); break;
+        case kClear:
+            if (i == 0u) {
+                SoftPairs Q = SoftPairs(G.pairs);
+                Q.x = 0u; Q.y = 1u; Q.z = 1u; Q.n = 0u;
+            }
+            for (uint j = i * 16u; j < min(i * 16u + 16u, G.slots); ++j) SoftUints(G.heads).v[j] = kNone;
+            break;
+        case kInsert: if (i < G.cellCount) insertCell(G, i, size); break;
+        case kLook:   if (i < G.pointCount) lookRound(G, i, size); break;
+        case kPoints: if (i < G.pointCount) touchPoint(G, SoftSteps(G.steps).s[pc.step], i, size); break;
+        case kPairs:  touchPair(G, SoftSteps(G.steps).s[pc.step], i, size); break;
+        case kSettle: if (i < G.nodes) settleNode(G, i, size); break;
+    }
+}

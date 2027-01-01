@@ -27,6 +27,34 @@
 // which is what gravity, the frames and the colliders are then given in; place() says where the body starts. Moving the
 // mesh instead carries the whole simulation along with no sense of having been moved.
 //
+// Cutting. Give it an `inside` material and it can be cut: blades (see `blades`) part whatever their edge passes, along
+// any way, all through or only some of it, and the pieces go on as bodies of their own that lie on one another and can be
+// cut again.
+//
+//   SoftMesh::Params p;
+//   p.inside = crumb;                                     // what a blade lays bare
+//   auto loaf = SoftMesh::create(geometry, crust, p);
+//   loaf->blades.push_back({});                           // an edge along z with its spine straight above it
+//   loaf->blades[0].frame = loaf->addFrame(knife);
+//   ...
+//   loaf->setFrame(loaf->blades[0].frame, knife);         // every frame
+//   loaf->step(dt);
+//
+// Every cell of the cage is filled with 4 x 4 x 4 samples, and links join the ones next to each other. The blade cuts
+// links. A cell whose samples have come apart is there once for each group of them that still hangs together, whole and
+// well shaped each time, with its share of the weight (virtual nodes, Molino et al. 2004, on a finer grid of links, Wu
+// et al. 2011). So no cut makes a thin tetrahedron, and no weight is lost. What is drawn is not the cells: the skin is
+// split where the edge went, exactly, and the outline that gives is filled with the way of the blade, once for each side.
+//
+// What to expect of it. A piece thinner than about half a cell hangs on to the one beside it. A slice a cell or two thick
+// bends less than it should. The blade meets no resistance. One that comes back into its slit goes on with that cut, until
+// something else has been cut. Something heavy for its stiffness wants a maxSubstep of 1/960 or less: a block of 6 cm
+// at 30 kPa is 6 % too small under its own weight at 1/480, and 3 % at that. Viscosity wants iterations: with 0.015 and 3 of
+// them a slice tips over that a blade only pushes aside, with 5 or with 0.004 it slides. It takes a body in one part,
+// filled, with a closed surface, and keeps of its attributes the positions, the normals, `uv` and `color`. The body draws
+// from a geometry of its own, divided until no edge is longer than half a cell, and what was laid bare is its child, a mesh
+// with the inside material.
+//
 // Vulkan does not write the geometry's vertices back: nodes() and center() are what the CPU learns of the motion, two
 // frames late.
 
@@ -34,6 +62,7 @@
 #define THREEPP_SOFTMESH_HPP
 
 #include "threepp/math/Matrix4.hpp"
+#include "threepp/math/Vector2.hpp"
 #include "threepp/math/Vector3.hpp"
 #include "threepp/objects/Mesh.hpp"
 
@@ -68,6 +97,13 @@ namespace threepp {
             // skin, and meet the colliders by them too: closer than the cage alone, whose nodes are a cell apart. A body
             // of one part has them only if this is set when it is made.
             bool  partContact   = false;
+            // What a blade lays bare. With it the body can be cut, and it touches the colliders and its own pieces with
+            // its surface. Read once, by create().
+            std::shared_ptr<Material> inside;
+            // Where a point of the inside, given at rest, is on that material's maps. Empty: a cut face is laid flat, in
+            // metres, along the blade's edge (u) and the way it went (v).
+            std::function<Vector2(const Vector3&)> insideUv;
+            float friction      = 0.35f;  // between the pieces
         };
         Params params;
 
@@ -105,6 +141,21 @@ namespace threepp {
             int     frame    = -1;
         };
         std::vector<Collider> colliders;
+
+        // What cuts a body that has an `inside`: a straight edge, and the flat of the blade behind it, which holds apart
+        // what the edge has parted. All of it in the coordinates of `frame`, as for a collider. It cuts where its edge
+        // moves forward, away from its back; what is beside it is pushed aside.
+        struct Blade {
+            Vector3 a{0.f, 0.f, -0.1f};// its edge, from end to end
+            Vector3 b{0.f, 0.f, 0.1f};
+            Vector3 back{0.f, 1.f, 0.f};// from the edge towards the spine
+            float   height    = 0.08f;  // m, from the edge to the spine
+            float   thickness = 0.002f; // m
+            float   bevel     = 0.005f; // m behind the edge, where it has got that thick
+            float   friction  = 0.1f;
+            int     frame     = -1;
+        };
+        std::vector<Blade> blades;
 
         // The geometry is the shape at rest. What its surface encloses is filled (unless params.hollow). A
         // float attribute "part" numbers separate bodies in one geometry (a basket of fish): they share the material
@@ -154,6 +205,11 @@ namespace threepp {
         [[nodiscard]] int partCount() const;
         [[nodiscard]] const std::vector<Vector3>& nodes() const;
         [[nodiscard]] Vector3 center(int part = -1) const;// of mass; -1: of all of them
+        // m^3 of body at rest: what a part weighs over its density. Pieces that were cut off are parts.
+        [[nodiscard]] float volume(int part = -1) const;
+
+        // What blades laid bare, a mesh of its own under this one; null for a body that cannot be cut.
+        [[nodiscard]] std::shared_ptr<Mesh> inside() const;
 
         void copy(const Object3D& source, bool recursive = true) override;
 

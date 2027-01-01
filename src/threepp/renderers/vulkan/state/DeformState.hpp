@@ -106,6 +106,11 @@ namespace threepp::vulkan::impl {
         std::unique_ptr<vulkan::TetSkinningPipeline> tetSkinning_;
         // SoftMesh's solver: made with the first one a scene shows.
         std::unique_ptr<vulkan::SoftMeshSolver> softMeshes_;
+        struct SoftBody {
+            MeshOwner             owner;
+            vulkan::SoftMeshState state;
+        };
+        std::unordered_map<const Mesh*, std::unique_ptr<SoftBody>> softBodies_;
         // River's, likewise.
         std::unique_ptr<vulkan::RiverSolver> rivers_;
 

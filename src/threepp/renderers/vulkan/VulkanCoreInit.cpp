@@ -434,12 +434,14 @@ void VulkanRenderer::Impl::releaseDeviceObjects() {
                 destroyBuffer(ctx->allocator(), st->restInv2);
                 for (auto& slot : st->tetPos) destroyBuffer(ctx->allocator(), slot);
                 vulkan::destroyExternalBuffer(d, st->tetPosExt);
-                if (st->soft) softMeshes_->destroy(*st->soft);
+                for (auto& slot : st->surface) destroyBuffer(ctx->allocator(), slot);
                 if (st->river) rivers_->destroy(*st->river);
                 destroyBuffer(ctx->allocator(), st->blasScratch);
                 if (st->blas) destroyBlasRecord(*st->blas);
             }
             tetMeshStates.clear();
+            for (auto& [_, body] : softBodies_) softMeshes_->destroy(body->state);
+            softBodies_.clear();
 
             for (auto& [_, st] : displacedStates) {
                 if (st->blas) destroyBlasRecord(*st->blas);

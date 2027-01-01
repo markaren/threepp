@@ -4,7 +4,8 @@
 //   the picture shows the outline the CPU's surface has, and it stands still in it when nobody steps;
 //   a run repeats to the bit;
 //   a body can be removed and another take its place;
-//   two bodies in a moving tray press on one another as they do on the CPU.
+//   two bodies in a moving tray press on one another as they do on the CPU;
+//   a blade cuts one while it is being drawn: as many pieces as on the CPU, in the same places, and the cut face shows.
 //
 // CTest runs it under strict validation (tests/renderers/CMakeLists.txt): the solver is seventy passes a frame over
 // device addresses, and the barriers between them are what the layer can see.
@@ -249,6 +250,72 @@ int main() {
         check(d < 1e-3f, "the two solvers are within " + mm(d) + " of each other");
         const auto through = carry(false).first;
         check(apart(through) < 0.02f, "without contact it would have sunk through, to " + mm(apart(through)));
+    }
+
+    std::printf("a blade through it\n");
+    {
+        const auto loaf = [] {
+            SoftMesh::Params p;
+            p.cells         = 12;
+            p.youngsModulus = 3e4f;
+            p.viscosity     = 0.004f;
+            auto crumb      = MeshStandardMaterial::create();
+            crumb->color    = Color(0.f, 1.f, 0.f);
+            p.inside        = crumb;
+            auto crust      = MeshStandardMaterial::create();
+            crust->color    = Color(1.f, 0.f, 0.f);
+            auto               m = SoftMesh::create(BoxGeometry::create(0.48f, 0.24f, 0.24f, 30, 15, 15), crust, p);
+            SoftMesh::Collider floor;
+            floor.shape = SoftMesh::Collider::Shape::Plane;
+            floor.a.set(0.f, -0.12f, 0.f);
+            floor.b.set(0.f, 1.f, 0.f);
+            m->colliders.push_back(floor);
+            SoftMesh::Blade b;
+            b.a.set(0.f, 0.f, -0.3f);
+            b.b.set(0.f, 0.f, 0.3f);
+            b.height = 0.4f;
+            b.frame  = m->addFrame(Matrix4().makeTranslation(0.03f, 0.2f, 0.f));
+            m->blades.push_back(b);
+            return m;
+        };
+        // Down through it, and then to the right with what is there.
+        const auto cutIt = [](SoftMesh& m, int i) {
+            const float down = std::min(float(i) / 45.f, 1.f), aside = std::clamp(float(i - 50) / 30.f, 0.f, 1.f);
+            m.setFrame(m.blades[0].frame, Matrix4().makeTranslation(0.03f + 0.15f * aside, 0.2f - 0.319f * down, 0.f));
+            m.step(1.f / 60.f);
+        };
+        camera.position.set(0.6f, 0.5f, 1.1f);
+        camera.lookAt(Vector3(0.f, 0.f, 0.f));
+        const auto greens = [&] {
+            const auto px = r.readRGBPixels();
+            int        n  = 0;
+            for (std::size_t i = 0; i < px.size(); i += 3) n += px[i + 1] > 60 && px[i + 1] > 2 * px[i];
+            return n;
+        };
+        auto a = loaf(), b = loaf();
+        scene.add(a);
+        draw();
+        const int before = greens();
+        for (int i = 1; i <= 90; ++i) {
+            cutIt(*a, i);
+            draw();
+            cutIt(*b, i);
+            b->solve();
+        }
+        for (int i = 0; i < 4; ++i) draw();
+        check(a->partCount() == 2 && b->partCount() == 2, "it is in two: " + std::to_string(a->partCount()) + " pieces, on the CPU " + std::to_string(b->partCount()));
+        float d = 0.f, grown = std::abs(a->volume() - b->volume());
+        for (int p = 0; p < std::min(a->partCount(), b->partCount()); ++p) {
+            d     = std::max(d, a->center(p).distanceTo(b->center(p)));
+            grown = std::max(grown, std::abs(a->volume(p) - b->volume(p)));
+        }
+        check(a->center(0).distanceTo(a->center(1)) > 0.3f, "the blade pushed them apart, to " + mm(a->center(0).distanceTo(a->center(1))));
+        check(d < 4e-3f, "their middles are within " + mm(d) + " of where the CPU has them");
+        check(grown < 2e-5f, "and weigh the same, to " + std::to_string(grown * 1e6f) + " cm3 of 27648");
+        const int after = greens();
+        check(before == 0 && after > 150, "the cut face shows: " + std::to_string(before) + " pixels of it before, " + std::to_string(after) + " after");
+        scene.remove(*a);
+        draw();
     }
 
     (void) r.readRGBPixels();// nothing left in flight

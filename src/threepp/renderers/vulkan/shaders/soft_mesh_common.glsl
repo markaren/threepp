@@ -9,6 +9,7 @@
 //   BALLS, TOUCH    with partContact: where each part's balls are and the box round them (soft_mesh_fit), and how far each
 //                   ball has to go to be out of the other parts and the colliders
 //   COLLIDE, COMMIT each node's share of that, and the colliders against the node itself
+//                   A body that can be cut has soft_mesh_touch.comp in the place of these four.
 // and then DEFORM and SKIN once, into the vertex buffers the mesh is drawn and traced from.
 //
 // The CPU solver (objects/SoftMesh.cpp) is these passes in C++. Change both.
@@ -36,7 +37,9 @@ struct SoftStep {
     vec3  wind;
     uint  iterations;
     uint  frameBase, colliderBase, colliders, muscleBase, muscles, partContact;
-    float roll, pad;
+    float roll, friction;
+    uint  bladeBase, blades;
+    vec2  pad;
 };
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer SoftSteps { SoftStep s[]; };
 
@@ -61,14 +64,33 @@ struct SoftMuscle {
 };
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer SoftMuscles { SoftMuscle m[]; };
 
+// BladeData there.
+struct SoftBlade {
+    vec3  a;
+    float height;
+    vec3  b;
+    float halfWide;
+    vec3  back;
+    float slope;
+    vec3  a1;
+    float friction;
+    vec3  b1;
+    float pad0;
+    vec3  back1;
+    float pad1;
+};
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer SoftBlades { SoftBlade b[]; };
+
 // SoftGlobals in SoftMeshSolver.cpp.
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer SoftGlobals {
     uint64_t rest, nodeStart, nodeTets, tets, dmInv, tetVolume, tetFirm, cells, skin, skinNormal, parts;// fixed
-    uint64_t balls, ballOf, ballStart, nodeBalls;                                              // so are these
-    uint64_t x, prev, carry, corr, rot, body, deform, moved, touch, reach;                     // the device's own
-    uint64_t info, steps, frames, colliders, muscles, placements;                              // this frame's
-    uint64_t outPos, outNrm;
-    uint     nodes, tetCount, partCount, vertices, ballCount;
+    uint64_t balls, ballOf, ballStart, nodeBalls, points;                                      // so are these
+    uint64_t x, prev, carry, rot;                                                              // the device's own
+    uint64_t corr, body, deform, moved, touch, reach, around, heads, links, pairs, sums;       // and for the moment
+    uint64_t xWas, prevWas, carryWas, rotWas;                                                  // from before the cage changed
+    uint64_t info, steps, frames, colliders, muscles, placements, blades, nodeWas, cellWas;    // this frame's
+    uint64_t outPos, outNrm, outPos2, outNrm2, outPrev, outPrev2;                              // 0: not wanted
+    uint     nodes, tetCount, partCount, vertices, ballCount, outer, cellCount, pointCount, slots, pairRoom;
 };
 
 layout(push_constant, scalar) uniform SoftPc {
@@ -76,11 +98,12 @@ layout(push_constant, scalar) uniform SoftPc {
     uint     mode;
     uint     step;
     uint     substep;
-    uint     flag;// TETS: the first sweep of a substep. PLACE_*: the placement
+    uint     flag;// TETS: the first sweep of a substep. PLACE_*: the placement. SKIN: into outPrev
 } pc;
 
 const uint kPlaceNodes = 0u, kPlaceTets = 1u, kPredict = 2u, kTets = 3u, kApply = 4u, kCollide = 5u, kCommit = 6u,
-           kDeform = 7u, kSkin = 8u, kFit = 9u, kBalls = 10u, kTouch = 11u;
+           kDeform = 7u, kSkin = 8u, kFit = 9u, kBalls = 10u, kTouch = 11u, kCarryNodes = 12u, kCarryTets = 13u,
+           kBox = 14u, kClear = 15u, kInsert = 16u, kLook = 17u, kPoints = 18u, kPairs = 19u, kSettle = 20u;
 
 vec3 quatRotate(vec4 q, vec3 v) {
     const vec3 t = cross(q.xyz, v) * 2.0;
@@ -111,6 +134,36 @@ vec3 posePoint(SoftPose p, vec3 x) { return poseDirection(p, x) + vec3(p.r0.w, p
 vec3 poseLocal(SoftPose p, vec3 x) {
     const vec3 d = x - vec3(p.r0.w, p.r1.w, p.r2.w);
     return p.r0.xyz * d.x + p.r1.xyz * d.y + p.r2.xyz * d.z;
+}
+
+// How far p is outside a collider, in its own coordinates; n is the way out.
+float outside(SoftCollider c, vec3 p, out vec3 n) {
+    if (c.shape == 0) {// Plane
+        n = c.b;
+        return dot(p - c.a, c.b);
+    }
+    if (c.shape == 3) {// Box
+        const vec3  q = p - c.a, d = abs(q) - c.b, o = max(d, vec3(0.0));
+        const vec3  s = mix(vec3(1.0), vec3(-1.0), lessThan(q, vec3(0.0)));
+        const float l = length(o);
+        if (l > 0.0) {
+            n = o * s / l;
+            return l - c.radius;
+        }
+        if (d.x >= d.y && d.x >= d.z) { n = vec3(s.x, 0.0, 0.0); return d.x - c.radius; }
+        if (d.y >= d.z)               { n = vec3(0.0, s.y, 0.0); return d.y - c.radius; }
+        n = vec3(0.0, 0.0, s.z);
+        return d.z - c.radius;
+    }
+    vec3 q = c.a;
+    if (c.shape == 2) {// Capsule
+        const vec3 e = c.b - c.a;
+        q = c.a + e * clamp(dot(p - c.a, e) / max(dot(e, e), 1e-12), 0.0, 1.0);
+    }
+    const vec3  d = p - q;
+    const float l = length(d);
+    n = l > 1e-9 ? d / l : vec3(0.0, 1.0, 0.0);
+    return l - c.radius;
 }
 
 #endif

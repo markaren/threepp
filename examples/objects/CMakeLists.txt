@@ -22,6 +22,7 @@ add_example(NAME "gaussian_splats")
 # what tells a consumer which backends this build has.
 
 add_example(NAME "river")
+add_example(NAME "soft_cutting")
 add_example(NAME "bones")
 add_example(NAME "decal")
 add_example(NAME "water" WEB WEB_EMBED
