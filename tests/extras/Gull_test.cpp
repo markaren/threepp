@@ -32,18 +32,9 @@ namespace {
         return p;
     }
 
-    std::vector<BufferGeometry*> parts(const GullBody::Level& level) {
-
-        std::vector<BufferGeometry*> out{level.plumage.get()};
-        if (level.bare) out.push_back(level.bare.get());
-        return out;
-    }
-
     size_t triangles(const GullBody::Level& level) {
 
-        size_t n = 0;
-        for (auto* g : parts(level)) n += static_cast<size_t>(g->getIndex()->count()) / 3;
-        return n;
+        return static_cast<size_t>(level.geometry->getIndex()->count()) / 3;
     }
 
     // The skin of a level in a pose, as the renderers make it.
@@ -51,7 +42,8 @@ namespace {
 
         const auto bones = poseGull(body.rig, pose, gullKinematics());
         std::vector<Vector3> out;
-        for (auto* g : parts(level)) {
+        {
+            const auto& g = level.geometry;
             const auto& at = g->getAttribute<float>("position")->array();
             const auto& bone = g->getAttribute<float>("skinIndex")->array();
             const auto& weight = g->getAttribute<float>("skinWeight")->array();
@@ -105,7 +97,8 @@ TEST_CASE("The skin is held by bones the rig has, with weights that sum to one")
 
     const auto body = gullBody();
     for (const auto& level : body->levels) {
-        for (auto* g : parts(level)) {
+        {
+            const auto& g = level.geometry;
             const auto& bone = g->getAttribute<float>("skinIndex")->array();
             const auto& weight = g->getAttribute<float>("skinWeight")->array();
             REQUIRE(bone.size() == weight.size());
@@ -132,7 +125,7 @@ TEST_CASE("The levels take up the same room, spread and folded, inside the bound
         CHECK(a.max().distanceTo(b.max()) < 0.012f);
         float farthest = 0.f;
         for (const auto& p : fine) farthest = std::max(farthest, p.length());
-        CHECK(farthest < body->levels[0].plumage->boundingSphere->radius);
+        CHECK(farthest < body->levels[0].geometry->boundingSphere->radius);
         spans.push_back(a.max() - a.min());
     }
     CHECK_THAT(spans[0].x, WithinAbs(1.40f, 0.10f));// a herring gull's span

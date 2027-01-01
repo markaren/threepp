@@ -11,6 +11,9 @@
 // Every flight feather is a piece of its own on a bone of its own, so that the wing closes the way a wing does: the
 // feathers slide in under each other. The coverts over them and the skin of the arm go with the same bones.
 //
+// Its head, trunk, legs and the arms of its wings are sculpted as one solid of named parts (SdfParts.hpp), whose look is baked
+// into the textures of a light skin (Unwrap.hpp, Bake.hpp). All of a gull is one mesh with one material.
+//
 // It has two levels of detail. Both go through meshoptimizer when they are made (thinnedIndex), which leaves out the
 // triangles that neither its shape nor its colours need, with the wings spread or folded. Beyond them a Flock draws its
 // birds in one mesh, in the shape gullTemplate() gives.
@@ -90,14 +93,14 @@ namespace threepp::fauna {
     // How a gull beats, glides and folds its wings.
     BirdKinematics gullKinematics(float length = kGullLength);
 
-    // What all gulls share: the levels' geometry, with skin indices and weights for the rig's bones, and the materials.
+    // What all gulls share: the levels' geometry, with skin indices and weights for the rig's bones, and the material.
     struct GullBody {
         struct Level {
-            std::shared_ptr<BufferGeometry> plumage, bare;// the feathers; the bill, eyes and legs (none: they are in the plumage)
-            std::size_t made = 0;                         // triangles, before meshoptimizer
+            std::shared_ptr<BufferGeometry> geometry;
+            std::size_t made = 0;// triangles, before meshoptimizer
         };
         std::array<Level, 2> levels;// from the finest
-        std::shared_ptr<MeshStandardMaterial> plumage, bare;
+        std::shared_ptr<MeshStandardMaterial> material;
         GullRig rig;
     };
 
