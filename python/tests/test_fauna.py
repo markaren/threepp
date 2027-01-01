@@ -58,6 +58,31 @@ def test_herring_gulls_have_bodies_and_songbirds_have_none():
     assert sum(c.visible for c in gulls.children) >= 4
 
 
+def test_a_deer_walks_and_grazes():
+    body = tp.DeerBody(tp.DeerKind.Hind, texture=64)
+    assert 0.9 < body.height < 1.3
+    deer = tp.Deer(body)
+    up = deer.joint("head").y
+    deer.go([(0, 0, 40)], speed=1.2)
+    for _ in range(180):
+        deer.update(1 / 60)
+    assert deer.speed > 0.8
+    assert deer.joint("pelvis").z > 1
+    deer.place()
+    assert abs(deer.joint("pelvis").x) < 0.05 and not deer.busy
+    deer.act(tp.DeerAct.Graze, 60)
+    for _ in range(240):
+        deer.update(1 / 60)
+    assert deer.joint("head").y < up - 0.5
+
+    # On a floor that is lower.
+    lower = tp.Deer(body, ground=lambda p: p.y + 1)
+    lower.place((1, 0, 2))
+    assert -1.05 < lower.joint("l_hoof").y < -0.8
+    with pytest.raises(KeyError):
+        deer.joint("wing")
+
+
 def test_an_eagle_takes_off_flies_and_can_be_flown_by_hand():
     body = tp.EagleBody(texture=128)
     eagle = tp.Eagle(body)

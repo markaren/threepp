@@ -14,12 +14,17 @@
 // the header argues for at length at each site.
 #include "bindings.hpp"
 
+#include "threepp/extras/fauna/Deer.hpp"
 #include "threepp/extras/fauna/Eagle.hpp"
 #include "threepp/extras/fauna/Flock.hpp"
 #include "threepp/objects/Bone.hpp"
 
 #include <pybind11/functional.h>
 #include <pybind11/stl.h>
+
+#include <algorithm>
+#include <array>
+#include <variant>
 
 namespace threepp_py {
 
@@ -288,6 +293,82 @@ namespace threepp_py {
                      "root, head, tail, and with l_ or r_ before them shoulder, elbow, wrist, fingers, thigh and foot.")
                 .def("joint", [jointOf](const Eagle& e, const std::string& name) { return e.joint(jointOf(e, name)); }, py::arg("name"),
                      "Where that bone's joint is now, in this object's frame.");
+
+        // ---- deer ------------------------------------------------------------
+        using fauna::Deer;
+        using fauna::DeerBody;
+        using fauna::DeerKind;
+        using fauna::DeerParams;
+        using fauna::DeerRig;
+        py::enum_<DeerKind>(m, "DeerKind")
+                .value("Stag", DeerKind::Stag, "With antlers, and a mane on its neck.")
+                .value("Hind", DeerKind::Hind)
+                .value("Calf", DeerKind::Calf, "Of its first summer.");
+        py::enum_<Deer::Act>(m, "DeerAct")
+                .value("Stand", Deer::Act::Stand, "At ease, looking about.")
+                .value("Graze", Deer::Act::Graze, "Its muzzle in the grass, a step now and then.")
+                .value("Watch", Deer::Act::Watch, "Neck up and still, both ears where it looks.")
+                .value("Roar", Deer::Act::Roar, "A stag in the rut: neck out, mouth open.");
+
+        using Point = std::variant<Vector3, std::array<float, 3>>;
+        const auto toVector = [](const Point& p) {
+            if (const auto* v = std::get_if<Vector3>(&p)) return *v;
+            const auto& a = std::get<std::array<float, 3>>(p);
+            return Vector3{a[0], a[1], a[2]};
+        };
+        using Ground = std::function<float(const Vector3&)>;
+        const auto deerParams = [](DeerKind kind, std::uint64_t seed, float height, float winter, int points, int texture) {
+            return DeerParams{.seed = seed, .kind = kind, .height = height, .winter = winter, .points = points, .texture = texture};
+        };
+        py::class_<DeerBody, std::shared_ptr<DeerBody>>(m, "DeerBody", "The parts of a Deer, which many of them may share.")
+                .def(py::init([deerParams](DeerKind kind, std::uint64_t seed, float height, float winter, int points, int texture) {
+                         py::gil_scoped_release release;
+                         return std::make_shared<DeerBody>(fauna::makeDeer(deerParams(kind, seed, height, winter, points, texture)));
+                     }),
+                     py::arg("kind") = DeerKind::Stag, py::arg("seed") = 0, py::arg("height") = 0.f, py::arg("winter") = 0.35f, py::arg("points") = 12, py::arg("texture") = 2048,
+                     "Takes some seconds. height: at the withers (m), 0 for what is usual for its kind. winter: its coat, from 0, the summer's, to 1. "
+                     "points: of a stag's antlers, 6 to 14 on both together. texture: texels to a side of its pictures.")
+                .def_readonly("height", &DeerBody::height, "At the withers (m).");
+
+        const auto jointIn = [](const Deer& d, const std::string& name) {
+            const auto& bones = d.children;
+            for (std::size_t j = 0; j < DeerRig::count; ++j)
+                if (bones[j]->name == name) return static_cast<DeerRig::Joint>(j);
+            throw py::key_error(name);
+        };
+        py::class_<Deer, Group, std::shared_ptr<Deer>>(
+                m, "Deer",
+                "A red deer that stands, grazes, walks, trots and gallops, and plants its feet on the ground there is. At rest it looks along +z. "
+                "act() and go() say what to do, one after the other, and update(dt) once a frame moves it.")
+                .def(py::init([deerParams](DeerKind kind, std::uint64_t seed, float height, float winter, int points, int texture, Ground ground) {
+                         py::gil_scoped_release release;
+                         return std::make_shared<Deer>(deerParams(kind, seed, height, winter, points, texture), std::move(ground));
+                     }),
+                     py::arg("kind") = DeerKind::Stag, py::arg("seed") = 0, py::arg("height") = 0.f, py::arg("winter") = 0.35f, py::arg("points") = 12, py::arg("texture") = 2048,
+                     py::arg("ground") = Ground{},
+                     "One with a body of its own, which takes some seconds to make; see DeerBody. ground: how far a point is from it, below zero under it (m); "
+                     "without it the ground is the plane y = 0.")
+                .def(py::init([](const std::shared_ptr<DeerBody>& body, Ground ground, std::uint64_t seed) { return std::make_shared<Deer>(body, std::move(ground), seed); }),
+                     py::arg("body"), py::arg("ground") = Ground{}, py::arg("seed") = 0,
+                     "One of many with the same body. seed is for what it does by itself, so that no two do it at once.")
+                .def("place", [toVector](Deer& d, const Point& at, const Point& heading) { d.place(toVector(at), toVector(heading)); },
+                     py::arg("at") = std::array<float, 3>{0.f, 0.f, 0.f}, py::arg("heading") = std::array<float, 3>{0.f, 0.f, 1.f},
+                     "Puts it there at once, on the ground, and forgets what it was to do.")
+                .def("act", [](Deer& d, Deer::Act what, float seconds) { d.act(what, seconds); }, py::arg("what"), py::arg("seconds"),
+                     "What to do next, after all that was asked for before. When there is no more it goes on with the last thing.")
+                .def("go", [toVector](Deer& d, const std::vector<Point>& way, float speed) {
+                         std::vector<Vector3> to(way.size());
+                         std::ranges::transform(way, to.begin(), toVector);
+                         d.go(to, speed); }, py::arg("way"), py::arg("speed") = 1.2f,
+                     "Through these places at that speed (m/s): it walks up to about 2, trots up to about 5 and gallops beyond.")
+                .def("clear", &Deer::clear, "Drops all that is left to do.")
+                .def_property_readonly("busy", &Deer::busy)
+                .def("watch", [toVector](Deer& d, const std::optional<Point>& what) { d.watch(what ? std::optional(toVector(*what)) : std::nullopt); }, py::arg("what"),
+                     "Something for it to keep an eye on; None, and it looks about by itself.")
+                .def("update", &Deer::update, py::arg("dt"))
+                .def_property_readonly("speed", &Deer::speed, "How fast it goes (m/s).")
+                .def("joint", [jointIn](const Deer& d, const std::string& name) { return d.joint(jointIn(d, name)); }, py::arg("name"),
+                     "Where a bone's joint is now, in this object's frame: pelvis, chest, head, tail, l_hoof, r_hind_hoof and so on, as its bones are named.");
     }
 
 }// namespace threepp_py
