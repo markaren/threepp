@@ -12,7 +12,7 @@ from . import imgui
 from . import plot
 from . import sdf
 from . import ui
-__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'Bake', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdSpecies', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Buggy', 'BuggyDrive', 'BuggyDust', 'BuggyDynamics', 'BuggyInput', 'BuggyPhysics', 'Bush', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'Corridors', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'DrivenBuggy', 'EXPONENTIAL', 'EXRLoader', 'Eagle', 'EagleAct', 'EagleBody', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallArea', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Fence', 'FenceGate', 'FenceParams', 'FenceStyle', 'FenceTop', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'HeightFog', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'Junction', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'LoadPiece', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'PalletRackRun', 'Papery', 'ParticleField', 'Pass', 'Passage', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'ReachTruck', 'ReachTruckPhysics', 'ReachTruckPilot', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'River', 'RoadSign', 'RoadTunnel', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Sign', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'StreamCrossing', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tunnel', 'URDFLoader', 'UnrealBloomPass', 'Unwrapped', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'Warehouse', 'WarehouseDock', 'WarehouseLane', 'WarehouseLocation', 'WarehouseParams', 'WarehouseStaged', 'WarehouseTruck', 'WarehouseWay', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'carry_weights', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'get_skin_weights', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_load_pieces', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sdf', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'set_skin_weights', 'simplify_geometry', 'skin_weights', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'thin_geometry', 'ui', 'unwrap', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'write_wav']
+__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'Bake', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdSpecies', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Buggy', 'BuggyDrive', 'BuggyDust', 'BuggyDynamics', 'BuggyInput', 'BuggyPhysics', 'Bush', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'Corridors', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'Deer', 'DeerAct', 'DeerBody', 'DeerKind', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'DrivenBuggy', 'EXPONENTIAL', 'EXRLoader', 'Eagle', 'EagleAct', 'EagleBody', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallArea', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Fence', 'FenceGate', 'FenceParams', 'FenceStyle', 'FenceTop', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'HeightFog', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'Junction', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'LoadPiece', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'PalletRackRun', 'Papery', 'ParticleField', 'Pass', 'Passage', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'ReachTruck', 'ReachTruckPhysics', 'ReachTruckPilot', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'River', 'RoadSign', 'RoadTunnel', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Sign', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'StreamCrossing', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tunnel', 'URDFLoader', 'UnrealBloomPass', 'Unwrapped', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'Warehouse', 'WarehouseDock', 'WarehouseLane', 'WarehouseLocation', 'WarehouseParams', 'WarehouseStaged', 'WarehouseTruck', 'WarehouseWay', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'carry_weights', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'get_skin_weights', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_load_pieces', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sdf', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'set_skin_weights', 'simplify_geometry', 'skin_weights', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'thin_geometry', 'ui', 'unwrap', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'write_wav']
 class AcousticMaterial:
     """
     Backscatter per unit area: Lambert mu cos^2 plus a Kirchhoff facet glint.
@@ -3246,6 +3246,150 @@ class DecalGeometry(BufferGeometry):
         """
         The part of mesh's surface inside the box at position, turned by orientation (Euler), of size (x, y across, z the projection depth), as world-space triangles with uvs over the box face. Use it with a material that is transparent, depth_write=False and polygon_offset=True (factor about -4): a decal (bullet holes, blood, scorch marks).
         """
+class Deer(Group):
+    """
+    A red deer that stands, grazes, walks, trots and gallops, and plants its feet on the ground there is. At rest it looks along +z. act() and go() say what to do, one after the other, and update(dt) once a frame moves it.
+    """
+    @typing.overload
+    def __init__(self, kind: DeerKind = DeerKind.Stag, seed: typing.SupportsInt | typing.SupportsIndex = 0, height: typing.SupportsFloat | typing.SupportsIndex = 0.0, winter: typing.SupportsFloat | typing.SupportsIndex = 0.3499999940395355, points: typing.SupportsInt | typing.SupportsIndex = 12, texture: typing.SupportsInt | typing.SupportsIndex = 2048, ground: collections.abc.Callable[[Vector3], float] = None) -> None:
+        """
+        One with a body of its own, which takes some seconds to make; see DeerBody. ground: how far a point is from it, below zero under it (m); without it the ground is the plane y = 0.
+        """
+    @typing.overload
+    def __init__(self, body: DeerBody, ground: collections.abc.Callable[[Vector3], float] = None, seed: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
+        """
+        One of many with the same body. seed is for what it does by itself, so that no two do it at once.
+        """
+    def act(self, what: DeerAct, seconds: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        """
+        What to do next, after all that was asked for before. When there is no more it goes on with the last thing.
+        """
+    def clear(self) -> None:
+        """
+        Drops all that is left to do.
+        """
+    def go(self, way: collections.abc.Sequence[Vector3 | typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"]], speed: typing.SupportsFloat | typing.SupportsIndex = 1.2000000476837158) -> None:
+        """
+        Through these places at that speed (m/s): it walks up to about 2, trots up to about 5 and gallops beyond.
+        """
+    def joint(self, name: str) -> Vector3:
+        """
+        Where a bone's joint is now, in this object's frame: pelvis, chest, head, tail, l_hoof, r_hind_hoof and so on, as its bones are named.
+        """
+    def place(self, at: Vector3 | typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"] = [0.0, 0.0, 0.0], heading: Vector3 | typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"] = [0.0, 0.0, 1.0]) -> None:
+        """
+        Puts it there at once, on the ground, and forgets what it was to do.
+        """
+    def update(self, dt: typing.SupportsFloat | typing.SupportsIndex) -> None:
+        ...
+    def watch(self, what: Vector3 | typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"] | None) -> None:
+        """
+        Something for it to keep an eye on; None, and it looks about by itself.
+        """
+    @property
+    def busy(self) -> bool:
+        ...
+    @property
+    def speed(self) -> float:
+        """
+        How fast it goes (m/s).
+        """
+class DeerAct:
+    """
+    Members:
+    
+      Stand : At ease, looking about.
+    
+      Graze : Its muzzle in the grass, a step now and then.
+    
+      Watch : Neck up and still, both ears where it looks.
+    
+      Roar : A stag in the rut: neck out, mouth open.
+    """
+    Graze: typing.ClassVar[DeerAct]  # value = <DeerAct.Graze: 1>
+    Roar: typing.ClassVar[DeerAct]  # value = <DeerAct.Roar: 3>
+    Stand: typing.ClassVar[DeerAct]  # value = <DeerAct.Stand: 0>
+    Watch: typing.ClassVar[DeerAct]  # value = <DeerAct.Watch: 2>
+    __members__: typing.ClassVar[dict[str, DeerAct]]  # value = {'Stand': <DeerAct.Stand: 0>, 'Graze': <DeerAct.Graze: 1>, 'Watch': <DeerAct.Watch: 2>, 'Roar': <DeerAct.Roar: 3>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
+class DeerBody:
+    """
+    The parts of a Deer, which many of them may share.
+    """
+    def __init__(self, kind: DeerKind = DeerKind.Stag, seed: typing.SupportsInt | typing.SupportsIndex = 0, height: typing.SupportsFloat | typing.SupportsIndex = 0.0, winter: typing.SupportsFloat | typing.SupportsIndex = 0.3499999940395355, points: typing.SupportsInt | typing.SupportsIndex = 12, texture: typing.SupportsInt | typing.SupportsIndex = 2048) -> None:
+        """
+        Takes some seconds. height: at the withers (m), 0 for what is usual for its kind. winter: its coat, from 0, the summer's, to 1. points: of a stag's antlers, 6 to 14 on both together. texture: texels to a side of its pictures.
+        """
+    @property
+    def height(self) -> float:
+        """
+        At the withers (m).
+        """
+class DeerKind:
+    """
+    Members:
+    
+      Stag : With antlers, and a mane on its neck.
+    
+      Hind
+    
+      Calf : Of its first summer.
+    """
+    Calf: typing.ClassVar[DeerKind]  # value = <DeerKind.Calf: 2>
+    Hind: typing.ClassVar[DeerKind]  # value = <DeerKind.Hind: 1>
+    Stag: typing.ClassVar[DeerKind]  # value = <DeerKind.Stag: 0>
+    __members__: typing.ClassVar[dict[str, DeerKind]]  # value = {'Stag': <DeerKind.Stag: 0>, 'Hind': <DeerKind.Hind: 1>, 'Calf': <DeerKind.Calf: 2>}
+    def __eq__(self, other: typing.Any) -> bool:
+        ...
+    def __getstate__(self) -> int:
+        ...
+    def __hash__(self) -> int:
+        ...
+    def __index__(self) -> int:
+        ...
+    def __init__(self, value: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __int__(self) -> int:
+        ...
+    def __ne__(self, other: typing.Any) -> bool:
+        ...
+    def __repr__(self) -> str:
+        ...
+    def __setstate__(self, state: typing.SupportsInt | typing.SupportsIndex) -> None:
+        ...
+    def __str__(self) -> str:
+        ...
+    @property
+    def name(self) -> str:
+        ...
+    @property
+    def value(self) -> int:
+        ...
 class DeformableAttachment:
     """
     Simulation-mesh vertices of a soft body held to points in a world frame (SoftBody.attach_to_world).

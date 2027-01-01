@@ -764,9 +764,17 @@ Deer::Deer(std::shared_ptr<const DeerBody> body, Solid solid, std::uint64_t seed
     if (!body) throw std::invalid_argument("Deer: there is no body");
     pimpl_ = std::make_unique<Impl>(std::move(body), std::move(solid), seed);
     auto& d = *pimpl_;
+    // As in DeerRig::Joint.
+    constexpr std::array<const char*, DeerRig::count> names{
+            "pelvis", "loin", "back", "chest", "neck_low", "neck_mid", "neck_top", "head", "jaw", "l_ear", "r_ear", "l_lid", "r_lid",
+            "l_blade", "l_arm", "l_forearm", "l_shin", "l_pastern", "l_hoof", "r_blade", "r_arm", "r_forearm", "r_shin", "r_pastern", "r_hoof",
+            "l_thigh", "l_gaskin", "l_hock", "l_hind_pastern", "l_hind_hoof", "r_thigh", "r_gaskin", "r_hock", "r_hind_pastern", "r_hind_hoof",
+            "tail", "tail_tip", "l_flank", "r_flank"};
     std::vector<Matrix4> inverses;
-    for (const auto& r : d.body->rig.rest) {
+    for (size_t j = 0; j < names.size(); ++j) {
+        const Vector3& r = d.body->rig.rest[j];
         auto bone = Bone::create();
+        bone->name = names[j];
         inverses.push_back(Matrix4().makeTranslation(-r.x, -r.y, -r.z));
         d.bones.push_back(bone);
         add(bone);

@@ -81,7 +81,7 @@ PYBIND11_MODULE(threepp, m) {
     tp::init_skin(m);       // skin_weights (needs BufferGeometry and Skeleton)
     tp::init_terrain(m);    // TerrainGenerator + TerrainParams
     tp::init_vegetation(m); // TreeGenerator, TreeTextures
-    tp::init_fauna(m);      // Flock, Eagle (need Mesh and Bone from init_objects, Camera from init_cameras)
+    tp::init_fauna(m);      // Flock, Eagle, Deer (need Mesh and Bone from init_objects, Camera from init_cameras)
     tp::init_industrial(m); // PalletRack, Ladder (needs Group from init_objects); before physx, which takes ColliderBox
     tp::init_vehicle(m);    // Buggy, BuggyDrive, ReachTruck, ReachTruckPilot (needs Group from init_objects, ColliderBox, Warehouse)
     tp::init_character(m);  // HumanoidModel, HumanoidAnimator, CharacterController (needs Group from init_objects, Ladder, DrivenBuggy)
