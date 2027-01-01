@@ -12,7 +12,7 @@ from . import imgui
 from . import plot
 from . import sdf
 from . import ui
-__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'Bake', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdSpecies', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Buggy', 'BuggyDrive', 'BuggyDust', 'BuggyDynamics', 'BuggyInput', 'BuggyPhysics', 'Bush', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'Corridors', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'Deer', 'DeerAct', 'DeerBody', 'DeerKind', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'DrivenBuggy', 'EXPONENTIAL', 'EXRLoader', 'Eagle', 'EagleAct', 'EagleBody', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallArea', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Fence', 'FenceGate', 'FenceParams', 'FenceStyle', 'FenceTop', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'HeightFog', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'Junction', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'LoadPiece', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'PalletRackRun', 'Papery', 'ParticleField', 'Pass', 'Passage', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'ReachTruck', 'ReachTruckPhysics', 'ReachTruckPilot', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'River', 'RoadSign', 'RoadTunnel', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Sign', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'StreamCrossing', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tunnel', 'URDFLoader', 'UnrealBloomPass', 'Unwrapped', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'Warehouse', 'WarehouseDock', 'WarehouseLane', 'WarehouseLocation', 'WarehouseParams', 'WarehouseStaged', 'WarehouseTruck', 'WarehouseWay', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'carry_weights', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'get_skin_weights', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_load_pieces', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sdf', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'set_skin_weights', 'simplify_geometry', 'skin_weights', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'thin_geometry', 'ui', 'unwrap', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'write_wav']
+__all__: list[str] = ['AcousticMaterial', 'AcousticMaterials', 'AmbientLight', 'AnimationAction', 'AnimationBlendMode', 'AnimationClip', 'AnimationMixer', 'Approach', 'ArrayTaper', 'ArrowHelper', 'Articulation', 'ArticulationLink', 'Audio', 'AudioBuffer', 'AudioDistanceModel', 'AudioListener', 'AxesHelper', 'BVH', 'Background', 'Bake', 'BakePose', 'BarkStyle', 'BirdPlumage', 'BirdRole', 'BirdShape', 'BirdSpecies', 'BirdState', 'Blade', 'Blending', 'Blob', 'BokehPass', 'Bone', 'Box3', 'Box3Helper', 'BoxGeometry', 'BoxHelper', 'BranchingMode', 'BufferGeometry', 'Buggy', 'BuggyDrive', 'BuggyDust', 'BuggyDynamics', 'BuggyInput', 'BuggyPhysics', 'Bush', 'Camera', 'CameraHelper', 'Canvas', 'CapsuleGeometry', 'CatmullRomCurve3', 'CharacterController', 'CircleGeometry', 'Clock', 'Cloth', 'ClothMesh', 'Cluster', 'ColliderBox', 'Colonise', 'Color', 'ColorKeyframeTrack', 'ColorSpace', 'CombineOperation', 'Cone', 'ConeGeometry', 'ContactPoint', 'ContactSample', 'ContactSensor', 'ConvexGeometry', 'ConvexShape', 'Corridors', 'CrossQuad', 'CrownShape', 'Cruise', 'Curve2', 'Curve3', 'Cylinder', 'CylinderGeometry', 'DecalGeometry', 'Deer', 'DeerAct', 'DeerBody', 'DeerKind', 'DeformableAttachment', 'DepthPacking', 'DepthSensor', 'DirectionalLight', 'DirectionalLightHelper', 'DisplacedMesh', 'DistanceField', 'Downwash', 'DrivenBuggy', 'EXPONENTIAL', 'EXRLoader', 'Eagle', 'EagleAct', 'EagleBody', 'EffectComposer', 'EglContext', 'Ellipsoid', 'ErosionType', 'Euler', 'Evade', 'ExtrudeGeometry', 'FactoryHall', 'FactoryHallArea', 'FactoryHallOpening', 'FactoryHallOpeningKind', 'FactoryHallParams', 'FactoryHallSide', 'Fence', 'FenceGate', 'FenceParams', 'FenceStyle', 'FenceTop', 'Filter', 'FixedTendon', 'Flare', 'Flock', 'FlockParams', 'Fog', 'FogExp2', 'Follower', 'Font', 'FontLoader', 'ForceTorqueSensor', 'FrameChannel', 'Frond', 'Furrowed', 'GLRenderer', 'GLTFLoader', 'GLTFResult', 'GTAOPass', 'Gait', 'Garment', 'GarmentSkin', 'GeoScene', 'GodRaysPass', 'GrassMesh', 'GridHelper', 'Group', 'GuardRail', 'GuardRailKind', 'GuardRailOpening', 'GuardRailParams', 'HAS_AUDIO', 'HAS_DLSS', 'HAS_EGL', 'HAS_FSR', 'HAS_IMGUI', 'HAS_PHYSX', 'HAS_PHYSX_GPU', 'HAS_USD', 'HAS_VULKAN', 'HeightFog', 'Hemisphere', 'HemisphereLight', 'HemisphereLightHelper', 'Hop', 'HorizontalAlignment', 'HumanoidAnimator', 'HumanoidGesture', 'HumanoidModel', 'HumanoidRig', 'INVERSE', 'IcosahedronGeometry', 'IcpOptions', 'IcpResult', 'IkController', 'IkControllerOptions', 'IkGoal', 'IkOptions', 'IkResult', 'IkSolver', 'IkStep', 'IkTask', 'ImagingSonar', 'ImagingSonarModel', 'ImguiContext', 'Imu', 'ImuModel', 'ImuSample', 'InstanceSway', 'InstancedMesh', 'Interpolation', 'Intersection', 'IsoMesh', 'Joint', 'JointEncoder', 'JointInfo', 'JointRange', 'JointSample', 'JointType', 'Junction', 'KeyframeTrack', 'LINEAR', 'LOD', 'Ladder', 'LadderKind', 'LadderParams', 'Lanceolate', 'Launch', 'Layers', 'Leader', 'Leaf', 'LeafShape', 'LeafStyle', 'LidarBeam', 'LidarModel', 'LidarParams', 'LidarReturn', 'Light', 'LightShadow', 'Line', 'LineBasicMaterial', 'LineCurve', 'LineCurve3', 'LineSegments', 'LoadKind', 'LoadPiece', 'Lobed', 'LogLevel', 'LogRecord', 'Loner', 'Loop', 'Mapping', 'MarineRadar', 'MarineRadarModel', 'Massif', 'Material', 'Matrix3', 'Matrix4', 'Mesh', 'MeshBasicMaterial', 'MeshDepthMaterial', 'MeshLambertMaterial', 'MeshNormalMaterial', 'MeshPhongMaterial', 'MeshPhysicalMaterial', 'MeshStandardMaterial', 'ModelLoader', 'MountainBackdrop', 'MountainBackdropOptions', 'NONE', 'Needle', 'NoiseModel', 'NoiseType', 'NumberKeyframeTrack', 'OBJLoader', 'Object3D', 'Ocean', 'OctahedronGeometry', 'OrbitControls', 'OrthographicCamera', 'OutlinePass', 'OutputPass', 'Ovate', 'Ovoid', 'PALLET_HEIGHT', 'PALLET_LENGTH', 'PALLET_WIDTH', 'PMREMGenerator', 'PalletRack', 'PalletRackParams', 'PalletRackPlace', 'PalletRackRun', 'Papery', 'ParticleField', 'Pass', 'Passage', 'Path', 'PathTracedLidarSensor', 'Perched', 'PerspectiveCamera', 'PhysxGpuBatch', 'PhysxMaterial', 'PhysxSoftBodyMaterial', 'PhysxVehicle', 'PhysxWorld', 'PlanarReflection', 'PlaneGeometry', 'Plated', 'Plot', 'PlotCorner', 'PlotOverlay', 'PointHit', 'PointLight', 'PointLightHelper', 'Points', 'PointsMaterial', 'PolarGridHelper', 'PositionalAudio', 'PulseKind', 'Quad', 'Quaternion', 'QuaternionKeyframeTrack', 'RGBELoader', 'RadarMaterial', 'RadarMaterials', 'RadarPolarImage', 'RadarPolarization', 'RadarPpiDisplay', 'RadarPpiStyle', 'RainCell', 'RangeNoiseModel', 'Ray', 'RayHit', 'Raycaster', 'ReachTruck', 'ReachTruckPhysics', 'ReachTruckPilot', 'RectAreaLight', 'RenderPass', 'RigidBody', 'RingGeometry', 'River', 'RoadSign', 'RoadTunnel', 'Robot', 'Rock', 'RockLook', 'RockParams', 'RockShape', 'RoomEnvironment', 'RotationOrder', 'SENSOR_ONLY_LAYER', 'STLLoader', 'SVGLoader', 'SafetyFence', 'SafetyFenceInfill', 'SafetyFenceOpening', 'SafetyFenceOpeningKind', 'SafetyFenceParams', 'ScalarField', 'Scene', 'SceneWind', 'Sensor', 'Serrate', 'ShadowMaterial', 'Shape', 'ShapeGeometry', 'Side', 'Sign', 'Skeleton', 'SkeletonHelper', 'SkinnedMesh', 'SkinnedMeshBindMode', 'Sky', 'SoftBody', 'SoftMesh', 'SogLoader', 'SonarEchoKind', 'SonarFanDisplay', 'SonarFrame', 'SonarImage', 'SonarModel', 'SonarReflectivity', 'SonarSensor', 'SpatialAttachment', 'SpatialTendon', 'Sphere', 'SphereGeometry', 'SplatCloud', 'SplatData', 'SplatLoader', 'SplatPoseSet', 'SplineCurve', 'SpotLight', 'SpotLightHelper', 'Sprite', 'SpriteMaterial', 'StencilFunc', 'StencilOp', 'Stone', 'StreamCrossing', 'SurfaceMesh', 'SurfaceSet', 'TendonCable', 'TendonJoint', 'TerrainFalloff', 'TerrainGenerator', 'TerrainParams', 'Text2D', 'Text3D', 'TextBox', 'TextOverlay', 'TextPlace', 'TextSprite', 'Texture', 'TextureLoader', 'TextureWrapping', 'ToneMapping', 'TorusGeometry', 'TorusKnotGeometry', 'TransformBatch', 'TransformControls', 'TreeGenerator', 'TreeParams', 'TubeGeometry', 'Tunnel', 'URDFLoader', 'UnrealBloomPass', 'Unwrapped', 'Vector2', 'Vector3', 'Vector4', 'VectorKeyframeTrack', 'VerticalAlignment', 'VesselWash', 'VoxelGrid', 'VulkanRenderer', 'WILD_PLANT_LEVELS', 'Walk', 'Warehouse', 'WarehouseDock', 'WarehouseLane', 'WarehouseLocation', 'WarehouseParams', 'WarehouseStaged', 'WarehouseTruck', 'WarehouseWay', 'WaterProperties', 'Weather', 'Whorl', 'WildPlant', 'Windscreen', 'WrenchSample', 'apply_terrain_preset', 'apply_tree_preset', 'bake_surface', 'capture_log', 'carry_weights', 'clamp', 'create_pallet', 'create_rock', 'damp', 'data_texture', 'deg_to_rad', 'douglas_wave_height', 'editor', 'egl_available', 'euclidean_modulo', 'float_texture', 'foliage_alpha_test', 'follow_slope', 'generate_uuid', 'get_skin_weights', 'icp_point_to_point', 'imgui', 'inverse_lerp', 'is_power_of_two', 'iso_mesh_to_geometry', 'lerp', 'make_bark_textures', 'make_flower_texture', 'make_foliage_texture', 'make_leaf_texture', 'make_load_geometry', 'make_load_material', 'make_load_pieces', 'make_needle_frond_texture', 'make_pallet_geometry', 'make_pallet_material', 'make_rock', 'make_sensor_mesh', 'make_tree', 'make_wild_plant', 'make_wild_plant_material', 'make_wild_plant_stand', 'map_linear', 'marching_cubes', 'merge_buffer_geometries', 'merge_vertices', 'nrl_sea_clutter_db', 'pallet_colliders', 'plot', 'rad_to_deg', 'rain_specific_attenuation', 'rain_volume_reflectivity', 'rand_float', 'rand_float_range', 'rand_float_spread', 'rand_int', 'rotate_equirect', 'sdf', 'sea_state_from_wave_height', 'select_lod', 'set_log_level', 'set_log_levels', 'set_skin_weights', 'simplify_geometry', 'skin_weights', 'sonar_ray_directions', 'splat_points_to_field', 'take_log', 'terrain_from_json', 'terrain_load_config', 'terrain_save_config', 'terrain_to_json', 'thin_geometry', 'ui', 'unwrap', 'voxel_downsample', 'vulkan_available', 'vulkan_no_contraction', 'vulkan_set_no_contraction', 'vulkan_validation_active', 'vulkan_validation_error_count', 'wild_plant_distances', 'write_wav']
 class AcousticMaterial:
     """
     Backscatter per unit area: Lambert mu cos^2 plus a Kirchhoff facet glint.
@@ -6495,6 +6495,214 @@ class Gait:
     @property
     def value(self) -> int:
         ...
+class Garment:
+    """
+    A garment worn by a skinned character (a jacket, a coat, a skirt), simulated live on the CPU against the moving body inside it and against itself. Each particle has the place skinning would give it and a reach, the farthest it may be from there. XPBD with small steps on several threads; the same inputs on the same machine give bit-identical positions. Metres, in the bones' world. The sheet needs one particle for each place: weld a mesh that is split along its texture's seams first. The body may be split.
+    """
+    class Params:
+        def __init__(self) -> None:
+            ...
+        @property
+        def bend_damping(self) -> float:
+            """
+            How fast a fold's movement dies, s.
+            """
+        @bend_damping.setter
+        def bend_damping(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def bend_stiffness(self) -> float:
+            """
+            The sheet's, in N m, whatever the mesh's fineness: about 1e-5 for shirt cotton, 1e-3 to 1e-2 for jacket leather.
+            """
+        @bend_stiffness.setter
+        def bend_stiffness(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def damping(self) -> float:
+            """
+            Velocity against the skinned pose lost per second.
+            """
+        @damping.setter
+        def damping(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def density(self) -> float:
+            """
+            Mass per area, kg/m2; a lined leather jacket is about 0.9. Read at construction and by set_reach.
+            """
+        @density.setter
+        def density(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def drag(self) -> float:
+            """
+            Air drag across the sheet: 0.5 * air density * coefficient.
+            """
+        @drag.setter
+        def drag(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def friction(self) -> float:
+            """
+            Coulomb friction against the body and itself.
+            """
+        @friction.setter
+        def friction(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def gravity(self) -> Vector3:
+            """
+            m/s2
+            """
+        @gravity.setter
+        def gravity(self, arg0: Vector3) -> None:
+            ...
+        @property
+        def layer(self) -> float:
+            """
+            m the sheet keeps from other parts of itself; 0 = no self-contact.
+            """
+        @layer.setter
+        def layer(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def max_step(self) -> float:
+            """
+            A step() longer than this (s) is clamped.
+            """
+        @max_step.setter
+        def max_step(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def rest_bend(self) -> float:
+            """
+            The share of the rest shape's curvature the sheet springs back to.
+            """
+        @rest_bend.setter
+        def rest_bend(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def stretch_compliance(self) -> float:
+            """
+            m/N; 0 = as stiff as the substeps allow.
+            """
+        @stretch_compliance.setter
+        def stretch_compliance(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def substeps(self) -> int:
+            """
+            In a sixtieth of a second; a shorter step takes fewer, so the cloth is the same at any frame rate.
+            """
+        @substeps.setter
+        def substeps(self, arg0: typing.SupportsInt | typing.SupportsIndex) -> None:
+            ...
+        @property
+        def thickness(self) -> float:
+            """
+            m the sheet's middle keeps from the body.
+            """
+        @thickness.setter
+        def thickness(self, arg0: typing.SupportsFloat | typing.SupportsIndex) -> None:
+            ...
+    def __init__(self, positions: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], indices: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], params: Garment.Params = ...) -> None:
+        """
+        positions: (N, 3) float, as the garment lies in the bind pose; indices: three per triangle, flat or (M, 3).
+        """
+    def bend_constraint_count(self) -> int:
+        ...
+    def contact_count(self) -> int:
+        """
+        Pairs of particles that could touch in the last step.
+        """
+    def let_out(self, most: typing.SupportsFloat | typing.SupportsIndex = 0.10000000149011612) -> None:
+        """
+        Let the pattern out where it is tight as it lies now: what is stretched takes the length it has, at most this share longer than it was cut. For a garment that has come to rest.
+        """
+    def particle_count(self) -> int:
+        ...
+    def reset(self) -> None:
+        """
+        Lay the garment where skinning puts it at the next step.
+        """
+    def set_body(self, positions: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], indices: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], bones: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], weights: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], regions: typing.Annotated[numpy.typing.ArrayLike, numpy.int64] | None = None) -> None:
+        """
+        The skinned body the garment is kept out of, in the bind pose, its triangles' outer sides counter-clockwise. regions: a 32-bit mask per body point, for set_regions.
+        """
+    def set_layers(self, masks: typing.Annotated[numpy.typing.ArrayLike, numpy.int64]) -> None:
+        """
+        A 32-bit mask per particle: two that share a bit may lie closer together than params.layer.
+        """
+    def set_reach(self, reach: typing.Annotated[numpy.typing.ArrayLike, numpy.float32]) -> None:
+        """
+        The farthest each particle may be from its skinned place, m, (N,). 0 holds it there; 0.05 to begin with.
+        """
+    def set_regions(self, masks: typing.Annotated[numpy.typing.ArrayLike, numpy.int64]) -> None:
+        """
+        A 32-bit mask per particle: it is kept out of the parts of the body that share a bit with it, each on its own (a sleeve out of its own arm only). Where two leave no room between them, the lower bit wins.
+        """
+    def set_skin(self, bones: typing.Annotated[numpy.typing.ArrayLike, numpy.int64], weights: typing.Annotated[numpy.typing.ArrayLike, numpy.float32]) -> None:
+        """
+        Four bones and four weights per particle, (N, 4) each: where skinning would take it.
+        """
+    @typing.overload
+    def step(self, dt: typing.SupportsFloat | typing.SupportsIndex, skeleton: Skeleton) -> None:
+        """
+        Advance by dt seconds to the pose the skeleton's bones have now. Their world matrices must be current: call update_matrix_world() first. A pose much farther from the last than anyone moves is a new place, where the garment is laid on afresh.
+        """
+    @typing.overload
+    def step(self, dt: typing.SupportsFloat | typing.SupportsIndex, bones: typing.Annotated[numpy.typing.ArrayLike, numpy.float32]) -> None:
+        """
+        The same from (B, 4, 4) matrices: each bone's world matrix times its inverse bind matrix, the translation in the last column.
+        """
+    def stretch_constraint_count(self) -> int:
+        ...
+    def wear_in(self, folds: typing.SupportsFloat | typing.SupportsIndex = 1.0, take_in: typing.SupportsFloat | typing.SupportsIndex = 0.0) -> None:
+        """
+        Wear the garment in as it lies now: its folds come to rest nearer those it has (1: all the way), and a length it does not fill is taken in, at most this share shorter than it was cut. A sleeve cut for an arm held out stands off one that hangs until it is worn in.
+        """
+    @property
+    def indices(self) -> numpy.typing.NDArray[numpy.uint32]:
+        """
+        (M, 3) uint32 copy of the triangles' particle indices.
+        """
+    @property
+    def normals(self) -> numpy.typing.NDArray[numpy.float32]:
+        """
+        (N, 3) float32 copy of the area-weighted vertex normals, refreshed by step().
+        """
+    @property
+    def params(self) -> Garment.Params:
+        """
+        Live parameters, but for density.
+        """
+    @params.setter
+    def params(self, arg0: Garment.Params) -> None:
+        ...
+    @property
+    def positions(self) -> numpy.typing.NDArray[numpy.float32]:
+        """
+        (N, 3) float32 copy of the particle positions in the world.
+        """
+class GarmentSkin:
+    """
+    The finer mesh that is drawn, with its thickness, seams and zips, carried by a Garment: each vertex keeps its place over the triangle of the sheet nearest to it in the bind pose.
+    """
+    def __init__(self, garment: Garment, positions: typing.Annotated[numpy.typing.ArrayLike, numpy.float32], normals: typing.Annotated[numpy.typing.ArrayLike, numpy.float32]) -> None:
+        """
+        positions and normals: (V, 3) each, in the bind pose, where the garment's own positions are.
+        """
+    def arrays(self, garment: Garment, shift: Vector3 = ...) -> tuple[numpy.typing.NDArray[numpy.float32], numpy.typing.NDArray[numpy.float32]]:
+        """
+        The same as two new (V, 3) float32 arrays: (positions, normals).
+        """
+    def vertex_count(self) -> int:
+        ...
+    def write(self, garment: Garment, geometry: BufferGeometry, shift: Vector3 = ...) -> None:
+        """
+        Write positions and normals into a geometry of the same vertices, for a mesh that stands at `shift` in the world, unrotated and unscaled.
+        """
 class GeoScene(Group):
     def __init__(self, pack_dir: str, bands: bool = True, cliff_shell: bool = True, forest: bool = True, forest_extent: typing.SupportsFloat | typing.SupportsIndex = 1100.0, forest_focus: typing.Annotated[collections.abc.Sequence[typing.SupportsFloat | typing.SupportsIndex], "FixedSize(3)"] = [0.0, 0.0, 0.0], forest_cap: typing.SupportsInt | typing.SupportsIndex = 40000, scatter: bool = True, shell_level_step: typing.SupportsFloat | typing.SupportsIndex = 2.0, shell_extent: typing.SupportsFloat | typing.SupportsIndex = 1200.0, bathymetry: bool = True, shore_slope: typing.SupportsFloat | typing.SupportsIndex = 0.3499999940395355, max_depth: typing.SupportsFloat | typing.SupportsIndex = 180.0, seed: typing.SupportsInt | typing.SupportsIndex = 4242, buildings: bool = True, pitched_roofs: bool = True, measured_roofs: bool = True, urban_props: bool = True, cars: bool = True, boats: bool = True, decks: bool = True, props_cell_size: typing.SupportsFloat | typing.SupportsIndex = 250.0, props_extent: typing.SupportsFloat | typing.SupportsIndex = 1500.0, stream_budget: typing.SupportsInt | typing.SupportsIndex = 2, forest_dilate: typing.SupportsFloat | typing.SupportsIndex = 4.0, urban_forest_cap: typing.SupportsInt | typing.SupportsIndex = 80000, car_max_slope: typing.SupportsFloat | typing.SupportsIndex = 28.0, road_ribbon: bool = True, ribbon_distance: typing.SupportsFloat | typing.SupportsIndex = 600.0, land_use_paint: bool = True, quay_apron: bool = True, stream_prefetch: typing.SupportsFloat | typing.SupportsIndex = 0.0, tile_stage_frames: typing.SupportsInt | typing.SupportsIndex = 0) -> None:
         """

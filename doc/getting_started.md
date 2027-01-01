@@ -881,7 +881,9 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
 - `loaders/URDFLoader` + `objects/Robot` — robot descriptions with articulated joints.
 - `extras/uav/` — `DownwashEffect`, the brownout dust a drone's rotors raise from the ground
   (Vulkan).
-- `extras/cloth/` — `ClothMesh`: flags, banners, sails and curtains, simulated on the CPU.
+- `extras/cloth/` — `ClothMesh`: flags, banners, sails and curtains, simulated on the CPU. `Garment`:
+  a jacket, coat or skirt on a skinned character, simulated live against the moving body inside it;
+  `GarmentSkin` carries the finer mesh that is drawn.
 
 **World building**
 - `extras/terrain/` — `TerrainGenerator`, quadtree-LOD `TileTerrain`, splat maps, `makeRock` / `createRock` (bodies: `RockPhysics.hpp`),
