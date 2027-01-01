@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <mutex>
+#include <string>
 #include <vector>
 
 namespace threepp::fauna {
@@ -105,6 +106,17 @@ namespace {
             return unit(mix(stations.y[p.i], stations.y[p.i + 1], p.t));
         }
     };
+
+    // body, neck, head, tail_0 .. 11, and with l_ or r_ before them tibia, tarsus, foot, wing_0 .. 23 and arm_0 .. 7.
+    std::string nameOf(int bone) {
+        constexpr std::array<const char*, 3> middle{"body", "neck", "head"}, leg{"tibia", "tarsus", "foot"};
+        if (bone < Rig::Tail) return middle[static_cast<size_t>(bone)];
+        if (bone < Rig::TibiaLeft) return "tail_" + std::to_string(bone - Rig::Tail);
+        if (bone < Rig::WingLeft) return (bone < Rig::TibiaRight ? "l_" : "r_") + std::string(leg[static_cast<size_t>((bone - Rig::TibiaLeft) % 3)]);
+        if (bone < Rig::WingRight) return "l_wing_" + std::to_string(bone - Rig::WingLeft);
+        if (bone < Rig::ArmLeft) return "r_wing_" + std::to_string(bone - Rig::WingRight);
+        return bone < Rig::ArmRight ? "l_arm_" + std::to_string(bone - Rig::ArmLeft) : "r_arm_" + std::to_string(bone - Rig::ArmRight);
+    }
 
 }// namespace
 
@@ -518,7 +530,7 @@ struct Gull::Impl {
     };
 
     struct Level {
-        std::vector<std::shared_ptr<SkinnedMesh>> meshes;
+        std::shared_ptr<SkinnedMesh> mesh;
         std::vector<std::shared_ptr<Bone>> bones;
         bool fed = true;
     };
@@ -530,13 +542,16 @@ struct Gull::Impl {
     size_t shown = 0;
 
     void feed(Level& level) const {
-        for (size_t i = 0; i < at.size(); ++i) level.bones[i]->matrixWorld->copy(at[i]);
+        for (size_t i = 0; i < at.size(); ++i) {
+            level.bones[i]->matrix->copy(at[i]);// the same, as it hangs under nothing: for whoever updates it
+            level.bones[i]->matrixWorld->copy(at[i]);
+        }
     }
 
     void show(size_t l) {
         shown = l;
         for (size_t k = 0; k < levels.size(); ++k) {
-            for (auto& mesh : levels[k].meshes) mesh->visible = k == l;
+            levels[k].mesh->visible = k == l;
         }
     }
 
@@ -571,19 +586,17 @@ Gull::Gull(float length): pimpl_(std::make_unique<Impl>()) {
             // They are given their places directly and hang under nothing.
             level.bones.push_back(Bone::create());
             level.bones.back()->matrixAutoUpdate = false;
+            level.bones.back()->name = nameOf(static_cast<int>(i));
         }
         const auto skeleton = Skeleton::create(level.bones, inverses);
         const auto& shape = d.body->levels[l];
-        for (const auto& [geometry, material] : {std::pair{shape.plumage, d.body->plumage}, std::pair{shape.bare, d.body->bare}}) {
-            if (!geometry) continue;
-            auto mesh = SkinnedMesh::create(geometry, material);
-            mesh->bindMode = SkinnedMesh::BindMode::Detached;// the bones' places are the gull's own
-            mesh->bind(skeleton, Matrix4());
-            mesh->castShadow = mesh->receiveShadow = true;
-            mesh->resident = true;
-            add(mesh);
-            level.meshes.push_back(mesh);
-        }
+        auto mesh = SkinnedMesh::create(shape.geometry, d.body->material);
+        mesh->bindMode = SkinnedMesh::BindMode::Detached;// the bones' places are the gull's own
+        mesh->bind(skeleton, Matrix4());
+        mesh->castShadow = mesh->receiveShadow = true;
+        mesh->resident = true;
+        add(mesh);
+        level.mesh = mesh;
     }
     d.show(0);
     pose({});
@@ -617,9 +630,7 @@ int Gull::level() const { return static_cast<int>(pimpl_->shown); }
 
 void Gull::castShadows(bool cast) {
 
-    for (auto& level : pimpl_->levels) {
-        for (auto& mesh : level.meshes) mesh->castShadow = cast;
-    }
+    for (auto& level : pimpl_->levels) level.mesh->castShadow = cast;
 }
 
 Vector3 Gull::joint(int bone) const {
