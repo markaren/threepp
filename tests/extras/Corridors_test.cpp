@@ -1454,7 +1454,9 @@ TEST_CASE("Clearing fells whole trees and leaves the others on the new ground", 
     const auto wood = BoxGeometry::create(1, 10, 1);
     wood->translate(0, 5, 0);
     const auto bark = MeshStandardMaterial::create();
-    const auto stand = vegetation::makeStand({{wood, nullptr, bark, nullptr, 0.f}, {wood, nullptr, bark, nullptr, 40.f}}, places);
+    std::vector<Color> colours;
+    for (const auto& m : places) colours.emplace_back(0.5f + 0.001f * m.elements[12], 0.5f, 0.5f);
+    const auto stand = vegetation::makeStand({{wood, nullptr, bark, nullptr, 0.f}, {wood, nullptr, bark, nullptr, 40.f}}, places, 20.f, {}, colours);
     const auto grown = Group::create();
     grown->position.copy(off);
     grown->add(stand);
@@ -1465,6 +1467,8 @@ TEST_CASE("Clearing fells whole trees and leaves the others on the new ground", 
         for (const auto& group : *mesh->rowGroups) drawn += group.count;
     }
     CHECK(drawn == stand->places().size());
+    REQUIRE(stand->colors().size() == stand->places().size());
+    for (std::size_t i = 0; i < stand->places().size(); ++i) REQUIRE_THAT(stand->colors()[i].r, WithinAbs(0.5f + 0.001f * stand->places()[i].elements[12], 1e-3));
     for (const auto& m : stand->places()) {
         const Vector3 p = Vector3().setFromMatrixPosition(m).add(off);
         REQUIRE_FALSE(land.blocks(p.x, p.z, 10.f));

@@ -587,6 +587,7 @@ namespace threepp::terrain {
         [[nodiscard]] std::vector<StreamStone> stonesOf(int stream) const;
         // Those that the water has to go round.
         [[nodiscard]] std::shared_ptr<Group> stonesInWater(int stream) const;
+        [[nodiscard]] std::shared_ptr<Group> layStones() const;
         struct StoneKinds;
         [[nodiscard]] const StoneKinds& stoneKinds() const;
         mutable std::shared_ptr<const StoneKinds> keptStones;

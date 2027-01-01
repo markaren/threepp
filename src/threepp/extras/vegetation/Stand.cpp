@@ -7,26 +7,29 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <stdexcept>
 #include <utility>
 
 using namespace threepp;
 using namespace threepp::vegetation;
 
-Stand::Stand(std::vector<TreeLevel> levels, std::vector<Matrix4> places, float cellSize, const Vector3& middle)
-    : forms_(std::move(levels)), places_(std::move(places)), cellSize_(cellSize), middle_(middle) {
+Stand::Stand(std::vector<TreeLevel> levels, std::vector<Matrix4> places, float cellSize, const Vector3& middle, std::vector<Color> colors)
+    : forms_(std::move(levels)), places_(std::move(places)), colors_(std::move(colors)), cellSize_(cellSize), middle_(middle) {
 
     std::ranges::stable_sort(forms_, {}, &TreeLevel::distance);
     build();
 }
 
-void Stand::plant(std::vector<Matrix4> places) {
+void Stand::plant(std::vector<Matrix4> places, std::vector<Color> colors) {
 
     places_ = std::move(places);
+    colors_ = std::move(colors);
     build();
 }
 
 void Stand::build() {
 
+    if (!colors_.empty() && colors_.size() != places_.size()) throw std::invalid_argument("Stand: `colors` must hold one to a place");
     const auto before = std::exchange(field_, nullptr);
     if (before) remove(*before);
 
@@ -64,9 +67,10 @@ void Stand::build() {
     std::vector<Vector3> points;
     at.reserve(places_.size());
     points.reserve(places_.size());
-    for (const Matrix4& place : places_) {
+    for (std::size_t i = 0; i < places_.size(); ++i) {
+        const Matrix4& place = places_[i];
         const Cell& cell = cellOf(place);
-        at.push_back({place});
+        at.push_back({place, colors_.empty() ? Color(1.f, 1.f, 1.f) : colors_[i]});
         points.push_back(cell.sum / cell.trees);
     }
     field_ = std::make_shared<ScatterField>(levels, nullptr, std::move(at), farthest, 0.f, std::vector<Vector3>{}, points);
@@ -120,6 +124,7 @@ void Stand::copy(const Object3D& source, bool recursive) {
     if (!stand) return;
     forms_ = stand->forms_;
     places_ = stand->places_;
+    colors_ = stand->colors_;
     cellSize_ = stand->cellSize_;
     middle_ = stand->middle_;
     zoom_ = stand->zoom_;

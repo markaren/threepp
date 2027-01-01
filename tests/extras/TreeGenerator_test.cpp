@@ -478,6 +478,48 @@ TEST_CASE("a stand can be planted anew and cloned, and stands under what it is a
     CHECK(levelsFrom(60.f) == std::pair<size_t, size_t>{1, 0});
 }
 
+TEST_CASE("the colors of a stand stay with their places", "[vegetation]") {
+    const auto box = BoxGeometry::create(1.f, 1.f, 1.f);
+    const auto material = MeshStandardMaterial::create();
+    const std::vector<TreeLevel> levels{{box, nullptr, material, nullptr, 0.f}, {box, nullptr, material, nullptr, 30.f}};
+    std::vector<Matrix4> places;
+    std::vector<Color> colors;
+    for (int i = 0; i < 300; ++i) {
+        places.push_back(Matrix4().makeTranslation(static_cast<float>(i), 0.f, 0.f));
+        colors.emplace_back(static_cast<float>(i) / 300.f, 0.5f, 1.f);
+    }
+    const auto right = [](const Stand& stand, std::size_t all) {
+        std::size_t seen = 0;
+        for (const auto& mesh : stand.field()->meshes()) {
+            REQUIRE(mesh->instanceColor() != nullptr);
+            const auto& rows = mesh->instanceMatrix()->array();
+            Color c;
+            for (std::size_t k = 0; k < mesh->count(); ++k) {
+                if (rows[16 * k] < 1e-3f) continue;
+                mesh->getColorAt(k, c);
+                CHECK(std::abs(c.r - rows[16 * k + 12] / 300.f) < 1e-5f);
+                ++seen;
+            }
+        }
+        CHECK(seen == all);
+    };
+    const auto stand = makeStand(levels, places, 10.f, {}, colors);
+    PerspectiveCamera camera;
+    for (const float x : {0.f, 90.f, 250.f, 20.f}) {
+        camera.position.set(x, 0.f, 0.f);
+        camera.updateMatrixWorld();
+        stand->update(camera);
+        right(*stand, 300);
+    }
+    const auto twin = stand->clone();
+    right(*twin->as<Stand>(), 300);
+    CHECK_THROWS_AS(makeStand(levels, places, 10.f, {}, {Color(1.f, 0.f, 0.f)}), std::invalid_argument);
+    stand->plant({places[7], places[9]}, {colors[7], colors[9]});
+    right(*stand, 2);
+    stand->plant({places[7]});
+    CHECK(stand->colors().empty());
+}
+
 TEST_CASE("a tree does not flip back and forth on a switching distance", "[vegetation]") {
     const auto material = MeshStandardMaterial::create();
     const auto box = BoxGeometry::create(1.f, 1.f, 1.f);

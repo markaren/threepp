@@ -7,7 +7,10 @@
 #include "CorridorsTesting.hpp"
 
 #include "threepp/core/Raycaster.hpp"
+#include "threepp/cameras/PerspectiveCamera.hpp"
 #include "threepp/extras/terrain/Corridors.hpp"
+#include "threepp/extras/vegetation/ScatterField.hpp"
+#include "threepp/extras/vegetation/TreeLod.hpp"
 #include "threepp/geometries/PlaneGeometry.hpp"
 #include "threepp/materials/MeshStandardMaterial.hpp"
 #include "threepp/objects/Group.hpp"
@@ -248,11 +251,8 @@ TEST_CASE("Corridors: what is built of a stream and its crossings lies where it 
     built->updateMatrixWorld(true);
     built->traverse([&](Object3D& o) {
         ++names[o.name];
-        if (const auto* many = dynamic_cast<InstancedMesh*>(&o); many && o.parent && dynamic_cast<LOD*>(o.parent)) {
-            if (o.parent->children.front() != &o) return;// one level of detail is enough
-            for (std::size_t i = 0; i < many->count(); ++i) {
-                Matrix4 m;
-                many->getMatrixAt(i, m);
+        if (const auto* many = dynamic_cast<vegetation::Stand*>(&o)) {
+            for (Matrix4 m : many->places()) {
                 m.premultiply(*o.matrixWorld);
                 const Vector3 p = Vector3().setFromMatrixPosition(m);
                 ++stones;
@@ -286,6 +286,62 @@ TEST_CASE("Corridors: what is built of a stream and its crossings lies where it 
 
     // The road's surface is free, and before a bridge's abutments there is no ground up to it.
     for (const auto& p : road) CHECK(groundBelow(p.x, p.y + 3.f, p.z) < p.y);
+}
+
+TEST_CASE("Corridors: the stones of a stream change level without anything being put in or out of the scene", "[stream]") {
+
+    Corridors land(valley, 2.f);
+    land.addStream(kAlong, {.width = 2.f});
+    const auto built = land.build();
+    built->updateMatrixWorld(true);
+
+    std::vector<vegetation::Stand*> stands;
+    std::vector<std::pair<Object3D*, bool>> before;
+    int levels = 0, dark = 0;
+    built->traverse([&](Object3D& o) {
+        before.emplace_back(&o, o.visible);
+        auto* stand = dynamic_cast<vegetation::Stand*>(&o);
+        levels += !stand && dynamic_cast<LOD*>(&o);
+        if (!stand) return;
+        stands.push_back(stand);
+        REQUIRE(stand->colors().size() == stand->places().size());
+        dark += static_cast<int>(std::ranges::count_if(stand->colors(), [](const Color& c) { return c.r < 0.95f; }));
+    });
+    CHECK(levels == 0);
+    REQUIRE_FALSE(stands.empty());
+    CHECK(stands.size() < 60);// however long the stream is
+    CHECK(dark > 0);          // the wet ones
+
+    PerspectiveCamera camera;
+    std::map<std::size_t, std::size_t> most;// by level
+    std::size_t changes = 0, last = 0;
+    for (float x = -120.f; x <= 120.f; x += 2.f) {
+        camera.position.set(x, land.heightAt(x, 3.f) + 1.7f, 3.f);
+        camera.updateMatrixWorld();
+        std::size_t finest = 0;
+        for (auto* stand : stands) {
+            stand->update(camera);
+            std::size_t drawn = 0;
+            for (std::size_t l = 0; l < stand->field()->meshes().size(); ++l) {
+                drawn += stand->field()->drawn(l);
+                most[l] = std::max(most[l], stand->field()->drawn(l));
+            }
+            REQUIRE(drawn <= stand->places().size());
+            finest += stand->field()->drawn(0);
+        }
+        changes += finest != last;
+        last = finest;
+    }
+    CHECK(changes > 20);
+    for (const auto& [level, drawn] : most) CHECK(drawn > 0);
+
+    std::size_t k = 0;
+    built->traverse([&](Object3D& o) {
+        REQUIRE(k < before.size());
+        CHECK(before[k].first == &o);
+        CHECK(before[k++].second == o.visible);
+    });
+    CHECK(k == before.size());
 }
 
 TEST_CASE("Corridors: a bridge is so long that there is room for a slope where the stream turns along the road", "[stream][bridge]") {

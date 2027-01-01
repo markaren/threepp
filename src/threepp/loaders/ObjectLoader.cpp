@@ -239,9 +239,13 @@ namespace {
         if (j.contains("places")) {
             for (const auto& place : j["places"]) places.push_back(matrixFrom(place));
         }
+        std::vector<Color> colors;
+        if (j.contains("colors") && j["colors"].size() == places.size()) {
+            for (const auto& c : j["colors"]) colors.emplace_back(c.at(0).get<float>(), c.at(1).get<float>(), c.at(2).get<float>());
+        }
         Vector3 middle;
         if (j.contains("middle") && j["middle"].size() >= 3) middle.set(j["middle"][0].get<float>(), j["middle"][1].get<float>(), j["middle"][2].get<float>());
-        return vegetation::makeStand(forms, places, value(j, "cellSize", 20.f), middle);
+        return vegetation::makeStand(forms, places, value(j, "cellSize", 20.f), middle, colors);
     }
 
     std::shared_ptr<Object3D> createObject(const json& j, const ParseContext& ctx) {
