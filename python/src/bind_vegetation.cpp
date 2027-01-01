@@ -375,6 +375,15 @@ namespace threepp_py {
               "ground's slope and a stand lies along it. Let it cast shadows like the levels before it, or the field turns "
               "lighter where it begins. Turf (WildPlant.Grass) closes only when it is planted evenly, the patches and the "
               "stands each one to a cell of a grid, moved about in it.");
+        m.def("wild_plant_flowers",
+              [](WildPlant plant, int seed) {
+                  std::vector<std::pair<Vector3, Vector3>> out;
+                  for (const auto& f : wildPlantFlowers(plant, seed)) out.emplace_back(f.position, f.normal);
+                  return out;
+              },
+              py::arg("plant"), py::arg("seed"),
+              "Where the open flowers of make_wild_plant(plant, seed) are, as (position, up) in the plant's own frame: the meadow's "
+              "plants and fireweed have them.");
         m.def("wild_plant_distances", &wildPlantDistances, py::arg("plant"),
               "Where levels 1, 2 and 3 take over, in metres, in a picture 1080 pixels and 50 degrees high.");
         m.def("make_wild_plant_material",

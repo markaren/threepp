@@ -124,7 +124,12 @@ namespace {
         void grow(WildPlant plant);
         std::shared_ptr<BufferGeometry> finish();
 
+        // Where the open flowers of what has grown are.
+        std::vector<vegetation::WildPlantFlower> flowers;
+
     private:
+        void bloom(const Vector3& at, const Vector3& up) { flowers.push_back({at, up}); }
+
         math::Rng rng_;
         std::uint64_t streams_ = 0;
 
@@ -672,6 +677,7 @@ namespace {
                     const float ripe = (f - podsTo) / (openTo - podsTo);
                     const Vector3 way = unit(round + d * (0.10f + 1.6f * spread) + around(d, angle + 1.57f) * (0.6f * held)), face = at + way * (0.022f * reach * mix(1.25f, 0.70f, ripe));
                     const float size = 0.0142f * mix(1.10f, 0.78f, ripe) * (level < 2 ? 1.f : wide * 0.72f) * (level == 1 ? std::sqrt(wide) : 1.f);
+                    bloom(face + way * 0.006f, unit(way * 0.6f + kUp));
                     const Rgb low = shade(petalLow, lit), high = shade(petalHigh, lit);
                     if (level == 0) stem(bend(at, unit(way + d * 0.3f), way, 0.022f * reach * mix(1.25f, 0.70f, ripe), 2), 0.0009f, 0.0009f, red, red, 3, 1);
                     const Vector3 u = beside(way), v = cross(way, u);
@@ -728,6 +734,7 @@ namespace {
             const Path path = bend(heading(yaw) * 0.015f, unit(heading(yaw) * (1.6f * lean) + kUp), unit(heading(yaw) * (0.2f * lean) + kUp), height, 8);
             stem(path, by(0.0014f, 0.0016f, 0.0024f, 0.0035f), by(0.0011f, 0.0013f, 0.0020f, 0.0030f), stalkLow, stalkHigh, by(5, 3, 3, 3), by(7, 3, 1, 1));
             const Vector3 up = unit(kUp + heading(way) * tilt), u = beside(up), v = cross(up, u), at = path.at(1.f);
+            bloom(at + up * 0.0042f, up);
 
             // A few narrow leaves up the stalk.
             for (int k = 0; k < 6; ++k) {
@@ -1000,6 +1007,7 @@ namespace {
             constexpr int rays = 11, flowers = 9;
             const float rayShare = by(1.f, 1.f, 0.6f, 1.f);
             const Vector3 u = beside(up), v = cross(up, u);
+            bloom(at + up * (0.82f * size), up);
             if (level == 3) round(at + up * (0.72f * size), up, 0.72f * size, 4, shade(white, 0.92f), shade(white, 0.86f));
             for (int i = 0; i < rays; ++i) {
                 const float out = std::sqrt((static_cast<float>(i) + 0.4f) / static_cast<float>(rays)), w = static_cast<float>(i) * kGolden + r.nextFloat(-0.2f, 0.2f), bump = r.nextFloat(-0.05f, 0.05f), spin = r.nextFloat(0.f, 2.f * kPi);
@@ -1255,6 +1263,7 @@ namespace {
 
         const auto cup = [&](math::Rng& r, const Vector3& at, const Vector3& up) {
             const float radius = r.nextFloat(0.0112f, 0.0140f), open = r.nextFloat(0.28f, 0.70f), spin = r.nextFloat(0.f, 2.f * kPi);
+            bloom(at + up * 0.006f, up);
             if (level >= 2) {
                 round(at + up * 0.004f, up, radius * by(0.f, 0.f, 1.0f, 1.25f), by(0, 0, 5, 4), deep, yellow);
                 return;
@@ -1336,6 +1345,7 @@ namespace {
             const Path path = bend(heading(yaw) * 0.01f, unit(heading(yaw) * (1.3f * lean) + kUp), unit(heading(yaw) * (0.35f * lean) + kUp), height, 6);
             stem(path, by(0.0014f, 0.0015f, 0.0020f, 0.0028f), by(0.0011f, 0.0012f, 0.0017f, 0.0025f), stalk, stalk, by(5, 3, 3, 3), by(6, 2, 1, 1));
             const Vector3 up = unit(path.along(1.f) + kUp * 0.4f), at = path.at(1.f), heart = at + up * (0.55f * radius), side = beside(up);
+            bloom(at + up * (1.7f * radius), up);
             if (level < 2) {
                 trefoil(at - up * 0.003f, side, unit(up + side * 0.2f), 0.022f, 1.f);
                 trefoil(at - up * 0.004f, side * -1.f, unit(up - side * 0.2f), 0.020f, 1.f);
@@ -1386,6 +1396,7 @@ namespace {
         const auto flower = [&](math::Rng& r, const Vector3& at, const Vector3& up) {
             const float radius = r.nextFloat(0.0135f, 0.0165f), open = r.nextFloat(0.10f, 0.50f), spin = r.nextFloat(0.f, 2.f * kPi), lit = r.nextFloat(0.88f, 1.14f);
             const Rgb rim = shade(violet, lit);
+            bloom(at + up * 0.0045f, up);
             if (level >= 2) {
                 round(at + up * 0.002f, up, radius * by(0.f, 0.f, 0.98f, 1.2f), by(0, 0, 5, 4), mix(white, violet, 0.85f), rim);
                 return;
@@ -1779,6 +1790,14 @@ std::shared_ptr<BufferGeometry> vegetation::makeWildPlant(WildPlant plant, int s
     Grower grower(plant, seed, std::clamp(level, 0, kWildPlantLevels - 1));
     grower.grow(plant);
     return grower.finish();
+}
+
+std::vector<vegetation::WildPlantFlower> vegetation::wildPlantFlowers(WildPlant plant, int seed) {
+
+    // The close level has every flower, and all levels grow the same plant.
+    Grower grower(plant, seed, 0);
+    grower.grow(plant);
+    return grower.flowers;
 }
 
 std::shared_ptr<BufferGeometry> vegetation::makeWildPlantStand(WildPlant plant, int seed, int plants, float radius, int level) {

@@ -14,6 +14,7 @@
 // the header argues for at length at each site.
 #include "bindings.hpp"
 
+#include "threepp/extras/fauna/Butterflies.hpp"
 #include "threepp/extras/fauna/Deer.hpp"
 #include "threepp/extras/fauna/Eagle.hpp"
 #include "threepp/extras/fauna/Flock.hpp"
@@ -369,6 +370,110 @@ namespace threepp_py {
                 .def_property_readonly("speed", &Deer::speed, "How fast it goes (m/s).")
                 .def("joint", [jointIn](const Deer& d, const std::string& name) { return d.joint(jointIn(d, name)); }, py::arg("name"),
                      "Where a bone's joint is now, in this object's frame: pelvis, chest, head, tail, l_hoof, r_hind_hoof and so on, as its bones are named.");
+
+        // ---- butterflies -----------------------------------------------------
+        using fauna::Butterflies;
+        using fauna::ButterfliesParams;
+        using fauna::Butterfly;
+        using fauna::ButterflyFlower;
+        using fauna::ButterflyPose;
+        using fauna::ButterflySpecies;
+        using fauna::ButterflyState;
+        using fauna::ButterflyTraits;
+
+        py::enum_<ButterflySpecies>(m, "ButterflySpecies", "Seven butterflies of a Norwegian summer.")
+                .value("Peacock", ButterflySpecies::Peacock)
+                .value("SmallTortoiseshell", ButterflySpecies::SmallTortoiseshell)
+                .value("RedAdmiral", ButterflySpecies::RedAdmiral)
+                .value("Swallowtail", ButterflySpecies::Swallowtail)
+                .value("Brimstone", ButterflySpecies::Brimstone)
+                .value("LargeWhite", ButterflySpecies::LargeWhite)
+                .value("CommonBlue", ButterflySpecies::CommonBlue);
+        py::class_<ButterflyTraits>(m, "ButterflyTraits", "What a species is like.")
+                .def_property_readonly("name", [](const ButterflyTraits& t) { return std::string(t.name); }, "In English.")
+                .def_readonly("span", &ButterflyTraits::span, "Wing tip to wing tip, spread flat (m).")
+                .def_readonly("beat", &ButterflyTraits::beat, "Wingbeats a second.")
+                .def_readonly("speed", &ButterflyTraits::speed, "It flies at about (m/s).")
+                .def_readonly("glide", &ButterflyTraits::glide, "The share of its flight it glides.")
+                .def_readonly("basks", &ButterflyTraits::basks, "Sits with its wings spread; else they stay shut when it rests.")
+                .def_readonly("quivers", &ButterflyTraits::quivers, "Keeps its wings going while it feeds.");
+        m.def("butterfly_traits", [](ButterflySpecies s) { return fauna::butterflyTraits(s); }, py::arg("species"));
+
+        py::class_<ButterflyPose>(m, "ButterflyPose", "How a butterfly holds itself.")
+                .def(py::init([](float raise, float hindRaise, float sweep, float hindSweep, float twist, float legs, float proboscis) {
+                         return ButterflyPose{raise, hindRaise, sweep, hindSweep, twist, legs, proboscis};
+                     }),
+                     py::arg("raise_") = 0.f, py::arg("hind_raise") = 0.f, py::arg("sweep") = 0.f, py::arg("hind_sweep") = 0.f, py::arg("twist") = 0.f,
+                     py::arg("legs") = 1.f, py::arg("proboscis") = 0.f)
+                .def_readwrite("raise_", &ButterflyPose::raise, "The forewings' angle over the flat (rad): 0 spread, 1.55 shut over the back.")
+                .def_readwrite("hind_raise", &ButterflyPose::hindRaise)
+                .def_readwrite("sweep", &ButterflyPose::sweep, "The forewings swung forward (rad).")
+                .def_readwrite("hind_sweep", &ButterflyPose::hindSweep)
+                .def_readwrite("twist", &ButterflyPose::twist, "The wings turned about their length, the leading edge down (rad).")
+                .def_readwrite("legs", &ButterflyPose::legs, "Let down from 0.5 up, drawn up under it below.")
+                .def_readwrite("proboscis", &ButterflyPose::proboscis, "0 rolled up, 1 out and down to what it stands on.");
+        m.def("butterfly_beat", &fauna::butterflyBeat, py::arg("species"), py::arg("phase"), py::arg("glide") = 0.f,
+              "The wings as they are `phase` of the way through a beat (0 at the top of the stroke), flying; `glide` from 0, beating, "
+              "to 1, held still in a shallow V.");
+
+        py::class_<Butterfly, Object3D, std::shared_ptr<Butterfly>>(
+                m, "Butterfly",
+                "One butterfly, its wings painted both sides, to pose and to place. It faces +z, and the origin is the middle of its thorax.")
+                .def(py::init([](ButterflySpecies species) {
+                         py::gil_scoped_release release;
+                         return Butterfly::create(species);
+                     }),
+                     py::arg("species") = ButterflySpecies::Peacock)
+                .def("pose", &Butterfly::pose, py::arg("pose"))
+                .def_property_readonly("species", &Butterfly::species)
+                .def_property_readonly("stand", [](const Butterfly& b) { return b.body().stand; }, "How high its thorax is over its feet (m).");
+
+        py::class_<ButterflyFlower>(m, "ButterflyFlower", "A place for a butterfly to sit.")
+                .def(py::init([toVector](const Point& position, const Point& normal, bool nectar) { return ButterflyFlower{toVector(position), toVector(normal), nectar}; }),
+                     py::arg("position"), py::arg("normal") = std::array<float, 3>{0.f, 1.f, 0.f}, py::arg("nectar") = true)
+                .def_readwrite("position", &ButterflyFlower::position, "Where its feet go.")
+                .def_readwrite("normal", &ButterflyFlower::normal, "Up from there.")
+                .def_readwrite("nectar", &ButterflyFlower::nectar, "It feeds there; else it only rests.");
+        py::enum_<ButterflyState>(m, "ButterflyState")
+                .value("Flying", ButterflyState::Flying)
+                .value("Landing", ButterflyState::Landing, "Making for a flower.")
+                .value("Settled", ButterflyState::Settled, "Sitting on it.")
+                .value("Dancing", ButterflyState::Dancing, "Spiralling up round another.");
+        py::class_<Butterflies::Flier>(m, "ButterflyFlier", "One of Butterflies, as it is now.")
+                .def_readonly("position", &Butterflies::Flier::position)
+                .def_readonly("velocity", &Butterflies::Flier::velocity)
+                .def_readonly("rotation", &Butterflies::Flier::rotation)
+                .def_readonly("species", &Butterflies::Flier::species)
+                .def_readonly("state", &Butterflies::Flier::state)
+                .def_readonly("pose", &Butterflies::Flier::pose)
+                .def_readonly("size", &Butterflies::Flier::size, "Against the species' usual.")
+                .def_readonly("flower", &Butterflies::Flier::flower, "The one it sits on or makes for, or -1.");
+
+        py::class_<Butterflies, Object3D, std::shared_ptr<Butterflies>>(
+                m, "Butterflies",
+                "Butterflies that fly about a meadow by themselves: they flutter and glide, feed on flowers, and spiral up round each "
+                "other. set_flowers() says where they may sit, and update(dt) once a frame flies them.")
+                .def(py::init([toVector](int count, const std::vector<ButterflySpecies>& species, const Point& center, float radius, float height, std::uint32_t seed) {
+                         const ButterfliesParams params{count, species, toVector(center), radius, height, seed};
+                         py::gil_scoped_release release;
+                         return Butterflies::create(params);
+                     }),
+                     py::arg("count") = 30, py::arg("species") = std::vector<ButterflySpecies>{}, py::arg("center") = std::array<float, 3>{0.f, 0.f, 0.f},
+                     py::arg("radius") = 6.f, py::arg("height") = 1.4f, py::arg("seed") = 1,
+                     "species: those that fly here, in turn; empty, all seven. center and radius: the ground they keep to. "
+                     "height: the highest they wander over it (m).")
+                .def("set_ground", &Butterflies::setGround, py::arg("height"), "height(x, z) of the ground. None: flat, at center's y.")
+                .def("set_flowers", &Butterflies::setFlowers, py::arg("flowers"))
+                .def("update", &Butterflies::update, py::arg("dt"))
+                .def("startle", [toVector](Butterflies& b, const Point& from, float radius) { b.startle(toVector(from), radius); }, py::arg("from_"), py::arg("radius") = 1.f,
+                     "Puts up those within radius of the point and sends them away from it.")
+                .def("settle", &Butterflies::settle, py::arg("i"), py::arg("flower"), "Puts one at rest on a flower now, for a picture.")
+                .def("__len__", &Butterflies::count)
+                .def("flier", [](const Butterflies& b, int i) {
+                         if (i < 0 || i >= b.count()) throw py::index_error();
+                         return b.flier(i);
+                     },
+                     py::arg("i"));
     }
 
 }// namespace threepp_py

@@ -1,3 +1,5 @@
+import math
+
 import pytest
 
 import threepp as tp
@@ -105,3 +107,39 @@ def test_an_eagle_takes_off_flies_and_can_be_flown_by_hand():
 
     with pytest.raises(KeyError):
         other.bone("wing")
+
+
+def test_butterflies_fly_sit_and_are_put_up():
+    flowers = [tp.ButterflyFlower((math.cos(a), 0.3, math.sin(a))) for a in (0.4 * i for i in range(15))]
+    butterflies = tp.Butterflies(count=14, radius=2.5, seed=4)
+    butterflies.set_ground(lambda x, z: 0.0)
+    butterflies.set_flowers(flowers)
+    sat = 0
+    for _ in range(1200):
+        butterflies.update(1 / 60)
+        sat += sum(butterflies.flier(i).state == tp.ButterflyState.Settled for i in range(len(butterflies)))
+    assert len(butterflies) == 14 and sat > 0
+    assert all(butterflies.flier(i).position.y > 0 for i in range(len(butterflies)))
+
+    butterflies.settle(0, 2)
+    assert butterflies.flier(0).state == tp.ButterflyState.Settled and butterflies.flier(0).flower == 2
+    butterflies.startle(flowers[2].position, 0.5)
+    for _ in range(60):
+        butterflies.update(1 / 60)
+    assert butterflies.flier(0).state != tp.ButterflyState.Settled
+
+
+def test_a_butterfly_is_posed():
+    swallowtail = tp.Butterfly(tp.ButterflySpecies.Swallowtail)
+    assert swallowtail.species == tp.ButterflySpecies.Swallowtail and swallowtail.stand > 0
+    assert tp.butterfly_traits(swallowtail.species).span > 0.07
+    top, bottom = tp.butterfly_beat(swallowtail.species, 0.0), tp.butterfly_beat(swallowtail.species, 0.5)
+    assert top.raise_ > 1 and bottom.raise_ < -0.5
+    swallowtail.pose(top)
+    swallowtail.pose(tp.ButterflyPose(raise_=1.6, hind_raise=1.6, sweep=-0.24))
+
+
+def test_wild_plants_tell_where_their_flowers_are():
+    flowers = tp.wild_plant_flowers(tp.WildPlant.Daisy, 1)
+    assert flowers and all(0.2 < at.y < 0.6 for at, up in flowers)
+    assert not tp.wild_plant_flowers(tp.WildPlant.Grass, 1)

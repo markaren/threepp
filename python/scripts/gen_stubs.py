@@ -104,6 +104,7 @@ ENUM_CLASS_LOCATIONS = [
     f"TextPlace:{MODULE}",
     f"Junction:{MODULE}",
     f"DeerKind:{MODULE}",
+    f"ButterflySpecies:{MODULE}",
     f"RadarPolarization:{MODULE}",
     # TendonCable.__init__ defaults its mode to Mode.TENSION; the enum is nested
     # in the class, so the generator needs told where to find it.

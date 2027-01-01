@@ -902,7 +902,8 @@ under `extras/` and `helpers/`, with `audio/` and `splats/` beside them:
   [roads.cpp](../examples/extras/terrain/roads.cpp), where you lay them by clicking.
 - `extras/road/` — `RoadNetwork` and `RoadGenerator`, the roads of `GeoScene`'s real-world maps, and road surfaces.
 - `extras/fauna/` (`Flock`, bird flocks; `Eagle`, one that perches, takes off, flies and lands; `makeFish`, a saithe, cod or mackerel,
-  `School`, many that swim, and `SoftFish`, many that flop and go limp), `extras/conveyor/`, `extras/industrial/` (`FactoryHall`, `PalletRack`, loaded pallets,
+  `School`, many that swim, and `SoftFish`, many that flop and go limp; `Butterflies`, seven species that flutter about a meadow
+  and feed on its flowers, and `Butterfly`, one to pose), `extras/conveyor/`, `extras/industrial/` (`FactoryHall`, `PalletRack`, loaded pallets,
   `Warehouse`, which lays out a whole one with aisles, docks and labels, `SafetyFence`, `GuardRail`, and `Ladder`, which a character can climb;
   bodies: `FactoryHallPhysics.hpp`, `PalletRackPhysics.hpp`, `WarehousePhysics.hpp`).
 - `extras/vehicle/` — `Buggy`, a 4x4 to drive ([buggy.md](buggy.md)), and `ReachTruck`: `ReachTruckPhysics` drives it in a
