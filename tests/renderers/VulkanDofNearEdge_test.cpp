@@ -7,15 +7,15 @@
 //   * Before the wall in focus the card's edge is soft at all.
 //   * Before the far wall it is as wide, to an eighth, and has no step over 0.3
 //     of the contrast from one pixel to the next. Where the near field looks for
-//     the card as far out as the wall's blur reaches (dof_gather.comp,
-//     nearRadius) it misses it: 2.1 px with a step of 0.56, against 5.0 px
+//     the card as far out as the wall's blur reaches (dof_tile.comp)
+//     it misses it: 2.1 px with a step of 0.56, against 5.0 px
 //     before the wall in focus.
 //   * A striped far wall is as even next to the card as away from it. A tile or
 //     two from the card the near radius falls to nothing, and there the near
 //     field must not lay the half-res picture of the stripes over their blur.
 // The edges are measured again under DLSS ray reconstruction, where it is there:
 // the pass then runs on the upscaled picture and takes its depth from several
-// samples round a pixel, on both sides of an outline (dof_depth.glsl, nearCoc).
+// samples round a pixel, on both sides of an outline (dof_layers.glsl).
 // The clock is pinned and each picture restarts the temporal histories.
 //
 //   VulkanDofNearEdge_test [--shot <dir>]     writes the pictures too, as PPMs

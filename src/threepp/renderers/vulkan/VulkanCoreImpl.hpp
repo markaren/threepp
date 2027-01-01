@@ -1265,6 +1265,13 @@ namespace threepp {
         // the render extent; renderFrame calls it once a frame before the
         // frame records. Defined in VulkanCoreFrame.cpp.
         void syncDlssRayReconstruction();
+        // The lens works on the picture DLSS resolved (VulkanCoreRecord.cpp, dofOn).
+        [[nodiscard]] bool dofOnUpscaled() {
+            return dofEnabled_ && (rrShadeActive() || fastMode_) && useDlss();
+        }
+        // Gives the lens its images when it is first used: some tens of MB at
+        // 1080p, which a renderer without it never holds. Between frames.
+        void fitDof();
         // tan(fovY/2), stashed in updateCameraUbo: ViewPrepOut::tanHalfFovY.
         // Sensor height in METRES, stashed in updateCameraUbo from
         // PerspectiveCamera::getFilmHeight() (filmGauge is the film WIDTH in

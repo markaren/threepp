@@ -1,0 +1,64 @@
+#version 460
+#extension GL_GOOGLE_include_directive : enable
+
+// DoF pass 4/7: one level of the layers' mip chains (vulkan/DofPass.hpp).
+//
+// dof_gather takes each of its samples from the level whose texels are as far
+// apart as the samples, so nothing between them is missed: that is what makes a
+// bright point a filled disc instead of rings of dots. The layers hold what can be
+// added up (dof_radius.glsl), so the plain mean of four is right.
+//
+// A level is only read from rings at least dofLevelFrom() away, where a smaller
+// disc does not reach. Those are left out of it: they would only take the place of
+// the larger ones they share a texel with (dof_radius.glsl).
+//
+// Each level goes on for one texel past the picture, which repeats its edge: a
+// sample between two levels reads that far into the coarser one (dof_gather, uvAt).
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+#include "dof_pc.glsl"
+#include "dof_radius.glsl"
+layout(set = 0, binding = 0) uniform sampler2D srcTex[5];// near, far, back, near and far over their discs' area: level `step`
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D nearImg;
+layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D farImg;
+layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D backImg;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D nearThinImg;
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D farThinImg;
+
+// What of a layer's texel is in level m: of its two halves (dofTwo2) those with
+// discs large enough.
+void inLevel(inout vec4 whole, inout vec4 thin, float least, int m) {
+    const vec2  r2 = max(dofTwo2(whole, thin, least), 1e-4);
+    const vec2  w  = vec2(dofInLevel(sqrt(r2.x), m), dofInLevel(sqrt(r2.y), m));
+    const vec2  by = 1.0 / r2;
+    whole *= vec4(vec3(w.y), 0.5 * (w.x + w.y));
+    thin  *= vec4(vec3(w.y), dot(w, by) / (by.x + by.y));
+}
+
+void main() {
+    const ivec2 p    = ivec2(gl_GlobalInvocationID.xy);
+    const ivec2 half_ = ivec2(int(pc.halfW), int(pc.halfH));
+    const int   s    = int(pc.step);
+    const ivec2 src  = (half_ + (1 << s) - 1) >> s;// the part of the source level this picture fills
+    if (any(greaterThan(p, (src + 1) >> 1))) return;
+
+    vec4 acc[5] = vec4[5](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+    for (int i = 0; i < 4; ++i) {
+        const ivec2 q = min(p * 2 + ivec2(i & 1, i >> 1), src - 1);
+        vec4 n = texelFetch(srcTex[0], q, 0), nThin = texelFetch(srcTex[3], q, 0);
+        vec4 f = texelFetch(srcTex[1], q, 0), fThin = texelFetch(srcTex[4], q, 0);
+        inLevel(n, nThin, kLeastNear, s + 1);
+        inLevel(f, fThin, kLeastFar, s + 1);
+        acc[0] += n;
+        acc[1] += f;
+        acc[2] += texelFetch(srcTex[2], q, 0);
+        acc[3] += nThin;
+        acc[4] += fThin;
+    }
+    imageStore(nearImg, p, acc[0] * 0.25);
+    imageStore(farImg, p, acc[1] * 0.25);
+    imageStore(backImg, p, acc[2] * 0.25);
+    imageStore(nearThinImg, p, acc[3] * 0.25);
+    imageStore(farThinImg, p, acc[4] * 0.25);
+}

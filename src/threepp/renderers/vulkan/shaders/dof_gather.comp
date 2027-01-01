@@ -1,189 +1,319 @@
 #version 460
+#extension GL_GOOGLE_include_directive : enable
 
-// DoF pass 3/4 — near/far scatter-as-gather (see vulkan/DofPass.{hpp,cpp}).
+// DoF pass 5/7: the blur (vulkan/DofPass.hpp).
 //
-// One half-res dispatch produces BOTH fields, each from a 49-tap disc (center +
-// 8/16/24-tap rings, per-pixel static IGN rotation — TAA integrates the
-// residual ring noise; no per-frame term, so a held camera stays stable):
+// What a pixel sees through an open lens is the mean over the lens. A point
+// whose disc has radius c reaches the pixel from a distance r if r < c, and then
+// through the part of the lens that is the point's own area over its disc's. So
+// the samples round the pixel are summed by the share of the lens each fills:
 //
-//   FAR  (background bokeh): a tap scatters onto the center if the smaller
-//        of its far CoC and the center's reaches it —
-//        w = saturate(min(tapCocFar, centerCocFar) − dist + 1), over the
-//        center's own CoC: a farther background does not blur over a nearer
-//        out-of-focus thing in front of it. Near-field taps have
-//        tapCocFar = 0, so the foreground never contaminates the background
-//        blur. Normalized average → far colour.
-//   NEAR (foreground bokeh): same test against the tap's near CoC, plus a
-//        COVERAGE alpha (saturate(2·mean(w))) that deliberately saturates
-//        at half occupancy — the foreground's blur skirt spills over the
-//        in-focus background behind it, which is what real defocused
-//        foregrounds do (and hard cuts don't).
+//   * They lie on rings. All of a ring's area stands for its samples, and of a
+//     disc of radius c the ring from a to b holds (min(c,b)² − min(c,a)²) / c²:
+//     over all rings exactly 1, whatever c is and however the rings lie. They
+//     spread with the largest radius about, and one more begins with no width.
+//   * Each sample is read from the mip level whose texels are as far apart as
+//     the samples are (dof_down): no gaps, so no dots and no noise.
+//   * Seen from the pinhole, no two samples hide each other. Through the lens
+//     they may: where a layer's shares add up to more than the whole lens, the
+//     nearer ones are in the way of the farther. They are summed in three bins
+//     by radius (on either side of the focus plane, the radius is the depth) and
+//     the lens is filled from the nearest on.
+//   * The sum is right to some hundredths where a surface is not flat to the lens
+//     or something hides a part of it. Before a sky thirty times as bright that is
+//     a dark thing gone pale. So a pixel's own surface fills all of the lens but
+//     what is seen past its edge: the part of its own disc where the picture shows
+//     something farther.
 //
-// The near gather's radius comes from the DILATED tile max of the near CoC, so
-// a big bokeh a tile away is still found, whatever the background's CoC is
-// (nearRadius); tiles with no CoC early-out to a passthrough, and the near
-// field fades in from there (kNearFrom).
+// In front of the focus plane the sum is the layer's coverage, and it falls
+// through half at an outline, on both sides of it. Behind, the part of the lens
+// that no sample fills looks at what something nearer hides in the picture: the
+// rest stands for it.
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
-layout(set = 0, binding = 0) uniform sampler2D halfTex;// rgb + signed coc (half-res px)
-layout(set = 0, binding = 1) uniform sampler2D tileTex;// dilated (maxNear, maxFar) per 8×8 tile
-layout(set = 0, binding = 2, rgba16f) uniform writeonly image2D farImg; // rgb + unused
-layout(set = 0, binding = 3, rgba16f) uniform writeonly image2D nearImg;// premultiplied rgb + coverage
+#include "dof_pc.glsl"
+#include "dof_radius.glsl"
+layout(set = 0, binding = 0) uniform sampler2D nearTex;// dof_setup's layers with their mips, trilinear
+layout(set = 0, binding = 1) uniform sampler2D farTex;
+layout(set = 0, binding = 2) uniform sampler2D backTex;
+layout(set = 0, binding = 3) uniform sampler2D nearThinTex;
+layout(set = 0, binding = 4) uniform sampler2D farThinTex;
+layout(set = 0, binding = 5) uniform sampler2D tileTex;// dof_tile, bilinear
+layout(set = 0, binding = 6, rgba16f) uniform writeonly image2D nearOut;// colour · coverage, coverage
+layout(set = 0, binding = 7, rgba16f) uniform writeonly image2D farOut; // the blurred picture behind the focus plane · weight, weight
+layout(set = 0, binding = 8, rgba16f) uniform writeonly image2D hiddenOut;// what the layer in front hides · past, past: how much of the lens sees past its edge
 
-layout(push_constant) uniform Pc {
-    uint halfW, halfH, tilesW, tilesH;
-} pc;
+const int   kRings = 8;// with the one sample in the middle; closer together towards it, for small discs among large ones
+const float kTexel = 0.7;// how wide the texels read are to the samples' distance: wider than about 1 blurs the blur, narrower than about half shows the samples
+const float kLastLevel = 6.0;
 
-const int kRingTaps[3]  = int[3](8, 16, 24);
-const float kRingR[3]   = float[3](1.0 / 3.0, 2.0 / 3.0, 1.0);
-const float kTapCount   = 49.0;
+vec2 gPx, gSize, gPart;// this pixel's centre, the images' extent, the part the picture fills (half-res px)
 
-// Where the near field starts and where it is all there, in the larger radius
-// (half-res px). A tap in focus counts too (its weight is 1 at the center), so
-// just past the passthrough the coverage is 1 whatever is in front: the field
-// is then the half-res picture, which is the first softness on either side of
-// the focus band. Without the fade it came in whole at one radius, and the
-// radius moves with the depth's jitter: along that line every pixel jumped
-// between the sharp picture and the half-res one from frame to frame, and after
-// ray reconstruction nothing averages it any more.
-const float kNearFrom = 0.3;
-const float kNearFull = 0.6;
+vec2 uvAt(vec2 p, float level) {
+    const float e = kEdge * exp2(level);// of the coarser level read that is up to one texel past the picture (dof_down)
+    return clamp(p, vec2(e), max(gPart - e, vec2(e))) / gSize;
+}
 
-// How far (half-res px) the near field's rings reach for a thing whose near CoC
-// is n; tm holds the tiles' (near, far) maxima. A thing in front, by a pixel of
-// CoC or more, is searched for within the near maximum alone: on rings spread
-// over the CoC of a background blurred several times as far, no tap but the
-// center's reaches it, and its outline stays sharp. A tap in focus or behind
-// (n = 0) is weighed by the larger maximum, up to the 3 px at which the first
-// ring gives it no weight any more: that is the first softness on either side of
-// the focus band (kNearFrom). Weighed by the near maximum, which falls to 0 a
-// tile or two away from a foreground, it would lay the half-res picture over the
-// blurred background there, as a ring round the foreground. From n = 0 to a
-// pixel the one radius goes over into the other.
-float nearRadius(vec2 tm, float n) {
-    return max(tm.r, min(tm.g, 3.0 - 2.0 * n));
+// Where a radius lies among those about (the largest and smallest), from 0 to 2,
+// for the three bins. They span at most kOctaves: all that is smaller lies in the
+// lowest, so one thing almost in focus does not draw the others together.
+const float kOctaves = 2.5;
+vec2 binsFor(vec2 about) {// what binOf takes: the lowest's, and how many to an octave
+    const float hi = log2(max(about.x, 0.5));
+    const float lo = max(log2(max(about.y, 0.25)), hi - kOctaves);
+    return vec2(lo, 2.0 / max(hi - lo, 1.0));
+}
+vec2 binOf(vec2 radius2, vec2 bins) {// of two radii squared
+    return clamp((0.5 * log2(max(radius2, 0.01)) - bins.x) * bins.y, 0.0, 2.0);
+}
+
+// What fills the lens, small to large radius: light, share.
+struct Bins { vec4 sum[3]; };
+
+void add(inout Bins b, vec4 v, float x) {
+    b.sum[0] += v * max(1.0 - x, 0.0);
+    b.sum[1] += v * min(x, 2.0 - x);
+    b.sum[2] += v * max(x - 1.0, 0.0);
+}
+
+// Fills what is left of the lens, from the nearest bin on: in front of the focus
+// plane the largest disc is the nearest, behind it the smallest.
+void fill(inout vec4 lens, Bins b, bool near, float size, float scale) {
+    for (int i = 0; i < 3; ++i) {
+        const vec4 v = b.sum[near ? 2 - i : i];
+        lens += v * min(scale, max(size - lens.a, 0.0) / max(v.a, 1e-5));
+    }
+}
+
+// How much of a texel is farther than a surface with this radius (both squared).
+// Behind the focus plane, where the farther one has the larger disc: of two that
+// share a texel, the nearer one's disc is most of its radius.
+float farther(bool near, float r2, float own2) {
+    if (own2 <= 0.0 || r2 <= 0.0) return 0.0;
+    return near ? 1.0 - smoothstep(0.35, 0.7, r2 / own2) : clamp(1.0 - 1.3 * own2 / r2, 0.0, 1.0);
+}
+
+// The blur of one layer. radii = the largest and smallest radius about, lens = how
+// much of the lens there is to fill.
+// Returns colour · lens share, and the lens share. past = how much of this pixel's
+// disc lies beyond the edges of what is in front of the focus plane.
+vec4 blur(bool near, vec2 radii, float lens, out float past, out float disc2) {
+    const float least = near ? kLeastNear : kLeastFar;
+    const float R = max(radii.x, max(least, 0.5));// no smaller than a radius reads (dofTwo2)
+    const float rings  = clamp(R, 1.0, float(kRings));
+    const int   n      = int(ceil(rings));
+    // So that the one in the middle has a radius of one pixel, whatever the largest disc.
+    const float spread = max(log(R) / log(max(rings, 1.5)), 1.0);
+
+    // The surface at this pixel, or where there is none the nearest beside it (a
+    // thing in front may hide it).
+    const ivec2 hp = ivec2(gPx);
+    const vec4  own     = near ? texelFetch(nearTex, hp, 0) : texelFetch(farTex, hp, 0);
+    const vec4  ownThin = near ? texelFetch(nearThinTex, hp, 0) : texelFetch(farThinTex, hp, 0);
+    const vec2  own2    = dofTwo2(own, ownThin, least);
+    vec4 by = own, byThin = ownThin;
+    for (float level = 1.0; level <= 3.0 && by.a < 0.5; level += 1.0) {
+        const vec2 uv = uvAt(gPx, level);
+        by     += near ? textureLod(nearTex, uv, level) : textureLod(farTex, uv, level);
+        byThin += near ? textureLod(nearThinTex, uv, level) : textureLod(farThinTex, uv, level);
+    }
+    const vec2 by2 = dofTwo2(by, byThin, least);
+    // Of two the nearer. Behind the focus plane no less than a radius reads there, or
+    // a surface almost in focus would pass for something behind itself.
+    // (As a condition on by.a this took a fifth more time, all over the picture.)
+    disc2 = near ? max(by2.x, by2.y) : max(min(by2.x, by2.y), least * least * step(1e-6, by.a));
+    float shown = 0.0;// how much of its disc shows something farther
+    past = near && disc2 <= 0.0 ? 1.0 : 0.0;
+
+    // It and what is nearer, and what is farther.
+    Bins bins[2];
+    for (int i = 0; i < 2; ++i) bins[i] = Bins(vec4[3](vec4(0.0), vec4(0.0), vec4(0.0)));
+    const float unit = 1.0 / (kHold * kHold);
+    const vec2  spans = binsFor(radii);
+    float a = 0.0;
+    for (int k = 1; k <= n; ++k) {
+        const float b     = R * pow(min(float(k) / rings, 1.0), spread);
+        const float r     = k == 1 ? 0.0 : 0.5 * (a + b);
+        // As far apart along the ring as a whole one is wide (the last one may be thin).
+        const float in_   = pow(float(k - 1), spread), out_ = pow(float(k), spread);
+        const int   taps  = k == 1 ? 1 : max(int(round(3.14159265 * (out_ + in_) / (out_ - in_))), 6);
+        const float turn  = 6.2831853 / float(taps);
+        // As coarse as the samples are apart, but no coarser than holds all that
+        // reach this ring (the coarser of the two levels read: 0.6 * 1.2 * 2).
+        const float level = clamp(log2(k == 1 ? b : min(kTexel * turn * r, a / 1.44)), 0.0, kLastLevel);
+        const float start = turn * (0.25 + 0.5 * float(k & 1));
+        const vec2  spin  = vec2(cos(turn), sin(turn));
+        vec2        dir   = vec2(cos(start), sin(start)) * r;
+        const float a2 = a * a, b2 = b * b, inv = 1.0 / float(taps);
+        for (int i = 0; i < taps; ++i) {
+            const vec2 uv   = uvAt(gPx + dir, level);
+            dir = vec2(dir.x * spin.x - dir.y * spin.y, dir.x * spin.y + dir.y * spin.x);
+            vec4 tap  = near ? textureLod(nearTex, uv, level) : textureLod(farTex, uv, level);
+            vec4 thin = near ? textureLod(nearThinTex, uv, level) : textureLod(farThinTex, uv, level);
+            const vec2  r2  = dofTwo2(tap, thin, least);
+            const vec2  w   = vec2(farther(near, r2.x, disc2), farther(near, r2.y, disc2));
+            const float far = 0.5 * (w.x + w.y);
+            // Its dark half, its light one: how much of the disc lies in this ring.
+            const vec2  in2 = max(min(r2, vec2(b2)) - a2, 0.0) * inv;
+            if (in2.x + in2.y > 0.0) {
+                const vec2 x = binOf(r2, spans);
+                const vec2 v = 0.5 * tap.a * in2 / max(r2, 1e-5);
+                const vec4 l = vec4(thin.rgb * (unit * in2.y), v.y);
+                add(bins[0], vec4(0.0, 0.0, 0.0, v.x * (1.0 - w.x)), x.x);
+                add(bins[0], l * (1.0 - w.y), x.y);
+                if (far > 0.0) {
+                    add(bins[1], vec4(0.0, 0.0, 0.0, v.x * w.x), x.x);
+                    add(bins[1], l * w.y, x.y);
+                }
+            }
+            if (disc2 > a2) {
+                const float area = (min(disc2, b2) - a2) / disc2 * inv;
+                if (near) {
+                    // Of a thing almost in focus the layer holds only a share.
+                    const float whole = tap.a > 0.0 ? dofShare(2.0 * sqrt(dofRadii2(tap, thin).x)) : 1.0;
+                    past += area * clamp(1.0 - (1.0 - textureLod(backTex, uv, level).a) * (1.0 - far) / max(whole, 1e-3), 0.0, 1.0);
+                } else {
+                    shown += area * tap.a * far;
+                }
+            }
+        }
+        // The discs too small for that level: of those only the pixel's own
+        // reaches it.
+        if (k == 1 && level > 0.0 && own.a > 0.0) {
+            const vec2 x = binOf(own2, spans);
+            for (int h = 0; h < 2; ++h) {
+                const float c = sqrt(own2[h]), held = mix(dofInLevel(c, int(level)), dofInLevel(c, int(level) + 1), fract(level));
+                add(bins[0], vec4(h == 0 ? vec3(0.0) : ownThin.rgb * unit, 0.5 * own.a / max(own2[h], 1e-5)) * (min(own2[h], b2) * (1.0 - held)), x[h]);
+            }
+        }
+        a = b;
+    }
+
+    // That surface fills all of the lens but what shows something farther.
+    const float has   = bins[0].sum[0].a + bins[0].sum[1].a + bins[0].sum[2].a;
+    const float fills = (near ? own.a : lens) * (1.0 - min(near ? past : shown, 1.0));
+    vec4 sum = vec4(0.0);
+    fill(sum, bins[0], near, lens, clamp(fills / max(has, 1e-4), 1.0, 8.0));
+    fill(sum, bins[1], near, lens, 1.0);
+    return sum;
+}
+
+// What a thing in front of the focus plane hides is not in the picture. Past a
+// thin one (a twig, a blade of grass) it is guessed from what lies on either side
+// of it: along the line on which the two sides agree best, and the nearer the
+// better. So a stripe goes on behind a twig that crosses it. A side that is out of
+// focus is blurred: `behind`, as far as the blur reaches in here (its lens share),
+// else from a coarse level by the side.
+vec3 hiddenBy(vec4 behind, float farRadius, float own2, vec2 nearRadii) {
+    const int   kLines = 8;
+    const int   kSteps = 12;
+    const float farLevel = clamp(log2(max(farRadius, 1.0)), 0.0, kLastLevel);
+    const vec3  blurred  = behind.rgb / max(behind.a, 1e-5);
+    const float known    = min(behind.a * 2.0, 1.0);
+    // What lies farther may be in front of the focus plane itself: a post before the
+    // ground it stands on. Read where the small discs are, and a step late, for a
+    // texel on the outline holds both.
+    const bool  two       = own2 > 0.0 && nearRadii.y * nearRadii.y < 0.7 * own2;
+    const float nearLevel = max(log2(max(nearRadii.y, 1e-3) / 1.44), 0.0);
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < kLines; ++i) {
+        const float t   = 3.14159265 * (float(i) + 0.5) / float(kLines);
+        const vec2  dir = vec2(cos(t), sin(t));
+        vec3  side[2];
+        float dist[2];
+        float seen[2];
+        for (int e = 0; e < 2; ++e) {
+            // Outwards until the thing in front no longer hides the view.
+            vec4  c = vec4(0.0);
+            float d = 0.0, r = 1.0, was = 0.0;
+            for (int k = 0; k < kSteps && c.a < 0.95; ++k, r *= 1.4) {
+                const vec2 p = gPx + dir * (e == 0 ? r : -r);
+                if (any(lessThan(p, vec2(0.0))) || any(greaterThan(p, gPart))) break;
+                const float level = max(log2(0.35 * r), 0.0);
+                const vec2  uv = uvAt(p, level);
+                vec4 s = textureLod(backTex, uv, level);
+                const vec4 f = textureLod(farTex, uv, level);
+                if (f.a > 0.0) {
+                    vec3 soft = blurred;
+                    if (known < 1.0) {
+                        const vec4 g = textureLod(farTex, uvAt(p, farLevel), farLevel);
+                        soft = mix(g.a > 0.01 ? g.rgb / g.a : f.rgb / f.a, blurred, known);
+                    }
+                    s.rgb = max(s.rgb + soft * f.a - f.rgb, 0.0);
+                }
+                if (two && s.a < 1.0) {
+                    const float l   = min(level, nearLevel);
+                    const vec2  at  = uvAt(p, l);
+                    const vec4  n   = textureLod(nearTex, at, l);
+                    const float far = farther(true, dofRadii2(n, textureLod(nearThinTex, at, l)).y, own2);
+                    s   = vec4(s.rgb, min(s.a, 1.0)) + n * min(far, was);
+                    was = far;
+                }
+                s *= (1.0 - c.a) * smoothstep(0.3, 0.9, s.a) / max(s.a, 1e-4);
+                c += s;
+                d += r * s.a;
+            }
+            seen[e] = c.a;
+            side[e] = max(c.rgb, 0.0) / max(c.a, 1e-4);
+            dist[e] = d / max(c.a, 1e-4) + 1.0;
+        }
+        const float both = seen[0] * seen[1], one = seen[0] + seen[1];
+        if (one <= 0.0) continue;
+        const float n0 = seen[0] * dist[1], n1 = seen[1] * dist[0];
+        const vec3  d  = abs(side[0] - side[1]) / (side[0] + side[1] + 1e-4);
+        const float agree = exp(-8.0 * max(d.x, max(d.y, d.z)));
+        const float w = (both * agree + 0.01) * one / (dist[0] * dist[1]);
+        sum += vec4((side[0] * n0 + side[1] * n1) / (n0 + n1), 1.0) * w;
+    }
+    // Deep inside a large one, where few lines or none get out: what is about.
+    const float kAbout = 3e-4;// against a line whose sides agree, some 50 px each way
+    if (sum.a < 30.0 * kAbout) {
+        vec4 about = vec4(0.0);
+        for (float level = 2.0; level <= kLastLevel && about.a < 0.99; level += 1.0) {
+            about += textureLod(backTex, uvAt(gPx, level), level) * (1.0 - about.a);
+        }
+        sum += vec4(about.rgb / max(about.a, 1e-5), 1.0) * (kAbout * (1.0 - sum.a / (30.0 * kAbout)));
+    }
+    return sum.rgb / sum.a;
 }
 
 void main() {
     const ivec2 hp = ivec2(gl_GlobalInvocationID.xy);
     if (hp.x >= int(pc.halfW) || hp.y >= int(pc.halfH)) return;
+    gPx   = vec2(hp) + 0.5;
+    gSize = vec2(textureSize(nearTex, 0));
+    gPart = vec2(float(pc.halfW), float(pc.halfH));
 
-    const ivec2 mx     = ivec2(int(pc.halfW) - 1, int(pc.halfH) - 1);
-    const vec4  center = texelFetch(halfTex, hp, 0);
+    // Read between the tiles, so the pattern grows and shrinks without steps.
+    // Tiles are 8 half-res px wide; a split-screen pane's are a part of the image.
+    const vec2 tiles  = vec2(textureSize(tileTex, 0));
+    const vec2 part   = ceil(gPart / 8.0);
+    const vec4 radii  = textureLod(tileTex, clamp(gPx / 8.0, vec2(0.5), part - 0.5) / tiles, 0.0);
 
-    // Bilinearly sample the DILATED tile max so the gather radius varies
-    // smoothly per pixel instead of stepping at each 8×8-tile (16 full-res
-    // px) boundary. The per-tile-constant radius was the staircase of halo
-    // blocks along every depth discontinuity: R jumped a whole tile at a
-    // time, so the blur size and the passthrough onset both quantized to the
-    // tile grid. The dilate already made neighbouring tiles' maxima agree to
-    // within one tile, so interpolating between them can only smooth the
-    // radius, never under-search a bokeh a tile away. Tile texels are 8
-    // half-res px wide, centred at 8·t+3.5, so a half-res pixel hp samples at
-    // texel coordinate (hp−3.5)/8 → uv = (hp+0.5)/(8·texels), the texels of the
-    // image: a split-screen pane's tiles are a part of them, and the lookup is
-    // kept inside it.
-    const vec2  tiles  = vec2(textureSize(tileTex, 0));
-    const vec2  tileUV = min((vec2(hp) + 0.5) / (8.0 * tiles), (vec2(float(pc.tilesW), float(pc.tilesH)) - 0.5) / tiles);
-    const vec2  tm     = texture(tileTex, tileUV).rg;// bilinear (maxNear, maxFar)
-    const float R      = max(tm.r, tm.g);
+    vec4  front = vec4(0.0), behind = vec4(0.0);
+    float past = 1.0, disc2 = 0.0, unused, unused2;
+    if (radii.x > 0.0) front = blur(true, radii.xz, 1.0, past, disc2);
 
-    if (R <= kNearFrom) {// whole neighbourhood sharp: passthrough
-        imageStore(farImg, hp, vec4(center.rgb, 0.0));
-        imageStore(nearImg, hp, vec4(0.0));
-        return;
+    // Behind it. Needed where the picture is out of focus behind the focus plane
+    // and where something in front hides it, a texel round for the upsampling.
+    const vec2  shares = vec2(texelFetch(nearTex, hp, 0).a, texelFetch(farTex, hp, 0).a);
+    const float open   = min(shares.x + shares.y, 1.0);
+    const vec2  round_ = vec2(textureLod(nearTex, uvAt(gPx, 1.0), 1.0).a, textureLod(farTex, uvAt(gPx, 1.0), 1.0).a);
+    const bool  hides  = round_.x > 0.0 || shares.x > 0.0;
+    if (radii.y > 0.0 && (hides || round_.y > 0.0 || shares.y > 0.0)) {
+        // What is in focus here stands before all of it.
+        if (open > 1e-3) behind = blur(false, radii.yw, open, unused, unused2) / open;
     }
-
-    // Interleaved gradient noise → static per-pixel disc rotation.
-    const float ign = fract(52.9829189 * fract(0.06711056 * float(hp.x) + 0.00583715 * float(hp.y)));
-    const float rot = ign * 6.2831853;
-    const float cr = cos(rot), sr = sin(rot);
-
-    // Center tap (dist 0).
-    const float cFar = max(center.a, 0.0);
-    float wF = clamp(cFar + 1.0, 0.0, 1.0);
-    float wN = clamp(max(-center.a, 0.0) + 1.0, 0.0, 1.0) * step(0.0, -center.a);
-    vec3  farAcc  = center.rgb * wF;
-    float farW    = wF;
-    vec3  nearAcc = center.rgb * wN;
-    float nearW   = wN;
-
-    // FAR: behind the focus plane a farther thing's blur does not spread over a
-    // nearer one past the nearer one's own (the nearer stands in front of it):
-    // a tap reaches the center by the smaller of the two CoCs, so the gather
-    // needs to look no further than the center's own CoC, whatever the tiles
-    // say. Taking the tap's CoC alone, a far background's 10-px blur flooded
-    // an out-of-focus glass in front of it as far as the tile radius reached,
-    // and that radius jumped a whole tile as the glass's silhouette crossed a
-    // tile border with the TAA jitter: the glass's side flickered dark. The
-    // outer ring at the center's CoC itself: a pixel further, a tap there
-    // weighs nothing (min(tap, center) - dist + 1 <= 0).
-    const float Rf = min(R, cFar);
-    // With nothing near in the tiles and a background 3 px or more out of focus
-    // no near tap counts (nearRadius), and that disc is not fetched.
-    const float Rn      = nearRadius(tm, tm.r);
-    const bool nearDisc = tm.r > 0.0 || tm.g < 3.0;
-    // The far disc's own taps are fetched only where they can differ. Where the
-    // center blurs as far as the near disc reaches they are that disc's, below.
-    // Under half a pixel every one lands on the center itself at weight 1, so
-    // the average is the center's colour, which farAcc already holds.
-    const bool oneDisc = nearDisc && Rf == Rn;
-    if (!oneDisc && Rf >= 0.5) {
-        for (int ring = 0; ring < 3; ++ring) {
-            const int   n  = kRingTaps[ring];
-            const float rr = kRingR[ring] * Rf;
-            for (int i = 0; i < n; ++i) {
-                const float a = 6.2831853 * (float(i) + 0.5) / float(n);
-                vec2 o = vec2(cos(a), sin(a));
-                o = vec2(o.x * cr - o.y * sr, o.x * sr + o.y * cr) * rr;
-                const ivec2 q   = clamp(hp + ivec2(round(o)), ivec2(0), mx);
-                const vec4  tap = texelFetch(halfTex, q, 0);
-                const float tF  = clamp(min(max(tap.a, 0.0), cFar) - rr + 1.0, 0.0, 1.0);
-                farAcc += tap.rgb * tF;
-                farW   += tF;
-            }
-        }
-    }
-
-    // NEAR: a foreground's blur spills over whatever is behind it, so its taps
-    // search the tiles' near radius (a big bokeh a tile away).
-    if (nearDisc) {
-        for (int ring = 0; ring < 3; ++ring) {
-            const int   n  = kRingTaps[ring];
-            const float rr = kRingR[ring] * Rn;
-            for (int i = 0; i < n; ++i) {
-                const float a = 6.2831853 * (float(i) + 0.5) / float(n);
-                vec2 o = vec2(cos(a), sin(a));
-                o = vec2(o.x * cr - o.y * sr, o.x * sr + o.y * cr) * rr;
-                const ivec2 q   = clamp(hp + ivec2(round(o)), ivec2(0), mx);
-                const vec4  tap = texelFetch(halfTex, q, 0);
-                const float cN  = max(-tap.a, 0.0);
-                const float tN  = clamp(cN - kRingR[ring] * nearRadius(tm, cN) + 1.0, 0.0, 1.0);
-                nearAcc += tap.rgb * tN;
-                nearW   += tN;
-                if (oneDisc) {
-                    const float tF = clamp(min(max(tap.a, 0.0), cFar) - rr + 1.0, 0.0, 1.0);
-                    farAcc += tap.rgb * tF;
-                    farW   += tF;
-                }
-            }
-        }
-    }
-
-    const vec3  farC     = farAcc / max(farW, 1e-4);
-    const vec3  nearC    = nearAcc / max(nearW, 1e-4);
-    const float coverage = clamp(nearW * (2.0 / kTapCount), 0.0, 1.0) * smoothstep(kNearFrom, kNearFull, R);
-    imageStore(farImg, hp, vec4(farC, 0.0));
-    // PREMULTIPLIED by the coverage. The combine upsamples this field
-    // bilinearly, and its neighbours include the passthrough texels above
-    // (vec4(0): no near field). Straight colour filtered against them halves
-    // the colour AND the alpha, so the composite midway is
-    // scene·(1 − a/2) + near·a/4. Around the focus band the coverage is 1
-    // (every tap within a pixel of the centre counts) and near ≈ scene, so
-    // that is a quarter darker than both sides: the thin dark lines that
-    // traced every passthrough border (rectangle outlines on the ground
-    // around the focus band, a box across a bright emissive). Premultiplied,
-    // the filter interpolates what is composited.
-    imageStore(nearImg, hp, vec4(nearC * coverage, coverage));
+    const vec4  here  = texelFetch(backTex, hp, 0);
+    const float blurs = min(behind.a * 4.0, 1.0);
+    const vec3  back  = mix(here.rgb / max(here.a, 1e-5), behind.rgb / max(behind.a, 1e-5), here.a > 0.0 ? blurs : 1.0);
+    // How much this pixel has to say of the blurred picture where it is brought to
+    // full res: nothing where a thing in front fills it and no blur reaches in,
+    // and next to nothing where all is in focus.
+    const float says = (here.a > 0.0 ? 1.0 : blurs) * clamp(open * 10.0, 1e-3, 1.0);
+    imageStore(nearOut, hp, front);
+    imageStore(farOut, hp, vec4(back, 1.0) * says);
+    past = min(past, 1.0);
+    imageStore(hiddenOut, hp, hides && past > 0.0 ? vec4(hiddenBy(behind, radii.y, disc2, radii.xz) * past, past) : vec4(0.0));
 }

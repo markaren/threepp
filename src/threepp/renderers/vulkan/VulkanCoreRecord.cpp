@@ -1832,8 +1832,8 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             // picture, which defocuses cleanly here.
             const bool dofOn = !secondary && dofEnabled_ && !view().orthoFrame_;
             // The defocus of `colour` (colourExt) from the render-extent depth:
-            // the CoC in the colour's pixels, its clamp the same share of the
-            // picture height at either extent (32 px of the render extent).
+            // the CoC in the colour's pixels, its largest radius an eighth of the
+            // picture's height (135 px of 1080).
             // `unjittered`: the colour has no jitter (the upscaler's output)
             // and the depth has this frame's, which moved its content by
             // (-jx, +jy) render pixels, y down (VulkanCoreUploads.cpp: the
@@ -1845,17 +1845,16 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
                 const float shiftX = unjittered ? -view().taaJitterTexels_[0] : 0.f;
                 const float shiftY = unjittered ? view().taaJitterTexels_[1] : 0.f;
                 const float kSensorH = prepOut().filmHeightM;// sensor height (m)
-                const float pxScale  = static_cast<float>(colourExt.height) /
-                                      static_cast<float>(std::max(region().renderExt.height, 1u));
-                const float maxCocPx = 32.f * pxScale;
+                const float maxCocPx = static_cast<float>(colourExt.height) / 8.f;
                 const float fl = (kSensorH * 0.5f) / std::max(prepOut().tanHalfFovY, 1e-3f);
                 const float S  = std::max(focusDistance_, fl * 2.f);
                 const float cocScale = fl * fl / (std::max(camAperture_, 0.1f) * (S - fl)) *
                                        (static_cast<float>(colourExt.height) / kSensorH) * 0.5f;
                 vulkan::DofPass* const dp = &dof;
-                auto pass = g.addPass(name, [this, f, dp, colourExt, cocScale, S, maxCocPx, shiftX, shiftY](VkCommandBuffer c) {
+                const float exposure = currentExposure() / std::max(preExposure(), 1e-30f);// what the picture lacks
+                auto pass = g.addPass(name, [this, f, dp, colourExt, cocScale, S, maxCocPx, exposure, shiftX, shiftY](VkCommandBuffer c) {
                     gpuTimings_->begin(c, TP_Dof, f);
-                    dp->record(c, f, colourExt.width, colourExt.height, cocScale, S, maxCocPx,
+                    dp->record(c, f, colourExt.width, colourExt.height, cocScale, S, maxCocPx, exposure,
                                region().renderExt.width, region().renderExt.height, shiftX, shiftY);
                     gpuTimings_->end(c, TP_Dof, f);
                 });
@@ -1875,8 +1874,8 @@ void VulkanRenderer::Impl::addUpscaleAndPostPasses(rg::RenderGraph& g, uint32_t 
             // DLSS path below), with ray reconstruction or in the fast mode.
             bool dofAfterUpscale = false;
 #if defined(THREEPP_WITH_DLSS)
-            dofAfterUpscale = dofOn && (rrShadeActive() || fastMode_) && useDlss() && dlss_ && dlss_->valid() &&
-                              !dlss_->failing() && upscalerFullFrame && dofUpscaled_ && dofUpscaled_->valid();
+            dofAfterUpscale = dofOn && dofOnUpscaled() && dlss_ && dlss_->valid() && !dlss_->failing() &&
+                              upscalerFullFrame && dofUpscaled_ && dofUpscaled_->valid();
 #endif
             if (dofOn && !dofAfterUpscale && dof_ && dof_->valid()) {
                 addDof(*dof_, sceneHdr, region().renderExt, /*unjittered=*/false, "dof");
