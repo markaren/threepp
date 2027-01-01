@@ -40,6 +40,7 @@ struct CharacterController::Impl {
     Vector3 velocity;
     float yaw = 0.f;
     float turning = 0.f;
+    float round = 0.f;// see Body
     float climb = 0.f;
     bool grounded = false;
     bool crouched = false;
@@ -430,7 +431,7 @@ void CharacterController::teleport(const Vector3& position, float yaw) {
     d.position = position;
     d.velocity.set(0.f, 0.f, 0.f);
     d.yaw = wrapPi(yaw);
-    d.turning = 0.f;
+    d.turning = d.round = 0.f;
     d.bend = {};
     d.climb = 0.f;
     d.grounded = false;
@@ -476,10 +477,15 @@ void CharacterController::steer(Body& d, const Settings& settings, const Input& 
         aim = std::atan2(facing.x, facing.z);
     }
     const float off = wrapPi(aim - d.yaw);
+    // Back the way it came it goes as people do: it slows down, turns over a few steps, no faster than the feet and
+    // the hips follow, and is half round before it picks up speed again. Once begun, the whole turn is like that.
+    const float back = moving > 0.05f && settings.facing == Facing::Movement && !d.crawling ? std::abs(wrapPi(std::atan2(wish.x, wish.z) - d.yaw)) : 0.f;
+    d.round = back < 0.45f ? d.round * (1.f - approach(7.f, dt)) : std::max(d.round, smooth(1.75f, 2.5f, back));
+    const float round = momentum * d.round;
     // On the spot no faster than the feet can step round.
-    const float fastest = settings.turnSpeed * (d.crawling ? 0.20f : mix(1.f, mix(0.50f, 0.72f, smooth(0.1f, 0.9f, speed)), momentum));
-    const float rate = std::clamp(off * 12.f, -fastest, fastest);
-    d.turning += (rate - d.turning) * approach(22.f, dt);
+    const float fastest = settings.turnSpeed * (d.crawling ? 0.20f : mix(1.f, mix(mix(0.50f, 0.72f, smooth(0.1f, 0.9f, speed)), 0.47f, round), momentum));
+    const float rate = std::clamp(off * mix(12.f, 7.f, round), -fastest, fastest);
+    d.turning += (rate - d.turning) * approach(mix(22.f, 12.f, round), dt);
     const float turn = std::abs(d.turning * dt) > std::abs(off) ? off : d.turning * dt;
     d.yaw = wrapPi(d.yaw + turn);
 
@@ -488,7 +494,7 @@ void CharacterController::steer(Body& d, const Settings& settings, const Input& 
     if (settings.facing == Facing::Movement) {
         if (moving > 0.05f) {// slow while it turns round
             const float ahead = (wish.x * std::sin(d.yaw) + wish.z * std::cos(d.yaw)) / moving;
-            top *= mix(0.25f, 1.f, smooth(-0.6f, 0.7f, ahead));
+            top *= mix(mix(0.25f, 0.10f, round), 1.f, smooth(mix(-0.6f, -0.25f, round), mix(0.7f, 0.95f, round), ahead));
         }
     } else if (moving > 0.05f) {
         const float ahead = (wish.x * std::sin(d.yaw) + wish.z * std::cos(d.yaw)) / moving;
@@ -504,7 +510,7 @@ void CharacterController::steer(Body& d, const Settings& settings, const Input& 
     const Vector3 way = speed > 0.05f ? flat * (1.f / speed) : normalized(wish, {0.f, 0.f, 1.f});
     float along = change.dot(way);
     const float fading = mix(0.50f, 0.20f, clamp01(speed / std::max(settings.runSpeed, 0.1f)));
-    along = std::clamp(along, -settings.braking * mix(1.f, 0.40f, momentum) * air * dt,
+    along = std::clamp(along, -settings.braking * mix(1.f, mix(0.40f, 0.26f, round * (1.f - weight)), momentum) * air * dt,
                        settings.acceleration * mix(1.f, fading, momentum) * air * dt);
     // Across it: what the feet can hold in a bend.
     Vector3 across = change - way * change.dot(way);
@@ -577,11 +583,12 @@ void CharacterController::update(float dt, const Input& input) {
     d.bend.follow(d.input, input, dt);
     d.input = input;
 
-    Body body{d.velocity, d.yaw, d.turning, d.climb, d.grounded, d.crouched, d.low > 0.f};
+    Body body{d.velocity, d.yaw, d.turning, d.climb, d.grounded, d.crouched, d.low > 0.f, d.round};
     const auto takeOver = [&] {
         d.velocity = body.velocity;
         d.yaw = body.yaw;
         d.turning = body.turning;
+        d.round = body.round;
     };
     const bool tumble = input.roll && !d.rollHeld;
     d.rollHeld = input.roll;
@@ -845,7 +852,7 @@ HumanoidAnimator::Motion CharacterController::motion() const {
     out.crawl = d.low;
     out.lie = d.flat;
     out.rolled = d.rolled;
-    const Body body{d.velocity, d.yaw, d.turning, d.climb, d.grounded, d.crouched, d.low > 0.f};
+    const Body body{d.velocity, d.yaw, d.turning, d.climb, d.grounded, d.crouched, d.low > 0.f, d.round};
     if (d.boarding.describe(out, body, settings) || d.climber.describe(out, body, settings) || d.traversal.describe(out, body, settings) || !d.grounded) return out;
     if ((d.low > 0.f && d.low < 1.f) || d.flat > 0.f) return out;
     if (d.goesThere()) {

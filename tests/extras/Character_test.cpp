@@ -1042,6 +1042,127 @@ TEST_CASE("turning round on the spot, the feet step round with the body") {
     CHECK(std::abs(std::remainder(w.controller.yaw() - 3.1f, math::TWO_PI)) < 0.05f);
 }
 
+namespace {
+
+    // The shortest way between two lines from a to b.
+    float between(const Vector3& a0, const Vector3& a1, const Vector3& b0, const Vector3& b1) {
+
+        const Vector3 u = a1 - a0, v = b1 - b0, w = a0 - b0;
+        const float a = u.dot(u), b = u.dot(v), c = v.dot(v), d = u.dot(w), e = v.dot(w), n = a * c - b * b;
+        float s = n > 1e-9f ? std::clamp((b * e - c * d) / n, 0.f, 1.f) : 0.f, t = (b * s + e) / c;
+        if (t < 0.f) {
+            t = 0.f;
+            s = std::clamp(-d / a, 0.f, 1.f);
+        } else if (t > 1.f) {
+            t = 1.f;
+            s = std::clamp((b - d) / a, 0.f, 1.f);
+        }
+        return (w + u * s - v * t).length();
+    }
+
+    float betweenFeet(const HumanoidAnimator& animator) {
+
+        const auto at = [&](HumanoidRig::Joint j) { return worldOf(animator, j); };
+        const Vector3 l = at(HumanoidRig::FootL), r = at(HumanoidRig::FootR);// and on past the ball, to the toes
+        return between(l, l + (at(HumanoidRig::ToeL) - l) * 1.3f, r, r + (at(HumanoidRig::ToeR) - r) * 1.3f);
+    }
+
+    float betweenShins(const HumanoidAnimator& animator) {
+
+        const auto at = [&](HumanoidRig::Joint j) { return worldOf(animator, j); };
+        return between(at(HumanoidRig::CalfL), at(HumanoidRig::FootL), at(HumanoidRig::CalfR), at(HumanoidRig::FootR));
+    }
+
+}// namespace
+
+TEST_CASE("turning round he slows down, steps round and keeps his feet off each other") {
+
+    const auto level = floorOnly();
+    const int pace = GENERATE(0, 1, 2, 3);// standing, walking, running, crouched
+    const float side = GENERATE(1.f, -1.f);
+    INFO("pace " << pace << ", side " << side);
+
+    for (int moment = 0; moment < 12; ++moment) {
+
+        INFO("moment " << moment);
+        Walker walker(*level);
+        auto input = forward(pace == 2);
+        input.crouch = pace == 3;
+        if (pace == 0) input.forward = 0.f;
+        walker.run(2.f + 0.05f * static_cast<float>(moment), input);
+
+        const float aim = side * (math::PI - 0.02f);
+        input.forward = std::cos(aim);
+        input.strafe = std::sin(aim);
+
+        float yaw = walker.controller.yaw(), slowest = 1e9f, fastest = 0.f, feet = 1e9f, shins = 1e9f, done = -1.f, slid = 0.f;
+        int steps = 0;
+        bool down[2] = {true, true};
+        Vector3 ball[2];
+        for (int k = 0; k < 110; ++k) {
+            walker.step(input);
+            walker.model->updateMatrixWorld(true);
+            const auto& animator = *walker.animator;
+            fastest = std::max(fastest, std::abs(std::remainder(walker.controller.yaw() - yaw, math::TWO_PI)) / dt);
+            yaw = walker.controller.yaw();
+            const auto v = walker.controller.velocity();
+            const float speed = std::hypot(v.x, v.z);
+            slowest = std::min(slowest, speed);
+            feet = std::min(feet, betweenFeet(animator));
+            shins = std::min(shins, betweenShins(animator));
+            if (done < 0.f && std::abs(std::remainder(yaw - math::PI, math::TWO_PI)) < 0.2f && speed > (pace == 3 ? 0.8f : 1.25f)) done = static_cast<float>(k) * dt;
+            for (int i = 0; i < 2; ++i) {
+                const bool on = animator.foot(i == 0).planted;
+                const Vector3 at = worldOf(animator, i == 0 ? HumanoidRig::ToeL : HumanoidRig::ToeR);
+                if (on && !down[i]) ++steps;
+                if (on && down[i] && k > 0) slid = std::max(slid, std::hypot(at.x - ball[i].x, at.z - ball[i].z) / dt);
+                down[i] = on;
+                ball[i] = at;
+            }
+        }
+        CHECK(fastest < 4.6f);// no turntable
+        CHECK(slowest < (pace == 2 ? 0.6f : 0.15f));
+        CHECK(done > 0.5f);
+        CHECK(done < (pace == 2 ? 1.5f : 1.1f));// and it does not take him for ever
+        CHECK(steps >= 3);
+        CHECK(steps <= 7);
+        CHECK(feet > 0.08f);
+        CHECK(shins > 0.085f);
+        CHECK(slid < 1.6f);// what the ball moves as the foot rolls over it
+    }
+}
+
+TEST_CASE("without a path ahead the feet follow the bend all the same") {
+
+    // Somebody else moves the body and tells no more than where it is and how fast it goes.
+    for (int moment = 0; moment < 12; ++moment) {
+
+        INFO("moment " << moment);
+        const auto model = HumanoidModel::create();
+        const auto animator = HumanoidAnimator::create(*model);
+        HumanoidAnimator::Motion motion;
+        animator->reset(motion);
+        const float speed = 1.4f, rate = 3.2f;
+        const int begins = 120 + 3 * moment, turns = static_cast<int>(math::PI / rate / dt);
+        float lowest = 1e9f, crossed = 0.f;
+        for (int k = 0; k < begins + turns + 60; ++k) {
+            if (k >= begins && k < begins + turns) motion.yaw += rate * dt;
+            motion.velocity.set(speed * std::sin(motion.yaw), 0.f, speed * std::cos(motion.yaw));
+            motion.position += motion.velocity * dt;
+            model->position.copy(motion.position);
+            animator->update(dt, motion);
+            if (k < begins) continue;
+            model->updateMatrixWorld(true);
+            lowest = std::min(lowest, worldOf(*animator, HumanoidRig::Pelvis).y);
+            const Vector3 left = worldOf(*animator, HumanoidRig::ThighL) - worldOf(*animator, HumanoidRig::ThighR);
+            const Vector3 apart = worldOf(*animator, HumanoidRig::FootL) - worldOf(*animator, HumanoidRig::FootR);
+            crossed = std::max(crossed, -(apart.x * left.x + apart.z * left.z) / std::hypot(left.x, left.z));
+        }
+        CHECK(lowest > 0.885f);// they used to land straight ahead, too far out to reach from up there
+        CHECK(crossed < 0.14f);
+    }
+}
+
 TEST_CASE("the body does not fall through the gaps between planks") {
 
     // Treads of two planks with a gap between them and nothing under them but a slope close below, as a
@@ -1284,7 +1405,7 @@ TEST_CASE("he climbs a ladder rung by rung, up and down") {
                 Climb climb{tower, w};
                 // down, he walks to the edge and turns round there
                 int after = 0;
-                for (int i = 0; i < 60 * 20 && after < 60; ++i) {
+                for (int i = 0; i < 60 * 20 && after < 75; ++i) {
                     w.step(towards(up ? math::PI : 0.f, 1.f, fast));
                     climb.look();
                     if (climb.frames > 0 && !w.controller.climbing()) ++after;

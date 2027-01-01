@@ -127,6 +127,7 @@ namespace threepp {
             bool grounded = true;
             bool crouched = false;
             bool crawling = false;
+            float round = 0.f;// 0 to 1: it is turning round, which takes it a few steps
 
             // Call after moving, with how far it went and the rise over run of the ground just ahead,
             // if known: it eases off before the first step.
