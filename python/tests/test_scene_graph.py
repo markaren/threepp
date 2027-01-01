@@ -318,6 +318,37 @@ def test_soft_mesh_with_a_bone_in_it():
         sag(firmness=lambda p: 0.0)
 
 
+def test_soft_mesh_is_cut():
+    pytest.importorskip("numpy")
+    crumb = tp.MeshStandardMaterial()
+    loaf = tp.SoftMesh(tp.BoxGeometry(0.12, 0.06, 0.06), tp.MeshStandardMaterial(), cells=12, max_substep=1 / 960,
+                       inside=crumb, inside_uv=lambda p: tp.Vector2(p.z, p.y), friction=0.4)
+    assert loaf.inside.material == crumb
+    loaf.gravity.set(0, 0, 0)
+    whole = loaf.volume(0)
+    assert whole == pytest.approx(0.12 * 0.06 * 0.06, rel=1e-3)
+
+    def at(y):
+        return tp.Matrix4().make_translation(0.01, y, 0)
+
+    knife = loaf.add_frame(at(0.05))
+    loaf.add_blade(tp.Vector3(0, 0, -0.05), tp.Vector3(0, 0, 0.05), tp.Vector3(0, 1, 0), height=0.1, frame=knife)
+    assert loaf.blade_count == 1
+    for i in range(30):
+        loaf.set_frame(knife, at(0.05 - 0.003 * i))
+        loaf.step(1 / 60)
+        loaf.solve()
+    assert loaf.part_count == 2
+    halves = sorted(loaf.volume(p) for p in range(2))
+    assert halves[0] == pytest.approx(0.05 * 0.06 * 0.06, rel=0.05)
+    assert sum(halves) == pytest.approx(whole, rel=1e-5)
+    loaf.clear_blades()
+    assert loaf.blade_count == 0
+
+    plain = tp.SoftMesh(tp.BoxGeometry(0.12, 0.06, 0.06), tp.MeshStandardMaterial(), cells=12)
+    assert plain.inside is None  # only a body with an inside can be cut
+
+
 def test_river_runs_down_its_bed():
     np = pytest.importorskip("numpy")
 

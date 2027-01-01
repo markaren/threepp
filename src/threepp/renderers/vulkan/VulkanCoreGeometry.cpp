@@ -1561,8 +1561,13 @@ void VulkanRenderer::Impl::refreshTetBlas(Mesh& m, TetMeshState& st) {
                 if (st.stillFrames <= vulkan::RiverState::kReports) pendingTetRebuilds_.push_back(&st);
                 return;
             }
-            if (st.soft) {
-                vulkan::SoftMeshSolver::takeSteps(static_cast<SoftMesh&>(m), *st.soft);
+            if (st.soft || st.insideOf) {
+                const auto& body = static_cast<const SoftMesh&>(st.soft ? m : *st.insideOf);
+                if (st.soft) vulkan::SoftMeshSolver::takeSteps(static_cast<SoftMesh&>(m), *st.soft);
+                if (const auto version = body.impl().version; st.softVersion != version) {
+                    stageSoftSurface(m, st);
+                    st.softVersion = version;
+                }
                 pendingTetRebuilds_.push_back(&st);
                 return;
             }
@@ -1590,6 +1595,34 @@ void VulkanRenderer::Impl::refreshTetBlas(Mesh& m, TetMeshState& st) {
             st.tetPosSlot = (st.tetPosSlot + 1) % TetMeshState::kTetPosSlots;
             uploadHostVisible(ctx->allocator(), st.tetPos[st.tetPosSlot], tetImg.data(), bytes);
             pendingTetRebuilds_.push_back(&st);
+        }
+
+// A soft body that was cut has other triangles on the vertices it has room for:
+// its index, uv and color, as its geometry has them now, into a buffer of this
+// frame's for recordTetDeforms to copy from.
+void VulkanRenderer::Impl::stageSoftSurface(const Mesh& m, TetMeshState& st) {
+            const auto geom = m.geometry();
+            const auto room = [](const Buffer& b) { return static_cast<size_t>(b.size); };
+            std::vector<uint8_t> bytes(room(st.blas->index) + room(st.blas->uv) + room(st.blas->color));
+            size_t at = 0;
+            const auto put = [&](const void* from, size_t size, const Buffer& to) {
+                if (from) std::memcpy(bytes.data() + at, from, std::min(size, room(to)));
+                at += room(to);
+            };
+            const auto* uv = geom->getAttribute<float>("uv");
+            const auto* color = geom->getAttribute<float>("color");
+            put(geom->getIndex()->array().data(), geom->getIndex()->array().size() * sizeof(unsigned int), st.blas->index);
+            put(uv ? uv->array().data() : nullptr, uv ? uv->array().size() * sizeof(float) : 0, st.blas->uv);
+            put(color ? color->array().data() : nullptr, color ? color->array().size() * sizeof(float) : 0, st.blas->color);
+            st.surfaceSlot = (st.surfaceSlot + 1u) % TetMeshState::kTetPosSlots;
+            auto& to = st.surface[st.surfaceSlot];
+            if (to.size < bytes.size()) {
+                destroyBuffer(ctx->allocator(), to);
+                to = createBuffer(ctx->allocator(), ctx->device(), bytes.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_AUTO,
+                                  VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+            }
+            uploadHostVisible(ctx->allocator(), to, bytes.data(), bytes.size());
+            st.surfaceDue = true;
         }
 
 void VulkanRenderer::Impl::rewriteTetPosBinding(TetMeshState& st, VkBuffer buf) {
@@ -5196,8 +5229,9 @@ VulkanRenderer::Impl::TetMeshState* VulkanRenderer::Impl::ensureTetBlas(Mesh& m)
             auto* r2Attr  = geom->getAttribute<float>("tetRestInv2");
             auto mat = m.material();
             auto* soft = dynamic_cast<SoftMesh*>(&m);// solved here, not embedded in somebody else's tetrahedra
+            auto* inside = dynamic_cast<softmesh::Inside*>(&m);// what a blade laid bare of one
             auto* river = dynamic_cast<River*>(&m);
-            const bool solved = soft || river;
+            const bool solved = soft || inside || river;
             if (!posAttr || (solved && !nrmAttr)) return nullptr;
             if (!solved && (!tiAttr || !twAttr || !r0Attr || !r1Attr || !r2Attr)) return nullptr;
             if (!solved && (!mat || !mat->tetTexture)) return nullptr;
@@ -5231,13 +5265,22 @@ VulkanRenderer::Impl::TetMeshState* VulkanRenderer::Impl::ensureTetBlas(Mesh& m)
             StagedUploads inputs;
             if (soft) {
                 if (!softMeshes_) softMeshes_ = std::make_unique<vulkan::SoftMeshSolver>(*ctx);
-                state->soft = std::make_unique<vulkan::SoftMeshState>();
-                std::vector<uint8_t> cage;
-                softMeshes_->create(*soft, *state->soft, cage);
-                state->soft->outPos = state->blas->vertex.address;
-                state->soft->outNrm = state->blas->normal.address;
-                stageUpload(inputs, state->soft->fixed, cage.data(), cage.size());
-                submitStagedUploads(inputs, "ensureTetBlas (cage)");
+                auto& body = softBodies_[soft];
+                if (body && body->owner.gone()) {// another mesh's that was where this one is
+                    softMeshes_->destroy(body->state);
+                    body.reset();
+                }
+                if (!body) {
+                    body = std::make_unique<SoftBody>();
+                    body->owner.bind(m);
+                    softMeshes_->create(*soft, body->state);
+                }
+                state->soft        = &body->state;
+                state->softVersion = soft->impl().version;
+            }
+            if (inside) {
+                state->insideOf    = inside->body;
+                state->softVersion = inside->body->impl().version;
             }
             if (river) {
                 if (!rivers_) rivers_ = std::make_unique<vulkan::RiverSolver>(ctx->device(), ctx->allocator(), ctx->pipelineCache());

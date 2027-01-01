@@ -41,6 +41,19 @@ void placeTet(SoftGlobals G, uint t) {
     SoftVec4(G.rot).v[t * 2u + 1u] = vec4(0.0);
 }
 
+// The cage has changed: what a node and a tetrahedron bring along from the ones they were.
+void carryNode(SoftGlobals G, uint i) {
+    const uint o = SoftUint(G.nodeWas).v[i];
+    SoftVec4(G.x).v[i]     = SoftVec4(G.xWas).v[o];
+    SoftVec4(G.prev).v[i]  = SoftVec4(G.prevWas).v[o];
+    SoftVec4(G.carry).v[i] = SoftVec4(G.carryWas).v[o];
+}
+void carryTet(SoftGlobals G, uint t) {
+    const uint o = SoftUint(G.cellWas).v[t / 5u] * 5u + t % 5u;
+    SoftVec4(G.rot).v[t * 2u]      = SoftVec4(G.rotWas).v[o * 2u];
+    SoftVec4(G.rot).v[t * 2u + 1u] = SoftVec4(G.rotWas).v[o * 2u + 1u];
+}
+
 void predict(SoftGlobals G, SoftStep s, uint i) {
     SoftVec4   X = SoftVec4(G.x), P = SoftVec4(G.prev), K = SoftVec4(G.carry), B = SoftVec4(G.body);
     const vec3 p = X.v[i].xyz;
@@ -159,35 +172,6 @@ void applyNode(SoftGlobals G, uint i) {
     vec3 carry = K.v[i].xyz;
     X.v[i] = vec4(carried(X.v[i].xyz, sum, carry), 0.0);
     K.v[i] = vec4(carry, 0.0);
-}
-
-float outside(SoftCollider c, vec3 p, out vec3 n) {
-    if (c.shape == 0) {// Plane
-        n = c.b;
-        return dot(p - c.a, c.b);
-    }
-    if (c.shape == 3) {// Box
-        const vec3  q = p - c.a, d = abs(q) - c.b, o = max(d, vec3(0.0));
-        const vec3  s = mix(vec3(1.0), vec3(-1.0), lessThan(q, vec3(0.0)));
-        const float l = length(o);
-        if (l > 0.0) {
-            n = o * s / l;
-            return l - c.radius;
-        }
-        if (d.x >= d.y && d.x >= d.z) { n = vec3(s.x, 0.0, 0.0); return d.x - c.radius; }
-        if (d.y >= d.z)               { n = vec3(0.0, s.y, 0.0); return d.y - c.radius; }
-        n = vec3(0.0, 0.0, s.z);
-        return d.z - c.radius;
-    }
-    vec3 q = c.a;
-    if (c.shape == 2) {// Capsule
-        const vec3 e = c.b - c.a;
-        q = c.a + e * clamp(dot(p - c.a, e) / max(dot(e, e), 1e-12), 0.0, 1.0);
-    }
-    const vec3  d = p - q;
-    const float l = length(d);
-    n = l > 1e-9 ? d / l : vec3(0.0, 1.0, 0.0);
-    return l - c.radius;
 }
 
 // How far a ball has to go to be out of what it is in: no ball comes closer to one of another part than the two of them are
@@ -352,19 +336,26 @@ void skinVertex(SoftGlobals G, uint v) {
     vec3        n = cross(f1, f2) * r.x + cross(f2, f0) * r.y + cross(f0, f1) * r.z;
     const float l = length(n);
     n = l > 1e-20 ? n / l : r;
-    SoftOut P = SoftOut(G.outPos), N = SoftOut(G.outNrm);
-    P.v[v * 3u] = p.x; P.v[v * 3u + 1u] = p.y; P.v[v * 3u + 2u] = p.z;
-    N.v[v * 3u] = n.x; N.v[v * 3u + 1u] = n.y; N.v[v * 3u + 2u] = n.z;
+    // What a blade laid bare is a mesh of its own.
+    const bool bare = v >= G.outer;
+    const uint o = (bare ? v - G.outer : v) * 3u;
+    SoftOut P = SoftOut(pc.flag != 0u ? (bare ? G.outPrev2 : G.outPrev) : (bare ? G.outPos2 : G.outPos));
+    P.v[o] = p.x; P.v[o + 1u] = p.y; P.v[o + 2u] = p.z;
+    if (pc.flag != 0u) return;
+    SoftOut N = SoftOut(bare ? G.outNrm2 : G.outNrm);
+    N.v[o] = n.x; N.v[o + 1u] = n.y; N.v[o + 2u] = n.z;
 }
 
 void main() {
     SoftGlobals G = SoftGlobals(pc.globals);
     const uint  i = gl_GlobalInvocationID.x;
-    const uint  n = pc.mode == kTets || pc.mode == kPlaceTets ? G.tetCount : pc.mode == kSkin ? G.vertices : pc.mode == kTouch ? G.ballCount : G.nodes;
+    const uint  n = pc.mode == kTets || pc.mode == kPlaceTets || pc.mode == kCarryTets ? G.tetCount : pc.mode == kSkin ? G.vertices : pc.mode == kTouch ? G.ballCount : G.nodes;
     if (i >= n) return;
     switch (pc.mode) {
         case kPlaceNodes: placeNode(G, i); break;
         case kPlaceTets:  placeTet(G, i); break;
+        case kCarryNodes: carryNode(G, i); break;
+        case kCarryTets:  carryTet(G, i); break;
         case kPredict:    predict(G, SoftSteps(G.steps).s[pc.step], i); break;
         case kTets:       solveTet(G, SoftSteps(G.steps).s[pc.step], i); break;
         case kApply:      applyNode(G, i); break;

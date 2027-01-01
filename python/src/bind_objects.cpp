@@ -724,7 +724,8 @@ namespace threepp_py {
         };
         soft.def(py::init([](std::shared_ptr<BufferGeometry> g, const py::object& mat, int cells, bool hollow, float youngsModulus, float poissonRatio,
                              float density, float viscosity, float damping, float drag, int iterations, float maxSubstep, bool partContact,
-                             std::function<float(const Vector3&)> firmness, float rolling) {
+                             std::function<float(const Vector3&)> firmness, float rolling, const py::object& inside,
+                             std::function<Vector2(const Vector3&)> insideUv, float friction) {
                      SoftMesh::Params p;
                      p.cells         = cells;
                      p.hollow        = hollow;
@@ -739,13 +740,20 @@ namespace threepp_py {
                      p.partContact   = partContact;
                      p.firmness      = std::move(firmness);
                      p.rolling       = rolling;
+                     if (!inside.is_none()) p.inside = as_material(inside);
+                     p.insideUv      = std::move(insideUv);
+                     p.friction      = friction;
                      return SoftMesh::create(g, as_material(mat), p);
                  }),
                  py::arg("geometry"), py::arg("material"), py::arg("cells") = 12, py::arg("hollow") = false, py::arg("youngs_modulus") = 2.5e4f,
                  py::arg("poisson_ratio") = 0.47f, py::arg("density") = 1000.f, py::arg("viscosity") = 0.002f, py::arg("damping") = 2.f,
                  py::arg("drag") = 0.f, py::arg("iterations") = 3, py::arg("max_substep") = 1.f / 480.f, py::arg("part_contact") = false,
-                 py::arg("firmness") = py::none(), py::arg("rolling") = 0.f,
-                 "firmness(point at rest) says how many times stiffer than youngs_modulus the material is there: bone in flesh, which no muscle bends.")
+                 py::arg("firmness") = py::none(), py::arg("rolling") = 0.f, py::arg("inside") = py::none(), py::arg("inside_uv") = py::none(),
+                 py::arg("friction") = 0.35f,
+                 "firmness(point at rest) says how many times stiffer than youngs_modulus the material is there: bone in flesh, which no muscle bends.\n\n"
+                 "With an `inside` material the body can be cut: add_blade(), then move the blade's frame through it. The pieces are parts of the "
+                 "body, touch one another with `friction`, and show the inside material where they were cut. inside_uv(point at rest) places its "
+                 "maps; without it a cut face is laid flat, in metres.")
                 .def_readwrite("gravity", &SoftMesh::gravity)
                 .def_readwrite("wind", &SoftMesh::wind, "The air's velocity (m/s), which `drag` pulls the body toward.")
                 .def_property_readonly("muscles", [](py::object self) {
@@ -766,6 +774,31 @@ namespace threepp_py {
                      py::arg("center"), py::arg("half_extents"), py::arg("radius") = 0.f, py::arg("friction") = 0.4f, py::arg("frame") = -1, "`radius` rounds its edges.")
                 .def("clear_colliders", [](SoftMesh& s) { s.colliders.clear(); })
                 .def_property_readonly("collider_count", [](const SoftMesh& s) { return s.colliders.size(); })
+                .def("add_blade", [](SoftMesh& s, const Vector3& a, const Vector3& b, const Vector3& back, float height, float thickness, float bevel, float friction, int frame) {
+                         SoftMesh::Blade blade;
+                         blade.a         = a;
+                         blade.b         = b;
+                         blade.back      = back;
+                         blade.height    = height;
+                         blade.thickness = thickness;
+                         blade.bevel     = bevel;
+                         blade.friction  = friction;
+                         blade.frame     = frame;
+                         s.blades.push_back(blade);
+                     }, py::arg("a") = Vector3(0.f, 0.f, -0.1f), py::arg("b") = Vector3(0.f, 0.f, 0.1f), py::arg("back") = Vector3(0.f, 1.f, 0.f),
+                     py::arg("height") = 0.08f, py::arg("thickness") = 0.002f, py::arg("bevel") = 0.005f, py::arg("friction") = 0.1f, py::arg("frame") = -1,
+                     "A blade for a body made with an `inside`: a straight edge from a to b and the flat behind it, toward `back`. It cuts where its "
+                     "edge moves forward. Move it with set_frame(frame, pose), before every step().")
+                .def("clear_blades", [](SoftMesh& s) { s.blades.clear(); })
+                .def_property_readonly("inside", [](const SoftMesh& s) { return s.inside(); }, "What blades laid bare, a Mesh of its own under this one; None for a body that cannot be cut.")
+                .def_property_readonly("blade_count", [](const SoftMesh& s) { return s.blades.size(); })
+                .def("volume", [](const SoftMesh& s, int part) {
+                         try {
+                             return s.volume(part);
+                         } catch (const std::out_of_range& e) {
+                             throw py::index_error(e.what());
+                         }
+                     }, py::arg("part") = -1, "m^3 of body at rest, of a part or (-1) of all of them. Pieces that were cut off are parts.")
                 .def("add_frame", [](SoftMesh& s, const Matrix4* pose) { return s.addFrame(pose ? *pose : Matrix4()); }, py::arg("pose") = py::none(),
                      "A rigid frame for pins and colliders to be attached to; returns its number.")
                 .def("set_frame", [](SoftMesh& s, int frame, const Matrix4& pose) {

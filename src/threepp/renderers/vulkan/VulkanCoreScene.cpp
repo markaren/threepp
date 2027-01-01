@@ -134,7 +134,7 @@ namespace {
             if (dynamic_cast<GrassMesh*>(m)) k |= kNodeGrass;
             if (dynamic_cast<ParticleField*>(m)) k |= kNodeField;
             if (dynamic_cast<Windscreen*>(m)) k |= kNodeWindscreen;
-            if (dynamic_cast<SoftMesh*>(m) || dynamic_cast<River*>(m)) k |= kNodeSoft;
+            if (dynamic_cast<SoftMesh*>(m) || dynamic_cast<softmesh::Inside*>(m) || dynamic_cast<River*>(m)) k |= kNodeSoft;
         }
         if (dynamic_cast<Camera*>(&o)) k |= kNodeCamera;
         if (dynamic_cast<Light*>(&o)) k |= kNodeLight;
@@ -1944,6 +1944,7 @@ void VulkanRenderer::Impl::ensureSceneBuilt(Object3D& scene, Camera& camera) {
             // is flat: a nested phase adds to this key too).
             THREEPP_CPUPROF("scene.0_total");
             takeCameraLayers(camera);
+            cutSoftBodies();
             // The locals the phases share (SceneBuildFrame.hpp).
             SceneBuildFrame sb;
             prepareSceneBuild(sb, scene, camera);
@@ -1970,6 +1971,20 @@ void VulkanRenderer::Impl::ensureSceneBuilt(Object3D& scene, Camera& camera) {
             // The materials the entries draw now are the ones the next frames
             // read for edits.
             watchTableMaterials(scene);
+        }
+
+// The soft bodies with a blade at them are cut before anything looks at their
+// geometry. Where such a body is now is read from the last frame the GPU has
+// finished. The wait for it is the one this frame begins with in any case.
+void VulkanRenderer::Impl::cutSoftBodies() {
+            if (softBodies_.empty()) return;
+            THREEPP_CPUPROF("scene.0c_cutSoftBodies");
+            for (auto& [mesh, body] : softBodies_) {
+                if (body->owner.gone() || tetMeshStates.find(mesh) == tetMeshStates.end()) continue;
+                softMeshes_->cut(*body->state.mesh, body->state, [this] {
+                    check(vkWaitForFences(ctx->device(), 1, &inFlight[currentFrame], VK_TRUE, UINT64_MAX), "vkWaitForFences(cut)");
+                });
+            }
         }
 
 // The build's opening: the displacement focus and epoch, the deform queues the last
@@ -4642,7 +4657,7 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                         destroyBuffer(ctx->allocator(), it->second->restInv2);
                         for (auto& slot : it->second->tetPos) destroyBuffer(ctx->allocator(), slot);
                         vulkan::destroyExternalBuffer(ctx->device(), it->second->tetPosExt);
-                        if (it->second->soft) softMeshes_->destroy(*it->second->soft);
+                        for (auto& slot : it->second->surface) destroyBuffer(ctx->allocator(), slot);
                         if (it->second->river) rivers_->destroy(*it->second->river);
                         destroyBuffer(ctx->allocator(), it->second->blasScratch);
                         // destroyBlasRecord, not a hand-rolled subset — the
@@ -4654,6 +4669,16 @@ void VulkanRenderer::Impl::pruneDeadSceneResources() {
                             ds = VK_NULL_HANDLE;
                         }
                         it = tetMeshStates.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                // A soft body's motion goes with it, or with its last surface if that is not drawn now: one that has
+                // outgrown its geometry is given another below.
+                for (auto it = softBodies_.begin(); it != softBodies_.end();) {
+                    if (it->second->owner.gone() || (tetMeshStates.count(it->first) == 0u && drawnDeformers.count(it->first) == 0u)) {
+                        softMeshes_->destroy(it->second->state);
+                        it = softBodies_.erase(it);
                     } else {
                         ++it;
                     }

@@ -1,11 +1,14 @@
 #include "threepp/objects/SoftMesh.hpp"
 
+#include "SoftMeshCutter.hpp"
 #include "SoftMeshModel.hpp"
 
 #include "threepp/core/BufferGeometry.hpp"
+#include "threepp/geometries/BoxGeometry.hpp"
 #include "threepp/utils/ThreadPool.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <limits>
@@ -530,7 +533,7 @@ namespace {
         if (const auto* n = geometry.getAttribute<float>("normal")) {
             for (std::size_t i = 0; i < count; ++i) m.skinNormal[i] = {n->getX(i), n->getY(i), n->getZ(i), 0.f};
         }
-        for (std::size_t p = 0; p < parts; ++p) addPart(m, position, vertices[p], triangles[p], params.cells, params.hollow, parts == 1 && !params.partContact);
+        for (std::size_t p = 0; p < parts; ++p) addPart(m, position, vertices[p], triangles[p], params.cells, params.hollow, params.inside || (parts == 1 && !params.partContact));
         m.tetFirm.assign(m.tets.size(), 1.f);
         if (params.firmness) {
             for (std::size_t t = 0; t < m.tets.size(); ++t) {
@@ -965,17 +968,276 @@ namespace {
         n             = l > 1e-20f ? n * (1.f / l) : r;
     }
 
+    // ── a body that can be cut: its surface against the colliders, the blades and its other pieces ───────────────
+    //
+    // soft_mesh_touch.comp in C++. Every kLook substeps: where each cell of the cage is, a grid to find them by, and the
+    // pairs of a contact point and a cell it may come into. Every substep: what each point has to go to be out of a
+    // collider or a blade, and each pair out of one another. That is summed on the nodes round them in whole numbers,
+    // so nothing depends on the order it is done in; then every node goes its share.
+    //
+    // A pair pushes down the slope of z^2 / 2, z how far inside the other piece the point is by its cage: the same from
+    // either side of the line where the nearest way out is another one. Contact between what gives way is soft in time,
+    // each substep takes a part of the way out, so that what rests does not chatter.
+
+    constexpr std::uint32_t kLook  = 8;
+    constexpr float         kOut   = 0.2f; // of the way out of another piece, a substep
+    constexpr float         kHard  = 0.5f; // and out of a blade; out of a collider it goes all of it
+    constexpr float         kOpen  = 0.02f;// m/s: how fast a fresh slit opens round the blade: its cells part a row at a time
+    constexpr float         kLeast = 0.25f;// a node that carries less than this of the contacts is pushed less: none comes in with a jerk
+    constexpr float         kNear  = 0.2f; // cells: how close is a pair, besides what the two may move
+    constexpr float         kUnit  = 1048576.f;// of the sums: cells, and shares
+    constexpr int           kSpan  = 4;    // cells of the grid, most that one of the cage is entered in, along x, y and z
+
+    void give(SoftMesh::Impl& m, std::uint32_t n, float w, V3 push, V3 theirs, float grip, float cell) {
+        const float len = w * kUnit / cell, most = 4.f * cell;
+        const auto  held = [most](float v) { return std::clamp(v, -most, most); };
+        const float v[8] = {push.x * len, push.y * len, push.z * len, w * kUnit, held(theirs.x) * len, held(theirs.y) * len, held(theirs.z) * len, grip * w * kUnit};
+        for (int i = 0; i < 8; ++i) {
+            std::atomic_ref(m.sums[std::size_t(n) * 8 + i]).fetch_add(static_cast<std::int32_t>(std::lround(v[i])), std::memory_order_relaxed);
+        }
+    }
+
+    // Where a place in a cell is: skinVertex() without the normal.
+    V3 inCell(const SoftMesh::Impl& m, std::uint32_t cell, V3 at, float size) {
+        V3 p;
+        for (int k = 0; k < 8; ++k) {
+            const auto  n = cornerOf(m, cell, k);
+            const V3    d = (at - V3{static_cast<float>(k & 1), static_cast<float>((k >> 1) & 1), static_cast<float>(k >> 2)}) * size;
+            const F4*   F = &m.deform[std::size_t(n) * 3];
+            p += (xyz(m.x[n]) + xyz(F[0]) * d.x + xyz(F[1]) * d.y + xyz(F[2]) * d.z) * shareOf(f4(at), k);
+        }
+        return p;
+    }
+
+    struct Spot {
+        V3                           p, moved;// where a contact point is, and how far it came in this substep
+        std::array<std::uint32_t, 8> node;
+        std::array<float, 8>         w;
+    };
+    Spot spotOf(const SoftMesh::Impl& m, std::uint32_t point, float size) {
+        const F4&  at   = m.points[std::size_t(point) * 2];
+        const auto cell = std::bit_cast<std::uint32_t>(at.w);
+        Spot       s;
+        s.p = inCell(m, cell, xyz(at), size);
+        const F4 in{std::clamp(at.x, 0.f, 1.f), std::clamp(at.y, 0.f, 1.f), std::clamp(at.z, 0.f, 1.f), 0.f};
+        for (int k = 0; k < 8; ++k) {
+            s.node[k] = cornerOf(m, cell, k);
+            s.w[k]    = shareOf(in, k);
+            s.moved += (xyz(m.x[s.node[k]]) - xyz(m.prev[s.node[k]])) * s.w[k];
+        }
+        return s;
+    }
+
+    std::array<int, 3> gridCell(V3 p, float size) {
+        return {static_cast<int>(std::floor(p.x / size)), static_cast<int>(std::floor(p.y / size)), static_cast<int>(std::floor(p.z / size))};
+    }
+    std::uint32_t gridSlot(int x, int y, int z, std::uint32_t slots) {
+        return ((static_cast<std::uint32_t>(x) * 73856093u) ^ (static_cast<std::uint32_t>(y) * 19349663u) ^ (static_cast<std::uint32_t>(z) * 83492791u)) & (slots - 1u);
+    }
+    std::uint32_t gridKey(int x, int y, int z) { return (static_cast<std::uint32_t>(x) & 1023u) | ((static_cast<std::uint32_t>(y) & 1023u) << 10u) | ((static_cast<std::uint32_t>(z) & 1023u) << 20u); }
+
+    void lookAround(SoftMesh::Impl& m, std::uint32_t substeps) {
+        const auto  cells = m.cells.size() / 2, points = m.points.size() / 2;
+        const float size = m.cellOf(0);
+        m.reach.resize(cells * 2);
+        each(cells, [&](int c) {
+            V3    lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+            float way = 0.f;
+            for (int k = 0; k < 8; ++k) {
+                const auto n = cornerOf(m, static_cast<std::uint32_t>(c), k);
+                const V3   p = xyz(m.x[n]);
+                lo  = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+                hi  = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+                way = std::max(way, length(p - xyz(m.prev[n])));
+            }
+            const V3 rim{0.08f * size, 0.08f * size, 0.08f * size};
+            m.reach[c * 2]     = f4(lo - rim, std::min(way * static_cast<float>(substeps), 0.5f * size));
+            m.reach[c * 2 + 1] = f4(hi + rim);
+        });
+        const auto entered = [&](std::size_t c, std::array<int, 3>& lo, std::array<int, 3>& hi) {
+            const float way = m.reach[c * 2].w;
+            lo = gridCell(xyz(m.reach[c * 2]) - V3{way, way, way}, size);
+            hi = gridCell(xyz(m.reach[c * 2 + 1]) + V3{way, way, way}, size);
+            for (int i = 0; i < 3; ++i) hi[i] = std::min(hi[i], lo[i] + kSpan - 1);
+        };
+        const auto slots = std::bit_ceil(static_cast<std::uint32_t>(cells * 8));
+        m.heads.assign(slots, ~0u);
+        m.links.clear();
+        for (std::size_t c = 0; c < cells; ++c) {
+            std::array<int, 3> lo, hi;
+            entered(c, lo, hi);
+            for (int z = lo[2]; z <= hi[2]; ++z)
+                for (int y = lo[1]; y <= hi[1]; ++y)
+                    for (int x = lo[0]; x <= hi[0]; ++x) {
+                        auto& head = m.heads[gridSlot(x, y, z, slots)];
+                        m.links.push_back({head, static_cast<std::uint32_t>(c), gridKey(x, y, z), 0u});
+                        head = static_cast<std::uint32_t>(m.links.size() - 1);
+                    }
+        }
+        constexpr int                           kBatch = 256;
+        std::vector<std::vector<std::uint32_t>> found((points + kBatch - 1) / kBatch);
+        ThreadPool::shared().parallelFor(0, static_cast<int>(found.size()), [&](int batch) {
+            for (std::size_t i = std::size_t(batch) * kBatch; i < std::min(points, std::size_t(batch + 1) * kBatch); ++i) {
+                const F4 & at = m.points[i * 2], &N = m.points[i * 2 + 1];
+                const auto own = std::bit_cast<std::uint32_t>(at.w);
+                const V3   p = inCell(m, own, xyz(at), size), X = xyz(m.rest[cornerOf(m, own, 0)]) + xyz(at) * size;
+                const float part = m.rest[cornerOf(m, own, 0)].w, mine = kNear * size + m.reach[std::size_t(own) * 2].w;
+                const auto  from = gridCell(p - V3{mine, mine, mine}, size);
+                auto        to   = gridCell(p + V3{mine, mine, mine}, size);
+                for (int k = 0; k < 3; ++k) to[k] = std::min(to[k], from[k] + 2);
+                for (int z = from[2]; z <= to[2]; ++z)
+                    for (int y = from[1]; y <= to[1]; ++y)
+                        for (int x = from[0]; x <= to[0]; ++x)
+                            for (auto l = m.heads[gridSlot(x, y, z, slots)]; l != ~0u; l = m.links[l].x) {
+                                const auto c = m.links[l].y;
+                                if (m.links[l].z != gridKey(x, y, z) || c == own) continue;
+                                const F4 & lo = m.reach[std::size_t(c) * 2], &hi = m.reach[std::size_t(c) * 2 + 1];
+                                const auto first = cornerOf(m, c, 0);
+                                const bool same = m.rest[first].w == part;
+                                const float r = same ? kNear * size : mine + lo.w;
+                                if (p.x < lo.x - r || p.y < lo.y - r || p.z < lo.z - r || p.x > hi.x + r || p.y > hi.y + r || p.z > hi.z + r) continue;
+                                std::array<int, 3> a, b;
+                                entered(c, a, b);// it is found in the first cell of the grid the two have in common
+                                if (x != std::max(a[0], from[0]) || y != std::max(a[1], from[1]) || z != std::max(a[2], from[2])) continue;
+                                if (same) {
+                                    // Of its own piece only what it is not joined to, and of that, close by at rest, what
+                                    // lies out there: the other side of a slit.
+                                    bool joined = false;
+                                    for (int k = 0; k < 8 && !joined; ++k)
+                                        for (int j = 0; j < 8 && !joined; ++j) joined = cornerOf(m, c, k) == cornerOf(m, own, j);
+                                    if (joined) continue;
+                                    const V3 d = xyz(m.rest[first]) + V3{0.5f * size, 0.5f * size, 0.5f * size} - X;
+                                    if (std::max({std::abs(d.x), std::abs(d.y), std::abs(d.z)}) < 2.5f * size && dot(d, xyz(N)) <= 0.f) continue;
+                                }
+                                found[batch].push_back(static_cast<std::uint32_t>(i));
+                                found[batch].push_back(c);
+                            }
+            }
+        }, 1);
+        m.pairs.clear();
+        for (const auto& f : found) m.pairs.insert(m.pairs.end(), f.begin(), f.end());
+    }
+
+    void touchSurface(SoftMesh::Impl& m, const Step& step, std::uint32_t k) {
+        const auto& s    = step.data;
+        const float from = static_cast<float>(k) / static_cast<float>(s.substeps), to = static_cast<float>(k + 1) / static_cast<float>(s.substeps);
+        const float size = m.cellOf(0);
+        std::vector<Pose> was, now;
+        for (const auto& c : step.colliders) {
+            was.push_back(c.frame < 0 ? Pose{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}} : between(step.frames[c.frame], from));
+            now.push_back(c.frame < 0 ? Pose{{{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}}} : between(step.frames[c.frame], to));
+        }
+        each(m.points.size() / 2, [&](int i) {
+            const Spot o = spotOf(m, static_cast<std::uint32_t>(i), size);
+            const auto all = [&](V3 push, V3 theirs, float grip) {
+                for (int j = 0; j < 8; ++j) give(m, o.node[j], o.w[j], push, theirs, grip, size);
+            };
+            for (std::size_t c = 0; c < step.colliders.size(); ++c) {
+                const V3    l = now[c].local(o.p);
+                V3          out;
+                const float in = -outside(step.colliders[c], l, out);
+                if (in > 0.f) all(now[c].direction(out) * std::min(in, 0.25f * size), now[c].point(l) - was[c].point(l), step.colliders[c].friction);
+            }
+            const float side = m.points[std::size_t(i) * 2 + 1].w;
+            for (std::uint32_t b = 0; b < s.blades && side != static_cast<float>(SoftMesh::Impl::kNotYet); ++b) {
+                const auto& B = step.blades[b];
+                const auto  way = [](const float* p, const float* q, float f) { return v3(p) + (v3(q) - v3(p)) * f; };
+                const V3    a = way(B.a, B.a1, to), e = way(B.b, B.b1, to) - a;
+                const float wide = length(e);
+                const V3    along = e * (1.f / wide), turned = way(B.back, B.back1, to), back = turned * (1.f / length(turned));
+                const V3    square = cross(along, -back), n = square * (1.f / length(square));
+                const V3    d = o.p - a;
+                const float x = dot(d, along), up = dot(d, back), off = dot(d, n);
+                if (x < 0.f || x > wide || up < 0.f || up > B.height) continue;
+                const bool  face = std::abs(side) == static_cast<float>(SoftMesh::Impl::kFace + static_cast<int>(b));
+                const V3    a0 = way(B.a, B.a1, from), e0 = way(B.b, B.b1, from) - a0;
+                // On the side it came from: near its edge a blade is thinner than what it goes in a substep.
+                const float came = dot(o.p - o.moved - a0, cross(e0, way(B.back, B.back1, from) * -1.f));
+                const float to_  = (face ? side : came) < 0.f ? -1.f : 1.f;
+                const float in   = std::min(up * B.slope, B.half) - off * to_;
+                if (!(in > 0.f)) continue;
+                const V3    went = (v3(B.a1) - v3(B.a)) * ((1.f - x / wide) / static_cast<float>(s.substeps)) + (v3(B.b1) - v3(B.b)) * (x / wide / static_cast<float>(s.substeps));
+                const float most = std::max(0.f, dot(went - o.moved, n) * to_ + kOpen * s.h);// however hard it is pressed on
+                all(n * (to_ * std::min(std::min(in, 0.25f * size) * kHard, most)), went, B.friction);
+            }
+        });
+        each(m.pairs.size() / 2, [&](int i) {
+            const auto  c = m.pairs[std::size_t(i) * 2 + 1];
+            const Spot  o = spotOf(m, m.pairs[std::size_t(i) * 2], size);
+            for (int t = 0; t < 5; ++t) {
+                const U4&   n  = m.tets[std::size_t(c) * 5 + t];
+                const V3    x0 = xyz(m.x[n.x]), e1 = xyz(m.x[n.y]) - x0, e2 = xyz(m.x[n.z]) - x0, e3 = xyz(m.x[n.w]) - x0;
+                const V3    c1 = cross(e2, e3), c2 = cross(e3, e1), c3 = cross(e1, e2), d = o.p - x0;
+                const float det = dot(e1, c1);
+                if (std::abs(det) < 1e-6f * size * size * size) continue;
+                const float w1 = dot(c1, d) / det, w2 = dot(c2, d) / det, w3 = dot(c3, d) / det, w0 = 1.f - w1 - w2 - w3;
+                if (std::min({w0, w1, w2, w3}) < -1e-5f) continue;
+                const float z0 = m.info[n.x].z, z1 = m.info[n.y].z, z2 = m.info[n.z].z, z3 = m.info[n.w].z;
+                const float z  = w0 * z0 + w1 * z1 + w2 * z2 + w3 * z3;
+                if (z >= 0.f) return;
+                const V3    up = (c1 * (z1 - z0) + c2 * (z2 - z0) + c3 * (z3 - z0)) * (1.f / det);
+                const float l  = length(up);
+                if (l < 1e-6f) return;
+                const V3    push = up * (0.5f * std::min(-z * std::min(l, 1.f), 0.25f * size) * kOut / l);
+                const V3    moved = (x0 - xyz(m.prev[n.x])) * w0 + (xyz(m.x[n.y]) - xyz(m.prev[n.y])) * w1 + (xyz(m.x[n.z]) - xyz(m.prev[n.z])) * w2 + (xyz(m.x[n.w]) - xyz(m.prev[n.w])) * w3;
+                for (int j = 0; j < 8; ++j) give(m, o.node[j], o.w[j], push, moved, s.friction, size);
+                give(m, n.x, w0, -push, o.moved, s.friction, size);
+                give(m, n.y, w1, -push, o.moved, s.friction, size);
+                give(m, n.z, w2, -push, o.moved, s.friction, size);
+                give(m, n.w, w3, -push, o.moved, s.friction, size);
+                return;
+            }
+        });
+        each(m.rest.size(), [&](int i) {
+            auto* sum = &m.sums[std::size_t(i) * 8];
+            const V3    push   = V3{static_cast<float>(sum[0]), static_cast<float>(sum[1]), static_cast<float>(sum[2])} * (size / kUnit);
+            const V3    theirs = V3{static_cast<float>(sum[4]), static_cast<float>(sum[5]), static_cast<float>(sum[6])} * (size / kUnit);
+            const float all = static_cast<float>(sum[3]) / kUnit, grip = static_cast<float>(sum[7]) / kUnit;
+            std::fill(sum, sum + 8, 0);
+            if (all < 1e-5f || m.info[i].w >= 0.f) return;
+            const float over = std::max(all, kLeast), far = length(push) / over;
+            if (far < 1e-9f) return;
+            // As for the balls above: pushed out, not thrown out, and held back along the surface.
+            const V3    N = push * (1.f / (over * far)), before = xyz(m.prev[i]);
+            V3          p = xyz(m.x[i]) + N * far;
+            const V3    rel = p - before - theirs * (1.f / all), slip = rel - N * dot(rel, N);
+            const float side = length(slip);
+            if (side > 1e-9f) p += slip * (-std::min(1.f, grip * far / (all * side)) * all / over);
+            m.x[i]    = f4(p);
+            m.prev[i] = f4(before + N * std::clamp(dot(rel, N), 0.f, far), 1.f);
+        });
+    }
+
+    void wake(SoftMesh::Impl& m) {
+        m.x = m.prev = m.carry = m.moved = std::vector<F4>(m.rest.size());
+        m.deform.assign(m.rest.size() * 3, {});
+        m.corr.assign(m.tets.size() * 4, {});
+        m.rot.assign(m.tets.size() * 2, {});
+        m.body.assign(m.parts.size() * 3, {});
+        m.touch.assign(m.balls.size() * 3, {});
+        placeNodes(m, {});
+    }
+
     void run(SoftMesh::Impl& m, const Step& step) {
         for (const auto& p : step.placements) placeNodes(m, p);
         const auto& s = step.data;
+        if (s.partContact == kSurface) {
+            m.cut(step);
+            m.sums.assign(m.rest.size() * 8, 0);
+        }
         for (std::uint32_t k = 0; k < s.substeps; ++k) {
+            if (s.partContact == kSurface && k % kLook == 0) {
+                deformations(m);
+                lookAround(m, kLook);
+            }
             fitRigid(m, s);
             predict(m, step, k);
             for (std::uint32_t i = 0; i < s.iterations; ++i) {
                 solveTets(m, step, k, i == 0);
                 applyCorrections(m);
             }
-            if (!step.colliders.empty() || s.partContact != 0u) collide(m, step, k);
+            if (s.partContact == kSurface) touchSurface(m, step, k);
+            else if (!step.colliders.empty() || s.partContact != kNodes) collide(m, step, k);
         }
     }
 
@@ -999,6 +1261,94 @@ F4 softmesh::quaternionOf(const std::array<float, 12>& r) {
         q = {(m02 + m20) / s, (m12 + m21) / s, 0.25f * s, (m10 - m01) / s};
     }
     return quatUnit(q);
+}
+
+SoftMesh::Impl::Impl()                           = default;
+SoftMesh::Impl::~Impl()                          = default;
+SoftMesh::Impl& SoftMesh::Impl::operator=(Impl&&) noexcept = default;
+
+bool SoftMesh::Impl::cut(const Step& step) {
+    if (!cutter) return false;
+    const auto& s = step.data;
+    fitRigid(*this, s);
+    std::vector<char> held(parts.size(), 0);
+    for (std::size_t i = 0; i < info.size(); ++i) {
+        if (info[i].w >= 0.f) held[static_cast<std::size_t>(rest[i].w)] = 1;
+    }
+    // They go on as they came, and what nothing holds or touches falls.
+    const float       on = static_cast<float>(s.substeps) * s.was, dt = s.h * static_cast<float>(s.substeps);
+    std::vector<Move> moves(parts.size());
+    for (std::size_t p = 0; p < moves.size(); ++p) {
+        const V3 fall = held[p] || body[p * 3 + 1].w > 0.f ? V3{} : v3(s.gravity) * (0.5f * dt * dt);
+        const V3 at = xyz(body[p * 3]), along = xyz(body[p * 3 + 1]) * on + fall, turn = xyz(body[p * 3 + 2]) * on;
+        moves[p]    = {{at.x, at.y, at.z}, {along.x, along.y, along.z}, {turn.x, turn.y, turn.z}};
+    }
+    return cutter->cut(step.blades, moves);
+}
+
+void SoftMesh::Impl::dress(SoftMesh& mesh, bool anew) {
+
+    const auto& verts = cutter->vertices();
+    const auto& tris  = cutter->triangles();
+    const auto  old   = mesh.geometry();
+    const bool  uv = old && old->hasAttribute("uv"), color = old && old->hasAttribute("color");
+    std::size_t corners[2]{};
+    for (const auto& t : tris) corners[t.inner] += 3;
+    const std::size_t count[2] = {outer, verts.size() - outer};
+
+    // With room for twice as much when it is new, and to begin with for a few faces: new buffers cost a frame.
+    const auto fits = [&](const std::shared_ptr<BufferGeometry>& g, int which) {
+        const auto* pos = g ? g->getAttribute<float>("position") : nullptr;
+        if (!anew && pos && g->getIndex() && static_cast<std::size_t>(pos->count()) >= count[which] && static_cast<std::size_t>(g->getIndex()->count()) >= corners[which]) return g;
+        const std::size_t nv = std::max<std::size_t>(count[which] * 2, 8192), ni = std::max<std::size_t>(corners[which] * 2, 6 * nv);
+        auto out = BufferGeometry::create();
+        out->setAttribute("position", FloatBufferAttribute::create(std::vector<float>(nv * 3), 3));
+        out->setAttribute("normal", FloatBufferAttribute::create(std::vector<float>(nv * 3), 3));
+        if (uv || which == 1) out->setAttribute("uv", FloatBufferAttribute::create(std::vector<float>(nv * 2), 2));
+        if (color && which == 0) out->setAttribute("color", FloatBufferAttribute::create(std::vector<float>(nv * 3), 3));
+        out->setIndex(std::vector<unsigned int>(ni, 0u));
+        for (std::size_t i = 0; i < nv; ++i) {// at rest, and what is not used yet at one of its corners
+            out->getAttribute<float>("position")->setXYZ(i, rest[0].x, rest[0].y, rest[0].z);
+            out->getAttribute<float>("normal")->setXYZ(i, 0.f, 1.f, 0.f);
+        }
+        return out;
+    };
+    const std::shared_ptr<BufferGeometry> into[2] = {fits(old, 0), fits(inside->geometry(), 1)};
+
+    std::vector<unsigned int> place(verts.size());
+    unsigned int              next[2]{};
+    for (std::size_t v = 0; v < verts.size(); ++v) place[v] = next[verts[v].inner]++;
+    for (int which = 0; which < 2; ++which) {
+        auto& g   = *into[which];
+        auto* pos = g.getAttribute<float>("position");
+        auto* nrm = g.getAttribute<float>("normal");
+        auto* map = g.getAttribute<float>("uv");
+        auto* col = g.getAttribute<float>("color");
+        for (std::size_t v = 0; v < verts.size(); ++v) {
+            const auto& V = verts[v];
+            if (V.inner != which) continue;
+            const auto i = place[v];
+            if (into[which] != (which ? inside->geometry() : old)) {
+                pos->setXYZ(i, static_cast<float>(V.X.x), static_cast<float>(V.X.y), static_cast<float>(V.X.z));
+                nrm->setXYZ(i, static_cast<float>(V.N.x), static_cast<float>(V.N.y), static_cast<float>(V.N.z));
+            }
+            if (map) map->setXY(i, V.u, V.v);
+            if (col) col->setXYZ(i, V.r, V.g, V.b);
+        }
+        auto&       index = g.getIndex()->array();
+        std::size_t k     = 0;
+        for (const auto& t : tris) {
+            if (t.inner != which) continue;
+            for (const int v : t.v) index[k++] = place[v];
+        }
+        std::fill(index.begin() + static_cast<std::ptrdiff_t>(k), index.end(), 0u);// nothing, for who reads all of it
+        g.setDrawRange(0, static_cast<int>(k));
+        g.getIndex()->needsUpdate();
+        if (map) map->needsUpdate();
+        if (col) col->needsUpdate();
+    }
+    if (into[0] != old) mesh.setGeometry(into[0]);
+    if (into[1] != inside->geometry()) inside->setGeometry(into[1]);
 }
 
 std::vector<Step> SoftMesh::Impl::takeSteps() {
@@ -1032,6 +1382,18 @@ SoftMesh::SoftMesh(const std::shared_ptr<BufferGeometry>& geometry, const std::s
     muscles.resize(m.parts.size());
     // The bounds of the geometry are those of the shape at rest, wherever the body has gone since.
     frustumCulled = false;
+
+    if (params.inside) {
+        if (m.parts.size() != 1 || params.hollow) throw std::invalid_argument("SoftMesh: a body that can be cut is in one part, and filled");
+        wake(m);
+        m.cutter       = std::make_unique<cut::Cutter>(*this, m, params.insideUv);
+        m.inside       = std::make_shared<Inside>(BufferGeometry::create(), params.inside);
+        m.inside->body = this;
+        m.inside->name = "inside";
+        m.inside->frustumCulled = false;
+        m.dress(*this, true);
+        add(m.inside);
+    }
 }
 
 SoftMesh::~SoftMesh() = default;
@@ -1120,9 +1482,16 @@ void SoftMesh::step(float dt) {
     if (dt == 0.f || (!m.begun && (restarted || !m.stepped))) {
         m.framesBefore = m.frames;
         m.lastMuscles  = muscles;
+        m.lastBlades   = blades;
     }
     m.begun = dt == 0.f;
     if (m.begun) return;
+
+    if (!blades.empty() && !m.cutter) throw std::invalid_argument("SoftMesh: blades only cut a body made with an inside material");
+    if (m.inside) {
+        m.inside->castShadow    = castShadow;
+        m.inside->receiveShadow = receiveShadow;
+    }
 
     Step  s;
     auto& d     = s.data;
@@ -1164,7 +1533,37 @@ void SoftMesh::step(float dt) {
     }
     d.muscles     = static_cast<std::uint32_t>(s.muscles.size());
     m.lastMuscles = muscles;
-    d.partContact = params.partContact && !m.balls.empty() ? 1u : 0u;
+    d.partContact = m.cutter ? kSurface : params.partContact && !m.balls.empty() ? kBalls : kNodes;
+    d.friction    = std::max(params.friction, 0.f);
+    for (std::size_t i = 0; i < blades.size(); ++i) {
+        const auto &now = blades[i], &was = i < m.lastBlades.size() ? m.lastBlades[i] : now;
+        if (std::max(now.frame, was.frame) >= static_cast<int>(m.frames.size())) throw std::out_of_range("SoftMesh: a blade names a frame there is not");
+        BladeData  o{};
+        const auto stand = [](const Blade& b, const std::vector<Matrix4>& frames, float* a, float* e, float* back) {
+            Vector3 p = b.a, q = b.b, up = b.back;
+            if (b.frame >= 0) {
+                p.applyMatrix4(frames[b.frame]);
+                q.applyMatrix4(frames[b.frame]);
+                up.transformDirection(frames[b.frame]);
+            }
+            Vector3 along = q - p;
+            along.normalize();
+            up -= along * up.dot(along);
+            put(a, p);
+            put(e, q);
+            put(back, up.normalize());
+        };
+        stand(was, m.framesBefore, o.a, o.b, o.back);
+        stand(now, m.frames, o.a1, o.b1, o.back1);
+        o.height   = now.height;
+        o.half     = 0.5f * now.thickness;
+        o.slope    = o.half / std::max(now.bevel, 1e-6f);
+        o.friction = now.friction;
+        if (now.a.distanceTo(now.b) < 1e-6f || !(v3(o.back1).y * 0.f == 0.f) || length(v3(o.back1)) < 0.5f) throw std::invalid_argument("SoftMesh: a blade without an edge, or whose back is along it");
+        s.blades.push_back(o);
+    }
+    d.blades     = static_cast<std::uint32_t>(s.blades.size());
+    m.lastBlades = blades;
 
     s.frames.resize(m.frames.size());
     for (std::size_t i = 0; i < m.frames.size(); ++i) {
@@ -1217,33 +1616,39 @@ void SoftMesh::step(float dt) {
 void SoftMesh::solve() {
     auto& m     = *pimpl_;
     auto  steps = m.takeSteps();
-    if (m.x.empty()) {
-        m.x = m.prev = m.carry = m.moved = std::vector<F4>(m.rest.size());
-        m.deform.assign(m.rest.size() * 3, {});
-        m.corr.assign(m.tets.size() * 4, {});
-        m.rot.assign(m.tets.size() * 2, {});
-        m.body.assign(m.parts.size() * 3, {});
-        m.touch.assign(m.balls.size() * 3, {});
-        placeNodes(m, {});
-    } else if (steps.empty()) {
-        return;
-    }
+    if (m.x.empty()) wake(m);
+    else if (steps.empty() && m.solved) return;
+    m.solved = true;
+    const auto version = m.version;
     for (const auto& s : steps) run(m, s);
     deformations(m);
+    if (m.version != version) {
+        m.dress(*this);
+        m.nodeWas.clear();
+        m.cellWas.clear();
+    }
 
-    auto* pos = geometry()->getAttribute<float>("position");
-    auto* nrm = geometry()->getAttribute<float>("normal");
-    if (!pos || !nrm || static_cast<std::size_t>(pos->count()) != m.skin.size()) return;
-    auto& p = pos->array();
-    auto& n = nrm->array();
-    each(m.skin.size(), [&](int v) {
-        V3 at, up;
-        skinVertex(m, static_cast<std::size_t>(v), at, up);
-        p[v * 3] = at.x; p[v * 3 + 1] = at.y; p[v * 3 + 2] = at.z;
-        n[v * 3] = up.x; n[v * 3 + 1] = up.y; n[v * 3 + 2] = up.z;
-    });
-    pos->needsUpdate();
-    nrm->needsUpdate();
+    const auto write = [&](BufferGeometry& g, std::size_t from, std::size_t count) {
+        auto* pos = g.getAttribute<float>("position");
+        auto* nrm = g.getAttribute<float>("normal");
+        if (!pos || !nrm || static_cast<std::size_t>(pos->count()) < count) return;
+        auto& p = pos->array();
+        auto& n = nrm->array();
+        each(count, [&](int v) {
+            V3 at, up;
+            skinVertex(m, from + static_cast<std::size_t>(v), at, up);
+            p[v * 3] = at.x; p[v * 3 + 1] = at.y; p[v * 3 + 2] = at.z;
+            n[v * 3] = up.x; n[v * 3 + 1] = up.y; n[v * 3 + 2] = up.z;
+        });
+        pos->needsUpdate();
+        nrm->needsUpdate();
+    };
+    if (m.cutter) {
+        write(*geometry(), 0, m.outer);
+        if (m.skin.size() > m.outer) write(*m.inside->geometry(), m.outer, m.skin.size() - m.outer);
+    } else if (static_cast<std::size_t>(geometry()->getAttribute<float>("position")->count()) == m.skin.size()) {
+        write(*geometry(), 0, m.skin.size());
+    }
     m.learnNodes(m.x.data());
 }
 
@@ -1271,6 +1676,18 @@ Vector3 SoftMesh::center(int part) const {
     return {static_cast<float>(x / all), static_cast<float>(y / all), static_cast<float>(z / all)};
 }
 
+std::shared_ptr<Mesh> SoftMesh::inside() const { return pimpl_->inside; }
+
+float SoftMesh::volume(int part) const {
+    const auto& m = *pimpl_;
+    if (part >= partCount()) throw std::out_of_range("SoftMesh::volume: no such part");
+    double     all  = 0;
+    const auto from = part < 0 ? 0u : m.parts[part].x;
+    const auto to   = part < 0 ? m.info.size() : from + std::size_t(m.parts[part].y);
+    for (std::size_t i = from; i < to; ++i) all += m.info[i].x;
+    return static_cast<float>(all);
+}
+
 void SoftMesh::copy(const Object3D& source, bool recursive) {
     Mesh::copy(source, recursive);
 
@@ -1280,10 +1697,12 @@ void SoftMesh::copy(const Object3D& source, bool recursive) {
         wind      = soft->wind;
         muscles   = soft->muscles;
         colliders = soft->colliders;
-        // The cage, the frames and what they hold; the copy starts at rest.
-        const auto& from = *soft->pimpl_;
-        auto&       to   = *pimpl_;
-        to               = Impl{};
+        blades    = soft->blades;
+        // The cage, the frames and what they hold; the copy starts at rest, in the pieces it was cut into.
+        const auto& from   = *soft->pimpl_;
+        auto&       to     = *pimpl_;
+        auto        inside = to.inside;
+        to                 = Impl{};
         to.rest          = from.rest;
         to.info          = from.info;
         to.nodeStart     = from.nodeStart;
@@ -1303,6 +1722,21 @@ void SoftMesh::copy(const Object3D& source, bool recursive) {
         to.frames = to.framesBefore = from.frames;
         to.nodes.resize(to.rest.size());
         for (std::size_t i = 0; i < to.rest.size(); ++i) to.nodes[i].set(to.rest[i].x, to.rest[i].y, to.rest[i].z);
+        if (from.cutter) {
+            to.points = from.points;
+            to.outer  = from.outer;
+            to.inside = inside;
+            wake(to);
+            to.cutter = std::make_unique<cut::Cutter>(*from.cutter, to);
+            to.dress(*this, true);
+            // The source's child was copied with it, and is not wanted.
+            std::vector<Object3D*> strays;
+            for (auto* c : children) {
+                if (const auto* i = dynamic_cast<Inside*>(c); i && i != inside.get()) strays.push_back(c);
+            }
+            for (auto* c : strays) remove(*c);
+            return;
+        }
         // Vertices of its own, for its own motion, and at rest: the source's may have moved (solve()).
         auto  own = source.geometry()->clone();
         auto* pos = own->getAttribute<float>("position");
@@ -1319,5 +1753,8 @@ void SoftMesh::copy(const Object3D& source, bool recursive) {
 
 std::shared_ptr<Object3D> SoftMesh::createDefault() {
     // copy() puts the source's cage and vertices in place of these.
-    return std::make_shared<SoftMesh>(geometry(), material(), params);
+    if (!pimpl_->cutter) return std::make_shared<SoftMesh>(geometry(), material(), params);
+    Params small = params;
+    small.cells  = 2;
+    return std::make_shared<SoftMesh>(BoxGeometry::create(), material(), small);
 }
