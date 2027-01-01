@@ -1561,6 +1561,11 @@ void VulkanRenderer::Impl::refreshTetBlas(Mesh& m, TetMeshState& st) {
                 if (st.stillFrames <= vulkan::RiverState::kReports) pendingTetRebuilds_.push_back(&st);
                 return;
             }
+            if (st.hair) {
+                vulkan::HairSolver::takeWork(static_cast<Hair&>(m), *st.hair);
+                pendingTetRebuilds_.push_back(&st);// the camera may have moved, and the ribbons face it
+                return;
+            }
             if (st.soft || st.insideOf) {
                 const auto& body = static_cast<const SoftMesh&>(st.soft ? m : *st.insideOf);
                 if (st.soft) vulkan::SoftMeshSolver::takeSteps(static_cast<SoftMesh&>(m), *st.soft);
@@ -5231,7 +5236,8 @@ VulkanRenderer::Impl::TetMeshState* VulkanRenderer::Impl::ensureTetBlas(Mesh& m)
             auto* soft = dynamic_cast<SoftMesh*>(&m);// solved here, not embedded in somebody else's tetrahedra
             auto* inside = dynamic_cast<softmesh::Inside*>(&m);// what a blade laid bare of one
             auto* river = dynamic_cast<River*>(&m);
-            const bool solved = soft || inside || river;
+            auto* hair = dynamic_cast<Hair*>(&m);
+            const bool solved = soft || inside || river || hair;
             if (!posAttr || (solved && !nrmAttr)) return nullptr;
             if (!solved && (!tiAttr || !twAttr || !r0Attr || !r1Attr || !r2Attr)) return nullptr;
             if (!solved && (!mat || !mat->tetTexture)) return nullptr;
@@ -5292,6 +5298,13 @@ VulkanRenderer::Impl::TetMeshState* VulkanRenderer::Impl::ensureTetBlas(Mesh& m)
                 state->river->outVelocity = state->blas->uv2.address;
                 noteDeformPlacement(state->blas->uv);
                 noteDeformPlacement(state->blas->uv2);
+            }
+            if (hair) {
+                if (!hairs_) hairs_ = std::make_unique<vulkan::HairSolver>(ctx->device(), ctx->allocator(), ctx->pipelineCache());
+                state->hair = std::make_unique<vulkan::HairState>();
+                hairs_->create(*hair, *state->hair);
+                state->hair->outPosition = state->blas->vertex.address;
+                state->hair->outNormal   = state->blas->normal.address;
             }
             auto allocAndUpload = [&](Buffer& dst, const void* src, VkDeviceSize bytes) {
                 dst = createGeomBuffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, /*deviceLocal=*/true);

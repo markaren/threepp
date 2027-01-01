@@ -1,0 +1,88 @@
+#version 460
+#extension GL_GOOGLE_include_directive  : require
+#extension GL_EXT_scalar_block_layout   : require
+#extension GL_EXT_buffer_reference      : require
+
+// Hair on the GPU (HairSolver.hpp): a strand an invocation, moved by its bones, swung and turned into a ribbon towards the
+// camera, straight into the buffers it is drawn and traced from. hair_kernel.h has the equations; this file only says where
+// what they read lies.
+
+layout(local_size_x = 64) in;
+
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer HrVec4In { vec4 v[]; };
+layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer HrUvec4In { uvec4 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) buffer HrOwn { vec3 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer HrOut { vec3 v[]; };
+
+// Frame in objects/HairModel.hpp
+struct HrFrame {
+    vec4  eye;
+    vec4  local[3];
+    vec4  across[3];
+    float dt, time, root, tip, press, reach, damping, breeze;
+    float width, least, spread, scale;
+    float pixel;
+    int   steps, points, count;
+    int   awake;
+    int   balls;
+};
+
+// Globals in HairSolver.cpp
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer HrGlobals {
+    HrVec4In  rest;
+    HrUvec4In skin;
+    HrVec4In  threads;
+    HrOwn     own;// three a point: off, speed, lead
+    HrVec4In  now, was, ball;
+    HrOut     place, normal;
+    HrFrame   frame;
+};
+
+layout(push_constant, scalar) uniform HrPc {
+    HrGlobals globals;
+    uint      strands;// to do
+} pc;
+
+HrGlobals G = pc.globals;
+#define F G.frame
+
+vec3 hrRest(int n) { return G.rest.v[n].xyz; }
+vec3 hrNormal(int n) {
+    vec2  e = unpackSnorm2x16(floatBitsToUint(G.rest.v[n].w));
+    vec3  v = vec3(e, 1.0 - abs(e.x) - abs(e.y));
+    float t = max(-v.z, 0.0);
+    v.x += v.x >= 0.0 ? -t : t;
+    v.y += v.y >= 0.0 ? -t : t;
+    return normalize(v);
+}
+int hrBone(int n, int j) {
+    uint two = G.skin.v[n][j >> 1];
+    return int((j & 1) == 0 ? two & 0xffffu : two >> 16);
+}
+float hrWeight(int n, int j) {
+    uint two = G.skin.v[n][2 + (j >> 1)];
+    return float((j & 1) == 0 ? two & 0xffffu : two >> 16) * (1.0 / 65535.0);
+}
+vec4 hrNow(int b, int r) { return G.now.v[3 * b + r]; }
+vec4 hrWas(int b, int r) { return G.was.v[3 * b + r]; }
+vec4 hrThread(int i) { return G.threads.v[i]; }
+vec4 hrBall(int j) { return G.ball.v[j]; }
+vec3 hrOff(int n) { return G.own.v[3 * n]; }
+vec3 hrSpeed(int n) { return G.own.v[3 * n + 1]; }
+vec3 hrLead(int n) { return G.own.v[3 * n + 2]; }
+void hrKeep(int n, vec3 off, vec3 speed, vec3 lead) {
+    G.own.v[3 * n]     = off;
+    G.own.v[3 * n + 1] = speed;
+    G.own.v[3 * n + 2] = lead;
+}
+void hrPut(int v, vec3 place, vec3 normal) {
+    G.place.v[v]  = place;
+    G.normal.v[v] = normal;
+}
+
+#include "hair_kernel.h"
+
+void main() {
+    uint i = gl_GlobalInvocationID.x;
+    if (i < pc.strands) hrStrand(int(i));
+}

@@ -15,6 +15,7 @@
 #include "VulkanImplCommon.hpp"
 #include "VulkanResources.hpp"
 #include "SkinningPipeline.hpp"
+#include "HairSolver.hpp"
 #include "RiverSolver.hpp"
 #include "SoftMeshSolver.hpp"
 #include "TetSkinningPipeline.hpp"
@@ -593,6 +594,8 @@ namespace threepp::vulkan::impl {
         // A River: the same, and blas->uv and ->uv2 besides (RiverSolver).
         std::unique_ptr<vulkan::RiverState> river;
         uint32_t stillFrames = 0;// in a row that a River was not asked to run
+        // Hair: its strands' ribbons, in blas->vertex and ->normal (HairSolver).
+        std::unique_ptr<vulkan::HairState> hair;
         Buffer blasScratch {};
         VkDeviceSize blasScratchSize = 0;
         uint32_t blasRefitCounter = 0;
